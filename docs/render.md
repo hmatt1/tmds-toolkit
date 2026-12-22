@@ -45,6 +45,33 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   what they caught (without blocking: on the web a scope resolves a frame or so later). `GpuHealth::install(&device)`
   replaces wgpu's uncaptured-error handler (which panics on native) and sets a device-lost callback, so the app can
   show both instead of crashing.
+- **Scenes** (M4): `render_scene(&target, &[DrawInstance { model, transform, materials }], &scene, &overlays)`
+  draws any number of uploaded models in one frame with one depth buffer (and one stencil, so the polygon-ID rule
+  holds across instances). Each instance has its own `ModelTransform` (model → world, incl. `swap_culling`) and
+  optionally its own materials (`Some(&[Material])`, the model's length; texture bindings stay the upload's), e.g.
+  the start gate's lamps on one of several pieces that share a model; one upload serves every instance.
+  `Scene::model` is not used: overlays are drawn in world space (`p · draw.matrix · view · projection`). Opaque
+  meshes are drawn in list order (pass the instances in the game's ascending draw order), translucent meshes of all
+  instances sorted back to front together. Before any GPU work `validate_instances` checks the counts
+  (`limits::MAX_INSTANCES` = 4096, `limits::MAX_SCENE_MESHES` = 2¹⁵ over all instances; a track has at most 641
+  instances, ≤ 10 897 meshes), each material override's length and that every transform is finite
+  (`RenderError::{TooLarge, BadInstance}`); the per-draw uniforms (one 256-512-byte slot per drawn mesh, a second
+  for meshes that can be translucent: at most 32 MiB) are checked against `max_buffer_size` before the buffer
+  grows. Repeated pipeline, texture, stencil and vertex-buffer state is not re-sent between draws.
+  `render`/`render_with_overlays` are the one-instance case (`Scene::model` as its transform).
+- **Track scenes** (`track.rs`, [formats/tracks.md](formats/tracks.md) §4): the game's draw orders (ground 4, sky
+  11, surroundings 21; `Layer::sortVisuals` is ascending and stable), the race clip planes (1.0, 1400.0) and aspect;
+  the **sky** per frame: `sky_transform(eye, sin, cos)` = scale (0x1B85, 0x1800, 0x1B85), rotation about Y by the
+  sine table's pair for the sky angle (`math::rot_y_fx`, the caller looks the pair up), translation (eye x, 0,
+  eye z), and `advance_sky_angle` (+speed, back to 0 at 0x6488); the **ground** as a `RenderModel`:
+  `ground_model(texture, groundColor)` builds `GroundParticles::draw`'s 25 quads (scale in the mesh matrix,
+  translations in the vertices, the vertex colour, the texture coordinates that wrap to −1792 texels, no lights,
+  both faces, fog on, repeat) and `ground_transform(eye y)` sinks it by `clamp((y − 0x2666) >> 2, 0, 0x2000)` per
+  frame. The lights that follow the camera (§4.6) are the race preset's `update` (light 1 colour 6, light 2 colour
+  12 from the camera's horizontal forward), called after every camera move. **Depth**: the game gives the sky
+  nothing special (an ordinary visual, depth-tested and written, W-buffer "less"); it is unfogged because its
+  materials keep no fog bit (§10.2), and it hides nothing because it is ≈ 1150 units away, inside the 1400 far
+  plane, centred under the camera. The renderer draws it the same way, before the track.
 - **Headless**: `render_to_rgba(w, h, &model, &scene).await` (creates its own device) and, natively,
   `render_to_rgba_blocking`. `create_device()` gives a windowless device. `RgbaImage::to_png()` writes an
   uncompressed PNG (no dependency); `RgbaImage::is_uniform()` tells an empty render.
@@ -81,7 +108,8 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
 ## Frame structure
 
 1. Pass A: clear colour, depth (1.0), stencil (0) and a W target; draw the opaque pixels (final alpha 31) of every
-   drawable mesh that is not depth-equal, in model order, writing each pixel's view distance W.
+   drawable mesh that is not depth-equal, in model order (in a scene: instance by instance, in list order),
+   writing each pixel's view distance W.
 2. Copy the W target to a sampled texture.
 3. Pass B: depth-equal opaque meshes; then translucent pixels (final alpha 1-30) of meshes that can produce them,
    sorted back to front, alpha-blended; then the wireframe.
@@ -103,7 +131,16 @@ decal and failing in mid-air, ENVMAP facing/turned and with `COLOR` after `NORMA
 W = 4, highlight shading, the normals view and the wireframe; another test triggers an uncaptured GPU error and
 checks it is recorded, not panicking. `tests/overlay.rs` renders line overlays: drawn without a model, hidden
 behind a quad when depth-tested, drawn over it when not, moved by the per-draw matrix, several per frame; bad
-overlays give typed errors. A naga test validates `overlay.wgsl`. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
+overlays give typed errors. A naga test validates `overlay.wgsl`. `tests/scene.rs` renders scenes: 256
+instances of one upload with per-instance colours plus a far quad, the same pixels whatever the list order (one
+depth buffer); translucent quads from two instances blended back to front in either list order, and the
+polygon-ID rule across instances; byte-identical frames on one renderer and on a fresh one; the limits (instances,
+scene meshes, overlay draws, a material override of the wrong length, a non-finite transform) as typed errors;
+a track stand-in (the ground model and a sky box with the race preset: ground colour near, fogged far ground, the
+unfogged sky above the horizon and following the camera, the sunk plane under a high camera); and the race lights
+following the camera (a wall lit by light 2 from the front, dark from behind after `update`, still lit without
+it). `track.rs` unit tests check the ground geometry (extent −320..960, y 0x68 raw, texture coordinates), the
+drop, the sky transform and angle wrap. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
 without a GPU); with `TMDS_REQUIRE_GPU=1` a missing adapter fails them instead.
 
 ## Deviations from the hardware
@@ -121,7 +158,8 @@ items marked (hw) are the L3 checks against melonDS.
    interpolates with its own precision (and linear colour interpolation along spans is not confirmed).
 4. **Clipping**: the GPU clips against its near and far planes. `POLYGON_ATTR` bit 12 (far-plane intersecting) is
    stored but ignored: the DS removes polygons crossing the far plane unless the bit is set; here they are always
-   clipped and drawn. Bit 13 (1-dot polygons) is ignored: tiny polygons follow GPU coverage.
+   clipped and drawn. (The sky's materials lack the bit, §10.2; at ≈ 1150 units under the camera they stay inside
+   the race's 1400 far plane, so this shows only with a viewer camera far above the track.) Bit 13 (1-dot polygons) is ignored: tiny polygons follow GPU coverage.
 5. **Polygon/vertex RAM limits** (2048 polygons, 6144 vertices per frame) are not modelled; the DS drops what
    overflows.
 6. **Viewport and projection**: any size and aspect; the projection is a standard perspective from `Camera`, not the
@@ -166,7 +204,7 @@ items marked (hw) are the L3 checks against melonDS.
 
 ### Translucency and blending
 21. **Sort order**: translucent meshes are drawn back to front by the view depth of their bounding-box centre (taken
-    in vertex space and transformed once by the full model-view matrix). The
+    in vertex space and transformed once by the full model-view matrix), over all instances of a scene. The
     DS sorts translucent polygons by screen Y in automatic mode (the game's default) or keeps command order in
     manual mode; per-polygon order within a mesh is the mesh's own order here.
 22. **Blend equation**: `C = Cs·As/31 + Cd·(1 − As/31)` in the GPU's 8-bit blender; the DS blends 6-bit colours with

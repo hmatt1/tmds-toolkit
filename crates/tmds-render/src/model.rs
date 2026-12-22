@@ -414,4 +414,12 @@ pub mod limits {
     /// Most texels over all of a model's textures, = tmds-core's `MAX_DECODED_TEXELS` [ROM: 364 608,
     /// `cars/stadium/0/lod0`]: 16 MiB of RGBA8.
     pub const MAX_TOTAL_TEXELS: usize = 1 << 22;
+    /// Most instances in one scene ([`crate::Renderer::render_scene`]). A track has at most 127 pieces
+    /// (`docs/formats/tracks.md` §2.4), each with at most four pillar parts (§3.2), plus the sky, the ground and
+    /// four surroundings (§4): 641.
+    pub const MAX_INSTANCES: usize = 1 << 12;
+    /// Most meshes over all instances of a scene. Each takes one or two uniform slots of 256-512 bytes, so the
+    /// per-frame uniform buffer stays at most 32 MiB, inside WebGPU's default `maxBufferSize` (256 MiB). The
+    /// bound for a track is 641 instances × 17 meshes ([`MAX_MESHES`]'s ROM maximum) = 10 897.
+    pub const MAX_SCENE_MESHES: usize = 1 << 15;
 }

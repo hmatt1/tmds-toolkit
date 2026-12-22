@@ -27,7 +27,7 @@ use crate::overlay::{
     GpuOverlay, LINE_VERTEX_SIZE, LineOverlay, OverlayDraw, OverlayGpu, OverlayUniform,
     line_vertices, upload_vertices, validate_overlay,
 };
-use crate::scene::{Scene, ViewMode, Wireframe};
+use crate::scene::{ModelTransform, Scene, ViewMode, Wireframe};
 
 /// Colour target format: the DS's 6-bit values scaled to 0-255, not sRGB-encoded (shown as is).
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -258,6 +258,104 @@ impl GpuModel {
             .map(|m| (m.triangles.end - m.triangles.start) / 3)
             .sum()
     }
+}
+
+/// One uploaded model placed in a scene drawn by [`Renderer::render_scene`]. One [`GpuModel`] can be
+/// drawn by any number of instances (a track's repeated pieces upload their model once).
+#[derive(Clone, Copy)]
+pub struct DrawInstance<'a> {
+    /// The uploaded model.
+    pub model: &'a GpuModel,
+    /// Model → world: `v · Scale(scale) · [rotation | translation]`, normals by `rotation` (the visual's matrix
+    /// and scale, `nds-3d.md` §4.1 step 6), and the visual's `swapCulling`.
+    pub transform: ModelTransform,
+    /// Materials for this instance instead of the model's ([`GpuModel::materials`]), e.g. a start gate's lamps
+    /// on one of several pieces sharing a model. Same length as the model's; texture bindings are those of the
+    /// upload (an index out of range draws untextured, as for [`GpuModel::materials_mut`]).
+    pub materials: Option<&'a [Material]>,
+}
+
+impl<'a> DrawInstance<'a> {
+    /// An instance with the model's own materials.
+    #[must_use]
+    pub fn new(model: &'a GpuModel, transform: ModelTransform) -> Self {
+        Self {
+            model,
+            transform,
+            materials: None,
+        }
+    }
+}
+
+/// What a scene expands to, checked by [`Renderer::render_scene`] before any GPU work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneStats {
+    /// Instances.
+    pub instances: usize,
+    /// Meshes over all instances (each is one draw per pass it appears in).
+    pub meshes: usize,
+}
+
+/// Checks a scene's counts against [`limits::MAX_INSTANCES`] and [`limits::MAX_SCENE_MESHES`] (counting as
+/// it goes, so a huge list is refused early), every instance's material override length and that every
+/// transform is finite. No GPU work.
+///
+/// # Errors
+/// [`RenderError::TooLarge`] or [`RenderError::BadInstance`].
+pub fn validate_instances(instances: &[DrawInstance<'_>]) -> Result<SceneStats, RenderError> {
+    if instances.len() > limits::MAX_INSTANCES {
+        return Err(too_large(
+            "instances",
+            instances.len(),
+            limits::MAX_INSTANCES,
+        ));
+    }
+    let mut meshes = 0usize;
+    for (i, inst) in instances.iter().enumerate() {
+        if let Some(m) = inst.materials
+            && m.len() != inst.model.materials.len()
+        {
+            return Err(RenderError::BadInstance {
+                instance: i,
+                reason: "material override length differs from the model's",
+            });
+        }
+        let t = &inst.transform;
+        let finite = t
+            .rotation
+            .iter()
+            .flatten()
+            .chain(&t.translation)
+            .chain(&t.scale)
+            .all(|v| v.is_finite());
+        if !finite {
+            return Err(RenderError::BadInstance {
+                instance: i,
+                reason: "transform is not finite",
+            });
+        }
+        meshes = check_scene_meshes(meshes, inst.model.meshes.len())?;
+    }
+    Ok(SceneStats {
+        instances: instances.len(),
+        meshes,
+    })
+}
+
+/// `total + add` meshes, checked against [`limits::MAX_SCENE_MESHES`].
+fn check_scene_meshes(total: usize, add: usize) -> Result<usize, RenderError> {
+    let sum = total.saturating_add(add);
+    if sum > limits::MAX_SCENE_MESHES {
+        return Err(too_large("scene meshes", sum, limits::MAX_SCENE_MESHES));
+    }
+    Ok(sum)
+}
+
+/// An instance as the planner sees it (the single-model path makes one from the scene's transform).
+struct Inst<'a> {
+    model: &'a GpuModel,
+    transform: ModelTransform,
+    materials: &'a [Material],
 }
 
 /// The offscreen colour + depth target a frame is drawn into. The colour texture can be shown by
@@ -998,8 +1096,61 @@ impl Renderer {
         if overlays.len() > max {
             return Err(too_large("overlay draws", overlays.len(), max));
         }
+        let inst = [Inst {
+            model,
+            transform: scene.model,
+            materials: &model.materials,
+        }];
+        let base = transform_matrix(&scene.model);
+        self.render_scoped(target, &inst, scene, overlays, &base)
+    }
+
+    /// Draws a whole scene: every instance with its own transform and materials, in one frame with one depth
+    /// buffer, then the overlays (in world space: each line `p` at `p · draw.matrix · view · projection`).
+    /// [`Scene::model`] is not used. Opaque meshes are drawn in list order (instance by instance, mesh by mesh;
+    /// pass the instances in the game's draw order, e.g. [`crate::track`]'s), translucent ones of all instances
+    /// back to front.
+    ///
+    /// Everything is counted and checked before any GPU work ([`validate_instances`]), and the per-draw
+    /// uniforms against the device's buffer limit.
+    ///
+    /// # Errors
+    /// [`RenderError::TooLarge`] past [`limits::MAX_INSTANCES`], [`limits::MAX_SCENE_MESHES`] or
+    /// [`crate::overlay::limits::MAX_OVERLAY_DRAWS`]; [`RenderError::BadInstance`]; [`RenderError::BufferTooLarge`]
+    /// when the per-draw uniforms exceed the device's buffer limit.
+    pub fn render_scene(
+        &mut self,
+        target: &OffscreenTarget,
+        instances: &[DrawInstance<'_>],
+        scene: &Scene,
+        overlays: &[OverlayDraw<'_>],
+    ) -> Result<wgpu::SubmissionIndex, RenderError> {
+        let max = crate::overlay::limits::MAX_OVERLAY_DRAWS;
+        if overlays.len() > max {
+            return Err(too_large("overlay draws", overlays.len(), max));
+        }
+        validate_instances(instances)?;
+        let insts: Vec<Inst<'_>> = instances
+            .iter()
+            .map(|i| Inst {
+                model: i.model,
+                transform: i.transform,
+                materials: i.materials.unwrap_or(&i.model.materials),
+            })
+            .collect();
+        self.render_scoped(target, &insts, scene, overlays, &IDENTITY4)
+    }
+
+    fn render_scoped(
+        &mut self,
+        target: &OffscreenTarget,
+        instances: &[Inst<'_>],
+        scene: &Scene,
+        overlays: &[OverlayDraw<'_>],
+        overlay_base: &Mat4,
+    ) -> Result<wgpu::SubmissionIndex, RenderError> {
         let scopes = ErrorScopes::push(&self.device);
-        let out = self.render_unscoped(target, model, scene, overlays);
+        let out = self.render_unscoped(target, instances, scene, overlays, overlay_base);
         scopes.pop(&mut self.pending);
         out
     }
@@ -1007,27 +1158,28 @@ impl Renderer {
     fn render_unscoped(
         &mut self,
         target: &OffscreenTarget,
-        model: &GpuModel,
+        instances: &[Inst<'_>],
         scene: &Scene,
         overlays: &[OverlayDraw<'_>],
+        overlay_base: &Mat4,
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
         let aspect = target.width as f32 / target.height as f32;
         let cam = sanitize_camera(scene);
         let view = look_at(cam.eye, cam.target, cam.up);
         let proj = perspective(cam.fov_y, aspect, cam.near, cam.far);
         let view_rot = upper3(&view);
-        let base = model_matrix(scene);
-        let base_rot = scene.model.rotation;
+
+        // Uniform slots: one per drawn mesh (opaque pass and wireframe), one more for meshes that can be
+        // translucent. At most 2 · MAX_SCENE_MESHES (or 2 · MAX_MESHES on the single-model path), and the buffer
+        // is checked against the device's limit before it grows.
+        let plan = plan_draws(instances, scene, &view, &view_rot);
+        self.ensure_draw_capacity((plan.uniforms.len() as u64).max(1))?;
 
         self.queue.write_buffer(
             &self.frame_buffer,
             0,
             bytemuck::bytes_of(&frame_uniform(scene, &proj, &view_rot, cam.far)),
         );
-
-        // One uniform slot per mesh and pass (opaque, translucent).
-        let plan = plan_draws(model, scene, &base, &view, &base_rot, &view_rot);
-        self.ensure_draw_capacity((plan.uniforms.len() as u64).max(1))?;
         let mut bytes = vec![0u8; (self.draw_stride as usize) * plan.uniforms.len()];
         for (i, u) in plan.uniforms.iter().enumerate() {
             let off = i * self.draw_stride as usize;
@@ -1096,7 +1248,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.encode_draws(&mut pass, target, model, &plan.pass_a);
+            self.encode_draws(&mut pass, target, instances, &plan.pass_a);
         }
         encoder.copy_texture_to_texture(
             target.w.as_image_copy(),
@@ -1145,10 +1297,10 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.encode_draws(&mut pass, target, model, &plan.pass_b);
+            self.encode_draws(&mut pass, target, instances, &plan.pass_b);
         }
         if !overlays.is_empty() {
-            let base_view_proj = mul4(&mul4(&base, &view), &proj);
+            let base_view_proj = mul4(&mul4(overlay_base, &view), &proj);
             self.encode_overlays(&mut encoder, target, overlays, &base_view_proj);
         }
         Ok(self.queue.submit([encoder.finish()]))
@@ -1220,17 +1372,28 @@ impl Renderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         target: &OffscreenTarget,
-        model: &GpuModel,
+        instances: &[Inst<'_>],
         draws: &[DrawCall],
     ) {
         pass.set_bind_group(0, &target.frame_bind_group, &[]);
+        // State already set, so a scene of many draws doesn't repeat it (pointer identity only).
+        let mut last_pipeline: Option<(PipeKind, Cull)> = None;
+        let mut last_buffer: Option<*const wgpu::Buffer> = None;
+        let mut last_texture: Option<*const wgpu::BindGroup> = None;
+        let mut last_stencil: Option<u32> = None;
         for d in draws {
             let Some(pipeline) = self.pipelines.get(&(d.kind, d.cull)) else {
                 continue;
             };
+            let Some(model) = instances.get(d.instance).map(|i| i.model) else {
+                continue;
+            };
+            let Some(mesh) = model.meshes.get(d.mesh) else {
+                continue;
+            };
             let (buffer, range) = match d.kind {
-                PipeKind::Wire { .. } => (model.edges.as_ref(), &model.meshes[d.mesh].edges),
-                _ => (model.vertices.as_ref(), &model.meshes[d.mesh].triangles),
+                PipeKind::Wire { .. } => (model.edges.as_ref(), &mesh.edges),
+                _ => (model.vertices.as_ref(), &mesh.triangles),
             };
             let Some(buffer) = buffer else { continue };
             if range.is_empty() {
@@ -1240,12 +1403,24 @@ impl Renderer {
                 .texture
                 .and_then(|t| model.textures.get(t))
                 .map_or(&self.blank_texture, |t| &t.bind_group);
-            pass.set_pipeline(pipeline);
+            if last_pipeline != Some((d.kind, d.cull)) {
+                pass.set_pipeline(pipeline);
+                last_pipeline = Some((d.kind, d.cull));
+            }
             let offset = (d.uniform as u64 * self.draw_stride) as u32;
             pass.set_bind_group(1, &self.draw_bind_group, &[offset]);
-            pass.set_bind_group(2, texture, &[]);
-            pass.set_stencil_reference(d.stencil);
-            pass.set_vertex_buffer(0, buffer.slice(..));
+            if last_texture != Some(std::ptr::from_ref(texture)) {
+                pass.set_bind_group(2, texture, &[]);
+                last_texture = Some(std::ptr::from_ref(texture));
+            }
+            if last_stencil != Some(d.stencil) {
+                pass.set_stencil_reference(d.stencil);
+                last_stencil = Some(d.stencil);
+            }
+            if last_buffer != Some(std::ptr::from_ref(buffer)) {
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                last_buffer = Some(std::ptr::from_ref(buffer));
+            }
             pass.draw(range.clone(), 0..1);
         }
     }
@@ -1609,12 +1784,12 @@ fn sanitize_camera(scene: &Scene) -> SaneCamera {
 }
 
 /// `Scale(scale) · [rotation | translation]` (§4.1 step 6).
-fn model_matrix(scene: &Scene) -> Mat4 {
-    let mut rt = extend3(&scene.model.rotation);
-    rt[3][0] = scene.model.translation[0];
-    rt[3][1] = scene.model.translation[1];
-    rt[3][2] = scene.model.translation[2];
-    mul4(&scale4(scene.model.scale), &rt)
+fn transform_matrix(t: &ModelTransform) -> Mat4 {
+    let mut rt = extend3(&t.rotation);
+    rt[3][0] = t.translation[0];
+    rt[3][1] = t.translation[1];
+    rt[3][2] = t.translation[2];
+    mul4(&scale4(t.scale), &rt)
 }
 
 fn rgb4(c: crate::model::Rgb5) -> [f32; 4] {
@@ -1675,6 +1850,7 @@ fn frame_uniform(scene: &Scene, proj: &Mat4, view_rot: &Mat3, far: f32) -> Frame
 }
 
 struct DrawCall {
+    instance: usize,
     mesh: usize,
     kind: PipeKind,
     cull: Cull,
@@ -1702,15 +1878,7 @@ fn cull_of(m: &Material, swap: bool) -> Option<Cull> {
     }
 }
 
-fn plan_draws(
-    model: &GpuModel,
-    scene: &Scene,
-    base: &Mat4,
-    view: &Mat4,
-    base_rot: &Mat3,
-    view_rot: &Mat3,
-) -> DrawPlan {
-    let shaded = scene.view == ViewMode::Shaded;
+fn plan_draws(instances: &[Inst<'_>], scene: &Scene, view: &Mat4, view_rot: &Mat3) -> DrawPlan {
     let mut plan = DrawPlan {
         uniforms: Vec::new(),
         pass_a: Vec::new(),
@@ -1718,10 +1886,42 @@ fn plan_draws(
     };
     let mut translucent: Vec<(f32, DrawCall)> = Vec::new();
     let mut wires: Vec<DrawCall> = Vec::new();
-    let base_view = mul4(base, view);
-    let base_view_rot = mul3(base_rot, view_rot);
+    for (instance, inst) in instances.iter().enumerate() {
+        plan_instance(
+            instance,
+            inst,
+            scene,
+            view,
+            view_rot,
+            &mut plan,
+            &mut translucent,
+            &mut wires,
+        );
+    }
+    // Back to front: most negative view z (farthest) first. Stable for equal depths.
+    translucent.sort_by(|a, b| a.0.total_cmp(&b.0));
+    plan.pass_b.extend(translucent.into_iter().map(|(_, d)| d));
+    plan.pass_b.extend(wires);
+    plan
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_instance(
+    instance: usize,
+    inst: &Inst<'_>,
+    scene: &Scene,
+    view: &Mat4,
+    view_rot: &Mat3,
+    plan: &mut DrawPlan,
+    translucent: &mut Vec<(f32, DrawCall)>,
+    wires: &mut Vec<DrawCall>,
+) {
+    let shaded = scene.view == ViewMode::Shaded;
+    let model = inst.model;
+    let base_view = mul4(&transform_matrix(&inst.transform), view);
+    let base_view_rot = mul3(&inst.transform.rotation, view_rot);
     for (index, mesh) in model.meshes.iter().enumerate() {
-        let Some(mat) = model.materials.get(mesh.material) else {
+        let Some(mat) = inst.materials.get(mesh.material) else {
             continue;
         };
         let tex = mat
@@ -1800,17 +2000,23 @@ fn plan_draws(
             ],
             p2: [default_st[0], default_st[1], DEPTH_EQUAL_TOLERANCE, 0.0],
         };
+        let texture = tex.map(|(t, _)| t.texture);
+        let cull = cull_of(mat, inst.transform.swap_culling);
+        // NitroSystem never draws alpha 0; shadow polygons are not drawn; both faces hidden.
+        let drawn = cull.filter(|_| {
+            mat.alpha != 0
+                && mat.polygon_mode != PolygonMode::Shadow
+                && scene.wireframe != Wireframe::Only
+        });
+        let wired = scene.wireframe != Wireframe::Off;
+        if drawn.is_none() && !wired {
+            continue;
+        }
         let opaque_slot = plan.uniforms.len();
         plan.uniforms.push(uniform);
-        let translucent_slot = plan.uniforms.len();
-        let mut tu = uniform;
-        tu.p0[1] |= FLAG_TRANSLUCENT_PASS;
-        plan.uniforms.push(tu);
-
-        let texture = tex.map(|(t, _)| t.texture);
-        let cull = cull_of(mat, scene.model.swap_culling);
-        if scene.wireframe != Wireframe::Off {
+        if wired {
             wires.push(DrawCall {
+                instance,
                 mesh: index,
                 kind: PipeKind::Wire {
                     depth_test: scene.wireframe == Wireframe::Overlay,
@@ -1821,15 +2027,9 @@ fn plan_draws(
                 stencil: 0,
             });
         }
-        // NitroSystem never draws alpha 0; shadow polygons are not drawn; both faces hidden.
-        let Some(cull) = cull else { continue };
-        if mat.alpha == 0
-            || mat.polygon_mode == PolygonMode::Shadow
-            || scene.wireframe == Wireframe::Only
-        {
-            continue;
-        }
+        let Some(cull) = drawn else { continue };
         let opaque = DrawCall {
+            instance,
             mesh: index,
             kind: PipeKind::Opaque {
                 depth_equal: mat.depth_equal,
@@ -1849,10 +2049,15 @@ fn plan_draws(
                 g.has_partial_alpha && mat.polygon_mode != PolygonMode::Decal
             });
         if shaded && can_be_translucent {
+            let translucent_slot = plan.uniforms.len();
+            let mut tu = uniform;
+            tu.p0[1] |= FLAG_TRANSLUCENT_PASS;
+            plan.uniforms.push(tu);
             let c = crate::math::transform_point(mesh.center, &mv);
             translucent.push((
                 c[2],
                 DrawCall {
+                    instance,
                     mesh: index,
                     kind: PipeKind::Translucent {
                         depth_equal: mat.depth_equal,
@@ -1866,11 +2071,6 @@ fn plan_draws(
             ));
         }
     }
-    // Back to front: most negative view z (farthest) first. Stable for equal depths.
-    translucent.sort_by(|a, b| a.0.total_cmp(&b.0));
-    plan.pass_b.extend(translucent.into_iter().map(|(_, d)| d));
-    plan.pass_b.extend(wires);
-    plan
 }
 
 /// `BB` (§4.2): identity rotation, the matrix's translation, a scale equal to the lengths of its
@@ -2119,6 +2319,41 @@ mod tests {
             buffer_bytes("e", 1 << 30, 96, max),
             Err(RenderError::BufferTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn scene_limits_fit_webgpu_default_buffers() {
+        // At most two uniform slots per mesh; the largest stride for the shader's DrawUniform (304 bytes) under
+        // any alignment up to 256 is 512 bytes. The buffer grows to the next power of two of the slots.
+        let slots = (2 * limits::MAX_SCENE_MESHES).next_power_of_two();
+        let stride = align_up(draw_uniform_size(), 256);
+        assert_eq!(stride, 512);
+        let max = wgpu::Limits::default().max_buffer_size;
+        assert!(buffer_bytes("draw uniforms", slots, stride, max).is_ok());
+        // And the dynamic offsets fit u32.
+        assert!((slots as u64) * stride <= u64::from(u32::MAX));
+        // A track's worst case fits with room (limits docs: 641 instances, 10 897 meshes).
+        const { assert!(641 * 6 <= limits::MAX_INSTANCES) };
+        const { assert!(641 * 17 * 3 <= limits::MAX_SCENE_MESHES) };
+    }
+
+    #[test]
+    fn scene_mesh_count_is_checked_as_it_grows() {
+        let mut total = 0;
+        for _ in 0..8 {
+            total = check_scene_meshes(total, limits::MAX_SCENE_MESHES / 8).expect("at the limit");
+        }
+        assert_eq!(total, limits::MAX_SCENE_MESHES);
+        assert!(matches!(
+            check_scene_meshes(total, 1),
+            Err(RenderError::TooLarge {
+                what: "scene meshes",
+                count,
+                ..
+            }) if count == limits::MAX_SCENE_MESHES + 1
+        ));
+        // Saturating: no overflow on hostile counts.
+        assert!(check_scene_meshes(usize::MAX, usize::MAX).is_err());
     }
 
     #[test]

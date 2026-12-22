@@ -90,6 +90,17 @@ pub fn rot_y3(angle: f32) -> Mat3 {
     [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]]
 }
 
+/// Rotation about Y from a sine and cosine in fx32 (1.0 = 4096), as `MTX_RotY43(m, sin, cos)` builds it
+/// (row 0 = (c, 0, −s), row 2 = (s, 0, c)). The game takes both from the NitroSDK sine table
+/// (`docs/formats/tracks.md` §3.2), so a quarter turn is (4096, 6), not (4096, 0); the caller passes the
+/// table's pair.
+#[must_use]
+pub fn rot_y_fx(sin: i32, cos: i32) -> Mat3 {
+    let s = sin as f32 / 4096.0;
+    let c = cos as f32 / 4096.0;
+    [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]]
+}
+
 /// Dot product.
 #[must_use]
 pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {

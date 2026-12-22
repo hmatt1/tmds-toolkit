@@ -7,6 +7,9 @@
 //!   test, fog, toon/highlight; wireframe and debug views.
 //! - Overlays: [`LineOverlay`] line segments (grid cells, trigger boxes, collision edges coloured by
 //!   [`surface_color`]) drawn after the model, depth-tested or on top ([`Renderer::render_with_overlays`]).
+//! - Scenes: many uploaded models in one frame with one depth buffer ([`Renderer::render_scene`],
+//!   [`DrawInstance`]), each with its own transform and materials; [`track`] has what a whole track adds
+//!   (draw orders, the sky's placement, the code-drawn ground plane).
 //! - Output: an [`OffscreenTarget`] (colour + depth) the app can show as a texture, or an
 //!   [`RgbaImage`] through [`render_to_rgba`] (headless).
 //!
@@ -22,10 +25,11 @@ pub mod model;
 pub mod overlay;
 pub mod presets;
 pub mod scene;
+pub mod track;
 
 pub use gpu::{
-    COLOR_FORMAT, DEPTH_EQUAL_TOLERANCE, GpuModel, MAX_TARGET_SIDE, ModelStats, OffscreenTarget,
-    Renderer, RgbaImage, png_rgba, validate_model,
+    COLOR_FORMAT, DEPTH_EQUAL_TOLERANCE, DrawInstance, GpuModel, MAX_TARGET_SIDE, ModelStats,
+    OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba, validate_instances, validate_model,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use headless::render_to_rgba_blocking;
@@ -110,6 +114,14 @@ pub enum RenderError {
         count: usize,
         /// The limit.
         max: usize,
+    },
+    /// A scene instance that cannot be drawn ([`Renderer::render_scene`]).
+    #[error("scene instance {instance}: {reason}")]
+    BadInstance {
+        /// Instance index.
+        instance: usize,
+        /// What is wrong.
+        reason: &'static str,
     },
     /// An overlay line that cannot be drawn.
     #[error("overlay line {line}: {reason}")]

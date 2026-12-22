@@ -57,6 +57,7 @@ bytes); **medium** = inferred.
 ## 2–3. Lua bytecode (`.dcsc`, `.luac`)
 
 - Spec: [lua-chunk.md](lua-chunk.md) (chunk format, opcode census, evaluation semantics, iteration order).
+- Built-in tracks: [tracks.md](tracks.md) (the `Track` table, placement, scene, start and checkpoints, census).
 - Lua **5.0.2**. Header (checked): `1b 4c 75 61 50 01 04 04 04 06 08 09 09 04` = version 0x50, little-endian,
   int/size_t/Instruction 4, field widths OP 6 / A 8 / B 9 / C 9, **sizeof(lua_Number) = 4**. Numbers are s32
   fx32 (`src/vendor/lua/tm_prefix.h:9`).
