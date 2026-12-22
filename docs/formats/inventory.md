@@ -21,9 +21,9 @@ bytes); **medium** = inferred.
 | 6 | **Save image** `.sav` | card EEPROM, 64 KiB | 1 | yes | `src/io/save_tables_load.cpp`, `saved_tracks.cpp` (both) | high, markers checked |
 | 7 | **Collision mesh** `.hzc` | `Graphics/Tracks/<env>/` | 771 | yes | `CollisionMesh::load`, `src/collision/collision_mesh.cpp:313` (none) | high, header checked |
 | 8 | Strings `.str` + `tokens.dat` | `strings/main/...` | 36 + 2 | yes | `src/menus/text_table.cpp:53-210` (none) | high, checked |
-| 9 | PVS XML `.pvs` | `graphics/<name>.pvs` | ? | XML | `PvsData::load`, `src/resources/pvs_data.cpp:132` | high |
+| 9 | PVS XML `.pvs` | `graphics/<name>.pvs` | 0 (none in the ROM) | XML | `PvsData::load`, `src/resources/pvs_data.cpp:132` | high |
 | 10 | Nitro 3D `.nsbmd` (+`.nsbta/.nsbma/.nsbca`) | `Graphics/...` | 1747 | standard | `src/resources/model_resource.cpp:229`, `animation.cpp:73` | high |
-| 11 | Nitro 2D NCGR/NCLR/NCER/NANR/NSC | `Graphics/2dMaps`, `2dSprites` | 468 | standard | `src/resources/map_*.cpp`, `sprite_*.cpp` | high |
+| 11 | Nitro 2D NCGR/NCLR/NCER/NANR, and `.nsc` (`NCSC`) | `Graphics/2dMaps`, `2dSprites` | 468 | standard, except `.nsc` | `src/resources/map_*.cpp`, `sprite_*.cpp` | high |
 | 12 | Sound `.sdat` | `audio/sound_data.sdat`, `sound_dataNetwork.sdat` | 2 | standard | `src/sound/sound_system.cpp:261` | high |
 | 13 | Download Play child | `download.srl`, `downloadus.srl`, `.char`, `.plt` | 4 | standard (MB) | `src/network/wireless_layer.cpp:2717,2877` | high |
 | 14 | Wireless messages | WM ports 4/14/15 | — | yes | `src/network/*`, `src/overlay3/send_track_*.cpp` | high |
@@ -256,7 +256,8 @@ if nMats: s16 triSurface[nTris]; per material: u16 len + name, u16 len + "float(
 - Files: `strings/main/{common,frontend,backend}/{gb,us,fr,it,de,es}.str`.
 - The region comes from `raw:sku.bin`, and the language from the console or profile (`text_table.cpp:126,338`).
   The supported ROM has **no `sku.bin`**, so the region keeps its default, 1 (strings.md §5).
-- `strings/download/tokens.dat`: no reader in the main program, probably the Download Play child's (medium).
+- `strings/download/`: no reader in the main program. It belongs to the Download Play programs: they name
+  `strings/Download` and carry their own copy (three `us.str` files differ in `download.srl`).
 
 ## 9–13. Standard Nitro formats
 
@@ -268,12 +269,20 @@ No game header around any of them. Whole files go to the NitroSystem unpackers.
     (`model_resource.cpp:447`).
   - `_low` variants, plus `.nsbta`/`.nsbma`/`.nsbca` animations, when present.
   - Model path of a track piece: `Tracks/<env>/<name>`.
-- `.nsc`: the game walks the blocks itself (`map_screen.cpp:64`): `SCRN` 16-bit, or `ESCR` 32-bit when there are
-  more than 0x400 tiles.
-- `.sdat`: `sound_dataNetwork.sdat` has no path string in `src/`; probably loaded through
-  `loadArchiveFromMemory` (`sound_system.cpp:293`) (medium).
-- Existing tools should cover these (model viewers/converters for NSBMD, Nitro 2D editors, SDAT extractors). No
-  custom work is needed beyond the VFS.
+- 2D graphics: spec [graphics-2d.md](graphics-2d.md) (formats, which files belong together, fonts, timing, census).
+- `.nsc`: the file type is `NCSC`, not the usual `NSCR`, and the game walks the blocks itself (`map_screen.cpp:62`):
+  `SCRN` 16-bit, or `ESCR` 32-bit when there are more than 0x400 tiles (never in the ROM).
+- `.NANR`: all 45 are empty defaults and the game never plays one (graphics-2d.md 2.7).
+- `.pvs`: the reader exists, but the ROM has no such file, neither in the VFS nor in NitroFS.
+- Sound: spec [sound.md](sound.md) (contents, what can be played exactly, layout, census).
+- `.sdat`: `sound_dataNetwork.sdat` has no path string in `src/`, and `loadArchiveFromMemory`
+  (`sound_system.cpp:293`) has no caller: the main program never loads it. `download.srl` and `downloadus.srl` each
+  contain a byte-identical copy.
+- `download.srl` and `downloadus.srl` have an empty NitroFS, but their compressed ARM9 program contains an archive with
+  that sound set and a packed file system (195 and 201 files: 2D graphics, `.luac`, strings).
+- Existing tools should cover most of these (model viewers/converters for NSBMD, Nitro 2D editors, SDAT extractors).
+  Exceptions: `.nsc` (above), and the palettes of `Editor` and `hud` screens and of all sprites, which only the code
+  assigns (graphics-2d.md 3).
 
 ## Blocks (track pieces): defined by data, not a format of their own
 

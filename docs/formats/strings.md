@@ -20,8 +20,8 @@ values are little-endian.
 
 **(ROM)** The VFS has `strings/main/tokens.dat` and 18 `.str` files under it, and a second set under
 `strings/download/` (1 + 18 files). The main program only ever builds paths under `strings/Main` (`stringsFolder`
-has one entry); no reader of `strings/download` was found (it presumably belongs to the Download Play child, not
-checked). Both sets have the same layout and pass the same checks (§6).
+has one entry); `strings/download` belongs to the Download Play programs, which name
+`strings/Download` and carry their own copy ([inventory.md](inventory.md) §8). Both sets have the same layout and pass the same checks (§6).
 
 ## 2. `tokens.dat`
 
@@ -182,6 +182,7 @@ entry's position in walk order (`cells[ch] = n++`, `:73`).
 
 ## 9. Open questions
 
-1. **`strings/download`.** Which program reads it, and whether its region/language logic is the same.
+1. **`strings/download`.** Read by the Download Play programs (§1); whether their region/language logic is the same is
+   not checked.
 2. **Duplicate names** (§8): whether the unreachable second copies are ever addressed by number. Not needed by the
    viewer.
