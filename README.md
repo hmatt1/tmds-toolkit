@@ -20,7 +20,8 @@ Everything in the game is stored in one file, the **ROM** (see [Words you might 
 toolkit reads that file and shows what is inside, the same way the game itself reads it:
 
 - the **tracks**: every built-in track in 3D, with its checkpoints, laps and medal times;
-- the **3D models**: cars, track blocks, skies, scenery;
+- the **cars**: all three, with every skin, their prices and how fast they really are;
+- the **3D models**: track blocks, skies, scenery and everything else;
 - the **track blocks**, with the invisible parts you never see while playing: the shapes you crash into and the
   lines that count as checkpoints;
 - the **game's scripts**: settings, prices, unlocks and the layout of every track;
@@ -37,6 +38,7 @@ It is a read-only viewer: it never changes your game file.
 3. Explore:
    - **Tracks** opens first. Pick a track on the left, then turn it, fly around it, or see it from the start line. You
      can switch between sunrise, day and sunset.
+   - **Cars** shows the three cars with all their skins, and compares them.
    - **Files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
      as readable tables.
    - **Blocks** shows every track block of the three environments (Stadium, Desert, Rally), sorted the way the
@@ -50,6 +52,7 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 | View | What it shows |
 |---|---|
 | **Tracks** | All 123 built-in tracks: 90 races, 15 platform tracks, 15 puzzles and the 3 starter tracks of the editor, with start, checkpoints, finish, laps and medal goals |
+| **Cars** | The Stadium, Desert and Rally cars with all 16 skins each: as you drive them, as others see them, in the shop and on the skin screen, with prices, top speed, acceleration, braking and grip |
 | **Files** | Every file inside the game, with its size, its type and a hex view (the raw bytes) |
 | **Model viewer** | Any 3D model, drawn the way the DS draws it: the cars, track blocks, skies and scenery |
 | **Script viewer** | The game's scripts as readable tables (car settings, shop prices, track layouts) |
@@ -65,18 +68,17 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 <td align="center">A <b>Desert</b> track. The yellow frames are its checkpoints.</td>
 </tr>
 <tr>
-<td><img src="docs/images/model-viewer.png" alt="The model viewer showing a Rally car, with its details on the right"></td>
+<td><img src="docs/images/cars.png" alt="The Desert car in one of its skins, with small pictures of all skins on the left and a comparison of the three cars on the right"></td>
 <td><img src="docs/images/block-finish.png" alt="The Stadium finish block, with its footprint box and the pink finish line"></td>
 </tr>
 <tr>
-<td align="center">One of the <b>cars</b> in the model viewer.</td>
+<td align="center">The Desert <b>car</b>, with its skins on the left and how it compares on the right.</td>
 <td align="center">The Stadium <b>finish</b> block. The blue box is the space it takes up on the editor's grid, and the pink frame is the invisible finish line.</td>
 </tr>
 </table>
 
 **Coming next** (see the [roadmap](ROADMAP.md)):
 
-- **Cars and skins:** each car with all 16 paint jobs.
 - **Ghosts:** replay the recorded medal runs on their tracks.
 - **2D graphics, all texts, sounds.**
 - **Your own tracks:** open the tracks you built from a save file.
@@ -114,7 +116,7 @@ game's own code is the rulebook, and every part of the toolkit is checked agains
 1. **Nothing left over:** every file of each kind in the game is read completely, so every byte is accounted for.
 2. **Same answers as the game:** the game's own code is compiled on a PC and run on the same files, and its results
    must match the toolkit's exactly. Today that covers all 163 scripts, how every model finds its textures, the
-   shape of every track block, where every block goes on all 123 tracks, all 771 collision shapes (762 of them in full; the other 9 have material settings
+   shape of every track block, where every block goes on all 123 tracks, how the cars are put together, all 771 collision shapes (762 of them in full; the other 9 have material settings
    the game's own reader can't handle, so only their geometry is compared), and every text lookup in all six
    languages.
 3. **Same picture** *(in progress)*: what is drawn is compared with the game running in an emulator.
