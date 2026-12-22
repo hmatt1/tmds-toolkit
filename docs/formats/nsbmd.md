@@ -602,10 +602,12 @@ this rule. 41 materials have no texture binding (untextured; `texImageParam` for
   (`trackPieceSetDetailLevel`, `:651-678`). Low models of the farthest pieces may be drawn with alpha 30
   (`trackPieceSetLowModelTranslucent`, `:684-693`). Nothing else distinguishes a `_low` file: it is an ordinary
   model.
-- **Paint material.** A material named `matt` (case-insensitive) on a visual with a shader gets a palette slot sized
-  from the model's `"custom_pl"` palette (`Model::getCustomPaletteSize`, `:532-543`) and its `texPlttBase` replaced
-  at draw (`PaletteMaterial::applyMaterial`, `src/graphics/palette_material.cpp:59`); the code that would fill that
-  palette (`Model::fillPaletteVariant`, `:547`) is an empty stub returning FALSE. See §17.
+- **Paint material.** For a material named `matt` (case-insensitive) on a visual with a shader, the game asks for the size
+  of the model's `"custom_pl"` palette (`Model::getCustomPaletteSize`, `:531-542`) and makes a palette slot **only if it is
+  not 0** (`Visual3dContext::loadModelSlot`, `src/graphics/visual3d_context.cpp:586-593`); the slot would then replace
+  `texPlttBase` at draw (`PaletteMaterial::applyMaterial`, `src/graphics/palette_material.cpp:59`). **(ROM)** No model has a
+  `custom_pl` palette, so no slot is made and `matt` is drawn with its texture's own palette. (The code that would fill a
+  slot, `Model::fillPaletteVariant`, `:546`, is an empty stub.)
 
 Texture resolution observed **(ROM)** (5651 texture→material entries), each model bound after the models the
 screen that shows it has loaded before it (`tmds_core::nsbmd::bind::game_load_context`: the environment's batch for
@@ -682,7 +684,6 @@ zero padding (after the SBC to a multiple of 4: 1999 bytes; after the binding in
    textures only `lod0` has (`envmap`, `glass`, `CarDetails_s`) resolve to no texture where the game shows them
    (§13). Confirm in melonDS that they render untextured (or with a texture left in the table by an earlier
    screen); the viewer should show them untextured.
-2. The car `matt` paint palette: the slot is allocated but `fillPaletteVariant` never fills it, so what colours do
-   painted car materials show in the game (whatever is in palette VRAM)? Compare in melonDS before choosing a
-   viewer default (recommended: use the texture's own palette).
+2. The car `matt` paint palette: settled (§13). A palette slot is made only for a model with a `custom_pl` palette, and no
+   ROM model has one, so the texture's own palette is what the game shows.
 3. Texel decoding details marked (hw) (A3I5 alpha expansion, 4x4 interpolation rounding) need an L3 check.

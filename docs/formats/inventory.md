@@ -295,6 +295,7 @@ No game header around any of them. Whole files go to the NitroSystem unpackers.
 
 ## Skins: an index, not a format
 
+- Spec: [cars.md](cars.md) (supersedes this section; skins differ only in the body texture).
 - A skin is an index (0–15) per environment that picks a prebuilt model set
   `Graphics/Cars/<Stadium|Desert|Rally>/<skin>/{lod1,lod3,lod<n>shop,...}.nsbmd`
   (`src/overlay2/ov002_player_car.cpp:997-1034`).
@@ -302,7 +303,7 @@ No game header around any of them. Whole files go to the NitroSystem unpackers.
   `Profile.carSkins[env]`.
 - No skin editor. Over wireless only the index travels, except in Download Play, which sends the car models
   (§14).
-- Open: whether variants differ only in texture or also in geometry (diff two `lod1.nsbmd`).
+- Variants differ only in the body texture; the geometry is identical ([cars.md](cars.md) §7).
 
 ## 14. Wireless messages (for completeness)
 

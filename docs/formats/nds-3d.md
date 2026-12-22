@@ -215,8 +215,11 @@ alpha 0) is never drawn, whatever the polygon alpha (`((0+1)(Av+1) − 1)/32 = 0
 texel or polygon alpha of 1-30 makes the pixel translucent. In decal mode the combined alpha is the polygon alpha `Av` whatever the texel's: a transparent texel
 shows the vertex colour (§7.4), and only the polygon alpha makes the pixel translucent or invisible. Untextured
 pixels have the polygon alpha. Translucent polygons are drawn after opaque ones and alpha-blended (the game enables
-blending, §10.1); in automatic sort mode (the game's default) translucent polygons are sorted by screen Y, in manual
-mode kept in command order (`G3_SwapBuffers`, `graphics_manager.cpp:1059`). A translucent pixel is not drawn over a
+blending, §10.1), either sorted by screen Y (automatic sort mode) or in command order (manual sort mode). **The game always
+uses manual mode:** `drawFrame` passes `manualSort` to `G3_SwapBuffers` every frame (`graphics_manager.cpp:1048`); the
+constructor clears it, but `setManualSort(1)` is called at start-up (`src/core/application.cpp:138`) and on entering a race
+(`src/core/in_game_mode.cpp:171`), and nothing clears it again. So translucent polygons blend in the order the game draws its
+models ([cars.md](cars.md) §2.7 for races). A translucent pixel is not drawn over a
 translucent pixel with the same polygon ID. Without bit 11, translucent pixels do not update depth.
 
 The game renders with W-buffering (`GX_BUFFERMODE_W`, `graphics_manager.cpp:471, 1059`) and clears depth to 0x7FFF
@@ -331,7 +334,7 @@ Set once in `GraphicsManager::initialize` (`graphics_manager.cpp:399-471`) after
 |---|---|
 | Shading mode | toon (no effect, §8) |
 | Anti-aliasing / edge marking / alpha test / alpha blend | on / off / off / on |
-| Buffering, sorting | W-buffer, automatic translucent sort (manual when the screen asks, `:1059`) |
+| Buffering, sorting | W-buffer, **manual** translucent sort: command order (passed every frame, `:1048`; §6) |
 | Shininess table | §5 |
 | Fog | §9 |
 | Lights at start | 0: direction (−1,−1,−1)/√3 (fx −0x93D each), colour 31 (white); 1: (1,1,1)/√3, colour 12; 2: (0,−1,0), colour 3; 3: (0, 0x0FFF/0x1000, 0), colour 3 (`:446-469`) |
@@ -408,6 +411,9 @@ and both are set every frame there; lights 2 and 3 are irrelevant to them.
   0x7FFF white for `rlight`/`hlight`, 0x03EF amber, 0x03E0 green). Because the colour is written into both halves of
   both colour words (`lamp_material.cpp:91`, `:104-105`), the `DIF_AMB` vertex-colour bit (15) and the `SPE_EMI` shininess-table bit
   (15) are **cleared**. Their shapes are drawn only while the lamp byte is non-zero (`:108-112`).
+  The lamp colour reaches the picture only through lighting, i.e. on shapes with normals. A shape with its own `COLOR` and no
+  normals keeps that colour (§5): **(ROM)** the only one is the Stadium car's `blight`, whose colour is white, so its brake
+  light shows its texture's colours and the red has no effect.
   Who has a shader, and the lamp bytes:
   - **Car viewer, skin shop, block shop**: none of these screens attaches a `VisualShader` to its visual, so lamp and
     `matt` materials render as ordinary materials with their file attributes after §10.2.
@@ -419,7 +425,7 @@ and both are set every frame there; lights 2 and 3 are irrelevant to them.
   - **Start gates** (`trackSceneSetStartModel`, `src/overlay2/ov002_track_scene.cpp:517-532`): a shader with lamps
     (13, 0, 0) unless replaying (`:527-529`); the countdown then lights exactly one lamp at 13: red, red, amber, green
     (`src/race/race_state.cpp:439-478`).
-- **Paint material** `matt`: [nsbmd.md](nsbmd.md) §13, §17 (only with a `VisualShader`, as the lamps).
+- **Paint material** `matt`: no effect in the ROM, drawn as an ordinary material ([nsbmd.md](nsbmd.md) §13).
 - **Shadow volume** (`drawShadowVolume`, `visual3d_context.cpp:994-1010`): for visuals flagged as shadow volumes, the
   first material's first shape is drawn twice in shadow mode with alpha 14: back faces with ID 0, then both faces with
   ID 2.
