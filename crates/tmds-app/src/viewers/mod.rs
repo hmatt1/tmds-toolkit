@@ -1,0 +1,133 @@
+//! The viewer registry: which views a selected file gets, chosen by file type.
+//!
+//! Each [`Registration`] says which files it handles (`matches`, by path and/or leading bytes) and builds one
+//! or more tabs for them (`open`). The app shows every matching registration's tabs first and then, for
+//! **every** file, the hex view as the last tab. To add a format: write a module with a `matches` and an
+//! `open` function and add a line to [`REGISTRY`]. A viewer that needs other files of the source (e.g. a model's
+//! texture batch) or the GPU uses [`Open::WithContext`].
+
+pub mod lua;
+
+use std::rc::Rc;
+
+use eframe::egui;
+use eframe::egui_wgpu;
+
+use crate::data_source::DataSource;
+
+/// One tab of the centre panel for the selected file.
+pub trait Viewer {
+    /// The tab's label.
+    fn title(&self) -> &str;
+    /// Draw the tab. `bytes` are the selected file's bytes.
+    fn ui(&mut self, ui: &mut egui::Ui, bytes: &[u8]);
+}
+
+/// The tabs a registration builds for one file.
+pub type Tabs = Vec<Box<dyn Viewer>>;
+
+/// What a context-aware viewer gets when it opens.
+pub struct OpenContext<'a> {
+    /// The source's entry path.
+    pub path: &'a str,
+    pub bytes: &'a [u8],
+    /// The source the file comes from (to read related files).
+    pub source: Option<Rc<dyn DataSource>>,
+    /// The app's wgpu state (device, queue, egui renderer), if it runs on wgpu.
+    pub render_state: Option<egui_wgpu::RenderState>,
+}
+
+/// How a registration builds its tabs.
+pub enum Open {
+    /// From the file alone.
+    Simple(fn(path: &str, bytes: &[u8]) -> Tabs),
+    /// With the source and the GPU state.
+    WithContext(fn(cx: &OpenContext<'_>) -> Tabs),
+}
+
+/// A file type and how to view it.
+pub struct Registration {
+    /// What the registration views (logged when it is chosen).
+    pub name: &'static str,
+    /// Whether this registration handles the file (`path` is the source's entry path).
+    pub matches: fn(path: &str, bytes: &[u8]) -> bool,
+    /// The tabs for the file. Building them must not panic on bad input; errors are shown in a tab.
+    pub open: Open,
+}
+
+/// Every registered file type, in priority order.
+pub const REGISTRY: &[Registration] = &[
+    Registration {
+        name: "Lua chunk (.luac, .dcsc)",
+        matches: lua::matches,
+        open: Open::Simple(lua::open),
+    },
+    Registration {
+        name: "NitroSystem model (.nsbmd)",
+        matches: crate::model_view::matches,
+        open: Open::WithContext(crate::model_view::open),
+    },
+];
+
+/// The format-specific tabs for a file (without the hex tab, which the app always adds).
+pub fn viewers_for(cx: &OpenContext<'_>) -> Tabs {
+    REGISTRY
+        .iter()
+        .filter(|r| (r.matches)(cx.path, cx.bytes))
+        .flat_map(|r| {
+            log::debug!("{}: {} viewer", cx.path, r.name);
+            match r.open {
+                Open::Simple(open) => open(cx.path, cx.bytes),
+                Open::WithContext(open) => open(cx),
+            }
+        })
+        .collect()
+}
+
+/// Lower-case extension of a `/`-separated path (`""` when none).
+pub fn extension(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext.to_ascii_lowercase(),
+        _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cx<'a>(path: &'a str, bytes: &'a [u8]) -> OpenContext<'a> {
+        OpenContext {
+            path,
+            bytes,
+            source: None,
+            render_state: None,
+        }
+    }
+
+    #[test]
+    fn extensions() {
+        assert_eq!(extension("vfs/Scripts/config/UI.LUAC"), "luac");
+        assert_eq!(extension("a/b.c/d"), "");
+        assert_eq!(extension(".hidden"), "");
+        assert_eq!(extension("x.dcsc"), "dcsc");
+    }
+
+    #[test]
+    fn registry_picks_lua_by_extension_or_signature() {
+        assert!(viewers_for(&cx("rom/arm9.bin", &[0; 16])).is_empty());
+        // A broken .luac still gets its tabs (showing the error).
+        assert!(!viewers_for(&cx("vfs/Scripts/x.luac", b"junk")).is_empty());
+        // A dropped file with another name is recognised by the Lua signature.
+        assert!(!viewers_for(&cx("dropped.bin", b"\x1bLua\x50")).is_empty());
+    }
+
+    #[test]
+    fn registry_picks_models_and_survives_junk() {
+        // A broken model still gets its tab (showing the error), without a GPU.
+        let tabs = viewers_for(&cx("vfs/graphics/x.nsbmd", b"junk"));
+        assert_eq!(tabs.len(), 1);
+        assert!(!viewers_for(&cx("dropped.bin", b"BMD0\xff\xfe")).is_empty());
+    }
+}

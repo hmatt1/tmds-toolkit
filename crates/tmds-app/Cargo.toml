@@ -9,8 +9,15 @@ description = "Viewer app for TrackMania DS data (desktop and web)."
 [lints]
 workspace = true
 
+[features]
+# Compiles the review-render tool (`model_view::rom_tests::write_review_renders`), which writes PNGs of ROM models
+# to TMDS_RENDER_DIR. Not a check; off by default so the normal ROM test run doesn't include it.
+review-renders = []
+
 [dependencies]
 tmds-core = { path = "../tmds-core" }
+# The DS-style model renderer (its own input types; the adapter is in src/model_view/).
+tmds-render = { path = "../tmds-render" }
 # App framework, wgpu renderer (no glow). eframe's default `wgpu` feature would also turn on
 # wgpu's WebGL backend (via egui-wgpu/default), so it is replaced by `wgpu_no_default_features`
 # and the backends are chosen below. The rest is eframe's default set minus system fonts and the
@@ -38,6 +45,10 @@ web-time = "1.1"
 # default. Web: WebGPU only, no WebGL2 fallback (see docs/app.md).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "parking_lot", "dx12", "metal", "vulkan", "gles"] }
+
+# Blocks on the GPU in the model viewer's ROM tests (headless renders). Already in the tree.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pollster = "1.0"
 
 # Not used directly: restores two winit features that eframe's default set (dropped above) turns
 # on. `wayland-dlopen` loads libwayland at run time, so Linux builds (CI) need no Wayland dev

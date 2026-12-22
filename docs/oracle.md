@@ -28,7 +28,7 @@ Decision record for the M0 experiment "building one game function from the decom
 - `TMDS_DECOMP_DIR` set: compiles the listed game sources (`GAME_SOURCES`, now only `io/packed_file_index.cpp`)
   plus our glue (`cpp/vfs_index_harness.cpp`, `cpp/normalize_path_harness.cpp`) with the `cc` crate into a
   static library, and sets the `tmds_oracle_game` cfg. A set but wrong path fails the build (it was set on
-  purpose).
+  purpose). It also builds the game's Lua as a second library (section "Lua" below).
 - Functions with internal linkage (`GAME_EXTRACTS`): `normalizePath` is `static inline` in
   `src/io/file_system.cpp`, so no other translation unit can call it, and compiling that whole file would need
   the FileSystem thread, the zip reader, `dsRawFile`/`dsPackedFile` and the SDK's file, archive and message
@@ -151,6 +151,351 @@ the queries with a Rust copy of the rule, which shared tmds-core's assumption; t
     nothing for the longer path. This truncation is the one part of the game's lookup not checked against the
     game's code. **(ROM)** The longest path is 73 bytes, so it never matters for the ROM's data.
 
+## Lua: the game's Lua on the host (M1)
+
+`tmds_oracle::lua::game_canonical_dump(chunk)` runs a `.dcsc`/`.luac` chunk in the decompilation's patched Lua
+5.0.2 (`src/vendor/lua`) exactly as the game runs a script, then walks the globals the chunk set with the game's
+`lua_next` and renders them in the canonical dump format shared with `tmds_core::lua::canonical_dump`
+([formats/lua-chunk.md](formats/lua-chunk.md) §9). `game_run` gives the same walk as data (globals in the globals
+table's `lua_next` order, every reachable table once with its entries in `lua_next` order). Spec:
+[formats/lua-chunk.md](formats/lua-chunk.md).
+
+### Build (`build.rs`, `build_lua`)
+
+- **Sources**: the Lua files that are in the ROM (`docs/2026-11-22_lua_game_changes.md` in the decompilation,
+  table "State"): `lapi ldebug ldo lfunc lgc llex lmem lobject lopcodes lstate lstring ltable ltm lundump lvm lzio
+  tm_number` and `lib/lauxlib lbaselib lmathlib ltablib`. Left out as in the ROM: `lparser`, `lcode`, `ldblib`,
+  `loadlib`, `lstrlib` (and `liolib`, which the game's build skips). `ldump.c` is linked too, only because
+  `lapi.c`'s `lua_dump` refers to `luaU_dump`: the game's linker drops both, a host linker wants the reference
+  resolved; it is the stock file from the same tree and nothing calls it.
+- **Compiled as C** with `cc`, from a mirror in `$OUT_DIR/lua/`: every Lua file used (sources, every header of
+  `include/` and `src/`, `tm_prefix.h`) is copied there with a `#line 1` pointing at the checkout's file. The whole
+  tree is mirrored, not only the changed files, because a `"..."` include is looked up beside the including file
+  first: a game `.c` compiled in place would pick up the untransformed `llimits.h` next to it. Include order is the
+  game's (`-i include -i src`); `tm_prefix.h` is force-included as the game's `-prefix` (`/FI`, `-include`). GCC
+  and Clang also get `-fsigned-char` (the game's `-char signed`) and `-fwrapv` (signed overflow wraps on the DS,
+  e.g. raw fx32 `+`/`-` in `lvm.c`). MSVC gets `/std:c11` for `lmathlib.c`'s `static inline`.
+- **Host transformations** (`LUA_TRANSFORMS`), applied to the mirror only. Each must match its text exactly once
+  and keeps the line count, or the build stops:
+
+  | File | Change | Why |
+  |---|---|---|
+  | `tm_prefix.h` | drop `#include "ansi_prefix.ARM.h"` and the four `FILE` declarations | MSL lines: the host C library replaces MSL (MSVC rejects redeclaring its `FILE` functions) |
+  | `src/llimits.h` | `typedef unsigned int Instruction` (was `unsigned long`) | `long` is 64-bit on LP64 hosts; instructions are 4 bytes in chunks (header byte 8). No change on Windows |
+  | `src/lundump.c` `LoadSize` | read an `unsigned int` (was `size_t`) | `size_t` is 8 bytes on 64-bit hosts; the DS's is 4 |
+  | `src/lundump.c` `LoadHeader` | `TESTSIZE(4, "size_t")` (was `sizeof(size_t)`) | the header must still say 4, as the game checks |
+
+  Everything else in `tm_prefix.h` is the game's: `lua_Number` is `int`, `lua_str2number`/`lua_number2str` are the
+  game's `tm_number.c`, `l_realloc`/`l_free` call `game_realloc`/`game_free`.
+
+### Shims (ours, `cpp/`)
+
+| File | Gives | Notes |
+|---|---|---|
+| `cpp/lua_alloc.c` | `game_realloc`, `game_free` (declared by `tm_prefix.h`; in the ROM the game's allocator stubs 0x02077208/0x02077200) | `realloc`/`free` with a size header and a per-run budget (`lua::MEMORY_LIMIT`, 64 MiB). Over budget it returns NULL and Lua raises `LUA_ERRMEM`, the DS's out-of-heap path. ROM chunks peak at 174 108 bytes. |
+| `cpp/nitro_fx.c` | `FX_Div`, `FX_Inv`, `FX_Sqrt`, `FX_ModS32`, `FX_SinCosTable_` (declared by `lvm.c` and `lmathlib.c`) | see below |
+
+The FX functions drive the DS's divider and square-root units (I/O registers), which no host has. Each shim computes
+what the unit returns, after the register protocol and rounding of the **ROM's code**. These were disassembled from
+the ROM's ARM9 (addresses from `dsd-config/arm9/symbols.txt`) and agree with the SDK source in the decompilation
+(`src/vendor/NitroSDK/src/fx/src/fx_cp.c`):
+
+- `FX_Div` (0x02004c68 = `FX_DivAsync` 0x02004dcc + `FX_GetDivResult` 0x02004d38): DIVCNT = 1 (64/32), numerator
+  `numer << 32`, denominator `denom` (high word 0); result `(q + 0x80000) >> 20`, low 32 bits (the ROM adds with
+  carry into the high word and returns `(lo >> 20) | (hi << 12)`).
+- `FX_Inv` (0x02004ca4, `FX_InvAsync` 0x02004d70): the same with numerator `0x1000 << 32`.
+- `FX_Sqrt` (0x02004ce0, `FX_GetSqrtResult` 0x02004da0): 0 for `x <= 0`; else SQRTCNT = 1 (64-bit), param
+  `x << 32`, result `(r + 0x200) >> 10` (logical).
+- `FX_ModS32` (0x02004e30): DIVCNT = 0 (32/32), returns the remainder.
+- The units' own arithmetic is GBATEK's documented behaviour and **not checked**: signed division truncating toward
+  zero, quotient −1/+1 on division by zero (so `FX_Div(x, 0)` = 0 for every x), remainder = numerator on division by
+  zero, `INT64_MIN / −1` wraps, floor square root. Running the ROM's code under Unicorn would not check more: Unicorn
+  does not emulate the units, so the check would run a unit model of ours that shares these assumptions. The test
+  `fx_shims_known_values` pins known values and compares with an `i128` Rust reference.
+- `FX_SinCosTable_` (0x020d438c): 4096 `{sin, cos}` pairs of fx16, **computed** by `build.rs`
+  (`round(sin(2πi/4096)·4096)`), not copied. `fx_sin_cos_table_matches_rom` compares all 8192 entries with the
+  ROM's table: identical.
+- **Reach**: no ROM chunk divides or calls a function (spec §4.2), and the input gate below rejects calls, so the
+  math library's functions never run. Only `luaopen_math` calls `FX_Div` and `FX_Inv`, once, to set two statics
+  nothing reads back, and a chunk's DIV opcode calls `FX_Div`.
+
+### The run (`cpp/lua_harness.c`), in the game's order
+
+1. `LuaScript::LuaScript` (`src/lua/lua_script.cpp:42-51`): `lua_open`, then `luaopen_base`, `luaopen_table`,
+   `luaopen_math`, each followed by `lua_settop(L, 0)`.
+2. (ours) Snapshot the library globals into a registry table, under `lua_cpcall`.
+3. `ScriptFile::load` (`src/resources/script_file.cpp:78-90`): the chunk in a buffer one byte larger; unless the
+   first four bytes are the Lua signature, a NUL is appended and counted.
+4. `LuaScript::run` (`src/lua/lua_script.cpp:73-85`): `luaL_loadbuffer`, then `lua_pcall(L, 0, 0, 0)`.
+5. `ScriptLoader::load` (`src/lua/script_loader.cpp:21-34`) collects garbage: `lua_setgcthreshold(L, 0)`.
+6. (ours) The walk, under `lua_cpcall`: `lua_next` over the globals table, keeping each key that is new or whose
+   value is not `lua_rawequal` to the snapshot's; then every table reached, breadth-first, each with `lua_next`.
+   The glue emits a flat byte stream; Rust (`src/lua.rs`) decodes it, checks it, and renders the canonical dump
+   (globals sorted by name bytes, depth-first table numbering), so all formatting is in one place.
+
+Deviations, none visible in the result: the panic function aborts the process (the game's `onLuaPanic` returns, and
+its `ldo.c` then carries on, which is undefined; a panic needs an out-of-memory outside `lua_pcall`); it is
+installed right after `lua_open` rather than after the libraries. The chunk name passed to `luaL_loadbuffer` is
+`"chunk"` (only used in error messages). The snapshot and walk allocate extra tables and strings; table layout
+depends only on keys and insertion order (string hash, float hash of numbers), not on addresses, so this cannot
+change any `lua_next` order the dump shows. GC timing differs on a 64-bit host (larger structs), with no visible
+effect (no weak tables, no finalizers).
+
+**What "the globals the chunk set" misses**: a global set to nil (absent from `lua_next`) and a library global set
+to the value it already had. Neither occurs in the ROM: the test checks that the globals found are exactly the
+chunk's SETGLOBAL targets for all 163 chunks.
+
+### The input gate (`lua::inspect`)
+
+The game's Lua trusts its chunks. Before running anything, `inspect` reads the chunk as `lundump.c` does
+(including the byte-swapped layout when header byte 5 is not 1) and either lets it run unchanged or refuses it with
+`OracleError::LuaRejected`. It decides nothing about results; every ROM chunk passes.
+
+- Not binary (first byte not ESC), or a header `LoadHeader` rejects: run as is; the game fails before reading any
+  function (parser stub "parser not loaded", or the header error).
+- Refused: a count larger than the bytes left (the game allocates first; on Windows `lu_mem` is 32 bits, so a
+  wrapped size lets `luaG_checkcode` read past the code); negative counts, constant tags other than 0/3/4, NULL
+  string constants, truncation; prototypes nested deeper than 64; a main function with upvalues (`f_parser` makes
+  its closure with none); a function with no instructions (`precheck` reads `code[sizecode-1]`, `ldebug.c:279`);
+  NULL strings the game would dereference: the main function's source (`LoadChunk` passes no parent source,
+  `lundump.c:190,257`; error messages print it), a local variable's name (`luaF_getlocalname`, `lfunc.c:130`), an
+  upvalue's name (`lua_getupvalue`, `lapi.c:890`); opcodes ≥ 35 (`luaP_opmodes` is indexed unchecked); CALL,
+  TAILCALL, FORLOOP, TFORLOOP, TFORPREP, SETLISTO, POW (calls a global `__pow`), CONCAT (lengths can wrap 32
+  bits), backward JMP; NEWTABLE with `B >> 3 ≥ 32` (the `int` shift in `fb2int`, `lobject.h:326`, is undefined even
+  when `B & 7` is 0), with `C ≥ 31` (`setnodevector` computes `twoto(C)` before its `C > 24` check,
+  `ltable.c:251-252`; C = 25..30 run and fail with "table overflow"), or with an array hint `fb2int(B)` > 2^24;
+  chunks over 16 MiB.
+- What is left runs each instruction at most once, calls nothing, and allocates a bounded amount, every request far
+  below 4 GiB, so `game_realloc`'s `unsigned` size parameter (the game's declaration) never truncates.
+
+One state runs at a time (a lock): the allocator budget and `lmathlib.c`'s two statics are process-global.
+
+### What the Lua oracle established (`tests/lua_oracle.rs`)
+
+- `every_rom_chunk_runs_in_game_lua` (ROM): all 163 chunks (135 `.dcsc`, 28 `.luac`) load and run; two runs give
+  identical walks and dumps; the globals found are exactly each chunk's SETGLOBAL targets. Totals: the spec's opcode
+  histogram exactly (§4.2); 674 distinct global names, 3211 globals (at most 314 in a chunk); 123 chunks with a
+  `Track` table. And, from the game's own `lua_next`, every number marked **(model)** in spec §4.3: 11 763 tables
+  reachable, 503 shared in 18 chunks, 70 with string keys, none mixing string and numeric keys, stored values
+  41 331 numbers / 15 578 strings / 9 637 tables / 56 booleans / no nil, and in every table the numeric keys are
+  exactly 1..n in that order (lists are dense and walked in index order).
+- `game_lua_on_synthetic_chunks`: text gives "parser not loaded"; version 0x51 is "too new"; UNM of 1.0 gives raw
+  −4095 (the TM patch); DIV 1.0/3.0 gives 0x555 through `FX_Div`; LOADBOOL B = 2 reads as true; SETLIST stores keys
+  as `k << 12`; a shared table dumps as `t1` the second time; indexing nil is a run error; a 2^24-slot NEWTABLE
+  exceeds the budget (`LUA_ERRMEM`); a CALL is refused by the gate; a chunk not ending in RETURN fails the game's
+  `luaG_checkcode`.
+- `fx_shims_known_values`, `fx_sin_cos_table_matches_rom`: above.
+
+Not checked: `hashnum`'s int-to-float conversion uses the host's (round to nearest even) where the game calls the
+runtime's `_f_itof`/`_fadd`. They agree on every |raw| < 2^24 (both exact). The spec's model says no ROM chunk puts
+a number key in a hash part at all (§4.3); the walk cannot see which part a key is in, so that is left to the
+core-vs-game comparison.
+
+## g3d: NitroSystem g3d on the host (M2)
+
+`tmds_oracle::g3d` runs NitroSystem g3d as the game ships it (`src/vendor/nns_g3d` in the decompilation, with the
+game's changes) on `.nsbmd` files, and `tests/g3d_oracle.rs` compares it with tmds-core's `nsbmd` on all 1747 model
+files of the ROM. Spec of the format: [formats/nsbmd.md](formats/nsbmd.md).
+
+### Build (`build.rs`, `build_g3d`)
+
+- **Compiled whole**, as C, into the static library `tmds_oracle_g3d`: `binres/res_struct_accessor.c`
+  (dictionaries, block lookup), `kernel.c` (texture/palette binding), `model.c` (material accessors), `cgtool.c` and
+  `cgtool/basic.c`, `maya.c`, `3dsmax.c`, `xsi.c` (the joint scale/matrix tables NODEDESC uses and the texture-matrix
+  functions; TM's `cgtool.c` disables Si3d, so `si3d.c` is not needed). Each is mirrored into `$OUT_DIR/g3d/` with a
+  `#line` back to the checkout and compiled from there.
+- **Cut out** (`G3D_EXTRACTS`): `sbc_tm.c` is the game's whole SBC interpreter (geometry engine, global state,
+  matrix library), so only `NNSi_G3dFuncSbc_NODEDESC` and its rotation helper `getRotDataByNodeData_` are cut
+  verbatim, from their return-type line to the balancing brace, into `$OUT_DIR/g3d/*.inc`, which the glue includes.
+  They are located by identifiers only (function name, and the return type alone on the line before); there must be
+  exactly one such definition or the build stops. g3d sources are Shift-JIS, so files are read and written byte for
+  byte (one char per byte), never re-encoded.
+- **Host transformations** (`G3D_UNNAMED_PARAMETERS`, mirror only, line count kept): five definitions leave a
+  parameter unnamed. They are type `u8*` in `NNS_G3dRenderObjSetCallBack`, `const u8*` in
+  `NNSi_G3dGetJointScaleBasic`, and `const NNSG3dMatAnmResult*` in `texmtxCalc_flagTRS_` of `maya.c`, `3dsmax.c` and
+  `xsi.c`. mwcc accepts that in C; MSVC's C refuses it in every mode (C2055); GCC/Clang only as C23. Each is located by
+  function name and type tokens only: exactly one definition of the function, and exactly one parameter whose code
+  (comments removed) is just that type. ` tmds_unused` is inserted after the type. No source text is used as an anchor
+  (an earlier version anchored on a source comment). None of those functions reads the parameter.
+- **Headers**: our `shim/g3d/` first, then `shim/`, the extracts, g3d's own `include/`, and **last** the
+  decompilation's NitroSDK `include/`, with `SDK_FROM_TOOL` defined. That is the SDK's own switch for host tools: its
+  `fx.h`, `fx_const.h`, `gx/g3.h`, `gxcommon.h`, `ioreg_G3.h` then give every type, constant and macro g3d uses
+  (`MtxFx43`, `G3OP_*`, `GX_PACK_*`, `REG_G3_POLYGON_ATTR_*_MASK`/`_SHIFT`, `GX_RGB`, ...) without the
+  register-writing inline functions. So the bit positions `model.c`'s accessors use are the SDK's, not ours. Every
+  SDK header that would pull in hardware code is shadowed by a shim:
+
+  | Shim | Gives |
+  |---|---|
+  | `shim/g3d/nitro.h` | `<nitro/types.h>` (ours), `<nitro/misc.h>` (ours), the SDK's `fx.h`, `fx_const.h`, `gx/g3.h`; declarations of `FX_Div`, `FX_DivAsync`, `FX_GetDivResult`, `MI_CpuClear32`, `MI_Zero36B`, `GX_*LoadTex*` (signatures as the SDK documents them) |
+  | `shim/g3d/nitro/misc.h` | `SDK_ASSERT` family compiled out (as in the game's release build), `SDK_INLINE`, `SDK_DECL_INLINE` |
+  | `shim/g3d/nitro/gx.h` | includes `<nitro.h>` (g3d sources include `<nitro/gx.h>`) |
+  | `shim/g3d/nitro/{itcm,dtcm}_{begin,end}.h`, `code16.h`, `code32.h`, `codereset.h` | empty: section and ARM/Thumb pragmas |
+
+- **Our C** (`cpp/g3d_shim.c`): `FX_DivAsync`/`FX_GetDivResult` store the operands and return the Lua oracle's
+  `FX_Div` on them (the ROM's `FX_Div` is exactly that pair, see the FX shims above); `MI_CpuClear32`, `MI_Zero36B`
+  as `memset`; link-only stubs that abort if reached: `GX_*LoadTex*` (VRAM uploads, used by `NNS_G3dTexLoad` /
+  `NNS_G3dPlttLoad`, never called), and `anm.c`'s globals `NNS_G3dAnmFmtNum`, `NNS_G3dAnmObjInitFuncArray`,
+  `NNS_G3dFuncBlend*Default` (empty/NULL; read only by `NNS_G3dAnmObjInit` and `NNS_G3dRenderObjInit`, never called).
+  `cpp/g3d_harness.c` defines `NNS_G3dRS` and `NNS_G3dRSOnGlb` (sbc.c's in the game) and replaces gecom.c's
+  `NNS_G3dGeBufferOP_N`, which writes the geometry FIFO, with a recorder of the commands sent.
+- **Link order**: `build_g3d` runs before `build_lua`, because `kernel.c` calls `FX_Div` from the Lua library and a
+  single-pass linker (GNU ld) resolves a static library's references only from libraries after it.
+- MSVC: `/std:clatest` (`inline`, `_Static_assert`). GCC/Clang: `-fsigned-char`, `-fwrapv` (maya.c's texture-matrix
+  products overflow and wrap on the DS), `-std=gnu2x` when supported. Checked once with
+  `CFLAGS=/we4013 /we4047 /we4024 /we4133 /we4020 /we4029`: no implicit declarations or pointer/integer mismatches.
+
+### Host ABI
+
+- Model data is read through g3d's own structs from the file bytes. None of them holds a pointer, an enum or a
+  bitfield (`NNSG3dItemTag` is a `u16`); `_Static_assert`s in the glue pin the layouts the oracle depends on
+  (dictionary header and tree node, name, file and block headers, model info 0x2C, `nodeInfo` at 0x40, node data
+  header, material data 0x2C, binding entries, TEX0 header 0x3C, texture and palette entries).
+- Structs with pointers (`NNSG3dRS`, the draw state) are built on the host by the glue, never from file bytes.
+- `u32` is `uint32_t` (`shim/nitro/types.h`), so `long` width does not matter. `char` signedness does not matter: names
+  are compared as `u32` words.
+- Alignment: g3d reads `u32`/`fx32` fields directly. The file is copied into a `u32` buffer, and the gate requires 4-byte
+  alignment of everything g3d reads words from. Every ROM file passes.
+
+### The input gate (`G3dFile::new`)
+
+g3d trusts its data. Before anything runs, the gate follows every path the glue and the g3d functions can take from
+the file header and refuses the file (`OracleError::G3dRejected`) unless each read is inside it: header and block
+table; every dictionary g3d reaches (model set; per model nodes, materials, shapes, texture->material and
+palette->material lists; TEX0 textures and palettes), meaning its header, tree, entry header with the expected
+`sizeUnit`, data and names. With 16 entries or more (the only case g3d walks the tree), every link is at most
+`numEntry`, every `idxEntry` below it, and every non-root `refBit` below 128. Also: model headers, node data with
+every part its flags announce and a pivot index at most 8 (`pivotUtil_` has 9 rows), material data, each binding
+list's material indices below the material count (the bind writes those materials), and the TEX0 header. NODEDESC
+commands must be NODEDESCs with node and parent indices below the node count and below 64 (the draw state's scale
+cache).
+
+**Writes in place.** `NNS_G3dBindMdlTex`/`NNS_G3dBindMdlPltt` write into the model file:
+
+- each bound material's `texImageParam` (+0x14, `|=`), `texPlttBase` (+0x1C), `magW`/`magH` (+0x24..+0x2C);
+- each binding entry's `flag` byte (entry +3) (`kernel.c` :800, :804-809, :813, :1066, :1070).
+
+The gate records those bytes as writable for every material and binding entry. It records as protected everything
+g3d reads to find its way: file header, block table, block headers, every dictionary's header, tree, entry header,
+data and names (for the binding lists: each entry's `offset`/`numIdx`), model headers, node data, material block
+headers, binding index lists, and the TEX0 header. It refuses a file where a writable range overlaps a protected one;
+otherwise a bind could rewrite an offset, count or index under g3d, and the gate's checks would no longer describe the
+file. Writable ranges may overlap each other (shared material data or shared binding entries change only values). The
+FFI states this as `g3d_bind`'s additional precondition.
+
+The gate decides nothing about results. All 1747 ROM files pass it. Unit tests (CI):
+
+- every truncation of a synthetic file is refused, and single-byte mutations never panic;
+- a pivot index of 9 is refused and 8 accepted;
+- overlaps are refused for overlap: material data on the material dictionary, `magW`/`magH` on a binding entry, an
+  index list on `texImageParam`, a texture->material dictionary aliasing the material dictionary;
+- a palette->material list sharing the texture->material entry is accepted;
+- the sweep finds an overlap with a long earlier range.
+
+### What runs, and how the game uses it
+
+- **Dictionaries**: `NNS_G3dGetResDictIdxByName`, `NNS_G3dGetResDataByName`, and the typed lookups on them
+  (`NNS_G3dGet{Mdl,Node,Mat,Shp,Tex,Pltt}IdxByName`, `NNS_G3dGet{Tex,Pltt}DataByName`); names and data by index.
+- **Texture binding: the game does not call g3d's binding functions.** Its `Model::bindTextures`
+  (`model_resource.cpp:434-521`) and `TextureManager` (`texture_manager.cpp`) do the binding themselves. The only g3d
+  functions they call are `NNS_G3dGetResDataByName` and `NNS_G3dGetResDictIdxByName` on the TEX0 palette dictionary
+  with the texture's `_pl` name (`createTexture` :160, `getPaletteSize` :299, :319) and `NNS_G3dPlttGetRequiredSize`
+  (:318). The oracle runs those exactly as called. The game's own classes are not host-built: `Model` derives from
+  the resource system (`Resource<GraphicsNames>`, `graphics_manager.h`, ~1000 lines of further dependencies), and
+  `createTexture` allocates VRAM. As a second reference for the binding itself, the oracle runs g3d's own
+  `NNS_G3dBindMdlTex` + `NNS_G3dBindMdlPltt` (`kernel.c`), offered the TEX0 blocks in the order the game's manager
+  searches them (the model's load context, `tmds_core::nsbmd::bind::game_load_context`, then the model's own TEX0).
+  g3d binds by name, the game by dictionary position for a model's own TEX0. They agree when the
+  texture->material list holds the TEX0 names in TEX0 order, which is true for every ROM model (nsbmd.md §13).
+- **Materials**: `model.c`'s `NNS_G3dMdlGetMdl{Diff,Amb,Spec,Emi,LightEnableFlag,PolygonMode,CullMode,PolygonID,
+  Alpha,FogEnableFlag,DepthTestCond,1Dot,FarClip,XLDepthUpdate}` and the `NNSG3dResMatData` fields through
+  `NNS_G3dGetMatDataByIdx`.
+- **Nodes**: the game's NODEDESC (`sbc_tm.c:858-969`) with `getRotDataByNodeData_` (:792-856), in a draw state set up
+  as `G3dDrawInternal_` sets it (`sbc_tm.c:220-233`: cleared, `isScaleCacheOne[0] = 1`, the joint scale and matrix
+  functions of `cgtool.c`'s tables by the model's scaling rule, `NNS_G3dRS` pointing at it as `drawRenderObj` does).
+  The joint-matrix function is wrapped to capture the `NNSG3dJntAnmResult` and still runs, so the commands it sends
+  (MULT_4x3, MULT_3x3, TRANS, SCALE) are recorded too.
+- **Texture matrix**: `NNSi_G3dSendTexSRTMaya` (`cgtool/maya.c`), called directly as MAT does in TM
+  (`sbc_tm.c:654-655`); the recorder captures the packed command and its 18 words.
+
+### Left out: what depends on VRAM
+
+- `texImageParam` bits 0-15. The game writes the texture's VRAM key there (`bindTextures` :469); g3d writes the TEX0
+  entry's own offset plus the TEX0's key. Only bits 16-31 are compared.
+- `texPlttBase`. The game writes the palette's VRAM key (shifted unless 4-colour, :488-498); g3d writes the palette
+  offset plus the TEX0's palette key. With the ROM's keys (0), g3d's value is the palette's own offset (>> 1 unless
+  4-colour), so it is checked against **which palette** g3d bound, not against tmds-core's value.
+- VRAM allocation (`NNS_GfdDefaultFuncAllocTexVram`/`AllocPlttVram`): when it fails, `createTexture` returns no
+  texture and the materials stay untextured. tmds-core assumes it succeeds; not checkable without the VRAM managers
+  and the game's state.
+- Uploads (`loadQueuedTextures`, the 4x4 palette-index placement) and `NNS_G3dTexLoad`/`NNS_G3dPlttLoad`.
+
+### What the g3d oracle established (`tests/g3d_oracle.rs`, ROM)
+
+All 1747 files pass the gate and tmds-core's parser. Results, all identical between g3d and tmds-core:
+
+- `g3d_dictionary_lookups_match_core`: 10 738 dictionaries (1747 each of models, nodes, materials, shapes,
+  texture->material, palette->material; 128 each of TEX0 textures and palettes); 27 482 names. For every name, g3d's
+  name and first data word by index equal tmds-core's name and the word at tmds-core's entry offset. Queries: each
+  name plus its miss variants (first byte's case flipped, last character dropped, a character appended, a byte past
+  the NUL set, all-zero, a 16-character non-name), 180 248 in all, 27 514 found. The typed lookup,
+  `NNS_G3dGetResDictIdxByName` and `NNS_G3dGetResDataByName` give tmds-core's `Dict::find` on every one. **Limit**: only
+  8 ROM dictionaries have 16 entries or more, so only those exercise the patricia walk (1 material, 1 shape, 3 texture,
+  3 palette dictionaries).
+- `g3d_palette_lookups_as_the_texture_manager_drives_them_match_core`: 128 TEX0 blocks, 587 textures. The `_pl` palette
+  is found for all 587 by g3d and by `Tex0::find_palette`, at the same index through all three g3d lookups. The entry's
+  offset and flag halfwords (as `createTexture` reads them) are equal; `NNS_G3dPlttGetRequiredSize` = `sizePltt * 8`.
+  The upload size `getPaletteSize` computes from g3d's answers equals `Tex0::game_palette_size` for all 587.
+  `getPaletteSize`'s own arithmetic and the `_pl` name rule (`createTexture` :144-159) are game code inside VRAM-allocating
+  functions, transcribed in the test, not host-built.
+- `g3d_binding_in_the_games_load_order_matches_core`: 1744 non-batch models (3 texture batches are never bound),
+  5651 texture->material entries. Every entry gets the same file and texture index from g3d and from
+  `resolve_textures`; the 90 unresolved are unresolved in both. All 5715 materials on palette lists get the same file and
+  palette (90 unbound in both). For the 5625 materials both bound, `texImageParam` bits 16-31, `magW`, `magH` are
+  equal; g3d's `texPlttBase` (key 0) is the bound palette's offset for all 5625. Negative control: dropping the load
+  context (own TEX0 only) changes 5084 entries (= tmds-core's 4710 batch + 374 existing, nsbmd.md §13). **The search
+  order is not observable in the ROM**: offering the files in reverse order changes nothing (0 entries), because no
+  name is in two of the TEX0 blocks a model's context offers.
+- `g3d_model_info_and_material_accessors_match_core`: 1747 model headers and infos equal (all scaling rule 0 = basic,
+  all texture-matrix mode 0 = Maya). For 5756 materials, the raw `NNSG3dResMatData` fields equal tmds-core's, and
+  `model.c`'s 14 accessors equal the bit layout of nds-3d.md §5-6 applied to tmds-core's words. Census: alpha 31 in all;
+  cull mode 2 (5729) / 3 (27); light mask 1 (4631) / 8 (1083) / 0 (42); polygon mode 0 (5724) / 1 (32); polygon ID 0.
+- `g3d_nodedesc_matches_core_node_srt`: every SBC NODEDESC (1747, in SBC order, length = tmds-core's) and one
+  synthetic NODEDESC per node. Result flags, translation, rotation matrix and scale equal tmds-core's decoded node.
+  The commands the basic joint function sends (MULT_4x3 with R and T, MULT_3x3, TRANS, SCALE) carry exactly
+  tmds-core's values. The ROM's nodes are nearly trivial: 1737 identity, 7 translation only, 2 scale only, 1
+  translation + pivot rotation + scale.
+- `g3d_nodedesc_matches_core_on_rewritten_rotations`: that one 44-byte node, rewritten in memory (same size, nothing
+  saved): all 9 pivot indices × 8 sign combinations × 4 (A, B) pairs (288), and 256 full-rotation variants (no
+  translation, `_00` + 8 fx16, scale) with spread values. tmds-core parses each, and NODEDESC's result and commands
+  equal tmds-core's node.
+- `g3d_texture_matrix_matches_core`: `NNSi_G3dSendTexSRTMaya` against `nsbmd::texmtx::maya`. The 193 ROM materials with
+  `TEXMTX_USE` (cases ROTZERO|TRANSZERO 17, all three 176); all 8 cases on every material's values (46 048); 20 000
+  stress inputs (edge and spread values, SET and MULT, magnification on and off, sizes 0-1024 including 0 into the
+  divider). The packed command (MTX_MODE, LOAD/MULT_4x4, MTX_MODE), the modes (3, 2) and all 16 matrix words are equal.
+  Negative controls: the wrong case differs on 19 991, skipping the magnification on 18 392 of the 20 000.
+
+**No mismatch with tmds-core was found.**
+
+### Not run, and why
+
+- The game's own `TextureManager`/`Model::bindTextures` (see above): replaced by the g3d functions they call plus
+  g3d's binding as a second reference.
+- Maya segment-scale compensation and the Maya/Si3d joint paths. Every ROM model uses scaling rule 0, so NODEDESC runs
+  the basic functions only. tmds-core models rule 0 only (`MatrixOp::Node`). The oracle can run Maya (`cgtool.c`'s table
+  entry 1) but there is no ROM input and no tmds-core counterpart. Si3d is NULL in TM's tables (`node_descs` returns
+  `None`).
+- Animation (`anm.c`, `.nsbta`/`.nsbma`), the rest of the SBC interpreter (MAT's result building, SHP, ENVMAP,
+  PRJMAP, the material cache), and the global state (`glbstate.c`): not in this oracle.
+
+### Commands
+
+```powershell
+$env:CARGO_TARGET_DIR = "target/m2-oracle"
+$env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
+$env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
+cargo test -p tmds-oracle --test g3d_oracle -- --include-ignored --nocapture
+```
+
 ## Unicorn (ROM ARM code)
 
 - Crate `unicorn-engine` 2.1.5, features `arch_arm` only. **License GPL-2.0.** It is an optional dependency of a
@@ -202,7 +547,7 @@ Linux/macOS need cmake, a C compiler and libclang from the package manager (not 
 $env:CARGO_TARGET_DIR = "target/tmds-oracle"
 # CI case: builds, unit tests only.
 cargo test -p tmds-oracle
-# Host-compiled game code (find): needs the decompilation at build time and the ROM at run time.
+# Host-compiled game code (find, Lua): needs the decompilation at build time and the ROM at run time.
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle -- --include-ignored

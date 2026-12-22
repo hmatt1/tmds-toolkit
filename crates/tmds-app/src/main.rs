@@ -2,11 +2,12 @@
 //! in this crate's directory. See `docs/app.md`.
 
 mod app;
-mod cube;
 mod data_source;
 mod hex_view;
 mod loader;
+mod model_view;
 mod rom_source;
+mod viewers;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {

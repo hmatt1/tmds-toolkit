@@ -5,8 +5,11 @@
 //! - **Host-compiled game code.** `build.rs` compiles selected files of a local decompilation checkout
 //!   (`TMDS_DECOMP_DIR`) for the host, against our own shim headers. [`GameIndex`] / [`game_find`] run the game's
 //!   `PackedFileIndex::find` (`src/io/packed_file_index.cpp`) and [`game_normalize_path`] its `normalizePath`
-//!   (`src/io/file_system.cpp`). Without the checkout nothing is compiled and every
-//!   call returns [`OracleError::NotBuilt`]; [`game_code_built`] tells which case applies.
+//!   (`src/io/file_system.cpp`). The [`lua`] module runs Lua chunks in the game's patched Lua 5.0.2
+//!   (`src/vendor/lua`) and dumps the globals they set. The [`g3d`] module runs NitroSystem g3d as the game
+//!   ships it (`src/vendor/nns_g3d`: dictionaries, binding, material accessors, the game's NODEDESC, the texture
+//!   matrix) on model files. Without the checkout nothing is compiled and every call returns
+//!   [`OracleError::NotBuilt`]; [`game_code_built`] tells which case applies.
 //! - **ROM code in an emulator** (cargo feature `unicorn`, off by default, GPL-2.0 dependency, test-only): the
 //!   ROM's own ARM code for small leaf functions, see the `rom_arm` module.
 //!
@@ -14,6 +17,8 @@
 
 mod error;
 mod ffi;
+pub mod g3d;
+pub mod lua;
 mod vfs_index;
 
 #[cfg(feature = "unicorn")]

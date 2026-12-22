@@ -3380,9 +3380,11 @@ dependencies = [
  "bytemuck",
  "eframe",
  "log",
+ "pollster",
  "rfd",
  "sha1_smol",
  "tmds-core",
+ "tmds-render",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-time",
@@ -3417,6 +3419,17 @@ dependencies = [
  "sha1_smol",
  "tmds-core",
  "unicorn-engine",
+]
+
+[[package]]
+name = "tmds-render"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "pollster",
+ "thiserror 2.0.21",
+ "wgpu",
 ]
 
 [[package]]

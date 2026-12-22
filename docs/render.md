@@ -1,0 +1,183 @@
+# tmds-render: DS-style renderer
+
+`crates/tmds-render` draws a model the way the DS 3D engine does, as specified in
+[formats/nds-3d.md](formats/nds-3d.md) (section numbers § below refer to it). It uses wgpu 30 (the version tmds-app
+uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU only, no WebGL2). It does not depend on
+`tmds-core`: its input types are its own, and an adapter converts decoded NSBMD data into them.
+
+## Using it
+
+- **Input** (`model.rs`): `RenderModel { meshes, materials, textures }`.
+  - `Mesh`: material index, `matrix` (vertex command space → model root: `Scale(posScale) · NodeSRT`, row-vector
+    DS convention), `normal_matrix` (node rotation only, no scale), `billboard` (`BB` node), and `primitives` as the
+    display list has them (`Triangles`, `Quads`, `TriangleStrip`, `QuadStrip`, vertices in command order). The
+    renderer assembles polygons with the DS's rules (§3).
+  - `Vertex`: `position` as sent (fx16 as a real value); `normal: Some` whenever a `NORMAL` was sent (texgen 2 reads
+    it); `lit` when `NORMAL` is the last colour-setting command before the vertex (its colour comes from lighting);
+    `color: Some` when `COLOR` was; neither → the material's diffuse if its `DIF_AMB` vertex-colour bit is set, else
+    white. `texcoord: None` when no `TEXCOORD` was sent in the shape.
+  - `Material`: every attribute of `DIF_AMB`, `SPE_EMI`, `POLYGON_ATTR` (`set_dif_amb`, `set_spe_emi`,
+    `set_polygon_attr` decode the register values) and the texture binding: texture index, repeat/flip, texgen, the
+    texture matrix the material loads (real values, fx32/4096), and `envmap` for shapes drawn under the SBC's
+    `ENVMAP` (the renderer then builds the ENVMAP texture matrix per frame from the vector matrix, §7.3).
+  - `RgbaTexture`: RGBA8, alpha = texel alpha scaled to 0-255; the renderer converts back to 5 bits.
+- **Scene** (`scene.rs`): four lights (world-space directions, 5-bit colours), shininess and toon tables, fog, clear
+  colour and alpha, camera (look-at + perspective), the visual's base transform (`ModelTransform`, incl.
+  `swap_culling`), debug view, wireframe.
+- **Presets** (`presets.rs`): `Preset::{Neutral, CarViewer, Race(RaceConfig)}`. `preset.scene(camera)` builds the
+  scene; call `preset.update(&mut scene)` after every camera move (the car viewer moves lights 0 and 1, the race
+  lights 1 and 2, from the camera's horizontal forward, §10.3); `preset.edit_materials(kind, &mut materials)`
+  applies `Model::setupMaterials` (§10.2) with the preset's colour slots (`ModelKind::from_path`). `apply_lamps`
+  implements `LampMaterial` (§11) for race cars and start gates; the car viewer and shops have no lamps.
+  `RaceConfig::default()` holds placeholders (the locals `setupMaterials` initialises before reading the slots);
+  real race colours come from `config/tracks`.
+- **GPU** (`Renderer`): `Renderer::new(&device, &queue)` (e.g. egui-wgpu's device; one per device is enough),
+  `upload(&RenderModel)` → `GpuModel`, `create_target(w, h)` → `OffscreenTarget` (colour `Rgba8Unorm` +
+  depth/stencil), `render(&target, &model, &scene)`, `read_rgba(&target).await`. The colour view
+  (`target.color_view()`) can be registered with egui-wgpu as a native texture; use nearest filtering. Materials can
+  be edited after upload (`GpuModel::materials_mut`).
+- **Limits and GPU errors.** `upload` first runs `validate_model` (below), then checks every buffer and texture
+  against the device's `limits()` (`max_buffer_size`, `max_texture_dimension_2d`) before creating it; `create_target`,
+  `render` and `read_rgba` check theirs too (`RenderError::{TooLarge, BufferTooLarge, TextureDims, TargetSize}`).
+  The limits (`tmds_render::limits`, each with the ROM's maximum and an 8× margin asserted by tmds-app's corpus
+  test) keep the triangle (36 MiB) and wireframe (72 MiB) buffers inside WebGPU's default 256 MiB. The GPU calls of
+  `upload`, `create_target` and `render` run inside out-of-memory and validation error scopes; `take_error()` returns
+  what they caught (without blocking: on the web a scope resolves a frame or so later). `GpuHealth::install(&device)`
+  replaces wgpu's uncaptured-error handler (which panics on native) and sets a device-lost callback, so the app can
+  show both instead of crashing.
+- **Headless**: `render_to_rgba(w, h, &model, &scene).await` (creates its own device) and, natively,
+  `render_to_rgba_blocking`. `create_device()` gives a windowless device. `RgbaImage::to_png()` writes an
+  uncompressed PNG (no dependency); `RgbaImage::is_uniform()` tells an empty render.
+- **CPU-side checks**: `validate_model(&RenderModel)` runs the upload's checks without a GPU and counts meshes,
+  vertices, DS polygons, triangles, wireframe edges and texels, in closed form per primitive and checking each limit
+  as the counts grow. Primitive assembly (`formula::polygon_iter`) yields fixed-size polygons without allocating.
+- **Adapter**: tmds-core's `nsbmd` → these types lives in the app (`crates/tmds-app/src/model_view/adapter.rs`),
+  so this crate stays free of tmds-core. It binds textures in the game's load context and writes the bound
+  `texImageParam`, `magW`, `magH` onto the material data (`bindTextures`), applies the preset's load-time material
+  edits and, in the race, the lamps to that data before running the SBC (so the MAT masks and alpha test act as in
+  the game), and makes one mesh per draw with the registers it sends. Shapes and textures are decoded once per model
+  (identical image/palette decodes shared, charged to tmds-core's `DecodeBudget`); meshes, vertices, triangles,
+  textures and texels are checked against these limits before each mesh is built; errors are capped. Register
+  encoders `Material::dif_amb()` / `spe_emi()` / `polygon_attr()` let it reuse `presets::apply_material_edits` on
+  raw registers.
+- **Views**: `ViewMode::{Shaded, Normals, VertexColors, Uvs, Texture}`; `Wireframe::{Off, Overlay, Only}` draws the
+  outlines of the DS polygons (quads as quads, not the split triangles).
+
+## Frame structure
+
+1. Pass A: clear colour, depth (1.0), stencil (0) and a W target; draw the opaque pixels (final alpha 31) of every
+   drawable mesh that is not depth-equal, in model order, writing each pixel's view distance W.
+2. Copy the W target to a sampled texture.
+3. Pass B: depth-equal opaque meshes; then translucent pixels (final alpha 1-30) of meshes that can produce them,
+   sorted back to front, alpha-blended; then the wireframe.
+
+Not drawn: meshes whose material alpha is 0 (NitroSystem never draws them, §6), shadow polygons (mode 3), meshes
+with both face bits clear, pixels whose final alpha is 0 (texel alpha 0 included).
+
+## Where the formulas are
+
+`formula.rs` holds a CPU reference of each formula; `shader.wgsl` mirrors them function by function. Unit tests
+check the references against hand-worked values from the spec (lighting with and without the shininess table,
+modulate/decal bit widths, wrapping, texgen 1 and ENVMAP, fog density, primitive assembly, the game's tables, the
+FxColor/132 conversion, presets and material edits). A naga test validates the WGSL without a GPU. The headless test
+(`tests/headless.rs`) renders a synthetic model and checks pixels: vertex colour, texture halves, a lit quad (5-bit
+15 → 125), back-face culling, translucency (alpha 15 over red → G 123), the depth-equal test passing on a coplanar
+decal and failing in mid-air, ENVMAP facing/turned and with `COLOR` after `NORMAL`, fog density on a quad at
+W = 4, highlight shading, the normals view and the wireframe; another test triggers an uncaptured GPU error and
+checks it is recorded, not panicking. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
+without a GPU); with `TMDS_REQUIRE_GPU=1` a missing adapter fails them instead.
+
+## Deviations from the hardware
+
+Everything below differs from the DS, or is an assumption where the hardware behaviour is not pinned down. The spec
+items marked (hw) are the L3 checks against melonDS.
+
+### Geometry and rasterization
+1. **Rasterization rules** are the GPU's (top-left fill rule, sub-pixel vertex precision, float interpolation), not
+   the DS's (integer screen coordinates, its own edge walking and span rules). Edges and coverage differ by up to a
+   pixel.
+2. **Quads** are split into two triangles along the v0–v2 diagonal (§3); the DS rasterises quads directly. Non-planar
+   or non-convex quads differ.
+3. **Interpolation** of colours and texture coordinates is the GPU's perspective-correct float interpolation; the DS
+   interpolates with its own precision (and linear colour interpolation along spans is not confirmed).
+4. **Clipping**: the GPU clips against its near and far planes. `POLYGON_ATTR` bit 12 (far-plane intersecting) is
+   stored but ignored: the DS removes polygons crossing the far plane unless the bit is set; here they are always
+   clipped and drawn. Bit 13 (1-dot polygons) is ignored: tiny polygons follow GPU coverage.
+5. **Polygon/vertex RAM limits** (2048 polygons, 6144 vertices per frame) are not modelled; the DS drops what
+   overflows.
+6. **Viewport and projection**: any size and aspect; the projection is a standard perspective from `Camera`, not the
+   game's `NNS_G3dGlbPerspectiveW` values (the adapter/app chooses the camera).
+7. **Facing**: counter-clockwise on screen is front (§13 #1, the recommended default; flip if L3 disagrees).
+8. **Billboards** (`BB`): as `NNSi_G3dFuncSbc_BB` (`sbc_tm.c:998-1206`), the current model-view matrix is
+   replaced by an identity rotation with its translation and row lengths; the `BB` node's own SRT is not multiplied
+   (the SBC's `BB` does not). The renderer applies this to the whole chain including operations that follow the
+   `BB`, which equals the game when those are uniform scales (POSSCALE, as in the ROM; the adapter notes anything
+   else). The normal matrix becomes identity (normals as given, in view space); the game's mirror flag is ignored.
+9. **Matrix precision**: all transforms are f32; the DS uses fx32/fx16 matrices with truncating multiplies.
+
+### Depth
+10. **Depth buffer**: a GPU 24-bit perspective Z buffer (with an 8-bit stencil), not the DS's W buffer
+    (`GX_BUFFERMODE_W`). Depth resolution and z-fighting differ.
+11. **Depth test "equal"** (bit 14): a fragment passes when |W − W_opaque| ≤ W_opaque/512, where W_opaque is the
+    view distance written by the opaque pass (pass A) at that pixel. The DS compares its own depth values with a
+    small tolerance; the exact tolerance is not modelled, and the test is only against opaque, non-depth-equal
+    surfaces (not against other decals or translucent surfaces).
+12. **Depth test "less"** for everything else (as the DS's default); translucent pixels write depth only with bit 11.
+
+### Lighting and colour
+13. **Lighting arithmetic** is float: N and L are used as given (no 0.9 quantisation of normals or light vectors,
+    no fx16 truncation of the light direction), the per-light terms are summed in float and the sum is truncated to
+    5 bits once (§5's equation; the DS's truncation points are the open L3 question §13 #6).
+14. **Vertex colour without a normal, a `COLOR` or the vertex-colour bit**: white. On the DS it is whatever the engine
+    state holds from earlier commands.
+15. **Per-pixel vertex colour**: the interpolated vertex colour is rounded to 5 bits per pixel before blending.
+16. **Output**: 6-bit colours are written as c₆/63 into an 8-bit `Rgba8Unorm` target (no sRGB encoding). The DS
+    outputs 6-bit (18-bit) colour to its LCD.
+17. **Toon/highlight** (mode 2): implemented as §8 describes; the toon table index is the vertex colour's red after
+    lighting. In highlight mode the vertex colour is modulated as a grey level (its red channel, hw) and the toon
+    colour added after. The game uses toon mode with an all-zero table, so toon materials render black (none exist
+    in the ROM).
+
+### Texturing
+18. **Texture coordinates** are floats in texels; the DS keeps 1.11.4 fixed point (1/16 texel). Texel selection is
+    `floor(s)`, nearest texel, no filtering, as the DS.
+19. **Texgen** uses float matrices; the ENVMAP matrix is rebuilt per frame from the float vector matrix (the DS reads
+    back a fixed-point matrix from the engine). Texgen 2 on a vertex without a normal keeps the plain texcoord.
+20. **Texel alpha** goes through RGBA8 (5-bit → 8-bit → `round(a·31/255)`), exact for the usual expansions.
+
+### Translucency and blending
+21. **Sort order**: translucent meshes are drawn back to front by the view depth of their bounding-box centre (taken
+    in vertex space and transformed once by the full model-view matrix). The
+    DS sorts translucent polygons by screen Y in automatic mode (the game's default) or keeps command order in
+    manual mode; per-polygon order within a mesh is the mesh's own order here.
+22. **Blend equation**: `C = Cs·As/31 + Cd·(1 − As/31)` in the GPU's 8-bit blender; the DS blends 6-bit colours with
+    its own fixed-point formula. Over a destination with alpha 0 the DS writes the pixel unblended; here it is
+    blended (a translucent pixel over a clear colour with alpha 0 is darkened/tinted by that colour).
+23. **Framebuffer alpha**: the larger of source and destination alpha, as the DS. It is the DS framebuffer alpha
+    (used by the DS for 2D compositing); the app can ignore it.
+24. **Polygon-ID rule**: a translucent pixel is not drawn over a translucent pixel with the same polygon ID,
+    implemented with the stencil (ID + 1 per translucent pixel). Opaque polygon IDs are not stored (only edge
+    marking, which the game turns off, uses them).
+25. **Shadow polygons** (mode 3) are not drawn (none in the ROM; the game's shadow volumes are drawn by
+    `drawShadowVolume`, outside the model data).
+
+### Fog and global effects
+26. **Fog depth**: the fog depth (0-0x7FFF) is W · `Fog::depth_per_unit`, by default 0x7FFF/far (far plane at the
+    end of the range); the race preset uses the race camera's far plane (1400 units, `ov002_track_scene.cpp:306`)
+    whatever camera the viewer has. How the DS's W-buffer value maps to fog depth is §13 #2's open question; offsets and slopes
+    are applied as specified, so absolute fog distances are approximate.
+27. **Fog application**: per fragment before blending, using that fragment's own depth and fog bit; the DS fogs the
+    final framebuffer pixel with the attributes of the pixel stored there. Fog alpha is not applied (the output
+    alpha is used for blending).
+28. **Anti-aliasing**: none (the game turns DS edge anti-aliasing on). Edge marking and alpha test are off, as in the
+    game.
+29. **Clear plane**: never fogged (as the game), no clear bitmap.
+
+### Not in the renderer (adapter or app)
+30. The game's culling sphere, visual colour/alpha overrides (fades, the translucent low models) and the paint
+    palette (`matt`) are not applied by the renderer; the adapter can bake them into materials.
+31. `CALLDL` (none in the ROM): a list is decoded only if it lies inside `MDL0` and is word-aligned; commands in it
+    other than vertices and primitives (matrix commands, state) are not applied. And when a `CALLDL` follows a `MAT`
+    whose alpha is 0, the game runs the list with the **previous** material's state still in the geometry engine
+    (`sbc_tm.c`: the transparent `MAT` sends nothing), while the adapter draws it with the skipped material's
+    texture. Not modelled, because no ROM file has a `CALLDL`.

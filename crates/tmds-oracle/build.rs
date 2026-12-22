@@ -3,9 +3,10 @@
 //! With `TMDS_DECOMP_DIR` unset (CI, or anyone without the decompilation) nothing is compiled: the crate still
 //! builds, prints a warning, and every oracle call returns `OracleError::NotBuilt`. With it set, the listed game
 //! sources are compiled with `cc` against our own shim headers (`shim/`) and the `tmds_oracle_game` cfg is set.
+//! The game's Lua (`src/vendor/lua`) is built as a second library, see [`build_lua`].
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Game sources compiled for the host, relative to `$TMDS_DECOMP_DIR/src`.
 const GAME_SOURCES: &[&str] = &["io/packed_file_index.cpp"];
@@ -32,6 +33,165 @@ const GAME_EXTRACTS: &[(&str, &str, &str)] = &[(
     "static inline void normalizePath(char* path) {",
     "game_normalize_path.inc",
 )];
+
+/// The game's Lua, relative to `$TMDS_DECOMP_DIR/src`.
+const LUA_DIR: &str = "vendor/lua";
+
+/// The Lua sources in the ROM, relative to `LUA_DIR` (`docs/2026-11-22_lua_game_changes.md`, table "State": every
+/// object of `liblua.a` except `lparser`, `lcode`, `ldblib`, `ldump`, `loadlib`, `lstrlib`, which are not in the
+/// ROM; `liolib.c` is not even in the game's build, `Makefile`). `llex.c` is in: the game keeps its empty
+/// `luaX_init`. `tm_number.c` is the game's own number conversion.
+const LUA_ROM_SOURCES: &[&str] = &[
+    "src/lapi.c",
+    "src/ldebug.c",
+    "src/ldo.c",
+    "src/lfunc.c",
+    "src/lgc.c",
+    "src/llex.c",
+    "src/lmem.c",
+    "src/lobject.c",
+    "src/lopcodes.c",
+    "src/lstate.c",
+    "src/lstring.c",
+    "src/ltable.c",
+    "src/ltm.c",
+    "src/lundump.c",
+    "src/lvm.c",
+    "src/lzio.c",
+    "src/tm_number.c",
+    "src/lib/lauxlib.c",
+    "src/lib/lbaselib.c",
+    "src/lib/lmathlib.c",
+    "src/lib/ltablib.c",
+];
+
+/// Compiled for linking only, never called: `lapi.c`'s `lua_dump` refers to `luaU_dump`. The game's linker drops
+/// both (neither is in the ROM); a host linker still wants the reference resolved, so the stock `ldump.c` from
+/// the same tree is linked rather than a stub of ours.
+const LUA_LINK_ONLY_SOURCES: &[&str] = &["src/ldump.c"];
+
+/// Directories (relative to `LUA_DIR`) whose `.h` files are mirrored, and searched for includes in this order
+/// (the game's build passes `-i . -i include -i src`).
+const LUA_HEADER_DIRS: &[&str] = &["include", "src"];
+
+/// The game's build passes this as `-prefix` (forced include) to every Lua file (`Makefile`, `CFLAGS`).
+const LUA_PREFIX: &str = "tm_prefix.h";
+
+/// Host transformations of the game's Lua files, applied to the mirrored copies in `OUT_DIR` only. Each is
+/// `(file relative to LUA_DIR, exact text, replacement, why)`; the text must occur exactly once (else the build
+/// stops), and a replacement never changes the number of lines, so `#line` keeps every line number right.
+const LUA_TRANSFORMS: &[(&str, &str, &str, &str)] = &[
+    (
+        "tm_prefix.h",
+        "#include \"ansi_prefix.ARM.h\"",
+        "/* tmds-oracle: MSL's ansi_prefix.ARM.h dropped: the host C library replaces MSL */",
+        "MSL header",
+    ),
+    (
+        "tm_prefix.h",
+        "FILE *fopen(const char *, const char *);\nFILE *freopen(const char *, const char *, FILE *);\nFILE *tmpfile(void);\nint fclose(FILE *);",
+        "/* tmds-oracle: */\n/* the four FILE declarations MSL's tiny I/O headers lack are dropped: */\n/* the host's <stdio.h> declares them */\n/* (redeclaring them clashes with MSVC's dllimport declarations) */",
+        "MSL gap filler",
+    ),
+    (
+        "src/llimits.h",
+        "typedef unsigned long Instruction;",
+        "typedef unsigned int Instruction;  /* tmds-oracle: 32 bits on every host, as the DS's unsigned long */",
+        "LP64 hosts have a 64-bit long; chunks hold 4-byte instructions (header byte 8, LoadCode)",
+    ),
+    (
+        "src/lundump.c",
+        "static size_t LoadSize (LoadState* S)\n{\n size_t x;",
+        "static size_t LoadSize (LoadState* S)\n{\n unsigned int x;  /* tmds-oracle: the DS's size_t is 4 bytes */",
+        "64-bit hosts have an 8-byte size_t; chunks hold 4-byte sizes (header byte 7, LoadString)",
+    ),
+    (
+        "src/lundump.c",
+        " TESTSIZE(sizeof(size_t), \"size_t\");",
+        " TESTSIZE(4, \"size_t\");  /* tmds-oracle: the DS's sizeof(size_t) */",
+        "the header check of the size_t width must expect the DS's 4, as LoadSize now reads 4 bytes",
+    ),
+];
+
+/// Our C for the Lua oracle: the run/walk glue, the game's allocator entry points (bounded), NitroSDK FX shims.
+const LUA_GLUE_SOURCES: &[&str] = &["cpp/lua_harness.c", "cpp/lua_alloc.c", "cpp/nitro_fx.c"];
+
+/// NitroSystem g3d as the game ships it, relative to `$TMDS_DECOMP_DIR/src`.
+const G3D_DIR: &str = "vendor/nns_g3d";
+
+/// The NitroSDK headers of the decompilation, relative to `$TMDS_DECOMP_DIR/src`. Searched **last**, after our
+/// shims, and with `SDK_FROM_TOOL` defined (the SDK's own switch for host tools): g3d gets the SDK's G3/FX
+/// constants, macros and types from them, while every SDK header that would pull in hardware code is shadowed by
+/// a shim in `shim/g3d/` (see docs/oracle.md, "g3d").
+const SDK_INCLUDE_DIR: &str = "vendor/NitroSDK/include";
+
+/// g3d sources compiled whole, relative to `G3D_DIR`. `res_struct_accessor.c`: dictionaries and block lookup;
+/// `kernel.c`: texture/palette binding; `model.c`: material accessors; `cgtool.c` + `cgtool/*.c`: the joint
+/// scale/matrix tables NODEDESC uses and the texture-matrix functions (`cgtool.c` refers to all four tools'
+/// texture functions; TM disables Si3d there, so `si3d.c` is not needed).
+const G3D_SOURCES: &[&str] = &[
+    "src/binres/res_struct_accessor.c",
+    "src/kernel.c",
+    "src/model.c",
+    "src/cgtool.c",
+    "src/cgtool/basic.c",
+    "src/cgtool/maya.c",
+    "src/cgtool/3dsmax.c",
+    "src/cgtool/xsi.c",
+];
+
+/// Definitions cut verbatim out of g3d sources that cannot be compiled whole (`sbc_tm.c` is the game's whole SBC
+/// interpreter and needs the geometry engine, the global state and the matrix library). Each is
+/// `(file relative to G3D_DIR, return type, function name, include file name)`, located by identifiers only (see
+/// [`extract_named_definition`]): exactly one definition of that name whose return type is alone on the line
+/// before; the cut runs from that line to the brace that balances the definition's first `{`.
+const G3D_EXTRACTS: &[(&str, &str, &str, &str)] = &[
+    (
+        "src/sbc_tm.c",
+        "static void",
+        "getRotDataByNodeData_",
+        "g3d_get_rot_data.inc",
+    ),
+    (
+        "src/sbc_tm.c",
+        "void",
+        "NNSi_G3dFuncSbc_NODEDESC",
+        "g3d_sbc_nodedesc.inc",
+    ),
+];
+
+/// Host transformations of g3d sources, applied to their mirrored copies in `$OUT_DIR/g3d/` only. Each names a
+/// parameter a definition leaves unnamed (the function never reads it): mwcc accepts that in C, MSVC's C does not
+/// in any mode (error C2055), GCC/Clang only as C23. `(file relative to G3D_DIR, function name, the parameter's
+/// type tokens)`, located by identifiers and type tokens only (see [`name_unnamed_parameter`]): exactly one
+/// definition of the function, exactly one parameter consisting of just those tokens; ` tmds_unused` is inserted
+/// after the type, on the same line, so the line count is kept.
+const G3D_UNNAMED_PARAMETERS: &[(&str, &str, &str)] = &[
+    ("src/kernel.c", "NNS_G3dRenderObjSetCallBack", "u8*"),
+    (
+        "src/cgtool/basic.c",
+        "NNSi_G3dGetJointScaleBasic",
+        "const u8*",
+    ),
+    (
+        "src/cgtool/maya.c",
+        "texmtxCalc_flagTRS_",
+        "const NNSG3dMatAnmResult*",
+    ),
+    (
+        "src/cgtool/3dsmax.c",
+        "texmtxCalc_flagTRS_",
+        "const NNSG3dMatAnmResult*",
+    ),
+    (
+        "src/cgtool/xsi.c",
+        "texmtxCalc_flagTRS_",
+        "const NNSG3dMatAnmResult*",
+    ),
+];
+
+/// Our C for the g3d oracle: the glue the Rust side calls, and the SDK/NitroSystem stand-ins g3d links against.
+const G3D_GLUE_SOURCES: &[&str] = &["cpp/g3d_harness.c", "cpp/g3d_shim.c"];
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(tmds_oracle_game)");
@@ -124,7 +284,284 @@ fn main() {
     build.warnings(false);
     configure_compiler(&mut build);
     build.compile("tmds_oracle_game");
+
+    // Before the Lua library: g3d's kernel.c calls `FX_Div`, which the Lua library's `cpp/nitro_fx.c` defines, and
+    // single-pass linkers (GNU ld) resolve a static library's references only from libraries listed after it.
+    build_g3d(&src, &manifest, &out_dir);
+    build_lua(&src, &manifest, &out_dir);
     println!("cargo::rustc-cfg=tmds_oracle_game");
+}
+
+/// Builds NitroSystem g3d (`$TMDS_DECOMP_DIR/src/vendor/nns_g3d`) for the host, as C, into the static library
+/// `tmds_oracle_g3d`: the sources in [`G3D_SOURCES`] compiled in place, the definitions in [`G3D_EXTRACTS`] cut
+/// into `$OUT_DIR/g3d/`, and our glue. Include order: our g3d shims, our base shims, the extracts, g3d's own
+/// headers, then the SDK's (see [`SDK_INCLUDE_DIR`]). Nothing is written into this repository.
+fn build_g3d(src: &Path, manifest: &Path, out_dir: &Path) {
+    let g3d = src.join(G3D_DIR);
+    let sdk = src.join(SDK_INCLUDE_DIR);
+    let missing: Vec<PathBuf> = G3D_SOURCES
+        .iter()
+        .chain(G3D_EXTRACTS.iter().map(|(file, _, _, _)| file))
+        .map(|p| g3d.join(p))
+        .chain([g3d.join("include"), sdk.clone()])
+        .filter(|p| !p.exists())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these g3d/SDK paths are missing: {}",
+        missing
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let extract_dir = out_dir.join("g3d");
+    std::fs::create_dir_all(&extract_dir)
+        .unwrap_or_else(|e| panic!("creating {}: {e}", extract_dir.display()));
+    let line_path = |path: &Path| {
+        path.display()
+            .to_string()
+            .replace('\\', "/")
+            .replace('"', "\\\"")
+    };
+    for (file, ret, name, include) in G3D_EXTRACTS {
+        let path = g3d.join(file);
+        println!("cargo::rerun-if-changed={}", path.display());
+        let text = read_latin1(&path);
+        let extract = extract_named_definition(&text, ret, name).unwrap_or_else(|| {
+            panic!(
+                "{}: expected exactly one definition of {name} with return type {ret:?} on the line before (with \
+                 balanced braces)",
+                path.display()
+            )
+        });
+        let generated = format!(
+            "#line {} \"{}\"\n{}\n",
+            extract.line,
+            line_path(&path),
+            extract.body
+        );
+        write_latin1(&extract_dir.join(include), &generated);
+    }
+
+    // Every g3d source is compiled from a mirror in `$OUT_DIR/g3d/` (with a `#line` back to the checkout), the
+    // transformations applied there.
+    let mut used = vec![0usize; G3D_UNNAMED_PARAMETERS.len()];
+    let mut mirrored = Vec::new();
+    for file in G3D_SOURCES {
+        let path = g3d.join(file);
+        println!("cargo::rerun-if-changed={}", path.display());
+        let mut text = read_latin1(&path);
+        for (i, (target, function, ty)) in G3D_UNNAMED_PARAMETERS.iter().enumerate() {
+            if target != file {
+                continue;
+            }
+            let lines = text.lines().count();
+            text = name_unnamed_parameter(&text, function, ty).unwrap_or_else(|| {
+                panic!(
+                    "{}: expected exactly one definition of {function} with exactly one unnamed parameter \
+                     {ty:?}; the host transformation needs updating for this checkout",
+                    path.display()
+                )
+            });
+            assert_eq!(
+                text.lines().count(),
+                lines,
+                "naming a parameter kept the line count"
+            );
+            used[i] += 1;
+        }
+        let dest = extract_dir.join(file);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .unwrap_or_else(|e| panic!("creating {}: {e}", parent.display()));
+        }
+        write_latin1(&dest, &format!("#line 1 \"{}\"\n{text}", line_path(&path)));
+        mirrored.push(dest);
+    }
+    for (i, (target, function, _)) in G3D_UNNAMED_PARAMETERS.iter().enumerate() {
+        assert!(
+            used[i] == 1,
+            "naming the unnamed parameter of {function} in {target} was not applied"
+        );
+    }
+
+    let mut build = cc::Build::new();
+    build
+        .cpp(false)
+        .include(manifest.join("shim/g3d"))
+        .include(manifest.join("shim"))
+        .include(&extract_dir)
+        .include(g3d.join("include"))
+        .include(&sdk)
+        .define("SDK_FROM_TOOL", None);
+    for path in mirrored {
+        build.file(path);
+    }
+    for file in G3D_GLUE_SOURCES {
+        build.file(manifest.join(file));
+    }
+    // The NitroSystem code is written for mwcc; its warnings are expected and not ours to fix.
+    build.warnings(false);
+    let compiler = build.get_compiler();
+    if compiler.is_like_msvc() {
+        // mwcc accepts unnamed parameters in C function definitions (`u8*,` in kernel.c, basic.c, maya.c), which
+        // is C23; MSVC takes them only with its latest C mode.
+        build.flag("/std:clatest");
+    } else {
+        // The game's build: -char signed. Signed overflow wraps on the DS (maya.c's texture-matrix products).
+        // Unnamed parameters in definitions (see above) are C23 (`-std=gnu2x` on GCC 9+ and Clang 9+).
+        build
+            .flag("-fsigned-char")
+            .flag("-fwrapv")
+            .flag_if_supported("-std=gnu2x");
+    }
+    build.compile("tmds_oracle_g3d");
+}
+
+/// Builds the game's patched Lua 5.0.2 (`$TMDS_DECOMP_DIR/src/vendor/lua`) for the host, as C, into the static
+/// library `tmds_oracle_lua`.
+///
+/// Every Lua file used (the sources in [`LUA_ROM_SOURCES`] and [`LUA_LINK_ONLY_SOURCES`], every header in
+/// [`LUA_HEADER_DIRS`], and the prefix) is mirrored into `$OUT_DIR/lua/` with a `#line` pointing back at the
+/// game's file, and [`LUA_TRANSFORMS`] applied there. The whole tree is mirrored, not only the transformed files,
+/// because a `"..."` include is looked up next to the including file first: a game `.c` compiled in place would
+/// pick up the untransformed `llimits.h` beside it. Nothing is written into this repository.
+fn build_lua(src: &Path, manifest: &Path, out_dir: &Path) {
+    let lua = src.join(LUA_DIR);
+    let mirror = out_dir.join("lua");
+    let mut files: Vec<String> = LUA_ROM_SOURCES
+        .iter()
+        .chain(LUA_LINK_ONLY_SOURCES)
+        .map(|s| (*s).to_owned())
+        .collect();
+    files.push(LUA_PREFIX.to_owned());
+    for dir in LUA_HEADER_DIRS {
+        let entries = std::fs::read_dir(lua.join(dir)).unwrap_or_else(|e| {
+            panic!(
+                "TMDS_DECOMP_DIR is set but {} is unreadable: {e}",
+                lua.join(dir).display()
+            )
+        });
+        let mut headers: Vec<String> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".h"))
+            .map(|n| format!("{dir}/{n}"))
+            .collect();
+        headers.sort();
+        files.extend(headers);
+    }
+    let missing: Vec<String> = files
+        .iter()
+        .filter(|f| !lua.join(f).is_file())
+        .cloned()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these Lua files are missing under {}: {}",
+        lua.display(),
+        missing.join(", ")
+    );
+
+    let mut used = vec![0usize; LUA_TRANSFORMS.len()];
+    for file in &files {
+        let path = lua.join(file);
+        println!("cargo::rerun-if-changed={}", path.display());
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
+            .replace("\r\n", "\n");
+        let mut text = text;
+        for (i, (target, from, to, why)) in LUA_TRANSFORMS.iter().enumerate() {
+            if *target != file.as_str() {
+                continue;
+            }
+            assert_eq!(
+                from.lines().count(),
+                to.lines().count(),
+                "transform of {target} ({why}) must keep the line count"
+            );
+            let count = text.matches(from).count();
+            assert!(
+                count == 1,
+                "{}: expected the text {from:?} exactly once (found {count}); the host transformation ({why}) \
+                 needs updating for this checkout",
+                path.display()
+            );
+            text = text.replacen(from, to, 1);
+            used[i] += 1;
+        }
+        let generated = format!(
+            "#line 1 \"{}\"\n{text}",
+            path.display()
+                .to_string()
+                .replace('\\', "/")
+                .replace('"', "\\\"")
+        );
+        let dest = mirror.join(file);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .unwrap_or_else(|e| panic!("creating {}: {e}", parent.display()));
+        }
+        std::fs::write(&dest, generated)
+            .unwrap_or_else(|e| panic!("writing {}: {e}", dest.display()));
+    }
+    for (i, (target, _, _, why)) in LUA_TRANSFORMS.iter().enumerate() {
+        assert!(
+            used[i] == 1,
+            "transform of {target} ({why}) was not applied"
+        );
+    }
+
+    // FX_SinCosTable_: computed here (see write_sin_cos_table), checked against the ROM's table by a test.
+    write_sin_cos_table(&out_dir.join("fx_sin_cos_table.inc"));
+
+    let mut build = cc::Build::new();
+    build.cpp(false);
+    for dir in LUA_HEADER_DIRS {
+        build.include(mirror.join(dir));
+    }
+    build.include(&mirror).include(out_dir);
+    for file in LUA_ROM_SOURCES.iter().chain(LUA_LINK_ONLY_SOURCES) {
+        build.file(mirror.join(file));
+    }
+    for file in LUA_GLUE_SOURCES {
+        build.file(manifest.join(file));
+    }
+    let prefix = mirror.join(LUA_PREFIX);
+    build.warnings(false);
+    let compiler = build.get_compiler();
+    if compiler.is_like_msvc() {
+        build
+            .flag(format!("/FI{}", prefix.display()))
+            // lmathlib.c uses C99 `static inline`; MSVC's C needs /std:c11 for `inline`.
+            .flag("/std:c11")
+            .define("_CRT_SECURE_NO_WARNINGS", None);
+    } else {
+        build
+            .flag("-include")
+            .flag(prefix.display().to_string())
+            // The game's build: -char signed (Makefile CFLAGS).
+            .flag("-fsigned-char")
+            // Signed overflow wraps on the DS (ARM add/shift); keep that rather than let the optimizer assume
+            // it cannot happen (lvm.c ADD/SUB/UNM on raw fx32 ints, lobject.h fb2int).
+            .flag("-fwrapv");
+    }
+    build.compile("tmds_oracle_lua");
+}
+
+/// Writes NitroSDK's `FX_SinCosTable_` as a C initializer: 4096 pairs `{sin, cos}` of the angle `i * 2π / 4096`,
+/// as fx16 (4.12) rounded to nearest. Ours, computed; the test `fx_sin_cos_table_matches_rom` compares it with the
+/// table in the ROM (ARM9 `0x020d438c`, `dsd-config/arm9/symbols.txt`).
+fn write_sin_cos_table(path: &Path) {
+    let mut text = String::from("/* generated by build.rs (write_sin_cos_table) */\n");
+    for i in 0..4096u32 {
+        let angle = f64::from(i) * std::f64::consts::TAU / 4096.0;
+        let sin = (angle.sin() * 4096.0).round() as i16;
+        let cos = (angle.cos() * 4096.0).round() as i16;
+        text.push_str(&format!("{sin}, {cos},\n"));
+    }
+    std::fs::write(path, text).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
 }
 
 /// A function definition cut out of a source file: its text and the 1-based line it starts on.
@@ -168,6 +605,172 @@ fn extract_definition<'a>(text: &'a str, first_line: &str) -> Option<Extract<'a>
         }
     }
     None
+}
+
+/// A source file as text, one char per byte (Latin-1) and LF line ends: NitroSystem sources are not UTF-8
+/// (Shift-JIS comments), and [`write_latin1`] writes such text back byte for byte.
+fn read_latin1(path: &Path) -> String {
+    std::fs::read(path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
+        .iter()
+        .map(|&b| char::from(b))
+        .collect::<String>()
+        .replace("\r\n", "\n")
+}
+
+/// Writes text from [`read_latin1`] (plus ASCII of ours) back as bytes.
+fn write_latin1(path: &Path, text: &str) {
+    let bytes: Vec<u8> = text
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
+        .collect();
+    std::fs::write(path, bytes).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+}
+
+/// Every definition of the C function `name` in `text`: `(offset of the name, offset of its "(", offset of the
+/// matching ")")` where `name(` starts an identifier and the parameter list is followed, after whitespace, by
+/// `{`. Declarations (`;`) and calls are not definitions. Mechanical: identifiers only, no copied source text.
+fn definitions(text: &str, name: &str) -> Vec<(usize, usize, usize)> {
+    let bytes = text.as_bytes();
+    let pattern = format!("{name}(");
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(k) = text.get(from..).and_then(|t| t.find(&pattern)) {
+        let at = from + k;
+        from = at + 1;
+        if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_') {
+            continue;
+        }
+        let open = at + name.len();
+        let mut depth = 0usize;
+        let mut close = None;
+        for (i, &c) in bytes[open..].iter().enumerate() {
+            match c {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + i);
+                        break;
+                    }
+                }
+                b';' | b'{' | b'}' => break,
+                _ => {}
+            }
+        }
+        let Some(close) = close else { continue };
+        if text[close + 1..].trim_start().starts_with('{') {
+            out.push((at, open, close));
+        }
+    }
+    out
+}
+
+/// A definition written NitroSystem-style, located by identifiers only: exactly one definition of `name` (see
+/// [`definitions`]) whose name starts its line and whose line before is just the return type `ret`. The cut runs
+/// from the return-type line to the `}` that balances the first `{` after it. Mechanical, as
+/// [`extract_definition`].
+fn extract_named_definition<'a>(text: &'a str, ret: &str, name: &str) -> Option<Extract<'a>> {
+    let candidates: Vec<usize> = definitions(text, name)
+        .into_iter()
+        .filter_map(|(at, _, _)| {
+            let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            if !text[line_start..at].trim().is_empty() || line_start == 0 {
+                return None;
+            }
+            let prev_start = text[..line_start - 1].rfind('\n').map_or(0, |i| i + 1);
+            (text[prev_start..line_start - 1].trim() == ret).then_some(prev_start)
+        })
+        .collect();
+    let [start] = candidates[..] else {
+        return None;
+    };
+    let line = text[..start].matches('\n').count() + 1;
+    let rest = text.get(start..)?;
+    let mut depth = 0usize;
+    for (k, c) in rest.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(Extract {
+                        line,
+                        body: rest.get(..=k)?,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `text` with ` tmds_unused` inserted after the one unnamed parameter of `function` whose code (comments removed)
+/// is exactly the type tokens `ty`. `None` unless `function` has exactly one definition (see [`definitions`]) and
+/// exactly one parameter matches. Inserted on the parameter's own line, before any comment there.
+fn name_unnamed_parameter(text: &str, function: &str, ty: &str) -> Option<String> {
+    let [(_, open, close)] = definitions(text, function)[..] else {
+        return None;
+    };
+    let tokens = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let want = tokens(ty);
+    // Top-level parameters as byte ranges of `text`.
+    let mut params = Vec::new();
+    let (mut depth, mut start) = (0usize, open + 1);
+    for (i, &c) in text.as_bytes()[open + 1..close].iter().enumerate() {
+        match c {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                params.push((start, open + 1 + i));
+                start = open + 2 + i;
+            }
+            _ => {}
+        }
+    }
+    params.push((start, close));
+    let strip_comments = |s: &str| -> String {
+        let mut out = String::new();
+        let mut rest = s;
+        loop {
+            match (rest.find("//"), rest.find("/*")) {
+                (Some(a), b) if b.is_none_or(|b| a < b) => {
+                    out.push_str(&rest[..a]);
+                    rest = rest[a..].find('\n').map_or("", |n| &rest[a + n..]);
+                }
+                (_, Some(b)) => {
+                    out.push_str(&rest[..b]);
+                    rest = rest[b + 2..]
+                        .find("*/")
+                        .map_or("", |e| &rest[b + 2 + e + 2..]);
+                }
+                _ => {
+                    out.push_str(rest);
+                    return out;
+                }
+            }
+        }
+    };
+    let matching: Vec<(usize, usize)> = params
+        .into_iter()
+        .filter(|&(s, e)| tokens(&strip_comments(&text[s..e])) == want)
+        .collect();
+    let [(s, e)] = matching[..] else {
+        return None;
+    };
+    let segment = &text[s..e];
+    let code_end = [segment.find("//"), segment.find("/*")]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(segment.len());
+    let insert = s + segment[..code_end].trim_end().len();
+    Some(format!(
+        "{} tmds_unused{}",
+        &text[..insert],
+        &text[insert..]
+    ))
 }
 
 /// Host ABI settings that keep the game code's behaviour (see docs/oracle.md, "Host ABI").

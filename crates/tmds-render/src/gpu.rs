@@ -1,0 +1,2026 @@
+//! The wgpu side: uploaded models, the offscreen target, pipelines and the frame's passes.
+//!
+//! Frame structure (see `docs/render.md`):
+//! 1. pass A: clear; opaque pixels of every drawable mesh except depth-equal ones. Writes colour,
+//!    depth+stencil, and each pixel's view distance W into a second target;
+//! 2. copy that W target to a sampled texture;
+//! 3. pass B: depth-equal opaque meshes (tested against the copy with a tolerance), translucent
+//!    pixels back to front (alpha blending, the polygon-ID rule in the stencil), wireframe.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::ops::Range;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+
+use wgpu::util::DeviceExt as _;
+
+use crate::RenderError;
+use crate::formula;
+use crate::math::{
+    IDENTITY3, IDENTITY4, Mat3, Mat4, extend3, look_at, mul3, mul4, perspective, scale4,
+    transform_dir, upper3,
+};
+use crate::model::{Material, PolygonMode, RenderModel, TexGen, limits};
+use crate::scene::{Scene, ViewMode, Wireframe};
+
+/// Colour target format: the DS's 6-bit values scaled to 0-255, not sRGB-encoded (shown as is).
+pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const W_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+/// Relative tolerance of the depth-equal test on the view distance W (`docs/render.md`).
+pub const DEPTH_EQUAL_TOLERANCE: f32 = 1.0 / 512.0;
+/// Largest target side.
+pub const MAX_TARGET_SIDE: u32 = 8192;
+
+const FLAG_VTXCOLOR: u32 = 1;
+const FLAG_SHININESS: u32 = 2;
+const FLAG_TEXTURED: u32 = 4;
+const FLAG_DEPTH_EQUAL: u32 = 8;
+const FLAG_FOG: u32 = 16;
+const FLAG_TRANSLUCENT_PASS: u32 = 32;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+struct GpuVertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    color: [f32; 3],
+    st: [f32; 2],
+    flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FrameUniform {
+    proj: [[f32; 4]; 4],
+    light_dir: [[f32; 4]; 4],
+    light_color: [[f32; 4]; 4],
+    shininess: [[f32; 4]; 32],
+    toon: [[f32; 4]; 32],
+    fog_table: [[f32; 4]; 8],
+    fog_color: [f32; 4],
+    fog_params: [f32; 4],
+    wire_color: [f32; 4],
+    misc: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct DrawUniform {
+    model_view: [[f32; 4]; 4],
+    normal_view: [[f32; 4]; 4],
+    tex_matrix: [[f32; 4]; 4],
+    diffuse: [f32; 4],
+    ambient: [f32; 4],
+    specular: [f32; 4],
+    emission: [f32; 4],
+    p0: [u32; 4],
+    p1: [u32; 4],
+    p2: [f32; 4],
+}
+
+/// An RGBA8 image read back from a target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RgbaImage {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// `width · height · 4` bytes, rows top to bottom. Alpha is the DS framebuffer alpha (0-31
+    /// scaled to 0-255).
+    pub rgba: Vec<u8>,
+}
+
+impl RgbaImage {
+    /// The image as an uncompressed (stored-deflate) RGBA8 PNG file. No dependency: only CRC-32 and Adler-32
+    /// are needed.
+    ///
+    /// # Errors
+    /// As [`png_rgba`].
+    pub fn to_png(&self) -> Result<Vec<u8>, RenderError> {
+        png_rgba(self.width, self.height, &self.rgba)
+    }
+
+    /// Whether every pixel is the same (an empty render).
+    #[must_use]
+    pub fn is_uniform(&self) -> bool {
+        let px = self.rgba.as_chunks::<4>().0;
+        px.first().is_none_or(|first| px.iter().all(|p| p == first))
+    }
+
+    /// The pixel at (x, y), or `None` outside.
+    #[must_use]
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let i = ((y as usize) * (self.width as usize) + x as usize) * 4;
+        let p = self.rgba.get(i..i + 4)?;
+        Some([p[0], p[1], p[2], p[3]])
+    }
+}
+
+/// Largest PNG [`png_rgba`] builds: the image data (filter bytes included) must fit in this many bytes.
+pub const MAX_PNG_BYTES: usize = 1 << 30;
+
+/// An RGBA8 PNG with stored (uncompressed) deflate blocks. Missing pixel data (`rgba` shorter than
+/// `width · height · 4`) is written as zeros.
+///
+/// # Errors
+/// [`RenderError::TooLarge`] when the image data would exceed [`MAX_PNG_BYTES`] (sizes are checked
+/// arithmetic, so this holds on 32-bit wasm too).
+pub fn png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, RenderError> {
+    let too_large = || RenderError::TooLarge {
+        what: "PNG bytes",
+        count: usize::MAX,
+        max: MAX_PNG_BYTES,
+    };
+    let row = usize::try_from(width)
+        .ok()
+        .and_then(|w| w.checked_mul(4))
+        .ok_or_else(too_large)?;
+    let total = row
+        .checked_add(1)
+        .and_then(|r| r.checked_mul(usize::try_from(height).ok()?))
+        .filter(|&t| t <= MAX_PNG_BYTES)
+        .ok_or_else(too_large)?;
+    let mut raw = Vec::with_capacity(total);
+    for y in 0..height as usize {
+        raw.push(0); // filter: none
+        // `y · row` and `(y + 1) · row` are at most `total`, which fits: no overflow.
+        let line = rgba.get(y * row..(y + 1) * row).unwrap_or(&[]);
+        raw.extend_from_slice(line);
+        raw.resize(raw.len() + (row - line.len()), 0);
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut chunks = raw.chunks(0xFFFF).peekable();
+    if chunks.peek().is_none() {
+        z.extend([1, 0, 0, 0xFF, 0xFF]);
+    }
+    while let Some(c) = chunks.next() {
+        z.push(u8::from(chunks.peek().is_none()));
+        let len = c.len() as u16;
+        z.extend(len.to_le_bytes());
+        z.extend((!len).to_le_bytes());
+        z.extend_from_slice(c);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend(((b << 16) | a).to_be_bytes());
+
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::new();
+    ihdr.extend(width.to_be_bytes());
+    ihdr.extend(height.to_be_bytes());
+    ihdr.extend([8, 6, 0, 0, 0]);
+    for (kind, data) in [(b"IHDR", &ihdr), (b"IDAT", &z), (b"IEND", &Vec::new())] {
+        out.extend((data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend(crc.to_be_bytes());
+    }
+    Ok(out)
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                (c >> 1) ^ 0xEDB8_8320
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}
+
+struct GpuTexture {
+    width: u32,
+    height: u32,
+    has_partial_alpha: bool,
+    bind_group: wgpu::BindGroup,
+}
+
+struct GpuMesh {
+    material: usize,
+    triangles: Range<u32>,
+    edges: Range<u32>,
+    matrix: Mat4,
+    normal_matrix: Mat3,
+    billboard: bool,
+    /// Bounding-box centre in raw vertex space (before `mesh.matrix`), for the translucent sort, which
+    /// transforms it once with the full model-view matrix.
+    center: [f32; 3],
+}
+
+/// A model uploaded to the GPU.
+pub struct GpuModel {
+    vertices: Option<wgpu::Buffer>,
+    edges: Option<wgpu::Buffer>,
+    meshes: Vec<GpuMesh>,
+    materials: Vec<Material>,
+    textures: Vec<GpuTexture>,
+}
+
+impl GpuModel {
+    /// The materials as uploaded (edit them with [`GpuModel::materials_mut`]; colours and flags are
+    /// read every frame, texture bindings are fixed at upload).
+    #[must_use]
+    pub fn materials(&self) -> &[Material] {
+        &self.materials
+    }
+
+    /// Mutable materials (e.g. to apply a preset's edits without re-uploading). Changing a
+    /// material's texture index is ignored if out of range.
+    pub fn materials_mut(&mut self) -> &mut [Material] {
+        &mut self.materials
+    }
+
+    /// Number of triangles drawn (after splitting quads and strips).
+    #[must_use]
+    pub fn triangle_count(&self) -> u32 {
+        self.meshes
+            .iter()
+            .map(|m| (m.triangles.end - m.triangles.start) / 3)
+            .sum()
+    }
+}
+
+/// The offscreen colour + depth target a frame is drawn into. The colour texture can be shown by
+/// the app (e.g. registered with egui-wgpu as a native texture: [`OffscreenTarget::color_view`]).
+pub struct OffscreenTarget {
+    width: u32,
+    height: u32,
+    color: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    w: wgpu::Texture,
+    w_view: wgpu::TextureView,
+    w_copy: wgpu::Texture,
+    depth_view: wgpu::TextureView,
+    frame_bind_group: wgpu::BindGroup,
+}
+
+impl OffscreenTarget {
+    /// Width in pixels.
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Height in pixels.
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The colour texture ([`COLOR_FORMAT`], usable as a texture binding and copy source).
+    #[must_use]
+    pub fn color_texture(&self) -> &wgpu::Texture {
+        &self.color
+    }
+
+    /// A view of the colour texture.
+    #[must_use]
+    pub fn color_view(&self) -> &wgpu::TextureView {
+        &self.color_view
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Cull {
+    None,
+    Back,
+    Front,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PipeKind {
+    Opaque {
+        depth_equal: bool,
+    },
+    Translucent {
+        depth_equal: bool,
+        depth_write: bool,
+    },
+    Wire {
+        depth_test: bool,
+    },
+}
+
+/// The renderer: shader, layouts, pipelines and per-frame buffers for one device.
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    shader: wgpu::ShaderModule,
+    frame_layout: wgpu::BindGroupLayout,
+    draw_layout: wgpu::BindGroupLayout,
+    texture_layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    pipelines: HashMap<(PipeKind, Cull), wgpu::RenderPipeline>,
+    frame_buffer: wgpu::Buffer,
+    draw_buffer: wgpu::Buffer,
+    draw_bind_group: wgpu::BindGroup,
+    draw_stride: u64,
+    draw_capacity: u64,
+    blank_texture: wgpu::BindGroup,
+    /// Popped error scopes not yet resolved ([`Renderer::take_error`]).
+    pending: Vec<PendingError>,
+}
+
+type PendingError = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
+
+/// Out-of-memory and validation error scopes around a group of GPU calls, so a failure is reported
+/// by [`Renderer::take_error`] instead of reaching the device's uncaptured-error handler (whose
+/// default panics on native).
+struct ErrorScopes {
+    oom: wgpu::ErrorScopeGuard,
+    validation: wgpu::ErrorScopeGuard,
+}
+
+impl ErrorScopes {
+    fn push(device: &wgpu::Device) -> Self {
+        let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        Self { oom, validation }
+    }
+
+    /// Pops both (innermost first) and keeps their futures. At most [`MAX_PENDING_ERRORS`] are
+    /// kept; older ones are dropped (their errors were already reported or never will be read).
+    fn pop(self, pending: &mut Vec<PendingError>) {
+        pending.push(Box::pin(self.validation.pop()));
+        pending.push(Box::pin(self.oom.pop()));
+        if pending.len() > MAX_PENDING_ERRORS {
+            let excess = pending.len() - MAX_PENDING_ERRORS;
+            pending.drain(..excess);
+        }
+    }
+}
+
+/// Unresolved error-scope futures kept per renderer.
+const MAX_PENDING_ERRORS: usize = 64;
+
+/// `count · per_item` bytes, checked against the device's `max_buffer_size`.
+fn buffer_bytes(
+    what: &'static str,
+    count: usize,
+    per_item: u64,
+    max: u64,
+) -> Result<u64, RenderError> {
+    let bytes = u64::try_from(count)
+        .ok()
+        .and_then(|c| c.checked_mul(per_item))
+        .filter(|&b| b <= max)
+        .ok_or(RenderError::BufferTooLarge {
+            what,
+            count,
+            per_item,
+            max,
+        })?;
+    Ok(bytes)
+}
+
+/// Bounding-box centre of a mesh's vertices as sent (before [`crate::Mesh::matrix`]); the
+/// translucent sort transforms it once, with the full model-view matrix.
+fn raw_center(mesh: &crate::model::Mesh) -> [f32; 3] {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for v in mesh.primitives.iter().flat_map(|p| &p.vertices) {
+        for i in 0..3 {
+            lo[i] = lo[i].min(v.position[i]);
+            hi[i] = hi[i].max(v.position[i]);
+        }
+    }
+    if lo[0].is_finite() {
+        std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5)
+    } else {
+        [0.0; 3]
+    }
+}
+
+fn draw_uniform_size() -> u64 {
+    size_of::<DrawUniform>() as u64
+}
+
+fn align_up(v: u64, a: u64) -> u64 {
+    v.div_ceil(a.max(1)) * a.max(1)
+}
+
+impl Renderer {
+    /// Creates the renderer on an existing device (e.g. egui-wgpu's).
+    #[must_use]
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tmds-render shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        });
+        let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tmds-render frame layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(size_of::<FrameUniform>() as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tmds-render draw layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(draw_uniform_size()),
+                },
+                count: None,
+            }],
+        });
+        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tmds-render texture layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tmds-render pipeline layout"),
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&draw_layout),
+                Some(&texture_layout),
+            ],
+            immediate_size: 0,
+        });
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tmds-render frame uniforms"),
+            size: size_of::<FrameUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let draw_stride = align_up(
+            draw_uniform_size(),
+            u64::from(device.limits().min_uniform_buffer_offset_alignment),
+        );
+        let draw_capacity = 64;
+        let (draw_buffer, draw_bind_group) =
+            create_draw_buffer(device, &draw_layout, draw_stride, draw_capacity);
+        let blank = upload_texture(device, queue, &texture_layout, 1, 1, &[255, 255, 255, 255]);
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            shader,
+            frame_layout,
+            draw_layout,
+            texture_layout,
+            pipeline_layout,
+            pipelines: HashMap::new(),
+            frame_buffer,
+            draw_buffer,
+            draw_bind_group,
+            draw_stride,
+            draw_capacity,
+            blank_texture: blank,
+            pending: Vec::new(),
+        }
+    }
+
+    /// The device.
+    #[must_use]
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// The queue.
+    #[must_use]
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Creates an offscreen target of the given size.
+    ///
+    /// # Errors
+    /// [`RenderError::TargetSize`] when a side is 0 or larger than the device allows.
+    pub fn create_target(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<OffscreenTarget, RenderError> {
+        let max = self
+            .device
+            .limits()
+            .max_texture_dimension_2d
+            .min(MAX_TARGET_SIDE);
+        if width == 0 || height == 0 || width > max || height > max {
+            return Err(RenderError::TargetSize { width, height, max });
+        }
+        let scopes = ErrorScopes::push(&self.device);
+        let target = self.create_target_unscoped(width, height);
+        scopes.pop(&mut self.pending);
+        Ok(target)
+    }
+
+    fn create_target_unscoped(&self, width: u32, height: u32) -> OffscreenTarget {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let make = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let color = make(
+            "tmds-render colour",
+            COLOR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let w = make(
+            "tmds-render W",
+            W_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let w_copy = make(
+            "tmds-render W copy",
+            W_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        let depth = make(
+            "tmds-render depth",
+            DEPTH_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+        let w_view = w.create_view(&wgpu::TextureViewDescriptor::default());
+        let w_copy_view = w_copy.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        let frame_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tmds-render frame bind group"),
+            layout: &self.frame_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.frame_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&w_copy_view),
+                },
+            ],
+        });
+        OffscreenTarget {
+            width,
+            height,
+            color,
+            color_view,
+            w,
+            w_view,
+            w_copy,
+            depth_view,
+            frame_bind_group,
+        }
+    }
+
+    /// Validates a model and uploads its geometry and textures.
+    ///
+    /// # Errors
+    /// Index out of range, texture data of the wrong size, or a model past [`limits`].
+    pub fn upload(&mut self, model: &RenderModel) -> Result<GpuModel, RenderError> {
+        // Everything is counted and checked before anything is allocated.
+        let stats = validate_model(model)?;
+        let lim = self.device.limits();
+        let max_side = lim.max_texture_dimension_2d.min(limits::MAX_TEXTURE_SIDE);
+        for (index, t) in model.textures.iter().enumerate() {
+            if t.width > max_side || t.height > max_side {
+                return Err(RenderError::TextureDims {
+                    index,
+                    name: t.name.clone(),
+                    width: t.width,
+                    height: t.height,
+                    max: max_side,
+                });
+            }
+        }
+        let vertex = size_of::<GpuVertex>() as u64;
+        let tri_bytes = buffer_bytes(
+            "triangle buffer",
+            stats.triangles,
+            3 * vertex,
+            lim.max_buffer_size,
+        )?;
+        let wire_bytes = buffer_bytes(
+            "wireframe buffer",
+            stats.edges,
+            2 * vertex,
+            lim.max_buffer_size,
+        )?;
+
+        let scopes = ErrorScopes::push(&self.device);
+        let mut textures = Vec::with_capacity(model.textures.len());
+        for t in &model.textures {
+            let has_partial_alpha = t.rgba.as_chunks::<4>().0.iter().any(|p| {
+                let a = formula::rgba8_to_5(p[3]);
+                a > 0 && a < 31
+            });
+            let bind_group = upload_texture(
+                &self.device,
+                &self.queue,
+                &self.texture_layout,
+                t.width,
+                t.height,
+                &t.rgba,
+            );
+            textures.push(GpuTexture {
+                width: t.width,
+                height: t.height,
+                has_partial_alpha,
+                bind_group,
+            });
+        }
+
+        // Exact capacities from the counts; vertices are converted straight into the buffers.
+        let as_usize = |b: u64| usize::try_from(b / vertex).unwrap_or(0);
+        let mut tri: Vec<GpuVertex> = Vec::with_capacity(as_usize(tri_bytes));
+        let mut wire: Vec<GpuVertex> = Vec::with_capacity(as_usize(wire_bytes));
+        let mut meshes = Vec::with_capacity(model.meshes.len());
+        for mesh in &model.meshes {
+            let tri_start = tri.len();
+            let wire_start = wire.len();
+            for prim in &mesh.primitives {
+                let v = &prim.vertices;
+                for poly in formula::polygon_iter(prim.kind, v.len()) {
+                    for t in poly.triangles() {
+                        tri.extend(t.iter().map(|&i| to_gpu_vertex(&v[i])));
+                    }
+                    for e in poly.edges() {
+                        wire.extend(e.iter().map(|&i| to_gpu_vertex(&v[i])));
+                    }
+                }
+            }
+            meshes.push(GpuMesh {
+                material: mesh.material,
+                triangles: tri_start as u32..tri.len() as u32,
+                edges: wire_start as u32..wire.len() as u32,
+                matrix: mesh.matrix,
+                normal_matrix: mesh.normal_matrix,
+                billboard: mesh.billboard,
+                center: raw_center(mesh),
+            });
+        }
+        let make = |label: &str, data: &[GpuVertex]| {
+            (!data.is_empty()).then(|| {
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: bytemuck::cast_slice(data),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    })
+            })
+        };
+        let out = GpuModel {
+            vertices: make("tmds-render triangles", &tri),
+            edges: make("tmds-render edges", &wire),
+            meshes,
+            materials: model.materials.clone(),
+            textures,
+        };
+        scopes.pop(&mut self.pending);
+        Ok(out)
+    }
+
+    /// The first GPU error (out of memory, validation) caught by this renderer's error scopes since
+    /// the last call, if any. Polls without blocking and without being woken later: use
+    /// [`Renderer::take_error_waking`] in an app (on the web the scopes resolve a frame or so later),
+    /// or [`Renderer::flush_errors`] where waiting is fine.
+    pub fn take_error(&mut self) -> Option<String> {
+        self.take_error_waking(Waker::noop())
+    }
+
+    /// [`Renderer::take_error`], and `waker` is woken when a scope that is still unresolved resolves
+    /// (an app passes a waker that requests a repaint, so a late error shows even when nothing else
+    /// redraws).
+    pub fn take_error_waking(&mut self, waker: &Waker) -> Option<String> {
+        let mut cx = Context::from_waker(waker);
+        let mut first = None;
+        self.pending.retain_mut(|f| match f.as_mut().poll(&mut cx) {
+            Poll::Ready(e) => {
+                if first.is_none() {
+                    first = e.map(|e| e.to_string());
+                }
+                false
+            }
+            Poll::Pending => true,
+        });
+        first
+    }
+
+    /// Whether some error scopes have not resolved yet.
+    #[must_use]
+    pub fn has_pending_errors(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Waits for every pending error scope and returns the first error, if any. On the web the scopes
+    /// only resolve after control returns to the browser, so [`Renderer::take_error`] right after a
+    /// frame would miss them; this awaits them.
+    pub async fn flush_errors(&mut self) -> Option<String> {
+        let mut first = None;
+        for f in self.pending.drain(..) {
+            if let Some(e) = f.await
+                && first.is_none()
+            {
+                first = Some(e.to_string());
+            }
+        }
+        first
+    }
+
+    fn pipeline(&mut self, kind: PipeKind, cull: Cull) -> &wgpu::RenderPipeline {
+        let key = (kind, cull);
+        if !self.pipelines.contains_key(&key) {
+            let p = self.create_pipeline(kind, cull);
+            self.pipelines.insert(key, p);
+        }
+        // Inserted above when missing.
+        &self.pipelines[&key]
+    }
+
+    fn create_pipeline(&self, kind: PipeKind, cull: Cull) -> wgpu::RenderPipeline {
+        let replace = wgpu::BlendComponent::REPLACE;
+        let (topology, vs, fs) = match kind {
+            PipeKind::Wire { .. } => (wgpu::PrimitiveTopology::LineList, "vs_wire", "fs_wire"),
+            _ => (wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main"),
+        };
+        let color_blend = match kind {
+            PipeKind::Translucent { .. } => Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                // The framebuffer keeps the larger alpha (hw).
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Max,
+                },
+            }),
+            _ => Some(wgpu::BlendState {
+                color: replace,
+                alpha: replace,
+            }),
+        };
+        let w_writes = match kind {
+            PipeKind::Opaque { .. } => wgpu::ColorWrites::ALL,
+            _ => wgpu::ColorWrites::empty(),
+        };
+        let (compare, write) = match kind {
+            PipeKind::Opaque { depth_equal } => (
+                if depth_equal {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::Less
+                },
+                true,
+            ),
+            PipeKind::Translucent {
+                depth_equal,
+                depth_write,
+            } => (
+                if depth_equal {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::Less
+                },
+                depth_write,
+            ),
+            PipeKind::Wire { depth_test } => (
+                if depth_test {
+                    wgpu::CompareFunction::LessEqual
+                } else {
+                    wgpu::CompareFunction::Always
+                },
+                false,
+            ),
+        };
+        let stencil_face = match kind {
+            // A translucent pixel is not drawn over a translucent pixel with the same polygon ID:
+            // the stencil holds ID + 1 of the last translucent pixel (0 = none).
+            PipeKind::Translucent { .. } => wgpu::StencilFaceState {
+                compare: wgpu::CompareFunction::NotEqual,
+                fail_op: wgpu::StencilOperation::Keep,
+                depth_fail_op: wgpu::StencilOperation::Keep,
+                pass_op: wgpu::StencilOperation::Replace,
+            },
+            _ => wgpu::StencilFaceState::IGNORE,
+        };
+        let cull_mode = match cull {
+            Cull::None => None,
+            Cull::Back => Some(wgpu::Face::Back),
+            Cull::Front => Some(wgpu::Face::Front),
+        };
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tmds-render pipeline"),
+            layout: Some(&self.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some(vs),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<GpuVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Uint32
+                    ],
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(write),
+                depth_compare: Some(compare),
+                stencil: wgpu::StencilState {
+                    front: stencil_face,
+                    back: stencil_face,
+                    read_mask: 0xFF,
+                    write_mask: 0xFF,
+                },
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some(fs),
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: COLOR_FORMAT,
+                        blend: color_blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: W_FORMAT,
+                        blend: None,
+                        write_mask: w_writes,
+                    }),
+                ],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    fn ensure_draw_capacity(&mut self, slots: u64) -> Result<(), RenderError> {
+        if slots <= self.draw_capacity {
+            return Ok(());
+        }
+        let cap = slots.next_power_of_two();
+        buffer_bytes(
+            "draw uniforms",
+            usize::try_from(cap).unwrap_or(usize::MAX),
+            self.draw_stride,
+            self.device.limits().max_buffer_size,
+        )?;
+        let (buf, bg) = create_draw_buffer(&self.device, &self.draw_layout, self.draw_stride, cap);
+        self.draw_buffer = buf;
+        self.draw_bind_group = bg;
+        self.draw_capacity = cap;
+        Ok(())
+    }
+
+    /// Draws `model` with `scene` into `target` and submits the work. GPU errors during it are
+    /// reported by [`Renderer::take_error`].
+    ///
+    /// # Errors
+    /// [`RenderError::BufferTooLarge`] when the per-draw uniforms exceed the device's buffer limit.
+    pub fn render(
+        &mut self,
+        target: &OffscreenTarget,
+        model: &GpuModel,
+        scene: &Scene,
+    ) -> Result<wgpu::SubmissionIndex, RenderError> {
+        let scopes = ErrorScopes::push(&self.device);
+        let out = self.render_unscoped(target, model, scene);
+        scopes.pop(&mut self.pending);
+        out
+    }
+
+    fn render_unscoped(
+        &mut self,
+        target: &OffscreenTarget,
+        model: &GpuModel,
+        scene: &Scene,
+    ) -> Result<wgpu::SubmissionIndex, RenderError> {
+        let aspect = target.width as f32 / target.height as f32;
+        let cam = sanitize_camera(scene);
+        let view = look_at(cam.eye, cam.target, cam.up);
+        let proj = perspective(cam.fov_y, aspect, cam.near, cam.far);
+        let view_rot = upper3(&view);
+        let base = model_matrix(scene);
+        let base_rot = scene.model.rotation;
+
+        self.queue.write_buffer(
+            &self.frame_buffer,
+            0,
+            bytemuck::bytes_of(&frame_uniform(scene, &proj, &view_rot, cam.far)),
+        );
+
+        // One uniform slot per mesh and pass (opaque, translucent).
+        let plan = plan_draws(model, scene, &base, &view, &base_rot, &view_rot);
+        self.ensure_draw_capacity((plan.uniforms.len() as u64).max(1))?;
+        let mut bytes = vec![0u8; (self.draw_stride as usize) * plan.uniforms.len()];
+        for (i, u) in plan.uniforms.iter().enumerate() {
+            let off = i * self.draw_stride as usize;
+            bytes[off..off + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(u));
+        }
+        if !bytes.is_empty() {
+            self.queue.write_buffer(&self.draw_buffer, 0, &bytes);
+        }
+
+        // Make sure every pipeline exists before the passes borrow `self`.
+        for d in plan.pass_a.iter().chain(&plan.pass_b) {
+            self.pipeline(d.kind, d.cull);
+        }
+
+        let clear = wgpu::Color {
+            r: f64::from(formula::expand6(scene.clear_color.r)) / 63.0,
+            g: f64::from(formula::expand6(scene.clear_color.g)) / 63.0,
+            b: f64::from(formula::expand6(scene.clear_color.b)) / 63.0,
+            a: f64::from(scene.clear_alpha.min(31)) / 31.0,
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tmds-render frame"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tmds-render pass A"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &target.color_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &target.w_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 1.0e30,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 0.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.encode_draws(&mut pass, target, model, &plan.pass_a);
+        }
+        encoder.copy_texture_to_texture(
+            target.w.as_image_copy(),
+            target.w_copy.as_image_copy(),
+            wgpu::Extent3d {
+                width: target.width,
+                height: target.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tmds-render pass B"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &target.color_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &target.w_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.encode_draws(&mut pass, target, model, &plan.pass_b);
+        }
+        Ok(self.queue.submit([encoder.finish()]))
+    }
+
+    fn encode_draws(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        target: &OffscreenTarget,
+        model: &GpuModel,
+        draws: &[DrawCall],
+    ) {
+        pass.set_bind_group(0, &target.frame_bind_group, &[]);
+        for d in draws {
+            let Some(pipeline) = self.pipelines.get(&(d.kind, d.cull)) else {
+                continue;
+            };
+            let (buffer, range) = match d.kind {
+                PipeKind::Wire { .. } => (model.edges.as_ref(), &model.meshes[d.mesh].edges),
+                _ => (model.vertices.as_ref(), &model.meshes[d.mesh].triangles),
+            };
+            let Some(buffer) = buffer else { continue };
+            if range.is_empty() {
+                continue;
+            }
+            let texture = d
+                .texture
+                .and_then(|t| model.textures.get(t))
+                .map_or(&self.blank_texture, |t| &t.bind_group);
+            pass.set_pipeline(pipeline);
+            let offset = (d.uniform as u64 * self.draw_stride) as u32;
+            pass.set_bind_group(1, &self.draw_bind_group, &[offset]);
+            pass.set_bind_group(2, texture, &[]);
+            pass.set_stencil_reference(d.stencil);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(range.clone(), 0..1);
+        }
+    }
+
+    /// Reads the target's colour back as RGBA8.
+    ///
+    /// # Errors
+    /// [`RenderError::Readback`] when the buffer cannot be mapped, [`RenderError::BufferTooLarge`]
+    /// when the image does not fit the device's buffer limit.
+    pub async fn read_rgba(&self, target: &OffscreenTarget) -> Result<RgbaImage, RenderError> {
+        let unpadded = u64::from(target.width) * 4;
+        let padded = align_up(unpadded, u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+        let size = buffer_bytes(
+            "readback buffer",
+            target.height as usize,
+            padded,
+            self.device.limits().max_buffer_size,
+        )?;
+        let image_len = usize::try_from(unpadded * u64::from(target.height))
+            .map_err(|_| RenderError::Readback("image larger than the address space".into()))?;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tmds-render readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tmds-render readback"),
+            });
+        encoder.copy_texture_to_buffer(
+            target.color.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded as u32),
+                    rows_per_image: Some(target.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: target.width,
+                height: target.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+        let shared = Arc::new(Mutex::new(MapShared::default()));
+        let cb_shared = Arc::clone(&shared);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let mut s = cb_shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.result = Some(r.map_err(|e| e.to_string()));
+            if let Some(w) = s.waker.take() {
+                w.wake();
+            }
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| RenderError::Readback(e.to_string()))?;
+        MapFuture(shared).await.map_err(RenderError::Readback)?;
+        let mut rgba = Vec::with_capacity(image_len);
+        {
+            let view = buffer
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| RenderError::Readback(e.to_string()))?;
+            for row in view.chunks(padded as usize).take(target.height as usize) {
+                rgba.extend_from_slice(&row[..unpadded as usize]);
+            }
+        }
+        buffer.unmap();
+        Ok(RgbaImage {
+            width: target.width,
+            height: target.height,
+            rgba,
+        })
+    }
+}
+
+#[derive(Default)]
+struct MapShared {
+    result: Option<Result<(), String>>,
+    waker: Option<Waker>,
+}
+
+/// Resolves when the buffer-map callback has run (std only, no executor dependency).
+struct MapFuture(Arc<Mutex<MapShared>>);
+
+impl Future for MapFuture {
+    type Output = Result<(), String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut s = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(r) = s.result.take() {
+            Poll::Ready(r)
+        } else {
+            s.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+fn create_draw_buffer(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    stride: u64,
+    slots: u64,
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("tmds-render draw uniforms"),
+        size: stride * slots,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("tmds-render draw bind group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(draw_uniform_size()),
+            }),
+        }],
+    });
+    (buffer, bind_group)
+}
+
+fn upload_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> wgpu::BindGroup {
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("tmds-render texture"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        size,
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("tmds-render texture bind group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    })
+}
+
+/// Vertex flags for the shader: bit 0 lit (normal present and `lit`), bit 1 colour, bit 2
+/// texcoord, bit 3 normal present (texgen 2).
+fn to_gpu_vertex(v: &crate::model::Vertex) -> GpuVertex {
+    let mut flags = 0;
+    let normal = v.normal.inspect(|_| flags |= 8).unwrap_or([0.0; 3]);
+    if v.lit && v.normal.is_some() {
+        flags |= 1;
+    }
+    let color = v
+        .color
+        .inspect(|_| flags |= 2)
+        .map_or([31.0; 3], |c| c.to_array().map(f32::from));
+    let st = v.texcoord.inspect(|_| flags |= 4).unwrap_or([0.0; 2]);
+    GpuVertex {
+        pos: v.position,
+        normal,
+        color,
+        st,
+        flags,
+    }
+}
+
+/// What a model expands to, from [`validate_model`] (no GPU needed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelStats {
+    /// Meshes.
+    pub meshes: usize,
+    /// Vertices sent (all primitives).
+    pub vertices: usize,
+    /// DS polygons (triangles and quads) after primitive assembly.
+    pub polygons: usize,
+    /// Triangles drawn (quads split).
+    pub triangles: usize,
+    /// Wireframe edges (polygon outlines).
+    pub edges: usize,
+    /// Texels over all textures.
+    pub texels: usize,
+}
+
+fn too_large(what: &'static str, count: usize, max: usize) -> RenderError {
+    RenderError::TooLarge { what, count, max }
+}
+
+/// Checks a model the way [`Renderer::upload`] does (indices, texture data sizes, [`limits`]) and
+/// counts what it expands to, without a GPU. Counting is O(1) per primitive (closed forms), and each
+/// limit is checked as the count grows, so a huge model is rejected early.
+///
+/// # Errors
+/// An index out of range, texture data of the wrong size, or a count past [`limits`] (texture sides
+/// against the DS's 1024; [`Renderer::upload`] also checks the device).
+pub fn validate_model(model: &RenderModel) -> Result<ModelStats, RenderError> {
+    let mut s = ModelStats {
+        meshes: model.meshes.len(),
+        ..ModelStats::default()
+    };
+    if s.meshes > limits::MAX_MESHES {
+        return Err(too_large("meshes", s.meshes, limits::MAX_MESHES));
+    }
+    if model.textures.len() > limits::MAX_TEXTURES {
+        return Err(too_large(
+            "textures",
+            model.textures.len(),
+            limits::MAX_TEXTURES,
+        ));
+    }
+    for (index, t) in model.textures.iter().enumerate() {
+        let side = limits::MAX_TEXTURE_SIDE;
+        if t.width == 0 || t.height == 0 || t.width > side || t.height > side {
+            return Err(RenderError::TextureDims {
+                index,
+                name: t.name.clone(),
+                width: t.width,
+                height: t.height,
+                max: side,
+            });
+        }
+        // Sides are at most 1024: the products fit even a 32-bit usize.
+        let texels = t.width as usize * t.height as usize;
+        if t.rgba.len() != texels * 4 {
+            return Err(RenderError::TextureData {
+                index,
+                name: t.name.clone(),
+                width: t.width,
+                height: t.height,
+                actual: t.rgba.len(),
+            });
+        }
+        s.texels = s.texels.saturating_add(texels);
+        if s.texels > limits::MAX_TOTAL_TEXELS {
+            return Err(too_large("texels", s.texels, limits::MAX_TOTAL_TEXELS));
+        }
+    }
+    for (i, m) in model.materials.iter().enumerate() {
+        if let Some(t) = &m.texture
+            && t.texture >= model.textures.len()
+        {
+            return Err(RenderError::BadTexture {
+                material: i,
+                texture: t.texture,
+                count: model.textures.len(),
+            });
+        }
+    }
+    let mut primitives = 0usize;
+    for (i, mesh) in model.meshes.iter().enumerate() {
+        if mesh.material >= model.materials.len() {
+            return Err(RenderError::BadMaterial {
+                mesh: i,
+                material: mesh.material,
+                count: model.materials.len(),
+            });
+        }
+        for p in &mesh.primitives {
+            // Counted per primitive, empty ones included, so a model of millions of empty primitives is refused
+            // as early as one of millions of vertices.
+            primitives = primitives.saturating_add(1);
+            if primitives > limits::MAX_PRIMITIVES {
+                return Err(too_large("primitives", primitives, limits::MAX_PRIMITIVES));
+            }
+            let n = p.vertices.len();
+            s.vertices = s.vertices.saturating_add(n);
+            s.polygons = s.polygons.saturating_add(formula::polygon_count(p.kind, n));
+            s.triangles = s
+                .triangles
+                .saturating_add(formula::triangle_count(p.kind, n));
+            s.edges = s.edges.saturating_add(formula::edge_count(p.kind, n));
+            if s.vertices > limits::MAX_VERTICES {
+                return Err(too_large("vertices", s.vertices, limits::MAX_VERTICES));
+            }
+            if s.triangles > limits::MAX_TRIANGLES {
+                return Err(too_large("triangles", s.triangles, limits::MAX_TRIANGLES));
+            }
+        }
+    }
+    Ok(s)
+}
+
+struct SaneCamera {
+    eye: [f32; 3],
+    target: [f32; 3],
+    up: [f32; 3],
+    fov_y: f32,
+    near: f32,
+    far: f32,
+}
+
+fn sanitize_camera(scene: &Scene) -> SaneCamera {
+    let c = &scene.camera;
+    let finite3 = |v: [f32; 3]| v.iter().all(|x| x.is_finite());
+    let near = if c.near.is_finite() && c.near > 0.0 {
+        c.near
+    } else {
+        0.1
+    };
+    let far = if c.far.is_finite() && c.far > near {
+        c.far
+    } else {
+        near * 1000.0
+    };
+    let fov_y = if c.fov_y.is_finite() && c.fov_y > 0.01 && c.fov_y < 3.1 {
+        c.fov_y
+    } else {
+        1.0
+    };
+    SaneCamera {
+        eye: if finite3(c.eye) {
+            c.eye
+        } else {
+            [0.0, 0.0, 4.0]
+        },
+        target: if finite3(c.target) {
+            c.target
+        } else {
+            [0.0; 3]
+        },
+        up: if finite3(c.up) { c.up } else { [0.0, 1.0, 0.0] },
+        fov_y,
+        near,
+        far,
+    }
+}
+
+/// `Scale(scale) · [rotation | translation]` (§4.1 step 6).
+fn model_matrix(scene: &Scene) -> Mat4 {
+    let mut rt = extend3(&scene.model.rotation);
+    rt[3][0] = scene.model.translation[0];
+    rt[3][1] = scene.model.translation[1];
+    rt[3][2] = scene.model.translation[2];
+    mul4(&scale4(scene.model.scale), &rt)
+}
+
+fn rgb4(c: crate::model::Rgb5) -> [f32; 4] {
+    [f32::from(c.r), f32::from(c.g), f32::from(c.b), 0.0]
+}
+
+fn frame_uniform(scene: &Scene, proj: &Mat4, view_rot: &Mat3, far: f32) -> FrameUniform {
+    let mut light_dir = [[0.0; 4]; 4];
+    let mut light_color = [[0.0; 4]; 4];
+    for (i, l) in scene.lights.iter().enumerate() {
+        let d = transform_dir(l.direction, view_rot);
+        light_dir[i] = [d[0], d[1], d[2], 0.0];
+        light_color[i] = rgb4(l.color);
+    }
+    let shininess = std::array::from_fn(|i| {
+        std::array::from_fn(|j| f32::from(scene.shininess_table[i * 4 + j]))
+    });
+    let toon = std::array::from_fn(|i| rgb4(scene.toon_table[i]));
+    let fog_table = std::array::from_fn(|i| {
+        std::array::from_fn(|j| f32::from(scene.fog.table[i * 4 + j].min(127)))
+    });
+    let fog = &scene.fog;
+    let step = f32::from(0x400u16 >> fog.shift.min(10));
+    let depth_per_unit = fog
+        .depth_per_unit
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(32767.0 / far);
+    let view = match scene.view {
+        ViewMode::Shaded => 0,
+        ViewMode::Normals => 1,
+        ViewMode::VertexColors => 2,
+        ViewMode::Uvs => 3,
+        ViewMode::Texture => 4,
+    };
+    let toon_mode = match scene.toon_shading {
+        crate::scene::ToonShading::Toon => 0,
+        crate::scene::ToonShading::Highlight => 1,
+    };
+    let mut fog_color = rgb4(fog.color);
+    fog_color[3] = f32::from(fog.alpha.min(31));
+    FrameUniform {
+        proj: *proj,
+        light_dir,
+        light_color,
+        shininess,
+        toon,
+        fog_table,
+        fog_color,
+        fog_params: [
+            if fog.enabled { 1.0 } else { 0.0 },
+            f32::from(fog.offset.min(0x7FFF)),
+            step,
+            depth_per_unit,
+        ],
+        wire_color: scene.wire_color.map(|c| f32::from(c) / 255.0),
+        misc: [view, toon_mode, 0, 0],
+    }
+}
+
+struct DrawCall {
+    mesh: usize,
+    kind: PipeKind,
+    cull: Cull,
+    uniform: usize,
+    texture: Option<usize>,
+    stencil: u32,
+}
+
+struct DrawPlan {
+    uniforms: Vec<DrawUniform>,
+    pass_a: Vec<DrawCall>,
+    pass_b: Vec<DrawCall>,
+}
+
+fn cull_of(m: &Material, swap: bool) -> Option<Cull> {
+    let (mut front, mut back) = (m.render_front, m.render_back);
+    if swap && front != back {
+        std::mem::swap(&mut front, &mut back);
+    }
+    match (front, back) {
+        (true, true) => Some(Cull::None),
+        (true, false) => Some(Cull::Back),
+        (false, true) => Some(Cull::Front),
+        (false, false) => None,
+    }
+}
+
+fn plan_draws(
+    model: &GpuModel,
+    scene: &Scene,
+    base: &Mat4,
+    view: &Mat4,
+    base_rot: &Mat3,
+    view_rot: &Mat3,
+) -> DrawPlan {
+    let shaded = scene.view == ViewMode::Shaded;
+    let mut plan = DrawPlan {
+        uniforms: Vec::new(),
+        pass_a: Vec::new(),
+        pass_b: Vec::new(),
+    };
+    let mut translucent: Vec<(f32, DrawCall)> = Vec::new();
+    let mut wires: Vec<DrawCall> = Vec::new();
+    let base_view = mul4(base, view);
+    let base_view_rot = mul3(base_rot, view_rot);
+    for (index, mesh) in model.meshes.iter().enumerate() {
+        let Some(mat) = model.materials.get(mesh.material) else {
+            continue;
+        };
+        let tex = mat
+            .texture
+            .as_ref()
+            .and_then(|t| model.textures.get(t.texture).map(|g| (t, g)));
+
+        let mut mv = mul4(&mesh.matrix, &base_view);
+        let mut nv = mul3(&mesh.normal_matrix, &base_view_rot);
+        if mesh.billboard {
+            mv = billboard(&mv);
+            nv = IDENTITY3;
+        }
+        let (tex_matrix, texgen, default_st) = match tex {
+            Some((t, _)) if t.envmap => (
+                formula::envmap_matrix(t.orig_size[0], t.orig_size[1], &nv, &t.matrix),
+                TexGen::Normal,
+                formula::envmap_texcoord(t.orig_size[0], t.orig_size[1]),
+            ),
+            Some((t, _)) => (t.matrix, t.texgen, [0.0, 0.0]),
+            None => (IDENTITY4, TexGen::None, [0.0, 0.0]),
+        };
+        let mut flags = 0;
+        if mat.vertex_color {
+            flags |= FLAG_VTXCOLOR;
+        }
+        if mat.shininess_table {
+            flags |= FLAG_SHININESS;
+        }
+        if tex.is_some() {
+            flags |= FLAG_TEXTURED;
+        }
+        if mat.depth_equal {
+            flags |= FLAG_DEPTH_EQUAL;
+        }
+        if mat.fog {
+            flags |= FLAG_FOG;
+        }
+        let mode = match mat.polygon_mode {
+            PolygonMode::Modulate => 0,
+            PolygonMode::Decal => 1,
+            PolygonMode::Toon => 2,
+            PolygonMode::Shadow => 3,
+        };
+        let wrap = tex.map_or(0, |(t, _)| {
+            u32::from(t.repeat_s)
+                | (u32::from(t.repeat_t) << 1)
+                | (u32::from(t.flip_s) << 2)
+                | (u32::from(t.flip_t) << 3)
+        });
+        let texgen_bits = match texgen {
+            TexGen::None => 0,
+            TexGen::TexCoord => 1,
+            TexGen::Normal => 2,
+            TexGen::Vertex => 3,
+        };
+        let uniform = DrawUniform {
+            model_view: mv,
+            normal_view: extend3(&nv),
+            tex_matrix,
+            diffuse: rgb4(mat.diffuse),
+            ambient: rgb4(mat.ambient),
+            specular: rgb4(mat.specular),
+            emission: rgb4(mat.emission),
+            p0: [
+                u32::from(mat.light_mask & 0xF),
+                flags,
+                mode,
+                u32::from(mat.alpha.min(31)),
+            ],
+            p1: [
+                texgen_bits,
+                tex.map_or(1, |(_, g)| g.width),
+                tex.map_or(1, |(_, g)| g.height),
+                wrap,
+            ],
+            p2: [default_st[0], default_st[1], DEPTH_EQUAL_TOLERANCE, 0.0],
+        };
+        let opaque_slot = plan.uniforms.len();
+        plan.uniforms.push(uniform);
+        let translucent_slot = plan.uniforms.len();
+        let mut tu = uniform;
+        tu.p0[1] |= FLAG_TRANSLUCENT_PASS;
+        plan.uniforms.push(tu);
+
+        let texture = tex.map(|(t, _)| t.texture);
+        let cull = cull_of(mat, scene.model.swap_culling);
+        if scene.wireframe != Wireframe::Off {
+            wires.push(DrawCall {
+                mesh: index,
+                kind: PipeKind::Wire {
+                    depth_test: scene.wireframe == Wireframe::Overlay,
+                },
+                cull: Cull::None,
+                uniform: opaque_slot,
+                texture,
+                stencil: 0,
+            });
+        }
+        // NitroSystem never draws alpha 0; shadow polygons are not drawn; both faces hidden.
+        let Some(cull) = cull else { continue };
+        if mat.alpha == 0
+            || mat.polygon_mode == PolygonMode::Shadow
+            || scene.wireframe == Wireframe::Only
+        {
+            continue;
+        }
+        let opaque = DrawCall {
+            mesh: index,
+            kind: PipeKind::Opaque {
+                depth_equal: mat.depth_equal,
+            },
+            cull,
+            uniform: opaque_slot,
+            texture,
+            stencil: 0,
+        };
+        if mat.depth_equal {
+            plan.pass_b.push(opaque);
+        } else {
+            plan.pass_a.push(opaque);
+        }
+        let can_be_translucent = mat.alpha < 31
+            || tex.is_some_and(|(_, g)| {
+                g.has_partial_alpha && mat.polygon_mode != PolygonMode::Decal
+            });
+        if shaded && can_be_translucent {
+            let c = crate::math::transform_point(mesh.center, &mv);
+            translucent.push((
+                c[2],
+                DrawCall {
+                    mesh: index,
+                    kind: PipeKind::Translucent {
+                        depth_equal: mat.depth_equal,
+                        depth_write: mat.translucent_depth_update,
+                    },
+                    cull,
+                    uniform: translucent_slot,
+                    texture,
+                    stencil: u32::from(mat.polygon_id & 63) + 1,
+                },
+            ));
+        }
+    }
+    // Back to front: most negative view z (farthest) first. Stable for equal depths.
+    translucent.sort_by(|a, b| a.0.total_cmp(&b.0));
+    plan.pass_b.extend(translucent.into_iter().map(|(_, d)| d));
+    plan.pass_b.extend(wires);
+    plan
+}
+
+/// `BB` (§4.2): identity rotation, the matrix's translation, a scale equal to the lengths of its
+/// three rows.
+fn billboard(m: &Mat4) -> Mat4 {
+    let len = |r: usize| (m[r][0] * m[r][0] + m[r][1] * m[r][1] + m[r][2] * m[r][2]).sqrt();
+    let mut out = scale4([len(0), len(1), len(2)]);
+    out[3] = m[3];
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shader_parses_and_validates() {
+        let module = match naga::front::wgsl::parse_str(include_str!("shader.wgsl")) {
+            Ok(m) => m,
+            Err(e) => panic!(
+                "WGSL parse error:\n{}",
+                e.emit_to_string(include_str!("shader.wgsl"))
+            ),
+        };
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        );
+        if let Err(e) = validator.validate(&module) {
+            panic!("WGSL validation error: {e:?}");
+        }
+        for entry in ["vs_main", "vs_wire", "fs_main", "fs_wire"] {
+            assert!(
+                module.entry_points.iter().any(|e| e.name == entry),
+                "missing {entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn uniform_layouts_match_the_shader() {
+        // Frame: proj 64 + lights 2·64 + shininess 512 + toon 512 + fog table 128 + 4 vec4.
+        assert_eq!(size_of::<FrameUniform>(), 64 + 128 + 512 + 512 + 128 + 64);
+        // Draw: 3 mat4 + 4 colours + 3 vec4.
+        assert_eq!(size_of::<DrawUniform>(), 3 * 64 + 4 * 16 + 3 * 16);
+        assert_eq!(size_of::<GpuVertex>(), 48);
+    }
+
+    #[test]
+    fn culling_bits_and_swap() {
+        let m = |front, back| Material {
+            render_front: front,
+            render_back: back,
+            ..Material::default()
+        };
+        assert_eq!(cull_of(&m(true, false), false), Some(Cull::Back));
+        assert_eq!(cull_of(&m(false, true), false), Some(Cull::Front));
+        assert_eq!(cull_of(&m(true, true), false), Some(Cull::None));
+        assert_eq!(cull_of(&m(false, false), false), None);
+        // The game swaps only when exactly one bit is set.
+        assert_eq!(cull_of(&m(true, false), true), Some(Cull::Front));
+        assert_eq!(cull_of(&m(true, true), true), Some(Cull::None));
+    }
+
+    #[test]
+    fn billboard_keeps_translation_and_scale() {
+        let mut m = mul4(
+            &scale4([2.0, 3.0, 4.0]),
+            &extend3(&crate::math::rot_y3(0.7)),
+        );
+        m[3] = [1.0, 2.0, 3.0, 1.0];
+        let b = billboard(&m);
+        for (r, s) in [2.0f32, 3.0, 4.0].iter().enumerate() {
+            assert!((b[r][r] - s).abs() < 1e-5);
+        }
+        assert_eq!(b[3], [1.0, 2.0, 3.0, 1.0]);
+        assert_eq!(b[0][2], 0.0);
+    }
+
+    #[test]
+    fn png_and_uniform() {
+        let img = RgbaImage {
+            width: 2,
+            height: 1,
+            rgba: vec![255, 0, 0, 255, 0, 255, 0, 128],
+        };
+        let png = img.to_png().expect("small PNG");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        // Sizes are checked: no overflow, no huge allocation.
+        assert!(png_rgba(u32::MAX, u32::MAX, &[]).is_err());
+        assert!(png_rgba(1 << 15, 1 << 15, &[]).is_err());
+        assert_eq!(&png[12..16], b"IHDR");
+        assert!(png.ends_with(&[0xAE, 0x42, 0x60, 0x82]));
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert!(!img.is_uniform());
+        let flat = RgbaImage {
+            width: 2,
+            height: 1,
+            rgba: vec![1, 2, 3, 4, 1, 2, 3, 4],
+        };
+        assert!(flat.is_uniform());
+    }
+
+    #[test]
+    fn stats_count_polygons() {
+        use crate::model::{Mesh, Primitive, PrimitiveKind, Vertex};
+        let model = RenderModel {
+            meshes: vec![Mesh {
+                primitives: vec![
+                    Primitive {
+                        kind: PrimitiveKind::Quads,
+                        vertices: vec![Vertex::default(); 8],
+                    },
+                    Primitive {
+                        kind: PrimitiveKind::TriangleStrip,
+                        vertices: vec![Vertex::default(); 5],
+                    },
+                ],
+                ..Mesh::default()
+            }],
+            materials: vec![Material::default()],
+            textures: Vec::new(),
+        };
+        let s = validate_model(&model).expect("valid");
+        assert_eq!(
+            (s.meshes, s.vertices, s.polygons, s.triangles),
+            (1, 13, 5, 7)
+        );
+    }
+
+    #[test]
+    fn validate_bounds() {
+        let mut model = RenderModel::default();
+        model.meshes.push(crate::model::Mesh {
+            material: 0,
+            ..Default::default()
+        });
+        assert!(matches!(
+            validate_model(&model),
+            Err(RenderError::BadMaterial { .. })
+        ));
+        model.materials.push(Material::default());
+        assert!(validate_model(&model).is_ok());
+        model.textures.push(crate::model::RgbaTexture {
+            name: "t".into(),
+            width: u32::MAX,
+            height: u32::MAX,
+            rgba: Vec::new(),
+        });
+        assert!(matches!(
+            validate_model(&model),
+            Err(RenderError::TextureDims { .. })
+        ));
+        model.textures[0].width = 8;
+        model.textures[0].height = 8;
+        assert!(matches!(
+            validate_model(&model),
+            Err(RenderError::TextureData { .. })
+        ));
+    }
+
+    fn texture(side: u32) -> crate::model::RgbaTexture {
+        crate::model::RgbaTexture {
+            name: "t".into(),
+            width: side,
+            height: side,
+            rgba: vec![0; (side * side * 4) as usize],
+        }
+    }
+
+    #[test]
+    fn texture_count_and_texel_budget() {
+        // B4: many aliased textures are refused by count and by total texels, before upload.
+        let mut model = RenderModel {
+            textures: vec![texture(8); limits::MAX_TEXTURES + 1],
+            ..RenderModel::default()
+        };
+        assert!(matches!(
+            validate_model(&model),
+            Err(RenderError::TooLarge {
+                what: "textures",
+                ..
+            })
+        ));
+        let per = 1024 * 1024;
+        model.textures = vec![texture(1024); limits::MAX_TOTAL_TEXELS / per + 1];
+        assert!(matches!(
+            validate_model(&model),
+            Err(RenderError::TooLarge { what: "texels", .. })
+        ));
+        model.textures.truncate(limits::MAX_TOTAL_TEXELS / per);
+        assert_eq!(
+            validate_model(&model).expect("at the limit").texels,
+            limits::MAX_TOTAL_TEXELS
+        );
+    }
+
+    #[test]
+    fn counts_are_closed_form_and_checked_incrementally() {
+        use crate::model::{Mesh, Primitive, PrimitiveKind, Vertex};
+        // B7: one strip just past the triangle limit is rejected by counting, not by assembling.
+        let n = limits::MAX_TRIANGLES + 3;
+        let model = RenderModel {
+            meshes: vec![Mesh {
+                primitives: vec![Primitive {
+                    kind: PrimitiveKind::TriangleStrip,
+                    vertices: vec![Vertex::default(); n],
+                }],
+                ..Mesh::default()
+            }],
+            materials: vec![Material::default()],
+            textures: Vec::new(),
+        };
+        assert!(matches!(
+            validate_model(&model),
+            Err(RenderError::TooLarge {
+                what: "triangles",
+                ..
+            })
+        ));
+        // Meshes are capped first.
+        let many = RenderModel {
+            meshes: vec![Mesh::default(); limits::MAX_MESHES + 1],
+            materials: vec![Material::default()],
+            textures: Vec::new(),
+        };
+        assert!(matches!(
+            validate_model(&many),
+            Err(RenderError::TooLarge { what: "meshes", .. })
+        ));
+    }
+
+    #[test]
+    fn limits_fit_webgpu_default_buffers() {
+        // B5: the triangle and wireframe buffers at the limits fit WebGPU's default 256 MiB.
+        let max = wgpu::Limits::default().max_buffer_size;
+        let v = size_of::<GpuVertex>() as u64;
+        assert!(buffer_bytes("t", limits::MAX_TRIANGLES, 3 * v, max).is_ok());
+        // Worst case for edges: 3 per triangle (triangle lists).
+        assert!(buffer_bytes("e", 3 * limits::MAX_TRIANGLES, 2 * v, max).is_ok());
+        assert!(matches!(
+            buffer_bytes("e", usize::MAX, 2 * v, max),
+            Err(RenderError::BufferTooLarge { .. })
+        ));
+        assert!(matches!(
+            buffer_bytes("e", 1 << 30, 96, max),
+            Err(RenderError::BufferTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn sort_centre_is_in_vertex_space() {
+        use crate::model::{Mesh, Primitive, PrimitiveKind, Vertex};
+        // B2: posScale 16 in the mesh matrix; the centre must not include it (the sort applies the
+        // full model-view matrix, mesh matrix included, exactly once).
+        let v = |x: f32| Vertex {
+            position: [x, 0.0, -1.0],
+            ..Vertex::default()
+        };
+        let mesh = Mesh {
+            matrix: scale4([16.0; 3]),
+            primitives: vec![Primitive {
+                kind: PrimitiveKind::Triangles,
+                vertices: vec![v(0.5), v(1.5), v(1.0)],
+            }],
+            ..Mesh::default()
+        };
+        let c = raw_center(&mesh);
+        assert_eq!(c, [1.0, 0.0, -1.0]);
+        let depth = crate::math::transform_point(c, &mesh.matrix)[2];
+        assert_eq!(depth, -16.0);
+    }
+}

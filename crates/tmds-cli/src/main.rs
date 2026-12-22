@@ -4,7 +4,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod lua_cmd;
+mod model_cmd;
+
 use clap::{Parser, Subcommand};
+use tmds_core::lua;
 use tmds_core::rom::{Rom, SUPPORTED_SHA1_HEX};
 use tmds_core::vfs::{NodeKind, Vfs};
 
@@ -32,6 +36,63 @@ enum Command {
     Vfs {
         #[command(subcommand)]
         command: VfsCommand,
+    },
+    /// Compiled Lua chunks in the VFS (`Scenes/**/*.dcsc`, `Scripts/**/*.luac`).
+    Lua {
+        #[command(subcommand)]
+        command: LuaCommand,
+    },
+    /// 3D models in the VFS (`graphics/**/*.nsbmd`).
+    Model {
+        #[command(subcommand)]
+        command: ModelCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelCommand {
+    /// Show a model: blocks, nodes, SBC, materials with the textures the game binds, shapes, draw order,
+    /// textures and palettes. PATH is a VFS path (`graphics/tracks/sta/startline.nsbmd`) or a model name
+    /// (`Tracks/sta/startline`). Textures of models without TEX0 are resolved in the game's load context
+    /// for that model (the environment's texture batch, the car's lod1 and wheels, ...).
+    Info { rom: PathBuf, path: String },
+    /// Write a model's textures to OUTDIR as PNG (RGBA8): its own TEX0 textures with their palettes, or, for a
+    /// model without TEX0, the textures its materials resolve to.
+    Textures {
+        rom: PathBuf,
+        path: String,
+        outdir: PathBuf,
+        /// Write into OUTDIR even if it is not empty (existing files are overwritten).
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum LuaCommand {
+    /// Disassemble a chunk: one instruction per line, constants inlined.
+    Dis { rom: PathBuf, path: String },
+    /// Evaluate a chunk and print the globals it sets, tables in the game's `lua_next` order.
+    ///
+    /// Text output: an indented tree; a table shared by several places is expanded at its first place and
+    /// shown as `tN (shared)` elsewhere. Numbers are fx32 shown as decimal with the raw value.
+    ///
+    /// JSON output (`--json`), one object:
+    /// `{"globals": [{"name": S, "value": V}, ...], "tables": [{"id": N, "array_size": N, "node_count": N,
+    /// "entries": [{"key": V, "value": V}, ...]}, ...]}`. Globals are sorted by name bytes; tables are numbered
+    /// 1, 2, ... in order of first reach (globals in order, depth first, key before value) and listed in that
+    /// order, entries in `lua_next` order. A value V is `null` (nil), `true`/`false`, a number
+    /// `{"raw": <i32>, "fx": "<exact decimal of raw/4096>"}`, a string (the bytes decoded as Latin-1, so each
+    /// byte is the code point of the same value), or a table reference `{"table": N}`.
+    Eval {
+        rom: PathBuf,
+        path: String,
+        /// Print JSON instead of a tree.
+        #[arg(long, conflicts_with = "canonical")]
+        json: bool,
+        /// Print the canonical dump (the text the oracle compares; see docs/oracle.md).
+        #[arg(long)]
+        canonical: bool,
     },
 }
 
@@ -77,6 +138,30 @@ fn main() -> ExitCode {
         Command::Vfs {
             command: VfsCommand::Extract { rom, outdir, force },
         } => vfs_extract(&rom, &outdir, force),
+        Command::Lua {
+            command: LuaCommand::Dis { rom, path },
+        } => lua_dis(&rom, &path),
+        Command::Lua {
+            command:
+                LuaCommand::Eval {
+                    rom,
+                    path,
+                    json,
+                    canonical,
+                },
+        } => lua_eval(&rom, &path, json, canonical),
+        Command::Model {
+            command: ModelCommand::Info { rom, path },
+        } => model_info(&rom, &path),
+        Command::Model {
+            command:
+                ModelCommand::Textures {
+                    rom,
+                    path,
+                    outdir,
+                    force,
+                },
+        } => model_textures(&rom, &path, &outdir, force),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -85,6 +170,84 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn write_stdout(bytes: &[u8]) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => Ok(other?),
+    }
+}
+
+fn read_chunk(rom_path: &Path, file: &str) -> Result<Vec<u8>> {
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    Ok(vfs.read_path(file)?.into_owned())
+}
+
+fn lua_dis(rom_path: &Path, file: &str) -> Result<()> {
+    let bytes = read_chunk(rom_path, file)?;
+    let chunk = lua::Chunk::parse(&bytes)?;
+    write_stdout(chunk.disassemble().as_bytes())
+}
+
+fn lua_eval(rom_path: &Path, file: &str, json: bool, canonical: bool) -> Result<()> {
+    let bytes = read_chunk(rom_path, file)?;
+    let chunk = lua::Chunk::parse(&bytes)?;
+    let ev = lua::evaluate(&chunk)?;
+    let text = if canonical {
+        lua::canonical_dump_evaluated(&ev)
+    } else if json {
+        lua_cmd::json_text(&ev)
+    } else {
+        lua_cmd::tree_text(&ev)
+    };
+    write_stdout(text.as_bytes())
+}
+
+fn model_info(rom_path: &Path, file: &str) -> Result<()> {
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let loaded = model_cmd::load(&vfs, file)?;
+    write_stdout(model_cmd::info_text(&loaded)?.as_bytes())
+}
+
+fn model_textures(rom_path: &Path, file: &str, outdir: &Path, force: bool) -> Result<()> {
+    check_outdir(outdir, force)?;
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let loaded = model_cmd::load(&vfs, file)?;
+    std::fs::create_dir_all(outdir)?;
+    let written = model_cmd::write_textures(&loaded, outdir)?;
+    println!(
+        "wrote {} textures of {} to {}",
+        written.len(),
+        loaded.path,
+        outdir.display()
+    );
+    Ok(())
+}
+
+/// Refuses an existing non-directory, or a non-empty directory without `--force`.
+fn check_outdir(outdir: &Path, force: bool) -> Result<()> {
+    if outdir.exists() {
+        if !outdir.is_dir() {
+            return Err(format!("{} exists and is not a directory", outdir.display()).into());
+        }
+        let non_empty = std::fs::read_dir(outdir)?.next().is_some();
+        if non_empty && !force {
+            return Err(format!(
+                "{} is not empty (use --force to write into it)",
+                outdir.display()
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn read_rom(path: &Path) -> Result<Vec<u8>> {

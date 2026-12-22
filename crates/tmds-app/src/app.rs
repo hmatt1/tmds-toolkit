@@ -1,16 +1,17 @@
-//! The app: entry list on the left, info + hex view in the middle, 3D viewport on the right,
+//! The app: entry list on the left, info and the selected file's tabs (viewers, hex) in the middle,
 //! status bar (active wgpu backend, load timings) at the bottom.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 
-use crate::cube;
 use crate::data_source::{DataSource, human_size};
 use crate::hex_view::HexView;
 use crate::loader::{LoadEvent, LoadTimings, Loader};
 use crate::rom_source::RomSource;
+use crate::viewers::{self, OpenContext, Viewer};
 
 /// wgpu setup.
 ///
@@ -110,11 +111,16 @@ struct Selected {
     path: String,
     info: Vec<(String, String)>,
     bytes: Vec<u8>,
+    /// Format-specific tabs from the viewer registry; the hex view is always the tab after them.
+    viewers: Vec<Box<dyn Viewer>>,
+    /// Active tab: an index into `viewers`, or `viewers.len()` for the hex view.
+    tab: usize,
 }
 
 pub struct TmdsApp {
     loader: Loader,
-    source: Option<Box<dyn DataSource>>,
+    /// Shared with viewers that read related files (a model's texture batch).
+    source: Option<Rc<dyn DataSource>>,
     tree: Vec<TreeNode>,
     filter: String,
     /// Entry indices matching `filter` (computed when the filter changes).
@@ -126,21 +132,32 @@ pub struct TmdsApp {
     error: Option<String>,
     backend: String,
     adapter: String,
-    has_wgpu: bool,
-    animate: bool,
-    angle: f32,
+    /// The app's wgpu state, handed to viewers that draw with the GPU.
+    render_state: Option<egui_wgpu::RenderState>,
+    /// Uncaptured GPU errors and device loss (handlers installed at start), shown in the status bar.
+    gpu_health: Option<tmds_render::GpuHealth>,
+    /// The latest uncaptured GPU errors (at most a few) and how many more there were.
+    gpu_errors: Vec<String>,
+    gpu_errors_dropped: usize,
 }
+
+/// Uncaptured GPU errors kept for the status bar.
+const MAX_SHOWN_GPU_ERRORS: usize = 4;
 
 impl TmdsApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let (backend, adapter, has_wgpu) = match &cc.wgpu_render_state {
+        let (backend, adapter) = match &cc.wgpu_render_state {
             Some(rs) => {
-                cube::init(rs);
                 let info = rs.adapter.get_info();
-                (backend_name(info.backend), info.name, true)
+                (backend_name(info.backend), info.name)
             }
-            None => ("none".to_owned(), String::new(), false),
+            None => ("none".to_owned(), String::new()),
         };
+        // GPU errors nothing else catches, and device loss, become a status-bar message instead of a panic.
+        let gpu_health = cc
+            .wgpu_render_state
+            .as_ref()
+            .map(|rs| crate::model_view::install_gpu(rs, &cc.egui_ctx));
         log::info!("wgpu backend: {backend} ({adapter})");
         #[cfg(not(target_arch = "wasm32"))]
         eprintln!("tmds-app: wgpu backend {backend} ({adapter})");
@@ -158,9 +175,10 @@ impl TmdsApp {
             error: None,
             backend,
             adapter,
-            has_wgpu,
-            animate: true,
-            angle: 0.0,
+            render_state: cc.wgpu_render_state.clone(),
+            gpu_health,
+            gpu_errors: Vec::new(),
+            gpu_errors_dropped: 0,
         }
     }
 
@@ -181,8 +199,9 @@ impl TmdsApp {
     /// [`crate::data_source::LoadedFile`] itself (see `handle_input`).
     pub fn set_source(&mut self, source: Box<dyn DataSource>) {
         self.tree = build_tree(source.as_ref());
-        self.source = Some(source);
+        // Drop the old viewers (and their GPU resources) before the source they may share.
         self.selected = None;
+        self.source = Some(Rc::from(source));
         self.filtered_for.clear();
         self.filtered.clear();
         self.filter.clear();
@@ -200,19 +219,46 @@ impl TmdsApp {
         let Some(entry) = source.entries().get(index) else {
             return;
         };
+        // Drop the previous selection's viewers (and their GPU resources) before building the next.
+        self.selected = None;
         match source.read(&entry.path) {
             Ok(bytes) => {
+                let bytes = bytes.into_owned();
+                let viewers = viewers::viewers_for(&OpenContext {
+                    path: &entry.path,
+                    bytes: &bytes,
+                    source: Some(Rc::clone(source)),
+                    render_state: self.render_state.clone(),
+                });
                 self.selected = Some(Selected {
                     index,
                     path: entry.path.clone(),
                     info: source.info(&entry.path),
-                    bytes: bytes.into_owned(),
+                    bytes,
+                    viewers,
+                    tab: 0,
                 });
                 self.error = None;
             }
             Err(err) => self.error = Some(err.to_string()),
         }
         self.hex.reset();
+    }
+
+    /// Moves newly recorded uncaptured GPU errors into the status bar's list (bounded).
+    fn poll_gpu_health(&mut self) {
+        let Some(h) = &self.gpu_health else { return };
+        let (errors, dropped) = h.take_errors();
+        for e in errors {
+            log::error!("GPU error: {e}");
+            self.gpu_errors.push(e);
+        }
+        self.gpu_errors_dropped += dropped;
+        if self.gpu_errors.len() > MAX_SHOWN_GPU_ERRORS {
+            let excess = self.gpu_errors.len() - MAX_SHOWN_GPU_ERRORS;
+            self.gpu_errors.drain(..excess);
+            self.gpu_errors_dropped += excess;
+        }
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -294,6 +340,26 @@ impl TmdsApp {
                 ui.separator();
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
+            if let Some(lost) = self.gpu_health.as_ref().and_then(|h| h.device_lost()) {
+                ui.separator();
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!("GPU device lost ({lost}): reload the app"),
+                );
+            }
+            if let Some(last) = self.gpu_errors.last() {
+                ui.separator();
+                let more = self.gpu_errors.len() - 1 + self.gpu_errors_dropped;
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    if more > 0 {
+                        format!("GPU error: {last} (+{more} more)")
+                    } else {
+                        format!("GPU error: {last}")
+                    },
+                )
+                .on_hover_text(self.gpu_errors.join("\n\n"));
+            }
         });
     }
 
@@ -358,30 +424,8 @@ impl TmdsApp {
         }
     }
 
-    fn viewport_panel(&mut self, ui: &mut egui::Ui) {
-        ui.strong("3D viewport");
-        ui.label("Render-path spike: wgpu paint callback.");
-        ui.checkbox(&mut self.animate, "Rotate");
-        if !self.has_wgpu {
-            ui.colored_label(ui.visuals().error_fg_color, "No wgpu render state.");
-            return;
-        }
-        if self.animate {
-            self.angle += ui.input(|i| i.stable_dt).min(0.1);
-            ui.ctx().request_repaint();
-        }
-        let side = ui.available_width().min(ui.available_height()).max(32.0);
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::drag());
-        if response.dragged() {
-            self.angle += response.drag_delta().x * 0.01;
-        }
-        ui.painter()
-            .rect_filled(rect, 4.0, egui::Color32::from_rgb(24, 26, 32));
-        cube::paint(ui, rect, self.angle);
-    }
-
     fn central(&mut self, ui: &mut egui::Ui) {
-        let Some(sel) = &self.selected else {
+        let Some(sel) = &mut self.selected else {
             ui.centered_and_justified(|ui| {
                 ui.heading("Open a file (button above) or drop one here.");
             });
@@ -399,7 +443,18 @@ impl TmdsApp {
                 }
             });
         ui.separator();
-        self.hex.ui(ui, &sel.bytes);
+        let hex_tab = sel.viewers.len();
+        ui.horizontal(|ui| {
+            for (i, v) in sel.viewers.iter().enumerate() {
+                ui.selectable_value(&mut sel.tab, i, v.title());
+            }
+            ui.selectable_value(&mut sel.tab, hex_tab, "Hex");
+        });
+        ui.separator();
+        match sel.viewers.get_mut(sel.tab) {
+            Some(viewer) => viewer.ui(ui, &sel.bytes),
+            None => self.hex.ui(ui, &sel.bytes),
+        }
     }
 }
 
@@ -438,6 +493,7 @@ impl eframe::App for TmdsApp {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
         self.handle_input(&ctx);
+        self.poll_gpu_health();
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
@@ -445,10 +501,6 @@ impl eframe::App for TmdsApp {
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| self.entry_panel(ui));
-        egui::Panel::right("viewport3d")
-            .resizable(true)
-            .default_size(280.0)
-            .show(ui, |ui| self.viewport_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.central(ui));
 
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
