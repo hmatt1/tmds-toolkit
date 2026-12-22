@@ -8,6 +8,7 @@
 //! - [`strings`]: the game's texts (`tokens.dat`, `.str`): name lookup, parts, languages.
 //! - [`arm`]: a tiny fail-closed ARM interpreter that runs overlay 2's table-building functions.
 //! - [`pieces`]: track pieces: catalog, footprint shapes, roles, model/collision names, shop, triggers.
+//! - [`tracks`]: built-in tracks: sources, `Track` tables, placement, scene, start, checkpoints, medals.
 //!
 //! ```no_run
 //! # fn demo(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
@@ -28,3 +29,5 @@ pub mod strings;
 // W-pieces (M3): a fail-closed ARM interpreter for overlay 2's code tables, and the track-piece catalog.
 pub mod arm;
 pub mod pieces;
+// W-core (M4): built-in tracks: sources, the `Track` table, placement, scene, start, checkpoints, medals.
+pub mod tracks;

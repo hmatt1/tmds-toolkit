@@ -11,6 +11,8 @@ mod hzc_cmd;
 mod strings_cmd;
 // W-pieces (M3).
 mod pieces_cmd;
+// W-core (M4).
+mod tracks_cmd;
 
 use clap::{Parser, Subcommand};
 use tmds_core::lua;
@@ -66,6 +68,42 @@ enum Command {
     Pieces {
         #[command(subcommand)]
         command: PiecesCommand,
+    },
+    /// Built-in tracks: the 135 scenes and 3 editor prebuilds, placed as the game places them.
+    Tracks {
+        #[command(subcommand)]
+        command: TracksCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum TracksCommand {
+    /// List every source: name, kind, environment, time of day, laps, pieces, checkpoints, author time and the
+    /// display name in LANG.
+    List {
+        rom: PathBuf,
+        /// Print JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+        /// Language of the display names (gb, us, fr, it, de, es).
+        #[arg(long, default_value = "us")]
+        lang: String,
+    },
+    /// Show one track: header, medals, start (point, direction, drop, camera), triggers, scene preset and every
+    /// piece with its world position, model, dup index, roles and pillars. NAME is e.g. `sta/practice/0`,
+    /// `pla/easy/1`, `puz/hard/2`, `tracks/prebuild0`.
+    Show {
+        rom: PathBuf,
+        name: String,
+        /// Print JSON (every number raw: fx32 as integers) instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Balloon/zeppelin variant (0..2) for raised balloon pieces.
+        #[arg(long, default_value_t = 0)]
+        balloon: u8,
+        /// Language of the display name (gb, us, fr, it, de, es).
+        #[arg(long, default_value = "us")]
+        lang: String,
     },
 }
 
@@ -253,6 +291,19 @@ fn main() -> ExitCode {
                     rotation,
                 },
         } => pieces_show(&rom, &env, &id, rotation),
+        Command::Tracks {
+            command: TracksCommand::List { rom, json, lang },
+        } => tracks_list(&rom, json, &lang),
+        Command::Tracks {
+            command:
+                TracksCommand::Show {
+                    rom,
+                    name,
+                    json,
+                    balloon,
+                    lang,
+                },
+        } => tracks_show(&rom, &name, json, balloon, &lang),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -286,6 +337,49 @@ fn pieces_show(rom_path: &Path, env: &str, id: &str, rotation: u8) -> Result<()>
     let vfs = Vfs::from_rom(&rom)?;
     let catalog = tmds_core::pieces::Catalog::from_rom(&rom, &vfs)?;
     write_stdout(pieces_cmd::show_text(&catalog, &vfs, env, id, rotation)?.as_bytes())
+}
+
+fn tracks_list(rom_path: &Path, json: bool, lang: &str) -> Result<()> {
+    let language = strings_cmd::language(lang)?;
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let lib = tmds_core::tracks::TrackLibrary::from_rom(&rom, &vfs)?;
+    let texts = strings_cmd::load(&vfs, language)?;
+    let all = tracks_cmd::load_all(&lib, &vfs, Some(&texts))?;
+    let text = if json {
+        tracks_cmd::list_json(&all)
+    } else {
+        tracks_cmd::list_text(&all)
+    };
+    write_stdout(text.as_bytes())
+}
+
+fn tracks_show(rom_path: &Path, name: &str, json: bool, balloon: u8, lang: &str) -> Result<()> {
+    let source = tracks_cmd::table_source(name)?;
+    if balloon > 2 {
+        return Err(format!("balloon variant {balloon} is not 0..2").into());
+    }
+    let language = strings_cmd::language(lang)?;
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let lib = tmds_core::tracks::TrackLibrary::from_rom(&rom, &vfs)?;
+    let options = tmds_core::tracks::PlaceOptions {
+        balloon_variant: balloon,
+    };
+    let track = lib.load(&vfs, &source, options)?;
+    let texts = strings_cmd::load(&vfs, language)?;
+    let display = match source.display_key() {
+        Some(k) => source.display_name(texts.get(k.as_bytes())),
+        None => source.display_name(b""),
+    };
+    let text = if json {
+        tracks_cmd::show_json(&lib, &track, &display)?
+    } else {
+        tracks_cmd::show_text(&lib, &track, &display)?
+    };
+    write_stdout(text.as_bytes())
 }
 
 fn write_stdout(bytes: &[u8]) -> Result<()> {

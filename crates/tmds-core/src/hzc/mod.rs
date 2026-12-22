@@ -110,9 +110,11 @@ impl Grid {
         if x >= dx || y >= dy || z >= dz {
             return None;
         }
-        let i = u64::from(x)
-            + u64::from(y) * u64::from(dx)
-            + u64::from(z) * u64::from(dx) * u64::from(dy);
+        // Below dx·dy·dz < 2^96, so `u128` cannot overflow even for a hand-built grid ([`Hzc::parse`] rejects such
+        // dims).
+        let i = u128::from(x)
+            + u128::from(y) * u128::from(dx)
+            + u128::from(z) * u128::from(dx) * u128::from(dy);
         usize::try_from(i).ok().filter(|&i| i < self.cells.len())
     }
 

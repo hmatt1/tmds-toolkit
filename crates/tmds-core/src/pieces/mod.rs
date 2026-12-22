@@ -19,7 +19,8 @@
 //! ```
 
 pub mod code;
-mod lua_read;
+// pub(crate) so that `tracks` reads its tables with the same field rules (M4).
+pub(crate) mod lua_read;
 mod shape;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -452,7 +453,8 @@ impl Catalog {
 
     /// The triggers the race makes for this piece at `rotation` (0..3) in environment `e`
     /// (`raceTrackMakeCheckpoints`, `raceTrackMakeFinishLine`), relative to the piece position. Approximate
-    /// (f64 trigonometry instead of the game's sine table); for display.
+    /// (f64 trigonometry instead of the game's sine table); for display of a single piece. The exact fx32
+    /// matrices of a placed track's triggers are [`crate::tracks::Placement::triggers`].
     pub fn trigger_boxes(&self, e: Environment, piece: &Piece, rotation: u8) -> Vec<TriggerBox> {
         if rotation > 3 {
             return Vec::new();

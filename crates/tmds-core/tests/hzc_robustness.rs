@@ -108,6 +108,11 @@ fn synthetic_mesh_parses() {
     assert_eq!(g.cell_triangles(1).collect::<Vec<_>>(), [1]);
     assert_eq!(g.cell_index(1, 0, 0), Some(1));
     assert_eq!(g.cell_index(2, 0, 0), None);
+    // Hand-built dims whose cell count overflows u64: out of range, not a panic.
+    let mut huge = g.clone();
+    huge.dims = [u32::MAX; 3];
+    let top = u32::MAX - 1;
+    assert_eq!(huge.cell_index(top, top, top), None);
     assert_eq!(
         g.cell_bounds(1, 0, 0),
         ([4096, -4096, -4096], [12288, 4096, 12288])

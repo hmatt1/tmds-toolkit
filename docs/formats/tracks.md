@@ -7,8 +7,7 @@ Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilati
 anchor; line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
 `cb3d7bc711edd63b3a079375bbab719d8f6f1ade`), not read from code. Lua positions are written `[n]` (1-based, as in the
 chunk); the game's `LuaRef` helpers take 0-based indices (`getNumber(0)` is `[1]`), as in
-[track-pieces.md](track-pieces.md) (M3's spec, which lands on `main` with M3; until then it is
-`.opencode/work/track-pieces.md` in this worktree). fx32 is 20.12 fixed point; "raw" is the s32.
+[track-pieces.md](track-pieces.md). fx32 is 20.12 fixed point; "raw" is the s32.
 
 This spec builds on: [lua-chunk.md](lua-chunk.md) (evaluation, `lua_next` order), [track-pieces.md](track-pieces.md)
 (catalog, shapes, rotation grids, model offsets, roles, markers, trigger boxes, model and collision names),
@@ -199,10 +198,10 @@ dereferences NULL). Reject rotations > 3 ([track-pieces.md](track-pieces.md) 2.4
   times for difficulty 6 (`race_result_screens.cpp:584-589`); the mode 6 result screen shows them
   (`:470-483`) and the mode 6 HUD targets author + 0x2000 (`ov002_race_hud.cpp:1057-1068`).
 - **(ROM)** For every one of the 90 races, author < gold < silver < bronze (gold is 0.02 to 14.29 s above the author
-  time). Example `sta/practice/0`: `AuthorTime` 66273 (0:16.17 on the HUD), ghosts gold 0x11880, silver 0x1271C,
-  bronze 0x15114 (0:17.53, 0:18.44, 0:21.06), not author + 2/5/10 s.
+  time), so they are not author + 2/5/10 s.
 - **Platform** (mode 8): medals are graded by retries, from `PlatformProgression` `[6..8]` (`getPlatformMedalTargets`,
-  `progression.cpp:141-156`). The `AuthorTime` row is still read but no medal uses it. **(ROM)** 12 of 15 platform tables
+  `progression.cpp:141-156`), kept as `u8` (`PlatformProgressionEntry::medals`, `src/io/save_tables.h:40`: a number
+  above 255 loses its high bits). The `AuthorTime` row is still read but no medal uses it. **(ROM)** 12 of 15 platform tables
   have `AuthorTime` 0.
 - **Puzzle** (mode 7): gold/silver/bronze times from `PuzzleProgression` `[6..8]` (`getPuzzleMedalTargets`,
   `:159-170`). **(ROM)** Puzzle `AuthorTime` rows are 0 or absent.
@@ -344,7 +343,7 @@ The index only names a separate collision object; every variant loads the same `
 ### 3.6 Decoder checks (fail closed)
 
 Reject: a row whose `[1]` is not one of the six names (§2.1); wrong field counts or types; more than 127 pieces;
-environment or time of day outside 0..2; lap count 0; rotation > 3; ids not in the environment's catalog; fractional
+environment or time of day outside 0..2; lap count outside 1..255; rotation > 3; ids not in the environment's catalog; fractional
 cells or cells outside 0..19; any footprint or pillar cell outside the grid. **(ROM)** None of the 123 tables trips any
 of these.
 
@@ -560,18 +559,34 @@ Enabling a piece's collision also adds its pillars' meshes, after the piece's (`
 `ov002_track_piece.cpp:505-528`), each transformed by its own model matrix. `CollisionWorld::castSegment`
 (`src/collision/collision_world.cpp:129-150`) tests the shapes from the last added to the first and `hits[0]` is the
 first one hit in that order (the pillars, then the start piece, then the ground plane added by `trackSceneLoad`), not
-the nearest; within one mesh `TrimeshPrimitive::intersectSegment` keeps the nearest triangle
-(`src/collision/trimesh_primitive.cpp:122-195`, with `intersectSegmentTriangle` `:276-324` and the plane's
-`PlaneShape::intersectSegment`, `src/collision/collision_shape.cpp:129-167`). **(ROM)** Every one of the 123 drops
-hits the start piece's own mesh.
+the nearest.
+
+Within one mesh (`TrimeshPrimitive::intersectSegment`, `src/collision/trimesh_primitive.cpp:122-195`):
+
+- **Candidates** (`CollisionMesh::queryTrianglesAlongSegment`, `src/collision/collision_mesh.cpp:56-113`): both ends of
+  the segment, S and S − 10 (exactly S + (0, −0xFFF, 0)·10.0), go through the piece's inverse matrix (`MTX_Inverse43`
+  of the model matrix, `trackPieceUpdateTransform`) into the mesh's own space, then into cell units of its grid
+  ([hzc.md](hzc.md)): (p − min) · (dims / size). `walkGridSegment` (`src/collision/collision_grid.cpp:39-185`) steps
+  from the first end's cell to the other's, and `collectCellTriangles` (`collision_mesh.cpp:675-704`) adds each cell's
+  linked triangles in chain order, each triangle once. Cells outside the grid add nothing. A mesh without a grid
+  offers every triangle, in file order.
+- **Test** (`intersectSegmentTriangle`, `trimesh_primitive.cpp:276-324`): only faces turned against the segment
+  (upward faces here), and a **signed** distance t with −10 ≤ t ≤ 10. So a face **above** S counts as a hit too, with a
+  negative distance, if it is linked in a cell the segment passes; a face in a higher cell is never looked at.
+- **Choice:** the smallest signed distance (`:161`), so the highest accepted face; the first candidate on a tie. Points
+  on an edge shared by two triangles tie, so the reported triangle depends on the chain order; the point does not.
+
+The plane's test is `PlaneShape::intersectSegment` (`src/collision/collision_shape.cpp:129-167`). **(ROM)** Every one of
+the 123 drops hits the start piece's own mesh, at signed distances from −0.2 to 1.5 units; for 41 of them the surface
+is above S.
+
 The start matrix is `mtxBasisFromDirection(point, D, up = (0, 1, 0))`: row 2 = D normalised, row 0 = normalise(up × row
-2), row 1 = row 2 × row 0 ([track-pieces.md](track-pieces.md) 2.5). If D.y ≠ 0 the code first multiplies D.y by −0xFFF
+2), row 1 = row 2 × row 0 ([track-pieces.md](track-pieces.md) 2.5). Row 0 points to the car's **left**. If D.y ≠ 0 the code first multiplies D.y by −0xFFF
 as an integer (no shift), turning D nearly vertical; **(ROM)** every start and multilap marker direction is
 (0, 0, −0xFFF), so this never happens. Every player's car matrix is set to the start matrix (`Player::reset`,
 `src/overlay2/ov002_player.cpp:136-154`), so the car faces D: at rotation 0, −Z.
 
-A viewer without collision can use S with y unchanged (the drop is at most 10 units onto the start piece's surface) and
-mark it as approximate, or drop it onto the start piece's `.hzc`.
+A viewer without collision can use S unchanged and mark it as approximate.
 
 ### 5.4 Start gate lamps
 
@@ -596,8 +611,12 @@ profile's saved camera for the environment: 0 → kind 1 (`Chase1Camera`), 1 →
 - At rest on a flat start (`Chase1Camera::reset` and the first `update`, `:95-245`): with car position C and forward
   f = row 2 of the start matrix, eye E = C − f·D + (0, 1, 0)·H and target A = E + f·L; A.y is raised to at least 0x59A;
   if E.y < 0xD9A, E is moved to A − |A − E|·normalise(A.x − E.x, A.y − 0xD9A, A.z − E.z).
+- On a tilted start only the up vector differs: `reset` clears `initialized`, so the first `update` takes its up vector
+  from the car's row 1 (`:97-101`), then moves it by 1/`Chase1UpDamp` towards the car's up with x and z halved and
+  normalised (`:108-126`), and pulls it to the vertical by `Chase1RollDamp` (`:127-137`). That vector replaces (0, 1, 0)
+  here and below. **(ROM)** Every built-in start is flat (§5.3).
 - The camera's **world matrix** is `mtxLookAt(E, A, up = (0, 1, 0))` (`src/collision/matrix_math.cpp:188-196`): row 2 =
-  normalise(A − E), row 0 = normalise(up × row 2), row 1 = row 2 × row 0, row 3 = E. It is not a view matrix:
+  normalise(A − E), row 0 = normalise(up × row 2), row 1 = row 2 × row 0, row 3 = E. Row 0 points to the camera's left. It is not a view matrix:
   `GraphicsManager::setupCamera` (`src/graphics/graphics_manager.cpp:1120-1142`) builds the view from it with
   `NNS_G3dGlbLookAt(eye = row 3, up = row 1, target = row 3 + row 2)` (mirrored first only in mirror mode), after
   `NNS_G3dGlbPerspectiveW` with the camera's field of view (§4.6).
@@ -614,13 +633,11 @@ counts a lap; the last lap finishes, otherwise the start piece counts as a check
 
 ## 6. Census (ROM)
 
-Scripts: `scripts/census.py` and `scripts/table.py` in this phase's scratch folder (not in the repo). They read
-`tmds lua eval --json` dumps of all 163 chunks and overlay 2 bytes from the ROM, and emulate §2-§5 (row dispatch,
-positions, Rally order, grid fill with pillars and the 45-on-57 rule, dup indices with the index-0 quirk, roles).
-Footprints use the 58 shape grids at the addresses of [track-pieces.md](track-pieces.md) 3.4 and shape sizes from the
-`TPV_` names (1.8 there).
-
-### 6.1 Summary
+Counts over the 123 tables with §2-§5 applied (row dispatch, positions, Rally order, grid fill with pillars and the
+45-on-57 rule, dup indices with the index-0 quirk, roles). `crates/tmds-core/tests/tracks_corpus.rs` checks them. It also
+generates a per-track text from the user's ROM (environment, time of day, laps, author time, pieces, grid bounds, start
+role, checkpoints, raised and pillared pieces, highest dup index, notes) and compares its SHA-1 with a pinned one; the
+text itself is not in the repository. `tmds tracks list` and `tmds tracks show` print the same facts for one's own ROM.
 
 | | Count |
 |---|---|
@@ -631,154 +648,25 @@ Footprints use the 58 shape grids at the addresses of [track-pieces.md](track-pi
 | Balloon or zeppelin pieces raised | 29 |
 | Environments | races by folder; platform and puzzle track n is environment n (0 Stadium, 1 Desert, 2 Rally) |
 | Times of day (rise / day / set) | races 20 / 54 / 16; platform 3 / 12 / 0; puzzles 2 / 13 / 0; prebuilds 0 / 3 / 0 |
-| Laps (1 / 2 / 3) | races 66 (one implicit) / 3 / 21; all others 1 |
-| Race author times (HUD form) | 0:14.66 (`ral/practice/1`, raw 60088) .. 2:23.69 (`ral/extreme/4`) |
+| Laps (1 / 2 / 3) | races 66 / 3 / 21; all others 1. `des/medium/0` has no `LapCount` row (default 1) |
+| Start piece | one per table: a multilap piece on the 24 races with 2 or 3 laps and on `ral/hard/1` (1 lap), a start piece otherwise |
+| Finish or multilap pieces | one per table; two on `des/bonus/2`, `ral/hard/2` and `ral/hard/4` |
+| Checkpoint pieces | 0..11 per table; none on two puzzles |
+| `AuthorTime` | every race has one, between about 15 s and 2 min 24 s; 12 platform tables and 9 puzzles hold 0; 6 puzzles and the 3 prebuilds have no row |
 | Medal ghost times | every race has version-4 gold/silver/bronze ghosts with author < gold < silver < bronze (§2.5) |
 | Grid extent used | 0..19 on every axis (union); highest piece row gy 17 |
 | Out of grid, unknown ids, fractional cells, rotations > 3, rows before `Environment` | none |
 | Cells claimed by more than one piece | 3 tables: `des/medium/0` (three identical copies of piece 70 at one cell: 6 cells each claimed three times), `sta/extreme/1` (piece 2 twice at one cell, rotations 0 and 2), `pla/easy/2` (3 cells where a raised piece 49 with pillars and a piece 51 with pillars meet) |
 | Piece 45 pillar cells skipped over piece 57 | 3 tables: `pla/easy/2` (8 cells, 2 pieces), `pla/medium/2` (8, 2), `ral/bonus/4` (3, 1); all five pieces end with no pillars (§3.4) |
-| Highest dup index | 5 |
+| Highest dup index | 5 (`sta/easy/1`) |
 | `.pvs` files | none |
 | Sky, ground and surrounding models | all 9 + 3 + 6 present |
 
 Overlapping copies are drawn by the game as they are (coincident models); a viewer draws them too and lists them.
 
-### 6.2 Per table
-
-Columns: environment, time of day (the file's), laps (`1*`: no `LapCount` row, default 1), author time as the HUD shows
-it with the raw fx32, piece rows, bounds in grid cells x / y / z (inclusive, footprints and pillars included), the start
-piece's role, checkpoint pieces, raised pieces (with pillars; balloon/zeppelin), highest dup index, notes.
-
-| Scene | Env | ToD | Laps | Author time | Pieces | Bounds x / y / z | Start | CP | Raised | Dup | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| `sta/practice/0` | Sta | set | 1 | 0:16.17 (66273) | 62 | 8-16 / 1-12 / 1-18 | start | 2 | 62, 1 balloon/zeppelin | 2 |  |
-| `sta/practice/1` | Sta | rise | 1 | 0:19.01 (77905) | 60 | 0-16 / 2-14 / 1-14 | start | 2 | 60 | 4 |  |
-| `sta/practice/2` | Sta | day | 1 | 0:18.76 (76881) | 51 | 3-19 / 0-11 / 8-19 | start | 2 | 43 | 2 |  |
-| `sta/practice/3` | Sta | day | 1 | 0:21.20 (86876) | 45 | 0-13 / 0-11 / 1-17 | start | 2 | 17, 1 balloon/zeppelin | 2 |  |
-| `sta/practice/4` | Sta | set | 1 | 0:25.11 (102891) | 62 | 4-15 / 0-11 / 2-16 | start | 2 | 53 | 3 |  |
-| `sta/easy/0` | Sta | set | 3 | 0:52.84 (216473) | 41 | 0-17 / 0-11 / 7-19 | multilap | 4 | 37, 3 balloon/zeppelin | 1 |  |
-| `sta/easy/1` | Sta | day | 1 | 0:21.00 (86016) | 92 | 5-16 / 3-11 / 0-18 | start | 2 | 92 | 5 |  |
-| `sta/easy/2` | Sta | day | 1 | 0:35.94 (147251) | 45 | 3-16 / 0-11 / 3-16 | start | 3 | 35 | 2 |  |
-| `sta/easy/3` | Sta | day | 1 | 0:16.67 (68321) | 35 | 5-15 / 0-11 / 3-16 | start | 2 | 26, 2 balloon/zeppelin | 2 |  |
-| `sta/easy/4` | Sta | rise | 1 | 0:30.86 (126443) | 60 | 6-16 / 0-11 / 7-19 | start | 5 | 54 | 4 |  |
-| `sta/medium/0` | Sta | day | 3 | 1:36.79 (396492) | 49 | 0-14 / 0-11 / 2-19 | multilap | 5 | 24 | 2 |  |
-| `sta/medium/1` | Sta | day | 1 | 0:43.22 (177070) | 81 | 0-19 / 0-7 / 1-19 | start | 3 | 10 | 3 |  |
-| `sta/medium/2` | Sta | rise | 3 | 1:14.59 (305561) | 36 | 0-16 / 0-11 / 7-18 | multilap | 3 | 28, 1 balloon/zeppelin | 2 |  |
-| `sta/medium/3` | Sta | day | 3 | 1:22.21 (336773) | 62 | 1-16 / 0-11 / 5-15 | multilap | 4 | 41, 1 balloon/zeppelin | 2 |  |
-| `sta/medium/4` | Sta | day | 1 | 0:42.57 (174407) | 114 | 0-17 / 0-10 / 0-19 | start | 4 | 64 | 4 |  |
-| `sta/hard/0` | Sta | day | 2 | 1:01.58 (252272) | 53 | 5-18 / 0-11 / 4-19 | multilap | 4 | 29 | 3 |  |
-| `sta/hard/1` | Sta | day | 1 | 0:54.95 (225116) | 80 | 2-17 / 1-11 / 0-19 | start | 3 | 80 | 2 |  |
-| `sta/hard/2` | Sta | day | 1 | 0:33.34 (136601) | 57 | 7-19 / 0-5 / 6-17 | start | 5 | 10 | 3 |  |
-| `sta/hard/3` | Sta | day | 1 | 0:43.30 (177397) | 66 | 0-19 / 0-8 / 2-19 | start | 5 | 32 | 1 |  |
-| `sta/hard/4` | Sta | day | 1 | 0:58.72 (240558) | 111 | 0-18 / 0-11 / 0-19 | start | 4 | 86 | 3 |  |
-| `sta/extreme/0` | Sta | rise | 1 | 0:57.43 (235274) | 81 | 1-19 / 0-10 / 0-19 | start | 5 | 60 | 2 |  |
-| `sta/extreme/1` | Sta | day | 1 | 1:02.86 (257515) | 75 | 1-18 / 0-12 / 0-19 | start | 4 | 52 | 2 | 1 cell claimed twice |
-| `sta/extreme/2` | Sta | rise | 3 | 1:04.93 (265994) | 49 | 1-13 / 0-10 / 3-12 | multilap | 5 | 16, 1 balloon/zeppelin | 2 |  |
-| `sta/extreme/3` | Sta | day | 3 | 1:01.01 (249937) | 37 | 1-9 / 1-12 / 4-13 | multilap | 4 | 37 | 3 |  |
-| `sta/extreme/4` | Sta | day | 3 | 1:30.85 (372162) | 53 | 4-13 / 2-7 / 4-15 | multilap | 4 | 53 | 3 |  |
-| `sta/bonus/0` | Sta | day | 1 | 0:29.64 (121446) | 35 | 5-19 / 0-14 / 0-19 | start | 1 | 29, 1 balloon/zeppelin | 2 |  |
-| `sta/bonus/1` | Sta | day | 1 | 0:21.27 (87162) | 36 | 5-13 / 0-11 / 5-15 | start | 4 | 23, 1 balloon/zeppelin | 2 |  |
-| `sta/bonus/2` | Sta | day | 1 | 0:29.85 (122306) | 51 | 3-19 / 0-11 / 8-18 | start | 5 | 43, 1 balloon/zeppelin | 2 |  |
-| `sta/bonus/3` | Sta | day | 1 | 0:25.73 (105431) | 31 | 5-15 / 0-15 / 0-19 | start | 1 | 20 | 1 |  |
-| `sta/bonus/4` | Sta | day | 1 | 0:39.53 (161955) | 54 | 1-13 / 0-6 / 2-19 | start | 3 | 49 | 2 |  |
-| `des/practice/0` | Des | set | 1 | 0:17.72 (72622) | 70 | 2-18 / 3-10 / 4-18 | start | 2 | 70 | 3 |  |
-| `des/practice/1` | Des | rise | 1 | 0:20.70 (84828) | 41 | 3-18 / 0-11 / 1-17 | start | 1 | 9 | 2 |  |
-| `des/practice/2` | Des | day | 1 | 0:20.12 (82452) | 58 | 3-13 / 0-11 / 3-19 | start | 2 | 35 | 3 |  |
-| `des/practice/3` | Des | set | 1 | 0:22.68 (92938) | 47 | 4-18 / 0-4 / 2-12 | start | 2 | 16 | 2 |  |
-| `des/practice/4` | Des | rise | 1 | 0:19.76 (80977) | 44 | 1-14 / 0-11 / 3-18 | start | 1 | 30 | 3 |  |
-| `des/easy/0` | Des | rise | 1 | 0:23.87 (97812) | 37 | 3-17 / 4-11 / 5-15 | start | 1 | 37 | 3 |  |
-| `des/easy/1` | Des | day | 1 | 0:27.39 (112230) | 60 | 0-19 / 0-9 / 2-18 | start | 2 | 56 | 2 |  |
-| `des/easy/2` | Des | day | 1 | 0:29.17 (119521) | 45 | 5-14 / 0-5 / 11-19 | start | 1 | 13 | 2 |  |
-| `des/easy/3` | Des | day | 1 | 0:25.42 (104161) | 73 | 10-14 / 2-13 / 6-17 | start | 2 | 73 | 2 |  |
-| `des/easy/4` | Des | day | 3 | 0:46.55 (190709) | 45 | 8-16 / 0-6 / 6-17 | multilap | 1 | 24 | 2 |  |
-| `des/medium/0` | Des | day | 1* | 0:34.15 (139919) | 30 | 5-15 / 8-15 / 0-19 | start | 2 | 30 | 1 | no `LapCount` row; 6 cells claimed three times |
-| `des/medium/1` | Des | day | 1 | 0:41.75 (171008) | 57 | 4-17 / 2-8 / 0-19 | start | 2 | 57 | 3 |  |
-| `des/medium/2` | Des | day | 1 | 0:29.85 (122306) | 55 | 1-15 / 0-5 / 3-13 | start | 5 | 24 | 2 |  |
-| `des/medium/3` | Des | day | 1 | 0:38.15 (156303) | 63 | 1-19 / 0-19 / 0-17 | start | 2 | 50 | 3 |  |
-| `des/medium/4` | Des | day | 1 | 1:00.81 (249118) | 110 | 0-17 / 1-14 / 3-17 | start | 3 | 110 | 3 |  |
-| `des/hard/0` | Des | day | 1 | 0:24.90 (102031) | 53 | 8-16 / 0-3 / 10-17 | start | 7 | 10 | 3 |  |
-| `des/hard/1` | Des | day | 1 | 0:52.28 (214179) | 78 | 0-14 / 0-7 / 2-18 | start | 3 | 25 | 2 |  |
-| `des/hard/2` | Des | set | 1 | 0:25.85 (105922) | 48 | 3-13 / 0-7 / 9-18 | start | 5 | 36 | 2 |  |
-| `des/hard/3` | Des | day | 1 | 0:26.51 (108625) | 40 | 7-15 / 0-5 / 12-19 | start | 5 | 17 | 3 |  |
-| `des/hard/4` | Des | rise | 1 | 0:22.70 (93020) | 55 | 3-13 / 0-5 / 6-18 | start | 4 | 12 | 2 |  |
-| `des/extreme/0` | Des | rise | 1 | 0:20.25 (82944) | 46 | 7-15 / 0-3 / 6-16 | start | 4 | 4 | 3 |  |
-| `des/extreme/1` | Des | day | 2 | 0:36.28 (148643) | 37 | 3-10 / 0-5 / 8-19 | multilap | 4 | 3 | 3 |  |
-| `des/extreme/2` | Des | day | 1 | 0:24.69 (101171) | 40 | 3-12 / 0-3 / 4-17 | start | 4 | 8 | 2 |  |
-| `des/extreme/3` | Des | set | 1 | 0:29.72 (121774) | 48 | 6-15 / 0-5 / 7-19 | start | 6 | 14 | 3 |  |
-| `des/extreme/4` | Des | day | 3 | 1:29.00 (364584) | 47 | 1-9 / 0-3 / 5-18 | multilap | 6 | 15 | 2 |  |
-| `des/bonus/0` | Des | day | 1 | 0:55.90 (229007) | 72 | 1-19 / 0-5 / 5-16 | start | 6 | 38 | 2 |  |
-| `des/bonus/1` | Des | rise | 3 | 0:55.15 (225935) | 46 | 2-13 / 0-4 / 7-18 | multilap | 3 | 7 | 3 |  |
-| `des/bonus/2` | Des | set | 1 | 0:19.82 (81223) | 59 | 5-13 / 0-6 / 8-18 | start | 2 | 34 | 2 | 2 finish pieces |
-| `des/bonus/3` | Des | set | 3 | 0:54.34 (222617) | 47 | 3-12 / 0-5 / 8-18 | multilap | 3 | 23 | 2 |  |
-| `des/bonus/4` | Des | day | 1 | 0:34.98 (143319) | 67 | 6-17 / 4-10 / 5-16 | start | 2 | 67 | 3 |  |
-| `ral/practice/0` | Ral | rise | 1 | 0:15.39 (63078) | 40 | 3-14 / 0-8 / 3-18 | start | 1 | 35 (35 pillared) | 2 |  |
-| `ral/practice/1` | Ral | set | 1 | 0:14.66 (60088) | 51 | 4-18 / 0-5 / 5-17 | start | 4 | 0 | 1 |  |
-| `ral/practice/2` | Ral | day | 1 | 0:19.97 (81838) | 53 | 3-18 / 0-5 / 4-19 | start | 4 | 9 (6 pillared) | 1 |  |
-| `ral/practice/3` | Ral | rise | 1 | 0:18.41 (75448) | 47 | 0-8 / 0-9 / 2-17 | start | 2 | 34 (34 pillared) | 2 |  |
-| `ral/practice/4` | Ral | set | 1 | 0:17.58 (72048) | 56 | 4-18 / 0-7 / 9-19 | start | 4 | 42 (35 pillared) | 3 |  |
-| `ral/easy/0` | Ral | rise | 1 | 0:19.09 (78233) | 17 | 5-18 / 0-4 / 5-19 | start | 1 | 10 (10 pillared) | 1 |  |
-| `ral/easy/1` | Ral | day | 1 | 0:16.22 (66478) | 18 | 7-16 / 0-3 / 4-13 | start | 1 | 0 | 0 |  |
-| `ral/easy/2` | Ral | day | 3 | 1:04.66 (264888) | 50 | 3-17 / 0-6 / 12-19 | multilap | 6 | 12 (12 pillared) | 3 |  |
-| `ral/easy/3` | Ral | set | 1 | 0:19.14 (78438) | 25 | 1-14 / 0-8 / 9-19 | start | 4 | 20 (17 pillared), 3 balloon/zeppelin | 1 |  |
-| `ral/easy/4` | Ral | rise | 1 | 0:36.75 (150528) | 38 | 5-19 / 0-9 / 0-18 | start | 3 | 35 (35 pillared) | 1 |  |
-| `ral/medium/0` | Ral | rise | 1 | 0:22.30 (91381) | 44 | 3-15 / 0-15 / 1-19 | start | 4 | 16 (14 pillared), 2 balloon/zeppelin | 2 |  |
-| `ral/medium/1` | Ral | day | 1 | 0:29.62 (121364) | 59 | 0-18 / 0-5 / 0-12 | start | 6 | 0 | 2 |  |
-| `ral/medium/2` | Ral | rise | 2 | 0:54.59 (223641) | 55 | 3-19 / 0-7 / 6-19 | multilap | 6 | 14 (12 pillared), 2 balloon/zeppelin | 3 |  |
-| `ral/medium/3` | Ral | set | 3 | 1:01.31 (251166) | 66 | 4-13 / 0-12 / 2-19 | multilap | 4 | 26 (10 pillared), 2 balloon/zeppelin | 2 |  |
-| `ral/medium/4` | Ral | day | 1 | 0:46.27 (189562) | 59 | 6-19 / 0-5 / 4-19 | start | 8 | 32 | 2 |  |
-| `ral/hard/0` | Ral | set | 3 | 1:45.80 (433397) | 48 | 1-14 / 0-4 / 11-19 | multilap | 8 | 17 (15 pillared) | 2 |  |
-| `ral/hard/1` | Ral | day | 1 | 0:39.88 (163389) | 82 | 0-18 / 0-5 / 0-18 | multilap | 7 | 0 | 3 | multilap start, 1 lap |
-| `ral/hard/2` | Ral | set | 1 | 0:26.33 (107888) | 56 | 4-18 / 0-5 / 2-18 | start | 3 | 33 (25 pillared), 1 balloon/zeppelin | 1 | 2 finish pieces |
-| `ral/hard/3` | Ral | day | 3 | 1:35.16 (389816) | 53 | 1-17 / 0-5 / 3-19 | multilap | 5 | 28 (13 pillared) | 2 |  |
-| `ral/hard/4` | Ral | day | 1 | 0:34.86 (142827) | 54 | 4-18 / 0-5 / 3-14 | start | 6 | 15 (10 pillared), 2 balloon/zeppelin | 2 | 2 finish pieces |
-| `ral/extreme/0` | Ral | day | 3 | 1:03.39 (259686) | 41 | 6-19 / 0-6 / 5-15 | multilap | 4 | 4 (3 pillared) | 1 |  |
-| `ral/extreme/1` | Ral | day | 3 | 1:13.78 (302243) | 27 | 5-15 / 0-3 / 7-19 | multilap | 6 | 1 (1 pillared) | 1 |  |
-| `ral/extreme/2` | Ral | rise | 1 | 0:32.77 (134266) | 51 | 5-16 / 0-6 / 5-18 | start | 7 | 27 (25 pillared), 1 balloon/zeppelin | 2 |  |
-| `ral/extreme/3` | Ral | rise | 3 | 1:56.35 (476610) | 38 | 0-19 / 0-3 / 5-17 | multilap | 7 | 0 | 0 |  |
-| `ral/extreme/4` | Ral | rise | 3 | 2:23.69 (588595) | 62 | 6-15 / 0-7 / 0-19 | multilap | 11 | 25 (20 pillared) | 3 |  |
-| `ral/bonus/0` | Ral | day | 3 | 1:06.32 (271687) | 45 | 5-16 / 0-5 / 3-16 | multilap | 4 | 0 | 1 |  |
-| `ral/bonus/1` | Ral | day | 1 | 0:24.47 (100270) | 65 | 1-15 / 0-10 / 2-13 | start | 4 | 18 (13 pillared), 2 balloon/zeppelin | 3 |  |
-| `ral/bonus/2` | Ral | day | 1 | 0:26.38 (108093) | 46 | 5-19 / 0-7 / 1-13 | start | 2 | 19 (19 pillared) | 2 |  |
-| `ral/bonus/3` | Ral | set | 3 | 0:42.30 (173301) | 40 | 8-17 / 0-7 / 7-15 | multilap | 3 | 40 (21 pillared) | 2 |  |
-| `ral/bonus/4` | Ral | day | 1 | 0:34.73 (142295) | 45 | 6-16 / 0-6 / 6-15 | start | 3 | 45 (45 pillared) | 3 | 3 pillar cells over piece 57 |
-| `pla/practice/0` | Sta | day | 1 | 0 | 54 | 2-16 / 0-19 / 1-19 | start | 4 | 40, 1 balloon/zeppelin | 4 |  |
-| `pla/practice/1` | Des | day | 1 | 0 | 52 | 2-18 / 3-8 / 0-16 | start | 4 | 52 | 2 |  |
-| `pla/practice/2` | Ral | day | 1 | 1:48.63 (444989) | 86 | 1-16 / 0-6 / 0-19 | start | 8 | 68 (54 pillared) | 2 |  |
-| `pla/easy/0` | Sta | day | 1 | 0 | 125 | 1-18 / 4-17 / 0-19 | start | 7 | 125 | 2 |  |
-| `pla/easy/1` | Des | day | 1 | 0 | 71 | 1-16 / 6-15 / 2-19 | start | 5 | 71 | 2 |  |
-| `pla/easy/2` | Ral | day | 1 | 0 | 77 | 7-19 / 0-7 / 1-16 | start | 5 | 77 (42 pillared) | 2 | 3 cells claimed twice; 8 pillar cells over piece 57 |
-| `pla/medium/0` | Sta | day | 1 | 1:24.30 (345300) | 87 | 0-18 / 2-13 / 0-19 | start | 6 | 87 | 2 |  |
-| `pla/medium/1` | Des | day | 1 | 0 | 99 | 3-19 / 0-11 / 0-19 | start | 9 | 96 | 4 |  |
-| `pla/medium/2` | Ral | rise | 1 | 0 | 101 | 0-18 / 0-6 / 5-19 | start | 7 | 91 (81 pillared) | 3 | 8 pillar cells over piece 57 |
-| `pla/hard/0` | Sta | day | 1 | 0 | 116 | 3-19 / 3-18 / 0-19 | start | 7 | 116 | 4 |  |
-| `pla/hard/1` | Des | day | 1 | 0 | 126 | 1-18 / 2-14 / 1-19 | start | 11 | 126 | 2 |  |
-| `pla/hard/2` | Ral | rise | 1 | 2:01.48 (497623) | 92 | 1-16 / 0-6 / 2-18 | start | 6 | 92 (45 pillared) | 2 |  |
-| `pla/extreme/0` | Sta | day | 1 | 0 | 115 | 1-19 / 1-17 / 3-19 | start | 9 | 115 | 3 |  |
-| `pla/extreme/1` | Des | day | 1 | 0 | 88 | 8-12 / 1-6 / 1-18 | start | 8 | 88 | 2 |  |
-| `pla/extreme/2` | Ral | rise | 1 | 0 | 97 | 0-19 / 0-5 / 4-19 | start | 6 | 81 (53 pillared) | 3 |  |
-| `puz/practice/0` | Sta | rise | 1 | (none) | 2 | 8-12 / 0-1 / 8-15 | start | 0 | 0 | 0 | no `AuthorTime` row |
-| `puz/practice/1` | Des | day | 1 | (none) | 4 | 10-10 / 8-9 / 3-16 | start | 0 | 4 | 0 | no `AuthorTime` row |
-| `puz/practice/2` | Ral | rise | 1 | 0 | 31 | 2-18 / 0-4 / 2-18 | start | 1 | 3 (3 pillared) | 1 |  |
-| `puz/easy/0` | Sta | day | 1 | (none) | 6 | 1-17 / 0-1 / 2-18 | start | 4 | 0 | 0 | no `AuthorTime` row |
-| `puz/easy/1` | Des | day | 1 | 0 | 10 | 4-14 / 0-5 / 1-18 | start | 4 | 2 | 1 |  |
-| `puz/easy/2` | Ral | day | 1 | 0 | 47 | 7-13 / 0-7 / 3-15 | start | 2 | 45 (45 pillared) | 2 |  |
-| `puz/medium/0` | Sta | day | 1 | 0 | 10 | 1-18 / 2-7 / 2-17 | start | 3 | 10 | 0 |  |
-| `puz/medium/1` | Des | day | 1 | 0 | 14 | 5-14 / 0-5 / 3-16 | start | 4 | 0 | 0 |  |
-| `puz/medium/2` | Ral | day | 1 | (none) | 36 | 2-18 / 0-3 / 2-16 | start | 6 | 0 | 0 | no `AuthorTime` row |
-| `puz/hard/0` | Sta | day | 1 | 0 | 28 | 5-15 / 1-3 / 4-14 | start | 6 | 28 | 0 |  |
-| `puz/hard/1` | Des | day | 1 | (none) | 19 | 5-15 / 0-5 / 3-17 | start | 5 | 16 | 0 | no `AuthorTime` row |
-| `puz/hard/2` | Ral | day | 1 | 0 | 8 | 8-12 / 0-15 / 8-16 | start | 6 | 8 (8 pillared) | 0 |  |
-| `puz/extreme/0` | Sta | day | 1 | 0 | 9 | 2-17 / 3-11 / 3-17 | start | 5 | 9 | 0 |  |
-| `puz/extreme/1` | Des | day | 1 | 0 | 10 | 5-13 / 0-9 / 5-13 | start | 8 | 7 | 0 |  |
-| `puz/extreme/2` | Ral | day | 1 | (none) | 12 | 0-18 / 0-3 / 3-16 | start | 10 | 12 (12 pillared) | 0 | no `AuthorTime` row |
-| `tracks/prebuild0` | Sta | day | 1 | (none) | 11 | 8-12 / 0-1 / 6-12 | start | 1 | 0 | 1 | no `AuthorTime` row |
-| `tracks/prebuild1` | Des | day | 1 | (none) | 11 | 8-12 / 0-1 / 6-12 | start | 1 | 0 | 1 | no `AuthorTime` row |
-| `tracks/prebuild2` | Ral | day | 1 | (none) | 11 | 8-12 / 0-1 / 6-12 | start | 1 | 0 | 1 | no `AuthorTime` row |
-
 Not races: the 15 `-Layout` chunks (no `Track` table, §1.4). The 15 puzzles are partial tracks (§1.4); the three
-prebuilds are the same 11-piece starter loop in each environment. Platform and puzzle times in the table are the files'
-`AuthorTime` values, which no medal uses (§2.5).
+prebuilds are the same 11-piece starter loop in each environment. No medal uses the `AuthorTime` of a platform or
+puzzle table (§2.5).
 
 ## 7. Open questions
 
@@ -795,8 +683,8 @@ prebuilds are the same 11-piece starter loop in each environment. Platform and p
 5. **Material edits of cached models.** `setupMaterials` uses the colour slots when a model is first loaded; models kept
    loaded from an earlier screen or race (the texture batch is kept, `trackSceneLoad`, `:281`) keep the colours of that
    moment. Recommended: the viewer applies the selected (environment, time of day) preset to every model.
-6. **Start point drop** (§5.3). The exact start height needs the collision ray against the start piece's `.hzc`.
-   Recommended: offer S unchanged by default and the collision drop once M3's `.hzc` reader is wired in.
+6. **Start point drop** (§5.3). Settled: `tmds-core` ports the grid walk and the triangle test (`drop_start`) and reports
+   S and the dropped point.
 7. **Balloon variant** in modes other than 1 and 8 stays 0; Quick Race (mode 3) therefore always shows the plain
    balloon/zeppelin. Recommended default for the viewer: 0, with a selector.
 8. **Sine table.** Pinned: `FX_SinCosTable_` is ARM9 data at `0x020D438C` (`dsd-config/arm9/symbols.txt`), 4096 ×
