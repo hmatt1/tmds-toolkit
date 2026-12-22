@@ -326,6 +326,22 @@ fn fs_main(in: VsOut) -> FsOut {
     return out;
 }
 
+// A shadow volume's faces (drawShadowVolume, 11): black at alpha 14, i.e. 17/32 of the pixel stays. The surface behind
+// is already fogged, while the DS fogs the darkened pixel; blending the fog's own share instead of black gives the same.
+@fragment
+fn fs_shadow(in: VsOut) -> FsOut {
+    var out: FsOut;
+    out.w = in.w;
+    var c6 = vec3<f32>(0.0);
+    if (f.fog_params.x != 0.0 && (d.p0.y & FLAG_FOG) != 0u) {
+        let ground = textureLoad(opaque_w, vec2<i32>(floor(in.pos.xy)), 0).r;
+        let dens = fog_density(clamp(ground * f.fog_params.w, 0.0, 32767.0));
+        c6 = expand6(f.fog_color.xyz) * dens / 128.0;
+    }
+    out.color = vec4<f32>(c6 / 63.0, 15.0 / 32.0);
+    return out;
+}
+
 @fragment
 fn fs_wire(in: VsOut) -> FsOut {
     var out: FsOut;

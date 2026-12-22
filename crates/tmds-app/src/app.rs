@@ -125,7 +125,7 @@ pub struct Startup {
     /// A whole-ROM view by its title (`Blocks`, case-insensitive), or `Files` for the file browser. Without it a
     /// ROM opens on its tracks, or on the files when `open` or `tab` ask for one.
     pub view: Option<String>,
-    /// What to show in that view: a track (`sta/easy/0`) or a block (`sta/0x07`).
+    /// What to show in that view: a track (`sta/easy/0`), a block (`sta/0x07`) or a car's skin (`desert/3`).
     pub select: Option<String>,
     /// A path in the source's entry list (case-insensitive), selected in the file browser.
     pub open: Option<String>,
@@ -500,6 +500,19 @@ impl TmdsApp {
         }
     }
 
+    /// Tells the views and tabs that are not shown.
+    fn hide_others(&mut self) {
+        for v in others(&mut self.source_views, self.mode) {
+            v.hide();
+        }
+        if let Some(sel) = &mut self.selected {
+            let shown = self.mode.is_none().then_some(sel.tab);
+            for v in others(&mut sel.viewers, shown) {
+                v.hide();
+            }
+        }
+    }
+
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui
@@ -519,7 +532,7 @@ impl TmdsApp {
         });
     }
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(format!("Renderer: wgpu / {}", self.backend))
                 .on_hover_text(&self.adapter);
@@ -548,18 +561,9 @@ impl TmdsApp {
                     format!("GPU device lost ({lost}): reload the app"),
                 );
             }
-            if let Some(last) = self.gpu_errors.last() {
-                ui.separator();
-                let more = self.gpu_errors.len() - 1 + self.gpu_errors_dropped;
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    if more > 0 {
-                        format!("GPU error: {last} (+{more} more)")
-                    } else {
-                        format!("GPU error: {last}")
-                    },
-                )
-                .on_hover_text(self.gpu_errors.join("\n\n"));
+            if gpu_errors_line(ui, &self.gpu_errors, self.gpu_errors_dropped) {
+                self.gpu_errors.clear();
+                self.gpu_errors_dropped = 0;
             }
         });
     }
@@ -659,6 +663,33 @@ impl TmdsApp {
     }
 }
 
+/// All but the one that is shown.
+fn others<T>(all: &mut [T], shown: Option<usize>) -> impl Iterator<Item = &mut T> {
+    let all = all.iter_mut().enumerate();
+    all.filter(move |(i, _)| Some(*i) != shown).map(|(_, v)| v)
+}
+
+/// The latest uncaptured GPU error in the status bar, in what is left of its one line: a message may have many lines, and
+/// a higher bar would make the picture above smaller. Returns whether it was dismissed.
+fn gpu_errors_line(ui: &mut egui::Ui, errors: &[String], dropped: usize) -> bool {
+    let Some(last) = errors.last() else {
+        return false;
+    };
+    ui.separator();
+    let dismissed = ui.small_button("Dismiss").clicked();
+    let more = errors.len() - 1 + dropped;
+    let more = if more > 0 {
+        format!(" (+{more} more)")
+    } else {
+        String::new()
+    };
+    let first = last.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let text = egui::RichText::new(format!("GPU error{more}: {first}"));
+    ui.add(egui::Label::new(text.color(ui.visuals().error_fg_color)).truncate())
+        .on_hover_text(errors.join("\n\n"));
+    dismissed
+}
+
 fn show_node(
     ui: &mut egui::Ui,
     node: &TreeNode,
@@ -703,6 +734,7 @@ impl eframe::App for TmdsApp {
         self.poll_gpu_health();
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        self.hide_others();
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         match self.mode.and_then(|i| self.source_views.get_mut(i)) {
             Some(view) => {
@@ -819,13 +851,68 @@ mod tests {
         assert_eq!(mode(&["--tab", "1"]), Ok(None));
         // ... unless a view is asked for as well.
         assert_eq!(mode(&["--open", "x", "--view", "Tracks"]), Ok(Some(0)));
-        assert!(mode(&["--view", "Cars"]).is_err());
+        assert!(mode(&["--view", "Moon"]).is_err());
         // The real registry has the view.
         assert!(
             viewers::SOURCE_VIEWS
                 .iter()
                 .any(|v| v.name.starts_with(FIRST_VIEW))
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_gpu_error_takes_one_line_until_it_is_dismissed() {
+        let mut w = crate::test_ui::Window::new(None, [500, 200]);
+        let show =
+            |w: &mut crate::test_ui::Window, errors: &[String], click: Option<egui::Pos2>| {
+                let events = click.map_or(Vec::new(), |pos| {
+                    let press = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    vec![egui::Event::PointerMoved(pos), press(true), press(false)]
+                });
+                let (mut height, mut dismissed) = (0.0, false);
+                w.frame(events, |ui| {
+                    let bar = egui::Panel::bottom("status").show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Renderer");
+                            dismissed |= gpu_errors_line(ui, errors, 2);
+                        });
+                    });
+                    height = bar.response.rect.height();
+                });
+                (height, dismissed)
+            };
+        for _ in 0..2 {
+            show(&mut w, &[], None);
+        }
+        let (empty, _) = show(&mut w, &[], None);
+        let long = format!(
+            "Validation Error {}\n\nCaused by:\n  more",
+            "words ".repeat(200)
+        );
+        let errors = ["first".to_owned(), long];
+        for _ in 0..2 {
+            show(&mut w, &errors, None);
+        }
+        let (full, dismissed) = show(&mut w, &errors, None);
+        assert_eq!((full, dismissed), (empty, false), "the bar's height");
+        assert!(
+            w.text.contains("GPU error (+3 more): Validation Error"),
+            "{}",
+            w.text
+        );
+        assert!(!w.text.contains("Caused by"));
+        // Somewhere along the bar is the button.
+        let clicked = (0..100).any(|i| {
+            let at = egui::pos2(5.0 * i as f32, 200.0 - full / 2.0 - 4.0);
+            show(&mut w, &errors, Some(at)).1
+        });
+        assert!(clicked, "nothing dismisses it");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -900,6 +987,15 @@ mod tests {
             let missing: Vec<_> = used.iter().filter(|(c, _)| !has(**c)).collect();
             assert!(missing.is_empty(), "no glyph for {missing:?}");
         }
+    }
+
+    #[test]
+    fn all_views_but_the_shown_one_are_hidden() {
+        let hidden =
+            |shown| -> Vec<char> { others(&mut ['a', 'b', 'c'], shown).map(|c| *c).collect() };
+        assert_eq!(hidden(Some(1)), ['a', 'c']);
+        assert_eq!(hidden(None), ['a', 'b', 'c'], "the file browser");
+        assert_eq!(hidden(Some(3)), ['a', 'b', 'c'], "the hex tab");
     }
 
     #[test]

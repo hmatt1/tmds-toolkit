@@ -21,6 +21,8 @@ pub trait Viewer {
     fn title(&self) -> &str;
     /// Draw the tab. `bytes` are the selected file's bytes.
     fn ui(&mut self, ui: &mut egui::Ui, bytes: &[u8]);
+    /// Something else is shown (called in every frame while it is): let go of what only the shown picture needs.
+    fn hide(&mut self) {}
 }
 
 /// The tabs a registration builds for one file.
@@ -82,6 +84,8 @@ pub trait SourceView {
     /// What is wrong with the name, or why the item cannot be shown.
     #[cfg(not(target_arch = "wasm32"))]
     fn select(&mut self, name: &str) -> Result<(), String>;
+    /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
+    fn hide(&mut self);
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
     fn ui(&mut self, ui: &mut egui::Ui);
 }
@@ -112,6 +116,10 @@ pub const SOURCE_VIEWS: &[SourceRegistration] = &[
         name: "Blocks (track pieces)",
         open: crate::blocks::open,
     },
+    SourceRegistration {
+        name: "Cars (cars and skins)",
+        open: crate::cars::open,
+    },
 ];
 
 /// The source views for a loaded ROM.
@@ -138,6 +146,31 @@ pub fn viewers_for(cx: &OpenContext<'_>) -> Tabs {
             }
         })
         .collect()
+}
+
+/// The side panels of a whole-ROM view that are open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Panels {
+    pub list: bool,
+    pub info: bool,
+}
+
+impl Panels {
+    /// What fits a window `width` points wide, leaving most of it to the picture.
+    pub fn for_width(width: f32) -> Self {
+        Self {
+            list: width >= 560.0,
+            info: width >= 860.0,
+        }
+    }
+
+    /// The buttons that open and close them, with what each says when pointed at.
+    pub fn toggles(&mut self, ui: &mut egui::Ui, list: &str, info: &str) {
+        ui.toggle_value(&mut self.list, "List").on_hover_text(list);
+        ui.toggle_value(&mut self.info, "Details")
+            .on_hover_text(info);
+        ui.separator();
+    }
 }
 
 /// A small filled square for a colour legend. Painted, because egui's fonts have no square character.
@@ -168,6 +201,17 @@ mod tests {
             source: None,
             render_state: None,
         }
+    }
+
+    #[test]
+    fn small_windows_start_with_fewer_panels() {
+        let p = |w| {
+            let p = Panels::for_width(w);
+            (p.list, p.info)
+        };
+        assert_eq!(p(1280.0), (true, true));
+        assert_eq!(p(700.0), (true, false));
+        assert_eq!(p(400.0), (false, false));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 mod app;
 mod blocks;
+mod cars;
 mod data_source;
 mod hex_view;
 mod loader;

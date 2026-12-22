@@ -31,7 +31,7 @@ use tmds_core::nsbmd::tex::DecodeBudget;
 use tmds_core::nsbmd::{Nsbmd, ResName, bind};
 use tmds_core::pieces::Environment;
 use tmds_render::presets::{ModelKind, Preset, RaceConfig};
-use tmds_render::{self as tr, Scene, ViewMode, Wireframe};
+use tmds_render::{self as tr, Camera, Scene, ViewMode, Wireframe};
 use web_time::{Duration, Instant};
 
 use crate::data_source::DataSource;
@@ -351,6 +351,8 @@ pub(crate) struct GpuView {
     /// Why there is no target, until another one is known to be good; and the size that is not tried again.
     target_error: Option<String>,
     failed_size: Option<[u32; 2]>,
+    /// Whether the last frame that failed on the GPU has been drawn once more.
+    redrawn: bool,
 }
 
 /// What a view says instead of its picture.
@@ -366,11 +368,13 @@ impl GpuView {
             showing: false,
             target_error: None,
             failed_size: None,
+            redrawn: false,
         }
     }
 
     /// Starts a frame `size` pixels large: learns which GPU calls have failed since the last one, and makes a target if
-    /// that has another size. Returns whether there is a new one, to be drawn into.
+    /// that has another size. Returns whether to draw: there is a new one, or the last frame turned out to have failed, which
+    /// is drawn once more (what it lacked room for is not tried again, so it can come out smaller, or say why it cannot).
     ///
     /// egui never keeps showing a target whose textures could not be allocated: it paints the whole window in one pass,
     /// which an invalid texture makes invalid as a whole. Natively a failure is known at once, on the web a frame or so
@@ -381,7 +385,7 @@ impl GpuView {
         self.settle_target();
         let has = self.target.as_ref().map(|t| [t.width(), t.height()]);
         if has == Some(size) || self.failed_size == Some(size) {
-            return false;
+            return self.frame_failed();
         }
         // Free the old target before making the new one. egui's texture is not painted until it shows the new one.
         self.failed_size = None;
@@ -397,7 +401,43 @@ impl GpuView {
             Err(e) => self.fail_target(size, &e.to_string()),
         }
         self.settle_target();
+        self.redrawn = false;
+        if self.target.is_some() {
+            // For what moves by itself, which stops while there is no picture.
+            ctx.request_repaint();
+        }
         self.target.is_some()
+    }
+
+    /// Whether the last frame failed and has not been drawn again since.
+    fn frame_failed(&mut self) -> bool {
+        let Some(t) = &self.target else { return false };
+        let frame = t.frame();
+        if frame.pending() {
+            return false;
+        }
+        let failed = frame.error().is_some();
+        failed && !std::mem::replace(&mut self.redrawn, failed)
+    }
+
+    /// Whether there is no picture and will be none until something changes: nothing needs to move.
+    pub(crate) fn is_stuck(&self) -> bool {
+        self.target.is_none() && self.failed_size.is_some()
+    }
+
+    /// Lets go of the picture (16 bytes per pixel) while its view is not shown. [`GpuView::prepare`] makes another one.
+    pub(crate) fn release(&mut self) {
+        self.target = None;
+        self.showing = false;
+        self.target_error = None;
+        self.failed_size = None;
+        self.free_texture();
+    }
+
+    fn free_texture(&mut self) {
+        if let Some(id) = self.texture.take() {
+            self.shared.rs.renderer.write().free_texture(&id);
+        }
     }
 
     /// Acts on what is known about the target's allocation by now.
@@ -432,14 +472,19 @@ impl GpuView {
         self.showing = false;
         self.target_error = Some(format!("{NO_ROOM} ({error})"));
         self.failed_size = Some(size);
-        if let Some(id) = self.texture.take() {
-            self.shared.rs.renderer.write().free_texture(&id);
-        }
+        self.free_texture();
     }
 
-    /// Lets the size that failed be tried again: something else is about to be shown, so memory may have been freed.
+    /// The picture, while there is one, for a view that paints parts of it itself.
+    pub(crate) fn picture(&self) -> Option<egui::TextureId> {
+        self.texture.filter(|_| self.showing)
+    }
+
+    /// Lets the size that failed, and a scene with too many parts, be tried again: something else is about to be shown, so memory may have been freed.
     pub(crate) fn retry_target(&mut self) {
         self.failed_size = None;
+        self.redrawn = false;
+        self.shared.renderer.borrow_mut().retry();
     }
 
     /// What is wrong with the picture itself.
@@ -454,7 +499,7 @@ impl GpuView {
     pub(crate) fn paint(&self, ui: &egui::Ui, rect: egui::Rect, more: &[&Option<String>]) {
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(16, 16, 20));
-        if let Some(id) = self.texture.filter(|_| self.showing) {
+        if let Some(id) = self.picture() {
             painter.image(
                 id,
                 rect,
@@ -495,9 +540,7 @@ pub(crate) fn forget_shared_gpu() {
 
 impl Drop for GpuView {
     fn drop(&mut self) {
-        if let Some(id) = self.texture.take() {
-            self.shared.rs.renderer.write().free_texture(&id);
-        }
+        self.free_texture();
     }
 }
 
@@ -815,7 +858,7 @@ impl ModelViewer {
             || response.dragged_by(egui::PointerButton::Middle)
         {
             let d = response.drag_delta();
-            self.orbit.pan(d.x, d.y, rect.height());
+            self.orbit.pan(d.x, d.y, rect.size().min_elem());
             self.render_needed = true;
         }
         if response.hovered() {
@@ -849,11 +892,16 @@ impl ModelViewer {
             gpu.model = None;
             self.upload_error = Some(format!("The model cannot be shown: {e}"));
         }
+        if gpu.model.is_none() {
+            // An empty picture instead of an earlier one, and instead of its errors. Nothing in this model can fail.
+            gpu.model = renderer.upload(&tr::RenderModel::default()).ok();
+            self.render_needed = true;
+        }
         if self.render_needed {
             if let (Some(model), Some(target)) = (&gpu.model, &gpu.target) {
                 let s = scene_for(
                     &preset_of(self.choice, self.race),
-                    &self.orbit,
+                    self.orbit.camera_for(rect.aspect_ratio()),
                     self.view,
                     self.wireframe,
                 );
@@ -1243,9 +1291,9 @@ fn same_geometry(a: &tr::RenderModel, b: &tr::RenderModel) -> bool {
             .all(|(x, y)| x.name == y.name && x.width == y.width && x.height == y.height)
 }
 
-/// The frame's scene: the preset with the orbit camera, its per-frame light updates, and the view options.
-pub fn scene_for(preset: &Preset, orbit: &Orbit, view: ViewMode, wireframe: Wireframe) -> Scene {
-    let mut s = preset.scene(orbit.camera());
+/// The frame's scene: the preset with a camera, its per-frame light updates, and the view options.
+pub fn scene_for(preset: &Preset, camera: Camera, view: ViewMode, wireframe: Wireframe) -> Scene {
+    let mut s = preset.scene(camera);
     preset.update(&mut s);
     s.view = view;
     s.wireframe = wireframe;
@@ -1325,6 +1373,12 @@ fn material_text(r: &adapter::MaterialRow) -> String {
 }
 
 impl Viewer for ModelViewer {
+    fn hide(&mut self) {
+        if let Some(g) = &mut self.gpu {
+            g.release();
+        }
+    }
+
     fn title(&self) -> &str {
         &self.title
     }
@@ -1395,9 +1449,19 @@ mod tests {
         });
         let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
         w.check_late_target_failure(&gpu, |ui| v.ui(ui, &bytes));
-        // A model whose upload fails late is left out, and says so.
-        let model = v.gpu.as_ref().and_then(|g| g.model.as_ref());
-        model.expect("a model").work().fail("late".into());
+        // A model whose upload fails late is left out, and says so. Neither its last picture nor what was wrong with that
+        // remains.
+        let picture = |v: &ModelViewer| {
+            let target = v.gpu.as_ref().and_then(|g| g.target.as_ref());
+            let r = gpu.renderer.borrow();
+            pollster::block_on(r.read_rgba(target.expect("a target"))).expect("readback")
+        };
+        assert!(!picture(&v).is_uniform());
+        let g = v.gpu.as_ref().expect("a GPU");
+        let model = g.model.as_ref().expect("a model");
+        model.work().fail("late".into());
+        let target = g.target.as_ref().expect("a target");
+        target.frame().fail("in its frame".into());
         for _ in 0..3 {
             w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
             assert!(
@@ -1405,8 +1469,9 @@ mod tests {
                 "{}",
                 w.text
             );
+            assert!(!w.text.contains("in its frame"), "{}", w.text);
+            assert!(picture(&v).is_uniform());
         }
-        assert!(v.gpu.as_ref().is_some_and(|g| g.model.is_none()));
     }
 
     #[test]

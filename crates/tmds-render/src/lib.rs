@@ -34,9 +34,9 @@ pub mod scene;
 pub mod track;
 
 pub use gpu::{
-    COLOR_FORMAT, DEPTH_EQUAL_TOLERANCE, DrawInstance, GpuModel, GpuWork, MAX_TARGET_SIDE,
-    ModelStats, OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba, validate_instances,
-    validate_model,
+    COLOR_FORMAT, DEPTH_EQUAL_TOLERANCE, DrawInstance, GpuImage, GpuModel, GpuWork,
+    MAX_TARGET_SIDE, ModelStats, OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba,
+    validate_instances, validate_model,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use headless::render_to_rgba_blocking;
@@ -159,6 +159,9 @@ pub enum RenderError {
     /// Reading the frame back failed.
     #[error("reading back the frame failed: {0}")]
     Readback(String),
+    /// The GPU has no room for the buffer of the per-draw uniforms.
+    #[error("no room on the GPU to draw this many parts: {0}")]
+    DrawBuffer(String),
     /// A GPU buffer would exceed the device's `max_buffer_size`.
     #[error(
         "{what}: {count} items of {per_item} bytes exceed the device's buffer limit ({max} bytes)"

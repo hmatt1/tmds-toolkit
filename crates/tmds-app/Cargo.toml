@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # Compiles the review-render tools (`write_review_renders`, `write_block_review_renders`,
-# `write_track_review_renders` in the `rom_tests` modules), which write PNGs drawn from the ROM to TMDS_RENDER_DIR. Not a check; off by default so the normal ROM test run doesn't include it.
+# `write_track_review_renders`, `write_car_review_renders` in the `rom_tests` modules), which write PNGs drawn from the ROM to TMDS_RENDER_DIR. Not a check; off by default so the normal ROM test run doesn't include it.
 review-renders = []
 
 [dependencies]

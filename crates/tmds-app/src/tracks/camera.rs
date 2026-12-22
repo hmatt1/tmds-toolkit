@@ -62,7 +62,7 @@ impl Mode {
         match self {
             Mode::Overview => {
                 "Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track \
-                 again. The sky is drawn larger than in the game so it doesn't hide the scenery."
+                 again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery."
             }
             Mode::Fly => {
                 "Drag to look around. W A S D or the arrow keys to move, E and Q to go up and down, hold Shift to \

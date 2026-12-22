@@ -16,6 +16,7 @@ use super::{GpuView, Orbit, Stage, TracksView};
 use crate::model_view::{NO_ROOM, synth};
 use crate::test_gpu::gpu;
 use crate::test_ui::{Files, Window};
+use crate::viewers::SourceView;
 
 /// Reads back the picture the view itself drew last.
 pub fn picture(v: &TracksView) -> RgbaImage {
@@ -238,8 +239,19 @@ fn errors_stay_with_what_they_belong_to() {
     let gpu = Rc::clone(&g.shared);
     let target = g.target.as_ref().expect("a target");
     target.frame().fail("in the old frame".into());
+    // It is drawn once more, which helps here. If that fails, too, it says so and is left alone.
     frame(&mut w, &mut v, Vec::new());
-    assert!(w.text.contains("in the old frame"), "{}", w.text);
+    assert!(!w.text.contains("in the old frame"), "{}", w.text);
+    let g = v.gpu.as_ref().expect("a GPU");
+    g.target
+        .as_ref()
+        .expect("a target")
+        .frame()
+        .fail("in the old frame".into());
+    for _ in 0..3 {
+        frame(&mut w, &mut v, Vec::new());
+        assert!(w.text.contains("in the old frame"), "{}", w.text);
+    }
     w.size = [420, 300];
     frame(&mut w, &mut v, Vec::new());
     assert!(!w.text.contains("in the old frame"), "{}", w.text);
@@ -338,6 +350,28 @@ fn late_line_errors_switch_the_lines_off() {
     );
 }
 
+/// A view that is not shown keeps no picture, and has the same one again when it is.
+#[test]
+fn a_hidden_view_frees_its_picture() {
+    let Some(shared) = gpu("tracks: a_hidden_view_frees_its_picture") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [400, 300]);
+    let mut v = view(&w);
+    v.start(stage(&[A, B], 10, TimeOfDay::Day), false);
+    settle(&mut w, &mut v);
+    let before = picture(&v);
+    for _ in 0..3 {
+        v.hide();
+        w.frame(Vec::new(), |_| {});
+        let g = v.gpu.as_ref().expect("a GPU");
+        assert!(g.target.is_none() && g.texture.is_none());
+    }
+    settle(&mut w, &mut v);
+    assert!(picture(&v).rgba == before.rgba);
+    assert_no_gpu_errors(&v);
+}
+
 fn key(key: egui::Key, pressed: bool) -> egui::Event {
     egui::Event::Key {
         key,
@@ -372,6 +406,24 @@ fn input_moves_the_cameras() {
     frame(&mut w, &mut v, vec![egui::Event::Zoom(2.0)]);
     let ratio = before / v.orbit.distance;
     assert!((ratio - 2.0).abs() < 0.01, "{ratio}");
+
+    // After a click the arrow keys turn the overview, and + brings it closer.
+    let button = |pressed| egui::Event::PointerButton {
+        pos: egui::pos2(200.0, 150.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut w, &mut v, vec![button(true)]);
+    frame(&mut w, &mut v, vec![button(false)]);
+    let before = v.orbit;
+    for k in [egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::Plus] {
+        frame(&mut w, &mut v, vec![key(k, true)]);
+        frame(&mut w, &mut v, vec![key(k, false)]);
+    }
+    let o = v.orbit;
+    assert!(o.yaw < before.yaw && o.pitch > before.pitch && o.distance < before.distance);
+    assert!(!v.orbit_untouched);
 
     // The arrow keys fly as soon as flying begins, and don't move egui's focus away.
     v.fly = Fly::from_camera(&v.orbit.camera(), 60.0);

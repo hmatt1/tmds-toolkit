@@ -33,10 +33,10 @@ use web_time::{Duration, Instant};
 
 use crate::blocks::scene::{self as blocks, Texts};
 use crate::data_source::DataSource;
-use crate::model_view::camera::Orbit;
+use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library, repaint_waker, target_size};
 use crate::rom_source::RomSource;
-use crate::viewers::{SourceContext, SourceView, swatch};
+use crate::viewers::{Panels, SourceContext, SourceView, swatch};
 use camera::{Fly, Mode};
 use order::{DrawOrder, NoCull};
 use scene::{Bounds, Converter, Header, Label, Motion, Plan, Words};
@@ -45,8 +45,6 @@ use scene::{Bounds, Converter, Header, Label, Motion, Plan, Words};
 const LOAD_BUDGET: Duration = Duration::from_millis(12);
 /// Largest offscreen target side, in pixels (as the model viewer).
 const MAX_VIEW_SIDE: u32 = 4096;
-/// A pinch in wheel points, per natural logarithm of its factor: `Orbit::zoom` then zooms by exactly that factor.
-const PINCH_AS_WHEEL: f32 = 500.0;
 /// The game's frame rate: the sky turns once per frame.
 const FRAMES_PER_SECOND: f32 = 60.0;
 /// The track shown first: the first race of the campaign.
@@ -361,23 +359,6 @@ struct TracksView {
     errors: Errors,
     /// Which side panels are open; unset until the first frame shows how much room there is.
     panels: Option<Panels>,
-}
-
-/// The side panels that are open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Panels {
-    list: bool,
-    info: bool,
-}
-
-impl Panels {
-    /// What fits a window `width` points wide, leaving most of it to the track.
-    fn for_width(width: f32) -> Self {
-        Self {
-            list: width >= 560.0,
-            info: width >= 860.0,
-        }
-    }
 }
 
 impl TracksView {
@@ -853,11 +834,11 @@ impl TracksView {
         let (mut mode, mut tod) = (self.mode, self.time_of_day);
         ui.horizontal_wrapped(|ui| {
             if let Some(p) = &mut self.panels {
-                ui.toggle_value(&mut p.list, "List")
-                    .on_hover_text("Show or hide the list of tracks");
-                ui.toggle_value(&mut p.info, "Details")
-                    .on_hover_text("Show or hide what is known about this track");
-                ui.separator();
+                p.toggles(
+                    ui,
+                    "Show or hide the list of tracks",
+                    "Show or hide what is known about this track",
+                );
             }
             ui.label("Camera");
             for m in Mode::ALL {
@@ -960,37 +941,22 @@ impl TracksView {
 
     /// Mouse and keyboard for the current camera.
     fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response) {
-        let drag = response.drag_delta();
-        let turning = response.dragged_by(egui::PointerButton::Primary) && drag != egui::Vec2::ZERO;
-        let panning = (response.dragged_by(egui::PointerButton::Secondary)
-            || response.dragged_by(egui::PointerButton::Middle))
-            && drag != egui::Vec2::ZERO;
-        let scroll = if response.hovered() {
-            ui.input(|i| {
-                // Shift turns the wheel sideways; a pinch (or Ctrl + wheel) is a zoom factor.
-                let d = i.smooth_scroll_delta;
-                let wheel = if d.y != 0.0 { d.y } else { d.x };
-                wheel + i.zoom_delta().max(1e-3).ln() * PINCH_AS_WHEEL
-            })
-        } else {
-            0.0
-        };
+        let pointer = Pointer::read(ui, response);
+        let Pointer {
+            drag,
+            turning,
+            panning,
+            scroll,
+        } = pointer;
         if self.mode == Mode::Start && turning {
             self.set_mode(Mode::Fly);
         }
         match self.mode {
             Mode::Overview => {
-                if turning {
-                    // Slower than the model viewer's: a track is looked at from farther away.
-                    self.orbit.rotate(drag.x * 0.5, drag.y * 0.5);
-                }
-                if panning {
-                    self.orbit.pan(drag.x, drag.y, response.rect.height());
-                }
-                if scroll != 0.0 {
-                    self.orbit.zoom(scroll);
-                }
-                if turning || panning || scroll != 0.0 {
+                let keys = self.orbit.apply_keys(ui, response);
+                // Slower than the model viewer's: a track is looked at from farther away.
+                let moved = self.orbit.apply(&pointer, 0.5, response.rect.height());
+                if moved || keys.turned || keys.zoomed {
                     camera::keep_above_ground(&mut self.orbit);
                     self.orbit_untouched = false;
                     self.render_needed = true;
@@ -1076,7 +1042,7 @@ impl TracksView {
             }
         }
         self.handle_input(ui, &response);
-        if self.moving_sky {
+        if self.moving_sky && !self.gpu.as_ref().is_some_and(GpuView::is_stuck) {
             let dt = ui.input(|i| i.stable_dt);
             let stage = self.shown.as_mut().or(self.loading.as_mut());
             if let Some(s) = stage.filter(|s| s.plan.sky_spin != 0) {
@@ -1092,6 +1058,9 @@ impl TracksView {
             && let Some(o) = &self.opened
         {
             draw_labels(ui, rect, &camera, &o.labels);
+        }
+        if self.mode == Mode::Overview {
+            focus_ring(ui, rect, &response);
         }
         if let Some(l) = &self.loading {
             ui.painter().text(
@@ -1561,6 +1530,12 @@ impl SourceView for TracksView {
         self.open_error.clone().map_or(Ok(()), Err)
     }
 
+    fn hide(&mut self) {
+        if let Some(g) = &mut self.gpu {
+            g.release();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui) {
         if matches!(self.state, DataState::NotRead) {
             // Show a message this frame; read on the next.
@@ -1747,24 +1722,5 @@ mod tests {
     fn missing_models_are_counted_in_words() {
         assert!(missing_models(1).starts_with("1 model of this track could not be shown and is"));
         assert!(missing_models(3).starts_with("3 models of this track could not be shown and are"));
-    }
-
-    #[test]
-    fn a_pinch_zooms_by_its_factor() {
-        let mut o = Orbit::fitted(None);
-        let d = o.distance;
-        o.zoom(2f32.ln() * PINCH_AS_WHEEL);
-        assert!((d / o.distance - 2.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn small_windows_start_with_fewer_panels() {
-        let p = |w| {
-            let p = Panels::for_width(w);
-            (p.list, p.info)
-        };
-        assert_eq!(p(1280.0), (true, true));
-        assert_eq!(p(700.0), (true, false));
-        assert_eq!(p(400.0), (false, false));
     }
 }

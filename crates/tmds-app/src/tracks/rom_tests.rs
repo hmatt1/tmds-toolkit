@@ -801,7 +801,12 @@ fn a_picture_without_room_says_so_and_stays_calm() {
         source,
         render_state: w.render_state.clone(),
     });
+    // With clouds that move, which must not keep an empty view busy.
+    v.select("sta/easy/0").expect("selects");
+    v.set_time_of_day(TimeOfDay::Day);
+    v.moving_sky = true;
     settle(&mut w, &mut v);
+    assert!(v.shown.as_ref().is_some_and(|s| s.plan.sky_spin != 0));
     let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
     w.check_late_target_failure(&gpu, |ui| v.ui(ui));
 }

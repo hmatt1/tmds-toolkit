@@ -284,7 +284,7 @@ fn render(renderer: &mut Renderer, set: &LoadedSet, w: u32, h: u32) -> tmds_rend
         .unwrap_or_else(|e| panic!("{}: upload: {e}", set.name));
     let target = renderer.create_target(w, h).expect("target");
     let orbit = Orbit::fitted(a.bounds);
-    let scene = scene_for(&preset, &orbit, ViewMode::Shaded, Wireframe::Off);
+    let scene = scene_for(&preset, orbit.camera(), ViewMode::Shaded, Wireframe::Off);
     renderer.render(&target, &gpu, &scene).expect("render");
     let img = pollster::block_on(renderer.read_rgba(&target)).expect("readback");
     assert_eq!(renderer.take_error(), None, "{}: GPU error", set.name);

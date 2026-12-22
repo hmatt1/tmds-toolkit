@@ -651,7 +651,7 @@ impl BlocksView {
             || response.dragged_by(egui::PointerButton::Middle)
         {
             let d = response.drag_delta();
-            self.orbit.pan(d.x, d.y, rect.height());
+            self.orbit.pan(d.x, d.y, rect.size().min_elem());
             self.render_needed = true;
         }
         if response.hovered() {
@@ -730,7 +730,7 @@ impl BlocksView {
             if let (Some(model), Some(target)) = (&gpu.model, &gpu.target) {
                 let mut s = scene_for(
                     &self.preset.preset(race),
-                    &self.orbit,
+                    self.orbit.camera_for(rect.aspect_ratio()),
                     self.view_mode,
                     self.wireframe,
                 );
@@ -1276,6 +1276,12 @@ impl SourceView for BlocksView {
         self.folder = folder.unwrap_or(0);
         BlocksView::select(self, id);
         self.view_error.clone().map_or(Ok(()), Err)
+    }
+
+    fn hide(&mut self) {
+        if let Some(g) = &mut self.gpu {
+            g.release();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {

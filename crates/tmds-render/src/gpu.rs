@@ -22,7 +22,7 @@ use crate::math::{
     IDENTITY3, IDENTITY4, Mat3, Mat4, extend3, look_at, mul3, mul4, perspective, scale4,
     transform_dir, upper3,
 };
-use crate::model::{Material, PolygonMode, RenderModel, TexGen, limits};
+use crate::model::{Material, PolygonMode, RenderModel, RgbaTexture, TexGen, limits};
 use crate::overlay::{
     GpuOverlay, LINE_VERTEX_SIZE, LineOverlay, OverlayDraw, OverlayGpu, OverlayUniform,
     line_vertices, upload_vertices, validate_overlay,
@@ -44,6 +44,17 @@ const FLAG_TEXTURED: u32 = 4;
 const FLAG_DEPTH_EQUAL: u32 = 8;
 const FLAG_FOG: u32 = 16;
 const FLAG_TRANSLUCENT_PASS: u32 = 32;
+
+/// The polygon ID of shadow volumes, and of everything they do not darken: cars (`drawShadowVolume`,
+/// `nds-3d.md` §10.2, §11).
+const SHADOW_POLYGON_ID: u8 = 2;
+/// Stencil bits 0-5: the polygon ID + 1 of the last translucent pixel, 0 for none. (IDs 62 and 63 share a value; the
+/// game uses neither for polygons.)
+const STENCIL_TRANSLUCENT: u32 = 0x3F;
+/// Bit 6: the pixel has polygon ID 2, by an opaque polygon or a shadow already drawn there.
+const STENCIL_SHADOW_ID: u32 = 0x40;
+/// Bit 7: the shadow mask, the pixel's surface is in front of the volume's back.
+const STENCIL_SHADOW_MASK: u32 = 0x80;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -227,6 +238,21 @@ impl Drop for GpuTexture {
     }
 }
 
+/// A texture uploaded on its own ([`Renderer::upload_texture`]), to be drawn in place of one of a model's
+/// ([`DrawInstance::texture`]): a car's skins are one model with 16 images.
+pub struct GpuImage {
+    texture: GpuTexture,
+    work: GpuWork,
+}
+
+impl GpuImage {
+    /// What became of its upload.
+    #[must_use]
+    pub fn work(&self) -> &GpuWork {
+        &self.work
+    }
+}
+
 struct GpuMesh {
     material: usize,
     triangles: Range<u32>,
@@ -298,6 +324,13 @@ pub struct DrawInstance<'a> {
     /// on one of several pieces sharing a model. Same length as the model's; texture bindings are those of the
     /// upload (an index out of range draws untextured, as for [`GpuModel::materials_mut`]).
     pub materials: Option<&'a [Material]>,
+    /// Draws this image in place of the model's texture with that index. It may have another size: texture
+    /// coordinates are in texels, as on the DS.
+    pub texture: Option<(usize, &'a GpuImage)>,
+    /// The model is a closed shadow volume, drawn as the game does (`drawShadowVolume`, `nds-3d.md` §11): it darkens
+    /// what is inside it, except what has polygon ID 2 (every part of a car). Its materials only decide about fog.
+    /// It takes its place among the translucent draws, by the list's order.
+    pub shadow: bool,
 }
 
 impl<'a> DrawInstance<'a> {
@@ -308,6 +341,8 @@ impl<'a> DrawInstance<'a> {
             model,
             transform,
             materials: None,
+            texture: None,
+            shadow: false,
         }
     }
 }
@@ -343,6 +378,15 @@ pub fn validate_instances(instances: &[DrawInstance<'_>]) -> Result<SceneStats, 
             return Err(RenderError::BadInstance {
                 instance: i,
                 reason: "material override length differs from the model's",
+            });
+        }
+        if inst
+            .texture
+            .is_some_and(|(k, _)| k >= inst.model.textures.len())
+        {
+            return Err(RenderError::BadInstance {
+                instance: i,
+                reason: "the model has no texture to replace at that index",
             });
         }
         let t = &inst.transform;
@@ -381,6 +425,18 @@ struct Inst<'a> {
     model: &'a GpuModel,
     transform: ModelTransform,
     materials: &'a [Material],
+    texture: Option<(usize, &'a GpuImage)>,
+    shadow: bool,
+}
+
+impl<'a> Inst<'a> {
+    /// The texture drawn for the model's texture `index`.
+    fn texture(&self, index: usize) -> Option<&'a GpuTexture> {
+        match self.texture {
+            Some((k, image)) if k == index => Some(&image.texture),
+            _ => self.model.textures.get(index),
+        }
+    }
 }
 
 /// The offscreen colour + depth target a frame is drawn into. The colour texture can be shown by
@@ -468,6 +524,19 @@ enum PipeKind {
     Wire {
         depth_test: bool,
     },
+    Shadow(ShadowStep),
+}
+
+/// A shadow volume is drawn three times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ShadowStep {
+    /// Back faces: marks the pixels whose surface is in front of them.
+    Mask,
+    /// Both faces: darkens the marked pixels whose surface is behind one, unless they have the shadow's own polygon ID,
+    /// which they then get. So overlapping faces, and other cars' shadows, darken a pixel once, as on the DS.
+    Darken,
+    /// Removes the marks that are left, for the next volume.
+    Clear,
 }
 
 /// The renderer: shader, layouts, pipelines and per-frame buffers for one device.
@@ -485,6 +554,10 @@ pub struct Renderer {
     draw_bind_group: wgpu::BindGroup,
     draw_stride: u64,
     draw_capacity: u64,
+    /// What became of the draw buffer's allocation.
+    draw_work: GpuWork,
+    /// A number of slots there was no room for, and the error: not tried again until [`Renderer::retry`].
+    no_room: Option<(u64, String)>,
     /// The per-draw uniforms' bytes before they are written to the GPU, reused between frames (a fresh vector
     /// per frame would churn the 32-bit wasm heap; at most 32 MiB, see [`limits::MAX_SCENE_MESHES`]).
     staging: Vec<u8>,
@@ -494,6 +567,7 @@ pub struct Renderer {
     /// See [`Renderer::simulate`] and [`Renderer::targets_made`].
     fail_targets: bool,
     targets_made: usize,
+    uploads_made: usize,
     /// Line-overlay pipelines and uniforms, created on first use.
     overlay: Option<OverlayGpu>,
 }
@@ -564,7 +638,7 @@ struct PendingErrors {
     waiting: Vec<Waiting>,
     /// The first error of any work since [`Renderer::take_error`].
     first: Option<String>,
-    /// For tests: as on the web, no result is known before the next frame.
+    /// For tests: a result is only taken the second time it is asked for ([`Renderer::simulate`]).
     late: bool,
 }
 
@@ -660,6 +734,9 @@ fn buffer_bytes(
         })?;
     Ok(bytes)
 }
+
+/// Slots of the first draw buffer, and of the one after a larger one failed.
+const FIRST_DRAW_SLOTS: u64 = 64;
 
 /// Uniform slots to allocate for `slots` draws: the next power of two (so a growing scene does not reallocate
 /// every frame), or exactly `slots` when only that fits. The buffer may take `max_buffer_size` bytes, and at most
@@ -765,7 +842,7 @@ impl Renderer {
             draw_uniform_size(),
             u64::from(device.limits().min_uniform_buffer_offset_alignment),
         );
-        let draw_capacity = 64;
+        let draw_capacity = FIRST_DRAW_SLOTS;
         let (draw_buffer, draw_bind_group) =
             create_draw_buffer(device, &draw_layout, draw_stride, draw_capacity);
         let (_, blank) =
@@ -784,11 +861,14 @@ impl Renderer {
             draw_bind_group,
             draw_stride,
             draw_capacity,
+            draw_work: GpuWork::default(),
+            no_room: None,
             staging: Vec::new(),
             blank_texture: blank,
             errors: PendingErrors::default(),
             fail_targets: false,
             targets_made: 0,
+            uploads_made: 0,
             overlay: None,
         }
     }
@@ -909,6 +989,7 @@ impl Renderer {
     /// # Errors
     /// Index out of range, texture data of the wrong size, or a model past [`limits`].
     pub fn upload(&mut self, model: &RenderModel) -> Result<GpuModel, RenderError> {
+        self.uploads_made += 1;
         // Everything is counted and checked before anything is allocated.
         let stats = validate_model(model)?;
         let lim = self.device.limits();
@@ -939,28 +1020,11 @@ impl Renderer {
         )?;
 
         let scopes = ErrorScopes::push(&self.device);
-        let mut textures = Vec::with_capacity(model.textures.len());
-        for t in &model.textures {
-            let has_partial_alpha = t.rgba.as_chunks::<4>().0.iter().any(|p| {
-                let a = formula::rgba8_to_5(p[3]);
-                a > 0 && a < 31
-            });
-            let (texture, bind_group) = upload_texture(
-                &self.device,
-                &self.queue,
-                &self.texture_layout,
-                t.width,
-                t.height,
-                &t.rgba,
-            );
-            textures.push(GpuTexture {
-                width: t.width,
-                height: t.height,
-                has_partial_alpha,
-                texture,
-                bind_group,
-            });
-        }
+        let textures = model
+            .textures
+            .iter()
+            .map(|t| self.make_texture(t))
+            .collect();
 
         // Exact capacities from the counts; vertices are converted straight into the buffers.
         let as_usize = |b: u64| usize::try_from(b / vertex).unwrap_or(0);
@@ -1013,6 +1077,51 @@ impl Renderer {
         Ok(out)
     }
 
+    /// Uploads a texture on its own, for [`DrawInstance::texture`].
+    ///
+    /// # Errors
+    /// Data of the wrong size, or a side past the device's limit or [`limits::MAX_TEXTURE_SIDE`].
+    pub fn upload_texture(&mut self, image: &RgbaTexture) -> Result<GpuImage, RenderError> {
+        self.uploads_made += 1;
+        check_texture(0, image)?;
+        let max = self.device.limits().max_texture_dimension_2d;
+        if image.width.max(image.height) > max {
+            return Err(RenderError::TextureDims {
+                index: 0,
+                name: image.name.clone(),
+                width: image.width,
+                height: image.height,
+                max,
+            });
+        }
+        let scopes = ErrorScopes::push(&self.device);
+        let texture = self.make_texture(image);
+        let work = scopes.pop(&mut self.errors);
+        Ok(GpuImage { texture, work })
+    }
+
+    fn make_texture(&self, t: &RgbaTexture) -> GpuTexture {
+        let has_partial_alpha = t.rgba.as_chunks::<4>().0.iter().any(|p| {
+            let a = formula::rgba8_to_5(p[3]);
+            a > 0 && a < 31
+        });
+        let (texture, bind_group) = upload_texture(
+            &self.device,
+            &self.queue,
+            &self.texture_layout,
+            t.width,
+            t.height,
+            &t.rgba,
+        );
+        GpuTexture {
+            width: t.width,
+            height: t.height,
+            has_partial_alpha,
+            texture,
+            bind_group,
+        }
+    }
+
     /// Validates an overlay ([`validate_overlay`]) and uploads its lines.
     ///
     /// # Errors
@@ -1020,6 +1129,7 @@ impl Renderer {
     /// [`RenderError::BadOverlay`] for a non-finite coordinate, [`RenderError::BufferTooLarge`] past the device's
     /// buffer limit. All checked before anything is allocated.
     pub fn upload_overlay(&mut self, overlay: &LineOverlay) -> Result<GpuOverlay, RenderError> {
+        self.uploads_made += 1;
         let lines = validate_overlay(overlay)?;
         buffer_bytes(
             "overlay buffer",
@@ -1070,12 +1180,22 @@ impl Renderer {
         first
     }
 
-    /// For tests: `late` makes every result known only a frame later, as on the web; `fail_targets` makes the textures of
-    /// new targets really fail, as when the GPU's memory is full.
+    /// For tests: `late` holds every result back until the second [`Renderer::poll_errors`] after the work, as on the web
+    /// where none is known right after the call. (A view polls in more than one place: what was made before the last
+    /// of them is known in the same frame, what the drawing itself does a frame later.) `fail_targets` makes the
+    /// textures of new targets, and a larger buffer for the per-draw uniforms, really fail, as when the GPU's memory
+    /// is full.
     #[doc(hidden)]
     pub fn simulate(&mut self, late: bool, fail_targets: bool) {
         self.errors.late = late;
         self.fail_targets = fail_targets;
+    }
+
+    /// For tests: how many models, textures and overlays have been uploaded so far.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn uploads_made(&self) -> usize {
+        self.uploads_made
     }
 
     /// For tests: how many targets have been allocated so far.
@@ -1099,10 +1219,15 @@ impl Renderer {
         let replace = wgpu::BlendComponent::REPLACE;
         let (topology, vs, fs) = match kind {
             PipeKind::Wire { .. } => (wgpu::PrimitiveTopology::LineList, "vs_wire", "fs_wire"),
+            PipeKind::Shadow(_) => (
+                wgpu::PrimitiveTopology::TriangleList,
+                "vs_main",
+                "fs_shadow",
+            ),
             _ => (wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main"),
         };
         let color_blend = match kind {
-            PipeKind::Translucent { .. } => Some(wgpu::BlendState {
+            PipeKind::Translucent { .. } | PipeKind::Shadow(_) => Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::SrcAlpha,
                     dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -1119,6 +1244,10 @@ impl Renderer {
                 color: replace,
                 alpha: replace,
             }),
+        };
+        let color_writes = match kind {
+            PipeKind::Shadow(ShadowStep::Mask | ShadowStep::Clear) => wgpu::ColorWrites::empty(),
+            _ => wgpu::ColorWrites::ALL,
         };
         let w_writes = match kind {
             PipeKind::Opaque { .. } => wgpu::ColorWrites::ALL,
@@ -1152,17 +1281,40 @@ impl Renderer {
                 },
                 false,
             ),
+            PipeKind::Shadow(ShadowStep::Clear) => (wgpu::CompareFunction::Always, false),
+            PipeKind::Shadow(_) => (wgpu::CompareFunction::Less, false),
         };
-        let stencil_face = match kind {
-            // A translucent pixel is not drawn over a translucent pixel with the same polygon ID:
-            // the stencil holds ID + 1 of the last translucent pixel (0 = none).
-            PipeKind::Translucent { .. } => wgpu::StencilFaceState {
-                compare: wgpu::CompareFunction::NotEqual,
-                fail_op: wgpu::StencilOperation::Keep,
-                depth_fail_op: wgpu::StencilOperation::Keep,
-                pass_op: wgpu::StencilOperation::Replace,
-            },
-            _ => wgpu::StencilFaceState::IGNORE,
+        use wgpu::StencilOperation::{Invert, Keep, Replace, Zero};
+        let face = |compare, depth_fail_op, pass_op| wgpu::StencilFaceState {
+            compare,
+            fail_op: Keep,
+            depth_fail_op,
+            pass_op,
+        };
+        let always = wgpu::CompareFunction::Always;
+        let shadow_bits = STENCIL_SHADOW_ID | STENCIL_SHADOW_MASK;
+        let (stencil_face, read_mask, write_mask) = match kind {
+            // Whether the topmost opaque pixel has the shadow's polygon ID.
+            PipeKind::Opaque { .. } => (face(always, Keep, Replace), 0, STENCIL_SHADOW_ID),
+            // A translucent pixel is not drawn over a translucent pixel with the same polygon ID.
+            PipeKind::Translucent { .. } => (
+                face(wgpu::CompareFunction::NotEqual, Keep, Replace),
+                STENCIL_TRANSLUCENT,
+                STENCIL_TRANSLUCENT,
+            ),
+            PipeKind::Shadow(ShadowStep::Mask) => {
+                (face(always, Replace, Keep), 0, STENCIL_SHADOW_MASK)
+            }
+            // Marked and of another ID; inverting both bits unmarks the pixel and gives it the ID.
+            PipeKind::Shadow(ShadowStep::Darken) => (
+                face(wgpu::CompareFunction::Equal, Keep, Invert),
+                shadow_bits,
+                shadow_bits,
+            ),
+            PipeKind::Shadow(ShadowStep::Clear) => {
+                (face(always, Zero, Zero), 0, STENCIL_SHADOW_MASK)
+            }
+            PipeKind::Wire { .. } => (wgpu::StencilFaceState::IGNORE, 0, 0),
         };
         let cull_mode = match cull {
             Cull::None => None,
@@ -1197,8 +1349,8 @@ impl Renderer {
                 stencil: wgpu::StencilState {
                     front: stencil_face,
                     back: stencil_face,
-                    read_mask: 0xFF,
-                    write_mask: 0xFF,
+                    read_mask,
+                    write_mask,
                 },
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -1210,7 +1362,7 @@ impl Renderer {
                     Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
                         blend: color_blend,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: color_writes,
                     }),
                     Some(wgpu::ColorTargetState {
                         format: W_FORMAT,
@@ -1226,19 +1378,56 @@ impl Renderer {
     }
 
     fn ensure_draw_capacity(&mut self, slots: u64) -> Result<(), RenderError> {
+        // On the web a buffer that did not fit is only known now, and there is no other one.
+        if let Some(e) = self.draw_work.error() {
+            self.no_room = Some((self.draw_capacity, e));
+            self.draw_capacity = 0;
+            self.draw_work = GpuWork::default();
+        }
         if slots <= self.draw_capacity {
             return Ok(());
         }
         let cap = grown_slots(
-            slots,
+            slots.max(FIRST_DRAW_SLOTS),
             self.draw_stride,
             self.device.limits().max_buffer_size,
         )?;
-        let (buf, bg) = create_draw_buffer(&self.device, &self.draw_layout, self.draw_stride, cap);
+        if let Some((failed, e)) = &self.no_room
+            && cap >= *failed
+        {
+            return Err(RenderError::DrawBuffer(e.clone()));
+        }
+        self.replace_draw_buffer(cap).map_err(|e| {
+            self.no_room = Some((cap, e.clone()));
+            RenderError::DrawBuffer(e)
+        })
+    }
+
+    /// Lets a scene that had too many parts for the GPU's memory be tried again: something else is about to be shown, so
+    /// memory may have been freed. Until then it fails without asking the GPU.
+    pub fn retry(&mut self) {
+        self.no_room = None;
+    }
+
+    /// Replaces the buffer of the per-draw uniforms, unless the new one is known not to fit.
+    fn replace_draw_buffer(&mut self, slots: u64) -> Result<(), String> {
+        let scopes = ErrorScopes::push(&self.device);
+        // A size no device allows, as [`Renderer::simulate`] asks.
+        let stride = if self.fail_targets && slots > FIRST_DRAW_SLOTS {
+            1 << 40
+        } else {
+            self.draw_stride
+        };
+        let (buf, bg) = create_draw_buffer(&self.device, &self.draw_layout, stride, slots);
+        let work = scopes.pop(&mut self.errors);
+        if let Some(e) = work.error() {
+            return Err(e);
+        }
         // Earlier frames that used the old one are submitted.
         std::mem::replace(&mut self.draw_buffer, buf).destroy();
         self.draw_bind_group = bg;
-        self.draw_capacity = cap;
+        self.draw_capacity = slots;
+        self.draw_work = work;
         Ok(())
     }
 
@@ -1278,6 +1467,8 @@ impl Renderer {
             model,
             transform: scene.model,
             materials: &model.materials,
+            texture: None,
+            shadow: false,
         }];
         let base = transform_matrix(&scene.model);
         self.render_scoped(target, &inst, scene, overlays, &base)
@@ -1317,6 +1508,8 @@ impl Renderer {
                 model: i.model,
                 transform: i.transform,
                 materials: i.materials.unwrap_or(&i.model.materials),
+                texture: i.texture,
+                shadow: i.shadow,
             })
             .collect();
         self.render_scoped(target, &insts, scene, overlays, &IDENTITY4)
@@ -1570,9 +1763,10 @@ impl Renderer {
             let Some(pipeline) = self.pipelines.get(&(d.kind, d.cull)) else {
                 continue;
             };
-            let Some(model) = instances.get(d.instance).map(|i| i.model) else {
+            let Some(inst) = instances.get(d.instance) else {
                 continue;
             };
+            let model = inst.model;
             let Some(mesh) = model.meshes.get(d.mesh) else {
                 continue;
             };
@@ -1586,7 +1780,7 @@ impl Renderer {
             }
             let texture = d
                 .texture
-                .and_then(|t| model.textures.get(t))
+                .and_then(|t| inst.texture(t))
                 .map_or(&self.blank_texture, |t| &t.bind_group);
             if last_pipeline != Some((d.kind, d.cull)) {
                 pass.set_pipeline(pipeline);
@@ -1878,6 +2072,32 @@ fn too_large(what: &'static str, count: usize, max: usize) -> RenderError {
     RenderError::TooLarge { what, count, max }
 }
 
+/// The size and data of one texture; returns its number of texels.
+fn check_texture(index: usize, t: &RgbaTexture) -> Result<usize, RenderError> {
+    let side = limits::MAX_TEXTURE_SIDE;
+    if t.width == 0 || t.height == 0 || t.width > side || t.height > side {
+        return Err(RenderError::TextureDims {
+            index,
+            name: t.name.clone(),
+            width: t.width,
+            height: t.height,
+            max: side,
+        });
+    }
+    // Sides are at most 1024: the products fit even a 32-bit usize.
+    let texels = t.width as usize * t.height as usize;
+    if t.rgba.len() != texels * 4 {
+        return Err(RenderError::TextureData {
+            index,
+            name: t.name.clone(),
+            width: t.width,
+            height: t.height,
+            actual: t.rgba.len(),
+        });
+    }
+    Ok(texels)
+}
+
 /// Checks a model the way [`Renderer::upload`] does (indices, texture data sizes, [`limits`]) and
 /// counts what it expands to, without a GPU. Counting is O(1) per primitive (closed forms), and each
 /// limit is checked as the count grows, so a huge model is rejected early.
@@ -1901,27 +2121,7 @@ pub fn validate_model(model: &RenderModel) -> Result<ModelStats, RenderError> {
         ));
     }
     for (index, t) in model.textures.iter().enumerate() {
-        let side = limits::MAX_TEXTURE_SIDE;
-        if t.width == 0 || t.height == 0 || t.width > side || t.height > side {
-            return Err(RenderError::TextureDims {
-                index,
-                name: t.name.clone(),
-                width: t.width,
-                height: t.height,
-                max: side,
-            });
-        }
-        // Sides are at most 1024: the products fit even a 32-bit usize.
-        let texels = t.width as usize * t.height as usize;
-        if t.rgba.len() != texels * 4 {
-            return Err(RenderError::TextureData {
-                index,
-                name: t.name.clone(),
-                width: t.width,
-                height: t.height,
-                actual: t.rgba.len(),
-            });
-        }
+        let texels = check_texture(index, t)?;
         s.texels = s.texels.saturating_add(texels);
         if s.texels > limits::MAX_TOTAL_TEXELS {
             return Err(too_large("texels", s.texels, limits::MAX_TOTAL_TEXELS));
@@ -2160,7 +2360,7 @@ fn plan_instance(
         let tex = mat
             .texture
             .as_ref()
-            .and_then(|t| model.textures.get(t.texture).map(|g| (t, g)));
+            .and_then(|t| inst.texture(t.texture).map(|g| (t, g)));
 
         let mut mv = mul4(&mesh.matrix, &base_view);
         let mut nv = mul3(&mesh.normal_matrix, &base_view_rot);
@@ -2234,6 +2434,33 @@ fn plan_instance(
             p2: [default_st[0], default_st[1], DEPTH_EQUAL_TOLERANCE, 0.0],
         };
         let texture = tex.map(|(t, _)| t.texture);
+        if inst.shadow {
+            if shaded && scene.wireframe != Wireframe::Only {
+                let slot = plan.uniforms.len();
+                plan.uniforms.push(uniform);
+                let backs = if inst.transform.swap_culling {
+                    Cull::Back
+                } else {
+                    Cull::Front
+                };
+                for (step, cull, stencil) in [
+                    (ShadowStep::Mask, backs, STENCIL_SHADOW_MASK),
+                    (ShadowStep::Darken, Cull::None, STENCIL_SHADOW_MASK),
+                    (ShadowStep::Clear, Cull::None, 0),
+                ] {
+                    translucent.push(DrawCall {
+                        instance,
+                        mesh: index,
+                        kind: PipeKind::Shadow(step),
+                        cull,
+                        uniform: slot,
+                        texture: None,
+                        stencil,
+                    });
+                }
+            }
+            continue;
+        }
         let cull = cull_of(mat, inst.transform.swap_culling);
         // NitroSystem never draws alpha 0; shadow polygons are not drawn; both faces hidden.
         let drawn = cull.filter(|_| {
@@ -2270,7 +2497,11 @@ fn plan_instance(
             cull,
             uniform: opaque_slot,
             texture,
-            stencil: 0,
+            stencil: if mat.polygon_id == SHADOW_POLYGON_ID {
+                STENCIL_SHADOW_ID
+            } else {
+                0
+            },
         };
         if mat.depth_equal {
             plan.pass_b.push(opaque);
@@ -2296,7 +2527,7 @@ fn plan_instance(
                 cull,
                 uniform: translucent_slot,
                 texture,
-                stencil: u32::from(mat.polygon_id & 63) + 1,
+                stencil: (u32::from(mat.polygon_id & 63) + 1).min(STENCIL_TRANSLUCENT),
             });
         }
     }

@@ -14,6 +14,7 @@ cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy 
 cargo run -p tmds-app --release -- <file> --view Tracks          # then shows a whole-ROM view by its title
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0   # ... and one of its items
 cargo run -p tmds-app --release -- <file> --view Blocks --select sta/0x07
+cargo run -p tmds-app --release -- <file> --view Cars --select desert/3
 cargo run -p tmds-app --release -- <file> --open <path> --tab 0  # or selects an entry (case-insensitive) and a tab
 ```
 
@@ -23,7 +24,9 @@ whole-ROM view (`Files` for the file browser). Without options the supported ROM
 `--tab` without `--view` mean the file browser. `--select <name>` (with `--view`) then picks an item of that view
 (`SourceView::select`): in **Tracks** a track by its name in the game's files (`sta/easy/0`, `pla/hard/2`,
 `puz/easy/1`, `tracks/prebuild0`; a puzzle's `-Layout` shows its puzzle), in **Blocks** a block by environment and id
-(`sta/0x07`, `rally/45`), listed in its editor folder. Case does not matter. Anything not found becomes the error line
+(`sta/0x07`, `rally/45`), listed in its editor folder, in **Cars** a car and its skin as the view numbers it, from 1 to 16
+(`desert/3`; its folder in the files is 2), and if wanted how it is shown: `desert/3/race` (the default), `/others`, `/shop` or
+`/choose`. Case does not matter. Anything not found becomes the error line
 and is printed to stderr.
 They make documentation screenshots reproducible: `docs/images/` was captured this way.
 
@@ -74,13 +77,14 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 
 - **Top bar:** "Open file…" (native file dialog / the browser's file picker via `rfd`). Files can also be
   dropped anywhere on the window. With the supported ROM loaded: **Files** and the whole-ROM views (**Tracks**, which it
-  opens on, and **Blocks**).
+  opens on, **Blocks** and **Cars**).
 - **Left:** the entries of the current `DataSource`, as a directory tree. Typing in the filter box switches to
   a flat, virtualized list of matching paths.
 - **Centre:** information about the selected entry (key/value lines from the source), then tabs: the
   format-specific viewers the registry picks for the file (below), and **Hex** for every file.
 - **Bottom:** the status bar shows the renderer and the **active wgpu backend** (`WebGPU`, `Vulkan`, `DX12`,
-  `Metal`, `OpenGL`; hover for the adapter name), plus load progress and the timings of the last load.
+  `Metal`, `OpenGL`; hover for the adapter name), plus load progress and the timings of the last load. A GPU error nothing
+  else caught shows there in one line (hover for the whole text) until it is dismissed.
 
 ## Code map (`crates/tmds-app/src`)
 
@@ -96,7 +100,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
 | `model_view/mod.rs` | The model viewer (`.nsbmd`): load context, presets, orbit view, side panel, gallery.   |
 | `model_view/adapter.rs` | tmds-core `nsbmd` → tmds-render input (draw list, materials, textures, game edits). |
-| `model_view/camera.rs` | The orbit camera.                                                                   |
+| `model_view/camera.rs` | The orbit camera, and the mouse and touch input over a 3D view.                      |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |
 | `../../tmds-render/tests/common/mod.rs` | Tests only (`test_gpu`): the one GPU device the GPU tests share.   |
 | `test_ui.rs`     | Tests only: runs a view's real UI with made-up input and paints it with egui-wgpu.         |
@@ -109,6 +113,11 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/camera.rs` | Overview framing, free flight, the start camera, and fitting the sky to a free camera.    |
 | `tracks/rom_tests.rs` | ROM tests: every track built and validated, the UI in two languages and on the GPU, renders, PNGs. |
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
+| `cars/mod.rs`    | The Cars view (whole-ROM): list with small pictures, looks, turntable, info panel.          |
+| `cars/draw.rs`   | Drawing cars, without the view: a look's models, a skin's paint, draws for any number of cars. |
+| `cars/figures.rs` | The figures that compare the three cars.                                                   |
+| `cars/rom_tests.rs` | ROM tests: skins differ only in the paint, all 48 in every look on the GPU, shadow, figures, PNGs. |
+| `cars/view_tests.rs` | The view's UI, loading, drawing, errors and input on made-up cars, without a ROM.       |
 
 ## The `DataSource` seam
 
@@ -155,6 +164,7 @@ has. A viewer implements:
 pub trait Viewer {
     fn title(&self) -> &str;                          // tab label
     fn ui(&mut self, ui: &mut egui::Ui, bytes: &[u8]); // draw; bytes = the selected file
+    fn hide(&mut self) {}                             // something else is shown: free what only the picture needs
 }
 ```
 
@@ -200,7 +210,8 @@ One **Model** tab (spec `docs/formats/nsbmd.md`, `docs/formats/nds-3d.md`; rende
   by the model's category: car, track/misc, other), so changing it converts the model again. A model opens with
   the preset of its category (cars: car viewer; tracks and misc: race; anything else: neutral).
 - **View.** Drag to rotate, right- or middle-drag to pan, wheel to zoom, double-click or **Reset view** to go back
-  to the default angle fitted to the model's bounds. View modes: shaded, normals, vertex colours, texture
+  to the default angle fitted to the model's bounds. In a view that is higher than wide the model fits the width
+  (`Orbit::camera_for`; also in Blocks and Cars, while Tracks frames its overview itself). View modes: shaded, normals, vertex colours, texture
   coordinates, texture only; wireframe off, over the model, or alone.
 - **Side panel.** *Model*: names, counts (file and drawn), bounds, the load context, unresolved textures, notes
   on approximations, per-shape errors. *Materials*: each file material with its texture (and where the game found
@@ -229,14 +240,17 @@ One **Model** tab (spec `docs/formats/nsbmd.md`, `docs/formats/nds-3d.md`; rende
   allocated is dropped and its texture taken back from egui before egui paints (on the web as soon as the error arrives),
   since one invalid texture makes egui's whole pass, and so the window, fail. The same size is not tried again until
   something else is shown, and the message stays until another target is known to be good. All these messages are painted
-  over the picture and never take room beside it: that would change the picture's size, and so ask for another target.
+  over the picture and never take room beside it: that would change the picture's size, and so ask for another target. A frame
+  whose GPU calls turn out to have failed is drawn once more (`GpuView::prepare`), then left alone until something else is shown.
+- **Hidden views.** A view or tab that is not shown is told so in every frame (`SourceView::hide`, `Viewer::hide`) and frees its
+  target, 16 bytes per pixel (about 130 MB at 4K). Its models stay, and it draws into a new target when it is shown again.
 - **Not shown.** Cars are drawn alone (the game adds wheels and hubs from the car's parameters, not from the model
   file); animations (`.nsbca`/`.nsbta`/`.nsbma`). `CALLDL` draws (none in the ROM) are converted like shapes.
 
 ## Whole-ROM views
 
 Some views are about the ROM as a whole rather than one file. `viewers::SOURCE_VIEWS` lists them
-(`SourceRegistration { name, open }`, `SourceView { title, select, ui }`, `SourceContext { rom, source, render_state }`).
+(`SourceRegistration { name, open }`, `SourceView { title, select, hide, ui }`, `SourceContext { rom, source, render_state }`).
 When the supported ROM loads, `TmdsApp::set_rom` builds each one (cheaply: heavy work waits until the view is first
 shown); the top bar then has **Files** (the file browser) and one button per view, which takes the whole window
 below the top bar. Loading another file drops them (and their GPU resources). `RomSource::with_views` gives a view
@@ -358,6 +372,44 @@ and the settings few people need under **More options**.
   show above the picture, GPU errors over it; nothing panics.
 - **Not shown.** Pillars under raised pieces, the editor's arrow and arch markers, the ground y offset.
 
+### Cars (cars and skins)
+
+The three cars and their 16 skins (spec `docs/formats/cars.md`; renderer `docs/render.md`), from `tmds_core::cars`. File names,
+raw values and all 60 driving parameters are in a collapsed **Technical details** section.
+
+- **List (left).** The car, then its skins as small pictures with their number and price, or "free" for the six one has from
+  the start. The game's skin names are placeholders, so the view calls them "Skin 1" to "Skin 16"; the key is in the details.
+- **How the car is shown (above the picture)**, each explained in a sentence:
+  - *in a race* (the default): `lod1` with wheels, hubs and shadow, put together by `CarRig::assemble` from the pose of a still
+    car (cars.md §2.4), on level ground, with the lamps at rest (Desert's are lit);
+  - *as others see it*: `lod3`, whose wheels are part of the body, with the shadow. Desert's sit 0.09 lower in that model than
+    the detailed car's, so its tyres go a little into the floor;
+  - *in the shop*: `lod0shop`. The windows (Stadium: cockpit, driver and suspension) are drawn without their texture, which the
+    game does not find there as far as its code shows (cars.md §3.3; not yet seen in the running game). Shown for all 16 skins; for
+    the six free ones, whose `lod0shop` the game never loads, the view says that the shop never shows them;
+  - *when choosing a skin*: `lod0` with the room, the stand and the mirror image that are part of it, from the game's camera
+    distance and height. Without the stand, its two materials and the polygons wholly below the disc are left out.
+- **Picture.** The camera goes round the car at the speed of the game's car screens until the car is dragged or **Turn slowly** is
+  switched off; it stands still while there is no picture. Drag, wheel and pinch, or after a click the arrow keys and + and -
+  (`Orbit::apply_keys`, also in Tracks' overview). The floor is a plain plate at the height of the tyres, not the game's; it goes together with the shadow, which is
+  the game's volume, drawn with the stencil. Light: the race's for the two looks of a race, with the colours of the car's own
+  environment by day, and the car screens' for the other two; **More options** has a switch for each pair. The race's haze is off.
+- **Move its parts.** For the car in a race: steering, wheels turning at the game's capped rate, and pressing it down until the
+  wheels are as far in as the game draws them or the body meets the ground.
+- **Info (right).** Price, and top speed, time to 100 and 200 km/h, braking distance from 100 km/h and grip of the three cars, each
+  with a sentence on what it means (`cars/figures.rs`, from cars.md §5.6; top speed × 0.9932 without its decimals, as the
+  speedometer shows it; 22 of the 270 medal ghosts go faster for a moment, two in each of Desert and Rally by more than a tenth,
+  after drops and hard landings, which the text mentions; the braking distance is v² / 2a; grip as a share of the best car's, since its unit says nothing to a player). There is no score for handling.
+- **Drawing cars elsewhere.** `cars/draw.rs` knows nothing of the view. `CarModel::load` uploads a look's models once for all
+  skins (a ROM test compares all 256 skin files: they differ only in the texture of the material `matt`), `Paint::load` a skin's
+  picture (256 × 256, for `lod0` 512 × 512), and `draws` turns any number of `CarDraw { model, paint, parts, materials, shadow }` into draw
+  instances with the game's `drawOrder`. `CarModel::materials_with(lamps)` gives one of several cars lamps of its own. The small pictures are drawn that way: 16 cars in one pass into one texture.
+- **Cost.** The two config files are read once, when the view is first shown. What is chosen loads in the frame it is chosen in; the
+  other skins' pictures follow for up to 12 ms per frame. Models and pictures stay until another car is chosen, which frees them
+  first; another light uploads the models again. A frame is rendered only when something changed or moves; a car that does not turn
+  costs nothing, and one that does uploads nothing. If small pictures are missing, the list says so.
+- **Not shown.** The shop's 2D background, body lean, smoke, sounds, and what a save says about owned skins.
+
 ## Measured (M0, Windows 11, RTX 5070 Ti)
 
 | What                                      | Native (release, Vulkan)            | Web (Chrome, WebGPU, `trunk build --release`) |
@@ -386,6 +438,8 @@ The largest tracks draw 200 instances (`pla/medium/2`), 597 meshes (`pla/easy/0`
 (`sta/medium/4`). wasm 5,481,884 B raw, 2,244,514 B gzip. Frame times in a browser were not measured.
 
 These maxima are asserted by the ROM test.
+
+M5 (Cars view): wasm 5,667,015 B raw, 2,326,795 B gzip.
 
 ## Known limits
 

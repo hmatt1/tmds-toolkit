@@ -159,6 +159,8 @@ fn many_instances_share_one_depth_buffer() {
             model: &quad,
             transform: place(grid_centre(k / GRID, k % GRID), 0.15),
             materials: Some(&materials[k]),
+            texture: None,
+            shadow: false,
         })
         .collect();
     // ±1.75 at 6 units: behind the whole grid, the image corners still clear.
@@ -214,11 +216,15 @@ fn translucent_pair<'a>(
             model: quad,
             transform: place([0.0, 0.0, 0.0], 1.0),
             materials: Some(green),
+            texture: None,
+            shadow: false,
         },
         DrawInstance {
             model: quad,
             transform: place([0.3, 0.3, 0.5], 1.0),
             materials: Some(red),
+            texture: None,
+            shadow: false,
         },
     ]
 }
@@ -320,6 +326,8 @@ fn scene_render_is_deterministic() {
                 model: &quad,
                 transform: place(grid_centre(k / GRID, k % GRID), 0.15),
                 materials: Some(&materials[k]),
+                texture: None,
+                shadow: false,
             })
             .collect();
         list.extend(translucent_pair(&quad, &green, &red));
@@ -397,6 +405,8 @@ fn scene_limits_are_checked_before_drawing() {
         one,
         DrawInstance {
             materials: Some(&two),
+            texture: None,
+            shadow: false,
             ..one
         },
     ];

@@ -33,7 +33,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   real race colours come from `config/tracks`.
 - **GPU** (`Renderer`): `Renderer::new(&device, &queue)` (e.g. egui-wgpu's device; one per device is enough),
   `upload(&RenderModel)` → `GpuModel`, `create_target(w, h)` → `OffscreenTarget` (colour `Rgba8Unorm` +
-  depth/stencil), `render(&target, &model, &scene)`, `read_rgba(&target).await` (natively it blocks, for at most `READBACK_TIMEOUT`, 30 s, then
+  depth/stencil), `upload_texture(&RgbaTexture)` → `GpuImage` (below), `render(&target, &model, &scene)`, `read_rgba(&target).await` (natively it blocks, for at most `READBACK_TIMEOUT`, 30 s, then
   `RenderError::GpuTimeout`; on the web it only awaits the browser). The colour view
   (`target.color_view()`) can be registered with egui-wgpu as a native texture; use nearest filtering. Materials can
   be edited after upload (`GpuModel::materials_mut`).
@@ -51,15 +51,21 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   allocated is such an error and not a panic. `GpuHealth::install(&device)`
   replaces wgpu's uncaptured-error handler (which panics on native) and sets a device-lost callback, so the app can
   show both instead of crashing.
-- **Freeing memory.** Dropping a `GpuModel`, `GpuOverlay` or `OffscreenTarget` destroys its buffers and textures at once.
+  The buffer of the per-draw uniforms belongs to the renderer: if a larger one does not fit, the frame that needs it fails
+  (`RenderError::DrawBuffer`, or on the web the target's `frame()`), and later ones start from a small buffer again. That many
+  slots are not asked for again until `Renderer::retry`, which the app calls when something else is shown.
+- **Freeing memory.** Dropping a `GpuModel`, `GpuImage`, `GpuOverlay` or `OffscreenTarget` destroys its buffers and textures at once.
   In a browser, dropping the handles alone frees nothing until the garbage collector runs. Frames already submitted
   still finish. Whoever has registered a target's colour view elsewhere (egui) must replace or free that texture before
   the next submission that would draw it.
-- **Scenes** (M4): `render_scene(&target, &[DrawInstance { model, transform, materials }], &scene, &overlays)`
+- **Scenes** (M4): `render_scene(&target, &[DrawInstance { model, transform, materials, texture, shadow }], &scene, &overlays)`
   draws any number of uploaded models in one frame with one depth buffer (and one stencil, so the polygon-ID rule
   holds across instances). Each instance has its own `ModelTransform` (model → world, incl. `swap_culling`) and
   optionally its own materials (`Some(&[Material])`, the model's length; texture bindings stay the upload's), e.g.
   the start gate's lamps on one of several pieces that share a model; one upload serves every instance.
+  `texture: Some((k, &image))` draws a separately uploaded `GpuImage` in place of the model's texture `k`, of any size
+  (coordinates are in texels): a car's 16 skins are one model and 16 images. `shadow: true` draws the model as a shadow
+  volume (below).
   `Scene::model` is not used: overlays are drawn in world space (`p · draw.matrix · view · projection`). **The
   caller decides the order; nothing is sorted**: opaque pixels are drawn first and translucent ones after them, both in
   list order. Where two translucent pixels with the same polygon ID overlap, the first in the list shows (deviation 21),
@@ -133,8 +139,16 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
 4. Pass C (only with overlays): the line overlays in the order given, colour and depth loaded, depth tested or not
    per overlay, never written. Overlay lines are not DS geometry: no lighting, fog, polygon ID or W.
 
-Not drawn: meshes whose material alpha is 0 (NitroSystem never draws them, §6), shadow polygons (mode 3), meshes
+Not drawn: meshes whose material alpha is 0 (NitroSystem never draws them, §6), shadow polygons (mode 3) of a file, meshes
 with both face bits clear, pixels whose final alpha is 0 (texel alpha 0 included).
+
+**Shadow volumes** (`DrawInstance::shadow`; `drawShadowVolume`, §11; formats/cars.md §2.5) take their place among the
+translucent draws, in list order. The stencil's 8 bits are: 0-5 the polygon ID + 1 of the last translucent pixel, 6 "the
+pixel has polygon ID 2" (written by every opaque pixel, 1 for cars and 0 for all else, so whatever covers a car clears it), 7
+the shadow mask. Each volume is drawn three times, never writing depth: back faces set bit 7 where the depth test fails;
+both faces darken (17/32 of the pixel stays) where the test passes, bit 7 is set and bit 6 is not, and flip both bits, so a
+pixel is darkened once, however many faces or other cars' shadows cover it; the last pass clears what is left of bit 7. Over
+fogged ground the fog colour × its density is blended instead of black, since the DS fogs the darkened pixel.
 
 ## Where the formulas are
 
@@ -162,6 +176,12 @@ drop, the sky transform and angle wrap. `tests/scene.rs` also checks that the gr
 camera (a tile at y = −1 is hidden by the plane at its low-camera height and shows above the sunk one) and that a
 scene's overlays are in world space whatever `Scene::model` holds. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
 without a GPU); with `TMDS_REQUIRE_GPU=1` a missing adapter fails them instead.
+
+`tests/shadow.rs` renders shadow volumes over a floor: 17/32 inside, nothing outside or for a volume wholly above or below,
+once for two that overlap, never on polygon ID 2 whatever the list order, but on what covers it, and on fogged ground at three
+densities; before, after and between translucent surfaces of the same and of other polygon IDs, and with a car's own; one model
+with several images of different sizes; and a scene whose uniforms do not fit, after which smaller and
+equally large ones are drawn again.
 
 GPU tests share one device per test process (`tests/common/mod.rs`, also used by this crate's unit tests and by
 tmds-app's tests), which is never
@@ -248,10 +268,14 @@ items marked (hw) are the L3 checks against melonDS.
 23. **Framebuffer alpha**: the larger of source and destination alpha, as the DS. It is the DS framebuffer alpha
     (used by the DS for 2D compositing); the app can ignore it.
 24. **Polygon-ID rule**: a translucent pixel is not drawn over a translucent pixel with the same polygon ID,
-    implemented with the stencil (ID + 1 per translucent pixel). Opaque polygon IDs are not stored (only edge
-    marking, which the game turns off, uses them).
-25. **Shadow polygons** (mode 3) are not drawn (none in the ROM; the game's shadow volumes are drawn by
-    `drawShadowVolume`, outside the model data).
+    implemented with the stencil (ID + 1 per translucent pixel, in 6 bits: IDs 62 and 63, which the game does not use, count
+    as one). Of opaque polygon IDs only "is it 2" is stored, for shadows (edge marking, which the game turns off, would use
+    them).
+25. **Shadow polygons** (mode 3) in a file are not drawn (none in the ROM). The game's shadow volumes, drawn by
+    `drawShadowVolume` outside the model data, are (see Frame structure). A shadow never falls on polygon ID 2 only: the DS
+    compares with whatever ID the pixel has, which is the same here, because all shadows have ID 2. A translucent pixel with ID
+    2 drawn before the shadow does not keep it away, as it may on the DS: only the cars' faint sheen is such, and it is on
+    opaque car pixels.
 
 ### Fog and global effects
 26. **Fog depth**: the fog depth (0-0x7FFF) is W · `Fog::depth_per_unit`, by default 0x7FFF/far (far plane at the

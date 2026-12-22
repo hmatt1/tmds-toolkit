@@ -536,7 +536,7 @@ fn render(renderer: &mut Renderer, v: &PieceView, w: u32, h: u32, overlays: bool
     .collect();
     let target = renderer.create_target(w, h).expect("target");
     let orbit = Orbit::fitted(v.bounds);
-    let mut s = scene_for(&race(), &orbit, ViewMode::Shaded, Wireframe::Off);
+    let mut s = scene_for(&race(), orbit.camera(), ViewMode::Shaded, Wireframe::Off);
     s.model = v.transform;
     let inv = scene::inverse_matrix(&v.transform);
     let draws: Vec<OverlayDraw<'_>> = if overlays {
