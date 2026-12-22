@@ -17,7 +17,7 @@ bytes); **medium** = inferred.
 | 2 | Track script `.dcsc` | `Scenes/<env>/<difficulty>/<n>.dcsc` | 135 | Lua 5.0 bytecode, fx32 numbers | `src/overlay2/ov002_track_loader.cpp:122` (none) | high, header checked |
 | 3 | Config/screen scripts `.luac` | `Scripts/{config,screens,tracks}/` | 28 | same | `src/resources/script_file.cpp:60` (none) | high |
 | 4 | **Packed track** (bitstream) | save slots, wireless share, network race | 60 save slots | yes | `trackLoaderUnpack` (`trackLoaderPack`), `src/overlay2/ov002_track_loader.cpp:218-336` | high |
-| 5 | **Ghost** `.bin` | `Ghosts/<Env>/<difficulty>/<n>/{bronze,silver,gold}.bin` | 270 | yes | `CarRecording::loadFile`, `src/race/car_recording.cpp:421` (frames: `writeFrame` :145, no file writer) | high (one size anomaly, below) |
+| 5 | **Ghost** `.bin` | `Ghosts/<Env>/<difficulty>/<n>/{bronze,silver,gold}.bin` | 270 | yes | `CarRecording::loadFile`, `src/race/car_recording.cpp:421` (frames: `writeFrame` :145, no file writer) | high, all 270 decoded |
 | 6 | **Save image** `.sav` | card EEPROM, 64 KiB | 1 | yes | `src/io/save_tables_load.cpp`, `saved_tracks.cpp` (both) | high, markers checked |
 | 7 | **Collision mesh** `.hzc` | `Graphics/Tracks/<env>/` | 771 | yes | `CollisionMesh::load`, `src/collision/collision_mesh.cpp:313` (none) | high, header checked |
 | 8 | Strings `.str` + `tokens.dat` | `strings/main/...` | 36 + 2 | yes | `src/menus/text_table.cpp:53-210` (none) | high, checked |
@@ -128,6 +128,8 @@ In-memory struct: `TrackInfo`, `src/io/save_tables.h:229-270`.
 
 ## 5. Ghost `.bin`
 
+- Spec: [ghosts.md](ghosts.md) (supersedes this section).
+
 ```
 u32 version = 4      (anything else: not loaded)
 u32 finishTime
@@ -152,19 +154,20 @@ fields whose bit is set, in this order:
 | 0x04 | body roll s8 (`>>3`, ±0x7f) |
 | 0x80 | wheel compressions, 4×u8 (`>>1`) |
 
-- Row 0 is `cross(row1, row2)`. Wheel spin is not stored. The starting matrix is identity.
+- Row 0 is `cross(row1, row2)`, normalized. Wheel spin is not stored. The starting matrix is identity.
 - Deltas accumulate in a separate, **un-normalized** matrix (`packedMatrix`). Only the output pose is
   normalized each tick, so a reader must keep the two apart or the pose drifts.
 - `readFrame` doesn't check bounds. On the 2 ROM ghosts shorter than `frameDataSize`, the game reads past the
-  data, so a reader needs an explicit error for a short file.
+  data. Their recordings are complete and only the declared size is wrong, so a reader must check the records and
+  stop early (ghosts.md §3.3, §3.5) rather than refuse the file.
 - One record per race update tick (`src/race/recording_manager.cpp:93-98`).
 - **No driver inputs, no car/skin id.** A ghost is a pose stream; the ghost's skin is picked at random per race
-  (`src/race/race_setup.cpp:238-259`).
+  (`src/race/race_setup.cpp:194-210`, Quick Race `:268-284`).
 - No zlib.
 
-**Open: size anomaly (checked on all 270 files).** All are version 4. Only 11 have exactly `frameDataSize`
-bytes after the header: 257 have more (up to ~1.5 KB) and 2 have fewer. The loader reads `frameDataSize` and
-ignores the rest. Before writing a converter, parse the frame stream and see where it really ends.
+**Size anomaly: settled** (ghosts.md §3). All 270 are version 4. Only 11 have exactly `frameDataSize` bytes after the
+header: 257 have more (up to 1578), which are leftovers of older recordings, and 2 have fewer, because their
+`frameDataSize` is wrong. One more file, `ral/extreme/0/silver.bin`, is damaged in the middle.
 
 **Replays:** not a format. A replay is the last `CarRecording` played back from RAM (shared 0x1e000-byte
 buffer, `recording_manager.cpp:22-43`; `src/menus/race_result_screens.cpp:886-917`). Player ghosts are never
@@ -328,8 +331,8 @@ No game header around any of them. Whole files go to the NitroSystem unpackers.
    tracks into shareable ones. Small and fully specified.
 3. **Save codec** (`.sav`): markers, CRC, the four tables and track slots. Lets (2) inject tracks and edit
    progress and unlocks. Needs a save with tracks to test.
-4. **Ghost reader/exporter** (to CSV or glTF animation, or an overlay on a track render). Settle the size
-   anomaly first. A writer is possible because the frame encoder is known.
+4. **Ghost reader/exporter** (to CSV or glTF animation, or an overlay on a track render): [ghosts.md](ghosts.md).
+   A writer is possible because the frame encoder is known.
 5. **`.hzc` ↔ OBJ** and a track renderer (pieces + `.nsbmd` via an existing converter): a track viewer.
 6. **VFS repacker** (`vfs.zip`/`vfs.bin`/`vfs.dat`): needed only for mods that change ROM assets.
 7. **Strings** `.str`/`tokens.dat`: small; for translations.
