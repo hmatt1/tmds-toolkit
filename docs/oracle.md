@@ -525,10 +525,10 @@ One static library `tmds_oracle_m3` (C++). Nothing is copied into the repository
 - **Game headers used as they are:** `ov002_track_piece_shape.h`, `ov002_track_piece_catalog.h`, `fx_vec3.h`,
   `fx_vec3_impl.h`, `collision_mesh.h`, `collision_grid.h`, `file_stream.h`, `name_table.h`, `text_table.h`.
 - **Host transformations** (applied to the cut text only, exact text once, line count kept):
-  - `CollisionMesh::load`: `char buf[len + 1];` (a C99 VLA; the game turns on mwcc's C99 mode for that function) →
-    a `std::vector<char>` and a pointer into it. MSVC's C++ has no VLA.
-  - `TextTable::loadTokens`: `memset(texts, 0, total * 4)` → `total * sizeof(char*)`. **Host ABI:** the game
-    clears its `char*` array as 4-byte pointers; with 8-byte host pointers half of it stayed uninitialised and
+  - `CollisionMesh::load`: the buffer it reads into is a C99 variable-length array (the game turns on mwcc's C99 mode for that
+    function). It becomes a `std::vector<char>` and a pointer into it, because MSVC's C++ has no such arrays.
+  - `TextTable::loadTokens`: **host ABI.** The game clears its table of text pointers as if each were 4 bytes, the DS's
+    pointer size. The factor becomes `sizeof(char*)`: with 8-byte host pointers half of the table stayed uninitialised and
     `textTableGetText` returned a garbage pointer (found: an access violation on the first run).
 - Include order: `shim/game` (M3 only), `shim`, `$OUT_DIR/m3`, then the decompilation's `src/io`, `src/resources`,
   `src/collision`, `src/overlay2`, `src/menus`. MSVC: `/EHsc`; GCC/Clang: `-fsigned-char -fwrapv` (not tried).
@@ -724,9 +724,9 @@ Two guards sit in the glue, where only the game's state can tell. How often each
 
 All other reads of `pieces[255]` match no piece, as on the DS. The gate refuses no ROM file.
 
-**One lock** (`src/lock.rs`) is held around the calls of the Lua, g3d, M3 and track references; before M4 the first three had
-one each, and this one uses all their libraries. The VFS index (`vfs_index.rs`) and `lua::fx_shims` do not take it: they
-keep no state between calls. A `TrackGame` holds it while it lives.
+**One lock** (`src/lock.rs`) is held around the calls of the Lua, g3d, M3, track and car references; before M4 the first three
+had one each, and the last two use their libraries. The VFS index (`vfs_index.rs`) and `lua::fx_shims` do not take it: they
+keep no state between calls. A `TrackGame` or `CarGame` holds it while it lives.
 
 ### What the track oracle established (2026-12-22)
 
@@ -755,8 +755,9 @@ as the editor loads them can differ, in two known ways: see "The editor's route"
 - **Medals:** finish times of the 270 ghosts; targets and unlock counts of the 30 platform and puzzle tracks; `setAuthorTime` and the HUD's digits on 26 227 values.
 - **Grades:** `getRaceMedal` at each limit and one unit either side (1080 cases) follows the rule of tracks.md 2.5, as the test
   writes it out. tmds-core has no grade function, so this checks the spec, not tmds-core.
-- **Fact for M6:** `ghosts/sta/practice/0/gold.bin` and `ghosts/sta/practice/4/gold.bin` declare more frame data than they
-  hold (2500 and 973 bytes missing).
+- **Fact for M6:** `ghosts/sta/practice/0/gold.bin` and `ghosts/sta/practice/4/gold.bin` declare 2500 and 973 bytes more frame
+  data than they hold. Nothing is missing: the declared size is too large, and the recordings are complete (M6's ghost spec,
+  `docs/formats/ghosts.md` 3.3).
 
 The counts above are pinned in the tests.
 
@@ -792,8 +793,8 @@ test alone and all together.
 
 ### Not run, and why
 
-- **Read, but not compared** (tmds-core has no such value, or the test does not look): a hit's normal, surface number and number of
-  shapes hit; the ground plane's surface number; `lapsLeft`; the number of start pieces; a pillar part's shape and grid
+- **Read, but not compared** (tmds-core has no such value, or the test does not look): a hit's normal, surface number (pinned for the
+  123 starts, not compared) and number of shapes hit; the ground plane's surface number; `lapsLeft`; the number of start pieces; a pillar part's shape and grid
   position.
 - **`TriggerPlane` and the trigger classes:** triggers are compared by name, piece and matrix; the region's half size (0.55)
   is not.
@@ -816,6 +817,177 @@ $env:CARGO_TARGET_DIR = "target/m4-oracle"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test tracks_core_vs_game -- --include-ignored --nocapture
+```
+
+## M5: cars
+
+L2 for M5: tmds-core `cars` against the game's own car code, host-built, over the ROM's three cars and 48 skins, generated
+numbers and poses, and every record of the 270 medal ghosts. Module `tmds_oracle::cars` (`CarFiles`, `CarGame`); test
+`tests/cars_core_vs_game.rs`. Spec: [formats/cars.md](formats/cars.md).
+
+Both sides get the bytes of `config/vehicles` and `config/SkinShop` through tmds-core's `Rom` and `Vfs`. From there on they are
+separate: the game's side runs the chunks in the game's Lua and reads the sine table from the ROM's bytes. A pose is the same
+numbers for both, made up by the test or read back from the game's physics or recording. The game gets a value from tmds-core in
+two places, and neither is circular:
+
+- **The gears of the ROM's three gearboxes** are the ones tmds-core parsed. `vehicle_parameters_agree` compares exactly those
+  numbers with the ones the game's `loadParams` read, and what is compared here is what each side computes from them.
+- **One of the 82 rest-pose drops** starts at tmds-core's closed form. A start decides nothing: the game's steps move the car from
+  it, the result is judged by the same equations as the 81 other drops, and those start at heights of the test's own.
+
+The rest pose's equations also use the cars' numbers and gravity as tmds-core has them; both are compared with the game's
+(`vehicle_parameters_agree`, `physics_takes_the_same_car`).
+
+### What is compared, and whose code runs
+
+Lines are those of the decompilation at `8a30d68`; the function names are the anchor.
+
+| tmds-core | The game's code |
+|---|---|
+| `Vehicles::read`: 60 keys per car, gears, surfaces | `VehicleConfig`'s constructor, `loadParams`, `getCarParams`, `getWheels`, `getSurfaceParams` (`vehicle_config.cpp:84-297`), with `LuaRef` |
+| `Vehicles::on_surface` | `CarPhysics::updateSurface` (`car_physics.cpp:1508`), all four wheels on the surface |
+| `Gearbox::new`, `torque`, `top_speed` | `Gearbox`'s constructor, `setParams`, `gearboxSetGears`, `gearboxGetTorque`, `getTopSpeed` (`ov002_gearbox.cpp:39-93`, `:218-245`) |
+| `spin_step` | `CarWheel::spin` (`car_wheel.cpp:158`) |
+| `CarRig::new`, `gravity` | `CarPhysics`' constructor: `loadCarParams`, `createWheels` (`car_physics.cpp:802`, `:996`) |
+| `CarRig::assemble`, `PoseSource::Physics` | `CarPhysics::updateWheels` (`car_physics.cpp:882`), then `PlayerCarView::setWheel`, `setHubMatrix` and `playerCarUpdate` (`ov002_player_car.cpp:716`, `:952-968`) |
+| `CarRig::assemble`, `PoseSource::Recording`; `CarPose::recorded` | `GhostPlayer::update` (`ov002_ghost_player.cpp:116`), `Player::placeCar`, `playerCarUpdate`; from files also `CarRecording::loadFile`, `begin`, `stepFrame`, `readFrame` |
+| `body_matrix`, `shadow_matrix`, `SHADOW_OFFSET` | `playerCarUpdate`; the direction from `PlayerCar`'s constructor (`ov002_player_car.cpp:626-635`) |
+| `RestPose::closed_form` | `CarPhysics::reset`, `setMatrix`, and `update` whole, on the ground plane `trackSceneLoad` makes (`CollisionWorld::queueSegment`, `castQueuedSegments`, `PlaneShape::intersectSegment`) |
+| `look_parts`, `load_order` for `RaceNear`, `RaceFar` | `PlayerCar`'s constructor (`ov002_player_car.cpp:427`), `playerCarSetLod`, `playerCarSetSkin`: model names, draw orders, order of loading |
+| `SkinShop::read`, `is_locked`, `SkinLocks` | `loadSkinShop`, `getSkinShopEntry`, `isSkinLocked` (`progression.cpp:397-417`, `:540`), `ShopLocks::reset` and `load` (`shop_locks.cpp`) |
+
+### Build (`build.rs`, `build_m5`)
+
+One static library `tmds_oracle_m5` (C++), built before the others because it uses their libraries. `m5_extracts` lists what is
+cut out; `M5_WHOLE_FILES` what is included whole (`car_physics.cpp`, `car_wheel.cpp`, `ov002_gearbox.cpp`, `shop_locks.cpp`,
+`random_generators.cpp`, `collision_shape.cpp`, the Lua wrappers and the classes' headers). It shares M4's extracts of the SDK's
+fixed-point code and M4's divider and square-root units. `MTX_RotX43` and `MTX_RotY43` are ARM assembly in the SDK, so ours
+(`shim/cars/nitro.h`, `shim/tracks/nitro.h`), written from what that assembly stores.
+
+**Three translation units**, because the game's files declare `PlayerCar`, `PlayerCarView`, `CarParams` and `VehicleConfig`
+differently: `cpp/cars_harness.cpp` (vehicles, physics, shop, the entry points), `cars_model.cpp` (the car's visuals),
+`cars_ghost.cpp` (recordings). `shim/cars/cars_rename.h` renames their C-linkage names.
+
+### Host ABI: what does not hold on a 64-bit host
+
+| Game code | Problem | Handling |
+|---|---|---|
+| `PlayerCar`'s constructor, `player` member, `isGhost`, `playerId` | pointers to the player and to the car's name in an `int` or `s32` | `intptr_t`: `Edit::Parameter`, `Edit::Local`, `Edit::Cast` in `m5_extracts` |
+| `PlayerCarView` in `car_physics.h`, `PlayerCar` in `ov002_player.h`, `PlayerCarView` in `ov002_ghost_player.cpp` | views of `PlayerCar` with the DS's byte offsets; the real class holds pointers | each view is storage of its own. The glue copies `modelSizeY` in, and the car's matrix, `bodyRoll` and `shownLod` across; `setWheel` and `setHubMatrix` go on to the real car. `static_assert`s on the offsets the two ghost views share |
+| `CarParams` in `ov002_player_car.cpp` | a second, partial declaration | the same bytes, no pointers: `static_assert`s in both units |
+| `matOf` (a `RefPtr<Visual>` read as `RefPtr<VisualShader>`) | needs both classes to find their virtual base alike | they do with MSVC; the test counts the material's holders through the cast (5 in the Stadium, else 1) |
+| `CollisionWorldBase` in `car_physics.cpp` | a reduced copy of the interface, called by virtual slot | the same slots in the same order; renamed so that both declarations can be there |
+
+### Stand-ins (ours)
+
+- `shim/cars/*.h`: a pad with nothing held, silent sound, no rumble, the one camera field `updateSurface` sets.
+- `cpp/cars_harness.cpp`: `ScriptLoader::load` over the two chunks; the bit reader under `ShopLocks::load` (the bits come from
+  the test); the collision world's functions that a flat ground does not call, which throw.
+- `cpp/cars_model.cpp`: the layer and the graphics manager, which record what the car asks for; smoke that does nothing; name tags
+  and network, which throw. `getModelSize` gives the height the physics needs, which the test computes by the game's formula from
+  the values NitroSystem reads (`g3d::ModelInfo`).
+- `cpp/cars_ghost.cpp`: the one file. `GhostPlayer::load` is not run; the glue does its three steps that matter (`loadFile`,
+  `begin(1, 0, 0)`, the wheels' places from the game's `getWheels`).
+
+Before each placement the glue fills every matrix with a marker. One the game did not write is an error, so an old matrix cannot
+pass.
+
+### Input gates (refuse; never decide a result)
+
+`src/cars/gate.rs`, on the walk of the game's own Lua: tables that `LuaRef::first` walks are not empty; vectors have three numbers;
+2 to 7 `Gears` pairs; everything else a car holds is a number (a **missing** one is let through); at most 49 shop rows. Ghosts: the
+track gate's header check, and the number of whole records, by the lengths `readFrame` takes. The safe layer refuses with
+`CarsRejected`: calls out of order, cars that are not loaded, indices outside the game's arrays, and a lean or wheel angle of
+`i32::MIN`, for which the game reads outside its sine table and tmds-core returns `CarError::Angle`. The glue checks gears, skins,
+records and order again and throws; `the_glue_refuses_on_its_own` calls it directly.
+
+### What the car oracle established (2026-12-22)
+
+**No mismatch with tmds-core.** The counts are pinned in the test.
+
+- **Parameters:** 3 x 60 keys, loaded together and one car at a time as a race does; 60 generated chunks (10 800 keys, each value
+  different within a car, keys in random order, 1 to 6 gears). The 12 surface slots, and the numbers in force on 7 surfaces.
+- **Gearbox:** the three cars with 166 736 torques (every rpm from -200 to 10 199, one unit either side of each limit, extremes);
+  4000 made-up gearboxes with 791 856, half of them with extreme values.
+- **Spin:** 203 780 cases, 90 210 at the cap.
+- **Parts:** 120 000 live and 120 000 recorded poses, 6000 more of a car at level 2 (body and shadow only). They include random
+  and full-range matrices, compressions around the visual limits, the lean's limits, and extremes; 33 118 of the live ones are
+  a leaning Desert car.
+- **Medal ghosts:** all 270 files, 817 934 records: every whole record before the declared size and the file's end. After each, the
+  game's own read position equals the end the gate computed. That is more than the drives hold, because the game reads two files on into leftovers and one past its damage; those poses agree as well.
+- **Rest pose:** below.
+- **Models:** 192 looks (48 skins, near and far, each also put on by `playerCarSetSkin`).
+- **Shop:** 48 rows; 57 600 lock questions over 200 saves and six cheat settings.
+- **Deliberate errors:** one unit in a wheel's place, the visual limit, the car's height, the steering, one wheel's spin, the
+  Desert's lean left out, and one sine table entry on the game's side: each shows, and only in the parts it should.
+
+**The rest pose.** The closed form is the balance of the game's springs; the game's own steps stop short of it (cars.md 2.4). The
+test puts each car down at 81 heights, from 0x400 below the surface to 0x600 above, and once in the closed form's own pose, lets
+it freeze, and checks:
+
+1. **The dead zone.** A car without throttle stays where it is while the square of its speed is below 0x19A, that is up to 1295
+   raw. The frozen car's speed never exceeds that, and the mean compression is off by no more than the damping of 1295 raw against
+   the springs. There is no slack in this check.
+2. **The balance.** In the frozen state gravity, springs and damping cancel in every step. That gives two equations, in the test
+   at `balance`, which solve for the compressions without the dead zone's error. Height and pitch are the game's own matrix,
+   moved by what the axles still have to move. All four are compared with `RestPose`:
+
+   | Field | Bound, raw | Why |
+   |---|---|---|
+   | `front`, `rear` | 0.5 | the closed form is rounded to a whole unit |
+   | `origin_height`, `pitch` | 2 | that, and the game's own matrix, whose products are truncated in every step (up to 1.8 seen) |
+
+3. **That the test notices.** One unit more or less in `front` or `rear`, and two in `origin_height` or `pitch`, each fail in that field
+   and no other. Without the vertical damping term, or without the pitch damping term, the solved compressions miss the
+   closed form by more than 10 raw.
+
+| Raw units, front / rear | Stadium | Desert | Rally |
+|---|---|---|---|
+| Closed form | 123 / 179 | 344 / 424 | 343 / 366 |
+| The game's 16 steps from the start matrix | 99 / 178 | 372 / 464 | 345 / 359 |
+| Mean compression: worst of 82 drops / hidden by the dead zone | 18 / 18.2 | 51.5 / 51.8 | 35 / 39.8 |
+
+The second and third rows are pinned, and so is the step after which the car is still: 13 in all three.
+
+**The ground is tarmac.** It is the plane `trackSceneLoad` makes, but the game gives that plane grass, or sand in the Desert, whose
+entries in `surfaceParams` have a drag of their own. Tarmac is right for a waiting car because it does not stand on that
+plane: the game's drop hits the start piece on all 123 tracks, on tarmac on 107 and on dirt or wood on 16 in Rally
+(`start_and_drop_agree_on_every_rom_track` pins it). None of the three has an entry, so all give the car's own numbers. The
+closed form assumes no drag either. In a trial run on grass and on sand the 16 steps ended within 3 raw of the table.
+
+**Where the two differ on purpose:** a car without one of its numbers is 0 to the game and an error to tmds-core
+(`a_missing_number_is_zero_to_the_game_and_an_error_to_core`).
+
+**One oddity outside any race:** at a speed of exactly `i32::MIN` the game does not turn the rear wheels, because `updateWheels`
+compares with the negated speed, which wraps. `spin_step` models `CarWheel::spin`, not that choice.
+
+The tests pass alone, in parallel, optimized, and under MSVC's AddressSanitizer; without `TMDS_ROM`, or in a build without the
+decompilation, they fail.
+
+### Not run, and why
+
+- **Not compared field by field:** `WheelPart::frame` (for a rear wheel it is the hub's matrix, which is compared; for a front
+  wheel only through the products) and `WheelPart::centre` of a leaning Desert car (compared with the lift added, in the hub's place).
+- **The wheels' contact, surface and `wheelStep`** that `updateWheels` hands over: tmds-core has none.
+- **`Figures`** (top speed in km/h, acceleration, `time_to`, `HUD_SPEED_FACTOR`): their inputs are compared, the formulas are not.
+  A driven run would need throttle and steering through `CarPhysics::update`.
+- **`steerAndMove`, `applyDriveForce`, corner collisions, air control:** `update` runs them, but only for a car that settles on flat
+  ground with no input. tmds-core has no counterpart.
+- **Skin select and shop** (`screen_setup`, `Turntable`, `screen_lights`; `look_parts` and `load_order` of `SkinSelect` and `Shop`):
+  `VehicleSelectScreen` and `ShopSkinListScreen` are not built.
+- **Lamps** (`playerCarSetBrakeLights`, `playerCarSetReverseLights`), **hiding cars that overlap** (cars.md 2.9), the layer's own
+  sort (the test sorts by `drawOrder`, stable, as cars.md 2.7 describes it), `keepModel`.
+- **The save's bits before the shop's table** (CRC, block markers): M7. Here `ShopLocks::load` gets its 289 bits directly.
+- **`CarRecording::writeFrame`** and the validity of ghost records: M6.
+- `std::map`, `std::vector` and `snprintf` are the host's. GCC and Clang builds were not tried.
+
+### Commands
+
+```powershell
+$env:CARGO_TARGET_DIR = "target/m5-oracle"
+$env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
+$env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
+cargo test -p tmds-oracle --test cars_core_vs_game -- --include-ignored --nocapture
 ```
 
 ## Unicorn (ROM ARM code)

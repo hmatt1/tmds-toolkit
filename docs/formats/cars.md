@@ -2,7 +2,7 @@
 
 Status: spec for M5, written 2026-12-22 from the decompilation and checked on the supported ROM; spec-gate
 fixes applied (draw order, rest pose, shadow drawing, ghosts without detail, minors). Implemented in `tmds_core::cars`
-(`tmds cars list`, `tmds cars show`); not yet compared with the game's own code.
+(`tmds cars list`, `tmds cars show`); compared with the game's own code, host-built ([oracle.md](../oracle.md), M5).
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the
 anchor; line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -174,13 +174,13 @@ The mean compression can stay wrong by up to 0.316 · `SuspensionFrictionLinear`
 Rally. The pitch freezes with it. The result therefore depends on where the car was put down.
 
 **Running the steps.** M = the start matrix, origin 0xB8 raw below the surface ([tracks.md](tracks.md) §5.3), velocities 0,
-then the game's 16 `CarPhysics::update` steps. A fixed-point re-run of those steps on a flat floor (a scratch script, not the
-game's code) freezes within 10 steps:
+then the game's 16 `CarPhysics::update` steps. The game's own code, host-built and run on a flat floor
+([oracle.md](../oracle.md), M5), freezes within 13 steps:
 
 | Raw units | Stadium | Desert | Rally |
 |---|---|---|---|
 | Closed form, front / rear | 123 / 179 | 344 / 424 | 343 / 366 |
-| Steps, front / rear | 101 / 180 | 372 / 464 | 346 / 360 |
+| Steps, front / rear | 99 / 178 | 372 / 464 | 345 / 359 |
 | 90 medal ghosts, first frame **(ROM)**, front / rear | 100-124 / 156-182 | 380-386 / 452-456 | 334-348 / 358-370 |
 | **Tolerance of the closed form against the ghosts** | ±24 (0.006 u) | ±42 (0.0103 u) | ±10 (0.0025 u) |
 

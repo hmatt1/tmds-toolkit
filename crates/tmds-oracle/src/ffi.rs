@@ -6,10 +6,11 @@
 //! - library `tmds_oracle_g3d` (C): `cpp/g3d_harness.c`, `cpp/g3d_shim.c`; safe layer `g3d.rs` (which also gets
 //!   the byte views of its aligned buffers, `words_as_bytes*`, from here);
 //! - library `tmds_oracle_m3` (C++): `cpp/m3_fs.cpp`, `cpp/{pieces,hzc,strings}_harness.cpp`; safe layer `m3/`;
-//! - library `tmds_oracle_m4` (C++): `cpp/tracks_harness.cpp`, `cpp/tracks_math.cpp`; safe layer `tracks/`.
+//! - library `tmds_oracle_m4` (C++): `cpp/tracks_harness.cpp`, `cpp/tracks_math.cpp`; safe layer `tracks/`;
+//! - library `tmds_oracle_m5` (C++): `cpp/cars_{harness,model,ghost,math}.cpp`; safe layer `cars/`.
 //!
-//! Every function here is safe to call given the preconditions its caller (`vfs_index.rs`, `lua.rs`, `g3d.rs`, `m3/`, `tracks/`) has
-//! checked; they are stated on each function (for g3d, once above the g3d functions and per function). Without the
+//! Every function here is safe to call given the preconditions its caller (`vfs_index.rs`, `lua.rs`, `g3d.rs`, `m3/`, `tracks/`, `cars/`)
+//! has checked; they are stated on each function (for g3d, once above the g3d functions and per function). Without the
 //! `tmds_oracle_game` cfg this module has no functions and the safe layer returns `OracleError::NotBuilt`.
 #![allow(unsafe_code)]
 
@@ -220,6 +221,74 @@ mod imp {
             remainder: *mut c_int,
         );
         fn tmds_tracks_sqrt(param: u64) -> c_uint;
+
+        fn tmds_cars_fault() -> *const c_char;
+        fn tmds_cars_end();
+        fn tmds_cars_set_sine(pairs: *const i16);
+        fn tmds_cars_set_script(which: c_int, data: *const u8, len: c_int) -> c_int;
+        fn tmds_cars_begin(mask: c_int, surface: c_int) -> c_int;
+        fn tmds_cars_count() -> c_int;
+        fn tmds_cars_number(
+            car: c_int,
+            i: c_int,
+            name: *mut *const c_char,
+            value: *mut c_int,
+        ) -> c_int;
+        fn tmds_cars_rest(
+            car: c_int,
+            vectors12: *mut c_int,
+            spring: *mut c_int,
+            gears: *mut CarsRawGears,
+            wheels8: *mut c_int,
+        ) -> c_int;
+        fn tmds_cars_surface(surface: c_int, out6: *mut c_int) -> c_int;
+        fn tmds_cars_gearbox(gears: *const CarsRawGears, out: *mut CarsRawGearbox) -> c_int;
+        fn tmds_cars_torque(gear: c_int, rpms: *const c_int, n: c_int, out: *mut c_int) -> c_int;
+        fn tmds_cars_spin(cases3: *const c_int, n: c_int, out: *mut c_int) -> c_int;
+        fn tmds_cars_car(
+            environment: c_int,
+            skin: c_int,
+            far: c_int,
+            model_size3: *const c_int,
+            out: *mut CarsRawPhysics,
+        ) -> c_int;
+        fn tmds_cars_set_skin(skin: c_int) -> c_int;
+        fn tmds_cars_visual(i: c_int, out4: *mut c_int) -> *const c_char;
+        fn tmds_cars_loaded(kept: c_int, i: c_int) -> *const c_char;
+        fn tmds_cars_material(out4: *mut c_int) -> c_int;
+        fn tmds_cars_on_surface(surface: c_int, out5: *mut c_int) -> c_int;
+        fn tmds_cars_live(
+            matrix12: *const c_int,
+            body_roll: c_int,
+            steering: c_int,
+            rotation4: *const c_int,
+            compression4: *const c_int,
+            speed: c_int,
+            state: *mut CarsRawState,
+            parts: *mut CarsRawParts,
+        ) -> c_int;
+        fn tmds_cars_put_down(matrix12: *const c_int, state: *mut CarsRawState) -> c_int;
+        fn tmds_cars_step(state: *mut CarsRawState, parts: *mut CarsRawParts) -> c_int;
+        fn tmds_cars_recorded(
+            matrix12: *const c_int,
+            body_roll: c_int,
+            steering: c_int,
+            wheel_angle: c_int,
+            packed: c_uint,
+            recorded18: *mut c_int,
+            parts: *mut CarsRawParts,
+        ) -> c_int;
+        fn tmds_cars_ghost_open(data: *const u8, len: c_int) -> c_int;
+        fn tmds_cars_ghost_step(recorded18: *mut c_int, parts: *mut CarsRawParts) -> c_int;
+        fn tmds_cars_shop(rows: *mut c_int) -> c_int;
+        fn tmds_cars_shop_row(i: c_int, out5: *mut c_int, name: *mut *const c_char) -> c_int;
+        fn tmds_cars_shop_locks(bits289: *const u8) -> c_int;
+        fn tmds_cars_skin_locked(
+            car: c_int,
+            skin: c_int,
+            cheats: c_uint,
+            locked: *mut c_int,
+        ) -> c_int;
     }
 
     // ---- M4 ----
@@ -656,6 +725,361 @@ mod imp {
         pub n_links: u32,
         pub n_surfaces: u32,
         pub n_materials: u32,
+    }
+
+    // ---- M5 ----
+    // Common precondition, order checks and exceptions: as for M4 above (`tmds_cars_fault` has the reason). The entries that
+    // return NULL or nothing are `noexcept`.
+
+    /// `TmdsCarsGears` in `cpp/cars_harness.cpp`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CarsRawGears {
+        pub num_gears: i32,
+        pub speed: [i32; 6],
+        pub time: [i32; 6],
+        pub reverse_speed: i32,
+        pub reverse_time: i32,
+        pub rpm_max: i32,
+        pub rpm_full_engine_braking: i32,
+        pub rpm_auto_upshift: i32,
+        pub torque_engine_braking: i32,
+    }
+
+    /// `TmdsCarsGearbox`; index 6 is the reverse gear.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CarsRawGearbox {
+        pub gears: i32,
+        pub ratio: [i32; 7],
+        pub torque: [i32; 7],
+        pub start_rpm: [i32; 7],
+        pub downshift_rpm: [i32; 7],
+        pub top_speed: i32,
+    }
+
+    /// `TmdsCarsPhysics`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CarsRawPhysics {
+        pub gravity: i32,
+        pub top_speed: i32,
+        pub wheel_pos: [[i32; 3]; 4],
+        pub radius: [i32; 4],
+        pub visual_min: [i32; 4],
+        pub visual_max: [i32; 4],
+        pub travel: [i32; 4],
+    }
+
+    /// `TmdsCarsState`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CarsRawState {
+        pub matrix: [i32; 12],
+        pub body_roll: i32,
+        pub steering: i32,
+        pub rotation: [i32; 4],
+        pub compression: [i32; 4],
+        pub velocity: [i32; 3],
+        pub angular_velocity: [i32; 3],
+        pub touching: i32,
+        pub collisions: i32,
+    }
+
+    /// `TmdsCarsParts` in `cpp/cars_internal.h`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CarsRawParts {
+        pub given_wheels: [[i32; 12]; 4],
+        pub given_hubs: [[i32; 12]; 4],
+        pub wheel_calls: i32,
+        pub hub_calls: i32,
+        pub contact: [i32; 4],
+        pub surface: [i32; 4],
+        pub compression: [i32; 4],
+        pub body: [i32; 12],
+        pub shadow: [i32; 12],
+        pub drawn_wheels: [[i32; 12]; 4],
+        pub drawn_hubs: [[i32; 12]; 4],
+        pub has_hubs: i32,
+        pub body_visible: i32,
+        pub shadow_visible: i32,
+        pub wheels_visible: i32,
+        pub hubs_visible: i32,
+    }
+
+    /// The live car's state for [`cars_live`].
+    #[derive(Debug, Clone, Copy)]
+    pub struct CarsLive {
+        pub matrix: [i32; 12],
+        pub body_roll: i32,
+        pub steering: i32,
+        pub rotation: [i32; 4],
+        pub compression: [i32; 4],
+        pub speed: i32,
+    }
+
+    fn cars_result(code: c_int) -> Result<(), String> {
+        match code {
+            0 => Ok(()),
+            1 => {
+                // SAFETY: a NUL-terminated string of the glue, copied at once; common precondition.
+                let why = unsafe { c_bytes(tmds_cars_fault()) }.unwrap_or_default();
+                Err(String::from_utf8_lossy(&why).into_owned())
+            }
+            _ => Err("a glue function was called out of order".into()),
+        }
+    }
+
+    /// Deletes everything the car glue made.
+    pub fn cars_end() {
+        // SAFETY: the glue nulls what it frees; common precondition.
+        unsafe { tmds_cars_end() }
+    }
+
+    pub fn cars_set_sine(pairs: &[i16; 4096 * 2]) {
+        // SAFETY: the glue copies 8192 s16; common precondition.
+        unsafe { tmds_cars_set_sine(pairs.as_ptr()) }
+    }
+
+    /// `config/vehicles` (0) or `config/SkinShop` (1), copied. Precondition: it passed `cars::gate`.
+    pub fn cars_set_script(which: i32, chunk: &[u8]) -> Result<(), String> {
+        let len = c_int::try_from(chunk.len()).map_err(|_| "2 GiB or more".to_owned())?;
+        // SAFETY: `chunk` is valid for `len` bytes, which the glue copies; common precondition.
+        cars_result(unsafe { tmds_cars_set_script(which, chunk.as_ptr(), len) })
+    }
+
+    /// `VehicleConfig::VehicleConfig` for the cars of `mask`, and the ground plane. Returns how many cars it kept.
+    pub fn cars_begin(mask: i32, surface: i32) -> Result<i32, String> {
+        // SAFETY: the script set passed the gate; common precondition.
+        cars_result(unsafe { tmds_cars_begin(mask, surface) })?;
+        // SAFETY: reads a size; common precondition.
+        Ok(unsafe { tmds_cars_count() })
+    }
+
+    /// The numbers of a car's `CarParams` by the game's field name.
+    pub fn cars_numbers(car: i32) -> Result<Vec<(String, i32)>, String> {
+        let mut out = Vec::new();
+        loop {
+            let (mut name, mut value) = (std::ptr::null(), 0);
+            // SAFETY: two writable outputs; the glue checks `car` and the index; common precondition.
+            let code = unsafe { tmds_cars_number(car, out.len() as c_int, &mut name, &mut value) };
+            if code == 2 && !out.is_empty() {
+                return Ok(out);
+            }
+            cars_result(code)?;
+            // SAFETY: a string literal of the glue.
+            let name = unsafe { c_bytes(name) }.unwrap_or_default();
+            out.push((String::from_utf8_lossy(&name).into_owned(), value));
+        }
+    }
+
+    /// Vectors (front wheel, rear wheel, front and rear chassis corner), spring steering, gears, `getWheels`.
+    #[allow(clippy::type_complexity)]
+    pub fn cars_rest(car: i32) -> Result<([i32; 12], i32, CarsRawGears, [i32; 8]), String> {
+        let (mut v, mut spring, mut gears, mut wheels) =
+            ([0; 12], 0, CarsRawGears::default(), [0; 8]);
+        // SAFETY: writable outputs of the sizes the glue fills; common precondition.
+        cars_result(unsafe {
+            tmds_cars_rest(
+                car,
+                v.as_mut_ptr(),
+                &mut spring,
+                &mut gears,
+                wheels.as_mut_ptr(),
+            )
+        })?;
+        Ok((v, spring, gears, wheels))
+    }
+
+    pub fn cars_surface(surface: i32) -> Result<[i32; 6], String> {
+        let mut out = [0; 6];
+        // SAFETY: six writable ints; the glue checks the index; common precondition.
+        cars_result(unsafe { tmds_cars_surface(surface, out.as_mut_ptr()) })?;
+        Ok(out)
+    }
+
+    /// Precondition: 1..=6 gears (the glue checks again).
+    pub fn cars_gearbox(gears: &CarsRawGears) -> Result<CarsRawGearbox, String> {
+        let mut out = CarsRawGearbox::default();
+        // SAFETY: two valid structs of the glue's layout; common precondition.
+        cars_result(unsafe { tmds_cars_gearbox(gears, &mut out) })?;
+        Ok(out)
+    }
+
+    pub fn cars_torque(gear: i32, rpms: &[i32]) -> Result<Vec<i32>, String> {
+        let n = c_int::try_from(rpms.len()).map_err(|_| "too many".to_owned())?;
+        let mut out = vec![0; rpms.len()];
+        // SAFETY: `n` readable and `n` writable ints; the glue checks the gear; common precondition.
+        cars_result(unsafe { tmds_cars_torque(gear, rpms.as_ptr(), n, out.as_mut_ptr()) })?;
+        Ok(out)
+    }
+
+    /// (rotation, speed, radius) per case.
+    pub fn cars_spin(cases: &[[i32; 3]]) -> Result<Vec<i32>, String> {
+        let n = c_int::try_from(cases.len()).map_err(|_| "too many".to_owned())?;
+        let mut out = vec![0; cases.len()];
+        // SAFETY: `n` x 3 readable and `n` writable ints; common precondition.
+        cars_result(unsafe { tmds_cars_spin(cases.as_ptr().cast(), n, out.as_mut_ptr()) })?;
+        Ok(out)
+    }
+
+    pub fn cars_car(
+        environment: i32,
+        skin: i32,
+        far: bool,
+        model_size: [i32; 3],
+    ) -> Result<CarsRawPhysics, String> {
+        let mut out = CarsRawPhysics::default();
+        // SAFETY: three readable ints, a writable struct; the glue checks the car; common precondition.
+        cars_result(unsafe {
+            tmds_cars_car(environment, skin, far.into(), model_size.as_ptr(), &mut out)
+        })?;
+        Ok(out)
+    }
+
+    pub fn cars_set_skin(skin: i32) -> Result<(), String> {
+        // SAFETY: the glue checks that there is a car; common precondition.
+        cars_result(unsafe { tmds_cars_set_skin(skin) })
+    }
+
+    /// The car's visuals: model name; draw order, visible, shadow volume, body.
+    pub fn cars_visuals() -> Vec<(Vec<u8>, [i32; 4])> {
+        let mut out = Vec::new();
+        loop {
+            let mut v = [0; 4];
+            // SAFETY: four writable ints; NULL ends the list; the string is copied at once; common precondition.
+            match unsafe { c_bytes(tmds_cars_visual(out.len() as c_int, v.as_mut_ptr())) } {
+                Some(name) => out.push((name, v)),
+                None => return out,
+            }
+        }
+    }
+
+    /// The models `loadModel` or `keepModel` was asked for, in order.
+    pub fn cars_loaded(kept: bool) -> Vec<Vec<u8>> {
+        // SAFETY: NULL ends the list; each string is copied at once; common precondition.
+        (0..)
+            .map_while(|i| unsafe { c_bytes(tmds_cars_loaded(kept.into(), i)) })
+            .collect()
+    }
+
+    /// Holders of the body's material; the shadow's direction.
+    pub fn cars_material() -> Result<[i32; 4], String> {
+        let mut out = [0; 4];
+        // SAFETY: four writable ints; common precondition.
+        cars_result(unsafe { tmds_cars_material(out.as_mut_ptr()) })?;
+        Ok(out)
+    }
+
+    /// Precondition: `surface` is -1..=11.
+    pub fn cars_on_surface(surface: i32) -> Result<[i32; 5], String> {
+        let mut out = [0; 5];
+        // SAFETY: five writable ints; common precondition.
+        cars_result(unsafe { tmds_cars_on_surface(surface, out.as_mut_ptr()) })?;
+        Ok(out)
+    }
+
+    /// Precondition: the lean is not `i32::MIN`, for which the game reads before its sine table.
+    pub fn cars_live(p: &CarsLive) -> Result<(CarsRawState, CarsRawParts), String> {
+        let (mut state, mut parts) = (CarsRawState::default(), CarsRawParts::default());
+        // SAFETY: arrays of the sizes the glue reads, two writable structs of its layout; precondition; common precondition.
+        cars_result(unsafe {
+            tmds_cars_live(
+                p.matrix.as_ptr(),
+                p.body_roll,
+                p.steering,
+                p.rotation.as_ptr(),
+                p.compression.as_ptr(),
+                p.speed,
+                &mut state,
+                &mut parts,
+            )
+        })?;
+        Ok((state, parts))
+    }
+
+    pub fn cars_put_down(matrix: [i32; 12]) -> Result<CarsRawState, String> {
+        let mut state = CarsRawState::default();
+        // SAFETY: twelve readable ints, a writable struct; common precondition.
+        cars_result(unsafe { tmds_cars_put_down(matrix.as_ptr(), &mut state) })?;
+        Ok(state)
+    }
+
+    pub fn cars_step() -> Result<(CarsRawState, CarsRawParts), String> {
+        let (mut state, mut parts) = (CarsRawState::default(), CarsRawParts::default());
+        // SAFETY: two writable structs; common precondition.
+        cars_result(unsafe { tmds_cars_step(&mut state, &mut parts) })?;
+        Ok((state, parts))
+    }
+
+    /// Precondition: neither angle is `i32::MIN` (as [`cars_live`]).
+    pub fn cars_recorded(
+        matrix: [i32; 12],
+        body_roll: i32,
+        steering: i32,
+        wheel_angle: i32,
+        packed: u32,
+    ) -> Result<([i32; 18], CarsRawParts), String> {
+        let (mut recorded, mut parts) = ([0; 18], CarsRawParts::default());
+        // SAFETY: twelve readable and eighteen writable ints, a writable struct; precondition; common precondition.
+        cars_result(unsafe {
+            tmds_cars_recorded(
+                matrix.as_ptr(),
+                body_roll,
+                steering,
+                wheel_angle,
+                packed,
+                recorded.as_mut_ptr(),
+                &mut parts,
+            )
+        })?;
+        Ok((recorded, parts))
+    }
+
+    /// Precondition: the file passed `tracks::gate::ghost`.
+    pub fn cars_ghost_open(file: &[u8]) -> Result<(), String> {
+        let len = c_int::try_from(file.len()).map_err(|_| "2 GiB or more".to_owned())?;
+        // SAFETY: valid for `len` bytes, read during the call only; precondition; common precondition.
+        cars_result(unsafe { tmds_cars_ghost_open(file.as_ptr(), len) })
+    }
+
+    /// The next record. The glue refuses one that is not whole in the file.
+    pub fn cars_ghost_step() -> Result<([i32; 18], CarsRawParts), String> {
+        let (mut recorded, mut parts) = ([0; 18], CarsRawParts::default());
+        // SAFETY: eighteen writable ints, a writable struct; common precondition.
+        cars_result(unsafe { tmds_cars_ghost_step(recorded.as_mut_ptr(), &mut parts) })?;
+        Ok((recorded, parts))
+    }
+
+    /// Loads the skin shop: its number of rows. Precondition: the script passed `cars::gate`.
+    pub fn cars_shop() -> Result<i32, String> {
+        let mut rows = 0;
+        // SAFETY: a writable int; precondition; common precondition.
+        cars_result(unsafe { tmds_cars_shop(&mut rows) })?;
+        Ok(rows)
+    }
+
+    /// `unk_00`, price, car, notInShop, owned; the name.
+    pub fn cars_shop_row(i: i32) -> Result<([i32; 5], Vec<u8>), String> {
+        let (mut out, mut name) = ([0; 5], std::ptr::null());
+        // SAFETY: writable outputs; the glue checks the index; common precondition.
+        cars_result(unsafe { tmds_cars_shop_row(i, out.as_mut_ptr(), &mut name) })?;
+        // SAFETY: the row's own string, copied at once.
+        Ok((out, unsafe { c_bytes(name) }.unwrap_or_default()))
+    }
+
+    /// `None`: a new save's locks.
+    pub fn cars_shop_locks(bits: Option<&[u8; 289]>) -> Result<(), String> {
+        // SAFETY: 289 readable bytes, or NULL; read during the call only; common precondition.
+        cars_result(unsafe { tmds_cars_shop_locks(bits.map_or(std::ptr::null(), |b| b.as_ptr())) })
+    }
+
+    pub fn cars_skin_locked(car: i32, skin: i32, cheats: u32) -> Result<i32, String> {
+        let mut locked = 0;
+        // SAFETY: a writable int; the glue checks car and skin; common precondition.
+        cars_result(unsafe { tmds_cars_skin_locked(car, skin, cheats, &mut locked) })?;
+        Ok(locked)
     }
 
     /// `TmdsTextHeader` in `cpp/strings_harness.cpp`.

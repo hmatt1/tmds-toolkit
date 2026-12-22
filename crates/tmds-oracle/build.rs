@@ -221,6 +221,8 @@ enum Cut {
     One(&'static str),
     /// Every line that starts with this text, as single-line items, exactly this many.
     EveryLine(&'static str, usize),
+    /// The one preprocessor macro whose first line starts with this text, with its continuation lines.
+    Macro(&'static str),
     /// The whole file (mirrored because a host transformation applies to it).
     Whole,
 }
@@ -233,6 +235,20 @@ enum Edit {
     /// `count` times.
     InList {
         name: &'static str,
+        from: &'static str,
+        to: &'static str,
+        count: usize,
+    },
+    /// In the one parameter list of `function` (not of its destructor): the type token right before `parameter`.
+    Parameter {
+        function: &'static str,
+        parameter: &'static str,
+        from: &'static str,
+        to: &'static str,
+    },
+    /// The casts `(from)` right before the token `before`, exactly `count` of them.
+    Cast {
+        before: &'static str,
         from: &'static str,
         to: &'static str,
         count: usize,
@@ -1010,6 +1026,353 @@ fn m4_extracts() -> Vec<M3Extract> {
     ]
 }
 
+/// Directories (relative to `$TMDS_DECOMP_DIR/src`) searched for the headers the M5 glue and the game code it includes
+/// name, after our shims.
+const M5_INCLUDE_DIRS: &[&str] = &[
+    "lua",
+    "core",
+    "io",
+    "resources",
+    "collision",
+    "car",
+    "overlay2",
+    "race",
+    "graphics",
+    "",
+];
+
+/// Our glue for M5 (see docs/oracle.md, "M5"), one file per set of game declarations that cannot share a namespace.
+const M5_GLUE_SOURCES: &[&str] = &[
+    "cpp/cars_harness.cpp",
+    "cpp/cars_model.cpp",
+    "cpp/cars_ghost.cpp",
+    "cpp/cars_math.cpp",
+];
+
+/// Game files the M5 glue `#include`s whole from the checkout (tracked so that edits trigger a rebuild).
+const M5_WHOLE_FILES: &[&str] = &[
+    "lua/lua_ref.cpp",
+    "lua/lua_script.cpp",
+    "core/random_generators.cpp",
+    "core/random_generators.h",
+    "core/ref_counted.h",
+    "core/startup_globals.h",
+    "io/file_stream.h",
+    "io/save_tables.h",
+    "io/shop_locks.cpp",
+    "car/car_physics.cpp",
+    "car/car_physics.h",
+    "car/car_wheel.cpp",
+    "car/car_params.h",
+    "car/vehicle_config.h",
+    "overlay2/ov002_gearbox.cpp",
+    "overlay2/ov002_gearbox.h",
+    "overlay2/ov002_player.h",
+    "overlay2/ov002_player_car.h",
+    "race/car_recording.h",
+    "race/recording_manager.h",
+    "race/race_setup.h",
+    "graphics/visual.h",
+    "graphics/visual3d.h",
+    "collision/collision_shape.h",
+    "collision/collision_shape.cpp",
+    "collision/fx_vec3.h",
+    "collision/fx_vec3_impl.h",
+];
+
+/// What the M5 glue takes out of the checkout besides whole files (docs/oracle.md, "M5"). It also uses extracts of
+/// [`m4_extracts`]: the fixed-point library, `LuaRef`, `Visual`/`Visual3d`, the collision world's header.
+fn m5_extracts() -> Vec<M3Extract> {
+    use Cut::{EveryLine, Macro, One};
+    let car = "overlay2/ov002_player_car.cpp";
+    const POINTER: &str =
+        "a pointer kept in a 32-bit integer: 4 bytes on the DS, 8 on a 64-bit host";
+    let extract = |include, file, cuts| M3Extract {
+        include,
+        file,
+        cuts,
+        edits: Vec::new(),
+    };
+    let pointer = |function, parameter, from| {
+        (
+            Edit::Parameter {
+                function,
+                parameter,
+                from,
+                to: "intptr_t",
+            },
+            POINTER,
+        )
+    };
+    vec![
+        // ---- NitroSDK ----
+        extract(
+            "m5_math_abs.inc",
+            "vendor/NitroSDK/include/nitro/math/math.h",
+            vec![EveryLine("#define MATH_ABS(", 1)],
+        ),
+        extract(
+            "m5_fx_mul64_macro.inc",
+            "vendor/NitroSDK/include/nitro/code32.h",
+            vec![EveryLine("#define FX_Mul32x64c(", 1)],
+        ),
+        extract(
+            "m5_fx_mul64.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx.h",
+            vec![One("SDK_INLINE fx32 FX_Mul32x64cInline(")],
+        ),
+        extract(
+            "m5_mtx33_decls.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_mtx33.h",
+            vec![One("void    MTX_Concat33(")],
+        ),
+        extract(
+            "m5_mtx43_decls.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_mtx43.h",
+            vec![One("void    MTX_Concat43(")],
+        ),
+        extract(
+            "m5_fx_mtx33.inc",
+            "vendor/NitroSDK/src/fx/src/fx_mtx33.c",
+            vec![One("void MTX_Concat33(")],
+        ),
+        extract(
+            "m5_fx_mtx43.inc",
+            "vendor/NitroSDK/src/fx/src/fx_mtx43.c",
+            vec![One("void MTX_Concat43(")],
+        ),
+        // ---- the vehicles, the race setup, the shop ----
+        extract(
+            "m5_frame_time.inc",
+            "core/startup_globals.cpp",
+            vec![
+                EveryLine("fx32 frameTime = ", 1),
+                EveryLine("s32 framesPerSecond = ", 1),
+                EveryLine("s32 refreshRate = ", 1),
+            ],
+        ),
+        extract(
+            "m5_race_setup.inc",
+            "race/race_setup.cpp",
+            vec![
+                One("RaceSetup* raceSetup;"),
+                EveryLine("static const char* s_tbl_020e14b4[", 1),
+                One("RaceSetup::RaceSetup() {"),
+                One("extern \"C\" void raceSetupAddPlayer("),
+                One("extern \"C\" const char* raceSetupGetEnvironmentName("),
+            ],
+        ),
+        extract(
+            "m5_vehicle_config.inc",
+            "car/vehicle_config.cpp",
+            vec![
+                One("VehicleConfig* vehicleConfig;"),
+                One("VehicleConfig::VehicleConfig()"),
+                One("VehicleConfig::~VehicleConfig() {"),
+                One("void VehicleConfig::loadParams() {"),
+                One("const CarParams* VehicleConfig::getCarParams("),
+                One("CarPhysics* VehicleConfig::createCar("),
+                One("void VehicleConfig::getWheels("),
+                One("BOOL VehicleConfig::getSurfaceParams("),
+            ],
+        ),
+        extract(
+            "m5_progression.inc",
+            "io/progression.cpp",
+            vec![
+                One("static inline ShopLocks* getShopLocks() {"),
+                One("Progression::Progression() {"),
+            ],
+        ),
+        extract(
+            "m5_skin_shop.inc",
+            "io/progression.cpp",
+            vec![
+                One("SkinShopEntry* getSkinShopEntry("),
+                One("u8 isSkinLocked("),
+                One("void loadSkinShop(Progression* self) {"),
+            ],
+        ),
+        // ---- the collision world (the ground plane) ----
+        extract(
+            "m5_collision_world.inc",
+            "collision/collision_world.cpp",
+            vec![
+                One("struct Plane3dPrimitive : PlaneShape {"),
+                One("CollisionShape* CollisionWorld::createPlane("),
+                One("void CollisionWorld::setQueryMasks("),
+                One("void CollisionWorld::queueSegment("),
+                One("BOOL CollisionWorld::castQueuedSegments() {"),
+                One("void CollisionWorld::addShape("),
+            ],
+        ),
+        // ---- the car's visuals ----
+        extract(
+            "m5_car_views.inc",
+            car,
+            vec![
+                One("struct PlayerNameText : ParticleSystem {"),
+                One("struct PlayerNameBacking : ParticleSystem {"),
+                One("struct VehicleConfig {"),
+                One("struct CarParams {"),
+                One("struct PlayerView {"),
+                One("struct PlayerManager {"),
+                One("static inline FxVec3& posOf("),
+                One("struct SprayEmitter : virtual RefCounted {}"),
+                One("struct FineSmokeEmitter : virtual RefCounted {"),
+                Macro("#define UNK_OV002_0210BDDC_PTR("),
+                One("struct Visual3dRef {"),
+                One("struct SprayEmitterRef {"),
+                One("struct FineSmokeEmitterRef {"),
+                One("struct EditorGridOverlay;"),
+            ],
+        ),
+        extract(
+            "m5_car_overlay_ref.inc",
+            car,
+            vec![One("struct RefPtr<EditorGridOverlay> {")],
+        ),
+        extract(
+            "m5_car_shader.inc",
+            car,
+            vec![
+                One("struct VisualShader : virtual RefCounted {"),
+                One("static inline RefPtr<VisualShader>& matOf("),
+            ],
+        ),
+        M3Extract {
+            include: "m5_car_struct.inc",
+            file: car,
+            cuts: vec![
+                One("struct PlayerCar : RefCounted {"),
+                One("struct PlayerCarView : PlayerCar {"),
+            ],
+            edits: vec![
+                (
+                    Edit::Local {
+                        name: "player",
+                        from: "s32",
+                        to: "intptr_t",
+                    },
+                    POINTER,
+                ),
+                pointer("PlayerCar", "player_", "int"),
+                pointer("PlayerCar", "name", "int"),
+            ],
+        },
+        M3Extract {
+            include: "m5_car_helpers.inc",
+            file: car,
+            cuts: vec![
+                One("static inline BOOL isGhost("),
+                One("static inline int radiansToSinIdx("),
+                One("VisualShader::~VisualShader() {}"),
+                One("static inline void setSys("),
+                One("static inline fx32 safeDiv("),
+                One("static inline void setMat("),
+                One("static inline GraphicsManagerBase* gfx() {"),
+                One("static inline u32 playerId("),
+                One("enum CarLod {"),
+            ],
+            edits: vec![
+                pointer("isGhost", "who", "s32"),
+                (
+                    Edit::Cast {
+                        before: "self",
+                        from: "s32",
+                        to: "intptr_t",
+                        count: 1,
+                    },
+                    POINTER,
+                ),
+                pointer("playerId", "player", "int"),
+            ],
+        },
+        M3Extract {
+            include: "m5_car_constructor.inc",
+            file: car,
+            cuts: vec![
+                One("PlayerCar::PlayerCar("),
+                One("PlayerCar::~PlayerCar() {"),
+            ],
+            edits: vec![
+                pointer("PlayerCar", "player_", "int"),
+                pointer("PlayerCar", "name", "int"),
+                (
+                    Edit::Cast {
+                        before: "players",
+                        from: "s32",
+                        to: "intptr_t",
+                        count: 2,
+                    },
+                    POINTER,
+                ),
+            ],
+        },
+        extract(
+            "m5_car_drift.inc",
+            car,
+            vec![One("fx32 smokeDriftSpeed = ")],
+        ),
+        extract(
+            "m5_car_functions.inc",
+            car,
+            vec![
+                One("void playerCarUpdate("),
+                One("void playerCarSetLod("),
+                One("void playerCarPlaceWheels("),
+                One("void PlayerCarView::setHubMatrix("),
+                One("void PlayerCarView::setWheel("),
+                One("void playerCarSetSkin("),
+            ],
+        ),
+        // ---- the ghosts ----
+        extract(
+            "m5_recording.inc",
+            "race/car_recording.cpp",
+            vec![
+                One("typedef FxVec3 V;"),
+                EveryLine("#define ROW(", 1),
+                One("CarRecording::CarRecording()"),
+                One("CarRecording::~CarRecording() {"),
+                One("void CarRecording::begin("),
+                One("void CarRecording::stepFrame() {"),
+                One("static inline void crossProduct("),
+                One("void CarRecording::readFrame() {"),
+                One("void CarRecording::loadFile("),
+            ],
+        ),
+        extract(
+            "m5_player.inc",
+            "overlay2/ov002_player.cpp",
+            vec![
+                One("static inline FxVec3 scaled("),
+                EveryLine("#define POS(", 1),
+                One("Player::Player("),
+                One("void Player::placeCar("),
+                One("void Player::update(int frames) {"),
+            ],
+        ),
+        extract(
+            "m5_ghost_player.inc",
+            "overlay2/ov002_ghost_player.cpp",
+            vec![
+                One("struct PlayerCarView {"),
+                One("static inline const MtxFx43* getMatrix("),
+                One("static inline fx32 getWheelAngle("),
+                One("static inline fx32 getSteering("),
+                One("static inline u32 getWheelCompression("),
+                One("static inline int radToIdx("),
+                EveryLine("#define TRANS(", 1),
+                EveryLine("#define CAR(", 1),
+                One("struct GhostPlayer : Player {"),
+                One("GhostPlayer::GhostPlayer("),
+                One("void GhostPlayer::update(int frames) {"),
+            ],
+        ),
+    ]
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(tmds_oracle_game)");
     println!("cargo::rerun-if-env-changed=TMDS_DECOMP_DIR");
@@ -1081,6 +1444,8 @@ fn main() {
 
     // First: single-pass linkers resolve a static library's references only from libraries after it, and the track
     // glue uses `normalizePath` (tmds_oracle_game), the name tables (tmds_oracle_m3) and the game's Lua.
+    // The car glue uses all of those and the track glue's fixed-point library, so it is built before that.
+    build_m5(&src, &manifest, &out_dir);
     build_m4(&src, &manifest, &out_dir);
 
     let mut build = cc::Build::new();
@@ -1394,6 +1759,77 @@ fn build_m4(src: &Path, manifest: &Path, out_dir: &Path) {
     build.compile("tmds_oracle_m4");
 }
 
+/// Builds the M5 reference (cars) into the static library `tmds_oracle_m5` (C++): the extracts of [`m5_extracts`] cut
+/// into `$OUT_DIR/m5/`, those of [`m4_extracts`] it shares (cut again by [`build_m4`], from the same text), the files of
+/// [`M5_WHOLE_FILES`] included from the checkout, and our glue, in the namespaces `tmds_m5*` (`shim/cars/cars_rename.h`
+/// renames the C-linkage names). Compiler settings as for M4. Nothing is written into this repository.
+fn build_m5(src: &Path, manifest: &Path, out_dir: &Path) {
+    let extracts = m5_extracts();
+    let shared = m4_extracts();
+    let missing: Vec<PathBuf> = extracts
+        .iter()
+        .chain(&shared)
+        .map(|e| e.file)
+        .chain(M5_WHOLE_FILES.iter().copied())
+        .map(|p| src.join(p))
+        .chain([src.join(SDK_INCLUDE_DIR)])
+        .filter(|p| !p.exists())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these M5 paths are missing: {}",
+        missing
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for file in M5_WHOLE_FILES {
+        println!("cargo::rerun-if-changed={}", src.join(file).display());
+    }
+    let (dir, shared_dir) = (out_dir.join("m5"), out_dir.join("m4"));
+    for (extracts, dir) in [(&extracts, &dir), (&shared, &shared_dir)] {
+        std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("creating {}: {e}", dir.display()));
+        write_extracts(extracts, src, dir);
+    }
+
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .include(manifest.join("shim/cars"))
+        .include(manifest.join("shim/tracks"))
+        .include(manifest.join("shim/g3d"))
+        .include(manifest.join("shim"))
+        .include(manifest.join("cpp"))
+        .include(&dir)
+        .include(&shared_dir);
+    for d in M5_INCLUDE_DIRS {
+        build.include(src.join(d));
+    }
+    build
+        .include(src.join(SDK_INCLUDE_DIR))
+        .define("SDK_FROM_TOOL", None)
+        .define("LUA_NUMBER", "int");
+    for file in M5_GLUE_SOURCES {
+        build.file(manifest.join(file));
+    }
+    build.warnings(false);
+    if build.get_compiler().is_like_msvc() {
+        build
+            .flag("/EHs")
+            .flag("/bigobj")
+            .define("_CRT_SECURE_NO_WARNINGS", None)
+            .define("NOMINMAX", None);
+    } else {
+        build
+            .flag("-fsigned-char")
+            .flag("-fwrapv")
+            .flag("-fno-strict-aliasing")
+            .flag_if_supported("-fpermissive");
+    }
+    build.compile("tmds_oracle_m5");
+}
+
 /// Cuts every extract out of its game source into `dir`, with its host transformations applied (see [`M3Extract`]).
 fn write_extracts(extracts: &[M3Extract], src: &Path, dir: &Path) {
     let line_path = |path: &Path| {
@@ -1418,6 +1854,24 @@ fn write_extracts(extracts: &[M3Extract], src: &Path, dir: &Path) {
                         )
                     });
                     items.push((item.line, item.body.to_owned()));
+                }
+                Cut::Macro(prefix) => {
+                    let lines: Vec<&str> = text.lines().collect();
+                    let at: Vec<usize> = (0..lines.len())
+                        .filter(|&i| lines[i].starts_with(prefix))
+                        .collect();
+                    let [first] = at[..] else {
+                        panic!(
+                            "{}: {} lines start with {prefix:?}, expected one macro",
+                            path.display(),
+                            at.len()
+                        );
+                    };
+                    let more = lines[first..]
+                        .iter()
+                        .take_while(|l| l.trim_end().ends_with('\\'))
+                        .count();
+                    items.push((first + 1, lines[first..=first + more].join("\n")));
                 }
                 Cut::Whole => items.push((1, text.clone())),
                 Cut::EveryLine(prefix, count) => {
@@ -1546,6 +2000,71 @@ impl Edit {
                     ));
                 }
                 Ok(Some(splice(open, end, &list)))
+            }
+            Edit::Parameter {
+                function,
+                parameter,
+                from,
+                to,
+            } => {
+                let lists: Vec<usize> = token_offsets(text, function)
+                    .into_iter()
+                    .filter(|&i| !text[..i].ends_with('~'))
+                    .map(|i| i + function.len())
+                    .filter(|&i| text[i..].starts_with('('))
+                    .collect();
+                let [open] = lists[..] else {
+                    return if lists.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(format!("{} lists after {function}", lists.len()))
+                    };
+                };
+                let end = past_closing(text, open).ok_or("unbalanced '('")?;
+                let at: Vec<usize> = token_offsets(&text[open..end], parameter)
+                    .into_iter()
+                    .filter_map(|i| {
+                        let before = text[open..open + i].trim_end();
+                        let start = before.len().checked_sub(from.len())?;
+                        token_offsets(before, from)
+                            .contains(&start)
+                            .then_some(open + start)
+                    })
+                    .collect();
+                let [start] = at[..] else {
+                    return Err(format!(
+                        "{} parameters {from} {parameter} of {function}",
+                        at.len()
+                    ));
+                };
+                Ok(Some(splice(start, start + from.len(), to)))
+            }
+            Edit::Cast {
+                before,
+                from,
+                to,
+                count,
+            } => {
+                let cast = format!("({from})");
+                let at: Vec<usize> = token_offsets(text, before)
+                    .into_iter()
+                    .filter(|&i| text[..i].ends_with(&cast))
+                    .map(|i| i - cast.len())
+                    .collect();
+                if at.is_empty() {
+                    return Ok(None);
+                }
+                if at.len() != count {
+                    return Err(format!(
+                        "{} casts {cast} before {before}, not {count}",
+                        at.len()
+                    ));
+                }
+                let mut out = text.to_owned();
+                for &i in at.iter().rev() {
+                    out.replace_range(i..i + cast.len(), &format!("({to})"));
+                }
+                Ok(Some(out))
             }
             Edit::Local { name, from, to } => {
                 let statements: Vec<(usize, usize)> = token_offsets(text, name)

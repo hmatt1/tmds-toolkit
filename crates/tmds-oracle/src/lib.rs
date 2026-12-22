@@ -10,14 +10,16 @@
 //!   ships it (`src/vendor/nns_g3d`: dictionaries, binding, material accessors, the game's NODEDESC, the texture
 //!   matrix) on model files. The [`m3`] module runs the game's track-piece code (shapes, grids, rotation, role
 //!   predicates, model offsets), its collision-mesh loader and its text table. The [`tracks`] module loads whole
-//!   tracks with the game's own loader, placement, grid, trigger, start and scene code. Without the checkout nothing is
-//!   compiled and every call returns
+//!   tracks with the game's own loader, placement, grid, trigger, start and scene code. The [`cars`] module runs the
+//!   vehicle reader, the gearbox, the car's physics and visuals, recorded cars and the skin shop. Without the checkout
+//!   nothing is compiled and every call returns
 //!   [`OracleError::NotBuilt`]; [`game_code_built`] tells which case applies.
 //! - **ROM code in an emulator** (cargo feature `unicorn`, off by default, GPL-2.0 dependency, test-only): the
 //!   ROM's own ARM code for small leaf functions, see the `rom_arm` module.
 //!
 //! All `unsafe` lives in the private `ffi` module (and `rom_arm` has none: the emulator crate's API is safe).
 
+pub mod cars;
 mod error;
 mod ffi;
 pub mod g3d;

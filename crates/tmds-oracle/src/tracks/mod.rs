@@ -22,7 +22,7 @@
 //!
 //! Without the decompilation at build time every call returns [`OracleError::NotBuilt`].
 
-mod gate;
+pub(crate) mod gate;
 
 use std::collections::{BTreeMap, BTreeSet};
 

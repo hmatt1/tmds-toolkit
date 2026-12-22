@@ -51,6 +51,11 @@ pub enum OracleError {
     /// A guard in the track glue stopped the run: the game code went where the host cannot follow the DS (a cell outside
     /// the grid, a withheld or missing file, `pieces[255]` that could be an address), or threw.
     TracksFault(String),
+    /// The car oracle's input gate refused a file or a call (see `tmds_oracle::cars`). Says nothing about what the game does
+    /// with it.
+    CarsRejected(String),
+    /// A guard in the car glue stopped the call, or the game code reached something this oracle does not provide.
+    CarsFault(String),
 }
 
 impl fmt::Display for OracleError {
@@ -103,6 +108,8 @@ impl fmt::Display for OracleError {
             }
             Self::TracksRejected(why) => write!(f, "track input not run by the oracle: {why}"),
             Self::TracksFault(why) => write!(f, "track oracle: the run was stopped: {why}"),
+            Self::CarsRejected(why) => write!(f, "car input not run by the oracle: {why}"),
+            Self::CarsFault(why) => write!(f, "car oracle: the call was stopped: {why}"),
         }
     }
 }

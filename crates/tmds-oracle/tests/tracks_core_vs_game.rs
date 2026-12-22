@@ -544,6 +544,7 @@ fn start_and_drop_agree_on_every_rom_track() {
     built();
     let mut g = open(rom_files());
     let mut on: BTreeMap<String, usize> = BTreeMap::new();
+    let mut surfaces: BTreeMap<(usize, i32), usize> = BTreeMap::new();
     for t in core_tracks() {
         let name = t.source.name();
         let core = t
@@ -583,8 +584,23 @@ fn start_and_drop_agree_on_every_rom_track() {
             "{name}: hit"
         );
         *on.entry(format!("{:?}", hit.on)).or_default() += 1;
+        *surfaces
+            .entry((t.table.environment.index(), hit.surface))
+            .or_default() += 1;
     }
     assert_eq!(on.values().sum::<usize>(), 123);
+    // What a waiting car stands on (SurfaceType): tarmac (0), and on 16 Rally tracks dirt (5) or wood (6). The car oracle's
+    // rest pose relies on it.
+    assert_eq!(
+        surfaces,
+        BTreeMap::from([
+            ((0, 0), 41),
+            ((1, 0), 41),
+            ((2, 0), 25),
+            ((2, 5), 11),
+            ((2, 6), 5),
+        ])
+    );
     eprintln!(
         "starts: 123 respawn points, directions, drops and start matrices identical; hits on {on:?}"
     );

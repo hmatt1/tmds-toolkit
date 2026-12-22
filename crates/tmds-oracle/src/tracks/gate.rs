@@ -36,9 +36,13 @@ pub(super) struct TableSummary {
     pub pieces: usize,
 }
 
-type Entries = [(GameValue, GameValue)];
+pub(crate) type Entries = [(GameValue, GameValue)];
 
-fn table<'g>(g: &'g GameGlobals, v: &GameValue, what: &str) -> Result<&'g Entries, String> {
+pub(crate) fn table<'g>(
+    g: &'g GameGlobals,
+    v: &GameValue,
+    what: &str,
+) -> Result<&'g Entries, String> {
     match v {
         GameValue::Table(i) => g
             .tables()
@@ -49,7 +53,7 @@ fn table<'g>(g: &'g GameGlobals, v: &GameValue, what: &str) -> Result<&'g Entrie
     }
 }
 
-fn global<'g>(g: &'g GameGlobals, name: &str) -> Result<&'g Entries, String> {
+pub(crate) fn global<'g>(g: &'g GameGlobals, name: &str) -> Result<&'g Entries, String> {
     let v = g
         .global(name.as_bytes())
         .ok_or_else(|| format!("no global {name}"))?;
@@ -57,7 +61,7 @@ fn global<'g>(g: &'g GameGlobals, name: &str) -> Result<&'g Entries, String> {
 }
 
 /// A table `LuaRef::first` can start on.
-fn walked<'g>(entries: &'g Entries, what: &str) -> Result<&'g Entries, String> {
+pub(crate) fn walked<'g>(entries: &'g Entries, what: &str) -> Result<&'g Entries, String> {
     if entries.is_empty() {
         Err(format!("{what} is empty"))
     } else {
@@ -72,14 +76,14 @@ fn field(t: &Entries, i: i32) -> &GameValue {
         .map_or(&GameValue::Nil, |(_, v)| v)
 }
 
-fn number(t: &Entries, i: i32, what: &str) -> Result<i32, String> {
+pub(crate) fn number(t: &Entries, i: i32, what: &str) -> Result<i32, String> {
     match field(t, i) {
         GameValue::Number(n) => Ok(*n),
         other => Err(format!("{what}: [{i}] is {other:?}, not a number")),
     }
 }
 
-fn string<'t>(t: &'t Entries, i: i32, what: &str) -> Result<&'t [u8], String> {
+pub(crate) fn string<'t>(t: &'t Entries, i: i32, what: &str) -> Result<&'t [u8], String> {
     match field(t, i) {
         GameValue::String(s) => Ok(s),
         other => Err(format!("{what}: [{i}] is {other:?}, not a string")),
@@ -349,7 +353,7 @@ const MAX_GHOST_DATA: u32 = 16 << 20;
 /// A ghost recording: another version than 4 is not read further; version 4 must hold its header and `lapCount` x
 /// `checkpointCount` times (a `u32` product in the game: refused when it wraps, or when four times it does). The frame data
 /// may be shorter than `size`, as in two ROM files: the game reads what is there.
-pub(super) fn ghost(b: &[u8]) -> Result<(), String> {
+pub(crate) fn ghost(b: &[u8]) -> Result<(), String> {
     if u32_at(b, 0) != Some(4) {
         return Ok(());
     }
