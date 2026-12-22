@@ -1,7 +1,8 @@
 //! Block viewer: the track pieces of each environment as the editor groups them, with their display names in a
 //! chosen language, the piece's model (ground or raised variant, `_low`, rotation 0–3) drawn as the game places
 //! it, and toggleable overlays: the footprint cells, the collision mesh's edges by surface type and the trigger
-//! rectangles. The side panel lists the piece's roles, shape, files, shop entry and trigger values.
+//! rectangles. The side panel says in plain words what the block is; its files, ids and raw values are in a collapsed
+//! section.
 //!
 //! A whole-ROM view ([`crate::viewers::SOURCE_VIEWS`]), built when the ROM loads and dropped with it. The catalog
 //! (`tmds_core::pieces::Catalog`) and the texts are read once, the first time the view is shown; piece lists are
@@ -16,7 +17,6 @@ pub mod scene;
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::pieces::{Catalog, EnvCatalog, Environment, FolderEntry, Piece, Role};
@@ -27,8 +27,9 @@ use tmds_render::{self as tr, ViewMode, Wireframe};
 
 use crate::model_view::adapter::AdaptCache;
 use crate::model_view::camera::Orbit;
-use crate::model_view::{GpuView, Library, RepaintWaker, scene_for, target_size};
+use crate::model_view::{GpuView, Library, repaint_waker, scene_for, target_size};
 use crate::rom_source::RomSource;
+use crate::tracks::scene::readable;
 use crate::viewers::{SourceContext, SourceView, swatch};
 use scene::{NameSource, PieceRow, PieceView, Placement, Texts, Variant};
 
@@ -77,8 +78,8 @@ impl PresetChoice {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Race => "Race lighting",
-            Self::Neutral => "Neutral (file colours)",
+            Self::Race => "Lit as in a race",
+            Self::Neutral => "Neutral light",
         }
     }
 }
@@ -88,37 +89,13 @@ const FOOTPRINT: usize = 0;
 const COLLISION: usize = 1;
 const TRIGGERS: usize = 2;
 
-/// The view's GPU errors, kept apart so that one step cannot clear another's: an upload error stays until the next
-/// upload attempt (not cleared by the fallback upload or a successful render in the same frame), a render error
-/// until the next render, a target error until a target is made, and an error the renderer's scopes report later
-/// until the next upload.
+/// What went wrong besides the picture itself ([`GpuView::errors`]): the uploads until the next one, the frame until the
+/// next one.
 #[derive(Debug, Default)]
 struct GpuErrors {
-    target: Option<String>,
-    model_upload: Option<String>,
-    overlay_upload: Option<String>,
+    model: Option<String>,
+    lines: Option<String>,
     render: Option<String>,
-    scope: Option<String>,
-}
-
-impl GpuErrors {
-    /// A new model upload is attempted: the previous upload's errors no longer apply.
-    fn begin_upload(&mut self) {
-        self.model_upload = None;
-        self.scope = None;
-    }
-
-    fn messages(&self) -> impl Iterator<Item = &String> {
-        [
-            &self.target,
-            &self.model_upload,
-            &self.overlay_upload,
-            &self.render,
-            &self.scope,
-        ]
-        .into_iter()
-        .flatten()
-    }
 }
 
 struct BlocksView {
@@ -269,7 +246,7 @@ impl BlocksView {
             .filter(|(_, r)| {
                 needle.is_empty()
                     || r.title.to_lowercase().contains(&needle)
-                    || r.secondary.to_lowercase().contains(&needle)
+                    || r.internal.to_lowercase().contains(&needle)
             })
             .map(|(i, _)| i)
             .collect();
@@ -345,6 +322,9 @@ impl BlocksView {
         }
         self.upload_overlays = true;
         self.render_needed = true;
+        if let Some(gpu) = &mut self.gpu {
+            gpu.retry_target();
+        }
         self.update_heading();
     }
 
@@ -358,7 +338,7 @@ impl BlocksView {
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Language");
+            ui.label("Names in");
             egui::ComboBox::from_id_salt("blocks_language")
                 .selected_text(self.language.label())
                 .show_ui(ui, |ui| {
@@ -368,28 +348,31 @@ impl BlocksView {
                 })
                 .response
                 .on_hover_text(
-                    "Shop pieces show their shop text in this language; other pieces their chunk name \
-                     (the game shows them as icons only).",
+                    "The game only names the blocks in its shop. The others go by the names in its files.",
                 );
         });
         self.refresh_rows();
         if let Some(e) = &self.texts_error {
-            ui.colored_label(ui.visuals().warn_fg_color, format!("Texts: {e}"));
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("The names cannot be read: {e}"),
+            );
         }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.browse, Browse::Folders, "Editor folders");
-            ui.selectable_value(&mut self.browse, Browse::All, "All pieces");
+            ui.selectable_value(&mut self.browse, Browse::Folders, "Folders")
+                .on_hover_text("As in the game's track editor");
+            ui.selectable_value(&mut self.browse, Browse::All, "All blocks");
         });
         ui.separator();
         if self.browse == Browse::All {
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter by name or id")
+                    .hint_text("Search by name")
                     .desired_width(f32::INFINITY),
             );
             self.refilter();
             ui.weak(format!(
-                "{} of {} pieces",
+                "{} of {} blocks",
                 self.filtered.len(),
                 self.rows.len()
             ));
@@ -428,6 +411,11 @@ impl BlocksView {
                             ui.label("›");
                         }
                         let name = cat.folders.get(f).map_or("?", |fo| fo.name.as_str());
+                        let name = if k == 0 {
+                            "All folders".to_owned()
+                        } else {
+                            readable(name)
+                        };
                         if ui.link(name).clicked() {
                             go = Some(f);
                         }
@@ -441,7 +429,7 @@ impl BlocksView {
                     .id_salt("blocks_folder")
                     .auto_shrink([false, false])
                     .show_rows(ui, row_h, entries.len(), |ui, range| {
-                        for (slot, e) in entries.get(range).unwrap_or(&[]) {
+                        for (_, e) in entries.get(range).unwrap_or(&[]) {
                             match e {
                                 FolderEntry::Folder { folder: f, .. } => {
                                     let name =
@@ -449,7 +437,7 @@ impl BlocksView {
                                     if ui
                                         .add_sized(
                                             [ui.available_width(), row_h - 4.0],
-                                            egui::Button::new(folder_label(*slot, name)),
+                                            egui::Button::new(folder_label(name)),
                                         )
                                         .clicked()
                                     {
@@ -459,13 +447,7 @@ impl BlocksView {
                                 FolderEntry::Piece { id } => {
                                     if let Some(r) =
                                         self.row_of.get(id).and_then(|&i| self.rows.get(i))
-                                        && row_button(
-                                            ui,
-                                            r,
-                                            selected == Some(*id),
-                                            row_h,
-                                            Some(*slot),
-                                        )
+                                        && row_button(ui, r, selected == Some(*id), row_h)
                                     {
                                         clicked = Some(*id);
                                     }
@@ -484,7 +466,7 @@ impl BlocksView {
                     .show_rows(ui, row_h, self.filtered.len(), |ui, range| {
                         for &i in self.filtered.get(range).unwrap_or(&[]) {
                             if let Some(r) = self.rows.get(i)
-                                && row_button(ui, r, selected == Some(r.id), row_h, None)
+                                && row_button(ui, r, selected == Some(r.id), row_h)
                             {
                                 clicked = Some(r.id);
                             }
@@ -499,7 +481,7 @@ impl BlocksView {
 
     fn controls(&mut self, ui: &mut egui::Ui) {
         let Some(p) = self.placement else {
-            ui.weak("Pick a piece on the left.");
+            ui.weak("Pick a block on the left.");
             return;
         };
         let DataState::Ready(data) = &self.state else {
@@ -510,7 +492,6 @@ impl BlocksView {
         };
         let variants = scene::variants(p.env, piece);
         let mut next = p;
-        let mut preset_changed = false;
         ui.horizontal_wrapped(|ui| {
             if variants.len() > 1 {
                 egui::ComboBox::from_id_salt("blocks_variant")
@@ -521,39 +502,64 @@ impl BlocksView {
                             .map_or("?", |(_, l, _)| l.as_str()),
                     )
                     .show_ui(ui, |ui| {
-                        for (v, label, model) in &variants {
-                            ui.selectable_value(&mut next.variant, *v, label)
-                                .on_hover_text(model);
+                        for (v, label, _) in &variants {
+                            ui.selectable_value(&mut next.variant, *v, label);
                         }
                     })
                     .response
                     .on_hover_text(
-                        "Ground: the piece at grid y 0. Raised: at grid y ≥ 1 with a name2 \
-                         (track-pieces.md §2.6, §4.1).",
+                        "Some blocks look different when they are built above the ground.",
                     );
             }
-            let has_low = self.view.as_ref().is_some_and(|v| v.has_low);
-            ui.add_enabled_ui(has_low, |ui| {
-                ui.checkbox(&mut next.low, "_low")
-                    .on_hover_text("The low-detail model the game draws far away (when it exists)");
-            });
-            ui.label("Rotation");
+            ui.label("Turn");
             for r in 0..4u8 {
                 ui.selectable_value(&mut next.rotation, r, format!("{}°", u32::from(r) * 90));
             }
             ui.separator();
             let before = self.show;
-            ui.checkbox(&mut self.show[FOOTPRINT], "Footprint");
-            ui.checkbox(&mut self.show[COLLISION], "Collision");
-            ui.checkbox(&mut self.show[TRIGGERS], "Triggers");
-            let on_top = self.on_top;
-            ui.checkbox(&mut self.on_top, "Over the model")
-                .on_hover_text("Draw the overlays over the model instead of hidden behind it");
-            if before != self.show || on_top != self.on_top {
+            ui.checkbox(&mut self.show[FOOTPRINT], "Space it takes")
+                .on_hover_text("The boxes the block fills on the track editor's grid");
+            ui.checkbox(&mut self.show[COLLISION], "Collision shape")
+                .on_hover_text(
+                    "The invisible, simpler shape the car really drives on and bumps into",
+                );
+            if self
+                .view
+                .as_ref()
+                .is_some_and(|v| !v.trigger_boxes.is_empty())
+            {
+                ui.checkbox(&mut self.show[TRIGGERS], "Checkpoint or finish line")
+                    .on_hover_text("A line you can't see in the game: driving through it counts");
+            }
+            if before != self.show {
+                self.render_needed = true;
+            }
+            if ui.button("Reset view").clicked() {
+                self.orbit.reset(self.view.as_ref().and_then(|v| v.bounds));
                 self.render_needed = true;
             }
         });
-        ui.horizontal_wrapped(|ui| {
+        if next != p {
+            self.place(next, next.variant != p.variant);
+        }
+        ui.weak("Drag to turn, right-drag to move, wheel to zoom, double-click to reset.");
+    }
+
+    /// The settings most people don't need, collapsed.
+    fn more_options(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = self.placement else { return };
+        let mut next = p;
+        let mut preset_changed = false;
+        ui.collapsing("More options", |ui| {
+            let on_top = self.on_top;
+            ui.checkbox(&mut self.on_top, "Show lines through the block");
+            self.render_needed |= on_top != self.on_top;
+            let has_low = self.view.as_ref().is_some_and(|v| v.has_low);
+            ui.add_enabled_ui(has_low, |ui| {
+                ui.checkbox(&mut next.low, "Simple model")
+                    .on_hover_text("The model with fewer details that the game shows from far away")
+                    .on_disabled_hover_text("There is no simpler model for this one.");
+            });
             let preset = self.preset;
             egui::ComboBox::from_id_salt("blocks_preset")
                 .selected_text(self.preset.label())
@@ -565,37 +571,37 @@ impl BlocksView {
             let (view, wire) = (self.view_mode, self.wireframe);
             egui::ComboBox::from_id_salt("blocks_view_mode")
                 .selected_text(match self.view_mode {
-                    ViewMode::Shaded => "Shaded",
-                    ViewMode::Normals => "Normals",
+                    ViewMode::Shaded => "Normal picture",
+                    ViewMode::Normals => "Surface directions",
                     ViewMode::VertexColors => "Vertex colours",
                     ViewMode::Uvs => "Texture coordinates",
                     ViewMode::Texture => "Texture only",
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.view_mode, ViewMode::Shaded, "Shaded");
+                    ui.selectable_value(&mut self.view_mode, ViewMode::Shaded, "Normal picture");
                     ui.selectable_value(&mut self.view_mode, ViewMode::Texture, "Texture only");
-                    ui.selectable_value(&mut self.view_mode, ViewMode::Normals, "Normals");
+                    ui.selectable_value(
+                        &mut self.view_mode,
+                        ViewMode::Normals,
+                        "Surface directions",
+                    );
                 });
             egui::ComboBox::from_id_salt("blocks_wire")
                 .selected_text(match self.wireframe {
-                    Wireframe::Off => "No wireframe",
-                    Wireframe::Overlay => "Wireframe over model",
-                    Wireframe::Only => "Wireframe only",
+                    Wireframe::Off => "No outlines",
+                    Wireframe::Overlay => "Outline every polygon",
+                    Wireframe::Only => "Only outlines",
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.wireframe, Wireframe::Off, "No wireframe");
+                    ui.selectable_value(&mut self.wireframe, Wireframe::Off, "No outlines");
                     ui.selectable_value(
                         &mut self.wireframe,
                         Wireframe::Overlay,
-                        "Wireframe over model",
+                        "Outline every polygon",
                     );
-                    ui.selectable_value(&mut self.wireframe, Wireframe::Only, "Wireframe only");
+                    ui.selectable_value(&mut self.wireframe, Wireframe::Only, "Only outlines");
                 });
             if view != self.view_mode || wire != self.wireframe {
-                self.render_needed = true;
-            }
-            if ui.button("Reset view").clicked() {
-                self.orbit.reset(self.view.as_ref().and_then(|v| v.bounds));
                 self.render_needed = true;
             }
             preset_changed = preset != self.preset;
@@ -608,7 +614,6 @@ impl BlocksView {
             let refit = (next.variant, next.low) != (p.variant, p.low);
             self.place(next, refit);
         }
-        ui.weak("Drag: rotate · right-drag: pan · wheel: zoom · double-click: reset");
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
@@ -619,14 +624,14 @@ impl BlocksView {
         let Some(gpu) = &mut self.gpu else {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                "No wgpu render state: pieces cannot be drawn.",
+                "No graphics device: the block cannot be drawn.",
             );
             return;
         };
         if let Some(lost) = gpu.shared.health.device_lost() {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                format!("The GPU device was lost ({lost}); reload the app to draw again."),
+                format!("The graphics device was lost ({lost}). Restart the app to draw again."),
             );
             return;
         }
@@ -635,15 +640,7 @@ impl BlocksView {
         let ppp = ui.ctx().pixels_per_point();
         let max_side = MAX_VIEW_SIDE.min(gpu.shared.rs.device.limits().max_texture_dimension_2d);
         let px = target_size(rect.size(), ppp, max_side);
-        match gpu.ensure_target(px) {
-            Ok(true) => self.render_needed = true,
-            Ok(false) => {}
-            Err(e) => {
-                self.errors.target = Some(e);
-                return;
-            }
-        }
-        self.errors.target = None;
+        self.render_needed |= gpu.prepare(px, ui.ctx());
         let bounds = self.view.as_ref().and_then(|v| v.bounds);
         if response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta();
@@ -678,41 +675,56 @@ impl BlocksView {
                 Some(Ok(a)) => &a.model,
                 _ => &empty,
             };
-            self.errors.begin_upload();
+            self.errors.model = None;
             match renderer.upload(model) {
                 Ok(m) => gpu.model = Some(m),
-                Err(e) => {
-                    // Kept until the next upload: the fallback below and the render after it don't clear it.
-                    self.errors.model_upload = Some(format!("model upload: {e}"));
-                    // Still draw the overlays.
-                    gpu.model = renderer.upload(&empty).ok();
-                }
+                Err(e) => self.errors.model = Some(e.to_string()),
             }
             self.upload_model = false;
             self.render_needed = true;
         }
         if self.upload_overlays {
             self.overlays = [None, None, None];
-            self.errors.overlay_upload = None;
+            self.errors.lines = None;
             if let Some(v) = &self.view {
                 let sources = [
                     Some(&v.footprint),
                     v.collision.as_ref().ok(),
                     Some(&v.triggers),
                 ];
-                for (slot, o) in sources.into_iter().enumerate() {
-                    if let Some(o) = o {
-                        match renderer.upload_overlay(o) {
-                            Ok(g) => self.overlays[slot] = Some(g),
-                            Err(e) => {
-                                self.errors.overlay_upload = Some(format!("overlay upload: {e}"));
-                            }
-                        }
+                for (g, o) in self.overlays.iter_mut().zip(sources) {
+                    match o.map(|o| renderer.upload_overlay(o)) {
+                        Some(Ok(uploaded)) => *g = Some(uploaded),
+                        Some(Err(e)) => self.errors.lines = Some(e.to_string()),
+                        None => {}
                     }
                 }
             }
             self.upload_overlays = false;
             self.render_needed = true;
+        }
+        // What turned out not to fit, just now or (on the web) since the last frame, is left out; the rest stays.
+        let mut failed = false;
+        if let Some(e) = gpu.model.as_ref().and_then(|m| m.work().error()) {
+            self.errors.model = Some(e);
+            gpu.model = None;
+            failed = true;
+        }
+        for g in &mut self.overlays {
+            if let Some(e) = g.as_ref().and_then(|g| g.work().error()) {
+                self.errors.lines = Some(e);
+                *g = None;
+                failed = true;
+            }
+        }
+        if failed {
+            self.render_needed = true;
+            // The legend lists the lines that are drawn.
+            ui.ctx().request_repaint();
+        }
+        if gpu.model.is_none() {
+            // The lines are drawn without a model, too. Nothing in this one can fail.
+            gpu.model = renderer.upload(&tr::RenderModel::default()).ok();
         }
         if self.render_needed {
             if let (Some(model), Some(target)) = (&gpu.model, &gpu.target) {
@@ -740,123 +752,241 @@ impl BlocksView {
                         }
                     }
                 }
-                self.errors.render = renderer
-                    .render_with_overlays(target, model, &s, &draws)
-                    .err()
-                    .map(|e| format!("render: {e}"));
+                let drawn = renderer.render_with_overlays(target, model, &s, &draws);
+                self.errors.render = drawn.err().map(|e| e.to_string());
             }
             self.render_needed = false;
         }
-        let waker = std::task::Waker::from(Arc::new(RepaintWaker(ui.ctx().clone())));
-        if let Some(e) = renderer.take_error_waking(&waker) {
-            self.errors.scope = Some(format!("GPU error: {e}"));
-        }
+        renderer.poll_errors(&repaint_waker(ui.ctx()));
         drop(renderer);
-        ui.painter()
-            .rect_filled(rect, 0.0, egui::Color32::from_rgb(16, 16, 20));
-        if let Some(id) = gpu.texture {
-            ui.painter().image(
-                id,
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
+        let say = |what: &str, e: &Option<String>| e.as_ref().map(|e| format!("{what}: {e}"));
+        gpu.paint(
+            ui,
+            rect,
+            &[
+                &say("The block's model cannot be shown", &self.errors.model),
+                &say("Some lines cannot be shown", &self.errors.lines),
+                &say("The block cannot be drawn", &self.errors.render),
+            ],
+        );
     }
 
     fn info_panel(&mut self, ui: &mut egui::Ui) {
-        let (DataState::Ready(data), Some(p)) = (&self.state, self.placement) else {
-            ui.weak("No piece selected.");
+        if self.placement.is_none() {
+            ui.weak("No block chosen.");
             return;
-        };
-        let cat = data.catalog.env(p.env);
-        let Some(piece) = cat.pieces.get(&p.id) else {
-            return;
-        };
-        // D3: the heading of the selected piece's own environment, not of the list's current one.
-        let row = self.heading.as_ref();
+        }
         egui::ScrollArea::vertical()
             .id_salt("blocks_info")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if let Some(r) = row {
-                    ui.heading(&r.title);
-                    ui.weak(match r.source {
-                        NameSource::ShopText => "shop text",
-                        NameSource::ChunkName => "chunk name (the game shows no name)",
-                        NameSource::ModelName => "model name (the game shows no name)",
-                    });
-                }
-                if let Some(note) = collision_note(p.env, p.id) {
-                    ui.colored_label(ui.visuals().warn_fg_color, note);
-                }
-                egui::Grid::new("blocks_info_grid")
-                    .num_columns(2)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for (k, v) in info_rows(&data.catalog, cat, piece, self.view.as_ref()) {
-                            ui.label(k);
-                            ui.add(egui::Label::new(v).selectable(true));
-                            ui.end_row();
-                        }
-                    });
-                if let Some(v) = &self.view {
-                    if let Some(c) = &v.collision_info {
-                        ui.separator();
-                        ui.strong("Collision surfaces (edge colours)");
-                        for &(s, n) in &c.surfaces {
-                            let [r, g, b, _] = tr::surface_color(s);
-                            let name = tmds_core::hzc::SurfaceType::from_value(s).map_or_else(
-                                || format!("{s} (none)"),
-                                |t| format!("{s} {}", t.name()),
-                            );
-                            ui.horizontal(|ui| {
-                                swatch(ui, [r, g, b]);
-                                ui.label(format!("{name}: {n} triangles"));
-                            });
-                        }
-                    }
-                    ui.separator();
-                    ui.strong("Overlay colours");
-                    for (c, text) in [
-                        (scene::ORIGIN_COLOR, "the piece's own cell"),
-                        (scene::OCCUPIED_COLOR, "occupied cell (grid byte 1, 3 or 6)"),
-                        (
-                            scene::HOLE_COLOR,
-                            "empty cell of the footprint (unk_0b = 1)",
-                        ),
-                        (scene::CHECKPOINT_COLOR, "checkpoint trigger"),
-                        (scene::FINISH_COLOR, "finish / multilap trigger"),
-                    ] {
-                        ui.horizontal(|ui| {
-                            swatch(ui, [c[0], c[1], c[2]]);
-                            ui.label(text);
-                        });
-                    }
-                    if let Ok(a) = &v.adapted {
-                        for e in &a.errors {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
-                        }
-                        if !a.unresolved.is_empty() {
-                            ui.colored_label(
-                                ui.visuals().warn_fg_color,
-                                format!(
-                                    "{} textures not found in the load context",
-                                    a.unresolved.len()
-                                ),
-                            );
-                        }
-                    }
-                }
+                self.about(ui);
+                ui.add_space(8.0);
+                self.more_options(ui);
+                ui.collapsing("Technical details", |ui| self.technical(ui));
             });
     }
+
+    /// The chosen block and its environment's catalog.
+    fn chosen(&self) -> Option<(&Data, &EnvCatalog, &Piece)> {
+        let (DataState::Ready(data), Some(p)) = (&self.state, self.placement) else {
+            return None;
+        };
+        let cat = data.catalog.env(p.env);
+        Some((data, cat, cat.pieces.get(&p.id)?))
+    }
+
+    /// The block in plain words.
+    fn about(&self, ui: &mut egui::Ui) {
+        let Some((_, cat, piece)) = self.chosen() else {
+            return;
+        };
+        // D3: the heading of the selected piece's own environment, not of the list's current one.
+        if let Some(r) = &self.heading {
+            ui.heading(&r.title);
+            if let Some(note) = name_note(r.source, cat.shop_entry(piece.id).is_some()) {
+                ui.weak(note);
+            }
+        }
+        if let Some(note) = collision_note(cat.env, piece.id) {
+            ui.colored_label(ui.visuals().warn_fg_color, note);
+        }
+        if self.view.as_ref().is_some_and(has_problems) {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Parts of this block could not be shown. Technical details say why.",
+            );
+        }
+        ui.add_space(4.0);
+        egui::Grid::new("blocks_about")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                for (k, v) in about_rows(cat, piece, self.view.as_ref()) {
+                    ui.label(k);
+                    ui.add(egui::Label::new(v).wrap());
+                    ui.end_row();
+                }
+            });
+        let Some(v) = &self.view else { return };
+        // Without a GPU, or before the upload in this frame, what is about to be drawn.
+        let drawn = [FOOTPRINT, COLLISION, TRIGGERS].map(|slot| {
+            let there = self.gpu.is_none() || self.upload_overlays || self.overlays[slot].is_some();
+            self.show[slot] && there
+        });
+        let legend = legend(v, drawn);
+        if !legend.is_empty() {
+            ui.add_space(6.0);
+            ui.strong("What the lines show");
+        }
+        for ([r, g, b, _], text) in legend {
+            ui.horizontal(|ui| {
+                swatch(ui, [r, g, b]);
+                ui.label(text);
+            });
+        }
+    }
+
+    /// The collapsed section for people who know the files.
+    fn technical(&self, ui: &mut egui::Ui) {
+        let Some((data, cat, piece)) = self.chosen() else {
+            return;
+        };
+        egui::Grid::new("blocks_info_grid")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                for (k, v) in info_rows(&data.catalog, cat, piece, self.view.as_ref()) {
+                    ui.label(k);
+                    ui.add(egui::Label::new(v).selectable(true).wrap());
+                    ui.end_row();
+                }
+            });
+        let Some(v) = &self.view else { return };
+        if let Some(c) = &v.collision_info {
+            ui.strong("Collision surfaces");
+            for &(s, n) in &c.surfaces {
+                let name = tmds_core::hzc::SurfaceType::from_value(s)
+                    .map_or_else(|| format!("{s} (none)"), |t| format!("{s} {}", t.name()));
+                ui.label(format!("{name}: {n} triangles"));
+            }
+        }
+        // A file that cannot be read is listed above.
+        if let (Ok(_), Err(e)) = (&v.set, &v.adapted) {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("The model cannot be converted: {e}"),
+            );
+        }
+        if let Ok(a) = &v.adapted {
+            for e in &a.errors {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            if !a.unresolved.is_empty() {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!(
+                        "{} textures not found in the load context",
+                        a.unresolved.len()
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// What to say about a name that is not the game's text. `sold`: it is in the shop, so the game has one.
+fn name_note(source: NameSource, sold: bool) -> Option<&'static str> {
+    match (source, sold) {
+        (NameSource::ShopText, _) => None,
+        (_, true) => {
+            Some("The game's name for this block could not be read. This one comes from its files.")
+        }
+        (_, false) => Some("The game has no name for this block. This one comes from its files."),
+    }
+}
+
+/// The colours and meanings of the lines that are drawn (`drawn`: by overlay slot).
+fn legend(v: &PieceView, drawn: [bool; 3]) -> Vec<([u8; 4], String)> {
+    let mut out: Vec<([u8; 4], String)> = Vec::new();
+    let mut add = |color, text: &str| out.push((color, text.to_owned()));
+    if drawn[FOOTPRINT] {
+        let f = v.footprint_info;
+        if f.origin {
+            add(scene::ORIGIN_COLOR, "the box you place it by");
+        }
+        if f.occupied > usize::from(f.origin) {
+            let text = if f.origin {
+                "other boxes it fills"
+            } else {
+                "boxes it fills"
+            };
+            add(scene::OCCUPIED_COLOR, text);
+        }
+        if f.holes > 0 {
+            add(scene::HOLE_COLOR, "boxes it leaves free");
+        }
+    }
+    if drawn[TRIGGERS] {
+        let has = |checkpoint| {
+            let mut boxes = v.trigger_boxes.iter();
+            boxes.any(|b| (b.role == Role::Checkpoint) == checkpoint)
+        };
+        if has(true) {
+            add(scene::CHECKPOINT_COLOR, "checkpoint line");
+        }
+        if has(false) {
+            add(scene::FINISH_COLOR, "finish line");
+        }
+    }
+    if drawn[COLLISION]
+        && let Some(c) = &v.collision_info
+    {
+        for &(s, _) in &c.surfaces {
+            let name = tmds_core::hzc::SurfaceType::from_value(s).map_or("other", |t| t.name());
+            let name = readable(name).to_lowercase();
+            add(tr::surface_color(s), &format!("collision shape: {name}"));
+        }
+    }
+    out
+}
+
+/// Whether something of the block is missing from the picture.
+fn has_problems(v: &PieceView) -> bool {
+    v.set.is_err()
+        || v.collision.is_err()
+        || v.adapted
+            .as_ref()
+            .map_or(true, |a| !a.errors.is_empty() || !a.unresolved.is_empty())
+}
+
+/// What most people want to know about a block.
+fn about_rows(
+    cat: &EnvCatalog,
+    piece: &Piece,
+    view: Option<&PieceView>,
+) -> Vec<(&'static str, String)> {
+    let mut rows = vec![("Environment", cat.env.name().to_owned())];
+    if let Some(use_) = scene::use_label(&cat.roles_of(piece.id)) {
+        rows.push(("Used as", use_.to_owned()));
+    }
+    if let Some(v) = view {
+        let [x, y, z] = v.footprint_info.size;
+        let boxes = |n: u8| if n == 1 { "box" } else { "boxes" };
+        rows.push((
+            "Size",
+            format!("{x} × {z} {}, {y} {} high", boxes(x.max(z)), boxes(y)),
+        ));
+    }
+    rows.push(("How to get it", scene::price_label(cat, piece)));
+    rows
 }
 
 /// A sub-folder's button. The game shows folders as icons only, never their names (`editorUiShowFolder` sets sprite
 /// cells, `src/overlay2/ov002_editor_ui.cpp:1287-1335`; track-pieces.md §1.7), so the name is the chunk's global and
 /// the arrow is ours.
-fn folder_label(slot: u8, name: &str) -> String {
-    format!("{slot}: {name} ›")
+fn folder_label(name: &str) -> String {
+    format!("{} ›", readable(name))
 }
 
 /// A note on the two blocks whose collision mesh does not match their model in the game's own files
@@ -881,28 +1011,19 @@ fn parse_selection(name: &str) -> Option<(Environment, u8)> {
     Some((env, id.ok()?))
 }
 
-/// One list row: title, then id and internal name. Returns whether it was clicked.
-fn row_button(ui: &mut egui::Ui, r: &PieceRow, selected: bool, h: f32, slot: Option<u8>) -> bool {
-    let title = match slot {
-        Some(s) => format!("{s}: {}", r.title),
-        None => r.title.clone(),
-    };
+/// One list row: the name, and what it is used as or costs. Returns whether it was clicked.
+fn row_button(ui: &mut egui::Ui, r: &PieceRow, selected: bool, h: f32) -> bool {
     let mut job = egui::text::LayoutJob::default();
     let body = egui::TextStyle::Body.resolve(ui.style());
     let small = egui::TextStyle::Small.resolve(ui.style());
     let strong = ui.visuals().strong_text_color();
     let weak = ui.visuals().weak_text_color();
     job.append(
-        &title,
+        &r.title,
         0.0,
         egui::TextFormat {
             font_id: body,
-            color: if r.source == NameSource::ShopText {
-                strong
-            } else {
-                ui.visuals().text_color()
-            },
-            italics: r.source != NameSource::ShopText,
+            color: strong,
             ..Default::default()
         },
     );
@@ -915,10 +1036,11 @@ fn row_button(ui: &mut egui::Ui, r: &PieceRow, selected: bool, h: f32, slot: Opt
             ..Default::default()
         },
     );
-    ui.add_sized(
-        [ui.available_width(), h - 4.0],
-        egui::Button::selectable(selected, job),
-    )
+    // Justified, so the whole width is clickable, with the text at the left.
+    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+        ui.add(egui::Button::selectable(selected, job).min_size(egui::vec2(0.0, h - 4.0)))
+    })
+    .inner
     .clicked()
 }
 
@@ -926,7 +1048,7 @@ fn fx(v: i32) -> String {
     tmds_core::lua::fx32_decimal(v)
 }
 
-/// The info panel's rows.
+/// The rows of the technical details.
 fn info_rows(
     catalog: &Catalog,
     cat: &EnvCatalog,
@@ -1163,7 +1285,7 @@ impl SourceView for BlocksView {
             ui.centered_and_justified(|ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Reading the block catalog…");
+                    ui.label("Reading the blocks…");
                 });
             });
             ui.ctx().request_repaint();
@@ -1185,14 +1307,14 @@ impl SourceView for BlocksView {
             .default_size(340.0)
             .show(ui, |ui| self.info_panel(ui));
         egui::Panel::top("blocks_controls").show(ui, |ui| self.controls(ui));
-        for e in self.view_error.iter().chain(self.errors.messages()) {
+        if let Some(e) = &self.view_error {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
         if self.placement.is_some() {
             self.viewport(ui);
         } else {
             ui.centered_and_justified(|ui| {
-                ui.label("Pick a piece on the left.");
+                ui.label("Pick a block on the left.");
             });
         }
     }
@@ -1225,33 +1347,13 @@ mod tests {
         }
     }
 
-    /// D2: a failed model upload stays reported through the fallback upload and a successful render in the same
-    /// frame (it used to be cleared by the render), and is cleared only by the next upload attempt.
     #[test]
-    fn upload_errors_survive_the_fallback_render() {
-        let mut e = GpuErrors::default();
-        // Frame 1: the model upload fails, the empty fallback uploads, the overlays fail, the render succeeds.
-        e.begin_upload();
-        e.model_upload = Some("model upload: too large".into());
-        e.overlay_upload = Some("overlay upload: bad line".into());
-        e.render = None;
-        let shown: Vec<&String> = e.messages().collect();
-        assert_eq!(shown.len(), 2, "{shown:?}");
-        // Later frames re-render (camera moves) without touching the upload errors.
-        e.render = None;
-        assert!(e.messages().any(|m| m.starts_with("model upload")));
-        // A render error is replaced by the next render's result.
-        e.render = Some("render: x".into());
-        e.render = None;
-        assert!(!e.messages().any(|m| m.starts_with("render")));
-        // The next upload attempt clears the model upload error (and late scope errors).
-        e.scope = Some("GPU error: y".into());
-        e.begin_upload();
-        assert_eq!(e.model_upload, None);
-        assert_eq!(e.scope, None);
-        assert!(
-            e.overlay_upload.is_some(),
-            "cleared by the next overlay upload only"
-        );
+    fn a_missing_name_is_explained() {
+        use NameSource::{ChunkName, ModelName, ShopText};
+        let note = |s, sold| name_note(s, sold).unwrap_or_default();
+        assert_eq!(name_note(ShopText, true), None);
+        assert!(note(ChunkName, false).contains("has no name"));
+        assert!(note(ModelName, false).contains("has no name"));
+        assert!(note(ChunkName, true).contains("could not be read"));
     }
 }

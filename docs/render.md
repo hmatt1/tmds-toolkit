@@ -44,7 +44,10 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   test) keep the triangle (36 MiB) and wireframe (72 MiB) buffers inside WebGPU's default 256 MiB. The GPU calls of
   `upload`, `create_target` and `render` run inside out-of-memory and validation error scopes; `take_error()` returns
   the first error they caught (without blocking: on the web a scope resolves a frame or so later); it is kept until read,
-  however many calls follow. Buffers are filled with `queue.write_buffer`, not mapped at creation, so one that cannot be
+  however many calls follow. Each model, overlay and target
+  also holds what became of its own calls (`work()`: `error()`, `pending()`; a target's last frame: `frame()`), so views
+  that share a renderer see only their own errors, however late, and a dropped one's are gone with it. `poll_errors(&waker)`
+  looks for news. Buffers are filled with `queue.write_buffer`, not mapped at creation, so one that cannot be
   allocated is such an error and not a panic. `GpuHealth::install(&device)`
   replaces wgpu's uncaptured-error handler (which panics on native) and sets a device-lost callback, so the app can
   show both instead of crashing.

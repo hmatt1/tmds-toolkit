@@ -34,8 +34,9 @@ pub mod scene;
 pub mod track;
 
 pub use gpu::{
-    COLOR_FORMAT, DEPTH_EQUAL_TOLERANCE, DrawInstance, GpuModel, MAX_TARGET_SIDE, ModelStats,
-    OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba, validate_instances, validate_model,
+    COLOR_FORMAT, DEPTH_EQUAL_TOLERANCE, DrawInstance, GpuModel, GpuWork, MAX_TARGET_SIDE,
+    ModelStats, OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba, validate_instances,
+    validate_model,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use headless::render_to_rgba_blocking;

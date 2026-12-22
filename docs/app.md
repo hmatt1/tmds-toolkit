@@ -223,7 +223,13 @@ One **Model** tab (spec `docs/formats/nsbmd.md`, `docs/formats/nds-3d.md`; rende
   device (`tmds_render::GpuHealth`): an error no scope caught shows in the status bar (hover for the last few)
   instead of panicking, and a lost device is reported there and in the model tab, which stops drawing; the Tracks view
   also stops loading. Errors from
-  the renderer's own scopes (upload, render) show in the model tab.
+  the renderer's own scopes are held by the model, lines or target they belong to ([render.md](render.md)), and each view
+  asks its own: a model or a set of lines that did not fit is left out wherever it is used by then (also if the next track
+  has taken the model over), and what an old target's frame ran into goes with the target. A target that cannot be
+  allocated is dropped and its texture taken back from egui before egui paints (on the web as soon as the error arrives),
+  since one invalid texture makes egui's whole pass, and so the window, fail. The same size is not tried again until
+  something else is shown, and the message stays until another target is known to be good. All these messages are painted
+  over the picture and never take room beside it: that would change the picture's size, and so ask for another target.
 - **Not shown.** Cars are drawn alone (the game adds wheels and hubs from the car's parameters, not from the model
   file); animations (`.nsbca`/`.nsbta`/`.nsbma`). `CALLDL` draws (none in the ROM) are converted like shapes.
 
@@ -277,7 +283,8 @@ trigger positions are in a collapsed **Technical details** section.
   Ground, sky and surroundings come first, as in the game. Then the pieces the game would show in full detail from here (its
   order value 25: within about two cells of the piece's centre, more for large ones, and less than three cells up or down), then the others from
   near to far by the game's distance (whole cells, at most 15); ties in the order the game creates the pieces, which is
-  the file's, and pillar parts with their piece. The distance is measured from the car's place at the start line for that
+  the file's, and pillar parts with their piece. Free cameras are often farther away than 15 cells from most of a track, so
+  for them ties among the far pieces go by the distance itself. The distance is measured from the car's place at the start line for that
   camera, else from the camera, as in the game's editor. The game itself shows far pieces as low models and gives only those
   a distance; its fixed values for the rest (30, 34, 50) and the disorder that builds up while driving are left out, since
   this view shows every piece in full. The order is worked out again only when the camera has moved, in buffers that are
@@ -303,26 +310,30 @@ The pieces of the three environments (spec `docs/formats/track-pieces.md`; strin
 collision `docs/formats/hzc.md`; overlays `docs/render.md`). Code: `blocks/mod.rs` (UI), `blocks/scene.rs` (the
 view model, no GPU), `blocks/rom_tests.rs`.
 
-- **Browsing (left).** Environment buttons, a language (default: the game's choice without `sku.bin` on an English
-  console, `us`), and either **Editor folders** (the editor's `TopFolder` tree: a breadcrumb back to the top and
-  the folder's slots, sub-folders and pieces; the game shows folders as icons only, so the names are the chunk's) or **All pieces** (catalog walk order, `PillarList` parts included,
-  with a filter on name and id). Each row shows the display name (the shop text in the chosen language for shop
-  pieces, in bold; else the chunk's `TP_` name without the prefix, in italics, since the game shows no name; else
-  the model name) and, below, the id and internal name. Lists are drawn virtualized (`show_rows`); rows are built
-  when the environment or language changes and filtered when the filter changes, never per frame.
+The main panels use plain words; ids, names from the files and raw values are in a collapsed **Technical details** section,
+and the settings few people need under **More options**.
+
+- **Browsing (left).** Environment buttons, a language for the names (default: the game's choice without `sku.bin` on an
+  English console, `us`), and either **Folders** (the editor's `TopFolder` tree with a breadcrumb; the game shows folders as
+  icons only, so the names are the chunk's) or **All blocks** (catalog walk order, `PillarList` parts included, with a
+  search by name, which also finds ids and names from the files). Each row shows the name (the shop text in the chosen
+  language; else the chunk's `TP_` name, else the model name, with its words apart: the game has no name for those) and,
+  below, what the block is used as and its price. Lists are drawn virtualized (`show_rows`); rows are built when the
+  environment or language changes and filtered when the search changes, never per frame.
 - **Model (centre).** The piece's model drawn by tmds-render through the model viewer's adapter, with its load
   context (the environment's `Tracks/<Env>/textureBatch`, which the ROM test asserts for every piece). Controls:
-  ground or raised variant (balloon/zeppelin: three), `_low` (when it exists), rotation 0°/90°/180°/270° applied as
-  the game places pieces (`MTX_RotY43` for the quarter turn plus the shape's model offset, read from the ROM), race
-  or neutral lighting, view mode, wireframe, reset view. Same orbit controls as the model viewer.
-- **Overlays**, each toggleable, drawn by tmds-render's overlay pass over the model (or hidden behind it with "Over
-  the model" off):
-  - **Footprint**: one box per cell of the rotated shape (32 × 8 × 32 units), the piece's own cell in white, the
+  ground or raised variant (balloon/zeppelin: three), rotation 0°/90°/180°/270° applied as
+  the game places pieces (`MTX_RotY43` for the quarter turn plus the shape's model offset, read from the ROM), which
+  lines are shown, reset view; under **More options**: the `_low` model (when it exists), race or neutral lighting, view
+  mode, wireframe, lines over the model or hidden behind it. Same orbit controls as the model viewer.
+- **Overlays**, each toggleable, drawn by tmds-render's overlay pass over the model (or hidden behind it, under
+  **More options**):
+  - **Space it takes** (footprint): one box per cell of the rotated shape (32 × 8 × 32 units), the piece's own cell in white, the
     other occupied cells (grid bytes 1, 3 and 6 alike) in cyan, empty cells of shapes with holes (`unk_0b` = 1)
     inset in orange-red.
-  - **Collision**: the `.hzc`'s distinct edges (`collision_file` of the shown model, `_low` or not), coloured by the
+  - **Collision shape**: the `.hzc`'s distinct edges (`collision_file` of the shown model, `_low` or not), coloured by the
     triangle's surface type (legend in the side panel).
-  - **Triggers**: the checkpoint (yellow) and finish/multilap (pink) rectangles of the race (±0.55 along the trigger
+  - **Checkpoint or finish line** (triggers, on the blocks that have one): the checkpoint (yellow) and finish/multilap (pink) rectangles of the race (±0.55 along the trigger
     matrix's rows 0 and 1) with a short line along its normal.
 
   Footprint and triggers are in piece space (P = origin; the game's small ground y offset is left out) and drawn
@@ -330,7 +341,7 @@ view model, no GPU), `blocks/rom_tests.rs`.
   test checks that the model transform of each rotation maps the rotation-0 footprint onto the rotated footprint
   (every piece, variant and rotation) and that no ground piece's collision reaches more than 2 units past its
   footprint in x or z.
-- **Info (right).** Display name and where it comes from; id, chunk name, roles (start, finish, multilap,
+- **Info (right).** Name, environment, use, size, how to get it, and what the lines show. **Technical details**: id, chunk name, roles (start, finish, multilap,
   checkpoint), cost; shape id, `TPV_` names, size, holes; the footprint at this rotation; the model offset; the
   model file, load context, `_low` and collision files with counts; shop price, unlock bit
   (`ShopLocks.blockLocks[env][i]`) and text key, or "not sold (always available)"; trigger offsets and scales (fx32,
@@ -339,12 +350,12 @@ view model, no GPU), `blocks/rom_tests.rs`.
   model in the game itself ([formats/hzc.md](formats/hzc.md) §7).
 - **Cost.** The catalog (`tmds_core::pieces::Catalog::from_rom`: overlay 2 through the ARM interpreter, the layout,
   `PieceData` and `BlockShop` chunks) and `tokens.dat` are read once per ROM, the first time the view is shown (a
-  "Reading the block catalog…" frame first; 4 ms natively in release, measured by the ROM test); each language's
+  "Reading the blocks…" frame first; 4 ms natively in release, measured by the ROM test); each language's
   texts when first chosen. Selecting a piece converts its model and builds its overlays once; changing rotation
   converts again from the piece's decode cache and rebuilds the overlays, but does not upload the model again;
   changing the variant or `_low` starts a new cache; the previous piece's model and overlay buffers are freed before
-  the next upload, on the shared renderer; frames are drawn only when something changed. Errors (a missing file,
-  bad data, a GPU error) show above the view; nothing panics.
+  the next upload, on the shared renderer; frames are drawn only when something changed. Errors in the files
+  show above the picture, GPU errors over it; nothing panics.
 - **Not shown.** Pillars under raised pieces, the editor's arrow and arch markers, the ground y offset.
 
 ## Measured (M0, Windows 11, RTX 5070 Ti)
@@ -372,7 +383,7 @@ converts once per selection or preset change.
 M4 (Tracks view), native release, from the ROM test (no GPU upload in these times): library, texts and all 123 track
 headers 12 ms, once; opening a track (placing it and converting every model it uses) 7 ms on average, 20 ms at most.
 The largest tracks draw 200 instances (`pla/medium/2`), 597 meshes (`pla/easy/0`) and 27 150 triangles
-(`sta/medium/4`). wasm 5,461,208 B raw, 2,233,530 B gzip. Frame times in a browser were not measured.
+(`sta/medium/4`). wasm 5,481,884 B raw, 2,244,514 B gzip. Frame times in a browser were not measured.
 
 These maxima are asserted by the ROM test.
 

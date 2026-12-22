@@ -20,7 +20,6 @@ mod view_tests;
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::pieces::Environment;
@@ -35,7 +34,7 @@ use web_time::{Duration, Instant};
 use crate::blocks::scene::{self as blocks, Texts};
 use crate::data_source::DataSource;
 use crate::model_view::camera::Orbit;
-use crate::model_view::{GpuView, Library, RepaintWaker, target_size};
+use crate::model_view::{GpuView, Library, repaint_waker, target_size};
 use crate::rom_source::RomSource;
 use crate::viewers::{SourceContext, SourceView, swatch};
 use camera::{Fly, Mode};
@@ -159,6 +158,29 @@ impl Stage {
         self.measure();
     }
 
+    /// Leaves out the models whose upload turned out to have failed (on the web that is known later, when another track may
+    /// already use the model). Whether there were any.
+    fn drop_failed(&mut self) -> bool {
+        let mut any = false;
+        for (spec, slot) in self.plan.specs.iter().zip(&mut self.models) {
+            let Some(m) = slot else { continue };
+            let Some(e) = m.gpu.as_ref().and_then(|g| g.work().error()) else {
+                continue;
+            };
+            let mut problems = m.problems.clone();
+            problems.push(format!("{}: {e}", spec.path));
+            *slot = Some(Rc::new(Loaded {
+                failed: true,
+                gpu: None,
+                bounds: m.bounds,
+                problems,
+                stats: m.stats,
+            }));
+            any = true;
+        }
+        any
+    }
+
     /// How many different models could not be loaded.
     fn failed(&self) -> usize {
         self.models.iter().flatten().filter(|m| m.failed).count()
@@ -205,11 +227,17 @@ impl Stage {
         }
     }
 
-    /// Puts the draws in the game's order for a car (or a camera) at `from`. Nothing to do when that has not moved.
-    fn set_order(&mut self, from: [f32; 3]) {
+    /// Puts the draws in the game's order for a car (or a camera) at `from`; `game`: as the game's camera sees them.
+    /// Nothing to do when neither has changed.
+    fn set_order(&mut self, from: [f32; 3], game: bool) {
         let draws = &self.plan.draws;
-        self.order
-            .update(draws.len(), |i| draws[i].order, &self.plan.pieces, from);
+        self.order.update(
+            draws.len(),
+            |i| draws[i].order,
+            &self.plan.pieces,
+            from,
+            game,
+        );
     }
 
     /// The instances of the models loaded so far, in the order last set.
@@ -276,21 +304,11 @@ const MARKERS: usize = 0;
 const GRID: usize = 1;
 const COLLISION: usize = 2;
 
-/// GPU and overlay errors, one slot per step, so that one step's success does not hide another's failure.
+/// What went wrong besides the picture itself ([`GpuView::errors`]).
 #[derive(Default)]
 struct Errors {
-    target: Option<String>,
     overlay: Option<String>,
     render: Option<String>,
-    scope: Option<String>,
-}
-
-impl Errors {
-    fn messages(&self) -> impl Iterator<Item = &String> {
-        [&self.target, &self.overlay, &self.render, &self.scope]
-            .into_iter()
-            .flatten()
-    }
 }
 
 struct TracksView {
@@ -499,14 +517,7 @@ impl TracksView {
                     .map(|s| {
                         cat.pieces.get(&s.id).map_or_else(
                             || format!("block 0x{:02x}", s.id),
-                            |p| {
-                                let row = blocks::piece_row(cat, p, table);
-                                match row.source {
-                                    blocks::NameSource::ShopText => row.title,
-                                    // The game has no text for it, only the name in its files.
-                                    _ => scene::readable(&row.title),
-                                }
-                            },
+                            |p| blocks::piece_row(cat, p, table).title,
                         )
                     })
                     .collect()
@@ -619,14 +630,20 @@ impl TracksView {
                 return;
             }
         };
-        self.open_error = None;
-        // What went wrong with the last picture says nothing about this one.
-        self.errors.render = None;
-        self.errors.scope = None;
-        let mut stage = Stage::new(
+        let stage = Stage::new(
             scene::plan(&o.track, &scene, &data.library.catalog.code, &data.no_cull),
             self.time_of_day,
         );
+        self.open_error = None;
+        self.start(stage, beside);
+    }
+
+    /// Starts loading a stage, with the models the current ones share with it.
+    fn start(&mut self, mut stage: Stage, beside: bool) {
+        self.errors.render = None;
+        if let Some(gpu) = &mut self.gpu {
+            gpu.retry_target();
+        }
         for old in self.shown.iter().chain(&self.loading) {
             stage.reuse(old);
         }
@@ -649,10 +666,6 @@ impl TracksView {
         let library = &self.library;
         let read = |p: &str| library.read(p);
         let mut renderer = self.gpu.as_ref().map(|g| g.shared.renderer.borrow_mut());
-        // An error from before (on the web they arrive a frame later) is not the next model's.
-        if let Some(e) = renderer.as_mut().and_then(|r| r.take_error()) {
-            self.errors.scope = Some(format!("GPU error: {e}"));
-        }
         while let Some(spec) = stage.plan.specs.get(stage.next) {
             let slot = &mut stage.models[stage.next];
             stage.next += 1;
@@ -671,7 +684,7 @@ impl TracksView {
                     loaded.bounds = c.bounds;
                     loaded.problems = c.problems;
                     // Natively the GPU's own errors are known at once: a model whose buffers could not be made is left
-                    // out, or it would spoil every frame. On the web they show as the view's GPU error.
+                    // out, or it would spoil every frame. On the web `late_errors` does that when they arrive.
                     let up = tr::validate_model(&c.model)
                         .map_err(|e| e.to_string())
                         .and_then(|s| {
@@ -680,7 +693,7 @@ impl TracksView {
                                 return Ok(None);
                             };
                             let m = r.upload(&c.model).map_err(|e| e.to_string())?;
-                            r.take_error().map_or(Ok(Some(m)), Err)
+                            m.work().error().map_or(Ok(Some(m)), Err)
                         });
                     match up {
                         Ok(m) => loaded.gpu = m,
@@ -894,6 +907,28 @@ impl TracksView {
         self.render_needed = true;
     }
 
+    /// Leaves out the models and lines that turned out not to fit, wherever they are used by now (on the web that is known a
+    /// frame or so after their upload).
+    fn late_errors(&mut self, ctx: &egui::Context) {
+        let mut any = false;
+        for stage in self.shown.iter_mut().chain(&mut self.loading) {
+            any |= stage.drop_failed();
+        }
+        for (g, show) in self.overlays.iter_mut().zip(&mut self.show) {
+            if let Some(e) = g.as_ref().and_then(|g| g.work().error()) {
+                *g = None;
+                *show = false;
+                self.errors.overlay = Some(format!("These lines cannot be shown: {e}"));
+                any = true;
+            }
+        }
+        if any {
+            self.render_needed = true;
+            // The number of missing models is above the picture.
+            ctx.request_repaint();
+        }
+    }
+
     /// Uploads the overlays that are switched on and not uploaded yet.
     fn upload_overlays(&mut self) {
         let Some(o) = &self.opened else { return };
@@ -908,11 +943,8 @@ impl TracksView {
                 _ => scene::collision_overlay(&o.track, &|p| self.library.read(p)),
             };
             let uploaded = built.and_then(|lines| {
-                gpu.shared
-                    .renderer
-                    .borrow_mut()
-                    .upload_overlay(&lines)
-                    .map_err(|e| e.to_string())
+                let mut r = gpu.shared.renderer.borrow_mut();
+                r.upload_overlay(&lines).map_err(|e| e.to_string())
             });
             match uploaded {
                 Ok(g) => self.overlays[slot] = Some(g),
@@ -1091,20 +1123,13 @@ impl TracksView {
             return;
         }
         self.upload_overlays();
-        let origin = self.order_origin(camera);
         let Some(gpu) = &mut self.gpu else { return };
         let ppp = ui.ctx().pixels_per_point();
         let max_side = MAX_VIEW_SIDE.min(gpu.shared.rs.device.limits().max_texture_dimension_2d);
-        match gpu.ensure_target(target_size(rect.size(), ppp, max_side)) {
-            Ok(made) => {
-                self.render_needed |= made;
-                self.errors.target = None;
-            }
-            Err(e) => {
-                self.errors.target = Some(e);
-                return;
-            }
-        }
+        self.render_needed |= gpu.prepare(target_size(rect.size(), ppp, max_side), ui.ctx());
+        self.late_errors(ui.ctx());
+        let origin = self.order_origin(camera);
+        let Some(gpu) = &self.gpu else { return };
         let Some(stage) = self.shown.as_mut().or(self.loading.as_mut()) else {
             // No track: not the last one's picture either.
             return;
@@ -1114,7 +1139,7 @@ impl TracksView {
             && let Some(target) = &gpu.target
         {
             let game = self.mode == Mode::Start;
-            stage.set_order(origin);
+            stage.set_order(origin, game);
             let fit = camera::fit(camera.eye, stage.world, stage.sky_radius, game);
             let s = frame_scene(
                 stage,
@@ -1134,25 +1159,16 @@ impl TracksView {
                     ..OverlayDraw::new(g)
                 })
                 .collect();
-            self.errors.render = renderer
-                .render_scene(target, &stage.instances(camera, fit.sky), &s, &draws)
+            let instances = stage.instances(camera, fit.sky);
+            let drawn = renderer.render_scene(target, &instances, &s, &draws);
+            self.errors.render = drawn
                 .err()
                 .map(|e| format!("The track cannot be drawn: {e}"));
             self.render_needed = false;
         }
-        let waker = std::task::Waker::from(Arc::new(RepaintWaker(ui.ctx().clone())));
-        if let Some(e) = renderer.take_error_waking(&waker) {
-            self.errors.scope = Some(format!("GPU error: {e}"));
-        }
+        renderer.poll_errors(&repaint_waker(ui.ctx()));
         drop(renderer);
-        if let Some(id) = gpu.texture {
-            ui.painter().image(
-                id,
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
+        gpu.paint(ui, rect, &[&self.errors.overlay, &self.errors.render]);
     }
 
     fn info(&mut self, ui: &mut egui::Ui) {
@@ -1597,9 +1613,6 @@ impl SourceView for TracksView {
                 ui.visuals().error_fg_color,
                 format!("This track cannot be shown: {e}"),
             );
-        }
-        for e in self.errors.messages() {
-            ui.colored_label(ui.visuals().error_fg_color, e);
         }
         let failed = self.visible().map_or(0, Stage::failed);
         if failed > 0 {

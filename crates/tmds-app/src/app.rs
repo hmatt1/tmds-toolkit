@@ -192,6 +192,16 @@ fn view_named(titles: &[&str], title: &str) -> Option<usize> {
     titles.iter().position(|t| t.eq_ignore_ascii_case(title))
 }
 
+/// The error line after the startup options: the reason there was before, then what they could not find.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_problems(reason: Option<String>, problems: &[String]) -> Option<String> {
+    let problems = (!problems.is_empty()).then(|| problems.join("; "));
+    match (reason, problems) {
+        (Some(r), Some(p)) => Some(format!("{r} {p}")),
+        (r, p) => r.or(p),
+    }
+}
+
 /// Which view the startup options ask for: `None` = the file browser. `current` is what is shown without them.
 #[cfg(not(target_arch = "wasm32"))]
 fn startup_mode(
@@ -304,6 +314,8 @@ impl TmdsApp {
     /// Shows what the startup options ask for; anything not found becomes the error line (and stderr).
     #[cfg(not(target_arch = "wasm32"))]
     fn apply_startup(&mut self, startup: &Startup) {
+        // Why the file was not accepted; selecting an entry clears it.
+        let reason = self.error.take();
         let mut problems = Vec::new();
         if let Some(path) = &startup.open {
             let index = self.source.as_ref().and_then(|s| {
@@ -312,7 +324,10 @@ impl TmdsApp {
                     .position(|e| e.path.eq_ignore_ascii_case(path))
             });
             match index {
-                Some(i) => self.select(i),
+                Some(i) => {
+                    self.select(i);
+                    problems.extend(self.error.take());
+                }
                 None => problems.push(format!("--open: no entry {path}")),
             }
         }
@@ -345,8 +360,8 @@ impl TmdsApp {
         if !problems.is_empty() {
             let message = problems.join("; ");
             eprintln!("tmds-app: {message}");
-            self.error = Some(message);
         }
+        self.error = with_problems(reason, &problems);
     }
 
     /// Replace the current source: a [`RomSource`] for the supported ROM, otherwise the
@@ -811,6 +826,29 @@ mod tests {
                 .iter()
                 .any(|v| v.name.starts_with(FIRST_VIEW))
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn startup_problems_do_not_hide_why_a_file_was_not_accepted() {
+        let line = |reason: Option<&str>, problems: &[&str]| {
+            let problems: Vec<String> = problems.iter().map(|p| (*p).to_owned()).collect();
+            with_problems(reason.map(str::to_owned), &problems)
+        };
+        assert_eq!(
+            line(
+                Some("Not opened."),
+                &["--view: no view named Tracks", "--tab 9: x"]
+            )
+            .as_deref(),
+            Some("Not opened. --view: no view named Tracks; --tab 9: x")
+        );
+        assert_eq!(
+            line(Some("Not opened."), &[]).as_deref(),
+            Some("Not opened.")
+        );
+        assert_eq!(line(None, &["--open: x"]).as_deref(), Some("--open: x"));
+        assert_eq!(line(None, &[]), None);
     }
 
     /// Every character the UI's own texts use has a glyph in egui's fonts: a missing one shows as a box (the

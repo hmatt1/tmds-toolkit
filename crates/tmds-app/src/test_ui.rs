@@ -10,6 +10,7 @@ use eframe::egui::{self, epaint, mutex::RwLock};
 use eframe::egui_wgpu::{self, RenderState};
 
 use crate::data_source::{DataSource, DataSourceError, Entry};
+use crate::model_view::{NO_ROOM, SharedGpu};
 use crate::test_gpu::Gpu;
 
 /// The window. Declare it before the views it shows: they free their textures in its renderer.
@@ -91,6 +92,49 @@ impl Window {
             .map(|v| v.repaint_delay)
             .min()
             .unwrap_or(Duration::MAX)
+    }
+}
+
+impl Window {
+    /// Runs a view whose target cannot be allocated, which it learns a frame later, as on the web: it says so in every
+    /// frame, does not try again and again, does not ask for frames for ever, and recovers with the next size.
+    pub fn check_late_target_failure(
+        &mut self,
+        gpu: &SharedGpu,
+        mut ui: impl FnMut(&mut egui::Ui),
+    ) {
+        let made = || gpu.renderer.borrow().targets_made();
+        for _ in 0..5 {
+            self.frame(Vec::new(), &mut ui);
+        }
+        assert!(!self.text.contains(NO_ROOM), "{}", self.text);
+        let before = made();
+        gpu.renderer.borrow_mut().simulate(true, true);
+        self.size[0] -= 40;
+        let mut delay = Duration::ZERO;
+        for i in 0..90 {
+            delay = self.frame(Vec::new(), &mut ui);
+            let says_so = self.text.contains(NO_ROOM);
+            assert!(says_so || i < 4, "frame {i}: {}", self.text);
+        }
+        assert_eq!(made() - before, 1, "targets allocated");
+        assert_eq!(delay, Duration::MAX, "asks for more frames");
+        // The one frame in which egui showed it, as nobody knew.
+        let (errors, _) = gpu.health.take_errors();
+        assert!(!errors.is_empty(), "the simulated failure is a real one");
+
+        // There is room again, but nobody knows that before the next target is known to be good.
+        gpu.renderer.borrow_mut().simulate(true, false);
+        self.size[0] += 20;
+        self.frame(Vec::new(), &mut ui);
+        assert!(self.text.contains(NO_ROOM), "{}", self.text);
+        for _ in 0..5 {
+            self.frame(Vec::new(), &mut ui);
+        }
+        assert!(!self.text.contains(NO_ROOM), "{}", self.text);
+        assert_eq!(made() - before, 2, "targets allocated");
+        assert_eq!(gpu.health.take_errors(), (Vec::new(), 0));
+        gpu.renderer.borrow_mut().simulate(false, false);
     }
 }
 

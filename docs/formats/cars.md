@@ -296,11 +296,16 @@ makes only half a bubble pass per frame. A piece that went from 25 to 31 and bac
 few frames the list is not sorted at all. Only the full sort at a race start or restart (`ov002_race_track.cpp:958-960`)
 starts from creation order.
 
-**A viewer that draws everything in full detail** has every piece at level 0, so every piece at 25: use layer 0 as in the table,
-then the pieces in creation order: the track's row order, each piece followed by its pillars (`TrackPiece`'s constructor
-places the piece, loads its model and then makes the pillars: `trackPieceSetPosition`, `ov002_track_piece.cpp:304-384`). In Rally,
-pillars that are rebuilt after loading ([tracks.md](tracks.md) §3.4) move to the end. That is the game's order right after a
-start, with the far pieces brought near. For one car alone: body, left wheels, shadow, right wheels, hubs.
+**Creation order** is the track's row order, each piece followed by its pillars (`TrackPiece`'s constructor places the
+piece, loads its model and then makes the pillars: `trackPieceSetPosition`, `ov002_track_piece.cpp:304-384`). In Rally,
+pillars that are rebuilt after loading ([tracks.md](tracks.md) §3.4) move to the end. Pillars keep the number they are made
+with: 30 with a low model, else 25.
+
+**A viewer that draws everything in full detail** cannot have the game's order throughout, since the game never draws far
+pieces that way. tmds-app (`crates/tmds-app/src/tracks/order.rs`) keeps what the order does, the nearest layer on top: layer 0
+as in the table, then the pieces the game would have at 25 for the camera, in creation order, then all others at 30 + n
+whether they have a low model or not, ties in creation order, pillars with their piece. 34 and 50 are not used. For free
+cameras, which are often more than 15 cells from most of a track, ties among the far pieces go by the distance itself. For one car alone: body, left wheels, shadow, right wheels, hubs.
 
 ### 2.8 Level of detail
 

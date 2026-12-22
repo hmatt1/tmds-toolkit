@@ -323,6 +323,7 @@ fn check_draw_order(
         |i| plan.draws[i].order,
         &plan.pieces,
         start,
+        true,
     );
     let mut seen = order.draws().to_vec();
     assert_eq!(seen[..6], [0, 1, 2, 3, 4, 5], "{what}: the backdrop");
@@ -785,6 +786,26 @@ fn the_whole_view_works_on_the_gpu() {
     assert_eq!(delay, std::time::Duration::MAX);
 }
 
+/// A target that cannot be allocated, known only a frame later as on the web, through the whole UI.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_picture_without_room_says_so_and_stays_calm() {
+    let Some(shared) = gpu("tracks: a_picture_without_room_says_so_and_stays_calm") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [1280, 800]);
+    let rom = rom_source();
+    let source: Rc<dyn DataSource> = rom.clone();
+    let mut v = TracksView::new(&SourceContext {
+        rom,
+        source,
+        render_state: w.render_state.clone(),
+    });
+    settle(&mut w, &mut v);
+    let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
+    w.check_late_target_failure(&gpu, |ui| v.ui(ui));
+}
+
 /// Difficulties and times of day come from the game's texts, in every language.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -957,7 +978,7 @@ fn shoot(
     // Transparent where nothing is drawn, so `uncovered` can count it.
     s.clear_alpha = shot.clear_alpha;
     let target = r.create_target(size[0], size[1]).expect("target");
-    stage.set_order(v.order_origin(&camera));
+    stage.set_order(v.order_origin(&camera), shot.mode == Mode::Start);
     let instances = stage.instances(&camera, fit.sky);
     assert_eq!(instances.len(), stage.plan.draws.len(), "{name}");
     r.render_scene(&target, &instances, &s, &draws)

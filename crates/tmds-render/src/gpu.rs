@@ -7,10 +7,12 @@
 //! 3. pass B: depth-equal opaque meshes (tested against the copy with a tolerance), translucent
 //!    pixels in submission order (alpha blending, the polygon-ID rule in the stencil), wireframe.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
 use std::ops::Range;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
@@ -241,6 +243,7 @@ pub struct GpuModel {
     meshes: Vec<GpuMesh>,
     materials: Vec<Material>,
     textures: Vec<GpuTexture>,
+    work: GpuWork,
 }
 
 /// Frees the buffers now (the textures free themselves), for the same reason and with the same safety.
@@ -253,6 +256,12 @@ impl Drop for GpuModel {
 }
 
 impl GpuModel {
+    /// What became of its upload.
+    #[must_use]
+    pub fn work(&self) -> &GpuWork {
+        &self.work
+    }
+
     /// The materials as uploaded (edit them with [`GpuModel::materials_mut`]; colours and flags are
     /// read every frame, texture bindings are fixed at upload).
     #[must_use]
@@ -389,6 +398,9 @@ pub struct OffscreenTarget {
     depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
     frame_bind_group: wgpu::BindGroup,
+    work: GpuWork,
+    /// The last frame drawn into it.
+    frame: RefCell<GpuWork>,
 }
 
 impl Drop for OffscreenTarget {
@@ -400,6 +412,18 @@ impl Drop for OffscreenTarget {
 }
 
 impl OffscreenTarget {
+    /// What became of its allocation.
+    #[must_use]
+    pub fn work(&self) -> &GpuWork {
+        &self.work
+    }
+
+    /// What became of the last frame drawn into it.
+    #[must_use]
+    pub fn frame(&self) -> std::cell::Ref<'_, GpuWork> {
+        self.frame.borrow()
+    }
+
     /// Width in pixels.
     #[must_use]
     pub fn width(&self) -> u32 {
@@ -465,8 +489,11 @@ pub struct Renderer {
     /// per frame would churn the 32-bit wasm heap; at most 32 MiB, see [`limits::MAX_SCENE_MESHES`]).
     staging: Vec<u8>,
     blank_texture: wgpu::BindGroup,
-    /// Popped error scopes not yet resolved, and the first error found and not yet read.
+    /// Popped error scopes not yet resolved.
     errors: PendingErrors,
+    /// See [`Renderer::simulate`] and [`Renderer::targets_made`].
+    fail_targets: bool,
+    targets_made: usize,
     /// Line-overlay pipelines and uniforms, created on first use.
     overlay: Option<OverlayGpu>,
 }
@@ -474,7 +501,7 @@ pub struct Renderer {
 type PendingError = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
 
 /// Out-of-memory and validation error scopes around a group of GPU calls, so a failure is reported
-/// by [`Renderer::take_error`] instead of reaching the device's uncaptured-error handler (whose
+/// to their [`GpuWork`] instead of reaching the device's uncaptured-error handler (whose
 /// default panics on native).
 struct ErrorScopes {
     oom: wgpu::ErrorScopeGuard,
@@ -488,10 +515,42 @@ impl ErrorScopes {
         Self { oom, validation }
     }
 
-    /// Pops both (innermost first) and keeps what they caught.
-    fn pop(self, errors: &mut PendingErrors) {
-        errors.add(Box::pin(self.validation.pop()));
-        errors.add(Box::pin(self.oom.pop()));
+    /// Pops both (innermost first); what they catch goes to the returned [`GpuWork`].
+    fn pop(self, errors: &mut PendingErrors) -> GpuWork {
+        errors.watch([Box::pin(self.validation.pop()), Box::pin(self.oom.pop())])
+    }
+}
+
+/// What became of the GPU calls that made something. The thing itself holds it ([`GpuModel::work`],
+/// [`GpuOverlay::work`], [`OffscreenTarget::work`]), so an error is found where it matters however late it arrives, and
+/// nobody has to deal with it once the thing is gone.
+#[derive(Debug, Default)]
+pub struct GpuWork(Rc<WorkState>);
+
+#[derive(Debug, Default)]
+struct WorkState {
+    /// Error scopes not resolved yet.
+    waiting: Cell<usize>,
+    error: RefCell<Option<String>>,
+}
+
+impl GpuWork {
+    /// The first error known by now. Natively all are known at once, on the web from a later
+    /// [`Renderer::poll_errors`] on.
+    #[must_use]
+    pub fn error(&self) -> Option<String> {
+        self.0.error.borrow().clone()
+    }
+
+    /// Whether an error may still arrive.
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        self.0.waiting.get() > 0
+    }
+
+    /// Records an error (for tests too: a shared device cannot be made to run out of memory).
+    pub fn fail(&self, error: String) {
+        self.0.error.borrow_mut().get_or_insert(error);
     }
 }
 
@@ -499,39 +558,65 @@ impl ErrorScopes {
 /// to the browser, so within one frame they pile up: two per upload or render.
 const MAX_PENDING_ERRORS: usize = 1024;
 
-/// What the renderer's error scopes caught and nobody has read yet.
+/// The error scopes that have not resolved yet, each with the work it belongs to.
 #[derive(Default)]
 struct PendingErrors {
-    waiting: Vec<PendingError>,
-    /// The first error of the scopes resolved so far.
+    waiting: Vec<Waiting>,
+    /// The first error of any work since [`Renderer::take_error`].
     first: Option<String>,
+    /// For tests: as on the web, no result is known before the next frame.
+    late: bool,
+}
+
+struct Waiting {
+    work: GpuWork,
+    scope: PendingError,
+    polled: bool,
 }
 
 impl PendingErrors {
-    fn add(&mut self, scope: PendingError) {
-        self.waiting.push(scope);
-        self.harvest(Waker::noop());
-        if self.waiting.len() > MAX_PENDING_ERRORS {
-            let excess = self.waiting.len() - MAX_PENDING_ERRORS;
-            self.waiting.drain(..excess);
-            self.first.get_or_insert_with(|| {
-                "too many GPU calls at once: some errors were not read".into()
+    fn watch<const N: usize>(&mut self, scopes: [PendingError; N]) -> GpuWork {
+        let work = GpuWork::default();
+        for scope in scopes {
+            work.0.waiting.set(work.0.waiting.get() + 1);
+            self.waiting.push(Waiting {
+                work: GpuWork(Rc::clone(&work.0)),
+                scope,
+                polled: false,
             });
         }
+        if !self.late {
+            self.harvest(Waker::noop());
+        }
+        let excess = self.waiting.len().saturating_sub(MAX_PENDING_ERRORS);
+        for w in self.waiting.drain(..excess) {
+            w.work.0.waiting.set(w.work.0.waiting.get() - 1);
+            let e = "too many GPU calls at once: some errors were not read";
+            w.work.fail(e.into());
+            self.first.get_or_insert_with(|| e.into());
+        }
+        work
     }
 
-    /// Takes the resolved scopes out, keeping the first error. `waker` is woken when a waiting one resolves.
+    /// Takes the resolved scopes out and tells their works. `waker` is woken when a waiting one resolves.
     fn harvest(&mut self, waker: &Waker) {
         let mut cx = Context::from_waker(waker);
-        let first = &mut self.first;
-        self.waiting.retain_mut(|f| match f.as_mut().poll(&mut cx) {
-            Poll::Ready(e) => {
-                if let (None, Some(e)) = (&first, e) {
-                    *first = Some(e.to_string());
-                }
-                false
+        let (first, late) = (&mut self.first, self.late);
+        self.waiting.retain_mut(|w| {
+            if late && !std::mem::replace(&mut w.polled, true) {
+                waker.wake_by_ref();
+                return true;
             }
-            Poll::Pending => true,
+            let Poll::Ready(e) = w.scope.as_mut().poll(&mut cx) else {
+                return true;
+            };
+            w.work.0.waiting.set(w.work.0.waiting.get() - 1);
+            if let Some(e) = e {
+                let e = e.to_string();
+                w.work.fail(e.clone());
+                first.get_or_insert(e);
+            }
+            false
         });
     }
 }
@@ -702,6 +787,8 @@ impl Renderer {
             staging: Vec::new(),
             blank_texture: blank,
             errors: PendingErrors::default(),
+            fail_targets: false,
+            targets_made: 0,
             overlay: None,
         }
     }
@@ -736,14 +823,16 @@ impl Renderer {
             return Err(RenderError::TargetSize { width, height, max });
         }
         let scopes = ErrorScopes::push(&self.device);
-        let target = self.create_target_unscoped(width, height);
-        scopes.pop(&mut self.errors);
+        let mut target = self.create_target_unscoped(width, height);
+        target.work = scopes.pop(&mut self.errors);
+        self.targets_made += 1;
         Ok(target)
     }
 
     fn create_target_unscoped(&self, width: u32, height: u32) -> OffscreenTarget {
         let size = wgpu::Extent3d {
-            width,
+            // Wider than any device allows: an error, and invalid textures.
+            width: if self.fail_targets { u32::MAX } else { width },
             height,
             depth_or_array_layers: 1,
         };
@@ -810,6 +899,8 @@ impl Renderer {
             depth,
             depth_view,
             frame_bind_group,
+            work: GpuWork::default(),
+            frame: RefCell::default(),
         }
     }
 
@@ -910,14 +1001,15 @@ impl Renderer {
                 )
             })
         };
-        let out = GpuModel {
+        let mut out = GpuModel {
             vertices: make("tmds-render triangles", &tri),
             edges: make("tmds-render edges", &wire),
             meshes,
             materials: model.materials.clone(),
             textures,
+            work: GpuWork::default(),
         };
-        scopes.pop(&mut self.errors);
+        out.work = scopes.pop(&mut self.errors);
         Ok(out)
     }
 
@@ -937,35 +1029,29 @@ impl Renderer {
         )?;
         let scopes = ErrorScopes::push(&self.device);
         let vertices = line_vertices(overlay);
-        let out = GpuOverlay {
+        let mut out = GpuOverlay {
             buffer: upload_vertices(&self.device, &self.queue, &vertices),
             // ≤ 2 · MAX_OVERLAY_LINES, far below u32::MAX.
             vertices: vertices.len() as u32,
+            work: GpuWork::default(),
         };
-        scopes.pop(&mut self.errors);
+        out.work = scopes.pop(&mut self.errors);
         Ok(out)
     }
 
-    /// The first GPU error (out of memory, validation) caught by this renderer's error scopes since
-    /// the last call, if any. Polls without blocking and without being woken later: use
-    /// [`Renderer::take_error_waking`] in an app (on the web the scopes resolve a frame or so later),
-    /// or [`Renderer::flush_errors`] where waiting is fine.
-    pub fn take_error(&mut self) -> Option<String> {
-        self.take_error_waking(Waker::noop())
-    }
-
-    /// [`Renderer::take_error`], and `waker` is woken when a scope that is still unresolved resolves
-    /// (an app passes a waker that requests a repaint, so a late error shows even when nothing else
-    /// redraws).
-    pub fn take_error_waking(&mut self, waker: &Waker) -> Option<String> {
+    /// Looks for newly resolved error scopes without blocking and passes what they caught to the models, overlays and
+    /// targets concerned ([`GpuWork`]). `waker` is woken when one that is still unresolved resolves (an app passes a
+    /// waker that requests a repaint, so a late error shows even when nothing else redraws).
+    pub fn poll_errors(&mut self, waker: &Waker) {
         self.errors.harvest(waker);
-        self.errors.first.take()
     }
 
-    /// Whether some error scopes have not resolved yet.
-    #[must_use]
-    pub fn has_pending_errors(&self) -> bool {
-        !self.errors.waiting.is_empty()
+    /// The first GPU error (out of memory, validation) caught by this renderer's error scopes since the last call,
+    /// whatever it belongs to; later ones are dropped. Polls without blocking. For tests and one-off renders; an app
+    /// asks the [`GpuWork`] of what it shows.
+    pub fn take_error(&mut self) -> Option<String> {
+        self.errors.harvest(Waker::noop());
+        self.errors.first.take()
     }
 
     /// Waits for every pending error scope and returns the first error, if any. On the web the scopes
@@ -973,14 +1059,30 @@ impl Renderer {
     /// frame would miss them; this awaits them.
     pub async fn flush_errors(&mut self) -> Option<String> {
         let mut first = self.errors.first.take();
-        for f in self.errors.waiting.drain(..) {
-            if let Some(e) = f.await
-                && first.is_none()
-            {
-                first = Some(e.to_string());
+        for w in std::mem::take(&mut self.errors.waiting) {
+            w.work.0.waiting.set(w.work.0.waiting.get() - 1);
+            if let Some(e) = w.scope.await {
+                let e = e.to_string();
+                w.work.fail(e.clone());
+                first.get_or_insert(e);
             }
         }
         first
+    }
+
+    /// For tests: `late` makes every result known only a frame later, as on the web; `fail_targets` makes the textures of
+    /// new targets really fail, as when the GPU's memory is full.
+    #[doc(hidden)]
+    pub fn simulate(&mut self, late: bool, fail_targets: bool) {
+        self.errors.late = late;
+        self.fail_targets = fail_targets;
+    }
+
+    /// For tests: how many targets have been allocated so far.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn targets_made(&self) -> usize {
+        self.targets_made
     }
 
     fn pipeline(&mut self, kind: PipeKind, cull: Cull) -> &wgpu::RenderPipeline {
@@ -1141,7 +1243,7 @@ impl Renderer {
     }
 
     /// Draws `model` with `scene` into `target` and submits the work. GPU errors during it are
-    /// reported by [`Renderer::take_error`].
+    /// the target's ([`OffscreenTarget::frame`]).
     ///
     /// # Errors
     /// [`RenderError::BufferTooLarge`] when the per-draw uniforms exceed the device's buffer limit.
@@ -1230,7 +1332,7 @@ impl Renderer {
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
         let scopes = ErrorScopes::push(&self.device);
         let out = self.render_unscoped(target, instances, scene, overlays, overlay_base);
-        scopes.pop(&mut self.errors);
+        *target.frame.borrow_mut() = scopes.pop(&mut self.errors);
         out
     }
 
@@ -2522,17 +2624,17 @@ mod tests {
     #[test]
     fn unresolved_scopes_are_bounded_and_say_so() {
         // The web: nothing resolves within a frame.
+        let never = || -> PendingError { Box::pin(std::future::pending()) };
         let mut errors = PendingErrors::default();
-        for _ in 0..MAX_PENDING_ERRORS {
-            errors.add(Box::pin(std::future::pending()));
+        let oldest = errors.watch([never()]);
+        for _ in 1..MAX_PENDING_ERRORS {
+            errors.watch([never()]);
         }
-        assert_eq!(
-            (errors.waiting.len(), &errors.first),
-            (MAX_PENDING_ERRORS, &None)
-        );
-        errors.add(Box::pin(std::future::pending()));
+        assert!(oldest.pending() && oldest.error().is_none() && errors.first.is_none());
+        let newest = errors.watch([never()]);
         assert_eq!(errors.waiting.len(), MAX_PENDING_ERRORS);
-        assert!(errors.first.is_some());
+        assert!(!oldest.pending() && oldest.error().is_some() && errors.first.is_some());
+        assert!(newest.pending() && newest.error().is_none());
     }
 
     #[test]
@@ -2610,6 +2712,40 @@ mod gpu_tests {
         assert!(r.errors.waiting.is_empty(), "native scopes resolve at once");
         assert!(r.take_error().is_some(), "the first error was dropped");
         assert_eq!(r.take_error(), None, "read once");
+    }
+
+    #[test]
+    fn everything_knows_its_own_errors() {
+        let Some(gpu) = crate::test_gpu::gpu("everything_knows_its_own_errors") else {
+            return;
+        };
+        let mut r = Renderer::new(&gpu.device, &gpu.queue);
+        let good = r.upload(&RenderModel::default()).expect("upload");
+        r.simulate(false, true);
+        let bad = r.create_target(8, 8).expect("a target");
+        r.simulate(false, false);
+        // Natively at once, and only where it belongs.
+        assert!(bad.work().error().is_some() && !bad.work().pending());
+        assert!(good.work().error().is_none() && !good.work().pending());
+        let scene = crate::presets::neutral(crate::scene::Camera::default());
+        r.render(&bad, &good, &scene).expect("submits");
+        assert!(bad.frame().error().is_some(), "drawn into nothing");
+        let target = r.create_target(8, 8).expect("a target");
+        r.render(&target, &good, &scene).expect("submits");
+        assert!(target.work().error().is_none() && target.frame().error().is_none());
+
+        // As on the web: a frame later, also when other work was given up meanwhile.
+        r.simulate(true, true);
+        let late = r.create_target(8, 8).expect("a target");
+        drop(r.create_target(8, 8));
+        r.poll_errors(Waker::noop());
+        assert!(late.work().pending() && late.work().error().is_none());
+        r.poll_errors(Waker::noop());
+        assert!(!late.work().pending() && late.work().error().is_some());
+        assert!(
+            r.errors.waiting.is_empty(),
+            "nothing is kept for dropped work"
+        );
     }
 
     /// Whether copying from a buffer or texture fails because it was destroyed.

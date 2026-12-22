@@ -118,7 +118,7 @@ fn shared_gpu_with(
 
 /// A waker that requests a repaint: polling the renderer's error scopes with it means a scope resolving later
 /// (on the web, a frame or so after the GPU calls) wakes the UI to show the error.
-pub(crate) struct RepaintWaker(pub(crate) egui::Context);
+struct RepaintWaker(egui::Context);
 
 impl std::task::Wake for RepaintWaker {
     fn wake(self: Arc<Self>) {
@@ -127,6 +127,10 @@ impl std::task::Wake for RepaintWaker {
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.request_repaint();
     }
+}
+
+pub(crate) fn repaint_waker(ctx: &egui::Context) -> std::task::Waker {
+    std::task::Waker::from(Arc::new(RepaintWaker(ctx.clone())))
 }
 
 // --- the library: game files by game path, built once per source ------------------------------------------
@@ -342,7 +346,15 @@ pub(crate) struct GpuView {
     pub(crate) model: Option<tr::GpuModel>,
     pub(crate) target: Option<tr::OffscreenTarget>,
     pub(crate) texture: Option<egui::TextureId>,
+    /// Whether egui's texture shows the target: not while it is unclear if there is room for one again.
+    showing: bool,
+    /// Why there is no target, until another one is known to be good; and the size that is not tried again.
+    target_error: Option<String>,
+    failed_size: Option<[u32; 2]>,
 }
+
+/// What a view says instead of its picture.
+pub(crate) const NO_ROOM: &str = "There is no room for the picture on the graphics device.";
 
 impl GpuView {
     pub(crate) fn new(rs: &egui_wgpu::RenderState) -> Self {
@@ -351,54 +363,118 @@ impl GpuView {
             model: None,
             target: None,
             texture: None,
+            showing: false,
+            target_error: None,
+            failed_size: None,
         }
     }
 
-    /// Makes the target `size` pixels; returns whether it was (re)created.
-    pub(crate) fn ensure_target(&mut self, size: [u32; 2]) -> Result<bool, String> {
-        if self
-            .target
-            .as_ref()
-            .is_some_and(|t| [t.width(), t.height()] == size)
-        {
-            return Ok(false);
+    /// Starts a frame `size` pixels large: learns which GPU calls have failed since the last one, and makes a target if
+    /// that has another size. Returns whether there is a new one, to be drawn into.
+    ///
+    /// egui never keeps showing a target whose textures could not be allocated: it paints the whole window in one pass,
+    /// which an invalid texture makes invalid as a whole. Natively a failure is known at once, on the web a frame or so
+    /// later. The same size is not tried again until [`GpuView::retry_target`].
+    pub(crate) fn prepare(&mut self, size: [u32; 2], ctx: &egui::Context) -> bool {
+        let waker = repaint_waker(ctx);
+        self.shared.renderer.borrow_mut().poll_errors(&waker);
+        self.settle_target();
+        let has = self.target.as_ref().map(|t| [t.width(), t.height()]);
+        if has == Some(size) || self.failed_size == Some(size) {
+            return false;
         }
-        // Free the old target before making the new one. egui's texture shows the destroyed one until it is
-        // replaced below, all before this frame is painted; without a new target it must go too.
+        // Free the old target before making the new one. egui's texture is not painted until it shows the new one.
+        self.failed_size = None;
         self.target = None;
+        self.showing = false;
         let made = self
             .shared
             .renderer
             .borrow_mut()
             .create_target(size[0], size[1]);
+        match made {
+            Ok(t) => self.target = Some(t),
+            Err(e) => self.fail_target(size, &e.to_string()),
+        }
+        self.settle_target();
+        self.target.is_some()
+    }
+
+    /// Acts on what is known about the target's allocation by now.
+    fn settle_target(&mut self) {
+        let Some(t) = &self.target else { return };
+        if let Some(e) = t.work().error() {
+            self.fail_target([t.width(), t.height()], &e);
+            return;
+        }
+        if !t.work().pending() {
+            self.target_error = None;
+        }
+        if self.showing || self.target_error.is_some() {
+            return;
+        }
         let rs = &self.shared.rs;
-        let target = match made {
-            Ok(t) => t,
-            Err(e) => {
-                if let Some(id) = self.texture.take() {
-                    rs.renderer.write().free_texture(&id);
-                }
-                return Err(e.to_string());
-            }
-        };
         let mut r = rs.renderer.write();
+        let nearest = wgpu::FilterMode::Nearest;
         match self.texture {
-            Some(id) => r.update_egui_texture_from_wgpu_texture(
-                &rs.device,
-                target.color_view(),
-                wgpu::FilterMode::Nearest,
-                id,
-            ),
+            Some(id) => {
+                r.update_egui_texture_from_wgpu_texture(&rs.device, t.color_view(), nearest, id);
+            }
             None => {
-                self.texture = Some(r.register_native_texture(
-                    &rs.device,
-                    target.color_view(),
-                    wgpu::FilterMode::Nearest,
-                ));
+                self.texture = Some(r.register_native_texture(&rs.device, t.color_view(), nearest));
             }
         }
-        self.target = Some(target);
-        Ok(true)
+        self.showing = true;
+    }
+
+    fn fail_target(&mut self, size: [u32; 2], error: &str) {
+        self.target = None;
+        self.showing = false;
+        self.target_error = Some(format!("{NO_ROOM} ({error})"));
+        self.failed_size = Some(size);
+        if let Some(id) = self.texture.take() {
+            self.shared.rs.renderer.write().free_texture(&id);
+        }
+    }
+
+    /// Lets the size that failed be tried again: something else is about to be shown, so memory may have been freed.
+    pub(crate) fn retry_target(&mut self) {
+        self.failed_size = None;
+    }
+
+    /// What is wrong with the picture itself.
+    pub(crate) fn errors(&self) -> Vec<String> {
+        let frame = self.target.as_ref().and_then(|t| t.frame().error());
+        let frame = frame.map(|e| format!("GPU error: {e}"));
+        self.target_error.iter().cloned().chain(frame).collect()
+    }
+
+    /// Paints the picture and, over it, what went wrong with it and `more`. Messages stay inside the picture: above it
+    /// they would change its size, for which a new target is made, whose failure is another message.
+    pub(crate) fn paint(&self, ui: &egui::Ui, rect: egui::Rect, more: &[&Option<String>]) {
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(16, 16, 20));
+        if let Some(id) = self.texture.filter(|_| self.showing) {
+            painter.image(
+                id,
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+        let mut errors = self.errors();
+        errors.extend(more.iter().copied().flatten().cloned());
+        let mut at = rect.min + egui::vec2(10.0, 10.0);
+        for e in errors {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let color = ui.visuals().error_fg_color;
+            let text = painter.layout(e, font, color, (rect.width() - 20.0).max(50.0));
+            let size = text.size();
+            let back = egui::Rect::from_min_size(at, size).expand(4.0);
+            painter.rect_filled(back, 3.0, egui::Color32::from_black_alpha(200));
+            painter.galley(at, text, color);
+            at.y += size.y + 10.0;
+        }
     }
 }
 
@@ -463,7 +539,8 @@ struct ModelViewer {
     view: ViewMode,
     wireframe: Wireframe,
     gpu: Option<GpuView>,
-    gpu_error: Option<String>,
+    upload_error: Option<String>,
+    render_error: Option<String>,
     upload_needed: bool,
     render_needed: bool,
     side: SideTab,
@@ -500,7 +577,8 @@ impl ModelViewer {
             view: ViewMode::Shaded,
             wireframe: Wireframe::Off,
             gpu: cx.render_state.as_ref().map(GpuView::new),
-            gpu_error: None,
+            upload_error: None,
+            render_error: None,
             upload_needed: true,
             render_needed: true,
             side: SideTab::Model,
@@ -542,6 +620,9 @@ impl ModelViewer {
                     }
                     _ => {
                         self.upload_needed = true;
+                        if let Some(gpu) = &mut self.gpu {
+                            gpu.retry_target();
+                        }
                         self.gallery = Gallery {
                             handles: vec![None; a.gallery.len()],
                             ..Gallery::default()
@@ -721,14 +802,7 @@ impl ModelViewer {
         // the window can't put the view into a permanent error.
         let max_side = MAX_VIEW_SIDE.min(gpu.shared.rs.device.limits().max_texture_dimension_2d);
         let px = target_size(rect.size(), ppp, max_side);
-        match gpu.ensure_target(px) {
-            Ok(true) => self.render_needed = true,
-            Ok(false) => {}
-            Err(e) => {
-                self.gpu_error = Some(e);
-                return;
-            }
-        }
+        self.render_needed |= gpu.prepare(px, ui.ctx());
 
         // Input.
         let bounds = self.adapted.as_ref().and_then(|a| a.bounds);
@@ -760,17 +834,20 @@ impl ModelViewer {
         let mut renderer = gpu.shared.renderer.borrow_mut();
         if self.upload_needed {
             gpu.model = None; // free the old buffers first
+            self.upload_error = None;
             if let Some(a) = &self.adapted {
                 match renderer.upload(&a.model) {
-                    Ok(m) => {
-                        gpu.model = Some(m);
-                        self.gpu_error = None;
-                    }
-                    Err(e) => self.gpu_error = Some(e.to_string()),
+                    Ok(m) => gpu.model = Some(m),
+                    Err(e) => self.upload_error = Some(e.to_string()),
                 }
             }
             self.upload_needed = false;
             self.render_needed = true;
+        }
+        // Known now or, on the web, since the last frame.
+        if let Some(e) = gpu.model.as_ref().and_then(|m| m.work().error()) {
+            gpu.model = None;
+            self.upload_error = Some(format!("The model cannot be shown: {e}"));
         }
         if self.render_needed {
             if let (Some(model), Some(target)) = (&gpu.model, &gpu.target) {
@@ -780,32 +857,14 @@ impl ModelViewer {
                     self.view,
                     self.wireframe,
                 );
-                // A successful frame clears an earlier target or render error (e.g. the window was too large
-                // and has been shrunk); a later scope error from this frame still shows below.
-                match renderer.render(target, model, &s) {
-                    Ok(_) => self.gpu_error = None,
-                    Err(e) => self.gpu_error = Some(e.to_string()),
-                }
+                let drawn = renderer.render(target, model, &s);
+                self.render_error = drawn.err().map(|e| e.to_string());
             }
             self.render_needed = false;
         }
-        // Errors the renderer's scopes caught (on the web they arrive a frame or so later; the waker requests a
-        // repaint when an unresolved scope resolves, so the error shows even if nothing else redraws).
-        let waker = std::task::Waker::from(Arc::new(RepaintWaker(ui.ctx().clone())));
-        if let Some(e) = renderer.take_error_waking(&waker) {
-            self.gpu_error = Some(format!("GPU error: {e}"));
-        }
+        renderer.poll_errors(&repaint_waker(ui.ctx()));
         drop(renderer);
-        ui.painter()
-            .rect_filled(rect, 0.0, egui::Color32::from_rgb(16, 16, 20));
-        if let Some(id) = gpu.texture {
-            ui.painter().image(
-                id,
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
+        gpu.paint(ui, rect, &[&self.upload_error, &self.render_error]);
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
@@ -1284,7 +1343,7 @@ impl Viewer for ModelViewer {
             .default_size(320.0)
             .show(ui, |ui| self.side_panel(ui));
         egui::Panel::top("model_controls").show(ui, |ui| self.controls(ui));
-        if let Some(e) = self.adapt_error.as_ref().or(self.gpu_error.as_ref()) {
+        if let Some(e) = &self.adapt_error {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
         self.viewport(ui);
@@ -1317,6 +1376,37 @@ mod tests {
         assert_eq!(target_size(v(1000.0, 4000.0), 2.0, 2048), [512, 2048]);
         assert_eq!(target_size(v(0.0, 0.0), 1.0, 4096), [1, 1]);
         assert_eq!(target_size(v(1e6, 1.0), 1.0, 4096), [4096, 1]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_picture_without_room_says_so_and_stays_calm() {
+        let Some(shared) = crate::test_gpu::gpu("a_picture_without_room_says_so_and_stays_calm")
+        else {
+            return;
+        };
+        let mut w = crate::test_ui::Window::new(Some(&shared), [900, 500]);
+        let bytes = synth::Spec::new(1).with_tex0().build();
+        let mut v = ModelViewer::new(&OpenContext {
+            path: "a.nsbmd",
+            bytes: &bytes,
+            source: None,
+            render_state: w.render_state.clone(),
+        });
+        let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
+        w.check_late_target_failure(&gpu, |ui| v.ui(ui, &bytes));
+        // A model whose upload fails late is left out, and says so.
+        let model = v.gpu.as_ref().and_then(|g| g.model.as_ref());
+        model.expect("a model").work().fail("late".into());
+        for _ in 0..3 {
+            w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
+            assert!(
+                w.text.contains("The model cannot be shown: late"),
+                "{}",
+                w.text
+            );
+        }
+        assert!(v.gpu.as_ref().is_some_and(|g| g.model.is_none()));
     }
 
     #[test]

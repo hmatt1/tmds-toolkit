@@ -193,6 +193,7 @@ pub(crate) struct LineVertex {
 pub struct GpuOverlay {
     pub(crate) buffer: Option<wgpu::Buffer>,
     pub(crate) vertices: u32,
+    pub(crate) work: crate::GpuWork,
 }
 
 /// Frees the lines now instead of at the web's next garbage collection (see [`crate::GpuModel`]'s).
@@ -205,6 +206,12 @@ impl Drop for GpuOverlay {
 }
 
 impl GpuOverlay {
+    /// What became of its upload.
+    #[must_use]
+    pub fn work(&self) -> &crate::GpuWork {
+        &self.work
+    }
+
     /// Number of lines.
     #[must_use]
     pub fn line_count(&self) -> u32 {

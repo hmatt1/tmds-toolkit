@@ -13,7 +13,7 @@ use super::camera::{Fly, Mode};
 use super::order::Order;
 use super::scene::{Draw, Motion, Plan, Spec, Use};
 use super::{GpuView, Orbit, Stage, TracksView};
-use crate::model_view::synth;
+use crate::model_view::{NO_ROOM, synth};
 use crate::test_gpu::gpu;
 use crate::test_ui::{Files, Window};
 
@@ -26,9 +26,9 @@ pub fn picture(v: &TracksView) -> RgbaImage {
 
 /// No GPU error reached the view or the device's handler.
 pub fn assert_no_gpu_errors(v: &TracksView) {
-    let shown: Vec<&String> = v.errors.messages().collect();
-    assert!(shown.is_empty(), "{shown:?}");
+    assert_eq!((&v.errors.overlay, &v.errors.render), (&None, &None));
     let g = v.gpu.as_ref().expect("a GPU");
+    assert_eq!(g.errors(), Vec::<String>::new());
     assert_eq!(g.shared.health.take_errors(), (Vec::new(), 0));
 }
 
@@ -191,6 +191,150 @@ fn nothing_is_uploaded_to_a_lost_device() {
         frame(&mut w, &mut v, Vec::new()),
         Duration::MAX,
         "a lost device is not polled in a loop"
+    );
+}
+
+/// As when the GPU's memory is full: known at once, as natively.
+#[test]
+fn a_target_that_cannot_be_made_is_never_given_to_egui() {
+    let Some(shared) = gpu("a_target_that_cannot_be_made_is_never_given_to_egui") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [400, 300]);
+    let mut v = view(&w);
+    let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
+    let gone = |v: &TracksView| {
+        let g = v.gpu.as_ref().expect("a GPU");
+        g.target.is_none() && g.texture.is_none()
+    };
+    gpu.renderer.borrow_mut().simulate(false, true);
+    v.start(stage(&[A], 10, TimeOfDay::Day), false);
+    settle(&mut w, &mut v);
+    assert!(gone(&v) && w.text.contains(NO_ROOM), "{}", w.text);
+    assert_eq!(gpu.health.take_errors(), (Vec::new(), 0), "egui's pass");
+
+    // Memory is back, but the same size is not tried again in every frame, only for another track.
+    gpu.renderer.borrow_mut().simulate(false, false);
+    settle(&mut w, &mut v);
+    assert!(gone(&v) && w.text.contains(NO_ROOM));
+    v.start(stage(&[B], 25, TimeOfDay::Set), false);
+    settle(&mut w, &mut v);
+    assert!(!gone(&v) && !w.text.contains(NO_ROOM));
+    assert!(!picture(&v).is_uniform());
+    assert_no_gpu_errors(&v);
+}
+
+/// What an old target's frame ran into is no message over a new one, and a failed target hides no failed model.
+#[test]
+fn errors_stay_with_what_they_belong_to() {
+    let Some(shared) = gpu("errors_stay_with_what_they_belong_to") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [400, 300]);
+    let mut v = view(&w);
+    v.start(stage(&[A, B], 10, TimeOfDay::Day), false);
+    settle(&mut w, &mut v);
+    let g = v.gpu.as_ref().expect("a GPU");
+    let gpu = Rc::clone(&g.shared);
+    let target = g.target.as_ref().expect("a target");
+    target.frame().fail("in the old frame".into());
+    frame(&mut w, &mut v, Vec::new());
+    assert!(w.text.contains("in the old frame"), "{}", w.text);
+    w.size = [420, 300];
+    frame(&mut w, &mut v, Vec::new());
+    assert!(!w.text.contains("in the old frame"), "{}", w.text);
+    assert_no_gpu_errors(&v);
+
+    // The target and a model fail in the same frame.
+    let model = |v: &TracksView, k: usize| {
+        let s = v.shown.as_ref().expect("complete");
+        Rc::clone(s.models[k].as_ref().expect("loaded"))
+    };
+    let m = model(&v, 0);
+    m.gpu
+        .as_ref()
+        .expect("uploaded")
+        .work()
+        .fail("no memory".into());
+    drop(m);
+    gpu.renderer.borrow_mut().simulate(false, true);
+    w.size = [440, 300];
+    frame(&mut w, &mut v, Vec::new());
+    gpu.renderer.borrow_mut().simulate(false, false);
+    assert!(w.text.contains(NO_ROOM), "{}", w.text);
+    let m = model(&v, 0);
+    assert!(m.failed && m.gpu.is_none() && !model(&v, 1).failed);
+    assert!(m.problems.iter().any(|p| p.contains("no memory")));
+}
+
+/// On the web a model's error may arrive when the next track already uses it.
+#[test]
+fn a_late_error_follows_the_model() {
+    let Some(shared) = gpu("a_late_error_follows_the_model") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [400, 300]);
+    let mut v = view(&w);
+    v.start(stage(&[A, B], 10, TimeOfDay::Day), false);
+    settle(&mut w, &mut v);
+    let old: Vec<_> = {
+        let models = &v.shown.as_ref().expect("complete").models;
+        models.iter().flatten().map(Rc::downgrade).collect()
+    };
+    // The next track, in the same colours, takes over both models.
+    v.start(stage(&[B, A], 10, TimeOfDay::Day), false);
+    settle(&mut w, &mut v);
+    let both = picture(&v);
+    let first = old[0].upgrade().expect("taken over");
+    first
+        .gpu
+        .as_ref()
+        .expect("uploaded")
+        .work()
+        .fail("no memory".into());
+    drop(first);
+    settle(&mut w, &mut v);
+    let s = v.shown.as_ref().expect("complete");
+    let failed: Vec<bool> = s.models.iter().flatten().map(|m| m.failed).collect();
+    assert_eq!(failed, [false, true], "it is left out, the other one stays");
+    assert_ne!(picture(&v).rgba, both.rgba);
+    assert_no_gpu_errors(&v);
+
+    // Nor is it handed on.
+    v.start(stage(&[A, B], 10, TimeOfDay::Day), false);
+    let have = &v.loading.as_ref().expect("loading").models;
+    assert_eq!([have[0].is_some(), have[1].is_some()], [false, true]);
+    settle(&mut w, &mut v);
+    let failed = v.shown.as_ref().map(Stage::failed);
+    assert_eq!(failed, Some(0), "tried again");
+}
+
+/// Lines whose upload failed late are switched off, not drawn with a broken buffer in every frame.
+#[test]
+fn late_line_errors_switch_the_lines_off() {
+    let Some(shared) = gpu("late_line_errors_switch_the_lines_off") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [400, 300]);
+    let mut v = view(&w);
+    v.start(stage(&[A], 10, TimeOfDay::Day), false);
+    settle(&mut w, &mut v);
+    let slot = super::GRID;
+    let g = v.gpu.as_ref().expect("a GPU");
+    let mut r = g.shared.renderer.borrow_mut();
+    let lines = r
+        .upload_overlay(&tmds_render::LineOverlay::new())
+        .expect("uploads");
+    drop(r);
+    lines.work().fail("late".into());
+    v.overlays[slot] = Some(lines);
+    v.show[slot] = true;
+    frame(&mut w, &mut v, Vec::new());
+    assert!(!v.show[slot] && v.overlays[slot].is_none());
+    assert!(
+        w.text.contains("These lines cannot be shown: late"),
+        "{}",
+        w.text
     );
 }
 

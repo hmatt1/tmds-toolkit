@@ -121,6 +121,7 @@ fn every_piece_view_builds_and_validates() {
     let mut names: BTreeMap<&str, usize> = BTreeMap::new();
     let mut with_triggers = 0usize;
     let mut holes = 0usize;
+    let mut without_origin = 0usize;
     for env in Environment::ALL {
         let cat = c.catalog.env(env);
         let table = texts
@@ -203,6 +204,27 @@ fn every_piece_view_builds_and_validates() {
                             assert_eq!(v.transform.translation, [0.0; 3], "{what}");
                             fp0 = Some(fp);
                             holes += usize::from(v.footprint_info.holes > 0);
+                            // The legend names exactly the colours of the lines.
+                            let colours = |drawn| -> HashSet<[u8; 4]> {
+                                super::legend(&v, drawn)
+                                    .into_iter()
+                                    .map(|(c, _)| c)
+                                    .collect()
+                            };
+                            let lines = |o: &tmds_render::LineOverlay| -> HashSet<[u8; 4]> {
+                                o.lines.iter().map(|l| l.color).collect()
+                            };
+                            assert_eq!(
+                                colours([true, false, false]),
+                                lines(&v.footprint),
+                                "{what}"
+                            );
+                            assert_eq!(colours([false, false, true]), lines(&v.triggers), "{what}");
+                            if let Ok(c) = &v.collision {
+                                assert_eq!(colours([false, true, false]), lines(c), "{what}");
+                            }
+                            assert!(super::legend(&v, [false; 3]).is_empty());
+                            without_origin += usize::from(!v.footprint_info.origin);
                             // Report collision meshes reaching past their footprint by more than 2 units in x/z.
                             if let Ok(col) = &v.collision {
                                 let cb = aabb(col.lines.iter().flat_map(|l| [l.a, l.b]))
@@ -261,6 +283,7 @@ fn every_piece_view_builds_and_validates() {
         println!("  {o}");
     }
     assert_eq!(pieces, 124 + 104 + 174);
+    println!("shapes whose own cell is empty: {without_origin}");
     assert!(with_triggers > 0 && holes > 0);
     // The renderer's overlay limit sits far above the largest overlay.
     let largest = max
@@ -274,15 +297,10 @@ fn every_piece_view_builds_and_validates() {
     );
 }
 
-/// The view's UI code over every piece, without a GPU: the catalog is read once on the second frame, every piece of
-/// every environment is selected (and turned) and drawn a frame each, in both browse modes and another language;
-/// nothing panics and every selection builds.
-#[test]
-#[ignore = "needs TMDS_ROM"]
-fn ui_runs_over_every_piece_without_gpu() {
+/// The view on the user's ROM, as the app opens it.
+fn open_view(render_state: Option<eframe::egui_wgpu::RenderState>) -> super::BlocksView {
     use crate::data_source::{DataSource, LoadedFile};
     use crate::rom_source::RomSource;
-    use crate::viewers::SourceContext;
     use std::rc::Rc;
 
     let path = std::env::var("TMDS_ROM").expect("TMDS_ROM is not set");
@@ -294,28 +312,75 @@ fn ui_runs_over_every_piece_without_gpu() {
             .expect("the supported ROM opens"),
     );
     let source: Rc<dyn DataSource> = rom.clone();
-    let mut view = super::BlocksView::new(&SourceContext {
+    super::BlocksView::new(&crate::viewers::SourceContext {
         rom,
         source,
-        render_state: None,
-    });
-    let ctx = eframe::egui::Context::default();
-    let frame = |view: &mut super::BlocksView| {
-        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
-            eframe::egui::CentralPanel::default().show(ui, |ui| {
-                crate::viewers::SourceView::ui(view, ui);
-            });
-        });
-        // No painter here: the font atlas upload is discarded on purpose.
-        out.textures_delta.clear();
+        render_state,
+    })
+}
+
+/// The view's UI code over every piece, without a GPU: the catalog is read once on the second frame, every piece of
+/// every environment is selected (and turned) and drawn a frame each, in both browse modes and another language;
+/// nothing panics and every selection builds.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn ui_runs_over_every_piece_without_gpu() {
+    let mut view = open_view(None);
+    let mut w = crate::test_ui::Window::new(None, [1280, 2400]);
+    let mut frame = |view: &mut super::BlocksView| {
+        w.frame(Vec::new(), |ui| crate::viewers::SourceView::ui(view, ui));
+        // Nothing meant for people who know the files is in front.
+        for word in [
+            "0x",
+            "_low",
+            "TopFolder",
+            "TP_",
+            "TPV_",
+            "unk_",
+            "ShopLocks",
+            "hunk",
+            ".nsbmd",
+            ".hzc",
+            "rigger",
+        ] {
+            assert!(!w.text.contains(word), "{word} in:\n{}", w.text);
+        }
+        // The collapsed sections run their code too.
+        w.ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        w.frame(Vec::new(), |ui| crate::viewers::SourceView::ui(view, ui));
+        w.ctx.memory_mut(|m| m.set_everything_is_visible(false));
+        w.text.clone()
     };
-    frame(&mut view);
-    assert!(matches!(view.state, super::DataState::Reading));
+    assert!(matches!(view.state, super::DataState::NotRead));
     let start = std::time::Instant::now();
     frame(&mut view);
     eprintln!("catalog and texts read in {:?}", start.elapsed());
     assert!(matches!(view.state, super::DataState::Ready(_)));
     let mut selected = 0;
+    // Where a shop block's internal names went.
+    view.select(0xaa);
+    let text = frame(&mut view);
+    for word in [
+        "ShopLocks.blockLocks[0]",
+        "TP_SpecialMetalSculpture1",
+        "0xaa",
+    ] {
+        assert!(text.contains(word), "{word} not in:\n{text}");
+    }
+    // A model that cannot be converted: said in plain words, and why in the technical details.
+    if let Some(v) = &mut view.view {
+        v.adapted = Err("made up".into());
+    }
+    let text = frame(&mut view);
+    assert!(
+        text.contains("Parts of this block could not be shown"),
+        "{text}"
+    );
+    assert!(
+        text.contains("The model cannot be converted: made up"),
+        "{text}"
+    );
+    view.placement = None;
     for (k, env) in Environment::ALL.into_iter().enumerate() {
         view.env = env;
         view.browse = if k == 1 {
@@ -357,6 +422,63 @@ fn ui_runs_over_every_piece_without_gpu() {
         }
     }
     assert_eq!(selected, 402);
+}
+
+/// The view as the app runs it, on the GPU: a target, a model and lines that cannot be allocated.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_view_leaves_out_what_does_not_fit() {
+    use std::rc::Rc;
+    let Some(shared) = gpu("the_view_leaves_out_what_does_not_fit") else {
+        return;
+    };
+    let mut w = crate::test_ui::Window::new(Some(&shared), [1280, 800]);
+    let mut v = open_view(w.render_state.clone());
+    let ui = |v: &mut super::BlocksView, ui: &mut eframe::egui::Ui| {
+        crate::viewers::SourceView::ui(v, ui);
+    };
+    crate::viewers::SourceView::select(&mut v, "sta/0x07").expect("selects");
+    let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
+    w.check_late_target_failure(&gpu, |u| ui(&mut v, u));
+
+    // The model and one kind of lines fail; the others stay, and so do the messages.
+    let model = v
+        .gpu
+        .as_ref()
+        .and_then(|g| g.model.as_ref())
+        .expect("a model");
+    assert!(model.triangle_count() > 0);
+    model.work().fail("no memory".into());
+    let grid = v.overlays[super::FOOTPRINT].as_ref().expect("lines");
+    grid.work().fail("no memory".into());
+    for _ in 0..4 {
+        w.frame(Vec::new(), |u| ui(&mut v, u));
+        assert!(
+            w.text
+                .contains("The block's model cannot be shown: no memory")
+        );
+        assert!(w.text.contains("Some lines cannot be shown: no memory"));
+    }
+    let model = v
+        .gpu
+        .as_ref()
+        .and_then(|g| g.model.as_ref())
+        .expect("the empty one");
+    assert_eq!(model.triangle_count(), 0);
+    let there = v.overlays.each_ref().map(Option::is_some);
+    assert_eq!(there, [false, true, true]);
+    assert!(!w.text.contains("the box you place it by"), "{}", w.text);
+    assert!(w.text.contains("finish line"));
+    assert!(v.gpu.as_ref().is_some_and(|g| g.errors().is_empty()));
+
+    // Another block starts afresh.
+    crate::viewers::SourceView::select(&mut v, "sta/0xaa").expect("selects");
+    for _ in 0..2 {
+        w.frame(Vec::new(), |u| ui(&mut v, u));
+    }
+    assert!(!w.text.contains("cannot be shown"), "{}", w.text);
+    assert!(v.overlays.iter().all(Option::is_some));
+    assert_eq!(gpu.health.take_errors(), (Vec::new(), 0));
 }
 
 /// Pieces for the GPU test and the review renders: (environment, id) picked by what they show.

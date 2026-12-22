@@ -11,16 +11,18 @@
 //!
 //! **This view** draws every piece's full model, which the game never does, so it cannot have the game's order
 //! throughout. It keeps what the game's order is for, the nearest layer on top: the pieces the game would have at 25,
-//! then all others by 30 + distance, ties in creation order, and pillar parts with their piece. Left out are the values
-//! that only go with the game's saving of polygons: 30 without a distance for far pieces and pillar parts that have no
-//! low model, 34 for some of those, 50 for the nine farthest (some of which it hides). While driving, the game's order
-//! also lags behind and its ties get mixed up (`Layer::sortVisualsStep`, `layer.cpp:95-125`); this is the order right
-//! after a start.
+//! then all others by 30 + distance, ties in creation order, and pillar parts with their piece. Free cameras look from
+//! farther away than any car, where most of a track is past the 15 cells: for them ties past the near pieces go by the
+//! distance itself. Left out are the values that only go with the game's saving of polygons: 30 without a distance for
+//! far pieces that have no low model, 34 for some of those, 50 for the nine farthest (some of which it hides), and the
+//! pillar parts' own, which never change (30 for the low model where there is one, else 25). While driving, the game's
+//! order also lags behind and its ties get mixed up (`Layer::sortVisualsStep`, `layer.cpp:95-125`); this is the order
+//! right after a start.
 
 use tmds_core::pieces::code::{OVERLAY2_RAM, overlay2};
 use tmds_core::pieces::{CodeTables, Environment};
 use tmds_core::rom::Rom;
-use tmds_core::tracks::{Difficulty, PlacedPiece, Track, TrackKind};
+use tmds_core::tracks::{Difficulty, PlacedPiece, Track, TrackSource};
 
 const NEAR: u8 = 25;
 const FAR: u8 = 30;
@@ -61,6 +63,9 @@ impl NoCull {
     }
 }
 
+/// A piece's order value, and what decides between equal ones before their creation does.
+type Value = (u8, u32);
+
 /// When a draw comes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
@@ -72,10 +77,10 @@ pub enum Order {
 
 impl Order {
     /// Layer and order value; `values` are the pieces'.
-    fn key(self, values: &[u8]) -> (u8, u8) {
+    fn key(self, values: &[Value]) -> (u8, Value) {
         match self {
-            Self::Backdrop(v) => (0, v),
-            Self::Piece(i) => (1, values.get(i).copied().unwrap_or(u8::MAX)),
+            Self::Backdrop(v) => (0, (v, 0)),
+            Self::Piece(i) => (1, values.get(i).copied().unwrap_or((u8::MAX, 0))),
         }
     }
 }
@@ -108,23 +113,30 @@ impl Rated {
             _ => [-z, -x],
         };
         let at = p.matrix.m[3].map(|v| v as f32 / 4096.0);
-        let s = &track.source;
-        // The game's own exception for two pieces of one track.
-        let large = matches!(p.id, 101 | 106)
-            && s.kind == TrackKind::Race
-            && env == Environment::Desert
-            && s.difficulty == Some(Difficulty::Practice)
-            && s.number == 1;
         Self {
             centre: [at[0] / CELL[0] + dx, at[1] / CELL[1], at[2] / CELL[2] + dz],
-            size: if large { 10.0 } else { sx.max(sz) },
+            size: if is_large(env, &track.source, p.id) {
+                10.0
+            } else {
+                sx.max(sz)
+            },
             no_cull: no_cull.contains(env, p.id),
         }
     }
 }
 
-/// Every piece's order value seen from `from` (world units), into `values`.
-fn rate(pieces: &[Rated], from: [f32; 3], values: &mut Vec<u8>) {
+/// The game's own exception for two pieces: it looks at the environment, the difficulty and the track's number, not at
+/// the kind of track (`trackPieceUpdateCentre`, `:500`), so a platform track or a puzzle with the same numbers counts too.
+fn is_large(env: Environment, s: &TrackSource, id: u8) -> bool {
+    matches!(id, 101 | 106)
+        && env == Environment::Desert
+        && s.difficulty == Some(Difficulty::Practice)
+        && s.number == 1
+}
+
+/// Every piece's order value seen from `from` (world units), into `values`. `game`: as in the game, where distances past
+/// 15 cells are alike.
+fn rate(pieces: &[Rated], from: [f32; 3], game: bool, values: &mut Vec<Value>) {
     let from: [f32; 3] = std::array::from_fn(|k| from[k] / CELL[k]);
     values.clear();
     values.extend(pieces.iter().map(|p| {
@@ -134,9 +146,11 @@ fn rate(pieces: &[Rated], from: [f32; 3], values: &mut Vec<u8>) {
             sq = 1.0;
         }
         if sq <= NEAR_SQ && (d[1].abs() < NEAR_HEIGHT || p.no_cull) {
-            NEAR
+            (NEAR, 0)
         } else {
-            FAR + sq.sqrt().min(MAX_DISTANCE) as u8
+            // Squared 1/256 cells: exact enough, and the largest view distances fit.
+            let tie = if game { 0 } else { (sq * 256.0) as u32 };
+            (FAR + sq.sqrt().min(MAX_DISTANCE) as u8, tie)
         }
     }));
 }
@@ -144,26 +158,27 @@ fn rate(pieces: &[Rated], from: [f32; 3], values: &mut Vec<u8>) {
 /// The draws of a plan in the game's order, kept until the place it is seen from changes.
 #[derive(Clone, Debug, Default)]
 pub struct DrawOrder {
-    from: Option<[f32; 3]>,
-    values: Vec<u8>,
+    from: Option<([f32; 3], bool)>,
+    values: Vec<Value>,
     draws: Vec<usize>,
 }
 
 impl DrawOrder {
-    /// Orders `count` draws, listed in the order the game creates them and described by `order`, as seen from `from`.
-    /// Allocates only while the lists grow.
+    /// Orders `count` draws, listed in the order the game creates them and described by `order`, as seen from `from`,
+    /// by the game's camera or a free one. Allocates only while the lists grow.
     pub fn update(
         &mut self,
         count: usize,
         order: impl Fn(usize) -> Order,
         pieces: &[Rated],
         from: [f32; 3],
+        game: bool,
     ) {
-        if self.from == Some(from) && self.draws.len() == count {
+        if self.from == Some((from, game)) && self.draws.len() == count {
             return;
         }
-        self.from = Some(from);
-        rate(pieces, from, &mut self.values);
+        self.from = Some((from, game));
+        rate(pieces, from, game, &mut self.values);
         self.draws.clear();
         self.draws.extend(0..count);
         let values = &self.values;
@@ -195,8 +210,8 @@ mod tests {
     fn values_follow_the_distance() {
         let values = |pieces: &[Rated], from| {
             let mut v = Vec::new();
-            rate(pieces, from, &mut v);
-            v
+            rate(pieces, from, true, &mut v);
+            v.into_iter().map(|(v, _)| v).collect::<Vec<u8>>()
         };
         // √(5² − 1) = 4.9, √(9² − 1) = 8.9: whole cells.
         let list = [0.0, 1.0, 5.0, 9.0, 100.0].map(piece);
@@ -226,10 +241,49 @@ mod tests {
             Order::Piece(2),
         ];
         let mut o = DrawOrder::default();
-        o.update(draws.len(), |i| draws[i], &pieces, [0.0; 3]);
+        o.update(draws.len(), |i| draws[i], &pieces, [0.0; 3], true);
         assert_eq!(o.draws(), [4, 2, 3, 0, 1, 5]);
         // Seen from the far end the near piece is another one.
-        o.update(draws.len(), |i| draws[i], &pieces, [9.0 * 32.0, 0.0, 0.0]);
+        o.update(
+            draws.len(),
+            |i| draws[i],
+            &pieces,
+            [9.0 * 32.0, 0.0, 0.0],
+            true,
+        );
         assert_eq!(o.draws(), [4, 2, 0, 1, 5, 3]);
+    }
+
+    #[test]
+    fn free_cameras_tell_far_pieces_apart() {
+        // From far outside, as the overview of a large track: all past 15 cells.
+        let pieces = [piece(9.0), piece(0.0), piece(4.0), piece(4.2)];
+        let from = [-40.0 * 32.0, 0.0, 0.0];
+        let mut o = DrawOrder::default();
+        o.update(4, Order::Piece, &pieces, from, false);
+        assert_eq!(o.draws(), [1, 2, 3, 0], "the nearest first");
+        // The game's camera: all alike, in creation order; asked for from the same place.
+        o.update(4, Order::Piece, &pieces, from, true);
+        assert_eq!(o.draws(), [0, 1, 2, 3]);
+        // Near pieces stay in creation order for both.
+        let near = [piece(1.0), piece(0.0)];
+        for game in [false, true] {
+            o.update(2, Order::Piece, &near, [0.0; 3], game);
+            assert_eq!(o.draws(), [0, 1]);
+        }
+    }
+
+    #[test]
+    fn the_size_exception_ignores_the_kind_of_track() {
+        let s = |n: &str| TrackSource::parse(n).expect("a source");
+        let d = Environment::Desert;
+        for n in ["des/practice/1", "pla/practice/1", "puz/practice/1"] {
+            assert!(is_large(d, &s(n), 101) && is_large(d, &s(n), 106), "{n}");
+            assert!(!is_large(d, &s(n), 100));
+            assert!(!is_large(Environment::Rally, &s(n), 101));
+        }
+        for n in ["des/practice/2", "des/easy/1", "tracks/prebuild1"] {
+            assert!(!is_large(d, &s(n), 101), "{n}");
+        }
     }
 }

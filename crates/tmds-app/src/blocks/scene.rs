@@ -32,6 +32,7 @@ use tmds_render::presets::Preset;
 
 use crate::model_view::adapter::{self, AdaptCache, Adapted};
 use crate::model_view::{LoadedSet, load_set};
+use crate::tracks::scene::readable;
 
 /// Cell size in world units (§2.3).
 pub const CELL: [f32; 3] = [32.0, 8.0, 32.0];
@@ -116,8 +117,35 @@ pub struct PieceRow {
     pub id: u8,
     pub title: String,
     pub source: NameSource,
-    /// Id and internal name.
+    /// The small line below: what it is used as, and its price.
     pub secondary: String,
+    /// Id and name in the files, for the search.
+    pub internal: String,
+}
+
+/// What a block is used as, in words; `None` for an ordinary one.
+pub fn use_label(roles: &[Role]) -> Option<&'static str> {
+    let has = |r| roles.contains(&r);
+    if has(Role::Multilap) || has(Role::Start) && has(Role::Finish) {
+        Some("Start and finish line")
+    } else if has(Role::Start) {
+        Some("Start line")
+    } else if has(Role::Finish) {
+        Some("Finish line")
+    } else if has(Role::Checkpoint) {
+        Some("Checkpoint")
+    } else {
+        None
+    }
+}
+
+/// Whether and for how much the game sells a block.
+pub fn price_label(cat: &EnvCatalog, piece: &Piece) -> String {
+    match cat.shop_entry(piece.id) {
+        Some(s) => format!("{} coppers in the shop", s.price),
+        None if piece.tp_name.is_none() => "Not for building: part of a pillar".to_owned(),
+        None => "Always available".to_owned(),
+    }
 }
 
 /// The piece's internal name: its `TP_` global without the prefix, else its model name.
@@ -142,14 +170,18 @@ pub fn piece_row(cat: &EnvCatalog, piece: &Piece, texts: Option<&TextTable>) -> 
     });
     let (title, source) = match shop_text {
         Some(t) => (t, NameSource::ShopText),
-        None if piece.tp_name.is_some() => (internal.clone(), NameSource::ChunkName),
-        None => (internal.clone(), NameSource::ModelName),
+        None if piece.tp_name.is_some() => (readable(&internal), NameSource::ChunkName),
+        None => (readable(&internal), NameSource::ModelName),
     };
     PieceRow {
         id: piece.id,
         title,
         source,
-        secondary: format!("0x{:02x} · {internal}", piece.id),
+        secondary: match use_label(&cat.roles_of(piece.id)) {
+            Some(u) => format!("{u} · {}", price_label(cat, piece)),
+            None => price_label(cat, piece),
+        },
+        internal: format!("0x{:02x} {internal}", piece.id),
     }
 }
 
@@ -186,13 +218,13 @@ pub enum Variant {
 pub fn variants(env: Environment, piece: &Piece) -> Vec<(Variant, String, String)> {
     let mut out = Vec::new();
     if let Some(m) = piece.ground_model(env) {
-        out.push((Variant::Ground, "Ground".to_owned(), m));
+        out.push((Variant::Ground, "On the ground".to_owned(), m));
     }
     let raised = piece.raised_models(env);
     let n = raised.len();
     for (i, m) in raised.into_iter().enumerate() {
         let label = if n > 1 {
-            format!("Raised {} ({})", i, m.rsplit('/').next().unwrap_or(&m))
+            format!("Raised, picture {}", i + 1)
         } else {
             "Raised".to_owned()
         };
@@ -270,6 +302,8 @@ pub fn apply(t: &ModelTransform, v: [f32; 3]) -> [f32; 3] {
 pub struct FootprintInfo {
     pub occupied: usize,
     pub holes: usize,
+    /// Whether the piece's own cell is occupied (empty in some shapes).
+    pub origin: bool,
     /// Rotated size `[sx', sy, sz']`.
     pub size: [u8; 3],
 }
@@ -298,6 +332,7 @@ pub fn footprint_overlay(
                 if byte != 0 {
                     info.occupied += 1;
                     let origin = i + 1 == sx && y == 0 && z == 0;
+                    info.origin |= origin;
                     o.add_box(lo, hi, if origin { ORIGIN_COLOR } else { OCCUPIED_COLOR });
                 } else {
                     info.holes += 1;
@@ -686,6 +721,8 @@ mod tests {
         );
         let row = piece_row(&cat, &cat.pieces[&3], Some(&t));
         assert_eq!(row.source, NameSource::ShopText);
+        assert_eq!(row.secondary, "10 coppers in the shop");
+        assert_eq!(row.internal, "0x03 Cafe");
         assert_eq!(row.title, "Café block");
         // Not in the shop: the chunk name.
         let row = piece_row(&cat, &piece(4, "Other"), Some(&t));
@@ -693,6 +730,16 @@ mod tests {
             (row.source, row.title.as_str()),
             (NameSource::ChunkName, "Other")
         );
+    }
+
+    #[test]
+    fn uses_in_words() {
+        use Role::{Checkpoint, Finish, Multilap, Start};
+        assert_eq!(use_label(&[]), None);
+        assert_eq!(use_label(&[Start]), Some("Start line"));
+        assert_eq!(use_label(&[Finish]), Some("Finish line"));
+        assert_eq!(use_label(&[Multilap]), Some("Start and finish line"));
+        assert_eq!(use_label(&[Checkpoint]), Some("Checkpoint"));
     }
 
     #[test]
@@ -715,7 +762,7 @@ mod tests {
         };
         assert_eq!(
             heading_row(&envs, &p, None).map(|r| r.title),
-            Some("StaFinish".into())
+            Some("Sta Finish".into())
         );
         let p = Placement {
             env: Environment::Desert,
@@ -723,7 +770,7 @@ mod tests {
         };
         assert_eq!(
             heading_row(&envs, &p, None).map(|r| r.title),
-            Some("DesThing".into())
+            Some("Des Thing".into())
         );
         let p = Placement {
             env: Environment::Rally,
