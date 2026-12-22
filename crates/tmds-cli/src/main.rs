@@ -6,6 +6,11 @@ use std::process::ExitCode;
 
 mod lua_cmd;
 mod model_cmd;
+// W-data (M3).
+mod hzc_cmd;
+mod strings_cmd;
+// W-pieces (M3).
+mod pieces_cmd;
 
 use clap::{Parser, Subcommand};
 use tmds_core::lua;
@@ -46,6 +51,71 @@ enum Command {
     Model {
         #[command(subcommand)]
         command: ModelCommand,
+    },
+    /// Collision meshes in the VFS (`graphics/tracks/**/*.hzc`).
+    Hzc {
+        #[command(subcommand)]
+        command: HzcCommand,
+    },
+    /// The game's texts (`strings/Main/tokens.dat` and the `.str` files).
+    Strings {
+        #[command(subcommand)]
+        command: StringsCommand,
+    },
+    /// Track pieces (blocks): catalog, footprint shapes and roles (read from overlay 2's code), models, shop.
+    Pieces {
+        #[command(subcommand)]
+        command: PiecesCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum PiecesCommand {
+    /// List the pieces of each environment in catalog order: id, shape, costs, roles, shop price and lock bit,
+    /// TP_ name, model names.
+    List {
+        rom: PathBuf,
+        /// Only this environment (sta, des or ral).
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Show one piece: shape grid as ASCII, roles, folders, model and collision files, markers, trigger, shop.
+    /// ENV is sta, des or ral; ID is decimal or 0x hex.
+    Show {
+        rom: PathBuf,
+        env: String,
+        id: String,
+        /// Rotation (0..3) for the grid, model offset and trigger.
+        #[arg(long, default_value_t = 0)]
+        rotation: u8,
+    },
+}
+
+#[derive(Subcommand)]
+enum HzcCommand {
+    /// Show a collision mesh: counts, bounds, grid, per-triangle surfaces (the car's SurfaceType), materials with
+    /// their parsed properties, and the byte layout (every byte accounted for). PATH is a VFS path
+    /// (`graphics/tracks/sta/startline.hzc`) or a collision name as the game asks for it (`Tracks/sta/startline`,
+    /// `Tracks/sta/startline3_dup`).
+    Info { rom: PathBuf, path: String },
+}
+
+#[derive(Subcommand)]
+enum StringsCommand {
+    /// Print the text of NAME in LANG (gb, us, fr, it, de, es), looked up as the game does (letters in any case).
+    /// Texts are Latin-1 in the ROM and printed as UTF-8.
+    Get {
+        rom: PathBuf,
+        lang: String,
+        name: String,
+    },
+    /// List every text: number, part, name and text in LANG (control characters escaped).
+    List {
+        rom: PathBuf,
+        lang: String,
+        /// Only this part: common, frontend or backend.
+        #[arg(long)]
+        part: Option<String>,
     },
 }
 
@@ -162,6 +232,27 @@ fn main() -> ExitCode {
                     force,
                 },
         } => model_textures(&rom, &path, &outdir, force),
+        Command::Hzc {
+            command: HzcCommand::Info { rom, path },
+        } => hzc_info(&rom, &path),
+        Command::Strings {
+            command: StringsCommand::Get { rom, lang, name },
+        } => strings_get(&rom, &lang, &name),
+        Command::Strings {
+            command: StringsCommand::List { rom, lang, part },
+        } => strings_list(&rom, &lang, part.as_deref()),
+        Command::Pieces {
+            command: PiecesCommand::List { rom, env },
+        } => pieces_list(&rom, env.as_deref()),
+        Command::Pieces {
+            command:
+                PiecesCommand::Show {
+                    rom,
+                    env,
+                    id,
+                    rotation,
+                },
+        } => pieces_show(&rom, &env, &id, rotation),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -170,6 +261,31 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn pieces_list(rom_path: &Path, env: Option<&str>) -> Result<()> {
+    let envs = match env {
+        Some(e) => vec![pieces_cmd::environment(e)?],
+        None => tmds_core::pieces::Environment::ALL.to_vec(),
+    };
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let catalog = tmds_core::pieces::Catalog::from_rom(&rom, &vfs)?;
+    write_stdout(pieces_cmd::list_text(&catalog, &envs).as_bytes())
+}
+
+fn pieces_show(rom_path: &Path, env: &str, id: &str, rotation: u8) -> Result<()> {
+    let env = pieces_cmd::environment(env)?;
+    let id = pieces_cmd::piece_id(id)?;
+    if rotation > 3 {
+        return Err(format!("rotation {rotation} is not 0..3").into());
+    }
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let catalog = tmds_core::pieces::Catalog::from_rom(&rom, &vfs)?;
+    write_stdout(pieces_cmd::show_text(&catalog, &vfs, env, id, rotation)?.as_bytes())
 }
 
 fn write_stdout(bytes: &[u8]) -> Result<()> {
@@ -230,6 +346,35 @@ fn model_textures(rom_path: &Path, file: &str, outdir: &Path, force: bool) -> Re
         outdir.display()
     );
     Ok(())
+}
+
+fn hzc_info(rom_path: &Path, file: &str) -> Result<()> {
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let path = hzc_cmd::find(&vfs, file)?;
+    let mesh =
+        tmds_core::hzc::Hzc::parse(&vfs.read_path(&path)?).map_err(|e| format!("{path}: {e}"))?;
+    write_stdout(hzc_cmd::info_text(&path, &mesh)?.as_bytes())
+}
+
+fn strings_get(rom_path: &Path, lang: &str, name: &str) -> Result<()> {
+    let language = strings_cmd::language(lang)?;
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let table = strings_cmd::load(&vfs, language)?;
+    write_stdout(strings_cmd::get_text(&table, name)?.as_bytes())
+}
+
+fn strings_list(rom_path: &Path, lang: &str, part: Option<&str>) -> Result<()> {
+    let language = strings_cmd::language(lang)?;
+    let only = part.map(strings_cmd::part).transpose()?;
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let table = strings_cmd::load(&vfs, language)?;
+    write_stdout(strings_cmd::list_text(&table, only)?.as_bytes())
 }
 
 /// Refuses an existing non-directory, or a non-empty directory without `--force`.

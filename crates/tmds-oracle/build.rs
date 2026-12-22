@@ -193,6 +193,186 @@ const G3D_UNNAMED_PARAMETERS: &[(&str, &str, &str)] = &[
 /// Our C for the g3d oracle: the glue the Rust side calls, and the SDK/NitroSystem stand-ins g3d links against.
 const G3D_GLUE_SOURCES: &[&str] = &["cpp/g3d_harness.c", "cpp/g3d_shim.c"];
 
+/// M3 (track pieces, collision meshes, texts): game files compiled whole, relative to `$TMDS_DECOMP_DIR/src`. The
+/// game's `NameId`/`NameTable` (what a material's and a material property's name become) and the string pool they
+/// keep names in: both self-contained.
+const M3_GAME_SOURCES: &[&str] = &[
+    "resources/name_tables.cpp",
+    "resources/pooled_string_pool.cpp",
+];
+
+/// Directories (relative to `$TMDS_DECOMP_DIR/src`) searched for the game headers the M3 glue includes:
+/// `file_stream.h` (io), `name_table.h` (resources), `collision_mesh.h`, `collision_grid.h`, `fx_vec3.h`,
+/// `fx_vec3_impl.h` (collision), `ov002_track_piece_shape.h`, `ov002_track_piece_catalog.h` (overlay2),
+/// `text_table.h` (menus).
+const M3_INCLUDE_DIRS: &[&str] = &["io", "resources", "collision", "overlay2", "menus"];
+
+/// Our glue for M3 (see docs/oracle.md, "M3").
+const M3_GLUE_SOURCES: &[&str] = &[
+    "cpp/m3_fs.cpp",
+    "cpp/pieces_harness.cpp",
+    "cpp/hzc_harness.cpp",
+    "cpp/strings_harness.cpp",
+];
+
+/// How a piece of game source is found for an M3 extract (see [`extract_item`]).
+enum Cut {
+    /// The one item whose first line starts (after indentation) with this text.
+    One(&'static str),
+    /// Every line that starts with this text, as single-line items, exactly this many.
+    EveryLine(&'static str, usize),
+}
+
+/// One `$OUT_DIR/m3/<include>`: items cut verbatim out of one game source, in the order given, each behind a `#line`
+/// pointing back at the game's file, and host transformations applied to the cut text only. A transformation is
+/// `(exact text, replacement, why)`: the text must occur exactly once in the extract and the line count is kept.
+struct M3Extract {
+    include: &'static str,
+    file: &'static str,
+    cuts: Vec<Cut>,
+    transforms: &'static [(&'static str, &'static str, &'static str)],
+}
+
+fn m3_extracts() -> Vec<M3Extract> {
+    use Cut::{EveryLine, One};
+    let catalog = "overlay2/ov002_track_piece_catalog.cpp";
+    let piece = "overlay2/ov002_track_piece.cpp";
+    let mesh = "collision/collision_mesh.cpp";
+    let text = "menus/text_table.cpp";
+    // The shape structs' first lines, leaked once: the build script runs once.
+    let shapes: Vec<Cut> = (0..58)
+        .map(|n| {
+            let s: &'static str = Box::leak(
+                format!("struct TrackPieceShape{n} : TrackPieceShape {{").into_boxed_str(),
+            );
+            One(s)
+        })
+        .collect();
+    let offsets: Vec<Cut> = (0..14)
+        .map(|n| {
+            let s: &'static str =
+                Box::leak(format!("static FxVec3 s_off_{n:02}[4] = {{").into_boxed_str());
+            One(s)
+        })
+        .collect();
+    vec![
+        M3Extract {
+            include: "m3_shape_grids.inc",
+            file: catalog,
+            cuts: vec![EveryLine("static const u8 s_grid_", 58)],
+            transforms: &[],
+        },
+        M3Extract {
+            include: "m3_shapes.inc",
+            file: catalog,
+            cuts: shapes,
+            transforms: &[],
+        },
+        M3Extract {
+            include: "m3_catalog.inc",
+            file: catalog,
+            cuts: vec![
+                One("static u8 rotatedShapeGrid[0xFC];"),
+                One("extern \"C\" u8* rotateShapeGrid(int rot, TrackPieceShape* shape) {"),
+                One("TrackPieceCatalog* trackPieceCatalog;"),
+                One("TrackPieceCatalog::TrackPieceCatalog() {"),
+                One("TrackPieceShape* TrackPieceCatalog::getShape(s32 shapeId) {"),
+            ],
+            transforms: &[],
+        },
+        M3Extract {
+            include: "m3_model_offsets.inc",
+            file: piece,
+            cuts: offsets,
+            transforms: &[],
+        },
+        M3Extract {
+            include: "m3_piece_code.inc",
+            file: piece,
+            cuts: vec![
+                One("extern \"C\" void trackPieceUpdateTransform(TrackPiece* piece) {"),
+                One("extern \"C\" BOOL trackPieceIsStart(TrackPiece* self) {"),
+                One("extern \"C\" BOOL trackPieceIsFinish(TrackPiece* self) {"),
+                One("extern \"C\" BOOL trackPieceIsMultilap(TrackPiece* self) {"),
+                One("extern \"C\" BOOL trackPieceIsCheckpoint(TrackPiece* self) {"),
+            ],
+            transforms: &[],
+        },
+        M3Extract {
+            include: "m3_collision_mesh.inc",
+            file: mesh,
+            cuts: vec![
+                One("CollisionMesh::CollisionMesh() : cells(0), hasQueryTransform(0) {"),
+                One("CollisionMesh::~CollisionMesh() {"),
+                One("BOOL CollisionMesh::load(const char* name_) {"),
+                One("BOOL CollisionMesh::loadMaterials(const u16* hdr, FileStream* file) {"),
+                One("int MaterialProperties::findFloat("),
+                One("static u32 propertyCount(const MaterialFloats& properties)"),
+                One("static void resizeProperties(MaterialFloats& properties, u32 count)"),
+                One("static MaterialProperty<fx32>* propertyAt(MaterialFloats& properties, u32 i)"),
+                One("int MaterialProperties::findBool("),
+                One("static u32 propertyCount(const MaterialBools& properties)"),
+                One("static void resizeProperties(MaterialBools& properties, u32 count)"),
+                One("static MaterialProperty<u8>* propertyAt(MaterialBools& properties, u32 i)"),
+                One("int MaterialProperties::findString("),
+                One("static u32 propertyCount(const MaterialStrings& properties)"),
+                One("static void resizeProperties(MaterialStrings& properties, u32 count)"),
+                One(
+                    "static MaterialProperty<std::string>* propertyAt(MaterialStrings& properties, u32 i)",
+                ),
+                One("static void assignString(std::string& s, const char* p)"),
+                One("static inline void copyChars(std::string& dst, const char* src, u32 count)"),
+                One(
+                    "void CollisionMesh::parseMaterialValues(MaterialProperties* properties, const char* str) {",
+                ),
+                One("void CollisionMesh::freeFileData() {}"),
+                One("void CollisionMesh::onLoaded() {}"),
+                One("void CollisionMesh::onLastUser() {}"),
+                One("void CollisionMesh::onFirstUser() {}"),
+            ],
+            transforms: &[(
+                "char buf[len + 1];",
+                "std::vector<char> tmds_vla(len + 1); char* buf = &tmds_vla[0];  /* tmds-oracle: C++ has no VLA */",
+                "the game turns on mwcc's C99 mode for this function's variable-length array; host C++ (MSVC) has none",
+            )],
+        },
+        M3Extract {
+            include: "m3_text_table.inc",
+            file: text,
+            cuts: vec![
+                One("const char* stringsFolder[1] ="),
+                One("const char* stringPartFolders[3] ="),
+                One("const char* languageCodes[6] ="),
+                One("TextTable::TextTable() {"),
+                One("void TextTable::loadTokens(int region_) {"),
+            ],
+            transforms: &[(
+                "memset(texts, 0, total * 4);",
+                "memset(texts, 0, total * sizeof(char*));  /* tmds-oracle: the DS's pointers are 4 bytes */",
+                "the game clears its char* array as total * 4 bytes, which covers only half of it with 8-byte host \
+                 pointers",
+            )],
+        },
+        M3Extract {
+            include: "m3_text_table_c.inc",
+            file: text,
+            cuts: vec![
+                One("void textTableLoad(TextTable* self, int part) {"),
+                One("void textTableUnload(TextTable* self) {"),
+                One("void textTableSetLanguage(TextTable* self, int language) {"),
+                One("void textTableReadPart(TextTable* self, const char* path, int part) {"),
+                One("static inline u32 textNameHash(const char* name) {"),
+                One(
+                    "static inline BOOL textNameEquals(const char* candidate, const char* name, int* len) {",
+                ),
+                One("int textTableFindId(TextTable* self, const char* name) {"),
+                One("const char* textTableGetText(TextTable* self, int id) {"),
+            ],
+            transforms: &[],
+        },
+    ]
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(tmds_oracle_game)");
     println!("cargo::rerun-if-env-changed=TMDS_DECOMP_DIR");
@@ -288,6 +468,7 @@ fn main() {
     // Before the Lua library: g3d's kernel.c calls `FX_Div`, which the Lua library's `cpp/nitro_fx.c` defines, and
     // single-pass linkers (GNU ld) resolve a static library's references only from libraries listed after it.
     build_g3d(&src, &manifest, &out_dir);
+    build_m3(&src, &manifest, &out_dir);
     build_lua(&src, &manifest, &out_dir);
     println!("cargo::rustc-cfg=tmds_oracle_game");
 }
@@ -417,6 +598,191 @@ fn build_g3d(src: &Path, manifest: &Path, out_dir: &Path) {
             .flag_if_supported("-std=gnu2x");
     }
     build.compile("tmds_oracle_g3d");
+}
+
+/// Builds the M3 references (track pieces, `.hzc`, texts) into the static library `tmds_oracle_m3` (C++): the
+/// extracts of [`m3_extracts`] cut into `$OUT_DIR/m3/`, the game files of [`M3_GAME_SOURCES`] compiled in place, and
+/// our glue. Include order: our M3 shims (`shim/game`), our base shims, the extracts, the game's header
+/// directories. Nothing is written into this repository.
+fn build_m3(src: &Path, manifest: &Path, out_dir: &Path) {
+    let extracts = m3_extracts();
+    let missing: Vec<PathBuf> = M3_GAME_SOURCES
+        .iter()
+        .copied()
+        .chain(extracts.iter().map(|e| e.file))
+        .map(|p| src.join(p))
+        .chain(M3_INCLUDE_DIRS.iter().map(|d| src.join(d)))
+        .filter(|p| !p.exists())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these M3 paths are missing: {}",
+        missing
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let dir = out_dir.join("m3");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("creating {}: {e}", dir.display()));
+    let line_path = |path: &Path| {
+        path.display()
+            .to_string()
+            .replace('\\', "/")
+            .replace('"', "\\\"")
+    };
+    for e in &extracts {
+        let path = src.join(e.file);
+        println!("cargo::rerun-if-changed={}", path.display());
+        let text = read_latin1(&path);
+        let mut items: Vec<(usize, String)> = Vec::new();
+        for cut in &e.cuts {
+            match cut {
+                Cut::One(prefix) => {
+                    let item = extract_item(&text, prefix).unwrap_or_else(|why| {
+                        panic!(
+                            "{}: cutting the item starting with {prefix:?}: {why}; the M3 extraction needs updating \
+                             for this checkout",
+                            path.display()
+                        )
+                    });
+                    items.push((item.line, item.body.to_owned()));
+                }
+                Cut::EveryLine(prefix, count) => {
+                    let lines: Vec<(usize, String)> = text
+                        .lines()
+                        .enumerate()
+                        .filter(|(_, l)| l.trim_start().starts_with(prefix))
+                        .map(|(i, l)| (i + 1, l.trim_start().to_owned()))
+                        .collect();
+                    assert_eq!(
+                        lines.len(),
+                        *count,
+                        "{}: expected {count} lines starting with {prefix:?}",
+                        path.display()
+                    );
+                    items.extend(lines);
+                }
+            }
+        }
+        let mut used = vec![0usize; e.transforms.len()];
+        for (_, body) in &mut items {
+            for (i, (from, to, why)) in e.transforms.iter().enumerate() {
+                assert_eq!(
+                    from.lines().count(),
+                    to.lines().count(),
+                    "transform ({why}) must keep the line count"
+                );
+                let n = body.matches(from).count();
+                if n > 0 {
+                    assert_eq!(
+                        n,
+                        1,
+                        "{}: {from:?} occurs {n} times in one item ({why})",
+                        path.display()
+                    );
+                    *body = body.replacen(from, to, 1);
+                    used[i] += 1;
+                }
+            }
+        }
+        for (i, (from, _, why)) in e.transforms.iter().enumerate() {
+            assert_eq!(
+                used[i],
+                1,
+                "{}: the text {from:?} must occur exactly once in the extract ({why})",
+                path.display()
+            );
+        }
+        let mut generated = String::new();
+        for (line, body) in &items {
+            generated.push_str(&format!("#line {line} \"{}\"\n{body}\n", line_path(&path)));
+        }
+        write_latin1(&dir.join(e.include), &generated);
+    }
+
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .include(manifest.join("shim/game"))
+        .include(manifest.join("shim"))
+        .include(&dir);
+    for d in M3_INCLUDE_DIRS {
+        build.include(src.join(d));
+    }
+    for file in M3_GAME_SOURCES {
+        let path = src.join(file);
+        println!("cargo::rerun-if-changed={}", path.display());
+        build.file(path);
+    }
+    for file in M3_GLUE_SOURCES {
+        build.file(manifest.join(file));
+    }
+    // The decompiled code is written for mwcc; its warnings (unknown pragmas among them) are not ours to fix.
+    build.warnings(false);
+    let compiler = build.get_compiler();
+    if compiler.is_like_msvc() {
+        build.flag("/EHsc").define("_CRT_SECURE_NO_WARNINGS", None);
+    } else {
+        // The game's build: -char signed. Signed overflow wraps on the DS.
+        build.flag("-fsigned-char").flag("-fwrapv");
+    }
+    build.compile("tmds_oracle_m3");
+}
+
+/// The item of `text` whose first line starts (after indentation) with `prefix`, cut mechanically: from the start
+/// of that line to the `;` that ends it when one comes, outside parentheses, before any `{` (a declaration), else to
+/// the `}` that balances its first `{`, plus a `;` right after it (a struct or an initialised array). Exactly one
+/// line may match. Braces and semicolons inside strings or comments are not special-cased: a wrong cut fails to
+/// compile, loudly, and cannot silently change the code.
+fn extract_item<'a>(text: &'a str, prefix: &str) -> Result<Extract<'a>, String> {
+    let mut matches = Vec::new();
+    let mut offset = 0;
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with(prefix) {
+            matches.push((i + 1, offset + (line.len() - trimmed.len())));
+        }
+        offset += line.len();
+    }
+    let [(line, start)] = matches[..] else {
+        return Err(format!("{} lines match", matches.len()));
+    };
+    let rest = &text[start..];
+    let (mut braces, mut parens) = (0usize, 0usize);
+    let mut opened = false;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => parens += 1,
+            ')' => parens = parens.saturating_sub(1),
+            ';' if !opened && parens == 0 => {
+                return Ok(Extract {
+                    line,
+                    body: &rest[..=i],
+                });
+            }
+            '{' => {
+                braces += 1;
+                opened = true;
+            }
+            '}' => {
+                braces = braces.checked_sub(1).ok_or("unbalanced '}'")?;
+                if braces == 0 {
+                    let end = if rest[i + 1..].starts_with(';') {
+                        i + 1
+                    } else {
+                        i
+                    };
+                    return Ok(Extract {
+                        line,
+                        body: &rest[..=end],
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Err("no end found".into())
 }
 
 /// Builds the game's patched Lua 5.0.2 (`$TMDS_DECOMP_DIR/src/vendor/lua`) for the host, as C, into the static

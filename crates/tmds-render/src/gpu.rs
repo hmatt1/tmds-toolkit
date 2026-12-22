@@ -23,6 +23,10 @@ use crate::math::{
     transform_dir, upper3,
 };
 use crate::model::{Material, PolygonMode, RenderModel, TexGen, limits};
+use crate::overlay::{
+    GpuOverlay, LINE_VERTEX_SIZE, LineOverlay, OverlayDraw, OverlayGpu, OverlayUniform,
+    line_vertices, upload_vertices, validate_overlay,
+};
 use crate::scene::{Scene, ViewMode, Wireframe};
 
 /// Colour target format: the DS's 6-bit values scaled to 0-255, not sRGB-encoded (shown as is).
@@ -335,6 +339,8 @@ pub struct Renderer {
     blank_texture: wgpu::BindGroup,
     /// Popped error scopes not yet resolved ([`Renderer::take_error`]).
     pending: Vec<PendingError>,
+    /// Line-overlay pipelines and uniforms, created on first use.
+    overlay: Option<OverlayGpu>,
 }
 
 type PendingError = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
@@ -513,6 +519,7 @@ impl Renderer {
             draw_capacity,
             blank_texture: blank,
             pending: Vec::new(),
+            overlay: None,
         }
     }
 
@@ -724,6 +731,31 @@ impl Renderer {
             meshes,
             materials: model.materials.clone(),
             textures,
+        };
+        scopes.pop(&mut self.pending);
+        Ok(out)
+    }
+
+    /// Validates an overlay ([`validate_overlay`]) and uploads its lines.
+    ///
+    /// # Errors
+    /// [`RenderError::TooLarge`] past [`crate::overlay::limits::MAX_OVERLAY_LINES`],
+    /// [`RenderError::BadOverlay`] for a non-finite coordinate, [`RenderError::BufferTooLarge`] past the device's
+    /// buffer limit. All checked before anything is allocated.
+    pub fn upload_overlay(&mut self, overlay: &LineOverlay) -> Result<GpuOverlay, RenderError> {
+        let lines = validate_overlay(overlay)?;
+        buffer_bytes(
+            "overlay buffer",
+            lines,
+            2 * LINE_VERTEX_SIZE,
+            self.device.limits().max_buffer_size,
+        )?;
+        let scopes = ErrorScopes::push(&self.device);
+        let vertices = line_vertices(overlay);
+        let out = GpuOverlay {
+            buffer: upload_vertices(&self.device, &vertices),
+            // ≤ 2 · MAX_OVERLAY_LINES, far below u32::MAX.
+            vertices: vertices.len() as u32,
         };
         scopes.pop(&mut self.pending);
         Ok(out)
@@ -945,8 +977,29 @@ impl Renderer {
         model: &GpuModel,
         scene: &Scene,
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
+        self.render_with_overlays(target, model, scene, &[])
+    }
+
+    /// [`Renderer::render`], then the overlays in a third pass, in order: each line `p` is drawn at
+    /// `p · draw.matrix · ModelTransform · view · projection`, depth-tested against the model (no depth write) or
+    /// on top, alpha-blended by its colour's alpha.
+    ///
+    /// # Errors
+    /// As [`Renderer::render`]; [`RenderError::TooLarge`] for more than
+    /// [`crate::overlay::limits::MAX_OVERLAY_DRAWS`] overlays.
+    pub fn render_with_overlays(
+        &mut self,
+        target: &OffscreenTarget,
+        model: &GpuModel,
+        scene: &Scene,
+        overlays: &[OverlayDraw<'_>],
+    ) -> Result<wgpu::SubmissionIndex, RenderError> {
+        let max = crate::overlay::limits::MAX_OVERLAY_DRAWS;
+        if overlays.len() > max {
+            return Err(too_large("overlay draws", overlays.len(), max));
+        }
         let scopes = ErrorScopes::push(&self.device);
-        let out = self.render_unscoped(target, model, scene);
+        let out = self.render_unscoped(target, model, scene, overlays);
         scopes.pop(&mut self.pending);
         out
     }
@@ -956,6 +1009,7 @@ impl Renderer {
         target: &OffscreenTarget,
         model: &GpuModel,
         scene: &Scene,
+        overlays: &[OverlayDraw<'_>],
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
         let aspect = target.width as f32 / target.height as f32;
         let cam = sanitize_camera(scene);
@@ -1093,7 +1147,73 @@ impl Renderer {
             });
             self.encode_draws(&mut pass, target, model, &plan.pass_b);
         }
+        if !overlays.is_empty() {
+            let base_view_proj = mul4(&mul4(&base, &view), &proj);
+            self.encode_overlays(&mut encoder, target, overlays, &base_view_proj);
+        }
         Ok(self.queue.submit([encoder.finish()]))
+    }
+
+    /// Pass C: the overlays over the finished frame (colour and depth loaded; depth not written).
+    fn encode_overlays(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &OffscreenTarget,
+        overlays: &[OverlayDraw<'_>],
+        base_view_proj: &Mat4,
+    ) {
+        let device = &self.device;
+        let ov = self.overlay.get_or_insert_with(|| OverlayGpu::new(device));
+        // At most MAX_OVERLAY_DRAWS (checked by the caller).
+        ov.ensure_capacity(device, overlays.len() as u64);
+        let stride = ov.stride as usize;
+        let mut bytes = vec![0u8; stride * overlays.len()];
+        for (i, d) in overlays.iter().enumerate() {
+            let u = OverlayUniform {
+                mvp: mul4(&d.matrix, base_view_proj),
+            };
+            bytes[i * stride..i * stride + size_of::<OverlayUniform>()]
+                .copy_from_slice(bytemuck::bytes_of(&u));
+        }
+        self.queue.write_buffer(&ov.buffer, 0, &bytes);
+        for d in overlays {
+            ov.pipeline(device, d.depth_test, DEPTH_FORMAT, COLOR_FORMAT);
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("tmds-render pass C (overlays)"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &target.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        for (i, d) in overlays.iter().enumerate() {
+            let (Some(buffer), Some(pipeline)) = (&d.overlay.buffer, ov.get(d.depth_test)) else {
+                continue;
+            };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &ov.bind_group, &[(i * stride) as u32]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..d.overlay.vertices, 0..1);
+        }
     }
 
     fn encode_draws(

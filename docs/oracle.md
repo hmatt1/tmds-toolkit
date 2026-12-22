@@ -496,6 +496,129 @@ $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test g3d_oracle -- --include-ignored --nocapture
 ```
 
+## M3: track pieces, collision meshes, texts
+
+L2 for M3: tmds-core `pieces` (read from overlay 2 by its ARM interpreter), `hzc` and `strings`, against the game's
+own source code host-built from the decompilation. Module `tmds_oracle::m3` (`pieces`, `hzc`, `strings`); tests
+`tests/pieces_core_vs_game.rs`, `tests/hzc_core_vs_game.rs`, `tests/strings_core_vs_game.rs`.
+
+### Build (`build.rs`, `build_m3`)
+
+One static library `tmds_oracle_m3` (C++). Nothing is copied into the repository:
+
+- **Cut out at build time** into `$OUT_DIR/m3/*.inc` (`m3_extracts`, mechanical cut by the first line's prefix,
+  `extract_item`; each item behind a `#line` to the game's file):
+  - `src/overlay2/ov002_track_piece_catalog.cpp`: the 58 `s_grid_*` lines, `TrackPieceShape0..57` (constructors,
+    `getGrid`), `rotatedShapeGrid` + `rotateShapeGrid`, `trackPieceCatalog`, `TrackPieceCatalog::TrackPieceCatalog`,
+    `TrackPieceCatalog::getShape`;
+  - `src/overlay2/ov002_track_piece.cpp`: `s_off_00..13`, `trackPieceUpdateTransform`, `trackPieceIsStart`,
+    `IsFinish`, `IsMultilap`, `IsCheckpoint`;
+  - `src/collision/collision_mesh.cpp`: `CollisionMesh`'s constructor and destructor, `load`, `loadMaterials`,
+    `MaterialProperties::findFloat/findBool/findString` and their helpers (`propertyCount`, `resizeProperties`,
+    `propertyAt`, `assignString`, `copyChars`), `parseMaterialValues`, the four empty virtuals;
+  - `src/menus/text_table.cpp`: `stringsFolder`, `stringPartFolders`, `languageCodes`, `TextTable::TextTable`,
+    `loadTokens`, `textTableLoad`, `textTableUnload`, `textTableSetLanguage`, `textTableReadPart`, `textNameHash`,
+    `textNameEquals`, `textTableFindId`, `textTableGetText`.
+- **Compiled whole, in place:** `src/resources/name_tables.cpp` and `src/resources/pooled_string_pool.cpp` (the
+  game's `NameId`/`NameTable` and string pool: material and property names go through the game's
+  `NameTable::normalize` and are compared by id).
+- **Game headers used as they are:** `ov002_track_piece_shape.h`, `ov002_track_piece_catalog.h`, `fx_vec3.h`,
+  `fx_vec3_impl.h`, `collision_mesh.h`, `collision_grid.h`, `file_stream.h`, `name_table.h`, `text_table.h`.
+- **Host transformations** (applied to the cut text only, exact text once, line count kept):
+  - `CollisionMesh::load`: `char buf[len + 1];` (a C99 VLA; the game turns on mwcc's C99 mode for that function) →
+    a `std::vector<char>` and a pointer into it. MSVC's C++ has no VLA.
+  - `TextTable::loadTokens`: `memset(texts, 0, total * 4)` → `total * sizeof(char*)`. **Host ABI:** the game
+    clears its `char*` array as 4-byte pointers; with 8-byte host pointers half of it stayed uninitialised and
+    `textTableGetText` returned a garbage pointer (found: an access violation on the first run).
+- Include order: `shim/game` (M3 only), `shim`, `$OUT_DIR/m3`, then the decompilation's `src/io`, `src/resources`,
+  `src/collision`, `src/overlay2`, `src/menus`. MSVC: `/EHsc`; GCC/Clang: `-fsigned-char -fwrapv` (not tried).
+
+### Shims (ours)
+
+- `shim/game/nitro.h`, `shim/game/nitro/fx/{fx,fx_cp,fx_vec}.h`, `shim/game/nitro/{code32,codereset}.h`: fx32
+  constants, `VecFx32`, `MtxFx43` (12 and 48 bytes, asserted), `FX_MulInline`, `MI_CpuClear16`, `MI_CpuCopyFast`,
+  `MTX_Identity43`; `MTX_Inverse43` does **not** invert (its only caller writes a matrix nothing compares);
+  `VEC_Normalize`/`VEC_CrossProduct`/`FX_Inv` are declared only (named by code that is never called).
+- `cpp/m3_shims.h`: `RefCounted`/`RefPtr` (counted, deleted at 0), `FileResource<T>` (empty base), and
+  `TmdsFileSystem`/`fileSystem`: what `fileSystem->open` reaches. `cpp/m3_fs.cpp`: an in-memory file table filled
+  from Rust; lookup ASCII-case-insensitive (the game's `FileSystem::open` lower-cases); a stream returns at most what
+  is left (as the game's streams). Every open (path as asked) and every read (offset, asked, given) is logged.
+- `cpp/pieces_harness.cpp`: `TrackPiece` (the fields the compiled functions touch), `RaceSetup` (`environment`),
+  `raceSetup`, `Visual3d` (a matrix); `trackPieceUpdateMarkers` and `trackPieceUpdateCentre` count calls only.
+- `cpp/hzc_harness.cpp`: `CollisionMesh::computeNormals` counts calls only (tmds-core has no normals);
+  `initCollisionGrid` stores counts, origin and size (the game's first nine statements) and leaves the derived scales
+  zero.
+- `cpp/strings_harness.cpp`: frees what the game allocated (the game never frees its one `TextTable`).
+
+### Input gates (refuse; never decide a result)
+
+- `m3::hzc::check_file`/`check_name`/`check_values` (+ `_with`): a short header, zero vertex/triangle counts, a
+  count whose bytes are not all in the file, `nCells` ≠ product of `dims` (product in checked `u64`; overflow is
+  refused), a grid with `nLinks` 0, a value string with one of the three malformed forms (`docs/formats/hzc.md` 6.1),
+  a `float` value whose `(fx32)(atof(v) * 4096.0 + 0.5)` is not finite or outside `s32` (undefined in C; decided by
+  the glue with the host's own `atof`, the one the compiled game code calls, and tmds-core's bounds), names too short
+  for the `_dup` test.
+- `m3::strings`: `check_tokens` (header, blob ≤ 0xFFFF, terminated records, bucket boundaries on records, part bytes,
+  part counts); `load` computes the game's buffer size as the game does (`partSizes[0]`, or `partSizes[0] +
+  partSizes[part]` in `u32`), refuses a sum that would wrap and any size above `MAX_TEXT_BUFFER` (64 MiB: no
+  `bad_alloc` across `extern "C"`), then texts that would overflow it; `find_id` follows the game's walk record by
+  record **with the game's own `textNameEquals` and `textNameHash`** and refuses a query whose walk would run out of
+  records (the game reads past `names` there); every query is padded with NULs (the comparison may read past it).
+- `m3::pieces`: rotations above 3, indices out of range.
+
+### What the M3 oracle established (ROM, 2026-12-22)
+
+- **(a) pieces:** the 58 shapes in the catalog constructor's order: ids, `(sx, sy, sz)`, `unk_0b`, grids (1 382
+  bytes) identical to tmds-core's ARM-interpreter extraction; `rotateShapeGrid` for 58 × 4 rotations identical to
+  `Shape::rotate`; `getShape` on 74 ids (−3..64 and extremes) identical to `CodeTables::shape`; the four predicates
+  over ids 0..255 in 3 environments, plus −1 and NULL (3 096 calls, 40 true) identical to the role sets; the 14
+  `s_off_*` tables identical, and `trackPieceUpdateTransform`'s offset for every shape × rotation (232) identical to
+  `CodeTables::model_offset`. No mismatch.
+- **(b) hzc:** all 771 files. 762 loaded in full: the opened path (`graphics/<name>.hzc`), every read (11 013, each
+  against a tmds-core layout field, offset and size, whole file read), vertices, triangles (59 944 in all files),
+  grid (dims, origin, size, cells, links), surfaces, 910 materials (name as the game's `NameId` holds it = tmds-core
+  `game_name()`; parsed properties: all empty) identical. 9 files (the `:tarmac ` value strings) are refused by the
+  value gate, and tmds-core flags each as malformed; the game's loader was run on a copy with `nMats` 0: geometry,
+  grid and reads up to the surfaces identical. `_dup` names (40 files × 3 suffixes) load exactly what the plain name
+  loads. `parseMaterialValues` on 5 000 generated strings (8 hand-written among them; floats, bools, strings,
+  unknown and space-prefixed types, case and slash variants of names, repeated names, empty values, trailing
+  commas, C `atof` edge forms) and one with a NUL: 4 452 run, 7 195 properties identical; 548 refused by the float
+  gate, and tmds-core leaves a float unspecified in each. The 35 `atof` edge forms alone (`none`, `no`, `invalid`,
+  `ice`, `inf`, `INFINITY`, `nan`, `0x`, `0x1p4`, `0xg`, ` 1.5`, `1e3`, `+.5`, `-0`, empty, the `s32` limits, …):
+  25 identical (with tmds-core's C99 `strtod` model, review item D1), 10 refused (inf/nan spellings and 4 values
+  outside `s32`), each `None` in tmds-core. The tests assert these counts (762 + 9 files, 40 `_dup` files and 120
+  loads, generated strings and properties), so they cannot pass with nothing compared. No mismatch.
+- Host note (2026-12-22, `cpp/m3_fs.cpp`): a stream does no `memcpy` for a 0-byte read (an empty file's data pointer
+  comes from an empty Rust slice). Every M3 test also passes run alone (`--exact`): the piece entry points create the
+  game's global catalog first.
+- **(c) strings:** `tokens.dat` header, all 256 bucket offsets and first numbers, and the 753 records' hashes
+  identical. 6 languages × 3 loads (Common alone, + FrontEnd, + BackEnd): the files the game opens are exactly
+  `str_path`'s; `textTableFindId` + `textTableGetText` for every name (13 554) and every text number (13 554)
+  identical. 12 519 variant and miss queries: 12 459 run and identical (780 hits, incl. upper-case and the
+  "space" rule), 60 refused by the walk gate, all in bucket 255 (the game would read past its blob; tmds-core
+  answers none). No mismatch.
+
+### Not run, and why
+
+- Normals (`computeNormals`, `VEC_*`), the grid's derived scales (`initCollisionGrid`'s `FX_Div`/`FX_DivFx64c`/
+  `FX_InvFx64c`), `buildGrid` (spec open question 1): no tmds-core counterpart.
+- `atof`: MSL's is not in the decompilation; the host C library's runs in `parseMaterialValues`.
+- The `:tarmac ` value strings: undefined behaviour in the game (no `(`).
+- `TrackPiece` beyond the shape table (models, markers, the detail centre, the inverse matrix), the catalog's Lua
+  readers (`loadLayout`, `loadPieceData`): the latter are covered against the game's Lua by the M1 oracle, not here.
+- The region and language choice (`Application::readRegion`, `textTableDefaultLanguage`,
+  `textTableHasConsoleLanguage`): they need the cartridge FS and `OwnerInfo`; region 1 is passed in.
+  `strings/download`: the main program never reads it.
+
+### Commands
+
+```powershell
+$env:CARGO_TARGET_DIR = "target/m3-oracle"
+$env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
+$env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
+cargo test -p tmds-oracle --test pieces_core_vs_game --test hzc_core_vs_game --test strings_core_vs_game -- --include-ignored --nocapture
+```
+
 ## Unicorn (ROM ARM code)
 
 - Crate `unicorn-engine` 2.1.5, features `arch_arm` only. **License GPL-2.0.** It is an optional dependency of a

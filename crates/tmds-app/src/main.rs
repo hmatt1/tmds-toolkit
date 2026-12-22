@@ -2,6 +2,7 @@
 //! in this crate's directory. See `docs/app.md`.
 
 mod app;
+mod blocks;
 mod data_source;
 mod hex_view;
 mod loader;

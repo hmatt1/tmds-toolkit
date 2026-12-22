@@ -62,6 +62,21 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   raw registers.
 - **Views**: `ViewMode::{Shaded, Normals, VertexColors, Uvs, Texture}`; `Wireframe::{Off, Overlay, Only}` draws the
   outlines of the DS polygons (quads as quads, not the split triangles).
+- **Line overlays** (`overlay.rs`, M3): `LineOverlay { lines: Vec<Line { a, b, color } > }` with helpers `add_box`
+  (axis-aligned box: footprint grid cells), `add_box_corners` (any 8 corners: a rotated trigger box) and
+  `add_triangle`; `surface_color(value)` colours a collision triangle's surface value (the car's `SurfaceType`
+  0..11, `formats/hzc.md` §5; −1 and out-of-range values get their own colours; the palette is ours, the game has
+  none). Lines are in the model's root space (the space `Mesh::matrix` maps into; for the block viewer fx32/4096,
+  the same units as the model). `upload_overlay(&LineOverlay)` → `GpuOverlay`;
+  `render_with_overlays(&target, &model, &scene, &[OverlayDraw { overlay, matrix, depth_test }])` draws them after
+  the model: each point `p` at `p · matrix · ModelTransform · view · projection` (`matrix`, e.g. a piece rotation,
+  changes per frame without re-uploading), depth-tested against the model without writing depth (`depth_test: true`,
+  hidden behind it) or always drawn (`false`), alpha-blended by the colour's alpha. Same rules as the model path:
+  `validate_overlay` checks the count (`overlay::limits::MAX_OVERLAY_LINES` = 2²⁰ lines, 32 MiB; the block viewer's
+  largest is a 10 080-cell collision grid, 120 960 lines) and that every coordinate is finite before anything is
+  allocated (`RenderError::{TooLarge, BadOverlay}`), the buffer is checked against `max_buffer_size`, at most
+  `MAX_OVERLAY_DRAWS` (256) per frame, and the GPU calls run inside the renderer's error scopes. An empty model
+  (`upload(&RenderModel::default())`) draws overlays alone.
 
 ## Frame structure
 
@@ -70,6 +85,8 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
 2. Copy the W target to a sampled texture.
 3. Pass B: depth-equal opaque meshes; then translucent pixels (final alpha 1-30) of meshes that can produce them,
    sorted back to front, alpha-blended; then the wireframe.
+4. Pass C (only with overlays): the line overlays in the order given, colour and depth loaded, depth tested or not
+   per overlay, never written. Overlay lines are not DS geometry: no lighting, fog, polygon ID or W.
 
 Not drawn: meshes whose material alpha is 0 (NitroSystem never draws them, §6), shadow polygons (mode 3), meshes
 with both face bits clear, pixels whose final alpha is 0 (texel alpha 0 included).
@@ -84,7 +101,9 @@ FxColor/132 conversion, presets and material edits). A naga test validates the W
 15 → 125), back-face culling, translucency (alpha 15 over red → G 123), the depth-equal test passing on a coplanar
 decal and failing in mid-air, ENVMAP facing/turned and with `COLOR` after `NORMAL`, fog density on a quad at
 W = 4, highlight shading, the normals view and the wireframe; another test triggers an uncaptured GPU error and
-checks it is recorded, not panicking. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
+checks it is recorded, not panicking. `tests/overlay.rs` renders line overlays: drawn without a model, hidden
+behind a quad when depth-tested, drawn over it when not, moved by the per-draw matrix, several per frame; bad
+overlays give typed errors. A naga test validates `overlay.wgsl`. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
 without a GPU); with `TMDS_REQUIRE_GPU=1` a missing adapter fails them instead.
 
 ## Deviations from the hardware

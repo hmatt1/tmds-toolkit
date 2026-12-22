@@ -69,6 +69,49 @@ pub const REGISTRY: &[Registration] = &[
     },
 ];
 
+/// A view over the whole loaded ROM rather than one file (the block catalog, ...). The app shows each as a
+/// top-level mode next to "Files" once the supported ROM is loaded; it is built when the ROM loads (cheaply: heavy
+/// work waits until it is first shown) and dropped with the ROM.
+pub trait SourceView {
+    /// The mode's label in the menu bar.
+    fn title(&self) -> &str;
+    /// Draw the whole view (it fills the window below the menu bar, above the status bar).
+    fn ui(&mut self, ui: &mut egui::Ui);
+}
+
+/// What a source view gets when it opens.
+pub struct SourceContext {
+    /// The ROM (for readers that need the ROM itself, e.g. overlay code).
+    pub rom: Rc<crate::rom_source::RomSource>,
+    /// The same ROM as a data source (game files by entry path).
+    pub source: Rc<dyn DataSource>,
+    /// The app's wgpu state, if it runs on wgpu.
+    pub render_state: Option<egui_wgpu::RenderState>,
+}
+
+/// A whole-ROM view and how to build it.
+pub struct SourceRegistration {
+    pub name: &'static str,
+    pub open: fn(cx: &SourceContext) -> Box<dyn SourceView>,
+}
+
+/// Every whole-ROM view, in menu order.
+pub const SOURCE_VIEWS: &[SourceRegistration] = &[SourceRegistration {
+    name: "Blocks (track pieces)",
+    open: crate::blocks::open,
+}];
+
+/// The source views for a loaded ROM.
+pub fn source_views_for(cx: &SourceContext) -> Vec<Box<dyn SourceView>> {
+    SOURCE_VIEWS
+        .iter()
+        .map(|r| {
+            log::debug!("source view: {}", r.name);
+            (r.open)(cx)
+        })
+        .collect()
+}
+
 /// The format-specific tabs for a file (without the hex tab, which the app always adds).
 pub fn viewers_for(cx: &OpenContext<'_>) -> Tabs {
     REGISTRY

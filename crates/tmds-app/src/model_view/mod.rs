@@ -67,9 +67,9 @@ pub fn game_path(entry_path: &str) -> String {
 /// What every model viewer on one device shares: the renderer (shader, pipelines, buffers) and the device's
 /// health (uncaptured errors, loss).
 pub struct SharedGpu {
-    rs: egui_wgpu::RenderState,
-    renderer: RefCell<tr::Renderer>,
-    health: tr::GpuHealth,
+    pub(crate) rs: egui_wgpu::RenderState,
+    pub(crate) renderer: RefCell<tr::Renderer>,
+    pub(crate) health: tr::GpuHealth,
 }
 
 thread_local! {
@@ -87,7 +87,7 @@ pub fn install_gpu(rs: &egui_wgpu::RenderState, ctx: &egui::Context) -> tr::GpuH
 }
 
 /// The shared state for `rs`'s device (created on first use; normally by [`install_gpu`] at start).
-fn shared_gpu(rs: &egui_wgpu::RenderState) -> Rc<SharedGpu> {
+pub(crate) fn shared_gpu(rs: &egui_wgpu::RenderState) -> Rc<SharedGpu> {
     shared_gpu_with(rs, None)
 }
 
@@ -117,7 +117,7 @@ fn shared_gpu_with(
 
 /// A waker that requests a repaint: polling the renderer's error scopes with it means a scope resolving later
 /// (on the web, a frame or so after the GPU calls) wakes the UI to show the error.
-struct RepaintWaker(egui::Context);
+pub(crate) struct RepaintWaker(pub(crate) egui::Context);
 
 impl std::task::Wake for RepaintWaker {
     fn wake(self: Arc<Self>) {
@@ -316,15 +316,15 @@ enum SideTab {
 
 /// GPU side of one viewer: its uploaded model and offscreen target (registered with egui), on the shared
 /// renderer.
-struct GpuView {
-    shared: Rc<SharedGpu>,
-    model: Option<tr::GpuModel>,
-    target: Option<tr::OffscreenTarget>,
-    texture: Option<egui::TextureId>,
+pub(crate) struct GpuView {
+    pub(crate) shared: Rc<SharedGpu>,
+    pub(crate) model: Option<tr::GpuModel>,
+    pub(crate) target: Option<tr::OffscreenTarget>,
+    pub(crate) texture: Option<egui::TextureId>,
 }
 
 impl GpuView {
-    fn new(rs: &egui_wgpu::RenderState) -> Self {
+    pub(crate) fn new(rs: &egui_wgpu::RenderState) -> Self {
         Self {
             shared: shared_gpu(rs),
             model: None,
@@ -334,7 +334,7 @@ impl GpuView {
     }
 
     /// Makes the target `size` pixels; returns whether it was (re)created.
-    fn ensure_target(&mut self, size: [u32; 2]) -> Result<bool, String> {
+    pub(crate) fn ensure_target(&mut self, size: [u32; 2]) -> Result<bool, String> {
         if self
             .target
             .as_ref()

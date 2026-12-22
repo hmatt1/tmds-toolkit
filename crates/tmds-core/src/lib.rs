@@ -4,6 +4,10 @@
 //! - [`vfs`]: the game's own file system (`vfs.dat`, `vfs.bin`, `vfs.zip`).
 //! - [`lua`]: compiled Lua chunks (`.dcsc`, `.luac`): undump/dump, disassembler, restricted evaluator.
 //! - [`nsbmd`]: NitroSystem models (`.nsbmd`): MDL0/TEX0, SBC, display lists, texels, texture binding.
+//! - [`hzc`]: collision meshes (`.hzc`): vertices, triangles, grid, surfaces, materials.
+//! - [`strings`]: the game's texts (`tokens.dat`, `.str`): name lookup, parts, languages.
+//! - [`arm`]: a tiny fail-closed ARM interpreter that runs overlay 2's table-building functions.
+//! - [`pieces`]: track pieces: catalog, footprint shapes, roles, model/collision names, shop, triggers.
 //!
 //! ```no_run
 //! # fn demo(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
@@ -18,3 +22,9 @@ pub mod lua;
 pub mod nsbmd;
 pub mod rom;
 pub mod vfs;
+// W-data (M3): collision meshes (`.hzc`) and the game's texts (`tokens.dat`, `.str`).
+pub mod hzc;
+pub mod strings;
+// W-pieces (M3): a fail-closed ARM interpreter for overlay 2's code tables, and the track-piece catalog.
+pub mod arm;
+pub mod pieces;

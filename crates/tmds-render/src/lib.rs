@@ -5,6 +5,8 @@
 //! - Shading: per-vertex lighting with the DS formula and units, modulate/decal blending with the
 //!   DS bit widths, polygon and texel translucency, culling, texgen (incl. ENVMAP), the depth-equal
 //!   test, fog, toon/highlight; wireframe and debug views.
+//! - Overlays: [`LineOverlay`] line segments (grid cells, trigger boxes, collision edges coloured by
+//!   [`surface_color`]) drawn after the model, depth-tested or on top ([`Renderer::render_with_overlays`]).
 //! - Output: an [`OffscreenTarget`] (colour + depth) the app can show as a texture, or an
 //!   [`RgbaImage`] through [`render_to_rgba`] (headless).
 //!
@@ -17,6 +19,7 @@ mod headless;
 pub mod formula;
 pub mod math;
 pub mod model;
+pub mod overlay;
 pub mod presets;
 pub mod scene;
 
@@ -32,6 +35,7 @@ pub use model::{
     Material, MaterialTexture, Mesh, PolygonMode, Primitive, PrimitiveKind, RenderModel, Rgb5,
     RgbaTexture, TexGen, Vertex,
 };
+pub use overlay::{GpuOverlay, Line, LineOverlay, OverlayDraw, surface_color, validate_overlay};
 pub use presets::Preset;
 pub use scene::{Camera, Fog, Light, ModelTransform, Scene, ToonShading, ViewMode, Wireframe};
 
@@ -106,6 +110,14 @@ pub enum RenderError {
         count: usize,
         /// The limit.
         max: usize,
+    },
+    /// An overlay line that cannot be drawn.
+    #[error("overlay line {line}: {reason}")]
+    BadOverlay {
+        /// Line index.
+        line: usize,
+        /// What is wrong.
+        reason: &'static str,
     },
     /// Target size of 0 or too large.
     #[error("target size {width}x{height} outside 1..={max}")]

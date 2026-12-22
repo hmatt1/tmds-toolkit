@@ -27,7 +27,7 @@ bytes); **medium** = inferred.
 | 12 | Sound `.sdat` | `audio/sound_data.sdat`, `sound_dataNetwork.sdat` | 2 | standard | `src/sound/sound_system.cpp:261` | high |
 | 13 | Download Play child | `download.srl`, `downloadus.srl`, `.char`, `.plt` | 4 | standard (MB) | `src/network/wireless_layer.cpp:2717,2877` | high |
 | 14 | Wireless messages | WM ports 4/14/15 | — | yes | `src/network/*`, `src/overlay3/send_track_*.cpp` | high |
-| 15 | `sku.bin`, `buildname.bin` | ROM FS (`raw:`) | 2 | tiny | `src/core/application.cpp:397`, `build_name.cpp:56` | high |
+| 15 | `sku.bin`, `buildname.bin` | ROM FS (`raw:`) | 0 (neither is in the supported ROM) | tiny | `src/core/application.cpp:397`, `build_name.cpp:56` | high |
 
 **There is no replay format and no skin format of their own** (below). Environments: `sta`/stadium,
 `des`/desert, `ral`/rally (env 0, 1, 2). Difficulties: practice, easy, medium, hard, extreme, bonus; platform
@@ -121,7 +121,7 @@ LSB-first bitstream (`ov002_track_loader.cpp:85-103`). Bit offsets:
 | 409 | 28 each | piece: **id 8, rotation 2 (quarter-turns), gx 6, gy 6, gz 6** |
 
 There is no variant field: the raised/balloon model and the collision dup index are worked out again on load.
-Grid 20×20×20, cell 32×8×32 (`ov002_race_track.h:22-24`, `ov002_track_editor_pieces.cpp:1043`). Checkpoints are
+Grid 20×20×20, cell 32×8×32 (`ov002_race_track.h:22-24`, `trackPieceGetGridPos`, `ov002_track_piece.cpp:962-967`). Checkpoints are
 not stored: each checkpoint-type piece gets a `cp<n>` trigger in piece order (`ov002_race_track.cpp:1473-1576`).
 In-memory struct: `TrackInfo`, `src/io/save_tables.h:229-270`.
 
@@ -223,13 +223,16 @@ s32 nCells; if nCells: u16 cells[nCells] (0xFFFF empty), u32 dims[3], VecFx32 gr
                        u32 nLinks, {u16 tri; u16 next} links[nLinks]
 if nMats: s16 triSurface[nTris]; per material: u16 len + name, u16 len + "float(x)=1.5,bool(y)=true,..."
 ```
+- Spec: [hzc.md](hzc.md) (supersedes this section).
 - Reader: `src/collision/collision_mesh.cpp:313,415,501`.
-- Normals and the grid are rebuilt when missing.
-- `<name><n>_dup.hzc` are collision copies for pieces placed side by side. The loader strips 5 chars
-  (`<digit>_dup`) from the name (`:317-318`).
+- `CollisionMesh::load` computes the normals (`computeNormals`); it does not build a grid. A grid is built only by
+  `createGrid`/`rebuildGrid` (`buildGrid`); every ROM file has one.
+- `triSurface` is not a material index: it is the car's `SurfaceType` (0 Tarmac … 11 Stone, −1 none), taken
+  directly by the wheel hit (hzc.md §5).
+- There are **no `*_dup.hzc` files**: `<n>_dup` is a name suffix that gives each placed piece's collision its own
+  resource; the loader strips the 5 chars (`<digit>_dup`) from the name before building the path (`:317-318`).
 - Material values support `float(...)`, `bool(...)` and `string(...)` (`:501`). `float` goes through `double`
-  `+ 0.5` truncation (`:523`).
-- Open: what the material property names mean. Collect them from all 771 files.
+  `+ 0.5` truncation (`:523`). No ROM file has a typed property (hzc.md §6.2).
 
 ## 8. Strings (`.str`, `tokens.dat`)
 
@@ -243,10 +246,12 @@ if nMats: s16 triSurface[nTris]; per material: u16 len + name, u16 len + "float(
 - `.str`: `u16 len` + text (no NUL), repeated (checked: `08 00 "Continue"`). The order is the record order in
   `tokens.dat`'s name blob (bucket-grouped), keeping only records whose part byte matches
   (`textTableReadPart`, `:153-177`).
-- Encoding: 8-bit, apparently Windows-1252/Latin-1 (e.g. `0x9C` œ in French), not UTF-8. Confirm against the
-  font's glyph table before writing.
+- Spec: [strings.md](strings.md) (supersedes this section).
+- Encoding: 8-bit Latin-1, not UTF-8 (checked against the fonts' glyph tables). No byte 0x80–0x9F occurs in any
+  `.str` file, so Latin-1 and Windows-1252 read them identically.
 - Files: `strings/main/{common,frontend,backend}/{gb,us,fr,it,de,es}.str`.
 - The region comes from `raw:sku.bin`, and the language from the console or profile (`text_table.cpp:126,338`).
+  The supported ROM has **no `sku.bin`**, so the region keeps its default, 1 (strings.md §5).
 - `strings/download/tokens.dat`: no reader in the main program, probably the Download Play child's (medium).
 
 ## 9–13. Standard Nitro formats
@@ -268,17 +273,22 @@ No game header around any of them. Whole files go to the NitroSystem unpackers.
 
 ## Blocks (track pieces): defined by data, not a format of their own
 
+- Specs: [track-pieces.md](track-pieces.md), [hzc.md](hzc.md) (§7), [strings.md](strings.md) (§8); they supersede this section where they differ.
 - Catalog: `Scripts/screens/<Env>/TrackPieceLayout.luac` (folders, pieces: id, shapeId, editor cost, `name1`
   ground model, `name2` raised model) and `PieceData.luac` (combo parts, marker offsets, direction, trigger
-  offset and scale). Read by `src/overlay2/ov002_track_piece_catalog.cpp:557-708`.
+  offset and scale). Read by `TrackPieceCatalog::loadLayout` and its `loadFolder`
+  (`src/overlay2/ov002_track_piece_catalog.cpp:585-655`) and `TrackPieceCatalog::loadPieceData` with
+  `readMarkerData` (`:504-584`).
 - Footprints are **code, not a data table**: `TrackPieceShape0..57` are 58 constructors whose sizes are
   instruction immediates, plus raw `s_grid_*` byte arrays (`ov002_track_piece_catalog.cpp:22-330`).
 - Start, checkpoint, finish and multilap are `if`/`switch` branches per environment
-  (`ov002_track_editor_pieces.cpp:1051-1145`).
-- So neither can be read from the ROM as plain data. Tools carry them as Rust definitions, checked against the
-  game's own functions in tests.
+  (`trackPieceIsStart` … `trackPieceIsCheckpoint`, `ov002_track_piece.cpp:971-1071`).
+- So neither is plain data. Tools **read them from the user's ROM** (overlay 2: the shape constructors, `s_grid_*`
+  and the predicates run by a tiny ARM interpreter pinned to the supported ROM's SHA-1; track-pieces.md §3), not
+  from definitions in the repo; the game's own functions check them in tests.
 - No connection data: pieces join through grid occupancy only (medium).
-- Models: `Graphics/Tracks/<env>/<name>.nsbmd`. Collision: `.hzc` of the same name (+ `<n>_dup`).
+- Models: `Graphics/Tracks/<env>/<name>.nsbmd`. Collision: `.hzc` of the same name (requested as
+  `<name><n>_dup`, a resource-name suffix the loader strips; no `_dup` file exists).
 - Price and unlocking: `Scripts/config/BlockShop.luac` (price, pieceId, name, scale) + `ShopLocks.blockLocks` in
   the save.
 

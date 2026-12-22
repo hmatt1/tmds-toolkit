@@ -11,7 +11,7 @@ use crate::data_source::{DataSource, human_size};
 use crate::hex_view::HexView;
 use crate::loader::{LoadEvent, LoadTimings, Loader};
 use crate::rom_source::RomSource;
-use crate::viewers::{self, OpenContext, Viewer};
+use crate::viewers::{self, OpenContext, SourceContext, SourceView, Viewer};
 
 /// wgpu setup.
 ///
@@ -139,6 +139,10 @@ pub struct TmdsApp {
     /// The latest uncaptured GPU errors (at most a few) and how many more there were.
     gpu_errors: Vec<String>,
     gpu_errors_dropped: usize,
+    /// Whole-ROM views ([`viewers::SOURCE_VIEWS`]), built when the supported ROM loads.
+    source_views: Vec<Box<dyn SourceView>>,
+    /// The mode shown: `None` = the file browser, `Some(i)` = `source_views[i]`.
+    mode: Option<usize>,
 }
 
 /// Uncaptured GPU errors kept for the status bar.
@@ -179,6 +183,8 @@ impl TmdsApp {
             gpu_health,
             gpu_errors: Vec::new(),
             gpu_errors_dropped: 0,
+            source_views: Vec::new(),
+            mode: None,
         }
     }
 
@@ -198,10 +204,28 @@ impl TmdsApp {
     /// Replace the current source: a [`RomSource`] for the supported ROM, otherwise the
     /// [`crate::data_source::LoadedFile`] itself (see `handle_input`).
     pub fn set_source(&mut self, source: Box<dyn DataSource>) {
+        self.set_shared_source(Rc::from(source));
+    }
+
+    /// The supported ROM: the file browser plus the whole-ROM views ([`viewers::SOURCE_VIEWS`]).
+    pub fn set_rom(&mut self, rom: RomSource) {
+        let rom = Rc::new(rom);
+        let source: Rc<dyn DataSource> = rom.clone();
+        self.set_shared_source(Rc::clone(&source));
+        self.source_views = viewers::source_views_for(&SourceContext {
+            rom,
+            source,
+            render_state: self.render_state.clone(),
+        });
+    }
+
+    fn set_shared_source(&mut self, source: Rc<dyn DataSource>) {
         self.tree = build_tree(source.as_ref());
         // Drop the old viewers (and their GPU resources) before the source they may share.
         self.selected = None;
-        self.source = Some(Rc::from(source));
+        self.source_views.clear();
+        self.mode = None;
+        self.source = Some(source);
         self.filtered_for.clear();
         self.filtered.clear();
         self.filter.clear();
@@ -291,7 +315,7 @@ impl TmdsApp {
                 match RomSource::try_new(file) {
                     Ok(rom) => {
                         log::info!("opened ROM: {}", rom.summary());
-                        self.set_source(Box::new(rom));
+                        self.set_rom(rom);
                     }
                     Err((file, reason)) => {
                         self.set_source(Box::new(file));
@@ -315,6 +339,13 @@ impl TmdsApp {
                 self.loader.pick_file(ui.ctx());
             }
             ui.label("or drop a file on the window. Files stay on this device.");
+            if !self.source_views.is_empty() {
+                ui.separator();
+                ui.selectable_value(&mut self.mode, None, "Files");
+                for (i, v) in self.source_views.iter().enumerate() {
+                    ui.selectable_value(&mut self.mode, Some(i), v.title());
+                }
+            }
         });
     }
 
@@ -497,11 +528,18 @@ impl eframe::App for TmdsApp {
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("entries")
-            .resizable(true)
-            .default_size(260.0)
-            .show(ui, |ui| self.entry_panel(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+        match self.mode.and_then(|i| self.source_views.get_mut(i)) {
+            Some(view) => {
+                egui::CentralPanel::default().show(ui, |ui| view.ui(ui));
+            }
+            None => {
+                egui::Panel::left("entries")
+                    .resizable(true)
+                    .default_size(260.0)
+                    .show(ui, |ui| self.entry_panel(ui));
+                egui::CentralPanel::default().show(ui, |ui| self.central(ui));
+            }
+        }
 
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let painter = ctx.layer_painter(egui::LayerId::new(

@@ -59,7 +59,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 ## Layout
 
 - **Top bar:** "Open file…" (native file dialog / the browser's file picker via `rfd`). Files can also be
-  dropped anywhere on the window.
+  dropped anywhere on the window. With the supported ROM loaded: **Files** and the whole-ROM views (**Blocks**).
 - **Left:** the entries of the current `DataSource`, as a directory tree. Typing in the filter box switches to
   a flat, virtualized list of matching paths.
 - **Centre:** information about the selected entry (key/value lines from the source), then tabs: the
@@ -77,12 +77,15 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `rom_source.rs`  | `RomSource`: the supported ROM through tmds-core (NitroFS files and the game's VFS files). |
 | `loader.rs`      | Reading picked or dropped files off the UI thread, and the SHA-1 computed in time slices. |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
-| `viewers/mod.rs` | The viewer registry (`Viewer` trait, `REGISTRY`, `OpenContext`, `viewers_for`).            |
+| `viewers/mod.rs` | The viewer registries: per file (`Viewer`, `REGISTRY`, `viewers_for`) and whole-ROM (`SourceView`, `SOURCE_VIEWS`). |
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
 | `model_view/mod.rs` | The model viewer (`.nsbmd`): load context, presets, orbit view, side panel, gallery.   |
 | `model_view/adapter.rs` | tmds-core `nsbmd` → tmds-render input (draw list, materials, textures, game edits). |
 | `model_view/camera.rs` | The orbit camera.                                                                   |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |
+| `blocks/mod.rs`  | The Blocks view (whole-ROM): browser, piece model with overlays, info panel.               |
+| `blocks/scene.rs` | Its view model without a GPU: names, placement transform, footprint/collision/trigger overlays. |
+| `blocks/rom_tests.rs` | ROM tests: every piece view built and validated, headless renders, review PNGs.      |
 
 ## The `DataSource` seam
 
@@ -198,6 +201,65 @@ One **Model** tab (spec `docs/formats/nsbmd.md`, `docs/formats/nds-3d.md`; rende
   the renderer's own scopes (upload, render) show in the model tab.
 - **Not shown.** Cars are drawn alone (the game adds wheels and hubs from the car's parameters, not from the model
   file); animations (`.nsbca`/`.nsbta`/`.nsbma`). `CALLDL` draws (none in the ROM) are converted like shapes.
+
+## Whole-ROM views
+
+Some views are about the ROM as a whole rather than one file. `viewers::SOURCE_VIEWS` lists them
+(`SourceRegistration { name, open }`, `SourceView { title, ui }`, `SourceContext { rom, source, render_state }`).
+When the supported ROM loads, `TmdsApp::set_rom` builds each one (cheaply: heavy work waits until the view is first
+shown); the top bar then has **Files** (the file browser) and one button per view, which takes the whole window
+below the top bar. Loading another file drops them (and their GPU resources). `RomSource::with_views` gives a view
+the ROM and VFS (no parsing). To add one: a module with an `open(&SourceContext) -> Box<dyn SourceView>` and a line
+in `SOURCE_VIEWS`.
+
+### Blocks (track pieces)
+
+The pieces of the three environments (spec `docs/formats/track-pieces.md`; strings `docs/formats/strings.md`;
+collision `docs/formats/hzc.md`; overlays `docs/render.md`). Code: `blocks/mod.rs` (UI), `blocks/scene.rs` (the
+view model, no GPU), `blocks/rom_tests.rs`.
+
+- **Browsing (left).** Environment buttons, a language (default: the game's choice without `sku.bin` on an English
+  console, `us`), and either **Editor folders** (the editor's `TopFolder` tree: a breadcrumb back to the top and
+  the folder's slots, sub-folders and pieces) or **All pieces** (catalog walk order, `PillarList` parts included,
+  with a filter on name and id). Each row shows the display name (the shop text in the chosen language for shop
+  pieces, in bold; else the chunk's `TP_` name without the prefix, in italics, since the game shows no name; else
+  the model name) and, below, the id and internal name. Lists are drawn virtualized (`show_rows`); rows are built
+  when the environment or language changes and filtered when the filter changes, never per frame.
+- **Model (centre).** The piece's model drawn by tmds-render through the model viewer's adapter, with its load
+  context (the environment's `Tracks/<Env>/textureBatch`, which the ROM test asserts for every piece). Controls:
+  ground or raised variant (balloon/zeppelin: three), `_low` (when it exists), rotation 0°/90°/180°/270° applied as
+  the game places pieces (`MTX_RotY43` for the quarter turn plus the shape's model offset, read from the ROM), race
+  or neutral lighting, view mode, wireframe, reset view. Same orbit controls as the model viewer.
+- **Overlays**, each toggleable, drawn by tmds-render's overlay pass over the model (or hidden behind it with "Over
+  the model" off):
+  - **Footprint**: one box per cell of the rotated shape (32 × 8 × 32 units), the piece's own cell in white, the
+    other occupied cells (grid bytes 1, 3 and 6 alike) in cyan, empty cells of shapes with holes (`unk_0b` = 1)
+    inset in orange-red.
+  - **Collision**: the `.hzc`'s distinct edges (`collision_file` of the shown model, `_low` or not), coloured by the
+    triangle's surface type (legend in the side panel).
+  - **Triggers**: the checkpoint (yellow) and finish/multilap (pink) rectangles of the race (±0.55 along the trigger
+    matrix's rows 0 and 1) with a short line along its normal.
+
+  Footprint and triggers are in piece space (P = origin; the game's small ground y offset is left out) and drawn
+  with the inverse of the model transform as their overlay matrix; the collision mesh is in model space. The ROM
+  test checks that the model transform of each rotation maps the rotation-0 footprint onto the rotated footprint
+  (every piece, variant and rotation) and that no ground piece's collision reaches more than 2 units past its
+  footprint in x or z.
+- **Info (right).** Display name and where it comes from; id, chunk name, roles (start, finish, multilap,
+  checkpoint), cost; shape id, `TPV_` names, size, holes; the footprint at this rotation; the model offset; the
+  model file, load context, `_low` and collision files with counts; shop price, unlock bit
+  (`ShopLocks.blockLocks[env][i]`) and text key, or "not sold (always available)"; trigger offsets and scales (fx32,
+  "defaults" when `PieceData` has no entry) and each trigger's centre and size at this rotation; marker offsets;
+  pillar parts (Rally).
+- **Cost.** The catalog (`tmds_core::pieces::Catalog::from_rom`: overlay 2 through the ARM interpreter, the layout,
+  `PieceData` and `BlockShop` chunks) and `tokens.dat` are read once per ROM, the first time the view is shown (a
+  "Reading the block catalog…" frame first; 4 ms natively in release, measured by the ROM test); each language's
+  texts when first chosen. Selecting a piece converts its model and builds its overlays once; changing rotation
+  converts again from the piece's decode cache and rebuilds the overlays, but does not upload the model again;
+  changing the variant or `_low` starts a new cache; the previous piece's model and overlay buffers are freed before
+  the next upload, on the shared renderer; frames are drawn only when something changed. Errors (a missing file,
+  bad data, a GPU error) show above the view; nothing panics.
+- **Not shown.** Pillars under raised pieces, the editor's arrow and arch markers, the ground y offset.
 
 ## Measured (M0, Windows 11, RTX 5070 Ti)
 

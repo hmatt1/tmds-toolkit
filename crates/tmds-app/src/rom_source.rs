@@ -162,6 +162,14 @@ impl RomSource {
         )
     }
 
+    /// Runs `f` with the ROM and VFS views (no parsing), for readers that need both (the block catalog reads
+    /// overlay 2 and the VFS's Lua chunks).
+    pub fn with_views<T>(&self, f: impl FnOnce(&Rom<'_>, &Vfs<'_>) -> T) -> Result<T, String> {
+        let rom = self.rom()?;
+        let vfs = self.vfs()?;
+        Ok(f(&rom, &vfs))
+    }
+
     /// The ROM view over `self.bytes` (no parsing).
     fn rom(&self) -> Result<Rom<'_>, String> {
         Rom::with_layout(&self.bytes, &self.layout)

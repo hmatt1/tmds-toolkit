@@ -36,6 +36,15 @@ pub enum OracleError {
     G3dRejected(String),
     /// A g3d oracle call with an index or command the file does not have, or a g3d result of an unexpected shape.
     G3dIndex(String),
+    /// An M3 oracle call with an argument the game's code cannot take (an index, rotation, language or part out of
+    /// range, a call out of order), or a glue failure.
+    M3Input(String),
+    /// The `.hzc` oracle's input gate refused the file or name: the game's unchecked loader would misbehave on the
+    /// host (see `tmds_oracle::m3::hzc`). Says nothing about what the game does with it.
+    HzcRejected(String),
+    /// The text-table oracle's input gate refused the files or the query (see `tmds_oracle::m3::strings`). Says
+    /// nothing about what the game does with them.
+    StringsRejected(String),
 }
 
 impl fmt::Display for OracleError {
@@ -81,6 +90,11 @@ impl fmt::Display for OracleError {
             Self::LuaWalk(why) => write!(f, "game Lua: walking the globals failed: {why}"),
             Self::G3dRejected(why) => write!(f, "model file not run by the g3d oracle: {why}"),
             Self::G3dIndex(why) => write!(f, "g3d oracle: {why}"),
+            Self::M3Input(why) => write!(f, "M3 oracle: {why}"),
+            Self::HzcRejected(why) => write!(f, ".hzc not run by the oracle: {why}"),
+            Self::StringsRejected(why) => {
+                write!(f, "text table input not run by the oracle: {why}")
+            }
         }
     }
 }

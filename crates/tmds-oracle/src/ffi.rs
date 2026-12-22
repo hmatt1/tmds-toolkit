@@ -86,6 +86,511 @@ mod imp {
             out: *mut G3dRawJnt,
         ) -> c_int;
         fn tmds_g3d_send_tex_srt_maya(input: *const G3dRawMatAnm, out: *mut G3dRawOp) -> c_int;
+        // M3: cpp/m3_fs.cpp
+        fn tmds_m3_fs_reset();
+        fn tmds_m3_fs_add(path: *const c_char, data: *const u8, len: c_int) -> c_int;
+        fn tmds_m3_fs_open_count() -> c_uint;
+        fn tmds_m3_fs_open_path(i: c_uint, file: *mut c_int) -> *const c_char;
+        fn tmds_m3_fs_read_count() -> c_uint;
+        fn tmds_m3_fs_read(
+            i: c_uint,
+            file: *mut c_int,
+            offset: *mut c_int,
+            requested: *mut c_int,
+            returned: *mut c_int,
+        );
+        // M3: cpp/pieces_harness.cpp
+        fn tmds_pieces_shape_count() -> c_int;
+        fn tmds_pieces_shape(
+            i: c_int,
+            id: *mut c_int,
+            size4: *mut u8,
+            grid: *mut u8,
+            grid_len: *mut c_int,
+        );
+        fn tmds_pieces_get_shape(shape_id: c_int) -> c_int;
+        fn tmds_pieces_rotate(i: c_int, rot: c_int, out: *mut u8);
+        fn tmds_pieces_predicate(which: c_int, env: c_int, has_piece: c_int, id: c_int) -> c_int;
+        fn tmds_pieces_offset_table(nn: c_int, out12: *mut c_int);
+        fn tmds_pieces_update_transform(
+            shape_id: c_int,
+            rot: c_int,
+            out3: *mut c_int,
+            calls2: *mut c_int,
+        );
+        // M3: cpp/hzc_harness.cpp
+        fn tmds_hzc_new() -> *mut RawMesh;
+        fn tmds_hzc_free(m: *mut RawMesh);
+        fn tmds_hzc_load(m: *mut RawMesh, name: *const c_char) -> c_int;
+        fn tmds_hzc_info(m: *mut RawMesh, ret: c_int, out: *mut HzcRawInfo);
+        fn tmds_hzc_vertices(m: *mut RawMesh) -> *const i32;
+        fn tmds_hzc_triangles(m: *mut RawMesh) -> *const u16;
+        fn tmds_hzc_cells(m: *mut RawMesh) -> *const u16;
+        fn tmds_hzc_links(m: *mut RawMesh) -> *const u16;
+        fn tmds_hzc_surfaces(m: *mut RawMesh) -> *const i16;
+        fn tmds_hzc_material_name(m: *mut RawMesh, i: c_uint) -> *const c_char;
+        fn tmds_hzc_material_props(m: *mut RawMesh, i: c_uint) -> *mut RawProps;
+        fn tmds_hzc_props_parse(s: *const c_char) -> *mut RawProps;
+        fn tmds_hzc_props_free(p: *mut RawProps);
+        fn tmds_hzc_float_in_range(value: *const c_char) -> c_int;
+        fn tmds_hzc_props_count(p: *mut RawProps, kind: c_int) -> c_uint;
+        fn tmds_hzc_props_entry(
+            p: *mut RawProps,
+            kind: c_int,
+            j: c_uint,
+            value: *mut c_int,
+        ) -> *const c_char;
+        fn tmds_hzc_props_string(p: *mut RawProps, j: c_uint, len: *mut usize) -> *const c_char;
+        // M3: cpp/strings_harness.cpp
+        fn tmds_text_new(region: c_int) -> *mut RawText;
+        fn tmds_text_free(t: *mut RawText);
+        fn tmds_text_header(t: *mut RawText, out: *mut TextRawHeader);
+        fn tmds_text_load(t: *mut RawText, language: c_int, part: c_int);
+        fn tmds_text_unload(t: *mut RawText);
+        fn tmds_text_find_id(t: *mut RawText, name: *const c_char) -> c_int;
+        fn tmds_text_get_text(t: *mut RawText, id: c_int) -> *const c_char;
+        fn tmds_text_name_hash(name: *const c_char) -> c_uint;
+        fn tmds_text_name_equals(candidate: *const c_char, name: *const c_char) -> c_int;
+    }
+
+    // ---- M3 ----
+    // Common precondition: the caller holds `m3::LOCK` (the file table, the piece catalog, `raceSetup`,
+    // `rotatedShapeGrid`, the name tables and the string pool are process-global in the glue).
+
+    /// The game's `CollisionMesh`, opaque on this side.
+    #[repr(C)]
+    pub struct RawMesh {
+        _private: [u8; 0],
+    }
+
+    /// The game's `MaterialProperties`, opaque on this side.
+    #[repr(C)]
+    pub struct RawProps {
+        _private: [u8; 0],
+    }
+
+    /// The game's `TextTable`, opaque on this side.
+    #[repr(C)]
+    pub struct RawText {
+        _private: [u8; 0],
+    }
+
+    /// `TmdsHzcInfo` in `cpp/hzc_harness.cpp`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct HzcRawInfo {
+        pub ret: i32,
+        pub normals_calls: i32,
+        pub grid_calls: i32,
+        pub n_verts: u32,
+        pub n_tris: u32,
+        pub has_cells: i32,
+        pub dims: [u32; 3],
+        pub origin: [i32; 3],
+        pub size: [i32; 3],
+        pub n_links: u32,
+        pub n_surfaces: u32,
+        pub n_materials: u32,
+    }
+
+    /// `TmdsTextHeader` in `cpp/strings_harness.cpp`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct TextRawHeader {
+        pub region: i32,
+        pub language: i32,
+        pub loaded_part: i32,
+        pub loaded_language: i32,
+        pub part_sizes: [u32; 3],
+        pub part_counts: [u32; 3],
+        pub bucket_offsets: [u16; 256],
+        pub bucket_first_ids: [u16; 256],
+    }
+
+    /// Bytes of a NUL-terminated string the glue returned, copied (`None` for NULL).
+    ///
+    /// SAFETY (callers): `p` is NULL or points at a NUL-terminated string that stays valid during this call.
+    unsafe fn c_bytes(p: *const c_char) -> Option<Vec<u8>> {
+        if p.is_null() {
+            None
+        } else {
+            // SAFETY: see the function's contract.
+            Some(unsafe { CStr::from_ptr(p) }.to_bytes().to_vec())
+        }
+    }
+
+    /// Forgets every registered file and the logs.
+    pub fn m3_fs_reset() {
+        // SAFETY: clears the glue's own vectors; common precondition (lock).
+        unsafe { tmds_m3_fs_reset() }
+    }
+
+    /// Registers a file under `path`.
+    ///
+    /// Precondition: `data` stays alive and unmoved until the next [`m3_fs_reset`] (the glue keeps the pointer; the
+    /// caller, `m3::Files`, owns the bytes and resets on drop), and `data.len()` fits an `int` (checked here).
+    pub fn m3_fs_add(path: &CStr, data: &[u8]) -> Option<i32> {
+        let len = c_int::try_from(data.len()).ok()?;
+        // SAFETY: `path` is NUL-terminated (copied by the glue); `data` is valid for `len` bytes for as long as the
+        // precondition says; common precondition.
+        Some(unsafe { tmds_m3_fs_add(path.as_ptr(), data.as_ptr(), len) })
+    }
+
+    /// Every open the game code made since the last reset/clear: (path as asked, file index or −1).
+    pub fn m3_fs_opens() -> Vec<(Vec<u8>, i32)> {
+        // SAFETY: indices below the count the glue reports; the returned string lives until the logs change, and
+        // is copied at once; common precondition.
+        unsafe {
+            (0..tmds_m3_fs_open_count())
+                .map(|i| {
+                    let mut file = 0;
+                    let p = tmds_m3_fs_open_path(i, &mut file);
+                    (c_bytes(p).unwrap_or_default(), file)
+                })
+                .collect()
+        }
+    }
+
+    /// Every read since the last reset/clear: [file, offset, requested, returned].
+    pub fn m3_fs_reads() -> Vec<[i32; 4]> {
+        // SAFETY: indices below the count; four live out-ints; common precondition.
+        unsafe {
+            (0..tmds_m3_fs_read_count())
+                .map(|i| {
+                    let mut r = [0i32; 4];
+                    let [a, b, c, d] = &mut r;
+                    tmds_m3_fs_read(i, a, b, c, d);
+                    r
+                })
+                .collect()
+        }
+    }
+
+    /// Number of shapes the game's `TrackPieceCatalog` constructor made.
+    pub fn pieces_shape_count() -> usize {
+        // SAFETY: constructs the catalog once (game code, no input); common precondition.
+        usize::try_from(unsafe { tmds_pieces_shape_count() }).unwrap_or(0)
+    }
+
+    /// Shape `i`: (id, [sx, sy, sz, unk_0b], grid bytes). Precondition: `i < pieces_shape_count()`.
+    pub fn pieces_shape(i: usize) -> (i32, [u8; 4], Vec<u8>) {
+        let (mut id, mut size, mut grid, mut len) = (0, [0u8; 4], [0u8; 0x100], 0);
+        let i = c_int::try_from(i).unwrap_or(c_int::MAX);
+        // SAFETY: `i` is in range (precondition); `size` has 4 and `grid` 0x100 writable bytes (the glue copies only
+        // when the grid fits); common precondition.
+        unsafe { tmds_pieces_shape(i, &mut id, size.as_mut_ptr(), grid.as_mut_ptr(), &mut len) };
+        let len = usize::try_from(len).unwrap_or(0);
+        let grid = grid.get(..len).map(<[u8]>::to_vec).unwrap_or_default();
+        (id, size, grid)
+    }
+
+    /// `getShape(shape_id)->id`.
+    pub fn pieces_get_shape(shape_id: i32) -> i32 {
+        // SAFETY: getShape returns a shape for every id (shape 0 as fallback); common precondition.
+        unsafe { tmds_pieces_get_shape(shape_id) }
+    }
+
+    /// `rotateShapeGrid(rot, shapes[i])`. Preconditions: `i < pieces_shape_count()`, `rot` in 0..=3, and the
+    /// shape's grid is at most 0xFC bytes (the game's buffer; checked by the caller from [`pieces_shape`]).
+    pub fn pieces_rotate(i: usize, rot: u8, len: usize) -> Vec<u8> {
+        let mut out = vec![0u8; 0xFC];
+        let i = c_int::try_from(i).unwrap_or(c_int::MAX);
+        // SAFETY: preconditions; `out` has 0xFC writable bytes and the glue copies sx*sy*sz <= 0xFC of them.
+        unsafe { tmds_pieces_rotate(i, c_int::from(rot), out.as_mut_ptr()) };
+        out.truncate(len);
+        out
+    }
+
+    /// Predicate `which` (0..=3) with `raceSetup->environment = env` on a piece with id `piece`, or NULL.
+    pub fn pieces_predicate(which: u8, env: i32, piece: Option<i32>) -> i32 {
+        // SAFETY: the predicates read only the piece's id (a live local in the glue) and the glue's raceSetup.
+        unsafe {
+            tmds_pieces_predicate(
+                c_int::from(which),
+                env,
+                c_int::from(piece.is_some()),
+                piece.unwrap_or(0),
+            )
+        }
+    }
+
+    /// `s_off_NN`. Precondition: `nn < 14`.
+    pub fn pieces_offset_table(nn: u8) -> [i32; 12] {
+        let mut out = [0i32; 12];
+        // SAFETY: `nn` indexes the glue's 14-entry table (precondition); 12 writable ints.
+        unsafe { tmds_pieces_offset_table(c_int::from(nn), out.as_mut_ptr()) };
+        out
+    }
+
+    /// `trackPieceUpdateTransform` at position 0: (translation, [marker calls, centre calls]). Precondition: `rot`
+    /// in 0..=3 (the function indexes the four-entry `s_off_*` tables with it).
+    pub fn pieces_update_transform(shape_id: i32, rot: u8) -> ([i32; 3], [i32; 2]) {
+        let (mut t, mut calls) = ([0i32; 3], [0i32; 2]);
+        // SAFETY: precondition; getShape always returns a shape; 3 and 2 writable ints; common precondition.
+        unsafe {
+            tmds_pieces_update_transform(
+                shape_id,
+                c_int::from(rot),
+                t.as_mut_ptr(),
+                calls.as_mut_ptr(),
+            )
+        };
+        (t, calls)
+    }
+
+    /// The game's floats, bools and strings of one `MaterialProperties`: (name, value) each.
+    pub type RawPropsOut = (
+        Vec<(Option<Vec<u8>>, i32)>,
+        Vec<(Option<Vec<u8>>, i32)>,
+        Vec<(Option<Vec<u8>>, Vec<u8>)>,
+    );
+
+    /// SAFETY (callers): `p` is a live `MaterialProperties` from the glue; common precondition.
+    unsafe fn read_props(p: *mut RawProps) -> RawPropsOut {
+        let mut out: RawPropsOut = Default::default();
+        // SAFETY: indices below the counts the glue reports for this object; the returned strings live while it
+        // does and are copied at once.
+        unsafe {
+            for kind in 0..2 {
+                for j in 0..tmds_hzc_props_count(p, kind) {
+                    let mut v = 0;
+                    let name = c_bytes(tmds_hzc_props_entry(p, kind, j, &mut v));
+                    if kind == 0 {
+                        out.0.push((name, v));
+                    } else {
+                        out.1.push((name, v));
+                    }
+                }
+            }
+            for j in 0..tmds_hzc_props_count(p, 2) {
+                let mut v = 0;
+                let name = c_bytes(tmds_hzc_props_entry(p, 2, j, &mut v));
+                let mut len = 0usize;
+                let s = tmds_hzc_props_string(p, j, &mut len);
+                let value = if s.is_null() || len == 0 {
+                    Vec::new()
+                } else {
+                    std::slice::from_raw_parts(s.cast::<u8>(), len).to_vec()
+                };
+                out.2.push((name, value));
+            }
+        }
+        out
+    }
+
+    /// Whether `(fx32)(atof(value) * 4096.0 + 0.5)`, as `parseMaterialValues` computes it with the host's `atof`, is
+    /// defined (finite, within `s32`). No precondition beyond `value` being NUL-terminated.
+    pub fn hzc_float_in_range(value: &CStr) -> bool {
+        // SAFETY: atof reads `value` up to its NUL; no shared state.
+        unsafe { tmds_hzc_float_in_range(value.as_ptr()) != 0 }
+    }
+
+    /// The game's `parseMaterialValues` on `s` alone. Precondition (checked by `m3::hzc::check_values_with` with the
+    /// float gate): none of the three malformed forms of `docs/formats/hzc.md` 6.1 occurs in `s` (the game's code
+    /// would read out of bounds), and every `float` value converts to `fx32` defined ([`hzc_float_in_range`]).
+    pub fn hzc_parse_values(s: &CStr) -> RawPropsOut {
+        // SAFETY: `s` is NUL-terminated and well-formed (precondition); the glue allocates the result, we read it
+        // and free it exactly once; common precondition.
+        unsafe {
+            let p = tmds_hzc_props_parse(s.as_ptr());
+            let out = read_props(p);
+            tmds_hzc_props_free(p);
+            out
+        }
+    }
+
+    /// Owns a game `CollisionMesh` made by the glue (the game's constructor).
+    pub struct Mesh(NonNull<RawMesh>);
+
+    impl Mesh {
+        pub fn new() -> Option<Self> {
+            // SAFETY: the game's constructor, no input; common precondition.
+            NonNull::new(unsafe { tmds_hzc_new() }).map(Self)
+        }
+
+        /// `CollisionMesh::load(name)`.
+        ///
+        /// Precondition (checked by `m3::hzc::check_file_with` with the float gate, and `check_name`): `name` is at
+        /// least 4 bytes long, at least 5 when it ends in `_dup`; the registered file it names (if any) holds a
+        /// header with nonzero vertex and triangle counts, every count's bytes in the file, `nCells` equal to the
+        /// (non-overflowing) product of `dims` and `nLinks` nonzero when there is a grid, and material value strings
+        /// without the malformed forms and with every `float` value in range; and the mesh is fresh (load is called
+        /// once).
+        pub fn load(&self, name: &CStr) -> i32 {
+            // SAFETY: precondition; the game's reads go through the glue's bounded streams.
+            unsafe { tmds_hzc_load(self.0.as_ptr(), name.as_ptr()) }
+        }
+
+        pub fn info(&self, ret: i32) -> HzcRawInfo {
+            let mut out = HzcRawInfo::default();
+            // SAFETY: live mesh; `out` is a live struct of the glue's layout.
+            unsafe { tmds_hzc_info(self.0.as_ptr(), ret, &mut out) };
+            out
+        }
+
+        /// Copies `n` items of `width` elements from a glue pointer into a Vec (empty for NULL).
+        ///
+        /// SAFETY (callers): `p` is NULL or valid for `n * width` reads of `T`.
+        unsafe fn copy<T: Copy>(p: *const T, n: usize) -> Vec<T> {
+            if p.is_null() || n == 0 {
+                Vec::new()
+            } else {
+                // SAFETY: see the function's contract.
+                unsafe { std::slice::from_raw_parts(p, n) }.to_vec()
+            }
+        }
+
+        /// The vertices; `info.n_verts` of them.
+        pub fn vertices(&self, info: &HzcRawInfo) -> Vec<i32> {
+            // SAFETY: the vector holds n_verts 12-byte vertices (three ints each, static_assert in the glue).
+            unsafe {
+                Self::copy(
+                    tmds_hzc_vertices(self.0.as_ptr()),
+                    info.n_verts as usize * 3,
+                )
+            }
+        }
+
+        pub fn triangles(&self, info: &HzcRawInfo) -> Vec<u16> {
+            // SAFETY: n_tris 6-byte triangles (three u16 each).
+            unsafe {
+                Self::copy(
+                    tmds_hzc_triangles(self.0.as_ptr()),
+                    info.n_tris as usize * 3,
+                )
+            }
+        }
+
+        /// The cells: as many as the product of `dims`. Precondition: `nCells` equalled that product (the load
+        /// precondition), so the game allocated that many. A product that overflows `usize` (which the load gate
+        /// refuses) copies nothing.
+        pub fn cells(&self, info: &HzcRawInfo) -> Vec<u16> {
+            let n = info
+                .dims
+                .iter()
+                .try_fold(1usize, |p, &d| p.checked_mul(usize::try_from(d).ok()?))
+                .unwrap_or(0);
+            // SAFETY: precondition: `cells` is NULL or `new u16[n]`.
+            unsafe {
+                Self::copy(
+                    tmds_hzc_cells(self.0.as_ptr()),
+                    if info.has_cells != 0 { n } else { 0 },
+                )
+            }
+        }
+
+        pub fn links(&self, info: &HzcRawInfo) -> Vec<u16> {
+            // SAFETY: n_links 4-byte links (two u16 each).
+            unsafe { Self::copy(tmds_hzc_links(self.0.as_ptr()), info.n_links as usize * 2) }
+        }
+
+        pub fn surfaces(&self, info: &HzcRawInfo) -> Vec<i16> {
+            // SAFETY: n_surfaces s16.
+            unsafe { Self::copy(tmds_hzc_surfaces(self.0.as_ptr()), info.n_surfaces as usize) }
+        }
+
+        /// Material `i`'s name and properties. Precondition: `i < info.n_materials`.
+        pub fn material(&self, i: u32) -> (Option<Vec<u8>>, Option<RawPropsOut>) {
+            // SAFETY: `i` in range; the name lives in the game's string pool while the mesh holds it and is copied at
+            // once; the properties object is live while the mesh is.
+            unsafe {
+                let name = c_bytes(tmds_hzc_material_name(self.0.as_ptr(), i));
+                let p = tmds_hzc_material_props(self.0.as_ptr(), i);
+                let props = (!p.is_null()).then(|| read_props(p));
+                (name, props)
+            }
+        }
+    }
+
+    impl Drop for Mesh {
+        fn drop(&mut self) {
+            // SAFETY: from tmds_hzc_new, freed exactly once (the game's destructor); the owner holds the lock.
+            unsafe { tmds_hzc_free(self.0.as_ptr()) }
+        }
+    }
+
+    /// The game's `textNameHash`. `name` is NUL-terminated.
+    pub fn text_name_hash(name: &CStr) -> u32 {
+        // SAFETY: reads `name` up to its NUL.
+        unsafe { tmds_text_name_hash(name.as_ptr()) }
+    }
+
+    /// The game's `textNameEquals(candidate, name)`. Precondition: `name` holds a NUL followed by at least
+    /// `candidate`'s length in NUL bytes (the comparison may run past the query's NUL while the candidate goes on;
+    /// it stops at the candidate's NUL at the latest).
+    pub fn text_name_equals(candidate: &CStr, name: &[u8]) -> bool {
+        debug_assert!(name.len() > candidate.to_bytes().len());
+        // SAFETY: the candidate is NUL-terminated; the query is read at most candidate-length + 1 bytes (precondition).
+        unsafe { tmds_text_name_equals(candidate.as_ptr(), name.as_ptr().cast()) != 0 }
+    }
+
+    /// Owns a game `TextTable` made by the glue.
+    pub struct Text(NonNull<RawText>);
+
+    impl Text {
+        /// The game's constructor and `loadTokens(region)`.
+        ///
+        /// Precondition (checked by `m3::strings::check_tokens`): the registered `strings/Main/tokens.dat` is at
+        /// least 0x212 bytes; its blob is at most 0xFFFF bytes and a sequence of records (part byte, name, NUL);
+        /// every bucket boundary is a record boundary; part bytes are 0..2 and each part's record count equals its
+        /// `partCounts`.
+        pub fn new(region: i32) -> Option<Self> {
+            // SAFETY: precondition (loadTokens' walk ends on every bucket boundary inside the blob).
+            NonNull::new(unsafe { tmds_text_new(region) }).map(Self)
+        }
+
+        pub fn header(&self) -> TextRawHeader {
+            let mut out = TextRawHeader {
+                region: 0,
+                language: 0,
+                loaded_part: 0,
+                loaded_language: 0,
+                part_sizes: [0; 3],
+                part_counts: [0; 3],
+                bucket_offsets: [0; 256],
+                bucket_first_ids: [0; 256],
+            };
+            // SAFETY: live table; `out` is a live struct of the glue's layout.
+            unsafe { tmds_text_header(self.0.as_ptr(), &mut out) };
+            out
+        }
+
+        /// `textTableSetLanguage` + `textTableLoad`. Precondition (checked by `m3::strings`): `language` in 0..=5,
+        /// `part` in 0..=2, nothing loaded, and the texts the game will read from the two `.str` files fit the
+        /// buffer it allocates (`partSizes[0] + partSizes[part]` in `u32` without wrapping, or `partSizes[0]` for
+        /// part 0), which is at most `m3::strings::MAX_TEXT_BUFFER` bytes (no `bad_alloc` across the glue).
+        pub fn load(&self, language: i32, part: i32) {
+            // SAFETY: precondition.
+            unsafe { tmds_text_load(self.0.as_ptr(), language, part) }
+        }
+
+        /// `textTableUnload`. Precondition: something is loaded.
+        pub fn unload(&self) {
+            // SAFETY: precondition (the buffer it frees exists).
+            unsafe { tmds_text_unload(self.0.as_ptr()) }
+        }
+
+        /// `textTableFindId(name)`. Precondition (checked by `m3::strings`): `name` is NUL-terminated and followed by
+        /// at least as many NUL bytes as the longest name in the blob (the game's comparison may read past the
+        /// query's NUL), and the game's walk from the name's bucket stops (at a match or at a record of another
+        /// hash) before it runs out of records, or the name is empty.
+        pub fn find_id(&self, name: &[u8]) -> i32 {
+            // SAFETY: precondition.
+            unsafe { tmds_text_find_id(self.0.as_ptr(), name.as_ptr().cast()) }
+        }
+
+        /// `textTableGetText(id)`. Precondition: `id` is −1 or below the number of records.
+        pub fn get_text(&self, id: i32) -> Vec<u8> {
+            // SAFETY: precondition; the result is "" or a NUL-terminated text in the game's buffer, copied at once.
+            unsafe { c_bytes(tmds_text_get_text(self.0.as_ptr(), id)) }.unwrap_or_default()
+        }
+    }
+
+    impl Drop for Text {
+        fn drop(&mut self) {
+            // SAFETY: from tmds_text_new, freed exactly once (with what the game allocated in it).
+            unsafe { tmds_text_free(self.0.as_ptr()) }
+        }
     }
 
     /// `TmdsG3dFind` in `cpp/g3d_harness.c`.
