@@ -11,13 +11,20 @@ Files are only ever read locally. The app has no game data of its own and never 
 $env:CARGO_TARGET_DIR = "target/tmds-app"      # optional, any target dir works
 cargo run -p tmds-app                            # empty window: "Open file…" or drop a file
 cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy for large files)
-cargo run -p tmds-app --release -- <file> --view Blocks          # then shows a whole-ROM view by its title
+cargo run -p tmds-app --release -- <file> --view Tracks          # then shows a whole-ROM view by its title
+cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0   # ... and one of its items
+cargo run -p tmds-app --release -- <file> --view Blocks --select sta/0x07
 cargo run -p tmds-app --release -- <file> --open <path> --tab 0  # or selects an entry (case-insensitive) and a tab
 ```
 
 The startup options (native only, `app::Startup`) apply once the file has loaded: `--open` selects an entry in the
 file list, `--tab N` picks the selected file's tab (0-based; the hex view comes last), and `--view` switches to a
-whole-ROM view (`Files` for the file browser). Anything not found becomes the error line and is printed to stderr.
+whole-ROM view (`Files` for the file browser). Without options the supported ROM opens on **Tracks**; `--open` and
+`--tab` without `--view` mean the file browser. `--select <name>` (with `--view`) then picks an item of that view
+(`SourceView::select`): in **Tracks** a track by its name in the game's files (`sta/easy/0`, `pla/hard/2`,
+`puz/easy/1`, `tracks/prebuild0`; a puzzle's `-Layout` shows its puzzle), in **Blocks** a block by environment and id
+(`sta/0x07`, `rally/45`), listed in its editor folder. Case does not matter. Anything not found becomes the error line
+and is printed to stderr.
 They make documentation screenshots reproducible: `docs/images/` was captured this way.
 
 wgpu uses egui-wgpu's default backend choice (on Windows: Vulkan, or DX12). Set `WGPU_BACKEND=dx12` (or
@@ -66,7 +73,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 ## Layout
 
 - **Top bar:** "Open file…" (native file dialog / the browser's file picker via `rfd`). Files can also be
-  dropped anywhere on the window. With the supported ROM loaded: **Files** and the whole-ROM views (**Blocks**).
+  dropped anywhere on the window. With the supported ROM loaded: **Files** and the whole-ROM views (**Tracks**, which it
+  opens on, and **Blocks**).
 - **Left:** the entries of the current `DataSource`, as a directory tree. Typing in the filter box switches to
   a flat, virtualized list of matching paths.
 - **Centre:** information about the selected entry (key/value lines from the source), then tabs: the
@@ -90,9 +98,17 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `model_view/adapter.rs` | tmds-core `nsbmd` → tmds-render input (draw list, materials, textures, game edits). |
 | `model_view/camera.rs` | The orbit camera.                                                                   |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |
+| `../../tmds-render/tests/common/mod.rs` | Tests only (`test_gpu`): the one GPU device the GPU tests share.   |
+| `test_ui.rs`     | Tests only: runs a view's real UI with made-up input and paints it with egui-wgpu.         |
 | `blocks/mod.rs`  | The Blocks view (whole-ROM): browser, piece model with overlays, info panel.               |
 | `blocks/scene.rs` | Its view model without a GPU: names, placement transform, footprint/collision/trigger overlays. |
 | `blocks/rom_tests.rs` | ROM tests: every piece view built and validated, headless renders, review PNGs.      |
+| `tracks/mod.rs`  | The Tracks view (whole-ROM): list, cameras, loading, info panel.                           |
+| `tracks/scene.rs` | Its view model without a GPU: models and draws, overlays, labels, texts, puzzle stock.     |
+| `tracks/order.rs` | The order the pieces are drawn in, which shows where see-through surfaces overlap.          |
+| `tracks/camera.rs` | Overview framing, free flight, the start camera, and fitting the sky to a free camera.    |
+| `tracks/rom_tests.rs` | ROM tests: every track built and validated, the UI in two languages and on the GPU, renders, PNGs. |
+| `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
 
 ## The `DataSource` seam
 
@@ -178,7 +194,8 @@ One **Model** tab (spec `docs/formats/nsbmd.md`, `docs/formats/nds-3d.md`; rende
   those names (up to 8 ms per frame, with a progress line; files whose 16-byte header says they have no `TEX0` are
   not parsed; decodes charged to a `DecodeBudget`) and uses what it finds; the materials list marks them.
 - **Preset.** *Car viewer* (lights 0 and 1 follow the camera, car colour slot), *Race* (the race's lights, two
-  following the camera, fog; colour slots are placeholders until `config/tracks` is decoded), *Neutral* (start-up
+  following the camera, fog; the colours of `config/tracks` for the model's environment by day, Stadium's for a model of
+  none, stand-ins for a file opened without the ROM), *Neutral* (start-up
   lights, the file's own colours). The preset decides the game's load-time material edits (`setupMaterials`,
   by the model's category: car, track/misc, other), so changing it converts the model again. A model opens with
   the preset of its category (cars: car viewer; tracks and misc: race; anything else: neutral).
@@ -204,7 +221,8 @@ One **Model** tab (spec `docs/formats/nsbmd.md`, `docs/formats/nds-3d.md`; rende
   entries) is built once per loaded source.
 - **GPU failures.** At start the app installs an uncaptured-error handler and a device-lost callback on its
   device (`tmds_render::GpuHealth`): an error no scope caught shows in the status bar (hover for the last few)
-  instead of panicking, and a lost device is reported there and in the model tab, which stops drawing. Errors from
+  instead of panicking, and a lost device is reported there and in the model tab, which stops drawing; the Tracks view
+  also stops loading. Errors from
   the renderer's own scopes (upload, render) show in the model tab.
 - **Not shown.** Cars are drawn alone (the game adds wheels and hubs from the car's parameters, not from the model
   file); animations (`.nsbca`/`.nsbta`/`.nsbma`). `CALLDL` draws (none in the ROM) are converted like shapes.
@@ -212,12 +230,72 @@ One **Model** tab (spec `docs/formats/nsbmd.md`, `docs/formats/nds-3d.md`; rende
 ## Whole-ROM views
 
 Some views are about the ROM as a whole rather than one file. `viewers::SOURCE_VIEWS` lists them
-(`SourceRegistration { name, open }`, `SourceView { title, ui }`, `SourceContext { rom, source, render_state }`).
+(`SourceRegistration { name, open }`, `SourceView { title, select, ui }`, `SourceContext { rom, source, render_state }`).
 When the supported ROM loads, `TmdsApp::set_rom` builds each one (cheaply: heavy work waits until the view is first
 shown); the top bar then has **Files** (the file browser) and one button per view, which takes the whole window
 below the top bar. Loading another file drops them (and their GPU resources). `RomSource::with_views` gives a view
 the ROM and VFS (no parsing). To add one: a module with an `open(&SourceContext) -> Box<dyn SourceView>` and a line
 in `SOURCE_VIEWS`.
+
+### Tracks (built-in tracks)
+
+All 135 built-in scenes and the editor's three starter tracks (spec `docs/formats/tracks.md`; renderer
+`docs/render.md`), placed by `tmds_core::tracks`. The main panels use plain words; names from the files, raw values and
+trigger positions are in a collapsed **Technical details** section.
+
+- **List (left).** Environment buttons, a language for the names, then the races by difficulty, the platform tracks,
+  the puzzles and the starter track of that environment (a platform or puzzle track's environment is its file's). The
+  name is the game's text and suffix (`getTrackName`), with a space between them. The 15 `-Layout` files are not
+  tracks: each is shown with its puzzle, as the blocks the player gets and how many. The first race opens by itself.
+- **What is drawn (centre).** Ground, sky, the four surroundings, every block and pillar part with its full model, in
+  an order made from the game's (below), with the lights, colours and haze of `config/tracks` for the chosen time of day (default: the
+  one set in the track's file, tracks.md §1.2; of the built-in tracks the game uses it only for races in Quick Race, and
+  the info panel says so). Only the start block has its lamp lit (§5.4: red, as before the countdown); other blocks'
+  lamp materials are ordinary, unlike in the model viewer and Blocks, which show any gate as if it were the start.
+- **Panels.** In a small window the details, then also the list, start closed; **List** and **Details** above the
+  picture open and close them.
+- **Cameras.** *Overview* orbits the track, framed on the cells its blocks fill and kept above the ground. *Fly
+  around* starts where the last camera was: drag to look, W A S D or the arrow keys to move, E and Q up and down,
+  Shift for speed, the wheel or the slider to set it. *Start line* is the game's default camera at rest (§5.5), in the
+  DS screen's 4:3 shape with black beside it and without the car; dragging it flies off from there.
+- **Lines.** *Start, checkpoints, finish*: the game's trigger rectangles, an arrow at the start (the dropped start
+  point, §5.3), and labels painted over the picture. Checkpoint labels count from 1 (the game's names, `cp0`..., from
+  0) in file order, which is not the driving order. Under **More options**: the grid cells each block fills (cells used
+  twice in red), the collision meshes of every block and pillar by surface type, hidden or shown through the track;
+  distance haze (off in the overview), moving clouds (only the day skies turn), polygon outlines, the balloon picture.
+- **Info (right).** Type, environment, the time of day shown and the one set in the file (hover: when the game uses
+  it), laps, checkpoints, blocks; the medal goals: times as the HUD shows them (`HudTime`), "faster than" for races
+  and puzzles, "or fewer" retries for platform tracks, as the game compares them; oddities (overlapping blocks, two
+  finish lines, a circuit with one lap).
+- **Differences from the game for the free cameras** (the start camera has none of them). The game's sky is an
+  ordinary model about 1150 units around the camera, which would hide the far side of the scenery from a camera
+  outside the track. So the sky is scaled up about the point under the camera until the whole scene is inside it, and
+  the clip planes follow (`camera::fit`). The clear colour is the haze colour (the start camera keeps the game's
+  transparent black, which never showed there on the six tracks the ROM tests render), since from high up a sliver
+  between the ground's edge and the sky's lower rim can be uncovered.
+- **Draw order.** Of two overlapping see-through pixels the first one drawn stays ([render.md](render.md), deviation 21).
+  Ground, sky and surroundings come first, as in the game. Then the pieces the game would show in full detail from here (its
+  order value 25: within about two cells of the piece's centre, more for large ones, and less than three cells up or down), then the others from
+  near to far by the game's distance (whole cells, at most 15); ties in the order the game creates the pieces, which is
+  the file's, and pillar parts with their piece. The distance is measured from the car's place at the start line for that
+  camera, else from the camera, as in the game's editor. The game itself shows far pieces as low models and gives only those
+  a distance; its fixed values for the rest (30, 34, 50) and the disorder that builds up while driving are left out, since
+  this view shows every piece in full. The order is worked out again only when the camera has moved, in buffers that are
+  kept. The "no cull" piece ids it needs are read from the user's ROM (`tracks/order.rs`).
+- **Loading and memory.** The catalog, the texts and the 123 track headers are read once, when the view is first
+  shown. Opening a track places it at once, then converts and uploads its models for up to 12 ms per frame (at least
+  one), each distinct model once however many blocks use it; the picture fills in meanwhile. Models the previous track
+  had uploaded with the same colours (same environment and time of day) are kept, all others are freed first: their
+  buffers and textures are destroyed when dropped, since in a browser dropping the handles alone frees nothing until
+  JavaScript's garbage collector runs. Models that cannot be read or uploaded are left out, counted in a line above
+  the picture and tried again with the next load. Another time of day loads beside the shown picture, which is
+  replaced when it is complete. The CPU copies are dropped after the upload, and the environment's texture batch is
+  parsed once. Collision lines are built when switched on. A frame is rendered only when the camera, an option, the
+  size or the loaded models changed (while flying or with moving clouds: every frame).
+- **Not shown.** The low-detail models, the pieces' editor arrows, and cars.
+
+The difficulties and times of day are the game's own words in the chosen language (`difficulty...button`,
+`daytime...button`; its key for the bonus tracks says "insane"), in English where a text is missing.
 
 ### Blocks (track pieces)
 
@@ -227,7 +305,7 @@ view model, no GPU), `blocks/rom_tests.rs`.
 
 - **Browsing (left).** Environment buttons, a language (default: the game's choice without `sku.bin` on an English
   console, `us`), and either **Editor folders** (the editor's `TopFolder` tree: a breadcrumb back to the top and
-  the folder's slots, sub-folders and pieces) or **All pieces** (catalog walk order, `PillarList` parts included,
+  the folder's slots, sub-folders and pieces; the game shows folders as icons only, so the names are the chunk's) or **All pieces** (catalog walk order, `PillarList` parts included,
   with a filter on name and id). Each row shows the display name (the shop text in the chosen language for shop
   pieces, in bold; else the chunk's `TP_` name without the prefix, in italics, since the game shows no name; else
   the model name) and, below, the id and internal name. Lists are drawn virtualized (`show_rows`); rows are built
@@ -257,7 +335,8 @@ view model, no GPU), `blocks/rom_tests.rs`.
   model file, load context, `_low` and collision files with counts; shop price, unlock bit
   (`ShopLocks.blockLocks[env][i]`) and text key, or "not sold (always available)"; trigger offsets and scales (fx32,
   "defaults" when `PieceData` has no entry) and each trigger's centre and size at this rotation; marker offsets;
-  pillar parts (Rally).
+  pillar parts (Rally). Two Stadium blocks (0xaa, 0xab) have a note that their collision shape doesn't match their
+  model in the game itself ([formats/hzc.md](formats/hzc.md) §7).
 - **Cost.** The catalog (`tmds_core::pieces::Catalog::from_rom`: overlay 2 through the ARM interpreter, the layout,
   `PieceData` and `BlockShop` chunks) and `tokens.dat` are read once per ROM, the first time the view is shown (a
   "Reading the block catalog…" frame first; 4 ms natively in release, measured by the ROM test); each language's
@@ -289,6 +368,13 @@ lazy gallery, shared renderer): 4,910,126 B raw, 2,006,730 B gzip. Converting al
 and the renderer's CPU-side checks, each with two presets, ran within a 9.2 s debug test run (that includes
 reading and inflating the ROM's models and the other app tests), i.e. a few milliseconds per conversion; a model
 converts once per selection or preset change.
+
+M4 (Tracks view), native release, from the ROM test (no GPU upload in these times): library, texts and all 123 track
+headers 12 ms, once; opening a track (placing it and converting every model it uses) 7 ms on average, 20 ms at most.
+The largest tracks draw 200 instances (`pla/medium/2`), 597 meshes (`pla/easy/0`) and 27 150 triangles
+(`sta/medium/4`). wasm 5,461,208 B raw, 2,233,530 B gzip. Frame times in a browser were not measured.
+
+These maxima are asserted by the ROM test.
 
 ## Known limits
 

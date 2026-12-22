@@ -1,0 +1,210 @@
+//! Tests only: an egui window without a window. It runs a view's real UI code with made-up input and, with the shared
+//! test device, paints it as the app does (egui-wgpu into a texture), so that what the views register with egui is
+//! really used. Plus a made-up [`DataSource`].
+
+use std::borrow::Cow;
+use std::sync::Arc;
+use std::time::Duration;
+
+use eframe::egui::{self, epaint, mutex::RwLock};
+use eframe::egui_wgpu::{self, RenderState};
+
+use crate::data_source::{DataSource, DataSourceError, Entry};
+use crate::test_gpu::Gpu;
+
+/// The window. Declare it before the views it shows: they free their textures in its renderer.
+pub struct Window {
+    pub ctx: egui::Context,
+    /// In points, which are pixels here.
+    pub size: [u32; 2],
+    /// Every text painted in the last frame, one per line.
+    pub text: String,
+    pub render_state: Option<RenderState>,
+    time: f64,
+}
+
+/// Lets go of the thread's shared renderer while the thread still runs: in debug builds wgpu-core uses a thread-local of
+/// its own to free a buffer, which may be gone by the time ours is destroyed.
+impl Drop for Window {
+    fn drop(&mut self) {
+        crate::model_view::forget_shared_gpu();
+    }
+}
+
+impl Window {
+    pub fn new(gpu: Option<&Gpu>, size: [u32; 2]) -> Self {
+        crate::model_view::forget_shared_gpu();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        Self {
+            ctx: egui::Context::default(),
+            size,
+            text: String::new(),
+            render_state: gpu.map(|g| RenderState {
+                adapter: g.adapter.clone(),
+                available_adapters: vec![g.adapter.clone()],
+                instance: g.instance.clone(),
+                device: g.device.clone(),
+                queue: g.queue.clone(),
+                target_format: format,
+                renderer: Arc::new(RwLock::new(egui_wgpu::Renderer::new(
+                    &g.device,
+                    format,
+                    egui_wgpu::RendererOptions::default(),
+                ))),
+            }),
+            time: 0.0,
+        }
+    }
+
+    /// One frame at 60 per second; returns when egui wants the next one ([`Duration::MAX`]: not before new input).
+    pub fn frame(
+        &mut self,
+        events: Vec<egui::Event>,
+        mut add: impl FnMut(&mut egui::Ui),
+    ) -> Duration {
+        self.time += 1.0 / 60.0;
+        let [w, h] = self.size;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w as f32, h as f32),
+            )),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let mut out = self.ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| add(ui));
+        });
+        self.text.clear();
+        for s in &out.shapes {
+            collect_text(&s.shape, &mut self.text);
+        }
+        let shapes = std::mem::take(&mut out.shapes);
+        if let Some(rs) = &self.render_state {
+            let jobs = self.ctx.tessellate(shapes, out.pixels_per_point);
+            paint(rs, self.size, &out.textures_delta, &jobs);
+        }
+        out.textures_delta.clear();
+        out.viewport_output
+            .values()
+            .map(|v| v.repaint_delay)
+            .min()
+            .unwrap_or(Duration::MAX)
+    }
+}
+
+fn collect_text(s: &epaint::Shape, out: &mut String) {
+    match s {
+        epaint::Shape::Text(t) => {
+            out.push_str(t.galley.text());
+            out.push('\n');
+        }
+        epaint::Shape::Vec(v) => v.iter().for_each(|s| collect_text(s, out)),
+        _ => {}
+    }
+}
+
+/// What egui-wgpu's painter does for a frame, into a texture.
+fn paint(
+    rs: &RenderState,
+    [width, height]: [u32; 2],
+    textures: &epaint::textures::TexturesDelta,
+    jobs: &[epaint::ClippedPrimitive],
+) {
+    let screen = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: [width, height],
+        pixels_per_point: 1.0,
+    };
+    let output = rs.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test window"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: rs.target_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = output.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut renderer = rs.renderer.write();
+    for (id, deltas) in &textures.set {
+        for delta in deltas {
+            renderer.update_texture(&rs.device, &rs.queue, *id, delta);
+        }
+    }
+    let mut encoder = rs
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut commands = renderer.update_buffers(&rs.device, &rs.queue, &mut encoder, jobs, &screen);
+    let mut pass = encoder
+        .begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("test window"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        })
+        .forget_lifetime();
+    renderer.render(&mut pass, jobs, &screen);
+    drop(pass);
+    commands.push(encoder.finish());
+    rs.queue.submit(commands);
+    for id in &textures.free {
+        renderer.free_texture(id);
+    }
+}
+
+/// Files by path, made up by a test.
+pub struct Files {
+    entries: Vec<Entry>,
+    bytes: Vec<Vec<u8>>,
+}
+
+impl Files {
+    pub fn new(files: Vec<(&str, Vec<u8>)>) -> Self {
+        let entries = files
+            .iter()
+            .map(|(path, b)| Entry {
+                path: (*path).to_owned(),
+                size: b.len() as u64,
+            })
+            .collect();
+        Self {
+            entries,
+            bytes: files.into_iter().map(|(_, b)| b).collect(),
+        }
+    }
+}
+
+impl DataSource for Files {
+    fn label(&self) -> &str {
+        "made up"
+    }
+
+    fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    fn info(&self, _path: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, DataSourceError> {
+        self.entries
+            .iter()
+            .position(|e| e.path == path)
+            .map(|i| Cow::Borrowed(self.bytes[i].as_slice()))
+            .ok_or_else(|| DataSourceError::NotFound(path.to_owned()))
+    }
+}

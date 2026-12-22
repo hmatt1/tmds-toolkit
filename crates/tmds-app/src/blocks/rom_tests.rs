@@ -19,12 +19,13 @@ use tmds_core::pieces::{Catalog, Environment, Piece};
 use tmds_core::rom::Rom;
 use tmds_core::vfs::Vfs;
 use tmds_render::presets::{Preset, RaceConfig};
-use tmds_render::{OverlayDraw, RenderError, Renderer, RgbaImage, ViewMode, Wireframe};
+use tmds_render::{OverlayDraw, Renderer, RgbaImage, ViewMode, Wireframe};
 
 use super::scene::{self, PieceView, Placement, Texts, Variant};
 use crate::model_view::adapter::AdaptCache;
 use crate::model_view::camera::Orbit;
 use crate::model_view::scene_for;
+use crate::test_gpu::gpu;
 
 struct Corpus {
     catalog: Catalog,
@@ -398,24 +399,6 @@ fn showcase() -> Vec<(Environment, u8, &'static str)> {
     out
 }
 
-fn device(test: &str) -> Option<(tmds_render::wgpu::Device, tmds_render::wgpu::Queue)> {
-    match pollster::block_on(tmds_render::create_device()) {
-        Ok((d, q, info)) => {
-            eprintln!("{test}: rendering on {} ({:?})", info.name, info.backend);
-            Some((d, q))
-        }
-        Err(RenderError::NoAdapter(e)) => {
-            assert!(
-                std::env::var("TMDS_REQUIRE_GPU").as_deref() != Ok("1"),
-                "{test}: TMDS_REQUIRE_GPU=1 but there is no GPU adapter ({e})"
-            );
-            eprintln!("\n!!!!!!!!!! SKIPPED {test}: no GPU adapter ({e}) !!!!!!!!!!\n");
-            None
-        }
-        Err(e) => panic!("{test}: device: {e}"),
-    }
-}
-
 /// Renders a view as the viewer does: model with its transform, the three overlays on top.
 fn render(renderer: &mut Renderer, v: &PieceView, w: u32, h: u32, overlays: bool) -> RgbaImage {
     let a = v.adapted.as_ref().expect("adapted");
@@ -473,10 +456,10 @@ fn count_colour(img: &RgbaImage, c: [u8; 4]) -> usize {
 #[ignore = "needs TMDS_ROM"]
 fn piece_views_render_headless() {
     corpus();
-    let Some((device, queue)) = device("piece_views_render_headless") else {
+    let Some(shared) = gpu("piece_views_render_headless") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     for (env, id, label) in showcase() {
         let v = build(
             Placement {
@@ -539,10 +522,10 @@ fn write_block_review_renders() {
         "refusing to write renders inside the repository ({})",
         dir.display()
     );
-    let Some((device, queue)) = device("write_block_review_renders") else {
+    let Some(shared) = gpu("write_block_review_renders") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     for (env, id, label) in showcase() {
         let v = build(
             Placement {

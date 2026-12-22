@@ -75,6 +75,13 @@ pub const REGISTRY: &[Registration] = &[
 pub trait SourceView {
     /// The mode's label in the menu bar.
     fn title(&self) -> &str;
+    /// Shows one of the view's items by name, as `--select` asks (a track, a block), reading what it needs at once.
+    /// Native only, as the command line is.
+    ///
+    /// # Errors
+    /// What is wrong with the name, or why the item cannot be shown.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn select(&mut self, name: &str) -> Result<(), String>;
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
     fn ui(&mut self, ui: &mut egui::Ui);
 }
@@ -96,10 +103,16 @@ pub struct SourceRegistration {
 }
 
 /// Every whole-ROM view, in menu order.
-pub const SOURCE_VIEWS: &[SourceRegistration] = &[SourceRegistration {
-    name: "Blocks (track pieces)",
-    open: crate::blocks::open,
-}];
+pub const SOURCE_VIEWS: &[SourceRegistration] = &[
+    SourceRegistration {
+        name: "Tracks (built-in tracks)",
+        open: crate::tracks::open,
+    },
+    SourceRegistration {
+        name: "Blocks (track pieces)",
+        open: crate::blocks::open,
+    },
+];
 
 /// The source views for a loaded ROM.
 pub fn source_views_for(cx: &SourceContext) -> Vec<Box<dyn SourceView>> {
@@ -125,6 +138,14 @@ pub fn viewers_for(cx: &OpenContext<'_>) -> Tabs {
             }
         })
         .collect()
+}
+
+/// A small filled square for a colour legend. Painted, because egui's fonts have no square character.
+pub fn swatch(ui: &mut egui::Ui, [r, g, b]: [u8; 3]) {
+    let side = ui.text_style_height(&egui::TextStyle::Body) * 0.7;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
 }
 
 /// Lower-case extension of a `/`-separated path (`""` when none).

@@ -1,4 +1,5 @@
-//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [file] [--view V] [--open PATH] [--tab N]`.
+//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [file] [--view V] [--select NAME] [--open PATH]
+//! [--tab N]`.
 //! Web: `trunk serve` in this crate's directory. See `docs/app.md`.
 
 mod app;
@@ -8,6 +9,14 @@ mod hex_view;
 mod loader;
 mod model_view;
 mod rom_source;
+/// The one GPU device the ROM tests share (see there for why).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../tmds-render/tests/common/mod.rs"]
+mod test_gpu;
+/// Runs the views' real UI and painting on the shared test device.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_ui;
+mod tracks;
 mod viewers;
 
 #[cfg(not(target_arch = "wasm32"))]

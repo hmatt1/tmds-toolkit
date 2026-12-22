@@ -1,14 +1,16 @@
 //! Headless renders of whole scenes (no ROM data): many instances of uploaded models in one frame with one depth
-//! buffer, per-instance materials, translucency sorted across instances, the limits, determinism, and what a track
+//! buffer, per-instance materials, translucency in submission order, the limits, determinism, and what a track
 //! adds (`docs/formats/tracks.md` §4: the sky centred under the camera and unfogged, the code-drawn ground plane,
 //! the race lights following the camera). Skipped with a loud message when the machine has no GPU adapter (fails
 //! instead with `TMDS_REQUIRE_GPU=1`). Native only.
 #![cfg(not(target_arch = "wasm32"))]
 
-use tmds_render::math::{IDENTITY3, look_at, mul4, perspective, transform_point};
+mod common;
+
+use common::gpu;
+use tmds_render::math::{IDENTITY3, look_at, mul4, perspective, transform_point, translate4};
 use tmds_render::presets::{self, Preset, RaceConfig};
 use tmds_render::track;
-use tmds_render::wgpu;
 use tmds_render::{
     Camera, DrawInstance, GpuModel, LineOverlay, Material, Mesh, ModelTransform, OffscreenTarget,
     OverlayDraw, Primitive, PrimitiveKind, RenderError, RenderModel, Renderer, Rgb5, RgbaImage,
@@ -16,24 +18,6 @@ use tmds_render::{
 };
 
 const SIZE: u32 = 128;
-
-fn device(test: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
-    match pollster::block_on(tmds_render::create_device()) {
-        Ok((d, q, info)) => {
-            eprintln!("{test}: rendering on {} ({:?})", info.name, info.backend);
-            Some((d, q))
-        }
-        Err(RenderError::NoAdapter(e)) => {
-            assert!(
-                std::env::var("TMDS_REQUIRE_GPU").as_deref() != Ok("1"),
-                "{test}: TMDS_REQUIRE_GPU=1 but there is no GPU adapter ({e})"
-            );
-            eprintln!("\n!!!!!!!!!! SKIPPED {test}: no GPU adapter ({e}) !!!!!!!!!!\n");
-            None
-        }
-        Err(e) => panic!("{test}: device: {e}"),
-    }
-}
 
 fn camera(eye: [f32; 3], target: [f32; 3]) -> Camera {
     Camera {
@@ -155,10 +139,10 @@ fn grid_centre(i: usize, j: usize) -> [f32; 3] {
 #[test]
 fn many_instances_share_one_depth_buffer() {
     let test = "many_instances_share_one_depth_buffer";
-    let Some((device, queue)) = device(test) else {
+    let Some(shared) = gpu(test) else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     let target = renderer.create_target(SIZE, SIZE).expect("target");
     // One upload, drawn 256 times with per-instance colours, plus a large blue quad behind the grid.
     let quad = renderer
@@ -248,11 +232,11 @@ fn translucent(color: Rgb5, id: u8) -> Vec<Material> {
 }
 
 #[test]
-fn translucency_is_sorted_across_instances() {
-    let Some((device, queue)) = device("translucency_is_sorted_across_instances") else {
+fn translucency_keeps_the_submission_order() {
+    let Some(shared) = gpu("translucency_keeps_the_submission_order") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     let target = renderer.create_target(SIZE, SIZE).expect("target");
     let quad = renderer
         .upload(&unit_quad(flat("glass", Rgb5::WHITE)))
@@ -265,13 +249,13 @@ fn translucency_is_sorted_across_instances() {
     let pair = translucent_pair(&quad, &green, &red);
     let overlap = [0.25, 0.25, 0.5];
 
-    // Far green first, then near red: red = 255·16/31 = 131.6, green = 255·16/31 · 15/31 = 63.7.
+    // Different polygon IDs: the later one is blended over the earlier one, whichever is nearer. Its colour is
+    // 255·16/31 = 131.6, the other's 255·16/31 · 15/31 = 63.7.
     let a = draw(&mut renderer, &target, &pair, &scene);
+    close(pixel(&a, &cam, overlap), [132, 64, 0], 2, "far, then near");
     let reversed = [pair[1], pair[0]];
     let b = draw(&mut renderer, &target, &reversed, &scene);
-    for (img, what) in [(&a, "list order"), (&b, "reversed list")] {
-        close(pixel(img, &cam, overlap), [132, 64, 0], 2, what);
-    }
+    close(pixel(&b, &cam, overlap), [64, 132, 0], 2, "near, then far");
     // Only green, only red.
     close(
         pixel(&a, &cam, [-0.4, -0.4, 0.0]),
@@ -286,17 +270,34 @@ fn translucency_is_sorted_across_instances() {
         "red alone",
     );
 
-    // The same polygon ID: the near red is not drawn over the far green's translucent pixel (one stencil for
-    // the frame, shared by all instances).
+    // The same polygon ID, as all of the ROM's: the second is not drawn over the first (one stencil for the frame,
+    // shared by all instances), so the first submitted shows, near or far.
     let same = translucent(Rgb5::new(31, 0, 0), 1);
-    let pair = translucent_pair(&quad, &green, &same);
-    let c = draw(&mut renderer, &target, &pair, &scene);
-    close(pixel(&c, &cam, overlap), [0, 132, 0], 2, "same polygon ID");
+    let [far, near] = translucent_pair(&quad, &green, &same);
+    let c = draw(&mut renderer, &target, &[near, far], &scene);
+    close(pixel(&c, &cam, overlap), [132, 0, 0], 2, "near first");
+    let c = draw(&mut renderer, &target, &[far, near], &scene);
+    close(pixel(&c, &cam, overlap), [0, 132, 0], 2, "far first");
+
+    // Within one model: its meshes' order.
+    for near_first in [true, false] {
+        let mut model = unit_quad(green[0].clone());
+        model.materials.push(same[0].clone());
+        let mut near = model.meshes[0].clone();
+        near.material = 1;
+        near.matrix = translate4([0.3, 0.3, 0.5]);
+        model.meshes.insert(usize::from(!near_first), near);
+        let gpu = renderer.upload(&model).expect("upload");
+        renderer.render(&target, &gpu, &scene).expect("render");
+        let img = pollster::block_on(renderer.read_rgba(&target)).expect("readback");
+        let want = if near_first { [132, 0, 0] } else { [0, 132, 0] };
+        close(pixel(&img, &cam, overlap), want, 2, "within a model");
+    }
 }
 
 #[test]
 fn scene_render_is_deterministic() {
-    let Some((device, queue)) = device("scene_render_is_deterministic") else {
+    let Some(shared) = gpu("scene_render_is_deterministic") else {
         return;
     };
     let cam = camera([0.3, 0.4, 5.0], [0.0; 3]);
@@ -304,7 +305,7 @@ fn scene_render_is_deterministic() {
     let mut images = Vec::new();
     // Two frames on one renderer, one on a fresh renderer with fresh uploads.
     for fresh in [false, true] {
-        let mut renderer = Renderer::new(&device, &queue);
+        let mut renderer = Renderer::new(&shared.device, &shared.queue);
         let target = renderer.create_target(SIZE, SIZE).expect("target");
         let quad = renderer
             .upload(&unit_quad(flat("tile", Rgb5::WHITE)))
@@ -336,10 +337,10 @@ fn scene_render_is_deterministic() {
 
 #[test]
 fn scene_limits_are_checked_before_drawing() {
-    let Some((device, queue)) = device("scene_limits_are_checked_before_drawing") else {
+    let Some(shared) = gpu("scene_limits_are_checked_before_drawing") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     let target = renderer.create_target(16, 16).expect("target");
     let quad = renderer
         .upload(&unit_quad(flat("tile", Rgb5::WHITE)))
@@ -509,10 +510,10 @@ fn race_camera(eye: [f32; 3], target: [f32; 3]) -> Camera {
 
 #[test]
 fn track_scene_draws_sky_and_ground() {
-    let Some((device, queue)) = device("track_scene_draws_sky_and_ground") else {
+    let Some(shared) = gpu("track_scene_draws_sky_and_ground") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     let target = renderer.create_target(SIZE, SIZE).expect("target");
     let ground_color = Rgb5::new(10, 20, 30);
     let white = RgbaTexture {
@@ -596,6 +597,106 @@ fn track_scene_draws_sky_and_ground() {
     );
 }
 
+#[test]
+fn ground_sinks_under_a_high_camera() {
+    // tracks.md §4.4: the plane's top is at y ≈ 0.025 for a camera up to ≈ 2.4 and at ≈ −1.975 from ≈ 10.4 up. A
+    // red tile lying at y = −1 is therefore hidden by the plane at its low-camera height and shows above the sunk
+    // plane; one at y = −3 is hidden either way. Same high camera for all: only the ground's transform differs.
+    let Some(shared) = gpu("ground_sinks_under_a_high_camera") else {
+        return;
+    };
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
+    let target = renderer.create_target(SIZE, SIZE).expect("target");
+    let ground_color = Rgb5::new(0, 31, 0);
+    let ground = renderer
+        .upload(&track::ground_model(None, ground_color))
+        .expect("ground");
+    let red = Rgb5::new(31, 0, 0);
+    let tile = renderer
+        .upload(&unit_quad(flat("tile", red)))
+        .expect("tile");
+    // Lying flat, facing up: +z (the quad's normal) goes to +y.
+    let lying = |y: f32| ModelTransform {
+        rotation: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+        translation: [320.0, y, 320.0],
+        scale: [8.0; 3],
+        swap_culling: false,
+    };
+    let eye = [320.0, 50.0, 330.0];
+    let cam = race_camera(eye, [320.0, 0.0, 320.0]);
+    let mut scene = Preset::Race(RaceConfig::default()).scene(cam);
+    scene.fog.enabled = false;
+    let mut centre = |ground_eye_y: f32, tile_y: f32| {
+        let list = [
+            DrawInstance::new(&ground, track::ground_transform(ground_eye_y)),
+            DrawInstance::new(&tile, lying(tile_y)),
+        ];
+        let img = draw(&mut renderer, &target, &list, &scene);
+        img.pixel(SIZE / 2, SIZE / 2).unwrap_or_default()
+    };
+    close(centre(eye[1], -1.0), rgb8(red), 1, "sunk plane");
+    close(centre(2.0, -1.0), rgb8(ground_color), 1, "plane not sunk");
+    close(centre(eye[1], -3.0), rgb8(ground_color), 1, "below both");
+}
+
+#[test]
+fn scene_overlays_are_in_world_space() {
+    // `render_scene` ignores `Scene::model`, for the instances and for the overlays: a line at a world point is
+    // drawn there whatever `scene.model` holds, and `OverlayDraw::matrix` moves it in world space.
+    let Some(shared) = gpu("scene_overlays_are_in_world_space") else {
+        return;
+    };
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
+    let target = renderer.create_target(SIZE, SIZE).expect("target");
+    let quad = renderer
+        .upload(&unit_quad(flat("tile", Rgb5::new(0, 0, 31))))
+        .expect("upload");
+    let mut lines = LineOverlay::new();
+    let yellow = [255, 255, 0, 255];
+    lines.push([-1.0, 1.0, 0.0], [1.0, 1.0, 0.0], yellow);
+    let lines = renderer.upload_overlay(&lines).expect("overlay");
+    let list = [DrawInstance::new(&quad, place([0.0, 0.0, 0.0], 1.0))];
+    let cam = camera([0.0, 0.0, 5.0], [0.0; 3]);
+    let plain = presets::neutral(cam);
+    let mut moved = plain.clone();
+    moved.model = place([0.7, -0.6, 0.3], 1.8);
+
+    let mut frame = |scene: &Scene, overlay: OverlayDraw<'_>| {
+        renderer
+            .render_scene(&target, &list, scene, &[overlay])
+            .expect("render");
+        let img = pollster::block_on(renderer.read_rgba(&target)).expect("readback");
+        assert_eq!(renderer.take_error(), None, "GPU error during the frame");
+        img
+    };
+    // The rows of the yellow pixels.
+    let rows = |img: &RgbaImage| -> Vec<u32> {
+        (0..SIZE)
+            .filter(|&y| (0..SIZE).any(|x| img.pixel(x, y).unwrap_or_default()[..3] == yellow[..3]))
+            .collect()
+    };
+    let a = frame(&plain, OverlayDraw::new(&lines));
+    let b = frame(&moved, OverlayDraw::new(&lines));
+    assert!(a.rgba == b.rgba, "scene.model changed the frame");
+    let near = |rows: &[u32], y: f32| {
+        let want = project(&cam, [0.0, y, 0.0]).1;
+        !rows.is_empty() && rows.iter().all(|r| r.abs_diff(want) <= 1)
+    };
+    assert!(near(&rows(&a), 1.0), "line at y = 1: rows {:?}", rows(&a));
+    let c = frame(
+        &moved,
+        OverlayDraw {
+            matrix: translate4([0.0, -2.0, 0.0]),
+            ..OverlayDraw::new(&lines)
+        },
+    );
+    assert!(
+        near(&rows(&c), -1.0),
+        "moved to y = -1: rows {:?}",
+        rows(&c)
+    );
+}
+
 /// A wall facing +z (normal (0, 0, 1) sent with every vertex), both faces drawn, a track material: lit by lights 2
 /// and 3 (mask 0xC), diffuse 31 only.
 fn wall() -> RenderModel {
@@ -637,10 +738,10 @@ fn race_lights_follow_the_camera() {
     // normalize(f.x, −0x665, f.z); light 3 stays normalize(0x800, −0x1A65, 0x800). Facing the wall's front
     // (f = (0, 0, −1)): −L2·N = 0.9286, 12 · 31 · 0.9286 / 32 = 10.8 → 10 → 6-bit 21 → 85; light 3 is behind
     // the wall (−L3·N < 0). From behind (f = (0, 0, 1)) light 2 is behind it too: black.
-    let Some((device, queue)) = device("race_lights_follow_the_camera") else {
+    let Some(shared) = gpu("race_lights_follow_the_camera") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     let target = renderer.create_target(SIZE, SIZE).expect("target");
     let model = renderer.upload(&wall()).expect("upload");
     let preset = Preset::Race(RaceConfig::default());

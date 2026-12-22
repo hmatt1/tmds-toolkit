@@ -27,9 +27,9 @@ use tmds_render::{self as tr, ViewMode, Wireframe};
 
 use crate::model_view::adapter::AdaptCache;
 use crate::model_view::camera::Orbit;
-use crate::model_view::{GpuView, Library, RepaintWaker, scene_for};
+use crate::model_view::{GpuView, Library, RepaintWaker, scene_for, target_size};
 use crate::rom_source::RomSource;
-use crate::viewers::{SourceContext, SourceView};
+use crate::viewers::{SourceContext, SourceView, swatch};
 use scene::{NameSource, PieceRow, PieceView, Placement, Texts, Variant};
 
 /// Largest offscreen target side, in pixels (as the model viewer).
@@ -42,6 +42,8 @@ pub fn open(cx: &SourceContext) -> Box<dyn SourceView> {
 /// The catalog and texts, read once per ROM.
 struct Data {
     catalog: Catalog,
+    /// The race's daytime colours by environment (`config/tracks`).
+    race: [RaceConfig; 3],
     texts: Result<Texts, String>,
 }
 
@@ -66,9 +68,9 @@ enum PresetChoice {
 }
 
 impl PresetChoice {
-    fn preset(self) -> Preset {
+    fn preset(self, race: RaceConfig) -> Preset {
         match self {
-            Self::Race => Preset::Race(RaceConfig::default()),
+            Self::Race => Preset::Race(race),
             Self::Neutral => Preset::Neutral,
         }
     }
@@ -206,7 +208,14 @@ impl BlocksView {
             Ok(catalog) => {
                 let read = self.read();
                 let texts = Texts::load(&read);
-                DataState::Ready(Box::new(Data { catalog, texts }))
+                match crate::tracks::scene::race_colours(&read) {
+                    Ok(race) => DataState::Ready(Box::new(Data {
+                        catalog,
+                        race,
+                        texts,
+                    })),
+                    Err(e) => DataState::Failed(format!("The race colours cannot be read: {e}")),
+                }
             }
             Err(e) => DataState::Failed(format!("The block catalog cannot be read: {e}")),
         };
@@ -311,7 +320,7 @@ impl BlocksView {
         let built = scene::build_piece_view(
             &data.catalog,
             p,
-            &self.preset.preset(),
+            &self.preset.preset(data.race[p.env.index()]),
             &mut self.cache,
             &read,
         );
@@ -440,7 +449,7 @@ impl BlocksView {
                                     if ui
                                         .add_sized(
                                             [ui.available_width(), row_h - 4.0],
-                                            egui::Button::new(format!("{slot}: 📁 {name}")),
+                                            egui::Button::new(folder_label(*slot, name)),
                                         )
                                         .clicked()
                                     {
@@ -603,6 +612,10 @@ impl BlocksView {
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
+        let race = match (&self.state, self.placement) {
+            (DataState::Ready(data), Some(p)) => data.race[p.env.index()],
+            _ => RaceConfig::default(),
+        };
         let Some(gpu) = &mut self.gpu else {
             ui.colored_label(
                 ui.visuals().error_fg_color,
@@ -621,10 +634,7 @@ impl BlocksView {
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let max_side = MAX_VIEW_SIDE.min(gpu.shared.rs.device.limits().max_texture_dimension_2d);
-        let px = [
-            ((rect.width() * ppp).round() as u32).clamp(1, max_side),
-            ((rect.height() * ppp).round() as u32).clamp(1, max_side),
-        ];
+        let px = target_size(rect.size(), ppp, max_side);
         match gpu.ensure_target(px) {
             Ok(true) => self.render_needed = true,
             Ok(false) => {}
@@ -707,7 +717,7 @@ impl BlocksView {
         if self.render_needed {
             if let (Some(model), Some(target)) = (&gpu.model, &gpu.target) {
                 let mut s = scene_for(
-                    &self.preset.preset(),
+                    &self.preset.preset(race),
                     &self.orbit,
                     self.view_mode,
                     self.wireframe,
@@ -777,6 +787,9 @@ impl BlocksView {
                         NameSource::ModelName => "model name (the game shows no name)",
                     });
                 }
+                if let Some(note) = collision_note(p.env, p.id) {
+                    ui.colored_label(ui.visuals().warn_fg_color, note);
+                }
                 egui::Grid::new("blocks_info_grid")
                     .num_columns(2)
                     .striped(true)
@@ -798,7 +811,7 @@ impl BlocksView {
                                 |t| format!("{s} {}", t.name()),
                             );
                             ui.horizontal(|ui| {
-                                ui.colored_label(egui::Color32::from_rgb(r, g, b), "■");
+                                swatch(ui, [r, g, b]);
                                 ui.label(format!("{name}: {n} triangles"));
                             });
                         }
@@ -816,7 +829,7 @@ impl BlocksView {
                         (scene::FINISH_COLOR, "finish / multilap trigger"),
                     ] {
                         ui.horizontal(|ui| {
-                            ui.colored_label(egui::Color32::from_rgb(c[0], c[1], c[2]), "■");
+                            swatch(ui, [c[0], c[1], c[2]]);
                             ui.label(text);
                         });
                     }
@@ -837,6 +850,35 @@ impl BlocksView {
                 }
             });
     }
+}
+
+/// A sub-folder's button. The game shows folders as icons only, never their names (`editorUiShowFolder` sets sprite
+/// cells, `src/overlay2/ov002_editor_ui.cpp:1287-1335`; track-pieces.md §1.7), so the name is the chunk's global and
+/// the arrow is ours.
+fn folder_label(slot: u8, name: &str) -> String {
+    format!("{slot}: {name} ›")
+}
+
+/// A note on the two blocks whose collision mesh does not match their model in the game's own files
+/// (`docs/formats/hzc.md` §7), so that nobody takes it for a mistake of this viewer.
+fn collision_note(env: Environment, id: u8) -> Option<&'static str> {
+    (env == Environment::Stadium && matches!(id, 0xAA | 0xAB))
+        .then_some("In the original game, this block's collision shape doesn't match its model.")
+}
+
+/// Reads a `--select` name: `<environment>/<id>`, e.g. `sta/0x07` or `Rally/45`.
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_selection(name: &str) -> Option<(Environment, u8)> {
+    let (env, id) = name.trim().split_once('/')?;
+    let env = Environment::ALL
+        .into_iter()
+        .find(|e| env.eq_ignore_ascii_case(e.short_name()) || env.eq_ignore_ascii_case(e.name()))?;
+    let hex = id.strip_prefix("0x").or_else(|| id.strip_prefix("0X"));
+    let id = match hex {
+        Some(h) => u8::from_str_radix(h, 16),
+        None => id.parse(),
+    };
+    Some((env, id.ok()?))
 }
 
 /// One list row: title, then id and internal name. Returns whether it was clicked.
@@ -1082,6 +1124,38 @@ impl SourceView for BlocksView {
         "Blocks"
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn select(&mut self, name: &str) -> Result<(), String> {
+        let (env, id) =
+            parse_selection(name).ok_or_else(|| format!("not a block: {name} (e.g. sta/0x07)"))?;
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        let cat = match &self.state {
+            DataState::Ready(data) => data.catalog.env(env),
+            DataState::Failed(e) => return Err(e.clone()),
+            DataState::NotRead | DataState::Reading => return Err("not read yet".into()),
+        };
+        if !cat.pieces.contains_key(&id) {
+            return Err(format!("{} has no block 0x{id:02x}", env.name()));
+        }
+        // List it where the editor has it (the Rally pillar parts are in no folder).
+        let folder = cat.folders.iter().position(|f| {
+            f.entries
+                .iter()
+                .any(|(_, e)| *e == FolderEntry::Piece { id })
+        });
+        self.env = env;
+        self.browse = if folder.is_some() {
+            Browse::Folders
+        } else {
+            Browse::All
+        };
+        self.folder = folder.unwrap_or(0);
+        BlocksView::select(self, id);
+        self.view_error.clone().map_or(Ok(()), Err)
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui) {
         if matches!(self.state, DataState::NotRead) {
             // Show a message this frame; read on the next.
@@ -1127,6 +1201,29 @@ impl SourceView for BlocksView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_two_sculptures_have_a_collision_note() {
+        let noted: Vec<(Environment, u8)> = Environment::ALL
+            .into_iter()
+            .flat_map(|e| (0..=255).map(move |id| (e, id)))
+            .filter(|&(e, id)| collision_note(e, id).is_some())
+            .collect();
+        let s = Environment::Stadium;
+        assert_eq!(noted, [(s, 0xAA), (s, 0xAB)]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn selection_names() {
+        assert_eq!(parse_selection("sta/0x07"), Some((Environment::Stadium, 7)));
+        assert_eq!(parse_selection("RALLY/45"), Some((Environment::Rally, 45)));
+        for bad in [
+            "", "sta", "sta/", "sta/0x", "sta/256", "sta/-1", "moon/1", "sta/1/2",
+        ] {
+            assert_eq!(parse_selection(bad), None, "{bad}");
+        }
+    }
 
     /// D2: a failed model upload stays reported through the fallback upload and a successful render in the same
     /// frame (it used to be cleared by the render), and is cleared only by the next upload attempt.

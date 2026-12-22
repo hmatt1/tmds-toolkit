@@ -409,6 +409,9 @@ pub mod limits {
     /// Most meshes (draws) per model, = tmds-core's `MAX_DRAWS` [ROM: 17, `tracks/sta/startdonut`].
     /// Two 512-byte uniform slots each: 4 MiB.
     pub const MAX_MESHES: usize = 1 << 12;
+    /// The ROM's largest mesh count per model (above), for deriving scene limits; checked by tmds-app's corpus
+    /// tests.
+    pub const ROM_MAX_MESHES: usize = 17;
     /// Most textures per model after deduplication [ROM: 15, `tracks/sta/startdonut`].
     pub const MAX_TEXTURES: usize = 256;
     /// Most texels over all of a model's textures, = tmds-core's `MAX_DECODED_TEXELS` [ROM: 364 608,
@@ -420,6 +423,7 @@ pub mod limits {
     pub const MAX_INSTANCES: usize = 1 << 12;
     /// Most meshes over all instances of a scene. Each takes one or two uniform slots of 256-512 bytes, so the
     /// per-frame uniform buffer stays at most 32 MiB, inside WebGPU's default `maxBufferSize` (256 MiB). The
-    /// bound for a track is 641 instances × 17 meshes ([`MAX_MESHES`]'s ROM maximum) = 10 897.
+    /// bound for a track is 641 instances × 17 meshes ([`ROM_MAX_MESHES`]) = 10 897
+    /// (derived in `scene_limits_cover_the_largest_valid_track`).
     pub const MAX_SCENE_MESHES: usize = 1 << 15;
 }

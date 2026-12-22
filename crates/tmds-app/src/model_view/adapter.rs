@@ -216,14 +216,39 @@ enum TexSource {
     Extra(ResName),
 }
 
+/// Which models get the race's `VisualShader` lamps (nds-3d.md §11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LampRule {
+    /// A model shown on its own: race cars at rest, and any track piece as if it were the start piece.
+    ByKind,
+    /// The start piece of a loaded track: the red lamp, as before the countdown (tracks.md §5.4).
+    StartGate,
+    /// Any other piece of a loaded track: no shader, so lamp materials are ordinary materials (tracks.md §5.4).
+    None,
+}
+
+/// [`adapt_with`] for a model shown on its own ([`LampRule::ByKind`]).
+///
+/// # Errors
+/// As [`adapt_with`].
+pub fn adapt(
+    files: &ModelFiles<'_>,
+    preset: &Preset,
+    extra: &HashMap<ResName, ExtraTexture>,
+    cache: &mut AdaptCache,
+) -> Result<Adapted, NsbmdError> {
+    adapt_with(files, preset, LampRule::ByKind, extra, cache)
+}
+
 /// Converts a model for a preset. `extra` holds textures found by "find textures anywhere" (empty for what the
 /// game shows); `cache` keeps decoded shapes and textures between calls for the same `files`.
 ///
 /// # Errors
 /// When the file has no model or its SBC cannot be run; other problems go to [`Adapted::errors`].
-pub fn adapt(
+pub fn adapt_with(
     files: &ModelFiles<'_>,
     preset: &Preset,
+    lamps: LampRule,
     extra: &HashMap<ResName, ExtraTexture>,
     cache: &mut AdaptCache,
 ) -> Result<Adapted, NsbmdError> {
@@ -241,7 +266,7 @@ pub fn adapt(
         &loaded,
     )?;
 
-    let (model, sources) = prepare_model(files, preset, extra, &res)?;
+    let (model, sources) = prepare_model(files, preset, lamps, extra, &res)?;
 
     let mut out = Adapted {
         model: tr::RenderModel::default(),
@@ -393,6 +418,7 @@ pub fn adapt(
 fn prepare_model(
     files: &ModelFiles<'_>,
     preset: &Preset,
+    rule: LampRule,
     extra: &HashMap<ResName, ExtraTexture>,
     res: &Resolution,
 ) -> Result<(Model, Vec<Option<TexSource>>), NsbmdError> {
@@ -440,6 +466,7 @@ fn prepare_model(
     if let Preset::Race(_) = preset {
         let path = files.name.replace('\\', "/").to_ascii_lowercase();
         let lamps = match kind {
+            _ if rule == LampRule::None => None,
             ModelKind::Car => Some(Lamps::race_car_at_rest(path.contains("cars/desert"))),
             // The start gate's shader is attached to the piece's full-detail model only, never its `_low` model
             // (`trackSceneSetStartModel`: `startPiece->getModel()`), so `_low` gates keep their file materials.
@@ -1124,8 +1151,14 @@ mod tests {
             &[],
         )
         .expect("binds");
-        let (model, sources) =
-            prepare_model(&files, &Preset::Neutral, &HashMap::new(), &res).expect("prepares");
+        let (model, sources) = prepare_model(
+            &files,
+            &Preset::Neutral,
+            LampRule::ByKind,
+            &HashMap::new(),
+            &res,
+        )
+        .expect("prepares");
         assert!(matches!(sources[0], Some(TexSource::Bound { .. })));
         let draws = model.draw_list().expect("draws");
         (model, draws)

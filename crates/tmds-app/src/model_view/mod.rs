@@ -18,7 +18,7 @@ pub mod camera;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
 #[cfg(test)]
-mod synth;
+pub(crate) mod synth;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -29,6 +29,7 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use tmds_core::nsbmd::tex::DecodeBudget;
 use tmds_core::nsbmd::{Nsbmd, ResName, bind};
+use tmds_core::pieces::Environment;
 use tmds_render::presets::{ModelKind, Preset, RaceConfig};
 use tmds_render::{self as tr, Scene, ViewMode, Wireframe};
 use web_time::{Duration, Instant};
@@ -298,13 +299,33 @@ impl PresetChoice {
     }
 }
 
-/// The preset for a choice (race colours: placeholders until `config/tracks` is decoded).
-fn preset_of(choice: PresetChoice) -> Preset {
+/// The preset for a choice; `race` are the race's colours for the model ([`race_colours_for`]).
+fn preset_of(choice: PresetChoice, race: RaceConfig) -> Preset {
     match choice {
         PresetChoice::Neutral => Preset::Neutral,
         PresetChoice::CarViewer => Preset::CarViewer,
-        PresetChoice::Race => Preset::Race(RaceConfig::default()),
+        PresetChoice::Race => Preset::Race(race),
     }
+}
+
+/// The environment a model belongs to, by its game path (`tracks/sta/...`, `cars/desert/...`, `misc/rallygrass/...`).
+fn environment_of(name: &str) -> Option<Environment> {
+    let dirs = name.to_ascii_lowercase();
+    let mut dirs = dirs.split(['/', '\\']).rev().skip(1);
+    dirs.find_map(|d| {
+        Environment::ALL
+            .into_iter()
+            .find(|e| d.starts_with(&e.short_name().to_ascii_lowercase()))
+    })
+}
+
+/// The race's daytime colours (`config/tracks`) for a model's environment; Stadium's for a model of none. The
+/// renderer's stand-ins when the source has no such file (a model dropped on its own).
+fn race_colours_for(name: &str, library: &Library) -> RaceConfig {
+    let env = environment_of(name).unwrap_or(Environment::Stadium);
+    crate::tracks::scene::race_colours(&|p| library.read(p))
+        .map(|c| c[env.index()])
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -342,15 +363,24 @@ impl GpuView {
         {
             return Ok(false);
         }
-        // Free the old target before making the new one.
+        // Free the old target before making the new one. egui's texture shows the destroyed one until it is
+        // replaced below, all before this frame is painted; without a new target it must go too.
         self.target = None;
-        let target = self
+        let made = self
             .shared
             .renderer
             .borrow_mut()
-            .create_target(size[0], size[1])
-            .map_err(|e| e.to_string())?;
+            .create_target(size[0], size[1]);
         let rs = &self.shared.rs;
+        let target = match made {
+            Ok(t) => t,
+            Err(e) => {
+                if let Some(id) = self.texture.take() {
+                    rs.renderer.write().free_texture(&id);
+                }
+                return Err(e.to_string());
+            }
+        };
         let mut r = rs.renderer.write();
         match self.texture {
             Some(id) => r.update_egui_texture_from_wgpu_texture(
@@ -370,6 +400,21 @@ impl GpuView {
         self.target = Some(target);
         Ok(true)
     }
+}
+
+/// The offscreen target's size for a view of `size` points: its pixels, both sides scaled down alike when one is
+/// longer than `max_side` (clamping them one by one would squash the picture).
+pub(crate) fn target_size(size: egui::Vec2, pixels_per_point: f32, max_side: u32) -> [u32; 2] {
+    let px = size * pixels_per_point;
+    let fit = (max_side as f32 / px.max_elem().max(1.0)).min(1.0);
+    [px.x, px.y].map(|v| ((v * fit).round() as u32).clamp(1, max_side))
+}
+
+/// Lets go of the thread's shared renderer (the views that still use it keep it alive). The app does when it closes: left
+/// to the thread-local's own destructor, the GPU resources are freed after the main function, when the driver and
+/// wgpu-core's thread-locals may be gone, which crashed on exit.
+pub(crate) fn forget_shared_gpu() {
+    SHARED_GPU.with(|s| *s.borrow_mut() = None);
 }
 
 impl Drop for GpuView {
@@ -409,6 +454,8 @@ struct ModelViewer {
     set: Result<LoadedSet, String>,
     kind: ModelKind,
     choice: PresetChoice,
+    /// The race's colours for this model.
+    race: RaceConfig,
     cache: AdaptCache,
     adapted: Option<Adapted>,
     adapt_error: Option<String>,
@@ -438,12 +485,14 @@ impl ModelViewer {
         let set = load_set(&name, cx.bytes, |p| library.read(p));
         let kind = adapter::model_kind(&name);
         let choice = PresetChoice::for_kind(kind);
+        let race = race_colours_for(&name, &library);
         let mut v = Self {
             title: "Model".into(),
             library,
             set,
             kind,
             choice,
+            race,
             cache: AdaptCache::default(),
             adapted: None,
             adapt_error: None,
@@ -472,7 +521,7 @@ impl ModelViewer {
         let Ok(set) = &self.set else { return };
         match adapter::adapt(
             &set.files(),
-            &preset_of(self.choice),
+            &preset_of(self.choice, self.race),
             &self.extra,
             &mut self.cache,
         ) {
@@ -596,14 +645,18 @@ impl ModelViewer {
             egui::ComboBox::from_id_salt("model_preset")
                 .selected_text(self.choice.label())
                 .show_ui(ui, |ui| {
-                    for c in [PresetChoice::CarViewer, PresetChoice::Race, PresetChoice::Neutral] {
+                    for c in [
+                        PresetChoice::CarViewer,
+                        PresetChoice::Race,
+                        PresetChoice::Neutral,
+                    ] {
                         ui.selectable_value(&mut self.choice, c, c.label());
                     }
                 })
                 .response
                 .on_hover_text(
                     "The game's light setup and load-time material edits for that screen \
-                     (docs/formats/nds-3d.md §10). Race colours are placeholders until config/tracks is read.",
+                     (docs/formats/nds-3d.md §10). Race colours are the environment's, by day.",
                 );
             if self.choice != before {
                 self.readapt();
@@ -638,7 +691,8 @@ impl ModelViewer {
                 .on_hover_text("Default angle, fitted to the model (also: double-click)")
                 .clicked()
             {
-                self.orbit.reset(self.adapted.as_ref().and_then(|a| a.bounds));
+                self.orbit
+                    .reset(self.adapted.as_ref().and_then(|a| a.bounds));
                 self.render_needed = true;
             }
         });
@@ -666,10 +720,7 @@ impl ModelViewer {
         // Never ask for a target larger than the device allows (downlevel GPUs may allow only 2048), so growing
         // the window can't put the view into a permanent error.
         let max_side = MAX_VIEW_SIDE.min(gpu.shared.rs.device.limits().max_texture_dimension_2d);
-        let px = [
-            ((rect.width() * ppp).round() as u32).clamp(1, max_side),
-            ((rect.height() * ppp).round() as u32).clamp(1, max_side),
-        ];
+        let px = target_size(rect.size(), ppp, max_side);
         match gpu.ensure_target(px) {
             Ok(true) => self.render_needed = true,
             Ok(false) => {}
@@ -724,7 +775,7 @@ impl ModelViewer {
         if self.render_needed {
             if let (Some(model), Some(target)) = (&gpu.model, &gpu.target) {
                 let s = scene_for(
-                    &preset_of(self.choice),
+                    &preset_of(self.choice, self.race),
                     &self.orbit,
                     self.view,
                     self.wireframe,
@@ -1254,6 +1305,40 @@ mod tests {
         assert!(matches("vfs/graphics/x.NSBMD", b""));
         assert!(matches("dropped", b"BMD0"));
         assert!(!matches("x.bin", b"BTX0"));
+    }
+
+    #[test]
+    fn wide_views_keep_their_shape() {
+        let v = egui::vec2;
+        assert_eq!(target_size(v(800.0, 600.0), 1.0, 4096), [800, 600]);
+        assert_eq!(target_size(v(800.0, 600.0), 1.5, 4096), [1200, 900]);
+        // 5120 wide on a device or limit of 4096: both sides shrink alike.
+        assert_eq!(target_size(v(5120.0, 1280.0), 1.0, 4096), [4096, 1024]);
+        assert_eq!(target_size(v(1000.0, 4000.0), 2.0, 2048), [512, 2048]);
+        assert_eq!(target_size(v(0.0, 0.0), 1.0, 4096), [1, 1]);
+        assert_eq!(target_size(v(1e6, 1.0), 1.0, 4096), [4096, 1]);
+    }
+
+    #[test]
+    fn models_know_their_environment() {
+        for (name, env) in [
+            (
+                "graphics/tracks/sta/startdonut.nsbmd",
+                Some(Environment::Stadium),
+            ),
+            (
+                "graphics/cars/desert/0/lod1.nsbmd",
+                Some(Environment::Desert),
+            ),
+            (
+                "graphics/misc/rallygrass/bighill.nsbmd",
+                Some(Environment::Rally),
+            ),
+            ("graphics/hud/stadium.nsbmd", None),
+            ("desert.nsbmd", None),
+        ] {
+            assert_eq!(environment_of(name), env, "{name}");
+        }
     }
 
     #[test]

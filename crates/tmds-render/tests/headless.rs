@@ -3,6 +3,9 @@
 //! Native only (blocks on the GPU with `pollster`).
 #![cfg(not(target_arch = "wasm32"))]
 
+mod common;
+
+use common::gpu;
 use tmds_render::math::{look_at, mul4, perspective, transform_point};
 use tmds_render::presets;
 use tmds_render::wgpu;
@@ -248,26 +251,6 @@ fn at(img: &RgbaImage, p: [f32; 3]) -> [u8; 4] {
     img.pixel(x, y).expect("pixel inside the image")
 }
 
-/// A device, or `None` after a loud skip message. With `TMDS_REQUIRE_GPU=1` a missing adapter
-/// fails the test instead (B14).
-fn device(test: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
-    match pollster::block_on(tmds_render::create_device()) {
-        Ok((d, q, info)) => {
-            eprintln!("{test}: rendering on {} ({:?})", info.name, info.backend);
-            Some((d, q))
-        }
-        Err(RenderError::NoAdapter(e)) => {
-            assert!(
-                std::env::var("TMDS_REQUIRE_GPU").as_deref() != Ok("1"),
-                "{test}: TMDS_REQUIRE_GPU=1 but there is no GPU adapter ({e})"
-            );
-            eprintln!("\n!!!!!!!!!! SKIPPED {test}: no GPU adapter ({e}) !!!!!!!!!!\n");
-            None
-        }
-        Err(e) => panic!("{test}: device: {e}"),
-    }
-}
-
 fn draw(
     renderer: &mut Renderer,
     target: &tmds_render::OffscreenTarget,
@@ -282,10 +265,10 @@ fn draw(
 
 #[test]
 fn headless_render_matches_hand_worked_pixels() {
-    let Some((device, queue)) = device("headless_render_matches_hand_worked_pixels") else {
+    let Some(shared) = gpu("headless_render_matches_hand_worked_pixels") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     let gpu = renderer.upload(&model()).expect("upload");
     let target = renderer.create_target(SIZE, SIZE).expect("target");
 
@@ -402,10 +385,11 @@ fn headless_render_matches_hand_worked_pixels() {
 fn gpu_errors_are_recorded_not_panicking() {
     // B5: an error outside the renderer's scopes reaches the installed handler instead of wgpu's
     // default (which panics on native); the renderer's own scopes stay clean.
-    let Some((device, queue)) = device("gpu_errors_are_recorded_not_panicking") else {
+    let Some(shared) = gpu("gpu_errors_are_recorded_not_panicking") else {
         return;
     };
-    let health = tmds_render::GpuHealth::install(&device);
+    let device = &shared.device;
+    let health = tmds_render::GpuHealth::install(device);
     let too_big = device.limits().max_buffer_size.saturating_add(4);
     let _buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("deliberately too large"),
@@ -416,7 +400,7 @@ fn gpu_errors_are_recorded_not_panicking() {
     let (errors, _) = health.take_errors();
     assert!(!errors.is_empty(), "the validation error was recorded");
     assert_eq!(health.device_lost(), None);
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     let gpu = renderer.upload(&model()).expect("upload");
     let target = renderer.create_target(16, 16).expect("target");
     let _ = draw(&mut renderer, &target, &gpu, &scene());
@@ -426,10 +410,10 @@ fn gpu_errors_are_recorded_not_panicking() {
 
 #[test]
 fn upload_rejects_bad_models_without_panicking() {
-    let Some((device, queue)) = device("upload_rejects_bad_models_without_panicking") else {
+    let Some(shared) = gpu("upload_rejects_bad_models_without_panicking") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     let mut m = model();
     m.meshes[0].material = 99;
     assert!(matches!(

@@ -117,13 +117,16 @@ struct Selected {
     tab: usize,
 }
 
-/// What to show once the file given on the command line has loaded (native only): `tmds-app FILE [--view NAME]
-/// [--open PATH] [--tab N]`.
+/// What to show once the file given on the command line has loaded (native only): `tmds-app FILE [--view NAME
+/// [--select ITEM]] [--open PATH] [--tab N]`.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Startup {
-    /// A whole-ROM view by its title (`Blocks`, case-insensitive), or `Files` for the file browser.
+    /// A whole-ROM view by its title (`Blocks`, case-insensitive), or `Files` for the file browser. Without it a
+    /// ROM opens on its tracks, or on the files when `open` or `tab` ask for one.
     pub view: Option<String>,
+    /// What to show in that view: a track (`sta/easy/0`) or a block (`sta/0x07`).
+    pub select: Option<String>,
     /// A path in the source's entry list (case-insensitive), selected in the file browser.
     pub open: Option<String>,
     /// The selected file's tab, 0-based; the hex view comes after the viewers.
@@ -132,7 +135,8 @@ pub struct Startup {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Startup {
-    pub const USAGE: &'static str = "usage: tmds-app [FILE] [--view NAME] [--open PATH] [--tab N]";
+    pub const USAGE: &'static str =
+        "usage: tmds-app [FILE] [--view NAME [--select ITEM]] [--open PATH] [--tab N]";
 
     /// Splits the command line (without the program name) into the file to open and the startup options.
     ///
@@ -145,13 +149,14 @@ impl Startup {
         let mut startup = Self::default();
         while let Some(arg) = args.next() {
             match arg.to_str() {
-                Some(flag @ ("--view" | "--open" | "--tab")) => {
+                Some(flag @ ("--view" | "--select" | "--open" | "--tab")) => {
                     let value = args
                         .next()
                         .and_then(|v| v.into_string().ok())
                         .ok_or_else(|| format!("{flag} needs a value"))?;
                     match flag {
                         "--view" => startup.view = Some(value),
+                        "--select" => startup.select = Some(value),
                         "--open" => startup.open = Some(value),
                         _ => {
                             startup.tab = Some(
@@ -170,9 +175,38 @@ impl Startup {
             }
         }
         if file.is_none() && startup != Self::default() {
-            return Err("--view, --open and --tab need a file to open".to_owned());
+            return Err("--view, --select, --open and --tab need a file to open".to_owned());
+        }
+        if startup.select.is_some() && startup.view.is_none() {
+            return Err("--select needs --view".to_owned());
         }
         Ok((file, startup))
+    }
+}
+
+/// The view a supported ROM opens on, by title: what most people come for.
+const FIRST_VIEW: &str = "Tracks";
+
+/// The index of the view called `title` (any case).
+fn view_named(titles: &[&str], title: &str) -> Option<usize> {
+    titles.iter().position(|t| t.eq_ignore_ascii_case(title))
+}
+
+/// Which view the startup options ask for: `None` = the file browser. `current` is what is shown without them.
+#[cfg(not(target_arch = "wasm32"))]
+fn startup_mode(
+    titles: &[&str],
+    current: Option<usize>,
+    startup: &Startup,
+) -> Result<Option<usize>, String> {
+    match &startup.view {
+        Some(v) if v.eq_ignore_ascii_case("files") => Ok(None),
+        Some(v) => view_named(titles, v)
+            .map(Some)
+            .ok_or_else(|| format!("--view: no view named {v}")),
+        // A file or a tab is in the file browser.
+        None if startup.open.is_some() || startup.tab.is_some() => Ok(None),
+        None => Ok(current),
     }
 }
 
@@ -289,19 +323,24 @@ impl TmdsApp {
                 _ => problems.push(format!("--tab {tab}: the selected file has no such tab")),
             }
         }
-        if let Some(view) = &startup.view {
-            if view.eq_ignore_ascii_case("files") {
-                self.mode = None;
-            } else {
-                match self
-                    .source_views
-                    .iter()
-                    .position(|v| v.title().eq_ignore_ascii_case(view))
-                {
-                    Some(i) => self.mode = Some(i),
-                    None => problems.push(format!("--view: no view named {view}")),
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        match startup_mode(&titles, self.mode, startup) {
+            Ok(mode) => {
+                self.mode = mode;
+                let view = mode.and_then(|i| self.source_views.get_mut(i));
+                match (&startup.select, view) {
+                    (Some(name), Some(v)) => {
+                        if let Err(e) = v.select(name) {
+                            problems.push(format!("--select: {e}"));
+                        }
+                    }
+                    (Some(_), None) => {
+                        problems.push("--select: the file browser uses --open".to_owned());
+                    }
+                    (None, _) => {}
                 }
             }
+            Err(e) => problems.push(e),
         }
         if !problems.is_empty() {
             let message = problems.join("; ");
@@ -316,7 +355,8 @@ impl TmdsApp {
         self.set_shared_source(Rc::from(source));
     }
 
-    /// The supported ROM: the file browser plus the whole-ROM views ([`viewers::SOURCE_VIEWS`]).
+    /// The supported ROM: the file browser plus the whole-ROM views ([`viewers::SOURCE_VIEWS`]), opening on
+    /// [`FIRST_VIEW`].
     pub fn set_rom(&mut self, rom: RomSource) {
         let rom = Rc::new(rom);
         let source: Rc<dyn DataSource> = rom.clone();
@@ -326,6 +366,8 @@ impl TmdsApp {
             source,
             render_state: self.render_state.clone(),
         });
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = view_named(&titles, FIRST_VIEW);
     }
 
     fn set_shared_source(&mut self, source: Rc<dyn DataSource>) {
@@ -632,6 +674,12 @@ fn show_node(
     }
 }
 
+impl Drop for TmdsApp {
+    fn drop(&mut self) {
+        crate::model_view::forget_shared_gpu();
+    }
+}
+
 impl eframe::App for TmdsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -703,6 +751,8 @@ mod tests {
             "rom.nds",
             "--view",
             "Blocks",
+            "--select",
+            "sta/0x07",
             "--open",
             "vfs/a.nsbmd",
             "--tab",
@@ -714,6 +764,7 @@ mod tests {
             s,
             Startup {
                 view: Some("Blocks".to_owned()),
+                select: Some("sta/0x07".to_owned()),
                 open: Some("vfs/a.nsbmd".to_owned()),
                 tab: Some(1),
             }
@@ -727,8 +778,89 @@ mod tests {
             &["rom.nds", "--zoom", "2"],
             &["a.nds", "b.nds"],
             &["--view", "Blocks"],
+            &["rom.nds", "--select", "sta/easy/0"],
+            &["rom.nds", "--view", "Tracks", "--select"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_rom_opens_on_its_tracks_unless_told_otherwise() {
+        let titles = ["Tracks", "Blocks"];
+        let first = view_named(&titles, FIRST_VIEW);
+        assert_eq!(first, Some(0));
+        let mode = |args: &[&str]| {
+            let args = ["rom.nds"].iter().chain(args).map(std::ffi::OsString::from);
+            let (_, s) = Startup::from_args(args).expect("arguments");
+            startup_mode(&titles, first, &s)
+        };
+        assert_eq!(mode(&[]), Ok(Some(0)));
+        assert_eq!(mode(&["--view", "blocks"]), Ok(Some(1)));
+        assert_eq!(mode(&["--view", "Files"]), Ok(None));
+        // A file or a tab is in the file browser...
+        assert_eq!(mode(&["--open", "vfs/a.nsbmd"]), Ok(None));
+        assert_eq!(mode(&["--tab", "1"]), Ok(None));
+        // ... unless a view is asked for as well.
+        assert_eq!(mode(&["--open", "x", "--view", "Tracks"]), Ok(Some(0)));
+        assert!(mode(&["--view", "Cars"]).is_err());
+        // The real registry has the view.
+        assert!(
+            viewers::SOURCE_VIEWS
+                .iter()
+                .any(|v| v.name.starts_with(FIRST_VIEW))
+        );
+    }
+
+    /// Every character the UI's own texts use has a glyph in egui's fonts: a missing one shows as a box (the
+    /// folder emoji of the Blocks view did). Checks every non-ASCII character of the app's sources outside comments
+    /// and tests, so a new one is covered too.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn ui_characters_have_glyphs() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("src").flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let mut used: BTreeMap<char, String> = BTreeMap::new();
+        for f in &files {
+            let text = std::fs::read_to_string(f).expect("source");
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
+            for line in code.lines() {
+                let line = line.split("//").next().unwrap_or("");
+                for c in line.chars().filter(|c| !c.is_ascii()) {
+                    used.entry(c).or_insert_with(|| f.display().to_string());
+                }
+            }
+        }
+        assert!(
+            used.contains_key(&'·'),
+            "the scan finds characters: {used:?}"
+        );
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for style in [egui::TextStyle::Body, egui::TextStyle::Small] {
+            let font = style.resolve(&ctx.global_style());
+            let has = |c: char| ctx.fonts_mut(|f| f.has_glyph(&font, c));
+            assert!(
+                !has('\u{1F4C1}'),
+                "the folder emoji is what showed as a box"
+            );
+            let missing: Vec<_> = used.iter().filter(|(c, _)| !has(**c)).collect();
+            assert!(missing.is_empty(), "no glyph for {missing:?}");
         }
     }
 

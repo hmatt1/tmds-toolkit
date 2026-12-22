@@ -18,6 +18,12 @@
 
 mod gpu;
 mod headless;
+// The shared test device is written against the public API, as the integration tests use it.
+#[cfg(test)]
+extern crate self as tmds_render;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../tests/common/mod.rs"]
+mod test_gpu;
 
 pub mod formula;
 pub mod math;
@@ -33,7 +39,7 @@ pub use gpu::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use headless::render_to_rgba_blocking;
-pub use headless::{create_device, render_to_rgba};
+pub use headless::{HeadlessGpu, create_device, create_gpu, render_to_rgba};
 pub use model::limits;
 pub use model::{
     Material, MaterialTexture, Mesh, PolygonMode, Primitive, PrimitiveKind, RenderModel, Rgb5,
@@ -105,8 +111,8 @@ pub enum RenderError {
         /// Largest side.
         max: u32,
     },
-    /// The model is larger than the renderer accepts.
-    #[error("model too large: {count} {what} (max {max})")]
+    /// A model, scene, overlay or image is larger than the renderer accepts (`what` names what was counted).
+    #[error("too large: {count} {what} (max {max})")]
     TooLarge {
         /// What was counted.
         what: &'static str,
@@ -140,6 +146,14 @@ pub enum RenderError {
         height: u32,
         /// Largest side.
         max: u32,
+    },
+    /// The GPU did not finish in time (native only: the web never waits).
+    #[error("the GPU did not finish {what} within {seconds} seconds")]
+    GpuTimeout {
+        /// What was waited for.
+        what: &'static str,
+        /// The limit.
+        seconds: u64,
     },
     /// Reading the frame back failed.
     #[error("reading back the frame failed: {0}")]
@@ -253,6 +267,13 @@ impl GpuHealth {
     #[must_use]
     pub fn device_lost(&self) -> Option<String> {
         self.with(|s| s.lost.clone())
+    }
+
+    /// Records the loss of the device as the callback would, for code that learns of it another way (and tests, which
+    /// cannot lose a device they share).
+    pub fn mark_lost(&self, reason: &str) {
+        self.with(|s| s.lost = Some(reason.to_owned()));
+        self.wake();
     }
 
     /// The uncaptured errors recorded since the last call, and how many more were dropped.

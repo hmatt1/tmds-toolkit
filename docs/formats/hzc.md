@@ -196,6 +196,10 @@ layout piece names ([track-pieces.md](track-pieces.md) 4.3), so the game presuma
 A decoder can require L1 exactly as stated: header + vertices + triangles + grid + optional materials = file size.
 Re-encoding is the concatenation of the fields in the order of §2.
 
+**Two meshes do not match their models.** Stadium piece 0xaa ("Sculpture 1") has a collision mesh twisted about 105°
+further than its model by the top (up to about 9 units apart, matching at the base); 0xab ("Sculpture 2") has a milder
+case, up to about 2.6 units. This is the original game data, not a decoding error; viewers should show it as it is.
+
 ## 8. Open questions
 
 1. **Stored grid vs `buildGrid`.** Whether each file's cells and link order equal what `buildGrid` makes from the

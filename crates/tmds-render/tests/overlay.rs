@@ -3,10 +3,12 @@
 //! message when the machine has no GPU adapter (fails instead with `TMDS_REQUIRE_GPU=1`). Native only.
 #![cfg(not(target_arch = "wasm32"))]
 
+mod common;
+
+use common::gpu;
 use tmds_render::math::{IDENTITY4, look_at, mul4, perspective, transform_point, translate4};
 use tmds_render::overlay::limits;
 use tmds_render::presets;
-use tmds_render::wgpu;
 use tmds_render::{
     Camera, LineOverlay, Material, Mesh, OverlayDraw, Primitive, PrimitiveKind, RenderError,
     RenderModel, Renderer, Rgb5, RgbaImage, Vertex,
@@ -37,24 +39,6 @@ fn project(p: [f32; 3]) -> (u32, u32) {
         ((x + 1.0) * 0.5 * SIZE as f32) as u32,
         ((1.0 - y) * 0.5 * SIZE as f32) as u32,
     )
-}
-
-fn device(test: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
-    match pollster::block_on(tmds_render::create_device()) {
-        Ok((d, q, info)) => {
-            eprintln!("{test}: rendering on {} ({:?})", info.name, info.backend);
-            Some((d, q))
-        }
-        Err(RenderError::NoAdapter(e)) => {
-            assert!(
-                std::env::var("TMDS_REQUIRE_GPU").as_deref() != Ok("1"),
-                "{test}: TMDS_REQUIRE_GPU=1 but there is no GPU adapter ({e})"
-            );
-            eprintln!("\n!!!!!!!!!! SKIPPED {test}: no GPU adapter ({e}) !!!!!!!!!!\n");
-            None
-        }
-        Err(e) => panic!("{test}: device: {e}"),
-    }
 }
 
 /// An unlit white quad at z = 0.5 covering x, y ∈ [−0.5, 0.5].
@@ -97,10 +81,10 @@ fn near(img: &RgbaImage, p: [f32; 3], rgb: [u8; 3]) -> usize {
 
 #[test]
 fn overlay_lines_draw_hide_and_move() {
-    let Some((device, queue)) = device("overlay_lines_draw_hide_and_move") else {
+    let Some(shared) = gpu("overlay_lines_draw_hide_and_move") else {
         return;
     };
-    let mut r = Renderer::new(&device, &queue);
+    let mut r = Renderer::new(&shared.device, &shared.queue);
     let target = r.create_target(SIZE, SIZE).expect("target");
     let scene = presets::neutral(camera());
     let empty = r.upload(&RenderModel::default()).expect("empty model");
@@ -175,10 +159,10 @@ fn overlay_lines_draw_hide_and_move() {
 
 #[test]
 fn overlay_errors_are_typed() {
-    let Some((device, queue)) = device("overlay_errors_are_typed") else {
+    let Some(shared) = gpu("overlay_errors_are_typed") else {
         return;
     };
-    let mut r = Renderer::new(&device, &queue);
+    let mut r = Renderer::new(&shared.device, &shared.queue);
     let mut bad = LineOverlay::new();
     bad.push([0.0; 3], [f32::INFINITY, 0.0, 0.0], [255; 4]);
     assert!(matches!(

@@ -5,14 +5,25 @@ use crate::gpu::{Renderer, RgbaImage};
 use crate::model::RenderModel;
 use crate::scene::Scene;
 
+/// A device without a window, with the instance and adapter it came from (egui-wgpu's `RenderState` wants them).
+pub struct HeadlessGpu {
+    /// The instance.
+    pub instance: wgpu::Instance,
+    /// The adapter.
+    pub adapter: wgpu::Adapter,
+    /// The device.
+    pub device: wgpu::Device,
+    /// Its queue.
+    pub queue: wgpu::Queue,
+}
+
 /// Creates a wgpu device without a window: native backends (honouring `WGPU_BACKEND` and friends),
-/// WebGPU in the browser. Returns the device, its queue and the adapter description.
+/// WebGPU in the browser.
 ///
 /// # Errors
 /// [`RenderError::NoAdapter`] when no adapter is found, [`RenderError::Device`] when the device
 /// cannot be created.
-pub async fn create_device() -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo), RenderError>
-{
+pub async fn create_gpu() -> Result<HeadlessGpu, RenderError> {
     #[cfg(target_arch = "wasm32")]
     let desc = {
         let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -26,7 +37,6 @@ pub async fn create_device() -> Result<(wgpu::Device, wgpu::Queue, wgpu::Adapter
         .request_adapter(&wgpu::RequestAdapterOptions::default())
         .await
         .map_err(|e| RenderError::NoAdapter(e.to_string()))?;
-    let info = adapter.get_info();
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("tmds-render headless device"),
@@ -35,7 +45,22 @@ pub async fn create_device() -> Result<(wgpu::Device, wgpu::Queue, wgpu::Adapter
         })
         .await
         .map_err(|e| RenderError::Device(e.to_string()))?;
-    Ok((device, queue, info))
+    Ok(HeadlessGpu {
+        instance,
+        adapter,
+        device,
+        queue,
+    })
+}
+
+/// [`create_gpu`], returning the device, its queue and the adapter description.
+///
+/// # Errors
+/// As [`create_gpu`].
+pub async fn create_device() -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo), RenderError>
+{
+    let gpu = create_gpu().await?;
+    Ok((gpu.device, gpu.queue, gpu.adapter.get_info()))
 }
 
 /// Renders one frame of `model` with `scene` at `width` × `height` and returns the pixels.

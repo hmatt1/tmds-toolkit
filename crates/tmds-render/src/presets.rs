@@ -355,7 +355,7 @@ pub struct RaceConfig {
 }
 
 impl Default for RaceConfig {
-    /// Placeholders: the colours `Model::setupMaterials` initialises its locals with before
+    /// Stand-ins for when `config/tracks` is not at hand: the colours `Model::setupMaterials` initialises its locals with before
     /// reading the slots (`model_resource.cpp:371-372, 402-404`); the game always overwrites them
     /// with `config/tracks` values. Fog colour mid grey.
     fn default() -> Self {

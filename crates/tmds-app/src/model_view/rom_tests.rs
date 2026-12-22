@@ -20,11 +20,12 @@ use tmds_core::rom::Rom;
 use tmds_core::vfs::Vfs;
 use tmds_render::limits;
 use tmds_render::presets::{ModelKind, Preset, RaceConfig};
-use tmds_render::{RenderError, Renderer, ViewMode, Wireframe};
+use tmds_render::{Renderer, ViewMode, Wireframe};
 
 use super::adapter::{self, AdaptCache, Adapted, TextureStatus};
 use super::camera::Orbit;
 use super::{LoadedSet, load_set, scene_for};
+use crate::test_gpu::gpu;
 
 /// Every `.nsbmd` of the VFS: game path → bytes.
 fn models() -> &'static BTreeMap<String, Vec<u8>> {
@@ -184,6 +185,8 @@ fn every_model_converts_and_validates() {
     assert!(total.meshes > 0 && total.triangles > 0);
     // The limits sit far above the ROM (at least 8× each).
     assert!(max.meshes.0 * 8 <= limits::MAX_MESHES, "{max:?}");
+    // The scene limits are derived from this maximum (tmds-render, `scene_limits_cover_the_largest_valid_track`).
+    assert_eq!(max.meshes.0, limits::ROM_MAX_MESHES, "{max:?}");
     assert!(max.vertices.0 * 8 <= limits::MAX_VERTICES, "{max:?}");
     assert!(max.triangles.0 * 8 <= limits::MAX_TRIANGLES, "{max:?}");
     assert!(max.textures.0 * 8 <= limits::MAX_TEXTURES, "{max:?}");
@@ -272,25 +275,6 @@ const REVIEW: &[(&str, &str)] = &[
     ),
 ];
 
-/// A device, or `None` after a loud skip message. With `TMDS_REQUIRE_GPU=1` a missing adapter fails.
-fn device(test: &str) -> Option<(tmds_render::wgpu::Device, tmds_render::wgpu::Queue)> {
-    match pollster::block_on(tmds_render::create_device()) {
-        Ok((d, q, info)) => {
-            eprintln!("{test}: rendering on {} ({:?})", info.name, info.backend);
-            Some((d, q))
-        }
-        Err(RenderError::NoAdapter(e)) => {
-            assert!(
-                std::env::var("TMDS_REQUIRE_GPU").as_deref() != Ok("1"),
-                "{test}: TMDS_REQUIRE_GPU=1 but there is no GPU adapter ({e})"
-            );
-            eprintln!("\n!!!!!!!!!! SKIPPED {test}: no GPU adapter ({e}) !!!!!!!!!!\n");
-            None
-        }
-        Err(e) => panic!("{test}: device: {e}"),
-    }
-}
-
 fn render(renderer: &mut Renderer, set: &LoadedSet, w: u32, h: u32) -> tmds_render::RgbaImage {
     let kind = adapter::model_kind(&set.name);
     let preset = default_preset(kind);
@@ -311,10 +295,10 @@ fn render(renderer: &mut Renderer, set: &LoadedSet, w: u32, h: u32) -> tmds_rend
 #[ignore = "needs TMDS_ROM"]
 fn rom_models_render_headless() {
     models();
-    let Some((device, queue)) = device("rom_models_render_headless") else {
+    let Some(shared) = gpu("rom_models_render_headless") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     for (name, _) in REVIEW.iter().filter(|(n, _)| !n.contains("texturebatch")) {
         let img = render(&mut renderer, &load(name), 128, 96);
         assert!(!img.is_uniform(), "{name}: the render is one colour");
@@ -355,10 +339,10 @@ fn write_review_renders() {
         "refusing to write renders inside the repository ({})",
         dir.display()
     );
-    let Some((device, queue)) = device("write_review_renders") else {
+    let Some(shared) = gpu("write_review_renders") else {
         return;
     };
-    let mut renderer = Renderer::new(&device, &queue);
+    let mut renderer = Renderer::new(&shared.device, &shared.queue);
     for (name, stem) in REVIEW {
         let set = load(name);
         let img = render(&mut renderer, &set, 512, 384);

@@ -1,0 +1,458 @@
+//! The track view's cameras: an orbit around the track (the model viewer's [`Orbit`], kept above the ground), free
+//! flight, and the game's camera at the start line; plus what a free camera needs that the game's never does: a sky
+//! large enough to hold the whole scene when seen from outside.
+
+use eframe::egui;
+use tmds_core::tracks::CameraPose;
+use tmds_render::track::{RACE_ASPECT, RACE_FAR_CLIP, RACE_NEAR_CLIP};
+use tmds_render::{Camera, math};
+
+use super::scene::{Bounds, corners};
+use crate::model_view::camera::Orbit;
+
+/// Lowest eye height, just above the ground plane (y ≈ 0.025).
+const MIN_EYE_Y: f32 = 0.6;
+/// How far from the track's centre the free camera may go on each axis: past the scenery (≈ 625 units out), so
+/// nothing is out of reach and the position stays bounded.
+const FLY_LIMIT: f32 = 1500.0;
+/// The middle of the building grid (20 × 32 / 2).
+const CENTRE: [f32; 3] = [320.0, 0.0, 320.0];
+/// Flight speeds in units per second (a cell is 32 units; the default crosses one in about half a second).
+pub const FLY_SPEEDS: std::ops::RangeInclusive<f32> = 5.0..=400.0;
+pub const DEFAULT_FLY_SPEED: f32 = 60.0;
+/// Shift multiplies the speed by this.
+const FAST: f32 = 4.0;
+/// Radians per pixel of a look drag.
+const LOOK: f32 = 0.005;
+
+/// Which camera is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Orbit around the whole track.
+    Overview,
+    /// Free flight.
+    Fly,
+    /// The game's default camera, waiting at the start line.
+    Start,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Overview, Mode::Fly, Mode::Start];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Overview => "Overview",
+            Mode::Fly => "Fly around",
+            Mode::Start => "Start line",
+        }
+    }
+
+    pub fn hover(self) -> &'static str {
+        match self {
+            Mode::Overview => "Look at the whole track and turn it around",
+            Mode::Fly => "Move freely with the keyboard and the mouse",
+            Mode::Start => {
+                "What you see in the game just before the race starts, in the shape of the DS screen. The car \
+                 isn't drawn."
+            }
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            Mode::Overview => {
+                "Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track \
+                 again. The sky is drawn larger than in the game so it doesn't hide the scenery."
+            }
+            Mode::Fly => {
+                "Drag to look around. W A S D or the arrow keys to move, E and Q to go up and down, hold Shift to \
+                 go faster. The wheel changes the speed. The sky is drawn larger than in the game so it doesn't \
+                 hide the scenery."
+            }
+            Mode::Start => "The game's own camera at the start line. Drag to fly off from here.",
+        }
+    }
+}
+
+/// An orbit framing a track from above, in a view `aspect` times as wide as high: centred on the blocks and as close
+/// as they allow with a margin. `bounds` is the track's box, `points` the corners of what must be in view (the box
+/// alone would leave room for the empty air above most of the track).
+pub fn overview(bounds: Bounds, points: &[[f32; 3]], aspect: f32) -> Orbit {
+    let mut o = Orbit::fitted(Some(bounds));
+    o.pitch = 0.62;
+    let back = math::normalize(math::sub(o.eye(), o.target));
+    let right = math::normalize(math::cross([0.0, 1.0, 0.0], back));
+    let up = math::cross(back, right);
+    let ahead = math::normalize([-back[0], 0.0, -back[2]]);
+    let tan_v = (o.fov_y * 0.5).tan() * OVERVIEW_FILL;
+    let tan_h = tan_v * aspect.clamp(0.3, 4.0);
+    // Offsets from the target: to the right, up the view, towards the camera.
+    let offsets = |target: [f32; 3]| {
+        points.iter().map(move |&p| {
+            let d = math::sub(p, target);
+            [math::dot(d, right), math::dot(d, up), math::dot(d, back)]
+        })
+    };
+    // A point at depth `distance − towards` is in view when its offsets are within the depth times the tangents.
+    let distance = |target: [f32; 3]| {
+        offsets(target)
+            .map(|[r, u, t]| t + (r.abs() / tan_h).max(u.abs() / tan_v))
+            .fold(0.0f32, f32::max)
+    };
+    for _ in 0..4 {
+        let d = distance(o.target);
+        if !(d.is_finite() && d > 0.0) {
+            return o;
+        }
+        o.distance = d.max(o.radius * 0.1);
+        // Move along the ground until the picture is centred.
+        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for [r, u, t] in offsets(o.target) {
+            let depth = (o.distance - t).max(1.0);
+            for (k, v) in [r / depth, u / depth].into_iter().enumerate() {
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        }
+        let by_right = (lo[0] + hi[0]) * 0.5 * o.distance;
+        // Going ahead by one unit moves the picture by sin(pitch).
+        let by_ahead = (lo[1] + hi[1]) * 0.5 * o.distance / o.pitch.sin();
+        for k in 0..3 {
+            o.target[k] += right[k] * by_right + ahead[k] * by_ahead;
+        }
+    }
+    o.distance = distance(o.target).max(o.radius * 0.1);
+    o
+}
+
+/// Share of the view the track's box may fill in the overview.
+const OVERVIEW_FILL: f32 = 0.85;
+
+/// Keeps an orbit's eye and target above the ground.
+pub fn keep_above_ground(o: &mut Orbit) {
+    o.target[1] = o.target[1].max(0.0);
+    let lowest = ((MIN_EYE_Y - o.target[1]) / o.distance.max(1e-3)).clamp(-1.0, 1.0);
+    o.pitch = o.pitch.max(lowest.asin());
+}
+
+/// The free camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fly {
+    pub pos: [f32; 3],
+    /// Radians around +Y; 0 looks towards −Z.
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov_y: f32,
+    pub speed: f32,
+}
+
+impl Fly {
+    /// Starts where another camera is, looking the same way.
+    pub fn from_camera(c: &Camera, speed: f32) -> Self {
+        let f = math::normalize(math::sub(c.target, c.eye));
+        let mut fly = Self {
+            pos: c.eye,
+            yaw: (-f[0]).atan2(-f[2]),
+            pitch: f[1].clamp(-1.0, 1.0).asin(),
+            fov_y: c.fov_y,
+            speed,
+        };
+        fly.clamp();
+        fly
+    }
+
+    fn forward(&self) -> [f32; 3] {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        [-sy * cp, sp, -cy * cp]
+    }
+
+    fn clamp(&mut self) {
+        for (p, c) in self.pos.iter_mut().zip(CENTRE) {
+            let v = if p.is_finite() { *p } else { c };
+            *p = v.clamp(c - FLY_LIMIT, c + FLY_LIMIT);
+        }
+        self.pos[1] = self.pos[1].max(MIN_EYE_Y);
+        self.pitch = self.pitch.clamp(-1.5, 1.5);
+        self.speed = self.speed.clamp(*FLY_SPEEDS.start(), *FLY_SPEEDS.end());
+    }
+
+    /// Turns by a drag of (dx, dy) pixels: the view follows the pointer, as if grabbed.
+    pub fn look(&mut self, dx: f32, dy: f32) {
+        self.yaw = (self.yaw + dx * LOOK) % std::f32::consts::TAU;
+        self.pitch += dy * LOOK;
+        self.clamp();
+    }
+
+    /// Moves for `dt` seconds: `dir` = (right, up, forward), each −1..1. Forward goes where the camera looks.
+    pub fn step(&mut self, dir: [f32; 3], fast: bool, dt: f32) {
+        let f = self.forward();
+        let right = math::normalize(math::cross(f, [0.0, 1.0, 0.0]));
+        let v: [f32; 3] = std::array::from_fn(|k| {
+            dir[0] * right[k] + dir[2] * f[k] + if k == 1 { dir[1] } else { 0.0 }
+        });
+        let len = math::length(v);
+        if len <= 0.0 || !len.is_finite() {
+            return;
+        }
+        // A long pause (a tab in the background) must not become a jump.
+        let d = self.speed * if fast { FAST } else { 1.0 } * dt.clamp(0.0, 0.1) / len.max(1.0);
+        for (p, v) in self.pos.iter_mut().zip(v) {
+            *p += v * d;
+        }
+        self.clamp();
+    }
+
+    /// Wheel: faster or slower.
+    pub fn change_speed(&mut self, scroll: f32) {
+        self.speed *= (scroll * 0.003).clamp(-2.0, 2.0).exp();
+        self.clamp();
+    }
+
+    pub fn camera(&self) -> Camera {
+        let f = self.forward();
+        Camera {
+            eye: self.pos,
+            target: std::array::from_fn(|k| self.pos[k] + f[k]),
+            up: [0.0, 1.0, 0.0],
+            fov_y: self.fov_y,
+            near: RACE_NEAR_CLIP,
+            far: RACE_FAR_CLIP,
+        }
+    }
+}
+
+/// The game's start camera (tracks.md §5.5) with the race's clip planes (§4.1).
+pub fn start_camera(p: &CameraPose) -> Camera {
+    let v = |a: [i32; 3]| a.map(|x| x as f32 / 4096.0);
+    Camera {
+        eye: v(p.eye),
+        target: v(p.target),
+        up: v(p.up),
+        fov_y: (p.fov as f32 / 4096.0).to_radians(),
+        near: RACE_NEAR_CLIP,
+        far: RACE_FAR_CLIP,
+    }
+}
+
+/// The largest rectangle of the race's shape (4:3) in the middle of `view`: the start camera shows what the DS screen
+/// shows, no more at the sides.
+pub fn race_frame(view: egui::Rect) -> egui::Rect {
+    let size = view.size();
+    let width = size.x.min(size.y * RACE_ASPECT);
+    egui::Rect::from_center_size(view.center(), egui::vec2(width, width / RACE_ASPECT))
+}
+
+/// How a frame's sky and clip planes fit its camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    /// Extra scale of the sky on top of the game's (1 = as the game).
+    pub sky: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+/// The sky and clip planes for a camera at `eye` seeing the scene box `world`. `sky_radius`: the horizontal
+/// radius of the sky as the game scales it.
+///
+/// The game's sky is an ordinary model about 1150 units around the camera, depth-tested like the rest (§4.3), and its
+/// far plane is at 1400. That holds everything a car can see, but a camera looking at the track from outside is
+/// farther than that from the scenery on the other side, which the sky would then hide. So outside the game's own
+/// camera the sky is scaled up (about the point under the camera, where it is centred, so its picture keeps its
+/// direction) until the whole scene is inside it, and the far plane follows. `game`: the start camera, never
+/// changed.
+pub fn fit(eye: [f32; 3], world: Option<Bounds>, sky_radius: f32, game: bool) -> Fit {
+    let plain = Fit {
+        sky: 1.0,
+        near: RACE_NEAR_CLIP,
+        far: RACE_FAR_CLIP,
+    };
+    let Some(world) = world.filter(|_| !game && sky_radius > 1.0) else {
+        return plain;
+    };
+    let farthest = corners(world)
+        .into_iter()
+        .map(|c| math::length(math::sub(c, eye)))
+        .fold(0.0f32, f32::max);
+    if !farthest.is_finite() {
+        return plain;
+    }
+    // The sky is a ring of flat polygons: its walls come closer than its corners.
+    let sky = (farthest / (sky_radius * SKY_WALL)).max(1.0);
+    // Outside the scene's box nothing is nearer than the box, so the near plane can move out: more depth precision
+    // when everything is far away.
+    let outside: [f32; 3] =
+        std::array::from_fn(|k| (world.0[k] - eye[k]).max(eye[k] - world.1[k]).max(0.0));
+    Fit {
+        sky,
+        near: (math::length(outside) * 0.5).max(RACE_NEAR_CLIP),
+        far: (sky_radius * sky * 1.5).max(RACE_FAR_CLIP),
+    }
+}
+
+/// How close the sky's walls come, as a share of its corner radius (a square box seen from its centre, the worst
+/// case: 1/√2).
+const SKY_WALL: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        (0..3).all(|k| (a[k] - b[k]).abs() < 1e-3)
+    }
+
+    #[test]
+    fn flying_starts_where_the_other_camera_was() {
+        let c = Camera {
+            eye: [10.0, 20.0, 30.0],
+            target: [13.0, 16.0, 30.0],
+            ..Camera::default()
+        };
+        let f = Fly::from_camera(&c, 50.0).camera();
+        assert_eq!(f.eye, c.eye);
+        let dir = |c: &Camera| math::normalize(math::sub(c.target, c.eye));
+        assert!(close(dir(&f), dir(&c)), "{:?} {:?}", dir(&f), dir(&c));
+    }
+
+    #[test]
+    fn keys_move_the_way_the_camera_looks() {
+        let mut f = Fly {
+            pos: [320.0, 50.0, 320.0],
+            yaw: 0.0,
+            pitch: 0.0,
+            fov_y: 1.0,
+            speed: 100.0,
+        };
+        f.step([0.0, 0.0, 1.0], false, 0.1);
+        assert!(
+            close(f.pos, [320.0, 50.0, 310.0]),
+            "forward is -z: {:?}",
+            f.pos
+        );
+        f.step([1.0, 0.0, 0.0], false, 0.1);
+        assert!(
+            close(f.pos, [330.0, 50.0, 310.0]),
+            "right is +x: {:?}",
+            f.pos
+        );
+        f.step([0.0, 1.0, 0.0], true, 0.1);
+        assert!(close(f.pos, [330.0, 90.0, 310.0]), "up, fast: {:?}", f.pos);
+        // Two keys are not faster than one; a long frame is not a jump.
+        let p = f.pos;
+        f.step([1.0, 0.0, 1.0], false, 60.0);
+        assert!((math::length(math::sub(f.pos, p)) - 10.0).abs() < 1e-2);
+        // Turned to the left (drag right pulls the view), forward is −x.
+        f.yaw = std::f32::consts::FRAC_PI_2;
+        let p = f.pos;
+        f.step([0.0, 0.0, 1.0], false, 0.1);
+        assert!(close(f.pos, [p[0] - 10.0, p[1], p[2]]));
+    }
+
+    #[test]
+    fn flight_stays_bounded() {
+        let mut f = Fly::from_camera(&Camera::default(), 1e9);
+        assert_eq!(f.speed, *FLY_SPEEDS.end());
+        for _ in 0..200 {
+            f.step([0.0, -1.0, 1.0], true, 1.0);
+            f.look(1e6, 1e6);
+        }
+        assert!(f.pos[1] >= MIN_EYE_Y && f.pitch <= 1.5);
+        assert!((0..3).all(|k| (f.pos[k] - CENTRE[k]).abs() <= FLY_LIMIT));
+        f.pos[0] = f32::NAN;
+        f.look(0.0, 0.0);
+        assert!(f.pos[0].is_finite());
+        f.change_speed(-1e9);
+        assert!(f.speed >= *FLY_SPEEDS.start());
+    }
+
+    #[test]
+    fn the_start_camera_has_the_shape_of_the_ds_screen() {
+        let view = |w, h| egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(w, h));
+        for v in [view(1000.0, 300.0), view(300.0, 1000.0), view(400.0, 300.0)] {
+            let f = race_frame(v);
+            assert!((f.width() / f.height() - 4.0 / 3.0).abs() < 1e-3, "{f:?}");
+            assert!(v.expand(0.01).contains_rect(f), "{f:?} in {v:?}");
+            assert!((f.center() - v.center()).length() < 0.01);
+            let fills =
+                (f.width() - v.width()).abs() < 0.01 || (f.height() - v.height()).abs() < 0.01;
+            assert!(fills, "{f:?} could be larger in {v:?}");
+        }
+    }
+
+    #[test]
+    fn the_overview_stays_above_the_ground() {
+        let mut o = overview(
+            ([0.0; 3], [600.0, 40.0, 600.0]),
+            &corners(([0.0; 3], [600.0, 40.0, 600.0])),
+            1.5,
+        );
+        o.rotate(0.0, -10_000.0);
+        o.target[1] = -50.0;
+        keep_above_ground(&mut o);
+        assert!(o.eye()[1] >= MIN_EYE_Y - 1e-2, "{:?}", o.eye());
+        assert_eq!(o.target[1], 0.0);
+    }
+
+    #[test]
+    fn the_overview_frames_the_whole_track() {
+        // Flat, tall, long and tiny tracks, in wide and narrow windows: every corner in view, centred, and one near an
+        // edge.
+        for b in [
+            ([0.0, 0.0, 0.0], [640.0, 16.0, 640.0]),
+            ([100.0, 0.0, 100.0], [180.0, 150.0, 200.0]),
+            ([240.0, 8.0, 0.0], [272.0, 16.0, 640.0]),
+        ] {
+            for aspect in [0.6, 1.0, 1.6, 2.4] {
+                let c = overview(b, &corners(b), aspect).camera();
+                let m = math::mul4(
+                    &math::look_at(c.eye, c.target, c.up),
+                    &math::perspective(c.fov_y, aspect, 1.0, 5000.0),
+                );
+                let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+                for p in corners(b) {
+                    let q = math::transform_point(p, &m);
+                    assert!(q[3] > 0.0, "{b:?}: behind the camera");
+                    for k in 0..2 {
+                        lo[k] = lo[k].min(q[k] / q[3]);
+                        hi[k] = hi[k].max(q[k] / q[3]);
+                    }
+                }
+                let reach = (0..2).map(|k| hi[k].max(-lo[k])).fold(0.0, f32::max);
+                assert!((0.8..=0.86).contains(&reach), "{b:?} at {aspect}: {reach}");
+                for k in 0..2 {
+                    assert!(
+                        (lo[k] + hi[k]).abs() < 0.12,
+                        "{b:?} at {aspect}: {lo:?} {hi:?}"
+                    );
+                }
+            }
+        }
+        // Nothing to frame: still a usable camera.
+        let o = overview(([0.0; 3], [600.0, 8.0, 600.0]), &[], 1.5);
+        assert!(o.distance.is_finite() && o.distance > 0.0);
+    }
+
+    #[test]
+    fn the_sky_holds_the_scene() {
+        let world = ([-400.0, 0.0, -400.0], [1040.0, 100.0, 1040.0]);
+        let radius = 1150.0;
+        // The game's camera is never touched.
+        let eye = [320.0, 900.0, 1400.0];
+        assert_eq!(fit(eye, Some(world), radius, true).sky, 1.0);
+        assert_eq!(fit(eye, None, radius, false).sky, 1.0);
+        let f = fit(eye, Some(world), radius, false);
+        let farthest = corners(world)
+            .into_iter()
+            .map(|c| math::length(math::sub(c, eye)))
+            .fold(0.0f32, f32::max);
+        assert!(f.sky > 1.0 && f.sky * radius * SKY_WALL >= farthest - 0.1);
+        assert!(f.far > f.sky * radius);
+        // Outside the box the near plane stays in front of it; inside it is the game's.
+        assert!(f.near > 1.0 && f.near < 800.0);
+        assert_eq!(
+            fit([320.0, 5.0, 320.0], Some(world), radius, false).near,
+            1.0
+        );
+    }
+}

@@ -5,7 +5,7 @@
 //!    depth+stencil, and each pixel's view distance W into a second target;
 //! 2. copy that W target to a sampled texture;
 //! 3. pass B: depth-equal opaque meshes (tested against the copy with a tolerance), translucent
-//!    pixels back to front (alpha blending, the polygon-ID rule in the stencil), wireframe.
+//!    pixels in submission order (alpha blending, the polygon-ID rule in the stencil), wireframe.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -13,8 +13,6 @@ use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-
-use wgpu::util::DeviceExt as _;
 
 use crate::RenderError;
 use crate::formula;
@@ -212,7 +210,19 @@ struct GpuTexture {
     width: u32,
     height: u32,
     has_partial_alpha: bool,
+    texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
+}
+
+/// On the web, dropping a wgpu handle frees nothing until JavaScript's garbage collector finds the object, which
+/// may take many track switches; `destroy` frees the memory now. It is safe while the GPU still works on submitted
+/// frames: WebGPU and wgpu finish those first. A command that would use it *later* is an error, so nothing may keep
+/// using it: a [`GpuTexture`] belongs to one [`GpuModel`], which every draw borrows, and draws are submitted before
+/// the borrow ends.
+impl Drop for GpuTexture {
+    fn drop(&mut self) {
+        self.texture.destroy();
+    }
 }
 
 struct GpuMesh {
@@ -222,9 +232,6 @@ struct GpuMesh {
     matrix: Mat4,
     normal_matrix: Mat3,
     billboard: bool,
-    /// Bounding-box centre in raw vertex space (before `mesh.matrix`), for the translucent sort, which
-    /// transforms it once with the full model-view matrix.
-    center: [f32; 3],
 }
 
 /// A model uploaded to the GPU.
@@ -234,6 +241,15 @@ pub struct GpuModel {
     meshes: Vec<GpuMesh>,
     materials: Vec<Material>,
     textures: Vec<GpuTexture>,
+}
+
+/// Frees the buffers now (the textures free themselves), for the same reason and with the same safety.
+impl Drop for GpuModel {
+    fn drop(&mut self) {
+        for b in self.vertices.iter().chain(&self.edges) {
+            b.destroy();
+        }
+    }
 }
 
 impl GpuModel {
@@ -359,7 +375,9 @@ struct Inst<'a> {
 }
 
 /// The offscreen colour + depth target a frame is drawn into. The colour texture can be shown by
-/// the app (e.g. registered with egui-wgpu as a native texture: [`OffscreenTarget::color_view`]).
+/// the app (e.g. registered with egui-wgpu as a native texture: [`OffscreenTarget::color_view`]). Dropping
+/// it destroys its textures: whoever shows the colour must stop (free or replace the registered texture) before the
+/// next submission that would draw it.
 pub struct OffscreenTarget {
     width: u32,
     height: u32,
@@ -368,8 +386,17 @@ pub struct OffscreenTarget {
     w: wgpu::Texture,
     w_view: wgpu::TextureView,
     w_copy: wgpu::Texture,
+    depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
     frame_bind_group: wgpu::BindGroup,
+}
+
+impl Drop for OffscreenTarget {
+    fn drop(&mut self) {
+        for t in [&self.color, &self.w, &self.w_copy, &self.depth] {
+            t.destroy();
+        }
+    }
 }
 
 impl OffscreenTarget {
@@ -434,9 +461,12 @@ pub struct Renderer {
     draw_bind_group: wgpu::BindGroup,
     draw_stride: u64,
     draw_capacity: u64,
+    /// The per-draw uniforms' bytes before they are written to the GPU, reused between frames (a fresh vector
+    /// per frame would churn the 32-bit wasm heap; at most 32 MiB, see [`limits::MAX_SCENE_MESHES`]).
+    staging: Vec<u8>,
     blank_texture: wgpu::BindGroup,
-    /// Popped error scopes not yet resolved ([`Renderer::take_error`]).
-    pending: Vec<PendingError>,
+    /// Popped error scopes not yet resolved, and the first error found and not yet read.
+    errors: PendingErrors,
     /// Line-overlay pipelines and uniforms, created on first use.
     overlay: Option<OverlayGpu>,
 }
@@ -458,20 +488,73 @@ impl ErrorScopes {
         Self { oom, validation }
     }
 
-    /// Pops both (innermost first) and keeps their futures. At most [`MAX_PENDING_ERRORS`] are
-    /// kept; older ones are dropped (their errors were already reported or never will be read).
-    fn pop(self, pending: &mut Vec<PendingError>) {
-        pending.push(Box::pin(self.validation.pop()));
-        pending.push(Box::pin(self.oom.pop()));
-        if pending.len() > MAX_PENDING_ERRORS {
-            let excess = pending.len() - MAX_PENDING_ERRORS;
-            pending.drain(..excess);
-        }
+    /// Pops both (innermost first) and keeps what they caught.
+    fn pop(self, errors: &mut PendingErrors) {
+        errors.add(Box::pin(self.validation.pop()));
+        errors.add(Box::pin(self.oom.pop()));
     }
 }
 
-/// Unresolved error-scope futures kept per renderer.
-const MAX_PENDING_ERRORS: usize = 64;
+/// Unresolved error-scope futures kept per renderer. Natively they resolve at once; on the web when control returns
+/// to the browser, so within one frame they pile up: two per upload or render.
+const MAX_PENDING_ERRORS: usize = 1024;
+
+/// What the renderer's error scopes caught and nobody has read yet.
+#[derive(Default)]
+struct PendingErrors {
+    waiting: Vec<PendingError>,
+    /// The first error of the scopes resolved so far.
+    first: Option<String>,
+}
+
+impl PendingErrors {
+    fn add(&mut self, scope: PendingError) {
+        self.waiting.push(scope);
+        self.harvest(Waker::noop());
+        if self.waiting.len() > MAX_PENDING_ERRORS {
+            let excess = self.waiting.len() - MAX_PENDING_ERRORS;
+            self.waiting.drain(..excess);
+            self.first.get_or_insert_with(|| {
+                "too many GPU calls at once: some errors were not read".into()
+            });
+        }
+    }
+
+    /// Takes the resolved scopes out, keeping the first error. `waker` is woken when a waiting one resolves.
+    fn harvest(&mut self, waker: &Waker) {
+        let mut cx = Context::from_waker(waker);
+        let first = &mut self.first;
+        self.waiting.retain_mut(|f| match f.as_mut().poll(&mut cx) {
+            Poll::Ready(e) => {
+                if let (None, Some(e)) = (&first, e) {
+                    *first = Some(e.to_string());
+                }
+                false
+            }
+            Poll::Pending => true,
+        });
+    }
+}
+
+/// A buffer holding `data` (its length a multiple of 4, as every vertex type's size is). Unlike wgpu's
+/// `create_buffer_init`, which maps the new buffer and panics when it could not be allocated, a failure here only
+/// reaches the error scopes.
+pub(crate) fn filled_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    data: &[u8],
+) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: data.len() as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, data);
+    buffer
+}
 
 /// `count · per_item` bytes, checked against the device's `max_buffer_size`.
 fn buffer_bytes(
@@ -493,22 +576,22 @@ fn buffer_bytes(
     Ok(bytes)
 }
 
-/// Bounding-box centre of a mesh's vertices as sent (before [`crate::Mesh::matrix`]); the
-/// translucent sort transforms it once, with the full model-view matrix.
-fn raw_center(mesh: &crate::model::Mesh) -> [f32; 3] {
-    let mut lo = [f32::INFINITY; 3];
-    let mut hi = [f32::NEG_INFINITY; 3];
-    for v in mesh.primitives.iter().flat_map(|p| &p.vertices) {
-        for i in 0..3 {
-            lo[i] = lo[i].min(v.position[i]);
-            hi[i] = hi[i].max(v.position[i]);
-        }
+/// Uniform slots to allocate for `slots` draws: the next power of two (so a growing scene does not reallocate
+/// every frame), or exactly `slots` when only that fits. The buffer may take `max_buffer_size` bytes, and at most
+/// `u32::MAX`, because each slot is addressed by a `u32` dynamic offset.
+fn grown_slots(slots: u64, stride: u64, max_buffer_size: u64) -> Result<u64, RenderError> {
+    let max = max_buffer_size.min(u64::from(u32::MAX));
+    let fits = |n: u64| n.checked_mul(stride).is_some_and(|b| b <= max);
+    if let Some(n) = slots.checked_next_power_of_two().filter(|&n| fits(n)) {
+        return Ok(n);
     }
-    if lo[0].is_finite() {
-        std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5)
-    } else {
-        [0.0; 3]
-    }
+    buffer_bytes(
+        "draw uniforms",
+        usize::try_from(slots).unwrap_or(usize::MAX),
+        stride,
+        max,
+    )?;
+    Ok(slots)
 }
 
 fn draw_uniform_size() -> u64 {
@@ -600,7 +683,8 @@ impl Renderer {
         let draw_capacity = 64;
         let (draw_buffer, draw_bind_group) =
             create_draw_buffer(device, &draw_layout, draw_stride, draw_capacity);
-        let blank = upload_texture(device, queue, &texture_layout, 1, 1, &[255, 255, 255, 255]);
+        let (_, blank) =
+            upload_texture(device, queue, &texture_layout, 1, 1, &[255, 255, 255, 255]);
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -615,8 +699,9 @@ impl Renderer {
             draw_bind_group,
             draw_stride,
             draw_capacity,
+            staging: Vec::new(),
             blank_texture: blank,
-            pending: Vec::new(),
+            errors: PendingErrors::default(),
             overlay: None,
         }
     }
@@ -652,7 +737,7 @@ impl Renderer {
         }
         let scopes = ErrorScopes::push(&self.device);
         let target = self.create_target_unscoped(width, height);
-        scopes.pop(&mut self.pending);
+        scopes.pop(&mut self.errors);
         Ok(target)
     }
 
@@ -722,6 +807,7 @@ impl Renderer {
             w,
             w_view,
             w_copy,
+            depth,
             depth_view,
             frame_bind_group,
         }
@@ -768,7 +854,7 @@ impl Renderer {
                 let a = formula::rgba8_to_5(p[3]);
                 a > 0 && a < 31
             });
-            let bind_group = upload_texture(
+            let (texture, bind_group) = upload_texture(
                 &self.device,
                 &self.queue,
                 &self.texture_layout,
@@ -780,6 +866,7 @@ impl Renderer {
                 width: t.width,
                 height: t.height,
                 has_partial_alpha,
+                texture,
                 bind_group,
             });
         }
@@ -810,17 +897,17 @@ impl Renderer {
                 matrix: mesh.matrix,
                 normal_matrix: mesh.normal_matrix,
                 billboard: mesh.billboard,
-                center: raw_center(mesh),
             });
         }
         let make = |label: &str, data: &[GpuVertex]| {
             (!data.is_empty()).then(|| {
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents: bytemuck::cast_slice(data),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    })
+                filled_buffer(
+                    &self.device,
+                    &self.queue,
+                    label,
+                    wgpu::BufferUsages::VERTEX,
+                    bytemuck::cast_slice(data),
+                )
             })
         };
         let out = GpuModel {
@@ -830,7 +917,7 @@ impl Renderer {
             materials: model.materials.clone(),
             textures,
         };
-        scopes.pop(&mut self.pending);
+        scopes.pop(&mut self.errors);
         Ok(out)
     }
 
@@ -851,11 +938,11 @@ impl Renderer {
         let scopes = ErrorScopes::push(&self.device);
         let vertices = line_vertices(overlay);
         let out = GpuOverlay {
-            buffer: upload_vertices(&self.device, &vertices),
+            buffer: upload_vertices(&self.device, &self.queue, &vertices),
             // ≤ 2 · MAX_OVERLAY_LINES, far below u32::MAX.
             vertices: vertices.len() as u32,
         };
-        scopes.pop(&mut self.pending);
+        scopes.pop(&mut self.errors);
         Ok(out)
     }
 
@@ -871,32 +958,22 @@ impl Renderer {
     /// (an app passes a waker that requests a repaint, so a late error shows even when nothing else
     /// redraws).
     pub fn take_error_waking(&mut self, waker: &Waker) -> Option<String> {
-        let mut cx = Context::from_waker(waker);
-        let mut first = None;
-        self.pending.retain_mut(|f| match f.as_mut().poll(&mut cx) {
-            Poll::Ready(e) => {
-                if first.is_none() {
-                    first = e.map(|e| e.to_string());
-                }
-                false
-            }
-            Poll::Pending => true,
-        });
-        first
+        self.errors.harvest(waker);
+        self.errors.first.take()
     }
 
     /// Whether some error scopes have not resolved yet.
     #[must_use]
     pub fn has_pending_errors(&self) -> bool {
-        !self.pending.is_empty()
+        !self.errors.waiting.is_empty()
     }
 
     /// Waits for every pending error scope and returns the first error, if any. On the web the scopes
     /// only resolve after control returns to the browser, so [`Renderer::take_error`] right after a
     /// frame would miss them; this awaits them.
     pub async fn flush_errors(&mut self) -> Option<String> {
-        let mut first = None;
-        for f in self.pending.drain(..) {
+        let mut first = self.errors.first.take();
+        for f in self.errors.waiting.drain(..) {
             if let Some(e) = f.await
                 && first.is_none()
             {
@@ -1050,15 +1127,14 @@ impl Renderer {
         if slots <= self.draw_capacity {
             return Ok(());
         }
-        let cap = slots.next_power_of_two();
-        buffer_bytes(
-            "draw uniforms",
-            usize::try_from(cap).unwrap_or(usize::MAX),
+        let cap = grown_slots(
+            slots,
             self.draw_stride,
             self.device.limits().max_buffer_size,
         )?;
         let (buf, bg) = create_draw_buffer(&self.device, &self.draw_layout, self.draw_stride, cap);
-        self.draw_buffer = buf;
+        // Earlier frames that used the old one are submitted.
+        std::mem::replace(&mut self.draw_buffer, buf).destroy();
         self.draw_bind_group = bg;
         self.draw_capacity = cap;
         Ok(())
@@ -1107,9 +1183,12 @@ impl Renderer {
 
     /// Draws a whole scene: every instance with its own transform and materials, in one frame with one depth
     /// buffer, then the overlays (in world space: each line `p` at `p · draw.matrix · view · projection`).
-    /// [`Scene::model`] is not used. Opaque meshes are drawn in list order (instance by instance, mesh by mesh;
-    /// pass the instances in the game's draw order, e.g. [`crate::track`]'s), translucent ones of all instances
-    /// back to front.
+    /// [`Scene::model`] is not used.
+    ///
+    /// **The caller decides the order.** Nothing is sorted: opaque pixels are drawn first and translucent ones after
+    /// them, both in list order (instance by instance, mesh by mesh in the model's order), as the DS does with the
+    /// manual sorting the game uses. A translucent pixel is not drawn over another with the same polygon ID, so where
+    /// two overlap the **first** in the list shows. Pass the instances in the game's draw order.
     ///
     /// Everything is counted and checked before any GPU work ([`validate_instances`]), and the per-draw
     /// uniforms against the device's buffer limit.
@@ -1151,7 +1230,7 @@ impl Renderer {
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
         let scopes = ErrorScopes::push(&self.device);
         let out = self.render_unscoped(target, instances, scene, overlays, overlay_base);
-        scopes.pop(&mut self.pending);
+        scopes.pop(&mut self.errors);
         out
     }
 
@@ -1180,7 +1259,10 @@ impl Renderer {
             0,
             bytemuck::bytes_of(&frame_uniform(scene, &proj, &view_rot, cam.far)),
         );
-        let mut bytes = vec![0u8; (self.draw_stride as usize) * plan.uniforms.len()];
+        // The size fits: `ensure_draw_capacity` checked the slots against the device's buffer limit.
+        let mut bytes = std::mem::take(&mut self.staging);
+        bytes.clear();
+        bytes.resize((self.draw_stride as usize) * plan.uniforms.len(), 0);
         for (i, u) in plan.uniforms.iter().enumerate() {
             let off = i * self.draw_stride as usize;
             bytes[off..off + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(u));
@@ -1188,6 +1270,7 @@ impl Renderer {
         if !bytes.is_empty() {
             self.queue.write_buffer(&self.draw_buffer, 0, &bytes);
         }
+        self.staging = bytes;
 
         // Make sure every pipeline exists before the passes borrow `self`.
         for d in plan.pass_a.iter().chain(&plan.pass_b) {
@@ -1429,7 +1512,8 @@ impl Renderer {
     ///
     /// # Errors
     /// [`RenderError::Readback`] when the buffer cannot be mapped, [`RenderError::BufferTooLarge`]
-    /// when the image does not fit the device's buffer limit.
+    /// when the image does not fit the device's buffer limit, and natively, where this blocks,
+    /// [`RenderError::GpuTimeout`] when the GPU takes longer than [`READBACK_TIMEOUT`].
     pub async fn read_rgba(&self, target: &OffscreenTarget) -> Result<RgbaImage, RenderError> {
         let unpadded = u64::from(target.width) * 4;
         let padded = align_up(unpadded, u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
@@ -1480,10 +1564,26 @@ impl Renderer {
                 w.wake();
             }
         });
+        // Native: nothing else polls the device, so drive it here until the callback has run, for a limited time.
+        // Web: the browser runs the callback; only await it.
         #[cfg(not(target_arch = "wasm32"))]
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| RenderError::Readback(e.to_string()))?;
+        wait_bounded(
+            "reading back the frame",
+            READBACK_TIMEOUT,
+            |timeout| match self.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(timeout),
+            }) {
+                Ok(_) | Err(wgpu::PollError::Timeout) => Ok(()),
+                Err(e) => Err(RenderError::Readback(e.to_string())),
+            },
+            || {
+                let s = shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                s.result.is_some()
+            },
+        )?;
         MapFuture(shared).await.map_err(RenderError::Readback)?;
         let mut rgba = Vec::with_capacity(image_len);
         {
@@ -1495,12 +1595,43 @@ impl Renderer {
                 rgba.extend_from_slice(&row[..unpadded as usize]);
             }
         }
-        buffer.unmap();
+        buffer.destroy();
         Ok(RgbaImage {
             width: target.width,
             height: target.height,
             rgba,
         })
+    }
+}
+
+/// Longest native wait for a frame to be read back. Far above any real frame (a 8192 × 8192 one takes well under a
+/// second); reaching it means the GPU or its driver is stuck.
+#[cfg(not(target_arch = "wasm32"))]
+pub const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Calls `drive` (which may block for up to the time it is given) until `done`, for at most `limit` in all.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_bounded(
+    what: &'static str,
+    limit: std::time::Duration,
+    mut drive: impl FnMut(std::time::Duration) -> Result<(), RenderError>,
+    mut done: impl FnMut() -> bool,
+) -> Result<(), RenderError> {
+    let start = std::time::Instant::now();
+    loop {
+        let left = limit.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(RenderError::GpuTimeout {
+                what,
+                seconds: limit.as_secs(),
+            });
+        }
+        drive(left)?;
+        if done() {
+            return Ok(());
+        }
+        // The callback is running on another thread that polls the same device: give it a moment.
+        std::thread::sleep(std::time::Duration::from_millis(1).min(left));
     }
 }
 
@@ -1564,7 +1695,7 @@ fn upload_texture(
     width: u32,
     height: u32,
     rgba: &[u8],
-) -> wgpu::BindGroup {
+) -> (wgpu::Texture, wgpu::BindGroup) {
     let size = wgpu::Extent3d {
         width,
         height,
@@ -1591,14 +1722,15 @@ fn upload_texture(
         size,
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("tmds-render texture bind group"),
         layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
             resource: wgpu::BindingResource::TextureView(&view),
         }],
-    })
+    });
+    (texture, bind_group)
 }
 
 /// Vertex flags for the shader: bit 0 lit (normal present and `lit`), bit 1 colour, bit 2
@@ -1884,7 +2016,7 @@ fn plan_draws(instances: &[Inst<'_>], scene: &Scene, view: &Mat4, view_rot: &Mat
         pass_a: Vec::new(),
         pass_b: Vec::new(),
     };
-    let mut translucent: Vec<(f32, DrawCall)> = Vec::new();
+    let mut translucent: Vec<DrawCall> = Vec::new();
     let mut wires: Vec<DrawCall> = Vec::new();
     for (instance, inst) in instances.iter().enumerate() {
         plan_instance(
@@ -1898,9 +2030,8 @@ fn plan_draws(instances: &[Inst<'_>], scene: &Scene, view: &Mat4, view_rot: &Mat
             &mut wires,
         );
     }
-    // Back to front: most negative view z (farthest) first. Stable for equal depths.
-    translucent.sort_by(|a, b| a.0.total_cmp(&b.0));
-    plan.pass_b.extend(translucent.into_iter().map(|(_, d)| d));
+    // In submission order, as the game: it sorts by hand (`GX_SORTMODE_MANUAL`).
+    plan.pass_b.extend(translucent);
     plan.pass_b.extend(wires);
     plan
 }
@@ -1913,7 +2044,7 @@ fn plan_instance(
     view: &Mat4,
     view_rot: &Mat3,
     plan: &mut DrawPlan,
-    translucent: &mut Vec<(f32, DrawCall)>,
+    translucent: &mut Vec<DrawCall>,
     wires: &mut Vec<DrawCall>,
 ) {
     let shaded = scene.view == ViewMode::Shaded;
@@ -2053,22 +2184,18 @@ fn plan_instance(
             let mut tu = uniform;
             tu.p0[1] |= FLAG_TRANSLUCENT_PASS;
             plan.uniforms.push(tu);
-            let c = crate::math::transform_point(mesh.center, &mv);
-            translucent.push((
-                c[2],
-                DrawCall {
-                    instance,
-                    mesh: index,
-                    kind: PipeKind::Translucent {
-                        depth_equal: mat.depth_equal,
-                        depth_write: mat.translucent_depth_update,
-                    },
-                    cull,
-                    uniform: translucent_slot,
-                    texture,
-                    stencil: u32::from(mat.polygon_id & 63) + 1,
+            translucent.push(DrawCall {
+                instance,
+                mesh: index,
+                kind: PipeKind::Translucent {
+                    depth_equal: mat.depth_equal,
+                    depth_write: mat.translucent_depth_update,
                 },
-            ));
+                cull,
+                uniform: translucent_slot,
+                texture,
+                stencil: u32::from(mat.polygon_id & 63) + 1,
+            });
         }
     }
 }
@@ -2332,9 +2459,98 @@ mod tests {
         assert!(buffer_bytes("draw uniforms", slots, stride, max).is_ok());
         // And the dynamic offsets fit u32.
         assert!((slots as u64) * stride <= u64::from(u32::MAX));
-        // A track's worst case fits with room (limits docs: 641 instances, 10 897 meshes).
-        const { assert!(641 * 6 <= limits::MAX_INSTANCES) };
-        const { assert!(641 * 17 * 3 <= limits::MAX_SCENE_MESHES) };
+    }
+
+    #[test]
+    fn scene_limits_cover_the_largest_valid_track() {
+        // docs/formats/tracks.md: at most 127 pieces (§2.4). A piece with pillars gets one part per set bit of its
+        // grid row, which is at most 15, so at most four (§3.2); a part has no pillars of its own (a raised part
+        // with combo parts is rejected). Beyond the pieces: one sky (§4.3), one ground (§4.4), four surroundings
+        // (§4.5).
+        const PIECES: usize = 127;
+        const PILLAR_PARTS: usize = 15u8.count_ones() as usize;
+        const BACKDROP: usize = 1 + 1 + 4;
+        const INSTANCES: usize = PIECES * (1 + PILLAR_PARTS) + BACKDROP;
+        const { assert!(INSTANCES == 641 && INSTANCES <= limits::MAX_INSTANCES) };
+        // Every one of them the ROM's model with the most meshes (17). tmds-app's ROM test measures the real
+        // maxima of the catalog (`track_limits_cover_the_rom`) and checks this number against them.
+        const { assert!(INSTANCES * limits::ROM_MAX_MESHES <= limits::MAX_SCENE_MESHES) };
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn waits_are_bounded() {
+        use std::time::{Duration, Instant};
+        // Never done: a typed error soon after the limit, not a hang.
+        let start = Instant::now();
+        let e = wait_bounded("a test", Duration::from_millis(50), |_| Ok(()), || false);
+        assert!(matches!(
+            e,
+            Err(RenderError::GpuTimeout { what: "a test", .. })
+        ));
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        // Done late (the callback ran on another thread after the poll returned), and at once.
+        let mut polls = 0;
+        let r = wait_bounded(
+            "a test",
+            Duration::from_secs(10),
+            |left| {
+                assert!(left <= Duration::from_secs(10));
+                polls += 1;
+                Ok(())
+            },
+            {
+                let mut n = 0;
+                move || {
+                    n += 1;
+                    n == 3
+                }
+            },
+        );
+        assert!(r.is_ok() && polls == 3);
+        // An error while polling ends the wait.
+        let e = wait_bounded(
+            "a test",
+            Duration::from_secs(10),
+            |_| Err(RenderError::Readback("lost".into())),
+            || false,
+        );
+        assert!(matches!(e, Err(RenderError::Readback(_))));
+    }
+
+    #[test]
+    fn unresolved_scopes_are_bounded_and_say_so() {
+        // The web: nothing resolves within a frame.
+        let mut errors = PendingErrors::default();
+        for _ in 0..MAX_PENDING_ERRORS {
+            errors.add(Box::pin(std::future::pending()));
+        }
+        assert_eq!(
+            (errors.waiting.len(), &errors.first),
+            (MAX_PENDING_ERRORS, &None)
+        );
+        errors.add(Box::pin(std::future::pending()));
+        assert_eq!(errors.waiting.len(), MAX_PENDING_ERRORS);
+        assert!(errors.first.is_some());
+    }
+
+    #[test]
+    fn uniform_slots_grow_within_the_limits() {
+        // Powers of two while they fit.
+        assert_eq!(grown_slots(65, 512, 1 << 20).ok(), Some(128));
+        assert_eq!(grown_slots(128, 512, 1 << 20).ok(), Some(128));
+        // The next power of two (2048 slots) is over the limit, the slots asked for are not.
+        assert_eq!(grown_slots(1500, 512, 1_000_000).ok(), Some(1500));
+        assert!(matches!(
+            grown_slots(2000, 512, 1_000_000),
+            Err(RenderError::BufferTooLarge { .. })
+        ));
+        // Dynamic offsets are u32: a device allowing larger buffers doesn't raise the limit past them.
+        let most = u64::from(u32::MAX) / 512;
+        assert_eq!(grown_slots(most, 512, u64::MAX).ok(), Some(most));
+        assert!(grown_slots(most + 1, 512, u64::MAX).is_err());
+        assert!(grown_slots(u64::MAX, 512, u64::MAX).is_err());
     }
 
     #[test]
@@ -2355,27 +2571,148 @@ mod tests {
         // Saturating: no overflow on hostile counts.
         assert!(check_scene_meshes(usize::MAX, usize::MAX).is_err());
     }
+}
+
+/// Errors and freeing on a real device.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod gpu_tests {
+    use super::*;
 
     #[test]
-    fn sort_centre_is_in_vertex_space() {
-        use crate::model::{Mesh, Primitive, PrimitiveKind, Vertex};
-        // B2: posScale 16 in the mesh matrix; the centre must not include it (the sort applies the
-        // full model-view matrix, mesh matrix included, exactly once).
-        let v = |x: f32| Vertex {
-            position: [x, 0.0, -1.0],
-            ..Vertex::default()
+    fn a_failed_buffer_is_an_error_not_a_panic() {
+        // `create_buffer_init` panics here: the buffer is invalid, so mapping it fails.
+        let Some(gpu) = crate::test_gpu::gpu("a_failed_buffer_is_an_error_not_a_panic") else {
+            return;
         };
-        let mesh = Mesh {
-            matrix: scale4([16.0; 3]),
-            primitives: vec![Primitive {
-                kind: PrimitiveKind::Triangles,
-                vertices: vec![v(0.5), v(1.5), v(1.0)],
+        let mut errors = PendingErrors::default();
+        let scopes = ErrorScopes::push(&gpu.device);
+        // Not a valid combination of usages, standing in for memory that cannot be had.
+        let bad = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::VERTEX;
+        let _ = filled_buffer(&gpu.device, &gpu.queue, "bad", bad, &[0; 16]);
+        scopes.pop(&mut errors);
+        assert!(errors.first.is_some(), "the failure is reported");
+    }
+
+    #[test]
+    fn an_unread_error_survives_many_later_scopes() {
+        let Some(gpu) = crate::test_gpu::gpu("an_unread_error_survives_many_later_scopes") else {
+            return;
+        };
+        let mut r = Renderer::new(&gpu.device, &gpu.queue);
+        let scopes = ErrorScopes::push(&gpu.device);
+        let bad = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::VERTEX;
+        let _ = filled_buffer(&gpu.device, &gpu.queue, "bad", bad, &[0; 16]);
+        scopes.pop(&mut r.errors);
+        // As loading a track without reading errors in between: two scopes per upload.
+        for _ in 0..200 {
+            r.upload(&RenderModel::default()).expect("upload");
+        }
+        assert!(r.errors.waiting.is_empty(), "native scopes resolve at once");
+        assert!(r.take_error().is_some(), "the first error was dropped");
+        assert_eq!(r.take_error(), None, "read once");
+    }
+
+    /// Whether copying from a buffer or texture fails because it was destroyed.
+    fn is_destroyed(
+        gpu: &crate::test_gpu::Gpu,
+        copy: impl FnOnce(&mut wgpu::CommandEncoder),
+    ) -> bool {
+        let mut errors = PendingErrors::default();
+        let scopes = ErrorScopes::push(&gpu.device);
+        let mut e = gpu.device.create_command_encoder(&Default::default());
+        copy(&mut e);
+        gpu.queue.submit([e.finish()]);
+        scopes.pop(&mut errors);
+        errors.first.is_some_and(|e| e.contains("destroyed"))
+    }
+
+    #[test]
+    fn dropping_frees_gpu_memory_at_once() {
+        use crate::model::{MaterialTexture, Mesh, Primitive, PrimitiveKind, RgbaTexture, Vertex};
+        let Some(gpu) = crate::test_gpu::gpu("dropping_frees_gpu_memory_at_once") else {
+            return;
+        };
+        let mut r = Renderer::new(&gpu.device, &gpu.queue);
+        let model = RenderModel {
+            meshes: vec![Mesh {
+                primitives: vec![Primitive {
+                    kind: PrimitiveKind::Triangles,
+                    vertices: vec![Vertex::default(); 3],
+                }],
+                ..Mesh::default()
             }],
-            ..Mesh::default()
+            materials: vec![Material {
+                texture: Some(MaterialTexture {
+                    texture: 0,
+                    repeat_s: false,
+                    repeat_t: false,
+                    flip_s: false,
+                    flip_t: false,
+                    texgen: TexGen::None,
+                    matrix: IDENTITY4,
+                    envmap: false,
+                    orig_size: [8, 8],
+                }),
+                ..Material::default()
+            }],
+            textures: vec![RgbaTexture {
+                name: "t".into(),
+                width: 8,
+                height: 8,
+                rgba: vec![255; 256],
+            }],
         };
-        let c = raw_center(&mesh);
-        assert_eq!(c, [1.0, 0.0, -1.0]);
-        let depth = crate::math::transform_point(c, &mesh.matrix)[2];
-        assert_eq!(depth, -16.0);
+        let mut lines = LineOverlay::new();
+        lines.push([0.0; 3], [1.0; 3], [255; 4]);
+        let uploaded = r.upload(&model).expect("upload");
+        let overlay = r.upload_overlay(&lines).expect("overlay");
+        let target = r.create_target(8, 8).expect("target");
+        let buffers = [
+            uploaded.vertices.clone().expect("triangles"),
+            uploaded.edges.clone().expect("edges"),
+            overlay.buffer.clone().expect("lines"),
+        ];
+        let textures = [
+            uploaded.textures[0].texture.clone(),
+            target.color.clone(),
+            target.w.clone(),
+            target.w_copy.clone(),
+            target.depth.clone(),
+        ];
+        // The frame is submitted, not waited for: dropping what it uses right away is fine.
+        r.render_with_overlays(
+            &target,
+            &uploaded,
+            &crate::presets::neutral(crate::scene::Camera::default()),
+            &[OverlayDraw::new(&overlay)],
+        )
+        .expect("render");
+        drop((uploaded, overlay));
+        let img = pollster::block_on(r.read_rgba(&target)).expect("the frame finishes");
+        assert_eq!(img.rgba.len(), 256);
+        drop(target);
+        assert_eq!(r.take_error(), None);
+
+        // wgpu only checks a resource's state when a command uses it: a destroyed one is refused.
+        let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+        let live = filled_buffer(&gpu.device, &gpu.queue, "live", usage, &[0; 256]);
+        let clear = |b: &wgpu::Buffer| {
+            let b = b.clone();
+            is_destroyed(&gpu, move |e| e.clear_buffer(&b, 0, None))
+        };
+        assert!(!clear(&live), "the check tells a live buffer apart");
+        for (k, b) in buffers.iter().enumerate() {
+            assert!(clear(b), "buffer {k} is still allocated");
+        }
+        for (k, t) in textures.iter().enumerate() {
+            let mut errors = PendingErrors::default();
+            let scopes = ErrorScopes::push(&gpu.device);
+            let _ = t.create_view(&wgpu::TextureViewDescriptor::default());
+            scopes.pop(&mut errors);
+            assert!(
+                errors.first.is_some_and(|e| e.contains("destroyed")),
+                "texture {k} is still allocated"
+            );
+        }
     }
 }

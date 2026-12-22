@@ -29,11 +29,12 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   lights 1 and 2, from the camera's horizontal forward, §10.3); `preset.edit_materials(kind, &mut materials)`
   applies `Model::setupMaterials` (§10.2) with the preset's colour slots (`ModelKind::from_path`). `apply_lamps`
   implements `LampMaterial` (§11) for race cars and start gates; the car viewer and shops have no lamps.
-  `RaceConfig::default()` holds placeholders (the locals `setupMaterials` initialises before reading the slots);
+  `RaceConfig::default()` holds stand-ins for when `config/tracks` is not at hand (the locals `setupMaterials` initialises before reading the slots);
   real race colours come from `config/tracks`.
 - **GPU** (`Renderer`): `Renderer::new(&device, &queue)` (e.g. egui-wgpu's device; one per device is enough),
   `upload(&RenderModel)` → `GpuModel`, `create_target(w, h)` → `OffscreenTarget` (colour `Rgba8Unorm` +
-  depth/stencil), `render(&target, &model, &scene)`, `read_rgba(&target).await`. The colour view
+  depth/stencil), `render(&target, &model, &scene)`, `read_rgba(&target).await` (natively it blocks, for at most `READBACK_TIMEOUT`, 30 s, then
+  `RenderError::GpuTimeout`; on the web it only awaits the browser). The colour view
   (`target.color_view()`) can be registered with egui-wgpu as a native texture; use nearest filtering. Materials can
   be edited after upload (`GpuModel::materials_mut`).
 - **Limits and GPU errors.** `upload` first runs `validate_model` (below), then checks every buffer and texture
@@ -42,23 +43,35 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   The limits (`tmds_render::limits`, each with the ROM's maximum and an 8× margin asserted by tmds-app's corpus
   test) keep the triangle (36 MiB) and wireframe (72 MiB) buffers inside WebGPU's default 256 MiB. The GPU calls of
   `upload`, `create_target` and `render` run inside out-of-memory and validation error scopes; `take_error()` returns
-  what they caught (without blocking: on the web a scope resolves a frame or so later). `GpuHealth::install(&device)`
+  the first error they caught (without blocking: on the web a scope resolves a frame or so later); it is kept until read,
+  however many calls follow. Buffers are filled with `queue.write_buffer`, not mapped at creation, so one that cannot be
+  allocated is such an error and not a panic. `GpuHealth::install(&device)`
   replaces wgpu's uncaptured-error handler (which panics on native) and sets a device-lost callback, so the app can
   show both instead of crashing.
+- **Freeing memory.** Dropping a `GpuModel`, `GpuOverlay` or `OffscreenTarget` destroys its buffers and textures at once.
+  In a browser, dropping the handles alone frees nothing until the garbage collector runs. Frames already submitted
+  still finish. Whoever has registered a target's colour view elsewhere (egui) must replace or free that texture before
+  the next submission that would draw it.
 - **Scenes** (M4): `render_scene(&target, &[DrawInstance { model, transform, materials }], &scene, &overlays)`
   draws any number of uploaded models in one frame with one depth buffer (and one stencil, so the polygon-ID rule
   holds across instances). Each instance has its own `ModelTransform` (model → world, incl. `swap_culling`) and
   optionally its own materials (`Some(&[Material])`, the model's length; texture bindings stay the upload's), e.g.
   the start gate's lamps on one of several pieces that share a model; one upload serves every instance.
-  `Scene::model` is not used: overlays are drawn in world space (`p · draw.matrix · view · projection`). Opaque
-  meshes are drawn in list order (pass the instances in the game's ascending draw order), translucent meshes of all
-  instances sorted back to front together. Before any GPU work `validate_instances` checks the counts
+  `Scene::model` is not used: overlays are drawn in world space (`p · draw.matrix · view · projection`). **The
+  caller decides the order; nothing is sorted**: opaque pixels are drawn first and translucent ones after them, both in
+  list order. Where two translucent pixels with the same polygon ID overlap, the first in the list shows (deviation 21),
+  so pass the instances in the game's draw order. Before any GPU work `validate_instances` checks the counts
   (`limits::MAX_INSTANCES` = 4096, `limits::MAX_SCENE_MESHES` = 2¹⁵ over all instances; a track has at most 641
-  instances, ≤ 10 897 meshes), each material override's length and that every transform is finite
+  instances, ≤ 10 897 meshes: 127 pieces with up to four pillar parts each, and 6 for sky, ground and
+  surroundings, all with the ROM's largest model's 17 meshes; a unit test derives it, and tmds-app's ROM tests measure
+  2 196 meshes for the worst track the catalog allows and 200 instances, 597 meshes for the largest built-in one), each material override's length and that every transform is finite
   (`RenderError::{TooLarge, BadInstance}`); the per-draw uniforms (one 256-512-byte slot per drawn mesh, a second
-  for meshes that can be translucent: at most 32 MiB) are checked against `max_buffer_size` before the buffer
-  grows. Repeated pipeline, texture, stencil and vertex-buffer state is not re-sent between draws.
-  `render`/`render_with_overlays` are the one-instance case (`Scene::model` as its transform).
+  for meshes that can be translucent: at most 32 MiB) are checked against `max_buffer_size` (and `u32::MAX`, the
+  range of a dynamic offset) before the buffer grows, to the next power of two or, when only that fits, to exactly
+  the slots needed. Their bytes are assembled in one buffer the renderer keeps, not a new one per frame. Repeated pipeline, texture, stencil and vertex-buffer state is not re-sent between draws.
+  `render`/`render_with_overlays` are the one-instance case (`Scene::model` as its transform). A viewer whose camera
+  leaves the track must enlarge the sky itself (tmds-app's `tracks::camera::fit`): as in the game, the sky is depth
+  tested and would hide what is farther away than it.
 - **Track scenes** (`track.rs`, [formats/tracks.md](formats/tracks.md) §4): the game's draw orders (ground 4, sky
   11, surroundings 21; `Layer::sortVisuals` is ascending and stable), the race clip planes (1.0, 1400.0) and aspect;
   the **sky** per frame: `sky_transform(eye, sin, cos)` = scale (0x1B85, 0x1800, 0x1B85), rotation about Y by the
@@ -73,7 +86,8 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   materials keep no fog bit (§10.2), and it hides nothing because it is ≈ 1150 units away, inside the 1400 far
   plane, centred under the camera. The renderer draws it the same way, before the track.
 - **Headless**: `render_to_rgba(w, h, &model, &scene).await` (creates its own device) and, natively,
-  `render_to_rgba_blocking`. `create_device()` gives a windowless device. `RgbaImage::to_png()` writes an
+  `render_to_rgba_blocking`. `create_gpu()` gives a windowless device with its instance and adapter,
+  `create_device()` the device, queue and adapter description. `RgbaImage::to_png()` writes an
   uncompressed PNG (no dependency); `RgbaImage::is_uniform()` tells an empty render.
 - **CPU-side checks**: `validate_model(&RenderModel)` runs the upload's checks without a GPU and counts meshes,
   vertices, DS polygons, triangles, wireframe edges and texels, in closed form per primitive and checking each limit
@@ -112,7 +126,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
    writing each pixel's view distance W.
 2. Copy the W target to a sampled texture.
 3. Pass B: depth-equal opaque meshes; then translucent pixels (final alpha 1-30) of meshes that can produce them,
-   sorted back to front, alpha-blended; then the wireframe.
+   in the same order as pass A, alpha-blended; then the wireframe.
 4. Pass C (only with overlays): the line overlays in the order given, colour and depth loaded, depth tested or not
    per overlay, never written. Overlay lines are not DS geometry: no lighting, fog, polygon ID or W.
 
@@ -133,15 +147,26 @@ checks it is recorded, not panicking. `tests/overlay.rs` renders line overlays: 
 behind a quad when depth-tested, drawn over it when not, moved by the per-draw matrix, several per frame; bad
 overlays give typed errors. A naga test validates `overlay.wgsl`. `tests/scene.rs` renders scenes: 256
 instances of one upload with per-instance colours plus a far quad, the same pixels whatever the list order (one
-depth buffer); translucent quads from two instances blended back to front in either list order, and the
-polygon-ID rule across instances; byte-identical frames on one renderer and on a fresh one; the limits (instances,
+depth buffer); translucent quads from two instances, and from two meshes of one model, in both orders: with
+different polygon IDs the later one is blended over the earlier, with the same ID the first one submitted shows, near or
+far; byte-identical frames on one renderer and on a fresh one; the limits (instances,
 scene meshes, overlay draws, a material override of the wrong length, a non-finite transform) as typed errors;
 a track stand-in (the ground model and a sky box with the race preset: ground colour near, fogged far ground, the
 unfogged sky above the horizon and following the camera, the sunk plane under a high camera); and the race lights
 following the camera (a wall lit by light 2 from the front, dark from behind after `update`, still lit without
 it). `track.rs` unit tests check the ground geometry (extent −320..960, y 0x68 raw, texture coordinates), the
-drop, the sky transform and angle wrap. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
+drop, the sky transform and angle wrap. `tests/scene.rs` also checks that the ground really sinks under a high
+camera (a tile at y = −1 is hidden by the plane at its low-camera height and shows above the sunk one) and that a
+scene's overlays are in world space whatever `Scene::model` holds. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
 without a GPU); with `TMDS_REQUIRE_GPU=1` a missing adapter fails them instead.
+
+GPU tests share one device per test process (`tests/common/mod.rs`, also used by this crate's unit tests and by
+tmds-app's tests), which is never
+destroyed and used by one test at a time. When each test made and dropped its own in parallel, the test binaries
+sometimes hung (8 of 180 runs, and one access violation; NVIDIA driver 32.0.16.1088, Windows 11). The stacks of the
+hung processes show a deadlock inside the driver: one of its threads, exiting, waits in the driver's DLL detach, under
+Windows' loader lock, while `vkCreateDevice` on another thread loads a DLL. With the shared device: 0 of 480 runs. The
+app creates one device and keeps it.
 
 ## Deviations from the hardware
 
@@ -203,10 +228,17 @@ items marked (hw) are the L3 checks against melonDS.
 20. **Texel alpha** goes through RGBA8 (5-bit → 8-bit → `round(a·31/255)`), exact for the usual expansions.
 
 ### Translucency and blending
-21. **Sort order**: translucent meshes are drawn back to front by the view depth of their bounding-box centre (taken
-    in vertex space and transformed once by the full model-view matrix), over all instances of a scene. The
-    DS sorts translucent polygons by screen Y in automatic mode (the game's default) or keeps command order in
-    manual mode; per-polygon order within a mesh is the mesh's own order here.
+21. **Order of translucent polygons**: submission order (instances, their meshes, each mesh's polygons), as the DS in
+    manual sort mode, which the game always uses (`setManualSort(1)`, `src/core/application.cpp:138` and
+    `src/core/in_game_mode.cpp:171`; passed every frame, `src/graphics/graphics_manager.cpp:1048`). Every polygon ID in the
+    ROM's files is 0, so of two overlapping translucent pixels the first one drawn stays. What differs is **which polygons
+    count as translucent**: here each *pixel* is drawn in the opaque or the translucent pass by its own alpha. The DS
+    decides by *polygon* and draws translucent ones after all opaque ones (GBATEK, "Rendering Order"), while an opaque
+    pixel replaces what is there (GBATEK, "Alpha-Blending"). GBATEK does not say whether a texture with alpha (A3I5, A5I3)
+    alone makes a polygon translucent; melonDS treats it so, opaque texels included. Then a half-transparent texel of a
+    nearer leaf drawn first is replaced by an opaque texel of a farther leaf drawn later, where this renderer keeps the
+    nearer one blended on top. Only pixels at the soft edges of foliage and similar textures differ: tried on tmds-app's 22
+    review renders, at most 229 of 576 000 pixels in one (0.04 %). To be compared in an emulator.
 22. **Blend equation**: `C = Cs·As/31 + Cd·(1 − As/31)` in the GPU's 8-bit blender; the DS blends 6-bit colours with
     its own fixed-point formula. Over a destination with alpha 0 the DS writes the pixel unblended; here it is
     blended (a translucent pixel over a clear colour with alpha 0 is darkened/tinted by that colour).

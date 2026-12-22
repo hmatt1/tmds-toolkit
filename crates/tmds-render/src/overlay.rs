@@ -10,8 +10,6 @@
 
 use std::collections::HashMap;
 
-use wgpu::util::DeviceExt as _;
-
 use crate::RenderError;
 use crate::math::{IDENTITY4, Mat4};
 
@@ -163,8 +161,10 @@ pub fn validate_overlay(overlay: &LineOverlay) -> Result<usize, RenderError> {
 pub struct OverlayDraw<'a> {
     /// The uploaded lines.
     pub overlay: &'a GpuOverlay,
-    /// Extra transform applied to the lines before the scene's model transform (row-vector convention), e.g. a
-    /// piece's rotation. [`IDENTITY4`] for none.
+    /// Extra transform applied to the lines (row-vector convention), e.g. a piece's rotation. [`IDENTITY4`] for
+    /// none. With [`crate::Renderer::render_with_overlays`] the scene's model transform follows it; with
+    /// [`crate::Renderer::render_scene`] nothing does, so the result is in world space
+    /// ([`crate::Scene::model`] is not used there).
     pub matrix: Mat4,
     /// Hidden behind the model (depth-tested, no depth write) or drawn on top.
     pub depth_test: bool,
@@ -195,6 +195,15 @@ pub struct GpuOverlay {
     pub(crate) vertices: u32,
 }
 
+/// Frees the lines now instead of at the web's next garbage collection (see [`crate::GpuModel`]'s).
+impl Drop for GpuOverlay {
+    fn drop(&mut self) {
+        if let Some(b) = &self.buffer {
+            b.destroy();
+        }
+    }
+}
+
 impl GpuOverlay {
     /// Number of lines.
     #[must_use]
@@ -220,13 +229,19 @@ pub(crate) fn line_vertices(overlay: &LineOverlay) -> Vec<LineVertex> {
     v
 }
 
-pub(crate) fn upload_vertices(device: &wgpu::Device, v: &[LineVertex]) -> Option<wgpu::Buffer> {
+pub(crate) fn upload_vertices(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    v: &[LineVertex],
+) -> Option<wgpu::Buffer> {
     (!v.is_empty()).then(|| {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("tmds-render overlay lines"),
-            contents: bytemuck::cast_slice(v),
-            usage: wgpu::BufferUsages::VERTEX,
-        })
+        crate::gpu::filled_buffer(
+            device,
+            queue,
+            "tmds-render overlay lines",
+            wgpu::BufferUsages::VERTEX,
+            bytemuck::cast_slice(v),
+        )
     })
 }
 
@@ -300,7 +315,8 @@ impl OverlayGpu {
         }
         let cap = slots.next_power_of_two();
         let (b, g) = create_uniforms(device, &self.layout, self.stride, cap);
-        self.buffer = b;
+        // Earlier frames that used the old one are submitted.
+        std::mem::replace(&mut self.buffer, b).destroy();
         self.bind_group = g;
         self.capacity = cap;
     }

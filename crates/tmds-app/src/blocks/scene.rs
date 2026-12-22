@@ -50,7 +50,9 @@ const HOLE_INSET: f32 = 1.0;
 /// Length of the line drawn along a trigger's normal (row 2).
 const TRIGGER_NORMAL: f32 = 6.0;
 
-/// The strings the viewer shows: `tokens.dat` and, per language, the FrontEnd texts (where the shop names are).
+/// The strings the viewers show: `tokens.dat` and, per language, all three text parts: the shop's names are in the
+/// menus' part (FrontEnd), the words of the track names in the race's (BackEnd). The game loads one of the two at a
+/// time; every text has its own id, so holding both changes no lookup.
 pub struct Texts {
     tokens: Tokens,
     tables: HashMap<Language, Result<TextTable, String>>,
@@ -79,7 +81,7 @@ impl Texts {
             .entry(language)
             .or_insert_with(|| {
                 let mut t = TextTable::new(tokens.clone());
-                for part in [Part::Common, Part::FrontEnd] {
+                for part in Part::ALL {
                     let path = tmds_core::strings::str_path(part, language).to_ascii_lowercase();
                     let bytes = read(&path).ok_or_else(|| format!("{path}: not in the source"))?;
                     t.load_part(part, &bytes)
@@ -514,8 +516,9 @@ pub fn build_piece_view(
     })
 }
 
-/// The CPU-side checks the renderer runs before uploading (no GPU): the model and each overlay.
-#[cfg(test)]
+/// The CPU-side checks the renderer runs before uploading (no GPU): the model and each overlay. For the ROM tests,
+/// which are native only.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub fn validate(view: &PieceView) -> Result<(tmds_render::ModelStats, [usize; 3]), String> {
     let stats = match &view.adapted {
         Ok(a) => tmds_render::validate_model(&a.model).map_err(|e| e.to_string())?,
