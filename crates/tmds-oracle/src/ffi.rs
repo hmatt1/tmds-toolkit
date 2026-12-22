@@ -4,9 +4,11 @@
 //! - library `tmds_oracle_lua` (C): `cpp/lua_harness.c`, `cpp/lua_alloc.c`, `cpp/nitro_fx.c` (the FX shims, also
 //!   used by g3d's divider calls); safe layer `lua.rs` (`lua::fx_shims` for the FX functions);
 //! - library `tmds_oracle_g3d` (C): `cpp/g3d_harness.c`, `cpp/g3d_shim.c`; safe layer `g3d.rs` (which also gets
-//!   the byte views of its aligned buffers, `words_as_bytes*`, from here).
+//!   the byte views of its aligned buffers, `words_as_bytes*`, from here);
+//! - library `tmds_oracle_m3` (C++): `cpp/m3_fs.cpp`, `cpp/{pieces,hzc,strings}_harness.cpp`; safe layer `m3/`;
+//! - library `tmds_oracle_m4` (C++): `cpp/tracks_harness.cpp`, `cpp/tracks_math.cpp`; safe layer `tracks/`.
 //!
-//! Every function here is safe to call given the preconditions its caller (`vfs_index.rs`, `lua.rs`, `g3d.rs`) has
+//! Every function here is safe to call given the preconditions its caller (`vfs_index.rs`, `lua.rs`, `g3d.rs`, `m3/`, `tracks/`) has
 //! checked; they are stated on each function (for g3d, once above the g3d functions and per function). Without the
 //! `tmds_oracle_game` cfg this module has no functions and the safe layer returns `OracleError::NotBuilt`.
 #![allow(unsafe_code)]
@@ -151,10 +153,473 @@ mod imp {
         fn tmds_text_get_text(t: *mut RawText, id: c_int) -> *const c_char;
         fn tmds_text_name_hash(name: *const c_char) -> c_uint;
         fn tmds_text_name_equals(candidate: *const c_char, name: *const c_char) -> c_int;
+        // M4: cpp/tracks_harness.cpp
+        fn tmds_tracks_files_reset();
+        fn tmds_tracks_file_add(path: *const c_char, data: *const u8, len: c_int) -> c_int;
+        fn tmds_tracks_set_sine(pairs: *const i16);
+        fn tmds_tracks_fault() -> *const c_char;
+        fn tmds_tracks_end();
+        fn tmds_tracks_read_info(path: *const c_char, out4: *mut c_int) -> c_int;
+        fn tmds_tracks_begin(
+            mode: c_int,
+            difficulty: c_int,
+            track_number: c_int,
+            environment: c_int,
+            time_of_day: c_int,
+            random: c_int,
+        ) -> c_int;
+        fn tmds_tracks_catalog_has(id: c_int) -> c_int;
+        fn tmds_tracks_load_rows(
+            name: *const c_char,
+            out5: *mut c_int,
+            cap: c_int,
+            count: *mut c_int,
+        ) -> c_int;
+        fn tmds_tracks_load(name: *const c_char) -> c_int;
+        fn tmds_tracks_restart() -> c_int;
+        fn tmds_tracks_state(out: *mut TracksRawState) -> c_int;
+        fn tmds_tracks_piece(i: c_int, pillar: c_int, out: *mut TracksRawPiece) -> c_int;
+        fn tmds_tracks_piece_text(i: c_int, pillar: c_int, which: c_int) -> *const c_char;
+        fn tmds_tracks_grid() -> *const u8;
+        fn tmds_tracks_trigger(
+            i: c_int,
+            kind: *mut c_int,
+            piece: *mut c_int,
+            matrix12: *mut c_int,
+        ) -> *const c_char;
+        fn tmds_tracks_start(out: *mut TracksRawStart) -> c_int;
+        fn tmds_tracks_drop(from3: *const c_int, out: *mut TracksRawHit) -> c_int;
+        fn tmds_tracks_turn_start(matrix12: *const c_int) -> c_int;
+        fn tmds_tracks_walk_steps(out8: *mut c_int);
+        fn tmds_tracks_scene_update(camera12: *const c_int) -> c_int;
+        fn tmds_tracks_scene(out: *mut TracksRawScene) -> c_int;
+        fn tmds_tracks_scene_text(which: c_int) -> *const c_char;
+        fn tmds_tracks_progression(
+            mode: c_int,
+            difficulty: c_int,
+            challenge: c_int,
+            environment: c_int,
+            required3: *mut c_int,
+            targets3: *mut c_int,
+        ) -> c_int;
+        fn tmds_tracks_ghost(path: *const c_char, out5: *mut c_uint) -> c_int;
+        fn tmds_tracks_race_medal(
+            author: c_int,
+            ghosts3: *const c_uint,
+            race_time: c_int,
+            medal: *mut c_int,
+        ) -> c_int;
+        fn tmds_tracks_author_time(author: c_int, out3: *mut c_int);
+        fn tmds_tracks_hud_digits(seconds: c_int, out8: *mut c_int);
+        // M4: cpp/tracks_math.cpp
+        fn tmds_tracks_divide(
+            mode: c_int,
+            numer: c_longlong,
+            denom: c_longlong,
+            quotient: *mut c_longlong,
+            remainder: *mut c_int,
+        );
+        fn tmds_tracks_sqrt(param: u64) -> c_uint;
+    }
+
+    // ---- M4 ----
+    // Common precondition: the caller holds the game lock (`crate::lock::game`): the run, the file table and the records are
+    // process-global in the glue. Entry points that return a status (read with `tracks_result`) check their own order (a call
+    // out of order returns 2 and does nothing), catch every C++ exception, and report a fault as an error. The others are
+    // `noexcept` in the glue and end the process instead, so nothing unwinds into Rust. What the glue cannot check is stated
+    // on each function.
+
+    /// `TmdsTrackStateOut` in `cpp/tracks_harness.cpp`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct TracksRawState {
+        pub piece_count: i32,
+        pub info_lap_count: i32,
+        pub info_environment: i32,
+        pub info_time_of_day: i32,
+        pub info_author_time: i32,
+        pub info_medals: [i32; 3],
+        pub info_has_author_name: i32,
+        pub lap_count: i32,
+        pub multilap: i32,
+        pub start_piece: i32,
+        pub starts: i32,
+        pub finishes: i32,
+        pub checkpoint_count: i32,
+        pub start_model_is_start_piece: i32,
+        pub phantom_reads: i32,
+        pub phantom_alias: i32,
+        pub cells_outside: i32,
+        pub triggers: i32,
+        pub laps_left: i32,
+    }
+
+    /// `TmdsTrackPieceOut`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct TracksRawPiece {
+        pub id: i32,
+        pub shape_id: i32,
+        pub dup_index: i32,
+        pub checkpoint_number: i32,
+        pub position: [i32; 3],
+        pub grid_pos: [i32; 3],
+        pub rotation: i32,
+        pub raised: i32,
+        pub has_low_model: i32,
+        pub fixed: i32,
+        pub pillar_count: i32,
+        pub matrix: [i32; 12],
+        pub has_low: i32,
+        pub low_matrix: [i32; 12],
+    }
+
+    /// `TmdsTrackHitOut`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct TracksRawHit {
+        pub hits: i32,
+        pub what: i32,
+        pub distance: i32,
+        pub point: [i32; 3],
+        pub normal: [i32; 3],
+        pub surface: i32,
+        pub triangle: i32,
+    }
+
+    /// `TmdsTrackStartOut`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct TracksRawStart {
+        pub respawn_position: [i32; 3],
+        pub respawn_direction: [i32; 3],
+        pub respawn_checkpoint: i32,
+        pub start_matrix: [i32; 12],
+        pub shapes: i32,
+    }
+
+    /// `TmdsTrackSceneOut`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct TracksRawScene {
+        pub fog_color: [i32; 4],
+        pub material0: [[i32; 4]; 3],
+        pub ground_color: [i32; 4],
+        pub material1: [[i32; 4]; 3],
+        pub sky_spin_speed: i32,
+        pub sky_angle: i32,
+        pub balloon_variant: i32,
+        pub random_calls: i32,
+        pub sky_draw_order: i32,
+        pub sky_scale: [i32; 3],
+        pub sky_matrix: [i32; 12],
+        pub ground_draw_order: i32,
+        pub lights: [[i32; 3]; 4],
+        pub light_colors: [[i32; 4]; 4],
+        pub light_sets: [i32; 4],
+        pub light_mask: [i32; 2],
+        pub slot_colors: [[[i32; 4]; 3]; 2],
+        pub fog_on: i32,
+        pub fog_slope: i32,
+        pub fog_offset: i32,
+        pub fog_call_color: [i32; 4],
+        pub backdrop_draw_order: [i32; 4],
+        pub backdrop_matrix: [[i32; 12]; 4],
+        pub far_clip: i32,
+        pub near_clip: i32,
+        pub ground_normal: [i32; 3],
+        pub ground_surface: i32,
+        pub loaded_models: i32,
+        pub kept_models: i32,
+    }
+
+    /// The glue's result code as a `Result`, with the fault it recorded.
+    fn tracks_result(code: c_int) -> Result<(), String> {
+        match code {
+            0 => Ok(()),
+            1 => {
+                // SAFETY: the glue returns a NUL-terminated string of its own, copied at once; common precondition.
+                let why = unsafe { c_bytes(tmds_tracks_fault()) }.unwrap_or_default();
+                Err(String::from_utf8_lossy(&why).into_owned())
+            }
+            _ => Err("a glue function was called out of order".into()),
+        }
+    }
+
+    /// Ends the run and forgets every file.
+    pub fn tracks_files_reset() {
+        // SAFETY: frees what the glue made, exactly once (it nulls its pointers); common precondition.
+        unsafe { tmds_tracks_files_reset() }
+    }
+
+    /// Registers a file, or (`None`) only that it exists.
+    ///
+    /// Precondition: `data` stays alive and unmoved until the next [`tracks_files_reset`] (`tracks::TrackGame` borrows the
+    /// owner and resets on drop), and passed `tracks::gate` for what the game code reads it as.
+    pub fn tracks_file_add(path: &CStr, data: Option<&[u8]>) -> Result<(), String> {
+        let (p, len) = match data {
+            None => (std::ptr::null(), 0),
+            Some(d) => (
+                d.as_ptr(),
+                c_int::try_from(d.len()).map_err(|_| "2 GiB or more".to_owned())?,
+            ),
+        };
+        // SAFETY: `path` is NUL-terminated and copied; the glue keeps `p`, valid for `len` bytes as the precondition says.
+        tracks_result(unsafe { tmds_tracks_file_add(path.as_ptr(), p, len) })
+    }
+
+    pub fn tracks_set_sine(pairs: &[i16; 4096 * 2]) {
+        // SAFETY: the glue copies 8192 s16; common precondition.
+        unsafe { tmds_tracks_set_sine(pairs.as_ptr()) }
+    }
+
+    pub fn tracks_end() {
+        // SAFETY: as tracks_files_reset.
+        unsafe { tmds_tracks_end() }
+    }
+
+    /// `raceSetupReadTrackInfo`: environment, time of day, laps (-1: no row), author time. Precondition: the script the name
+    /// resolves to passed the gate as a `Track` table.
+    pub fn tracks_read_info(name: &CStr) -> Result<[i32; 4], String> {
+        let mut out = [0; 4];
+        // SAFETY: precondition; four writable ints; common precondition.
+        tracks_result(unsafe { tmds_tracks_read_info(name.as_ptr(), out.as_mut_ptr()) })?;
+        Ok(out)
+    }
+
+    /// `TrackScene::TrackScene` and `trackSceneLoad`. Preconditions: environment and time of day 0..=2, difficulty 0..=5
+    /// (they index the game's tables), and the scripts it opens (`config/tracks`, the environment's `TrackPieceLayout` and
+    /// `PieceData`), if registered with contents, passed the gate: the game reads their globals without a check. One that is
+    /// missing or withheld ends the run with an error (an exception in the glue); `tracks::TrackGame` refuses it before.
+    pub fn tracks_begin(
+        mode: i32,
+        difficulty: i32,
+        track_number: i32,
+        environment: i32,
+        time_of_day: i32,
+        random: i32,
+    ) -> Result<(), String> {
+        // SAFETY: preconditions; common precondition.
+        tracks_result(unsafe {
+            tmds_tracks_begin(
+                mode,
+                difficulty,
+                track_number,
+                environment,
+                time_of_day,
+                random,
+            )
+        })
+    }
+
+    pub fn tracks_catalog_has(id: i32) -> bool {
+        // SAFETY: a map lookup in the glue (false without a catalog); common precondition.
+        unsafe { tmds_tracks_catalog_has(id) != 0 }
+    }
+
+    /// `trackLoaderLoadTrack` alone: (id, rotation, x, y, z) per piece. Preconditions: the table passed the gate and every id
+    /// in it is in the loaded catalog.
+    pub fn tracks_load_rows(name: &CStr) -> Result<Vec<[i32; 5]>, String> {
+        const CAP: usize = 127;
+        let mut out = vec![[0; 5]; CAP];
+        let mut count = 0;
+        // SAFETY: preconditions; `out` has room for CAP x 5 ints and the glue writes at most CAP rows.
+        tracks_result(unsafe {
+            tmds_tracks_load_rows(
+                name.as_ptr(),
+                out.as_mut_ptr().cast(),
+                CAP as c_int,
+                &mut count,
+            )
+        })?;
+        let n = usize::try_from(count).unwrap_or(usize::MAX);
+        if n > CAP {
+            return Err(format!("{n} pieces, more than {CAP}"));
+        }
+        out.truncate(n);
+        Ok(out)
+    }
+
+    /// `raceTrackLoad` (`None`), or the editor's load of a script. Preconditions as [`tracks_load_rows`], for the table the
+    /// race setup names or `name`; at most 127 pieces, 126 for the editor's grid.
+    pub fn tracks_load(name: Option<&CStr>) -> Result<(), String> {
+        // SAFETY: preconditions; NULL selects raceTrackLoad; common precondition.
+        tracks_result(unsafe { tmds_tracks_load(name.map_or(std::ptr::null(), CStr::as_ptr)) })
+    }
+
+    /// `RaceState::restart(TRUE)`. Precondition: the track has a start piece.
+    pub fn tracks_restart() -> Result<(), String> {
+        // SAFETY: precondition; common precondition.
+        tracks_result(unsafe { tmds_tracks_restart() })
+    }
+
+    pub fn tracks_state() -> Result<TracksRawState, String> {
+        let mut out = TracksRawState::default();
+        // SAFETY: `out` is a live struct of the glue's layout; common precondition.
+        tracks_result(unsafe { tmds_tracks_state(&mut out) })?;
+        Ok(out)
+    }
+
+    /// Piece `i`, or its pillar part (`pillar` 0..=3; -1: the piece). `None` when there is none (the glue checks both).
+    pub fn tracks_piece(i: i32, pillar: i32) -> Option<TracksRawPiece> {
+        let mut out = TracksRawPiece::default();
+        // SAFETY: `out` is a live struct of the glue's layout; common precondition.
+        (unsafe { tmds_tracks_piece(i, pillar, &mut out) } == 0).then_some(out)
+    }
+
+    pub fn tracks_piece_text(i: i32, pillar: i32, which: i32) -> Option<Vec<u8>> {
+        // SAFETY: NULL or a NUL-terminated string the piece owns, copied at once; common precondition.
+        unsafe { c_bytes(tmds_tracks_piece_text(i, pillar, which)) }
+    }
+
+    pub fn tracks_grid() -> Option<Vec<u8>> {
+        // SAFETY: NULL or the 8000 bytes of `RaceTrack::grid`, copied at once; common precondition.
+        unsafe {
+            let p = tmds_tracks_grid();
+            (!p.is_null()).then(|| std::slice::from_raw_parts(p, 8000).to_vec())
+        }
+    }
+
+    /// A trigger: name, kind (0 finish, 1 checkpoint), piece index (-1 none), matrix.
+    pub type TracksRawTrigger = (Vec<u8>, i32, i32, [i32; 12]);
+
+    pub fn tracks_triggers() -> Vec<TracksRawTrigger> {
+        let mut out = Vec::new();
+        for i in 0..c_int::MAX {
+            let (mut kind, mut piece, mut m) = (0, 0, [0; 12]);
+            // SAFETY: live out-parameters; the glue returns NULL past the last trigger, else a string it owns, copied at
+            // once; common precondition.
+            let name = unsafe {
+                c_bytes(tmds_tracks_trigger(
+                    i,
+                    &mut kind,
+                    &mut piece,
+                    m.as_mut_ptr(),
+                ))
+            };
+            match name {
+                Some(name) => out.push((name, kind, piece, m)),
+                None => break,
+            }
+        }
+        out
+    }
+
+    pub fn tracks_start() -> Result<TracksRawStart, String> {
+        let mut out = TracksRawStart::default();
+        // SAFETY: `out` is a live struct of the glue's layout; common precondition.
+        tracks_result(unsafe { tmds_tracks_start(&mut out) })?;
+        Ok(out)
+    }
+
+    pub fn tracks_drop(from: [i32; 3]) -> Result<TracksRawHit, String> {
+        let mut out = TracksRawHit::default();
+        // SAFETY: three readable ints, `out` a live struct of the glue's layout; the meshes in the collision world passed the
+        // gate; common precondition.
+        tracks_result(unsafe { tmds_tracks_drop(from.as_ptr(), &mut out) })?;
+        Ok(out)
+    }
+
+    /// Turns the start piece's collision mesh. Precondition: rotation entries within +-0x1000, translation within +-2^24.
+    pub fn tracks_turn_start(matrix: [i32; 12]) -> Result<(), String> {
+        // SAFETY: twelve readable ints; the products of values in the precondition's range fit the game's 64-bit sums; common
+        // precondition.
+        tracks_result(unsafe { tmds_tracks_turn_start(matrix.as_ptr()) })
+    }
+
+    pub fn tracks_walk_steps() -> [i32; 8] {
+        let mut out = [0; 8];
+        // SAFETY: eight writable ints; common precondition.
+        unsafe { tmds_tracks_walk_steps(out.as_mut_ptr()) };
+        out
+    }
+
+    /// The glue's divider unit: `mode` 0 32/32, 1 64/32, 2 64/64. (quotient, the remainder's low word).
+    pub fn tracks_divide(mode: i32, numer: i64, denom: i64) -> (i64, i32) {
+        let (mut q, mut r) = (0, 0);
+        // SAFETY: defined for every operand; two live out-parameters; the operand registers are statics (common precondition).
+        unsafe { tmds_tracks_divide(mode, numer, denom, &mut q, &mut r) };
+        (q, r)
+    }
+
+    pub fn tracks_sqrt(param: u64) -> u32 {
+        // SAFETY: defined for every operand; the register is a static (common precondition).
+        unsafe { tmds_tracks_sqrt(param) }
+    }
+
+    pub fn tracks_scene_update(camera: [i32; 12]) -> Result<(), String> {
+        // SAFETY: twelve readable ints; common precondition.
+        tracks_result(unsafe { tmds_tracks_scene_update(camera.as_ptr()) })
+    }
+
+    pub fn tracks_scene() -> Result<TracksRawScene, String> {
+        let mut out = TracksRawScene::default();
+        // SAFETY: `out` is a live struct of the glue's layout; common precondition.
+        tracks_result(unsafe { tmds_tracks_scene(&mut out) })?;
+        Ok(out)
+    }
+
+    pub fn tracks_scene_text(which: i32) -> Option<Vec<u8>> {
+        // SAFETY: NULL or a NUL-terminated string of the glue's, copied at once; common precondition.
+        unsafe { c_bytes(tmds_tracks_scene_text(which)) }
+    }
+
+    /// The medals required and the targets of a challenge. Preconditions: mode 7 or 8, difficulty 0..=4, challenge 0..=2,
+    /// and the three progression scripts are registered with contents that passed the gate (every index filled).
+    pub fn tracks_progression(
+        mode: i32,
+        difficulty: i32,
+        challenge: i32,
+    ) -> Result<([i32; 3], [i32; 3]), String> {
+        let (mut required, mut targets) = ([0; 3], [0; 3]);
+        // SAFETY: preconditions; three writable ints each; common precondition.
+        tracks_result(unsafe {
+            tmds_tracks_progression(
+                mode,
+                difficulty,
+                challenge,
+                0,
+                required.as_mut_ptr(),
+                targets.as_mut_ptr(),
+            )
+        })?;
+        Ok((required, targets))
+    }
+
+    /// `CarRecording::loadFile`: [read, finish time, laps, checkpoints, data size]. Precondition: the file passed the gate or
+    /// is missing (the game tests `isOpen`).
+    pub fn tracks_ghost(path: &CStr) -> Result<[u32; 5], String> {
+        let mut out = [0; 5];
+        // SAFETY: precondition; five writable words; common precondition.
+        tracks_result(unsafe { tmds_tracks_ghost(path.as_ptr(), out.as_mut_ptr()) })?;
+        Ok(out)
+    }
+
+    pub fn tracks_race_medal(author: i32, ghosts: [u32; 3], race_time: i32) -> Result<i32, String> {
+        let mut medal = 0;
+        // SAFETY: three readable words, one writable int; common precondition.
+        tracks_result(unsafe {
+            tmds_tracks_race_medal(author, ghosts.as_ptr(), race_time, &mut medal)
+        })?;
+        Ok(medal)
+    }
+
+    pub fn tracks_author_time(author: i32) -> [i32; 3] {
+        let mut out = [0; 3];
+        // SAFETY: three writable ints; the sums wrap (MSVC, and -fwrapv elsewhere); common precondition.
+        unsafe { tmds_tracks_author_time(author, out.as_mut_ptr()) };
+        out
+    }
+
+    pub fn tracks_hud_digits(seconds: i32) -> [i32; 8] {
+        let mut out = [0; 8];
+        // SAFETY: eight writable ints; common precondition.
+        unsafe { tmds_tracks_hud_digits(seconds, out.as_mut_ptr()) };
+        out
     }
 
     // ---- M3 ----
-    // Common precondition: the caller holds `m3::LOCK` (the file table, the piece catalog, `raceSetup`,
+    // Common precondition: the caller holds the game lock (`crate::lock::game`; the file table, the piece catalog, `raceSetup`,
     // `rotatedShapeGrid`, the name tables and the string pool are process-global in the glue).
 
     /// The game's `CollisionMesh`, opaque on this side.
@@ -710,7 +1175,7 @@ mod imp {
     // buffer): `file` is a 4-byte-aligned buffer of a model file in which every structure g3d's accessors reach
     // from the header (blocks, dictionaries with their tree, entries and names, models, node data, material data,
     // binding lists, TEX0 header and dictionaries) lies inside the buffer, and every index passed is below its
-    // dictionary's entry count. The callers also hold `g3d::LOCK`: the recorder, the draw state and the divider
+    // dictionary's entry count. The callers also hold the game lock: the recorder, the draw state and the divider
     // shim are process-global in the glue.
 
     /// The bytes of a `u32` buffer (for the 4-byte-aligned file copies `g3d::G3dFile` hands to the glue).

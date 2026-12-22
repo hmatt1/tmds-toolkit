@@ -1,5 +1,7 @@
 # Rust build output
-/target/
+# Any depth: a relative CARGO_TARGET_DIR used from a crate's directory must stay ignored too (it can hold game code
+# extracted by tmds-oracle's build).
+target/
 /dist/
 
 # Game data must never be committed: ROMs, saves, BIOS, anything extracted from them.

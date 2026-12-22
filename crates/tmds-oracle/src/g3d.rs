@@ -16,13 +16,7 @@
 //! Without the decompilation at build time every call returns [`OracleError::NotBuilt`]; the gate itself is plain
 //! Rust and always runs.
 
-use std::sync::Mutex;
-
 use crate::OracleError;
-
-/// One g3d call at a time: the glue's command recorder, draw state (`NNS_G3dRS`) and divider shim are global.
-#[cfg_attr(not(tmds_oracle_game), allow(dead_code))]
-static LOCK: Mutex<()> = Mutex::new(());
 
 /// `NNS_G3D_SIZE_JNT_MAX` (`nnsys/g3d/config.h`): the size of the draw state's per-node scale cache.
 pub const JNT_MAX: usize = 64;
@@ -628,11 +622,10 @@ pub fn send_tex_srt_maya(_: &MatAnmInput) -> Result<TexMtxCommand, OracleError> 
     Err(OracleError::NotBuilt)
 }
 
+/// One g3d call at a time: the glue's command recorder, draw state (`NNS_G3dRS`) and divider shim are global.
 #[cfg(tmds_oracle_game)]
 fn lock() -> std::sync::MutexGuard<'static, ()> {
-    // A panic while holding the lock leaves no partial state the next call depends on (each call sets up what it
-    // reads), so a poisoned lock is still usable.
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    crate::lock::game()
 }
 
 /// Byte views of a `u32` buffer; the `unsafe` reinterpretation lives in `ffi.rs` (`u32` has no padding and every

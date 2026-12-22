@@ -45,6 +45,12 @@ pub enum OracleError {
     /// The text-table oracle's input gate refused the files or the query (see `tmds_oracle::m3::strings`). Says
     /// nothing about what the game does with them.
     StringsRejected(String),
+    /// The track oracle's input gate refused a file, a table or a call (see `tmds_oracle::tracks`). Says nothing about
+    /// what the game does with it.
+    TracksRejected(String),
+    /// A guard in the track glue stopped the run: the game code went where the host cannot follow the DS (a cell outside
+    /// the grid, a withheld or missing file, `pieces[255]` that could be an address), or threw.
+    TracksFault(String),
 }
 
 impl fmt::Display for OracleError {
@@ -95,6 +101,8 @@ impl fmt::Display for OracleError {
             Self::StringsRejected(why) => {
                 write!(f, "text table input not run by the oracle: {why}")
             }
+            Self::TracksRejected(why) => write!(f, "track input not run by the oracle: {why}"),
+            Self::TracksFault(why) => write!(f, "track oracle: the run was stopped: {why}"),
         }
     }
 }

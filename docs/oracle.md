@@ -619,6 +619,205 @@ $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test pieces_core_vs_game --test hzc_core_vs_game --test strings_core_vs_game -- --include-ignored --nocapture
 ```
 
+## M4: tracks
+
+L2 for M4: tmds-core `tracks` against the game's own track code, host-built, over all 123 `Track` tables of the ROM and
+over generated tables. Module `tmds_oracle::tracks` (`TrackFiles`, `TrackGame`); test `tests/tracks_core_vs_game.rs`. Spec:
+[formats/tracks.md](formats/tracks.md).
+
+Both sides get their file paths and contents through tmds-core's `Rom` and `Vfs`; from there on they are separate. The
+game's side runs the scripts in the game's Lua (M1's library), walks them
+with the game's `LuaRef`, builds its catalog with `loadLayout`/`loadPieceData`, loads `.hzc` files with
+`CollisionMesh::load`, and reads the sine table from the ROM's bytes at run time (a negative control changes one entry and
+checks that exactly the pieces of that rotation change).
+
+### What runs, in the game's order
+
+Lines are those of the decompilation at `8a30d68`; the function names are the anchor.
+
+1. `TrackGame::begin`: `TrackScene::TrackScene` (with `trackSceneLoadConfig`, `ov002_track_scene.cpp:460`), then
+   `trackSceneLoad` (`:231`): sky, ground, lights, collision plane, catalog, surroundings.
+2. Races and platform tracks: `raceTrackLoad` (`ov002_race_track.cpp:460`), which names the script from `RaceSetup`, calls
+   `trackLoaderLoadTrack` (`ov002_track_loader.cpp:100`) and `raceTrackFillGrid` (`ov002_race_track.cpp:1139`). Puzzles
+   and prebuilds, which `raceTrackLoad` does not load: `trackLoaderLoadTrack`, `editorGridAddPieces`
+   (`ov002_editor_grid.cpp:176`), `raceTrackSetPieces(.., TRUE)` (`ov002_race_track.cpp:1099`), in modes 7 and 6 (as
+   `TrackEditor::enter`, `track_editor.cpp:457`, and a test drive's start do), so their pillar rule runs against the
+   editor's grid.
+3. `TrackGame::restart`: `RaceState::restart(TRUE)` whole (`race_state.cpp:226`): finish lines, checkpoints,
+   `raceTrackSetCurrentPiece` (`ov002_race_track.cpp:710`; the start piece's and its pillars' collision),
+   `setRespawnPoint` (`race_state.cpp:475`), `trackSceneSetStartPoint` (`ov002_track_scene.cpp:528`; the drop).
+
+On their own: `raceSetupReadTrackInfo` (`race_setup.cpp:341`), `trackSceneUpdate` (`ov002_track_scene.cpp:358`),
+`castSegment` from any point (`collision_world.cpp:129`), also with the start piece's mesh turned about any axis,
+`CarRecording::loadFile` (`car_recording.cpp:421`),
+`RaceResultScreen::getRaceMedal` (`race_result_screens.cpp:577`), the `Progression` constructor and its getters,
+`TrackInfo::setAuthorTime` (`track_info.cpp:97`), `HudTimer::updateDigits` (`ov002_hud_timer.cpp:325`).
+
+### Build (`build.rs`, `build_m4`)
+
+One static library `tmds_oracle_m4` (C++), built before the others because it uses the game, M3 and Lua libraries (GNU ld
+resolves references only from libraries after it). `m4_extracts` is the full list of what is taken; nothing is copied into
+the repository.
+
+- **Included whole** from the checkout: `lua_ref.cpp`, `lua_script.cpp`, `ov002_track_piece_catalog.cpp`,
+  `collision_shape.cpp`, `collision_grid.cpp`, and the classes' headers. `ov002_track_piece.cpp` is whole too, mirrored into
+  `$OUT_DIR/m4/` because a transformation applies to it.
+- **Cut out** (as for M3): the named functions of `ov002_track_loader.cpp`, `ov002_race_track.cpp`, `ov002_editor_grid.cpp`,
+  `ov002_track_scene.cpp`, `race_state.cpp`, `race_setup.cpp`, `track_info.cpp`, `collision_world.cpp`,
+  `collision_mesh.cpp`, `trimesh_primitive.cpp`, `matrix_math.cpp`, `progression.cpp`, `car_recording.cpp`,
+  `race_result_screens.cpp`, `ov002_hud_timer.cpp`, `script_file.cpp`, `graphics_manager.cpp` (`modelExists`),
+  `visual3d.cpp`; and the NitroSDK's `VEC_*`, `MTX_*`, `FX_*` C functions.
+- **One namespace** (`tmds_m4`): M3 compiles some of the same names against reduced stand-ins. C-linkage names ignore
+  namespaces, so `shim/tracks/tmds_rename.h` renames those. `name_table.h` stays at global scope: both use M3's compiled
+  name tables.
+- SDK types come from the SDK's `fx.h` in tool mode, as for g3d.
+
+### Host ABI: what broke on a 64-bit host
+
+Each is a transformation in `m4_extracts` or a stand-in in `cpp/tracks_harness.cpp`. A transformation (`Edit` in `build.rs`)
+is located by identifiers and type names, never by quoted statements; it must apply exactly as often as it says, and keeps
+the line count:
+
+| Game code | Problem | Handling |
+|---|---|---|
+| `trackLoaderLoadTrack`, `raceTrackLoad` | the piece list is a `std::vector<u32>` of pointers | `uintptr_t` |
+| `trackPieceSetCollision` (`ov002_track_piece.cpp:505`), `transformMeshFromOriginal` (`trimesh_primitive.cpp:197`) | matrix pointers passed as `u32` | `uintptr_t` |
+| `raceTrackFillGrid` (`cellAt`, `ov002_race_track.cpp:408`) | `RaceTrack::grid` addressed as byte `0x25c` of the object | `grid[y][x][z]` through a checked function |
+| `raceTrackFindNeighboursOfKind` (`ov002_race_track.cpp:1393`) | an empty cell reads `pieces[255]`, past the array | a checked function (below) |
+| `LuaRef` (`lua_ref.h:18`), `LuaScriptPtr` (`script_loader.h:11`) | returned by value with a destructor and no copy constructor: right only if the copy is elided, which mwcc always does and MSVC's debug builds do not | copy constructors added |
+| `ScriptLoader::load` (`script_loader.cpp:21`), `RaceTrack::RaceTrack` | views with DS byte offsets (`LuaChunkView` on `ScriptFile`; the profile's cameras) | the view filled in by us; a new profile's value |
+| `addShapeMaterial` (`trimesh_primitive.cpp:46`) | a `MaterialProperties*` kept as a `CollisionShape*`: needs mwcc's layout of virtual bases | only the material's name is kept |
+
+`race_state.cpp` reads piece kinds through another offset view, which holds on the host; `static_assert`s say so.
+
+### Stand-ins (ours)
+
+- `shim/tracks/*.h`: application, layers, camera, graphics manager and resource tables, recording what the game asks for;
+  `cpp/tracks_math.cpp`: the divider and square-root units, `MTX_RotY43` and `MTX_Identity43` (assembly in the SDK). A test
+  checks the units against the rules of [GBATEK, "DS Maths"](https://problemkaputt.de/gbatek-ds-maths.htm) (`DIVCNT`
+  4000280h to `SQRT_PARAM` 40002B8h): signs, division by zero, the largest negative number over -1, the inverted upper word
+  in 32-bit mode. GBATEK leaves two things open, which are our reading: 0 / 0 gives -1, and the square root rounds down.
+- `cpp/tracks_harness.cpp`: the file table (paths through the game's `normalizePath`), the collision-mesh table, triggers
+  (name, matrix, piece), empty camera, HUD, player, sound and editor-UI functions. Meshes are loaded when a shape is made
+  of them, not in the dup pass (the names it gives are compared).
+
+### Input gates and guards (refuse; never decide a result)
+
+`src/tracks/gate.rs` checks every file before any game code reads it: `Track` rows, layouts, `PieceData`, `config/tracks`
+and the progression tables on the walk of the game's own Lua; `.hzc` counts, vertex indices and cell lists; ghosts' counts
+with the game's `u32` product (a wrap is refused). Two rules come from the game's code: a cell must be a whole number
+(`raceTrackGetPieceAt` rounds, so 19.5 would index row 20), and a table that `LuaRef::first` (`lua_ref.cpp:174`) walks must
+not be empty (it pops what `lua_next` did not push, and leaves Lua's stack below its start).
+
+A refused file is registered by name only. The game reads a script's globals without a check, so a call that would open a
+script that is missing, refused or given without contents returns `TracksRejected` before any game code runs (tested for each
+of the six fixed scripts). If one got through, the glue's `ScriptLoader::load` ends the run with an exception. A missing or
+refused `.hzc` ends the run as a fault (`CollisionMesh::load` tests `isOpen`); a refused ghost is rejected. Per run: the
+table's environment is the run's, and every id is in the catalog the game loaded.
+
+Two guards sit in the glue, where only the game's state can tell. How often each refused:
+
+| Guard | ROM (123 tables) | Generated tables |
+|---|---|---|
+| a covered cell outside the 20 x 20 x 20 grid, in the race's or the editor's (the game would write next to it) | 0 | 93 of 600, the same 93 that tmds-core refuses |
+| `pieces[255]`, when the grid word the DS reads there could be a main-RAM address | 0 of 1 855 610 reads | 0 of 9 565 415 reads |
+
+All other reads of `pieces[255]` match no piece, as on the DS. The gate refuses no ROM file.
+
+**One lock** (`src/lock.rs`) is held around the calls of the Lua, g3d, M3 and track references; before M4 the first three had
+one each, and this one uses all their libraries. The VFS index (`vfs_index.rs`) and `lua::fx_shims` do not take it: they
+keep no state between calls. A `TrackGame` holds it while it lives.
+
+### What the track oracle established (2026-12-22)
+
+**No mismatch with tmds-core on any ROM table, or on any generated table loaded as a race.** Generated Rally tables loaded
+as the editor loads them can differ, in two known ways: see "The editor's route" below.
+
+- **Headers, 123 tables:** `raceSetupReadTrackInfo`'s environment, time of day, laps and author time; the loader's
+  `TrackInfo`; the race's `lapCount` and `multilap`; all 6478 loader rows in file order (id, rotation, position).
+- **Placement, 6478 pieces:** order (57 first in Rally), ids, positions, grid cells, shapes, raised, matrices, model and
+  `_low` paths (6051 low models), dup index (1430 not 0) and collision name, the 8000 grid bytes, 1001 pillar parts,
+  checkpoint numbers, 502 checkpoint and 126 finish triggers (order, name, piece, matrix), and the number of
+  `pieces[255]` reads. Balloon variants 0..2: 87 pieces with another model.
+- **Start, 123 tables:** respawn point and direction, dropped point, start matrix, hit (all on the start piece).
+- **Sampled drops:** 49 200 segments around the ROM's starts and 27 120 around generated ones: same shape, triangle, distance
+  and point, or no hit in both. In these the walk over the mesh's grid (`walkGridSegment`, `collision_grid.cpp:39`) moves
+  along y only, because the game turns pieces about the vertical.
+- **Turned drops:** 22 140 more through the 15 start meshes turned about arbitrary axes (`trackPieceSetCollision`'s steps with
+  a matrix of ours), aimed at triangles and at corners of the mesh's grid. The game's walk took 22 166 steps along x, 28 217
+  along y, 27 362 along z, 485 along y and z at once and 138 along all three; 773 different triangles were hit. The code's
+  other two ties (x with y, z with x) cannot occur: the plain x or z step takes them first.
+- **Generated tables:** 600 dense random ones (507 placed, 26 469 pieces) and 171 Rally columns, a piece 45 at every height
+  0..17 over every column of 57s, all loaded as races. The ROM's five 45-on-57 cases all leave no pillars, so only these reach the shortened
+  stack (148 pieces).
+- **Scene, 9 presets:** the 24 colours, sky spin and angle, light masks and directions, fog, sky, ground and surroundings
+  (models, matrices, scale, draw orders), clip planes, the models loaded, and three `trackSceneUpdate` frames.
+- **Medals:** finish times of the 270 ghosts; targets and unlock counts of the 30 platform and puzzle tracks; `setAuthorTime` and the HUD's digits on 26 227 values.
+- **Grades:** `getRaceMedal` at each limit and one unit either side (1080 cases) follows the rule of tracks.md 2.5, as the test
+  writes it out. tmds-core has no grade function, so this checks the spec, not tmds-core.
+- **Fact for M6:** `ghosts/sta/practice/0/gold.bin` and `ghosts/sta/practice/4/gold.bin` declare more frame data than they
+  hold (2500 and 973 bytes missing).
+
+The counts above are pinned in the tests.
+
+### The editor's route: a known limit
+
+tmds-core models a track as it is raced. The game loads puzzles and prebuilds through the editor's grid instead (step 2 above),
+and there a table can come out differently. This happens on that route only, and only for a Rally piece 45 above a 57:
+
+1. **Pillar cells.** `editorGridAddPiece` (`ov002_editor_grid.cpp:207`) applies the 45-over-57 rule before
+   `raceTrackFillGrid` runs. A 45 it leaves without pillars gets no pillar cells in the race's grid, and collision variants
+   that depend on those cells can change with them.
+2. **Pillars.** `raceTrackFillGrid` rebuilds shortened pillars by scanning the editor's finished grid
+   (`trackPieceCreatePillars`, `ov002_track_piece.cpp:737`), not the race's half-filled one. This also needs overlapping
+   pieces: where a later piece has taken the 57's cells, the scan passes them and the 45 gets other pillars. Smallest case: a
+   57 at row 1, a 45 at row 6, then piece 1 at rows 1 and 2, all in one column; the pillars start at row 1, as raced at row 3.
+
+What this means for tmds-core:
+
+- **The ROM's tracks are not affected.** All 18 puzzles and prebuilds match on this route. Only `puz/easy/2` has 45s, none above
+  a 57.
+- **Custom tracks (M8) are shown as raced**, so a test drive in the game's editor can differ from them in these two cases.
+
+`editor_route_differs_only_for_45_over_57` pins the limit. It loads the generated tables and two made by hand in modes 6 and 7,
+and compares the game with tmds-core's placement changed by exactly these two rules, in every field; any other difference
+fails. In each mode 680 tables are placed and 93 refused by both. Case 1: 227 cells in 52 tables, and 33 collision variants in
+16 of them. Case 2: 25 pieces in 19 tables.
+
+Not traced: whether the editor's own overlap check (`editorGridFindOverlap`, `ov002_editor_grid.cpp:609`) covers every way of
+placing a piece, so whether case 2 can come from a track built in the game.
+
+The tests also pass optimized, and under MSVC's AddressSanitizer (`CFLAGS` and `CXXFLAGS` = `/fsanitize=address`), each
+test alone and all together.
+
+### Not run, and why
+
+- **Read, but not compared** (tmds-core has no such value, or the test does not look): a hit's normal, surface number and number of
+  shapes hit; the ground plane's surface number; `lapsLeft`; the number of start pieces; a pillar part's shape and grid
+  position.
+- **`TriggerPlane` and the trigger classes:** triggers are compared by name, piece and matrix; the region's half size (0.55)
+  is not.
+- **`GroundParticles::draw`** (`ground_particles.cpp:60`)**:** it writes geometry commands. tmds-core's ground quads have no
+  reference here.
+- **`Chase1Camera`:** the start camera (tracks.md 5.5) and `config/cameras` are not covered.
+- **`raceTrackUpdateDetail`, markers (arrows, arches), start lamps:** a viewer does not use them; the start piece's model
+  reaching `trackSceneSetStartModel` is checked for races and platform tracks.
+- **`raceSetupSetRace`, `raceSetupNextShuffledTrack`** (`race_setup.cpp:148`, `:228`)**:** they need the profile, the save
+  tables and random numbers. The mode rules of tracks.md 1.2 stay read from code.
+- **`trackLoaderUnpack`** (`ov002_track_loader.cpp:256`)**, saved tracks:** M8. **Material value strings:** M3.
+- **Branches no input reached:** a piece whose neighbours take all nine dup variants (the highest index reached is 6), and a
+  drop that hits a pillar (72 sampled starts stand on pillars; no segment hit one).
+- `strtod`, `snprintf` and `std::map` are the host's. GCC and Clang builds were not tried.
+
+### Commands
+
+```powershell
+$env:CARGO_TARGET_DIR = "target/m4-oracle"
+$env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
+$env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
+cargo test -p tmds-oracle --test tracks_core_vs_game -- --include-ignored --nocapture
+```
+
 ## Unicorn (ROM ARM code)
 
 - Crate `unicorn-engine` 2.1.5, features `arch_arm` only. **License GPL-2.0.** It is an optional dependency of a

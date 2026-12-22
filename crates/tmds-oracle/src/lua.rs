@@ -593,9 +593,6 @@ fn decode_walk(bytes: &[u8], peak_memory: usize) -> Result<GameGlobals, String> 
     })
 }
 
-#[cfg(tmds_oracle_game)]
-static LUA_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Runs `chunk` in the game's Lua as the game runs a script, and returns what it left in the globals.
 ///
 /// Errors: [`OracleError::NotBuilt`] without the decompilation, [`OracleError::LuaRejected`] from the gate
@@ -606,9 +603,7 @@ pub fn game_run(chunk: &[u8]) -> Result<GameGlobals, OracleError> {
     {
         inspect(chunk)?;
         // One state at a time: the allocator budget and lmathlib.c's two statics are process-global.
-        let _guard = LUA_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = crate::lock::game();
         let run = crate::ffi::lua_run(chunk, MEMORY_LIMIT);
         match run.stage {
             0 => decode_walk(&run.out, run.peak_memory).map_err(OracleError::LuaWalk),
@@ -695,11 +690,11 @@ pub mod fx_shims {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A main function with `constants` and `code` (our own bytes), in the ROM's shape.
-    fn chunk(constants: &[u8], nk: u32, code: &[u32]) -> Vec<u8> {
+    pub(crate) fn chunk(constants: &[u8], nk: u32, code: &[u32]) -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(SIGNATURE);
         b.extend_from_slice(&[0x50, 1]);
@@ -722,17 +717,17 @@ mod tests {
         b
     }
 
-    fn abx(op: u32, a: u32, bx: u32) -> u32 {
+    pub(crate) fn abx(op: u32, a: u32, bx: u32) -> u32 {
         op | (bx << 6) | (a << 24)
     }
 
-    fn abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
+    pub(crate) fn abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
         op | (c << 6) | (b << 15) | (a << 24)
     }
 
-    const RETURN: u32 = 27 | (1 << 15);
+    pub(crate) const RETURN: u32 = 27 | (1 << 15);
 
-    fn string_constant(s: &str) -> Vec<u8> {
+    pub(crate) fn string_constant(s: &str) -> Vec<u8> {
         let mut b = vec![4];
         b.extend_from_slice(&(s.len() as u32 + 1).to_le_bytes());
         b.extend_from_slice(s.as_bytes());

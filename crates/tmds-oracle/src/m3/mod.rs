@@ -18,17 +18,13 @@ pub mod strings;
 
 #[cfg(tmds_oracle_game)]
 use std::marker::PhantomData;
-use std::sync::{Mutex, MutexGuard};
 
 #[cfg(tmds_oracle_game)]
 use crate::error::OracleError;
 
-#[cfg_attr(not(tmds_oracle_game), allow(dead_code))]
-static LOCK: Mutex<()> = Mutex::new(());
-
-#[cfg_attr(not(tmds_oracle_game), allow(dead_code))]
-fn lock() -> MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+#[cfg(tmds_oracle_game)]
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    crate::lock::game()
 }
 
 /// The files the game code may open, registered in the glue's file table for as long as this lives (the glue

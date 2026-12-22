@@ -173,6 +173,15 @@ pub fn check_file_with(
     bytes: &[u8],
     float: &dyn Fn(&[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
+    check_layout(bytes, &|values| check_values_with(values, float))
+}
+
+/// The counts and sizes alone, with `values` checking each material value string (the track reference passes a check that
+/// accepts everything: its glue never parses the strings).
+pub(crate) fn check_layout(
+    bytes: &[u8],
+    values: &dyn Fn(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
     struct Cursor<'a> {
         bytes: &'a [u8],
         at: usize,
@@ -247,9 +256,8 @@ pub fn check_file_with(
             let nlen = u16_of(take("material name length", 2)?, 0);
             take("material name", u64::from(nlen))?;
             let vlen = u16_of(take("material values length", 2)?, 0);
-            let values = take("material values", u64::from(vlen))?;
-            check_values_with(values, float)
-                .map_err(|why| format!("material {i} value string: {why}"))?;
+            let text = take("material values", u64::from(vlen))?;
+            values(text).map_err(|why| format!("material {i} value string: {why}"))?;
         }
     }
     Ok(())

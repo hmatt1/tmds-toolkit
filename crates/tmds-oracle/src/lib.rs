@@ -9,7 +9,8 @@
 //!   (`src/vendor/lua`) and dumps the globals they set. The [`g3d`] module runs NitroSystem g3d as the game
 //!   ships it (`src/vendor/nns_g3d`: dictionaries, binding, material accessors, the game's NODEDESC, the texture
 //!   matrix) on model files. The [`m3`] module runs the game's track-piece code (shapes, grids, rotation, role
-//!   predicates, model offsets), its collision-mesh loader and its text table. Without the checkout nothing is
+//!   predicates, model offsets), its collision-mesh loader and its text table. The [`tracks`] module loads whole
+//!   tracks with the game's own loader, placement, grid, trigger, start and scene code. Without the checkout nothing is
 //!   compiled and every call returns
 //!   [`OracleError::NotBuilt`]; [`game_code_built`] tells which case applies.
 //! - **ROM code in an emulator** (cargo feature `unicorn`, off by default, GPL-2.0 dependency, test-only): the
@@ -20,8 +21,11 @@
 mod error;
 mod ffi;
 pub mod g3d;
+#[cfg(tmds_oracle_game)]
+mod lock;
 pub mod lua;
 pub mod m3;
+pub mod tracks;
 mod vfs_index;
 
 #[cfg(feature = "unicorn")]

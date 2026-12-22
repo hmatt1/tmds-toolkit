@@ -221,17 +221,59 @@ enum Cut {
     One(&'static str),
     /// Every line that starts with this text, as single-line items, exactly this many.
     EveryLine(&'static str, usize),
+    /// The whole file (mirrored because a host transformation applies to it).
+    Whole,
+}
+
+/// A host transformation of an extract. Located by identifiers and type names only, never by a quoted statement; each
+/// must apply to exactly one of the extract's items, as often as it says, and keeps the line count (see
+/// [`Edit::apply`]).
+enum Edit {
+    /// In the one parenthesised list after `name` (a parameter list or a call's arguments), the token `from`, exactly
+    /// `count` times.
+    InList {
+        name: &'static str,
+        from: &'static str,
+        to: &'static str,
+        count: usize,
+    },
+    /// In the one statement that declares the local `name` with the type token `from`: every such token.
+    Local {
+        name: &'static str,
+        from: &'static str,
+        to: &'static str,
+    },
+    /// The one variable-length array of `char` called `name`: a `std::vector`'s storage instead.
+    VariableLengthArray { name: &'static str },
+    /// In the body of the one definition of `function`: `object->member[i]..[k]`, exactly `count` times, becomes
+    /// `with(object, i, .., k)`. `index`: only where the first index is this.
+    Indexing {
+        function: &'static str,
+        member: &'static str,
+        index: Option<&'static str>,
+        with: &'static str,
+        count: usize,
+    },
+    /// A member of ours, first in `struct name`.
+    AddMember {
+        name: &'static str,
+        member: &'static str,
+    },
+    /// The one forward declaration `struct name;` (with the `template` line before it) dropped.
+    DropForward { name: &'static str },
 }
 
 /// One `$OUT_DIR/m3/<include>`: items cut verbatim out of one game source, in the order given, each behind a `#line`
-/// pointing back at the game's file, and host transformations applied to the cut text only. A transformation is
-/// `(exact text, replacement, why)`: the text must occur exactly once in the extract and the line count is kept.
+/// pointing back at the game's file, and host transformations, `(edit, why)`, applied to the cut text only.
 struct M3Extract {
     include: &'static str,
     file: &'static str,
     cuts: Vec<Cut>,
-    transforms: &'static [(&'static str, &'static str, &'static str)],
+    edits: Vec<(Edit, &'static str)>,
 }
+
+/// Why both extracts of `CollisionMesh::load` need [`Edit::VariableLengthArray`].
+const NO_VLA: &str = "the game turns on mwcc's C99 mode for this function's variable-length array; host C++ (MSVC) has none";
 
 fn m3_extracts() -> Vec<M3Extract> {
     use Cut::{EveryLine, One};
@@ -260,13 +302,13 @@ fn m3_extracts() -> Vec<M3Extract> {
             include: "m3_shape_grids.inc",
             file: catalog,
             cuts: vec![EveryLine("static const u8 s_grid_", 58)],
-            transforms: &[],
+            edits: Vec::new(),
         },
         M3Extract {
             include: "m3_shapes.inc",
             file: catalog,
             cuts: shapes,
-            transforms: &[],
+            edits: Vec::new(),
         },
         M3Extract {
             include: "m3_catalog.inc",
@@ -278,13 +320,13 @@ fn m3_extracts() -> Vec<M3Extract> {
                 One("TrackPieceCatalog::TrackPieceCatalog() {"),
                 One("TrackPieceShape* TrackPieceCatalog::getShape(s32 shapeId) {"),
             ],
-            transforms: &[],
+            edits: Vec::new(),
         },
         M3Extract {
             include: "m3_model_offsets.inc",
             file: piece,
             cuts: offsets,
-            transforms: &[],
+            edits: Vec::new(),
         },
         M3Extract {
             include: "m3_piece_code.inc",
@@ -296,13 +338,13 @@ fn m3_extracts() -> Vec<M3Extract> {
                 One("extern \"C\" BOOL trackPieceIsMultilap(TrackPiece* self) {"),
                 One("extern \"C\" BOOL trackPieceIsCheckpoint(TrackPiece* self) {"),
             ],
-            transforms: &[],
+            edits: Vec::new(),
         },
         M3Extract {
             include: "m3_collision_mesh.inc",
             file: mesh,
             cuts: vec![
-                One("CollisionMesh::CollisionMesh() : cells(0), hasQueryTransform(0) {"),
+                One("CollisionMesh::CollisionMesh()"),
                 One("CollisionMesh::~CollisionMesh() {"),
                 One("BOOL CollisionMesh::load(const char* name_) {"),
                 One("BOOL CollisionMesh::loadMaterials(const u16* hdr, FileStream* file) {"),
@@ -330,11 +372,7 @@ fn m3_extracts() -> Vec<M3Extract> {
                 One("void CollisionMesh::onLastUser() {}"),
                 One("void CollisionMesh::onFirstUser() {}"),
             ],
-            transforms: &[(
-                "char buf[len + 1];",
-                "std::vector<char> tmds_vla(len + 1); char* buf = &tmds_vla[0];  /* tmds-oracle: C++ has no VLA */",
-                "the game turns on mwcc's C99 mode for this function's variable-length array; host C++ (MSVC) has none",
-            )],
+            edits: vec![(Edit::VariableLengthArray { name: "buf" }, NO_VLA)],
         },
         M3Extract {
             include: "m3_text_table.inc",
@@ -346,10 +384,14 @@ fn m3_extracts() -> Vec<M3Extract> {
                 One("TextTable::TextTable() {"),
                 One("void TextTable::loadTokens(int region_) {"),
             ],
-            transforms: &[(
-                "memset(texts, 0, total * 4);",
-                "memset(texts, 0, total * sizeof(char*));  /* tmds-oracle: the DS's pointers are 4 bytes */",
-                "the game clears its char* array as total * 4 bytes, which covers only half of it with 8-byte host \
+            edits: vec![(
+                Edit::InList {
+                    name: "memset",
+                    from: "4",
+                    to: "sizeof(char*)",
+                    count: 1,
+                },
+                "the game clears its char* array with the DS's pointer size, which covers only half of it with 8-byte host \
                  pointers",
             )],
         },
@@ -368,8 +410,603 @@ fn m3_extracts() -> Vec<M3Extract> {
                 One("int textTableFindId(TextTable* self, const char* name) {"),
                 One("const char* textTableGetText(TextTable* self, int id) {"),
             ],
-            transforms: &[],
+            edits: Vec::new(),
         },
+    ]
+}
+
+/// Directories (relative to `$TMDS_DECOMP_DIR/src`) searched for the headers the M4 glue and the game code it includes
+/// name, after our shims. `""` is `src` itself (`vendor/lua/include/lua.h`, `lua/lua_ref.cpp`, `menus/...`).
+const M4_INCLUDE_DIRS: &[&str] = &[
+    "lua",
+    "core",
+    "io",
+    "resources",
+    "collision",
+    "overlay2",
+    "race",
+    "graphics",
+    "",
+];
+
+/// Our glue for M4 (see docs/oracle.md, "M4"): the track oracle, and the SDK and matrix maths it runs on.
+const M4_GLUE_SOURCES: &[&str] = &["cpp/tracks_harness.cpp", "cpp/tracks_math.cpp"];
+
+/// Game files the M4 glue `#include`s whole from the checkout (tracked so that edits trigger a rebuild).
+const M4_WHOLE_FILES: &[&str] = &[
+    "lua/lua_ref.cpp",
+    "lua/lua_script.cpp",
+    "overlay2/ov002_track_piece_catalog.cpp",
+    "overlay2/ov002_track_piece_catalog.h",
+    "overlay2/ov002_track_piece_info.h",
+    "overlay2/ov002_track_piece_shape.h",
+    "overlay2/ov002_track_piece.h",
+    "overlay2/ov002_race_track.h",
+    "overlay2/ov002_track_scene.h",
+    "overlay2/ov002_editor_grid.h",
+    "race/race_setup.h",
+    "core/ref_counted.h",
+    "graphics/visual.h",
+    "graphics/visual3d.h",
+    "collision/collision_shape.h",
+    "collision/collision_shape.cpp",
+    "collision/collision_mesh.h",
+    "collision/collision_grid.h",
+    "collision/collision_grid.cpp",
+    "collision/fx_vec3.h",
+    "collision/fx_vec3_impl.h",
+];
+
+/// What the M4 glue takes out of the checkout (docs/oracle.md, "M4"): the files a host transformation applies to, and
+/// the definitions of files that cannot be compiled whole.
+fn m4_extracts() -> Vec<M3Extract> {
+    const GLOBAL_NAME: &str = "the glue includes this header inside a namespace; the type is another header's, at global \
+                               scope, and this would declare a second one";
+    use Cut::{EveryLine, One, Whole};
+    let race_track = "overlay2/ov002_race_track.cpp";
+    let mesh = "collision/collision_mesh.cpp";
+    let extract = |include, file, cuts| M3Extract {
+        include,
+        file,
+        cuts,
+        edits: Vec::new(),
+    };
+    vec![
+        // ---- Lua ----
+        M3Extract {
+            include: "m4_lua_ref_h.inc",
+            file: "lua/lua_ref.h",
+            cuts: vec![Whole],
+            edits: vec![
+                (
+                    Edit::AddMember {
+                        name: "LuaRef",
+                        member: "LuaRef(const LuaRef& rhs);",
+                    },
+                    "LuaRef has a destructor but no copy constructor: mwcc always elides the copy of a returned local, \
+                     host compilers need not, and a plain copy would share (and free) one registry reference",
+                ),
+                (Edit::DropForward { name: "lua_State" }, GLOBAL_NAME),
+            ],
+        },
+        M3Extract {
+            include: "m4_lua_script_h.inc",
+            file: "lua/lua_script.h",
+            cuts: vec![Whole],
+            edits: vec![(Edit::DropForward { name: "lua_State" }, GLOBAL_NAME)],
+        },
+        M3Extract {
+            include: "m4_script_loader_h.inc",
+            file: "lua/script_loader.h",
+            cuts: vec![Whole],
+            edits: vec![(
+                Edit::AddMember {
+                    name: "LuaScriptPtr",
+                    member: "LuaScriptPtr(const LuaScriptPtr& o) : ptr(o.ptr) { if (ptr != 0) { ptr->refCount++; } }",
+                },
+                "as LuaRef: a returned counted pointer without a copy constructor relies on mwcc's copy elision",
+            )],
+        },
+        extract(
+            "m4_script_file.inc",
+            "resources/script_file.cpp",
+            vec![
+                EveryLine("#define LUA_SIGNATURE", 1),
+                One("BOOL ScriptFile::load(const char* name_) {"),
+            ],
+        ),
+        // ---- the track's header, the race setup ----
+        extract(
+            "m4_save_tables.inc",
+            "io/save_tables.h",
+            vec![
+                One("enum TrackEnvironment {"),
+                One("struct TrackInfo {"),
+                One("struct PlatformProgressionEntry {"),
+                One("struct RaceProgressionEntry {"),
+                One("struct PuzzleProgressionEntry {"),
+                One("struct BlockShopEntry {"),
+                One("struct TrackShopEntry {"),
+                One("struct SkinShopEntry {"),
+                One("struct Progression {"),
+            ],
+        ),
+        extract(
+            "m4_track_info.inc",
+            "race/track_info.cpp",
+            vec![
+                One("TrackInfo::TrackInfo()"),
+                One("void TrackInfo::setAuthorTime(s32 authorTime_) {"),
+            ],
+        ),
+        extract(
+            "m4_race_setup.inc",
+            "race/race_setup.cpp",
+            vec![
+                One("RaceSetup* raceSetup;"),
+                EveryLine("static const char* s_tbl_", 6),
+                One("RaceSetup::RaceSetup() {"),
+                One("extern \"C\" void raceSetupReset(RaceSetup* self) {"),
+                One("extern \"C\" const char* raceSetupGetEnvironmentShortName(RaceSetup* self) {"),
+                One("extern \"C\" const char* raceSetupGetGroundName(RaceSetup* self) {"),
+                One("extern \"C\" const char* raceSetupGetTimeOfDayName(RaceSetup* self) {"),
+                One("extern \"C\" const char* raceSetupGetDifficultyName(RaceSetup* self) {"),
+                One("extern \"C\" const char* raceSetupGetMedalName(RaceSetup* self, s32 medal) {"),
+                One("extern \"C\" void raceSetupReadTrackInfo("),
+            ],
+        ),
+        // ---- the loader, the pieces, the race's track, the editor's grid ----
+        M3Extract {
+            include: "m4_track_piece_decls_h.inc",
+            file: "overlay2/ov002_track_piece_decls.h",
+            cuts: vec![Whole],
+            edits: vec![
+                (
+                    Edit::DropForward {
+                        name: "GraphicsNames",
+                    },
+                    GLOBAL_NAME,
+                ),
+                (Edit::DropForward { name: "NameId" }, GLOBAL_NAME),
+            ],
+        },
+        M3Extract {
+            include: "m4_track_loader.inc",
+            file: "overlay2/ov002_track_loader.cpp",
+            cuts: vec![
+                One("static const fx32 pieceYOffsetByEnvironment[3] ="),
+                One("extern \"C\" void trackLoaderLoadTrack("),
+            ],
+            edits: vec![
+                (
+                    Edit::InList {
+                        name: "trackLoaderLoadTrack",
+                        from: "u32",
+                        to: "uintptr_t",
+                        count: 1,
+                    },
+                    "the list holds TrackPiece pointers as u32: 4 bytes on the DS, 8 on a 64-bit host",
+                ),
+                (
+                    Edit::Local {
+                        name: "piece",
+                        from: "u32",
+                        to: "uintptr_t",
+                    },
+                    "a pointer kept in a u32",
+                ),
+            ],
+        },
+        M3Extract {
+            include: "m4_track_piece.inc",
+            file: "overlay2/ov002_track_piece.cpp",
+            cuts: vec![Whole],
+            edits: vec![(
+                Edit::InList {
+                    name: "transformMeshFromOriginal",
+                    from: "u32",
+                    to: "uintptr_t",
+                    count: 2,
+                },
+                "two matrix pointers passed as u32",
+            )],
+        },
+        M3Extract {
+            include: "m4_race_track.inc",
+            file: race_track,
+            cuts: vec![
+                One("RaceTrack* raceTrack;"),
+                One("static inline s32 maxFarCullCount() {"),
+                One("static inline s32 roundFx32(fx32 v) {"),
+                One("static inline int radiansToIndex(fx32 rad) {"),
+                One("static inline fx32 fixedMul(fx32 a, fx32 b) {"),
+                One("static inline TrackPiece* findStartPiece(RaceTrack* self) {"),
+                One("static inline s32 indexOfPiece(RaceTrack* self, TrackPiece* piece) {"),
+                One("RaceTrack::RaceTrack()"),
+                One("BOOL raceTrackLoad(RaceTrack* self) {"),
+                One("RaceTrack::~RaceTrack() {"),
+                One("BOOL raceTrackIsPieceNear(RaceTrack* self, s32* cell, TrackPiece* piece) {"),
+                One("TrackPiece* raceTrackSetCurrentPiece("),
+                One("s32 raceTrackIndexOf(RaceTrack* self, TrackPiece* piece) {"),
+                One("TrackPiece* raceTrackGetPieceAt(RaceTrack* self, VecFx32* pos) {"),
+                One("void raceTrackSetPieces(RaceTrack* self, TrackPiece** list, BOOL fill) {"),
+                One("void raceTrackFillGrid(RaceTrack* self) {"),
+                One("TrackPiece* raceTrackGetStart(RaceTrack* self) {"),
+                One("u32 raceTrackCountStarts(RaceTrack* self) {"),
+                One("s32 raceTrackCountFinishes(RaceTrack* self) {"),
+                One("void raceTrackMakeFinishLines(RaceTrack* self) {"),
+                One("void raceTrackMakeCheckpoints(RaceTrack* self) {"),
+                One("void raceTrackMakeFinishLine(RaceTrack* self, TrackPiece* piece) {"),
+                One("s32 raceTrackFindNeighboursOfKind("),
+            ],
+            edits: vec![
+                (
+                    Edit::Local {
+                        name: "list",
+                        from: "u32",
+                        to: "uintptr_t",
+                    },
+                    "the list holds TrackPiece pointers as u32",
+                ),
+                (
+                    Edit::Indexing {
+                        function: "raceTrackFindNeighboursOfKind",
+                        member: "pieces",
+                        index: Some("idx"),
+                        with: "tmdsPieceInSlot",
+                        count: 1,
+                    },
+                    "an empty cell (0xff) reads pieces[255], past the 127-entry array: undefined in C++",
+                ),
+            ],
+        },
+        M3Extract {
+            include: "m4_editor_grid.inc",
+            file: "overlay2/ov002_editor_grid.cpp",
+            cuts: vec![
+                One("static const s32 pillarCostByHeight[16] = {"),
+                One("struct EditorUndoEntry {"),
+                One("EditorGrid* editorGrid;"),
+                One("EditorGrid::EditorGrid() {"),
+                One("static inline void clearRedo(EditorGrid* self) {"),
+                One("extern \"C\" void editorGridAddPieces("),
+                One("extern \"C\" EditorUndoEntry* editorGridAddPiece("),
+                One("extern \"C\" TrackPiece* editorGridPieceAt(EditorGrid* self, VecFx32* pos) {"),
+                One("extern \"C\" BOOL editorGridHasSameNeighbour("),
+                One("static inline fx32 fxSign(fx32 v) {"),
+                One("extern \"C\" BOOL editorGridToCell("),
+            ],
+            edits: vec![(
+                Edit::Indexing {
+                    function: "editorGridAddPiece",
+                    member: "grid",
+                    index: None,
+                    with: "tmdsEditorCell",
+                    count: 3,
+                },
+                "the game has no check for a footprint outside the grid; the glue refuses it instead of writing there",
+            )],
+        },
+        extract(
+            "m4_race_state.inc",
+            "race/race_state.cpp",
+            vec![
+                One("struct TrackPieceInfoView {"),
+                One("static inline TrackPieceInfoView* getPiece(void* table, u32 id) {"),
+                One("static inline int RAD_TO_IDX(fx32 rad) {"),
+                EveryLine("#define RotY(", 1),
+                One("void RaceState::restart(BOOL toStart) {"),
+                One("void RaceState::setRespawnPoint("),
+            ],
+        ),
+        // ---- the scene ----
+        extract(
+            "m4_track_scene.inc",
+            "overlay2/ov002_track_scene.cpp",
+            vec![
+                One("TrackScene* trackScene;"),
+                One("static inline int radiansToSinIdx(fx32 rad) {"),
+                One("static inline void rotY43(fx32 rad, MtxFx43* m) {"),
+                One("static inline MtxFx43* mtxOf(Visual3d* self) {"),
+                One("TrackScene::TrackScene()"),
+                One("TrackScene::~TrackScene() {"),
+                One("extern \"C\" void trackSceneLoad(TrackScene* self) {"),
+                One("extern \"C\" void trackSceneSetLights(TrackScene* self) {"),
+                One("extern \"C\" void trackSceneUpdate(TrackScene* self) {"),
+                One(
+                    "extern \"C\" void trackSceneUpdateSky(TrackScene* self, const VecFx32* pos) {",
+                ),
+                One("extern \"C\" void trackSceneCreateStadiumBackdrop(TrackScene* self) {"),
+                One("extern \"C\" void trackSceneCreateDesertBackdrop(TrackScene* self) {"),
+                One("extern \"C\" void trackSceneCreateRallyBackdrop(TrackScene* self) {"),
+                One("extern \"C\" void trackSceneLoadConfig(TrackScene* self) {"),
+                One("extern \"C\" void trackSceneSetStartPoint("),
+            ],
+        ),
+        extract(
+            "m4_fx_color.inc",
+            "graphics/graphics_manager.h",
+            vec![One("struct FxColor {")],
+        ),
+        extract(
+            "m4_model_exists.inc",
+            "graphics/graphics_manager.cpp",
+            vec![One(
+                "BOOL GraphicsManager::modelExists(const NameId<GraphicsNames>& name) {",
+            )],
+        ),
+        extract(
+            "m4_visual3d.inc",
+            "graphics/visual3d.cpp",
+            vec![One("Visual3d::Visual3d()"), One("Visual3d::~Visual3d() {")],
+        ),
+        extract(
+            "m4_object_pool.inc",
+            "graphics/object_pool.h",
+            vec![One("void* poolAlloc("), One("void poolFree(")],
+        ),
+        extract(
+            "m4_set_model_name.inc",
+            "menus/shop_block_list_screen.h",
+            vec![One("static void setModelName(")],
+        ),
+        extract(
+            "m4_visual.inc",
+            "graphics/visual.cpp",
+            vec![One("Visual::Visual()")],
+        ),
+        extract(
+            "m4_visual3d_next.inc",
+            "graphics/graphics_manager.cpp",
+            vec![One("RefPtr<Visual> Visual3d::getNext()")],
+        ),
+        extract(
+            "m4_piece_model.inc",
+            "editor/track_editor.cpp",
+            vec![One("RefPtr<Visual3d> TrackPiece::getModel()")],
+        ),
+        extract(
+            "m4_particle_system.inc",
+            "overlay2/ov002_track_scene.cpp",
+            vec![One("static inline void setParticleSys(")],
+        ),
+        extract(
+            "m4_particle_texture.inc",
+            "overlay2/ov002_spray_emitter.cpp",
+            vec![One("void visualParticleSetTexture(")],
+        ),
+        // ---- collision ----
+        M3Extract {
+            include: "m4_collision_world_h.inc",
+            file: "collision/collision_world.h",
+            cuts: vec![Whole],
+            edits: vec![(
+                Edit::InList {
+                    name: "transformMeshFromOriginal",
+                    from: "u32",
+                    to: "uintptr_t",
+                    count: 2,
+                },
+                "two matrix pointers passed as u32",
+            )],
+        },
+        extract(
+            "m4_collision_world.inc",
+            "collision/collision_world.cpp",
+            vec![
+                One("struct Plane3dPrimitive : PlaneShape {"),
+                One("CollisionShape* CollisionWorld::createPlane("),
+                One("CollisionShape* CollisionWorld::createTrimesh("),
+                One("BOOL CollisionWorld::castSegment("),
+                One("void CollisionWorld::addShape(CollisionShape* shape) {"),
+                One("void CollisionWorld::removeShape(CollisionShape* shape) {"),
+            ],
+        ),
+        M3Extract {
+            include: "m4_collision_mesh.inc",
+            file: mesh,
+            cuts: vec![
+                One("static BOOL collectCellTriangles(u32* cell, CollisionMesh* mesh);"),
+                One("CollisionMesh::CollisionMesh()"),
+                One("CollisionMesh::~CollisionMesh() {"),
+                One("void CollisionMesh::queryTrianglesAlongSegment("),
+                One("void CollisionMesh::func_0206b108() {}"),
+                One("BOOL CollisionMesh::load(const char* name_) {"),
+                One("void CollisionMesh::transform("),
+                One("void CollisionMesh::transformFromOriginal("),
+                One("void CollisionMesh::recomputeNormals() {"),
+                One("BOOL CollisionMesh::loadMaterials(const u16* hdr, FileStream* file) {"),
+                One("static BOOL collectCellTriangles(u32* cell, CollisionMesh* mesh) {"),
+                One("void CollisionMesh::computeNormals() {"),
+                One("void CollisionMesh::freeFileData() {}"),
+                One("void CollisionMesh::onLoaded() {}"),
+                One("void CollisionMesh::onLastUser() {}"),
+                One("void CollisionMesh::onFirstUser() {}"),
+            ],
+            edits: vec![(Edit::VariableLengthArray { name: "buf" }, NO_VLA)],
+        },
+        M3Extract {
+            include: "m4_trimesh.inc",
+            file: "collision/trimesh_primitive.cpp",
+            cuts: vec![
+                One("extern \"C\" BOOL intersectSegmentTriangle("),
+                One("struct TriangleIndexList : std::vector<u32> {};"),
+                One("extern \"C\" TriangleIndexList candidateTriangles;"),
+                One("TriangleIndexList candidateTriangles;"),
+                One("static inline CollisionMesh* trimeshMesh(TrimeshPrimitive* self) {"),
+                One("TrimeshPrimitive::TrimeshPrimitive("),
+                One("TrimeshPrimitive::~TrimeshPrimitive() {}"),
+                One("BOOL TrimeshPrimitive::intersectSegment("),
+                One("void TrimeshPrimitive::transformMeshFromOriginal("),
+                One("BOOL intersectSegmentTriangle("),
+            ],
+            edits: vec![(
+                Edit::InList {
+                    name: "transformMeshFromOriginal",
+                    from: "u32",
+                    to: "uintptr_t",
+                    count: 2,
+                },
+                "two matrix pointers passed as u32",
+            )],
+        },
+        extract(
+            "m4_matrix_math.inc",
+            "collision/matrix_math.cpp",
+            vec![
+                One("static inline void crossProduct("),
+                One("struct RowMtx43 {"),
+                One("extern \"C\" void mtxBasisFromDirection("),
+            ],
+        ),
+        // ---- medals and times ----
+        extract(
+            "m4_progression_decls.inc",
+            "io/progression.cpp",
+            vec![
+                One("void loadPlatformProgression(Progression* self);"),
+                One("void loadRaceProgression(Progression* self);"),
+                One("void loadPuzzleProgression(Progression* self);"),
+            ],
+        ),
+        extract(
+            "m4_progression.inc",
+            "io/progression.cpp",
+            vec![
+                One("static const char* difficultyNames[] ="),
+                One("Progression* progression;"),
+                One("static inline int difficultyIndex(const char* name) {"),
+                One("Progression::Progression() {"),
+                One("void getRequiredMedals("),
+                One("void getPlatformMedalTargets("),
+                One("void getPuzzleMedalTargets("),
+                One("void loadPlatformProgression(Progression* self) {"),
+                One("void loadRaceProgression(Progression* self) {"),
+                One("void loadPuzzleProgression(Progression* self) {"),
+            ],
+        ),
+        extract(
+            "m4_car_recording.inc",
+            "race/car_recording.cpp",
+            vec![One("void CarRecording::loadFile(const char* path) {")],
+        ),
+        extract(
+            "m4_race_medal.inc",
+            "menus/race_result_screens.cpp",
+            vec![One("s32 RaceResultScreen::getRaceMedal() {")],
+        ),
+        extract(
+            "m4_hud_timer.inc",
+            "overlay2/ov002_hud_timer.cpp",
+            vec![One("void HudTimer::updateDigits() {")],
+        ),
+        // ---- NitroSDK fixed point (the ROM's library; asm functions and the divider are ours, cpp/tracks_math.cpp) ----
+        extract(
+            "m4_fx_inline.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx.h",
+            vec![
+                One("SDK_INLINE fx32 FX_Floor(fx32 v)"),
+                One("SDK_INLINE fx32 FX32_CAST(s64 res)"),
+                One("SDK_INLINE fx32 FX_MulInline(fx32 v1, fx32 v2)"),
+            ],
+        ),
+        extract(
+            "m4_fx_trig.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_trig.h",
+            vec![
+                One("SDK_INLINE fx16 FX_SinIdx(int idx)"),
+                One("SDK_INLINE fx16 FX_CosIdx(int idx)"),
+            ],
+        ),
+        extract(
+            "m4_vec_set.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_vec.h",
+            vec![One(
+                "SDK_INLINE void VEC_Set(VecFx32 *a, fx32 x, fx32 y, fx32 z)",
+            )],
+        ),
+        extract(
+            "m4_fx_decls.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_cp.h",
+            vec![
+                One("fx32    FX_Div("),
+                One("fx64c   FX_DivFx64c("),
+                One("fx32    FX_Sqrt("),
+                One("fx32    FX_Inv("),
+                One("fx64c   FX_InvFx64c("),
+                One("s32     FX_ModS32("),
+            ],
+        ),
+        extract(
+            "m4_vec_decls.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_vec.h",
+            vec![
+                One("void    VEC_CrossProduct("),
+                One("fx32    VEC_Mag("),
+                One("void    VEC_Normalize("),
+            ],
+        ),
+        extract(
+            "m4_mtx33_decls.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_mtx33.h",
+            vec![One("void    MTX_RotAxis33("), One("void    MTX_MultVec33(")],
+        ),
+        extract(
+            "m4_mtx43_decls.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_mtx43.h",
+            vec![
+                One("void    MTX_RotAxis43("),
+                One("int     MTX_Inverse43("),
+                One("void    MTX_MultVec43("),
+            ],
+        ),
+        extract(
+            "m4_fx_cp.inc",
+            "vendor/NitroSDK/src/fx/src/fx_cp.c",
+            vec![
+                EveryLine("#define FX_DIV_SHIFT", 1),
+                EveryLine("#define FX_DIV_1_2", 1),
+                EveryLine("#define FX_SQRT_SHIFT", 1),
+                EveryLine("#define FX_SQRT_1_2", 1),
+                One("void FX_DivAsync(fx32 numer, fx32 denom)"),
+                One("void FX_InvAsync(fx32 denom)"),
+                One("fx32 FX_GetDivResult(void)"),
+                One("fx32 FX_GetSqrtResult(void)"),
+                One("fx32 FX_Div(fx32 numer, fx32 denom)"),
+                One("fx64c FX_DivFx64c(fx32 numer, fx32 denom)"),
+                One("fx32 FX_Inv(fx32 denom)"),
+                One("fx64c FX_InvFx64c(fx32 denom)"),
+                One("fx32 FX_Sqrt(fx32 x)"),
+                One("s32 FX_ModS32(s32 a, s32 b)"),
+            ],
+        ),
+        extract(
+            "m4_fx_vec.inc",
+            "vendor/NitroSDK/src/fx/src/fx_vec.c",
+            vec![
+                One("void VEC_CrossProduct("),
+                One("fx32 VEC_Mag("),
+                One("void VEC_Normalize("),
+            ],
+        ),
+        extract(
+            "m4_fx_mtx33.inc",
+            "vendor/NitroSDK/src/fx/src/fx_mtx33.c",
+            vec![
+                One("inline fx32 mul64("),
+                One("void MTX_RotAxis33("),
+                One("void MTX_MultVec33("),
+            ],
+        ),
+        extract(
+            "m4_fx_mtx43.inc",
+            "vendor/NitroSDK/src/fx/src/fx_mtx43.c",
+            vec![
+                One("void MTX_RotAxis43("),
+                One("int MTX_Inverse43("),
+                One("void MTX_MultVec43("),
+            ],
+        ),
     ]
 }
 
@@ -407,7 +1044,7 @@ fn main() {
         );
     }
 
-    // Never fall back to "": extracts would then be written into the crate directory (tracked files).
+    // Never fall back to "", which would write the extracts into the crate's directory.
     let manifest =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
@@ -416,6 +1053,7 @@ fn main() {
         "OUT_DIR {} must be Cargo's build directory, not the crate's",
         out_dir.display()
     );
+    assert_untracked(&manifest, &out_dir);
     for (file, first_line, include) in GAME_EXTRACTS {
         let path = src.join(file);
         println!("cargo::rerun-if-changed={}", path.display());
@@ -440,6 +1078,10 @@ fn main() {
         std::fs::write(out_dir.join(include), generated)
             .unwrap_or_else(|e| panic!("writing {include}: {e}"));
     }
+
+    // First: single-pass linkers resolve a static library's references only from libraries after it, and the track
+    // glue uses `normalizePath` (tmds_oracle_game), the name tables (tmds_oracle_m3) and the game's Lua.
+    build_m4(&src, &manifest, &out_dir);
 
     let mut build = cc::Build::new();
     build
@@ -471,6 +1113,30 @@ fn main() {
     build_m3(&src, &manifest, &out_dir);
     build_lua(&src, &manifest, &out_dir);
     println!("cargo::rustc-cfg=tmds_oracle_game");
+}
+
+/// Stops the build when `OUT_DIR`, which gets game code, is inside the crate's directory and git does not ignore it (a
+/// `CARGO_TARGET_DIR` there under a name that `.gitignore` does not list). Without git the answer is unknown: it stops too.
+fn assert_untracked(manifest: &Path, out_dir: &Path) {
+    let real = |p: &Path| {
+        p.canonicalize()
+            .unwrap_or_else(|e| panic!("resolving {}: {e}", p.display()))
+    };
+    if !real(out_dir).starts_with(real(manifest)) {
+        return;
+    }
+    let ignored = std::process::Command::new("git")
+        .arg("-C")
+        .arg(manifest)
+        .args(["check-ignore", "--quiet"])
+        .arg(out_dir)
+        .status();
+    assert!(
+        matches!(&ignored, Ok(status) if status.success()),
+        "OUT_DIR {} is inside the crate and git does not ignore it (git check-ignore: {ignored:?}): game code would be \
+         written among the tracked files; use another CARGO_TARGET_DIR",
+        out_dir.display()
+    );
 }
 
 /// Builds NitroSystem g3d (`$TMDS_DECOMP_DIR/src/vendor/nns_g3d`) for the host, as C, into the static library
@@ -625,81 +1291,7 @@ fn build_m3(src: &Path, manifest: &Path, out_dir: &Path) {
     );
     let dir = out_dir.join("m3");
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("creating {}: {e}", dir.display()));
-    let line_path = |path: &Path| {
-        path.display()
-            .to_string()
-            .replace('\\', "/")
-            .replace('"', "\\\"")
-    };
-    for e in &extracts {
-        let path = src.join(e.file);
-        println!("cargo::rerun-if-changed={}", path.display());
-        let text = read_latin1(&path);
-        let mut items: Vec<(usize, String)> = Vec::new();
-        for cut in &e.cuts {
-            match cut {
-                Cut::One(prefix) => {
-                    let item = extract_item(&text, prefix).unwrap_or_else(|why| {
-                        panic!(
-                            "{}: cutting the item starting with {prefix:?}: {why}; the M3 extraction needs updating \
-                             for this checkout",
-                            path.display()
-                        )
-                    });
-                    items.push((item.line, item.body.to_owned()));
-                }
-                Cut::EveryLine(prefix, count) => {
-                    let lines: Vec<(usize, String)> = text
-                        .lines()
-                        .enumerate()
-                        .filter(|(_, l)| l.trim_start().starts_with(prefix))
-                        .map(|(i, l)| (i + 1, l.trim_start().to_owned()))
-                        .collect();
-                    assert_eq!(
-                        lines.len(),
-                        *count,
-                        "{}: expected {count} lines starting with {prefix:?}",
-                        path.display()
-                    );
-                    items.extend(lines);
-                }
-            }
-        }
-        let mut used = vec![0usize; e.transforms.len()];
-        for (_, body) in &mut items {
-            for (i, (from, to, why)) in e.transforms.iter().enumerate() {
-                assert_eq!(
-                    from.lines().count(),
-                    to.lines().count(),
-                    "transform ({why}) must keep the line count"
-                );
-                let n = body.matches(from).count();
-                if n > 0 {
-                    assert_eq!(
-                        n,
-                        1,
-                        "{}: {from:?} occurs {n} times in one item ({why})",
-                        path.display()
-                    );
-                    *body = body.replacen(from, to, 1);
-                    used[i] += 1;
-                }
-            }
-        }
-        for (i, (from, _, why)) in e.transforms.iter().enumerate() {
-            assert_eq!(
-                used[i],
-                1,
-                "{}: the text {from:?} must occur exactly once in the extract ({why})",
-                path.display()
-            );
-        }
-        let mut generated = String::new();
-        for (line, body) in &items {
-            generated.push_str(&format!("#line {line} \"{}\"\n{body}\n", line_path(&path)));
-        }
-        write_latin1(&dir.join(e.include), &generated);
-    }
+    write_extracts(&extracts, src, &dir);
 
     let mut build = cc::Build::new();
     build
@@ -728,6 +1320,361 @@ fn build_m3(src: &Path, manifest: &Path, out_dir: &Path) {
         build.flag("-fsigned-char").flag("-fwrapv");
     }
     build.compile("tmds_oracle_m3");
+}
+
+/// Builds the M4 reference (tracks) into the static library `tmds_oracle_m4` (C++): the extracts of [`m4_extracts`] cut
+/// into `$OUT_DIR/m4/`, the files of [`M4_WHOLE_FILES`] included from the checkout, and our glue. All of it lives in
+/// the namespace `tmds_m4`, because M3 compiles some of the same game names against other stand-ins
+/// (`shim/tracks/tmds_rename.h` renames the C-linkage ones). Include order: our track shims, the g3d shims (assertion
+/// macros and empty section headers), our base shims, the extracts, the game's directories, and last the SDK's headers in
+/// tool mode (as for g3d). Nothing is written into this repository.
+fn build_m4(src: &Path, manifest: &Path, out_dir: &Path) {
+    let extracts = m4_extracts();
+    let missing: Vec<PathBuf> = extracts
+        .iter()
+        .map(|e| e.file)
+        .chain(M4_WHOLE_FILES.iter().copied())
+        .map(|p| src.join(p))
+        .chain([src.join(SDK_INCLUDE_DIR)])
+        .filter(|p| !p.exists())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these M4 paths are missing: {}",
+        missing
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for file in M4_WHOLE_FILES {
+        println!("cargo::rerun-if-changed={}", src.join(file).display());
+    }
+    let dir = out_dir.join("m4");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("creating {}: {e}", dir.display()));
+    write_extracts(&extracts, src, &dir);
+
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .include(manifest.join("shim/tracks"))
+        .include(manifest.join("shim/g3d"))
+        .include(manifest.join("shim"))
+        .include(&dir);
+    for d in M4_INCLUDE_DIRS {
+        build.include(src.join(d));
+    }
+    build
+        .include(src.join(SDK_INCLUDE_DIR))
+        .define("SDK_FROM_TOOL", None)
+        // The game's Lua is built with this (tm_prefix.h); lua.h's declarations depend on it.
+        .define("LUA_NUMBER", "int");
+    for file in M4_GLUE_SOURCES {
+        build.file(manifest.join(file));
+    }
+    build.warnings(false);
+    let compiler = build.get_compiler();
+    if compiler.is_like_msvc() {
+        // Not /EHsc, which lets the compiler assume that C-linkage functions never throw: the glue's ScriptLoader::load
+        // does, through the game's (test `a_missing_script_stops_the_game_code`).
+        build
+            .flag("/EHs")
+            .flag("/bigobj")
+            .define("_CRT_SECURE_NO_WARNINGS", None)
+            .define("NOMINMAX", None);
+    } else {
+        // The game's build: -char signed. Signed overflow wraps on the DS; the game reads vectors through casts;
+        // it takes the address of temporaries, which GCC allows only with -fpermissive.
+        build
+            .flag("-fsigned-char")
+            .flag("-fwrapv")
+            .flag("-fno-strict-aliasing")
+            .flag_if_supported("-fpermissive");
+    }
+    build.compile("tmds_oracle_m4");
+}
+
+/// Cuts every extract out of its game source into `dir`, with its host transformations applied (see [`M3Extract`]).
+fn write_extracts(extracts: &[M3Extract], src: &Path, dir: &Path) {
+    let line_path = |path: &Path| {
+        path.display()
+            .to_string()
+            .replace('\\', "/")
+            .replace('"', "\\\"")
+    };
+    for e in extracts {
+        let path = src.join(e.file);
+        println!("cargo::rerun-if-changed={}", path.display());
+        let text = read_latin1(&path);
+        let mut items: Vec<(usize, String)> = Vec::new();
+        for cut in &e.cuts {
+            match cut {
+                Cut::One(prefix) => {
+                    let item = extract_item(&text, prefix).unwrap_or_else(|why| {
+                        panic!(
+                            "{}: cutting the item starting with {prefix:?}: {why}; the extraction needs updating for \
+                             this checkout",
+                            path.display()
+                        )
+                    });
+                    items.push((item.line, item.body.to_owned()));
+                }
+                Cut::Whole => items.push((1, text.clone())),
+                Cut::EveryLine(prefix, count) => {
+                    let lines: Vec<(usize, String)> = text
+                        .lines()
+                        .enumerate()
+                        .filter(|(_, l)| l.trim_start().starts_with(prefix))
+                        .map(|(i, l)| (i + 1, l.trim_start().to_owned()))
+                        .collect();
+                    assert_eq!(
+                        lines.len(),
+                        *count,
+                        "{}: expected {count} lines starting with {prefix:?}",
+                        path.display()
+                    );
+                    items.extend(lines);
+                }
+            }
+        }
+        for (edit, why) in &e.edits {
+            let mut applied = 0;
+            for (_, body) in &mut items {
+                let edited = edit.apply(body).unwrap_or_else(|e| {
+                    panic!(
+                        "{}: host transformation ({why}): {e}; it needs updating for this checkout",
+                        path.display()
+                    )
+                });
+                if let Some(new) = edited {
+                    assert_eq!(
+                        new.lines().count(),
+                        body.lines().count(),
+                        "a host transformation ({why}) must keep the line count"
+                    );
+                    *body = new;
+                    applied += 1;
+                }
+            }
+            assert_eq!(
+                applied,
+                1,
+                "{}: a host transformation ({why}) must apply to exactly one item of the extract",
+                path.display()
+            );
+        }
+        let mut generated = String::new();
+        for (line, body) in &items {
+            generated.push_str(&format!("#line {line} \"{}\"\n{body}\n", line_path(&path)));
+        }
+        write_latin1(&dir.join(e.include), &generated);
+    }
+}
+
+/// The byte offsets where `text` holds `token` as a whole identifier or number.
+fn token_offsets(text: &str, token: &str) -> Vec<usize> {
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    text.match_indices(token)
+        .map(|(i, _)| i)
+        .filter(|&i| {
+            !word(text[..i].chars().next_back()) && !word(text[i + token.len()..].chars().next())
+        })
+        .collect()
+}
+
+/// `text` with every whole token `from` replaced, and how many there were.
+fn replace_token(text: &str, from: &str, to: &str) -> (String, usize) {
+    let at = token_offsets(text, from);
+    let mut out = text.to_owned();
+    for &i in at.iter().rev() {
+        out.replace_range(i..i + from.len(), to);
+    }
+    (out, at.len())
+}
+
+/// The offset just past the bracket that closes the one at `open` (`(`, `[` or `{`), counting that kind only.
+fn past_closing(text: &str, open: usize) -> Option<usize> {
+    let (o, c) = match text.as_bytes().get(open)? {
+        b'(' => ('(', ')'),
+        b'[' => ('[', ']'),
+        b'{' => ('{', '}'),
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    for (i, ch) in text[open..].char_indices() {
+        if ch == o {
+            depth += 1;
+        } else if ch == c {
+            depth -= 1;
+            if depth == 0 {
+                return Some(open + i + 1);
+            }
+        }
+    }
+    None
+}
+
+impl Edit {
+    /// The edited item; `None` when what the edit names does not occur in it; an error when it occurs, but not as the edit
+    /// says. Mechanical, on the text (comments are not special-cased): a wrong edit fails to compile.
+    fn apply(&self, text: &str) -> Result<Option<String>, String> {
+        let splice = |a: usize, b: usize, new: &str| format!("{}{new}{}", &text[..a], &text[b..]);
+        match *self {
+            Edit::InList {
+                name,
+                from,
+                to,
+                count,
+            } => {
+                let at: Vec<usize> = token_offsets(text, name)
+                    .into_iter()
+                    .map(|i| i + name.len())
+                    .filter(|&i| text[i..].starts_with('('))
+                    .collect();
+                let [open] = at[..] else {
+                    return if at.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(format!("{} lists after {name}", at.len()))
+                    };
+                };
+                let end = past_closing(text, open).ok_or("unbalanced '('")?;
+                let (list, n) = replace_token(&text[open..end], from, to);
+                if n != count {
+                    return Err(format!(
+                        "{n} times {from} in the list after {name}, not {count}"
+                    ));
+                }
+                Ok(Some(splice(open, end, &list)))
+            }
+            Edit::Local { name, from, to } => {
+                let statements: Vec<(usize, usize)> = token_offsets(text, name)
+                    .into_iter()
+                    .filter_map(|i| {
+                        let start = text[..i].rfind([';', '{', '}']).map_or(0, |k| k + 1);
+                        let end = i + text[i..].find(';')?;
+                        let after = text[i + name.len()..].trim_start();
+                        let declares = after.starts_with(';')
+                            || (after.starts_with('=') && !after.starts_with("=="));
+                        (declares && !token_offsets(&text[start..i], from).is_empty())
+                            .then_some((start, end))
+                    })
+                    .collect();
+                match statements[..] {
+                    [] => Ok(None),
+                    [(a, b)] => Ok(Some(splice(a, b, &replace_token(&text[a..b], from, to).0))),
+                    _ => Err(format!("{} declarations of {name}", statements.len())),
+                }
+            }
+            Edit::VariableLengthArray { name } => {
+                let start = format!("char {name}[");
+                let at = token_offsets(text, "char")
+                    .into_iter()
+                    .filter(|&i| text[i..].starts_with(&start))
+                    .collect::<Vec<_>>();
+                let [i] = at[..] else {
+                    return if at.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(format!("{} arrays {name}", at.len()))
+                    };
+                };
+                let open = i + start.len() - 1;
+                let end = past_closing(text, open).ok_or("unbalanced '['")?;
+                let size = &text[open + 1..end - 1];
+                Ok(Some(splice(
+                    i,
+                    end,
+                    &format!(
+                        "std::vector<char> tmds_{name}({size}); char* {name} = &tmds_{name}[0]"
+                    ),
+                )))
+            }
+            Edit::Indexing {
+                function,
+                member,
+                index,
+                with,
+                count,
+            } => {
+                let found = definitions(text, function);
+                let [(_, _, close)] = found[..] else {
+                    return if found.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(format!("{} definitions of {function}", found.len()))
+                    };
+                };
+                let open = close + text[close..].find('{').ok_or("no body")?;
+                let end = past_closing(text, open).ok_or("unbalanced '{'")?;
+                let mut out = text.to_owned();
+                let mut n = 0;
+                // From the last to the first, so that the offsets before stay right.
+                for i in token_offsets(text, member).into_iter().rev() {
+                    if i < open || i >= end || !text[..i].ends_with("->") {
+                        continue;
+                    }
+                    let object_end = i - 2;
+                    let object = text[..object_end]
+                        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .map_or(0, |k| k + 1);
+                    let mut args = vec![&text[object..object_end]];
+                    let mut at = i + member.len();
+                    while text[at..].starts_with('[') {
+                        let stop = past_closing(text, at).ok_or("unbalanced '['")?;
+                        args.push(&text[at + 1..stop - 1]);
+                        at = stop;
+                    }
+                    if args.len() < 2 || index.is_some_and(|x| args[1] != x) {
+                        continue;
+                    }
+                    out.replace_range(object..at, &format!("{with}({})", args.join(", ")));
+                    n += 1;
+                }
+                if n != count {
+                    return Err(format!("{n} times {member}[..] in {function}, not {count}"));
+                }
+                Ok(Some(out))
+            }
+            Edit::AddMember { name, member } => {
+                let head = format!("struct {name} {{");
+                match text.match_indices(&head).collect::<Vec<_>>()[..] {
+                    [] => Ok(None),
+                    [(i, _)] => {
+                        let at = i + head.len();
+                        Ok(Some(splice(
+                            at,
+                            at,
+                            &format!(" {member}  /* tmds-oracle */"),
+                        )))
+                    }
+                    _ => Err(format!("several struct {name}")),
+                }
+            }
+            Edit::DropForward { name } => {
+                let declaration = format!("struct {name};");
+                match text.match_indices(&declaration).collect::<Vec<_>>()[..] {
+                    [] => Ok(None),
+                    [(i, _)] => {
+                        let line = text[..i].rfind('\n').map_or(0, |k| k + 1);
+                        let before = text[..line].trim_end();
+                        let last = before.rfind('\n').map_or(0, |k| k + 1);
+                        let (start, breaks) = if before[last..].starts_with("template") {
+                            (last, "\n")
+                        } else {
+                            (i, "")
+                        };
+                        Ok(Some(splice(
+                            start,
+                            i + declaration.len(),
+                            &format!("/* tmds-oracle: {name} dropped */{breaks}"),
+                        )))
+                    }
+                    _ => Err(format!("several declarations of {name}")),
+                }
+            }
+        }
+    }
 }
 
 /// The item of `text` whose first line starts (after indentation) with `prefix`, cut mechanically: from the start
