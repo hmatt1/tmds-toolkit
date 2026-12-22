@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>TrackMania DS toolkit</title>
+
+  <!-- The Rust app. Trunk replaces this tag with `pattern_script` from Trunk.toml, which only
+       defines window.tmdsStart(); nothing is downloaded until the WebGPU check below passes. -->
+  <link data-trunk rel="rust" data-bin="tmds-app" data-wasm-opt="2">
+
+  <style>
+    :root {
+      --bg: #f6f7f9; --fg: #1d2026; --muted: #5b6270; --card: #ffffff; --line: #d9dde3;
+      --accent: #2f6fdb; --warn-bg: #fff4e0; --warn-fg: #7a4b00;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #16181d; --fg: #e6e8ec; --muted: #9aa1ad; --card: #1f2229; --line: #333843;
+        --accent: #7aa7ff; --warn-bg: #3a2c12; --warn-fg: #ffd28a;
+      }
+    }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+    body {
+      font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    /* While the app runs, eframe owns the whole window. */
+    body.app-running { overflow: hidden; height: 100%; }
+    body.app-running, html:has(body.app-running) { height: 100%; }
+    canvas#tmds_canvas {
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block;
+    }
+    [hidden] { display: none !important; }
+
+    #loading {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      color: var(--muted); font-size: 1.1rem;
+    }
+
+    #home { max-width: 40rem; margin: 0 auto; padding: 2.5rem 1.25rem 3rem; }
+    #home h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .4rem; }
+    #home .tagline { color: var(--muted); margin: 0 0 1.75rem; }
+    .card {
+      background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+      padding: 1.1rem 1.25rem; margin-bottom: 1.25rem;
+    }
+    .notice { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
+    .notice h2 { margin: 0 0 .35rem; font-size: 1.2rem; }
+    .notice p { margin: 0; }
+    .card h3 { margin: 0 0 .5rem; font-size: 1rem; }
+    .card ul { margin: 0; padding-left: 1.2rem; }
+    .card li { margin: .2rem 0; }
+    details { margin-top: .75rem; }
+    summary { cursor: pointer; color: var(--muted); }
+    pre {
+      white-space: pre-wrap; word-break: break-word; font-size: .85rem; margin: .5rem 0 0;
+      background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: .6rem;
+    }
+    .small { color: var(--muted); font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <canvas id="tmds_canvas" hidden></canvas>
+
+  <div id="loading">Checking for WebGPU…</div>
+
+  <main id="home" hidden>
+    <h1>TrackMania DS toolkit</h1>
+    <p class="tagline" data-not-crash>A viewer for the files inside your own copy of TrackMania DS, running
+      entirely in your browser.</p>
+
+    <section class="card notice" role="alert">
+      <h2 id="home_title">Your browser doesn't support WebGPU</h2>
+      <p id="home_reason">This app draws everything with WebGPU, and this browser doesn't offer it.</p>
+      <details id="home_details" hidden>
+        <summary>Technical details</summary>
+        <pre id="home_detail_text"></pre>
+      </details>
+    </section>
+
+    <section class="card" data-not-crash>
+      <h3>Try one of these</h3>
+      <ul>
+        <li>A current <strong>Chrome</strong> or <strong>Edge</strong> (desktop, or Chrome on Android).</li>
+        <li><strong>Safari 26</strong> or newer (macOS, iOS, iPadOS).</li>
+        <li><strong>Firefox</strong> with WebGPU enabled (on by default on Windows in recent versions;
+          elsewhere set <code>dom.webgpu.enabled</code> in <code>about:config</code>).</li>
+        <li>Make sure hardware acceleration is on, and that the page is served over HTTPS or from
+          localhost.</li>
+      </ul>
+    </section>
+
+    <section class="card" data-not-crash>
+      <h3>Your files stay with you</h3>
+      <p class="small">You bring your own ROM: the app has no game data of its own. Files you open
+        are read on your device and are never uploaded anywhere.</p>
+    </section>
+  </main>
+
+  <script type="module">
+    const el = (id) => document.getElementById(id);
+
+    // `crashed`: the app had started (so WebGPU works) and then failed. Only the crash message and its
+    // details are shown then; the browser suggestions and the intro would be misleading.
+    function showHome(title, reason, detail, crashed = false) {
+      document.body.classList.remove('app-running');
+      el('tmds_canvas').hidden = true;
+      el('loading').hidden = true;
+      el('home').hidden = false;
+      for (const node of document.querySelectorAll('[data-not-crash]')) node.hidden = crashed;
+      if (title) el('home_title').textContent = title;
+      if (reason) el('home_reason').textContent = reason;
+      if (detail) {
+        el('home_details').hidden = false;
+        el('home_details').open = crashed;
+        el('home_detail_text').textContent = detail;
+      }
+    }
+
+    // Called by the app's panic hook (src/main.rs) if it crashes, also during start-up. The panic message is the
+    // useful one, so it wins over the generic error the failed start then rejects with.
+    let panicked = false;
+    window.tmdsShowFailure = (message) => {
+      panicked = true;
+      showHome('The app stopped because of an error',
+               'Something went wrong while running. Reloading the page may help.', message, true);
+    };
+
+    async function webGpuProblem() {
+      if (!('gpu' in navigator) || !navigator.gpu) {
+        return 'navigator.gpu is not available' +
+          (window.isSecureContext ? '.' : ' (this page is not a secure context: use HTTPS or localhost).');
+      }
+      try {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) return 'navigator.gpu.requestAdapter() returned null (no usable GPU adapter).';
+      } catch (e) {
+        return 'navigator.gpu.requestAdapter() failed: ' + e;
+      }
+      return null;
+    }
+
+    const problem = await webGpuProblem();
+    if (problem) {
+      showHome(null, null, problem);
+    } else if (typeof window.tmdsStart !== 'function') {
+      showHome('The app could not start', 'The app files did not load.', 'window.tmdsStart is missing');
+    } else {
+      el('loading').textContent = 'Loading…';
+      document.body.classList.add('app-running');
+      el('tmds_canvas').hidden = false;
+      try {
+        await window.tmdsStart('tmds_canvas');
+        el('loading').hidden = true;
+      } catch (e) {
+        if (!panicked) showHome('The app could not start',
+                 'WebGPU looked available, but starting the app failed.',
+                 String((e && (e.stack || e.message)) || e));
+      }
+    }
+  </script>
+</body>
+</html>

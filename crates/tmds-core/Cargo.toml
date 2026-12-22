@@ -1,0 +1,25 @@
+[package]
+name = "tmds-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "TrackMania DS file formats: bytes to typed data. No I/O."
+
+[dependencies]
+# Typed error enums without boilerplate.
+thiserror = "2.0"
+# SHA-1 for ROM identification; no dependencies, works on wasm32.
+sha1_smol = "1.0"
+# Raw deflate (zip method 8) with a caller-sized output buffer; pure Rust.
+miniz_oxide = "0.9"
+# CRC-32 (zip polynomial) to check every decompressed file.
+crc32fast = "1.5"
+
+[dev-dependencies]
+# Independent zip reader for the corpus tests (zlib-rs backend, not miniz_oxide, so it shares no inflate code
+# with the decoder under test). Builds `vfs.zip` readers only in tests.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[lints]
+workspace = true

@@ -34,7 +34,7 @@ safety rules.
 |---|---|
 | `tmds-core` | File formats: bytes to typed data. No I/O; runs natively and in WebAssembly |
 | `tmds-scene` | Scene assembly: piece placement, catalog, ghost playback |
-| `tmds-render` | DS models to meshes and textures; `wgpu` renderer (WebGPU, WebGL2 fallback) |
+| `tmds-render` | DS models to meshes and textures; `wgpu` renderer (WebGPU in the browser) |
 | `tmds-app` | `egui` app for desktop and web |
 | `tmds-cli` | Inspect, extract, verify |
 | `tmds-oracle` | Test-only: checks against the game's own code (needs a local decompilation checkout) |

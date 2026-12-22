@@ -1,0 +1,42 @@
+# Formatting, lints, unit tests and the WebAssembly build of tmds-core. CI has no ROM and no decompilation, so
+# corpus and oracle tests stay ignored/skipped here and are run locally (docs/development.md).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Installs the toolchain, components and wasm32 target pinned in rust-toolchain.toml.
+      - name: Install toolchain
+        run: rustup toolchain install && rustup show
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # The app's web-only code (`cfg(target_arch = "wasm32")`) is not seen by the native Clippy run above.
+      - name: Clippy (app, WebAssembly)
+        run: cargo clippy -p tmds-app --target wasm32-unknown-unknown --locked -- -D warnings
+
+      - name: Tests (non-ignored)
+        run: cargo test --workspace --locked
+
+      - name: WebAssembly build of tmds-core
+        run: cargo build -p tmds-core --target wasm32-unknown-unknown --locked

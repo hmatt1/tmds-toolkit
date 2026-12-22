@@ -1,0 +1,30 @@
+//! Test-only reference checks against the game's own code.
+//!
+//! Two kinds of reference (see `docs/oracle.md`):
+//!
+//! - **Host-compiled game code.** `build.rs` compiles selected files of a local decompilation checkout
+//!   (`TMDS_DECOMP_DIR`) for the host, against our own shim headers. [`GameIndex`] / [`game_find`] run the game's
+//!   `PackedFileIndex::find` (`src/io/packed_file_index.cpp`) and [`game_normalize_path`] its `normalizePath`
+//!   (`src/io/file_system.cpp`). Without the checkout nothing is compiled and every
+//!   call returns [`OracleError::NotBuilt`]; [`game_code_built`] tells which case applies.
+//! - **ROM code in an emulator** (cargo feature `unicorn`, off by default, GPL-2.0 dependency, test-only): the
+//!   ROM's own ARM code for small leaf functions, see the `rom_arm` module.
+//!
+//! All `unsafe` lives in the private `ffi` module (and `rom_arm` has none: the emulator crate's API is safe).
+
+mod error;
+mod ffi;
+mod vfs_index;
+
+#[cfg(feature = "unicorn")]
+pub mod rom_arm;
+
+pub use error::OracleError;
+pub use vfs_index::{
+    FIND_PATH_MAX, GameIndex, VfsCounts, game_find, game_normalize_path, validate_vfs_index,
+};
+
+/// Whether `build.rs` compiled the game sources (that is, `TMDS_DECOMP_DIR` was set at build time).
+pub const fn game_code_built() -> bool {
+    cfg!(tmds_oracle_game)
+}

@@ -1,0 +1,53 @@
+[package]
+name = "tmds-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Viewer app for TrackMania DS data (desktop and web)."
+
+[lints]
+workspace = true
+
+[dependencies]
+tmds-core = { path = "../tmds-core" }
+# App framework, wgpu renderer (no glow). eframe's default `wgpu` feature would also turn on
+# wgpu's WebGL backend (via egui-wgpu/default), so it is replaced by `wgpu_no_default_features`
+# and the backends are chosen below. The rest is eframe's default set minus system fonts and the
+# web screen reader.
+eframe = { version = "0.38.1", default-features = false, features = [
+    "wgpu_no_default_features",
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "wayland",
+    "x11",
+] }
+# Vertex/uniform byte casting for the 3D viewport (already in the tree via egui-wgpu).
+bytemuck = { version = "1.25", features = ["derive"] }
+# File identification hash shown in the info panel. Zero dependencies.
+sha1_smol = "1.0"
+# Native file dialog and the browser's file picker (rfd::AsyncFileDialog).
+rfd = "0.18.0"
+log = "0.4"
+# `Instant` that works in browsers (std's panics on wasm32). Already in the tree via eframe.
+web-time = "1.1"
+
+# wgpu, same major as eframe 0.38's egui-wgpu. Native: the platform backends wgpu enables by
+# default. Web: WebGPU only, no WebGL2 fallback (see docs/app.md).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "parking_lot", "dx12", "metal", "vulkan", "gles"] }
+
+# Not used directly: restores two winit features that eframe's default set (dropped above) turns
+# on. `wayland-dlopen` loads libwayland at run time, so Linux builds (CI) need no Wayland dev
+# packages; `wayland-csd-adwaita` draws window decorations on GNOME/Wayland.
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30.13", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "webgpu"] }
+# Runs the browser file reads (`spawn_local`). Already in the tree via eframe.
+wasm-bindgen-futures = "0.4.50"
+# `start_app` export and the call into the page's fallback screen. Already in the tree via eframe.
+wasm-bindgen = "0.2.100"

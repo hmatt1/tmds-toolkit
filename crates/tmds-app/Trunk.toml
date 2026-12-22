@@ -1,0 +1,25 @@
+# Web build of tmds-app. Run from this directory: `trunk serve` / `trunk build --release`.
+# See docs/app.md.
+
+[build]
+target = "index.html"
+dist = "dist"
+
+# Replace trunk's auto-start loader: the page must check for WebGPU *before* downloading and
+# starting the wasm (see the script at the end of index.html). This only defines a start
+# function; `{base}`, `{js}` and `{wasm}` are filled in by trunk (hashed file names).
+pattern_script = """
+<script type="module">
+window.tmdsStart = async (canvasId) => {
+  const app = await import('{base}{js}');
+  await app.default({ module_or_path: '{base}{wasm}' });
+  await app.start_app(canvasId);
+};
+</script>
+"""
+# No <link rel=preload> of the wasm: browsers without WebGPU should not download it.
+pattern_preload = ""
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080

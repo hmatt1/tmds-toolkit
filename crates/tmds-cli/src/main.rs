@@ -1,0 +1,414 @@
+//! `tmds`: inspect and extract TrackMania DS (USA) data from your own ROM.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use tmds_core::rom::{Rom, SUPPORTED_SHA1_HEX};
+use tmds_core::vfs::{NodeKind, Vfs};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Parser)]
+#[command(
+    name = "tmds",
+    version,
+    about = "Inspect and extract TrackMania DS (USA) data from your own ROM"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// The ROM image: header and NitroFS.
+    Rom {
+        #[command(subcommand)]
+        command: RomCommand,
+    },
+    /// The game's file system inside the ROM (vfs.zip with its vfs.bin/vfs.dat index).
+    Vfs {
+        #[command(subcommand)]
+        command: VfsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum RomCommand {
+    /// Identify the ROM and show its header, file tables and overlays.
+    Info { rom: PathBuf },
+    /// List the NitroFS files and overlay files.
+    Ls { rom: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum VfsCommand {
+    /// List a VFS directory (default: the root).
+    Ls { rom: PathBuf, dir: Option<String> },
+    /// Write a VFS file to stdout. Paths are matched as the game does (case-insensitive, `/` or `\`).
+    Cat { rom: PathBuf, path: String },
+    /// Extract every VFS file into OUTDIR, using the zip's own (mixed-case) names.
+    Extract {
+        rom: PathBuf,
+        outdir: PathBuf,
+        /// Write into OUTDIR even if it is not empty (existing files are overwritten).
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = match cli.command {
+        Command::Rom {
+            command: RomCommand::Info { rom },
+        } => rom_info(&rom),
+        Command::Rom {
+            command: RomCommand::Ls { rom },
+        } => rom_ls(&rom),
+        Command::Vfs {
+            command: VfsCommand::Ls { rom, dir },
+        } => vfs_ls(&rom, dir.as_deref().unwrap_or("")),
+        Command::Vfs {
+            command: VfsCommand::Cat { rom, path },
+        } => vfs_cat(&rom, &path),
+        Command::Vfs {
+            command: VfsCommand::Extract { rom, outdir, force },
+        } => vfs_extract(&rom, &outdir, force),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn read_rom(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()).into())
+}
+
+fn rom_info(path: &Path) -> Result<()> {
+    let data = read_rom(path)?;
+    let rom = Rom::open(&data)?;
+    let h = rom.header();
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "File:          {} ({} bytes)",
+        path.display(),
+        data.len()
+    )?;
+    writeln!(
+        out,
+        "SHA-1:         {SUPPORTED_SHA1_HEX} (supported: TrackMania DS, USA)"
+    )?;
+    writeln!(out, "Title:         {}", h.title_str())?;
+    writeln!(
+        out,
+        "Game code:     {}  maker {}  unit {}  version {}  autostart {:#04x}",
+        h.game_code_str(),
+        h.maker_code_str(),
+        h.unit_code,
+        h.rom_version,
+        h.autostart
+    )?;
+    if let Some(cap) = h.capacity_bytes() {
+        writeln!(
+            out,
+            "Capacity:      {} MiB (code {})",
+            cap >> 20,
+            h.device_capacity
+        )?;
+    }
+    for (name, b) in [("ARM9", h.arm9), ("ARM7", h.arm7)] {
+        writeln!(
+            out,
+            "{name}:          ROM {:#010x} size {:#010x}  RAM {:#010x}  entry {:#010x}",
+            b.rom_offset, b.size, b.ram_address, b.entry_address
+        )?;
+    }
+    writeln!(
+        out,
+        "FNT:           {:#010x} size {:#x}",
+        h.fnt.offset, h.fnt.size
+    )?;
+    writeln!(
+        out,
+        "FAT:           {:#010x} size {:#x} ({} entries)",
+        h.fat.offset,
+        h.fat.size,
+        rom.fs().fat.len()
+    )?;
+    writeln!(out, "Banner:        {:#010x}", h.banner_offset)?;
+    writeln!(out, "Used ROM size: {:#x}", h.total_used_rom_size)?;
+    writeln!(
+        out,
+        "Header CRC-16: {:#06x} ({})   logo CRC-16: {:#06x} ({})",
+        h.header_crc,
+        ok(h.header_crc == h.computed_header_crc),
+        h.logo_crc,
+        ok(h.logo_crc == h.computed_logo_crc)
+    )?;
+    writeln!(
+        out,
+        "NitroFS:       {} files in {} directories",
+        rom.files().len(),
+        rom.fs().dirs.len()
+    )?;
+    for (name, list) in [("ARM9", rom.arm9_overlays()), ("ARM7", rom.arm7_overlays())] {
+        writeln!(out, "{name} overlays: {}", list.len())?;
+        for o in list {
+            writeln!(
+                out,
+                "  {:>3}  RAM {:#010x}  size {:>7}  bss {:>5}  sinit {:#010x}..{:#010x}  file {}  flags {:#010x}",
+                o.id,
+                o.ram_address,
+                o.ram_size,
+                o.bss_size,
+                o.sinit_start,
+                o.sinit_end,
+                o.file_id,
+                o.flags
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn ok(b: bool) -> &'static str {
+    if b { "ok" } else { "MISMATCH" }
+}
+
+fn rom_ls(path: &Path) -> Result<()> {
+    let data = read_rom(path)?;
+    let rom = Rom::open(&data)?;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{:>4}  {:>10}  {:>10}  path", "id", "offset", "size")?;
+    let fat = &rom.fs().fat;
+    for f in rom.files() {
+        if let Some(e) = fat.get(usize::from(f.id)) {
+            writeln!(
+                out,
+                "{:>4}  {:#010x}  {:>10}  {}",
+                f.id,
+                e.start,
+                e.len(),
+                f.path
+            )?;
+        }
+    }
+    for o in rom.arm9_overlays() {
+        if let Some(e) = usize::try_from(o.file_id).ok().and_then(|i| fat.get(i)) {
+            writeln!(
+                out,
+                "{:>4}  {:#010x}  {:>10}  (ARM9 overlay {})",
+                o.file_id,
+                e.start,
+                e.len(),
+                o.id
+            )?;
+        }
+    }
+    for o in rom.arm7_overlays() {
+        if let Some(e) = usize::try_from(o.file_id).ok().and_then(|i| fat.get(i)) {
+            writeln!(
+                out,
+                "{:>4}  {:#010x}  {:>10}  (ARM7 overlay {})",
+                o.file_id,
+                e.start,
+                e.len(),
+                o.id
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn vfs_ls(path: &Path, dir: &str) -> Result<()> {
+    let data = read_rom(path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let mut out = std::io::stdout().lock();
+    for e in vfs.list(dir)? {
+        match e.kind {
+            NodeKind::Dir => writeln!(out, "{:>10}  {:>10}  {:<7}  {}/", "-", "-", "dir", e.name)?,
+            NodeKind::File { .. } => match vfs.file_info(e.node) {
+                Ok(info) => writeln!(
+                    out,
+                    "{:>10}  {:>10}  {:<7}  {}",
+                    info.uncompressed_size(),
+                    info.compressed_size(),
+                    info.method().name(),
+                    e.name
+                )?,
+                Err(err) => writeln!(
+                    out,
+                    "{:>10}  {:>10}  {:<7}  {}  ({err})",
+                    "?", "?", "?", e.name
+                )?,
+            },
+        }
+    }
+    Ok(())
+}
+
+fn vfs_cat(path: &Path, file: &str) -> Result<()> {
+    let data = read_rom(path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let bytes = vfs.read_path(file)?;
+    let mut out = std::io::stdout().lock();
+    match out.write_all(&bytes).and_then(|()| out.flush()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => Ok(other?),
+    }
+}
+
+/// A path component that is safe to create on any OS.
+fn safe_component(c: &str) -> bool {
+    !c.is_empty()
+        && c != "."
+        && c != ".."
+        && !c.ends_with('.')
+        && !c.ends_with(' ')
+        && !windows_reserved(c)
+        && c.chars().all(|ch| {
+            !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+}
+
+/// Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`), in any case, alone or with
+/// an extension (`nul.txt` and `con.tar.gz` open the device too), and with trailing spaces before the extension
+/// (`CON .txt` opens the device as well: Windows strips them).
+fn windows_reserved(c: &str) -> bool {
+    let stem = c
+        .split('.')
+        .next()
+        .unwrap_or(c)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    match stem.as_bytes() {
+        b"CON" | b"PRN" | b"AUX" | b"NUL" => true,
+        [b'C', b'O', b'M', d] | [b'L', b'P', b'T', d] => (b'1'..=b'9').contains(d),
+        _ => false,
+    }
+}
+
+fn vfs_extract(path: &Path, outdir: &Path, force: bool) -> Result<()> {
+    if outdir.exists() {
+        if !outdir.is_dir() {
+            return Err(format!("{} exists and is not a directory", outdir.display()).into());
+        }
+        let non_empty = std::fs::read_dir(outdir)?.next().is_some();
+        if non_empty && !force {
+            return Err(format!(
+                "{} is not empty (use --force to write into it)",
+                outdir.display()
+            )
+            .into());
+        }
+    }
+    let data = read_rom(path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let (mut files, mut bytes, mut failures) = (0usize, 0u64, 0usize);
+    for node in vfs.files().collect::<Vec<_>>() {
+        let result = (|| -> Result<u64> {
+            let info = vfs.file_info(node)?;
+            // The zip's mixed-case name when it agrees with the index path, else the index path.
+            let zip_name = info.zip_name();
+            let rel = if zip_name.to_ascii_lowercase() == info.path {
+                zip_name.into_owned()
+            } else {
+                info.path.clone()
+            };
+            let parts: Vec<&str> = rel.split('/').collect();
+            if !parts.iter().all(|c| safe_component(c)) {
+                return Err(format!("{rel:?}: unsafe path, skipped").into());
+            }
+            let target = parts.iter().fold(outdir.to_path_buf(), |p, c| p.join(c));
+            let contents = vfs.read(node)?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&target, &contents)
+                .map_err(|e| format!("writing {}: {e}", target.display()))?;
+            Ok(contents.len() as u64)
+        })();
+        match result {
+            Ok(n) => {
+                files += 1;
+                bytes += n;
+            }
+            Err(e) => {
+                failures += 1;
+                eprintln!("error: {e}");
+            }
+        }
+    }
+    println!(
+        "extracted {files} files ({bytes} bytes) to {}",
+        outdir.display()
+    );
+    if failures > 0 {
+        return Err(format!("{failures} files failed").into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn unsafe_components_are_rejected() {
+        for bad in ["", ".", "..", "a:b", "a\\b", "a/b", "x.", "nul\0"] {
+            assert!(!safe_component(bad), "{bad:?}");
+        }
+        assert!(safe_component("ArchCheckpoint.nsbmd"));
+    }
+
+    #[test]
+    fn windows_device_names_are_rejected() {
+        for bad in [
+            "CON",
+            "con",
+            "Prn",
+            "aux",
+            "NUL",
+            "nul.txt",
+            "Con.tar.gz",
+            "COM1",
+            "com9",
+            "lpt1",
+            "LPT9.bin",
+            "CON .txt",
+            "nul  .bin",
+        ] {
+            assert!(!safe_component(bad), "{bad:?}");
+        }
+        for good in [
+            "COM0",
+            "COM10",
+            "LPT0",
+            "console",
+            "nul_",
+            "auxiliary.bin",
+            "connect",
+            "COM",
+            "a.con",
+        ] {
+            assert!(safe_component(good), "{good:?}");
+        }
+    }
+}

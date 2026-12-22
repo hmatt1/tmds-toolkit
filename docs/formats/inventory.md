@@ -69,7 +69,8 @@ bytes); **medium** = inferred.
   `Track` table of rows, where `[1]` is the type:
   - `TrackPiece`: id, rotation, then gx, gy, gz (fx32; `>>12` for the integer);
   - `Environment`, `TimeOfDay`, `LapCount`;
-  - `AuthorTime` (raw), `AuthorName` (string; the loader keeps **9** chars, `snprintf(rec->authorName, 10, ...)`,
+  - `AuthorTime` (raw), `AuthorName` (string; the loader copies it into a 10-byte buffer with a terminating NUL, so
+    it keeps **9** chars,
     `ov002_track_loader.cpp:154`).
 
   Medal times are not stored. `TrackInfo::setAuthorTime` (`src/race/track_info.cpp:97-108`) works them out
@@ -177,13 +178,11 @@ version: the layout is fixed and read in order (`src/io/save_tables_load.cpp:32-
   - The u16 `0x3A44` is inserted at every card offset that is a multiple of 0x100, and it is not payload.
     Confirmed: `44 3a` at 0x000..0xC00 in the sample.
   - Every table and every track ends with a 32-bit check value, written LSB-first. **It is not a standard CRC
-    (not CRC-32/MPEG-2)**, so a CRC crate can't be used. Per payload bit (`save_tables_load.cpp:154-158`,
-    `:262-266`):
-    ```
-    crc <<= 1;  crc |= bit;  if (crc & 0x80000000) crc ^= crcPolynomial;
-    ```
-    The old bit 31 is dropped, the new bit goes in at bit 0, and the test is on the new bit 31. Initial value
-    and polynomial come from `SaveReader`/`SaveWriter`'s setup; take them from the code, not from this doc.
+    (not CRC-32/MPEG-2)**, so a CRC crate can't be used. For each payload bit (`SaveReader::readBits` and
+    `SaveWriter::writeByteBits` in `save_tables_load.cpp`), the register is first shifted left by one (the old
+    bit 31 is dropped), the new bit goes in at bit 0, and only then is bit 31 tested: if it is set, the register
+    is XORed with the polynomial. Initial value and polynomial come from `SaveReader`/`SaveWriter`'s setup; take
+    them from the code, not from this doc.
   - A bad check value resets **every** table to defaults (`save_tables_load.cpp:199-237`).
 
 | offset | length | table |
@@ -234,10 +233,12 @@ if nMats: s16 triSurface[nTris]; per material: u16 len + name, u16 len + "float(
 ## 8. Strings (`.str`, `tokens.dat`)
 
 - `tokens.dat`: `3×{u16 count, u32 size}` per part (Common, FrontEnd, BackEnd), then `u16 bucketBytes[256]`,
-  the **byte size** of each bucket's records (`text_table.cpp:78`, `off += counts[i]`). Header = 0x212. Then
+  the **byte size** of each bucket's records (`TextTable::loadTokens`, `text_table.cpp:78`, which advances its
+  offset by each value). Header = 0x212. Then
   the records, grouped by bucket, each `u8 part` + NUL-terminated name.
-- Hash (`textNameHash`, `:180-186`): `h = 0x1505; h = (c & 0xDF) + h*33` per char; bucket = `h & 0xFF`. `& 0xDF`
-  is **not** upper-casing: digits and punctuation change too (`'0'` → `0x10`).
+- Hash (`textNameHash`, `:180-186`): djb2 (start 0x1505, multiply by 33 and add per char), but each char is
+  first ANDed with 0xDF; bucket = low 8 bits. The AND is **not** upper-casing: digits and punctuation change too
+  (`'0'` → `0x10`).
 - `.str`: `u16 len` + text (no NUL), repeated (checked: `08 00 "Continue"`). The order is the record order in
   `tokens.dat`'s name blob (bucket-grouped), keeping only records whose part byte matches
   (`textTableReadPart`, `:153-177`).

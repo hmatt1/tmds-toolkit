@@ -1,0 +1,85 @@
+//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [file]`. Web: `trunk serve`
+//! in this crate's directory. See `docs/app.md`.
+
+mod app;
+mod cube;
+mod data_source;
+mod hex_view;
+mod loader;
+mod rom_source;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> eframe::Result {
+    use eframe::egui;
+
+    // Optional file to open at start (handy for testing large files).
+    let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("TrackMania DS toolkit")
+            .with_inner_size([1280.0, 800.0])
+            .with_drag_and_drop(true),
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: app::wgpu_options(),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "tmds-app",
+        options,
+        Box::new(move |cc| {
+            let app = app::TmdsApp::new(cc).with_initial_file(&cc.egui_ctx, initial);
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+/// Web: nothing happens on module load. `index.html` first checks that the browser has WebGPU,
+/// and only then calls [`web::start_app`].
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use eframe::wasm_bindgen::{JsCast as _, JsValue};
+    use eframe::web_sys;
+    use wasm_bindgen::prelude::wasm_bindgen;
+
+    #[wasm_bindgen]
+    extern "C" {
+        /// Defined in `index.html`: hides the canvas and shows the HTML home screen with the
+        /// error in a details element.
+        #[wasm_bindgen(js_name = tmdsShowFailure)]
+        fn show_failure(message: &str);
+    }
+
+    /// Start the app on `<canvas id=canvas_id>`. Rejects if eframe/wgpu cannot start; the page
+    /// then shows its HTML fallback screen.
+    #[wasm_bindgen]
+    pub async fn start_app(canvas_id: String) -> Result<(), JsValue> {
+        eframe::WebLogger::init(log::LevelFilter::Info).ok();
+
+        // Any later panic (eframe's own hook logs it, then calls this one) swaps the dead canvas
+        // for the HTML screen.
+        std::panic::set_hook(Box::new(|info| show_failure(&info.to_string())));
+
+        let canvas = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(&canvas_id))
+            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+            .ok_or_else(|| JsValue::from_str(&format!("no <canvas id=\"{canvas_id}\">")))?;
+
+        let web_options = eframe::WebOptions {
+            renderer: eframe::Renderer::Wgpu,
+            wgpu_options: crate::app::wgpu_options(),
+            ..Default::default()
+        };
+        eframe::WebRunner::new()
+            .start(
+                canvas,
+                web_options,
+                Box::new(|cc| Ok(Box::new(crate::app::TmdsApp::new(cc)))),
+            )
+            .await
+    }
+}

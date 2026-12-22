@@ -9,8 +9,8 @@ against that code before any decoder is written (see [docs/verification.md](docs
 - Open a ROM (file picker or drag-and-drop), check its SHA-1, read the NDS header and file system.
 - Game file system: `vfs.dat`, the `vfs.bin` index, and the files inside `vfs.zip`.
 - App: browse every file, with file info and a hex view.
-- Experiments: `wgpu` in the browser with the WebGL2 fallback; building one game function from the decompilation
-  as a test reference.
+- Web: WebGPU only. Browsers without it get a friendly "not supported" page instead of the app.
+- Experiment: building one game function from the decompilation as a test reference.
 
 ## M1: Data viewer (Lua)
 - Reader for the game's compiled Lua 5.0 scripts, which use fixed-point numbers and a patched table layout.

@@ -1,0 +1,19 @@
+[package]
+name = "tmds-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command-line inspect/extract/verify for TrackMania DS data."
+
+[[bin]]
+name = "tmds"
+path = "src/main.rs"
+
+[dependencies]
+tmds-core = { path = "../tmds-core" }
+# Argument parsing with subcommands and generated help.
+clap = { version = "4.6", features = ["derive"] }
+
+[lints]
+workspace = true

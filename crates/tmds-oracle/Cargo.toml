@@ -1,0 +1,32 @@
+[package]
+name = "tmds-oracle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Test-only reference checks against the game's own code (needs a local decompilation checkout)."
+publish = false
+build = "build.rs"
+
+[features]
+# Runs the ROM's own ARM code under Unicorn (GPL-2.0). Test-only, never distributed; off by default. Building it
+# needs cmake, a C compiler and libclang (see docs/oracle.md).
+unicorn = ["dep:unicorn-engine"]
+
+[dependencies]
+unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_arm"], optional = true }
+
+[build-dependencies]
+cc = "1.15"
+
+[dev-dependencies]
+sha1_smol = "1.0"
+# The code under test in the core-vs-game comparisons.
+tmds-core = { path = "../tmds-core" }
+
+# Not the workspace lints: FFI into host-built game code needs unsafe, allowed locally in the FFI module only.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
