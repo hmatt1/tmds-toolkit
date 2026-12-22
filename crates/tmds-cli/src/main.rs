@@ -15,6 +15,8 @@ mod pieces_cmd;
 mod tracks_cmd;
 // C-core (M5).
 mod cars_cmd;
+// G-core (M6).
+mod ghosts_cmd;
 
 use clap::{Parser, Subcommand};
 use tmds_core::lua;
@@ -81,8 +83,40 @@ enum Command {
         #[command(subcommand)]
         command: CarsCommand,
     },
+    /// Medal ghosts: the recorded bronze, silver and gold drives of the 90 races.
+    Ghosts {
+        #[command(subcommand)]
+        command: GhostsCommand,
+    },
 }
 
+#[derive(Subcommand)]
+enum GhostsCommand {
+    /// List the 270 medal ghosts: time, laps, checkpoints, records (one per frame), top speed, and what is wrong with
+    /// the few odd ones.
+    List {
+        rom: PathBuf,
+        /// Print JSON instead of a table. Units are in the keys: `_raw` is fx32 raw (an integer, value x 4096; times in
+        /// seconds), `_s`, `_u` and `_kmh` plain numbers, `_ticks` steps of the race clock (0x44 raw seconds).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one ghost: header, where the recording ends and why, path, and its splits against the other two medals.
+    /// TRACK is e.g. `sta/practice/0`, MEDAL is bronze, silver or gold.
+    Show {
+        rom: PathBuf,
+        track: String,
+        medal: String,
+        /// Print JSON instead of text, with the units of `ghosts list --json`.
+        #[arg(long)]
+        json: bool,
+        /// Print the driven path as CSV instead, one line per record: race time (s), position and distance (u, 1 u =
+        /// 1 m), the speedometer's km/h, the car's axes, steering (-1..1, positive = left) and lean (radians).
+        /// A warning on stderr says when the recording stops before the finish.
+        #[arg(long, conflicts_with = "json")]
+        path: bool,
+    },
+}
 #[derive(Subcommand)]
 enum CarsCommand {
     /// List the three cars and their 16 skins: folder, the number the game shows, price, lock bit and the game's
@@ -358,6 +392,19 @@ fn main() -> ExitCode {
                     lang,
                 },
         } => cars(&rom, Some((&env, skin)), json, &lang),
+        Command::Ghosts {
+            command: GhostsCommand::List { rom, json },
+        } => ghosts_list(&rom, json),
+        Command::Ghosts {
+            command:
+                GhostsCommand::Show {
+                    rom,
+                    track,
+                    medal,
+                    json,
+                    path,
+                },
+        } => ghosts_show(&rom, &track, &medal, json, path),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -455,6 +502,41 @@ fn cars(rom_path: &Path, show: Option<(&str, Option<u8>)>, json: bool, lang: &st
         (Some((car, skin)), true) => cars_cmd::show_json(&lib, car, skin, &text)?,
     };
     write_stdout(out.as_bytes())
+}
+
+fn ghosts_list(rom_path: &Path, json: bool) -> Result<()> {
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let lib = tmds_core::tracks::TrackLibrary::from_rom(&rom, &vfs)?;
+    let all = ghosts_cmd::load_all(&lib, &vfs)?;
+    let text = if json {
+        ghosts_cmd::list_json(&all)
+    } else {
+        ghosts_cmd::list_text(&all)
+    };
+    write_stdout(text.as_bytes())
+}
+
+fn ghosts_show(rom_path: &Path, track: &str, medal: &str, json: bool, path: bool) -> Result<()> {
+    let source = ghosts_cmd::race(track)?;
+    let medal = ghosts_cmd::medal(medal)?;
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let lib = tmds_core::tracks::TrackLibrary::from_rom(&rom, &vfs)?;
+    let medals = ghosts_cmd::load(&lib, &vfs, &source)?;
+    let text = if path {
+        if let Some(w) = ghosts_cmd::path_warning(&medals[medal.index()]) {
+            eprintln!("warning: {w}");
+        }
+        ghosts_cmd::path_csv(&medals[medal.index()].ghost)
+    } else if json {
+        ghosts_cmd::show_json(&medals, medal)?
+    } else {
+        ghosts_cmd::show_text(&medals, medal)?
+    };
+    write_stdout(text.as_bytes())
 }
 
 fn write_stdout(bytes: &[u8]) -> Result<()> {

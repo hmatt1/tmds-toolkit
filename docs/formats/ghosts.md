@@ -1,7 +1,8 @@
 # Ghosts: medal recordings, playback, splits
 
 Status: spec for M6, written 2026-12-22 from the decompilation and checked on the supported ROM; spec-gate
-fixes applied (validity check, short files, playback details). Not implemented yet.
+fixes applied (validity check, short files, playback details). Implemented in `tmds-core::ghosts` (`tmds ghosts list`,
+`tmds ghosts show`); not yet compared with the game's own code.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the
 anchor; line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -208,9 +209,13 @@ The writer's rules (`writeFrame`, `car_recording.cpp:155-284`), with d the diffe
 | 0x40, 0x04, 0x80 | the stored value changes | an unchanged value; lean −128 (the clamp is ±127, `:177-182`) |
 
 `VEC_Mag` rounds: it is (⌊√(4 · sum)⌋ + 1) >> 1, so "> 15" means a **sum of squares of 241 or more**. Use integers.
+239 and 240 are not sums of three squares, so the largest sum that is left out is 238 (234 for x and z alone).
 
 **Row test:** the packed up and forward rows keep a length within 4096 ± 64 raw. This limit is **empirical**, not a rule of the writer:
 valid ROM records stay within 4082..4104. It matters: without it the check passes four leftover records of `sta/practice/0` gold.
+They must also stay perpendicular: |up · forward| at most 256 raw (3.6°), empirical as well. **(ROM)** At most 27 raw; packing
+alone can add about 30 (two rows, each up to 15 raw off). Without this limit a crafted file can turn one row onto the other in valid
+steps, and the shown matrix collapses.
 
 **What the check does not do.** It verifies a stream; it does not find its end alone.
 
@@ -222,8 +227,10 @@ valid ROM records stay within 4082..4104. It matters: without it the check passe
 **(ROM)** 815 020 records pass. The check fails before `dataSize` only in the three files of §3.3 and §3.4, at the offsets given
 there. The smallest sum of squares in the ROM is 241.
 
-Result to report: `complete` (valid to `dataSize`), `declared size too large` (first failure after the finish record), or `damaged from
-record n` (before it).
+Result to report: `valid to dataSize`, `declared size too large` (first failure after the finish record), or `damaged from record n`
+(before it). Valid is not yet complete: `writeFrame` stops without notice when the buffer is full (§2.3), so a recording can end before
+its finish. Decide that by the path (§7.2), not by the clock: `ral/medium/2` and `des/extreme/4` bronze end 1 and 16 records before
+their finish time and cross the line all the same (§7.3).
 
 ## 4. From a record to a pose
 
@@ -276,7 +283,13 @@ recorded lean becomes the car's `bodyRoll`, applied as in [cars.md](cars.md) §2
 If the recorded player returns to a checkpoint, recording and clock go on, and the car's jump becomes one 0x20 record (or 0x10 when
 under 8 u on every axis). **(ROM)** No medal ghost has one: 0x20 occurs only in record 0, and the longest step is 2.34 u. A
 viewer that interpolates must also handle other recordings: a jump under 8 u looks like any 0x08 or 0x10 record, so the flag is not
-enough. Do not interpolate across a 0x20 record **or a step longer than 4 u** (860 km/h; an empirical limit).
+enough. Do not interpolate across a 0x20 record **or a step longer than 4 u** (860 km/h; an empirical limit), **or when the up or the
+forward row changes by more than 2048 raw** (29°): a return over less than 4 u can turn the car over in one valid record, and halfway
+the row would be 0. **(ROM)** The largest change is 1057 raw. With the limits of §3.5 no matrix in between comes near to collapsing.
+
+On such a return the game stops the car and records anew on which side of every trigger it stands, without testing them
+(`RaceState::restart`, `race_state.cpp:239-300`; `Player::reset` and `placeAtStart` → `triggerListResetPoint`,
+`ov002_player.cpp:120-154`). A path check must do the same, or a jump passes checkpoints.
 
 ### 5.3 Laps
 
@@ -292,7 +305,7 @@ keep an array of poses; no index is needed. **(ROM)** The largest ghost has 10 3
 1. Read the header; decode records with the check of §3.5.
 2. Pose array: M, lean, and the raw steering and compressions.
 3. Clock T in ticks (it may be fractional). Shown record: `min(floor(T), last)`. Advance T by 59.83 × speed per second. Race time =
-   T × 0x44 raw, stopped at `finishTime`.
+   T × 0x44 raw, stopped at `finishTime` or at the last record, whichever comes first.
 4. Several ghosts share one T.
 5. Before T = 0, show the car at record 0. After the last record, leave it there.
 6. Car: level 2 (`lod3`) with lean and shadow, or the detailed mode ([cars.md](cars.md) §6).
@@ -344,8 +357,8 @@ origin reaches it.
 
 ## 7. Census (ROM)
 
-A scratch decoder read all 270 files to the end; a floating-point version of the trigger test ran every path against its track's
-trigger matrices. Records after the true ends of §3.3 and §3.4 are left out.
+Two independent decoders read all 270 files to the end. `tmds-core` ran every path against its track's trigger matrices with the
+game's fixed-point arithmetic. Records after the true ends of §3.3 and §3.4 are left out.
 
 ### 7.1 Counts and ranges
 
@@ -369,7 +382,7 @@ trigger matrices. Records after the true ends of §3.3 and §3.4 are left out.
 | Lean byte: Stadium / Desert / Rally | −39..38 / −127..127 / −52..51 |
 | Compression byte | 20 (Stadium, Desert) or 102 (Rally) to 255 |
 | Position | x, z −48 to 656 u; y −0.8 to 118.2 u |
-| Highest speed, §8 formula | 503 / 418 / 419 km/h (Stadium / Desert / Rally) |
+| Highest speed, §8 formula (cut off, not rounded: `Speedometer::update`, `src/hud/speedometer.cpp:95-98`) | 503 / 417 / 418 km/h (Stadium / Desert / Rally) |
 
 No flag bit is unused, and no file lacks one of the detail fields.
 
@@ -377,9 +390,10 @@ No flag bit is unused, and no file lacks one of the detail fields.
 
 - **All 269 undamaged ghosts pass every checkpoint on every lap and end the race at a finish line,** by the game's own lap rules
   ([tracks.md](tracks.md) §5.6).
-- In 250 of them the finish is crossed at **exactly** record `finishTime / 0x44`, and 1602 of their 1607 checkpoint times agree to the
-  record as well. This confirms §2.5, the look-ahead distances and the trigger geometry together. Two of the other five are one
-  record off, and three are explained in §7.3.
+- In 250 of them the finish is crossed at **exactly** record `finishTime / 0x44`, and 1604 of their 1607 checkpoint times agree to the
+  record as well. This confirms §2.5, the look-ahead distances and the trigger geometry together. The other three are explained
+  in §7.3. The rounding of `triggerListUpdate` (`ov002_trigger_list.cpp:392-448`) and `TriggerPlane::crossedInside`
+  (`trigger_plane.cpp:39-67`) matters: twice the tested point is within 1 raw of the plane, and floating point is a record off.
 - In 11 files everything is exactly one record later. **This is what the retail code gives** (it records before the physics step, §2.5).
   The other files come from a version that recorded one step later (inferred). One record is 0.017 s, so a viewer can ignore it.
 - The other 8 undamaged files are those of "clock ahead of the records" in §7.3.
@@ -439,9 +453,9 @@ from 0..12, [cars.md](cars.md) §6), the overlap rule, and start lamps if the co
   results of §3; the census of §7.1.
 - **L2** against the game's code: `readFrame` on every file up to its true end (packed matrix, pose, steering, lean, compressions);
   `loadFile`, `getCheckpointTime`; `writeFrame` for the encoder, with generated poses on both sides of every limit in §3.5: sums of
-  squares 240 and 241, axis differences 0x7FFE and 0x7FFF, dy 0 and 1, lean at ±127 and beyond. Keep compressions at 0 or above, or test
+  squares 238 and 241 (nothing lies between), axis differences 0x7FFE and 0x7FFF, dy 0 and 1, lean at ±127 and beyond. Keep compressions at 0 or above, or test
   the spill of negative ones (§2.3) on purpose.
-- **Validity check:** hand-made records with sums 240 (rejected) and 241 (accepted), an 0x20 record with a small step, 0x10 with dy = 0,
+- **Validity check:** hand-made records with sums 238 (rejected) and 241 (accepted), an 0x20 record with a small step, 0x10 with dy = 0,
   ±0x7FFF and −0x8000, lean −128, an unchanged steering byte; and a stream with **zero padding** inside a too large `dataSize`, which
   must be accepted as empty records and is a known limit.
 - **Paths:** the counts of §7.2, with the tool's own trigger matrices.
@@ -457,7 +471,7 @@ from 0..12, [cars.md](cars.md) §6), the overlap rule, and start lamps if the co
 3. **Nine ghosts whose clock runs ahead.** *Default: play as the game does, one record per tick, and show a note with the difference. An
    option may stretch the time between checkpoints to match the table, labelled as such.*
 4. **Interpolation.** *Default: off at speed 1 (faithful); on below speed 1, linear for the position and normalised for the rows,
-   never across a 0x20 record or a step longer than 4 u (§5.2).*
+   never across a jump (§5.2).*
 5. **After the finish.** *Default: play the coasting part with the race time stopped, then hold the last pose; the timeline marks the
    finish.*
 6. **`sta/extreme/0` checkpoint 2.** The table's time is what the HUD uses. *Default: show the table's time; do not move the marker.*

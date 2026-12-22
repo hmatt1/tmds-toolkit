@@ -10,6 +10,7 @@
 //! - [`pieces`]: track pieces: catalog, footprint shapes, roles, model/collision names, shop, triggers.
 //! - [`tracks`]: built-in tracks: sources, `Track` tables, placement, scene, start, checkpoints, medals.
 //! - [`cars`]: cars and skins: models, vehicle parameters, assembly, rest pose, skin shop, viewer screens.
+//! - [`ghosts`]: recorded drives (`Ghosts/**/*.bin`): decoding with a validity check, poses, splits, speed, skins.
 //!
 //! ```no_run
 //! # fn demo(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
@@ -34,3 +35,5 @@ pub mod pieces;
 pub mod tracks;
 // C-core (M5): cars and skins.
 pub mod cars;
+// G-core (M6): ghosts.
+pub mod ghosts;

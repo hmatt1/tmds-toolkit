@@ -142,6 +142,8 @@ There is also a command-line tool, `tmds`, for looking things up and extracting 
 cargo run -p tmds-cli --release -- rom info      "path/to/rom.nds"        # what's in the ROM
 cargo run -p tmds-cli --release -- vfs ls        "path/to/rom.nds" Scripts/config
 cargo run -p tmds-cli --release -- tracks list   "path/to/rom.nds"        # every built-in track
+cargo run -p tmds-cli --release -- cars list     "path/to/rom.nds"        # the three cars and their figures
+cargo run -p tmds-cli --release -- ghosts list   "path/to/rom.nds"        # the 270 medal ghosts
 cargo run -p tmds-cli --release -- pieces list   "path/to/rom.nds"        # every block, by environment
 cargo run -p tmds-cli --release -- strings get   "path/to/rom.nds" us netracecomplete   # "Race Complete"
 cargo run -p tmds-cli --release -- vfs extract   "path/to/rom.nds" out/vfs  # copy every game file out
