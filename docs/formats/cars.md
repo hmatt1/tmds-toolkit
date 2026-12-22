@@ -1,7 +1,8 @@
 # Cars and skins: models, assembly, shop, physics parameters, ghost cars
 
 Status: spec for M5, written 2026-12-22 from the decompilation and checked on the supported ROM; spec-gate
-fixes applied (draw order, rest pose, shadow drawing, ghosts without detail, minors). Not implemented yet.
+fixes applied (draw order, rest pose, shadow drawing, ghosts without detail, minors). Implemented in `tmds_core::cars`
+(`tmds cars list`, `tmds cars show`); not yet compared with the game's own code.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the
 anchor; line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -98,7 +99,8 @@ The model's origin is the car's origin: no offset, scale 1.0 on every part (`Vis
 2. If `bodyRoll` ≠ 0, the 3×3 part becomes `mul(M, RotAxis(row 2 of M, bodyRoll))`; the position is unchanged
    (`playerCarUpdate`, `ov002_player_car.cpp:739-749`).
 
-So the body leans about the car's forward axis **at the car's origin**. This applies to all three cars and to every level
+So the body leans about the car's forward axis **at the car's origin**, and a positive `bodyRoll` raises the car's **left** side
+(`MTX_RotAxis33`, `fx_mtx33.c:275-313`: about +Z, row 0 = left turns towards row 1 = up). This applies to all three cars and to every level
 of detail. `bodyRoll` comes from the physics (§5.4) or from a recording that has it. **Hot-seat ghosts and network cars never
 lean:** the first are recorded without it (§6), and nothing sets it for the second (its only writers are `applySuspension`
 and `GhostPlayer::update`).
@@ -159,7 +161,10 @@ In the game a still car is a physics car that has come to rest on its springs (`
 - p = g / (2k) is the front plus rear compression on one side;
 - **c_f = p · z_r / L, c_r = p · z_f / L** (the spring torques about the origin must cancel);
 - the car's nose is up by asin((c_r − c_f) / L), less than 0.4°;
-- height of M's origin above the ground: −(c_f · z_r + c_r · z_f) / L − (P.y − radius);
+- height of M's origin above the ground: −(c_f · z_r + c_r · z_f) / L − (P.y − radius). This needs P.y − radius to be the same
+  for both axles, which **(ROM)** holds for all three cars; otherwise add each axle's own P.y − radius to its c in this formula and
+  in the one for the nose (each axle's tyre is c below the ground: `castWheelRay`, `car_physics.cpp:1256-1278`;
+  `setWheelContact`, `:1283-1302`);
 - `bodyRoll` = 0, `steering` = 0, `rotation` = 0; vc = c clamped as in §2.3.
 
 **Why the game does not quite get there: a dead zone.** While the throttle is 0 and |v|² < 0x19A raw (slower than 0.32 u/s,
@@ -188,7 +193,8 @@ of the physics. M6 needs neither: it reads the compressions from the recording.
 
 On a track, a car waits at the start matrix, 0.045 u below the start surface, and the game runs the 16 steps at once
 (`LocalPlayer::placeAtStart`, `src/overlay2/ov002_local_player.cpp:132-139`), so the player never sees it settle. Ghosts and
-network cars have no physics: until they move they stand exactly at the start matrix.
+network cars have no physics: until they move they stand exactly at the start matrix. A viewer that shows a car at rest on a start
+should use the start's rotation with the origin at the start surface plus the height above, not the start matrix.
 
 ### 2.5 Shadow
 
@@ -488,7 +494,7 @@ applied once per physics step, not per second. All functions are in `src/car/car
 
 | Key | Unit | Status | Meaning (function) |
 |---|---|---|---|
-| `Gears` | table | U | `[1]` reverse, `[2]`.. forward gears, each {speed in mph, seconds} (§5.6). At most 6 forward gears fit |
+| `Gears` | table | U | `[1]` reverse, `[2]`.. forward gears, each {speed in mph, seconds from the previous gear's speed to it **at full pull**} (§5.6). The last gear and reverse take longer: their pull fades from `RpmAutoUpshift` on. At most 6 forward gears fit |
 | `RpmMin`, `RpmMax`, `RpmAutoUpshift`, `RpmFullEngineBraking` | rpm | U | lowest rpm; rpm of zero pull; shift point; rpm of full engine braking (`Gearbox::update`, `gearboxGetTorque`, `src/overlay2/ov002_gearbox.cpp:114-239`) |
 | `GearUpShiftDelay` | s | U | no pull for this long after shifting up |
 | `TorqueEngineBraking` | internal | U | negative pull above `RpmMax` |
@@ -507,8 +513,8 @@ applied once per physics step, not per second. All functions are in `src/car/car
 | `AngularFrictionXZGround` | 1/s | U | the same for pitch and roll; used in the air too, despite the name |
 | `DriftForwardMultiplier`, `DriftEnergyDecay` | factor; /step | U | a slide stores "energy" that pushes the car forward again (`steerAndMove` `:503-514`) |
 | `PowerSlideIncrement`, `PowerSlideDecrement` | /step | U | braking while steering reduces grip step by step, by up to 97.5 % (`applyDriveForce` `:326-336`) |
-| `SpeedBoostTorque` | factor | U | engine pull is multiplied by this on a boost pad |
-| `SpeedTrapTorque` | /step | U | engine pull is multiplied by this every step on a speed trap |
+| `SpeedBoostTorque` | factor | U | on a boost pad, engine pull is multiplied by this **and the accelerator counts as fully pressed**, whatever the driver does (`updateSurface` `:1559-1568`; `updateSteeringAndThrottle` `:763-764`) |
+| `SpeedTrapTorque` | /step | U | from the first touch of a speed trap on, engine pull is multiplied by this every step, down to 0. **Leaving the trap does not end it** (`onSpeedTrap` stays set): only a boost pad (`updateSurface` `:1574-1576`), a checkpoint (`localPlayerPassCheckpoint`, `ov002_local_player.cpp:243-246` → `clearSpeedTrap`, `src/car/car_wheel.cpp:58-60`) or `CarPhysics::reset` does. Until then the accelerator is the value captured at the first touch, less 0x400 for each step with a body collision (`:1244-1247`); the brake still works above 0.1 u/s (`updateSteeringAndThrottle` `:765-774`) |
 | `AirBrakeFactor`, `AirDragFactor` | u/s per step | U | slowing in the air with the brake, and without the accelerator (`applyAirControl`) |
 | `AirTurnFactor`, `AirTurnDecay` | rad/s per step; /step | U | turning in the air, and how it fades |
 | `UseSpringSteering` | bool | U | selects spring steering; **(ROM)** false in all three |
@@ -543,7 +549,7 @@ give these figures otherwise. They do not hold on grass, gravel or sand, which s
 | **Speed of each gear** | v_n = `FX_Div(mph, 0x23CB)` u/s; × 3.6 for km/h | `loadParams` `:182-192` |
 | **Top speed** | v of the last gear | Its ratio is set so that rpm = `RpmMax` there, where the pull is zero (`gearboxSetGears`, `ov002_gearbox.cpp:82-93`). Approached, never quite reached. Downhill can exceed it |
 | **Acceleration in gear n** | (v_n − v_(n−1)) / t_n u/s², with v_0 = 0 | `setupGear` (`:64-78`) divided by the ratio in `update` reduces to this. Constant within a gear; in the last gear it falls to 0 between `RpmAutoUpshift` / `RpmMax` of top speed and top speed |
-| **Time to a speed** | add t_n for each full gear and `GearUpShiftDelay` per shift; the last part in proportion | A step simulation agrees within 0.03 s for 0-100 km/h |
+| **Time to a speed** | add t_n for each full gear and `GearUpShiftDelay` per shift; the last part in proportion. In the last gear above `RpmAutoUpshift` / `RpmMax` of top speed (v_a) the pull falls linearly to 0 at top speed v_t, so there add (v_t − v_a) / a · ln((v_t − v_a) / (v_t − v)); v_t itself is never reached: each step's gain is rounded to a whole raw unit (`FX_Mul(.., 0x44)`, `applyDriveForce` `:318-322`), so the car stops gaining just short of it (**(ROM)** within 0.01 u/s). Give no time where the gain is under 4 raw per step (**(ROM)** above 99.9 % of v_t) | `gearboxGetTorque` (`:218-239`). A step simulation agrees within 0.03 s for 0-100 km/h and within 0.25 s up to that limit |
 | **Braking** | `BrakeFriction` + `FallingRpmFriction` u/s² | both apply at full brake (`getForwardFriction` `:345-365`) |
 | **Coasting** | `FallingRpmFriction` u/s² | |
 | **Grip** | `SideFriction` u/s², times the surface's factor | at 2 u/s and above; below that, grip is practically unlimited |
@@ -596,6 +602,10 @@ matrix, b_i the recorded compression byte and s the recorded steering:
 - b_i is unsigned and was capped at 0xFF when written (`CarRecording::writeFrame`, `src/race/car_recording.cpp:186-193`), so a
   replay shows **at most 510 raw** (0.125 u) of compression, less than the live car's `WheelTravelVisualMax` in all three cars.
   **(ROM)** 268 of the 270 medal ghosts reach the cap;
+- so 0xFF means "510 raw or more", not a compression of 510; the other bytes are exact to 1 raw;
+- the bytes are the wheels' own only for compressions ≥ 0: the writer does not mask a negative one, and its sign bits spill into
+  the bytes of all higher wheels (`writeFrame`, `:186-193`; `ghosts.md` §2.3). The ROM's cars never have one, because the
+  *drawn* compression is recorded and `WheelTravelVisualMin` is positive in all three **(ROM)**;
 - **no Desert lean on the wheels** (step 3 of §2.3 is missing here, while the body still leans);
 - w is not recorded: it goes **down** 0x800 in every frame that moved the car, whatever the speed, and wraps by adding 0x6488
   (`CarRecording::readFrame`, `src/race/car_recording.cpp:385-390`). The wheels really do turn backwards at a fixed rate.
@@ -637,8 +647,8 @@ Triangles count a quad as two. A level-0 race car is `lod1` + 4 wheels + hubs: 1
 - Names: 48 of 48 are placeholders, in all six languages; none is missing.
 - `rewardShop`: 70 rows, no reader. `Graphics/EnvMaps` (4 models): no code names them.
 
-**Checks for Phase B** ([verification.md](../verification.md)). Corpus: every statement above, plus the entry-index rule (§4.2)
-, the 60 keys (§5.1) and `NormalDrivingFriction` = 0 (§5.6). Against the game's code: `CarWheel::spin`, `clampCompression` and `getVisualPosition`,
+**Checks for Phase B** ([verification.md](../verification.md)). Corpus: every statement above, plus the entry-index rule (§4.2),
+the 60 keys (§5.1) and `NormalDrivingFriction` = 0 (§5.6). Against the game's code: `CarWheel::spin`, `clampCompression` and `getVisualPosition`,
 `updateWheels` with a stand-in car, `GhostPlayer::update`'s matrices, `gearboxSetGears`, `gearboxGetTorque` and
 `getTopSpeed`, and `isSkinLocked`. Visual, in melonDS: skin select, shop, start line, each car.
 

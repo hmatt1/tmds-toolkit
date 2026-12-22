@@ -160,6 +160,34 @@ impl Mtx43 {
         }
     }
 
+    /// `MTX_RotX43(m, sin, cos)`: rows (1, 0, 0), (0, cos, sin), (0, −sin, cos), translation 0.
+    pub fn rot_x(sin: i32, cos: i32) -> Self {
+        Mtx43 {
+            m: [
+                [ONE, 0, 0],
+                [0, cos, sin],
+                [0, sin.wrapping_neg(), cos],
+                [0, 0, 0],
+            ],
+        }
+    }
+
+    /// `MTX_Concat43(self, b)`: `self · b`, which applies `self` first (row vectors). Each element is the 64-bit
+    /// sum of products `>> 12` (floor, no rounding); row 3 then adds `b`'s row 3.
+    pub fn concat43(&self, b: &Mtx43) -> Self {
+        let mut m = self.m.map(|r| b.mul_vec33(r));
+        m[3] = add3(m[3], b.m[3]);
+        Mtx43 { m }
+    }
+
+    /// `MTX_Concat33(self, b, self)`: rows 0-2 of `self · b`, rounded as [`Mtx43::concat43`]; row 3 stays `self`'s.
+    pub fn concat33(&self, b: &Mtx43) -> Self {
+        let [r0, r1, r2, t] = self.m;
+        Mtx43 {
+            m: [b.mul_vec33(r0), b.mul_vec33(r1), b.mul_vec33(r2), t],
+        }
+    }
+
     /// `MTX_RotAxis43(m, axis, sin, cos)` (`MTX_RotAxis33`, translation 0).
     pub fn rot_axis(axis: [i32; 3], sin: i32, cos: i32) -> Self {
         let t = i64::from(ONE.wrapping_sub(cos));
@@ -408,6 +436,26 @@ mod tests {
         assert_eq!(mag([3 << 12, 4 << 12, 0]), 5 << 12);
         assert_eq!(isqrt_u64(u64::MAX), u32::MAX);
         assert_eq!(isqrt_u64(15), 3);
+    }
+
+    #[test]
+    fn concat_applies_the_left_matrix_first_and_floors() {
+        let mut a = Mtx43::IDENTITY;
+        a.m[3] = [ONE, 0, 0];
+        let mut b = Mtx43::rot_y(ONE, 0);
+        b.m[3] = [5, 6, 7];
+        // (1, 0, 0) turned by RotY(90°) is (0, 0, −1), then b's translation.
+        assert_eq!(a.concat43(&b).m[3], [5, 6, 7 - ONE]);
+        assert_eq!(a.concat33(&b).m[3], [ONE, 0, 0]);
+        assert_eq!(a.concat33(&b).m[..3], a.concat43(&b).m[..3]);
+        // −1 raw × 0.5 floors to −1 raw, not 0.
+        let mut half = Mtx43::IDENTITY;
+        half.m[0][0] = ONE / 2;
+        let mut tiny = Mtx43::IDENTITY;
+        tiny.m[0][0] = -1;
+        assert_eq!(tiny.concat33(&half).m[0][0], -1);
+        // A positive RotX turns up (+Y) towards forward (+Z).
+        assert_eq!(Mtx43::rot_x(ONE, 0).mul_vec33([0, ONE, 0]), [0, 0, ONE]);
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //! - [`arm`]: a tiny fail-closed ARM interpreter that runs overlay 2's table-building functions.
 //! - [`pieces`]: track pieces: catalog, footprint shapes, roles, model/collision names, shop, triggers.
 //! - [`tracks`]: built-in tracks: sources, `Track` tables, placement, scene, start, checkpoints, medals.
+//! - [`cars`]: cars and skins: models, vehicle parameters, assembly, rest pose, skin shop, viewer screens.
 //!
 //! ```no_run
 //! # fn demo(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
@@ -31,3 +32,5 @@ pub mod arm;
 pub mod pieces;
 // W-core (M4): built-in tracks: sources, the `Track` table, placement, scene, start, checkpoints, medals.
 pub mod tracks;
+// C-core (M5): cars and skins.
+pub mod cars;

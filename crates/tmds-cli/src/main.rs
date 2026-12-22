@@ -13,6 +13,8 @@ mod strings_cmd;
 mod pieces_cmd;
 // W-core (M4).
 mod tracks_cmd;
+// C-core (M5).
+mod cars_cmd;
 
 use clap::{Parser, Subcommand};
 use tmds_core::lua;
@@ -73,6 +75,45 @@ enum Command {
     Tracks {
         #[command(subcommand)]
         command: TracksCommand,
+    },
+    /// Cars and skins: models, prices, vehicle parameters, assembly, figures.
+    Cars {
+        #[command(subcommand)]
+        command: CarsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum CarsCommand {
+    /// List the three cars and their 16 skins: folder, the number the game shows, price, lock bit and the game's
+    /// (placeholder) name in LANG. Top speeds are the game's own numbers; its HUD shows 0.7 % less.
+    List {
+        rom: PathBuf,
+        /// Print JSON instead of a table. `top_speed_raw` is fx32 raw u/s (an integer, value × 4096; 1 u = 1 m),
+        /// `top_speed_kmh` a decimal.
+        #[arg(long)]
+        json: bool,
+        /// Language of the game's names (gb, us, fr, it, de, es).
+        #[arg(long, default_value = "us")]
+        lang: String,
+    },
+    /// Show one car: figures with their assumptions, the pose at rest with every part's matrix, the models of each
+    /// look in draw order, the skin screens' cameras, and all 60 parameters with units and meanings. ENV is sta, des
+    /// or ral.
+    Show {
+        rom: PathBuf,
+        env: String,
+        /// Skin folder, 0..15 (the game shows it as 1..16). Default: every skin, with the models of skin 0.
+        #[arg(value_parser = clap::value_parser!(u8).range(0..16))]
+        skin: Option<u8>,
+        /// Print JSON instead of text. Keys ending in `_kmh`, `_s` and `_u_per_s2` are decimals. Every other physical
+        /// number is fx32 raw (an integer, value × 4096), in the units the text output names; in the figures and gears
+        /// such keys end in `_raw`. A speed that is not reached has the time `null`.
+        #[arg(long)]
+        json: bool,
+        /// Language of the game's names (gb, us, fr, it, de, es).
+        #[arg(long, default_value = "us")]
+        lang: String,
     },
 }
 
@@ -304,6 +345,19 @@ fn main() -> ExitCode {
                     lang,
                 },
         } => tracks_show(&rom, &name, json, balloon, &lang),
+        Command::Cars {
+            command: CarsCommand::List { rom, json, lang },
+        } => cars(&rom, None, json, &lang),
+        Command::Cars {
+            command:
+                CarsCommand::Show {
+                    rom,
+                    env,
+                    skin,
+                    json,
+                    lang,
+                },
+        } => cars(&rom, Some((&env, skin)), json, &lang),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -380,6 +434,27 @@ fn tracks_show(rom_path: &Path, name: &str, json: bool, balloon: u8, lang: &str)
         tracks_cmd::show_text(&lib, &track, &display)?
     };
     write_stdout(text.as_bytes())
+}
+
+/// `tmds cars list`, or `show` for a car and maybe a skin.
+fn cars(rom_path: &Path, show: Option<(&str, Option<u8>)>, json: bool, lang: &str) -> Result<()> {
+    let show = show
+        .map(|(env, skin)| pieces_cmd::environment(env).map(|e| (e, skin)))
+        .transpose()?;
+    let language = strings_cmd::language(lang)?;
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let lib = tmds_core::cars::CarLibrary::from_vfs(&vfs)?;
+    let texts = strings_cmd::load(&vfs, language)?;
+    let text = |key: &[u8]| tmds_core::strings::latin1(texts.get(key));
+    let out = match (show, json) {
+        (None, false) => cars_cmd::list_text(&lib, &text),
+        (None, true) => cars_cmd::list_json(&lib, &text),
+        (Some((car, skin)), false) => cars_cmd::show_text(&lib, car, skin, &text)?,
+        (Some((car, skin)), true) => cars_cmd::show_json(&lib, car, skin, &text)?,
+    };
+    write_stdout(out.as_bytes())
 }
 
 fn write_stdout(bytes: &[u8]) -> Result<()> {
