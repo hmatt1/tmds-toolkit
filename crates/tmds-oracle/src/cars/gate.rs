@@ -127,7 +127,7 @@ pub(super) fn skin_shop(g: &GameGlobals) -> Result<usize, String> {
 
 /// Where each whole record of a ghost file ends, counted from the first one, up to its declared size and its own end: by the
 /// lengths `readFrame` takes from each flag byte. `Err` if the header fails the track oracle's gate or is not version 4.
-pub(super) fn ghost_records(file: &[u8]) -> Result<Vec<usize>, String> {
+pub(crate) fn ghost_records(file: &[u8]) -> Result<Vec<usize>, String> {
     crate::tracks::gate::ghost(file)?;
     let word = |i: usize| {
         file.get(4 * i..4 * i + 4)

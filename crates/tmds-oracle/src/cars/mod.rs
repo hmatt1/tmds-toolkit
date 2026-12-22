@@ -15,7 +15,7 @@
 //! [`CarFiles::new`] and [`CarGame::open`] return [`OracleError::NotBuilt`].
 
 #[cfg_attr(not(tmds_oracle_game), allow(dead_code))]
-mod gate;
+pub(crate) mod gate;
 
 use crate::error::OracleError;
 use crate::tracks::SIN_COS_TABLE_BYTES;
@@ -162,6 +162,18 @@ pub struct RecordedPose {
     pub wheel_angle: i32,
     /// `packedWheelCompressions`: wheel i in byte i.
     pub compressions: [u8; 4],
+}
+
+/// A `CarRecording`'s state as the glue hands it out.
+#[cfg(tmds_oracle_game)]
+pub(crate) fn recorded_pose(r: &[i32; 18]) -> RecordedPose {
+    RecordedPose {
+        matrix: std::array::from_fn(|row| std::array::from_fn(|c| r[row * 3 + c])),
+        body_roll: r[12],
+        steering: r[13],
+        wheel_angle: r[14],
+        compressions: r[15].to_le_bytes(),
+    }
 }
 
 /// The physics after a call.
@@ -756,16 +768,6 @@ mod session {
             ffi::cars_skin_locked(car as i32, i32::from(skin), cheats)
                 .map(|l| l != 0)
                 .map_err(fault)
-        }
-    }
-
-    fn recorded_pose(r: &[i32; 18]) -> RecordedPose {
-        RecordedPose {
-            matrix: std::array::from_fn(|row| std::array::from_fn(|c| r[row * 3 + c])),
-            body_roll: r[12],
-            steering: r[13],
-            wheel_angle: r[14],
-            compressions: r[15].to_le_bytes(),
         }
     }
 

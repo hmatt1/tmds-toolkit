@@ -55,4 +55,30 @@ void tmdsGhostPose(const int* matrix12, int bodyRoll, int steering, int wheelAng
 void tmdsGhostUpdate(int* recorded);
 void tmdsGhostDelete();
 
+// cars_ghost.cpp for cpp/ghosts_race.cpp (M6). tmdsGhostBare: as tmdsGhostReset, but the player has no car model.
+struct TmdsGhostHeader {
+    unsigned finishTime, dataSize, lapCount, checkpointCount;
+    int times;  // the size of checkpointTimes
+    int held;   // how much of the frame data the file held
+    const u32* timeWords;
+    const u8* data;
+};
+extern void (*tmdsGhostResetPoint)(int playerIndex, const VecFx32* position);  // triggerListResetPoint; may be NULL
+void tmdsGhostBare();
+bool tmdsGhostLoad(const u8* data, int len);  // CarRecording::loadFile; false when it read nothing (another version)
+void tmdsGhostHeader(TmdsGhostHeader* o);
+unsigned tmdsGhostTime(unsigned checkpoint, unsigned lap);
+void tmdsGhostRestart(const int* start12);
+void tmdsGhostState(int* packed12, int* matrix12, int* velocity3, int* speed);
+void tmdsWriterBegin(int detail, unsigned laps, unsigned checkpoints, unsigned size);
+void tmdsWriterFrame(const int* matrix12, int steering, int bodyRoll, const int* compression4, int* state16);
+const u8* tmdsWriterBytes(int* len);
+const u32* tmdsWriterTimes(int* n);
+void tmdsWriterSetTime(unsigned checkpoint, unsigned lap, unsigned time);
+void tmdsLiveBegin(const int* start12);
+void tmdsLiveStart();
+void tmdsLiveReturn(const int* matrix12, bool reset);
+void tmdsLiveStep(const int* after12);
+void tmdsLiveState(int* matrix12, int* velocity3, int* speed);
+
 #endif

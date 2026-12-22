@@ -1067,6 +1067,7 @@ const M5_WHOLE_FILES: &[&str] = &[
     "car/vehicle_config.h",
     "overlay2/ov002_gearbox.cpp",
     "overlay2/ov002_gearbox.h",
+    "overlay2/ov002_local_player.h",
     "overlay2/ov002_player.h",
     "overlay2/ov002_player_car.h",
     "race/car_recording.h",
@@ -1335,11 +1336,34 @@ fn m5_extracts() -> Vec<M3Extract> {
                 EveryLine("#define ROW(", 1),
                 One("CarRecording::CarRecording()"),
                 One("CarRecording::~CarRecording() {"),
+                One("void CarRecording::rewind() {"),
+                One("void CarRecording::resume() {"),
                 One("void CarRecording::begin("),
                 One("void CarRecording::stepFrame() {"),
                 One("static inline void crossProduct("),
                 One("void CarRecording::readFrame() {"),
                 One("void CarRecording::loadFile("),
+                One("u32 CarRecording::getCheckpointTime("),
+                One("void CarRecording::setCheckpointTime("),
+            ],
+        ),
+        extract(
+            "m5_row_mtx43.inc",
+            "collision/matrix_math.cpp",
+            vec![One("struct RowMtx43 {")],
+        ),
+        extract(
+            "m5_recording_views.inc",
+            "race/car_recording.cpp",
+            vec![One("struct PlayerCarWheelsView {")],
+        ),
+        extract(
+            "m5_recording_write.inc",
+            "race/car_recording.cpp",
+            vec![
+                One("static inline V operator-("),
+                One("static inline s32 absS32("),
+                One("void CarRecording::writeFrame() {"),
             ],
         ),
         extract(
@@ -1350,8 +1374,26 @@ fn m5_extracts() -> Vec<M3Extract> {
                 EveryLine("#define POS(", 1),
                 One("Player::Player("),
                 One("void Player::placeCar("),
+                One("void Player::reset() {"),
+                One("void Player::placeAtStart() {"),
                 One("void Player::update(int frames) {"),
             ],
+        ),
+        // ---- the local player and the recording manager (M6's live race) ----
+        extract(
+            "m5_local_player.inc",
+            "overlay2/ov002_local_player.cpp",
+            vec![
+                One("LocalPlayer::LocalPlayer("),
+                One("void LocalPlayer::start() {"),
+                One("void LocalPlayer::placeAtStart() {"),
+                One("void LocalPlayer::reset() {"),
+            ],
+        ),
+        extract(
+            "m5_step_recording.inc",
+            "race/recording_manager.cpp",
+            vec![One("void RecordingManager::stepRecording() {")],
         ),
         extract(
             "m5_ghost_player.inc",
@@ -1368,6 +1410,188 @@ fn m5_extracts() -> Vec<M3Extract> {
                 One("struct GhostPlayer : Player {"),
                 One("GhostPlayer::GhostPlayer("),
                 One("void GhostPlayer::update(int frames) {"),
+                One("void GhostPlayer::reset() {"),
+                One("void GhostPlayer::start() {"),
+            ],
+        ),
+    ]
+}
+
+/// Our glue for M6 (see docs/oracle.md, "M6"). The recordings themselves are `cpp/cars_ghost.cpp`'s (M5).
+const M6_GLUE_SOURCES: &[&str] = &["cpp/ghosts_race.cpp", "cpp/ghosts_math.cpp"];
+
+/// Game files the M6 glue `#include`s whole from the checkout (tracked so that edits trigger a rebuild).
+const M6_WHOLE_FILES: &[&str] = &[
+    "collision/trigger_plane.cpp",
+    "collision/trigger_plane.h",
+    "collision/trigger.cpp",
+    "collision/trigger.h",
+    "collision/checkpoint_trigger_part.cpp",
+    "collision/matrix_math.h",
+    "collision/fx_vec3.h",
+    "collision/fx_vec3_impl.h",
+    "core/ref_counted.h",
+    "core/startup_globals.h",
+    "core/timer.h",
+    "graphics/object_pool.h",
+    "overlay2/ov002_editor_grid_decls.h",
+    "overlay2/ov002_track_object_setup.h",
+    "overlay2/ov002_trigger_list.h",
+];
+
+/// What the M6 glue takes out of the checkout besides whole files (docs/oracle.md, "M6").
+fn m6_extracts() -> Vec<M3Extract> {
+    use Cut::{EveryLine, One, Whole};
+    let race_track = "overlay2/ov002_race_track.cpp";
+    let race_state = "race/race_state.cpp";
+    let extract = |include, file, cuts| M3Extract {
+        include,
+        file,
+        cuts,
+        edits: Vec::new(),
+    };
+    vec![
+        // ---- NitroSDK, matrices ----
+        extract(
+            "m6_vec_decls.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_vec.h",
+            vec![One("fx32    VEC_Distance(")],
+        ),
+        extract(
+            "m6_vec.inc",
+            "vendor/NitroSDK/src/fx/src/fx_vec.c",
+            vec![One("fx32 VEC_Distance(")],
+        ),
+        extract(
+            "m6_invert.inc",
+            "collision/matrix_math.cpp",
+            vec![
+                One("struct RowMtx43 {"),
+                One("extern \"C\" BOOL mtxInvert43("),
+            ],
+        ),
+        // ---- the triggers ----
+        // Whole, but as a copy: next to the file its own directory's headers would win over the stand-ins.
+        extract(
+            "m6_trigger_list.inc",
+            "overlay2/ov002_trigger_list.cpp",
+            vec![Whole],
+        ),
+        extract(
+            "m6_finish_part.inc",
+            "overlay2/ov002_editor_grid.cpp",
+            vec![
+                One("extern \"C\" void finishLinePartInit("),
+                One("extern \"C\" void finishLinePartOnEnter("),
+                One("extern \"C\" void finishLinePartOnStay("),
+                One("extern \"C\" void finishLinePartOnLeave("),
+                One("extern \"C\" void finishLinePartUpdate("),
+                One("extern \"C\" void finishLinePartReset("),
+                One("extern \"C\" void finishLinePartSetPosition("),
+                One("extern \"C\" void finishLinePartSetMatrix("),
+            ],
+        ),
+        extract(
+            "m6_finish_part_struct.inc",
+            race_track,
+            vec![One("struct FinishLineTriggerPart {")],
+        ),
+        // Class templates: the glue writes the `template` line before each.
+        extract(
+            "m6_checkpoint_trigger.inc",
+            race_track,
+            vec![One("struct CheckpointTrigger_T : Trigger {")],
+        ),
+        extract(
+            "m6_checkpoint_trigger_flag.inc",
+            race_track,
+            vec![One("u8 CheckpointTrigger_T<N>::s_unk;")],
+        ),
+        extract(
+            "m6_checkpoint_trigger_debug.inc",
+            race_track,
+            vec![One("void CheckpointTrigger_T<0>::setDebugDrawn(")],
+        ),
+        extract(
+            "m6_finish_trigger.inc",
+            race_track,
+            vec![One("struct FinishLineTrigger_T : Trigger {")],
+        ),
+        extract(
+            "m6_finish_trigger_flag.inc",
+            race_track,
+            vec![One("u8 FinishLineTrigger_T<N>::s_unk;")],
+        ),
+        // ---- the race ----
+        extract(
+            "m6_track_piece.inc",
+            "overlay2/ov002_track_piece.cpp",
+            vec![One("extern \"C\" BOOL trackPieceIsMultilap(")],
+        ),
+        extract(
+            "m6_race_track.inc",
+            race_track,
+            vec![
+                One("static inline s32 indexOfPiece("),
+                One("static inline s32 followedPlayerIndex("),
+                One("s32 raceTrackGetFollowedPlayer("),
+                One("void raceTrackOnCheckpoint("),
+                One("void raceTrackOnFinishLine("),
+                One("s32 raceTrackIndexOf("),
+            ],
+        ),
+        extract(
+            "m6_piece_info_view.inc",
+            race_state,
+            vec![One("struct TrackPieceInfoView {")],
+        ),
+        extract(
+            "m6_race_state.inc",
+            race_state,
+            vec![
+                One("static inline int RAD_TO_IDX(fx32 rad) {"),
+                EveryLine("#define RotY(", 1),
+                One("void RaceState::onFinishLine("),
+                One("void RaceState::onCheckpoint("),
+            ],
+        ),
+        extract(
+            "m6_local_player.inc",
+            "overlay2/ov002_local_player.cpp",
+            vec![One("void localPlayerPassCheckpoint(")],
+        ),
+        // ---- the HUD ----
+        extract(
+            "m6_split_time.inc",
+            "hud/split_time_display.cpp",
+            vec![
+                One("void SplitTimeDisplay::setShown("),
+                One("void SplitTimeDisplay::setAhead() {"),
+                One("void SplitTimeDisplay::setBehind() {"),
+                One("void SplitTimeDisplay::setTime("),
+                One("void SplitTimeDisplay::redraw() {"),
+            ],
+        ),
+        extract(
+            "m6_speedometer.inc",
+            "hud/speedometer.cpp",
+            vec![
+                One("static const s32 speedDigitWidths[10] ="),
+                One("void Speedometer::update("),
+            ],
+        ),
+        extract(
+            "m6_timer.inc",
+            "core/startup_globals.cpp",
+            vec![One("void Timer::advanceFrames(")],
+        ),
+        extract(
+            "m6_race_hud.inc",
+            "overlay2/ov002_race_hud.cpp",
+            vec![
+                One("void raceHudOnCheckpoint("),
+                One("void raceHudShowSplitGhost("),
+                One("void raceHudOnFinish("),
             ],
         ),
     ]
@@ -1444,7 +1668,9 @@ fn main() {
 
     // First: single-pass linkers resolve a static library's references only from libraries after it, and the track
     // glue uses `normalizePath` (tmds_oracle_game), the name tables (tmds_oracle_m3) and the game's Lua.
-    // The car glue uses all of those and the track glue's fixed-point library, so it is built before that.
+    // The car glue uses all of those and the track glue's fixed-point library, so it is built before that; the ghosts'
+    // race uses the car glue.
+    build_m6(&src, &manifest, &out_dir);
     build_m5(&src, &manifest, &out_dir);
     build_m4(&src, &manifest, &out_dir);
 
@@ -1828,6 +2054,76 @@ fn build_m5(src: &Path, manifest: &Path, out_dir: &Path) {
             .flag_if_supported("-fpermissive");
     }
     build.compile("tmds_oracle_m5");
+}
+
+/// Builds the M6 reference (a race driven by a ghost) into the static library `tmds_oracle_m6` (C++): the extracts of
+/// [`m6_extracts`] cut into `$OUT_DIR/m6/`, those of [`m5_extracts`] and [`m4_extracts`] its fixed-point library shares, the files
+/// of [`M6_WHOLE_FILES`] included from the checkout, and our glue, in the namespaces `tmds_m6*`. Include order: the ghosts' stand-ins
+/// (`shim/ghosts`) first, then as for M5; compiler settings as for M4. Nothing is written into this repository.
+fn build_m6(src: &Path, manifest: &Path, out_dir: &Path) {
+    let sets = [
+        (m6_extracts(), "m6"),
+        (m5_extracts(), "m5"),
+        (m4_extracts(), "m4"),
+    ];
+    let missing: Vec<PathBuf> = sets
+        .iter()
+        .flat_map(|(extracts, _)| extracts.iter().map(|e| e.file))
+        .chain(M6_WHOLE_FILES.iter().copied())
+        .map(|p| src.join(p))
+        .filter(|p| !p.exists())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these M6 paths are missing: {}",
+        missing
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for file in M6_WHOLE_FILES {
+        println!("cargo::rerun-if-changed={}", src.join(file).display());
+    }
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .include(manifest.join("shim/ghosts"))
+        .include(manifest.join("shim/cars"))
+        .include(manifest.join("shim/tracks"))
+        .include(manifest.join("shim/g3d"))
+        .include(manifest.join("shim"))
+        .include(manifest.join("cpp"));
+    for (extracts, name) in &sets {
+        let dir = out_dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("creating {}: {e}", dir.display()));
+        write_extracts(extracts, src, &dir);
+        build.include(dir);
+    }
+    for d in M5_INCLUDE_DIRS {
+        build.include(src.join(d));
+    }
+    build
+        .include(src.join(SDK_INCLUDE_DIR))
+        .define("SDK_FROM_TOOL", None);
+    for file in M6_GLUE_SOURCES {
+        build.file(manifest.join(file));
+    }
+    build.warnings(false);
+    if build.get_compiler().is_like_msvc() {
+        build
+            .flag("/EHs")
+            .flag("/bigobj")
+            .define("_CRT_SECURE_NO_WARNINGS", None)
+            .define("NOMINMAX", None);
+    } else {
+        build
+            .flag("-fsigned-char")
+            .flag("-fwrapv")
+            .flag("-fno-strict-aliasing")
+            .flag_if_supported("-fpermissive");
+    }
+    build.compile("tmds_oracle_m6");
 }
 
 /// Cuts every extract out of its game source into `dir`, with its host transformations applied (see [`M3Extract`]).

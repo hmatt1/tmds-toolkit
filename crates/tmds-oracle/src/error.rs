@@ -56,6 +56,11 @@ pub enum OracleError {
     CarsRejected(String),
     /// A guard in the car glue stopped the call, or the game code reached something this oracle does not provide.
     CarsFault(String),
+    /// The ghost oracle's input gate refused a file or a call (see `tmds_oracle::ghosts`). Says nothing about what the game does
+    /// with it.
+    GhostsRejected(String),
+    /// A guard in the ghost glue stopped the call.
+    GhostsFault(String),
 }
 
 impl fmt::Display for OracleError {
@@ -110,6 +115,8 @@ impl fmt::Display for OracleError {
             Self::TracksFault(why) => write!(f, "track oracle: the run was stopped: {why}"),
             Self::CarsRejected(why) => write!(f, "car input not run by the oracle: {why}"),
             Self::CarsFault(why) => write!(f, "car oracle: the call was stopped: {why}"),
+            Self::GhostsRejected(why) => write!(f, "ghost input not run by the oracle: {why}"),
+            Self::GhostsFault(why) => write!(f, "ghost oracle: the call was stopped: {why}"),
         }
     }
 }

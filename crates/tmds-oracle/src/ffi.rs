@@ -7,10 +7,11 @@
 //!   the byte views of its aligned buffers, `words_as_bytes*`, from here);
 //! - library `tmds_oracle_m3` (C++): `cpp/m3_fs.cpp`, `cpp/{pieces,hzc,strings}_harness.cpp`; safe layer `m3/`;
 //! - library `tmds_oracle_m4` (C++): `cpp/tracks_harness.cpp`, `cpp/tracks_math.cpp`; safe layer `tracks/`;
-//! - library `tmds_oracle_m5` (C++): `cpp/cars_{harness,model,ghost,math}.cpp`; safe layer `cars/`.
+//! - library `tmds_oracle_m5` (C++): `cpp/cars_{harness,model,ghost,math}.cpp`; safe layer `cars/`;
+//! - library `tmds_oracle_m6` (C++): `cpp/ghosts_{race,math}.cpp`, on `cars_ghost.cpp`; safe layer `ghosts/`.
 //!
-//! Every function here is safe to call given the preconditions its caller (`vfs_index.rs`, `lua.rs`, `g3d.rs`, `m3/`, `tracks/`, `cars/`)
-//! has checked; they are stated on each function (for g3d, once above the g3d functions and per function). Without the
+//! Every function here is safe to call given the preconditions its caller (`vfs_index.rs`, `lua.rs`, `g3d.rs`, `m3/`, `tracks/`, `cars/`,
+//! `ghosts/`) has checked; they are stated on each function (for g3d, once above the g3d functions and per function). Without the
 //! `tmds_oracle_game` cfg this module has no functions and the safe layer returns `OracleError::NotBuilt`.
 #![allow(unsafe_code)]
 
@@ -289,6 +290,66 @@ mod imp {
             cheats: c_uint,
             locked: *mut c_int,
         ) -> c_int;
+
+        fn tmds_ghosts_fault() -> *const c_char;
+        fn tmds_ghosts_end();
+        fn tmds_ghosts_load(data: *const u8, len: c_int, loaded: *mut c_int) -> c_int;
+        fn tmds_ghosts_header(
+            out4: *mut c_uint,
+            times: *mut *const c_uint,
+            time_count: *mut c_int,
+            data: *mut *const u8,
+            held: *mut c_int,
+        ) -> c_int;
+        fn tmds_ghosts_time(checkpoint: c_uint, lap: c_uint, out: *mut c_uint) -> c_int;
+        fn tmds_ghosts_track(
+            environment: c_int,
+            laps: c_int,
+            checkpoints: c_int,
+            pieces2: *const c_int,
+            piece_count: c_int,
+            start: c_int,
+            triggers14: *const c_int,
+            trigger_count: c_int,
+        ) -> c_int;
+        fn tmds_ghosts_restart(start12: *const c_int) -> c_int;
+        fn tmds_ghosts_step(out: *mut GhostsRawStep) -> c_int;
+        fn tmds_ghosts_live_begin(start12: *const c_int, size: c_uint) -> c_int;
+        fn tmds_ghosts_live_start() -> c_int;
+        fn tmds_ghosts_live_step(
+            after12: *const c_int,
+            return12: *const c_int,
+            error: c_int,
+            out: *mut GhostsRawStep,
+        ) -> c_int;
+        fn tmds_ghosts_event(i: c_int, out: *mut GhostsRawSplit) -> c_int;
+        fn tmds_ghosts_split(
+            number: c_int,
+            laps: c_int,
+            laps_left: c_int,
+            clock: c_int,
+            out: *mut GhostsRawSplit,
+        ) -> c_int;
+        fn tmds_ghosts_write_begin(
+            detail: c_int,
+            laps: c_uint,
+            checkpoints: c_uint,
+            size: c_uint,
+        ) -> c_int;
+        fn tmds_ghosts_write(
+            matrix12: *const c_int,
+            steering: c_int,
+            body_roll: c_int,
+            compression4: *const c_int,
+            state16: *mut c_int,
+        ) -> c_int;
+        fn tmds_ghosts_written(
+            data: *mut *const u8,
+            len: *mut c_int,
+            times: *mut *const c_uint,
+            time_count: *mut c_int,
+        ) -> c_int;
+        fn tmds_ghosts_set_time(checkpoint: c_uint, lap: c_uint, time: c_uint) -> c_int;
     }
 
     // ---- M4 ----
@@ -1080,6 +1141,238 @@ mod imp {
         // SAFETY: a writable int; the glue checks car and skin; common precondition.
         cars_result(unsafe { tmds_cars_skin_locked(car, skin, cheats, &mut locked) })?;
         Ok(locked)
+    }
+
+    // ---- M6 ----
+    // Common precondition, order checks and exceptions: as for M5 above (`tmds_ghosts_fault` has the reason).
+
+    /// `TmdsGhostStep` in `cpp/ghosts_race.cpp`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct GhostsRawStep {
+        pub recorded: [i32; 18],
+        pub packed: [i32; 12],
+        pub velocity: [i32; 3],
+        pub speed: i32,
+        pub digit_cells: [i32; 3],
+        pub digit_visible: [i32; 3],
+        pub clock: i32,
+        pub events: i32,
+        pub checkpoints_passed: i32,
+        pub laps_left: i32,
+        pub finished: i32,
+        pub skip_finish_line: i32,
+    }
+
+    /// `TmdsGhostSplit` in `cpp/ghosts_race.cpp`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct GhostsRawSplit {
+        pub number: i32,
+        pub laps_left: i32,
+        pub clock: i32,
+        pub time_cells: [i32; 9],
+        pub difference_cells: [i32; 9],
+        pub time_shown: i32,
+        pub difference_shown: i32,
+        pub frames: i32,
+    }
+
+    /// What `CarRecording::loadFile` read.
+    pub struct GhostsRawFile {
+        /// finishTime, dataSize, lapCount, checkpointCount.
+        pub words: [u32; 4],
+        pub times: Vec<u32>,
+        /// The frame data as far as the file held it.
+        pub data: Vec<u8>,
+    }
+
+    fn ghosts_result(code: c_int) -> Result<(), String> {
+        match code {
+            0 => Ok(()),
+            1 => {
+                // SAFETY: a NUL-terminated string of the glue, copied at once; common precondition.
+                let why = unsafe { c_bytes(tmds_ghosts_fault()) }.unwrap_or_default();
+                Err(String::from_utf8_lossy(&why).into_owned())
+            }
+            _ => Err("a glue function was called out of order".into()),
+        }
+    }
+
+    /// `n` items of the glue's, copied; none for a NULL or an `n` of 0 or less.
+    ///
+    /// SAFETY (callers): `p` is NULL or points at `n` initialised items that stay in place during this call.
+    unsafe fn copied<T: Copy>(p: *const T, n: c_int) -> Vec<T> {
+        match usize::try_from(n) {
+            // SAFETY: see the function's contract.
+            Ok(n) if n > 0 && !p.is_null() => unsafe { std::slice::from_raw_parts(p, n) }.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Deletes the recording, the track and the recording under way.
+    pub fn ghosts_end() {
+        // SAFETY: the glue nulls what it frees; common precondition.
+        unsafe { tmds_ghosts_end() }
+    }
+
+    /// `CarRecording::loadFile`: whether it read the file. Precondition: the file passed `tracks::gate::ghost`.
+    pub fn ghosts_load(file: &[u8]) -> Result<bool, String> {
+        let len = c_int::try_from(file.len()).map_err(|_| "2 GiB or more".to_owned())?;
+        let mut loaded = 0;
+        // SAFETY: valid for `len` bytes, read during the call only; precondition; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_load(file.as_ptr(), len, &mut loaded) })?;
+        Ok(loaded != 0)
+    }
+
+    pub fn ghosts_header() -> Result<GhostsRawFile, String> {
+        let mut words = [0; 4];
+        let (mut times, mut data) = (std::ptr::null(), std::ptr::null());
+        let (mut n, mut held) = (0, 0);
+        // SAFETY: writable outputs; common precondition.
+        ghosts_result(unsafe {
+            tmds_ghosts_header(words.as_mut_ptr(), &mut times, &mut n, &mut data, &mut held)
+        })?;
+        // SAFETY: the recording's own table and buffer with their sizes (`held` bytes were read from the file), copied at once.
+        let (times, data) = unsafe { (copied(times, n), copied(data, held)) };
+        Ok(GhostsRawFile { words, times, data })
+    }
+
+    pub fn ghosts_time(checkpoint: u32, lap: u32) -> Result<u32, String> {
+        let mut out = 0;
+        // SAFETY: a writable word; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_time(checkpoint, lap, &mut out) })?;
+        Ok(out)
+    }
+
+    /// `pieces`: id, checkpoint number. `triggers`: whether a checkpoint, its piece, the matrix. The glue checks the indices.
+    pub fn ghosts_track(
+        environment: i32,
+        laps: i32,
+        checkpoints: i32,
+        pieces: &[[i32; 2]],
+        start: i32,
+        triggers: &[[i32; 14]],
+    ) -> Result<(), String> {
+        let count = |n: usize| c_int::try_from(n).map_err(|_| "too many".to_owned());
+        let (np, nt) = (count(pieces.len())?, count(triggers.len())?);
+        // SAFETY: both lists are readable for the counts given, and read during the call only; common precondition.
+        ghosts_result(unsafe {
+            tmds_ghosts_track(
+                environment,
+                laps,
+                checkpoints,
+                pieces.as_ptr().cast(),
+                np,
+                start,
+                triggers.as_ptr().cast(),
+                nt,
+            )
+        })
+    }
+
+    pub fn ghosts_restart(start: [i32; 12]) -> Result<(), String> {
+        // SAFETY: twelve readable ints; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_restart(start.as_ptr()) })
+    }
+
+    /// The next record. The glue refuses one that is not whole in the file.
+    pub fn ghosts_step() -> Result<GhostsRawStep, String> {
+        let mut out = GhostsRawStep::default();
+        // SAFETY: a writable struct; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_step(&mut out) })?;
+        Ok(out)
+    }
+
+    /// Precondition: `size` is not 0 and can be allocated.
+    pub fn ghosts_live_begin(start: [i32; 12], size: u32) -> Result<(), String> {
+        // SAFETY: twelve readable ints; precondition; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_live_begin(start.as_ptr(), size) })
+    }
+
+    pub fn ghosts_live_start() -> Result<(), String> {
+        // SAFETY: common precondition.
+        ghosts_result(unsafe { tmds_ghosts_live_start() })
+    }
+
+    /// `error`: the glue's deliberate errors of a return, 0 for none.
+    pub fn ghosts_live_step(
+        after: [i32; 12],
+        back: Option<[i32; 12]>,
+        error: i32,
+    ) -> Result<GhostsRawStep, String> {
+        let mut out = GhostsRawStep::default();
+        let back = back.as_ref().map_or(std::ptr::null(), |b| b.as_ptr());
+        // SAFETY: twelve readable ints, twelve more or NULL, a writable struct; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_live_step(after.as_ptr(), back, error, &mut out) })?;
+        Ok(out)
+    }
+
+    /// Point `i` the last step passed.
+    pub fn ghosts_event(i: i32) -> Result<GhostsRawSplit, String> {
+        let mut out = GhostsRawSplit::default();
+        // SAFETY: a writable struct; the glue checks the index; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_event(i, &mut out) })?;
+        Ok(out)
+    }
+
+    pub fn ghosts_split(
+        number: i32,
+        laps: i32,
+        laps_left: i32,
+        clock: i32,
+    ) -> Result<GhostsRawSplit, String> {
+        let mut out = GhostsRawSplit::default();
+        // SAFETY: a writable struct; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_split(number, laps, laps_left, clock, &mut out) })?;
+        Ok(out)
+    }
+
+    /// Precondition: a table of `laps` x `checkpoints` can be allocated.
+    pub fn ghosts_write_begin(
+        detail: bool,
+        laps: u32,
+        checkpoints: u32,
+        size: u32,
+    ) -> Result<(), String> {
+        // SAFETY: precondition; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_write_begin(detail.into(), laps, checkpoints, size) })
+    }
+
+    /// One `writeFrame`: packedMatrix, steering, bodyRoll, the packed compressions, position.
+    pub fn ghosts_write(
+        matrix: [i32; 12],
+        steering: i32,
+        body_roll: i32,
+        compression: [i32; 4],
+    ) -> Result<[i32; 16], String> {
+        let mut out = [0; 16];
+        // SAFETY: twelve and four readable ints, sixteen writable ones; common precondition.
+        ghosts_result(unsafe {
+            tmds_ghosts_write(
+                matrix.as_ptr(),
+                steering,
+                body_roll,
+                compression.as_ptr(),
+                out.as_mut_ptr(),
+            )
+        })?;
+        Ok(out)
+    }
+
+    /// The bytes written so far, and the checkpoint table.
+    pub fn ghosts_written() -> Result<(Vec<u8>, Vec<u32>), String> {
+        let (mut data, mut times) = (std::ptr::null(), std::ptr::null());
+        let (mut len, mut n) = (0, 0);
+        // SAFETY: writable outputs; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_written(&mut data, &mut len, &mut times, &mut n) })?;
+        // SAFETY: the writer's own buffer up to its position, and its table, copied at once.
+        Ok(unsafe { (copied(data, len), copied(times, n)) })
+    }
+
+    pub fn ghosts_set_time(checkpoint: u32, lap: u32, time: u32) -> Result<(), String> {
+        // SAFETY: plain numbers; common precondition.
+        ghosts_result(unsafe { tmds_ghosts_set_time(checkpoint, lap, time) })
     }
 
     /// `TmdsTextHeader` in `cpp/strings_harness.cpp`.

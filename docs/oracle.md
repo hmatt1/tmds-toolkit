@@ -796,8 +796,8 @@ test alone and all together.
 - **Read, but not compared** (tmds-core has no such value, or the test does not look): a hit's normal, surface number (pinned for the
   123 starts, not compared) and number of shapes hit; the ground plane's surface number; `lapsLeft`; the number of start pieces; a pillar part's shape and grid
   position.
-- **`TriggerPlane` and the trigger classes:** triggers are compared by name, piece and matrix; the region's half size (0.55)
-  is not.
+- **`TriggerPlane` and the trigger classes:** here triggers are compared by name, piece and matrix; crossing them is compared in
+  [M6](#m6-ghosts).
 - **`GroundParticles::draw`** (`ground_particles.cpp:60`)**:** it writes geometry commands. tmds-core's ground quads have no
   reference here.
 - **`Chase1Camera`:** the start camera (tracks.md 5.5) and `config/cameras` are not covered.
@@ -978,7 +978,7 @@ decompilation, they fail.
 - **Lamps** (`playerCarSetBrakeLights`, `playerCarSetReverseLights`), **hiding cars that overlap** (cars.md 2.9), the layer's own
   sort (the test sorts by `drawOrder`, stable, as cars.md 2.7 describes it), `keepModel`.
 - **The save's bits before the shop's table** (CRC, block markers): M7. Here `ShopLocks::load` gets its 289 bits directly.
-- **`CarRecording::writeFrame`** and the validity of ghost records: M6.
+- **`CarRecording::writeFrame`** and the validity of ghost records: in [M6](#m6-ghosts).
 - `std::map`, `std::vector` and `snprintf` are the host's. GCC and Clang builds were not tried.
 
 ### Commands
@@ -990,6 +990,155 @@ $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test cars_core_vs_game -- --include-ignored --nocapture
 ```
 
+## M6: ghosts
+
+L2 for M6: tmds-core `ghosts` against the game's own recordings, triggers, lap rules and HUD, host-built, over the 270 medal
+ghosts and generated drives. Module `tmds_oracle::ghosts` (`GhostGame`); test `tests/ghosts_core_vs_game.rs`. Spec:
+[formats/ghosts.md](formats/ghosts.md).
+
+Both sides get the files' bytes through tmds-core's `Rom` and `Vfs` and read them on their own. The tracks the game races on
+(pieces, triggers, start matrix) come from the track oracle, so from the game's own loader; `run_track` gets tmds-core's. Three
+things the game gets come from tmds-core, and none is compared with itself:
+
+- **How many records the game may read** ("Records withheld" below). Their number is pinned per file, so tmds-core cannot shorten
+  the comparison unnoticed.
+- **The state a generated car is made from** is tmds-core's writer's. The car itself goes to both writers as plain numbers.
+- **The points and driven times of the splits between medals** are tmds-core's (`compare_splits`). The time to compare with is the game's own,
+  from its table, and so are the sign and the digits.
+
+### What is compared, and whose code runs
+
+Lines are those of the decompilation at `8a30d68`; the function names are the anchor.
+
+| tmds-core | The game's code |
+|---|---|
+| `Ghost::decode`: header, table, where the frame data starts; `GhostError::Version` | `CarRecording::loadFile` (`car_recording.cpp:421`) |
+| `Ghost::checkpoint_time` | `getCheckpointTime` (`:450`) |
+| `RawRecord`, `GhostState`, `GhostRecord` | `readFrame` (`:299`), through `GhostPlayer::reset`, `start`, `update` (`ov002_ghost_player.cpp:116-211`) |
+| `RecordWriter` | `begin`, `rewind`, `writeFrame` (`car_recording.cpp:67-285`) |
+| `Ghost::speed_raw`, `speed_between` | `Player::update` (`ov002_player.cpp:156`) |
+| `Ghost::speed_kmh` | `Speedometer::update` (`speedometer.cpp:95`): the three cells |
+| `split_difference`, `SplitDifference::digits`, `compare_splits`; `HudTime` | `raceHudShowSplitGhost` (`ov002_race_hud.cpp:369`), `SplitTimeDisplay` (`split_time_display.cpp:222-274`): the nine cells of the time and of the difference |
+| `run_track`: which record passes which point | `triggerListUpdate`, `triggerListResetPoint` (`ov002_trigger_list.cpp:384-448`), `TriggerPlane` (`trigger_plane.cpp`), `mtxInvert43`, `CheckpointTrigger`, `FinishLineTrigger` (`ov002_race_track.cpp:161-290`), `RaceState::onCheckpoint`, `onFinishLine` (`race_state.cpp:315-412`) |
+| `Crossing::time_raw` (laps, lap ends) | `raceHudOnCheckpoint`, `raceHudOnFinish` against the ghost's own table |
+| `TICK` | `Timer::advanceFrames` (`startup_globals.cpp:79`): the race clock at every record |
+
+The HUD draws splits with a class of its own, `SplitTimeDisplay`, not with the `HudTimer` that M4 compares.
+
+**The race.** `triggerListUpdate` tests only the player the race follows, and a medal ghost never is that one. The glue puts the
+ghost's player in its place, with the matrix and velocity `Player::update` gave it. Each step has `updateRace`'s order
+(`update_race.cpp:161-173`): recording, triggers, HUD, clock. The race also records its checkpoint times, as the local player does
+(`localPlayerPassCheckpoint`, `setCheckpointTime`); the test compares that table with `run_track`'s records.
+
+**The live race.** A ghost never returns to a checkpoint, so for returns the local player drives: `LocalPlayer::reset` and `placeAtStart`
+(`ov002_local_player.cpp:132-173`), `RecordingManager::stepRecording`, `Player::update`, `triggerListUpdate`, in `updateRace`'s order
+(`update_race.cpp:120-173`). The test says where each step of the physics leaves the car. For the step in which it settles after a return, a
+third of them take what the game's own physics gives on flat ground; the others go in any direction, as on a slope. `run_track` then gets
+the recording the game's writer made of the race.
+
+### Build (`build.rs`, `build_m6`)
+
+The recordings are the car oracle's: one copy of `CarRecording`, in `cpp/cars_ghost.cpp`, which can now also run without a car
+model and write. One more static library, `tmds_oracle_m6`, holds the race around it (`cpp/ghosts_race.cpp`) and two functions of
+the maths (`cpp/ghosts_math.cpp`). `m6_extracts` lists what is cut out, `M6_WHOLE_FILES` what is included whole. No host
+transformation is needed.
+
+| Game code | Problem | Handling |
+|---|---|---|
+| `TriggerView` in `race_state.cpp`; the views of a player in `ov002_trigger_list.cpp` and of its car in `car_recording.cpp` | read by the DS's byte offsets | a reference to the same byte; storage of its own with `static_assert`s on the offsets |
+| `RecordingManager::startRecordingIn` | its buffer is an `int` | not cut: the glue makes its three calls |
+| `mtxInvert43` | its own file and its callers' header declare the matrix differently | a unit of its own |
+
+Stand-ins (ours): `shim/ghosts/*.h`; the race's and the HUD's structs with the fields used; sprites that keep their cell; a piece
+catalogue of zeros (only the respawn point is made from it, which is not compared); sound. The glue makes the triggers from the
+track oracle's matrices, in its order.
+
+### Records withheld
+
+`readFrame` checks only where a record starts. The gate therefore counts the records that end within both the declared size and the
+file, and the glue checks each again before it runs. In three files the recording itself ends earlier (ghosts.md 3.3, 3.4). There
+the game gets nothing after the last record of the recording:
+
+| File | Records read | Withheld: whole records | Bytes |
+|---|---|---|---|
+| `sta/practice/0` gold | 1155 | 20 | 206 |
+| `sta/practice/4` gold | 1688 | 17 | 307 |
+| `ral/extreme/0` silver | 1736 | 2877 | 49 230 |
+
+Bytes are counted up to the declared size or the file's end. In the other 267 files nothing is withheld. The car oracle (M5) still
+plays the 2914 whole ones, to compare how the car is assembled.
+
+### What the ghost oracle established (2026-12-22)
+
+**No mismatch on any medal ghost.** One difference outside them, below. The counts are pinned in the test.
+
+- **Files:** 270 headers, tables and data; 25 434 lookups, up to `u32::MAX` for checkpoint and lap. 3000 made-up headers, 1000 of them
+  without a table, with 491 370 lookups; five other versions, of which the game reads nothing.
+- **Reading:** 815 020 records, 13 755 902 bytes: every raw field against what the record changes in the game's state; the carried state,
+  the shown matrix, the read position, the speed and the speedometer.
+- **The validity rule:** given what its reader has after each record, the game's writer writes the same 13 755 902 bytes again. So
+  the medal ghosts follow the rules `Ghost::decode` checks.
+- **Writing:** 300 000 records of generated cars, a tenth without detail: sums of squares 234, 238 and 241, differences around 0x7FFF and
+  over the whole range, a y that stays or moves by 1, a lean beyond ±127 (52 505), compressions above the cap (98 409) and below 0, whose
+  sign bits spill (87 713), steering that does not fit its byte (38 261). Both sides read all of them back.
+- **The threshold:** all 35 937 differences of up to 16 raw per axis, on both rows and the position. The largest sum left out is 238, the
+  smallest written 241.
+- **Drives a car could make:** 150, with 83 696 records and 3036 jumps, through `Ghost::decode`; 1783 speeds are above 999 km/h, where the
+  speedometer's first digit stays at 9.
+- **Splits:** 810 pairs of medals, 6138 points, 2043 of them behind; 32 000 made-up times.
+- **Races:** all 270: 1633 checkpoints, 134 lap ends, and 198, 9 and 62 finishes with one, two and three laps, each at the same record on
+  both sides, 1854 of them at the ghost's own time to the tick. 600 made-up races on turned and scaled triggers, many passed near
+  their edge or missed: 1730 checkpoints, 137 lap ends, 141, 36 and 42 finishes, 117 of them on tracks with two finish lines.
+- **Record 0:** half the made-up races start next to their start matrix, half on it; nine cases by hand with a checkpoint right beside or in
+  front of the car (`record_0_agrees_in_front_of_a_trigger`).
+- **Returns:** 600 live races with 8709 returns. `run_track` finds the same 1821 points in the recordings, each at the record after the
+  update that passed it: 138 of them in the update of a return, 109 while the car stands after one or at the start. 21 more races are not
+  compared: they pass something in the last update before a return, which the recording does not hold (ghosts.md 5.2), and for 19 of them
+  `run_track` does find other points.
+- **Deliberate errors:** a wrong bit in each of the six fields shows at its record and only in its fields; so does one stored unit
+  in the writer. Of the 90 gold ghosts, 69 no longer agree with their triggers a quarter of a unit away, and 64 of the
+  65 it can be tried on with another environment's look-ahead. Of the 579 live races compared, 327 change when a return does not reset
+  the player, and 144 when the triggers are also tested at the respawn point, before the car's step.
+
+**Where the two differ** (`the_smallest_difference_is_zero_to_the_game`): at a split difference of exactly `i32::MIN` the game negates in 32 bits
+and shows 0; tmds-core saturates and shows the HUD's maximum. It takes a ghost whose time is 2^31 raw or more, so a crafted file; a clock
+that runs long does not get there.
+
+**Differences by design:** at record 0 the speedometer measures from the start matrix and is not 0 for any of the 270; tmds-core gives 0
+(ghosts.md 8), and the test compares the game's value with `speed_between`. The game's writer stops without notice when 0x30 bytes or
+fewer are left; `RecordWriter` has no buffer (249 buffer sizes, 22 948 records not written). `run_track` ends at the finish; the game still
+counts a checkpoint that the same update passes after it (once in the live races).
+
+The tests pass alone, in parallel, optimized, and under MSVC's AddressSanitizer. In a build without the decompilation all fail;
+without `TMDS_ROM`, the nine that read it.
+
+### Not run, and why
+
+- **No counterpart in the game:** `Ghost::end`, `StopReason` and the row test (the game has no validity check), `leftover_bytes`,
+  interpolation, `advance_ticks`, `roll_wheels`, distances, `lap_times`, the order of `splits`, `clock_ahead_ticks`, `reaches_finish_time`.
+- **What the viewer reads, checked in tmds-core's own tests only:** `finish_record`, `race_time_raw`, `record_at`, `shown_record`, `last_tick`,
+  `is_past_end`, `has_detail`, and `pose_at` without interpolation (the poses it picks from are compared, the choice is not).
+- **`Ghost::pose` as drawn:** M5 (`parts_agree_on_every_medal_ghost_record`). **The skins** (`raceSetupSetRace`): random in the game.
+- **`GhostPlayer::load`:** the glue does its steps, as in M5. The path it makes is compared through M4's ghost files only.
+- **`RaceState::restart`, `raceTrackMakeCheckpoints`, `raceTrackMakeFinishLine`:** run in the track oracle, whose results are used here. The
+  glue sets the counters they leave.
+- **The countdown's other 180 updates:** the live race runs the first, which settles the car. The others test the same point again and again,
+  as the first recorded update does.
+- **`trackSceneSetStartPoint` for a respawn point** (the track oracle runs it for the start), the car's physics on the track itself, and the rest
+  of `LocalPlayer::update`: the glue has its two lines that move the player.
+- **The respawn point** `onCheckpoint` stores, **`raceHudUpdateBest`**, the blinking clock, the lap counter, hiding the split after 120
+  frames.
+- **`CameraTrigger`, box triggers** (platform and puzzle tracks), the debug drawing.
+- `std::vector`, `std::string` and `snprintf` are the host's. GCC and Clang builds were not tried.
+
+### Commands
+
+```powershell
+$env:CARGO_TARGET_DIR = "target/m6-oracle"
+$env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
+$env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
+cargo test -p tmds-oracle --test ghosts_core_vs_game -- --include-ignored --nocapture
+```
 ## Unicorn (ROM ARM code)
 
 - Crate `unicorn-engine` 2.1.5, features `arch_arm` only. **License GPL-2.0.** It is an optional dependency of a

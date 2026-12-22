@@ -6,7 +6,7 @@ use crate::bytes::{u32_at, usize_from};
 use crate::tracks::fx::Mtx43;
 use crate::tracks::{GHOST_VERSION, HUD_MAX_TIME};
 
-/// The most records a ghost may have: as many as the race clock can show (99:59.99), 35 times the longest of the ROM.
+/// The most records a ghost may have: as many as the race clock can show (99:59.98), 35 times the longest of the ROM.
 pub const MAX_RECORDS: usize = (HUD_MAX_TIME / TICK) as usize;
 /// Bytes before the checkpoint table.
 const FIXED_HEADER: usize = 20;

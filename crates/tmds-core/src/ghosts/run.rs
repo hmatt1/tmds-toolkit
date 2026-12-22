@@ -228,9 +228,13 @@ impl Ghost {
 /// game's fixed-point arithmetic. The recorded positions are up to 15 raw off the real car's, so a crossing can be one
 /// record off.
 ///
-/// A jump ([`Ghost::is_jump`]) is a return to a checkpoint: `RaceState::restart` resets the local player, which stops the
-/// car and records on which side of every trigger it now stands (`Player::reset`, `triggerListResetPoint`). So jumping past
-/// a trigger does not count.
+/// The car comes from the track's start matrix, so record 0 is tested along the small step from there. A car that has not moved
+/// looks towards +z, whichever way it faces.
+///
+/// A jump ([`Ghost::is_jump`]) is a return to a checkpoint: `LocalPlayer::reset` stops the car and records on which side of every
+/// trigger it now stands. So jumping past a trigger does not count. In the same update the car makes a first step, and the game
+/// tests the triggers along it. That step is the **next** record, because the game records before it moves the car: the
+/// jump's own record is a place where nothing is tested. A return of less than a jump looks like driving.
 ///
 /// # Errors
 /// [`GhostError::Mismatch`] when the ghost's laps or checkpoints are not the track's.
@@ -261,21 +265,23 @@ pub fn run_track(ghost: &Ghost, track: &Track) -> Result<TrackRun, GhostError> {
         })?;
 
     let mut crossings = Vec::new();
-    let mut positions = ghost.positions();
-    let Some(mut before) = positions.next() else {
+    let Some(first) = ghost.records().first() else {
         return Ok(TrackRun { crossings });
     };
-    let start = track.start.as_ref().map_or(before, |s| s.matrix.m[3]);
+    // Where the car comes from: `Player::reset` puts it on the start matrix.
+    let mut before = track
+        .start
+        .as_ref()
+        .map_or(first.position(), |s| s.matrix.m[3]);
     for t in &mut triggers {
-        t.plane.reset(start);
+        t.plane.reset(before);
     }
 
     let mut passed = 0u32;
     let mut lap = 0u32;
     // `skipFinishLine`: the first crossing only leaves the start.
     let mut skip = true;
-    for (i, here) in positions.enumerate() {
-        let record = i + 1;
+    for (record, here) in ghost.positions().enumerate() {
         if ghost.is_jump(record) {
             for t in &mut triggers {
                 t.plane.reset(here);

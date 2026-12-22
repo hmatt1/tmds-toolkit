@@ -1007,11 +1007,17 @@ fn track(laps: u8, multilap: bool, finish: i32, cps: &[i32]) -> Track {
 
 /// A ghost at x = 0 that stands at each of these z (u) in turn.
 fn at(z: &[i32], laps: u32, cps: u32) -> Ghost {
+    let places: Vec<[i32; 3]> = z.iter().map(|z| [0, 0, z << 12]).collect();
+    at_places(&places, laps, cps)
+}
+
+/// A ghost at each of these places (fx32 raw) in turn.
+fn at_places(places: &[[i32; 3]], laps: u32, cps: u32) -> Ghost {
     let mut w = RecordWriter::default();
     let mut bytes = Vec::new();
-    for z in z {
+    for place in places {
         let mut matrix = Mtx43::IDENTITY;
-        matrix.m[3] = [0, 0, z << 12];
+        matrix.m[3] = *place;
         let car = CarSample {
             matrix,
             steering: 0,
@@ -1101,6 +1107,81 @@ fn a_jump_does_not_pass_a_gate() {
     // Thrown back before the gate, the car can still drive through it; the jump itself is no movement.
     let back: Vec<i32> = (12..20).chain(0..45).collect();
     assert_eq!(passed(&at(&back, 1, 1), &t), [(cp, 15), (Finish, 45)]);
+}
+
+/// A car put back 2 u before a checkpoint it has not passed: nothing is tested at the jump's own record. The game's test in that update
+/// goes along the car's first step, which is the next record (`docs/oracle.md`, M6, checks this order with the game's code).
+#[test]
+fn a_return_within_the_look_ahead_of_an_armed_checkpoint() {
+    let t = track(1, false, 100, &[10]);
+    let cp = SplitPoint::Checkpoint {
+        lap: 0,
+        checkpoint: 0,
+    };
+    let u = |z: i32| [0, 0, z << 12];
+    let back = u(8);
+    // Record 3 is the jump. What follows it, and where the checkpoint counts.
+    let after = |rest: &[[i32; 3]]| {
+        let places = [&[u(0), u(1), u(2), back], rest].concat();
+        let g = at_places(&places, 1, 1);
+        assert!(g.is_jump(3) && !g.is_jump(4));
+        passed(&g, &t)
+    };
+    // It sinks onto its springs, so it looks down, then drives away from the checkpoint.
+    let sunk = [0, -100, 8 << 12];
+    assert_eq!(after(&[sunk, u(7), u(6), u(5)]), []);
+    // It sinks and stands: a car that does not move looks towards +z.
+    assert_eq!(after(&[sunk, sunk, sunk]), [(cp, 5)]);
+    // Its first step goes forwards.
+    assert_eq!(after(&[[0, 0, (8 << 12) + 100], u(9)]), [(cp, 4)]);
+    // Nothing after the jump: the recording ends before the game's next test.
+    assert_eq!(after(&[]), []);
+}
+
+/// Record 0 is tested along the step from the start matrix, or towards +z when there is none.
+#[test]
+fn record_0_is_tested_from_the_start_matrix() {
+    use tmds_core::tracks::{Drop, Start, StartPoint};
+    let cp = SplitPoint::Checkpoint {
+        lap: 0,
+        checkpoint: 0,
+    };
+    let first = [0, 0, 0];
+    // The checkpoint 2 u in front, or 2 u behind; then the car leaves sideways.
+    let run = |z: i32, from: Option<[i32; 3]>| {
+        let mut t = track(1, false, 100, &[z]);
+        t.start = from.map(|place| {
+            let mut matrix = Mtx43::IDENTITY;
+            matrix.m[3] = place;
+            Start {
+                point: StartPoint {
+                    piece: 0,
+                    piece_position: place,
+                    offset: [0; 3],
+                    rotated_offset: [0; 3],
+                    point: place,
+                    direction: [0, 0, 0x1000],
+                },
+                bodies: Vec::new(),
+                drop: Drop {
+                    point: place,
+                    hit: None,
+                },
+                matrix,
+                camera: None,
+            }
+        });
+        passed(&at_places(&[first, [0x2000, 0, 0]], 1, 1), &t)
+    };
+    for from in [None, Some(first)] {
+        assert_eq!(run(2, from), [(cp, 0)], "not moved: +z");
+        assert_eq!(run(-2, from), []);
+    }
+    let step = |v: [i32; 3]| Some(v.map(|c| -c));
+    assert_eq!(run(2, step([0, 0, 100])), [(cp, 0)]);
+    assert_eq!(run(2, step([0, 0, -100])), []);
+    assert_eq!(run(-2, step([0, 0, -100])), [(cp, 0)]);
+    assert_eq!(run(2, step([0, -100, 0])), [], "onto its springs");
 }
 
 #[test]

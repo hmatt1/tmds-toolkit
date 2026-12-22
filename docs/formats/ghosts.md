@@ -2,7 +2,7 @@
 
 Status: spec for M6, written 2026-12-22 from the decompilation and checked on the supported ROM; spec-gate
 fixes applied (validity check, short files, playback details). Implemented in `tmds-core::ghosts` (`tmds ghosts list`,
-`tmds ghosts show`); not yet compared with the game's own code.
+`tmds ghosts show`); compared with the game's own code, host-built ([oracle.md](../oracle.md), M6).
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the
 anchor; line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -287,9 +287,22 @@ enough. Do not interpolate across a 0x20 record **or a step longer than 4 u** (8
 forward row changes by more than 2048 raw** (29°): a return over less than 4 u can turn the car over in one valid record, and halfway
 the row would be 0. **(ROM)** The largest change is 1057 raw. With the limits of §3.5 no matrix in between comes near to collapsing.
 
-On such a return the game stops the car and records anew on which side of every trigger it stands, without testing them
-(`RaceState::restart`, `race_state.cpp:239-300`; `Player::reset` and `placeAtStart` → `triggerListResetPoint`,
-`ov002_player.cpp:120-154`). A path check must do the same, or a jump passes checkpoints.
+**What the game does with the triggers on such a return** (`updateRace`, `src/race/update_race.cpp:120-173`), all in one update:
+
+1. `RaceState::restart` (`race_state.cpp:239-300`) resets the player. `LocalPlayer::reset` and `placeAtStart`
+   (`ov002_local_player.cpp:132-173`) put the car on the respawn matrix, stop it, record anew on which side of every trigger it stands
+   (`triggerListResetPoint`), and let its physics settle for 16 steps. The matrix that is recorded stays the respawn matrix.
+2. `stepRecording` writes it: this is the record with the jump.
+3. The physics takes one more step, and `triggerListUpdate` tests the triggers along the way from the respawn matrix to where the
+   car now is. On flat ground that is straight up or down, so nothing ahead of the car is passed. The recording has this place as the
+   **next** record.
+
+A path check must do the same: reset the sides at the jump's record, test nothing there, and go on with the next record. A test at the
+jump's own record would look 3 u towards +z from a standing car and count checkpoints the game does not. A return of less than a jump
+cannot be told from driving.
+
+One thing is not in any recording: where the last update before the return left the car, because the respawn matrix takes its record. What
+that update passed is lost.
 
 ### 5.3 Laps
 
@@ -398,6 +411,13 @@ No flag bit is unused, and no file lacks one of the detail fields.
   The other files come from a version that recorded one step later (inferred). One record is 0.017 s, so a viewer can ignore it.
 - The other 8 undamaged files are those of "clock ahead of the records" in §7.3.
 - Damaged silver: it passes its first five checkpoints before the break, with the same clock drift.
+- **Record 0 is tested too,** along the step from the start matrix. That step is 0.006 to 0.058 u long in all 270 ghosts (§5.1). A car
+  that has not moved at all has no direction, and the game then takes +z, whichever way the car faces. No built-in track has a
+  trigger that close to the start, so this changes nothing for the medal ghosts. In a live race the triggers are also tested in the
+  countdown; the first of those updates settles the car, the others look towards +z. `run_track` counts what they pass at record 0
+  or 1.
+- **The retail game's records are one later than its crossings:** what an update passes at clock t is found at record t + 1. A race driven
+  and recorded with the game's own code confirms it ([oracle.md](../oracle.md), M6).
 
 ### 7.3 Anomalies
 
