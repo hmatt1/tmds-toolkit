@@ -1,0 +1,17 @@
+# Rust build output
+/target/
+/dist/
+
+# Game data must never be committed: ROMs, saves, BIOS, anything extracted from them.
+*.nds
+*.sav
+*.dsv
+bios*.bin
+firmware*.bin
+/rom/
+/corpus/
+/extract/
+/out/
+
+# Local tool state
+.opencode/work/
