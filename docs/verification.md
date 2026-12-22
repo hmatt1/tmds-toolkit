@@ -52,6 +52,10 @@ The web app accepts any file. Every decoder:
 No ROM data, extracted assets, test samples taken from the ROM, or decompilation source. Tests read the user's
 own ROM (`TMDS_ROM`, or a path given on the command line). The website bundles nothing from the game.
 
+The one exception is documentation images: a few screenshots and renders of the tools at work (in
+`docs/images/`, shown in the README). They are pictures of what the tools display, downscaled and compressed, never
+the assets themselves: no texture sheets, models, files or hex dumps of game data.
+
 Some game tables exist only as code (for example the editor footprint shapes). These are read from the user's
 ROM at addresses pinned to the supported ROM's SHA-1, and checked against the game's functions, rather than being
 copied into this repository.

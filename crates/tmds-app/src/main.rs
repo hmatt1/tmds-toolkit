@@ -1,5 +1,5 @@
-//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [file]`. Web: `trunk serve`
-//! in this crate's directory. See `docs/app.md`.
+//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [file] [--view V] [--open PATH] [--tab N]`.
+//! Web: `trunk serve` in this crate's directory. See `docs/app.md`.
 
 mod app;
 mod blocks;
@@ -14,8 +14,14 @@ mod viewers;
 fn main() -> eframe::Result {
     use eframe::egui;
 
-    // Optional file to open at start (handy for testing large files).
-    let initial = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    // Optional file to open at start (handy for testing large files), then what to show once it has loaded.
+    let (initial, startup) = match app::Startup::from_args(std::env::args_os().skip(1)) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            eprintln!("tmds-app: {msg}\n{}", app::Startup::USAGE);
+            std::process::exit(2);
+        }
+    };
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -30,7 +36,7 @@ fn main() -> eframe::Result {
         "tmds-app",
         options,
         Box::new(move |cc| {
-            let app = app::TmdsApp::new(cc).with_initial_file(&cc.egui_ctx, initial);
+            let app = app::TmdsApp::new(cc).with_initial_file(&cc.egui_ctx, initial, startup);
             Ok(Box::new(app))
         }),
     )

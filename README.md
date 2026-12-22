@@ -1,45 +1,158 @@
-# tmds-toolkit
+# TrackMania DS Toolkit
 
-Viewers and tools for the data of **TrackMania DS** (Nintendo DS, USA release): blocks, tracks, cars and skins,
-ghosts, and the rest of the game's assets. One Rust codebase builds a desktop app, a command-line tool, and a
-static website (WebAssembly) that runs entirely in your browser.
+**Look inside TrackMania DS.** Open your copy of the game and explore its cars, track blocks, scripts and more, in
+your web browser or on your desktop.
 
-> **Status:** planning. Nothing is usable yet. See [ROADMAP.md](ROADMAP.md).
+![The model viewer showing a Rally car from the game, with its details on the right](docs/images/model-viewer.png)
+
+**[Open the toolkit in your browser →](https://hmatt1.github.io/tmds-toolkit/)**
+
+Nothing to install. Your game file never leaves your computer.
+
+---
+
+## What is this?
+
+[TrackMania DS](https://en.wikipedia.org/wiki/TrackMania_DS) is a 2008 racing game for the Nintendo DS. You race
+small cars on tracks built from blocks, and you can build your own tracks in an editor.
+
+Everything in the game is stored in one file, the **ROM** (see [Words you might meet](#words-you-might-meet)). This
+toolkit reads that file and shows what is inside, the same way the game itself reads it:
+
+- the **3D models**: cars, track blocks, skies, scenery;
+- the **track blocks**, with the invisible parts you never see while playing: the shapes you crash into and the
+  lines that count as checkpoints;
+- the **game's scripts**: settings, prices, unlocks and the layout of every track;
+- the game's **texts** in all six languages.
+
+It is a read-only viewer: it never changes your game file.
+
+## How to use it
+
+1. Open **[the toolkit](https://hmatt1.github.io/tmds-toolkit/)** in a recent Chrome, Edge, Firefox or Safari. It
+   needs **WebGPU**, which the page checks for. If your browser doesn't have it, the page tells you.
+2. Click **Open file…** (or drag your ROM onto the page). You need your own copy of **TrackMania DS (USA)**. The
+   toolkit doesn't include the game.
+3. Explore:
+   - **Files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
+     as readable tables.
+   - **Blocks** shows every track block of the three environments (Stadium, Desert, Rally), sorted the way the
+     track editor sorts them.
+
+In the 3D view, **drag** to turn the model, **right-drag** to move it, use the **mouse wheel** to zoom, and
+**double-click** to reset.
+
+## What you can see today
+
+| View | What it shows |
+|---|---|
+| **Files** | Every file inside the game, with its size, its type and a hex view (the raw bytes) |
+| **Model viewer** | Any 3D model, drawn the way the DS draws it: the cars, track blocks, skies and scenery |
+| **Script viewer** | The game's scripts as readable tables (car settings, shop prices, track layouts) |
+| **Blocks** | All 402 track blocks, with their grid footprint, collision shape, checkpoint lines, shop price and name in each language |
+
+<table>
+<tr>
+<td><img src="docs/images/block-checkpoint.png" alt="A Stadium checkpoint block, with its footprint box in blue, its collision shape and the yellow checkpoint line"></td>
+<td><img src="docs/images/block-finish.png" alt="The Stadium finish block, with its footprint box and the pink finish line"></td>
+</tr>
+<tr>
+<td align="center">A Stadium <b>checkpoint</b>. The blue box is the space the block takes up on the editor's grid, and the yellow frame is the invisible line you have to cross.</td>
+<td align="center">The Stadium <b>finish</b>. The pink frame is the finish line, which the game places exactly where the arch is.</td>
+</tr>
+</table>
+
+**Coming next** (see the [roadmap](ROADMAP.md)):
+
+- **Tracks:** every built-in track (campaign, platform and puzzle), placed block by block as the game does it, with
+  sky, time of day, start, checkpoints and medal times. You'll be able to fly around them freely.
+- **Cars and skins:** each car with all 16 paint jobs.
+- **Ghosts:** replay the recorded medal runs on their tracks.
+- **2D graphics, all texts, sounds.**
+- **Your own tracks:** open the tracks you built from a save file.
+
+## Words you might meet
+
+| Word | What it means |
+|---|---|
+| **ROM** | The game file: a copy of everything on the game cartridge, usually a `.nds` file. You make it from a cartridge you own. |
+| **Block** (or *piece*) | One building part of a track, such as a straight road, a curve, a loop or the start line. Tracks are made by placing blocks on a 20 × 20 × 20 grid. |
+| **Environment** | One of the game's three worlds: **Stadium**, **Desert** and **Rally**. Each has its own blocks, car and sky. |
+| **Collision shape** | An invisible, simpler copy of a block that the game uses to work out where the car touches the road. It isn't drawn while you play. |
+| **Checkpoint** | An invisible line on the track that you must pass through for the lap to count. |
+| **Ghost** | A recorded run that the game replays as a see-through car, such as the medal runs you race against. |
+| **Script** | A small program or table of settings the game reads, written in a language called **Lua**. TrackMania DS stores its tracks this way too. |
+| **NSBMD** | The Nintendo DS file format for 3D models. |
+| **WebGPU** | The modern way for web pages to use your graphics card. The toolkit needs it to draw 3D. |
+| **Decompilation** | Turning the game's machine code back into readable source code. It is how the file formats here were worked out (see below). |
 
 ## You bring the game
 
-This project contains **no game data**. The tools read everything (models, tracks, ghosts, scripts) from your
-own copy of the ROM, on your own machine. The website never uploads your files anywhere.
+This project contains **no game files**. Everything you see is read from your own copy of the ROM, on your own
+computer. The website never uploads your file anywhere; it is loaded straight into the page.
 
-Supported ROM: TrackMania DS (USA), game code `CTRE`, SHA-1 `cb3d7bc711edd63b3a079375bbab719d8f6f1ade`. Other
-releases are refused until they are checked.
+Only one version of the game is supported: **TrackMania DS (USA)**, game code `CTRE`, SHA-1
+`cb3d7bc711edd63b3a079375bbab719d8f6f1ade`. Any other file is shown as plain bytes until that version has been
+checked.
 
-## How correctness is approached
+## How we make sure it's right
 
-The formats were worked out from a byte-matching decompilation of the game, so the game's own code is the
-specification. Every format is checked three ways before it counts as done:
+The toolkit should show exactly what the game shows. To make sure, the formats were worked out from a
+**decompilation** of the game: readable source code that turns back into the very same game when compiled. So the
+game's own code is the rulebook, and every part of the toolkit is checked against it in three ways:
 
-1. **Byte accounting:** decoding every sample in the ROM accounts for every byte.
-2. **Agreement with the game:** decoded values and derived maths equal what the game's own functions produce.
-3. **Visual agreement:** rendering is compared side by side with the game running in an emulator.
+1. **Nothing left over:** every file of each kind in the game is read completely, so every byte is accounted for.
+2. **Same answers as the game:** the game's own code is compiled on a PC and run on the same files, and its results
+   must match the toolkit's exactly. Today that covers all 163 scripts, how every model finds its textures, the
+   shape of every track block, all 771 collision shapes (762 of them in full; the other 9 have material settings
+   the game's own reader can't handle, so only their geometry is compared), and every text lookup in all six
+   languages.
+3. **Same picture** *(in progress)*: what is drawn is compared with the game running in an emulator.
 
-Details: [docs/verification.md](docs/verification.md). Format notes: [docs/formats/inventory.md](docs/formats/inventory.md).
+The details are in [docs/verification.md](docs/verification.md), and the file formats are described in
+[docs/formats](docs/formats/inventory.md).
 
-Read-only viewing comes first. Tools that write data (track export, save editing) come later, with their own
-safety rules.
+## Run it on your computer
 
-## Planned layout
+You'll need [Rust](https://rustup.rs/). The right version installs itself the first time you build.
 
-| Crate | Purpose |
+```sh
+# The desktop app (opens your ROM directly)
+cargo run -p tmds-app --release -- "path/to/TrackMania DS (U).nds"
+
+# ...or straight into a view or a file
+cargo run -p tmds-app --release -- "path/to/rom.nds" --view Blocks
+cargo run -p tmds-app --release -- "path/to/rom.nds" --open vfs/Graphics/Cars/Rally/3/lod0shop.nsbmd
+```
+
+There is also a command-line tool, `tmds`, for looking things up and extracting files:
+
+```sh
+cargo run -p tmds-cli --release -- rom info      "path/to/rom.nds"        # what's in the ROM
+cargo run -p tmds-cli --release -- vfs ls        "path/to/rom.nds" Scripts/config
+cargo run -p tmds-cli --release -- pieces list   "path/to/rom.nds"        # every block, by environment
+cargo run -p tmds-cli --release -- strings get   "path/to/rom.nds" us netracecomplete   # "Race Complete"
+cargo run -p tmds-cli --release -- vfs extract   "path/to/rom.nds" out/vfs  # copy every game file out
+```
+
+More commands and the full developer guide are in [docs/development.md](docs/development.md).
+
+## For developers
+
+One Rust codebase builds the website (WebAssembly), the desktop app and the command-line tool.
+
+| Part | What it does |
 |---|---|
-| `tmds-core` | File formats: bytes to typed data. No I/O; runs natively and in WebAssembly |
-| `tmds-scene` | Scene assembly: piece placement, catalog, ghost playback |
-| `tmds-render` | DS models to meshes and textures; `wgpu` renderer (WebGPU in the browser) |
-| `tmds-app` | `egui` app for desktop and web |
-| `tmds-cli` | Inspect, extract, verify |
-| `tmds-oracle` | Test-only: checks against the game's own code (needs a local decompilation checkout) |
+| `tmds-core` | Reads the game's file formats into plain data. No file access, so it runs the same on the desktop and in the browser |
+| `tmds-render` | Draws DS models the way the DS does, using `wgpu` (WebGPU in the browser) |
+| `tmds-app` | The viewer app (desktop and web), built with `egui` |
+| `tmds-cli` | The `tmds` command-line tool |
+| `tmds-oracle` | Test-only: compiles the game's own code from a local decompilation and checks the toolkit against it |
+
+Useful reading: [ROADMAP.md](ROADMAP.md), [docs/app.md](docs/app.md), [docs/render.md](docs/render.md),
+[docs/oracle.md](docs/oracle.md).
 
 ## Licence
 
-[MIT](LICENSE). This is an unofficial fan project, not affiliated with or endorsed by the developers or
+[MIT](LICENSE). This is an unofficial fan project. It is not affiliated with or endorsed by the developers or
 publishers of TrackMania DS, or by Nintendo. TrackMania and Nintendo DS are trademarks of their respective owners.

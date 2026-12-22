@@ -117,8 +117,70 @@ struct Selected {
     tab: usize,
 }
 
+/// What to show once the file given on the command line has loaded (native only): `tmds-app FILE [--view NAME]
+/// [--open PATH] [--tab N]`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Startup {
+    /// A whole-ROM view by its title (`Blocks`, case-insensitive), or `Files` for the file browser.
+    pub view: Option<String>,
+    /// A path in the source's entry list (case-insensitive), selected in the file browser.
+    pub open: Option<String>,
+    /// The selected file's tab, 0-based; the hex view comes after the viewers.
+    pub tab: Option<usize>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Startup {
+    pub const USAGE: &'static str = "usage: tmds-app [FILE] [--view NAME] [--open PATH] [--tab N]";
+
+    /// Splits the command line (without the program name) into the file to open and the startup options.
+    ///
+    /// # Errors
+    /// A message for an unknown option, a missing or malformed value, a second file, or options without a file.
+    pub fn from_args(
+        mut args: impl Iterator<Item = std::ffi::OsString>,
+    ) -> Result<(Option<std::path::PathBuf>, Self), String> {
+        let mut file = None;
+        let mut startup = Self::default();
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some(flag @ ("--view" | "--open" | "--tab")) => {
+                    let value = args
+                        .next()
+                        .and_then(|v| v.into_string().ok())
+                        .ok_or_else(|| format!("{flag} needs a value"))?;
+                    match flag {
+                        "--view" => startup.view = Some(value),
+                        "--open" => startup.open = Some(value),
+                        _ => {
+                            startup.tab = Some(
+                                value
+                                    .parse()
+                                    .map_err(|_| format!("--tab: not a tab number: {value}"))?,
+                            );
+                        }
+                    }
+                }
+                Some(flag) if flag.starts_with("--") => {
+                    return Err(format!("unknown option {flag}"));
+                }
+                _ if file.is_some() => return Err("more than one file given".to_owned()),
+                _ => file = Some(std::path::PathBuf::from(arg)),
+            }
+        }
+        if file.is_none() && startup != Self::default() {
+            return Err("--view, --open and --tab need a file to open".to_owned());
+        }
+        Ok((file, startup))
+    }
+}
+
 pub struct TmdsApp {
     loader: Loader,
+    /// Startup options, applied once the command-line file has loaded.
+    #[cfg(not(target_arch = "wasm32"))]
+    startup: Option<Startup>,
     /// Shared with viewers that read related files (a model's texture batch).
     source: Option<Rc<dyn DataSource>>,
     tree: Vec<TreeNode>,
@@ -168,6 +230,8 @@ impl TmdsApp {
 
         Self {
             loader: Loader::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            startup: None,
             source: None,
             tree: Vec::new(),
             filter: String::new(),
@@ -188,17 +252,62 @@ impl TmdsApp {
         }
     }
 
-    /// Native: start loading a file given on the command line.
+    /// Native: start loading a file given on the command line; `startup` is applied when it has loaded.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_initial_file(
         mut self,
         ctx: &egui::Context,
         path: Option<std::path::PathBuf>,
+        startup: Startup,
     ) -> Self {
         if let Some(path) = path {
             self.loader.load_path(ctx, path);
+            self.startup = Some(startup);
         }
         self
+    }
+
+    /// Shows what the startup options ask for; anything not found becomes the error line (and stderr).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_startup(&mut self, startup: &Startup) {
+        let mut problems = Vec::new();
+        if let Some(path) = &startup.open {
+            let index = self.source.as_ref().and_then(|s| {
+                s.entries()
+                    .iter()
+                    .position(|e| e.path.eq_ignore_ascii_case(path))
+            });
+            match index {
+                Some(i) => self.select(i),
+                None => problems.push(format!("--open: no entry {path}")),
+            }
+        }
+        if let Some(tab) = startup.tab {
+            // `viewers.len()` is the hex view.
+            match &mut self.selected {
+                Some(sel) if tab <= sel.viewers.len() => sel.tab = tab,
+                _ => problems.push(format!("--tab {tab}: the selected file has no such tab")),
+            }
+        }
+        if let Some(view) = &startup.view {
+            if view.eq_ignore_ascii_case("files") {
+                self.mode = None;
+            } else {
+                match self
+                    .source_views
+                    .iter()
+                    .position(|v| v.title().eq_ignore_ascii_case(view))
+                {
+                    Some(i) => self.mode = Some(i),
+                    None => problems.push(format!("--view: no view named {view}")),
+                }
+            }
+        }
+        if !problems.is_empty() {
+            let message = problems.join("; ");
+            eprintln!("tmds-app: {message}");
+            self.error = Some(message);
+        }
     }
 
     /// Replace the current source: a [`RomSource`] for the supported ROM, otherwise the
@@ -323,6 +432,10 @@ impl TmdsApp {
                             "Not opened as TrackMania DS (USA): {reason}. Showing the file's bytes."
                         ));
                     }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(startup) = self.startup.take() {
+                    self.apply_startup(&startup);
                 }
             }
             Some(LoadEvent::Failed(err)) => self.error = Some(err),
@@ -578,6 +691,44 @@ mod tests {
         }
         fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, DataSourceError> {
             Err(DataSourceError::NotFound(path.to_owned()))
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn startup_arguments() {
+        let parse = |args: &[&str]| Startup::from_args(args.iter().map(std::ffi::OsString::from));
+        assert_eq!(parse(&[]), Ok((None, Startup::default())));
+        let (file, s) = parse(&[
+            "rom.nds",
+            "--view",
+            "Blocks",
+            "--open",
+            "vfs/a.nsbmd",
+            "--tab",
+            "1",
+        ])
+        .unwrap();
+        assert_eq!(file, Some(std::path::PathBuf::from("rom.nds")));
+        assert_eq!(
+            s,
+            Startup {
+                view: Some("Blocks".to_owned()),
+                open: Some("vfs/a.nsbmd".to_owned()),
+                tab: Some(1),
+            }
+        );
+        // Options may come before the file.
+        assert_eq!(parse(&["--tab", "0", "rom.nds"]).unwrap().1.tab, Some(0));
+        for bad in [
+            &["rom.nds", "--view"][..],
+            &["rom.nds", "--tab", "x"],
+            &["rom.nds", "--tab", "-1"],
+            &["rom.nds", "--zoom", "2"],
+            &["a.nds", "b.nds"],
+            &["--view", "Blocks"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
         }
     }
 

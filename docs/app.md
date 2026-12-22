@@ -11,7 +11,14 @@ Files are only ever read locally. The app has no game data of its own and never 
 $env:CARGO_TARGET_DIR = "target/tmds-app"      # optional, any target dir works
 cargo run -p tmds-app                            # empty window: "Open file…" or drop a file
 cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy for large files)
+cargo run -p tmds-app --release -- <file> --view Blocks          # then shows a whole-ROM view by its title
+cargo run -p tmds-app --release -- <file> --open <path> --tab 0  # or selects an entry (case-insensitive) and a tab
 ```
+
+The startup options (native only, `app::Startup`) apply once the file has loaded: `--open` selects an entry in the
+file list, `--tab N` picks the selected file's tab (0-based; the hex view comes last), and `--view` switches to a
+whole-ROM view (`Files` for the file browser). Anything not found becomes the error line and is printed to stderr.
+They make documentation screenshots reproducible: `docs/images/` was captured this way.
 
 wgpu uses egui-wgpu's default backend choice (on Windows: Vulkan, or DX12). Set `WGPU_BACKEND=dx12` (or
 `vulkan`, `gl`) to force one. The active backend is shown in the status bar and printed to stderr at start
