@@ -1,0 +1,50 @@
+# Builds the web app (crates/tmds-app, WebGPU only) on every push to main and publishes it to GitHub Pages.
+# The site contains no game data: users open their own ROM in the browser and nothing is uploaded.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push replaces a queued one, but a running deployment finishes.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins the toolchain and the wasm32 target.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pages
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - name: Build the web app
+        working-directory: crates/tmds-app
+        # The site is served from https://<user>.github.io/<repo>/, so asset URLs need that prefix.
+        run: trunk build --release --locked --public-url "/${{ github.event.repository.name }}/"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: crates/tmds-app/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
