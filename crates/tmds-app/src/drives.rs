@@ -1,11 +1,12 @@
 //! Kept drives when a game is closed or forgotten, or the window: they are named before, and come back when the game is open again. The session has them
 //! (`tmds-session`, `kept.rs`); here is what is said and asked.
 
-#[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;
+use tmds_session::DriveBringBack;
 
-use super::TmdsApp;
-use super::flow::Do;
+use super::flow::{Do, FIRST_VIEW, Page};
+use super::{TmdsApp, view_named};
+use crate::library::ghost;
 use crate::library::pages::{Act, Thing};
 
 /// "Drive 1, Mine and your last drive".
@@ -73,6 +74,39 @@ impl TmdsApp {
             self.notice(text.into(), false, Some(Do::Reopen(rom)));
         }
         false
+    }
+
+    /// Undone drives, wherever the Tracks view does not speak of them itself: without a race, in other views, and without a game. The window or
+    /// page asks about them before it is left.
+    pub(super) fn undone_bar(&mut self, ui: &mut egui::Ui) {
+        let studio = self.host.studio();
+        let (undone, count, has_race) = {
+            let s = studio.read();
+            (ghost::undone(&s), s.undone.len(), s.race.is_some())
+        };
+        let Some((text, [back, go])) = undone else {
+            return;
+        };
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        let tracks = view_named(&titles, FIRST_VIEW);
+        let in_tracks = tracks.is_some() && self.mode == tracks && self.desk.page == Page::Views;
+        if in_tracks && has_race {
+            return;
+        }
+        egui::Panel::top("undone").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(text);
+                if self.desk.game.is_none() {
+                    ui.label(format!("{back}: add your game first."));
+                } else if ui.button(back).clicked() {
+                    (0..count).for_each(|_| studio.send(DriveBringBack {}));
+                }
+                let hover = "Then nobody can bring back what is not saved as a file";
+                if ui.button(go).on_hover_text(hover).clicked() {
+                    studio.let_undone_go();
+                }
+            });
+        });
     }
 
     /// The window is to be closed. With drives that are nowhere else, it stays until somebody has said that they may go. In a browser the page

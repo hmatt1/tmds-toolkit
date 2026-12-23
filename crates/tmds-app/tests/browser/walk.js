@@ -37,6 +37,10 @@ const click = async (text, nth = -1) => {
   point('mousemove', 5, 795, 0); await wait(120);
 };
 const key = (type, k) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, { key: k, code: k, bubbles: true, cancelable: true }));
+// Until the page would ask before it is left, or would not any more.
+const safe = async (yes, what) => {
+  await until(() => asks() !== yes, 10).catch(() => { throw new Error(`${yes ? 'it asks' : 'it does not ask'}: ${what}`); });
+};
 const undo = () => {
   const how = { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true };
   for (const type of ['keydown', 'keyup']) (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, how));
@@ -164,9 +168,6 @@ const walks = {
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await until('It is kept in this browser');
     await click('OK');
-    const safe = async (yes, what) => {
-      await until(() => asks() !== yes, 10).catch(() => { throw new Error(`${yes ? 'it asks' : 'it does not ask'}: ${what}`); });
-    };
     for (let n = 1; n <= 3; n++) {
       await click('Drive');
       if (n === 1) await until('How to drive');
@@ -224,6 +225,48 @@ const walks = {
     await click('Keep it on this device');
     await safe(true, 'it is kept again');
     step('a download is no proof');
+  },
+  // The game is closed, and a drive waits for it: what is done with it in the library counts.
+  async closed() {
+    await until('Add your game');
+    await click('Keep my game, saves and drives for next time');
+    const game = async () => drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await game();
+    await until('It is open until you close this tab.');
+    await click('OK');
+    await click('Drive');
+    await until('How to drive');
+    await drive(300);
+    await click('Keep it');
+    await until('Drive 1 is a ghost now, and not kept on this device.');
+    await safe(false, 'it is only here');
+    await click('Library');
+    await until('Your ghosts');
+    // The first row is the game's.
+    await click('Close', 0);
+    await click('Close it anyway');
+    await until(() => !texts().includes('TrackMania DS (USA)\n32 MB'));
+    await safe(false, 'it waits for the game');
+    await click('Keep it');
+    await until('Your ghost is kept on this device.');
+    await safe(true, 'it is kept');
+    step('Keep it counts without the game');
+    await click("Don't keep it");
+    await until('Your ghost is no longer kept.');
+    await safe(false, 'it is not kept any more');
+    await click('Close');
+    await until('Closed. It was not kept.');
+    await safe(true, 'it was closed');
+    await click('Undo');
+    await safe(false, 'it is back');
+    step('and so do Close and Undo');
+    await game();
+    await until('Drive 1');
+    await safe(false, 'it is on its track, and only here');
+    undo();
+    await wait(500);
+    if (texts().includes('was undone')) throw new Error('how things are is no step of anybody');
+    step('and it comes back with the game');
   },
   async after() {
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);

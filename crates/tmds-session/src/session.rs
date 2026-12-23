@@ -750,6 +750,7 @@ impl Session {
         self.add_ghost(by, "Ghosts", number, name, file, track, driver, None, &[])?;
         self.ghosts = number;
         self.state.brought.insert(number);
+        self.came_back(file);
         Ok(number)
     }
 

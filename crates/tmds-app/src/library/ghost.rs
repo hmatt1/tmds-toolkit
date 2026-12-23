@@ -243,6 +243,25 @@ pub fn race_name(t: &TrackSource) -> String {
     format!("{place} {suffix}")
 }
 
+/// What is said of the drives that Ctrl+Z has taken away, with the track where that is not the open one, and what two buttons are called.
+pub fn undone(s: &tmds_session::State) -> Option<(String, [&'static str; 2])> {
+    let here = s.race.as_ref().map(|r| r.source);
+    let all = s.undone.iter().filter_map(|u| {
+        let name = &u.was.as_ref()?.1;
+        let elsewhere = Some(u.track).filter(|t| Some(*t) != here);
+        let on = elsewhere.map(|t| format!(" ({})", race_name(&t)));
+        Some(format!("{name}{}", on.unwrap_or_default()))
+    });
+    match &all.collect::<Vec<_>>()[..] {
+        [] => None,
+        [one] => Some((format!("{one} was undone."), ["Bring it back", "Let it go"])),
+        [some @ .., last] => {
+            let text = format!("{} and {last} were undone.", some.join(", "));
+            Some((text, ["Bring them back", "Let them go"]))
+        }
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "ghost_tests.rs"]
 mod tests;

@@ -836,31 +836,17 @@ impl TracksView {
 
     /// Kept drives that Ctrl+Z has taken away, of whichever track: they are nowhere else.
     fn undone_line(&mut self, ui: &mut egui::Ui) {
-        let undone: Vec<String> = {
-            let s = self.playback.state();
-            let here = s.race.as_ref().map(|r| r.source);
-            let all = s.undone.iter().filter_map(|u| {
-                let name = &u.was.as_ref()?.1;
-                let elsewhere = Some(u.track).filter(|t| Some(*t) != here);
-                let on = elsewhere.map(|t| format!(" ({})", crate::library::ghost::race_name(&t)));
-                Some(format!("{name}{}", on.unwrap_or_default()))
-            });
-            all.collect()
-        };
-        let (text, back, go) = match &undone[..] {
-            [] => return,
-            [one] => (format!("{one} was undone."), "Bring it back", "Let it go"),
-            [some @ .., last] => {
-                let text = format!("{} and {last} were undone.", some.join(", "));
-                (text, "Bring them back", "Let them go")
-            }
+        let count = self.playback.state().undone.len();
+        let undone = crate::library::ghost::undone(&self.playback.state());
+        let Some((text, [back, go])) = undone else {
+            return;
         };
         let studio = &self.playback.studio;
         let ok = [go, "Then nobody can bring back what is not saved as a file"];
         let close = line(ui, "tracks_undone", &text, ok, |ui| {
             let w = &mut Widgets::new(ui, studio);
             let hover = "A ghost again, with its buttons and its name";
-            let all = undone.iter().map(|_| DriveBringBack {}.into());
+            let all = (0..count).map(|_| DriveBringBack {}.into());
             w.button_for_all(egui::Button::new(back), hover, all);
         });
         if close {

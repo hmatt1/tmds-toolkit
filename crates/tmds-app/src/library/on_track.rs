@@ -46,6 +46,8 @@ pub struct Watch {
 #[derive(Default)]
 pub struct Links {
     all: Vec<Link>,
+    /// While the game is closed: the numbers and files of those that were on their tracks.
+    waiting: Vec<(u32, String)>,
     watch: Option<Watch>,
     /// Which races a ghost can be of, by the hash of its file.
     places: HashMap<String, Vec<TrackSource>>,
@@ -62,9 +64,15 @@ pub struct Links {
 impl Links {
     /// Another game, or none.
     pub fn close(&mut self) {
-        self.all.clear();
+        let there = self.all.drain(..).filter(|l| !l.gone);
+        self.waiting.extend(there.map(|l| (l.number, l.file)));
         self.places.clear();
         self.watch = None;
+    }
+
+    /// One that was taken off its track is wanted there again.
+    pub fn comes_again(&mut self, file: &str) {
+        self.all.retain(|l| l.file != file || !l.gone);
     }
 
     /// Whether what has happened to this file has been said elsewhere.
@@ -116,8 +124,9 @@ impl TmdsApp {
         self.host.keeping = self.desk.library.is_changing();
         self.follow_settings();
         if self.desk.game.is_none() {
-            return;
+            return self.follow_waiting();
         }
+        self.desk.links.waiting.clear();
         for w in self.host.shell().take_wishes() {
             self.grant(w);
         }
@@ -129,6 +138,28 @@ impl TmdsApp {
         }
         self.bring_ghosts();
         self.watch_on();
+    }
+
+    /// With the game closed: what becomes of a drive in the library becomes of the one that waits for its track.
+    pub(super) fn follow_waiting(&self) {
+        let desk = &self.desk;
+        if desk.game.is_some() {
+            return;
+        }
+        let mut session = self.host.shell().session();
+        for (number, file) in &desk.links.waiting {
+            let index = desk.library.index();
+            let stored = if desk.keeping.contains_key(file) {
+                Some(Stored::Waits)
+            } else if index.is_some_and(|i| i.with_file(file).is_some()) {
+                Some(Stored::Kept)
+            } else {
+                let is_open = desk.ghosts.iter().any(|g| g.held.file.sha1 == *file);
+                let can = desk.can_keep();
+                is_open.then_some(Stored::Open { can })
+            };
+            session.set_waiting(*number, stored, !desk.links.have_files.contains(file));
+        }
     }
 
     /// The next drive gets a number that none has yet, here or in the library.
@@ -622,8 +653,7 @@ impl TmdsApp {
                 v.open_track(on);
             }
         }
-        // One that was taken off its track is wanted there again.
-        self.desk.links.all.retain(|l| l.file != file || !l.gone);
+        self.desk.links.comes_again(file);
         self.desk.links.misfits.remove(file);
         self.show_there(file, on, true);
     }

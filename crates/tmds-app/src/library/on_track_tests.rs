@@ -528,6 +528,177 @@ fn forgotten_ghosts_stay_in_their_message() {
     );
 }
 
+/// With the box unticked and the game only open, so that it can be closed.
+fn without_the_box(memory: &Memory) -> App {
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    a.load();
+    a.app.desk.library.choose(false);
+    a.load();
+    a.open(&rom_path());
+    a.rest();
+    a.app.desk.notices.clear();
+    a
+}
+
+/// What is done in the library with the game closed is done to the drive that waits for it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_library_reaches_drives_that_wait() {
+    let closed = || {
+        let mut a = without_the_box(&Memory::default());
+        a.drive(90);
+        a.app.host.drives_may_go = true;
+        a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+        a.rest();
+        assert!(a.app.desk.game.is_none());
+        a.go_to_library();
+        a
+    };
+    let waits = |a: &App| a.app.host.shell().session().unsaved();
+    let again = |a: &mut App| {
+        a.app.show_game(Rc::new(rom()));
+        a.app.desk.page = Page::Views;
+        a.rest();
+        a.on_track()
+    };
+    let drive_1 = [(1, "Drive 1".to_owned(), true)];
+    let none = Vec::<String>::new();
+
+    let mut a = closed();
+    assert_eq!(waits(&a), ["Drive 1"]);
+    a.press("Keep it");
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), waits(&a)),
+        (vec!["Drive 1".into()], none.clone())
+    );
+    assert_eq!(
+        (again(&mut a), a.names_kept().len()),
+        (drive_1.to_vec(), 1),
+        "once"
+    );
+    assert_eq!(waits(&a), none);
+
+    // Kept, and forgotten again: it does not come back either, unless by Undo.
+    for comes_back in [false, true] {
+        let mut a = closed();
+        a.press("Keep it");
+        a.rest();
+        a.press("Forget");
+        a.rest();
+        a.says("Forgotten.");
+        assert_eq!(waits(&a), none);
+        if comes_back {
+            a.press("Undo");
+            a.rest();
+            assert_eq!((again(&mut a), a.names_kept().len()), (drive_1.to_vec(), 1));
+        } else {
+            assert!(again(&mut a).is_empty() && a.items().is_empty());
+        }
+    }
+
+    // Closed there.
+    let mut a = closed();
+    a.press("Close");
+    a.rest();
+    a.says("Closed. It was not kept.");
+    assert_eq!(waits(&a), none);
+    a.press("Undo");
+    a.rest();
+    assert_eq!(waits(&a), ["Drive 1"], "it is only here again");
+    // Nothing was left in the library, so the start page has come.
+    a.go_to_library();
+    a.press("Close");
+    a.rest();
+    assert!(again(&mut a).is_empty());
+    let mut a = closed();
+    a.press("Close");
+    a.rest();
+    a.press("Undo");
+    assert_eq!(again(&mut a), drive_1);
+    assert_eq!(waits(&a), ["Drive 1"]);
+    // The game comes at once, without a frame between.
+    let mut a = closed();
+    let id = a.app.desk.ghosts[0].id();
+    a.app
+        .act(&pages::Act::Close(pages::Thing::Ghost(id)), &a.w.ctx);
+    assert!(again(&mut a).is_empty());
+}
+
+/// An undone drive that comes as a file is there once, and nobody speaks of it any more.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn an_undone_drive_comes_as_a_file() {
+    let dir = Folder::new("undone-file");
+    for (as_library, elsewhere) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut a = with_game(&Memory::default());
+        a.drive(90);
+        let file = if as_library {
+            a.go_to_library();
+            a.press("Export my library\u{2026}");
+            a.turns(2);
+            a.press("Save the file\u{2026}");
+            a.rest();
+            let (_, zip) = a.app.desk.saver.saved.pop().expect("a file");
+            a.app.desk.page = Page::Views;
+            dir.file("all.zip", &zip)
+        } else {
+            let bytes = a.app.host.studio().read().file_of(1).expect("a file");
+            dir.file("Mine.ghost", &bytes)
+        };
+        a.undo_key();
+        a.says("Drive 1 was undone.");
+        if elsewhere {
+            a.track("des/easy/1");
+        }
+        a.open(&file);
+        a.rest();
+        assert!(!a.w.text.contains("was undone"), "{as_library} {elsewhere}");
+        assert!(a.app.host.studio().read().undone.is_empty());
+        assert_eq!(a.unsaved(), Vec::<String>::new());
+        a.track("sta/practice/0");
+        assert_eq!((a.on_track().len(), a.names_kept().len()), (1, 1));
+    }
+}
+
+/// Undone drives are spoken of wherever somebody is, once.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn undone_drives_are_named_everywhere() {
+    let mut a = with_game(&Memory::default());
+    a.drive(90);
+    let said = |a: &App| a.w.text.matches("was undone.").count();
+    a.undo_key();
+    assert_eq!(said(&a), 1, "under the picture");
+    for track in ["pla/easy/0", "puz/easy/0"] {
+        a.track(track);
+        assert!(a.app.host.studio().read().race.is_none());
+        a.says("Drive 1 (Stadium A1) was undone.");
+        assert_eq!(said(&a), 1);
+    }
+    a.press("Bring it back");
+    a.rest();
+    assert_eq!((said(&a), a.names_kept()), (0, vec!["Drive 1".into()]));
+    a.undo_key();
+    a.track("sta/practice/0");
+    for page in ["Cars", "Library"] {
+        a.press(page);
+        a.turns(2);
+        assert_eq!(said(&a), 1, "{page}");
+    }
+    // Without the game it cannot come back, and the bar says what it takes.
+    a.app.host.drives_may_go = true;
+    a.app.act(&pages::Act::Forget(pages::Thing::Game), &a.w.ctx);
+    a.rest();
+    assert_eq!(said(&a), 1);
+    a.says("Bring it back: add your game first.");
+    assert!(!a.w.places.iter().any(|(t, _)| t == "Bring it back"));
+    a.press("Let it go");
+    a.turns(2);
+    assert_eq!(said(&a), 0);
+    assert!(!a.app.host.shell().session().has_unsaved());
+}
+
 /// Drives that wait for a game are named like the others.
 #[test]
 #[ignore = "needs TMDS_ROM"]

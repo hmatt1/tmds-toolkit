@@ -181,9 +181,9 @@ def visit(name, program, profile, path, private=False, seconds=150):
 def walk(name, program):
     """The way of a visitor, in profiles of its own. How many steps have failed."""
     failed = 0
-    mine, other, third = (tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(3))
+    mine, other, third, fourth = (tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(4))
     try:
-        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third)):
+        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth)):
             got = visit(name, program, profile, f"/walk/?run={run}", seconds=120)
             if got and "home" in got:
                 print(f"{name} cannot show the app here, so nobody has walked through it")
@@ -195,7 +195,7 @@ def walk(name, program):
                 print("  FAILED", json.dumps(got, indent=1, ensure_ascii=False))
                 break
     finally:
-        for profile in (mine, other, third):
+        for profile in (mine, other, third, fourth):
             shutil.rmtree(profile, ignore_errors=True)
     return failed
 

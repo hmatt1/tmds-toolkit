@@ -212,8 +212,10 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
   the track; its **Undo** takes that step back if nothing was done since, and else brings the ghost back as a new one.
 - **When its track is opened,** the newest five ghosts of it are there and shown. The others stay in the library, a line in the details says how many, and **Watch it** brings one. Which ones were switched off is not remembered.
 - **Names.** "Drive 7" goes on from the highest number that is in the library or on a track. Two ghosts may have one name.
-- **Nothing goes for good unasked.** All drives that Ctrl+Z has taken away wait in the session, whatever track is open: *Drive 3 and Drive 2 were undone*, with **Bring them back** and **Let them go**. Ghosts that were
+- **Nothing goes for good unasked.** All drives that Ctrl+Z has taken away wait in the session, whatever track is open: *Drive 3 and Drive 2 were undone*, with **Bring them back** and **Let them go**. Where no race is open, in other views and without the game a bar above says it. One that comes as a file, or in an
+  exported library, is no longer undone. Ghosts that were
   forgotten or closed wait together in one message with **Undo**, which only **OK** ends: another file or the dialog for one does not.
+- **With the game closed** the kept drives that are nowhere else wait for it, and the library shows them: **Keep it**, **Close**, **Forget** and **Undo** there decide whether they come back with the game.
 - **Warnings** name only drives that are stored nowhere and that nobody has saved as a file: open ones, undone ones, and those that wait for a closed game. They come before the page is left, before the desktop window
   closes, and before *Forget everything*. In a browser a download that has begun is no proof of a file, so there the warning stays.
 - Another window: what is kept there comes here at the next look. What is forgotten there stays on the track here, as only open.

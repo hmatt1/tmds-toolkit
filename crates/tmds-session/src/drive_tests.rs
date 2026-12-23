@@ -652,6 +652,10 @@ fn an_undone_drive_comes_back() {
     // And once more.
     call(&mut s, ME, "edit.undo", json!({}));
     assert_eq!(s.state().undone.len(), 1);
+    // The host has the same one after all: then nobody has to bring it back.
+    let file = file.expect("a file");
+    s.bring_ghost("Mine", &file).expect("fits");
+    assert!(s.state().undone.is_empty() && !s.has_unsaved());
 }
 
 /// Each of several undone drives can come back, from any track and after the game was closed, and is spoken of until somebody lets it go.

@@ -549,6 +549,8 @@ impl TmdsApp {
 
     /// Shows the game: its files, and the whole-ROM views ([`viewers::SOURCE_VIEWS`]), opening on [`FIRST_VIEW`].
     pub fn show_game(&mut self, rom: Rc<RomSource>) {
+        // What was done just now with drives that wait counts, too.
+        self.follow_waiting();
         // The old ones and their GPU resources go first.
         self.close_game();
         let source: Rc<dyn DataSource> = rom.clone();
@@ -1011,6 +1013,7 @@ impl TmdsApp {
                 self.tell("You already have this file.".into(), Some(what));
                 continue;
             }
+            self.host.shell().session().came_back(&file.bytes);
             let items = index.into_iter().flat_map(|i| &i.items);
             let taken: Vec<&str> = items
                 .filter(|i| i.kind == GHOST)
@@ -1024,9 +1027,9 @@ impl TmdsApp {
                 name,
                 on: here.map(|t| t.name()),
             });
+            // It may have been taken off its track before.
+            self.back_on_track(&hash);
             if let Some(on) = here {
-                // It may have been taken off this track before.
-                self.back_on_track(&hash);
                 self.show_there(&hash, on, false);
             }
             if by_hand && self.keeps_ghosts() && !self.desk.refused.contains(&hash) {
@@ -1171,6 +1174,11 @@ impl TmdsApp {
                     taken = self.desk.names_beside(None);
                 }
                 new.name = rules::accepted(&new.name, &taken).unwrap_or(new.name);
+            }
+            if new.kind == GHOST {
+                let bytes = im.bundle.bytes(thing);
+                self.host.shell().session().came_back(bytes);
+                self.desk.links.comes_again(&new.file);
             }
             if im.keep {
                 let bytes = bytes_to_keep(im.bundle.bytes(thing));
@@ -2572,6 +2580,7 @@ impl TmdsApp {
         if !self.desk.notices.is_empty() {
             egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui));
         }
+        self.undone_bar(ui);
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {

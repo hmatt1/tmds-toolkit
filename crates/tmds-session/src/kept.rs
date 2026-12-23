@@ -95,6 +95,8 @@ pub(crate) struct Parked {
 #[derive(Default)]
 pub(crate) struct Drives {
     pub parked: Vec<Parked>,
+    /// Those of them that do not come back with a game ([`Session::set_waiting`]).
+    pub dropped: BTreeSet<u32>,
 }
 
 impl State {
@@ -223,6 +225,11 @@ impl Session {
         Ok(key)
     }
 
+    /// This file is there again in another way: nobody has to bring it back.
+    pub fn came_back(&mut self, file: &[u8]) {
+        self.state_mut().undone.retain(|u| *u.file != *file);
+    }
+
     /// The person does not want them back.
     pub fn let_undone_go(&mut self) {
         self.state_mut().undone.clear();
@@ -338,6 +345,18 @@ impl Session {
         }
     }
 
+    /// The same for a drive that waits for a game. `None`: the host has it no more, as somebody has closed or forgotten it. Then it does not come
+    /// back with the game, unless the host has it again before.
+    pub fn set_waiting(&mut self, number: u32, stored: Option<Stored>, is_only_one: bool) {
+        let Some(stored) = stored else {
+            self.drives.dropped.insert(number);
+            self.state_mut().unsaved.remove(&number);
+            return;
+        };
+        self.drives.dropped.remove(&number);
+        self.set_stored(number, stored, is_only_one);
+    }
+
     /// How many ghosts of the open track the host has besides those that are here.
     pub fn set_older(&mut self, count: usize) {
         self.state_mut().older = count;
@@ -362,7 +381,9 @@ impl Session {
 
     /// A game is open again: the drives that were set aside are back. No step of anybody: Ctrl+Z does not take them away.
     pub fn bring_drives_back(&mut self) {
-        let parked = std::mem::take(&mut self.drives.parked);
+        let mut parked = std::mem::take(&mut self.drives.parked);
+        let dropped = std::mem::take(&mut self.drives.dropped);
+        parked.retain(|p| !dropped.contains(&p.number));
         if parked.is_empty() {
             return;
         }
