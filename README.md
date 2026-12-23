@@ -59,6 +59,9 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 | **Model viewer** | Any 3D model, drawn the way the DS draws it: the cars, track blocks, skies and scenery |
 | **Script viewer** | The game's scripts as readable tables (car settings, shop prices, track layouts) |
 | **Blocks** | All 402 track blocks, with their grid footprint, collision shape, checkpoint lines, shop price and name in each language |
+| **Pictures** | The game's menus with both screens together, its icons, editor art and fonts, and pictures you never see in the game. Write your own words in the game's fonts, and save any picture |
+| **Sounds** | All 47 sound effects, such as engines, horns and crashes, and when the game plays them. Save any of them (the music isn't here yet) |
+| **Texts** | Everything the game says, in six languages side by side, with a search |
 
 <table>
 <tr>
@@ -77,11 +80,18 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 <td align="center">The Desert <b>car</b>, with its skins on the left and how it compares on the right.</td>
 <td align="center">The Stadium <b>finish</b> block. The blue box is the space it takes up on the editor's grid, and the pink frame is the invisible finish line.</td>
 </tr>
+<tr>
+<td><img src="docs/images/pictures.png" alt="The main menu's two screens, one above the other, with small pictures of other menus on the left"></td>
+<td><img src="docs/images/sounds.png" alt="A list of sound effects with play buttons on the left, and the wave of a car horn in the middle"></td>
+</tr>
+<tr>
+<td align="center">The <b>pictures</b> behind the main menu, on both DS screens.</td>
+<td align="center">One of the car <b>horns</b>. Press Play to hear it.</td>
+</tr>
 </table>
 
 **Coming next** (see the [roadmap](ROADMAP.md)):
 
-- **2D graphics, all texts, sounds.**
 - **Your own tracks:** open the tracks you built from a save file.
 
 ## Words you might meet
