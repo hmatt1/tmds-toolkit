@@ -246,10 +246,14 @@ a viewer can do here.
 
 - **Never:** write to the file, offer a "repaired" copy, or show profile names, player names, records or statistics. M8 is about
   tracks.
+- **What is not recognised is not shown.** A save can come in a wrapping nobody expects: zipped, inside an emulator's state or a
+  backup, or as a piece. A viewer that shows the bytes of any unknown file would show all that is in it. Open only what is recognised
+  by its contents, and say for the rest what can be opened.
 - Open the file for reading only. In the browser it stays on the visitor's machine; say so beside the button.
 - Log and report slot numbers and verdicts, never names or bytes.
-- **The file's path can contain the visitor's name.** Messages, logs and JSON say "the save file". The app may show the file's
-  name without its folders. A command line parser repeats what it did not expect, so its messages need the same care.
+- **The file's path can contain the visitor's name.** So can its name. Messages, logs and JSON say "the save
+  file", and a viewer shows and logs neither: "The file cannot be read". (The browser's or system's own file dialog is not ours.)
+  A command line parser repeats what it did not expect, so its messages need the same care.
 - **A save can be given in the ROM's place.** The message about an unsupported ROM must not quote its header or its SHA-1 then.
 - JSON holds names only with an explicit option (custom-tracks.md §4).
 - Forget the file when it is closed. Do not reopen it at the next start without asking.

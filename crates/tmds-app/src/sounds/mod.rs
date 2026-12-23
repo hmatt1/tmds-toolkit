@@ -592,8 +592,7 @@ impl SourceView for SoundsView {
         let named =
             |e: &SoundEffect| e.id.eq_ignore_ascii_case(name) || e.title.eq_ignore_ascii_case(name);
         let index = self.effects().iter().position(named);
-        let index = index
-            .ok_or_else(|| format!("no sound {name} (e.g. \"Horn 3\" or driving/countdown_1)"))?;
+        let index = index.ok_or("no such sound (e.g. \"Horn 3\" or driving/countdown_1)")?;
         self.choose(index);
         self.reveal = true;
         self.decode();

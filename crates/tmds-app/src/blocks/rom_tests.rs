@@ -517,6 +517,22 @@ fn side_panels_open_and_close_in_a_small_window() {
     SourceView::select(&mut v, "sta/0x07").expect("selects");
     let texts = ["Names in", "More options", "Space it takes"];
     w.check_side_panels(&mut v, |v, p| v.panels = Some(p), texts);
+    // Choosing a block in the list that covers the picture shows it, also the one that is open already.
+    w.size = [390, 700];
+    v.panels = None;
+    for _ in 0..2 {
+        w.frame(Vec::new(), |ui| v.ui(ui));
+    }
+    let title = v.heading.as_ref().expect("a block").title.clone();
+    v.placement = None;
+    for what in ["another", "the open one"] {
+        w.click("List", |ui| v.ui(ui));
+        assert!(w.find("Space it takes").is_none(), "{what}: the list");
+        w.click(&title, |ui| v.ui(ui));
+        w.frame(Vec::new(), |ui| v.ui(ui));
+        assert_eq!(v.placement.map(|p| p.id), Some(7), "{what}");
+        assert!(w.find("Space it takes").is_some(), "{what}: {}", w.text);
+    }
     // With nothing chosen there are buttons, too.
     v.placement = None;
     w.size = [390, 700];

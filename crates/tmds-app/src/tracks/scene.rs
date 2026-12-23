@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use tmds_core::custom::{RetryGoals, TimeGoals, TrackHeader};
 use tmds_core::hzc::Hzc;
 use tmds_core::lua::{Evaluated, TableId, Value};
 use tmds_core::nsbmd::{Nsbmd, bind};
@@ -749,10 +750,24 @@ pub fn time_text(raw: i32) -> String {
     HudTime::from_raw(raw).to_string()
 }
 
-/// The medals' colours.
+/// The medals' colours, and the author's.
+const AUTHOR: [u8; 3] = [90, 200, 120];
 pub const GOLD: [u8; 3] = [240, 200, 60];
 pub const SILVER: [u8; 3] = [190, 195, 205];
 pub const BRONZE: [u8; 3] = [205, 135, 80];
+
+/// A platform medal's goal. Only a track of the visitor's own can lack one.
+fn retries(goal: Option<i32>) -> String {
+    match goal {
+        None => NOT_SET.to_owned(),
+        Some(0) => "no retries".to_owned(),
+        Some(1) => "1 retry or none".to_owned(),
+        Some(n) => format!("{n} retries or fewer"),
+    }
+}
+
+/// A goal that nobody has set.
+const NOT_SET: &str = "not set";
 
 /// A medal goal: name, what it takes, colour.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -766,7 +781,6 @@ pub struct Goal {
 /// (`RaceResultScreen::getRaceMedal`, `getPuzzleMedal`: `time < target`) and retries inclusively
 /// (`getPlatformMedal`: `retries <= target`; `src/menus/race_result_screens.cpp:577-654`).
 pub fn goals(m: &Medals) -> Option<(&'static str, Vec<Goal>)> {
-    const AUTHOR: [u8; 3] = [90, 200, 120];
     let goal = |medal, text, color| Goal { medal, text, color };
     match *m {
         Medals::Race {
@@ -782,7 +796,7 @@ pub fn goals(m: &Medals) -> Option<(&'static str, Vec<Goal>)> {
                 )
             };
             Some((
-                "Finish faster than a time to win its medal.",
+                RACE_GOALS,
                 vec![
                     goal("Author", time_text(author), AUTHOR),
                     goal("Gold", ghost(gold), GOLD),
@@ -795,22 +809,14 @@ pub fn goals(m: &Medals) -> Option<(&'static str, Vec<Goal>)> {
             gold_retries,
             silver_retries,
             bronze_retries,
-        } => {
-            let retries = |n: Option<i32>| match n {
-                None => "not set".to_owned(),
-                Some(0) => "no retries".to_owned(),
-                Some(1) => "1 retry or none".to_owned(),
-                Some(n) => format!("{n} retries or fewer"),
-            };
-            Some((
-                "Time doesn't matter here: medals count how often you go back to a checkpoint.",
-                vec![
-                    goal("Gold", retries(gold_retries), GOLD),
-                    goal("Silver", retries(silver_retries), SILVER),
-                    goal("Bronze", retries(bronze_retries), BRONZE),
-                ],
-            ))
-        }
+        } => Some((
+            PLATFORM_GOALS,
+            vec![
+                goal("Gold", retries(gold_retries), GOLD),
+                goal("Silver", retries(silver_retries), SILVER),
+                goal("Bronze", retries(bronze_retries), BRONZE),
+            ],
+        )),
         Medals::Puzzle {
             gold,
             silver,
@@ -826,6 +832,51 @@ pub fn goals(m: &Medals) -> Option<(&'static str, Vec<Goal>)> {
         Medals::None => None,
     }
 }
+
+const RACE_GOALS: &str = "Finish faster than a time to win its medal.";
+const PLATFORM_GOALS: &str =
+    "Time doesn't matter here: medals count how often you go back to a checkpoint.";
+
+/// The goals stored in a track of the visitor's own, as they are: the game never works them out again (custom-tracks.md §3).
+/// `None` when there are none, because nobody has finished the track.
+pub fn own_goals(h: &TrackHeader) -> Option<(&'static str, Vec<Goal>)> {
+    let colors = [AUTHOR, GOLD, SILVER, BRONZE];
+    let goals = |names: [&'static str; 4], texts: [String; 4]| {
+        let all = names.into_iter().zip(texts).zip(colors);
+        all.map(|((medal, text), color)| Goal { medal, text, color })
+            .collect()
+    };
+    if h.medals() == Medals::None {
+        return None;
+    }
+    let none = || NOT_SET.to_owned();
+    if h.is_platform {
+        let r = &h.retries;
+        let best = RetryGoals::shown(r.author).map_or_else(none, |n| match n {
+            0 => "no retries".into(),
+            1 => "1 retry".into(),
+            n => format!("{n} retries"),
+        });
+        let goal = |n| retries(RetryGoals::shown(n).map(i32::from));
+        let texts = [best, goal(r.gold), goal(r.silver), goal(r.bronze)];
+        let names = ["Author's best", "Gold", "Silver", "Bronze"];
+        return Some((PLATFORM_GOALS, goals(names, texts)));
+    }
+    let t = &h.times;
+    let texts = [t.author, t.gold, t.silver, t.bronze].map(|raw| {
+        if raw < 0 {
+            return format!("below zero (raw {raw})");
+        }
+        TimeGoals::shown(raw).map_or_else(none, |t| t.to_string())
+    });
+    Some((
+        RACE_GOALS,
+        goals(["Author", "Gold", "Silver", "Bronze"], texts),
+    ))
+}
+
+/// What [`curiosities`] says of a track without a start.
+pub const NO_START: &str = "This track has no start line.";
 
 /// Things about a track worth pointing out: overlapping blocks, several finish lines, a one-lap circuit.
 pub fn curiosities(track: &Track) -> Vec<String> {
@@ -858,7 +909,7 @@ pub fn curiosities(track: &Track) -> Vec<String> {
         out.push("It is built as a circuit, but the race is only one lap.".into());
     }
     if p.start.is_none() {
-        out.push("This track has no start line.".into());
+        out.push(NO_START.into());
     }
     out
 }
@@ -1024,6 +1075,15 @@ mod tests {
             texts,
             ["no retries", "1 retry or none", "5 retries or fewer"]
         );
+        // A goal that is not there is no number.
+        let (_, g) = goals(&Medals::Platform {
+            gold_retries: None,
+            silver_retries: Some(4),
+            bronze_retries: None,
+        })
+        .expect("platform goals");
+        let texts: Vec<&str> = g.iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(texts, ["not set", "4 retries or fewer", "not set"]);
         // Made-up times: 83 s, 90.5 s, and a ghost time past what the timer shows.
         let (_, g) = goals(&Medals::Race {
             author: 83 << 12,

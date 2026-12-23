@@ -804,8 +804,7 @@ impl TracksView {
             let mut on = [false; 3];
             let mut first = None;
             for name in list.split(',') {
-                let m = Medal::parse(name.trim())
-                    .ok_or_else(|| format!("no such medal: {name} (bronze, silver, gold)"))?;
+                let m = Medal::parse(name.trim()).ok_or("no such medal (bronze, silver, gold)")?;
                 on[m.index()] = true;
                 first = first.or(Some(m));
             }

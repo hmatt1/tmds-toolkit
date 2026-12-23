@@ -6,12 +6,14 @@ use std::rc::Rc;
 
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
+use tmds_core::save::SaveFile;
 
-use crate::data_source::{DataSource, human_size};
+use crate::data_source::{DataSource, LoadedFile, human_size};
 use crate::hex_view::HexView;
+use crate::intake::{self, Intake};
 use crate::loader::{LoadEvent, LoadTimings, Loader};
 use crate::rom_source::RomSource;
-use crate::viewers::{self, OpenContext, SourceContext, SourceView, Viewer};
+use crate::viewers::{self, OpenContext, SaveRequest, SourceContext, SourceView, Viewer};
 
 /// wgpu setup.
 ///
@@ -117,16 +119,19 @@ struct Selected {
     tab: usize,
 }
 
-/// What to show once the file given on the command line has loaded (native only): `tmds-app FILE [--view NAME
+/// What to show once the files given on the command line have loaded (native only): `tmds-app FILE [SAVE] [--view NAME
 /// [--select ITEM]] [--ghosts MEDALS] [--time SECONDS] [--open PATH] [--tab N]`.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Startup {
+    /// A second file, the save.
+    pub save: Option<std::path::PathBuf>,
     /// A whole-ROM view by its title (`Blocks`, case-insensitive), or `Files` for the file browser. Without it a
     /// ROM opens on its tracks, or on the files when `open` or `tab` ask for one.
     pub view: Option<String>,
-    /// What to show in that view: a track (`sta/easy/0`), a block (`sta/0x07`), a car's skin (`desert/3`), a picture
-    /// (`Main menu`), a sound (`Horn 3`) or a text (by name, or a word in it).
+    /// What to show in that view: a track (`sta/easy/0`), a track of the save by its slot (`save/3`), a block
+    /// (`sta/0x07`), a car's skin (`desert/3`), a picture (`Main menu`), a sound (`Horn 3`) or a text (by name, or a word
+    /// in it).
     pub select: Option<String>,
     /// The ghosts to show on that track, by medal (`gold,silver`): the camera is behind the first.
     pub ghosts: Option<String>,
@@ -140,12 +145,13 @@ pub struct Startup {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Startup {
-    pub const USAGE: &'static str = "usage: tmds-app [FILE] [--view NAME [--select ITEM]] [--ghosts MEDALS] [--time SECONDS] [--open PATH] [--tab N]";
+    pub const USAGE: &'static str = "usage: tmds-app [FILE [SAVE]] [--view NAME [--select ITEM]] [--ghosts MEDALS] [--time SECONDS] [--open PATH] [--tab N]";
 
-    /// Splits the command line (without the program name) into the file to open and the startup options.
+    /// Splits the command line (without the program name) into the file to open and the startup options. No message, here or
+    /// when the options are applied, repeats what was typed: it can be a path in the wrong place.
     ///
     /// # Errors
-    /// A message for an unknown option, a missing or malformed value, a second file, or options without a file.
+    /// A message for an unknown option, a missing or malformed value, a third file, or options without a file.
     pub fn from_args(
         mut args: impl Iterator<Item = std::ffi::OsString>,
     ) -> Result<(Option<std::path::PathBuf>, Self), String> {
@@ -166,7 +172,7 @@ impl Startup {
                         "--ghosts" => startup.ghosts = Some(value),
                         "--time" => {
                             let seconds = value.parse().ok().filter(|t: &f64| t.is_finite());
-                            let bad = || format!("--time: not a number of seconds: {value}");
+                            let bad = || "--time: not a number of seconds".to_owned();
                             startup.time = Some(seconds.ok_or_else(bad)?);
                         }
                         "--open" => startup.open = Some(value),
@@ -174,16 +180,18 @@ impl Startup {
                             startup.tab = Some(
                                 value
                                     .parse()
-                                    .map_err(|_| format!("--tab: not a tab number: {value}"))?,
+                                    .map_err(|_| "--tab: not a tab number".to_owned())?,
                             );
                         }
                     }
                 }
                 Some(flag) if flag.starts_with("--") => {
+                    let flag = flag.split('=').next().unwrap_or("");
                     return Err(format!("unknown option {flag}"));
                 }
-                _ if file.is_some() => return Err("more than one file given".to_owned()),
-                _ => file = Some(std::path::PathBuf::from(arg)),
+                _ if file.is_none() => file = Some(std::path::PathBuf::from(arg)),
+                _ if startup.save.is_none() => startup.save = Some(std::path::PathBuf::from(arg)),
+                _ => return Err("more than a ROM and a save given".to_owned()),
             }
         }
         if file.is_none() && startup != Self::default() {
@@ -226,9 +234,11 @@ fn startup_mode(
 ) -> Result<Option<usize>, String> {
     match &startup.view {
         Some(v) if v.eq_ignore_ascii_case("files") => Ok(None),
+        // The ROM could not be read or is another one, which has been said.
+        Some(_) if titles.is_empty() => Err("--view: no ROM is open".to_owned()),
         Some(v) => view_named(titles, v)
             .map(Some)
-            .ok_or_else(|| format!("--view: no view named {v}")),
+            .ok_or_else(|| format!("--view: no such view ({})", titles.join(", "))),
         // A file or a tab is in the file browser.
         None if startup.open.is_some() || startup.tab.is_some() => Ok(None),
         None => Ok(current),
@@ -264,6 +274,23 @@ pub struct TmdsApp {
     source_views: Vec<Box<dyn SourceView>>,
     /// The mode shown: `None` = the file browser, `Some(i)` = `source_views[i]`.
     mode: Option<usize>,
+    /// The open save. It is kept for the ROM that is opened after it, and never beyond this run of the app.
+    save: Option<Rc<SaveFile>>,
+    /// Saves of requests with a lower number are outdated ([`Loader::next_number`]).
+    saves_from: u64,
+    /// Why files were not opened, above everything else until they are dismissed.
+    notices: Vec<String>,
+}
+
+/// Files taken from one drop: a ROM, a save, and some more to explain. The others are only counted.
+const MAX_DROPPED: usize = 4;
+
+/// For the log (in a browser its console) and natively the terminal. Never a file's name or folder, nor anything out of a
+/// save: both can be personal.
+fn say(text: &str) {
+    log::info!("{text}");
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("tmds-app: {text}");
 }
 
 /// Uncaptured GPU errors kept for the status bar.
@@ -283,9 +310,7 @@ impl TmdsApp {
             .wgpu_render_state
             .as_ref()
             .map(|rs| crate::model_view::install_gpu(rs, &cc.egui_ctx));
-        log::info!("wgpu backend: {backend} ({adapter})");
-        #[cfg(not(target_arch = "wasm32"))]
-        eprintln!("tmds-app: wgpu backend {backend} ({adapter})");
+        say(&format!("wgpu backend {backend} ({adapter})"));
 
         Self {
             loader: Loader::default(),
@@ -308,10 +333,13 @@ impl TmdsApp {
             gpu_errors_dropped: 0,
             source_views: Vec::new(),
             mode: None,
+            save: None,
+            saves_from: 0,
+            notices: Vec::new(),
         }
     }
 
-    /// Native: start loading a file given on the command line; `startup` is applied when it has loaded.
+    /// Native: start loading the files given on the command line; `startup` is applied when they have loaded.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_initial_file(
         mut self,
@@ -321,6 +349,9 @@ impl TmdsApp {
     ) -> Self {
         if let Some(path) = path {
             self.loader.load_path(ctx, path);
+            if let Some(save) = &startup.save {
+                self.loader.load_path(ctx, save.clone());
+            }
             self.startup = Some(startup);
         }
         self
@@ -343,7 +374,7 @@ impl TmdsApp {
                     self.select(i);
                     problems.extend(self.error.take());
                 }
-                None => problems.push(format!("--open: no entry {path}")),
+                None => problems.push("--open: no such entry in the file".to_owned()),
             }
         }
         if let Some(tab) = startup.tab {
@@ -377,14 +408,13 @@ impl TmdsApp {
             Err(e) => problems.push(e),
         }
         if !problems.is_empty() {
-            let message = problems.join("; ");
-            eprintln!("tmds-app: {message}");
+            say(&problems.join("; "));
         }
         self.error = with_problems(reason, &problems);
     }
 
-    /// Replace the current source: a [`RomSource`] for the supported ROM, otherwise the
-    /// [`crate::data_source::LoadedFile`] itself (see `handle_input`).
+    /// Replace the current source: a [`RomSource`] for the supported ROM, or a single file of the game
+    /// ([`crate::data_source::LoadedFile`]); see `open_file`.
     pub fn set_source(&mut self, source: Box<dyn DataSource>) {
         self.set_shared_source(Rc::from(source));
     }
@@ -402,6 +432,44 @@ impl TmdsApp {
         });
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
         self.mode = view_named(&titles, FIRST_VIEW);
+        if self.save.is_some() {
+            self.show_save();
+        }
+    }
+
+    /// A save: its tracks are shown at once with a ROM open, else when one is.
+    fn set_save(&mut self, save: SaveFile) {
+        self.save = Some(Rc::new(save));
+        if self.source_views.is_empty() {
+            // Whatever single file was open gives way to the page that asks for the ROM.
+            self.close_single();
+        } else {
+            self.show_save();
+        }
+    }
+
+    /// Hands the save to the views, and shows the one that has its tracks.
+    fn show_save(&mut self) {
+        for (i, v) in self.source_views.iter_mut().enumerate() {
+            if v.set_save(self.save.as_ref()) {
+                self.mode = Some(i);
+            }
+        }
+    }
+
+    /// Does what the views have asked for.
+    fn answer_requests(&mut self, ctx: &egui::Context) {
+        let asked = self.source_views.iter_mut().find_map(|v| v.save_request());
+        match asked {
+            Some(SaveRequest::Open) if !self.loader.is_busy() => self.pick_file(ctx),
+            Some(SaveRequest::Close) => self.close_save(),
+            _ => {}
+        }
+    }
+
+    fn pick_file(&mut self, ctx: &egui::Context) {
+        self.notices.clear();
+        self.loader.pick_file(ctx);
     }
 
     fn set_shared_source(&mut self, source: Rc<dyn DataSource>) {
@@ -471,52 +539,99 @@ impl TmdsApp {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.first().cloned());
-        if let Some(file) = dropped {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if !dropped.is_empty() {
+            self.notices.clear();
+        }
+        for file in dropped.iter().take(MAX_DROPPED) {
             self.loader.load_dropped(ctx, file);
         }
-        match self.loader.poll(ctx) {
-            Some(LoadEvent::Done(file, timings)) => {
-                log::info!(
-                    "loaded {} ({} bytes): read {:?}, hashing {:?}, sha-1 {}",
-                    file.label(),
-                    timings.size,
-                    timings.read,
-                    timings.hash,
-                    file.sha1_hex()
-                );
-                #[cfg(not(target_arch = "wasm32"))]
-                eprintln!(
-                    "tmds-app: loaded {} ({} bytes): read {:.1} ms, sha-1 {:.1} ms, sha-1 {}",
-                    file.label(),
-                    timings.size,
-                    timings.read.as_secs_f64() * 1e3,
-                    timings.hash.as_secs_f64() * 1e3,
-                    file.sha1_hex()
-                );
-                self.last_load = Some(timings);
-                // The supported ROM opens as its file systems; anything else is shown as raw bytes.
-                // The identity check reuses the SHA-1 the loader just computed (no second hash).
-                match RomSource::try_new(file) {
-                    Ok(rom) => {
-                        log::info!("opened ROM: {}", rom.summary());
-                        self.set_rom(rom);
-                    }
-                    Err((file, reason)) => {
-                        self.set_source(Box::new(file));
-                        self.error = Some(format!(
-                            "Not opened as TrackMania DS (USA): {reason}. Showing the file's bytes."
-                        ));
-                    }
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(startup) = self.startup.take() {
-                    self.apply_startup(&startup);
-                }
-            }
-            Some(LoadEvent::Failed(err)) => self.error = Some(err),
-            None => {}
+        if dropped.len() > MAX_DROPPED {
+            self.notice(format!(
+                "Only the first {MAX_DROPPED} of the {} files were looked at. Drop the others again, a few at a time.",
+                dropped.len()
+            ));
         }
+        let Some(event) = self.loader.poll(ctx) else {
+            return;
+        };
+        match event {
+            LoadEvent::Done {
+                file,
+                timings,
+                number,
+            } => self.open_file(file, timings, number),
+            LoadEvent::Failed(reason) => {
+                self.notice(format!("The file cannot be read: {reason}"));
+            }
+        }
+        self.after_loading();
+    }
+
+    /// Applies the startup options once the last of the files is there, or has been given up.
+    fn after_loading(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.loader.is_busy()
+            && let Some(startup) = self.startup.take()
+        {
+            self.apply_startup(&startup);
+        }
+    }
+
+    /// Something about files, above everything else until it is dismissed, and logged. It names no file.
+    fn notice(&mut self, text: String) {
+        say(&text);
+        self.notices.push(text);
+    }
+
+    /// Opens what has been loaded. The identity check reuses the SHA-1 the loader just computed (no second hash).
+    fn open_file(&mut self, file: LoadedFile, timings: LoadTimings, number: u64) {
+        say(&format!(
+            "loaded a file of {} bytes: read {:.1} ms, sha-1 {:.1} ms",
+            timings.size,
+            timings.read.as_secs_f64() * 1e3,
+            timings.hash.as_secs_f64() * 1e3
+        ));
+        self.last_load = Some(timings);
+        match intake::sort(file) {
+            Intake::Rom(rom) => {
+                say(&format!("opened the ROM: {}", rom.summary()));
+                self.error = None;
+                self.set_rom(*rom);
+            }
+            // Asked for before the open one, or before one was closed.
+            Intake::Save(_) if number < self.saves_from => say("left out an outdated save"),
+            Intake::Save(save) => {
+                say("opened a save");
+                self.saves_from = number;
+                self.error = None;
+                self.set_save(save);
+            }
+            Intake::Single(file) => {
+                say("opened a single file of the game");
+                self.error = None;
+                self.set_source(Box::new(file));
+            }
+            Intake::Refused(reason) => self.notice(reason),
+        }
+    }
+
+    /// Forgets the save, and any that is still being read.
+    fn close_save(&mut self) {
+        self.save = None;
+        self.saves_from = self.loader.next_number();
+        for v in &mut self.source_views {
+            v.set_save(None);
+        }
+    }
+
+    /// Forgets the single file that is open.
+    fn close_single(&mut self) {
+        self.selected = None;
+        self.source = None;
+        self.tree.clear();
+        self.mode = None;
+        self.error = None;
     }
 
     /// Tells the views and tabs that are not shown.
@@ -542,7 +657,13 @@ impl TmdsApp {
                 .add_enabled(!self.loader.is_busy(), egui::Button::new("Open file…"))
                 .on_hover_text(hint);
             if open.clicked() {
-                self.loader.pick_file(ui.ctx());
+                self.pick_file(ui.ctx());
+            }
+            // A single file is shown in its place.
+            let hidden =
+                self.save.is_some() && self.source_views.is_empty() && self.source.is_some();
+            if hidden && ui.button("Back to your save").clicked() {
+                self.close_single();
             }
             if show_hint {
                 ui.label(hint);
@@ -557,13 +678,29 @@ impl TmdsApp {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(format!("Renderer: wgpu / {}", self.backend))
-                .on_hover_text(&self.adapter);
-            ui.separator();
-            if let Some(progress) = self.loader.progress() {
+            // First, so that the button is within reach on a phone.
+            let progress = self.loader.progress();
+            let busy = progress.is_some();
+            if let Some(progress) = progress {
                 ui.spinner();
                 ui.label(progress);
+                if self.loader.can_cancel()
+                    && ui
+                        .button("Cancel")
+                        .on_hover_text("Give up this file")
+                        .clicked()
+                {
+                    self.loader.cancel(ui.ctx());
+                    self.after_loading();
+                }
+                ui.separator();
+            }
+            ui.label(format!("Renderer: wgpu / {}", self.backend))
+                .on_hover_text(&self.adapter);
+            if busy {
+                // Said already.
             } else if let Some(t) = &self.last_load {
+                ui.separator();
                 ui.label(format!(
                     "Last load: {} in {:.0} ms read + {:.0} ms SHA-1",
                     human_size(t.size as u64),
@@ -571,6 +708,7 @@ impl TmdsApp {
                     t.hash.as_secs_f64() * 1e3
                 ));
             } else {
+                ui.separator();
                 ui.label("No file loaded");
             }
             if let Some(err) = &self.error {
@@ -652,7 +790,50 @@ impl TmdsApp {
         }
     }
 
+    /// Why files were not opened, each until it is dismissed.
+    fn notice_bar(&mut self, ui: &mut egui::Ui) {
+        self.notices.retain(|n| {
+            let row = ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, n);
+                ui.button("OK").clicked()
+            });
+            !row.inner
+        });
+    }
+
+    /// A save is open, but no ROM: without the game's own blocks and textures no track can be drawn.
+    fn save_page(&mut self, ui: &mut egui::Ui, save: &SaveFile) {
+        let ctx = ui.ctx().clone();
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.heading("Your save is open");
+            ui.add_space(6.0);
+            if let Some(w) = save.warning() {
+                ui.colored_label(ui.visuals().warn_fg_color, w);
+            }
+            ui.label(
+                "Now open your TrackMania DS (USA) ROM, or drop it here, to see your tracks: they are built from the \
+                 blocks in it.",
+            );
+            ui.add_space(8.0);
+            let open = egui::Button::new("Open the ROM…");
+            if ui.add_enabled(!self.loader.is_busy(), open).clicked() {
+                self.pick_file(&ctx);
+            }
+            if ui.button("Close the save").clicked() {
+                self.close_save();
+            }
+            ui.add_space(8.0);
+            ui.weak("Both files stay on this device, and the save is never changed.");
+        });
+    }
+
     fn central(&mut self, ui: &mut egui::Ui) {
+        if self.source.is_none()
+            && let Some(save) = self.save.clone()
+        {
+            return self.save_page(ui, &save);
+        }
         let Some(sel) = &mut self.selected else {
             ui.centered_and_justified(|ui| {
                 ui.heading("Open a file (button above) or drop one here.");
@@ -769,6 +950,9 @@ impl eframe::App for TmdsApp {
         self.poll_gpu_health();
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        if !self.notices.is_empty() {
+            egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui));
+        }
         self.hide_others();
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         match self.mode.and_then(|i| self.source_views.get_mut(i)) {
@@ -776,13 +960,18 @@ impl eframe::App for TmdsApp {
                 egui::CentralPanel::default().show(ui, |ui| view.ui(ui));
             }
             None => {
-                egui::Panel::left("entries")
-                    .resizable(true)
-                    .default_size(260.0)
-                    .show(ui, |ui| self.entry_panel(ui));
+                // With nothing to list, a phone needs the room.
+                if self.source.is_some() {
+                    egui::Panel::left("entries")
+                        .resizable(true)
+                        .default_size(260.0)
+                        .show(ui, |ui| self.entry_panel(ui));
+                }
                 egui::CentralPanel::default().show(ui, |ui| self.central(ui));
             }
         }
+
+        self.answer_requests(&ctx);
 
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let painter = ctx.layer_painter(egui::LayerId::new(
@@ -800,6 +989,11 @@ impl eframe::App for TmdsApp {
         }
     }
 }
+
+/// The whole app with made-up saves.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "app_save_tests.rs"]
+mod save_tests;
 
 #[cfg(test)]
 mod tests {
@@ -859,6 +1053,13 @@ mod tests {
             (s.ghosts.as_deref(), s.time),
             (Some("gold,silver"), Some(12.5))
         );
+        let (file, s) = parse(&[
+            "rom.nds", "my.sav", "--view", "Tracks", "--select", "save/3",
+        ])
+        .unwrap();
+        assert_eq!(file, Some(std::path::PathBuf::from("rom.nds")));
+        assert_eq!(s.save, Some(std::path::PathBuf::from("my.sav")));
+        assert_eq!(s.select.as_deref(), Some("save/3"));
         // Options may come before the file.
         assert_eq!(parse(&["--tab", "0", "rom.nds"]).unwrap().1.tab, Some(0));
         for bad in [
@@ -866,7 +1067,7 @@ mod tests {
             &["rom.nds", "--tab", "x"],
             &["rom.nds", "--tab", "-1"],
             &["rom.nds", "--zoom", "2"],
-            &["a.nds", "b.nds"],
+            &["a.nds", "b.sav", "c.sav"],
             &["--view", "Blocks"],
             &["rom.nds", "--select", "sta/easy/0"],
             &["rom.nds", "--view", "Tracks", "--select"],

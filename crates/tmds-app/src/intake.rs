@@ -1,0 +1,260 @@
+//! What a file that was picked, dropped or named on the command line is: the ROM, a save, a single file of the game, or
+//! something the app does not open.
+//!
+//! Only what the app can show is opened. Everything else is refused with the reason, whatever else is open, and nothing of it is
+//! shown: it can be a save in another wrapping, or any private file that was dropped by mistake (`docs/formats/save.md` §6).
+
+use tmds_core::lua::Chunk;
+use tmds_core::nsbmd::Nsbmd;
+use tmds_core::save::{IMAGE_LEN, SaveError, SaveFile};
+
+use crate::data_source::{DataSource, LoadedFile};
+use crate::rom_source::RomSource;
+use crate::viewers::extension;
+
+pub enum Intake {
+    Rom(Box<RomSource>),
+    Save(SaveFile),
+    /// A single file of the game that has a viewer.
+    Single(LoadedFile),
+    /// Nothing is opened, and what was open stays. The reason holds neither the file's name nor anything from it.
+    Refused(String),
+}
+
+/// How packed files begin: zip (also an empty or a split one), 7z, RAR, gzip.
+const PACKED: [&[u8]; 6] = [
+    b"PK\x03\x04",
+    b"PK\x05\x06",
+    b"PK\x07\x08",
+    b"7z\xBC\xAF\x27\x1C",
+    b"Rar!\x1A\x07",
+    b"\x1F\x8B",
+];
+/// Where a DS ROM has the check value of its logo, which is the same in all of them.
+const LOGO_CHECK: (usize, [u8; 2]) = (0x15C, [0x56, 0xCF]);
+
+/// Endings that emulators, flash cartridges and save tools give to saves.
+const SAVE_ENDINGS: [&str; 6] = ["sav", "dsv", "duc", "dss", "srm", "sa1"];
+/// The size of the chip's image, and of a flash cartridge's save.
+const SAVE_LENS: [usize; 2] = [IMAGE_LEN, 0x80000];
+
+fn is_a_rom(name: &str, bytes: &[u8]) -> bool {
+    let (at, check) = LOGO_CHECK;
+    extension(name) == "nds" || bytes.get(at..at + check.len()) == Some(&check)
+}
+
+/// Whether to say what is wrong with it as a save. That is only a matter of words: it is refused either way.
+fn was_meant_as_a_save(name: &str, bytes: &[u8], why: &SaveError) -> bool {
+    matches!(why, SaveError::NoCash | SaveError::ActionReplay)
+        || SAVE_ENDINGS.contains(&extension(name).as_str())
+        || SAVE_LENS.contains(&bytes.len())
+}
+
+/// Tells by the contents what a file is; its name decides at most what is said about a file that is refused.
+pub fn sort(file: LoadedFile) -> Intake {
+    // Why tmds-core did not take the file for the ROM is not repeated: that text has the header's title and the hash in it.
+    let file = match RomSource::try_new(file) {
+        Ok(rom) => return Intake::Rom(Box::new(rom)),
+        Err((file, _)) => file,
+    };
+    let (name, bytes) = (file.label(), file.bytes());
+    let no_save = match SaveFile::parse(bytes) {
+        Ok(save) => return Intake::Save(save),
+        Err(e) => e,
+    };
+    // Neither an ending nor the first few bytes prove anything: other programs' Lua scripts begin like the game's, and hold the
+    // path of their source. The game's have a header of their own (numbers are 4-byte integers), which `Chunk` insists on.
+    if Nsbmd::parse(bytes).is_ok() || Chunk::parse(bytes).is_ok() {
+        return Intake::Single(file);
+    }
+    let why = if PACKED.iter().any(|p| bytes.starts_with(p)) {
+        "it is packed, as a zip file is. Unpack it first, then open the ROM or the save that is in it".to_owned()
+    } else if was_meant_as_a_save(name, bytes, &no_save) {
+        no_save.to_string()
+    } else if is_a_rom(name, bytes) {
+        "it is not the supported ROM. Other versions of the game can't be opened yet, nor can a trimmed or changed copy of \
+         TrackMania DS (USA). The README has the SHA-1 of the right file, to compare"
+            .to_owned()
+    } else {
+        "the toolkit opens the TrackMania DS (USA) ROM, a save of that game, and single models (.nsbmd) and scripts (.luac, \
+         .dcsc) from it"
+            .to_owned()
+    };
+    Intake::Refused(format!("This file was not opened: {why}."))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::model_view::synth;
+    use crate::test_saves::{Image, Packed, desmume_footer, marked};
+
+    /// A script as the game has them, which does nothing.
+    fn script() -> Vec<u8> {
+        let main = tmds_core::lua::Proto {
+            source: None,
+            line_defined: 0,
+            nups: 0,
+            num_params: 0,
+            is_vararg: 0,
+            max_stack_size: 2,
+            line_info: Vec::new(),
+            loc_vars: Vec::new(),
+            upvalue_names: Vec::new(),
+            constants: Vec::new(),
+            protos: Vec::new(),
+            // RETURN 0 1
+            code: vec![27 | 1 << 15],
+        };
+        Chunk { main }.to_bytes()
+    }
+
+    fn sorted(name: &str, bytes: &[u8]) -> Intake {
+        sort(LoadedFile::new(name.into(), bytes.to_vec(), "00".into()))
+    }
+
+    fn refusal(name: &str, bytes: &[u8]) -> String {
+        match sorted(name, bytes) {
+            Intake::Refused(why) => why,
+            _ => panic!("{name}: not refused"),
+        }
+    }
+
+    #[test]
+    fn saves_are_told_by_their_contents() {
+        let image = Image::default().build();
+        let mut dsv = image.clone();
+        dsv.extend(desmume_footer(0x10000, 0));
+        for (name, bytes) in [
+            ("a.sav", &image),
+            ("a.dsv", &dsv),
+            ("a.nds", &image),
+            ("no ending", &image),
+        ] {
+            assert!(matches!(sorted(name, bytes), Intake::Save(_)), "{name}");
+        }
+    }
+
+    #[test]
+    fn single_files_are_told_by_their_contents() {
+        let (model, script) = (synth::Spec::new(1).build(), script());
+        for (name, bytes) in [
+            ("x.nsbmd", &model),
+            ("renamed.txt", &model),
+            ("x.luac", &script),
+            ("renamed.bin", &script),
+        ] {
+            assert!(matches!(sorted(name, bytes), Intake::Single(_)), "{name}");
+            // Cut off, or with something behind it, it is none.
+            refusal(name, &bytes[..bytes.len() - 1]);
+            refusal(name, &[bytes, &b"Dear diary"[..]].concat());
+        }
+        for (name, bytes) in [
+            ("x.nsbmd", b"BMD0 Dear diary".to_vec()),
+            ("x.luac", b"\x1bLua\x50 Dear diary".to_vec()),
+            ("x.luac", synth::foreign_script("diary")),
+        ] {
+            let why = refusal(name, &bytes);
+            assert!(why.contains("the toolkit opens the") && !why.contains("diary"));
+        }
+        for name in [
+            "x.nsbmd",
+            "x.luac",
+            "x.dcsc",
+            "letter.txt",
+            "photo",
+            "x.bin",
+        ] {
+            let why = refusal(name, b"Dear diary");
+            assert!(why.contains("the toolkit opens the TrackMania DS (USA) ROM, a save"));
+            assert!(!why.contains("diary") && !why.contains(name), "{why}");
+        }
+    }
+
+    /// The foreign script is whole: it is the header alone that tells it from the game's.
+    #[test]
+    fn foreign_scripts_are_told_by_their_header() {
+        let foreign = synth::foreign_script("diary");
+        let game = [&tmds_core::lua::HEADER[..], &foreign[22..]].concat();
+        assert!(matches!(sorted("x", &game), Intake::Single(_)));
+        assert!(matches!(sorted("x", &foreign), Intake::Refused(_)));
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_save_is_said() {
+        // Each of the ten parts damaged: beyond use, but still full of names.
+        let mut broken = marked(&Packed::race());
+        for at in (0x10..0xC39).step_by(0x20) {
+            broken[at] ^= 0x55;
+        }
+        for name in ["a.sav", "renamed.bin"] {
+            let why = refusal(name, &broken);
+            assert!(
+                why.contains("not a save of TrackMania DS, or it is damaged"),
+                "{why}"
+            );
+        }
+        assert!(refusal("a.dsv", &broken[..0x5000]).contains("damaged beyond use"));
+        assert!(refusal("a.sav", &[0xFF; 0x10000]).contains("this save is empty"));
+        assert!(refusal("a.sav", b"").contains("no bytes"));
+        assert!(refusal("a.sav", b"text").contains("not a save of"));
+        let nocash = b"NocashGbaBackupMediaSavDataFile";
+        assert!(refusal("renamed", nocash).contains("no$gba"));
+    }
+
+    #[test]
+    fn packed_files_have_to_be_unpacked() {
+        for (name, start) in ["a.zip", "a.sav", "a.nds", "a.7z", "a.rar", "a.gz"]
+            .into_iter()
+            .zip(PACKED)
+        {
+            let why = refusal(name, &[start, b"\0\0names/of/files"].concat());
+            assert!(why.contains("Unpack it first"), "{name}: {why}");
+        }
+    }
+
+    #[test]
+    fn other_roms_are_refused_without_quoting_them() {
+        let mut rom = b"QZXJVKWFGPZWQVXJ".to_vec();
+        rom.resize(5000, 1);
+        let why = refusal("other.nds", &rom);
+        for said in [
+            "Other versions of the game can't",
+            "trimmed or changed copy",
+            "README",
+        ] {
+            assert!(why.contains(said), "{why}");
+        }
+        // The same without that title, and without the ending but with the logo's check value.
+        assert_eq!(refusal("other.nds", &[1; 5000]), why);
+        rom[0x15C..0x15E].copy_from_slice(&LOGO_CHECK.1);
+        assert_eq!(refusal("renamed.bin", &rom), why);
+    }
+
+    /// Going by the contents alone loses none of the game's own models and scripts.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn every_model_and_script_of_the_rom_is_recognised() {
+        let path = std::env::var("TMDS_ROM").expect("TMDS_ROM is not set");
+        let bytes = std::fs::read(path).expect("reading TMDS_ROM");
+        let sha1 = tmds_core::rom::sha1_hex(&bytes);
+        let rom = RomSource::try_new(LoadedFile::new("rom.nds".into(), bytes, sha1));
+        let rom = rom.map_err(|(_, why)| why).expect("the supported ROM");
+        let mut seen = [0; 3];
+        for e in rom.entries() {
+            let ending = extension(&e.path);
+            let Some(kind) = ["nsbmd", "luac", "dcsc"].iter().position(|k| *k == ending) else {
+                continue;
+            };
+            let bytes = rom.read(&e.path).expect("reads");
+            assert!(
+                matches!(sorted("renamed", &bytes), Intake::Single(_)),
+                "{}",
+                e.path
+            );
+            seen[kind] += 1;
+        }
+        eprintln!("{seen:?} models, luac, dcsc");
+        assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+    }
+}

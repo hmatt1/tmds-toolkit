@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # Compiles the review-render tools (`write_review_renders`, `write_block_review_renders`,
-# `write_track_review_renders`, `write_car_review_renders`, `write_ghost_review_renders` in the `rom_tests` modules), which write PNGs drawn from the ROM to TMDS_RENDER_DIR. Not a check; off by default so the normal ROM test run doesn't include it.
+# `write_track_review_renders`, `write_car_review_renders`, `write_ghost_review_renders` in the `rom_tests` modules), which write PNGs drawn from the ROM to TMDS_RENDER_DIR, and `write_review_save`, which writes a made-up save there. Not a check; off by default so the normal ROM test run doesn't include it.
 review-renders = []
 
 [dependencies]
@@ -35,8 +35,9 @@ eframe = { version = "0.38.1", default-features = false, features = [
 bytemuck = { version = "1.25", features = ["derive"] }
 # File identification hash shown in the info panel. Zero dependencies.
 sha1_smol = "1.0"
-# Native file dialog and the browser's file picker (rfd::AsyncFileDialog).
-rfd = "0.18.0"
+# Native file dialog and the browser's file picker (rfd::AsyncFileDialog). `file-handle-inner` gives the browser's `File`,
+# whose size and errors `loader.rs` needs.
+rfd = { version = "0.18.0", features = ["file-handle-inner"] }
 log = "0.4"
 # `Instant` that works in browsers (std's panics on wasm32). Already in the tree via eframe.
 web-time = "1.1"
@@ -82,6 +83,7 @@ web-sys = { version = "0.3.103", features = [
     "BlobPropertyBag",
     "Document",
     "EventTarget",
+    "File",
     "HtmlAnchorElement",
     "Url",
     "Window",

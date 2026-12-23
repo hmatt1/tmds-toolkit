@@ -359,7 +359,8 @@ impl BlocksView {
         self.update_heading();
     }
 
-    fn browser(&mut self, ui: &mut egui::Ui) {
+    /// The list; whether a block was clicked, be it the open one.
+    fn browser(&mut self, ui: &mut egui::Ui) -> bool {
         ui.horizontal(|ui| {
             for e in Environment::ALL {
                 if ui.selectable_label(self.env == e, e.name()).clicked() && self.env != e {
@@ -418,7 +419,7 @@ impl BlocksView {
         }
         let mut clicked = None;
         let DataState::Ready(data) = &self.state else {
-            return;
+            return false;
         };
         let cat = data.catalog.env(self.env);
         let selected = self.placement.filter(|p| p.env == self.env).map(|p| p.id);
@@ -428,7 +429,7 @@ impl BlocksView {
             Browse::Folders => {
                 if cat.folders.is_empty() {
                     ui.weak("This environment has no editor folders.");
-                    return;
+                    return false;
                 }
                 let folder = self.folder.min(cat.folders.len() - 1);
                 // Breadcrumb: root … current.
@@ -517,6 +518,7 @@ impl BlocksView {
         if let Some(id) = clicked {
             self.select(id);
         }
+        clicked.is_some()
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
@@ -1342,8 +1344,7 @@ impl SourceView for BlocksView {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn select(&mut self, name: &str) -> Result<(), String> {
-        let (env, id) =
-            parse_selection(name).ok_or_else(|| format!("not a block: {name} (e.g. sta/0x07)"))?;
+        let (env, id) = parse_selection(name).ok_or("no such block (e.g. sta/0x07)")?;
         if matches!(self.state, DataState::NotRead | DataState::Reading) {
             self.read_data();
         }
@@ -1405,11 +1406,8 @@ impl SourceView for BlocksView {
                 self.info_panel(ui);
                 return;
             }
-            let chosen = |v: &Self| v.placement.map(|p| (p.env, p.id));
-            let before = chosen(self);
-            self.browser(ui);
-            if chosen(self) != before {
-                // It was the list's turn; now the block's.
+            if self.browser(ui) {
+                // It was the list's turn; now the block's, also of one that is open already.
                 self.panels = Some(Panels::for_width(self.width));
                 ui.ctx().request_repaint();
             }

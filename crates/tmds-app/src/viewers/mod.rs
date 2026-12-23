@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use eframe::egui;
 use eframe::egui_wgpu;
+use tmds_core::save::SaveFile;
 
 use crate::data_source::DataSource;
 
@@ -92,10 +93,27 @@ pub trait SourceView {
     fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
         Err("only the Tracks view has ghosts".to_owned())
     }
+    /// A save has been opened, or closed (`None`). Whether this view shows the tracks in it.
+    fn set_save(&mut self, _save: Option<&Rc<SaveFile>>) -> bool {
+        false
+    }
+    /// What the visitor has asked for in this view since the last call.
+    fn save_request(&mut self) -> Option<SaveRequest> {
+        None
+    }
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self);
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
     fn ui(&mut self, ui: &mut egui::Ui);
+}
+
+/// What a view asks the app to do about saves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveRequest {
+    /// Let the visitor pick one.
+    Open,
+    /// Forget the open one.
+    Close,
 }
 
 /// What a source view gets when it opens.
@@ -159,7 +177,7 @@ pub fn viewers_for(cx: &OpenContext<'_>) -> Tabs {
         .iter()
         .filter(|r| (r.matches)(cx.path, cx.bytes))
         .flat_map(|r| {
-            log::debug!("{}: {} viewer", cx.path, r.name);
+            log::debug!("viewer: {}", r.name);
             match r.open {
                 Open::Simple(open) => open(cx.path, cx.bytes),
                 Open::WithContext(open) => open(cx),

@@ -3,10 +3,10 @@
 //! The UI only talks to [`DataSource`]. There are two implementations:
 //! - [`crate::rom_source::RomSource`] (tmds-core): the supported ROM, as its NitroFS files
 //!   (`rom/...`) plus the game's `vfs.zip` files (`vfs/...`);
-//! - [`LoadedFile`]: any other file the user picked or dropped, shown as a single entry.
+//! - [`LoadedFile`]: a single file of the game (a model, a script) that the user picked or dropped, shown as one entry.
 //!
-//! `TmdsApp::handle_input` tries `RomSource::try_new` on each finished load and falls back to the
-//! `LoadedFile`; either is handed to [`crate::app::TmdsApp`] as a `Box<dyn DataSource>`.
+//! `intake::sort` tells what a finished load is (a save is neither); either is handed to
+//! [`crate::app::TmdsApp`] as a `Box<dyn DataSource>`.
 //!
 //! Contract for implementations:
 //! - [`DataSource::entries`] is computed once (when the source is built), not per call: the UI

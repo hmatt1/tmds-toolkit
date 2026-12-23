@@ -26,9 +26,10 @@ toolkit reads that file and shows what is inside, the same way the game itself r
 - the **track blocks**, with the invisible parts you never see while playing: the shapes you crash into and the
   lines that count as checkpoints;
 - the **game's scripts**: settings, prices, unlocks and the layout of every track;
-- the game's **texts** in all six languages.
+- the game's **pictures**, **sound effects** and **texts**, in all six languages;
+- **your own tracks**, the ones you built in the game's editor, from your save file.
 
-It is a read-only viewer: it never changes your game file.
+It is a read-only viewer: it never changes your game file or your save.
 
 ## How to use it
 
@@ -39,11 +40,14 @@ It is a read-only viewer: it never changes your game file.
 3. Explore:
    - **Tracks** opens first. Pick a track on the left, then turn it, fly around it, or see it from the start line. You
      can switch between sunrise, day and sunset. On a race, press **Play** to watch its medal ghosts drive.
+   - **Your tracks**, inside Tracks, shows the tracks you built. Open your **save file** there. Emulators
+     keep it beside the ROM or in a folder called Battery or Saves. It has the ROM's name and ends in `.sav` or `.dsv`.
    - **Cars** shows the three cars with all their skins, and compares them.
    - **Files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
      as readable tables.
    - **Blocks** shows every track block of the three environments (Stadium, Desert, Rally), sorted the way the
      track editor sorts them.
+   - **Pictures**, **Sounds** and **Texts** hold everything else you see, hear and read in the game.
 
 In the 3D view, **drag** to turn the model, **right-drag** to move it, use the **mouse wheel** to zoom, and
 **double-click** to reset.
@@ -53,6 +57,7 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 | View | What it shows |
 |---|---|
 | **Tracks** | All 123 built-in tracks: 90 races, 15 platform tracks, 15 puzzles and the 3 starter tracks of the editor, with start, checkpoints, finish, laps and medal goals |
+| **Your tracks** | The tracks you built yourself, from your save file: in 3D, with their goals and what an unfinished one still needs. The save is only read, never changed |
 | **Ghosts** | The bronze, silver and gold runs of all 90 races, alone or together, in the Tracks view: play, pause, slow motion, a camera behind or above the car, speed, checkpoint times and the gap between medals |
 | **Cars** | The Stadium, Desert and Rally cars with all 16 skins each: as you drive them, as others see them, in the shop and on the skin screen, with prices, top speed, acceleration, braking and grip |
 | **Files** | Every file inside the game, with its size, its type and a hex view (the raw bytes) |
@@ -88,17 +93,25 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 <td align="center">The <b>pictures</b> behind the main menu, on both DS screens.</td>
 <td align="center">One of the car <b>horns</b>. Press Play to hear it.</td>
 </tr>
+<tr>
+<td><img src="docs/images/your-tracks.png" alt="A list of tracks from a save file on the left, one of them in 3D in the Desert, and its medal goals on the right"></td>
+<td></td>
+</tr>
+<tr>
+<td align="center"><b>Your tracks</b>, from a save file. This one is made up for the picture.</td>
+<td></td>
+</tr>
 </table>
 
-**Coming next** (see the [roadmap](ROADMAP.md)):
-
-- **Your own tracks:** open the tracks you built from a save file.
+**Not here yet:** the game's four pieces of music, which are stored as notes instead of recordings. See the
+[roadmap](ROADMAP.md) for what was planned and what may come later.
 
 ## Words you might meet
 
 | Word | What it means |
 |---|---|
 | **ROM** | The game file: a copy of everything on the game cartridge, usually a `.nds` file. You make it from a cartridge you own. |
+| **Save file** | The file in which the game keeps your progress and the tracks you built. An emulator writes it next to the ROM or in a folder of its own, usually as `.sav` or `.dsv`. The toolkit only reads it. |
 | **Block** (or *piece*) | One building part of a track, such as a straight road, a curve, a loop or the start line. Tracks are made by placing blocks on a 20 × 20 × 20 grid. |
 | **Environment** | One of the game's three worlds: **Stadium**, **Desert** and **Rally**. Each has its own blocks, car and sky. |
 | **Collision shape** | An invisible, simpler copy of a block that the game uses to work out where the car touches the road. It isn't drawn while you play. |
@@ -115,8 +128,9 @@ This project contains **no game files**. Everything you see is read from your ow
 computer. The website never uploads your file anywhere; it is loaded straight into the page.
 
 Only one version of the game is supported: **TrackMania DS (USA)**, game code `CTRE`, SHA-1
-`cb3d7bc711edd63b3a079375bbab719d8f6f1ade`. Any other file is shown as plain bytes until that version has been
-checked.
+`cb3d7bc711edd63b3a079375bbab719d8f6f1ade`. Other versions of the game can't be opened
+yet, nor can trimmed or changed copies. The toolkit says so, and it doesn't open files that have nothing to do with
+the game.
 
 ## How we make sure it's right
 
@@ -145,6 +159,7 @@ cargo run -p tmds-app --release -- "path/to/TrackMania DS (U).nds"
 
 # ...or straight to a track, a view or a file
 cargo run -p tmds-app --release -- "path/to/rom.nds" --view Tracks --select des/hard/2 --ghosts gold,silver
+cargo run -p tmds-app --release -- "path/to/rom.nds" "path/to/save.sav"      # with the tracks you built
 cargo run -p tmds-app --release -- "path/to/rom.nds" --view Blocks
 cargo run -p tmds-app --release -- "path/to/rom.nds" --open vfs/Graphics/Cars/Rally/3/lod0shop.nsbmd
 ```

@@ -14,6 +14,7 @@ cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy 
 cargo run -p tmds-app --release -- <file> --view Tracks          # then shows a whole-ROM view by its title
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0   # ... and one of its items
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0 --ghosts gold,silver --time 12.5
+cargo run -p tmds-app --release -- <rom> <save> --view Tracks --select save/3   # a track you built, by its slot
 cargo run -p tmds-app --release -- <file> --view Blocks --select sta/0x07
 cargo run -p tmds-app --release -- <file> --view Cars --select desert/3
 cargo run -p tmds-app --release -- <file> --view Pictures --select "Main menu"
@@ -22,12 +23,13 @@ cargo run -p tmds-app --release -- <file> --view Texts --select "new track"
 cargo run -p tmds-app --release -- <file> --open <path> --tab 0  # or selects an entry (case-insensitive) and a tab
 ```
 
-The startup options (native only, `app::Startup`) apply once the file has loaded: `--open` selects an entry in the
+The startup options (native only, `app::Startup`) apply once the file has loaded, and the save, if one is given beside the ROM (in
+either order): `--open` selects an entry in the
 file list, `--tab N` picks the selected file's tab (0-based; the hex view comes last), and `--view` switches to a
 whole-ROM view (`Files` for the file browser). Without options the supported ROM opens on **Tracks**; `--open` and
 `--tab` without `--view` mean the file browser. `--select <name>` (with `--view`) then picks an item of that view
 (`SourceView::select`): in **Tracks** a track by its name in the game's files (`sta/easy/0`, `pla/hard/2`,
-`puz/easy/1`, `tracks/prebuild0`; a puzzle's `-Layout` shows its puzzle), in **Blocks** a block by environment and id
+`puz/easy/1`, `tracks/prebuild0`; a puzzle's `-Layout` shows its puzzle) or a track of the open save by its slot, 0 to 59 (`save/3`), in **Blocks** a block by environment and id
 (`sta/0x07`, `rally/45`), listed in its editor folder, in **Cars** a car and its skin as the view numbers it, from 1 to 16
 (`desert/3`; its folder in the files is 2), and if wanted how it is shown: `desert/3/race` (the default), `/others`, `/shop` or
 `/choose`, in **Pictures** a title (`Main menu`) or the game's name of a picture (`HUD/Cell/HUD_Small`; with `#3` one picture of a
@@ -35,7 +37,7 @@ sprite file; `text#Hello` writes a text), in **Sounds** a title or a name in the
 text's name or else words to search for. Case does not matter. On a race, `--ghosts <medals>` shows these ghosts
 (`gold,silver`; the camera is behind the first) and `--time <seconds>` puts them at a race time, paused (`SourceView::ghosts`).
 Anything not found becomes the error line
-and is printed to stderr.
+and is printed to stderr, without repeating what was typed: it can be a path in the wrong place.
 They make documentation screenshots reproducible: `docs/images/` was captured this way.
 
 wgpu uses egui-wgpu's default backend choice (on Windows: Vulkan, or DX12). Set `WGPU_BACKEND=dx12` (or
@@ -84,7 +86,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 ## Layout
 
 - **Top bar:** "Open file…" (native file dialog / the browser's file picker via `rfd`). Files can also be
-  dropped anywhere on the window. With the supported ROM loaded: **Files** and the whole-ROM views (**Tracks**, which it
+  dropped anywhere on the window, a ROM and a save together (at most 4 at a time; more are counted, not read). Why a
+  file was not opened is said below this bar until it is dismissed. With the supported ROM loaded: **Files** and the whole-ROM views (**Tracks**, which it
   opens on, **Blocks**, **Cars**, **Pictures**, **Sounds** and **Texts**).
 - **Left:** the entries of the current `DataSource`, as a directory tree. Typing in the filter box switches to
   a flat, virtualized list of matching paths.
@@ -100,9 +103,11 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 |------------------|------------------------------------------------------------------------------------------|
 | `main.rs`        | Native `main`, and the wasm `start_app` export with its panic hook.                      |
 | `app.rs`         | `TmdsApp` (panels, tree, selection) and the wgpu setup (`wgpu_options`).                 |
-| `data_source.rs` | The `DataSource` seam, and `LoadedFile` (any file, shown as one entry).                  |
+| `intake.rs`      | What an opened file is: the ROM, a save, a single file of the game, or something we don't open, and why. |
+| `app_save_tests.rs` | The whole app with made-up saves: any order, wrong files, a phone's width, the marker test. |
+| `data_source.rs` | The `DataSource` seam, and `LoadedFile` (a single file of the game, shown as one entry).    |
 | `rom_source.rs`  | `RomSource`: the supported ROM through tmds-core (NitroFS files and the game's VFS files). |
-| `loader.rs`      | Reading picked or dropped files off the UI thread, and the SHA-1 computed in time slices. |
+| `loader.rs`      | Reading picked or dropped files off the UI thread, one at a time, and the SHA-1 computed in time slices. |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
 | `viewers/mod.rs` | The viewer registries: per file (`Viewer`, `REGISTRY`, `viewers_for`) and whole-ROM (`SourceView`, `SOURCE_VIEWS`). |
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
@@ -127,6 +132,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/ghost_tests.rs` | Ghosts with made-up files without a ROM; all 270 and the whole UI on the GPU with one; PNGs. |
 | `tracks/rom_tests.rs` | ROM tests: every track built and validated, the UI in two languages and on the GPU, renders, PNGs. |
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
+| `tracks/own.rs`  | "Your tracks": the list of a save, what is said about one of its tracks, damage in plain words. |
+| `tracks/own_tests.rs` | Made-up saves in the list; with a ROM its 123 tables as custom tracks, and their pictures. |
 | `cars/mod.rs`    | The Cars view (whole-ROM): list with small pictures, looks, turntable, info panel.          |
 | `cars/draw.rs`   | Drawing cars, without the view: a look's models, a skin's paint, draws for any number of cars. |
 | `cars/figures.rs` | The figures that compare the three cars.                                                   |
@@ -161,8 +168,8 @@ pub trait DataSource {
   per selection and keeps the bytes.
 - Errors come back as `DataSourceError::{NotFound, Read}`. No panics.
 
-Two sources exist. When a load finishes, `TmdsApp::handle_input` gets a `LoadedFile` (name, size, SHA-1, bytes)
-and tries `RomSource::try_new` on it:
+Two sources exist. When a load finishes, `TmdsApp::open_file` gets a `LoadedFile` (name, size, SHA-1, bytes), and
+`intake::sort` tells what it is, by its contents:
 
 - **The supported ROM** becomes a `RomSource` (tmds-core): `rom/arm9.bin`, `rom/arm7.bin` and the NitroFS files
   under `rom/`, and the game's 3457 `vfs.zip` files under `vfs/` (their zip names, read through `vfs.bin`). The
@@ -170,10 +177,24 @@ and tries `RomSource::try_new` on it:
   computed over the same bytes, so the 32 MiB are hashed once. The ROM and VFS tables are parsed once, when the
   source is built, and kept without lifetimes (`RomLayout`, `VfsIndex`, the zip's EOCD); each `read`/`info`
   re-attaches them to the owned bytes as borrowed views, which parses nothing.
-- **Anything else** stays a `LoadedFile`, shown as one entry, with the reason it is not the supported ROM in the
-  status bar.
+- **A save** of the game (`tmds_core::save`) is no `DataSource`: its bytes are dropped at once, and only the decoded tracks are kept
+  ([Your tracks](#your-tracks-a-save)).
+- **A single file of the game** (a model, a script) that tmds-core parses to the end stays a `LoadedFile`, shown as one entry with
+  its hex view. Its ending does not count, nor do its first four bytes alone: other programs' Lua scripts begin like the game's and
+  hold the path of their source. They have another header (the game's numbers are 4-byte integers). It takes the place of an open
+  ROM; with a save that waits for the ROM, **Back to your save** in the top bar leads back to its page.
+- **Everything else is refused**, whatever is open, and nothing of it is shown: it can be a save in a wrapping that nobody expects, or a
+  private file that was dropped by mistake. A line above the views says what the app opens, or, if that can be told, what is wrong: a
+  packed file has to be unpacked first, other versions of the ROM and trimmed or changed copies cannot be opened, a save is damaged or
+  empty. tmds-core's own text about an unsupported ROM is not repeated, since it has the header's title and the hash in it.
 
-Either is passed to `TmdsApp::set_source`.
+The loader (`loader.rs`) reads one file at a time, in the order of asking, and refuses files over 64 MiB unread: by their metadata,
+in a browser by `File.size`. In a browser it reads the `File` itself, because rfd's reading never returns when the browser fails.
+No file's name is in its messages ("Reading the file…", "The file cannot be read"). Requests are numbered: a save that was asked for
+before the open one, or before a save was closed, is left out. A read that never ends (a network drive, a file that is still in the
+cloud) is given up with **Cancel** beside "Reading the file…": the next file is read, and what still comes of the old one is dropped.
+
+Either source is passed to `TmdsApp::set_source`.
 
 ## Viewers
 
@@ -287,7 +308,7 @@ All 135 built-in scenes and the editor's three starter tracks (spec `docs/format
 `docs/render.md`), placed by `tmds_core::tracks`. The main panels use plain words; names from the files, raw values and
 trigger positions are in a collapsed **Technical details** section.
 
-- **List (left).** Environment buttons, a language for the names, then the races by difficulty, the platform tracks,
+- **List (left).** Environment buttons, **Your tracks** (below), a language for the names, then the races by difficulty, the platform tracks,
   the puzzles and the starter track of that environment (a platform or puzzle track's environment is its file's). The
   name is the game's text and suffix (`getTrackName`), with a space between them. The 15 `-Layout` files are not
   tracks: each is shown with its puzzle, as the blocks the player gets and how many. The first race opens by itself.
@@ -381,6 +402,34 @@ trigger positions are in a collapsed **Technical details** section.
 - **Loading.** Opening a track reads no ghost. When its models are complete, one thing per frame follows: the shown ghosts, the car's
   model, the paints, then the other ghosts for their times, and the lines. At most two looks of one environment's car in one light and
   its 13 paints are kept, across tracks; another environment frees them.
+
+#### Your tracks (a save)
+
+The tracks a visitor built in the game, out of its save file (specs `docs/formats/save.md` and `custom-tracks.md`, from
+`tmds_core::save` and `custom`; code `tracks/own.rs`). The file is only read.
+
+- **Getting there.** A save can be opened, dropped or given on the command line, before or after the ROM. With the ROM open, the
+  view goes to **Your tracks** and shows the first track that can be drawn (on a phone the list comes first). Without it, a page
+  asks for the ROM, and the save waits. Without a save, the place says in plain words what to open and where emulators keep it. Another
+  save replaces the open one, another ROM keeps it, and **Close it** forgets it.
+- **List.** Every used slot: name, environment, blocks, and a mark on tracks that are *not finished yet*, *damaged* (the game would drop
+  them) or that *can't be shown* for another reason: the file is cut off, or a value or block is none of the game's. A block over the
+  edge of the grid shows only when the track is placed; the mark follows then, and a save that has just been opened goes on to its
+  next track. Equal names get their slot's number. A slot nothing vouches for is only called by its number.
+- **A track** is placed as in a race and shown with everything the built-in ones have: cameras, times of day, markers, collision. One
+  without a valid time of day is shown by day, and the details say so. **Details** has the author, what it still needs for a race to
+  the end, laps as they are driven, difficulty and date, the goals **as stored** (a missing one is *not set*, and
+  without any that is said; a platform author's best is no medal), oddities, how its slot was read ("read from the second copy"), and its blocks from the shop. It has no
+  ghosts, and that is explained.
+- **Damage** is explained as save.md §6 says: a damaged save, a damaged or cut off list of tracks (then none is listed), damaged slots,
+  and tracks with values that cannot be drawn.
+- **Privacy.** Only the track's and author's names of used slots are shown, only here. Names behind a name's end, deleted tracks, the
+  other copy, profiles and the file's folder are neither shown nor logged, and no name is logged at all; the log says only that a
+  save was opened. Nothing is stored between visits: eframe's `persistence` feature is off, and there is no list of recent files.
+  `app_save_tests.rs` looks for pieces of a different word in every place of a save (as tmds-core's own marker test does: letters,
+  numbers, hex, any bit shift), in all painted text (hover
+  texts too), in the log, in what screen readers are told and in what can be copied, for good, damaged, cut, renamed, shifted and zipped saves, pieces of one and private files, opened in every way, with and
+  without a ROM.
 
 The difficulties and times of day are the game's own words in the chosen language (`difficulty...button`,
 `daytime...button`; its key for the bonus tracks says "insane"), in English where a text is missing.
@@ -587,6 +636,8 @@ raw, 2,369,713 B gzip.
 M7 (Pictures, Sounds, Texts; the ghost and 2D decoders of tmds-core came in between): wasm 5,993,163 B raw, 2,462,588 B gzip.
 Checked in Chrome (headless, WebGPU, muted): no audio context before the first click on a play button, asleep after a sound,
 closed when the view is left; a PNG and a WAV downloaded; the page requested nothing but its own files.
+
+M8 (your tracks), with M7's views: wasm 6,165,290 B raw, 2,535,181 B gzip.
 
 ## Known limits
 

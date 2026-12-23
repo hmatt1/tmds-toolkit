@@ -429,7 +429,8 @@ impl CarsView {
 
     // --- panels ---------------------------------------------------------------------------------------------
 
-    fn list(&mut self, ui: &mut egui::Ui) {
+    /// The list; whether a skin was clicked, be it the one that is shown.
+    fn list(&mut self, ui: &mut egui::Ui) -> bool {
         let mut car = self.car;
         ui.horizontal(|ui| {
             for e in Environment::ALL {
@@ -443,7 +444,9 @@ impl CarsView {
         self.draw_sheet(ui.ctx());
         let sheet = self.sheet.as_ref().and_then(GpuView::picture);
         let mut clicked = None;
-        let Some(data) = self.data() else { return };
+        let Some(data) = self.data() else {
+            return false;
+        };
         egui::ScrollArea::vertical()
             .id_salt(("cars_list", self.car.index()))
             .auto_shrink([false, false])
@@ -480,6 +483,7 @@ impl CarsView {
         if let Some(s) = clicked {
             self.choose_skin(s);
         }
+        clicked.is_some()
     }
 
     /// Why small pictures are missing from the list, if any are.
@@ -1346,8 +1350,8 @@ impl SourceView for CarsView {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn select(&mut self, name: &str) -> Result<(), String> {
-        let (car, skin, look) = parse_selection(name)
-            .ok_or_else(|| format!("not a car and skin: {name} (e.g. desert/3)"))?;
+        let (car, skin, look) =
+            parse_selection(name).ok_or("no such car and skin (e.g. desert/3)")?;
         if matches!(self.state, DataState::NotRead | DataState::Reading) {
             self.read_data();
         }
@@ -1393,10 +1397,8 @@ impl SourceView for CarsView {
                 self.info(ui);
                 return;
             }
-            let skin = self.skin;
-            self.list(ui);
-            if self.skin != skin {
-                // It was the list's turn; now the car's.
+            if self.list(ui) {
+                // It was the list's turn; now the car's, also with the skin it has already.
                 self.panels = Some(Panels::for_width(self.width));
                 ui.ctx().request_repaint();
             }

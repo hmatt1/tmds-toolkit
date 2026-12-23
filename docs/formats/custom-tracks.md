@@ -141,8 +141,10 @@ Everything after that is the code built-in races use, from the same lines on (`r
 - Start piece, finish lines, checkpoints, lap rules (tracks.md §5).
 
 **So the custom route adds no placement rule of its own.** No loader asks whether a block has been bought either: locks matter
-only when a block is picked in the editor (`isBlockLocked`, called from `ov002_editor_ui.cpp` alone). A viewer does not mention
-them.
+only when a block is picked in the editor (`isBlockLocked`, called from `ov002_editor_ui.cpp` alone). So a locked block never
+keeps a track from being shown or raced, and a viewer does not say that it does. It may name the blocks of a track that the game sells (the shop
+list, [track-pieces.md](track-pieces.md) §6.1), as something to know before building with them. Which of them a save has
+unlocked is not read.
 
 ### 2.3 The editor can differ
 

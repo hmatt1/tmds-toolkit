@@ -157,11 +157,13 @@ fn safe_name(name: &str) -> String {
     }
 }
 
-/// Writes the file and gives back its path.
+/// Writes the file and gives back its name, without the folders, which can hold the user's.
 #[cfg(not(target_arch = "wasm32"))]
 fn write(path: &std::path::Path, bytes: &[u8]) -> Result<String, String> {
     use std::io::Write as _;
-    let shown = path.display().to_string();
+    let shown = path
+        .file_name()
+        .map_or_else(|| "The file".into(), |n| n.to_string_lossy().into_owned());
     match replace(path, |f| f.write_all(bytes)) {
         Ok(()) => Ok(shown),
         Err(e) => Err(format!("{shown} could not be written: {e}")),
@@ -253,11 +255,12 @@ mod tests {
         // A folder that does not exist.
         let bad = write(&dir.join("none").join("a.png"), b"abc");
         std::fs::remove_dir_all(&dir).expect("removed");
-        assert_eq!(written, Ok(good.display().to_string()));
+        assert_eq!(written, Ok("a.png".to_owned()));
         assert_eq!(bytes.expect("the file"), b"abc");
         let error = bad.expect_err("no such folder");
         assert!(error.contains("could not be written"), "{error}");
-        assert!(error.contains("a.png"), "{error}");
+        assert!(error.starts_with("a.png"), "{error}");
+        assert!(!error.contains("tmds-app-save"), "its folder: {error}");
     }
 
     /// A disk that is full in the middle of it costs nobody the file that was there.

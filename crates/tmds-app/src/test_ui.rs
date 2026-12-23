@@ -27,6 +27,10 @@ pub struct Window {
     pub polygons: usize,
     /// What was copied last.
     pub copied: Option<String>,
+    /// What screen readers were told in the last frame, once `ctx.enable_accesskit()` has been called.
+    pub spoken: String,
+    /// Files that are dropped on the window in the next frame.
+    pub dropped: Vec<egui::DroppedFileHandle>,
     /// What the device takes; egui assumes 2048 if nobody says.
     pub max_texture_side: Option<usize>,
     pub render_state: Option<RenderState>,
@@ -52,6 +56,8 @@ impl Window {
             places: Vec::new(),
             polygons: 0,
             copied: None,
+            spoken: String::new(),
+            dropped: Vec::new(),
             max_texture_side: None,
             render_state: gpu.map(|g| RenderState {
                 adapter: g.adapter.clone(),
@@ -86,6 +92,7 @@ impl Window {
             time: Some(self.time),
             max_texture_side: self.max_texture_side,
             events,
+            dropped_files: std::mem::take(&mut self.dropped),
             ..Default::default()
         };
         let mut out = self.ctx.run_ui(input, |ui| {
@@ -96,6 +103,8 @@ impl Window {
                 self.copied = Some(text.clone());
             }
         }
+        let spoken = out.platform_output.accesskit_update.as_ref();
+        self.spoken = spoken.map_or_else(String::new, |s| format!("{s:?}"));
         self.text.clear();
         self.places.clear();
         let filled =

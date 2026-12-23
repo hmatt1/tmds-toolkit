@@ -486,6 +486,24 @@ impl Spec {
     }
 }
 
+/// A script compiled by the Lua 5.0 of any other program on a PC, which does nothing: whole, but for the size of its numbers and
+/// the test number (doubles) as the game's are. It names its source, as they all do.
+pub fn foreign_script(source: &str) -> Vec<u8> {
+    let mut b = b"\x1bLua\x50\x01\x04\x04\x04\x06\x08\x09\x09\x08".to_vec();
+    b.extend(3.141_592_653_589_793e7_f64.to_le_bytes());
+    let source = format!("@C:/Users/{source}/script.lua\0");
+    b.extend(u32le(source.len() as u32));
+    b.extend(source.as_bytes());
+    b.extend(u32le(0));
+    // Upvalues, parameters, varargs, registers; then no lines, locals, names of upvalues, constants and functions.
+    b.extend([0, 0, 0, 2]);
+    b.extend([0; 5 * 4]);
+    // One instruction: RETURN 0 1.
+    b.extend(u32le(1));
+    b.extend(u32le(27 | 1 << 15));
+    b
+}
+
 /// One triangle strip of 4 vertices with texture coordinates and normals, then a zero word.
 fn display_list() -> Vec<u8> {
     let w = [

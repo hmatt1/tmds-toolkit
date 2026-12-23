@@ -741,9 +741,18 @@ fn side_panels_open_and_close_in_a_small_window() {
     for _ in 0..2 {
         w.frame(Vec::new(), |ui| v.ui(ui));
     }
-    w.click("List", |ui| v.ui(ui));
-    w.click("Skin 2", |ui| v.ui(ui));
-    w.frame(Vec::new(), |ui| v.ui(ui));
-    assert_eq!(v.skin, 1);
-    assert!(w.find("Show the car").is_some(), "{}", w.text);
+    // The second time it is the one that is shown already; the third time it is, on another car.
+    for car in [None, None, Some("Desert")] {
+        w.click("List", |ui| v.ui(ui));
+        if let Some(car) = car {
+            w.click(car, |ui| v.ui(ui));
+            w.frame(Vec::new(), |ui| v.ui(ui));
+            assert!(w.find("Show the car").is_none(), "still the list");
+        }
+        w.click("Skin 2", |ui| v.ui(ui));
+        w.frame(Vec::new(), |ui| v.ui(ui));
+        assert_eq!(v.skin, 1);
+        assert!(w.find("Show the car").is_some(), "{car:?}: {}", w.text);
+    }
+    assert_eq!(v.car, Environment::Desert);
 }

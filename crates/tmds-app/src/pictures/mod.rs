@@ -1199,7 +1199,7 @@ impl SourceView for PicturesView {
     #[cfg(not(target_arch = "wasm32"))]
     fn select(&mut self, name: &str) -> Result<(), String> {
         let s = self.catalogue.parse(name).ok_or_else(|| {
-            format!("no picture {name} (e.g. \"Main menu\", HUD/Cell/HUD_Small#3 or text#Hello)")
+            "no such picture (e.g. \"Main menu\", HUD/Cell/HUD_Small#3 or text#Hello)".to_owned()
         })?;
         self.choose(s.item);
         self.choose_part(s.part);

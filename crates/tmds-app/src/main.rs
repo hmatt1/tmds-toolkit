@@ -1,4 +1,4 @@
-//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [file] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS] [--open PATH]
+//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [rom [save]] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS] [--open PATH]
 //! [--tab N]`.
 //! Web: `trunk serve` in this crate's directory. See `docs/app.md`.
 
@@ -7,6 +7,7 @@ mod blocks;
 mod cars;
 mod data_source;
 mod hex_view;
+mod intake;
 mod loader;
 mod model_view;
 mod pictures;
@@ -17,6 +18,10 @@ mod sounds;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tmds-render/tests/common/mod.rs"]
 mod test_gpu;
+/// Writes made-up saves and custom tracks. `tmds-core` itself cannot write them.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../tmds-core/tests/common/custom.rs"]
+mod test_saves;
 /// Runs the views' real UI and painting on the shared test device.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_ui;

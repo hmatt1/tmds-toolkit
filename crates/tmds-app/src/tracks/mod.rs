@@ -1,7 +1,8 @@
 //! Track viewer: every built-in track (campaign races, platform tracks, puzzles, the editor's starter tracks),
 //! built block by block as the game builds it, with its sky, ground, scenery, lights and haze at any time of day;
 //! the start, checkpoints and finish marked; three cameras (overview, free flight, the game's at the start line);
-//! the medal goals; and, on the 90 races, the medal ghosts driving ([`ghosts`], [`ghost_ui`]).
+//! the medal goals; and, on the 90 races, the medal ghosts driving ([`ghosts`], [`ghost_ui`]). With a save open, the
+//! tracks the visitor built, too ([`own`]).
 //!
 //! A whole-ROM view ([`crate::viewers::SOURCE_VIEWS`]). The library (`tmds_core::tracks::TrackLibrary`), the texts and
 //! every track's header are read once, the first time the view is shown. Opening a track places it at once and then
@@ -18,6 +19,7 @@ mod ghost_tests;
 mod ghost_ui;
 mod ghosts;
 pub mod order;
+mod own;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
 pub mod scene;
@@ -30,6 +32,7 @@ use std::rc::Rc;
 use eframe::egui;
 use tmds_core::cars::CarRig;
 use tmds_core::pieces::Environment;
+use tmds_core::save::SaveFile;
 use tmds_core::strings::Language;
 use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
@@ -43,11 +46,12 @@ use crate::data_source::DataSource;
 use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library, repaint_waker, target_size};
 use crate::rom_source::RomSource;
-use crate::viewers::{Panels, SourceContext, SourceView, swatch};
+use crate::viewers::{Panels, SaveRequest, SourceContext, SourceView};
 use camera::{Fly, Mode};
 use garage::{Garage, Placed};
 use ghosts::Playback;
 use order::{DrawOrder, NoCull, Order};
+use own::{Own, OwnTrack};
 use scene::{Bounds, Converter, Header, Label, Motion, Plan, Words};
 
 /// Time converting and uploading models may take per frame (at least one model per frame).
@@ -98,6 +102,8 @@ struct Opened {
     markers: tr::LineOverlay,
     /// A puzzle's blocks for the player.
     stock: Option<Result<Vec<scene::Stock>, String>>,
+    /// A track of the visitor's own.
+    own: Option<OwnTrack>,
 }
 
 /// A converted and (with a GPU) uploaded model.
@@ -363,10 +369,13 @@ struct TracksView {
     names: Vec<String>,
     /// Difficulties and times of day, in the same language.
     words: Words,
+    /// Of a puzzle's blocks, or of the shop's blocks in a track of the visitor's own.
     stock_names: Vec<String>,
     texts_error: Option<String>,
     /// The environment the list shows.
     env: Environment,
+    /// The open save, whose tracks are listed beside those of the environments.
+    own: Own,
     selected: Option<TrackSource>,
     /// Bring the selected row into view (it was not chosen by clicking it).
     reveal: bool,
@@ -442,6 +451,7 @@ impl TracksView {
             stock_names: Vec::new(),
             texts_error: None,
             env: Environment::Stadium,
+            own: Own::default(),
             selected: None,
             reveal: false,
             opened: None,
@@ -552,23 +562,21 @@ impl TracksView {
             .collect();
         self.words = Words::new(&text);
         self.stock_names = match &self.opened {
-            Some(Opened {
-                track,
-                stock: Some(Ok(stock)),
-                ..
-            }) => {
-                let cat = data.library.catalog.env(track.table.environment);
+            Some(o) => {
+                let cat = data.library.catalog.env(o.track.table.environment);
+                let stock = o.stock.iter().flatten().flatten().map(|s| s.id);
+                let shop = o.own.iter().flat_map(|own| own.shop.iter().copied());
                 stock
-                    .iter()
-                    .map(|s| {
-                        cat.pieces.get(&s.id).map_or_else(
-                            || format!("block 0x{:02x}", s.id),
+                    .chain(shop)
+                    .map(|id| {
+                        cat.pieces.get(&id).map_or_else(
+                            || format!("block 0x{id:02x}"),
                             |p| blocks::piece_row(cat, p, table).title,
                         )
                     })
                     .collect()
             }
-            _ => Vec::new(),
+            None => Vec::new(),
         };
         self.texts_error = err;
         self.names_for = Some(self.language);
@@ -588,8 +596,8 @@ impl TracksView {
         };
         let Some(rom) = &self.rom else { return };
         let options = self.options;
-        let loaded = rom
-            .with_views(|_, vfs| {
+        let built_in = || {
+            rom.with_views(|_, vfs| {
                 let track = data
                     .library
                     .load(vfs, &source, options)
@@ -606,14 +614,22 @@ impl TracksView {
                     let ev = core::evaluate_chunk(&path, &bytes).map_err(|e| e.to_string())?;
                     scene::puzzle_stock(&ev).map_err(|e| format!("{path}: {e}"))
                 });
-                Ok::<_, String>((track, stock))
+                Ok::<_, String>((track, stock, None))
             })
-            .and_then(|r| r);
+            .and_then(|r| r)
+        };
+        let loaded = match source.as_custom() {
+            Some(from) => {
+                let placed = self.own.place(&data.library, rom, from, keep, options);
+                placed.map(|(track, own)| (track, None, Some(own)))
+            }
+            None => built_in(),
+        };
         self.overlays = [None, None, None];
         self.errors.overlay = None;
         self.names_for = None;
         match loaded {
-            Ok((track, stock)) => {
+            Ok((track, stock, own)) => {
                 self.env = track.table.environment;
                 self.time_of_day = keep.unwrap_or(track.table.time_of_day);
                 let bounds = scene::track_bounds(&track);
@@ -625,7 +641,9 @@ impl TracksView {
                     let stays = match self.mode {
                         Mode::Overview | Mode::Fly => false,
                         Mode::Start => track.start.is_some(),
-                        Mode::Follow | Mode::Above => source.kind == TrackKind::Race,
+                        Mode::Follow | Mode::Above => {
+                            source.kind == TrackKind::Race && source.as_custom().is_none()
+                        }
                     };
                     if !stays {
                         self.mode = Mode::Overview;
@@ -638,6 +656,7 @@ impl TracksView {
                     labels,
                     markers,
                     stock,
+                    own,
                 });
                 self.open_error = None;
                 if keep.is_none() {
@@ -646,6 +665,7 @@ impl TracksView {
                 self.load_stage(keep.is_some());
             }
             Err(e) => {
+                self.own.refuse(source, &e);
                 self.opened = None;
                 self.shown = None;
                 self.loading = None;
@@ -838,12 +858,24 @@ impl TracksView {
 
     // --- panels ---------------------------------------------------------------------------------------------
 
-    fn list(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+    /// The list; whether a track was clicked, be it the open one.
+    fn list(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.horizontal_wrapped(|ui| {
             for e in Environment::ALL {
-                ui.selectable_value(&mut self.env, e, egui::RichText::new(e.name()).strong());
+                let on = !self.own.listed && self.env == e;
+                let name = egui::RichText::new(e.name()).strong();
+                if ui.selectable_label(on, name).clicked() {
+                    (self.env, self.own.listed) = (e, false);
+                }
             }
+            let name = egui::RichText::new("Your tracks").strong();
+            ui.selectable_value(&mut self.own.listed, true, name)
+                .on_hover_text("The tracks you built in the game, from your save file");
         });
+        if self.own.listed {
+            ui.separator();
+            return self.own_list(ui);
+        }
         ui.horizontal(|ui| {
             ui.label("Names in");
             egui::ComboBox::from_id_salt("tracks_language")
@@ -863,7 +895,7 @@ impl TracksView {
         }
         ui.separator();
         let DataState::Ready(data) = &self.state else {
-            return;
+            return false;
         };
         let mut clicked = None;
         egui::ScrollArea::vertical()
@@ -903,7 +935,7 @@ impl TracksView {
                         Ok(h) => h.summary(e.source.kind),
                         Err(_) => "cannot be read".into(),
                     };
-                    let row = list_row(ui, name, &small, self.selected == Some(e.source));
+                    let row = list_row(ui, name, &small, None, self.selected == Some(e.source));
                     let row = match &e.header {
                         Ok(_) => row,
                         Err(err) => row.on_hover_text(err),
@@ -920,6 +952,7 @@ impl TracksView {
         if let Some(s) = clicked {
             self.open(s);
         }
+        clicked.is_some()
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
@@ -1349,8 +1382,11 @@ impl TracksView {
     /// The track in plain words.
     fn about(&self, ui: &mut egui::Ui) {
         let (DataState::Ready(data), Some(o)) = (&self.state, &self.opened) else {
-            return;
+            return self.own_refused(ui);
         };
+        if let Some(own) = &o.own {
+            return self.own_about(ui, o, own);
+        }
         let t = &o.track;
         let kind = t.source.kind;
         let name = data
@@ -1402,20 +1438,7 @@ impl TracksView {
                 row("Blocks", t.placement.pieces.len().to_string());
             });
         if let Some((how, goals)) = scene::goals(&t.medals) {
-            ui.add_space(6.0);
-            ui.strong("Medals");
-            egui::Grid::new("tracks_medals")
-                .num_columns(2)
-                .show(ui, |ui| {
-                    for g in &goals {
-                        ui.horizontal(|ui| {
-                            swatch(ui, g.color);
-                            ui.label(g.medal);
-                        });
-                        ui.strong(&g.text);
-                        ui.end_row();
-                    }
-                });
+            own::medal_grid(ui, &goals);
             ui.weak(how);
         }
         match &o.stock {
@@ -1530,8 +1553,14 @@ fn missing_models(n: usize) -> String {
     )
 }
 
-/// A list row: the name, and a small line below it.
-fn list_row(ui: &mut egui::Ui, name: &str, small: &str, selected: bool) -> egui::Response {
+/// A list row: the name, and a small line below it. `mark`: what is special about it, in its own colour.
+fn list_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    small: &str,
+    mark: Option<(&str, egui::Color32)>,
+    selected: bool,
+) -> egui::Response {
     let mut job = egui::text::LayoutJob::default();
     let body = egui::TextStyle::Body.resolve(ui.style());
     let below = egui::FontId::new(body.size * 0.85, body.family.clone());
@@ -1546,7 +1575,11 @@ fn list_row(ui: &mut egui::Ui, name: &str, small: &str, selected: bool) -> egui:
     } else {
         ui.visuals().weak_text_color()
     };
-    job.append(&format!("\n{small}"), 0.0, format(below, dim));
+    job.append(&format!("\n{small}"), 0.0, format(below.clone(), dim));
+    if let Some((text, color)) = mark {
+        let color = if selected { dim } else { color };
+        job.append(&format!(" · {text}"), 0.0, format(below, color));
+    }
     // Justified, so the whole width is clickable, with the text at the left.
     ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
         ui.add(egui::Button::selectable(selected, job))
@@ -1649,15 +1682,19 @@ fn technical(ui: &mut egui::Ui, o: &Opened, stage: &Stage) {
                 ui.add(egui::Label::new(v).selectable(true).wrap());
                 ui.end_row();
             };
-            row("Name in the files", t.source.name());
-            row("File", t.path.clone());
-            row(
-                "Author time",
-                t.table.author_time.map_or_else(
-                    || "not in the file".into(),
-                    |a| format!("{} (raw {a})", scene::time_text(a)),
-                ),
-            );
+            if let Some(own) = &o.own {
+                own::technical_rows(own, t.source.number, &mut row);
+            } else {
+                row("Name in the files", t.source.name());
+                row("File", t.path.clone());
+                row(
+                    "Author time",
+                    t.table.author_time.map_or_else(
+                        || "not in the file".into(),
+                        |a| format!("{} (raw {a})", scene::time_text(a)),
+                    ),
+                );
+            }
             row(
                 "Colours",
                 format!(
@@ -1740,8 +1777,18 @@ impl SourceView for TracksView {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn select(&mut self, name: &str) -> Result<(), String> {
-        let source = TrackSource::parse(name)
-            .ok_or_else(|| format!("no built-in track {name} (e.g. {FIRST_TRACK})"))?;
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        if let DataState::Failed(e) = &self.state {
+            return Err(e.clone());
+        }
+        if let Some(slot) = own::selected_slot(name) {
+            return self.select_slot(slot?);
+        }
+        let source = TrackSource::parse(name).ok_or_else(|| {
+            format!("no such track (e.g. {FIRST_TRACK}, or save/3 for one of your own)")
+        })?;
         // A puzzle's layout is part of its puzzle.
         let source = TrackSource {
             kind: match source.kind {
@@ -1750,12 +1797,7 @@ impl SourceView for TracksView {
             },
             ..source
         };
-        if matches!(self.state, DataState::NotRead | DataState::Reading) {
-            self.read_data();
-        }
-        if let DataState::Failed(e) = &self.state {
-            return Err(e.clone());
-        }
+        self.own.leave();
         self.open(source);
         self.reveal = true;
         self.open_error.clone().map_or(Ok(()), Err)
@@ -1764,6 +1806,15 @@ impl SourceView for TracksView {
     #[cfg(not(target_arch = "wasm32"))]
     fn ghosts(&mut self, medals: Option<&str>, seconds: Option<f64>) -> Result<(), String> {
         self.show_ghosts(medals, seconds)
+    }
+
+    fn set_save(&mut self, save: Option<&Rc<SaveFile>>) -> bool {
+        self.replace_save(save.cloned());
+        true
+    }
+
+    fn save_request(&mut self) -> Option<SaveRequest> {
+        self.own.request.take()
     }
 
     fn hide(&mut self) {
@@ -1792,6 +1843,7 @@ impl SourceView for TracksView {
             ui.colored_label(ui.visuals().error_fg_color, e);
             return;
         }
+        self.prepare_own(ui.available_width());
         if self.selected.is_none()
             && let Some(first) = TrackSource::parse(FIRST_TRACK)
         {
@@ -1800,10 +1852,8 @@ impl SourceView for TracksView {
         let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
         let covers = panels.covers(self.width);
         if panels.list && covers {
-            let before = self.selected;
-            self.list(ui);
-            if self.selected != before {
-                // It was the list's turn; now the track's.
+            if self.list(ui) {
+                // It was the list's turn; now the track's, also of one that is open already.
                 self.panels = Some(Panels::for_width(self.width));
                 ui.ctx().request_repaint();
             }
