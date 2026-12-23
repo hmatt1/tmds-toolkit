@@ -27,6 +27,7 @@ use crate::overlay::{
     GpuOverlay, LINE_VERTEX_SIZE, LineOverlay, OverlayDraw, OverlayGpu, OverlayUniform,
     line_vertices, overlay_slots, upload_vertices, validate_overlay,
 };
+use crate::ribbon::{self, RibbonGpu};
 use crate::scene::{ModelTransform, Scene, ViewMode, Wireframe};
 
 /// Colour target format: the DS's 6-bit values scaled to 0-255, not sRGB-encoded (shown as is).
@@ -570,6 +571,8 @@ pub struct Renderer {
     uploads_made: usize,
     /// Line-overlay pipelines and uniforms, created on first use.
     overlay: Option<OverlayGpu>,
+    /// The same for ribbons.
+    ribbon: Option<RibbonGpu>,
 }
 
 type PendingError = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
@@ -870,6 +873,7 @@ impl Renderer {
             targets_made: 0,
             uploads_made: 0,
             overlay: None,
+            ribbon: None,
         }
     }
 
@@ -1137,16 +1141,54 @@ impl Renderer {
             2 * LINE_VERTEX_SIZE,
             self.device.limits().max_buffer_size,
         )?;
+        let is_ribbon = !overlay.along.is_empty();
+        if is_ribbon {
+            buffer_bytes(
+                "ribbon buffer",
+                // The two points at its ends.
+                lines + 1,
+                ribbon::MOST_BYTES_PER_LINE,
+                self.device.limits().max_buffer_size,
+            )?;
+        }
         let scopes = ErrorScopes::push(&self.device);
-        let vertices = line_vertices(overlay);
+        let vertices = if is_ribbon {
+            Vec::new()
+        } else {
+            line_vertices(overlay)
+        };
+        let ribbon = is_ribbon.then(|| ribbon::upload(&self.device, &self.queue, overlay));
         let mut out = GpuOverlay {
             buffer: upload_vertices(&self.device, &self.queue, &vertices),
             // ≤ 2 · MAX_OVERLAY_LINES, far below u32::MAX.
-            vertices: vertices.len() as u32,
+            vertices: 2 * lines as u32,
+            ribbon: ribbon.flatten(),
+            draw: Cell::new(crate::overlay::plain(overlay)),
             work: GpuWork::default(),
         };
         out.work = scopes.pop(&mut self.errors);
         Ok(out)
+    }
+
+    /// Gives a ribbon other values: a pair for each line that was uploaded, for its start and its end. Its places stay on the GPU. Another
+    /// number of values changes nothing, nor do values for hair lines.
+    pub fn set_values(
+        &mut self,
+        overlay: &GpuOverlay,
+        values: impl ExactSizeIterator<Item = [f32; 2]>,
+    ) {
+        if let Some(r) = &overlay.ribbon
+            && values.len() == overlay.line_count() as usize
+        {
+            r.set_values(&self.queue, values);
+        }
+    }
+
+    /// For tests: how many bytes of ribbons' looks have been written to the GPU so far.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn look_bytes_written(&self) -> usize {
+        self.ribbon.as_ref().map_or(0, |r| r.look_bytes)
     }
 
     /// Looks for newly resolved error scopes without blocking and passes what they caught to the models, overlays and
@@ -1671,9 +1713,29 @@ impl Renderer {
             });
             self.encode_draws(&mut pass, target, instances, &plan.pass_b);
         }
-        if !overlays.is_empty() {
+        if overlays.iter().any(|d| d.overlay.ribbon.is_none()) {
             let base_view_proj = mul4(&mul4(overlay_base, &view), &proj);
             self.encode_overlays(&mut encoder, target, overlays, &base_view_proj);
+        }
+        // Pass D: the ribbons, over the hair lines.
+        if overlays.iter().any(|d| d.overlay.ribbon.is_some()) {
+            let device = &self.device;
+            let make = || RibbonGpu::new(device, DEPTH_FORMAT, COLOR_FORMAT);
+            let over = ribbon::Over {
+                color: &target.color_view,
+                depth: &target.depth_view,
+                height: target.height,
+                base: overlay_base,
+                view_proj: mul4(&view, &proj),
+                zoom: proj[1][1],
+                eye: cam.eye,
+            };
+            self.ribbon.get_or_insert_with(make).encode(
+                (device, &self.queue),
+                &mut encoder,
+                &over,
+                overlays,
+            );
         }
         Ok(self.queue.submit([encoder.finish()]))
     }

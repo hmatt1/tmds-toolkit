@@ -7,6 +7,7 @@ use tmds_core::ghosts::Medal;
 use tmds_core::tracks::TrackSource;
 
 use crate::error::{Error, Kind};
+use crate::lines::{LineField, LineValue};
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_GHOSTS, MAX_MEMORY, MAX_SHOWN};
 
@@ -52,6 +53,8 @@ pub enum Part {
     Skin(Whose),
     /// How many steps after the race clock it starts; below 0 before it.
     Offset(Whose),
+    /// How the line of a ghost looks where it differs, or without one that of all others, on every track.
+    Line(Option<Whose>, LineField),
 }
 
 impl Part {
@@ -60,9 +63,11 @@ impl Part {
         match self {
             Self::Name(n) | Self::File(n) | Self::Shown(n) => Some(n),
             Self::Skin(Whose::Own(n)) | Self::Offset(Whose::Own(n)) => Some(n),
+            Self::Line(Some(Whose::Own(n)), _) => Some(n),
             Self::MedalShown(_) | Self::Skin(Whose::Medal(..)) | Self::Offset(Whose::Medal(..)) => {
                 None
             }
+            Self::Line(Some(Whose::Medal(..)) | None, _) => None,
         }
     }
 
@@ -75,6 +80,8 @@ impl Part {
             Self::Shown(n) => format!("whether ghost g{n} is shown"),
             Self::Skin(w) => format!("the skin of {}", w.words()),
             Self::Offset(w) => format!("the start of {}", w.words()),
+            Self::Line(Some(w), f) => format!("{} of the line of {}", f.words(), w.words()),
+            Self::Line(None, f) => format!("{} of the lines", f.words()),
         }
     }
 }
@@ -85,6 +92,7 @@ pub enum Value {
     Text(Arc<str>),
     Number(i32),
     Ghost(Arc<GhostFile>),
+    Line(LineValue),
 }
 
 impl Value {
@@ -93,6 +101,7 @@ impl Value {
             Self::Flag(_) | Self::Number(_) => 0,
             Self::Text(t) => t.len(),
             Self::Ghost(g) => g.size(),
+            Self::Line(l) => l.size(),
         }
     }
 }

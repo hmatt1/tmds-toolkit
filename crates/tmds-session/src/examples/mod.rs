@@ -5,6 +5,7 @@ mod camera;
 mod drive;
 mod edit;
 mod ghosts;
+mod lines;
 mod playback;
 
 use serde_json::{Value as Json, json};
@@ -32,6 +33,7 @@ fn areas() -> Vec<Area> {
         drive::over_area(),
         drive::last_area(),
         ghosts::area(),
+        lines::area(),
         edit::area(),
     ]
 }

@@ -1,46 +1,1048 @@
-//! The lines that ghosts have driven (R8): where they run. What they look like is still the app's (`tracks/ghost_lines.rs`).
+//! The lines that ghosts drive (R8): where they run, what their colours stand for, and how they are to look. Whoever draws them makes the
+//! picture of it (`tmds-render`'s ribbons, by way of the app's `tracks/ghost_lines.rs`).
+//!
+//! A look is made of parts that can each be changed and undone by itself ([`LineField`]): one for all ghosts, and one for each ghost where it
+//! differs. What holds for all is the project's, whatever track is open; a medal's own is that of one track, like its paint.
+//!
+//! **Colours by a value** ([`Gradient`]): colours at places between 0 and 1, and a range of values that is spread over them. Between two
+//! colours it goes evenly for the eye: the way is a straight one in [Oklab](https://bottosson.github.io/posts/oklab/), where equal steps look
+//! equal. In plain RGB the middle between green and red would be a dark brown.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use tmds_core::ghosts::RECORDS_PER_SECOND;
+
+use crate::commands::{Around, Done, Edit, LinesGet, LinesGetLegend, LinesSet, given, within};
+use crate::commands::{meant, names, resolve};
+use crate::document::{Document, EditCx, Part, Value, Whose};
+use crate::error::Error;
+use crate::names::{Change, GhostKey, GhostRef};
 use crate::race::Driver;
-use crate::vec3::{length, sub};
+use crate::session::{Session, State};
+use crate::vec3::{V, cross, dot, length, normalize, sub};
+
+// --- where a line runs --------------------------------------------------------------------------------------
 
 /// How far above the car's origin, along its up direction, the driven line runs: through the middle of the car (u).
-const LINE_HEIGHT: f32 = 0.5;
+pub const LINE_HEIGHT: f32 = 0.5;
 /// Shorter steps of the driven line are left out (u).
 const LINE_STEP: f32 = 0.2;
+/// How far the car may have been beside a stretch of the line (u), and how far from where the stretch says it was at that moment.
+const BESIDE: f32 = 0.02;
+const EARLY: f32 = 0.15;
+/// How much another speed it may have had (km/h).
+const FASTER: f32 = 2.0;
+/// Steps in one stretch at most.
+const LONGEST: usize = 24;
 
 /// A piece of a driven line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Segment {
     pub a: [f32; 3],
     pub b: [f32; 3],
+    /// The car's way up at both ends.
+    pub up: [[f32; 3]; 2],
+    /// The steps of the ghost's own drive at both ends.
+    pub steps: [usize; 2],
+}
+
+fn mix(a: V, b: V, t: f32) -> V {
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
 }
 
 impl Driver {
-    /// The driven path as lines through the middle of the car.
+    /// The driven path as lines through the middle of the car. Where it is straight and even, one line stands for many steps.
     pub fn path(&self) -> Vec<Segment> {
+        let f = |v: i32| v as f32 / 4096.0;
+        let records = self.ghost.records().iter();
+        let points: Vec<(V, V)> = records
+            .map(|r| {
+                let m = r.matrix().m;
+                let up = m[1].map(f);
+                let at = std::array::from_fn(|k| f(m[3][k]) + up[k] * LINE_HEIGHT);
+                (at, up)
+            })
+            .collect();
+        let speeds = self.speeds();
+        // Whether one line can stand for all steps from `a` to `b`.
+        let is_one = |a: usize, b: usize| {
+            let (from, to) = (points[a].0, points[b].0);
+            let along = sub(to, from);
+            let long = length(along);
+            if long < LINE_STEP {
+                return true;
+            }
+            let fits = |i: usize| {
+                let t = (i - a) as f32 / (b - a) as f32;
+                let off = sub(points[i].0, from);
+                let ahead = dot(off, along) / long;
+                let beside = sub(off, along.map(|v| v / long * ahead));
+                let speed = speeds[a] + (speeds[b] - speeds[a]) * t;
+                length(beside) <= BESIDE
+                    && (ahead - t * long).abs() <= EARLY
+                    && (speeds[i] - speed).abs() <= FASTER
+            };
+            b - a <= LONGEST && (a + 1..b).all(fits)
+        };
         let mut out = Vec::new();
-        let point = |i: usize| -> Option<[f32; 3]> {
-            let m = self.ghost.records().get(i)?.matrix().m;
-            let f = |v: i32| v as f32 / 4096.0;
-            Some(std::array::from_fn(|k| {
-                f(m[3][k]) + f(m[1][k]) * LINE_HEIGHT
-            }))
+        let mut push = |a: usize, b: usize| {
+            if points[a].0 != points[b].0 {
+                out.push(Segment {
+                    a: points[a].0,
+                    b: points[b].0,
+                    up: [points[a].1, points[b].1],
+                    steps: [a, b],
+                });
+            }
         };
-        let Some(mut from) = point(0) else {
-            return out;
-        };
-        let last = self.ghost.records().len() - 1;
-        for i in 1..=last {
-            let Some(to) = point(i) else { break };
+        let (mut from, mut to) = (0, 0);
+        for i in 1..points.len() {
             if self.ghost.is_jump(i) {
-                from = to;
-                continue;
+                push(from, to);
+                (from, to) = (i, i);
+            } else if to == from || is_one(from, i) {
+                to = i;
+            } else {
+                push(from, to);
+                (from, to) = (to, i);
             }
-            if length(sub(to, from)) >= LINE_STEP || i == last {
-                out.push(Segment { a: from, b: to });
-                from = to;
-            }
+        }
+        if !points.is_empty() {
+            push(from, to);
         }
         out
     }
 }
+
+// --- what its colours stand for -----------------------------------------------------------------------------
+
+/// What the colours of a line can stand for. Time against another ghost can become one more.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LineBy {
+    /// As the speedometer shows it, km/h.
+    #[default]
+    Speed,
+    /// How fast the speed grows, km/h in a second; below 0 the car slows down.
+    Acceleration,
+    /// The angle between where the car looks and where it goes, in degrees.
+    Slide,
+    /// In u above the track's zero.
+    Height,
+}
+
+impl LineBy {
+    pub const ALL: [Self; 4] = [Self::Speed, Self::Acceleration, Self::Slide, Self::Height];
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Speed => "km/h",
+            Self::Acceleration => "km/h per second",
+            Self::Slide => "degrees",
+            Self::Height => "m",
+        }
+    }
+
+    /// What the ends of a range that is found by itself are multiples of.
+    fn round_to(self) -> f32 {
+        match self {
+            Self::Speed => 10.0,
+            Self::Acceleration | Self::Slide => 5.0,
+            Self::Height => 1.0,
+        }
+    }
+}
+
+/// Steps before and after a moment over which the speed's change is taken: one alone jumps by what the positions are rounded to.
+const SMOOTH: usize = 6;
+/// Slower than this a car has no direction to speak of (u per step).
+const CREEPS: f32 = 0.05;
+
+impl Driver {
+    /// The speed at each record, in km/h. Where the recording jumps, the one before.
+    fn speeds(&self) -> Vec<f32> {
+        let mut last = 0.0;
+        let speed = |i| {
+            if !self.ghost.is_jump(i) {
+                last = self.ghost.speed_raw(i).unwrap_or(0) as f32 / 4096.0 * 3.6;
+            }
+            last
+        };
+        (0..self.ghost.records().len()).map(speed).collect()
+    }
+
+    fn slide(&self, i: usize) -> f32 {
+        let records = self.ghost.records();
+        // The first one looks ahead.
+        let i = i.max(1);
+        let (Some(a), Some(b)) = (records.get(i - 1), records.get(i)) else {
+            return 0.0;
+        };
+        if self.ghost.is_jump(i) {
+            return 0.0;
+        }
+        let f = |v: [i32; 3]| v.map(|v| v as f32 / 4096.0);
+        let m = b.matrix().m;
+        let way = sub(f(b.position()), f(a.position()));
+        let up = normalize(f(m[1]));
+        // Along the ground under the car: falling is no sliding.
+        let way = sub(way, up.map(|v| v * dot(way, up)));
+        let ahead = normalize(f(m[2]));
+        if length(way) < CREEPS {
+            return 0.0;
+        }
+        let (along, across) = (dot(way, ahead), dot(way, cross(up, ahead)));
+        // Backwards is not sideways.
+        across.abs().atan2(along.abs()).to_degrees()
+    }
+
+    /// A value for each record.
+    pub fn values(&self, by: LineBy) -> Vec<f32> {
+        let n = self.ghost.records().len();
+        match by {
+            LineBy::Speed => self.speeds(),
+            LineBy::Acceleration => {
+                let v = self.speeds();
+                let change = |i: usize| {
+                    let (a, b) = (i.saturating_sub(SMOOTH), (i + SMOOTH).min(n - 1));
+                    let steps = (b - a).max(1) as f64;
+                    (f64::from(v[b] - v[a]) / steps * RECORDS_PER_SECOND) as f32
+                };
+                (0..n).map(change).collect()
+            }
+            LineBy::Slide => (0..n).map(|i| self.slide(i)).collect(),
+            LineBy::Height => {
+                let height = |p: [i32; 3]| p[1] as f32 / 4096.0;
+                self.ghost.positions().map(height).collect()
+            }
+        }
+    }
+
+    /// Where most of its values lie: without the slowest and the fastest twentieth, or a start from standing would take up half of all
+    /// colours.
+    fn spread(&self, by: LineBy) -> [f32; 2] {
+        let mut all = self.values(by);
+        all.sort_by(f32::total_cmp);
+        let Some(last) = all.len().checked_sub(1) else {
+            return [0.0, 1.0];
+        };
+        let at = |share: f32| all[(last as f32 * share).round() as usize];
+        [at(0.05), at(0.95)]
+    }
+}
+
+/// The spreads of the ghosts' values, for whoever draws every frame: worked out once for each recording.
+#[derive(Default)]
+pub struct Spreads(BTreeMap<(GhostKey, LineBy), (Weak<Driver>, [f32; 2])>);
+
+impl Spreads {
+    fn of(&mut self, key: GhostKey, d: &Arc<Driver>, by: LineBy) -> [f32; 2] {
+        if let Some((whose, spread)) = self.0.get(&(key, by))
+            && std::ptr::eq(whose.as_ptr(), Arc::as_ptr(d))
+        {
+            return *spread;
+        }
+        // Those of recordings that are gone go, too.
+        self.0.retain(|_, (whose, _)| whose.strong_count() > 0);
+        let spread = d.spread(by);
+        self.0.insert((key, by), (Arc::downgrade(d), spread));
+        spread
+    }
+}
+
+// --- colours ------------------------------------------------------------------------------------------------
+
+/// Red, green and blue as a screen takes them, written `#ff8800`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgb(pub [u8; 3]);
+
+impl Rgb {
+    fn parse(s: &str) -> Option<Self> {
+        let digits = s.strip_prefix('#')?;
+        let is_hex = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
+        let all = u32::from_str_radix(digits, 16).ok().filter(|_| is_hex)?;
+        let [_, r, g, b] = all.to_be_bytes();
+        Some(Self([r, g, b]))
+    }
+
+    fn to_oklab(self) -> V {
+        let linear = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let [r, g, b] = self.0.map(linear);
+        let lms = [
+            0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b,
+            0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b,
+            0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b,
+        ];
+        let [l, m, s] = lms.map(f32::cbrt);
+        [
+            0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+            1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+            0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+        ]
+    }
+
+    fn from_oklab([l, a, b]: V) -> Self {
+        let lms = [
+            l + 0.396_337_78 * a + 0.215_803_76 * b,
+            l - 0.105_561_346 * a - 0.063_854_17 * b,
+            l - 0.089_484_18 * a - 1.291_485_5 * b,
+        ];
+        let [l, m, s] = lms.map(|v| v * v * v);
+        let rgb = [
+            4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+            -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
+            -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+        ];
+        let screen = |v: f32| {
+            let v = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            // The cast saturates.
+            (v * 255.0).round() as u8
+        };
+        Self(rgb.map(screen))
+    }
+}
+
+impl Serialize for Rgb {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let [r, g, b] = self.0;
+        s.collect_str(&format_args!("#{r:02x}{g:02x}{b:02x}"))
+    }
+}
+
+impl<'de> Deserialize<'de> for Rgb {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bad = || serde::de::Error::custom("a colour is written like #ff8800");
+        Self::parse(&String::deserialize(d)?).ok_or_else(bad)
+    }
+}
+
+/// A colour of a gradient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stop {
+    /// Its place in the range, from 0 to 1. Kept in thousandths.
+    #[serde(serialize_with = "share", deserialize_with = "thousandths")]
+    pub at: u16,
+    pub colour: Rgb,
+}
+
+fn share<S: Serializer>(at: &u16, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64(f64::from(*at) / 1000.0)
+}
+
+fn thousandths<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    let at = f64::deserialize(d)?;
+    let fits = (0.0..=1.0).contains(&at);
+    fits.then_some((at * 1000.0).round() as u16)
+        .ok_or_else(|| serde::de::Error::custom("the place of a colour is from 0 to 1"))
+}
+
+/// Which values the first and the last colour stand for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineRange {
+    /// What the shown ghosts have, the same for all of them, so that equal colours are equal values.
+    #[default]
+    Shown,
+    /// What each ghost has by itself.
+    Ghost,
+    #[serde(untagged)]
+    Fixed(Fixed),
+}
+
+/// Two values in hundredths, the first below the second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "WrittenFixed", into = "WrittenFixed")]
+pub struct Fixed {
+    pub min: i32,
+    pub max: i32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenFixed {
+    min: f64,
+    max: f64,
+}
+
+impl From<WrittenFixed> for Fixed {
+    fn from(w: WrittenFixed) -> Self {
+        // The casts saturate, far outside of what is allowed.
+        let [min, max] = [w.min, w.max].map(|v| (v * 100.0).round() as i32);
+        Self { min, max }
+    }
+}
+
+impl From<Fixed> for WrittenFixed {
+    fn from(f: Fixed) -> Self {
+        let [min, max] = [f.min, f.max].map(|v| f64::from(v) / 100.0);
+        Self { min, max }
+    }
+}
+
+/// The values a fixed range can have.
+pub const RANGES: (f64, f64) = (-10_000.0, 10_000.0);
+/// How many colours a gradient can have.
+pub const STOPS: (usize, usize) = (2, 8);
+/// Colours that a gradient is worked out at, evenly over its range.
+pub const RAMP: usize = 64;
+
+/// Colours for values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gradient {
+    pub by: LineBy,
+    #[serde(default = "usual_stops")]
+    pub stops: Vec<Stop>,
+    #[serde(default)]
+    pub range: LineRange,
+}
+
+impl Default for Gradient {
+    /// By speed, green, yellow and red.
+    fn default() -> Self {
+        Self {
+            by: LineBy::Speed,
+            stops: usual_stops(),
+            range: LineRange::Shown,
+        }
+    }
+}
+
+/// Ready-made colours: a name, and the colours from the lowest value to the highest, evenly apart.
+pub struct Preset {
+    pub name: &'static str,
+    /// Whether people who see red and green alike can read it: it gets brighter all the way.
+    pub for_all_eyes: bool,
+    colours: &'static [[u8; 3]],
+}
+
+pub const PRESETS: [Preset; 4] = [
+    Preset {
+        name: "Green to red",
+        for_all_eyes: false,
+        colours: &[[40, 190, 70], [250, 220, 40], [230, 40, 40]],
+    },
+    Preset {
+        name: "Blue to yellow",
+        for_all_eyes: true,
+        colours: &[[30, 80, 190], [130, 150, 165], [255, 230, 60]],
+    },
+    Preset {
+        name: "Purple to yellow",
+        for_all_eyes: true,
+        colours: &[[95, 25, 150], [215, 75, 110], [252, 235, 90]],
+    },
+    Preset {
+        name: "Dark to bright",
+        for_all_eyes: true,
+        colours: &[[70, 70, 80], [250, 250, 250]],
+    },
+];
+
+impl Preset {
+    pub fn stops(&self) -> Vec<Stop> {
+        let last = self.colours.len() - 1;
+        let stop = |(i, c): (usize, &[u8; 3])| Stop {
+            at: (i * 1000 / last) as u16,
+            colour: Rgb(*c),
+        };
+        self.colours.iter().enumerate().map(stop).collect()
+    }
+}
+
+fn usual_stops() -> Vec<Stop> {
+    PRESETS[0].stops()
+}
+
+impl Gradient {
+    fn check(&self) -> Result<(), Error> {
+        let (least, most) = STOPS;
+        let count = self.stops.len();
+        if !(least..=most).contains(&count) {
+            let e = Error::out_of_range("the number of colours", least as f64, most as f64);
+            return Err(e.with("field", "colour"));
+        }
+        if self.stops.windows(2).any(|w| w[0].at > w[1].at) {
+            let text = "the colours have to be in the order of their places";
+            return Err(Error::invalid(text).with("field", "colour"));
+        }
+        if let LineRange::Fixed(f) = self.range {
+            for v in [f.min, f.max] {
+                let v = f64::from(v) / 100.0;
+                within("the range", v, RANGES).map_err(|e| e.with("field", "colour"))?;
+            }
+            if f.min >= f.max {
+                let text = "the range has to end above where it begins";
+                return Err(Error::invalid(text).with("field", "colour"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The colour at a place between 0 and 1.
+    pub fn colour_at(&self, at: f32) -> Rgb {
+        let place = |s: &Stop| f32::from(s.at) / 1000.0;
+        let after = self.stops.iter().position(|s| place(s) >= at);
+        match after {
+            Some(0) => self.stops[0].colour,
+            Some(i) => {
+                let (a, b) = (&self.stops[i - 1], &self.stops[i]);
+                let t = (at - place(a)) / (place(b) - place(a)).max(1.0e-6);
+                Rgb::from_oklab(mix(a.colour.to_oklab(), b.colour.to_oklab(), t))
+            }
+            None => self.stops.last().map_or(Rgb([255; 3]), |s| s.colour),
+        }
+    }
+
+    /// The colours at even places all the way, for a graphics card.
+    pub fn ramp(&self) -> [[u8; 3]; RAMP] {
+        std::array::from_fn(|i| self.colour_at(i as f32 / (RAMP - 1) as f32).0)
+    }
+}
+
+/// The colour of a line: the ghost's `own`, another one, written `#ff8800`, or colours by a value.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "WrittenColour", into = "WrittenColour")]
+pub enum LineColour {
+    /// The one that tells the ghost from the others.
+    #[default]
+    Own,
+    One(Rgb),
+    By(Arc<Gradient>),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum WrittenColour {
+    Word(ColourWord),
+    One(Rgb),
+    By(#[serde(with = "behind_arc")] Arc<Gradient>),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ColourWord {
+    Own,
+}
+
+impl From<WrittenColour> for LineColour {
+    fn from(w: WrittenColour) -> Self {
+        match w {
+            WrittenColour::Word(ColourWord::Own) => Self::Own,
+            WrittenColour::One(c) => Self::One(c),
+            WrittenColour::By(g) => Self::By(g),
+        }
+    }
+}
+
+impl From<LineColour> for WrittenColour {
+    fn from(c: LineColour) -> Self {
+        match c {
+            LineColour::Own => Self::Word(ColourWord::Own),
+            LineColour::One(c) => Self::One(c),
+            LineColour::By(g) => Self::By(g),
+        }
+    }
+}
+
+/// `serde` itself has this only with a feature.
+mod behind_arc {
+    use super::{Arc, Deserialize, Deserializer, Gradient, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(g: &Arc<Gradient>, s: S) -> Result<S::Ok, S::Error> {
+        Gradient::serialize(g, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<Gradient>, D::Error> {
+        Gradient::deserialize(d).map(Arc::new)
+    }
+}
+
+// --- how it looks -------------------------------------------------------------------------------------------
+
+/// Whether a width is the same everywhere on the screen or a part of the world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidthIn {
+    /// In points: the size of a letter is about 14.
+    #[default]
+    Screen,
+    /// In u, lying flat on the track. A car is about 2 wide.
+    World,
+}
+
+impl WidthIn {
+    pub fn limits(self) -> (f64, f64) {
+        match self {
+            Self::Screen => (0.5, 40.0),
+            Self::World => (0.05, 8.0),
+        }
+    }
+
+    pub fn usual(self) -> LineWidth {
+        let thousandths = match self {
+            Self::Screen => 3000,
+            Self::World => 500,
+        };
+        LineWidth {
+            thousandths,
+            of: self,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineWidth {
+    thousandths: u32,
+    pub of: WidthIn,
+}
+
+impl LineWidth {
+    pub fn value(self) -> f64 {
+        f64::from(self.thousandths) / 1000.0
+    }
+}
+
+/// What becomes of a line where something is in front of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Through {
+    Hidden,
+    /// It is seen a little.
+    #[default]
+    Faint,
+    /// It is in front of everything.
+    Full,
+}
+
+/// Which part of a line is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinePart {
+    #[default]
+    Whole,
+    /// What the ghost has driven by now.
+    Driven,
+    /// Where it will be in the next seconds.
+    Next,
+}
+
+/// Seconds that [`LinePart::Next`] can show, and how many if nobody says.
+pub const NEXT_S: (f64, f64) = (0.5, 60.0);
+const USUAL_NEXT_MS: u32 = 3000;
+
+/// A part of a line's look, which is changed and undone by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LineField {
+    Shown,
+    Width,
+    Opacity,
+    Through,
+    Part,
+    Colour,
+    /// Whether the scale of the colours is shown. Only for all.
+    Legend,
+}
+
+impl LineField {
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::Shown => "whether it is shown",
+            Self::Width => "the thickness",
+            Self::Opacity => "how strong it is",
+            Self::Through => "what is seen of it behind the track",
+            Self::Part => "the part that is shown",
+            Self::Colour => "the colour",
+            Self::Legend => "whether the scale is shown",
+        }
+    }
+}
+
+/// What the document holds of a look. Shown and legend are flags, the opacity a number of hundredths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineValue {
+    Width(LineWidth),
+    Through(Through),
+    /// With the milliseconds of [`LinePart::Next`].
+    Part(LinePart, u32),
+    Colour(LineColour),
+}
+
+impl LineValue {
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            Self::Colour(LineColour::By(g)) => {
+                std::mem::size_of::<Gradient>() + std::mem::size_of_val(&*g.stops)
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// How a line looks, with all that nobody has chosen filled in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineLook {
+    /// `None` for a ghost that goes with all others.
+    pub shown: Option<bool>,
+    pub width: LineWidth,
+    /// 0 to 1.
+    pub opacity: f32,
+    /// `None`: nobody has chosen.
+    pub through: Option<Through>,
+    pub part: LinePart,
+    /// For [`LinePart::Next`].
+    pub next_s: f64,
+    pub colour: LineColour,
+}
+
+impl LineLook {
+    pub fn gradient(&self) -> Option<&Arc<Gradient>> {
+        match &self.colour {
+            LineColour::By(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// The steps that are shown, from where the ghost is; `None` for all.
+    pub fn steps(&self) -> Option<[f32; 2]> {
+        match self.part {
+            LinePart::Whole => None,
+            // Further back than any drive.
+            LinePart::Driven => Some([-1.0e6, 0.0]),
+            LinePart::Next => Some([0.0, (self.next_s * RECORDS_PER_SECOND) as f32]),
+        }
+    }
+}
+
+impl Document {
+    /// What somebody has chosen for one ghost, or else for all.
+    fn line_value(&self, whose: Option<Whose>, field: LineField) -> Option<&Value> {
+        let own = whose.and_then(|_| self.get(Part::Line(whose, field)));
+        own.or_else(|| self.get(Part::Line(None, field)))
+    }
+
+    /// The look of a ghost's line, or without one that of all who have none of their own.
+    pub fn line(&self, whose: Option<Whose>) -> LineLook {
+        let get = |field| self.line_value(whose, field);
+        let shown = match self.get(Part::Line(whose, LineField::Shown)) {
+            Some(Value::Flag(on)) => Some(*on),
+            _ => None,
+        };
+        let width = match get(LineField::Width) {
+            Some(Value::Line(LineValue::Width(w))) => *w,
+            _ => WidthIn::Screen.usual(),
+        };
+        let opacity = match get(LineField::Opacity) {
+            Some(Value::Number(n)) => *n as f32 / 100.0,
+            _ => 1.0,
+        };
+        let through = match get(LineField::Through) {
+            Some(Value::Line(LineValue::Through(t))) => Some(*t),
+            _ => None,
+        };
+        let (part, ms) = match get(LineField::Part) {
+            Some(Value::Line(LineValue::Part(p, ms))) => (*p, *ms),
+            _ => (LinePart::Whole, USUAL_NEXT_MS),
+        };
+        let colour = match get(LineField::Colour) {
+            Some(Value::Line(LineValue::Colour(c))) => c.clone(),
+            _ => LineColour::Own,
+        };
+        LineLook {
+            shown,
+            width,
+            opacity,
+            through,
+            part,
+            next_s: f64::from(ms) / 1000.0,
+            colour,
+        }
+    }
+
+    /// Whether lines are shown for the ghosts that have no choice of their own.
+    pub fn lines_shown(&self) -> bool {
+        self.line(None).shown.unwrap_or(false)
+    }
+
+    /// Whether the scale of the colours is shown.
+    pub fn legend_shown(&self) -> bool {
+        let part = Part::Line(None, LineField::Legend);
+        !matches!(self.get(part), Some(Value::Flag(false)))
+    }
+
+    /// Whether a ghost's line differs from the others' in anything.
+    pub fn has_own_line(&self, whose: Whose) -> bool {
+        use LineField::{Colour, Opacity, Part as Piece, Shown, Through, Width};
+        let all = [Shown, Width, Opacity, Through, Piece, Colour];
+        all.iter()
+            .any(|f| self.get(Part::Line(Some(whose), *f)).is_some())
+    }
+}
+
+/// The scale of a gradient, for a picture's legend.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Legend {
+    pub gradient: Arc<Gradient>,
+    /// The values of its first and of its last colour.
+    pub range: [f32; 2],
+}
+
+impl State {
+    /// How the line of a ghost of the open track looks.
+    pub fn line(&self, key: GhostKey) -> LineLook {
+        let source = self.race.as_ref().map(|r| r.source);
+        self.doc.line(source.map(|s| Whose::of(s, key)))
+    }
+
+    /// The values that the first and the last colour of a ghost's line stand for.
+    pub fn line_range(&self, key: GhostKey, g: &Gradient, spreads: &mut Spreads) -> [f32; 2] {
+        let race = self.race.as_ref();
+        let spread = match g.range {
+            LineRange::Fixed(f) => return [f.min, f.max].map(|v| v as f32 / 100.0),
+            LineRange::Ghost => race.and_then(|r| Some(spreads.of(key, r.driver(key)?, g.by))),
+            LineRange::Shown => {
+                let shown = race.into_iter().flat_map(|r| r.shown(&self.doc));
+                let all = shown.map(|(k, d)| spreads.of(k, d, g.by));
+                all.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
+            }
+        };
+        let [low, high] = spread.unwrap_or([0.0, 100.0]);
+        // Numbers that can be read, and never none in between.
+        let to = g.by.round_to();
+        let low = (low / to).floor() * to;
+        [low, ((high / to).ceil() * to).max(low + to)]
+    }
+
+    /// The scale of a ghost's line. `None` if it has one colour.
+    pub fn legend(&self, key: GhostKey, spreads: &mut Spreads) -> Option<Legend> {
+        let gradient = self.line(key).gradient()?.clone();
+        let range = self.line_range(key, &gradient, spreads);
+        Some(Legend { gradient, range })
+    }
+}
+
+// --- commands -----------------------------------------------------------------------------------------------
+
+/// The numbers that `lines.set` takes: how strong a line can be. Weaker than this nobody would find it again.
+pub const OPACITIES: (f64, f64) = (0.05, 1.0);
+
+impl LinesSet {
+    fn width(&self, now: LineWidth) -> Result<Option<Option<Value>>, Error> {
+        let of = match (self.width, self.width_in) {
+            (Change::Keep, Change::Keep) => return Ok(None),
+            (Change::Keep | Change::Reset, Change::Keep | Change::Reset) => return Ok(Some(None)),
+            (_, Change::To(of)) => of,
+            (_, Change::Keep) => now.of,
+            (_, Change::Reset) => WidthIn::default(),
+        };
+        // Three points are not three u: another kind of width begins with its usual one.
+        let mut width = of.usual();
+        if let Change::To(v) = self.width {
+            width.thousandths = (within("width", v, of.limits())? * 1000.0).round() as u32;
+        }
+        Ok(Some(Some(Value::Line(LineValue::Width(width)))))
+    }
+
+    fn part(&self, now: &LineLook) -> Result<Option<Option<Value>>, Error> {
+        let part = match (self.part, self.next_s) {
+            (Change::Keep, Change::Keep) => return Ok(None),
+            (Change::Reset, Change::Keep | Change::Reset) => return Ok(Some(None)),
+            (Change::Keep, _) => now.part,
+            (Change::Reset, _) => LinePart::Whole,
+            (Change::To(p), _) => p,
+        };
+        if part != LinePart::Next && self.next_s != Change::Keep {
+            let text = "next_s goes with the part next";
+            return Err(Error::invalid(text).with("field", "next_s"));
+        }
+        let ms = match self.next_s {
+            Change::To(s) => (within("next_s", s, NEXT_S)? * 1000.0).round() as u32,
+            Change::Reset => USUAL_NEXT_MS,
+            Change::Keep => (now.next_s * 1000.0).round() as u32,
+        };
+        Ok(Some(Some(Value::Line(LineValue::Part(part, ms)))))
+    }
+}
+
+impl Edit for LinesSet {
+    type Out = Done;
+
+    fn words(&self) -> String {
+        let whose = self.ghosts.as_ref().map(names);
+        let what = whose.map_or("the lines".to_owned(), |w| format!("the line of {w}"));
+        match self.shown {
+            Change::To(true) => format!("Show {what}"),
+            Change::To(false) => format!("Hide {what}"),
+            _ => format!("Change {what}"),
+        }
+    }
+
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+        let sight = &around.0;
+        let targets: Vec<Option<Whose>> = match &self.ghosts {
+            None => vec![None],
+            Some(ghosts) => {
+                if self.legend != Change::Keep {
+                    let text = "the legend is the same for all: leave ghosts out";
+                    return Err(Error::invalid(text).with("field", "legend"));
+                }
+                let whose = |key| match (key, sight.race) {
+                    (GhostKey::Number(n), _) => Ok(Some(Whose::Own(n))),
+                    (_, Some(r)) => Ok(Some(Whose::of(r.source, key))),
+                    (_, None) => Err(Error::needs("track", "no track with ghosts is open")),
+                };
+                let keys = meant(ghosts, sight)?;
+                keys.into_iter().map(whose).collect::<Result<_, _>>()?
+            }
+        };
+        let shown = given(self.shown, |on| Ok(Value::Flag(on)))?;
+        let legend = given(self.legend, |on| Ok(Value::Flag(on)))?;
+        let opacity = given(self.opacity, |v| {
+            let v = within("opacity", v, OPACITIES)?;
+            Ok(Value::Number((v * 100.0).round() as i32))
+        })?;
+        let through = given(self.through, |t| Ok(Value::Line(LineValue::Through(t))))?;
+        let colour = given(self.colour.clone(), |c| {
+            if let LineColour::By(g) = &c {
+                g.check()?;
+            }
+            Ok(Value::Line(LineValue::Colour(c)))
+        })?;
+        for whose in targets {
+            let now = cx.doc().line(whose);
+            let fields = [
+                (LineField::Shown, shown.clone()),
+                (LineField::Width, self.width(now.width)?),
+                (LineField::Opacity, opacity.clone()),
+                (LineField::Through, through.clone()),
+                (LineField::Part, self.part(&now)?),
+                (LineField::Colour, colour.clone()),
+                (LineField::Legend, legend.clone()),
+            ];
+            for (field, value) in fields {
+                if let Some(v) = value {
+                    cx.set(Part::Line(whose, field), v);
+                }
+            }
+        }
+        Ok(Done {})
+    }
+}
+
+/// How a line looks, as `lines.set` takes it.
+#[derive(Serialize)]
+pub struct LineIs {
+    /// Whether it is drawn.
+    pub shown: bool,
+    pub width: f64,
+    pub width_in: WidthIn,
+    pub opacity: f64,
+    pub through: Through,
+    pub part: LinePart,
+    pub next_s: f64,
+    pub colour: LineColour,
+    /// Whether the ghost differs from what holds for all.
+    pub own: bool,
+    pub legend: bool,
+}
+
+fn key_of(s: &State, ghost: Option<GhostRef>) -> Result<Option<GhostKey>, Error> {
+    ghost.map(|g| resolve(&s.sight(), g)).transpose()
+}
+
+impl LinesGet {
+    pub(crate) fn get(self, s: &Session) -> Result<LineIs, Error> {
+        let s = s.state();
+        let key = key_of(s, self.ghost)?;
+        let race = || {
+            let race = s.race.as_ref();
+            race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))
+        };
+        let whose = match key {
+            Some(k) => Some(Whose::of(race()?.source, k)),
+            None => None,
+        };
+        let look = s.doc.line(whose);
+        Ok(LineIs {
+            shown: look.shown.unwrap_or(s.doc.lines_shown()),
+            width: look.width.value(),
+            width_in: look.width.of,
+            opacity: (f64::from(look.opacity) * 100.0).round() / 100.0,
+            through: look.through.unwrap_or_default(),
+            part: look.part,
+            next_s: look.next_s,
+            colour: look.colour,
+            own: whose.is_some_and(|w| s.doc.has_own_line(w)),
+            legend: s.doc.legend_shown(),
+        })
+    }
+}
+
+/// A colour of a legend, and what it stands for.
+#[derive(Serialize)]
+pub struct LegendStop {
+    pub value: f64,
+    pub colour: Rgb,
+}
+
+#[derive(Serialize)]
+pub struct LegendIs {
+    pub ghost: String,
+    /// `null` for a line of one colour, and so is all that follows.
+    pub by: Option<LineBy>,
+    pub unit: Option<&'static str>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub stops: Vec<LegendStop>,
+}
+
+impl LinesGetLegend {
+    pub(crate) fn get(self, s: &Session) -> Result<LegendIs, Error> {
+        let s = s.state();
+        let nobody = || Error::needs("ghost", "no ghost is followed");
+        let key = match key_of(s, self.ghost)? {
+            Some(k) => k,
+            None => s.focus().ok_or_else(nobody)?.0,
+        };
+        if !s.is_ready() {
+            let text = "the ghosts are still being read";
+            return Err(Error::new(crate::error::Kind::NotReady, text));
+        }
+        let legend = s.legend(key, &mut Spreads::default());
+        let of = |f: fn(&Legend) -> f64| legend.as_ref().map(f);
+        let stops = legend.iter().flat_map(|l| {
+            let [low, high] = l.range.map(f64::from);
+            l.gradient.stops.iter().map(move |s| LegendStop {
+                value: low + (high - low) * f64::from(s.at) / 1000.0,
+                colour: s.colour,
+            })
+        });
+        Ok(LegendIs {
+            ghost: key.to_string(),
+            by: legend.as_ref().map(|l| l.gradient.by),
+            unit: legend.as_ref().map(|l| l.gradient.by.unit()),
+            min: of(|l| l.range[0].into()),
+            max: of(|l| l.range[1].into()),
+            stops: stops.collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;
