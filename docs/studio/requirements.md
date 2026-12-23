@@ -247,3 +247,7 @@ Say so if you want one of them otherwise; each can still be changed cheaply befo
    or game files.
 4. Phones get viewing, driving and simple editing. The input editor, physics lab and training are made for larger screens.
 5. Physics changes (R9.6) can never produce a time that looks like a real one.
+6. **Settled by the owner:** the site stays at hmatt1.github.io/tmds-toolkit. The owner's other project pages share its browser storage, so
+   everything we store has our own name, and we only ever delete what is ours.
+7. **Settled by the owner:** the physics may be checked against the real game in the owner's melonDS workbench, from outside through its API, with
+   a copy of the game and separate settings.
