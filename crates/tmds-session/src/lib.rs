@@ -50,7 +50,7 @@ mod vec3;
 pub use chase::{Chase, View, turn};
 pub use clock::{SPEEDS, Transport, WhenHidden};
 pub use commands::*;
-pub use csv::{CsvPreview, CsvRow};
+pub use csv::{CsvChange, CsvPreview, CsvRow};
 pub use document::{Document, EditCx, Part, Value, Whose};
 pub use drive::{COUNTDOWN, Check, Driving, Ended, Grade, Preparing, Wheel};
 pub use error::{Error, Kind};

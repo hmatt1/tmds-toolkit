@@ -73,6 +73,8 @@ pub struct NewItem {
     pub ghost: Option<Facts>,
     /// As [`Item::on`].
     pub on: Option<String>,
+    /// As [`Item::look`].
+    pub look: Option<Value>,
 }
 
 /// One change to the library. Things that are there are meant by their id **and** their bytes, so that a window that has not noticed
@@ -381,7 +383,7 @@ impl Index {
             source: new.source.clone(),
             ghost: new.ghost,
             on: new.on.clone(),
-            look: None,
+            look: new.look.clone(),
             more: Map::new(),
         });
     }
@@ -435,6 +437,7 @@ mod tests {
             source: None,
             ghost: None,
             on: None,
+            look: None,
         }
     }
 

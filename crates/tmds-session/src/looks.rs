@@ -5,16 +5,17 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, Split, SplitDifference, TICK, split_difference};
 use tmds_core::tracks::TrackSource;
 use tmds_sim::ghost::Extra;
 
 use crate::clock::Sight;
 use crate::commands::{
-    Around, Done, Edit, GhostsDuplicate, GhostsGetGaps, GhostsMove, GhostsSelect, GhostsSet,
-    LinesSet, PointIs, View, ViewCx, given, meant, names, resolve, within,
+    Around, Edit, GhostsDuplicate, GhostsGetGaps, GhostsMove, GhostsSelect, GhostsSet, LinesSet,
+    Meant, PointIs, View, ViewCx, given, meant, names, resolve, within,
 };
-use crate::document::{Document, EditCx, Part, Value, Whose};
+use crate::document::{Document, EditCx, Part, StepId, Value, Whose};
 use crate::drive::Check;
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
@@ -187,15 +188,21 @@ impl Document {
     }
 }
 
-/// A locked ghost takes no edit. `after` is what the edit has made of `before`; `changed`: the parts it has changed.
+/// A locked ghost takes no edit. `after` is what the edit has made of `before`; `changed`: the parts it has changed. `since`: for a step that is taken
+/// back or done again, only locks that are newer than it count, or nobody could take back what the library has done to a locked one.
 pub(crate) fn check_locks(
     before: &Document,
     after: &Document,
     changed: impl Iterator<Item = Part>,
+    since: Option<StepId>,
 ) -> Result<(), Error> {
+    let is_older = |whose| {
+        let lock = before.slot(Part::Locked(whose));
+        since.is_some_and(|step| lock.is_some_and(|l| l.by <= step))
+    };
     let mut last = None;
     for whose in changed.filter_map(Part::locked_with) {
-        if last.replace(whose) == Some(whose) || !before.locked(whose) {
+        if last.replace(whose) == Some(whose) || !before.locked(whose) || is_older(whose) {
             continue;
         }
         let is_gone = matches!(whose, Whose::Own(n) if !after.has(n));
@@ -289,7 +296,7 @@ fn whole(what: &str, v: i32, (min, max): (i32, i32)) -> Result<Value, Error> {
 }
 
 impl Edit for GhostsSet {
-    type Out = Done;
+    type Out = Meant;
 
     fn words(&self) -> String {
         let is_offset = self.offset_steps != Change::Keep
@@ -324,7 +331,7 @@ impl Edit for GhostsSet {
         format!("{what} {}", names(&self.ghosts))
     }
 
-    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Meant, Error> {
         let sight = &around.0;
         let keys = meant(&self.ghosts, sight)?;
         let flag = |v: Change<bool>| given(v, |on| Ok(Value::Flag(on)));
@@ -354,6 +361,7 @@ impl Edit for GhostsSet {
         let looks = [skin, colour, opacity, name_tag, locked];
         let has_looks = moves_start || changes_tags || looks.iter().any(Option::is_some);
         let mut first = None;
+        let ghosts = keys.len();
         for (i, key) in keys.into_iter().enumerate() {
             if let Some(v) = &shown {
                 let part = match key {
@@ -418,7 +426,7 @@ impl Edit for GhostsSet {
                 cx.set(Part::Tags(whose), tags_value(now.chain(add.clone()))?);
             }
         }
-        Ok(Done {})
+        Ok(Meant { ghosts })
     }
 }
 
@@ -481,13 +489,13 @@ fn places_between(before: Option<i64>, after: Option<i64>, count: usize) -> Opti
 }
 
 impl Edit for GhostsMove {
-    type Out = Done;
+    type Out = Meant;
 
     fn words(&self) -> String {
         format!("Move {} in the list", names(&self.ghosts))
     }
 
-    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Meant, Error> {
         let sight = &around.0;
         let race = sight.race;
         let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
@@ -495,6 +503,7 @@ impl Edit for GhostsMove {
         for key in meant(&self.ghosts, sight)? {
             moved.push(resolve(sight, key.into())?);
         }
+        let ghosts = moved.len();
         let (anchor, is_after) = match (self.before, self.after) {
             (Some(b), None) => (b, false),
             (None, Some(a)) => (a, true),
@@ -520,14 +529,14 @@ impl Edit for GhostsMove {
             for (k, p) in moved.into_iter().zip(places) {
                 set(cx, k, p);
             }
-            return Ok(Done {});
+            return Ok(Meant { ghosts });
         }
         // Too often between the same two: everybody gets room again.
         all.splice(at..at, moved);
         for (i, k) in all.into_iter().enumerate() {
             set(cx, k, (i as i64 - 3) * APART);
         }
-        Ok(Done {})
+        Ok(Meant { ghosts })
     }
 }
 
@@ -739,7 +748,88 @@ pub struct GhostLook {
     pub line_colour: Option<Rgb>,
 }
 
+/// Each field by itself, as JSON has it.
+type Fields = serde_json::Map<String, Json>;
+
+impl GhostLook {
+    fn fields(&self) -> Fields {
+        match serde_json::to_value(self) {
+            Ok(Json::Object(all)) => all,
+            _ => Fields::new(),
+        }
+    }
+
+    /// What is kept, field by field: one that cannot be read costs nothing but itself.
+    pub fn read(kept: &Json) -> Self {
+        let Json::Object(all) = kept else {
+            return Self::default();
+        };
+        let is_sound = |(name, value): &(&String, &Json)| {
+            let alone = Json::Object([((*name).clone(), (*value).clone())].into_iter().collect());
+            Self::deserialize(alone).is_ok()
+        };
+        let sound = all.iter().filter(is_sound);
+        let sound: Fields = sound.map(|(n, v)| (n.clone(), v.clone())).collect();
+        Self::deserialize(Json::Object(sound)).unwrap_or_default()
+    }
+
+    /// What is to be kept now that this is what is chosen. Only what is another than in `before`, which was read out of `kept`, is written; everything else
+    /// stays as it is there, also what only a newer version understands. `None`: nothing is chosen at all.
+    pub fn write_over(&self, before: &Self, kept: Option<&Json>) -> Option<Json> {
+        let mut all = match kept {
+            Some(Json::Object(all)) => all.clone(),
+            _ => Fields::new(),
+        };
+        let (now, was) = (self.fields(), before.fields());
+        let names: BTreeSet<&String> = now.keys().chain(was.keys()).collect();
+        for name in names {
+            match now.get(name) {
+                same if same == was.get(name) => {}
+                Some(v) => {
+                    all.insert(name.clone(), v.clone());
+                }
+                None => {
+                    all.remove(name);
+                }
+            }
+        }
+        (!all.is_empty()).then_some(Json::Object(all))
+    }
+}
+
 impl State {
+    /// A sentence of ours for a person. It names ghosts by their numbers, since a name is somebody else's text and has no place in what a program or an
+    /// assistant reads. Here each of them gets its name.
+    pub fn for_people(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let is_part = |c: char| c.is_alphanumeric() || c == '_';
+        let mut rest = text;
+        while let Some(at) = rest.find(is_part) {
+            let (before, from) = rest.split_at(at);
+            out.push_str(before);
+            let end = from.find(|c| !is_part(c)).unwrap_or(from.len());
+            let (word, after) = from.split_at(end);
+            let number = word.strip_prefix('g').and_then(|n| n.parse().ok());
+            match number.map(|n| self.doc.name(GhostKey::Number(n))) {
+                Some(Some(name)) => out.push_str(name),
+                Some(None) if out.ends_with("ghost ") => {
+                    out.truncate(out.len() - "ghost ".len());
+                    out.push_str("a ghost that is gone");
+                }
+                Some(None) => out.push_str("a ghost that is gone"),
+                None if out.is_empty() => {
+                    let mut letters = word.chars();
+                    out.extend(letters.next().into_iter().flat_map(char::to_uppercase));
+                    out.push_str(letters.as_str());
+                }
+                None => out.push_str(word),
+            }
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    }
+
     /// What is chosen for one of the project's ghosts.
     pub fn look_of(&self, number: u32) -> GhostLook {
         let (doc, whose) = (&self.doc, Whose::Own(number));
@@ -794,7 +884,10 @@ impl Session {
                 ..of()
             },
             GhostsSet {
-                add_tags: Some(look.tags.iter().take(MAX_TAGS).cloned().collect()),
+                add_tags: {
+                    let sound = look.tags.iter().filter(|t| clean_tag(t).is_ok());
+                    Some(sound.take(MAX_TAGS).cloned().collect())
+                },
                 ..of()
             },
             GhostsSet {

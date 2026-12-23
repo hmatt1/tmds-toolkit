@@ -372,6 +372,171 @@ fn looks_are_there_the_next_time() {
     assert!(a.items().iter().all(|i| i.look.is_none()));
 }
 
+/// The button **Undo** of the message brings back the same ghosts with all they had, however many have gone together and whatever was done since; once,
+/// and for the next visit, too.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_messages_undo_brings_looks_along() {
+    let memory = Memory::default();
+    let look = |a: &App, n: u32| a.app.host.studio().read().look_of(n);
+    for (since, locked) in [(false, false), (true, false), (false, true), (true, true)] {
+        let what = format!("since {since}, locked {locked}");
+        *memory.0.lock().expect("the memory") = Default::default();
+        let mut a = with_game(&memory);
+        for steps in [120, 140, 160] {
+            a.drive(steps);
+        }
+        for n in 1..=3 {
+            let set = json!({ "ghosts": format!("g{n}"), "skin": n, "colour": "#40c0ff", "tags": ["wet"], "offset_steps": -n, "locked": locked && n == 2 });
+            a.call("ghosts.set", set);
+        }
+        a.rest();
+        let was = [1, 2, 3].map(|n| look(&a, n));
+        assert!(was[1].locked == locked && was[1].tags.len() == 1);
+        if locked {
+            // In the library a lock is no obstacle.
+            a.go_to_library();
+            for _ in 0..2 {
+                let id = a.items()[0].id.clone();
+                a.app.forget(&pages::Thing::Stored(id));
+                a.rest();
+            }
+        } else {
+            a.call("ghosts.select", json!({ "ghosts": ["g1", "g2"] }));
+            a.call("ghosts.remove", json!({ "ghosts": "selected" }));
+            a.rest();
+        }
+        assert_eq!(
+            (a.names_kept(), a.on_track().len()),
+            (vec!["Drive 3".into()], 1),
+            "{what}"
+        );
+        if since {
+            a.call("ghosts.set", json!({ "ghosts": "gold", "skin": 9 }));
+            a.call("ghosts.set", json!({ "ghosts": "g3", "name": "Other" }));
+            a.rest();
+        }
+        a.says("2 ghosts are forgotten.");
+        a.press("Undo");
+        a.rest();
+        let numbers: Vec<u32> = a.on_track().iter().map(|g| g.0).collect();
+        assert_eq!(numbers, [1, 2, 3], "{what}");
+        assert_eq!([1, 2, 3].map(|n| look(&a, n)), was, "{what}");
+        // It is not there a second time, however often somebody undoes.
+        for _ in 0..12 {
+            a.undo_key();
+        }
+        assert!(a.on_track().len() <= 3, "{what}: {:?}", a.on_track());
+        for _ in 0..12 {
+            a.call("edit.redo", json!({}));
+        }
+        a.rest();
+        assert_eq!([1, 2, 3].map(|n| look(&a, n)), was, "{what}");
+        drop(a);
+        let a = with_game(&memory);
+        let mut again = [1, 2, 3].map(|n| look(&a, n));
+        again.sort_by_key(|l| l.skin);
+        assert_eq!(again, was, "{what}: the next time");
+    }
+}
+
+/// Ctrl+Z after a locked one was forgotten in the library: it is locked as before.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_lock_survives_the_library() {
+    let mut a = with_game(&Memory::default());
+    a.drive(120);
+    a.call("ghosts.set", json!({ "ghosts": "g1", "locked": true }));
+    a.rest();
+    let id = a.items()[0].id.clone();
+    a.app.forget(&pages::Thing::Stored(id));
+    a.rest();
+    assert!(a.on_track().is_empty());
+    a.undo_key();
+    let locked = |a: &App| a.app.host.studio().read().look_of(1).locked;
+    assert!(locked(&a) && a.on_track().len() == 1);
+    assert_eq!(
+        a.items()[0].look,
+        Some(json!({ "locked": true })),
+        "for the next time"
+    );
+}
+
+/// One that was never kept has its looks nowhere else.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_closed_ghost_comes_back_as_it_was() {
+    let mut a = with_game(&Memory::default());
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.drive(120);
+    a.call(
+        "ghosts.set",
+        json!({ "ghosts": "g1", "skin": 7, "tags": ["wet"] }),
+    );
+    a.rest();
+    let id = a.app.desk.ghosts[0].id();
+    a.app
+        .act(&pages::Act::Close(pages::Thing::Ghost(id)), &a.w.ctx);
+    a.rest();
+    assert!(a.on_track().is_empty());
+    a.press("Undo");
+    a.rest();
+    let look = a.app.host.studio().read().look_of(1);
+    assert_eq!((look.skin, look.tags.len()), (Some(7), 1));
+}
+
+/// Looks that could not be stored are not given up: it is said once, and they are stored as soon as that works.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn looks_are_tried_again() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(120);
+    let fails = |to| memory.0.lock().expect("the memory").on_forget = to;
+    fails(Some(Trouble::Refused));
+    a.call("ghosts.set", json!({ "ghosts": "g1", "skin": 7 }));
+    a.rest();
+    a.says("How your ghosts look could not be kept just now.");
+    assert!(a.items()[0].look.is_none());
+    a.app.desk.notices.clear();
+    a.app.desk.links.try_looks_now();
+    a.rest();
+    assert!(!a.w.text.contains("could not be kept"), "only once");
+    fails(None);
+    a.app.desk.links.try_looks_now();
+    a.rest();
+    assert_eq!(a.items()[0].look, Some(json!({ "skin": 7 })));
+}
+
+/// What a newer version has written about a look stays, whatever is changed here.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_newer_look_is_not_written_over() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(120);
+    let file = a.items()[0].file.clone();
+    drop(a);
+    let kept = json!({ "skin": 7, "colour": { "glows": true }, "smoke": "blue" });
+    let edit = Edit::Look(vec![(file, Some(kept))]);
+    let written = {
+        let mut kept = memory.0.lock().expect("the memory");
+        kept.index.as_mut().expect("a list").apply(&edit, 1)
+    };
+    assert_eq!(written, Ok(()));
+    let mut a = with_game(&memory);
+    let look = a.app.host.studio().read().look_of(1);
+    assert_eq!((look.skin, look.colour), (Some(7), None));
+    a.call(
+        "ghosts.set",
+        json!({ "ghosts": "g1", "skin": 5, "tags": ["wet"] }),
+    );
+    a.rest();
+    let want = json!({ "skin": 5, "colour": { "glows": true }, "smoke": "blue", "tags": ["wet"] });
+    assert_eq!(a.items()[0].look, Some(want));
+}
+
 /// What somebody else has written there does no harm.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -456,7 +621,7 @@ fn one_ghost_one_truth() {
         (a.names_kept(), a.names_there()),
         (vec!["Drive 1".into()], vec!["Drive 1".into()])
     );
-    // After something else has been done, it comes back as another one, but it does.
+    // After something else has been done, too, and it is the same one.
     a.call("ghosts.set", json!({ "ghosts": "silver", "shown": true }));
     let id = a.items()[0].id.clone();
     a.app.desk.notices.clear();
@@ -469,6 +634,7 @@ fn one_ghost_one_truth() {
         (a.names_kept(), a.names_there()),
         (vec!["Drive 1".into()], vec!["Drive 1".into()])
     );
+    assert_eq!(a.on_track()[0].0, 1, "the same number");
     // The next time it is there once.
     drop(a);
     let a = with_game(&memory);

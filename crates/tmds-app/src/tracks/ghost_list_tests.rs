@@ -190,6 +190,7 @@ fn many_are_selected_and_changed_in_one_step() {
     assert_eq!(d.selected(), ["g2", "g4"]);
     d.row(5, Modifiers::COMMAND);
     d.says("3 ghosts");
+    d.click("More");
     let steps = d.steps();
     d.click("+10");
     assert_eq!(
@@ -209,9 +210,9 @@ fn many_are_selected_and_changed_in_one_step() {
         [6, 0, 6]
     );
     // A slider: one step, however many frames.
-    let name = d.w.find("Solid").expect("the slider");
+    let name = d.w.find("See-through").expect("the slider");
     let at = |x: f32| egui::pos2(name.right() + x, name.center().y);
-    d.frame(vec![Event::PointerMoved(at(120.0))]);
+    d.frame(vec![Event::PointerMoved(at(12.0))]);
     let press = |pos, pressed| Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -219,8 +220,8 @@ fn many_are_selected_and_changed_in_one_step() {
         modifiers: Modifiers::NONE,
     };
     let steps = d.steps();
-    d.frame(vec![press(at(120.0), true)]);
-    for x in [100.0, 80.0, 60.0] {
+    d.frame(vec![press(at(12.0), true)]);
+    for x in [30.0, 45.0, 60.0] {
         d.frame(vec![Event::PointerMoved(at(x))]);
     }
     d.frame(vec![press(at(60.0), false)]);
@@ -257,6 +258,7 @@ fn many_are_selected_and_changed_in_one_step() {
     assert!(d.w.find("Paint").is_none() && d.w.find("+10").is_none());
     d.click("Unlock");
     // All of them away, and all of them back.
+    d.click("More");
     d.click("Remove");
     assert_eq!(d.v.playback.list().len(), 5);
     d.call("edit.undo", json!({}));
@@ -378,10 +380,13 @@ fn a_table_goes_out_and_comes_in() {
     let steps = d.steps();
     open(
         &mut d,
-        &text.replace("g2,g2,", "g2,Anna,").replace("g3,g3,", "g3,,"),
+        &text
+            .replace(",g2,file,", ",Anna,file,")
+            .replace(",g3,file,", ",,file,"),
     );
     d.says("1 ghost of 6 would change.");
-    d.says("g2: name");
+    d.says("Line 6, g2: name \"Anna\" (now \"g2\")");
+    assert!(!d.w.text.contains("does not say which"), "{}", d.w.text);
     assert_eq!(d.steps(), steps, "not yet");
     d.click("Make these changes");
     assert_eq!(d.v.playback.name(GhostKey::Number(2)), "Anna");
@@ -389,9 +394,24 @@ fn a_table_goes_out_and_comes_in() {
     d.says("As a table");
     // One bad row, and there is nothing to press.
     open(&mut d, "ghost,skin\ng1,3\ng2,99\n");
-    d.says("Line 3, skin: a skin is a number from 0 to 15.");
+    d.says("Line 3, Anna, skin: a skin is a number from 0 to 15.");
     d.click("Make these changes");
     assert_eq!(d.steps(), steps + 1);
+    d.click("Not now");
+    // One by hand, one of another track, and one from another day with a ghost that is gone.
+    open(&mut d, "ghost,skin\ngold,3\n");
+    d.says("This table does not say which drives or which track it means.");
+    d.click("Not now");
+    open(&mut d, &text.replace("sta/practice/0", "des/easy/1"));
+    d.says("This table is of another track: Desert B2.");
+    d.click("Not now");
+    let id = text
+        .lines()
+        .nth(4)
+        .and_then(|l| l.split(',').nth(2))
+        .expect("an id");
+    open(&mut d, &text.replace(id, "x0123456789"));
+    d.says("delete this row");
     d.click("Not now");
     open(&mut d, "no table of ours");
     d.says("Column 1 is none of ours");
@@ -417,14 +437,158 @@ fn the_fence_stands_round_the_list() {
     let place =
         egui::Rect::from_min_max(egui::pos2(row.left(), 0.0), egui::pos2(row.right(), card));
     let found = crate::widgets::check::strangers(&d.w.ctx, place, &d.w.painted);
-    // Moving the two lists is what a finger does with them, and the button that saves one ghost as a file is the saver's: it changes nothing.
-    let save = d.w.find("Save as a file").expect("the button");
-    let at = format!("{:.0}", save.center().y - 10.0);
-    let found: Vec<&String> = found
-        .iter()
-        .filter(|f| !f.contains("DRAG") && !f.contains(&format!(" {at}.0]")))
-        .collect();
+    // Moving the two lists is what a finger does with them.
+    let found: Vec<&String> = found.iter().filter(|f| !f.contains("DRAG")).collect();
     assert!(found.is_empty(), "without a command: {found:#?}");
+}
+
+/// Before anything has been clicked there is little to press, also with one's own ghost; what is seldom wanted is behind one more click.
+#[test]
+fn ones_own_ghost_does_not_begin_with_everything() {
+    let mut d = Desk::new(1);
+    d.call("ghosts.follow", json!({ "ghost": "g1" }));
+    d.rest();
+    let seldom = ["Copy", "Lock", "Up", "Down", "+1", "-60", "With the clock"];
+    for text in seldom {
+        assert!(d.w.find(text).is_none(), "{text}:\n{}", d.w.text);
+    }
+    for text in ["Rename", "Remove it", "Looks", "Tags", "More"] {
+        assert!(d.w.find(text).is_some(), "{text}:\n{}", d.w.text);
+    }
+    d.click("More");
+    for text in seldom {
+        assert!(d.w.find(text).is_some(), "{text}:\n{}", d.w.text);
+    }
+    // Whoever has locked it finds the way back without looking for it.
+    d.click("Lock");
+    d.click("More");
+    assert!(d.w.find("Copy").is_none());
+    d.click("Unlock");
+    assert!(!d.v.playback.state().doc.locked(Whose::Own(1)));
+}
+
+/// What the list does not show is not removed with the rest, and medals stay.
+#[test]
+fn only_what_is_seen_is_removed() {
+    let mut d = Desk::new(4);
+    for (n, name) in [(1, "Anna"), (2, "Berta"), (3, "Anton")] {
+        let set = json!({ "ghosts": format!("g{n}"), "name": name });
+        d.call("ghosts.set", set);
+    }
+    d.call(
+        "ghosts.select",
+        json!({ "ghosts": ["gold", "g1", "g2", "g3"] }),
+    );
+    d.rest();
+    d.says("4 ghosts");
+    assert!(!d.w.text.contains("not in view"));
+    assert!(d.w.find("Remove 3 of them").is_some(), "{}", d.w.text);
+    d.click("Find and sort");
+    let field = egui::Id::unique("tracks_find_ghost");
+    let at =
+        d.w.ctx
+            .read_response(field)
+            .expect("the field")
+            .rect
+            .center();
+    d.click_at(at, Modifiers::NONE);
+    d.frame(vec![Event::Text("an".into())]);
+    d.rest();
+    assert_eq!(d.names(), ["g1", "g3"]);
+    d.says("4 ghosts, 2 not in view");
+    d.click("Remove 2 of them");
+    assert_eq!(d.w.problems, Vec::<String>::new());
+    let list: Vec<String> = d.v.playback.list().iter().map(|k| k.to_string()).collect();
+    assert_eq!(list, ["gold", "silver", "bronze", "g2", "g4"]);
+    d.call("edit.undo", json!({}));
+    d.rest();
+    assert_eq!(d.v.playback.list().len(), 7);
+    // Medals alone: there is nothing to press.
+    d.click("Find and sort");
+    d.call("ghosts.select", json!({ "ghosts": ["gold", "silver"] }));
+    d.rest();
+    d.click("Remove");
+    assert_eq!((d.v.playback.list().len(), d.w.problems.len()), (7, 0));
+}
+
+/// Several ghosts can look different: then no value is shown as if it were everybody's.
+#[test]
+fn it_is_said_where_they_differ() {
+    let mut d = Desk::new(3);
+    let set = json!({ "ghosts": "g2", "skin": 5, "opacity": 0.5, "name_tag": false, "colour": "#ff0000" });
+    d.call("ghosts.set", set);
+    d.call("lines.set", json!({ "ghosts": "g2", "shown": true }));
+    d.call("ghosts.select", json!({ "ghosts": ["g1", "g2"] }));
+    d.rest();
+    d.click("Looks");
+    let all = [
+        "Paint",
+        "Colour",
+        "See-through",
+        "Name over the car",
+        "Its driven line",
+    ];
+    for text in all {
+        d.says(&format!("{text} (different)"));
+    }
+    // One click, and they are the same.
+    d.click("Name over the car (different)");
+    let on = |n| d.v.playback.state().doc.name_tag(Whose::Own(n));
+    assert_eq!([on(1), on(2)], [true, true]);
+    d.click("9");
+    d.says("Paint\n");
+    assert!(!d.w.text.contains("Paint (different)"));
+    d.row(3, Modifiers::NONE);
+    assert!(!d.w.text.contains("(different)"), "{}", d.w.text);
+}
+
+/// Whoever is followed or selected elsewhere, the list shows them; whoever moves it themselves is left alone.
+#[test]
+fn the_list_goes_to_whom_it_is_about() {
+    let mut d = Desk::new(200);
+    assert_eq!(d.names()[0], "gold");
+    let sees = |d: &Desk, name: &str| d.names().iter().any(|n| n == name);
+    d.call("ghosts.follow", json!({ "ghost": "g150" }));
+    d.rest();
+    assert!(sees(&d, "g150") && !sees(&d, "gold"), "{:?}", d.names());
+    d.call("ghosts.select", json!({ "ghosts": "g20" }));
+    d.rest();
+    assert!(sees(&d, "g20"), "{:?}", d.names());
+    // One that can be seen is no reason to move.
+    let before = d.names();
+    d.row(21, Modifiers::NONE);
+    assert_eq!(d.names(), before);
+    let at = d.place("row", 21);
+    d.frame(vec![Event::PointerMoved(at)]);
+    for _ in 0..30 {
+        d.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    d.rest();
+    assert!(!sees(&d, "g21"), "{:?}", d.names());
+    d.call("ghosts.set", json!({ "ghosts": "g21", "skin": 4 }));
+    d.rest();
+    assert!(!sees(&d, "g21"));
+}
+
+/// People are told names, not numbers.
+#[test]
+fn a_refusal_names_the_ghost() {
+    let mut d = Desk::new(1);
+    let set = json!({ "ghosts": "g1", "name": "Sunday", "locked": true });
+    d.call("ghosts.set", set);
+    d.v.playback
+        .studio
+        .send(tmds_session::GhostsRemove::of(GhostKey::Number(1)));
+    for _ in 0..3 {
+        d.frame(Vec::new());
+    }
+    assert_eq!(d.w.problems, ["Sunday is locked: unlock it first"]);
 }
 
 /// Of five hundred only those are painted that can be seen, and every one can be reached.
@@ -447,11 +611,15 @@ fn five_hundred_are_no_trouble() {
     d.rest();
     assert_eq!(d.names(), ["g499"]);
     d.row(499, Modifiers::NONE);
+    d.click("More");
     d.click("+1");
+    d.click("More");
     assert_eq!(d.v.playback.state().doc.offset(Whose::Own(499)), 1);
     // Wherever one of all is chosen, there are only a few.
     d.click("Driven lines");
-    d.click("More");
+    let more = d.w.places.iter().rfind(|(t, _)| t.trim() == "More");
+    let more = more.map(|(_, r)| r.center()).expect("of the lines");
+    d.click_at(more, Modifiers::NONE);
     assert!(d.w.text.lines().count() < 500, "{}", d.w.text);
 }
 
@@ -493,7 +661,8 @@ fn on_a_phone_the_list_has_the_window() {
     assert!(!d.w.text.contains("Play"), "the list has the window");
     click(&mut d, "Gold, copy");
     click(&mut d, "Looks");
-    for text in ["Copy", "Lock", "+10", "Solid", "As before"] {
+    click(&mut d, "More");
+    for text in ["Copy", "Lock", "+10", "See-through", "Usual colour"] {
         assert!(d.w.find(text).is_some(), "no {text}:\n{}", d.w.text);
     }
     let outside = d.w.painted.iter().filter(|r| r.right() > 391.0).count();

@@ -1,19 +1,22 @@
 //! The list of ghosts as a table, out and in again (`docs/studio/ghost-list.md` 4). A table can come from a stranger, or has been through a
 //! spreadsheet: so everything in it is checked, nothing of it is repeated in a message, and nothing changes before all of it is sound.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
+use tmds_core::ghosts::Medal;
+use tmds_core::tracks::TrackSource;
 
 use crate::clock::Sight;
 use crate::commands::{
-    Around, Done, Edit, GhostsExportCsv, GhostsImportCsv, GhostsPreviewCsv, GhostsSet, LinesSet,
+    Around, Edit, GhostsExportCsv, GhostsImportCsv, GhostsPreviewCsv, GhostsSet, LinesSet, Meant,
     Target, meant, resolve,
 };
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::error::{Error, Kind};
 use crate::lines::{LineColour, LineField, LineValue, Rgb};
 use crate::names::{Change, GhostKey, GhostRef};
+use crate::own::{MAX_SHOWN, lasting_id};
 use crate::race::Race;
 use crate::session::{Session, State};
 
@@ -27,6 +30,9 @@ const MAX_TOLD: usize = 100;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Column {
     Ghost,
+    /// Where it is, and which drive it is, whatever number it has the next time.
+    Track,
+    Id,
     Name,
     /// Only for whoever reads the table.
     Kind,
@@ -43,8 +49,10 @@ enum Column {
     LineColour,
 }
 
-const COLUMNS: [(Column, &str); 14] = [
+const COLUMNS: [(Column, &str); 16] = [
     (Column::Ghost, "ghost"),
+    (Column::Track, "track"),
+    (Column::Id, "id"),
     (Column::Name, "name"),
     (Column::Kind, "kind"),
     (Column::Time, "time"),
@@ -86,7 +94,7 @@ fn walk(text: &str, mut each: impl FnMut(char, bool)) {
     let mut at_start = true;
     for c in text.chars() {
         each(c, at_start);
-        at_start = ends_a_cell(c) || at_start && c == ' ';
+        at_start = ends_a_cell(c) || at_start && matches!(c, ' ' | '"');
     }
 }
 
@@ -123,6 +131,21 @@ fn plain(text: &str) -> String {
     out
 }
 
+/// A text for a cell. One that is the word for putting back gets a `'` as well.
+fn text_cell(text: &str) -> String {
+    if text.eq_ignore_ascii_case(DEFAULT) {
+        return format!("'{text}");
+    }
+    safe(text)
+}
+
+/// The text that [`text_cell`] has written.
+fn text_of(cell: &str) -> String {
+    let word = cell.strip_prefix('\'');
+    let word = word.filter(|w| w.eq_ignore_ascii_case(DEFAULT));
+    word.map_or_else(|| plain(cell), str::to_owned)
+}
+
 fn write_cell(out: &mut String, cell: &str) {
     let is_plain = |c: char| !matches!(c, '"' | '\r' | '\n' | '\'') && !ends_a_cell(c);
     if cell.chars().all(is_plain) && cell.trim() == cell {
@@ -140,7 +163,7 @@ fn parse(text: &str) -> Result<Vec<(usize, Vec<String>)>, Error> {
         let e = Error::new(Kind::RefusedFile, format!("line {line} {what}"));
         e.with("why", "not_a_table").with("line", line)
     };
-    let first = text.lines().next().unwrap_or_default();
+    let first = text.split(['\r', '\n']).next().unwrap_or_default();
     // The one that is there most often outside of quotes: spreadsheets write what their language has.
     let count = |c: char| {
         first
@@ -163,7 +186,9 @@ fn parse(text: &str) -> Result<Vec<(usize, Vec<String>)>, Error> {
     let mut chars = text.chars().peekable();
     loop {
         let c = chars.next();
-        let ends_row = matches!(c, None | Some('\n')) && !quoted;
+        // A few programs still end their lines with `\r` alone.
+        let is_lone = c == Some('\r') && chars.peek() != Some(&'\n');
+        let ends_row = (matches!(c, None | Some('\n')) || is_lone) && !quoted;
         if quoted {
             match c {
                 None => return Err(bad(begins, "has a quotation mark that is never closed")),
@@ -190,7 +215,8 @@ fn parse(text: &str) -> Result<Vec<(usize, Vec<String>)>, Error> {
                     cell.clear();
                     quoted = true;
                 }
-                Some('\r') if matches!(chars.peek(), None | Some('\n')) => {}
+                // Its line ends with the next one.
+                Some('\r') => {}
                 Some(' ') if closed => {}
                 Some(_) if closed => {
                     return Err(bad(line, "has text behind a closing quotation mark"));
@@ -205,7 +231,7 @@ fn parse(text: &str) -> Result<Vec<(usize, Vec<String>)>, Error> {
         if letters > MAX_CELL {
             return Err(Error::too_large("letters in a cell", MAX_CELL).with("line", line));
         }
-        if c == Some('\n') {
+        if c == Some('\n') || is_lone {
             line += 1;
         }
         if ends_row {
@@ -235,11 +261,32 @@ fn hex(Rgb([r, g, b]): Rgb) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
+/// What names a ghost the next time, too: its number is given anew with every visit, and `gold` is on every track. Copies have that of what they are copies of.
+fn id_of(doc: &Document, race: &Race, key: GhostKey) -> String {
+    let medal = |track: TrackSource, m: Medal| {
+        lasting_id(format!("{}:{}", track.name(), m.name()).as_bytes()).to_string()
+    };
+    let n = match key {
+        GhostKey::Medal(m) => return medal(race.source, m),
+        GhostKey::Number(n) => n,
+    };
+    if let Some((track, m)) = doc.copy_of(n) {
+        return medal(track, m);
+    }
+    if let Some(run) = doc.run(n) {
+        // It is not kept anywhere, but another ghost can have its number another time.
+        return lasting_id(format!("{key} of {}", run.original.id).as_bytes()).to_string();
+    }
+    doc.file(n).map_or(String::new(), |f| f.id.to_string())
+}
+
 /// What a cell says of a ghost now. Empty where nobody has chosen.
 fn cell(doc: &Document, race: &Race, key: GhostKey, column: Column) -> String {
     let whose = Whose::of(race.source, key);
     match column {
         Column::Ghost => key.to_string(),
+        Column::Track => race.source.name(),
+        Column::Id => id_of(doc, race, key),
         Column::Name => doc.name(key).map_or_else(|| key.to_string(), str::to_owned),
         Column::Kind => doc.kind(key).name().to_owned(),
         Column::Time => {
@@ -304,7 +351,7 @@ impl GhostsExportCsv {
                 let now = cell(&s.doc, race, *key, column);
                 // Numbers are ours, and one below 0 is no formula.
                 let is_text = matches!(column, Column::Name | Column::Tags);
-                write_cell(&mut text, &if is_text { safe(&now) } else { now });
+                write_cell(&mut text, &if is_text { text_cell(&now) } else { now });
             }
             text.push_str("\r\n");
         }
@@ -317,14 +364,26 @@ impl GhostsExportCsv {
 
 // --- in -----------------------------------------------------------------------------------------------------
 
+/// One value that a row changes, as the table writes it. Texts can be somebody else's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CsvChange {
+    pub column: &'static str,
+    /// Empty where nobody has chosen.
+    pub from: String,
+    /// `default` puts it back.
+    pub to: String,
+}
+
 /// A row that changes something, or is wrong.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CsvRow {
     /// The line of the table it begins in; the names of the columns are in line 1.
     pub line: usize,
+    /// The ghost it is about, which can have another number in the table.
     pub ghost: Option<String>,
-    /// The columns that change something.
-    pub changes: Vec<&'static str>,
+    /// What that one is called now.
+    pub name: Option<String>,
+    pub changes: Vec<CsvChange>,
     /// What is wrong with it, and in which column.
     pub problem: Option<String>,
     pub column: Option<&'static str>,
@@ -337,6 +396,8 @@ pub struct CsvPreview {
     /// How many ghosts would change, and how many rows are wrong.
     pub changing: usize,
     pub wrong: usize,
+    /// How many of those that would change are named by nothing but their number or their medal: the table does not say which drive or which track it means.
+    pub unsure: usize,
     /// All that change something, and the first hundred that are wrong.
     pub list: Vec<CsvRow>,
 }
@@ -347,6 +408,13 @@ struct Plan {
 }
 
 type Bad = (Column, &'static str);
+
+/// What a row changes, and each of it for whoever looks at it first.
+struct Changes {
+    set: GhostsSet,
+    line: Option<LinesSet>,
+    each: Vec<(Column, CsvChange)>,
+}
 
 fn yes_or_no(column: Column, text: &str) -> Result<Change<bool>, Bad> {
     Ok(match text.to_lowercase().as_str() {
@@ -384,7 +452,7 @@ fn read_row(
     race: &Race,
     key: GhostKey,
     cells: &[(Column, String)],
-) -> Result<(GhostsSet, Option<LinesSet>, Vec<Column>), Bad> {
+) -> Result<Changes, Bad> {
     let doc = sight.doc;
     let whose = Whose::of(race.source, key);
     let mut set = GhostsSet::of(key);
@@ -392,11 +460,15 @@ fn read_row(
         ghosts: Some(key.into()),
         ..LinesSet::of()
     };
-    let mut changes = Vec::new();
+    let mut each = Vec::new();
     for (column, text) in cells {
         let column = *column;
         let text = text.trim();
-        if text.is_empty() || matches!(column, Column::Ghost | Column::Kind | Column::Time) {
+        let only_read = matches!(
+            column,
+            Column::Ghost | Column::Track | Column::Id | Column::Kind | Column::Time
+        );
+        if text.is_empty() || only_read {
             continue;
         }
         let is_default = text.eq_ignore_ascii_case(DEFAULT);
@@ -405,7 +477,7 @@ fn read_row(
         // Whether it is another value than now, or a default where somebody has chosen.
         let is_new = match column {
             Column::Name => {
-                let name = plain(text);
+                let name = text_of(text);
                 if key.medal().is_some() {
                     if is_default || name.eq_ignore_ascii_case(&now) {
                         continue;
@@ -487,7 +559,10 @@ fn read_row(
                 let why = "up to 8 tags with spaces between them, each of 1 to 24 letters";
                 let tags: Vec<String> = match is_default {
                     true => Vec::new(),
-                    false => plain(text).split_whitespace().map(str::to_owned).collect(),
+                    false => text_of(text)
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect(),
                 };
                 let fits = |t: &String| {
                     let is_word = !t.contains([',', ';']);
@@ -540,10 +615,20 @@ fn read_row(
                     _ => has(Part::Line(Some(whose), LineField::Colour)),
                 }
             }
-            Column::Ghost | Column::Kind | Column::Time => false,
+            Column::Ghost | Column::Track | Column::Id | Column::Kind | Column::Time => false,
         };
         if is_new {
-            changes.push(column);
+            let to = match column {
+                _ if is_default => DEFAULT.to_owned(),
+                Column::Name | Column::Tags | Column::Start => text_of(text),
+                _ => text.to_owned(),
+            };
+            let change = CsvChange {
+                column: name_of(column),
+                from: now,
+                to,
+            };
+            each.push((column, change));
             continue;
         }
         // It says what is so: then nobody has chosen anything here.
@@ -559,9 +644,10 @@ fn read_row(
             Column::Locked => set.locked = Change::Keep,
             Column::Line => line.shown = Change::Keep,
             Column::LineColour => line.colour = Change::Keep,
-            Column::Ghost | Column::Kind | Column::Time => {}
+            Column::Ghost | Column::Track | Column::Id | Column::Kind | Column::Time => {}
         }
     }
+    let changes: Vec<Column> = each.iter().map(|(c, _)| *c).collect();
     if doc.locked(whose) && !changes.contains(&Column::Locked) {
         let touched = changes.iter().find(|c| **c != Column::Shown);
         if let Some(column) = touched {
@@ -574,7 +660,11 @@ fn read_row(
     let has_line = changes
         .iter()
         .any(|c| matches!(c, Column::Line | Column::LineColour));
-    Ok((set, has_line.then_some(line), changes))
+    Ok(Changes {
+        set,
+        line: has_line.then_some(line),
+        each,
+    })
 }
 
 fn name_of(column: Column) -> &'static str {
@@ -621,18 +711,8 @@ fn plan(bytes: &[u8], sight: &Sight<'_>) -> Result<Plan, Error> {
         let text = "The first line has to name the columns, and one of them is \"ghost\".";
         return Err(refuse("columns", text));
     }
-    let mut out = Plan {
-        preview: CsvPreview {
-            rows: 0,
-            changing: 0,
-            wrong: 0,
-            list: Vec::new(),
-        },
-        sets: Vec::new(),
-    };
-    let mut seen = BTreeSet::new();
+    let mut all = Vec::new();
     for (line, cells) in rows {
-        out.preview.rows += 1;
         let is_long = cells
             .iter()
             .skip(columns.len())
@@ -642,52 +722,189 @@ fn plan(bytes: &[u8], sight: &Sight<'_>) -> Result<Plan, Error> {
             .zip(cells)
             .filter_map(|(c, text)| Some(((*c)?, text)))
             .collect();
-        let name = cells.iter().find(|(c, _)| *c == Column::Ghost);
-        let name = name.map_or("", |(_, t)| t.trim());
-        let key = GhostRef::parse(name).filter(|g| resolve(sight, *g).is_ok());
-        let key = key.map(|g| g.key).filter(|k| race.entry(*k).is_some());
-        let read = match key {
-            _ if is_long => Err((
+        all.push((line, is_long, cells));
+    }
+    let mut finder = Finder::new(sight, race, all.iter().map(|(_, _, cells)| &cells[..]));
+    let mut read = Vec::new();
+    for (line, is_long, cells) in &all {
+        let found = if *is_long {
+            Err((
                 Column::Ghost,
                 "this row has more cells than there are columns",
-            )),
-            None => Err((
-                Column::Ghost,
-                "there is no such ghost on this track: they are named gold, silver, bronze or g12",
-            )),
-            Some(k) if !seen.insert(k) => Err((Column::Ghost, "this ghost is in the table twice")),
-            Some(k) => read_row(sight, race, k, &cells),
+            ))
+        } else {
+            finder.find(cells)?
         };
-        let ghost = key.map(|k| k.to_string());
-        let list = &mut out.preview.list;
-        match read {
+        let key = found.as_ref().ok().map(|(k, _)| *k);
+        let changes =
+            found.and_then(|(k, is_sure)| Ok((read_row(sight, race, k, cells)?, is_sure)));
+        read.push((*line, key, changes));
+    }
+    hold_the_limit(sight, race, &mut read);
+
+    let mut out = Plan {
+        preview: CsvPreview {
+            rows: read.len(),
+            changing: 0,
+            wrong: 0,
+            unsure: 0,
+            list: Vec::new(),
+        },
+        sets: Vec::new(),
+    };
+    for (line, key, changes) in read {
+        let p = &mut out.preview;
+        let mut row = CsvRow {
+            line,
+            ghost: key.map(|k| k.to_string()),
+            name: key.and_then(|k| Some(sight.doc.name(k)?.to_owned())),
+            changes: Vec::new(),
+            problem: None,
+            column: None,
+        };
+        match changes {
             Err((column, why)) => {
-                out.preview.wrong += 1;
-                if out.preview.wrong <= MAX_TOLD {
-                    list.push(CsvRow {
-                        line,
-                        ghost,
-                        changes: Vec::new(),
-                        problem: Some(why.to_owned()),
-                        column: Some(name_of(column)),
-                    });
+                p.wrong += 1;
+                (row.problem, row.column) = (Some(why.to_owned()), Some(name_of(column)));
+                if p.wrong <= MAX_TOLD {
+                    p.list.push(row);
                 }
             }
-            Ok((_, _, changes)) if changes.is_empty() => {}
-            Ok((set, of_line, changes)) => {
-                out.preview.changing += 1;
-                out.sets.push((set, of_line));
-                list.push(CsvRow {
-                    line,
-                    ghost,
-                    changes: changes.into_iter().map(name_of).collect(),
-                    problem: None,
-                    column: None,
-                });
+            Ok((c, _)) if c.each.is_empty() => {}
+            Ok((c, is_sure)) => {
+                p.changing += 1;
+                p.unsure += usize::from(!is_sure);
+                out.sets.push((c.set, c.line));
+                row.changes = c.each.into_iter().map(|(_, change)| change).collect();
+                p.list.push(row);
             }
         }
     }
     Ok(out)
+}
+
+/// Finds the ghosts that rows are about.
+struct Finder<'a> {
+    sight: &'a Sight<'a>,
+    race: &'a Race,
+    /// Those of the track by their lasting ids.
+    here: BTreeMap<String, Vec<GhostKey>>,
+    /// The ids that the table has more than once, for copies, though not each of those rows has the number that such a ghost has here. So the numbers are those
+    /// of another visit, and nothing tells the copies apart.
+    mixed: BTreeSet<String>,
+    seen: BTreeSet<GhostKey>,
+}
+
+fn cell_of(cells: &[(Column, String)], column: Column) -> &str {
+    let found = cells.iter().find(|(c, _)| *c == column);
+    found.map_or("", |(_, t)| t.trim())
+}
+
+impl<'a> Finder<'a> {
+    fn new<'t>(
+        sight: &'a Sight<'a>,
+        race: &'a Race,
+        rows: impl Iterator<Item = &'t [(Column, String)]>,
+    ) -> Self {
+        let mut here: BTreeMap<String, Vec<GhostKey>> = BTreeMap::new();
+        for e in &race.ghosts {
+            let id = id_of(sight.doc, race, e.key);
+            here.entry(id).or_default().push(e.key);
+        }
+        let mut told: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+        for cells in rows {
+            let id = cell_of(cells, Column::Id).to_lowercase();
+            let key = GhostRef::parse(cell_of(cells, Column::Ghost)).map(|g| g.key);
+            let with_id = here.get(&id).map_or(&[][..], |all| &all[..]);
+            let fits = key.is_some_and(|k| with_id.contains(&k));
+            let (count, all_fit) = told.entry(id).or_insert((0, true));
+            *count += 1;
+            *all_fit &= fits;
+        }
+        let mixed = told.into_iter().filter(|(_, (n, fit))| *n > 1 && !fit);
+        let mixed = mixed.map(|(id, _)| id).collect();
+        Self {
+            sight,
+            race,
+            here,
+            mixed,
+            seen: BTreeSet::new(),
+        }
+    }
+
+    /// The ghost of a row, and whether it is that one for certain. The outer error is about the whole table.
+    fn find(&mut self, cells: &[(Column, String)]) -> Result<Result<(GhostKey, bool), Bad>, Error> {
+        let track = cell_of(cells, Column::Track);
+        if !track.is_empty() {
+            match TrackSource::parse(&track.to_lowercase()) {
+                None => return Ok(Err((Column::Track, "a track is written like sta/easy/0"))),
+                Some(t) if t != self.race.source => {
+                    let name = t.name();
+                    let text =
+                        format!("This table is of another track: {name}. Open that one first.");
+                    let e = Error::new(Kind::RefusedFile, text).with("why", "another_track");
+                    return Err(e.with("track", name));
+                }
+                Some(_) => {}
+            }
+        }
+        let key = GhostRef::parse(cell_of(cells, Column::Ghost));
+        let key = key.filter(|g| resolve(self.sight, *g).is_ok());
+        let key = key.map(|g| g.key).filter(|k| self.race.entry(*k).is_some());
+        let id = cell_of(cells, Column::Id).to_lowercase();
+        let with_id = self.here.get(&id).map_or(&[][..], |all| &all[..]);
+        let gone =
+            "this ghost is not on this track any more: delete this row, or bring the ghost back";
+        let copies = "this is one of several copies, and which one cannot be told: delete this row";
+        let found = match (key, with_id) {
+            (Some(k), _) if id.is_empty() => Ok((k, k.medal().is_some() && !track.is_empty())),
+            // It is this track's, and there is only one.
+            (Some(k @ GhostKey::Medal(_)), all) if all.contains(&k) => Ok((k, true)),
+            (_, [_, ..]) if self.mixed.contains(&id) => Err((Column::Id, copies)),
+            (Some(k), all) if all.contains(&k) => Ok((k, true)),
+            (_, [_, _, ..]) => Err((Column::Id, copies)),
+            // It has another number now.
+            (_, [k]) => Ok((*k, true)),
+            (_, []) => Err((Column::Ghost, gone)),
+        };
+        Ok(found.and_then(|(k, is_sure)| {
+            let is_first = self.seen.insert(k);
+            is_first
+                .then_some((k, is_sure))
+                .ok_or((Column::Ghost, "this ghost is in the table twice"))
+        }))
+    }
+}
+
+type Read = (usize, Option<GhostKey>, Result<(Changes, bool), Bad>);
+
+/// There can only be so many on a track at once. Those that go make room for the others, wherever they are in the table.
+fn hold_the_limit(sight: &Sight<'_>, race: &Race, rows: &mut [Read]) {
+    let mut shown = sight.doc.shown_on(race.source);
+    let turns = |(_, key, changes): &Read| {
+        let (Some(GhostKey::Number(_)), Ok((c, _))) = (key, changes) else {
+            return None;
+        };
+        match c.set.shown {
+            Change::Keep => None,
+            Change::To(on) => Some(on),
+            // As a ghost comes in. It was off, or there would be nothing to change.
+            Change::Reset => Some(true),
+        }
+    };
+    shown = shown.saturating_sub(rows.iter().filter(|r| turns(r) == Some(false)).count());
+    for row in rows {
+        if turns(row) != Some(true) {
+            continue;
+        }
+        if shown >= MAX_SHOWN {
+            let why =
+                "more than 500 ghosts would be shown on this track: say no here, or in other rows";
+            row.2 = Err((Column::Shown, why));
+        } else {
+            shown += 1;
+        }
+    }
 }
 
 impl GhostsPreviewCsv {
@@ -715,13 +932,13 @@ impl State {
 }
 
 impl Edit for GhostsImportCsv {
-    type Out = Done;
+    type Out = Meant;
 
     fn words(&self) -> String {
         "Change ghosts by a table".to_owned()
     }
 
-    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Meant, Error> {
         let plan = plan(&self.from.0, &around.0)?;
         if let Some(bad) = plan.preview.list.iter().find(|r| r.problem.is_some()) {
             let why = bad.problem.clone().unwrap_or_default();
@@ -729,13 +946,14 @@ impl Edit for GhostsImportCsv {
             let e = Error::invalid(text).with("line", bad.line);
             return Err(e.with("wrong", plan.preview.wrong));
         }
+        let ghosts = plan.sets.len();
         for (set, of_line) in plan.sets {
             set.run(cx, around)?;
             if let Some(l) = of_line {
                 l.run(cx, around)?;
             }
         }
-        Ok(Done {})
+        Ok(Meant { ghosts })
     }
 }
 
@@ -755,6 +973,8 @@ mod tests {
             ("'tis", "''tis"),
             ("a;=cmd|' /C calc'!A0", "a;'=cmd|' ''/C calc'!A0"),
             ("\u{ff1d}1", "'\u{ff1d}1"),
+            ("a;\"=1+1;b", "a;\"'=1+1;b"),
+            ("\"\" =1", "\"\" '=1"),
             ("'", "''"),
             ("", ""),
         ] {
@@ -765,13 +985,26 @@ mod tests {
             assert_eq!(plain(&now), text, "{text}");
             // Nowhere at a possible beginning is there a formula.
             for part in now.split(ends_a_cell) {
-                let first = part.trim_start().chars().next();
+                let first = part.trim_start_matches([' ', '"']).chars().next();
                 assert!(!first.is_some_and(begins_a_formula), "{now}");
             }
         }
         // As somebody types it into a spreadsheet.
         assert_eq!(plain("Anna's"), "Anna's");
         assert_eq!(plain("'tis"), "'tis");
+        // The word for putting back is a name like any other.
+        for text in [
+            "default",
+            "Default",
+            "'default",
+            "''default",
+            "default 2",
+            "=x",
+        ] {
+            let cell = text_cell(text);
+            assert!(!cell.eq_ignore_ascii_case(DEFAULT), "{text}");
+            assert_eq!(text_of(&cell), text);
+        }
     }
 
     #[test]
@@ -785,10 +1018,13 @@ mod tests {
             "ghost,name\r\ng1,\"a, \"\"b\"\"\nc\"\r\n",
             "ghost;name\ng1;\"a, \"\"b\"\"\nc\"",
             "ghost\tname\n\n\ng1\t \"a, \"\"b\"\"\nc\" \n\n",
+            "ghost,name\rg1,\"a, \"\"b\"\"\nc\"\r",
         ] {
             assert_eq!(rows(t), want, "{t:?}");
         }
-        assert_eq!(parse("a,b\n\n1,2").map(|r| r[1].0), Ok(3), "its line");
+        for t in ["a,b\n\n1,2", "a,b\r\n\r\n1,2", "a,b\r\r1,2"] {
+            assert_eq!(parse(t).map(|r| r[1].0), Ok(3), "its line: {t:?}");
+        }
         for bad in ["a,\"b", "a,\"b\"c"] {
             let e = parse(bad).expect_err("no table");
             assert_eq!(e.kind, Kind::RefusedFile);
@@ -803,11 +1039,11 @@ mod tests {
             let text: String = (0..40)
                 .map(|_| {
                     seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    ['"', ',', '\n', '\r', 'a', ' ', ';', '\''][(seed >> 16) as usize % 8]
+                    ['"', ',', '\n', '\r', 'a', ' ', ';', '\'', '='][(seed >> 16) as usize % 9]
                 })
                 .collect();
             let _ = parse(&text);
-            assert_eq!(plain(&safe(&text)), text);
+            assert_eq!(text_of(&text_cell(&text)), text);
         }
     }
 }

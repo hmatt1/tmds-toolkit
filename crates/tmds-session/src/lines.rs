@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tmds_core::ghosts::RECORDS_PER_SECOND;
 
-use crate::commands::{Around, Done, Edit, LinesGet, LinesGetLegend, LinesSet, given, within};
+use crate::commands::{Around, Edit, LinesGet, LinesGetLegend, LinesSet, given, within};
 use crate::commands::{meant, names, resolve};
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::error::Error;
@@ -923,8 +923,14 @@ impl LinesSet {
     }
 }
 
+/// How many ghosts it was about; `null` for all that have no choice of their own.
+#[derive(Serialize)]
+pub struct LinesMeant {
+    pub ghosts: Option<usize>,
+}
+
 impl Edit for LinesSet {
-    type Out = Done;
+    type Out = LinesMeant;
 
     fn words(&self) -> String {
         let whose = self.ghosts.as_ref().map(names);
@@ -936,7 +942,7 @@ impl Edit for LinesSet {
         }
     }
 
-    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<LinesMeant, Error> {
         let sight = &around.0;
         let targets: Vec<Option<Whose>> = match &self.ghosts {
             None => vec![None],
@@ -950,6 +956,7 @@ impl Edit for LinesSet {
                 keys.into_iter().map(whose).collect::<Result<_, _>>()?
             }
         };
+        let ghosts = self.ghosts.as_ref().map(|_| targets.len());
         let shown = given(self.shown, |on| Ok(Value::Flag(on)))?;
         let legend = given(self.legend, |on| Ok(Value::Flag(on)))?;
         let opacity = given(self.opacity, |v| {
@@ -992,7 +999,7 @@ impl Edit for LinesSet {
                 set(cx, whose, field, value);
             }
         }
-        Ok(Done {})
+        Ok(LinesMeant { ghosts })
     }
 }
 

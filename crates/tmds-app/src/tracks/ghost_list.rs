@@ -8,9 +8,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use eframe::egui;
-use tmds_core::ghosts::{SplitPoint, TICK};
+use tmds_core::ghosts::{Medal, SplitPoint, TICK};
 use tmds_session::{
-    Change, CsvPreview, Driver, FileFrom, GhostKey, GhostKind, Ghosts, GhostsDuplicate,
+    Change, CsvChange, CsvPreview, Driver, FileFrom, GhostKey, GhostKind, Ghosts, GhostsDuplicate,
     GhostsFollow, GhostsImportCsv, GhostsMove, GhostsRemove, GhostsSelect, GhostsSet, LinesSet,
     MAX_OFFSET, Rgb, SKINS, SOLID, SelectHow, State, Which, Whose,
 };
@@ -95,6 +95,15 @@ struct Table {
     would: Result<CsvPreview, String>,
 }
 
+/// Whom the list has shown last, and which part of it is seen.
+#[derive(Default)]
+struct Told {
+    followed: Option<GhostKey>,
+    selected: Option<GhostKey>,
+    /// From where to where, in points.
+    seen: (f32, f32),
+}
+
 pub struct GhostList {
     page: Page,
     /// The bar's button was pressed.
@@ -105,7 +114,10 @@ pub struct GhostList {
     several: bool,
     looks: bool,
     tags: bool,
+    /// What is seldom wanted of a single ghost: copies, locks, its place and its start.
+    more: bool,
     table_open: bool,
+    told: Told,
     /// The one that was clicked last, from which Shift takes all.
     anchor: Cell<Option<GhostKey>>,
     /// Steps between each and the next one, for a row of starts.
@@ -126,7 +138,9 @@ impl Default for GhostList {
             several: false,
             looks: false,
             tags: false,
+            more: false,
             table_open: false,
+            told: Told::default(),
             anchor: Cell::new(None),
             each: 10,
             kept: RefCell::new(None),
@@ -158,6 +172,29 @@ fn kinds_name(k: GhostKind) -> &'static str {
 /// The parts of a ghost's row that can be clicked: `row`, `shown` and `followed`.
 pub fn id(what: &str, key: GhostKey) -> egui::Id {
     egui::Id::unique(("tracks_ghost", what, key.to_string()))
+}
+
+/// Why a table cannot be used, with the track's name for people.
+fn in_words(e: &tmds_session::Error) -> String {
+    let track = e.data.iter().find(|(k, _)| *k == "track");
+    let track = track.and_then(|(_, t)| tmds_core::tracks::TrackSource::parse(t.as_str()?));
+    track.map_or_else(
+        || e.message.clone(),
+        |t| {
+            let name = crate::library::ghost::race_name(&t);
+            format!("This table is of another track: {name}. Open that one first.")
+        },
+    )
+}
+
+/// What a row changes, with the value that is there now: a spreadsheet can have changed one that nobody has touched.
+fn change_words(c: &CsvChange) -> String {
+    let value = |text: &str| match text {
+        "" => "nothing chosen".to_owned(),
+        "default" => "as at first".to_owned(),
+        text => format!("\"{text}\""),
+    };
+    format!("{} {} (now {})", c.column, value(&c.to), value(&c.from))
 }
 
 /// So many steps as a time, without a sign.
@@ -311,19 +348,44 @@ impl GhostList {
 /// What is known of those that are selected.
 struct Chosen {
     ghosts: Ghosts,
-    count: usize,
-    /// The first of them, whose values are shown.
+    /// In the list's order.
+    keys: Vec<GhostKey>,
+    /// The first of them, whose values are shown when all have the same.
     first: GhostKey,
     whose: Whose,
-    /// How many are locked and shown.
+    /// How many are locked and shown, and how many the list does not show now, because something else is looked for.
     locked: usize,
     shown: usize,
+    hidden: usize,
+    /// Those that can be removed: in view, and no medals.
+    goes: Vec<GhostKey>,
+    /// One of those is locked.
+    is_held: bool,
 }
 
 impl Chosen {
     /// A command for them with nothing in it yet.
     fn set(&self) -> GhostsSet {
         GhostsSet::of(self.ghosts.clone())
+    }
+
+    fn count(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// What all of them have, if it is the same.
+    fn common<T: PartialEq>(&self, of: impl Fn(GhostKey) -> T) -> Option<T> {
+        let first = of(self.first);
+        self.keys.iter().all(|k| of(*k) == first).then_some(first)
+    }
+}
+
+/// The name of a value, and that not all have the same if they do not.
+fn or_different(name: &str, is_same: bool) -> String {
+    if is_same {
+        name.to_owned()
+    } else {
+        format!("{name} (different)")
     }
 }
 
@@ -555,28 +617,58 @@ impl TracksView {
         let most = (room * MOST_OF_PAGE).max(LEAST_ROWS * ROW);
         let space = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt("tracks_ghosts_rows")
             .max_height(most)
-            .auto_shrink([false, true])
-            .show_rows(ui, ROW, rows.len(), |ui, seen| {
-                for i in seen {
-                    let size = egui::vec2(ui.available_width(), ROW);
-                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    match &rows[i] {
-                        Row::Head(title, n) => {
-                            let at = rect.left_bottom() + egui::vec2(4.0, -6.0);
-                            let text = format!("{title} ({n})");
-                            let font = egui::FontId::proportional(13.0);
-                            let color = ui.visuals().strong_text_color();
-                            ui.painter()
-                                .text(at, egui::Align2::LEFT_BOTTOM, text, font, color);
-                        }
-                        Row::Ghost(key) => self.list_row(ui, rect, *key),
+            .auto_shrink([false, true]);
+        if let Some(to) = self.where_to(&rows, most) {
+            area = area.vertical_scroll_offset(to);
+        }
+        let shown = area.show_rows(ui, ROW, rows.len(), |ui, seen| {
+            for i in seen {
+                let size = egui::vec2(ui.available_width(), ROW);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                match &rows[i] {
+                    Row::Head(title, n) => {
+                        let at = rect.left_bottom() + egui::vec2(4.0, -6.0);
+                        let text = format!("{title} ({n})");
+                        let font = egui::FontId::proportional(13.0);
+                        let color = ui.visuals().strong_text_color();
+                        ui.painter()
+                            .text(at, egui::Align2::LEFT_BOTTOM, text, font, color);
                     }
+                    Row::Ghost(key) => self.list_row(ui, rect, *key),
                 }
-            });
+            }
+        });
+        let top = shown.state.clamped_offset().y;
+        self.list.told.seen = (top, top + shown.inner_rect.height());
         ui.spacing_mut().item_spacing = space;
+    }
+
+    /// Where the list has to be moved, if somebody else is followed or selected now who is out of sight. Whoever moves it themselves is left alone.
+    fn where_to(&mut self, rows: &[Row], height: f32) -> Option<f32> {
+        let (followed, selected) = {
+            let s = self.playback.state();
+            let one = &s.stage.selected;
+            let one = (one.len() == 1).then(|| one.first().copied()).flatten();
+            (s.focus().map(|f| f.0), one)
+        };
+        let told = &mut self.list.told;
+        let is_new = |was: &mut Option<GhostKey>, now| std::mem::replace(was, now) != now;
+        let (new_one, new_followed) = (
+            is_new(&mut told.selected, selected),
+            is_new(&mut told.followed, followed),
+        );
+        let to = selected
+            .filter(|_| new_one)
+            .or(followed.filter(|_| new_followed))?;
+        let at = rows.iter().position(|r| *r == Row::Ghost(to))?;
+        let top = at as f32 * ROW;
+        let (from, end) = told.seen;
+        let is_seen = top >= from && top + ROW <= end;
+        // In the middle, with others around it.
+        (!is_seen).then(|| (top + ROW * 0.5 - height * 0.5).max(0.0))
     }
 
     /// Right below the rows: selecting without a keyboard.
@@ -757,16 +849,37 @@ impl TracksView {
         let first = *all.first()?;
         let is_locked = |k: &&GhostKey| s.whose(**k).is_some_and(|w| s.doc.locked(w));
         let is_shown = |k: &&GhostKey| tmds_session::Race::is_on(&s.doc, **k);
+        let whose = s.whose(first)?;
+        let (locked, shown) = (
+            all.iter().filter(is_locked).count(),
+            all.iter().filter(is_shown).count(),
+        );
+        let is_everybody = selected.is_empty();
+        // Without looking for anything all are in view, however far down.
+        let (rows, _) = self.kept_rows();
+        let in_view: std::collections::BTreeSet<GhostKey> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Ghost(k) => Some(*k),
+                Row::Head(..) => None,
+            })
+            .collect();
+        let hidden = all.iter().filter(|k| !in_view.contains(k)).count();
+        let goes = all.iter().filter(|k| k.medal().is_none());
+        let goes: Vec<GhostKey> = goes.filter(|k| in_view.contains(k)).copied().collect();
         Some(Chosen {
-            ghosts: match selected.is_empty() {
+            ghosts: match is_everybody {
                 true => first.into(),
                 false => Which::Selected.into(),
             },
-            count: all.len(),
             first,
-            whose: s.whose(first)?,
-            locked: all.iter().filter(is_locked).count(),
-            shown: all.iter().filter(is_shown).count(),
+            whose,
+            locked,
+            shown,
+            hidden,
+            is_held: goes.iter().any(|k| is_locked(&k)),
+            goes,
+            keys: all,
         })
     }
 
@@ -778,22 +891,20 @@ impl TracksView {
             return;
         };
         let name = self.playback.name(c.first);
-        if c.count > 1 {
-            ui.strong(format!("{} ghosts", c.count));
+        let is_one = c.count() == 1;
+        if !is_one {
+            ui.strong(match c.hidden {
+                0 => format!("{} ghosts", c.count()),
+                n => format!("{} ghosts, {n} not in view", c.count()),
+            });
         } else if c.first.medal().is_some() {
             ui.strong(&name);
         }
-        let only_medals = self
-            .playback
-            .list()
-            .iter()
-            .all(|k| k.medal().is_some() || !self.playback.state().stage.selected.contains(k))
-            && !self.playback.state().stage.selected.is_empty();
         let is_locked = c.locked > 0;
         ui.horizontal_wrapped(|ui| {
             let w = &mut Widgets::new(ui, &studio);
-            if c.count > 1 {
-                w.enabled = c.shown < c.count;
+            if !is_one {
+                w.enabled = c.shown < c.count();
                 w.button(egui::Button::new("Show"), "", || GhostsSet {
                     shown: true.into(),
                     ..c.set()
@@ -803,60 +914,59 @@ impl TracksView {
                     shown: false.into(),
                     ..c.set()
                 });
+                w.enabled = !c.goes.is_empty() && !c.is_held;
+                let text = match c.goes.len() {
+                    n if n == c.count() || n == 0 => "Remove".to_owned(),
+                    n => format!("Remove {n} of them"),
+                };
+                let hover = "Takes them off this track, and out of the library. Medals stay: they can only be hidden. So does whoever is not in view now. Ctrl+Z brings them back.";
+                w.button(egui::Button::new(text), hover, || GhostsRemove::of(c.goes.iter().copied().collect::<Ghosts>()));
                 w.enabled = true;
             }
-            let hover = "Another one with the same drive, to give it other looks or another start. The library does not keep copies.";
-            w.button(egui::Button::new("Copy"), hover, || GhostsDuplicate::of(c.ghosts.clone()));
-            let (text, on, hover) = match is_locked {
-                true => ("Unlock", false, "Then it can be changed again"),
-                false => ("Lock", true, "Nothing changes it by mistake: only showing it and its place in the list still work"),
-            };
-            w.button(egui::Button::new(text), hover, || GhostsSet {
-                locked: if on { true.into() } else { Change::Reset },
-                ..c.set()
-            });
-            if c.count > 1 {
-                w.enabled = !is_locked && !only_medals;
-                let hover = "Takes them off this track, and out of the library. Medals cannot be removed, only hidden. Ctrl+Z brings them back.";
-                w.button(egui::Button::new("Remove"), hover, || GhostsRemove::of(c.ghosts.clone()));
-                w.enabled = true;
-            }
-            self.up_and_down(w, &c);
-            if c.count == 1 && self.playback.focus().is_some_and(|f| f.0 != c.first) {
+            if is_one && self.playback.focus().is_some_and(|f| f.0 != c.first) {
                 let hover = "The followed ghost's checkpoints below are then compared with this one";
                 if w.button_here(egui::Button::new("Compare with it"), hover) {
                     self.playback.versus = c.first;
                 }
             }
-        });
-        if is_locked {
-            if c.count > 1 {
-                let text = format!(
-                    "{} of {} are locked. Unlock them to change all.",
-                    c.locked, c.count
-                );
-                ui.weak(text);
-            } else if c.first.medal().is_some() {
-                ui.weak("It is locked: unlock it to change it.");
+            if is_locked {
+                // Else nobody would find out how to go on.
+                w.button(egui::Button::new("Unlock"), "Then it can be changed again", || GhostsSet {
+                    locked: Change::Reset,
+                    ..c.set()
+                });
             }
-            return ui.add_space(4.0);
-        }
-        self.start_line(ui, &studio, &c);
-        ui.horizontal_wrapped(|ui| {
-            let w = &mut Widgets::new(ui, &studio);
             for (open, text, hover) in [
-                (
-                    &mut self.list.looks,
-                    "Looks",
-                    "Its paint, its colour, how solid it is, its name and its line",
-                ),
+                (&mut self.list.looks, "Looks", "Its paint, its colour, whether you can see through it, its name and its line"),
                 (&mut self.list.tags, "Tags", "Words to find them by"),
+                (&mut self.list.more, "More", "When it starts, its place in the list, a copy of it, and a lock against changes by mistake"),
             ] {
+                if is_locked && text != "More" {
+                    continue;
+                }
                 if w.button_here(egui::Button::selectable(*open, text), hover) {
                     *open = !*open;
                 }
             }
         });
+        if is_locked {
+            if !is_one {
+                let text = format!(
+                    "{} of {} are locked. Unlock them to change all.",
+                    c.locked,
+                    c.count()
+                );
+                ui.weak(text);
+            } else if c.first.medal().is_some() {
+                ui.weak("It is locked: unlock it to change it.");
+            }
+        }
+        if self.list.more {
+            self.seldom(ui, &studio, &c, is_locked);
+        }
+        if is_locked {
+            return ui.add_space(4.0);
+        }
         if self.list.looks {
             self.looks(ui, &studio, &c);
         }
@@ -866,12 +976,40 @@ impl TracksView {
         ui.add_space(4.0);
     }
 
+    /// What is behind **More**.
+    fn seldom(
+        &mut self,
+        ui: &mut egui::Ui,
+        studio: &tmds_session::Studio,
+        c: &Chosen,
+        is_locked: bool,
+    ) {
+        ui.indent("tracks_seldom", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let w = &mut Widgets::new(ui, studio);
+                let hover = "Another one with the same drive, to give it other looks or another start. The library does not keep copies.";
+                w.button(egui::Button::new("Copy"), hover, || GhostsDuplicate::of(c.ghosts.clone()));
+                if !is_locked {
+                    let hover = "Nothing changes it by mistake: only showing it and its place in the list still work";
+                    w.button(egui::Button::new("Lock"), hover, || GhostsSet {
+                        locked: true.into(),
+                        ..c.set()
+                    });
+                }
+                self.up_and_down(w, c);
+            });
+            if !is_locked {
+                self.start_line(ui, studio, c);
+            }
+        });
+    }
+
     /// One place up or down in the ghosts' own order.
     fn up_and_down(&self, w: &mut Widgets<'_>, c: &Chosen) {
         let list = self.playback.list();
         let is_chosen = |k: &GhostKey| {
             let s = self.playback.state();
-            s.stage.selected.contains(k) || c.count == 1 && *k == c.first
+            s.stage.selected.contains(k) || c.count() == 1 && *k == c.first
         };
         let first = list.iter().position(is_chosen);
         let last = list.iter().rposition(is_chosen);
@@ -903,7 +1041,8 @@ impl TracksView {
     /// When it starts.
     fn start_line(&mut self, ui: &mut egui::Ui, studio: &tmds_session::Studio, c: &Chosen) {
         let now = self.playback.state().doc.offset(c.whose);
-        let text = match (c.count, now) {
+        let is_one = c.count() == 1;
+        let text = match (c.count(), now) {
             (1, 0) => "Starts with the clock".to_owned(),
             (1, n) => format!("Starts {} ({})", start_words(n), as_time(n)),
             _ => "Start all of them".to_owned(),
@@ -913,14 +1052,14 @@ impl TracksView {
             let w = &mut Widgets::new(ui, studio);
             for by in [-60, -10, -1, 1, 10, 60] {
                 let hover = format!("{} than now. 60 steps are about a second.", start_words(by));
-                let fits = (-MAX_OFFSET..=MAX_OFFSET).contains(&(now + by));
+                let fits = !is_one || (-MAX_OFFSET..=MAX_OFFSET).contains(&(now + by));
                 w.enabled = fits;
                 w.button(egui::Button::new(format!("{by:+}")), &hover, || GhostsSet {
                     offset_by_steps: Some(by),
                     ..c.set()
                 });
             }
-            w.enabled = c.count > 1 || now != 0;
+            w.enabled = !is_one || now != 0;
             w.button(egui::Button::new("With the clock"), "As in a race", || {
                 GhostsSet {
                     offset_steps: Change::Reset,
@@ -928,7 +1067,7 @@ impl TracksView {
                 }
             });
         });
-        if c.count > 1 {
+        if !is_one {
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, studio);
                 let hover = "The first of them stays where it is, and each other one starts so many steps after the one before it in the list";
@@ -945,25 +1084,34 @@ impl TracksView {
     }
 
     fn looks(&mut self, ui: &mut egui::Ui, studio: &tmds_session::Studio, c: &Chosen) {
-        let (skin, chosen, solid, has_name, line) = {
+        let (skin, colour, is_chosen, solid, has_name, line) = {
             let s = self.playback.state();
+            let whose = |k| s.whose(k).unwrap_or(c.whose);
+            let entry = |k| {
+                s.race
+                    .as_ref()
+                    .and_then(|r| r.entry(k))
+                    .map_or(0, |e| e.skin)
+            };
             (
-                self.playback.skin(c.first),
-                s.doc.colour(c.whose),
-                s.doc.solid(c.whose),
-                s.doc.name_tag(c.whose),
-                s.line(c.first).shown.unwrap_or(s.doc.lines_shown()),
+                c.common(entry),
+                c.common(|k| color_in(&s, k)),
+                c.keys.iter().any(|k| s.doc.colour(whose(*k)).is_some()),
+                c.common(|k| s.doc.solid(whose(k))),
+                c.common(|k| s.doc.name_tag(whose(k))),
+                c.common(|k| s.line(k).shown.unwrap_or(s.doc.lines_shown())),
             )
         };
         ui.indent("tracks_looks", |ui| {
-            ui.add(egui::Label::new("Paint").selectable(false));
+            let paint = or_different("Paint", skin.is_some());
+            ui.add(egui::Label::new(paint).selectable(false));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let w = &mut Widgets::new(ui, studio);
                 for n in 0..SKINS {
                     let choice = Choice {
                         text: &format!("{:2}", n + 1),
-                        chosen: skin == n,
+                        chosen: skin == Some(n),
                         disabled: None,
                         hover: Some("The paints as the page \"Cars\" numbers them"),
                     };
@@ -974,18 +1122,19 @@ impl TracksView {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::Label::new("Colour").selectable(false));
-                let now = self.playback.color(c.first);
+                let text = or_different("Colour", colour.is_some());
+                ui.add(egui::Label::new(text).selectable(false));
+                let now = colour.unwrap_or([128; 3]);
                 let w = &mut Widgets::new(ui, studio);
                 let hover = "Of its name, its marks and its line. Click to choose another one.";
                 w.colour(hover, now, |to| GhostsSet {
                     colour: Rgb(to).into(),
                     ..c.set()
                 });
-                w.enabled = chosen.is_some() || c.count > 1;
+                w.enabled = is_chosen;
                 w.button(
-                    egui::Button::new("As before"),
-                    "The colour it had by itself",
+                    egui::Button::new("Usual colour"),
+                    "The one it has by itself, before anybody chooses",
                     || GhostsSet {
                         colour: Change::Reset,
                         ..c.set()
@@ -993,27 +1142,30 @@ impl TracksView {
                 );
             });
             let scale = Scale {
-                limits: (SOLID.0 * 100.0, SOLID.1 * 100.0),
+                limits: (0.0, (SOLID.1 - SOLID.0) * 100.0),
                 logarithmic: false,
                 decimals: 0,
                 unit: " %",
             };
-            let hover = "Below 100 % you can see through the car";
+            let hover =
+                "At 0 % the car is as in the game. The more, the better you can see through it.";
             let w = &mut Widgets::new(ui, studio);
-            w.slider(("Solid", hover), solid.into(), &scale, |to| GhostsSet {
-                opacity: (to / 100.0).into(),
+            let text = or_different("See-through", solid.is_some());
+            let now = f64::from(100 - solid.unwrap_or(100).min(100));
+            w.slider((&text, hover), now, &scale, |to| GhostsSet {
+                opacity: ((100.0 - to) / 100.0).clamp(SOLID.0, SOLID.1).into(),
                 ..c.set()
             });
             let hover = "If names are shown at all: \"More options\" on the page of the track";
-            w.checkbox_with(has_name, "Name over the car".into(), hover, |on| {
-                GhostsSet {
-                    name_tag: on.into(),
-                    ..c.set()
-                }
+            let text = or_different("Name over the car", has_name.is_some());
+            w.checkbox_with(has_name.unwrap_or(false), text, hover, |on| GhostsSet {
+                name_tag: on.into(),
+                ..c.set()
             });
             let hover =
                 "How thick it is and what its colours say is chosen below, under \"Driven lines\"";
-            w.checkbox_with(line, "Its driven line".into(), hover, |on| LinesSet {
+            let text = or_different("Its driven line", line.is_some());
+            w.checkbox_with(line.unwrap_or(false), text, hover, |on| LinesSet {
                 ghosts: Some(c.ghosts.clone()),
                 shown: on.into(),
                 ..LinesSet::of()
@@ -1025,12 +1177,7 @@ impl TracksView {
         // Of several, those that any of them has.
         let all: std::collections::BTreeSet<String> = {
             let s = self.playback.state();
-            let selected = s.stage.selected.iter().copied();
-            let keys: Vec<GhostKey> = match s.stage.selected.is_empty() {
-                true => vec![c.first],
-                false => selected.collect(),
-            };
-            let tags = keys.iter().filter_map(|k| s.whose(*k));
+            let tags = c.keys.iter().filter_map(|k| s.whose(*k));
             tags.flat_map(|w| s.doc.tags(w).iter().map(|t| t.to_string()))
                 .collect()
         };
@@ -1086,7 +1233,7 @@ impl TracksView {
                         let bytes = text.into_bytes();
                         self.list.saver.start(&ctx, "ghosts", Kind::Csv, bytes);
                     }
-                    Err(e) => self.list.saver.fail(e.message),
+                    Err(e) => self.list.saver.fail(in_words(&e)),
                 }
             }
             w.enabled = !self.list.loader.is_busy();
@@ -1122,7 +1269,7 @@ impl TracksView {
         }
         if let Some(t) = self.list.table.as_mut().filter(|t| t.revision != revision) {
             let would = self.playback.studio.read().preview_csv(&t.from.0);
-            t.would = would.map_err(|e| e.message);
+            t.would = would.map_err(|e| in_words(&e));
             t.revision = revision;
         }
     }
@@ -1150,12 +1297,18 @@ impl TracksView {
                     p.rows
                 ));
                 if p.wrong > 0 {
+                    let text = match p.wrong {
+                        1 => "1 row cannot be used. Correct or delete it".to_owned(),
+                        n => format!("{n} rows cannot be used. Correct or delete them"),
+                    };
                     let text = format!(
-                        "{} row{} cannot be read. Correct them in the table and open it again: nothing is changed before all of it is right.",
-                        p.wrong,
-                        s(p.wrong)
+                        "{text} in the table and open that again: nothing is changed before all of it is right."
                     );
                     ui.colored_label(ui.visuals().error_fg_color, text);
+                }
+                if p.unsure > 0 {
+                    let text = "This table does not say which drives or which track it means. Look whether the names below are the ones you mean.";
+                    ui.colored_label(ui.visuals().warn_fg_color, text);
                 }
                 p.wrong == 0 && p.changing > 0
             }
@@ -1182,16 +1335,25 @@ impl TracksView {
                     let wrong = p.list.iter().filter(|r| r.problem.is_some());
                     let right = p.list.iter().filter(|r| r.problem.is_none());
                     for r in wrong.chain(right).take(TOLD) {
-                        let whose = r.ghost.as_deref().unwrap_or("?");
+                        // Medals have no name of their own.
+                        let medal = || {
+                            let key = Medal::ALL.map(GhostKey::Medal);
+                            let ghost = r.ghost.as_deref()?;
+                            let key = key.into_iter().find(|k| k.to_string() == ghost);
+                            key.map(|k| self.playback.name(k))
+                        };
+                        let whose = r.name.clone().or_else(medal);
+                        let whose = whose.map_or(String::new(), |w| format!(", {w}"));
                         match (&r.problem, r.column) {
                             (Some(why), column) => {
                                 let column = column.unwrap_or_default();
-                                let text = format!("Line {}, {column}: {why}.", r.line);
+                                let text = format!("Line {}{whose}, {column}: {why}.", r.line);
                                 ui.colored_label(ui.visuals().error_fg_color, text);
                             }
                             _ => {
-                                let what = r.changes.join(", ");
-                                ui.label(format!("Line {}, {whose}: {what}", r.line));
+                                let what: Vec<String> =
+                                    r.changes.iter().map(change_words).collect();
+                                ui.label(format!("Line {}{whose}: {}", r.line, what.join("; ")));
                             }
                         }
                     }

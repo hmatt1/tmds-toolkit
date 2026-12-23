@@ -259,9 +259,11 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | `ghosts.import` | J | `from`, `name`?, `track`?, `tags`? | one edit. Answers at once with `job` and `ghost`, the number it will have; until it is there, asking for that is `not_ready`. `edit.undo` right after it calls it off. Built for `from: { "bytes" }` in base64, up to 4 MiB, and the open track; with our block it has its buttons and its paint, and is refused on another track by the track's layout (`another_track`, with `track` if it is one of the game's). Later `needs_track` with fitting tracks if the file does not say |
 | `ghosts.export` | J ⚠ | `ghosts`, `to`, `overwrite`? | the game's format. `not_the_games_physics` for changed physics. Built as a query for one `ghost` and `to: "return"`: the file in base64, with its buttons and the paint it wears now |
 | `ghosts.export_csv` | Q | `to`, `ghosts`? | **Built** for `to: "return"`: the text of the table ([ghost-list.md](ghost-list.md) 4). Later a file, `overwrite`? |
-| `ghosts.preview_csv` | Q | `from` | **Built**: what would change, and messages per row; changes nothing |
-| `ghosts.import_csv` | E | `from` | **Built**: one edit; none if a row is wrong |
+| `ghosts.preview_csv` | Q | `from` | **Built**: per row the ghost, its `name`, and `changes` with `column`, `from` and `to`, or a `problem`; `unsure`: how many are named by nothing but their number. Changes nothing |
+| `ghosts.import_csv` | E | `from` | **Built**: one edit; none if a row is wrong. Ghosts are found by the lasting `id` in the table; `refused_file` with `why`: `another_track` |
 | `ghosts.get_gaps` | Q | `ghost`, `against`, `by` (`race`, `timeline`) | **Built**: at every checkpoint |
+
+**How many were meant:** `ghosts.set`, `.move`, `.remove`, `.import_csv` and `lines.set` answer with `ghosts`, a number. A filter may find nobody: that is 0, and no error.
 
 **Ghosts by a filter:** wherever `ghosts` are named, `{ "kind"?, "tag"?, "name"?, "finished"?, "faster_than_raw"? }` is possible instead of a list.
 

@@ -399,7 +399,7 @@ fn a_table_that_comes_back_changes_nothing() {
     );
     let text = call(&mut s, "ghosts.export_csv", json!({ "to": "return" }))["text"].clone();
     let text = text.as_str().expect("a text").to_owned();
-    assert!(text.starts_with("\u{feff}ghost,name,kind,time,"));
+    assert!(text.starts_with("\u{feff}ghost,track,id,name,kind,time,"));
     assert!(
         text.contains("\"'=1+1\"") && text.contains(",-30,"),
         "{text}"
@@ -420,10 +420,375 @@ fn a_table_that_comes_back_changes_nothing() {
         .replace("Anna; \"\"B\"\"; c", "Anna");
     let is = call(&mut s, "ghosts.preview_csv", table(&other));
     assert_eq!(
-        (&is["changing"], &is["list"][0]["changes"]),
-        (&json!(1), &json!(["name"])),
+        (&is["changing"], &is["list"][0]["changes"][0]["column"]),
+        (&json!(1), &json!("name")),
         "{is}"
     );
+}
+
+/// The race with ghosts that somebody has kept, as another visit has them: numbered in the order in which they come.
+fn visit(all: &[(&str, u32)]) -> Session {
+    let mut s = Session::default();
+    s.open_race(Some(made_up::race()));
+    for (name, finish) in all {
+        let file = made_up::file(made_up::Drive::Circle, *finish);
+        s.bring_ghost(name, &file).expect("a ghost");
+    }
+    finish_jobs(&mut s);
+    s
+}
+
+fn names_of(s: &Session) -> Vec<String> {
+    let doc = &s.state().doc;
+    let names = (1..=4).filter_map(|n| doc.name(GhostKey::Number(n)));
+    names.map(str::to_owned).collect()
+}
+
+/// Numbers are given anew with every visit. A table goes by what a ghost is, or it would change another one.
+#[test]
+fn a_table_of_another_day_finds_its_ghosts() {
+    let s = visit(&[("Anna", 200), ("007", 210), ("Carl", 220)]);
+    let text = s.state().csv().expect("a table");
+    let ids: Vec<&str> = text
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split(',').nth(2))
+        .collect();
+    assert_eq!(ids.len(), 6);
+    for id in &ids {
+        let digits = id.strip_prefix('x').expect("a letter first");
+        assert!(digits.len() == 10 && digits.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(ids.iter().filter(|o| *o == id).count(), 1);
+    }
+    // What the spreadsheet makes of it, and what somebody has changed.
+    let text = text
+        .replace(",007,", ",7,")
+        .replace(",Carl,file,0:03.65,yes,0,", ",Carl,file,0:03.65,yes,9,");
+    // The next day Anna is gone, and somebody else has come before the others.
+    let mut s = visit(&[("New", 230), ("Carl", 220), ("007", 210)]);
+    let is = call(&mut s, "ghosts.preview_csv", table(&text));
+    assert_eq!(
+        (&is["changing"], &is["wrong"]),
+        (&json!(2), &json!(1)),
+        "{is}"
+    );
+    let row = |name: &str| {
+        let all = is["list"].as_array().expect("a list");
+        all.iter().find(|r| r["name"] == name).expect(name).clone()
+    };
+    assert_eq!(row("007")["ghost"], "g3");
+    let name = json!([{ "column": "name", "from": "007", "to": "7" }]);
+    assert_eq!(row("007")["changes"], name);
+    let skin = json!([{ "column": "skin", "from": "0", "to": "9" }]);
+    assert_eq!(
+        (&row("Carl")["ghost"], &row("Carl")["changes"]),
+        (&json!("g2"), &skin)
+    );
+    let gone = is["list"]
+        .as_array()
+        .and_then(|l| l.iter().find(|r| r["problem"].is_string()));
+    let why = gone.and_then(|r| r["problem"].as_str()).expect("a reason");
+    assert!(why.contains("delete this row"), "{why}");
+    let doc = s.state().doc.clone();
+    refused(&mut s, "ghosts.import_csv", table(&text));
+    assert!(s.state().doc == doc);
+    // Without that row it does what it says, and to nobody else.
+    let rest: Vec<&str> = text.lines().filter(|l| !l.contains(",Anna,")).collect();
+    let done = call(&mut s, "ghosts.import_csv", table(&rest.join("\n")));
+    assert_eq!(done["ghosts"], 2);
+    assert_eq!(names_of(&s), ["New", "Carl", "7"]);
+    let skins: Vec<Option<u8>> = (1..=3).map(|n| s.state().doc.skin(own(n))).collect();
+    assert_eq!(skins, [None, Some(9), None]);
+}
+
+#[test]
+fn a_table_of_another_track_is_refused() {
+    let mut s = visit(&[("Anna", 200)]);
+    let text = s.state().csv().expect("a table");
+    let other = text.replace("sta/practice/0", "des/easy/1");
+    let e = refused(&mut s, "ghosts.import_csv", table(&other));
+    assert!(
+        e.kind == Kind::RefusedFile && e.message.contains("des/easy/1"),
+        "{e}"
+    );
+    // Nor does `gold` fit by its name alone, if somebody has deleted that column.
+    let mut medal = String::new();
+    for line in text.lines() {
+        let cells: Vec<&str> = line.split(',').collect();
+        medal += &format!(
+            "{},{},{}\n",
+            cells[0],
+            cells[2],
+            if medal.is_empty() { "skin" } else { "9" }
+        );
+    }
+    let is = call(&mut s, "ghosts.preview_csv", table(&medal));
+    assert_eq!(
+        (&is["wrong"], &is["unsure"]),
+        (&json!(0), &json!(0)),
+        "{is}"
+    );
+    let id = medal
+        .lines()
+        .nth(1)
+        .and_then(|l| l.split(',').nth(1))
+        .expect("an id");
+    let is = call(
+        &mut s,
+        "ghosts.preview_csv",
+        table(&medal.replace(id, "x0123456789")),
+    );
+    assert_eq!(
+        (&is["wrong"], &is["list"][0]["column"]),
+        (&json!(1), &json!("ghost")),
+        "{is}"
+    );
+    // A table by hand can go without all that, and it is said that nobody can tell.
+    let hand = "ghost,skin\ngold,7\ng1,8\n";
+    let is = call(&mut s, "ghosts.preview_csv", table(hand));
+    assert_eq!((&is["changing"], &is["unsure"]), (&json!(2), &json!(2)));
+    let is = call(
+        &mut s,
+        "ghosts.preview_csv",
+        table("ghost,track,skin\ngold,STA/practice/0,7\n"),
+    );
+    assert_eq!((&is["changing"], &is["unsure"]), (&json!(1), &json!(0)));
+}
+
+/// Copies have the drive of another one, and only their numbers tell them apart.
+#[test]
+fn copies_are_not_mixed_up() {
+    let mut s = visit(&[("Anna", 200)]);
+    call(
+        &mut s,
+        "ghosts.duplicate",
+        json!({ "ghosts": ["g1", "gold"] }),
+    );
+    let text = s.state().csv().expect("a table");
+    let is = call(&mut s, "ghosts.preview_csv", table(&text));
+    assert_eq!(
+        (&is["rows"], &is["changing"], &is["wrong"]),
+        (&json!(6), &json!(0), &json!(0)),
+        "{is}"
+    );
+    // The next day there are none, and other numbers.
+    let mut s = visit(&[("New", 230), ("Anna", 200)]);
+    let is = call(
+        &mut s,
+        "ghosts.preview_csv",
+        table(&text.replace(",yes,100,yes,0,", ",yes,100,yes,5,")),
+    );
+    let list = is["list"].as_array().expect("a list");
+    let wrong = list.iter().filter(|r| r["problem"].is_string());
+    assert!(
+        wrong
+            .clone()
+            .all(|r| r["problem"].as_str().is_some_and(|p| p.contains("copies"))),
+        "{is}"
+    );
+    assert_eq!(wrong.count(), 3, "Anna, her copy and that of gold: {is}");
+}
+
+/// The preview knows of every reason for which the table would not be taken.
+#[test]
+fn a_table_cannot_show_too_many() {
+    let mut s = Session::default();
+    open_crowd(&mut s, 501);
+    finish_jobs(&mut s);
+    assert!(!s.state().doc.shown(501));
+    let is = call(
+        &mut s,
+        "ghosts.preview_csv",
+        table("ghost,shown\ng501,yes\n"),
+    );
+    assert_eq!(
+        (&is["wrong"], &is["list"][0]["column"]),
+        (&json!(1), &json!("shown")),
+        "{is}"
+    );
+    refused(
+        &mut s,
+        "ghosts.import_csv",
+        table("ghost,shown\ng501,yes\n"),
+    );
+    // Where another one goes, there is room, wherever its row is.
+    let swap = table("ghost,shown\ng501,default\ng3,no\n");
+    assert_eq!(call(&mut s, "ghosts.preview_csv", swap.clone())["wrong"], 0);
+    call(&mut s, "ghosts.import_csv", swap);
+    assert!(s.state().doc.shown(501) && !s.state().doc.shown(3));
+}
+
+/// Whoever locks a ghost means it, also against steps that are taken back or done again.
+#[test]
+fn undo_does_not_get_past_a_lock() {
+    const SCRIPT: Caller = Caller::Connection(1);
+    let mut s = with(2);
+    call(
+        &mut s,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "name": "Anna" }),
+    );
+    let lock = |s: &mut Session, on: bool| {
+        let set = json!({ "ghosts": "g1", "locked": on });
+        s.call(SCRIPT, "ghosts.set", set).expect("sets");
+    };
+    lock(&mut s, true);
+    let e = refused(&mut s, "edit.undo", json!({}));
+    assert!(
+        e.kind == Kind::NotNow && e.message.contains("locked"),
+        "{e}"
+    );
+    lock(&mut s, false);
+    call(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.state().doc.name(GhostKey::Number(1)), Some("g1"));
+    lock(&mut s, true);
+    refused(&mut s, "edit.redo", json!({}));
+    lock(&mut s, false);
+    call(&mut s, "edit.redo", json!({}));
+    assert_eq!(s.state().doc.name(GhostKey::Number(1)), Some("Anna"));
+    // A lock itself can be taken back, and done again.
+    call(
+        &mut s,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "locked": true }),
+    );
+    call(&mut s, "edit.undo", json!({}));
+    assert!(!s.state().doc.locked(own(1)));
+    call(&mut s, "edit.redo", json!({}));
+    assert!(s.state().doc.locked(own(1)));
+    // What the host's storage does goes past it, and undo brings all of it back as it was, with the lock.
+    let gone = s.past_locks(|s| s.call(ME, "ghosts.remove", json!({ "ghosts": "g1" })));
+    assert_eq!(gone.expect("goes")["ghosts"], 1);
+    call(&mut s, "edit.undo", json!({}));
+    assert!(s.state().doc.locked(own(1)));
+    refused(&mut s, "ghosts.remove", json!({ "ghosts": "g1" }));
+}
+
+/// Out of a step that has removed several, and others since, one can be brought back; the step has no part in it any more.
+#[test]
+fn one_of_several_comes_back() {
+    let mut s = with(4);
+    let set = json!({ "ghosts": "own", "skin": 5, "tags": ["wet"], "offset_steps": 7 });
+    call(&mut s, "ghosts.set", set);
+    call(
+        &mut s,
+        "ghosts.select",
+        json!({ "ghosts": ["g1", "g2", "g3"] }),
+    );
+    call(&mut s, "ghosts.remove", json!({ "ghosts": "selected" }));
+    call(&mut s, "ghosts.set", json!({ "ghosts": "gold", "skin": 1 }));
+    let steps = s.history().len();
+    assert!(!s.bring_removed_back(ME, 4), "it is there");
+    assert!(
+        !s.bring_removed_back(Caller::Connection(3), 2),
+        "it was not them"
+    );
+    assert!(s.bring_removed_back(ME, 2) && !s.bring_removed_back(ME, 2));
+    let doc = &s.state().doc;
+    assert_eq!(
+        (doc.skin(own(2)), doc.offset(own(2)), doc.tags(own(2)).len()),
+        (Some(5), 7, 1)
+    );
+    assert_eq!((list(&s).len(), s.history().len()), (5, steps));
+    // What is left of the step still works, and does not touch the one that is back.
+    call(
+        &mut s,
+        "ghosts.set",
+        json!({ "ghosts": "g2", "name": "Back" }),
+    );
+    for _ in 0..2 {
+        call(&mut s, "edit.undo", json!({}));
+    }
+    call(&mut s, "edit.undo", json!({}));
+    assert_eq!((list(&s).len(), s.state().doc.skin(own(2))), (7, Some(5)));
+    // The last of them takes the step along.
+    let mut s = with(2);
+    call(&mut s, "ghosts.remove", json!({ "ghosts": "own" }));
+    assert!(s.bring_removed_back(ME, 1) && s.bring_removed_back(ME, 2));
+    assert_eq!((list(&s).len(), s.history().len()), (5, 0));
+}
+
+#[test]
+fn it_is_said_how_many_were_meant() {
+    let mut s = with(3);
+    let nobody = json!({ "tag": "nobody has this" });
+    for (name, more) in [
+        ("ghosts.set", json!({ "skin": 3 })),
+        ("ghosts.move", json!({ "before": "gold" })),
+        ("lines.set", json!({ "shown": true })),
+        ("ghosts.remove", json!({})),
+    ] {
+        for (ghosts, n) in [(nobody.clone(), 0), (json!(["g1", "g1", "g2"]), 2)] {
+            let mut params = more.clone();
+            params["ghosts"] = ghosts;
+            assert_eq!(call(&mut s, name, params)["ghosts"], n, "{name}");
+        }
+    }
+    assert!(call(&mut s, "lines.set", json!({ "shown": true }))["ghosts"].is_null());
+}
+
+/// People have names for their ghosts, programs have numbers.
+#[test]
+fn a_person_is_told_names() {
+    let mut s = with(3);
+    let set = json!({ "ghosts": "g2", "name": "gold g1 {x}", "locked": true });
+    call(&mut s, "ghosts.set", set);
+    let e = refused(&mut s, "ghosts.remove", json!({ "ghosts": "g2" }));
+    assert_eq!(e.message, "g2 is locked: unlock it first");
+    let say = |t: &str| s.state().for_people(t);
+    assert_eq!(say(&e.message), "gold g1 {x} is locked: unlock it first");
+    for (text, told) in [
+        ("gold is locked", "Gold is locked"),
+        (
+            "\"Rename g2, g9\" cannot be undone: the name of ghost g9 is",
+            "\"Rename gold g1 {x}, a ghost that is gone\" cannot be undone: the name of a ghost that is gone is",
+        ),
+        ("speed is from 0.25 to 4", "Speed is from 0.25 to 4"),
+        ("g, gx, g1x, ag2", "G, gx, g1x, ag2"),
+        ("", ""),
+    ] {
+        assert_eq!(say(text), told);
+    }
+}
+
+/// A look comes from a file: each field counts by itself, and what a newer version has written there stays.
+#[test]
+fn looks_are_kept_field_by_field() {
+    let kept = json!({ "skin": "red", "colour": "#40c0ff", "opacity": 300, "tags": ["wet", 5], "offset_steps": 9, "glow": [1, 2], "line_colour": { "by": "gap" } });
+    let look = GhostLook::read(&kept);
+    let good = GhostLook {
+        colour: Some(Rgb([0x40, 0xc0, 0xff])),
+        offset_steps: Some(9),
+        ..GhostLook::default()
+    };
+    assert_eq!(look, good);
+    let now = GhostLook {
+        offset_steps: None,
+        locked: true,
+        ..look.clone()
+    };
+    let mut want = kept.clone();
+    want["locked"] = true.into();
+    want.as_object_mut()
+        .expect("an object")
+        .remove("offset_steps");
+    assert_eq!(now.write_over(&look, Some(&kept)), Some(want));
+    // As it was, nothing is written over, and as every ghost begins there is nothing at all.
+    assert_eq!(look.write_over(&look, Some(&kept)), Some(kept));
+    let usual = GhostLook::default();
+    assert_eq!(
+        usual.write_over(&now, Some(&json!({ "colour": "#40c0ff", "locked": true }))),
+        None
+    );
+    for odd in [json!(null), json!([1]), json!("x")] {
+        assert_eq!(GhostLook::read(&odd), usual);
+        assert_eq!(usual.write_over(&usual, Some(&odd)), None);
+    }
+    // One word that cannot be a tag does not cost the others.
+    let mut s = with(1);
+    let tags = ["wet", "two words", "late"].map(str::to_owned).to_vec();
+    s.bring_look(1, &GhostLook { tags, ..usual });
+    assert_eq!(s.state().doc.tags(own(1)).len(), 2);
 }
 
 #[test]

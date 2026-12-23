@@ -58,14 +58,19 @@ pub fn area() -> Area {
             ),
             ("ghosts.export_csv", json!({ "to": "return" }), |r, _| {
                 let text = r["text"].as_str().unwrap_or_default();
-                r["rows"] == 6 && text.contains("\r\ng1,Anna,file,")
+                r["rows"] == 6
+                    && text.contains("\r\ng1,sta/practice/0,x")
+                    && text.contains(",Anna,file,")
             }),
             (
                 "ghosts.preview_csv",
                 json!({ "from": { "bytes": table("ghost,skin\ng1,3\ngold,16\n") } }),
                 |r, _| {
                     r["changing"] == 1
-                        && r["list"][0]["changes"] == json!(["skin"])
+                        && r["unsure"] == 1
+                        && r["list"][0]["changes"][0]
+                            == json!({ "column": "skin", "from": "0", "to": "3" })
+                        && r["list"][0]["name"] == "Anna"
                         && r["list"][1]["column"] == "skin"
                         && r["list"][1]["line"] == 3
                 },

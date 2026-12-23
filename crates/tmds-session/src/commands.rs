@@ -145,6 +145,12 @@ pub(crate) fn write(out: impl Serialize) -> Result<Json, Error> {
 #[derive(Serialize)]
 pub struct Done {}
 
+/// How many ghosts it was about: a filter may find nobody, and that is no error.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Meant {
+    pub ghosts: usize,
+}
+
 /// The rule for every number: outside its limits it is an error that names them.
 pub(crate) fn within(what: &str, v: f64, (min, max): (f64, f64)) -> Result<f64, Error> {
     let fits = (min..=max).contains(&v);
@@ -220,7 +226,8 @@ commands! {
         distance: Change<f64>,
     }
 
-    /// Changes ghosts. Fields that are left out stay, `null` puts one back to its default.
+    /// Changes ghosts. Fields that are left out stay, `null` puts one back to its default. The answer says how many `ghosts` were meant: a filter may
+    /// find nobody.
     Edit GhostsSet = "ghosts.set" {
         /// One or several of `gold`, `silver`, `bronze`, a ghost of the project like `g12`, `own` (all of those on the open track), `all`,
         /// `shown`, `followed`, `selected`; or a filter, which names those for which all of it is so: `{ "kind": "drive", "tag": "wet", "name":
@@ -281,7 +288,8 @@ commands! {
         after: Option<GhostRef>,
     }
 
-    /// Changes ghosts as a table says, one row for each. Nothing is changed if one row is wrong: `ghosts.preview_csv` tells which.
+    /// Changes ghosts as a table says, one row for each. Nothing is changed if one row is wrong, or if the table is of another track: `ghosts.preview_csv`
+    /// tells which. A ghost is found by its `id`, which stays the same from visit to visit; its number does not.
     Edit GhostsImportCsv = "ghosts.import_csv" {
         /// The table, as `{ "bytes": "..." }` in base64, at most 1 MiB. Its columns are those of `ghosts.export_csv`.
         from: FileFrom,
@@ -998,14 +1006,16 @@ pub(crate) fn given<T, V>(
 }
 
 impl Edit for GhostsRemove {
-    type Out = Done;
+    type Out = Meant;
 
     fn words(&self) -> String {
         format!("Remove {}", names(&self.ghosts))
     }
 
-    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
-        for key in meant(&self.ghosts, &around.0)? {
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Meant, Error> {
+        let keys = meant(&self.ghosts, &around.0)?;
+        let ghosts = keys.len();
+        for key in keys {
             match key {
                 GhostKey::Number(n) => cx.remove(n),
                 GhostKey::Medal(_) => {
@@ -1014,7 +1024,7 @@ impl Edit for GhostsRemove {
                 }
             }
         }
-        Ok(Done {})
+        Ok(Meant { ghosts })
     }
 }
 

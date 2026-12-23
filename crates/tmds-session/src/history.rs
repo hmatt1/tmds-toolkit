@@ -108,6 +108,8 @@ pub struct History {
     /// In bytes, about, with what was undone.
     size: usize,
     limit: usize,
+    /// See [`crate::Session::past_locks`].
+    pub(crate) past_locks: bool,
 }
 
 impl History {
@@ -118,6 +120,7 @@ impl History {
             next: 1,
             size: 0,
             limit,
+            past_locks: false,
         }
     }
 
@@ -188,8 +191,8 @@ impl History {
             return Ok((out, false));
         }
         after.check()?;
-        if who != Caller::Start {
-            crate::looks::check_locks(doc, &after, changes.keys().copied())?;
+        if who != Caller::Start && !self.past_locks {
+            crate::looks::check_locks(doc, &after, changes.keys().copied(), None)?;
         }
         *doc = after;
         if who == Caller::Start {
@@ -314,6 +317,44 @@ impl History {
         step.is_some_and(|s| s.comings_and_goings().any(|n| n == thing))
     }
 
+    /// Brings back a thing that a step of `who` has taken away, with all it had, whatever they have done since. The step has nothing to do with it any
+    /// more, so undoing that does not bring it a second time; a step in which nothing else is left goes. Whether there was one.
+    ///
+    /// # Errors
+    /// `too_large` if it does not fit any more. Nothing has changed then.
+    pub(crate) fn bring_back(
+        &mut self,
+        doc: &mut Document,
+        who: Caller,
+        thing: u32,
+    ) -> Result<bool, Error> {
+        let took = |s: &Step| {
+            let name = s.changes.get(&Part::Name(thing));
+            s.who == who
+                && name.is_some_and(|(was, now)| value(was).is_some() && value(now).is_none())
+        };
+        let at = self.steps.iter().rposition(took);
+        let Some(at) = at.filter(|_| doc.get(Part::Name(thing)).is_none()) else {
+            return Ok(false);
+        };
+        let mut back = doc.clone();
+        let its = |p: &Part| p.thing() == Some(thing);
+        for (part, (was, _)) in self.steps[at].changes.iter().filter(|(p, _)| its(p)) {
+            back.put(*part, was.clone());
+        }
+        back.check()?;
+        *doc = back;
+        let step = &mut self.steps[at];
+        let before = step.size();
+        step.changes.retain(|p, _| !its(p));
+        let nothing_left = step.changes.is_empty();
+        self.size = self.size - before + step.size();
+        if nothing_left {
+            drop(self.take(at));
+        }
+        Ok(true)
+    }
+
     fn newest_of(&self, who: Caller) -> Option<usize> {
         self.steps.iter().rposition(|s| s.who == who)
     }
@@ -322,7 +363,7 @@ impl History {
     ///
     /// # Errors
     /// `conflict` if somebody has changed any of it since, or a thing that would go away with it; `too_large` if what comes back does not
-    /// fit any more beside what others have added. Nothing has changed then.
+    /// fit any more beside what others have added; `not_now` if a ghost of it has been locked since. Nothing has changed then.
     pub fn undo(&mut self, doc: &mut Document, who: Caller) -> Result<Option<String>, Error> {
         let Some(at) = self.newest_of(who) else {
             return Ok(None);
@@ -341,6 +382,8 @@ impl History {
             back.put(*part, was.clone());
         }
         back.check()?;
+        let changed = step.changes.keys().copied();
+        crate::looks::check_locks(doc, &back, changed, Some(step.at))?;
         let words = step.words.clone();
         *doc = back;
         if let Some(step) = self.take(at) {
@@ -385,6 +428,8 @@ impl History {
             again.put(*part, now.clone());
         }
         again.check()?;
+        let changed = step.changes.keys().copied();
+        crate::looks::check_locks(doc, &again, changed, Some(step.at))?;
         *doc = again;
         let at = self.number();
         let step = self.undone.get_mut(&who).and_then(Vec::pop);

@@ -50,6 +50,15 @@ pub struct GhostFile {
     pub splits: Arc<[Split]>,
     /// The buttons and what belongs to them.
     pub extra: Extra,
+    /// See [`lasting_id`]. Of the drive alone, so another paint in the file makes no other ghost of it.
+    pub id: Arc<str>,
+}
+
+/// What names a drive for longer than a visit: some digits of its hash, with a letter before them, or a spreadsheet would make a number of `1e25`.
+pub fn lasting_id(bytes: &[u8]) -> Arc<str> {
+    let hash = tmds_core::rom::sha1(bytes);
+    let digits: String = hash[..5].iter().map(|b| format!("{b:02x}")).collect();
+    format!("x{digits}").into()
 }
 
 /// No bytes: they are long, and somebody else's.
@@ -72,6 +81,7 @@ impl GhostFile {
         Self {
             track,
             bytes: file[..end].into(),
+            id: lasting_id(&file[..end_of(ghost).min(file.len())]),
             extra,
             records: ghost.records().len(),
             splits: ghost.splits().into(),

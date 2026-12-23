@@ -12,9 +12,8 @@ use std::cell::OnceCell;
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
 use tmds_session::{
-    Caller, Change, Check, Command, EditUndo, GhostKey, GhostLook, GhostsFollow, GhostsRemove,
-    GhostsSet, Keys, MAX_SHOWN, Moment, PlaybackSeek, PlaybackSet, Stored, Whose, Wish,
-    drive_number,
+    Caller, Check, Command, GhostKey, GhostLook, GhostsFollow, GhostsRemove, GhostsSet, Keys,
+    MAX_SHOWN, Moment, PlaybackSeek, PlaybackSet, Stored, Wish, drive_number,
 };
 
 use super::*;
@@ -36,9 +35,12 @@ pub struct Link {
     names: [String; 2],
     /// It is not on the track any more, and does not come back by itself.
     gone: bool,
-    /// How it looks, as the library has it.
-    look: GhostLook,
+    /// How it looks, as the library has it. `None` while that is not known: it is not kept, or was not until now.
+    look: Option<GhostLook>,
 }
+
+/// After how long looks that could not be stored are tried again.
+const LOOKS_AGAIN: Duration = Duration::from_secs(5);
 
 /// A ghost that somebody wants to see on its track. It may still have to be read.
 pub struct Watch {
@@ -65,8 +67,20 @@ pub struct Links {
     all_of: Option<TrackSource>,
     /// The session's state and the library's in which every look was the same in both.
     looks_at: (u64, u64),
+    /// They could not be stored: when to try again.
+    looks_again: Option<Instant>,
     /// How somebody drives, as it was read or stored last, and the state it was compared with.
     driving: Option<(Driving, u64)>,
+}
+
+#[cfg(test)]
+impl Links {
+    /// As if enough time had gone by.
+    pub fn try_looks_now(&mut self) {
+        if let Some(at) = &mut self.looks_again {
+            *at = Instant::now();
+        }
+    }
 }
 
 impl Links {
@@ -254,7 +268,7 @@ impl TmdsApp {
             file: hash.clone(),
             names: [name, in_library.clone()],
             gone: false,
-            look: GhostLook::default(),
+            look: None,
         });
         let places = &mut self.desk.links.places;
         places.entry(hash.clone()).or_insert_with(|| vec![on]);
@@ -269,6 +283,7 @@ impl TmdsApp {
                 file: Rc::new(file),
                 name: in_library,
                 on: Some(on.name()),
+                look: None,
             }),
         };
         if self.keeps_ghosts() && !self.desk.refused.contains(&hash) {
@@ -419,6 +434,7 @@ impl TmdsApp {
             file: Rc::new(file),
             name,
             on: Some(on.name()),
+            look: None,
         });
     }
 
@@ -453,71 +469,90 @@ impl TmdsApp {
                 name: there.into(),
                 ..GhostsSet::of(GhostKey::Number(number))
             };
-            self.do_to(number, set);
+            self.do_it(set);
         }
     }
 
     /// How ghosts look goes into the library when somebody has changed it: all of them at once, and not while a slider is being pulled.
     pub(super) fn keep_looks(&mut self) {
+        let links = &mut self.desk.links;
         let index = self.desk.library.index();
-        let revision = self.host.shell().session().state().revision;
+        let shell = self.host.shell();
+        let revision = shell.session().state().revision;
         let at = (revision, index.map_or(0, |i| i.generation));
-        if self.desk.links.looks_at == at || self.desk.library.is_changing() {
+        let waits = links.looks_again.is_some_and(|t| Instant::now() < t);
+        if links.looks_at == at || waits || self.desk.library.is_changing() {
             return;
         }
         let mut looks = Vec::new();
-        for l in self.desk.links.all.iter_mut().filter(|l| !l.gone) {
-            let session = self.host.shell().session();
-            if session.state().doc.file(l.number).is_none() {
+        for l in &mut links.all {
+            let session = shell.session();
+            let is_there = !l.gone && session.state().doc.file(l.number).is_some();
+            let item = index.and_then(|i| i.with_file(&l.file));
+            let Some(item) = item.filter(|_| is_there) else {
+                // When it is kept again, the library's own word counts.
+                l.look = None;
                 continue;
-            }
+            };
+            let kept = item.look.as_ref();
+            let read = || kept.map(GhostLook::read).unwrap_or_default();
+            let before = l.look.get_or_insert_with(read);
             let now = session.state().look_of(l.number);
-            if !index.is_some_and(|i| i.with_file(&l.file).is_some()) {
-                // When it is kept, the library knows nothing of it.
-                l.look = GhostLook::default();
-            } else if now != l.look {
-                let is_usual = now == GhostLook::default();
-                let value = serde_json::to_value(&now).ok().filter(|_| !is_usual);
-                looks.push((l.file.clone(), value));
-                l.look = now;
+            if now != *before {
+                looks.push((l.file.clone(), now.write_over(before, kept)));
             }
         }
-        self.desk.links.looks_at = at;
+        links.looks_at = at;
         if !looks.is_empty() {
             self.desk.library.change(Edit::Look(looks), None);
         }
     }
 
-    /// Something that the person has done in the library, on the track.
-    fn do_it(&self, c: impl Into<Command>) {
-        let mut session = self.host.shell().session();
-        if let Err(e) = session.run(Caller::Person, c.into()) {
-            log::warn!("the track does not follow the library: {e}");
+    pub(super) fn has_kept_looks(&mut self, looks: &[(String, Option<serde_json::Value>)]) {
+        say("remembered how ghosts look");
+        let links = &mut self.desk.links;
+        links.looks_again = None;
+        for (file, look) in looks {
+            let mut all = links.all.iter_mut();
+            if let Some(l) = all.find(|l| l.file == *file && l.look.is_some()) {
+                l.look = Some(look.as_ref().map(GhostLook::read).unwrap_or_default());
+            }
         }
     }
 
-    /// The same to one ghost. A lock is against what is done by mistake on the track, not against the library; afterwards it is there again.
-    fn do_to(&self, number: u32, c: impl Into<Command>) {
-        let key = GhostKey::Number(number);
-        let is_locked = {
-            let session = self.host.shell().session();
-            session.state().doc.locked(Whose::Own(number))
-        };
-        let lock = |to: Change<bool>| {
-            let set = GhostsSet {
-                locked: to,
-                ..GhostsSet::of(key)
-            };
-            // Whoever has just been removed cannot be locked again.
-            let mut session = self.host.shell().session();
-            let _ = session.run(Caller::Start, set.into());
-        };
-        if is_locked {
-            lock(Change::Reset);
+    /// It is tried again after a while, and said only once.
+    pub(super) fn has_not_kept_looks(&mut self) {
+        let links = &mut self.desk.links;
+        links.looks_at = (u64::MAX, 0);
+        if links
+            .looks_again
+            .replace(Instant::now() + LOOKS_AGAIN)
+            .is_none()
+        {
+            let text =
+                "How your ghosts look could not be kept just now. The toolkit goes on trying.";
+            self.warn(text.into(), None);
         }
-        self.do_it(c);
-        if is_locked {
-            lock(true.into());
+    }
+
+    /// How a ghost looks that is on its track now, for one that is about to leave it.
+    pub(super) fn look_now(&self, file: &str) -> Option<serde_json::Value> {
+        let link = self.desk.links.of(file).filter(|l| !l.gone)?;
+        let session = self.host.shell().session();
+        session.state().doc.file(link.number)?;
+        let usual = GhostLook::default();
+        session
+            .state()
+            .look_of(link.number)
+            .write_over(&usual, None)
+    }
+
+    /// Something that the person has done in the library, on the track. A lock is against what is done by mistake there, not here, and stays.
+    fn do_it(&self, c: impl Into<Command>) {
+        let mut session = self.host.shell().session();
+        let done = session.past_locks(|s| s.run(Caller::Person, c.into()));
+        if let Err(e) = done {
+            log::warn!("the track does not follow the library: {e}");
         }
     }
 
@@ -533,35 +568,21 @@ impl TmdsApp {
             session.state().doc.file(number).is_some()
         };
         if is_there {
-            self.do_to(number, GhostsRemove::of(GhostKey::Number(number)));
+            self.do_it(GhostsRemove::of(GhostKey::Number(number)));
         }
     }
 
-    /// It is wanted back. If it was taken off its track by the person's last step, that is undone, and it is the same ghost as before.
+    /// It is wanted back. If the person has taken it off its track, it is the same ghost as before, whatever they have done since.
     pub(super) fn back_on_track(&mut self, file: &str) {
-        let link = self
-            .desk
-            .links
-            .all
-            .iter()
-            .position(|l| l.file == file && l.gone);
-        let Some(at) = link else { return };
-        let number = self.desk.links.all[at].number;
-        let is_last_step = {
-            let session = self.host.shell().session();
-            let words = format!("Remove {}", GhostKey::Number(number));
-            let steps = session
-                .history()
-                .words()
-                .filter(|(who, _)| *who == Caller::Person);
-            steps.last().is_some_and(|(_, w)| w == words)
+        let mut links = self.desk.links.all.iter();
+        let Some(at) = links.position(|l| l.file == file && l.gone) else {
+            return;
         };
-        if is_last_step {
-            self.do_it(EditUndo {});
-        }
+        let number = self.desk.links.all[at].number;
         let is_back = {
-            let session = self.host.shell().session();
+            let mut session = self.host.shell().session();
             session.state().doc.file(number).is_some()
+                || session.bring_removed_back(Caller::Person, number)
         };
         if is_back {
             self.desk.links.all[at].gone = false;
@@ -635,14 +656,15 @@ impl TmdsApp {
                 let open = self.desk.ghosts.iter();
                 let held = open.map(|g| &g.held).find(|h| h.file.sha1 == k.file);
                 if let Some(held) = held.cloned() {
-                    self.put_on_track(&held.file, &held.name);
+                    self.put_on_track(&held);
                 }
             }
         }
     }
 
     /// Its bytes are there.
-    pub(super) fn put_on_track(&mut self, file: &Rc<WholeGhost>, name: &str) {
+    pub(super) fn put_on_track(&mut self, held: &Held) {
+        let (file, name) = (&held.file, &held.name);
         let here = self.open_race();
         let is_here = here.is_some_and(|t| self.places(&file.sha1, None).contains(&t));
         if !is_here || self.desk.links.of(&file.sha1).is_some() {
@@ -656,16 +678,17 @@ impl TmdsApp {
         match brought {
             Ok(number) => {
                 let index = self.desk.library.index();
-                let look = index.and_then(|i| i.with_file(&file.sha1)?.look.clone());
-                let look = look.and_then(|l| serde_json::from_value(l).ok());
-                let look: GhostLook = look.unwrap_or_default();
+                let item = index.and_then(|i| i.with_file(&file.sha1));
+                let is_kept = item.is_some();
+                let kept = item.and_then(|i| i.look.as_ref()).or(held.look.as_ref());
+                let look = kept.map(GhostLook::read).unwrap_or_default();
                 self.host.shell().session().bring_look(number, &look);
                 self.desk.links.all.push(Link {
                     number,
                     file: file.sha1.clone(),
-                    names: [name.to_owned(), name.to_owned()],
+                    names: [name.clone(), name.clone()],
                     gone: false,
-                    look,
+                    look: is_kept.then_some(look),
                 });
             }
             Err(e) => {

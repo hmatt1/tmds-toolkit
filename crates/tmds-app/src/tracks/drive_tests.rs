@@ -1111,7 +1111,11 @@ fn a_real_race_through_the_ui() {
         let path = std::path::Path::new(&dir).join("driven.ghost");
         std::fs::write(path, &file).expect("writes");
     }
-    h.says("Besides the drive, its file holds its buttons, its paint, the day of the drive (2");
+    let about = "Besides the drive, its file holds its buttons, its paint, the day of the drive (2";
+    assert!(!h.w.text.contains(about), "where the file is made");
+    h.click("Save as a file");
+    h.frames(2);
+    h.says(about);
     // From here on somebody else.
     h.v.playback.seek(200.0);
     h.frames(2);

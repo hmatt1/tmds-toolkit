@@ -202,7 +202,9 @@ impl Host {
         }
         drop(session);
         let problems = self.shell.take_problems();
-        problems.into_iter().map(|e| e.message).collect()
+        let session = self.shell.session();
+        let told = |e: tmds_session::Error| session.state().for_people(&e.message);
+        problems.into_iter().map(told).collect()
     }
 
     /// A way in for other threads.

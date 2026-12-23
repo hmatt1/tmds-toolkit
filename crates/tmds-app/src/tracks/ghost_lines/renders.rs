@@ -489,6 +489,8 @@ fn write_list_review_renders() {
     click(&mut a, "Later brake");
     both(&mut a, "locked");
     click(&mut a, "Gold, copy");
+    both(&mut a, "clicked");
+    click(&mut a, "More");
     click(&mut a, "Looks");
     click(&mut a, "Tags");
     both(&mut a, "one");
@@ -498,7 +500,53 @@ fn write_list_review_renders() {
     both(&mut a, "several");
     click(&mut a, "Find and sort");
     both(&mut a, "find");
+    // One kind only, while others are selected that are not of it.
+    a.call(
+        "ghosts.select",
+        json!({ "ghosts": ["gold", "g1", "g2", "g4"] }),
+    );
+    a.settle();
+    click(&mut a, "Drives");
+    both(&mut a, "hidden");
     click(&mut a, "Find and sort");
+    // A table that has been through a spreadsheet, from a day on which there was one ghost more.
+    a.call("ghosts.set", json!({ "ghosts": "g1", "name": "007" }));
+    let text = a.v.playback.state().csv().expect("a table");
+    let changed: Vec<String> = text
+        .lines()
+        .map(|l| {
+            let l = l.replace(",007,", ",7,");
+            match l.split(',').next() {
+                Some("g2") => l.replacen("Later brake", "Late brake", 1),
+                Some("silver") => l.replacen(",no,", ",yes,", 1),
+                Some("g3") => {
+                    let id = l.split(',').nth(2).expect("an id").to_owned();
+                    l.replacen(&id, "x0123456789", 1)
+                }
+                _ => l,
+            }
+        })
+        .collect();
+    let path = a.dir.join("table.csv");
+    let without: Vec<String> = changed
+        .iter()
+        .filter(|l| !l.contains("x0123456789"))
+        .cloned()
+        .collect();
+    for (name, lines) in [("table_gone", &changed), ("table", &without)] {
+        std::fs::write(&path, lines.join("\r\n")).expect("writes");
+        let ctx = a.w.ctx.clone();
+        a.v.open_table(&ctx, path.clone());
+        let patience = Patience::new();
+        while !a.w.text.contains("What this table changes") {
+            let v = &mut a.v;
+            a.w.frame(Vec::new(), |ui| v.ui(ui));
+            patience.check("the table");
+        }
+        both(&mut a, name);
+        click(&mut a, "Not now");
+    }
+    a.call("ghosts.set", json!({ "ghosts": "g1", "name": "Mine" }));
     a.call("ghosts.select", json!({}));
     // Cars that can be seen through, one behind the other.
     a.call("ghosts.set", json!({ "ghosts": "own", "shown": false }));

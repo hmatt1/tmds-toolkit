@@ -878,6 +878,26 @@ impl Session {
         Ok(number)
     }
 
+    /// Runs something whoever has locked a ghost: a lock is against mistakes on the track, and not against what is done in the host's storage. It stays as it
+    /// is, also in what undo brings back.
+    pub fn past_locks<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.history.past_locks = true;
+        let out = run(self);
+        self.history.past_locks = false;
+        out
+    }
+
+    /// A ghost of the project that `who` has removed is wanted back, whatever they have done since: it is the same one, with its number and its looks. That is no
+    /// step; the one that has removed it has no part in it any more. Whether it was one of theirs, and has come.
+    pub fn bring_removed_back(&mut self, who: Caller, number: u32) -> bool {
+        let back = self.history.bring_back(&mut self.state.doc, who, number);
+        let is_back = back.is_ok_and(|b| b);
+        if is_back {
+            self.settle();
+        }
+        is_back
+    }
+
     /// The keys that the person has chosen another time.
     pub fn set_keys(&mut self, keys: Keys) {
         self.state.keys = keys;

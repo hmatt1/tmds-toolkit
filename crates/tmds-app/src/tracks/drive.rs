@@ -59,6 +59,8 @@ pub struct DriveView {
     saving: Option<u32>,
     /// If that is a run: what of it is being saved. It may be changed before the file is there.
     saving_run: Option<std::sync::Arc<tmds_session::Run>>,
+    /// The one that was saved last: what is in its file is said below it.
+    told_file: Option<u32>,
     /// The followed ghost is being given another name: which one, and what has been typed.
     renaming: Option<(GhostKey, Option<String>)>,
     /// Ctrl or the like was pressed for this.
@@ -944,8 +946,30 @@ impl TracksView {
         }
     }
 
+    /// What goes along with a drive when somebody passes its file on, if there is anything besides the drive.
+    fn in_the_file(&self, number: u32) -> Option<String> {
+        let s = self.playback.state();
+        let block = s.doc.file(number)?.block()?;
+        let day = s.day_of(number).map_or("no day".into(), |d| {
+            format!("the day of the drive ({}, UTC)", date(d))
+        });
+        let name = match block.about.driver {
+            Some(_) => "a driver's name",
+            None => "no name",
+        };
+        Some(format!(
+            "Besides the drive, its file holds its buttons, its paint, {day}, and {name}."
+        ))
+    }
+
     fn save_button(&mut self, ui: &mut egui::Ui, number: u32, name: &str) {
-        if self.driving.saver.button(ui, "Save as a file", true) {
+        self.driving.saver.poll();
+        let hover = self.in_the_file(number).unwrap_or_default();
+        let is_busy = self.driving.saver.is_busy();
+        let w = &mut Widgets::new(ui, &self.playback.studio);
+        w.enabled = !is_busy;
+        if w.button_here(egui::Button::new("Save as a file"), &hover) {
+            self.driving.told_file = Some(number);
             let file = self.playback.state().file_of(number);
             let run = self.playback.state().doc.run(number).cloned();
             match file {
@@ -991,15 +1015,10 @@ impl TracksView {
             return;
         };
         self.has_been_saved();
-        let (day, has_driver, has_finished) = {
+        let has_finished = {
             let s = self.playback.state();
-            let block = s.doc.file(n).and_then(|f| f.block());
             let finish = s.finish_step(key);
-            (
-                s.day_of(n),
-                block.is_some_and(|b| b.about.driver.is_some()),
-                finish.is_some_and(|f| s.own_ticks(key) >= f),
-            )
+            finish.is_some_and(|f| s.own_ticks(key) >= f)
         };
         let (check, has_buttons, can, step) = {
             let s = self.playback.state();
@@ -1040,20 +1059,6 @@ impl TracksView {
         };
         ui.strong(self.playback.name(key));
         ui.label(said);
-        if has_buttons {
-            // What goes along with it when somebody passes the file on.
-            let day = day.map_or("no day".into(), |d| {
-                format!("the day of the drive ({}, UTC)", date(d))
-            });
-            let name = if has_driver {
-                "a driver's name"
-            } else {
-                "no name"
-            };
-            ui.weak(format!(
-                "Besides the drive, its file holds its buttons, its paint, {day}, and {name}."
-            ));
-        }
         ui.horizontal_wrapped(|ui| {
             let w = &mut Widgets::new(ui, &self.playback.studio);
             w.enabled = can && !has_finished;
@@ -1106,6 +1111,11 @@ impl TracksView {
         });
         if self.driving.kept.is_none() {
             self.driving.saver.show_message(ui);
+        }
+        // For whoever has no mouse to hold over the button.
+        let was_saved = self.driving.told_file == Some(n);
+        if let Some(text) = self.in_the_file(n).filter(|_| was_saved) {
+            ui.weak(text);
         }
         ui.separator();
     }
