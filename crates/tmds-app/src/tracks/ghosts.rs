@@ -5,7 +5,7 @@ use std::cell::{Ref, RefCell};
 use std::sync::Arc;
 
 use tmds_core::cars::CarRig;
-use tmds_core::ghosts::Medal;
+use tmds_core::ghosts::{Interpolation, Medal};
 use tmds_core::pieces::Environment;
 use tmds_session::{
     Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, State, Studio,
@@ -191,7 +191,8 @@ impl Playback {
             *chase = Some((race.serial, Chase::new(race.chase)));
         }
         let (_, chase) = chase.as_mut()?;
-        let smooth = t.speed < 1.0;
+        // The camera goes as the cars do, or they would tremble in front of it.
+        let smooth = t.interpolation() == Interpolation::Linear;
         let view = chase.view(key, &d.ghost, s.own_ticks(key), smooth)?;
         Some((view, chase.fov_y()))
     }
@@ -371,6 +372,42 @@ mod tests {
         assert_eq!(names(&p), (key(Medal::Silver), None), "nobody is left");
         p.show([false; 3]);
         assert_eq!(names(&p), (None, None));
+    }
+
+    /// Whenever the car glides between two records, so does the camera behind it, at every speed. Else the car trembles in the picture.
+    #[test]
+    fn the_camera_glides_with_the_car() {
+        let shell = Shell::default();
+        let p = Playback::new(shell.studio());
+        p.open(Some(race()));
+        for (speed, smooth, glides) in [(1.0, true, true), (0.5, false, true), (1.0, false, false)]
+        {
+            p.set_speed(speed);
+            p.run(tmds_session::PlaybackSet {
+                smooth: Some(smooth),
+                ..tmds_session::PlaybackSet::of()
+            });
+            let at = |ticks: f64| {
+                p.seek(ticks);
+                let car = p.focus_position().expect("a car");
+                (car, p.chase().expect("a view").0.eye)
+            };
+            let (from, half, to) = (at(200.0), at(200.5), at(201.0));
+            let share = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+                let i = (0..3).max_by(|i, j| {
+                    let far = |k: usize| (c[k] - a[k]).abs();
+                    far(*i).total_cmp(&far(*j))
+                });
+                let i = i.expect("three");
+                assert!((c[i] - a[i]).abs() > 1e-3, "it drives");
+                (b[i] - a[i]) / (c[i] - a[i])
+            };
+            let car = share(from.0, half.0, to.0);
+            let eye = share(from.1, half.1, to.1);
+            let expected = if glides { 0.5 } else { 0.0 };
+            assert!((car - expected).abs() < 0.05, "{speed} {smooth}: car {car}");
+            assert!((eye - expected).abs() < 0.05, "{speed} {smooth}: eye {eye}");
+        }
     }
 
     /// Degrees and back turn the camera by nothing.
