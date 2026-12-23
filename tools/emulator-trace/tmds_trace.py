@@ -451,7 +451,7 @@ def main():
     state = commands.add_parser("state", help="go through the menus to a race and save a state in its countdown")
     state.add_argument("--track", required=True, help="a race, such as StadiumA1 or RallyC4")
     state.add_argument("--pictures", help="save pictures of the menus to this folder")
-    state.add_argument("--alone", action="store_true", help="without the medal ghosts: for pictures, and for sound without their engines")
+    state.add_argument("--alone", action="store_true", help="without the medal ghosts, for pictures; their engines are still heard")
     state.add_argument("--wait", type=int, default=0, help="frames to wait before the race is loaded: another moment can draw another balloon")
     run = commands.add_parser("run", help="play buttons from a state and write what the car did in every step")
     run.add_argument("--state", required=True)
