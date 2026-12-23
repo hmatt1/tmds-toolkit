@@ -37,7 +37,7 @@ The game's own code works a step out in stages ([physics.md](../formats/physics.
 **The order is the game's and can surprise:** the wheels feel for the road at the *new* place (8), and what they find reaches engine, grip and surface only in the *next* step (2 to 5). The crash itself (8) acts at once, and the springs (9) push by the new contacts. The lab says so where it matters.
 
 **Speeds in a crash** are four different ones, and each has its own words: how fast the corner went straight into the obstacle; the car's speed before the hit and after it; and how far it came in this step, which is what the
-display shows, and was before the hit. The arrow of the speed has its own number, that of the car after the step.
+display shows, and was before the hit. The arrow of the speed has its own number, that of the car after the step; where the display's is another one, a line says why.
 
 ## 3. Words and units
 
@@ -104,7 +104,7 @@ Each is a switch. They are drawn into the picture, so they are in videos later, 
 | `checkpoints` | off | checkpoint and finish planes: orange while they count, grey when not. For a ghost without buttons all are orange |
 
 - **Readable in motion:** arrows are drawn over everything, as thick on the screen near and far, with a dark rim, in colours that differ in brightness as well. A key with names and colours is always there. While the race stands each arrow has its name
-  and number as well.
+  and number as well; where names would cover each other, as from behind, only the largest has. The key has all of them.
 - **By stage:** with a stage chosen, only what the stages so far have done is drawn, that stage's own at full strength, and the car stands where it stands then.
 - `gpu.rs` has filled triangles for overlays, beside its lines ([render.md](../render.md)).
 - The arrow **Slowing** is what the game takes away along the car: the brakes, the engine without gas, and turned front wheels. So it is there without the brake, too.
@@ -139,7 +139,7 @@ Each is a switch. They are drawn into the picture, so they are in videos later, 
   where it is from. Closed again, the picture shows the whole step.
 - It stands in place of the track's details, at the right; whoever drives has it beside the picture. **Not on phones** ([requirements.md](requirements.md), decision 4).
 - **Looking back never changes a drive.** The lab goes through the steps of this attempt that have been driven, and no further. The picture is that moment with all that belongs to it (clock, speed, laps, splits, camera, lamps, smoke, the ghosts), and
-  says that the drive waits at its end. Resume, or a driving key, goes on from that end. After the finish it is the same: the result stays, and comes back with the end. Only *Drive on from here* cuts, and it holds a finished drive first.
+  says that the drive waits at its end. Resume, or a driving key, goes on from that end. After the finish it is the same: the result stays, and comes back with the end. Only *Drive on from here* cuts; it says how many steps go, and holds a finished drive first. *Back 2 s* looks two seconds further back meanwhile.
 - In a paused drive the mouse turns the camera round the car, as for a ghost; when the drive goes on, it is the game's camera again.
 - While the race runs there are no sentences: nobody could read them.
 

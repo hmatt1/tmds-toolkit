@@ -707,6 +707,25 @@ pub fn compare_with(shown: &Shown, game: Value) -> Result<Option<(f64, f64, f64)
     }
 }
 
+/// The cases that say "nothing": their formula is 0, so a result of 0 each time is all there is to test. Every other case has to have had more.
+pub const NOTHING: [(Rule, &str); 15] = [
+    (Rule::StepsOnHalfLoop, "0"),
+    (Rule::TrapPull, "0"),
+    (Rule::Drive, "0"),
+    (Rule::Gas, "0"),
+    (Rule::Braking, "0"),
+    (Rule::DirectionHoldTime, "0"),
+    (Rule::Coasting, "0"),
+    (Rule::Moving, "(0, 0, 0)"),
+    (Rule::TurnAngle, "0"),
+    (Rule::WallTurn, "(0, 0, 0)"),
+    (Rule::NoseDrops, "(0, 0, 0)"),
+    (Rule::Springs, "(0, 0, 0)"),
+    (Rule::NextAccelerator, "0"),
+    (Rule::NextBrake, "0"),
+    (Rule::NextSteering, "0"),
+];
+
 /// What was found out about the formulas so far.
 #[derive(Default)]
 pub struct Proof {
@@ -783,6 +802,7 @@ impl Proof {
             println!("{n:9} {sharp:8.5} {}: {f}", r.name());
         }
         println!("cases never at work: {:?}", self.never());
+        println!("always 0: {:?}", self.always_zero());
         println!("inputs without effect: {:?}", self.idle());
     }
 
@@ -806,9 +826,15 @@ impl Proof {
     /// The cases whose formula could be wrong by more than this part of the result, and nobody would see it.
     pub fn blunt(&self, most: f64) -> Vec<(Rule, &'static str)> {
         let all = self.cases.iter();
-        // Infinite: the result was 0 each time, and so was the formula.
+        // Infinite: see [`Proof::always_zero`].
         let blunt = all.filter(|(_, (_, sharp))| sharp.is_finite() && *sharp > most);
         blunt.map(|(at, _)| *at).collect()
+    }
+
+    /// The cases whose result was 0 each time: their formula was not tested for anything else.
+    pub fn always_zero(&self) -> Vec<(Rule, &'static str)> {
+        let zero = self.cases.iter().filter(|c| c.1.1.is_infinite());
+        zero.map(|(at, _)| *at).collect()
     }
 
     /// The cases that were never at work.

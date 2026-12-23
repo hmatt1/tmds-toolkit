@@ -12,7 +12,7 @@ use tmds_session::{
 };
 
 use super::super::TracksView;
-use super::{slide_angle, stages_between};
+use super::{differs_from_the_display, slide_angle, stages_between};
 use crate::widgets::{Choice, Widgets};
 use tmds_session::Wheel;
 
@@ -224,16 +224,21 @@ impl TracksView {
                 let w = &mut Widgets::new(ui, studio);
                 let steps = i32::try_from(back).unwrap_or(i32::MAX);
                 let hover = "Shows the end of your drive again. It goes on from there.";
-                w.button(egui::Button::new("To the end"), hover, || PhysicsStep { steps });
+                w.button(egui::Button::new("To the end"), hover, || PhysicsStep {
+                    steps,
+                });
                 let held = if has_finish {
                     " You can still keep the finished drive: \"Keep the last drive\"."
                 } else {
                     ""
                 };
-                let hover = format!(
-                    "Cuts your drive here: the {back} steps after this one are gone. Then steer, accelerate or brake.{held}"
-                );
-                w.button(egui::Button::new("Drive on from here"), &hover, || DriveFromHere {});
+                let hover = format!("Cuts your drive here. Then steer, accelerate or brake.{held}");
+                let go = if back == 1 {
+                    "Drive on from here (1 step goes)".to_owned()
+                } else {
+                    format!("Drive on from here ({back} steps go)")
+                };
+                w.button(egui::Button::new(go), &hover, || DriveFromHere {});
             });
         });
     }
@@ -244,10 +249,15 @@ impl TracksView {
             ui.label("The race is running. Pause it, or go on step by step, to read what happens in each step.");
             return;
         }
-        for s in sentences(seen) {
+        let phase = self.playback.state().lab_phase();
+        let mut all = sentences(seen);
+        if differs_from_the_display(seen, phase) && !all.iter().any(|s| s.contains("The display")) {
+            all.push("The display shows how far the car came in this step.".into());
+        }
+        for s in all {
             ui.add(egui::Label::new(egui::RichText::new(s).size(15.0)).wrap());
         }
-        let angle = slide_angle(seen, self.playback.state().lab_phase());
+        let angle = slide_angle(seen, phase);
         if angle >= 3.0 {
             ui.label(format!("It goes {angle:.0} degrees beside where it looks."));
         }

@@ -6,7 +6,7 @@ mod made_up;
 mod shown;
 
 use made_up::{SCENES, course, moments, single_steps_seen};
-use shown::{Proof, compare_with, worked_out};
+use shown::{NOTHING, Proof, compare_with, worked_out};
 use tmds_core::pieces::Environment;
 use tmds_sim::record::{Rule, StepRecord};
 use tmds_sim::{Buttons, State, World};
@@ -63,6 +63,7 @@ fn the_formulas_that_people_read_give_the_games_numbers() {
         (Rule::SpringTurning, "up"),
     ];
     assert_eq!(proof.idle(), idle);
+    assert_eq!(proof.always_zero(), NOTHING);
     // The drag of one step is hardly more than the rounding.
     assert!(proof.blunt(0.02).iter().all(|at| at.0 == Rule::Drag));
 }

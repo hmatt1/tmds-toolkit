@@ -18,6 +18,8 @@ mod error;
 mod examples;
 mod frame;
 pub mod heard;
+#[cfg(test)]
+mod held_tests;
 mod history;
 mod jobs;
 mod kept;

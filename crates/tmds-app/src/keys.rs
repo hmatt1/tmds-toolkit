@@ -5,8 +5,8 @@
 use eframe::egui::{self, Key, Modifiers};
 use tmds_session::{
     Buttons, Caller, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume, Driving,
-    EditRedo, EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session, Status, Studio,
-    Wheel, WhenHidden,
+    EditRedo, EditUndo, PhysicsStep, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session,
+    Status, Studio, Wheel, WhenHidden,
 };
 
 use crate::host::pads::{Pad, Pads};
@@ -342,6 +342,7 @@ fn command(s: &mut Session, does: Does) {
     let Some((status, refused)) = status else {
         return;
     };
+    let looks_back = looks_back(s.state());
     let mut run = |c: Command| {
         if let Err(e) = s.run(Caller::Person, c) {
             log::warn!("a driving key did nothing: {e}");
@@ -351,7 +352,7 @@ fn command(s: &mut Session, does: Does) {
         (Does::Pause, Status::Driving) => run(DrivePause {}.into()),
         (Does::Pause, Status::Paused) if !refused => run(DriveResume {}.into()),
         (Does::Restart, _) => again().into_iter().for_each(run),
-        (Does::Back, _) => back().into_iter().for_each(run),
+        (Does::Back, _) => back(looks_back).into_iter().for_each(run),
         _ => {}
     }
 }
@@ -364,9 +365,20 @@ pub fn again() -> [Command; 2] {
 /// What goes on after a pause.
 pub const GOES_ON: &str = "Steer, accelerate or brake to go on.";
 
-/// Goes back two seconds and waits there: nobody is ready for what comes the moment they have pressed that.
-pub fn back() -> [Command; 2] {
-    [DrivePause {}.into(), DriveBack { steps: BACK }.into()]
+/// Goes back two seconds and waits there: nobody is ready for what comes the moment they have pressed that. Whoever looks back in the physics lab only looks
+/// further back: the drive stays whole.
+pub fn back(looks_back: bool) -> [Command; 2] {
+    let back = if looks_back {
+        PhysicsStep { steps: -BACK }.into()
+    } else {
+        DriveBack { steps: BACK }.into()
+    };
+    [DrivePause {}.into(), back]
+}
+
+pub fn looks_back(s: &tmds_session::State) -> bool {
+    let wheel = s.drive.wheel();
+    wheel.is_some_and(|w| w.looks_back().is_some())
 }
 
 /// Whether the drive waits for the person.

@@ -198,6 +198,17 @@ fn the_lab_looks_back_and_the_drive_waits() {
     d.click("To the end");
     assert_eq!(d.shown(), end);
     d.says_not("Looking back");
+    // "Back 2 s" looks further back then, as its key does, and cuts nothing.
+    d.click("< Step");
+    d.says("Drive on from here (1 step goes)");
+    d.click("Back 2 s");
+    assert_eq!((d.shown(), d.step(), driven(&d)), (end - 121, end, all));
+    let c = crate::keys::back(crate::keys::looks_back(&d.v.playback.state()));
+    for c in c {
+        d.v.playback.run(c);
+    }
+    assert_eq!((d.shown(), driven(&d)), (end - 241, all));
+    d.click("To the end");
     // It goes on from its end.
     d.click("< Step");
     d.click("Resume");
@@ -207,7 +218,7 @@ fn the_lab_looks_back_and_the_drive_waits() {
     let end = d.step();
     d.click("< Step");
     d.click("< Step");
-    d.click("Drive on from here");
+    d.click("Drive on from here (2 steps go)");
     assert_eq!((d.step(), d.shown()), (end - 2, end - 2));
     d.says_not("Looking back");
     assert!(d.v.playback.state().stands());
@@ -248,9 +259,35 @@ fn a_finished_drive_can_be_looked_into() {
     d.says("Keep it");
     // Cut before the finish, it is held.
     d.call("physics.step", json!({ "steps": -900 }));
-    d.click("Drive on from here");
+    d.click("Drive on from here (900 steps go)");
     assert_eq!(time(&d), None);
     d.says("Keep the last drive (");
+}
+
+/// The last and the fastest finished drive are both offered, in the bar of whoever drives and above the other one.
+#[test]
+fn the_fastest_drive_is_offered_beside_the_last() {
+    let mut d = Desk::new(None, [1360, 900]);
+    d.drives(0);
+    for wait in [181, 300] {
+        d.call("drive.restart", json!({}));
+        d.call("drive.hold", json!({ "accelerate": false }));
+        d.call("playback.step", json!({ "steps": wait }));
+        d.call("drive.hold", json!({ "accelerate": true }));
+        d.call("playback.step", json!({ "steps": 3000 }));
+        let s = d.v.playback.state();
+        assert!(s.drive.wheel().expect("drives").finish_raw().is_some());
+    }
+    d.call("drive.restart", json!({}));
+    d.says("Keep the last drive (");
+    d.says("Keep the fastest drive (");
+    d.call("drive.stop", json!({}));
+    d.says("Your last drive, ");
+    d.says(", and your fastest, ");
+    d.click("Keep the fastest drive");
+    d.says_not("Keep the fastest drive");
+    d.says("Keep the last drive");
+    assert!(d.v.playback.state().doc.has(1));
 }
 
 /// The number at an arrow is that arrow's own, before and after a hit.
@@ -286,6 +323,46 @@ fn the_speed_that_is_written_is_the_arrows() {
     }
     assert!(hits > 0, "a hit in which the display says something else");
     assert!(rests > 0, "a car that stands with some velocity left");
+}
+
+/// Where names would cover each other only the largest is there; the springs are at the wheels.
+#[test]
+fn only_the_largest_of_a_crowd_is_named() {
+    let at = |x: f32, y: f32| Some(eframe::egui::pos2(x, y));
+    let all = [
+        (What::Force(Force::Engine, 9.9), at(514.0, 561.0)),
+        (What::Force(Force::Grip, 3.3), at(525.0, 540.0)),
+        (What::Force(Force::Slowing, 3.3), at(507.0, 581.0)),
+        (What::Force(Force::Gravity, 45.0), at(510.0, 760.0)),
+        (What::Force(Force::Springs, 87.0), at(500.0, 560.0)),
+        (What::Speed(165.0), at(515.0, 550.0)),
+        (What::Force(Force::Drag, 99.0), None),
+    ];
+    let out: Vec<usize> = (0..all.len())
+        .filter(|i| super::is_crowded_out(*i, &all))
+        .collect();
+    assert_eq!(out, [1, 2]);
+}
+
+/// Where the arrow says something else than the display, that is explained, once.
+#[test]
+fn two_speeds_are_explained() {
+    let mut d = Desk::new(None, [1360, 900]);
+    d.drives(420);
+    d.click("Physics");
+    let line = "The display shows how far the car came in this step.";
+    let mut seen = [0; 2];
+    for _ in 0..60 {
+        let differs = {
+            let s = d.v.playback.state();
+            super::differs_from_the_display(&s.look_into().expect("a step"), None)
+        };
+        assert_eq!(d.w.text.contains(line), differs, "{}", d.w.text);
+        seen[usize::from(differs)] += 1;
+        // Back to the start line, where both are 0.
+        d.call("physics.step", json!({ "steps": -5 }));
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
 
 /// In a part of a step the wheels stand as the picture has them, and do not jump.

@@ -70,6 +70,36 @@ fn the_engine_is_told_as_it_is() {
         "The engine turns too fast for gear 1, and slows the car.",
     );
     assert!(!over.contains("pulls"), "{over}");
+    // Backwards the same words mean the same.
+    let (world, s) = on_the_road();
+    let reverse = |speed: i32, brake: i32| {
+        let mut s = s;
+        let c = &mut s.car;
+        (c.gear, c.accelerator, c.brake) = (-1, 0, brake);
+        c.velocity = c.body.forward.map(|v| v * -speed);
+        c.speed = speed * ONE;
+        let r = record(&world, &s, Buttons::NONE);
+        let lines = [Phase::Engine, Phase::Push]
+            .map(|p| phase_line(&r, p))
+            .join(" ");
+        (said(&world, &s, Buttons::NONE), lines)
+    };
+    let (text, lines) = reverse(3, ONE);
+    has(&text, "The engine pulls in reverse gear.");
+    has(&lines, "strong enough for ");
+    has(&lines, "It pushes the car backwards.");
+    assert!(
+        !lines.contains("too fast") && !lines.contains("holds"),
+        "{lines}"
+    );
+    let (text, lines) = reverse(60, ONE);
+    has(
+        &text,
+        "The engine turns too fast for reverse gear, and slows the car.",
+    );
+    has(&lines, "too fast, so it brakes");
+    has(&lines, "The engine holds the car back.");
+    has(&reverse(3, 0).0, "The car rolls without gas");
     has(
         &with(|c| c.shift_pause = ONE / 4),
         "The gearbox has just changed up",

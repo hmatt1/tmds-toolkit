@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value as Json;
-use shown::Proof;
+use shown::{NOTHING, Proof};
 use tmds_core::cars::CarLibrary;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
@@ -211,6 +211,10 @@ fn every_equation_gives_the_games_number_again() {
             (Rule::CrashDriveLoss, "kept_drive"),
         ];
         assert_eq!(idle, rare);
+        // That one crash on a speed trap, again.
+        let mut zero = proof.always_zero();
+        zero.retain(|at| at.0 != Rule::CrashDriveLoss);
+        assert_eq!(zero, NOTHING);
         assert!(proof.blunt(0.03).iter().all(|at| at.0 == Rule::Drag));
     }
     assert!(steps * every > 360_000);

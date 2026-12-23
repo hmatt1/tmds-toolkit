@@ -120,6 +120,8 @@ pub struct State {
     pub keys: Keys,
     /// The person's last finished drive that they have not kept.
     pub last: Option<LastDrive>,
+    /// Those before it that are held, too ([`State::held`]).
+    pub(crate) earlier: Vec<LastDrive>,
     /// The kept drive that undo has taken away last.
     pub undone: Option<LastDrive>,
     /// The numbers of kept drives, and which of them are nowhere but here.
@@ -345,6 +347,7 @@ impl Session {
             coming,
             drive,
             last,
+            earlier,
             today,
             ..
         } = &mut self.state;
@@ -359,6 +362,7 @@ impl Session {
             stage,
             drive,
             last,
+            earlier,
             today: *today,
             by: by.who,
             then: None,

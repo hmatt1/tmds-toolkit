@@ -439,7 +439,9 @@ fn drives(r: &StepRecord) -> Vec<String> {
 fn engine_words(r: &StepRecord) -> String {
     let (car, e) = (r.car_before(), r.engine);
     let factor = r.car_after(Phase::Engine).pull_factor;
-    let push = i64::from(factor) * i64::from(e.pull);
+    // Not by the pull's own sign: backwards a pull is below 0, too.
+    let strength = i64::from(factor) * i64::from(e.pull.wrapping_abs());
+    let brakes = strength > 0 && e.torque < 0;
     let gear = match e.gear {
         -1 => "reverse gear".into(),
         n => format!("gear {n}"),
@@ -450,9 +452,9 @@ fn engine_words(r: &StepRecord) -> String {
         "The brakes slow the car.".into()
     } else if e.brake > 0 && e.gas == 0 {
         "The brakes hold the car.".into()
-    } else if push < 0 {
+    } else if brakes {
         format!("The engine turns too fast for {gear}, and slows the car.")
-    } else if push > 0 {
+    } else if strength > 0 {
         format!("The engine pulls in {gear}.")
     } else if r.surface.on_trap && e.gas > 0 && factor == 0 {
         "The speed trap has taken all of the engine's pull.".into()
@@ -586,10 +588,12 @@ pub fn phase_line(r: &StepRecord, phase: Phase) -> String {
                 Ordering::Equal => "",
             };
             let much = in_a_second(to_f64(e.pull));
-            let pull = match e.pull.cmp(&0) {
-                Ordering::Greater => format!("strong enough for {much} more in a second"),
-                Ordering::Equal => "no pull now".into(),
-                Ordering::Less => format!("too fast, so it brakes, by {much} in a second"),
+            let pull = if e.pull == 0 {
+                "no pull now".into()
+            } else if e.torque < 0 {
+                format!("too fast, so it brakes, by {much} in a second")
+            } else {
+                format!("strong enough for {much} more in a second")
             };
             format!(
                 "{gear}, {:.0} revolutions a minute: {pull}{shift}.",
@@ -603,14 +607,19 @@ pub fn phase_line(r: &StepRecord, phase: Phase) -> String {
             let pull = pull_of(r, phase, Force::Engine);
             if pull < 0.05 {
                 "The engine does not push now.".into()
-            } else if r.engine.pull < 0 {
+            } else if r.engine.torque < 0 {
                 format!(
                     "The engine holds the car back. Alone that would be {} less in a second.",
                     in_a_second(pull)
                 )
             } else {
+                let way = if r.engine.gear < 0 {
+                    "backwards"
+                } else {
+                    "along the road"
+                };
                 format!(
-                    "It pushes the car along the road. Alone that would be {} more in a second.",
+                    "It pushes the car {way}. Alone that would be {} more in a second.",
                     in_a_second(pull)
                 )
             }

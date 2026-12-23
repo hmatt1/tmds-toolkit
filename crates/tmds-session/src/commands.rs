@@ -11,7 +11,7 @@ use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::jobs::{Import, JobId, JobState, Jobs};
-use crate::kept::{LastDrive, finished};
+use crate::kept::{LastDrive, finished, hold};
 use crate::keys::Does;
 use crate::lines::{LineColour, LinePart, Through, WidthIn};
 use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, steps_of};
@@ -41,8 +41,9 @@ pub struct ViewCx<'a> {
     pub(crate) sight: Sight<'a>,
     pub(crate) stage: &'a mut Stage,
     pub(crate) drive: &'a mut Driving,
-    /// The person's last finished drive, and the day: for what takes a drive's finish away.
+    /// The person's finished drives that are held, and the day: for what takes a drive's finish away.
     pub(crate) last: &'a mut Option<LastDrive>,
+    pub(crate) earlier: &'a mut Vec<LastDrive>,
     pub(crate) today: Option<u32>,
     pub(crate) by: Caller,
     /// An edit to run right after it, as a step of its own.
@@ -406,15 +407,16 @@ commands! {
     /// finished drive is held first (`drive.keep_last`).
     Drive DriveFromHere = "drive.from_here" {} optional {}
 
-    /// Goes back in time, at most to the first step there is, and forgets what was driven since. It undoes a restart by the console's button,
+    /// Goes back in time, at most to the first step there is, and forgets what was driven since: from the drive's end, also while the physics lab looks
+    /// back (to look further back there is `physics.step`). It undoes a restart by the console's button,
     /// too. The race goes on from there, or still waits if it was paused.
     Drive DriveBack = "drive.back" {
         /// How many steps; 120 are two seconds.
         steps: i32,
     } optional {}
 
-    /// Begins at the countdown again, also after the finish. What was driven is gone, unless it is kept; only the person's last finished drive is
-    /// held (`drive.keep_last`). The clock runs on if it was running, else it stands still.
+    /// Begins at the countdown again, also after the finish. What was driven is gone, unless it is kept; only the person's last finished drive and
+    /// their fastest one are held (`drive.keep_last`). The clock runs on if it was running, else it stands still.
     Drive DriveRestart = "drive.restart" {} optional {
         /// Keeps what was driven until now as a ghost first.
         keep: bool,
@@ -428,8 +430,11 @@ commands! {
         name: Option<String>,
     }
 
-    /// Makes a ghost of the person's last finished drive that they have not kept: after a restart, on another track, whenever.
+    /// Makes a ghost of the person's last finished drive that they have not kept: after a restart, on another track, whenever. Of the open track, if there
+    /// is one, or else of the track that was driven last.
     Drive DriveKeepLast = "drive.keep_last" {} optional {
+        /// The fastest finished drive there that nobody has decided about, instead of the last one.
+        fastest: bool,
         /// What that ghost is called, in 1 to 64 letters.
         name: Option<String>,
     }
@@ -835,8 +840,8 @@ impl View for PlaybackStep {
             let finished = race.and_then(|r| finished(r, w, cx.today, false));
             let driven = Some(w.step(self.steps));
             // As with `drive.back`: whatever goes back over a finish, the finished drive is not lost.
-            if finished.is_some() && w.finish_raw().is_none() {
-                *cx.last = finished;
+            if let Some(new) = finished.filter(|_| w.finish_raw().is_none()) {
+                hold(cx.last, cx.earlier, new);
             }
             return Ok(AtStep {
                 step: w.step_now() as f64,

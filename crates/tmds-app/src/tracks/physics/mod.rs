@@ -247,8 +247,10 @@ impl TracksView {
         if !stands {
             return;
         }
-        for t in &self.lab.tips {
-            let Some(at) = project(rect, camera, t.at) else {
+        let at = |t: &Tip| project(rect, camera, t.at);
+        let places: Vec<_> = self.lab.tips.iter().map(|t| (t.what, at(t))).collect();
+        for (i, t) in self.lab.tips.iter().enumerate() {
+            let Some(at) = places[i].1.filter(|_| !is_crowded_out(i, &places)) else {
                 continue;
             };
             let text = match t.what {
@@ -367,9 +369,38 @@ impl TracksView {
     }
 }
 
+/// Whether the number at the arrow of the speed is another one than the display's.
+fn differs_from_the_display(s: &SeenStep, phase: Option<Phase>) -> bool {
+    let own = s.record().zip(draw::velocity(s, phase));
+    own.is_some_and(|(r, v)| draw::kmh(v).round() as i32 != tmds_sim::math::kmh(r.shown_speed))
+}
+
 /// How far a part of a step is from the whole of it, for the command.
 fn stages_between(from: Option<Phase>, to: Phase) -> i32 {
     to as i32 - from.unwrap_or(Phase::Result) as i32
+}
+
+/// So near each other (points) the names of two arrows would cover each other.
+const CROWD: egui::Vec2 = egui::vec2(90.0, 45.0);
+
+/// Whether the tip of a larger force is so near on the screen, as from behind the car, that only that one is named. The key has all numbers.
+fn is_crowded_out(i: usize, all: &[(What, Option<egui::Pos2>)]) -> bool {
+    let (What::Force(f, size), Some(at)) = all[i] else {
+        return false;
+    };
+    // The springs are at the wheels, and their number is that of all four.
+    if f == Force::Springs {
+        return false;
+    }
+    all.iter().enumerate().any(|(k, other)| {
+        let (What::Force(f, larger), Some(there)) = *other else {
+            return false;
+        };
+        let apart = (there - at).abs();
+        let is_near = apart.x < CROWD.x && apart.y < CROWD.y;
+        let counts = f != Force::Springs && (larger, i) > (size, k);
+        k != i && is_near && counts
+    })
 }
 
 /// Degrees between where a car goes and where it looks, as the two arrows have it: after the step, or after the part of it that is looked at.

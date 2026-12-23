@@ -1344,8 +1344,8 @@ impl DriveBack {
         w.back(steps);
         w.just_resumed = true;
         let still = w.finish_raw().is_some();
-        if let Some(last) = finished.filter(|_| !still) {
-            s.state_mut().last = Some(last);
+        if let Some(new) = finished.filter(|_| !still) {
+            s.hold(new);
         }
         s.turned();
         Ok(Done {})
@@ -1407,7 +1407,7 @@ impl DriveStop {
 impl DriveKeepLast {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
         let name = self.name.map(|n| clean_name(&n)).transpose()?;
-        let ghost = Some(s.keep_last(by, name)?.to_string());
+        let ghost = Some(s.keep_last(by, name, self.fastest)?.to_string());
         s.turned();
         Ok(Kept { ghost })
     }
@@ -1497,6 +1497,18 @@ pub struct DriveIs {
     pub kept: Option<String>,
     /// The person's last finished drive, if they have not kept it: `drive.keep_last`.
     pub last: Option<LastIs>,
+    /// Their fastest one on the same track, if that is another: `drive.keep_last` with `fastest`.
+    pub fastest: Option<LastIs>,
+}
+
+impl LastIs {
+    fn new(d: &crate::LastDrive) -> Self {
+        Self {
+            track: d.track.name(),
+            time_raw: d.time_raw,
+            won: d.won.map(Grade::name),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -1550,11 +1562,8 @@ impl DriveGet {
             late_steps: w.map(Wheel::late),
             events: w.map(Wheel::events).unwrap_or_default(),
             kept: ended.and_then(|e| e.ghost).map(|g| g.to_string()),
-            last: s.last.as_ref().map(|l| LastIs {
-                track: l.track.name(),
-                time_raw: l.time_raw,
-                won: l.won.map(Grade::name),
-            }),
+            last: s.held().0.map(LastIs::new),
+            fastest: s.held().1.map(LastIs::new),
         })
     }
 }
