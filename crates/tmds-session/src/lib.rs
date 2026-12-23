@@ -43,7 +43,11 @@ pub use frame::{CarOptions, Placed, cars};
 pub use history::{By, Caller, History};
 pub use jobs::{Ask, JobId, JobState, Slice};
 pub use keys::{Does, Keys};
-pub use lines::Segment;
+pub use lines::{
+    Fixed, Gradient, LINE_HEIGHT, Legend, LineBy, LineColour, LineLook, LinePart, LineRange,
+    LineWidth, NEXT_S, OPACITIES, PRESETS, Preset, RAMP, RANGES, Rgb, STOPS, Segment, Spreads,
+    Stop, Through, WidthIn,
+};
 pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
 pub use own::{FileFrom, GhostFile, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};

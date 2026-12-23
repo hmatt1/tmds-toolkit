@@ -30,6 +30,7 @@ pub mod math;
 pub mod model;
 pub mod overlay;
 pub mod presets;
+pub mod ribbon;
 pub mod scene;
 pub mod track;
 
@@ -48,6 +49,7 @@ pub use model::{
 };
 pub use overlay::{GpuOverlay, Line, LineOverlay, OverlayDraw, surface_color, validate_overlay};
 pub use presets::Preset;
+pub use ribbon::{Along, RibbonLook, RibbonWidth};
 pub use scene::{Camera, Fog, Light, ModelTransform, Scene, ToonShading, ViewMode, Wireframe};
 
 /// Re-export of the wgpu this crate is built against.

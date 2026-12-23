@@ -12,6 +12,7 @@ use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::jobs::{Import, JobId, JobState, Jobs};
 use crate::keys::Does;
+use crate::lines::{LineColour, LinePart, Through, WidthIn};
 use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, steps_of};
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, MAX_OFFSET, SKINS, clean_name};
 use crate::race::{Driver, Race, Recording};
@@ -252,6 +253,35 @@ commands! {
         ghost: GhostRef,
     } optional {}
 
+    /// Changes how the lines look that ghosts drive: for all ghosts, or for some of them where they differ. Fields that are left out stay,
+    /// `null` puts one back to its default, or for a ghost to what holds for all.
+    Edit LinesSet = "lines.set" {} optional {
+        /// The ghosts this is for, as in `ghosts.set`. Without them it is for all that have no choice of their own.
+        ghosts: Option<Ghosts>,
+        /// Whether lines are drawn. Of a hidden ghost there is none in any case.
+        shown: Change<bool>,
+        /// How thick: from 0.5 to 40 points on the screen, or from 0.05 to 8 u in the world.
+        width: Change<f64>,
+        /// What the width means: `screen`, the same everywhere, or `world`, a ribbon that lies on the track. Changed without a width, it
+        /// begins with the usual one.
+        width_in: Change<WidthIn>,
+        /// How strong it is, from 0.05 to 1.
+        opacity: Change<f64>,
+        /// What is seen of it behind the track and the cars: `hidden`, `faint` or `full`, which puts it in front of everything.
+        through: Change<Through>,
+        /// Which part is shown: `whole`, `driven` (up to where the ghost is) or `next` (where it will be soon).
+        part: Change<LinePart>,
+        /// How many seconds `next` shows, from 0.5 to 60.
+        next_s: Change<f64>,
+        /// `own`, which tells each ghost from the others, one colour like `#ff8800`, or colours by a value: `{ "by": "speed", "stops": [{ "at": 0, "colour": "#28be46" }, ...],
+        /// "range": "shown" }`. `by` is `speed` (km/h), `acceleration` (km/h per second), `slide` (degrees) or `height` (m). 2 to 8 stops,
+        /// each at a place from 0 to 1 in the range; without them green, yellow and red. `range` is what the `shown` ghosts have
+        /// together, what each `ghost` has by itself, or `{ "min": 80, "max": 250 }`.
+        colour: Change<LineColour>,
+        /// Whether the scale of the colours is shown beside the picture. The same for all ghosts.
+        legend: Change<bool>,
+    }
+
     /// Gets the caller to the wheel on the open track, at the countdown, with the track's own car. The shown ghosts drive along. The answer has
     /// the job, which is done as soon as the car stands at the start. Whoever drives already begins anew.
     Drive DriveStart = "drive.start" {} optional {
@@ -354,6 +384,19 @@ queries! {
         /// Where it goes. So far only `return`: the answer has the bytes, in base64.
         to: Target,
     } optional {}
+
+    /// Tells how lines look, as `lines.set` takes it.
+    Query LinesGet = "lines.get" {} optional {
+        /// The line of this ghost, like `gold`. Without it, what holds for all that have no choice of their own.
+        ghost: Option<GhostRef>,
+    }
+
+    /// Tells what the colours of a line stand for: the values from the lowest to the highest colour, and their unit. All of it is `null` for a
+    /// line of one colour.
+    Query LinesGetLegend = "lines.get_legend" {} optional {
+        /// Whose line, like `gold`. The followed ghost's, if it is left out.
+        ghost: Option<GhostRef>,
+    }
 
     /// Tells who drives, how, and what has happened; and after a drive what it came to.
     Query DriveGet = "drive.get" {} optional {}
@@ -567,7 +610,7 @@ pub(crate) fn resolve(sight: &Sight<'_>, g: GhostRef) -> Result<GhostKey, Error>
 }
 
 /// For the list of steps: `gold, silver, g3, ...`.
-fn names(ghosts: &Ghosts) -> String {
+pub(crate) fn names(ghosts: &Ghosts) -> String {
     let name = |w: &Which| match w {
         Which::All => "all".to_owned(),
         Which::Own => "all of the project's".to_owned(),
@@ -581,7 +624,7 @@ fn names(ghosts: &Ghosts) -> String {
 }
 
 /// The ghosts an edit is about. The project's own can be of a track that is not open.
-fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>, Error> {
+pub(crate) fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>, Error> {
     // Of the open track; without one the medals, which are the same for all.
     let all = || match sight.race {
         Some(r) => r.ghosts.iter().map(|e| e.key).collect(),
@@ -616,7 +659,7 @@ fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>, Error> {
 }
 
 /// A field that was given as the value of a part; `None` if it was left out.
-fn given<T, V>(
+pub(crate) fn given<T, V>(
     field: Change<T>,
     value: impl FnOnce(T) -> Result<V, Error>,
 ) -> Result<Option<Option<V>>, Error> {
