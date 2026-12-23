@@ -60,8 +60,8 @@ enum DataState {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Browse {
-    Folders,
     All,
+    Folders,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,7 +160,7 @@ impl BlocksView {
             row_of: HashMap::new(),
             rows_for: None,
             texts_error: None,
-            browse: Browse::Folders,
+            browse: Browse::All,
             folder: 0,
             filter: String::new(),
             filtered: Vec::new(),
@@ -362,6 +362,11 @@ impl BlocksView {
     /// The list; whether a block was clicked, be it the open one.
     fn browser(&mut self, ui: &mut egui::Ui) -> bool {
         ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.browse, Browse::All, "All blocks");
+            ui.selectable_value(&mut self.browse, Browse::Folders, "Folders")
+                .on_hover_text("As in the game's track editor");
+        });
+        ui.horizontal(|ui| {
             for e in Environment::ALL {
                 if ui.selectable_label(self.env == e, e.name()).clicked() && self.env != e {
                     self.env = e;
@@ -398,11 +403,6 @@ impl BlocksView {
             )
             .on_hover_text(e);
         }
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.browse, Browse::Folders, "Folders")
-                .on_hover_text("As in the game's track editor");
-            ui.selectable_value(&mut self.browse, Browse::All, "All blocks");
-        });
         ui.separator();
         if self.browse == Browse::All {
             ui.add(

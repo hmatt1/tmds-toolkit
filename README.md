@@ -45,8 +45,8 @@ It is a read-only viewer: it never changes your game file or your save.
    - **Cars** shows the three cars with all their skins, and compares them.
    - **Files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
      as readable tables.
-   - **Blocks** shows every track block of the three environments (Stadium, Desert, Rally), sorted the way the
-     track editor sorts them.
+   - **Blocks** lists every track block of the three environments (Stadium, Desert, Rally), with a search. **Folders**
+     sorts them the way the track editor does.
    - **Pictures**, **Sounds** and **Texts** hold everything else you see, hear and read in the game.
 
 In the 3D view, **drag** to turn the model, **right-drag** to move it, use the **mouse wheel** to zoom, and

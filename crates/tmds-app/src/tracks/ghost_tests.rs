@@ -187,10 +187,11 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
     v.set_mode(Mode::Overview);
     settle(&mut w, &mut v);
     assert!(v.ghost_lines.iter().all(Option::is_some));
-    let simple = picture(&v);
-    v.playback.detailed = true;
+    let detailed = picture(&v);
+    assert!(v.playback.detailed, "the default");
+    v.playback.detailed = false;
     settle(&mut w, &mut v);
-    assert_ne!(picture(&v).rgba, simple.rgba);
+    assert_ne!(picture(&v).rgba, detailed.rgba);
     assert_eq!(v.garage.held(), (2, 3));
     // Playing uploads nothing with all of it either.
     let uploads = gpu.renderer.borrow().uploads_made();
@@ -213,6 +214,8 @@ fn cars_come_after_the_backdrop() {
     };
     let mut w = Window::new(Some(&shared), [900, 600]);
     let mut v = view(&w);
+    // The one that is a single body: its order is easy to read.
+    v.playback.detailed = false;
     settle(&mut w, &mut v);
     let count = |v: &TracksView| {
         let s = v.shown.as_ref().expect("complete");
@@ -300,6 +303,8 @@ fn what_does_not_fit_is_left_out_and_said() {
     };
     let mut w = Window::new(Some(&shared), [900, 600]);
     let mut v = view(&w);
+    // The one that is a single body, so that what fails is seen from everywhere.
+    v.playback.detailed = false;
     v.playback.lines = true;
     settle(&mut w, &mut v);
     let lines = v.ghost_lines[2].as_ref().expect("gold's line");
@@ -670,13 +675,13 @@ fn nothing_flashes_while_it_loads() {
         assert_eq!(v.garage.held(), held);
     };
     watch(&mut w, &mut v, 1, (1, 1));
-    v.playback.detailed = true;
+    v.playback.detailed = false;
     watch(&mut w, &mut v, 1, (2, 1));
     if let Some(s) = &mut v.shown {
         s.plan.config.fog_color = tmds_render::Rgb5::WHITE;
     }
     watch(&mut w, &mut v, 1, (1, 1));
-    v.playback.detailed = false;
+    v.playback.detailed = true;
     watch(&mut w, &mut v, 1, (2, 1));
     // The others are in the same place: bronze hides gold, once it can be seen itself.
     v.playback.on = [true, false, true];

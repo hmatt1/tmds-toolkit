@@ -238,6 +238,7 @@ pub struct Playback {
     ticks: f64,
     /// The game hides a car on top of another one.
     pub hide_overlaps: bool,
+    /// The near model with its wheels, as in the game's replay of the last race; else the one it draws for other cars.
     pub detailed: bool,
     pub lines: bool,
     pub names: bool,
@@ -255,7 +256,7 @@ impl Default for Playback {
             held: false,
             ticks: 0.0,
             hide_overlaps: true,
-            detailed: false,
+            detailed: true,
             lines: false,
             names: true,
         }

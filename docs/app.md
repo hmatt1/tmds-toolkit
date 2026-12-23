@@ -388,10 +388,11 @@ trigger positions are in a collapsed **Technical details** section.
   the car.
 - **Names.** In the picture each ghost's name is at its car, but moves up or down where it would cover the track's labels or
   another name; one without room is left out.
-- **Cars.** `lod3` with its shadow and the recorded lean, in the skins the game's rule allows (always the same for a track), lit by
-  the track's colours and drawn where the game draws other cars: after the backdrop, before the pieces. **Detailed cars** shows `lod1`
-  with wheels and suspension, as the game's replay of your last race does; that its wheels roll with the road (`roll_wheels`) is an
-  addition. A recording holds less spring travel than the car has, so after hard landings the wheels can sink into the road.
+- **Cars.** `lod1` with its shadow, wheels, suspension and the recorded lean, as the game's replay of your last race shows it; in the skins
+  the game's rule allows (always the same for a track), lit by the track's colours and drawn where the game draws other cars: after the
+  backdrop, before the pieces. That its wheels roll with the road (`roll_wheels`) is an addition. A recording holds less spring
+  travel than the car has, so after hard landings the wheels can sink into the road. Without **Detailed cars** it is `lod3`, which
+  the game draws for the ghosts you race against.
   Until another look, light or skin is loaded, the cars stay as they were. Of cars in one place one is drawn,
   the followed one or the lower medal, and shadows near the followed car are left out (ghosts.md §5.5); **More options** switches
   that off.
@@ -443,10 +444,10 @@ view model, no GPU), `blocks/rom_tests.rs`.
 The main panels use plain words; ids, names from the files and raw values are in a collapsed **Technical details** section,
 and the settings few people need under **More options**.
 
-- **Browsing (left).** Environment buttons, a language for the names (default: the game's choice without `sku.bin` on an
-  English console, `us`), and either **Folders** (the editor's `TopFolder` tree with a breadcrumb; the game shows folders as
-  icons only, so the names are the chunk's) or **All blocks** (catalog walk order, `PillarList` parts included, with a
-  search by name, which also finds ids and names from the files). Each row shows the name (the shop text in the chosen
+- **Browsing (left).** From the top: **All blocks**, which it opens on (catalog walk order, `PillarList` parts included, with
+  a search by name, which also finds ids and names from the files), or **Folders** (the editor's `TopFolder` tree with a
+  breadcrumb; the game shows folders as icons only, so the names are the chunk's); the environment; and a language for the
+  names (default: the game's choice without `sku.bin` on an English console, `us`). Each row shows the name (the shop text in the chosen
   language; else the chunk's `TP_` name, else the model name, with its words apart: the game has no name for those) and,
   below, what the block is used as and its price, beside the editor's own small picture of it (`graphics2d::BlockIcons`; 314 of
   the 402 have one, all but Rally's pillar parts). Lists are drawn virtualized (`show_rows`); rows are built when the

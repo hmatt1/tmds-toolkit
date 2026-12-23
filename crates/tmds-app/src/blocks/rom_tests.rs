@@ -381,6 +381,7 @@ fn ui_runs_over_every_piece_without_gpu() {
         "{text}"
     );
     view.placement = None;
+    assert!(view.browse == super::Browse::All, "opens on all blocks");
     let mut pictures = 0;
     for (k, env) in Environment::ALL.into_iter().enumerate() {
         view.env = env;
