@@ -1,0 +1,84 @@
+//! Films of a race as .mp4 (R7 of `docs/studio/requirements.md`). The design is in `docs/studio/video.md`.
+//!
+//! - [`Settings`]: size, rate, quality, start and end. They say how long and about how big the film gets.
+//! - [`Clock`]: which moment of the race each picture and each sample of sound shows, exactly.
+//! - [`Film`]: asks a [`PictureSource`] and a [`SoundSource`] for them and gives them to an [`Encoder`], a little at a time.
+//! - `media_foundation::MediaFoundation` and `web::Web`: the system's and the browser's own encoder. The program brings none of its own.
+//! - [`series::Series`]: where there is no encoder, numbered pictures and a sound file.
+//!
+//! It knows nothing of the game, of windows or of buttons.
+
+pub mod avc;
+pub mod clock;
+pub mod colour;
+pub mod film;
+pub mod gpu;
+#[cfg(windows)]
+pub mod media_foundation;
+pub mod mp4;
+pub mod series;
+pub mod settings;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+
+pub use clock::{Clock, Moment, Ratio, SAMPLE_RATE, UPDATES};
+pub use colour::Pixels;
+pub use film::{BLOCK, Cancel, Encoder, Film, Picture, PictureSource, Progress, SoundSource, Turn};
+pub use settings::{Quality, Settings};
+
+/// What this computer or browser can do with some settings. Ask before starting: the visitor is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// Whether an .mp4 can be made. If not, [`Offer::why`] says why, and there is still [`series::Series`].
+    pub video: bool,
+    /// Whether it will have sound.
+    pub sound: bool,
+    /// For the visitor, if something is missing.
+    pub why: Option<String>,
+}
+
+/// What this system can do. It may take some seconds the first time, so ask on a thread. For a browser there is `web::look`.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn look(settings: &Settings) -> Offer {
+    if let Err(e) = settings.check() {
+        return Offer {
+            video: false,
+            sound: false,
+            why: Some(e.to_string()),
+        };
+    }
+    #[cfg(windows)]
+    return media_foundation::look(settings);
+    #[cfg(not(windows))]
+    Offer {
+        video: false,
+        sound: false,
+        why: Some("On this system the toolkit cannot make .mp4 films yet. It can save numbered pictures and the sound.".into()),
+    }
+}
+
+/// Why there is no film. The texts are for the visitor.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A setting that cannot be.
+    #[error("{why}")]
+    Invalid {
+        /// Which one, as the commands call it.
+        field: &'static str,
+        why: String,
+    },
+    #[error("There is no video encoder here for this: {0}")]
+    NoEncoder(String),
+    /// Whoever draws or makes the sound has failed.
+    #[error("The film could not be drawn: {0}")]
+    Source(String),
+    #[error("The graphics card lost a picture: {0}")]
+    Gpu(String),
+    #[error("The video encoder failed: {0}")]
+    Encoder(String),
+    #[error("The film could not be written: {0}")]
+    File(#[from] std::io::Error),
+    #[error("The film was cancelled.")]
+    Cancelled,
+}

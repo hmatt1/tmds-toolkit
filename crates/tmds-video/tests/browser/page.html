@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>The made-up film</title>
+<script type="module">
+// Makes films in this browser, sends them to run.py, and plays each one here to see whether the colours are those that were drawn.
+import init, { make } from '/page.js';
+
+const channel = new MessageChannel();
+let next = null;
+channel.port1.onmessage = () => { const n = next; next = null; n?.(); };
+// A turn for the browser, without the 4 ms that setTimeout takes at least.
+window.tmdsBreath = () => new Promise((r) => { next = r; channel.port2.postMessage(0); });
+
+const send = (path, body) => fetch(path, { method: 'POST', body });
+const COLOURS = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255], [0, 0, 0], [128, 128, 128], [230, 140, 30], [40, 90, 160]];
+
+/** The largest difference between a colour that was drawn and the same one as this browser plays it, and the number on the picture. */
+async function play(film, picture, rate) {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.src = URL.createObjectURL(film);
+  const event = (name) => new Promise((ok, no) => {
+    video.addEventListener(name, ok, { once: true });
+    video.addEventListener('error', () => no(new Error('it does not play: ' + video.error?.message)), { once: true });
+  });
+  await event('loadeddata');
+  const sought = event('seeked');
+  // The middle of the time in which the picture is seen.
+  video.currentTime = (picture + 0.5) / rate;
+  await sought;
+  const canvas = document.createElement('canvas');
+  const [w, h] = [canvas.width, canvas.height] = [video.videoWidth, video.videoHeight];
+  const c = canvas.getContext('2d', { willReadFrequently: true });
+  c.drawImage(video, 0, 0);
+  const at = (x, y) => c.getImageData(Math.floor(x * w), Math.floor(y * h), 1, 1).data;
+  let off = 0;
+  COLOURS.forEach((want, i) => {
+    const got = at((2 * i + 1) / 16, 3 / 8);
+    want.forEach((v, k) => { off = Math.max(off, Math.abs(v - got[k])); });
+  });
+  let number = 0;
+  for (let b = 0; b < 24; b++) if (at((2 * b + 1) / 48, 1 / 8)[1] > 128) number |= 1 << b;
+  const seconds = video.duration;
+  URL.revokeObjectURL(video.src);
+  return { off, number, seconds, size: [w, h] };
+}
+
+const all = await (await fetch('/films')).json();
+// Firefox has none without a window.
+const gpu = Boolean(await navigator.gpu?.requestAdapter());
+try {
+  await init({ module_or_path: '/page_bg.wasm' });
+  for (const f of all) {
+    const out = { name: f.name };
+    try {
+      const [offer, film, seconds, pictures, megabytes, sound] = await make(f.width, f.height, f.rate, f.rate_den ?? 1, f.from, f.to, gpu && (f.gpu ?? true), f.zipped ?? false, f.cancel);
+      Object.assign(out, { offer, seconds, pictures, megabytes, sound, gpu, bytes: film?.size ?? null });
+      if (film) {
+        if (!f.zipped) {
+          out.picture = Math.floor(pictures / 2);
+          out.played = await play(film, out.picture, f.rate / (f.rate_den ?? 1));
+        }
+        await send('/film?' + f.name, film);
+      }
+    } catch (e) {
+      out.error = String(e?.message ?? e);
+    }
+    await send('/result', JSON.stringify(out));
+  }
+} catch (e) {
+  await send('/result', JSON.stringify({ error: String(e?.message ?? e) }));
+}
+await send('/done', '');
+</script>

@@ -243,6 +243,7 @@ One Rust codebase builds the website (WebAssembly), the desktop app and the comm
 | `tmds-render` | Draws DS models the way the DS does, using `wgpu` (WebGPU in the browser) |
 | `tmds-sim` | The driving: the game's physics, step by step, in whole numbers, without a picture |
 | `tmds-session` | Playing, driving, ghosts and undo as commands, without a window |
+| `tmds-video` | Films as .mp4, with the system's or the browser's own encoder (not in the app yet) |
 | `tmds-app` | The viewer app (desktop and web), built with `egui` |
 | `tmds-cli` | The `tmds` command-line tool |
 | `tmds-oracle` | Test-only: compiles the game's own code from a local decompilation and checks the toolkit against it |
