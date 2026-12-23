@@ -474,7 +474,13 @@ impl TracksView {
             .wheel()
             .and_then(Wheel::refused)
             .is_some();
-        if matches!(status, Some(Status::Over | Status::Full)) || self.driving.stopping {
+        // Whoever looks back into a drive that is over wants to see that.
+        let looks_back = {
+            let s = self.playback.state();
+            s.drive.wheel().is_some_and(|w| w.looks_back().is_some())
+        };
+        let is_over = matches!(status, Some(Status::Over | Status::Full)) && !looks_back;
+        if is_over || self.driving.stopping {
             self.end_card(ui, rect);
         } else if refused {
             self.refused_card(ui, rect);
@@ -526,6 +532,19 @@ impl TracksView {
             let at = center + egui::vec2(0.0, big);
             say(&p, at, Align2::CENTER_CENTER, GOES_ON, mid, Color32::WHITE);
         }
+        if w.looks_back().is_some() {
+            // Between the clock and the speed: the game's display has the top.
+            let at = egui::pos2(rect.center().x, below);
+            let said = "Looking back. Your drive waits at its end.";
+            say(
+                &p,
+                at,
+                Align2::CENTER_BOTTOM,
+                said,
+                mid * 0.8,
+                Color32::WHITE,
+            );
+        }
         if w.late() > TOO_LATE {
             let at = egui::pos2(rect.center().x, below);
             let slow = "This computer is busy: the race runs slower.";
@@ -554,14 +573,14 @@ impl TracksView {
             let lap = format!("Lap {lap} of {laps}");
             say(p, at, Align2::LEFT_BOTTOM, &lap, mid, Color32::WHITE);
         }
-        let step = w.step_now();
+        let step = w.step_shown();
         let middle = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.28);
         // The last checkpoint, against the ghost that is raced.
         let top = egui::pos2(rect.center().x, rect.top() + 12.0);
         let s = self.playback.state();
         let race = s.race.as_ref();
         let last = w.last_split().filter(|(_, at)| step - at < SPLIT_SHOWN);
-        if let Some((split, _)) = last.filter(|_| w.finish_raw().is_none()) {
+        if let Some((split, _)) = last.filter(|_| w.finish_shown().is_none()) {
             let said = format!("{}  {}", point_name(split.point), raw_time(split.time_raw));
             say(p, top, Align2::CENTER_TOP, &said, mid, Color32::WHITE);
             let rival = w.against.and_then(|k| Some((k, race?.driver(k)?)));
@@ -573,7 +592,7 @@ impl TracksView {
                 say(p, at, Align2::CENTER_TOP, &said, mid, gap_color(&gap));
             }
         }
-        if let Some(time) = w.finish_raw()
+        if let Some(time) = w.finish_shown()
             && w.status() != Status::Over
         {
             let goals = race.map(|r| r.goals()).unwrap_or_default();
@@ -628,7 +647,7 @@ impl TracksView {
             None if w.step_now() <= 0 => ("Not started yet".to_owned(), Vec::new()),
             None => (
                 "Stopped before the finish".to_owned(),
-                vec![format!("At {}", w.clock())],
+                vec![format!("At {}", w.clock_at_the_end())],
             ),
         };
         // With the countdown, if that is wanted.

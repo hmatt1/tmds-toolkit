@@ -1,12 +1,14 @@
 //! What happened in a step, in sentences. Each is made from the numbers of the step, and none says more than the game reckons: one grip for the
 //! whole car, accelerations and no forces of a weight, nothing about a single tyre.
 
+use std::cmp::Ordering;
+
 use serde::Serialize;
 use tmds_core::hzc::SurfaceType;
-use tmds_sim::PutBack;
 use tmds_sim::math::{STEP_TIME, length, to_f64};
 use tmds_sim::record::{Cause, Equation, Part, Phase, StepRecord, Unit, Value, quantity};
 use tmds_sim::trace::{SpinCause, VelocityCause};
+use tmds_sim::{Buttons, PutBack};
 
 use super::{Estimate, Known, Seen};
 
@@ -109,10 +111,18 @@ impl Force {
             Self::Gravity => "Gravity",
             Self::Springs => "Springs",
             Self::Hit => "Crash",
-            Self::Slide => "After a slide",
+            Self::Slide => "Given back by the slide",
             Self::Air => "Slowing in the air",
             Self::Loop => "Loop",
             Self::Edge => "Floor or edge",
+        }
+    }
+
+    /// The same where there is room for a word more.
+    pub fn legend(self) -> &'static str {
+        match self {
+            Self::Slowing => "Slowing (brakes, turned wheels)",
+            _ => self.label(),
         }
     }
 
@@ -223,6 +233,12 @@ fn of_an_estimate(e: &Estimate) -> Vec<String> {
         why.to_owned(),
         "Known are its place, its speed and its steering. The engine, the grip and all forces are unknown.".into(),
     ];
+    if e.has_ended {
+        all.push(
+            "The recording has ended. The picture shows its last place, and nothing is known of what came after."
+                .into(),
+        );
+    }
     if !e.felt.is_empty() {
         let on = (0..4).filter(|i| e.touches(*i) == Some(true)).count();
         all.push(match on {
@@ -312,16 +328,11 @@ fn of_a_record(r: &StepRecord) -> Vec<String> {
         all.push("The last wheel leaves the ground: from the next step on there is no grip, no pull and no brake.".into());
     }
     if r.surface.on_loop || r.surface.on_half_loop {
-        all.push("The car is in a loop: the game turns gravity towards the track, and pulls the car to it.".into());
+        all.push("The car is in a loop: the game turns gravity towards the track, and the car is held to it.".into());
     }
     if slides(r) {
-        all.push("The car slides sideways: it needs more grip than the road gives.".into());
-        if car.lost_grip > 0 || now.lost_grip > 0 {
-            all.push(format!(
-                "Braking while steering has loosened the grip: {:.0} % of it is gone.",
-                to_f64(r.car_after(Phase::Push).lost_grip) * 100.0
-            ));
-        }
+        all.push("The car slides sideways: it needs more grip than there is.".into());
+        all.extend(lost_grip_words(r));
     }
     if r.surface.on_boost {
         all.push(
@@ -346,10 +357,12 @@ fn crash(r: &StepRecord, all: &mut Vec<String>) {
     let which = part_words(Part::Corner(worst.corner));
     let hard = kmh(-worst.approach);
     all.push(if r.corners.len() == 1 {
-        format!("The car hits something with its {which}, at {hard:.0} km/h.")
+        format!(
+            "The car hits something with its {which}, which goes straight into it at {hard:.0} km/h."
+        )
     } else {
         format!(
-            "The car hits something with {} of its corners, hardest with its {which}: at {hard:.0} km/h.",
+            "The car hits something with {} of its corners, hardest with its {which}: it goes straight into it at {hard:.0} km/h.",
             r.corners.len()
         )
     });
@@ -358,13 +371,44 @@ fn crash(r: &StepRecord, all: &mut Vec<String>) {
     let (before, after) = (kmh(before), kmh(after));
     if (before - after).abs() >= 1.0 {
         let what = if after < before {
-            "slows it"
+            "slows the car"
         } else {
-            "makes it faster"
+            "makes the car faster"
         };
-        all.push(format!("That {what} from {before:.0} to {after:.0} km/h."));
+        // The car moves before its corners feel for walls, and the display goes by how far it moved.
+        let shown = tmds_sim::math::kmh(r.shown_speed);
+        let display = if (f64::from(shown) - after).abs() >= 2.0 {
+            format!(" The display shows how far it came in this step: {shown}.")
+        } else {
+            String::new()
+        };
+        all.push(format!(
+            "The hit {what} from {before:.0} to {after:.0} km/h.{display}"
+        ));
     }
 }
+
+/// What braking in a turn costs of the grip now, if it is worth a word.
+fn lost_grip_words(r: &StepRecord) -> Option<String> {
+    let (was, is) = (r.car_before().lost_grip, r.car_after(Phase::Push).lost_grip);
+    let percent = (to_f64(is) * 100.0).round();
+    // A car that hardly moves has all grip there is.
+    if percent < 1.0 || r.car_before().speed < SLOW {
+        return None;
+    }
+    Some(match is.cmp(&was) {
+        Ordering::Greater => {
+            format!("Braking in the turn costs {percent} % of the grip, and more with every step.")
+        }
+        Ordering::Equal => format!("Braking in the turn costs {percent} % of the grip."),
+        Ordering::Less => format!(
+            "Braking in the turn before still costs {percent} % of the grip; it is coming back."
+        ),
+    })
+}
+
+/// Below 2 m/s the game lets nothing slide.
+const SLOW: i32 = 0x2000;
 
 /// Nothing special: what the pedals and the front wheels do.
 fn drives(r: &StepRecord) -> Vec<String> {
@@ -383,39 +427,91 @@ fn drives(r: &StepRecord) -> Vec<String> {
         });
         return all;
     }
-    let engine = r.engine;
-    if engine.brake > 0 && r.forward_speed.abs() > 0x1000 {
-        all.push("The brakes slow the car.".into());
-    } else if engine.gas > 0 {
-        let gear = match engine.gear {
-            -1 => "reverse".into(),
-            n => format!("gear {n}"),
-        };
-        all.push(format!("The engine pulls in {gear}."));
-    } else if car.shift_pause > 0 && car.accelerator > 0 {
-        all.push(
-            "The gearbox has just changed up, so the engine does not pull for a moment.".into(),
-        );
-    } else if r.still {
-        all.push("The car stands.".into());
-    } else {
-        all.push("The car rolls without gas, and the engine slows it a little.".into());
-    }
-    let turn = r.turning.map_or(0, |t| t.turn);
-    if turn.abs() > 4 {
-        // Backwards the front wheels turn the car the other way.
-        let side = if turn > 0 { "left" } else { "right" };
-        let enough = if slides(r) {
-            ""
-        } else {
-            ", and the grip is enough for it"
-        };
-        all.push(format!("The front wheels turn it to the {side}{enough}."));
-    }
+    all.push(engine_words(r));
+    all.extend(wheels_turn_words(r));
     if !r.still {
         all.push(gain_words(gain(r)));
     }
     all
+}
+
+/// What engine and brakes do to a car with a wheel on the ground.
+fn engine_words(r: &StepRecord) -> String {
+    let (car, e) = (r.car_before(), r.engine);
+    let factor = r.car_after(Phase::Engine).pull_factor;
+    let push = i64::from(factor) * i64::from(e.pull);
+    let gear = match e.gear {
+        -1 => "reverse gear".into(),
+        n => format!("gear {n}"),
+    };
+    if r.still {
+        "The car stands.".into()
+    } else if e.brake > 0 && r.forward_speed.abs() > 0x1000 {
+        "The brakes slow the car.".into()
+    } else if e.brake > 0 && e.gas == 0 {
+        "The brakes hold the car.".into()
+    } else if push < 0 {
+        format!("The engine turns too fast for {gear}, and slows the car.")
+    } else if push > 0 {
+        format!("The engine pulls in {gear}.")
+    } else if r.surface.on_trap && e.gas > 0 && factor == 0 {
+        "The speed trap has taken all of the engine's pull.".into()
+    } else if e.gas > 0 {
+        "The engine does not pull now.".into()
+    } else if e.drive > 0 && car.shift_pause > 0 {
+        "The gearbox has just changed up, so the engine does not pull for a moment.".into()
+    } else if r.surface.on_trap && car.accelerator > 0 {
+        "The speed trap keeps the gas as it was when the car came onto it, and there was none."
+            .into()
+    } else if car.accelerator > 0 && car.brake > 0 {
+        "Both pedals are held: the engine does not pull, and slows the car a little.".into()
+    } else {
+        "The car rolls without gas, and the engine slows it a little.".into()
+    }
+}
+
+fn side(steering: i32) -> &'static str {
+    if steering > 0 { "left" } else { "right" }
+}
+
+/// Which way the front wheels point, turn the car, and are on their way.
+fn wheels_turn_words(r: &StepRecord) -> Option<String> {
+    let turn = r.turning.map_or(0, |t| t.turn);
+    if turn.abs() <= 4 {
+        return None;
+    }
+    let (is, wanted) = (
+        r.car_after(Phase::Engine).steering,
+        r.car_before().wanted_steering,
+    );
+    let points = side(is);
+    let turns = side(turn);
+    let goes = match wanted.signum() {
+        s if s == is.signum() => None,
+        0 => Some("their way back to straight ahead"),
+        1 => Some("their way to the left"),
+        _ => Some("their way to the right"),
+    };
+    // Backwards the front wheels turn the car the other way.
+    let backwards = points != turns;
+    Some(match goes {
+        Some(goes) if backwards => format!(
+            "The front wheels still point {points}, which backwards turns the car to the {turns}; they are on {goes}."
+        ),
+        Some(goes) => format!(
+            "The front wheels still point {points} and turn it that way; they are on {goes}."
+        ),
+        None if backwards => format!(
+            "The front wheels point {points}, which backwards turns the car to the {turns}."
+        ),
+        None if slides(r) => format!("The front wheels turn it to the {turns}."),
+        None => format!("The front wheels turn it to the {turns}, and the grip is enough for it."),
+    })
+}
+
+/// An acceleration, as people feel it: so much faster or slower in a second.
+fn in_a_second(acceleration: f64) -> String {
+    format!("{:.0} km/h", (acceleration * 3.6).abs())
 }
 
 // ---- the parts of a step ----
@@ -447,37 +543,36 @@ fn pull_of(r: &StepRecord, phase: Phase, force: Force) -> f64 {
 pub fn phase_line(r: &StepRecord, phase: Phase) -> String {
     let car = r.car_before();
     match phase {
-        Phase::Input => {
-            let mut does: Vec<&str> = Vec::new();
-            if car.accelerator > 0 {
-                does.push("accelerator");
-            }
-            if car.brake > 0 {
-                does.push("brake");
-            }
-            if car.wanted_steering > 0 {
-                does.push("steering left");
-            } else if car.wanted_steering < 0 {
-                does.push("steering right");
-            }
-            let what = if does.is_empty() {
-                "Nothing".to_owned()
-            } else {
-                capital(&does.join(", "))
-            };
-            format!(
-                "{what}. That was held in the step before; the game reads the buttons at the end of a step."
-            )
-        }
+        Phase::Input => input_line(r),
         Phase::Surface => {
             let on = car.wheels.iter().filter(|w| w.touches).count();
             if on == 0 {
                 return "No wheel touches the ground.".into();
             }
             let touch = if on == 1 { "touches" } else { "touch" };
-            let on = wheels(on);
-            let surface = surface_name(r.surface.counted);
-            format!("{on} {touch} the ground. The surface that counts: {surface}.")
+            let counted = r.surface.counted;
+            let name = surface_name(counted);
+            // Things that lie on the road, and what a road is made of.
+            let is_thing = matches!(
+                name,
+                "rumble strip" | "speed boost" | "speed trap" | "loop" | "half loop"
+            );
+            let surface = if is_thing {
+                format!("a {name}")
+            } else {
+                name.into()
+            };
+            let text = format!(
+                "{} {touch} the ground. Grip, drag and steering are those of {surface}",
+                wheels(on)
+            );
+            let is_felt = car.wheels.iter().any(|w| w.touches && w.surface == counted);
+            // The game has 0, tarmac, for a wheel whose ray meets nothing.
+            text + if is_felt || counted != 0 {
+                "."
+            } else {
+                ", which the game takes for wheels with nothing below them."
+            }
         }
         Phase::Engine => {
             let e = r.engine;
@@ -486,14 +581,19 @@ pub fn phase_line(r: &StepRecord, phase: Phase) -> String {
                 n => format!("Gear {n}"),
             };
             let shift = match e.gear_after.cmp(&e.gear) {
-                std::cmp::Ordering::Greater => ", and it changes up",
-                std::cmp::Ordering::Less => ", and it changes down",
-                std::cmp::Ordering::Equal => "",
+                Ordering::Greater => ", and it changes up",
+                Ordering::Less => ", and it changes down",
+                Ordering::Equal => "",
+            };
+            let much = in_a_second(to_f64(e.pull));
+            let pull = match e.pull.cmp(&0) {
+                Ordering::Greater => format!("strong enough for {much} more in a second"),
+                Ordering::Equal => "no pull now".into(),
+                Ordering::Less => format!("too fast, so it brakes, by {much} in a second"),
             };
             format!(
-                "{gear}, {:.0} revolutions a minute: a pull of {:.1} m/s²{shift}.",
-                to_f64(e.rpm),
-                to_f64(e.pull)
+                "{gear}, {:.0} revolutions a minute: {pull}{shift}.",
+                to_f64(e.rpm)
             )
         }
         Phase::Push => {
@@ -504,25 +604,38 @@ pub fn phase_line(r: &StepRecord, phase: Phase) -> String {
             if pull < 0.05 {
                 "The engine does not push now.".into()
             } else if r.engine.pull < 0 {
-                format!("The engine holds the car back with {pull:.1} m/s².")
+                format!(
+                    "The engine holds the car back. Alone that would be {} less in a second.",
+                    in_a_second(pull)
+                )
             } else {
-                format!("It pushes the car along the road with {pull:.1} m/s².")
+                format!(
+                    "It pushes the car along the road. Alone that would be {} more in a second.",
+                    in_a_second(pull)
+                )
             }
         }
         Phase::Grip => match r.friction {
             Some(f) => {
-                let (need, have) = (
-                    acceleration(f.side_speed.wrapping_abs()),
-                    acceleration(f.side_limit),
-                );
-                if car.speed < 0x2000 {
+                let need = f64::from(f.side_speed.wrapping_abs());
+                let part = need / f64::from(f.side_limit.max(1));
+                if car.speed < SLOW {
                     "So slow a car does not slide.".into()
                 } else if slides(r) {
+                    let times = if part >= 9.95 {
+                        format!("{part:.0}")
+                    } else {
+                        // More than 1.0 times, or it would not slide.
+                        format!("{:.1}", part.max(1.1))
+                    };
                     format!(
-                        "{need:.0} m/s² of grip would be needed to stop all sideways movement at once, but there are only {have:.0}."
+                        "To stop all sideways movement at once would take {times} times the grip there is."
                     )
                 } else {
-                    format!("{need:.0} m/s² of grip are needed, and there are {have:.0}: enough.")
+                    format!(
+                        "{:.0} % of the grip there is stops all sideways movement: enough.",
+                        (part * 100.0).ceil().min(100.0)
+                    )
                 }
             }
             None => "Only gravity: without a wheel on the ground there is neither grip nor brakes."
@@ -568,35 +681,112 @@ pub fn phase_line(r: &StepRecord, phase: Phase) -> String {
                 1 => "1 wheel touches the road".into(),
                 n => format!("{n} wheels touch the road"),
             };
-            match r.corners.len() {
-                0 => {}
-                1 => text.push_str(", and 1 corner hits something"),
-                n => text.push_str(&format!(", and {n} corners hit something")),
-            }
-            text + ". That counts in the next step."
+            let crash = match r.corners.len() {
+                0 => "",
+                1 => {
+                    text.push_str(", and 1 corner hits something");
+                    "The crash acts at once. "
+                }
+                n => {
+                    text.push_str(&format!(", and {n} corners hit something"));
+                    "The crash acts at once. "
+                }
+            };
+            let springs = if on == 0 || now.resting_on_roof {
+                ""
+            } else {
+                "The springs push where the wheels are now. "
+            };
+            format!("{text}. {crash}{springs}Engine, grip and surface go by it in the next step.")
         }
         Phase::Springs => {
             let push = pull_of(r, phase, Force::Springs);
             if push < 0.05 {
                 "The springs do not carry the car.".into()
             } else {
-                let weight = acceleration(
-                    r.velocity_changes
-                        .iter()
-                        .find(|c| c.1 == VelocityCause::Gravity)
-                        .map_or(0, |c| length(c.2)),
-                );
+                let gravity = r
+                    .velocity_changes
+                    .iter()
+                    .find(|c| c.1 == VelocityCause::Gravity);
+                let gravity = acceleration(gravity.map_or(1, |c| length(c.2)));
+                let times = push / gravity;
+                if (0.95..1.05).contains(&times) {
+                    "Together the springs push about as hard as gravity pulls.".into()
+                } else {
+                    format!("Together the springs push {times:.1} times as hard as gravity pulls.")
+                }
+            }
+        }
+        Phase::Result => {
+            let shown = tmds_sim::math::kmh(r.shown_speed);
+            if r.corners.is_empty() {
+                format!("{shown} km/h on the display. {}", gain_words(gain(r)))
+            } else {
+                // The car moves before its corners feel for walls.
                 format!(
-                    "Together the springs push with {push:.0} m/s²; gravity pulls with {weight:.0}."
+                    "{shown} km/h on the display: that is how far the car came in this step, before the hit. Now it goes at {:.0} km/h.",
+                    kmh(length(r.after.car.velocity))
                 )
             }
         }
-        Phase::Result => format!(
-            "{} km/h on the display. {}",
-            tmds_sim::math::kmh(r.shown_speed),
-            gain_words(gain(r))
-        ),
     }
+}
+
+/// Which pedals and which steering act in this step, and which of those that are held in it.
+fn input_line(r: &StepRecord) -> String {
+    let car = r.car_before();
+    let words = |all: [(bool, &'static str); 4]| {
+        let all = all.into_iter().filter(|(is, _)| *is).map(|(_, what)| what);
+        let all: Vec<&str> = all.collect();
+        if all.is_empty() {
+            "nothing".to_owned()
+        } else {
+            all.join(", ")
+        }
+    };
+    let (left, right) = (car.wanted_steering > 0, car.wanted_steering < 0);
+    let steering = words([
+        (false, ""),
+        (false, ""),
+        (left, "steering left"),
+        (right, "steering right"),
+    ]);
+    const NEXT: &str =
+        "The game reads the pedals and the steering at the end of a step, for the next one.";
+    if r.events.put_back.is_some() {
+        return format!("The car has just been put back, so nothing acts yet. {NEXT}");
+    }
+    let race = &r.start.race;
+    if !race.started {
+        return format!(
+            "The countdown is running: the pedals do nothing yet. The front wheels turn: {steering}."
+        );
+    }
+    if race.finish_time != 0 {
+        return format!(
+            "The race is over: the pedals do nothing any more. The front wheels turn: {steering}."
+        );
+    }
+    if r.car_after(Phase::Move).steps_in_air > 8 {
+        let b = |of: Buttons| r.buttons.has(of);
+        let held = words([
+            (b(Buttons::ACCELERATE), "accelerator"),
+            (b(Buttons::BRAKE | Buttons::DOWN), "brake"),
+            (b(Buttons::LEFT), "left"),
+            (b(Buttons::RIGHT), "right"),
+        ]);
+        return format!(
+            "{}. In a long jump what is held in this very step acts at once.",
+            capital(&held)
+        );
+    }
+    let acts = words([
+        (car.accelerator > 0, "accelerator"),
+        (car.brake > 0, "brake"),
+        (left, "steering left"),
+        (right, "steering right"),
+    ]);
+    format!("{}: that acts in this step. {NEXT}", capital(&acts))
 }
 
 fn capital(s: &str) -> String {
@@ -618,6 +808,9 @@ pub struct Text {
     pub numbers: String,
     /// What comes out, with its unit.
     pub result: String,
+    /// Why it is this case of the rule, with the numbers that decide it: "because speed (1.2 m/s) is below 2". Empty where a rule has only one, or
+    /// the formula says it.
+    pub why: String,
 }
 
 /// A number short enough to read, and long enough to be told from 0.
@@ -672,7 +865,7 @@ fn velocity_words(c: VelocityCause) -> &'static str {
         VelocityCause::Braking => "slowing",
         VelocityCause::Drag => "the drag",
         VelocityCause::Gravity => "gravity",
-        VelocityCause::SlideEnergy => "after a slide",
+        VelocityCause::SlideEnergy => "given back by the slide",
         VelocityCause::RoofFloor => "the roof on the ground",
         VelocityCause::LiftedOut => "lifted out of the ground",
         VelocityCause::WorldEdge => "the edge of the world",
@@ -733,7 +926,14 @@ pub fn text_of(e: &Equation) -> Text {
         formula.push(']');
         let adds_up = matches!(all.first(), Some(Value::Vector(_)));
         let words: Vec<String> = all.iter().map(|v| value_words(*v, unit)).collect();
-        numbers.push_str(&words.join(if adds_up { " + " } else { ", " }));
+        // The sum comes before whatever is done with it.
+        let after_a_minus = numbers.trim_end().ends_with('−');
+        numbers.push_str(&match (all.len(), adds_up) {
+            (1, _) if after_a_minus && words[0].starts_with('−') => format!("({})", words[0]),
+            (0 | 1, _) => words.concat(),
+            (_, true) => format!("({})", words.join(" + ")),
+            (_, false) => words.join(", "),
+        });
     }
     formula.push_str(rest);
     numbers.push_str(rest);
@@ -742,5 +942,32 @@ pub fn text_of(e: &Equation) -> Text {
         formula,
         numbers,
         result: with_unit(name, e.result),
+        why: why_words(e),
     }
+}
+
+fn why_words(e: &Equation) -> String {
+    let mut out = String::new();
+    let mut rest = e.why();
+    while let Some((before, after)) = rest.split_once('{') {
+        let (name, after) = after.split_once('}').unwrap_or((after, ""));
+        rest = after;
+        // Signs in words: this is a sentence.
+        if let Some(before) = before.strip_suffix('−') {
+            out.push_str(before);
+            out.push_str("minus ");
+        } else if let (Some(before), Some(after)) =
+            (before.strip_suffix('|'), after.strip_prefix('|'))
+        {
+            out.push_str(before);
+            out.push_str("the size of ");
+            rest = after;
+        } else {
+            out.push_str(before);
+        }
+        let value = e.inputs.iter().find(|i| i.name == name);
+        let value = value.map_or_else(String::new, |i| with_unit(name, i.value));
+        out.push_str(&format!("{} ({value})", quantity(name).1));
+    }
+    out + rest
 }

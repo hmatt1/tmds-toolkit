@@ -168,16 +168,16 @@ fn stages_go_through_steps_and_come_back() {
     assert_eq!(s.state().lab_phase(), None);
 }
 
-/// A paused drive can be stepped on by stages, and back.
+/// The steps of one's own drive have stages, too; what is beyond its end nobody has driven (`look_tests.rs`).
 #[test]
 fn whoever_drives_has_stages_too() {
     let mut s = driving(300);
-    let here = |s: &Session| s.state().drive.wheel().expect("drives").step_now();
-    let was = here(&s);
+    let shown = |s: &Session| s.state().drive.wheel().expect("drives").step_shown();
+    let was = shown(&s);
     let r = call(&mut s, "physics.step_stages", json!({ "stages": 3 }));
-    assert_eq!((r["driven"].clone(), here(&s)), (json!(1), was + 1));
-    let r = call(&mut s, "physics.step_stages", json!({ "stages": -4 }));
-    assert_eq!((r["stage"].clone(), here(&s)), (json!("springs"), was));
+    assert_eq!((r["stage"].clone(), shown(&s)), (json!("result"), was));
+    let r = call(&mut s, "physics.step_stages", json!({ "stages": -11 }));
+    assert_eq!((r["stage"].clone(), shown(&s)), (json!("springs"), was - 1));
     // Nobody else moves it.
     let e = s.call(
         Caller::Person,

@@ -5,13 +5,20 @@
 
 mod commands;
 #[cfg(test)]
+mod look_tests;
+#[cfg(test)]
+#[path = "../../../tmds-sim/tests/shown/mod.rs"]
+mod shown;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod word_tests;
 mod words;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Deserializer};
-use tmds_core::ghosts::REFRESH_RATE;
+use tmds_core::ghosts::{GhostRecord, REFRESH_RATE};
 use tmds_sim::math::{Vec3, add, dot, length, neg, scale, sub};
 use tmds_sim::record::{Felt, Phase, StepRecord};
 use tmds_sim::{Buttons, Drive, Frame, NearPieces, Ray, RayKind, World, cast_rays};
@@ -96,9 +103,11 @@ impl<'de> Deserialize<'de> for StageName {
 pub struct Estimate {
     /// As recorded.
     pub frame: Frame,
-    /// How far the car came since the record before, per second; a wall's push is in it. 0 at the start and after a jump.
-    pub velocity: Vec3,
-    pub kmh: i32,
+    /// How far the car came since the record before, per second; a wall's push is in it. `None` where no record says it: after a jump, and after the
+    /// last one.
+    pub velocity: Option<Vec3>,
+    /// The recording ended before this step: the place is its last one.
+    pub has_ended: bool,
     pub steering: i32,
     /// The rays of wheels and corners as the game would send them from there. Only roughly what the car felt: a recording is rounded, and which
     /// pieces the game had ready to be hit depends on the whole drive. Empty while nobody has read the track's shapes.
@@ -116,12 +125,17 @@ impl Estimate {
         Some(felt.hit.is_some_and(|h| h.distance < RAY_ABOVE))
     }
 
-    pub fn side_speed(&self) -> i32 {
-        dot(self.velocity, self.frame.left)
+    pub fn side_speed(&self) -> Option<i32> {
+        self.velocity.map(|v| dot(v, self.frame.left))
     }
 
-    pub fn forward_speed(&self) -> i32 {
-        dot(self.velocity, self.frame.forward)
+    pub fn forward_speed(&self) -> Option<i32> {
+        self.velocity.map(|v| dot(v, self.frame.forward))
+    }
+
+    /// As the display shows it.
+    pub fn kmh(&self) -> Option<i32> {
+        self.velocity.map(|v| tmds_sim::math::kmh(length(v)))
     }
 }
 
@@ -199,6 +213,73 @@ impl KeptDrive {
     }
 }
 
+/// The pieces that can be hit along one recording, kept while its steps are looked at: worked out once from its first record on, and then any record
+/// is less than [`KEPT_EVERY`] away.
+#[derive(Default)]
+pub(crate) struct KeptNear(Mutex<Option<NearOf>>);
+
+struct NearOf {
+    /// Whose, and on which of the track's variants.
+    driver: Arc<Driver>,
+    balloon: u8,
+    /// After every so many records, from the first one on.
+    after: Vec<NearPieces>,
+}
+
+const KEPT_EVERY: usize = 60;
+
+impl KeptNear {
+    /// After a record, if the game had read ahead all the way as it does.
+    fn at(&self, world: &World, d: &Arc<Driver>, balloon: u8, record: usize) -> NearPieces {
+        // Whoever failed while holding it has left whole ones.
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let is_it = |k: &NearOf| Arc::ptr_eq(&k.driver, d) && k.balloon == balloon;
+        if !kept.as_ref().is_some_and(is_it) {
+            *kept = None;
+        }
+        let kept = kept.get_or_insert_with(|| NearOf {
+            driver: Arc::clone(d),
+            balloon,
+            after: vec![next_near(world, d, None, 0)],
+        });
+        let wanted = record / KEPT_EVERY;
+        while kept.after.len() <= wanted {
+            let from = (kept.after.len() - 1) * KEPT_EVERY;
+            let mut near = kept.after[kept.after.len() - 1];
+            for r in from + 1..=from + KEPT_EVERY {
+                near = next_near(world, d, Some(near), r);
+            }
+            kept.after.push(near);
+        }
+        let from = wanted * KEPT_EVERY;
+        (from + 1..=record).fold(kept.after[wanted], |near, r| {
+            next_near(world, d, Some(near), r)
+        })
+    }
+
+    #[cfg(test)]
+    fn kept(&self) -> usize {
+        let kept = self.0.lock().unwrap();
+        kept.as_ref().map_or(0, |k| k.after.len())
+    }
+}
+
+/// The pieces that can be hit after a record, from those after the record before.
+fn next_near(world: &World, d: &Driver, before: Option<NearPieces>, record: usize) -> NearPieces {
+    let fresh = || world.start(Buttons::NONE).near;
+    let mut near = before.unwrap_or_else(fresh);
+    let at = |r: usize| d.ghost.records().get(r).map(GhostRecord::position);
+    if let Some(here) = at(record) {
+        let was = record.checked_sub(1).and_then(at).unwrap_or(here);
+        let velocity = scale(sub(here, was), REFRESH_RATE);
+        if near.update(&world.track, here, velocity).is_err() {
+            // More pieces than the game has room for: it cannot have been like this. Begin again.
+            near = fresh();
+        }
+    }
+    near
+}
+
 /// How the wheels' rays go: [`tmds_sim::record`] has the same in its rules.
 const RAY_ABOVE: i32 = 0x1800;
 const RAY_LENGTH: i32 = 0x1800 + 0x1332;
@@ -248,38 +329,33 @@ fn feel(world: &World, near: &NearPieces, at: &Frame) -> Vec<Felt> {
     felt.map(|(ray, hit)| Felt { ray, hit }).collect()
 }
 
-/// The pieces that can be hit where a recording is at a record, if the game had read it ahead all the way as it does.
-fn near_at(world: &World, d: &Driver, record: usize) -> NearPieces {
-    let mut near = world.start(Buttons::NONE).near;
-    let mut last = None;
-    for at in d.ghost.positions().take(record + 1) {
-        let velocity = scale(sub(at, last.unwrap_or(at)), REFRESH_RATE);
-        if near.update(&world.track, at, velocity).is_err() {
-            // More pieces than the game has room for: it cannot have been like this. Begin again.
-            near = world.start(Buttons::NONE).near;
-        }
-        last = Some(at);
-    }
-    near
-}
-
-fn estimate(world: Option<&World>, d: &Driver, step: i64, why: &'static str) -> Option<Estimate> {
+fn estimate(
+    world: Option<&World>,
+    d: &Driver,
+    step: i64,
+    why: &'static str,
+    near_at: impl FnOnce(&World, usize) -> NearPieces,
+) -> Option<Estimate> {
     let record = usize::try_from(step.max(0)).ok()?;
     let record = record.min(d.ghost.records().len().checked_sub(1)?);
     let pose = d.ghost.pose(record)?;
     let frame = Frame::from(pose.matrix);
-    let is_moving = step == record as i64 && record > 0 && !d.ghost.is_jump(record);
-    let before = record.checked_sub(1).filter(|_| is_moving);
-    let before = before.and_then(|r| d.ghost.pose(r));
-    let velocity = before.map_or([0; 3], |b| {
-        scale(sub(frame.position, b.matrix.m[3]), REFRESH_RATE)
-    });
-    let near = world.map(|w| near_at(w, d, record));
+    let has_ended = step > record as i64;
+    let velocity = if has_ended || d.ghost.is_jump(record) {
+        None
+    } else if step <= 0 {
+        // Before the start it stands.
+        Some([0; 3])
+    } else {
+        let before = record.checked_sub(1).and_then(|r| d.ghost.pose(r));
+        before.map(|b| scale(sub(frame.position, b.matrix.m[3]), REFRESH_RATE))
+    };
+    let near = world.map(|w| near_at(w, record));
     let felt = world.zip(near.as_ref());
     Some(Estimate {
         frame,
         velocity,
-        kmh: tmds_sim::math::kmh(length(velocity)),
+        has_ended,
         steering: pose.steering,
         felt: felt.map_or_else(Vec::new, |(w, n)| feel(w, n, &frame)),
         near,
@@ -323,7 +399,7 @@ impl State {
             Who::Driver => {
                 let nobody = || Error::new(Kind::NotNow, "nobody drives");
                 let w = self.drive.wheel().ok_or_else(nobody)?;
-                let step = step.unwrap_or(w.step_now());
+                let step = step.unwrap_or(w.step_shown());
                 let update = w.drive().attempt().first + update_of(step)?;
                 let record = record_of(w.drive(), update)?;
                 Ok(Seen {
@@ -381,7 +457,8 @@ impl State {
         };
         let why = self.why_estimated(key);
         let world = race.world();
-        let known = estimate(world, driver, step, why);
+        let near = |w: &World, record| self.kept_near.at(w, driver, race.balloon, record);
+        let known = estimate(world, driver, step, why, near);
         let known = known.ok_or_else(|| Error::new(Kind::NotFound, "nothing is recorded"))?;
         Ok(Seen {
             who,

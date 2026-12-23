@@ -1,8 +1,11 @@
 //! The record of a step (`tmds_sim::record`) in the drives of the real game: with the buttons of all recorded traces, each equation gives the
-//! simulation's number again from its inputs alone. That the simulation's numbers are the game's is `sim_vs_emulator.rs` of tmds-oracle.
+//! simulation's number again from its inputs alone, and so does the formula that people read, worked out from its text. That the simulation's numbers are the game's is `sim_vs_emulator.rs` of tmds-oracle.
 //!
 //! Needs `TMDS_ROM`, and `TMDS_EMULATOR_TRACES`, the folder with the traces. Neither may be in the repository.
 //! `cargo test --release -p tmds-session --test record_vs_game -- --ignored --nocapture`. Every step in a release build; else every 11th.
+
+#[path = "../../tmds-sim/tests/shown/mod.rs"]
+mod shown;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,6 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value as Json;
+use shown::Proof;
 use tmds_core::cars::CarLibrary;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
@@ -76,7 +80,12 @@ impl Game<'_> {
 }
 
 /// How many equations of each rule, or what is wrong.
-fn check(world: &World, before: &State, buttons: Buttons) -> Result<Vec<Rule>, String> {
+fn check(
+    world: &World,
+    before: &State,
+    buttons: Buttons,
+    proof: &mut Proof,
+) -> Result<Vec<Rule>, String> {
     let mut after = *before;
     let Ok(events) = step(world, &mut after, buttons, &mut ()) else {
         return Ok(Vec::new());
@@ -91,6 +100,8 @@ fn check(world: &World, before: &State, buttons: Buttons) -> Result<Vec<Rule>, S
         if again != e.result {
             return Err(format!("{again:?} from {e:?}"));
         }
+        proof.check(e);
+        proof.change_inputs(e);
         for input in &e.inputs {
             if let Source::Equation(from) = input.from
                 && (from >= i || all[from].result != input.value)
@@ -127,12 +138,14 @@ fn every_equation_gives_the_games_number_again() {
 
     let next = AtomicUsize::new(0);
     let total = Mutex::new((0usize, 0usize, BTreeMap::<Rule, usize>::new(), Vec::new()));
+    let proof = Mutex::new(Proof::default());
     std::thread::scope(|s| {
         for _ in 0..std::thread::available_parallelism()
             .map_or(4, |n| n.get() / 2)
             .max(1)
         {
             s.spawn(|| {
+                let mut shown = Proof::default();
                 while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let (world, keys) = game.drive(path);
                     let mut state = world.start(Buttons::NONE);
@@ -141,7 +154,7 @@ fn every_equation_gives_the_games_number_again() {
                     let mut wrong = Vec::new();
                     for (i, &b) in keys.iter().enumerate() {
                         if i % every == 0 {
-                            match check(&world, &state, b) {
+                            match check(&world, &state, b, &mut shown) {
                                 Ok(seen) => {
                                     steps += 1;
                                     equations += seen.len();
@@ -167,6 +180,7 @@ fn every_equation_gives_the_games_number_again() {
                     }
                     t.3.extend(wrong);
                 }
+                proof.lock().unwrap().join(shown);
             });
         }
     });
@@ -181,6 +195,23 @@ fn every_equation_gives_the_games_number_again() {
         .filter(|r| !rules.contains_key(r))
         .collect();
     println!("never at work here: {never:?}");
+    let proof = proof.into_inner().unwrap();
+    proof.print();
     assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(proof.wrong.is_empty(), "{}", proof.wrong.join("\n"));
+    if every == 1 {
+        let idle = proof.idle();
+        let no_car = |r: Rule| matches!(r, Rule::SteeringSpringSpeed | Rule::SpringSteering);
+        let idle: Vec<_> = idle.into_iter().filter(|at| !no_car(at.0)).collect();
+        // Nobody braked on a speed trap, and one crash there had nothing left to lose; the made-up drives have both. A wheel in the air hangs down as
+        // far as its spring goes, whatever its radius.
+        let rare = [
+            (Rule::Drive, "forward_speed"),
+            (Rule::SpringPressed, "radius"),
+            (Rule::CrashDriveLoss, "kept_drive"),
+        ];
+        assert_eq!(idle, rare);
+        assert!(proof.blunt(0.03).iter().all(|at| at.0 == Rule::Drag));
+    }
     assert!(steps * every > 360_000);
 }

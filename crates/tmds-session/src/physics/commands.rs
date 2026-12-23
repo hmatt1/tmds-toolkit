@@ -2,14 +2,15 @@
 
 use serde::Serialize;
 use tmds_sim::RayKind;
-use tmds_sim::math::{Vec3, length, to_f64};
+use tmds_sim::math::{Vec3, to_f64};
 use tmds_sim::record::{Equation, Input, Part, Phase, Source, Value, quantity};
 
 use super::{Force, Known, Lab, Seen, Who, words};
 use crate::commands::{
     Done, PhysicsClose, PhysicsExplain, PhysicsGetStep, PhysicsOpen, PhysicsSetOverlays,
-    PhysicsStepStages, PlaybackStep, View, ViewCx, resolve, step_of, within,
+    PhysicsStep, PhysicsStepStages, PlaybackStep, View, ViewCx, resolve, step_of, within,
 };
+use crate::drive::Driving;
 use crate::error::Error;
 use crate::names::{Change, GhostRef, Moment};
 use crate::session::{Session, State};
@@ -34,6 +35,9 @@ impl View for PhysicsClose {
     fn run(self, cx: &mut ViewCx<'_>) -> Result<Done, Error> {
         cx.stage.lab.is_open = false;
         cx.stage.lab.at = None;
+        if let Driving::At(w) = &mut *cx.drive {
+            w.look_no_more();
+        }
         Ok(Done {})
     }
 }
@@ -68,9 +72,44 @@ pub struct AtStage {
     pub step: f64,
     /// The part of the step that was worked out last, as in `physics.explain`.
     pub stage: &'static str,
-    /// While the caller drives: how many steps the drive went on, below 0 for back.
+    /// While the caller drives: where the drive itself waits, whatever is looked at.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub driven: Option<i32>,
+    pub waits_at_step: Option<i64>,
+}
+
+/// The step that is looked at now.
+#[derive(Serialize)]
+pub struct AtLook {
+    pub step: f64,
+    /// While the caller drives: where the drive itself waits, whatever is looked at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_at_step: Option<i64>,
+}
+
+/// Another step of whoever is looked at. A drive is only looked into.
+fn look_on(cx: &mut ViewCx<'_>, steps: i32) -> Result<AtLook, Error> {
+    if let Driving::At(w) = &mut *cx.drive
+        && w.who == cx.by
+    {
+        let step = w.look_at(w.step_shown() + i64::from(steps))?;
+        cx.stage.lab.at = None;
+        return Ok(AtLook {
+            step: step as f64,
+            waits_at_step: Some(w.step_now()),
+        });
+    }
+    let out = PlaybackStep { steps }.run(cx)?;
+    Ok(AtLook {
+        step: out.step,
+        waits_at_step: None,
+    })
+}
+
+impl View for PhysicsStep {
+    type Out = AtLook;
+    fn run(self, cx: &mut ViewCx<'_>) -> Result<AtLook, Error> {
+        look_on(cx, self.steps)
+    }
 }
 
 impl View for PhysicsStepStages {
@@ -78,7 +117,7 @@ impl View for PhysicsStepStages {
     fn run(self, cx: &mut ViewCx<'_>) -> Result<AtStage, Error> {
         within("stages", f64::from(self.stages), STAGES)?;
         let now = |cx: &ViewCx<'_>| match cx.drive.wheel() {
-            Some(w) => w.step_now(),
+            Some(w) => w.step_shown(),
             None => cx.stage.transport.ticks().floor() as i64,
         };
         let was = now(cx);
@@ -86,7 +125,7 @@ impl View for PhysicsStepStages {
         let at = cx.stage.lab.at.filter(|(step, _)| *step == was);
         let at = at.map_or(PER_STEP - 1, |(_, p)| p as i32) + self.stages;
         let (steps, stage) = (at.div_euclid(PER_STEP), at.rem_euclid(PER_STEP));
-        let out = PlaybackStep { steps }.run(cx)?;
+        let out = look_on(cx, steps)?;
         let is = now(cx);
         // At an end of the race the last stage there is stays.
         let phase = match is - was {
@@ -98,7 +137,7 @@ impl View for PhysicsStepStages {
         Ok(AtStage {
             step: out.step,
             stage: phase.name(),
-            driven: out.driven,
+            waits_at_step: out.waits_at_step,
         })
     }
 }
@@ -154,12 +193,15 @@ pub struct CarIs {
     pub forward: [f64; 3],
     pub up: [f64; 3],
     pub left: [f64; 3],
-    pub velocity_m_per_s: [f64; 3],
+    /// This and the three below: `null` where a recording does not say it, which is after a jump and after its last record.
+    pub velocity_m_per_s: Option<[f64; 3]>,
     /// Along the car and across it, to its left above 0, as the step found them.
-    pub forward_speed_m_per_s: f64,
-    pub side_speed_m_per_s: f64,
-    /// As the display shows it.
-    pub kmh: i32,
+    pub forward_speed_m_per_s: Option<f64>,
+    pub side_speed_m_per_s: Option<f64>,
+    /// As the display shows it: how far the car came in this step. In a crash that is the way before the hit.
+    pub kmh: Option<i32>,
+    /// The recording of a ghost without buttons ended before this step. Its place is the last one.
+    pub has_ended: bool,
     /// 1 is full left, -1 full right.
     pub steering: f64,
     pub accelerator: Option<bool>,
@@ -289,10 +331,11 @@ impl PhysicsGetStep {
                     forward: plain(car.body.forward),
                     up: plain(car.body.up),
                     left: plain(car.body.left),
-                    velocity_m_per_s: plain(car.velocity),
-                    forward_speed_m_per_s: to_f64(r.forward_speed),
-                    side_speed_m_per_s: to_f64(r.side_speed),
-                    kmh: tmds_sim::math::kmh(r.shown_speed),
+                    velocity_m_per_s: Some(plain(car.velocity)),
+                    forward_speed_m_per_s: Some(to_f64(r.forward_speed)),
+                    side_speed_m_per_s: Some(to_f64(r.side_speed)),
+                    kmh: Some(tmds_sim::math::kmh(r.shown_speed)),
+                    has_ended: false,
                     steering: to_f64(car.steering),
                     // Those that act in this step, not those that are held in it.
                     accelerator: Some(r.car_before().accelerator > 0),
@@ -340,10 +383,11 @@ impl PhysicsGetStep {
                 forward: plain(e.frame.forward),
                 up: plain(e.frame.up),
                 left: plain(e.frame.left),
-                velocity_m_per_s: plain(e.velocity),
-                forward_speed_m_per_s: to_f64(e.forward_speed()),
-                side_speed_m_per_s: to_f64(e.side_speed()),
-                kmh: tmds_sim::math::kmh(length(e.velocity)),
+                velocity_m_per_s: e.velocity.map(plain),
+                forward_speed_m_per_s: e.forward_speed().map(to_f64),
+                side_speed_m_per_s: e.side_speed().map(to_f64),
+                kmh: e.kmh(),
+                has_ended: e.has_ended,
                 steering: to_f64(e.steering),
                 accelerator: None,
                 brake: None,
@@ -396,6 +440,8 @@ pub struct EquationIs {
     pub formula: String,
     /// The same with this step's numbers, rounded.
     pub with_numbers: String,
+    /// Why this case applied, with the numbers that decide it. Empty if there is nothing to say.
+    pub why: String,
     pub result: ValueIs,
     pub inputs: Vec<InputIs>,
 }
@@ -494,6 +540,7 @@ impl EquationIs {
             about: e.rule.about(),
             formula: text.formula,
             with_numbers: text.numbers,
+            why: text.why,
             result: ValueIs::new(e.rule.result_name(), e.result),
             inputs: e.inputs.iter().map(InputIs::new).collect(),
         }

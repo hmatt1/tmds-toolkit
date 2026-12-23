@@ -20,7 +20,7 @@ use crate::kept::{Drives, LastDrive, Stored};
 use crate::keys::Keys;
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
-use crate::physics::{KeptDrive, Lab};
+use crate::physics::{KeptDrive, KeptNear, Lab};
 use crate::race::{Driver, Ground, Origin, Race, Recording};
 use crate::runs::{Driven, Run};
 use crate::sounds::{Loudness, Motions, Working};
@@ -110,6 +110,8 @@ pub struct State {
     pub(crate) motions: Motions,
     /// The ghost whose steps are looked at in the physics lab.
     pub(crate) kept_drive: KeptDrive,
+    /// The same of one without buttons.
+    pub(crate) kept_near: KeptNear,
     /// Who drives, if somebody does.
     pub drive: Driving,
     /// What the last drive has come to, until the next one or until somebody has seen it.
@@ -297,7 +299,7 @@ impl Session {
             ..
         } = &mut self.state;
         if let Some(w) = drive.wheel() {
-            stage.transport.follow(w.step_now(), w.to_go());
+            stage.transport.follow(w.step_shown(), w.to_go());
             self.state.revision += 1;
             return;
         }
@@ -342,6 +344,8 @@ impl Session {
             stage,
             coming,
             drive,
+            last,
+            today,
             ..
         } = &mut self.state;
         let was = stage.clone();
@@ -354,6 +358,8 @@ impl Session {
             },
             stage,
             drive,
+            last,
+            today: *today,
             by: by.who,
             then: None,
         };
@@ -451,6 +457,7 @@ impl Session {
         });
         self.state.motions.clear();
         self.state.kept_drive = KeptDrive::default();
+        self.state.kept_near = KeptNear::default();
         if let Some(race) = &mut self.state.race {
             race.sync(&self.state.doc);
             race.countdown = self.state.stage.transport.countdown;
@@ -501,7 +508,7 @@ impl Session {
         if let Driving::At(w) = &mut self.state.drive {
             let moved = w.advance(seconds, seen);
             w.smooth = self.state.stage.transport.smooth;
-            let (step, to_go) = (w.step_now(), w.to_go());
+            let (step, to_go) = (w.step_shown(), w.to_go());
             self.state.stage.transport.follow(step, to_go);
             return moved || w.smooth && w.is_running();
         }

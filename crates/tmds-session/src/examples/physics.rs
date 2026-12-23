@@ -39,7 +39,28 @@ pub fn area() -> Area {
                         && r["sentences"][0] == "The engine pulls in gear 1."
                 },
             ),
+            ("physics.step", json!({ "steps": -30 }), |r, _| {
+                r["step"] == 31.0 && r["waits_at_step"].is_null()
+            }),
             ("physics.close", json!({}), |_, s| !s.stage.lab.is_open),
+        ],
+    }
+}
+
+/// At the wheel, and looking back.
+pub fn look_area() -> Area {
+    Area {
+        before: vec![
+            ("drive.start", json!({})),
+            ("drive.hold", json!({ "accelerate": true })),
+            ("playback.step", json!({ "steps": 300 })),
+        ],
+        examples: vec![
+            ("+physics.step", json!({ "steps": -50 }), |_, _| true),
+            // Step 119 was the last one.
+            ("drive.from_here", json!({}), |_, s| {
+                s.drive.wheel().map(|w| (w.step_now(), w.looks_back())) == Some((69, None))
+            }),
         ],
     }
 }

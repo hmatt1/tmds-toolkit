@@ -13,11 +13,11 @@ use tmds_core::ghosts::Ghost;
 use tmds_core::tracks::TrackSource;
 
 use crate::document::{Document, EditCx, Part, Value, Whose};
-use crate::drive::{Driving, Grade, file_of};
+use crate::drive::{Driving, Grade, Wheel, file_of};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::names::GhostKey;
-use crate::race::{Driver, Origin};
+use crate::race::{Driver, Origin, Race};
 use crate::runs::Run;
 use crate::session::{Session, State};
 
@@ -141,10 +141,34 @@ impl State {
 
     /// The person is at the wheel, has finished, and has not kept it.
     fn persons_finish(&self) -> Option<i32> {
-        let w = self.drive.wheel()?;
-        let open = w.who == Caller::Person && !w.is_kept;
-        open.then(|| w.finish_raw()).flatten()
+        persons_finish(self.drive.wheel()?)
     }
+}
+
+fn persons_finish(w: &Wheel) -> Option<i32> {
+    let open = w.who == Caller::Person && !w.is_kept;
+    open.then(|| w.finish_raw()).flatten()
+}
+
+/// The person's finished drive, if it is not kept.
+pub(crate) fn finished(
+    race: &Race,
+    w: &Wheel,
+    today: Option<u32>,
+    declined: bool,
+) -> Option<LastDrive> {
+    let time = persons_finish(w)?;
+    // A finished drive can always be written.
+    let file = file_of(w, today).ok()?;
+    Some(LastDrive {
+        track: race.source,
+        time_raw: Some(time),
+        won: race.grade(time),
+        was: None,
+        skin: w.skin,
+        declined,
+        file: file.into(),
+    })
 }
 
 impl Session {
@@ -163,20 +187,7 @@ impl Session {
 
     pub(crate) fn finished(&self, declined: bool) -> Option<LastDrive> {
         let s = self.state();
-        let time = s.persons_finish()?;
-        let race = s.race.as_ref()?;
-        let w = s.drive.wheel()?;
-        // A finished drive can always be written.
-        let file = file_of(w, s.today).ok()?;
-        Some(LastDrive {
-            track: race.source,
-            time_raw: Some(time),
-            won: race.grade(time),
-            was: None,
-            skin: w.skin,
-            declined,
-            file: file.into(),
-        })
+        finished(s.race.as_ref()?, s.drive.wheel()?, s.today, declined)
     }
 
     /// Makes a ghost of the project out of what is driven, as an edit of its own.

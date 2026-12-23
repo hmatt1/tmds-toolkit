@@ -6,13 +6,15 @@
 use eframe::egui;
 use tmds_session::record::{Equation, Input, Part, Phase, Source};
 use tmds_session::{
-    DriveStart, Known, Overlays, PhysicsClose, PhysicsOpen, PhysicsSetOverlays, PhysicsStepStages,
-    PlaybackStep, SeenStep, phase_line, phase_title, sentences, surface_name, text_of, with_unit,
+    DriveFromHere, DriveStart, Known, Overlays, PhysicsClose, PhysicsOpen, PhysicsSetOverlays,
+    PhysicsStep, PhysicsStepStages, phase_line, phase_title, sentences, surface_name, text_of,
+    with_unit,
 };
 
 use super::super::TracksView;
 use super::{slide_angle, stages_between};
 use crate::widgets::{Choice, Widgets};
+use tmds_session::Wheel;
 
 /// A word beside buttons. It cannot be selected, so that nothing but the buttons reacts there.
 fn plain(ui: &mut egui::Ui, text: &str) -> egui::Response {
@@ -30,7 +32,7 @@ const SWITCHES: [Toggle; 7] = [
     ),
     (
         "Speed",
-        "Where the car goes (white) and where it looks (grey). The angle between them is the slide.",
+        "Where the car goes (white) and where it looks (grey). The angle between them is the slide. The number is the car's speed at that moment; the display shows how far it came in the step.",
         |o| o.speed,
     ),
     (
@@ -40,12 +42,12 @@ const SWITCHES: [Toggle; 7] = [
     ),
     (
         "Grip",
-        "The bar over the car. Each half is the grip there is; the yellow part is needed now, and red is more than there is. The game has one grip for the whole car.",
+        "The bar over the car. Each half is the grip there is; the yellow part is needed now, and red is more than there is, with an arrow if it is more than twice as much. The game has one grip for the whole car.",
         |o| o.grip,
     ),
     (
         "Collision shapes",
-        "What can be hit now, as the game has it: simpler than what you see",
+        "What can be hit now, as the game has it: simpler than what you see. Only the front of each triangle can be hit.",
         |o| o.collision,
     ),
     (
@@ -104,12 +106,13 @@ impl TracksView {
             .show(ui, |ui| {
                 self.lab_head(ui);
                 self.lab_steps(ui);
+                self.lab_looks_back(ui);
                 ui.add_space(4.0);
                 match &self.lab.seen {
                     Some(Ok(_)) => {}
                     // At the start line.
                     Some(Err(_)) if self.is_driving() => {
-                        ui.label("Nothing has happened yet. Drive off, or go on with \"Step >\".");
+                        ui.label("Nothing has happened yet. Drive off: every step you drive can be looked into.");
                     }
                     Some(Err(why)) => {
                         ui.label(format!("There is nothing to explain here: {why}."));
@@ -148,61 +151,90 @@ impl TracksView {
         });
     }
 
-    /// On and back, by whole steps and by their parts.
+    /// How far the drive itself goes, for whoever looks into their own: the step it waits at, and how many steps before it the picture is.
+    fn waits_at(&self) -> Option<(i64, usize)> {
+        let s = self.playback.state();
+        let w = s.drive.wheel()?;
+        Some((w.step_now(), w.looks_back().unwrap_or(0)))
+    }
+
+    /// On and back, by whole steps.
     fn lab_steps(&self, ui: &mut egui::Ui) {
-        let phase = self.playback.state().lab_phase();
         let step = self.seen_step().map(|s| s.step);
-        let is_driving = self.is_driving();
+        let waits = self.waits_at();
+        let is_running = self
+            .playback
+            .state()
+            .drive
+            .wheel()
+            .is_some_and(Wheel::is_running);
         ui.horizontal_wrapped(|ui| {
             let w = &mut Widgets::new(ui, &self.playback.studio);
-            let back = if is_driving {
-                "One step back. It is taken back from your drive."
+            let back = if waits.is_some() {
+                "Looks at the step before. Your drive stays as it is."
             } else {
                 "One step back"
             };
-            let on = if is_driving {
-                "One step on, with the buttons you hold"
-            } else {
+            w.button(egui::Button::new("< Step"), back, || PhysicsStep {
+                steps: -1,
+            });
+            // Beyond its end nothing has been driven.
+            w.enabled = is_running || waits.is_none_or(|(_, back)| back > 0);
+            let on = if w.enabled {
                 "One step on"
+            } else {
+                "This is the end of your drive"
             };
-            for (text, hover, steps) in [("< Step", back, -1), ("Step >", on, 1)] {
-                w.button(egui::Button::new(text), hover, || PlaybackStep { steps });
-            }
+            w.button(egui::Button::new("Step >"), on, || PhysicsStep { steps: 1 });
             if let Some(step) = step {
                 plain(w.ui, &format!("Step {step}"))
                     .on_hover_text("Steps since the race began. About 60 of them are a second.");
             }
         });
-        if is_driving && self.playback.state().stands() {
-            let more = " Drag in the picture to look from another side.";
-            ui.weak(format!("{}{more}", crate::keys::GOES_ON));
-        }
-        if self.seen_step().and_then(SeenStep::record).is_none() {
+    }
+
+    /// For whoever looks into their own drive: where it is meanwhile, and how it goes on.
+    fn lab_looks_back(&self, ui: &mut egui::Ui) {
+        let Some((end, back)) = self.waits_at() else {
+            return;
+        };
+        if !self.playback.state().stands() {
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            let w = &mut Widgets::new(ui, &self.playback.studio);
-            for (text, hover, stages) in [
-                (
-                    "< Part",
-                    "One part of the step back. The picture shows the car as that part leaves it.",
-                    -1,
-                ),
-                (
-                    "Part >",
-                    "One part of the step on. After the last one comes the next step.",
-                    1,
-                ),
-            ] {
-                w.button(egui::Button::new(text), hover, || PhysicsStepStages {
-                    stages,
-                });
-            }
-            let text = match phase {
-                Some(p) => format!("Part {} of 10", p as i32 + 1),
-                None => "The whole step".into(),
-            };
-            plain(w.ui, &text);
+        const TURN: &str = "Drag in the picture to look from another side.";
+        if back == 0 {
+            ui.weak(format!("{} {TURN}", crate::keys::GOES_ON));
+            return;
+        }
+        let has_finish = {
+            let s = self.playback.state();
+            s.drive.wheel().is_some_and(|w| w.finish_raw().is_some())
+        };
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.add(egui::Label::new(
+                egui::RichText::new(format!(
+                    "You are looking back. Your drive is whole and waits at its end, step {end}."
+                ))
+                .strong(),
+            ));
+            ui.weak(TURN);
+            let studio = &self.playback.studio;
+            ui.horizontal_wrapped(|ui| {
+                let w = &mut Widgets::new(ui, studio);
+                let steps = i32::try_from(back).unwrap_or(i32::MAX);
+                let hover = "Shows the end of your drive again. It goes on from there.";
+                w.button(egui::Button::new("To the end"), hover, || PhysicsStep { steps });
+                let held = if has_finish {
+                    " You can still keep the finished drive: \"Keep the last drive\"."
+                } else {
+                    ""
+                };
+                let hover = format!(
+                    "Cuts your drive here: the {back} steps after this one are gone. Then steer, accelerate or brake.{held}"
+                );
+                w.button(egui::Button::new("Drive on from here"), &hover, || DriveFromHere {});
+            });
         });
     }
 
@@ -215,7 +247,7 @@ impl TracksView {
         for s in sentences(seen) {
             ui.add(egui::Label::new(egui::RichText::new(s).size(15.0)).wrap());
         }
-        let angle = slide_angle(seen);
+        let angle = slide_angle(seen, self.playback.state().lab_phase());
         if angle >= 3.0 {
             ui.label(format!("It goes {angle:.0} degrees beside where it looks."));
         }
@@ -237,28 +269,70 @@ impl TracksView {
                 w.checkbox_with(is_on(&now), text.into(), hover, |on| switch(i, on));
             }
         });
+        if now.collision || now.surface {
+            ui.weak("Shapes can only be hit from their front. The ground that goes on for ever at height 0 can be hit, too, and is not drawn.");
+        }
     }
 
-    /// The parts of the step, each with what happened in it. The one that is looked at opens to its rules.
+    /// The parts of the step, each with what happened in it: closed at first. The one that is looked at opens to its rules.
     fn lab_stages(&mut self, ui: &mut egui::Ui) {
-        let mut details = self.lab.details;
-        let mut sources = self.lab.sources;
+        let (mut parts, mut details, mut sources) =
+            (self.lab.parts, self.lab.details, self.lab.sources);
         let Some(seen) = self.seen_step() else { return };
         let Some(r) = seen.record() else { return };
         if !self.playback.state().stands() {
             return;
         }
         let now = self.playback.state().lab_phase();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("What the game works out, in this order");
-            let w = &mut Widgets::new(ui, &self.playback.studio);
-            if now.is_some() {
-                let whole = egui::Button::new("The whole step");
-                w.button(whole, "Shows the car after all ten parts again", || {
-                    // A step to the same place, and none of its parts.
-                    PlaybackStep { steps: 0 }
-                });
+        let studio = &self.playback.studio;
+        ui.separator();
+        let sign = if parts { "v" } else { ">" };
+        let title = egui::RichText::new(format!("{sign} What the game works out")).strong();
+        let hover =
+            "The ten parts of a step, in the game's order, with their rules, formulas and numbers";
+        let w = &mut Widgets::new(ui, studio);
+        if w.button_here(egui::Button::new(title).selected(parts), hover) {
+            parts = !parts;
+            if !parts && now.is_some() {
+                // The picture shows the whole step again, too.
+                studio.send(PhysicsStep { steps: 0 });
             }
+        }
+        if let Some(p) = now {
+            ui.add_space(3.0);
+            let title = format!("Part {} of 10: {}", p as i32 + 1, phase_title(p));
+            ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
+            ui.weak("The car and its arrows are as this part leaves them. Clock, display, camera, lamps and smoke belong to the end of the step.");
+        }
+        if !parts {
+            self.lab.parts = false;
+            return;
+        }
+        ui.add_space(3.0);
+        let is_at_the_end = self.waits_at().is_some_and(|(_, back)| back == 0);
+        ui.horizontal_wrapped(|ui| {
+            let w = &mut Widgets::new(ui, studio);
+            let back =
+                "One part of the step back. The picture shows the car as that part leaves it.";
+            w.button(egui::Button::new("< Part"), back, || PhysicsStepStages {
+                stages: -1,
+            });
+            w.enabled = !(is_at_the_end && now.is_none_or(|p| p == Phase::Result));
+            let on = if w.enabled {
+                "One part of the step on. After the last one comes the next step."
+            } else {
+                "This is the end of your drive"
+            };
+            w.button(egui::Button::new("Part >"), on, || PhysicsStepStages {
+                stages: 1,
+            });
+            w.enabled = now.is_some();
+            let whole = egui::Button::new("The whole step");
+            w.button(whole, "Shows the car after all ten parts", || {
+                // To the same step, and to none of its parts.
+                PhysicsStep { steps: 0 }
+            });
+            w.enabled = true;
             let button = egui::Button::new("Formulas").selected(details);
             if w.button_here(button, "Shows every rule as a formula, with its numbers") {
                 details = !details;
@@ -304,7 +378,7 @@ impl TracksView {
                 ui.weak("No rule of the game had anything to do here.");
             }
         }
-        (self.lab.details, self.lab.sources) = (details, sources);
+        (self.lab.parts, self.lab.details, self.lab.sources) = (parts, details, sources);
     }
 }
 
@@ -325,6 +399,9 @@ impl Show<'_> {
         if !self.details {
             ui.add(egui::Label::new(format!("= {}", text.result)).wrap());
             return false;
+        }
+        if !text.why.is_empty() {
+            ui.add(egui::Label::new(format!("{}.", capital(&text.why))).wrap());
         }
         ui.add(egui::Label::new(egui::RichText::new(&text.formula).weak()).wrap());
         ui.add(egui::Label::new(egui::RichText::new(&text.numbers).monospace()).wrap());

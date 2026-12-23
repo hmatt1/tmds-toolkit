@@ -3,7 +3,6 @@
 //! drawn is the business of whoever draws.
 
 use tmds_core::ghosts::{Split, SplitPoint, split_difference};
-use tmds_sim::Status;
 
 use crate::names::GhostKey;
 use crate::race::Driver;
@@ -68,11 +67,11 @@ impl State {
         let driver = |k: GhostKey| self.race.as_ref()?.driver(k).map(AsRef::as_ref);
         if self.drive.is_on() {
             let w = self.drive.wheel()?;
-            let step = w.step_now();
+            let step = w.step_shown();
             let last = w.last_split();
             let finish = last.filter(|(s, _)| s.point == SplitPoint::Finish);
             // Once it is over the picture stands.
-            let is_over = w.status() == Status::Over;
+            let is_over = w.shows_the_end();
             return Some(RaceDisplay {
                 clock: w.countdown().is_none().then(|| w.time_raw()),
                 is_clock_seen: is_over || finish.is_none_or(|(_, at)| is_seen(step - at)),

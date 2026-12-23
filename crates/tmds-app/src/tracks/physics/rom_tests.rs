@@ -57,8 +57,8 @@ impl Show {
         done.unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 
-    /// The whole drive of a trace, up to its end.
-    fn drive(&mut self, trace: &str) {
+    /// The drive of a trace, up to its end or so many steps.
+    fn drive(&mut self, trace: &str, most: usize) {
         self.call("drive.start", json!({}));
         for _ in 0..2000 {
             let v = &mut self.v;
@@ -70,7 +70,7 @@ impl Show {
         let (first, buttons) = buttons_of(trace, trace);
         self.call("playback.step", json!({ "steps": first }));
         let mut held = Json::Null;
-        for b in buttons {
+        for b in buttons.into_iter().take(most) {
             if b != held {
                 self.call("drive.hold", b.clone());
                 held = b;
@@ -86,7 +86,7 @@ impl Show {
         self.v.set_mode(Mode::Follow);
     }
 
-    /// The step of the drive that is the most of something, and goes back to it.
+    /// The step of the drive that is the most of something, and looks back at it.
     fn find(&mut self, what: impl Fn(&StepRecord) -> Option<i32>) -> i64 {
         let best = {
             let s = self.v.playback.state();
@@ -108,10 +108,9 @@ impl Show {
     }
 
     fn go_back_to(&self, step: i64) {
-        let now = self.call("playback.step", json!({ "steps": 0 }))["step"]
-            .as_f64()
-            .expect("a step") as i64;
-        self.call("playback.step", json!({ "steps": step - now }));
+        let is = self.call("physics.step", json!({ "steps": 0 }));
+        let now = is["step"].as_f64().expect("a step") as i64;
+        self.call("physics.step", json!({ "steps": step - now }));
     }
 
     /// What is said about the step that is shown.
@@ -249,9 +248,13 @@ fn window_png(w: &mut Window, v: &mut TracksView) -> Vec<u8> {
 }
 
 fn show(test: &str, track: &str, trace: &str) -> Option<Show> {
+    show_until(test, track, trace, usize::MAX)
+}
+
+fn show_until(test: &str, track: &str, trace: &str, most: usize) -> Option<Show> {
     let shared = gpu(test)?;
     let mut s = Show::new(&shared, track);
-    s.drive(trace);
+    s.drive(trace, most);
     s.settle();
     // The keys are shown with the first drive.
     let v = &mut s.v;
@@ -259,6 +262,18 @@ fn show(test: &str, track: &str, trace: &str) -> Option<Show> {
     s.call("physics.open", json!({}));
     s.settle();
     Some(s)
+}
+
+/// What a person sees who has paused in the middle of a drive and opens the lab for the first time.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_EMULATOR_TRACES"]
+fn as_it_first_opens() {
+    let trace = "RallyC4-finish-balloon-0";
+    let Some(mut s) = show_until("as_it_first_opens", "ral/medium/3", trace, 900) else {
+        return;
+    };
+    assert!(!s.w.text.contains("Part >"), "{}", s.w.text);
+    s.save("0-first-opened");
 }
 
 #[test]
@@ -280,7 +295,7 @@ fn a_drift() {
     // The part in which the grip works, with its rules.
     s.call("physics.step_stages", json!({ "stages": -5 }));
     assert_eq!(s.v.playback.state().lab_phase(), Some(Phase::Grip));
-    s.v.lab.details = true;
+    (s.v.lab.parts, s.v.lab.details) = (true, true);
     // Tall enough for the rules.
     s.w.size = [1360, 1500];
     s.save("1-drift-grip");
@@ -308,6 +323,7 @@ fn a_jump_and_its_landing() {
         "camera.set",
         json!({ "of": "behind", "yaw_deg": null, "pitch_deg": null, "distance": null }),
     );
+    s.call("drive.from_here", json!({}));
     s.call("drive.resume", json!({}));
     s.save_running("6-while-it-runs");
 }

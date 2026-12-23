@@ -11,6 +11,7 @@ use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::jobs::{Import, JobId, JobState, Jobs};
+use crate::kept::{LastDrive, finished};
 use crate::keys::Does;
 use crate::lines::{LineColour, LinePart, Through, WidthIn};
 use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, steps_of};
@@ -40,6 +41,9 @@ pub struct ViewCx<'a> {
     pub(crate) sight: Sight<'a>,
     pub(crate) stage: &'a mut Stage,
     pub(crate) drive: &'a mut Driving,
+    /// The person's last finished drive, and the day: for what takes a drive's finish away.
+    pub(crate) last: &'a mut Option<LastDrive>,
+    pub(crate) today: Option<u32>,
     pub(crate) by: Caller,
     /// An edit to run right after it, as a step of its own.
     pub(crate) then: Option<GhostsSet>,
@@ -189,7 +193,8 @@ commands! {
     } optional {}
 
     /// Goes some steps on, or back, from the step that is shown, and pauses there. The start and the end stop it. While the caller drives,
-    /// these are updates of the drive, with the buttons that are held, or taken back from it: exactly so many, without any time.
+    /// these are updates of the drive, with the buttons that are held, or taken back from it: exactly so many, without any time, and from its end,
+    /// also while the physics lab looks back. To look only there is `physics.step`. The person's finished drive is held as with `drive.back`.
     View PlaybackStep = "playback.step" {
         /// How many; below zero is back.
         steps: i32,
@@ -397,6 +402,10 @@ commands! {
     /// Lets the race go on. Where the simulation could not go on, it tries the same step again.
     Drive DriveResume = "drive.resume" {} optional {}
 
+    /// Forgets what was driven after the moment that the physics lab looks at (`physics.step`), and waits there: `drive.resume` goes on. The person's
+    /// finished drive is held first (`drive.keep_last`).
+    Drive DriveFromHere = "drive.from_here" {} optional {}
+
     /// Goes back in time, at most to the first step there is, and forgets what was driven since. It undoes a restart by the console's button,
     /// too. The race goes on from there, or still waits if it was paused.
     Drive DriveBack = "drive.back" {
@@ -540,7 +549,7 @@ commands! {
     /// Opens the physics lab: what happened to the followed ghost, or to whoever drives, in the step that led to the picture.
     View PhysicsOpen = "physics.open" {} optional {}
 
-    /// Closes the physics lab. What it shows stays chosen.
+    /// Closes the physics lab. What it shows stays chosen. A drive that was looked back into shows its end again.
     View PhysicsClose = "physics.close" {} optional {}
 
     /// Chooses what the physics lab draws into the picture. Fields that are left out stay, `null` puts one back to how it is at first. Of a ghost without
@@ -563,8 +572,16 @@ commands! {
         checkpoints: Change<bool>,
     }
 
+    /// Looks at another step, so many on or back, and pauses there. Of a ghost that is `playback.step`. Of the caller's own drive it only looks: the
+    /// drive stays whole and waits at its end, nothing new is driven, and `drive.resume` goes on from that end. `drive.from_here` goes on from the step
+    /// that is looked at. Looking back reaches to the start of this attempt.
+    View PhysicsStep = "physics.step" {
+        /// How many; below zero is back. The first step and the last one stop it.
+        steps: i32,
+    } optional {}
+
     /// Goes some stages of a step on, or back, and pauses there. After the last stage comes the next step. The picture then shows the car as that
-    /// stage has left it. While the caller drives, going past a step drives one, with the buttons that are held, or takes one back.
+    /// stage has left it. Of the caller's own drive it only looks, as `physics.step` does.
     View PhysicsStepStages = "physics.step_stages" {
         /// How many of the ten stages in `physics.explain`; below zero is back.
         stages: i32,
@@ -814,7 +831,13 @@ impl View for PlaybackStep {
             && w.who == cx.by
         {
             within("steps", f64::from(self.steps), DRIVEN)?;
+            let race = cx.sight.race.filter(|_| self.steps < 0);
+            let finished = race.and_then(|r| finished(r, w, cx.today, false));
             let driven = Some(w.step(self.steps));
+            // As with `drive.back`: whatever goes back over a finish, the finished drive is not lost.
+            if finished.is_some() && w.finish_raw().is_none() {
+                *cx.last = finished;
+            }
             return Ok(AtStep {
                 step: w.step_now() as f64,
                 driven,

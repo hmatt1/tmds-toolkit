@@ -75,7 +75,22 @@ pub struct Tip {
 pub enum What {
     /// m/s², of all arrows of this kind together.
     Force(Force, f64),
-    Speed,
+    /// km/h, of the arrow itself. That is not always what the display shows: that is how far the car came in the step.
+    Speed(f64),
+}
+
+/// Where the car goes after the step, or after a part of it.
+pub fn velocity(seen: &SeenStep, phase: Option<Phase>) -> Option<[i32; 3]> {
+    match &seen.known {
+        // The game does not move a car that stands, whatever is left of its velocity.
+        Known::Exact(r) if r.still => Some([0; 3]),
+        Known::Exact(r) => Some(r.car_after(phase.unwrap_or(Phase::Result)).velocity),
+        Known::Estimated(e) => e.velocity,
+    }
+}
+
+pub fn kmh(velocity: [i32; 3]) -> f64 {
+    f64::from(length(fx(velocity))) * 3.6
 }
 
 /// A step, drawn.
@@ -285,9 +300,8 @@ fn pull(o: &mut LineOverlay, pen: &Pen<'_>, p: &Pull, from: P, is_now: bool) -> 
 
 /// Where the car goes, and where it looks: two arrows of one length, so that only the angle between them differs.
 fn speed(d: &mut Drawing, pen: &Pen<'_>, seen: &SeenStep, phase: Option<Phase>, from: P) {
-    let velocity = match &seen.known {
-        Known::Exact(r) => r.car_after(phase.unwrap_or(Phase::Result)).velocity,
-        Known::Estimated(e) => e.velocity,
+    let Some(velocity) = velocity(seen, phase) else {
+        return;
     };
     let way = scale3(fx(velocity), 1.0 / SPEED_PER_METRE);
     let long = length(way);
@@ -310,7 +324,7 @@ fn speed(d: &mut Drawing, pen: &Pen<'_>, seen: &SeenStep, phase: Option<Phase>, 
     pen.arrow(&mut d.over, from, to, THICK, faded(SPEED_COLOR, 1.0), false);
     d.tips.push(Tip {
         at: to,
-        what: What::Speed,
+        what: What::Speed(kmh(velocity)),
         color: SPEED_COLOR,
     });
 }
@@ -382,24 +396,35 @@ fn contacts(d: &mut Drawing, pen: &Pen<'_>, seen: &SeenStep) {
     }
 }
 
+/// How much of the grip there is is needed, if there is a limit to speak of. Below 0 it pushes to the left.
+fn grip_needed(r: &StepRecord) -> Option<f32> {
+    let f = r.friction?;
+    // So slow a car cannot slide.
+    let has_limit = r.car_before().speed >= 0x2000 && f.side_limit > 0;
+    has_limit.then(|| f.side_speed as f32 / f.side_limit as f32)
+}
+
+/// The bar shows no more than so many times the grip there is.
+const BAR_MOST: f32 = 2.0;
+
+/// Whether more is needed than the bar can show.
+pub fn is_grip_cut(r: &StepRecord) -> bool {
+    grip_needed(r).is_some_and(|need| need.abs() > BAR_MOST)
+}
+
 /// Across the car, over its roof, where it is seen from behind and from every side: each half is the grip there is, filled as far as it is needed, and red beyond. The side that is filled is the one the
 /// grip pushes to. It always turns its broad side to the camera.
 fn grip_bar(o: &mut LineOverlay, pen: &Pen<'_>, r: &StepRecord, at: P, [left, up]: [P; 2]) {
-    let Some(f) = r.friction else { return };
-    // So slow a car cannot slide: there is no limit to speak of.
-    if r.car_before().speed < 0x2000 || f.side_limit <= 0 {
-        return;
-    }
+    let Some(need) = grip_needed(r) else { return };
     let base = add3(at, scale3(up, 2.5));
     let at = |x: f32| add3(base, scale3(left, x));
     let mut bar = |from: f32, to: f32, share: f32, color: Rgba| {
         pen.stroke(o, at(from), at(to), share, color);
     };
-    let need = f.side_speed as f32 / f.side_limit as f32;
     // It pushes against the side speed.
     let to = -need.signum();
     let need = need.abs();
-    let end = to * BAR * need.clamp(1.0, 2.0);
+    let end = to * BAR * need.clamp(1.0, BAR_MOST);
     let rim = BAR_THICK + 2.0 * RIM;
     bar(-BAR - 0.04, BAR + 0.04, rim, faded(RIM_COLOR, 1.0));
     if need > 1.0 {
@@ -414,6 +439,20 @@ fn grip_bar(o: &mut LineOverlay, pen: &Pen<'_>, r: &StepRecord, at: P, [left, up
     // The middle, and both limits.
     for x in [-BAR, 0.0, BAR] {
         bar(x - 0.02, x + 0.02, rim * 1.3, [255, 255, 255, 255]);
+    }
+    if need > BAR_MOST {
+        // It is cut there: two heads, as on an arrow that is.
+        for (by, wide, color) in [
+            (0.0, 1.35, faded(RIM_COLOR, 1.0)),
+            (0.05, 1.0, faded(STRUCK, 1.0)),
+        ] {
+            for x in [0.10, 0.36] {
+                let foot = end + to * (x + by);
+                let long = 0.24 * wide;
+                let share = BAR_THICK * 1.9 * wide;
+                pen.head(o, at(foot), at(foot + to * long), share, long, color);
+            }
+        }
     }
 }
 

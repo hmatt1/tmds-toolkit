@@ -54,7 +54,7 @@ pub use commands::*;
 pub use document::{Document, EditCx, Part, Value, Whose};
 pub use drive::{COUNTDOWN, Check, Driving, Ended, Grade, Preparing, Wheel};
 pub use error::{Error, Kind};
-pub use frame::{CarOptions, Placed, cars};
+pub use frame::{CarOptions, Placed, cars, rolled};
 pub use history::{By, Caller, History};
 pub use jobs::{Ask, JobId, JobState, Slice};
 pub use kept::{LastDrive, Stored, drive_number};

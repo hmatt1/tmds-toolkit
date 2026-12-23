@@ -15,9 +15,9 @@ use eframe::egui;
 use tmds_core::cars::{CarParts, CarPose, PoseSource};
 use tmds_render::Camera;
 use tmds_session::record::{Equation, Phase};
-use tmds_session::{Force, GhostKey, Known, Placed, SeenStep, Who, forces};
+use tmds_session::{Force, GhostKey, Known, Placed, SeenStep, Who, forces, rolled};
 use tmds_sim::NearPieces;
-use tmds_sim::math::to_f64;
+use tmds_sim::math::{dot, to_f64};
 
 use super::TracksView;
 use super::camera::Mode;
@@ -43,6 +43,8 @@ pub struct LabView {
     tips: Vec<Tip>,
     camera: Option<Camera>,
     shapes: Option<Shapes>,
+    /// What the game works out is shown, part by part. At first only the sentences are.
+    parts: bool,
     /// The equations are shown with their formulas.
     details: bool,
     /// Whose inputs are listed: its place among the step's equations.
@@ -86,6 +88,7 @@ impl TracksView {
             self.screen.picture.lab.clear();
             self.lab = LabView {
                 has_room: self.lab.has_room,
+                parts: self.lab.parts,
                 details: self.lab.details,
                 ..LabView::default()
             };
@@ -178,7 +181,8 @@ impl TracksView {
             matrix: car.body.into(),
             body_roll: car.lean,
             steering: car.steering,
-            spin: [0; 4],
+            // The wheels stand as the picture has them: the game rolls them once a step.
+            spin: rolled(&self.playback.state(), seen.who, self.rig()?),
             compression: car.wheels.map(|w| w.compression),
         };
         let parts = self.rig()?.assemble(&pose, PoseSource::Physics).ok()?;
@@ -243,14 +247,13 @@ impl TracksView {
         if !stands {
             return;
         }
-        let kmh = self.seen_step().map(speed_of);
         for t in &self.lab.tips {
             let Some(at) = project(rect, camera, t.at) else {
                 continue;
             };
             let text = match t.what {
                 What::Force(f, a) => format!("{} {a:.1}", f.label()),
-                What::Speed => format!("{} km/h", kmh.unwrap_or(0)),
+                What::Speed(kmh) => format!("{kmh:.0} km/h"),
             };
             // Not on the arrow itself.
             let at = at + egui::vec2(0.0, if at.y < rect.center().y { -14.0 } else { 14.0 });
@@ -267,7 +270,8 @@ impl TracksView {
         };
         let mut rows: Vec<([u8; 3], &str, Option<String>)> = Vec::new();
         if show.speed {
-            let kmh = stands.then(|| format!("{} km/h", speed_of(seen)));
+            let kmh = draw::velocity(seen, phase).map(|v| format!("{:.0} km/h", draw::kmh(v)));
+            let kmh = kmh.filter(|_| stands);
             rows.push((draw::SPEED_COLOR, "Where it goes", kmh));
             rows.push((draw::HEADING_COLOR, "Where it looks", None));
         }
@@ -294,7 +298,7 @@ impl TracksView {
                     let size = sum.iter().map(|v| v * v).sum::<f64>().sqrt();
                     rows.push((
                         force_color(f),
-                        f.label(),
+                        f.legend(),
                         stands.then(|| format!("{size:.1}")),
                     ));
                 }
@@ -307,6 +311,9 @@ impl TracksView {
             Known::Exact(_) => {}
             Known::Estimated(_) => notes.push("Forces: unknown for this ghost".to_owned()),
         }
+        if stands && show.grip && seen.record().is_some_and(draw::is_grip_cut) {
+            notes.push("Grip bar with an arrow: longer than drawn".to_owned());
+        }
         let painter = ui.painter().with_clip_rect(place.expand(8.0));
         let font = egui::FontId::proportional(12.0);
         let white = egui::Color32::from_gray(235);
@@ -314,8 +321,9 @@ impl TracksView {
         let height = font.size + 5.0;
         let notes: Vec<_> = notes.iter().map(|n| line(n)).collect();
         let widest = notes.iter().map(|n| n.size().x).fold(0.0, f32::max);
-        // Room for the longest name and number.
-        let width = widest.max(font.size * 13.5) + 16.0;
+        // Room for the longest name and number, whatever they are now.
+        let names = rows.iter().map(|r| line(r.1).size().x).fold(0.0, f32::max);
+        let width = widest.max(names + 20.0 + font.size * 4.5) + 16.0;
         if rows.is_empty() && notes.is_empty() {
             return egui::Rect::from_min_size(place.min, egui::Vec2::ZERO);
         }
@@ -359,26 +367,19 @@ impl TracksView {
     }
 }
 
-/// What the display shows after the step.
-fn speed_of(s: &SeenStep) -> i32 {
-    match &s.known {
-        Known::Exact(r) => tmds_sim::math::kmh(r.shown_speed),
-        Known::Estimated(e) => e.kmh,
-    }
-}
-
 /// How far a part of a step is from the whole of it, for the command.
 fn stages_between(from: Option<Phase>, to: Phase) -> i32 {
     to as i32 - from.unwrap_or(Phase::Result) as i32
 }
 
-/// Degrees between where a car goes and where it looks.
-fn slide_angle(s: &SeenStep) -> f64 {
-    let (side, ahead) = match &s.known {
-        Known::Exact(r) => (r.side_speed, r.forward_speed),
-        Known::Estimated(e) => (e.side_speed(), e.forward_speed()),
+/// Degrees between where a car goes and where it looks, as the two arrows have it: after the step, or after the part of it that is looked at.
+fn slide_angle(s: &SeenStep, phase: Option<Phase>) -> f64 {
+    let Some(velocity) = draw::velocity(s, phase) else {
+        return 0.0;
     };
-    let (side, ahead) = (to_f64(side), to_f64(ahead));
+    let frame = s.frame(phase);
+    let along = |way| to_f64(dot(velocity, way));
+    let (side, ahead) = (along(frame.left), along(frame.forward));
     if side.hypot(ahead) < 0.5 {
         0.0
     } else {

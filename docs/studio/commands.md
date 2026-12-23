@@ -4,7 +4,7 @@ What today's app and `tmds` do, as commands (§2), and the planned groups for R1
 [session.md](session.md). **This page is a map, not a list of work:** a command is built with the milestone that needs it, and not before.
 
 Built so far: `playback.play`, `.pause`, `.seek`, `.step`, `.set`, `.get`; `camera.set` for the camera behind the car; `ghosts.set` with `shown`, `name`, `skin` and
-`offset_steps`; `ghosts.import`, `.export`, `.remove`, `.follow`, `.list`, `.get`; all of `drive.*` below; `edit.undo`; `jobs.get`; `effects.set`, `effects.get` for the sounds, `sound.set` and `sound.horn`; `physics.open`, `.close`, `.set_overlays`, `.step_stages`, `.get_step` and `.explain`.
+`offset_steps`; `ghosts.import`, `.export`, `.remove`, `.follow`, `.list`, `.get`; all of `drive.*` below; `edit.undo`; `jobs.get`; `effects.set`, `effects.get` for the sounds, `sound.set` and `sound.horn`; `physics.open`, `.close`, `.set_overlays`, `.step`, `.step_stages`, `.get_step` and `.explain`.
 
 ## 1. Style
 
@@ -126,7 +126,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 | `playback.play` | V | `when_hidden`? (`run`, `wait`), `go_behind`? | from the start if it was at the end. `go_behind`: from an untouched overview the camera goes behind the car. `false` if left out; the button sends `true` | **Play**, Space |
 | `playback.pause` | V | | | **Pause**, Space |
 | `playback.seek` | V | `at`: a moment | **Restart** is `step: 0`. Outside the race: `invalid`. While its ghosts are being read, a moment after the end becomes the end | timeline, **Restart**, `--time` |
-| `playback.step` | V | `steps`; within a step: `physics.step_stages` | then pauses. While the caller drives: exactly so many updates with the buttons that are held, or back; at most 10 800. The answer has `driven`, which can be fewer, and `state` as in `drive.get` | **‹ ›**, comma, full stop, arrow keys |
+| `playback.step` | V | `steps`; to look only: `physics.step` | then pauses. While the caller drives: exactly so many updates with the buttons that are held, or back; at most 10 800. Going back over the finish holds the person's drive, as `drive.back` does. The answer has `driven`, which can be fewer, and `state` as in `drive.get` | **‹ ›**, comma, full stop, arrow keys |
 | `playback.advance` | V | `steps` | as if that time had passed; for scripts and tests | |
 | `playback.set` | V | `speed`?, `smooth`? | 0.25 to 4. `smooth`: pictures between the steps at every speed; whoever drives then sees each step one later | **1/4x** to **4x** |
 | `playback.get` | Q | | `step`, `first_step`, `last_step`, `speed`, `playing`, `waiting`; of the followed ghost `race_time_raw`, `kmh`, `lap`, `laps`, `finished`, `ended`, and `last_split` with the `gaps` to all others | bar |
@@ -238,13 +238,14 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | `drive.hold` | V | any of `left`, `right`, `accelerate`, `brake`, `down`, `up`, `respawn`, `restart`, `horn`: true or false | held until changed, for one step at least. Without real time: with `playback.step` |
 | `drive.pause`, `drive.resume` | V | | |
 | `drive.back` | V | `steps` | back in time; what was driven since is gone. It undoes the console's restart, too |
+| `drive.from_here` | V | | the same to the step that the physics lab looks at (`physics.step`); then it waits. `not_now` if the end is shown |
 | `drive.restart` | V | `keep`? | from the countdown, also after the finish. The clock runs on if it was running, else it stands |
 | `drive.stop` | V | `keep`?, `name`? | keeps the run as a ghost, finished or not; that part is an edit of its own. What cannot be kept is an error, and driving goes on |
 | `drive.keep_last` | V | `name`? | makes a ghost of the person's last finished drive that they have not kept, whatever took it away: a restart, going back, another track. `drive.get` has it as `last` |
 | `drive.bring_back` | V | | brings back the kept drive that was undone last, with its number and name |
 | `drive.take_over` | V | `ghost`, `at` | everything before that moment is the ghost's; it has to be before the finish. It waits paused. `needs_buttons` unless they are `same`; `not_ready` while they are tried |
 | `drive.set_keys` | V | `does`, `keys` | the person's keys for `left`, `right`, `accelerate`, `brake`, `air_brake`, `respawn`, `horn`, `restart`, `back`, `pause`. `null`: the usual ones. Keys are named by their place, as on an American keyboard. **Only the person can:** `not_allowed` for everybody else. Not kept beyond the program yet |
-| `drive.get` | Q | | `state` (`nobody`, `preparing`, `waiting`, `driving`, `paused`, `refused`, `over`, `full`), who, against, step, `position` in u, race time, km/h, lap, respawns, last split with gaps, finish, `won`, `refused_piece`, `late_steps`, and `events` of this attempt: `started`, `split`, `put_back`. Afterwards `kept` |
+| `drive.get` | Q | | `state` (`nobody`, `preparing`, `waiting`, `driving`, `paused`, `refused`, `over`, `full`), who, against, step, `waits_at_step` while the lab looks back, `position` in u, race time, km/h, lap, respawns, last split with gaps, finish, `won`, `refused_piece`, `late_steps`, and `events` of this attempt: `started`, `split`, `put_back`. Afterwards `kept` |
 | `ghosts.get_buttons` | Q | `ghost`, `from_step`?, `to_step`? | `presses`: `button`, `from_step`, `to_step`; the countdown is below 0 |
 | `ghosts.check` | J | `ghosts` | not needed so far: it happens by itself, once for each ghost with buttons, while nobody drives; `ghosts.get` tells |
 
@@ -319,13 +320,14 @@ Built and described in [lines.md](lines.md): what a look is made of, what the co
 |---|---|---|---|
 | `physics.open`, `physics.close` | V | | the lab of the followed ghost, or of whoever drives. Built |
 | `physics.set_overlays` | V | `forces`?, `speed`?, `contacts`?, `grip`?, `collision`?, `surface`?, `checkpoints`? | `null`: as at first. A preference. Built |
-| `physics.step_stages` | V | `stages` | on or back by so many of the ten stages of a step, and on into the next one; then pauses. Built |
+| `physics.step` | V | `steps` | another whole step; then pauses. The caller's own drive is only looked into: it stays whole and waits at its end (`waits_at_step`), and `drive.resume` goes on from there. Built |
+| `physics.step_stages` | V | `stages` | the same by so many of the ten stages of a step, and on into the next one. Built |
 | `physics.get_step` | Q | `ghost`?, `at`? | the car after a step: place, speeds, gear, wheels and what they touch, grip, forces as accelerations. `how`: `exact`, or `estimated` with `why` and what is `unknown`. Built |
 | `physics.explain` | Q | `ghost`?, `at`?, `stage`? | sentences, and each stage's equations: formula, numbers, units, and where each value is from. Built |
 | `physics.get_graph` | Q | `ghosts`, `values`, `from_step`?, `to_step`? | |
 | `physics.try` | E | `run`, `grip`?, `gravity`?, `engine`? | a run of its own, marked *not the game's physics* for good |
 
-Stepping by whole steps is `playback.step`. How all of this works: [physics-lab.md](physics-lab.md). Lessons (R9.7) are scripts of commands and need none of their own until one is written.
+How all of this works: [physics-lab.md](physics-lab.md). Lessons (R9.7) are scripts of commands and need none of their own until one is written.
 
 ### R10 Training (M20)
 

@@ -42,6 +42,7 @@ fn areas() -> Vec<Area> {
         edit::area(),
         sound::area(),
         physics::area(),
+        physics::look_area(),
     ]
 }
 
