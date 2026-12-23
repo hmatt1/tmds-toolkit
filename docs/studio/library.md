@@ -420,6 +420,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Distance haze, for each camera; Moving clouds | `tracks.haze_*`, `tracks.moving_clouds` | yes |
 | The balloon's picture | | no: the game picks one at random, and on some tracks it decides what a car drives into |
 | Detailed cars; Hide ghosts that overlap; Names over the ghosts | `tracks.detailed_cars`, `tracks.hide_overlaps`, `tracks.names` | yes |
+| Remind me of the keys after a crash | `tracks.drive_hints` | yes |
 | Which medals' ghosts are shown | `medals.*` | yes |
 | The medal that is compared with | `tracks.against` | yes. A ghost of one's own is another one on every track |
 | The ghost that is followed | | no: it is one of this race. Which one it is to be at first comes with hunting a track |
@@ -684,10 +685,10 @@ Android and iOS, where the dialog may hide files with unknown endings.
 **Browsers.** The store itself passes in Chrome, Edge and Firefox, private windows included. The whole app was tried in Chrome and Edge only:
 Firefox without a window offers no graphics adapter here, so the page shows its notice instead of the app. Safari was not tried.
 
-## 15. The recycle bin (design, not built)
+## 15. The recycle bin (design, reviewed, not built)
 
 Whatever leaves the library goes to the bin and stays there until somebody empties it. Today *Forget* deletes at once, and only a message can bring a thing back.
-**This changes a promise of 6.1** ("Forget deletes the bytes and the entry at once"); 15.8 lists what the privacy review has to look at.
+**This changes a promise of 6.1** ("Forget deletes the bytes and the entry at once"); 15.8 says what follows from that.
 
 ### 15.1 States
 
@@ -703,17 +704,19 @@ Things are ghosts, saves and single files. The game is no thing of the bin: it h
 
 | From → to | By what | Who may |
 |---|---|---|
-| kept → in the bin | **Move to the bin** (in the library, on the track, several at once); **Don't keep it** on a ghost; Ctrl+Z of keeping it; tidying up ([hunting.md](hunting.md)); whatever may replace a ghost one day | the person; a program with `library.forget` only |
+| kept → in the bin | **Move to the bin** (in the library, on the track, several at once); **Don't keep it**; Ctrl+Z of keeping it; tidying up ([hunting.md](hunting.md)); something that was closed before its slow write came through (today `has_kept` deletes it); whatever may replace a ghost one day | the person; a program with `library.forget` only |
 | in the bin → kept | **Put back** (one, several, all); **Undo** in the message; Ctrl+Z right after; adding the same file again | the person; a program with `library.put_back` |
 | in the bin → gone | **Delete for good** on a row, **Empty the bin**, *Forget everything* | **only the person** |
+| kept → gone | **Delete for good** beside *Move to the bin*; *Forget everything*; **Don't keep it** on a save in the very message that has just added it | **only the person** |
 | only open → kept | **Keep it** | the person, a program |
 | only open → undone or gone | Ctrl+Z; **Close**, **Let it go**, closing the window after a warning | the person; Ctrl+Z also a program, for its own steps |
-| kept → gone | *Forget everything*; with the box unticked see 15.7 | only the person |
 
 - **Nothing empties the bin by itself:** no age, no limit, no full storage, no new version.
+- **The bin works whatever the box says** (15.7).
 - **A program that takes a ghost off a track, or renames it there, changes nothing in the library.** `on_track.rs` compares states today and cannot tell who it was. It needs that from the session (15.9).
 - **Put back** gives exactly what was there: id, name, looks, tags, lock, day, race, and its place in the list, since the newest five of a track go by that. Fields that this version does not know come back, too. The name is not cleaned or numbered again.
   If its track is open, it is there at once, with the same number if nothing has been done since.
+- **After Delete for good nothing brings it back,** Ctrl+Z on the track neither: the steps that were about it are taken out, as with choices that are set from outside (`History::take_out`). Before that, Ctrl+Z of moving it is **Put back**.
 
 ### 15.2 How it is stored
 
@@ -724,7 +727,14 @@ Things are ghosts, saves and single files. The game is no thing of the bin: it h
 
 - **A kind of its own:** `deleted_` before the old one, also for kinds that come later (`deleted_track`). The entry stays where it is in the list.
 - **Its bytes have another name:** the SHA-1 of `tmds-toolkit bin ` and the old name. The bytes themselves are the same. When they are read, their SHA-1 has to give this name.
-- `how`: `moved`, `not_kept`, `undone`, `tidied`, `replaced`. `by`: `person` or `program`, never a name.
+- `how`: `moved`, `not_kept`, `undone`, `tidied`, `closed`, `replaced`. `by`: `person` or `program`, never a name.
+
+**Two entries can have the same bytes.** An old tab, an import or somebody who adds the file again keeps a ghost that is in the bin already, and later that one is moved, too. Then:
+
+- **Both rows stay,** each with its own name, looks, tags and day. Nothing is merged: nobody could say which name was meant. The bytes are there once.
+- **Bytes only go when no entry names them any more,** in the library or in the bin. That is one rule in one place, for every change that takes a name out of the list. Today `Edit::Forget` puts the file on `gone` without looking, which is right only as long as two things never share bytes.
+- **Put back** one of two: the bytes get their old name again, and keep the other one for the row that stays. If the same ghost is in the library, nothing happens, and it is said; both stay as they are.
+- In the library itself there is still one entry for the same bytes.
 
 **Why the other name.** The site of today knows a stored ghost by its bytes, whatever its kind is. Tried with it (`0528106`) and with the version after it (`4ef4352`), which behaves the same; the lines with \* also in Chrome with the real site:
 
@@ -752,13 +762,13 @@ So the bin is in the list. The old version counts it into *34 MB kept* and into 
 
 | Step | Killed after it, there is |
 |---|---|
-| 1. The bytes get their second name: a hard link, which takes no room; where there are none, a copy that is flushed and renamed | the ghost in the library, and a name too many. The next start removes that |
+| 1. The bytes get their second name: a hard link, which takes no room; where there are none, a copy that is flushed and renamed. The folder is flushed, and **the new name is read once** and compared | the ghost in the library, and a name too many. The next start removes that |
 | 2. The new list takes the place of the old one, with the old name under `gone` | the ghost in the bin, and the old name too many. The next start, also of an old version, removes that |
 | 3. The old name is removed | the ghost in the bin |
 | 4. The list without `gone` | the same |
 
 So it is at each moment in the library or in the bin. Several things together are one change: step 1 for all, then one list.
-**Emptying** is what *Forget* is today: the list first, with the names under `gone`, then the bytes.
+**Emptying** is what *Forget* is today: the list first, with the names under `gone` that nobody needs any more, then the bytes.
 
 - Step 2 on a full disk must not do what forgetting does there, which is to remove what is `gone` **before** the list is written. Nothing goes before the list knows it. This is the one place where today's code would lose something.
 - **A stored file that no list knows,** and whose name is that of the bin: if its ghost is in the library, step 1 was interrupted, and it goes; else an old version has made the list again, and it comes back into the bin as *A ghost*.
@@ -768,15 +778,19 @@ So it is at each moment in the library or in the bin. Several things together ar
 ### 15.4 Two windows
 
 - A change means a thing by its id **and** the name of its bytes, as today. If the other window was faster, the answer is *changed*, nothing happens, and the list is read again.
-- A ghost that another window has moved to the bin stays on its track here. The line about it says: *It is in the recycle bin.* **Put back**. That is no loss, so nothing warns when the window is closed.
-- One window empties while another puts back: whoever has the lock first. The other one is told that it is gone, or that the bin has changed. The question about emptying shows its number again if it has.
+- **Emptying deletes the ids that were in the question,** and nothing that has come in since. That stays, and the message says how many.
+- A ghost that another window has moved to the bin stays on its track here. The line about it says: *It is in the recycle bin.* **Put back**. That is no loss, so nothing warns.
+- If the bin is emptied elsewhere, such a ghost is **only open** here from then on: the line says so, with **Keep it on this device**, and a warning comes before the window is closed.
+- One window empties while another puts back: whoever has the lock first. The other one is told that the bin has changed.
 
 ### 15.5 How much it holds
 
 - A ghost has about 1.2 KB for each second of its drive, so 1,000 drives of 30 seconds have as much as the game.
-- **The limit of 1,000 things becomes 5,000,** the bin included, in the library and in an exported file. Longer lists would come near the 4 MB that an old version still reads (450 bytes for a thing); beyond that it takes the list for damaged. With 5,000 a new ghost takes about 60 ms on
-  the disk (between the measured 3,000 and 8,000 of [hunting.md](hunting.md) 7) and 10 ms in Chrome. An old version that finds more than 1,000 only opens what is new, and loses nothing.
-- **Full:** the message says how much the bin holds and offers to empty it. Nothing is emptied for that. A new drive that does not fit is said at once and can be saved as a file.
+- **Full is a library with 5,000 things, or with a list of 3.5 MB,** whichever comes first, the bin included. Today's limit of 1,000 is too few for hunting. Above 4 MB both versions take a list for damaged, and make it again without its names. So nothing that **adds** is written beyond 3.5 MB.
+  Moving to the bin makes an entry about 80 bytes longer, 0.4 MB for 5,000, and is written up to 3.9 MB: a full library must not refuse the way out of it. Beyond that only deleting is left.
+- **At the limit only emptying the bin makes room,** since what is in it counts as well. The message says that.
+- With 5,000 things a new ghost takes about 60 ms on the disk (between the measured 3,000 and 8,000 of [hunting.md](hunting.md) 7) and 10 ms in Chrome. An old version that finds more than 1,000 only opens what is new, and loses nothing.
+- **No room on the device:** the message says how much the bin holds and offers to empty it. Nothing is emptied for that. A new drive that does not fit is said at once and can be saved as a file.
 - If there is not even room for the list, nothing moves, and **Delete for good** is offered instead: that makes room, as today.
 
 ### 15.6 Words
@@ -787,56 +801,80 @@ So it is at each moment in the library or in the bin. Several things together ar
 |---|---|---|
 | Library, only if something is in it | Recycle bin: 12 ghosts and 1 save, 340 KB | Open |
 | Its page | 12 ghosts and 1 save, 340 KB. They stay here until you empty it. | Put all back · Empty the bin… · Back to the library |
-| A row | **Drive 7** · 0:41.90 · Desert C3 · your fastest there · today, 14:02, by Ctrl+Z *(or: moved here · not kept · tidied up · by a program)* | Put back · Delete for good |
+| A row | **Drive 7** · 0:41.90 · Desert C3 · your fastest there · today, 14:02, by Ctrl+Z *(or: moved here · not kept · tidied up · closed before it was kept · by a program)* | Put back · Delete for good… |
+| A thing in the library | | Move to the bin · *and in its menu* Delete for good… |
 | Moved | Drive 7 is in the recycle bin. *(30 ghosts are in the recycle bin.)* | Undo · OK |
 | …the fastest one | Drive 7 is in the recycle bin. It was your fastest on Desert C3. | Undo · OK |
+| …a save | Summer is in the recycle bin. **It still holds player names there.** | Undo · Delete for good… · OK |
 | Put back | Drive 7 is back. | Watch it · OK |
 | …there already | This ghost is in your library already. The one in the bin stays there. | OK |
 | Empty the bin… | **Delete 12 ghosts and 1 save for good?** They are from Stadium A1, Stadium B2 and Desert C3. *(From four on: from 7 tracks.)* Your fastest time on Desert C3, 0:41.90, is only here. Nobody can bring them back after that. | Save them as a file first… · Delete them for good · Not now |
-| Delete for good | **Delete Drive 7 for good?** 0:41.90 on Desert C3, your fastest there. Nobody can bring it back after that. | Delete it for good · Not now |
-| Emptied | The recycle bin is empty. | OK |
+| …Save them first, with a save in it | The file will hold player names, too: give it only to people who may see them. | Save the file… · Not now |
+| Delete for good… | **Delete Drive 7 for good?** 0:41.90 on Desert C3, your fastest there. Nobody can bring it back after that. | Delete it for good · Not now |
+| Emptied | The recycle bin is empty. *(Or: 13 things are deleted. 2 have come in since and are still there.)* | OK |
 | Not all of it | It is off the list, but a copy is still on this device, because another program is using it. *(As in 8)* | OK |
 | No room for a drive | There is no room for this drive. It is only here until you close this tab. The recycle bin holds 38 MB. | Save as a file · Empty the bin… |
-| Too many things | Your library is full: 5,000 things, 3,200 of them in the recycle bin. | Open the bin |
+| Full | Your library is full. 3,200 of its 5,000 things are in the recycle bin, and only emptying that makes room. | Open the bin |
 | No room to move it | There is no room to move it to the bin. | Delete it for good… · OK |
 | Changed meanwhile | Another window has changed the bin. | OK |
 | Export | ☐ The recycle bin, too (12 ghosts and 1 save) | |
 | Forget everything | Forget the game, 1 save and 34 ghosts, **and delete the 12 ghosts and 1 save in the recycle bin?** Drives that you have not saved as files are gone for good then. *(Settings as in 8)* | Yes, forget everything · Keep them |
+| Beside the box | Untick this on a shared computer. What you have set … *(as today)* **Your drives, your best times and the recycle bin are there for everybody who uses this browser.** | |
 
 - **Save them as a file first…** makes a library file with only the bin in it, and comes back to the question. In a browser nobody knows whether the download arrived, so the question stays as it is.
-- **The bin in an exported file** has the same kinds and names, and comes back into the bin. An old version leaves these things out and says how many. With their old names it would take them for ghosts like any other, since it goes by the bytes.
+
+**Export and import:**
+
+- An exported library keeps each ghost's name, looks, tags, lock and where it comes from (`from`, [hunting.md](hunting.md) 6). When it is read, each of them is checked like anything from a stranger, and what does not pass is left out, not the ghost. What is in a ghost's own block needs no field.
+- **More than 1,000 things or 256 MB become several files,** *TMDS library 2026-12-22, 1 of 3*. Each is a whole library by itself, and older versions, which take no more than that, can read each.
+- **The bin in a file** has the same kinds and names, and comes back into the bin. An old version leaves these things out and says how many. With their old names it would take them for ghosts like any other, since it goes by the bytes.
 
 ### 15.7 Forget everything, and the box
 
-- **Forget everything** is the one exception: it deletes at once, the bin included, and says so with the numbers.
-- **With the box unticked** nothing new goes into the bin: *Move to the bin* is called **Delete for good** then and asks once. What is only open is asked about as today. What was in the bin before stays, like the other files that are kept
-  already, and its line stays in sight.
+- **Forget everything** is the one exception: it deletes at once, the bin included, and says so with the numbers. No program may do it (`library.forget "everything"` is refused with `not_allowed`).
+- **The box says whether something new is stored. It does not change the bin.** With it unticked, a ghost that is on the device already still goes there: by **Move to the bin**, **Don't keep it**, Ctrl+Z, tidying or a program. It was stored before, so nothing is stored that was not. **Delete for good** is
+  beside it, and with the box unticked it comes first.
+- What was never stored does not go into the bin: it is only open, or undone, as today.
+- Unticking the box leaves what is kept, and so the bin, with its line in sight.
 
-### 15.8 For the privacy review
+### 15.8 Privacy
 
-1. After **Move to the bin**, a save still holds player names on the device. The button and the message say where it is; nothing says *forgotten* or *deleted* any more unless it is.
-2. **Don't keep it** on a save still deletes at once: it answers the message that a save holds names, and the save stays open in the window. On a ghost it leads into the bin.
+1. After **Move to the bin** a save still holds player names on the device. The message says exactly that, with **Delete for good…** beside it; nothing says *forgotten* or *deleted* any more unless it is.
+2. **Don't keep it** on a save deletes at once **only in the message that has just added it**: it was never meant to be there. Later, and on a ghost, it leads into the bin.
 3. An older version of a save that was updated is not in the bin: as today it is only in memory (4.3).
-4. New in the list: when something was moved, how, and whether a program did it. Not in an exported file unless the bin is ticked.
-5. Texts to change: *Where are my files*, 6.1, README, the start page's box. *Files that are kept already stay until you forget them* becomes *…until you delete them. The recycle bin is part of that.*
-6. The marker tests get the bin: no name or hash is left after emptying, after *Forget everything*, and after an old version's *Forget everything*.
-7. Names stay as they are: `rules::clean` is not touched here.
+4. New in the list: when something was moved, how, and whether a program did it. In an exported file only if the bin is ticked.
+5. On a shared computer the bin, the list of ghosts and *My best* show other people's drives. The box says so (15.6), and *Forget everything* is the way to leave nothing.
+6. Texts to change: *Where are my files*, 6.1, README, the start page's box. *Files that are kept already stay until you forget them* becomes *…until you delete them. The recycle bin is part of that.*
+7. The marker tests get the bin: no name or hash is left after emptying, after *Forget everything*, and after an old version's *Forget everything*.
+8. Names stay as they are: `rules::clean` is not touched here.
 
-### 15.9 Commands, code, tests, steps
+### 15.9 Commands, code, tests
 
-- `library.forget` moves to the bin and is no longer ⚠. New: `library.put_back { items }`; `library.delete { items | "bin" }` ⚠, refused with `not_allowed` for anybody but the person. `library.list` has what is in the bin apart, under `bin`.
-- **From the session:** who has removed or renamed a ghost (the steps know their `Caller` already), and a way to take a ghost off the track that is no step.
-- `Edit::Move`, `PutBack` and `Delete` for several things at once; the kinds in one place, so that nothing asks for `GHOST` and forgets the bin. `with_file` of a deleted thing finds nothing.
-- **Tests:** each row of 15.1 and 15.2, the old version's part from its own sources; every step of 15.3 killed, there and back, with and without hard links; two windows at each point; full at each point; *no row, count or list shows a thing from the bin*; the browser script with the live site.
-- **Steps:** (1) storage, *Put back*, the page; every way there is today leads into it. (2) several at once, *Save them first*, export. (3) commands. Each can go live by itself; nothing that removes many ghosts comes before (1).
+- `library.forget` moves to the bin and is no longer ⚠. New: `library.put_back { items }`; `library.delete { items | "bin" }` ⚠, refused with `not_allowed` for anybody but the person, like `"everything"`. `library.list` has what is in the bin apart, under `bin`.
+- **From the session:** who has removed or renamed a ghost (the steps know their `Caller` already), a way to take a ghost off the track that is no step, and one to take a ghost out of the steps.
+- `Edit::Move`, `PutBack` and `Delete` for several things at once, by id and file; the kinds in one place, so that nothing asks for `GHOST` and forgets the bin. `with_file` of a deleted thing finds nothing.
 
-Sketches at 1280 and 390 points were made for the review; they are not part of the repository.
+**Tests against today's site,** from its own sources, as for the table in 15.2, and the important ones in a browser:
 
-### 15.10 Questions for the owner
+1. An old tab with a ghost on its track that is in the bin: it forgets it, undoes it, renames it, and adds it again. Then the new version moves that one, too, and **deletes one of the two: the other is whole**, in both orders, and after a restart.
+2. Lists with 1,001 and 5,000 things, and of 3.4, 3.6, 3.9 and 4.1 MB, each opened, changed and written by the old version and then by the new one: nothing is lost, and nothing is called damaged that is not.
+3. A damaged list made again by the old version, with a full bin; then the new version.
+4. *Forget everything* in the old version with a full bin: not a name, not a hash is left.
+5. Exports both ways: old into new, new into old, with and without the bin, in several files.
+6. The old desktop version after a kill at each step of 15.3, there and back; then the new one.
 
-| Question | Recommended |
+**And of our own:** each row of 15.1; two windows at each point, one of them emptying while something comes in; full at each point; hard links and none; no row, count or list shows a thing from the bin.
+
+**Steps, on the joined version:** (1) storage with the rule for shared bytes, the page, every way there is today leads into it, the limit of the list, the slow write, both refusals for programs. (2) Several at once, *Save them first*, export and import. Who removed a ghost comes before (1); storing drives by itself comes
+after (2), and tidying up last.
+
+### 15.10 Decided, until the owner says otherwise
+
+| Question | Answer |
 |---|---|
-| Do saves and single files go into the bin, too? | Yes, both; the game does not. One rule for everything is easier than three |
-| Does **Don't keep it** on a save still delete at once? | Yes. It is the answer of somebody who does not want these names on the device |
-| Unticking the box: does the bin stay? | Yes, like the other files that are kept, with its line in sight. Emptying by itself would be the one thing the bin never does |
-| Is asking once before a single **Delete for good** right? | Yes. It is the only click after which nothing helps |
+| Do saves and single files go into the bin, too? | Yes, both; the game does not |
+| Does **Don't keep it** on a save delete at once? | Only in the message that has just added it, else it goes into the bin |
+| Unticking the box: does the bin stay? | Yes, and it goes on working |
+| Is it asked before each **Delete for good**? | Yes, once |
+
+**Where this differs from the review:** its limit of 3.5 MB holds for everything that adds; moving to the bin may go to 3.9 MB, or a full library could not be tidied. Everything else is as it asked.
