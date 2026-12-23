@@ -37,10 +37,13 @@ judged (time at a later place, speed at the end, both with weights); what stays 
 | Method | Needs from us | State | An example to build on |
 |---|---|---|---|
 | **PPO** | Many cars, rewards, the last observation of a try | There | Ours, from CleanRL |
-| **PQN** | The same; one number as an action (nine choices) | There; try | CleanRL `pqn.py` |
-| **DQN, C51, Rainbow** | A store for past moments, some of it on the card; returns over several steps | Store missing | CleanRL `dqn.py`, `c51.py`, `rainbow_atari.py` |
-| **QR-DQN, IQN** | The same store; a decision every few steps, down to every single one | Store missing | None in CleanRL. [Linesight](https://github.com/Linesight-RL/linesight) uses such a method for another TrackMania, but states no licence: read, not copy |
-| **Discrete SAC** | The same store | Store missing | CleanRL `sac_atari.py` |
+| **PQN** | The same; one number as an action (nine choices) | There; try | CleanRL `pqn.py`: plain numbers as they are, no store; `pqn_atari_envpool_lstm.py` with a memory |
+| **DQN, C51, Rainbow** | A store for past moments, some of it on the card; returns over several steps; for Rainbow important moments drawn more often | Store missing | CleanRL `dqn.py`, `c51.py`, `rainbow_atari.py` (made for pictures: a dense network in place of its first layers) |
+| **QR-DQN, IQN** | The same store; a decision every few steps, down to every single one | Store missing | None in CleanRL; its `c51.py` or `rainbow_atari.py` are the nearest to begin with. [Linesight](https://github.com/Linesight-RL/linesight) uses such a method for another TrackMania, but states no licence: read, not copy |
+| **Discrete SAC** | The same store | Store missing | CleanRL `sac_atari.py` (pictures, as above) |
+| **PPG** | As PPO; it learns the value in phases of its own, which is meant to help on levels never seen | There; try | CleanRL `ppg_procgen.py`. For *any track* |
+| **Curiosity** (RND, added to PPO) | A reward of its own beside ours, each logged by itself | There with the kit (A1) | CleanRL `ppo_rnd_envpool.py`. For rewards that come seldom, and for finding ways nobody thought of |
+| **From one agent to another** (QDagger) | A finished agent as teacher, and its moments in the store | Store missing | CleanRL `qdagger_dqn_atari_impalacnn.py`. When what the agent sees has changed, or a smaller network is wanted |
 | **IMPALA, APPO** | Environments in several programs at once | Try | [Sample Factory](https://github.com/alex-petrenko/sample-factory) (APPO, MIT). Not urgent: the physics takes about a tenth of the time here |
 | **AlphaZero-style search with a network** | Copying single cars in a batch, on the card; the value of a state | Copying missing | [mctx](https://github.com/google-deepmind/mctx) (JAX, Apache-2.0). MuZero learns a model of the game; ours is exact, so the search can use the real one |
 | **Go-Explore** | Saving exact states, an archive, a rule for "have I been here" | Saving is there; the rest is missing | Its paper; the original code is no longer looked after |
@@ -64,7 +67,7 @@ These are not methods but parts of the network. They can be used with most metho
 |---|---|---|---|
 | **Cross-attention over the road ahead** | An agent for any track: it looks at the next pieces of the road, bends, jumps and surfaces, and picks what matters now | A new sense, `road_ahead`: the next pieces as a list (place and direction as seen from the car, width, surface, kind), with a mark for "no more" | With *any track*; compared with lidar, and with both |
 | **Attention over other things** (cars, obstacles) | A changing number of others | The same kind of list. **Hardly needed now:** in this game nobody touches you, since rivals are ghosts. It costs nothing extra once `road_ahead` is there | Later, if there are races where cars meet |
-| **Transformer with a memory** (GTrXL) | When one moment doesn't tell enough: lidar or pictures only | Whole tries in order, and a mark where one begins | After the simple ways: a few past moments together, then an LSTM. CleanRL has `ppo_trxl` to begin with. **Not needed** when an agent sees everything |
+| **Transformer with a memory** (GTrXL) | When one moment doesn't tell enough: lidar or pictures only | Whole tries in order, and a mark where one begins | After the simple ways: a few past moments together, then an LSTM (CleanRL `ppo_atari_lstm.py`). CleanRL's `ppo_trxl` is one to begin with. **Not needed** when an agent sees everything |
 | **Decision Transformer** | Learns from recorded drives, good and bad, and is told a time to aim for | A collection of drives with what was seen, pressed and earned; the time that is still left as an input | With recorded drives (A6). It is good at repeating what is in its drives, not at beating them: then a method of section 2 goes on from there. Examples: [CORL](https://github.com/corl-team/CORL) (Apache-2.0), the [original](https://github.com/kzl/decision-transformer) (MIT) |
 
 **No ghosts by default.** Agents learn on their own. Recorded drives are only used by who chooses A6, and the first collection is made by our own agents while they learn: from the first crashes to the best run. A person's own drives, or medal ghosts (which
@@ -72,23 +75,48 @@ have no buttons, only steering), can be added by choice, and every result says w
 
 The network is put together from what was picked: a small encoder for each sense, joined, then a memory if wanted, then the decision. Each of these can be the user's own PyTorch module.
 
-## 4. Milestones
+## 4. What CleanRL gives us
+
+Its files were looked at on 2026-12-23. It is MIT: a file that we adapt keeps its licence text, as `ppo.py` does.
+
+**Each file needs a small conversion.** CleanRL is fixed to Python below 3.11 and Gymnasium 0.29.1; our package needs Gymnasium 1.1 or newer, where a try begins anew in another way. That is what we have done for `ppo.py`. Files made for pictures get a dense
+network in front, or the one that is put together from what was picked (3).
+
+| Use | Files | Where |
+|---|---|---|
+| **We bring it, tested** | `ppo.py` (there), `pqn.py`, `ppo_rnd_envpool.py` | A4 |
+| **We bring it for its milestone** | `ppg_procgen.py`, `ppo_atari_lstm.py`, `ppo_trxl` | A7 |
+| | `qdagger_dqn_...py` | A6 |
+| **A page says how** | `dqn.py`, `c51.py`, `rainbow_atari.py`, `sac_atari.py` | A4 |
+| **We learned from it** | `ppo_continuous_action_isaacgym`: everything stays on the card. Ours does so already | Done |
+| **For later, if at all** | JAX files (`..._xla_jax_scan.py`, `dqn_jax.py`): our tensors can be handed to JAX, but our physics is no JAX program, so it can't be melted into one with the learning | A10 |
+| | `ppo_atari_multigpu.py`: for more than one graphics card | A10 |
+| | `ppo_pettingzoo_ma_atari.py`: for cars that race each other. In our simulation each car is alone on the track | Not planned |
+
+**For every example, from the beginning:** the same switches on the command line, a log for TensorBoard, Weights & Biases only if somebody asks for it (it sends data away), fixed seeds. CleanRL's `tuner_example.py` shows how to let the computer look for good settings; ours comes with the
+fair test (A3), since a search for settings needs a number to go by.
+
+**Beside CleanRL:** [CORL](https://github.com/corl-team/CORL) for recorded drives (A6). [LeanRL](https://github.com/meta-pytorch/LeanRL) makes the same kind of files quicker with `torch.compile`; it reports up to 6.8 times for PPO on Atari and 5.7 for SAC, on a data centre's card, and
+is no longer looked after (archived). The idea is worth it, since most of our time goes into network and learning, so it is a point of A10.
+
+## 5. Milestones
 
 | | Milestone | What it brings | Done when |
 |---|---|---|---|
 | **A1** | **The kit** | Pick what it sees, is paid for, when a try ends; the compass; the distance to the finish without a ghost | A beginner's agent finishes an easy race without ever having seen a ghost |
 | **A2** | **Lidar, and distances one can trust** | Lidar on processor and card; false shortcuts found by letting cars try them | The distance is right on a stated number of the 90 races, and the kit says which |
 | **A3** | **Aims and one fair test** | `Record`, `Section`, `AnyTrack`; tracks kept back; one test and one table for all agents | The same agent, tested twice, gives the same table |
-| **A4** | **More ways to learn** | The store on the card; examples for PQN and IQN; guides for SAC and Rainbow | Each example finishes the race of A1, several seeds, numbers told honestly |
+| **A4** | **More ways to learn** | PQN first, then curiosity (RND), both without a store; then the store on the card and IQN; pages for DQN, C51, Rainbow and SAC | Each example finishes the race of A1, several seeds, numbers told honestly |
 | **A5** | **Search without a network** | Copying cars, lists of buttons; beam search that polishes a drive, evolution, Go-Explore | A drive of a person gets faster, proven by driving it again; the result opens in the input editor |
-| **A6** | **Learning from recorded drives** | Collections of drives, imitation, Decision Transformer | An agent told "0:60" and "0:58" drives accordingly on a track it knows |
-| **A7** | **Networks and memory** | `road_ahead` with cross-attention, stacked moments, LSTM, transformer memory | On tracks never driven, shown to be better than without it, or left out |
+| **A6** | **Learning from drives and from other agents** | Collections of drives, imitation, Decision Transformer; a new agent taught by a finished one (QDagger) | An agent told "0:60" and "0:58" drives accordingly on a track it knows |
+| **A7** | **An agent for any track** | `road_ahead` with cross-attention, PPG, stacked moments, LSTM, transformer memory | On tracks never driven, shown to be better than without it, or left out |
 | **A8** | **Eyes** | Depth camera, then pictures drawn on the card | An agent that sees only pictures finishes one track |
 | **A9** | **Search with a network** | An AlphaZero-style search on the exact simulator | Beats the same network without the search |
+| **A10** | **Faster and larger** | `torch.compile` for network and learning, a search for good settings, JAX, several cards | Measured, before and after, on the same test |
 | **Along the way** | **In the app** | Watch agents learn; mark a stretch in the input editor and send it to training; open the result as a ghost; compare agents | |
 
 ```text
-A1 kit -> A2 lidar, distances -> A3 aims, fair test -+-> A4 ways to learn -+-> A7 networks -> A8 eyes
+A1 kit -> A2 lidar, distances -> A3 aims, fair test -+-> A4 ways to learn -+-> A7 any track -> A8 eyes
                                                      |                      +-> A6 recorded drives
                                                      +-> A5 search ----------> A9 search with a network
 ```
@@ -99,7 +127,7 @@ exact and it needs no training. A7 is only worth it once agents drive many track
 **What we promise.** We build and test the examples named here, so that each of them runs and learns. For all other methods we keep the doors open: the usual interface, exact states, lists of buttons, tensors that never leave the card. Whether a method of
 somebody else's then learns well is theirs to find out.
 
-## 5. Risks
+## 6. Risks
 
 - **An agent for any track may stay weak.** Loops and jumps already defeat the first agents. Easier tracks first, starts anywhere on a track, and more training are the first answers.
 - **Too many choices.** Each one multiplies what has to be tested. So there are few presets that are promised to learn, and everything else is marked as an experiment.
