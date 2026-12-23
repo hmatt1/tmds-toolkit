@@ -63,6 +63,10 @@ What is still open:
 ## M9: Hosting
 - Publish the web build as a static site (GitHub Pages).
 
+## M10 to M20: TMDS Studio
+Drive and record ghosts, direct replays with sound and effects, edit inputs, look inside the physics, export videos,
+script everything, and train AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+
 ## Later
 Tools that write: track export and editing, save editing, conversions. These come with their own safety rules
 (never edit in place, refuse rather than clamp, keep every unknown byte) and an in-game check of everything they
