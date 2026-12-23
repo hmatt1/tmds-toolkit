@@ -242,6 +242,7 @@ One Rust codebase builds the website (WebAssembly), the desktop app and the comm
 | `tmds-core` | Reads the game's file formats into plain data. No file access, so it runs the same on the desktop and in the browser |
 | `tmds-render` | Draws DS models the way the DS does, using `wgpu` (WebGPU in the browser) |
 | `tmds-sim` | The driving: the game's physics, step by step, in whole numbers, without a picture |
+| `tmds-py` | Teaching a computer to drive, for Python: [docs/training.md](docs/training.md) |
 | `tmds-session` | Playing, driving, ghosts and undo as commands, without a window |
 | `tmds-app` | The viewer app (desktop and web), built with `egui` |
 | `tmds-cli` | The `tmds` command-line tool |

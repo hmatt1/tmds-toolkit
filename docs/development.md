@@ -67,6 +67,18 @@ Robustness tests (`crates/tmds-core/tests/robustness.rs`) build a small zip, ind
 (no ROM data) and check that truncation at every length and thousands of random byte mutations give errors,
 never panics. They run in CI.
 
+## The Python package
+
+`crates/tmds-py` builds and is tested without Python like the other crates. Its Python side ([training.md](training.md)) has checks of its own, which CI does
+not run. In `crates/tmds-py`, with an environment that has `maturin`, `pytest` and `ruff`:
+
+```sh
+maturin develop --release
+pytest                      # with TMDS_ROM set, a race of the game too
+ruff check . && ruff format --check .
+cargo clippy -p tmds-py --features python --all-targets -- -D warnings
+```
+
 ## Parallel builds
 
 When several builds run at once (e.g. one per crate), give each its own target directory:

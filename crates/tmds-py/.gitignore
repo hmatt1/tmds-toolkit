@@ -1,0 +1,9 @@
+# What maturin puts beside the Python files, and what training leaves.
+*.pyd
+*.so
+*.pdb
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+/runs/
+*.ghost
