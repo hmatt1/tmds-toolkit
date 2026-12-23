@@ -1974,6 +1974,299 @@ impl App {
     }
 }
 
+/// The settings cannot be written, for longer than a virus scanner takes: that is no reason not to keep a file. (`keeps`: something to keep.)
+fn keeps_beside_shut_settings(label: &str, keeps: impl Fn(&mut App)) {
+    let place = Place::new(label);
+    let mut a = App::with([1280, 1000], place.open());
+    a.rest();
+    a.call("sound.set", json!({ "volume": 0.4 }));
+    a.rest();
+    let settings = place.path().join("settings.json");
+    let is_read_only = |yes| {
+        let mut may = std::fs::metadata(&settings).expect("there").permissions();
+        may.set_readonly(yes);
+        std::fs::set_permissions(&settings, may).expect("may");
+    };
+    is_read_only(true);
+    a.call("sound.set", json!({ "volume": 0.6 }));
+    a.rest();
+    assert_eq!(a.app.desk.library.trouble(), None);
+    if cfg!(windows) {
+        assert!(
+            !a.app.host.studio().read().keys_last,
+            "it is not said that they last"
+        );
+    }
+    keeps(&mut a);
+    is_read_only(false);
+    // The next time somebody looks at the window, it is tried again.
+    a.comes_back();
+    a.rest();
+    let now = std::fs::read(&settings).expect("reads");
+    let now: Json = serde_json::from_slice(&now).expect("JSON");
+    assert_eq!(now["sound"]["volume"], 0.6);
+    assert!(a.app.host.studio().read().keys_last);
+}
+
+#[test]
+fn a_save_is_kept_beside_shut_settings() {
+    let dir = Folder::new("shut-settings-save");
+    let save = dir.file("Summer.sav", &super::flow_tests::with_tracks(&["ONE"]));
+    keeps_beside_shut_settings("shut-settings", |a| {
+        a.open(&save);
+        let kept = a.app.desk.library.index().expect("a list");
+        assert_eq!(kept.items.len(), 1);
+    });
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_is_kept_beside_shut_settings() {
+    keeps_beside_shut_settings("shut-settings-drive", |a| {
+        a.open(&rom_path());
+        a.drive(150);
+        assert_eq!(a.names_kept(), ["Drive 1"]);
+        a.says("Drive 1 is kept on this device.");
+    });
+}
+
+/// A value that could not be stored over another one is tried again, with the next change or when the window is closed.
+#[test]
+fn what_could_not_be_stored_is_tried_again() {
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    let shut = |yes: bool| {
+        memory.0.lock().expect("the memory").on_choose = yes.then_some(Trouble::Refused);
+    };
+    let sound = || stored(&memory).expect("settings")["sound"].clone();
+    a.call("sound.set", json!({ "volume": 0.4 }));
+    a.rest();
+    shut(true);
+    a.call("sound.set", json!({ "volume": 0.6 }));
+    a.rest();
+    assert_eq!(sound(), json!({ "volume": 0.4 }));
+    shut(false);
+    a.turns(5);
+    assert_eq!(sound(), json!({ "volume": 0.4 }), "not in every frame");
+    a.call("sound.set", json!({ "on": true }));
+    a.rest();
+    assert_eq!(sound(), json!({ "on": true, "volume": 0.6 }));
+    shut(true);
+    a.call("sound.set", json!({ "volume": 0.8 }));
+    a.rest();
+    shut(false);
+    eframe::App::on_exit(&mut a.app);
+    drop(a);
+    assert_eq!(sound(), json!({ "on": true, "volume": 0.8 }));
+}
+
+/// The first version with settings only sees to its own when somebody unticks the box: the rest does not count then, and goes.
+#[test]
+fn what_an_older_version_leaves_behind_goes() {
+    let memory = Memory::default();
+    let there = json!({
+        "format": "tmds-settings", "version": 1, "keep": false, "keys": { "horn": ["Q"] }, "smooth": true,
+        "sound": { "on": true }, "app": { "view": "cars" }, "tracks": { "markers": false }, "window": { "size": [900, 700] }, "smoke": 1,
+    });
+    put(&memory, &there);
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    let known: Vec<String> = chosen(&a).into_keys().collect();
+    assert_eq!(known, ["keys.horn", "smooth"]);
+    let left = json!({
+        "format": "tmds-settings", "version": 1, "keep": false, "keys": { "horn": ["Q"] }, "smooth": true,
+    });
+    assert_eq!(stored(&memory), Some(left.clone()));
+    // Also while this one is open. Nobody has switched anything off here.
+    put(&memory, &there);
+    a.comes_back();
+    a.rest();
+    assert_eq!(stored(&memory), Some(left));
+    // With the box ticked nothing of that happens.
+    let mut ticked = there;
+    ticked["keep"] = true.into();
+    put(&memory, &ticked);
+    let mut b = App::with(SMALL, Box::new(memory.clone()));
+    b.rest();
+    assert_eq!(stored(&memory), Some(ticked));
+    assert!(chosen(&b).contains_key("sound.on"));
+}
+
+/// What is written of [`crate::library::store::Note`]: `None`, that somebody opens something, or that they did and are gone.
+#[derive(Clone, Default)]
+struct Paper(
+    std::sync::Arc<std::sync::Mutex<Option<bool>>>,
+    /// How often something was noted.
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+);
+
+impl Paper {
+    fn is(&self) -> Option<bool> {
+        *self.0.lock().expect("the paper")
+    }
+    fn put(&self, to: Option<bool>) {
+        *self.0.lock().expect("the paper") = to;
+    }
+}
+
+impl crate::library::store::Note for Paper {
+    fn was_left(&mut self) -> bool {
+        let is_left = self.is() == Some(true);
+        if is_left {
+            self.put(None);
+        }
+        is_left
+    }
+    fn begin(&mut self) {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.put(Some(false));
+    }
+    fn end(&mut self) {
+        self.put(None);
+    }
+    fn failed(&mut self) {
+        self.put(Some(true));
+    }
+}
+
+/// A view or a track of another time that brings the app down does it once.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_crashes_is_not_opened_again() {
+    const STOPPED: &str =
+        "soon after it had opened what you were looking at. So it begins with the first track now.";
+    let memory = Memory::default();
+    let paper = Paper::default();
+    let start = |runs: u64| {
+        let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+        a.app.desk.library.note = Box::new(paper.clone());
+        a.app.desk.remembered.runs = std::time::Duration::from_secs(runs);
+        a.until_the_game();
+        a.rest();
+        a
+    };
+    let mut a = with_game(&memory);
+    a.track("sta/easy/3");
+    a.press("Start, checkpoints, finish");
+    a.press("Cars");
+    a.rest();
+    drop(a);
+    // It runs for some time.
+    let mut a = start(600);
+    assert_eq!((a.view(), paper.is()), ("Cars", Some(false)));
+    a.app.desk.remembered.runs = std::time::Duration::ZERO;
+    a.turns(2);
+    assert_eq!(paper.is(), None);
+    drop(a);
+    // It is still there: a crash. The first view and the first track, and a word. What somebody likes stays.
+    drop(start(600));
+    paper.put(Some(true));
+    let mut a = start(600);
+    a.says(STOPPED);
+    assert_eq!(
+        (a.view(), a.open_race().as_str()),
+        ("Tracks", "sta/practice/0")
+    );
+    assert_eq!(json!(a.told()), json!({ "tracks.markers": false }));
+    assert_eq!(paper.is(), None, "nothing that could go wrong again");
+    a.rest();
+    let left = stored(&memory).expect("settings");
+    assert_eq!(
+        (left.get("app"), &left["tracks"]),
+        (None, &json!({ "markers": false }))
+    );
+    drop(a);
+    // Whoever comes back finds no note of it, and is not taken there again.
+    let mut a = start(600);
+    assert!(!a.w.text.contains(STOPPED));
+    assert_eq!(
+        (a.view(), a.open_race().as_str()),
+        ("Tracks", "sta/practice/0")
+    );
+    a.press("Cars");
+    a.rest();
+    drop(a);
+    // A crash before anything of another time was open is nobody's fault.
+    let mut a = start(600);
+    assert_eq!(a.view(), "Cars");
+    a.press("Tracks");
+    a.rest();
+    drop(a);
+    paper.put(Some(true));
+    let a = start(600);
+    assert!(!a.w.text.contains(STOPPED) && paper.is().is_none());
+    drop(a);
+    // Nothing is noted with the box unticked, and nothing is left when everything is forgotten.
+    let mut a = start(600);
+    a.press("Cars");
+    a.rest();
+    a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+    a.rest();
+    assert_eq!(paper.is(), Some(false), "it is back out of the library");
+    a.app.desk.library.choose(false);
+    a.rest();
+    assert_eq!(paper.is(), None);
+    let noted = paper.1.load(std::sync::atomic::Ordering::Relaxed);
+    a.app.show_game(Rc::new(rom()));
+    a.rest();
+    assert_eq!((a.view(), paper.is()), ("Cars", None));
+    let now = paper.1.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(now, noted, "not even for a moment");
+    a.app.desk.library.choose(true);
+    a.rest();
+    drop(a);
+    let mut a = start(600);
+    assert_eq!(paper.is(), Some(false));
+    a.app.act(&pages::Act::ForgetEverything, &a.w.ctx);
+    a.rest();
+    assert_eq!(paper.is(), None);
+}
+
+/// A French keyboard: what is printed on the driving keys is known the next time, before one is pressed.
+#[test]
+fn what_is_printed_on_the_keys_stays() {
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    a.call(
+        "drive.set_keys",
+        json!({ "does": "restart", "keys": ["Q"] }),
+    );
+    a.rest();
+    let label = |a: &App, key: &str| crate::keys::label(&a.w.ctx, key);
+    assert_eq!(label(&a, "Q"), "Q", "nobody knows yet");
+    assert_eq!(stored(&memory).expect("settings").get("keyboard"), None);
+    // As the driving view learns it. L is no driving key, and U is where it is on every keyboard.
+    crate::keys::remember_printed(&a.w.ctx, [("Q", "A"), ("L", "M"), ("U", "U")].into_iter());
+    a.rest();
+    let now = stored(&memory).expect("settings");
+    assert_eq!(now["keyboard"], json!({ "printed": { "Q": "A" } }));
+    drop(a);
+    let mut b = App::with(SMALL, Box::new(memory.clone()));
+    b.rest();
+    assert_eq!((label(&b, "Q"), label(&b, "L")), ("A".into(), "L".into()));
+    // It is no choice of anybody: "Usual settings" does not touch it.
+    b.app.act(&pages::Act::UsualSettings, &b.w.ctx);
+    b.rest();
+    assert_eq!(label(&b, "Q"), "A");
+    drop(b);
+    // An older record, or a damaged one: as if nobody had pressed a key.
+    for printed in [
+        Json::Null,
+        json!(7),
+        json!({ "Q": 7, "QQ": "A", "Shift": "X", "E": "Escape" }),
+    ] {
+        let memory = Memory::default();
+        let there = json!({ "format": "tmds-settings", "version": 1, "keys": { "restart": ["Q"] }, "keyboard": { "printed": printed } });
+        put(&memory, &there);
+        let mut c = App::with(SMALL, Box::new(memory));
+        c.rest();
+        assert_eq!((label(&c, "Q"), label(&c, "E")), ("Q".into(), "E".into()));
+        assert!(c.app.desk.notices.is_empty());
+    }
+}
+
 /// One window chooses, the other sets it back, the first chooses the same again.
 #[test]
 fn the_same_choice_twice_is_stored_twice() {

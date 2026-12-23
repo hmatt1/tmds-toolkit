@@ -48,6 +48,8 @@ const place = (text) => seen().filter(([t]) => t === text).at(-1)[1];
 let devices = 0;
 const Context = window.AudioContext;
 window.AudioContext = class extends Context { constructor(...a) { super(...a); devices++; } };
+// That something of another time is being opened.
+const OPENING = 'tmds-toolkit.opening';
 // What is stored of what somebody has chosen.
 const settings = () => new Promise((ok, no) => {
   const r = indexedDB.open('tmds-toolkit.library');
@@ -391,6 +393,77 @@ const walks = {
     never('Speed, km/h');
     never('Drive 1');
     step('and forgotten with the rest');
+  },
+  // Looks at the cars last, and at another track.
+  async place() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    await click('Stadium A2');
+    await until('Gold');
+    await click('Start, checkpoints, finish');
+    await click('Cars');
+    await until('Turn slowly');
+    await wait(900);
+    if (localStorage.getItem(OPENING) !== null) throw new Error('nothing of another time was opened');
+    step('the cars were looked at last');
+  },
+  // One page after the other in one tab: somebody reloads quickly, the app stops, it is reloaded, and again.
+  async stops() {
+    const visit = Number(sessionStorage.getItem('visit') ?? 0);
+    sessionStorage.setItem('visit', visit + 1);
+    const again = () => { setTimeout(() => location.reload(), 0); return new Promise(() => {}); };
+    const stopped = 'This page stopped the last time';
+    if (visit < 3) {
+      // Quickly, twice: each time it is as it was.
+      await until('Turn slowly');
+      never(stopped);
+      await until(() => localStorage.getItem(OPENING) !== null, 5);
+      if (visit < 2) return again();
+      // Now it stops, some moments after its first picture, and somebody does what the page says.
+      await wait(1500);
+      window.tmdsShowFailure('made up for a test');
+      if (localStorage.getItem(OPENING) !== 'failed') throw new Error('nobody knows of it');
+      return again();
+    }
+    if (visit === 3) {
+      await until(stopped);
+      await until('Stadium A1');
+      never('Turn slowly');
+      if (localStorage.getItem(OPENING) !== null) throw new Error('there is still a note');
+      await wait(900);
+      const s = await settings();
+      if (s.app || s.tracks?.track || s.tracks?.markers !== false) throw new Error(`stored is: ${JSON.stringify(s)}`);
+      return again();
+    }
+    if (visit === 4) {
+      await until('Stadium A1');
+      await until('Driven lines');
+      never(stopped);
+      // A page that was killed: nobody has said anything, and it is long ago.
+      await click('Cars');
+      await wait(900);
+      // Leaving in good order takes the note away, so it is written behind that.
+      const left = () => localStorage.setItem(OPENING, String(Math.round(Date.now() / 1000) - 60));
+      window.addEventListener('pagehide', left);
+      document.addEventListener('visibilitychange', left);
+      return again();
+    }
+    await until(stopped);
+    await until('Stadium A1');
+    step('it stopped once, and not again');
+    await click('Cars');
+    await wait(900);
+    step('and what was chosen is still there');
+  },
+  // It runs for some time: then the note is gone.
+  async runs() {
+    await until('Turn slowly');
+    if (localStorage.getItem(OPENING) === null) throw new Error('nobody has noted it');
+    await until(() => localStorage.getItem(OPENING) === null, 14);
+    never('This page stopped the last time');
+    step('all is well after ten seconds');
   },
   async after() {
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);

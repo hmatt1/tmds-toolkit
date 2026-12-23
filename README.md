@@ -39,7 +39,7 @@ It never changes your game file or your save. Medals and best times in the game 
    toolkit doesn't include the game. It remembers yours in your browser, on your device only, so next time it opens by itself, with your drives and everything as you left it:
    the track, the camera, the speed, sound and keys. **Usual settings** on the Library page sets that back.
    Browsers sometimes clear what they keep, so save the drives you care about as files.
-   Untick the box if you don't want it to keep your files.
+   Untick the box if you don't want it to keep your files and settings.
 3. Explore:
    - **Tracks** opens first. Pick a track on the left, then turn it, fly around it, or see it from the start line. You
      can switch between sunrise, day and sunset. On a race, press **Play** to watch its medal ghosts, or **Drive** to race them yourself
@@ -73,8 +73,10 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 | **B** | Go back 2 seconds and try that bit again |
 | **Esc**, or P | Pause |
 | **H**, or Space | Horn |
+| **F** | Next camera |
 
-You can change every key under **Keys**, and your choice is kept. A gamepad works as well (on the desktop not under Linux). A phone has no
+The keys are on the buttons under the picture, too, and a quiet line reminds you of them when the car stands after a crash, lies on its roof, or is off the track. Before the first
+checkpoint, going back to the last one is a new start. You can change every key under **Keys**. Your choice is there the next time if the box *Keep my game, saves, drives and settings* is ticked. A gamepad works as well (on the desktop not under Linux). A phone has no
 buttons to drive with yet.
 
 **At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: it is there the next time you

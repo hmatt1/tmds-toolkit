@@ -4,9 +4,9 @@
 
 use eframe::egui::{self, Key, Modifiers};
 use tmds_session::{
-    Buttons, Caller, CameraChoose, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume,
-    Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause, PlaybackPlay, PlaybackStep, Report,
-    Session, Status, Studio, Wheel, WhenHidden, WhichCar,
+    Buttons, Caller, CameraChoose, Command, Does, DriveBack, DriveHold, DrivePause, DriveRestart,
+    DriveResume, Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause, PlaybackPlay,
+    PlaybackStep, Report, Session, Status, Studio, Wheel, WhenHidden, WhichCar,
 };
 
 use crate::host::pads::{Pad, Pads};
@@ -222,6 +222,10 @@ impl Hands {
         }
         let pad = pads.read();
         let before = std::mem::replace(&mut self.pad, pad);
+        if pad.is_none() && is_with_pad(ctx) {
+            // It is gone, and so are the names of its buttons.
+            ctx.data_mut(|d| d.insert_temp(pad_id(), false));
+        }
         let pad_before = self.pad_holds;
         self.pad_holds = pad.unwrap_or_default().buttons(pad_before);
         let is_here = ctx.input(|i| i.focused) && seen.picture.is_some();
@@ -280,7 +284,7 @@ impl Hands {
         });
         let down = self.down.iter().filter_map(|(_, d)| d.button());
         let holds = down.fold(self.pad_holds, |a, b| a | b);
-        for (does, pressed) in changes.into_iter().flatten() {
+        for (does, pressed) in changes.iter().copied().flatten() {
             match (does.button(), pressed) {
                 (Some(b), true) => s.press(b),
                 // Not while another key for the same thing is held.
@@ -291,6 +295,13 @@ impl Hands {
         }
         press(s, self.pad_holds.without(pad_before));
         self.pad_drives |= self.pad_holds != Buttons::NONE;
+        let on_pad = self.pad_holds.without(pad_before) != Buttons::NONE
+            || pad.is_some_and(|p| p.commands(&before.unwrap_or_default()).next().is_some());
+        if on_pad {
+            ctx.data_mut(|d| d.insert_temp(pad_id(), true));
+        } else if changes.iter().flatten().any(|(_, pressed)| *pressed) {
+            ctx.data_mut(|d| d.insert_temp(pad_id(), false));
+        }
         match (&pad, before) {
             (Some(now), before) => {
                 for does in now.commands(&before.unwrap_or_default()) {
@@ -475,6 +486,35 @@ fn learn(ctx: &egui::Context, key: Key, place: Option<Key>) {
     });
 }
 
+/// What is known of the letters on this keyboard that are elsewhere than on an American one: for the keys that are used for driving.
+pub fn printed(
+    ctx: &egui::Context,
+    keys: &tmds_session::Keys,
+) -> std::collections::BTreeMap<String, String> {
+    let known = ctx.data(|d| d.get_temp::<Printed>(printed_id()));
+    let known = known.into_iter().flat_map(|k| (*k).clone());
+    known
+        .filter(|(place, letter)| place != letter && keys.does(place).is_some())
+        .map(|(place, letter)| (place.to_owned(), letter.to_owned()))
+        .collect()
+}
+
+/// The same from another time. What has been pressed since counts more. Only letters and digits: anything else is no key of ours.
+pub fn remember_printed<'a>(ctx: &egui::Context, all: impl Iterator<Item = (&'a str, &'a str)>) {
+    let key = |name: &str| {
+        let key = Key::from_name(name).filter(|k| k.name().len() == 1);
+        key.map(Key::name)
+    };
+    for (place, letter) in all.filter_map(|(p, l)| Some((key(p)?, key(l)?))) {
+        ctx.data_mut(|d| {
+            let known = d.get_temp_mut_or_default::<Printed>(printed_id());
+            if !known.contains_key(place) {
+                std::sync::Arc::make_mut(known).insert(place, letter);
+            }
+        });
+    }
+}
+
 /// Learns from every key that is pressed.
 pub fn learn_all(ctx: &egui::Context) {
     let mut pressed = [None; 4];
@@ -496,6 +536,31 @@ pub fn learn_all(ctx: &egui::Context) {
     for (key, place) in pressed.into_iter().flatten() {
         learn(ctx, key, place);
     }
+}
+
+fn pad_id() -> egui::Id {
+    egui::Id::unique("driven with a pad")
+}
+
+fn is_with_pad(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(pad_id())).unwrap_or(false)
+}
+
+/// What somebody has to press for this, in the words of what they drive with: the pad, if that was used last, else the first key they have for it.
+pub fn shown(ctx: &egui::Context, keys: &tmds_session::Keys, d: Does) -> Option<String> {
+    if is_with_pad(ctx) {
+        return Pad::name(d).map(str::to_owned);
+    }
+    keys.of(d).first().map(|key| label(ctx, key))
+}
+
+/// Back to the last checkpoint: the game's button, pressed for a moment.
+pub fn checkpoint() -> [Command; 2] {
+    let hold = |on| DriveHold {
+        respawn: Some(on),
+        ..DriveHold::of()
+    };
+    [hold(true).into(), hold(false).into()]
 }
 
 /// What a key is called on the screen: by what is printed on it, as far as that is known.

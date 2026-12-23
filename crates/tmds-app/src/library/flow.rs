@@ -2209,10 +2209,13 @@ impl TmdsApp {
             }
             Done::Changed(edit, answer) => self.has_changed(edit, answer),
             Done::Chosen(Setting::Keep(_), Ok(())) => say("remembered whether to keep files"),
-            Done::Chosen(Setting::Choices(_), Ok(())) => {}
+            Done::Chosen(Setting::Choices(c), Ok(())) => {
+                self.desk.remembered.has_stored(&c, true);
+            }
             // They count until the window is closed, and nobody has asked for more just now.
-            Done::Chosen(Setting::Choices(_), Err(why)) => {
+            Done::Chosen(Setting::Choices(c), Err(why)) => {
                 say(&format!("settings cannot be stored: {why:?}"));
+                self.desk.remembered.has_stored(&c, false);
             }
             Done::Chosen(Setting::Keep(_), Err(why)) => {
                 say(&format!("the choice cannot be stored: {why:?}"));

@@ -323,6 +323,8 @@ file are open side by side. **The game, saves and ghosts are kept, a single file
   - Written 0.4 s after the last change, not while a mouse button is down; on the desktop also when the window is closed. What the command line asks for is not written.
   - With the box unticked none is stored, and what was stored goes; until the window is closed they still count. **Forget everything** sets them back, and so does **Usual settings** on the Library page, with **Undo**, without
     touching a file.
+  - They are no steps for Ctrl+Z, and stand in the way of none: what **Usual settings** or another window sets is taken out of the steps that were about it.
+  - If a view or track of another time stops the app within ten seconds, the next start begins with the first ones and says so (`Note` in `library/store.rs`, and `index.html`).
   - Damaged or unknown values are left out without a word, each by itself, and left where they are. How the line of a single ghost looks is not among them.
 - **Checks.** Length and SHA-1 every time something comes out of the store, then the same recognition as for an added file. Only what was read whole
   and is not what it was is called damaged; for the rest there is **Try again**. A damaged thing is repaired by adding it again.
@@ -588,11 +590,14 @@ trigger positions are in a collapsed **Technical details** section.
     Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
     key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, cross up the horn,
-    Back (Select) the next camera as on the console, the right shoulder button restarts, the left one goes back 2 seconds, Start pauses. Unplugging the one that is driven with pauses, too. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
+    View (Select) the next camera as on the console, RB restarts, LB goes back 2 seconds, Menu (Start) pauses. Unplugging the one that is driven with pauses, too. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
     0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
   - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
     plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is only here. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
     day in UTC, but no name; the details say so).
+  - **The keys are on the buttons**, as somebody has chosen them and as they are printed on their keyboard, or the pad's if that was used last. As many as fit without another row. **Checkpoint** is the game's X (*To the start* until there is one).
+    Restart works at any time while a drive is open, also on the card at the finish and in a pause.
+  - **A quiet line** says which key helps (`tracks/drive_hint.rs`, with the limits and how often): after 1.5 seconds without getting anywhere, one on the roof, four in the air or off the track. Whoever is stuck tries keys, so those do not take it away: going back to the checkpoint, restarting and going back in time do, and driving on after three seconds. It is not there while the physics lab is open. **Remind me of the keys after a crash** in **Keys**.
   - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars, and **Keep the fastest drive** if an earlier one was faster. That holds for each track by itself. One that you leave on purpose replaces none that waits. Ctrl+Z takes a kept drive away, once however long it
     is held. All that were undone, of any track, are named until **Bring them back** or **Let them go**, and count as kept nowhere. Before the game is closed or forgotten, drives that are kept nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
     the desktop the window stays open and asks, but only for such a drive). A save that is dropped on the window waits until nobody drives.

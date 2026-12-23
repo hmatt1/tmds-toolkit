@@ -24,7 +24,7 @@ use super::index::{
     Edit, Index, MAX_INDEX_LEN, Setting, Settings, Unusable, is_hash, keeps, settings,
     settings_with, settings_without_choices,
 };
-use super::store::{Answer, Before, Found, Trouble, now};
+use super::store::{Answer, Before, Found, Note, Trouble, now};
 use super::{Done, Job, Reply, changed, chosen, exported, loaded};
 
 /// Nobody else's: `docs/studio/library.md` §6.3.
@@ -59,6 +59,60 @@ fn mark(kept: bool) {
         } else {
             marks.remove_item(MARK)
         };
+    }
+}
+
+/// In `localStorage`, as [`MARK`]: that something is being opened as it was another time ([`Note`]). The database would answer too late. In it is
+/// when that began, in seconds, or [`FAILED`]. `index.html` takes it away when somebody leaves the page, and writes [`FAILED`] if the app stops.
+const OPENING: &str = "tmds-toolkit.opening";
+const FAILED: &str = "failed";
+/// One that is older has been left. A younger one can be another tab's.
+const LEFT_AFTER: u64 = 15;
+
+pub struct Opening;
+
+impl Opening {
+    fn text() -> Option<String> {
+        marks()?.get_item(OPENING).ok().flatten()
+    }
+
+    fn put(text: &str) {
+        if let Some(marks) = marks() {
+            let _ = marks.set_item(OPENING, text);
+        }
+    }
+
+    /// Since when, if it is no other tab's future.
+    fn age(text: &str) -> Option<u64> {
+        now().checked_sub(text.parse().ok()?)
+    }
+}
+
+impl Note for Opening {
+    fn was_left(&mut self) -> bool {
+        let is_left = Self::text()
+            .is_some_and(|t| t == FAILED || Self::age(&t).is_none_or(|a| a > LEFT_AFTER));
+        if is_left {
+            self.end();
+        }
+        is_left
+    }
+
+    fn begin(&mut self) {
+        // One that is there stays as old as it is: otherwise nobody who comes back quickly would ever get away from it.
+        if Self::text().and_then(|t| Self::age(&t)).is_none() {
+            Self::put(&now().to_string());
+        }
+    }
+
+    fn end(&mut self) {
+        if let Some(marks) = marks() {
+            let _ = marks.remove_item(OPENING);
+        }
+    }
+
+    fn failed(&mut self) {
+        Self::put(FAILED);
     }
 }
 

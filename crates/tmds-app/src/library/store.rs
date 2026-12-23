@@ -82,6 +82,30 @@ pub fn now() -> u64 {
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Nowhere;
 
+/// That a view or a track of another time is being opened. If that brings the whole app down, the next start finds the note, and does not open it
+/// again. It is not part of the settings: it has to be there at once, and says nothing of anybody.
+pub trait Note {
+    /// Whether the last one has not come to an end, though whoever has written it is gone. Then it is taken away.
+    fn was_left(&mut self) -> bool;
+    fn begin(&mut self);
+    /// All is well, or somebody has closed the window.
+    fn end(&mut self);
+    /// It has gone wrong, but the window is still there.
+    fn failed(&mut self);
+}
+
+/// Where nothing is remembered.
+pub struct NoNote;
+
+impl Note for NoNote {
+    fn was_left(&mut self) -> bool {
+        false
+    }
+    fn begin(&mut self) {}
+    fn end(&mut self) {}
+    fn failed(&mut self) {}
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Store for Nowhere {
     fn load(&mut self) -> Answer<Found> {
@@ -119,6 +143,8 @@ pub struct Kept {
     pub on_read: Option<Trouble>,
     pub on_keep: Option<Trouble>,
     pub on_forget: Option<Trouble>,
+    /// Or storing what somebody has chosen.
+    pub on_choose: Option<Trouble>,
     /// How long every call takes.
     pub takes: std::time::Duration,
     /// While it is shut, every call waits ([`Memory::shut`]).
@@ -213,7 +239,7 @@ impl Store for Memory {
     }
     fn choose(&mut self, choice: &Setting) -> Answer<()> {
         let mut kept = self.kept()?;
-        kept.on_keep.map_or(Ok(()), Err)?;
+        kept.on_keep.or(kept.on_choose).map_or(Ok(()), Err)?;
         kept.settings = Some(settings_with(kept.settings.as_deref(), choice));
         Ok(())
     }

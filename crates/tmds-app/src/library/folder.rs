@@ -27,7 +27,7 @@ use super::index::{
     settings_with, settings_without_choices,
 };
 use super::rules;
-use super::store::{Answer, Before, Found, Store, Trouble, now};
+use super::store::{Answer, Before, Found, Note, Store, Trouble, now};
 
 /// Chooses another place, for tests and to carry the app around. The library is in a folder of its own there ([`OWN`]).
 const PLACE: &str = "TMDS_LIBRARY_DIR";
@@ -496,6 +496,68 @@ impl Folder {
             if is_part(&name, is_hash) || unknown && self.bytes(&name).is_ok() {
                 let _ = fs::remove_file(files.join(name));
             }
+        }
+    }
+}
+
+/// The note that something is being opened as it was another time ([`Note`]): an empty file beside the list. Its lock says whether whoever has
+/// written it is still there.
+pub struct Opening {
+    folder: Folder,
+    held: Option<File>,
+}
+
+const OPENING: &str = "opening";
+
+impl Opening {
+    pub fn new(root: PathBuf) -> Self {
+        let folder = Folder::new(root);
+        Self { folder, held: None }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.folder.root.join(OPENING)
+    }
+}
+
+impl Note for Opening {
+    fn was_left(&mut self) -> bool {
+        if self.held.is_some() || !matches!(self.folder.whose(), Ok(Whose::Ours)) {
+            return false;
+        }
+        let there = File::options().write(true).open(self.file());
+        let is_left = there.is_ok_and(|f| f.try_lock().is_ok());
+        if is_left {
+            let _ = fs::remove_file(self.file());
+        }
+        is_left
+    }
+
+    fn begin(&mut self) {
+        if self.held.is_some() || !matches!(self.folder.whose(), Ok(Whose::Ours)) {
+            return;
+        }
+        let file = writing().create(true).truncate(false).open(self.file());
+        // Another window's is not ours.
+        self.held = file.ok().filter(|f| f.try_lock().is_ok());
+    }
+
+    fn end(&mut self) {
+        if self.held.take().is_some() {
+            let _ = fs::remove_file(self.file());
+        }
+    }
+
+    fn failed(&mut self) {
+        self.held = None;
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        // The window is closed. A crash comes by here, too.
+        if !std::thread::panicking() {
+            self.end();
         }
     }
 }

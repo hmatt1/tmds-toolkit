@@ -179,6 +179,16 @@ pub fn settings(json: Option<&[u8]>) -> Settings {
     all.unwrap_or_default()
 }
 
+/// What the first version that has settings stores whatever the box says.
+const ALWAYS_STORED: [&str; 2] = ["keys", "smooth"];
+
+/// That version does not take out what it does not know when somebody unticks the box: it does not count then, and is to go.
+pub fn left_behind(all: &Settings) -> Changes {
+    let is_known = |name: &str| NOBODYS.contains(&name) || ALWAYS_STORED.contains(&name);
+    let names = all.keys().filter(|name| !is_known(name));
+    names.map(|name| (name.clone(), None)).collect()
+}
+
 /// Those of these choices that are stored, and with them all that is not the session's: the views know whether it is theirs.
 pub fn chosen(all: &Settings, names: &[String]) -> Choices {
     let is_views = |group: &String| {

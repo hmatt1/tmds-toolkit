@@ -27,6 +27,11 @@ const TOP: [f32; 2] = [0.5, 0.0];
 /// How high the lower digits stand.
 const LOW: i32 = 179;
 const STROKE: usize = 14;
+/// Where the clock is when the laps are below it.
+const LAPS_UP: i32 = -26;
+/// Where the clock's digits end, and how high its panel is.
+const DIGITS_END: i32 = 76;
+const CLOCK_HIGH: i32 = 39;
 
 /// The colours of a time: its first digit's cell, and those of its colon.
 const CYAN: (usize, usize) = (0, 10);
@@ -218,7 +223,7 @@ impl Sheet {
             out.laps(d.lap);
         }
         if d.is_clock_seen {
-            out.clock(d.clock, if has_laps { -26 } else { 0 });
+            out.clock(d.clock, if has_laps { LAPS_UP } else { 0 });
         }
         if let Some(s) = &d.split {
             out.room = TOP;
@@ -226,6 +231,15 @@ impl Sheet {
         }
         out.draws
     }
+}
+
+/// What it takes of the lower edge of a picture of this size: how far the clock reaches from the left, the speed from the right, and both upwards.
+/// The clock's panel fades out behind its digits, so they count.
+pub fn lower_edge(size: eframe::egui::Vec2, has_laps: bool) -> [f32; 3] {
+    let scale = (size.x / tmds_render::DS_SCREEN[0]).min(size.y / tmds_render::DS_SCREEN[1]);
+    let ([speed, ..], _) = Panel::Speed.quad();
+    let laps = if has_laps { -LAPS_UP } else { 0 };
+    [DIGITS_END, 256 - speed, CLOCK_HIGH + laps].map(|v| v as f32 * scale)
 }
 
 /// The digits of a time, minutes first, as all clocks of the game have it.
