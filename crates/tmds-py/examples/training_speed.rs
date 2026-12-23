@@ -1,5 +1,5 @@
 //! How fast many cars are, without Python:
-//! `cargo run --release -p tmds-py --example speed -- [track]`, with `TMDS_ROM` for a track of the game.
+//! `cargo run --release -p tmds-py --example training_speed -- [track]`, with `TMDS_ROM` for a track of the game.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -70,7 +70,8 @@ never panics. They run in CI.
 ## The Python package
 
 `crates/tmds-py` builds and is tested without Python like the other crates. Its Python side ([training.md](training.md)) has checks of its own, which CI does
-not run. In `crates/tmds-py`, with an environment that has `maturin`, `pytest` and `ruff`:
+not run. The workflow *Python* (`.github/workflows/python.yml`) runs them on Linux without the game, when files of `tmds-py` or `tmds-sim` change or by hand, and trains an agent on
+the made-up track. By hand, in `crates/tmds-py`, with an environment that has `maturin`, `pytest` and `ruff`:
 
 ```sh
 maturin develop --release

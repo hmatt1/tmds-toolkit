@@ -35,8 +35,8 @@ functions run on one thread. Starting threads anew for each call would cost more
 ## 3. Names and units
 
 As in the commands ([commands.md](commands.md)): `position_m`, `velocity_m_per_s`, `forward`, `up`, `left`, `spin_rad_per_s`, `speed_m_per_s`, `kmh` (the
-speedometer's whole number), `steering` (1 is full left), `gear`, `wheels_touch`, `race_time_s`, `step` (the countdown from -181), `checkpoints`, `laps_left`, `respawns`,
-`finish_time_s` (NaN before), and of the task `progress_m`, `gained_m`, `line_distance_m`, `next_checkpoint_m`. `Batch.FIELDS` has them all. 1 m is 1 u of the game, y is up. Numbers are `float32`, which holds the
+speedometer's whole number, which the game takes from how far the car was moved in the last update, not from `speed_m_per_s`), `steering` (1 is full left), `gear`, `wheels_touch`, `race_time_s`, `step` (the countdown from -181), `checkpoints`, `laps_left`, `respawns`,
+`finish_time_s` (NaN before), and of the task `progress_m`, `gained_m`, `line_distance_m`, `next_checkpoint_m`. `Batch.FIELDS` has them all. Nothing here takes a range of steps yet; when it does, it is `first_step` and `last_step`, both included. 1 m is 1 u of the game, y is up. Numbers are `float32`, which holds the
 game's positions and speeds exactly.
 
 ## 4. The task
@@ -54,15 +54,26 @@ the race's own test; a line that misses one is refused. A checkpoint that counts
 **Reward** of a decision: `0.1 x (progress now - progress before) + 10 at the finish`. So an episode's reward is the distance made good, wherever and however it was driven: going round in
 circles or back and forth earns nothing. Discounting makes fast better than slow.
 
+**That holds for the plain sum, not for the discounted one** that agents learn from: there, metres gained now count more than the same metres taken away later. With **Respawn** among the actions this can be
+farmed: drive 100 m from a checkpoint in 5 s, press X, and again. With a discount of 0.99 each round is worth +2.35, and going on like this 4.4. Driving on is worth 13.3, so it only pays for an agent
+that does not get past the next place; but that one it can keep there. `RESPAWN` is therefore not among the usual actions. Whoever adds it can give a reward that only counts progress beyond the farthest
+place so far.
+
 | | |
 |---|---|
 | Loops, jumps | nothing special |
 | Laps | the line has them all, one after the other; the end of a lap is a checkpoint like others |
-| Respawn (X) | the car is put back and its progress with it: the reward is negative by that much |
+| Respawn (X), not among the usual actions | the car is put back and its progress with it: the reward is negative by that much. See above |
 | Driving back | negative, the same metres forward again positive |
 
-**The end.** `terminated`: finished, or **lost**, more than 40 m from the line. `truncated`: the time limit; **stuck**, less than 2 m of new progress in 5 s; or a
+**The end.** `terminated`: finished; **lost**, more than 40 m from the line; or **stuck**, less than 2 m of new progress in 5 s. `truncated`: the time limit; or a
 sixth near piece, where the simulation stops. `infos["end"]` says which.
+
+The difference matters to whoever learns. After `terminated` comes nothing more: being stuck is a failure of the task, like being lost. `truncated` only cuts off: the car could have driven on, so what its last
+observation (`final_obs`) is still worth belongs to the last reward. `examples/ppo.py` adds it, `gamma x value(final_obs)`; CleanRL's `ppo.py` treats both alike. The agent does not see how long it has been stuck, only
+that it stands.
+
+**An episode that has ended is over.** With `DISABLED`, and in the single environment, a step without a reset is an error (`ResetNeeded`), or a finished car would earn the 10 again and again.
 
 **A decision** holds its buttons for 4 updates, 15 decisions a second. Episodes begin at the "go"; the countdown has been driven once and is copied.
 
@@ -83,7 +94,12 @@ sixth near piece, where the simulation stops. `infos["end"]` says which.
 An agent therefore knows the way, like a person who has driven the track. **Rays to the road's edge** are not in it: see 9.
 
 **Replacing it.** `observation=`, `reward=` and `end=` take functions over the whole batch. They get a `Batch` with every field of 3 for the moment after the decision, before any reset, plus
-`gained_m`, `reward`, `terminated`, `truncated`, and give back an array.
+`gained_m`, `reward`, `terminated`, `truncated`, and give back an array. An observation of another shape than `observation_space` says is an error.
+
+- **A batch is of one moment.** What was read from it stays as it was. What was not read until the end of the step cannot be read later: an error, not the numbers of another moment.
+- **In `SAME_STEP` the observation function is called twice** in a step in which episodes end: for the last observations, and again when those cars have begun anew. The second time only their rows are used.
+- **A function that remembers** something of each car, such as its last observations, starts afresh for the cars in `batch.just_begun` and goes on for those in `batch.just_driven`. That is right in every mode; a test
+  does it in all three.
 
 ## 5. Gymnasium
 
@@ -96,22 +112,29 @@ Both with `gym.make` (one car) and `gym.make_vec` (`RaceVectorEnv`, through `vec
 other numbers: physics (`SIM_VERSION`), observation, reward or end. A test pins a drive's checksum, so it cannot be forgotten.
 
 **Autoreset:** all three modes of Gymnasium, named in `metadata["autoreset_mode"]`. `NEXT_STEP` is the default, as in Gymnasium, because all its wrappers know it. **`SAME_STEP`** is what
-CleanRL's loop was written for: every step is a real one. `DISABLED` takes `reset(options={"reset_mask": mask})`. In `SAME_STEP` the last observation is in `infos["final_obs"]`.
+CleanRL's loop was written for: every step is a real one. `DISABLED` takes `reset(options={"reset_mask": mask})`, booleans, one for each car. In `SAME_STEP` the last observation is in `infos["final_obs"]`.
 
 **Seeds.** The simulation has no chance in it, so without more every episode begins alike. With `random_start=n` the seed drives the first 0 to n decisions at random before the agent takes over; car `i` has
 its own numbers, whatever the number of threads or cars.
 
+Car `i` begins with the seed + `i`, as in Gymnasium's own vectors. So with 256 cars the seeds 1 and 2 share 255 of their 256 cars' chance. **Runs to be compared need seeds as far apart as there are cars;** `ppo.py --seed n` takes
+`n x` the number of cars.
+
+**Processes.** An environment has threads, and they do not survive a `fork`, the usual way of `multiprocessing` on Linux before Python 3.14. Make the environment inside the process that uses it, not before. There is little reason for it:
+one `RaceVectorEnv` uses all cores by itself.
+
 **Arrays.** They are allocated once and filled in Rust with the GIL released. `copy=True`, the default, gives a copy of the observations, as Gymnasium's own do and its checker
 demands; `copy=False` gives the buffer itself, which the next step overwrites.
 
-**CleanRL.** `ppo.py` there reads `infos["final_info"]` as Gymnasium 0.29 made it. The example is that file with this environment, the episode's
-statistics from `infos["episode"]`, and nothing else moved.
+**CleanRL needs an environment of its own first:** it pins Gymnasium 0.29.1, `tmds-py` needs 1.1 or newer, and one Python environment cannot have both. So its files do not run beside `tmds_py` as they are. `ppo.py` there also reads
+`infos["final_info"]` as 0.29 made it. The example is that file for Gymnasium 1, with the changes named at its top. It is under CleanRL's MIT licence, whose text is beside it in `LICENSE-CleanRL`.
 
 ## 6. Ghosts
 
 Every car keeps its episode's buttons. `envs.save_ghost(path, i)` writes the last one that ended, also after a reset, as a `.ghost` file. The code is **`tmds-sim`'s**: `Drive`
-drives the buttons again from the countdown on, `ghost::write_ghost` writes them. So the file is one like the app's own, with its check values, and opens there with **Add file**.
-A test compares its finish time with the one the agent saw. Ghosts of the made-up track can be written and checked, but the app cannot show them: it has no such track.
+drives the buttons again from the countdown on, `ghost::write_ghost_of_program` writes them. So the file is one like the app's own, with its check values, and opens there with **Add file**.
+It is written only if driving again gives exactly the state that the agent's car was in, also for a try that did not finish. The file says that **a program drove**
+([studio-ghost.md](../formats/studio-ghost.md) 2.3, part 2), always: `tmds_sim::ghost::Block::driven_by_program`. Ghosts of the made-up track can be written and checked, but the app cannot show them: it has no such track.
 
 ## 7. The made-up track
 
@@ -128,7 +151,7 @@ sees the state's layout, only named fields. What decides whether one is worth it
 Ryzen 9 9950X (16 cores, 32 threads), Windows 11, Python 3.12.9, Gymnasium 1.4.0, NumPy 2.5.5, PyTorch 2.16.0 on the processor, 2026-12-23. **The computer was busy:** other
 programs took 40 to 50 % of it, so these are lower bounds.
 
-**Speed,** millions of updates a second on `sta/easy/0`, the best of ten tries. To repeat: `cargo run --release -p tmds-py --example speed -- sta/easy/0` and
+**Speed,** millions of updates a second on `sta/easy/0`, the best of ten tries. To repeat: `cargo run --release -p tmds-py --example training_speed -- sta/easy/0` and
 `python examples/speed.py sta/easy/0`.
 
 | Cars | Threads | Rust: `step_batch` | Rust: with reward and observation | Python: environment | Python: own reward |
@@ -141,35 +164,47 @@ programs took 40 to 50 % of it, so these are lower bounds.
 | 4096 | 16 | 8.99 | 9.56 | 8.21 | 8.26 |
 | 4096 | 32 | 9.80 | 12.03 | 9.51 | 7.72 |
 
-- **Python's own part** of a step is 5 microseconds for one car, half of the time, and about 50 for 4096 cars, 2 to 3 %. Most of the latter is the copy of the observations.
+- **Python's own part** of a step is 5 to 8 microseconds for one car, more than half of the time, and about 50 for 4096 cars, 2 to 3 %. Most of the latter is the copy of the observations.
 - One car alone is driven by the caller itself: handing it to another thread made it ten times slower.
 
-**Learning,** `examples/ppo.py` with 256 cars, five seeds each. `finish` counts the last tenth of the training, while the agent still tries things out.
+**Learning,** `examples/ppo.py` with 256 cars, five seeds each, measured again on the same day after `stuck` had become an end of the task and running out of time was no longer counted as one. Two things are measured:
 
-| Track | Decisions | 80 % finish after* | At the end | Finish time, the middle one | Best | Gold medal |
-|---|---|---|---|---|---|---|
-| Made-up | 2 million | 1.1 to 1.3 million | 99 to 100 % | 17.1 to 17.3 s | | |
-| `sta/easy/0`, 3 laps, 14 checkpoints | 4 million | 0.6 to 0.8 million, then fewer again | **83 to 92 %** | 60.8 to 61.3 s | 56.6 to 57.3 s | 62.18 s |
+- **In the training** the agent still tries things out, and learns. *Finish* counts the last tenth of it. *Best* is the fastest of all its tries, about 8000 and 5400, on the track it trained on: also a matter of luck.
+- **In the test** the finished agent drives 256 tries that it does not learn from, from other random starts (`test.csv`): once **with chance** in its actions, as in the training, and once always taking **the likeliest**.
+
+| | Made-up, 2 million decisions | `sta/easy/0`, 3 laps, 14 checkpoints, 4 million |
+|---|---|---|
+| Gold medal | | 62.18 s |
+| Training: 80 % finish after* | 1.15 to 1.28 million | 0.6 million, then fewer again |
+| Training: finish at the end | 99 to 100 % | 83 to 93 % |
+| Training: the middle one of those that finish | 16.8 to 17.8 s | 59.9 to 61.8 s |
+| Training: best | 15.5 to 16.2 s | 56.5 to 57.2 s |
+| **Test with chance: finish** | **98 to 100 %** | **84 to 96 %** |
+| Test with chance: the middle one of those that finish | 16.9 to 17.5 s | 60.3 to 61.5 s |
+| **Test, the likeliest: finish** | **100, 100, 93, 61 and 0.4 %** | **52 to 77 %** |
+| Test, the likeliest: the middle one of those that finish | 16.2 to 17.3 s | 57.5 to 59.2 s |
 
 *Ten rounds of 32 768 decisions together.
 
 ![Share of finished episodes and finish times over the training, five runs on each of two tracks](../images/training-curve.svg)
 
-- 2 million decisions took 30 s, 4 million 44 s, when nobody else used the processor; up to six times as long when somebody did.
-- **What is poor:** on the race one episode in ten still does not finish, and the share swings on the way there. Driving faster first costs safety. The settings were not tuned.
+- **Beating gold says less than it seems.** The agent sees the path that the gold ghost drove, but not its speed or buttons: it has not found the way alone. Nor has it driven any other track.
+- **Without chance the agent is faster, but finishes less often.** On the made-up track all of those that failed passed beside the one checkpoint, did not turn back, and were *stuck*: the agent of seed 5 did so in 255 of 256 tries. On the race
+  most were *lost*, often at the same place, 1700 m from the start. Probably chance often corrected such mistakes in the training, so the agent did not learn to. Whoever shows an agent should use it as it was trained, or test it first.
+- 2 million decisions took 16 to 21 s, 4 million 31 to 51 s, without the test, while other programs used about half of the processor.
+- **What is poor:** on the race one try in ten does not finish even with chance, and the share swings on the way there. Driving faster first costs safety. The settings were not tuned.
 - Four other races, **one seed each**, 4 million decisions:
 
-| Track | Finish at the end** | Best | Gold | Bronze |
-|---|---|---|---|---|
-| `sta/easy/2`, with a loop | 85 % | 37.25 s | 38.99 s | 47.26 s |
-| `des/easy/0` | 80 % | 24.14 s | 24.60 s | 29.25 s |
-| `ral/easy/1` | 100 % | 16.77 s | 19.90 s | 24.03 s |
-| `sta/hard/0`, 2 laps | 91 % | 68.48 s | 64.43 s | 73.87 s |
+| Track | Test with chance: finish, the middle one | Test, the likeliest | Best of the training | Gold | Bronze |
+|---|---|---|---|---|---|
+| `sta/easy/2`, with a loop | 90 %, 40.36 s | 95 %, 39.12 s | 37.47 s | 38.99 s | 47.26 s |
+| `des/easy/0` | 73 %, 25.39 s | 97 %, 24.72 s | 24.37 s | 24.60 s | 29.25 s |
+| `ral/easy/1` | 98 %, 19.03 s | 99.6 %, 18.03 s | 17.00 s | 19.90 s | 24.03 s |
+| `sta/hard/0`, 2 laps | 92 %, 72.91 s | 96 %, 71.87 s | 68.63 s | 64.43 s | 73.87 s |
 
-**The last round only.
-
-- *Best* is the fastest of all episodes of a training, so also a matter of luck. `tmds ghosts check` drove that of `sta/easy/0`, seed 1, again: 0:56.92, "these buttons give exactly this ghost".
-- The same seed gives the same run: every number of the table was equal in two runs, on both tracks.
+- **`stuck` as an end of the task** changed little: the shares and times are about those of before. The seeds are now also far enough apart (5).
+- `tmds ghosts check` drove the best of all five trainings on `sta/easy/0` again: "these buttons give exactly this ghost".
+- The same seed gives the same run: every number of table and test was equal in two runs, on both tracks.
 - To repeat: `python examples/ppo.py --seed 1`, and `python examples/ppo.py --env-id tmds/Race-v1 --track sta/easy/0 --total-timesteps 4000000 --seed 1`; the picture:
   `examples/curve.py`.
 
@@ -187,5 +222,40 @@ observation has none, and the agent learns without.
 
 ## 10. Later
 
-Watching agents learn in the app and `ghosts.import` with a list (R10.6); a second algorithm (R10.5); several tracks in one batch and starts in the middle of a track (R10.4); tracks of
+Watching agents learn in the app (11); a second algorithm (R10.5); several tracks in one batch and starts in the middle of a track (R10.4); tracks of
 your own from a save; rays; pixels; wheels for people without Rust.
+
+## 11. Watching agents learn (R10.6): a design, nothing of it is built
+
+**What one sees.** The track with up to 100 cars at once, all from the "go": tries of one *round* of the training (32 768 decisions, about 45 tries on `sta/easy/0`). Each car has the colour of its reward, on one scale for the whole training, so that the picture
+changes colour as the agent gets better; a legend says what the colours mean. The best of the round is solid, with its name and its driven line; the others are see-through. A car whose try has ended stays where it is and fades: that is where
+they fail. Below the timeline is a second slider, **Training**, from the first round to the last, with the share that finishes drawn along it. Moving it changes the cars and keeps the moment, so one can hold a bend and watch the rounds go by.
+While the training runs, the slider follows the newest round until somebody moves it. All cars say that a program drove them (`driven_by_program`).
+
+**How it gets there: files.** `ppo.py --watch` writes a folder, `runs/<name>/watch`:
+
+| File | |
+|---|---|
+| `training.json` | once: version, track with its fingerprint, updates in a decision, how many decisions are planned |
+| `rounds.jsonl` | one line for each round: number, decisions, seconds, how many finished, and its tries: file, reward, progress, end, time |
+| `ghosts/<round>-<n>.ghost` | the tries, as in 6. Written under another name first and renamed; the line comes after them, so what a line names is whole |
+
+- **Files and not a pipe,** because the training must not wait for a viewer, either side may start later or be started again, and the slider needs the past anyway. The app looks into the folder twice a second. The pipe of the scripting has one task here: a program
+  can say `training.open { "path" }`. The website cannot watch a folder; there one adds a finished one, as files.
+- **Which tries:** the best, and of the rest every n-th *begun*, not ended: short failures end more often and would crowd out the others. Not all: a race's ghost of a minute has up to 58 KiB and takes 4 ms to write, so all 5400 tries of a training on `sta/easy/0` are up to
+  300 MiB and 21 s, half as long as the training itself. **20 a round** are up to 140 MiB and 9 s. The default should be measured, and the oldest rounds thinned out.
+- **In the app** these cars are a layer of the view, not ghosts of the project: 2000 fit into a project, and a training must not make undo steps. The renderer draws 101 cars in 2.5 to 2.8 ms and 501 in 9 to 10 ms ([ghost-list.md](ghost-list.md)), so 100 are no problem.
+  It keeps the rounds next to the slider in memory and reads the others when they are asked for.
+
+**What has to come from `ghosts.import`.** **Keep these** takes the best, or all cars of a round, into the project, and there everything works that works with ghosts. For that it needs, as **one call and one undo step**:
+
+1. A list: for each ghost `from`, `name`, `tags` and `colour`, up to the 500 that can be shown. The limit of 4 MiB holds for each file; for the call as a whole there has to be another one, 500 of these ghosts are 28 MiB, so `from: { "path" }` rather than base64.
+2. One job with one answer: the new numbers in the order of the list. The track is asked for once.
+3. All or nothing, with the places in the list that are wrong; or, if the caller says so, the good ones and a list of the others.
+4. The undo takes all of them back in one step, also while the job is running.
+5. `ghosts.list` and `ghosts.get` say `driven_by_program`, and the list shows it.
+
+**In steps:** (1) `ppo.py --watch` and a small class in `tmds_py` that writes the folder, with a measurement of what it costs; (2) reading a finished folder, cars, colours and the slider; (3) live; (4) **Keep these**, once `ghosts.import` takes a list.
+
+**To decide:** how many cars a round, 20 or all; whether **Training** is a view of its own or a page beside **Ghosts** (proposed: a page that is only there while a training is open); and whether the made-up track should be drawable in the app. Without that, nobody
+can watch without the game.

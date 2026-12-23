@@ -1,7 +1,9 @@
-# CleanRL's ppo.py (https://docs.cleanrl.dev/rl-algorithms/ppo/#ppopy, MIT, copyright (c) 2019 CleanRL developers) with these changes:
+# CleanRL's ppo.py (https://docs.cleanrl.dev/rl-algorithms/ppo/#ppopy), copyright (c) 2019 CleanRL developers, under the MIT licence in
+# LICENSE-CleanRL beside this file, with these changes:
 #   - all cars in one environment, `gym.make_vec`, in the mode "SameStep" that this loop expects
+#   - an episode that only ran out of time is worth what its last observation still promises; CleanRL's counts nothing after it
 #   - the statistics of an episode from Gymnasium 1's wrapper, and with them how many finish; also as a table, progress.csv
-#   - at the end the best finished episode as a ghost, which the app plays, and the agent itself
+#   - at the end the best finished episode as a ghost, which the app plays, the agent itself, and a test of it: test.csv
 #   - no Weights and Biases, no video; the numbers under "Algorithm specific arguments" fit many cars on a processor
 #
 #   python examples/ppo.py                                                      the made-up track, no game needed
@@ -55,6 +57,8 @@ class Args:
     """the number of steps to run in each environment per policy rollout"""
     random_start: int = 10
     """up to so many random decisions at the start of an episode"""
+    test_episodes: int = 256
+    """episodes that the finished agent drives as a test, once with chance in its actions and once without"""
     anneal_lr: bool = True
     """Toggle learning rate annealing for policy and value networks"""
     gamma: float = 0.99
@@ -124,6 +128,26 @@ class Agent(nn.Module):
         return action, probs.log_prob(action), probs.entropy(), self.critic(x)
 
 
+def test(agent, args, env_kwargs, greedy):
+    """One episode of each car, which nothing is learned from: whether it finished, and its time. The starts are others than in the training."""
+    envs = gym.make_vec(args.env_id, num_envs=args.test_episodes, **env_kwargs)
+    times = np.full(args.test_episodes, np.nan)
+    over = np.zeros(args.test_episodes, dtype=bool)
+    seen, _ = envs.reset(seed=2**40 + args.seed * args.test_episodes)
+    while not over.all():
+        with torch.no_grad():
+            logits = agent.actor(torch.Tensor(seen).to(next(agent.parameters()).device))
+        action = logits.argmax(1) if greedy else Categorical(logits=logits).sample()
+        seen, _, terminations, truncations, infos = envs.step(action.cpu().numpy())
+        ends = np.logical_or(terminations, truncations)
+        first = ends & ~over
+        if first.any():
+            times[first] = infos["finish_time_s"][first]
+        over |= ends
+    envs.close()
+    return times
+
+
 if __name__ == "__main__":
     args = tyro.cli(Args)
     args.batch_size = int(args.num_envs * args.num_steps)
@@ -147,14 +171,10 @@ if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() and args.cuda else "cpu")
 
     # env setup
-    envs = gym.make_vec(
-        args.env_id,
-        num_envs=args.num_envs,
-        autoreset_mode="SameStep",
-        random_start=args.random_start,
-        threads=args.env_threads,
-        **({"track": args.track} if args.track else {}),
-    )
+    env_kwargs = {"random_start": args.random_start, "threads": args.env_threads}
+    if args.track:
+        env_kwargs["track"] = args.track
+    envs = gym.make_vec(args.env_id, num_envs=args.num_envs, autoreset_mode="SameStep", **env_kwargs)
     cars = envs.unwrapped
     envs = gym.wrappers.vector.RecordEpisodeStatistics(envs)
     assert isinstance(envs.single_action_space, gym.spaces.Discrete), "only discrete action space is supported"
@@ -178,7 +198,8 @@ if __name__ == "__main__":
     # TRY NOT TO MODIFY: start the game
     global_step = 0
     start_time = time.time()
-    next_obs, _ = envs.reset(seed=args.seed)
+    # Car i begins with the seed + i, so the seeds of two runs must lie further apart than there are cars.
+    next_obs, _ = envs.reset(seed=args.seed * args.num_envs)
     next_obs = torch.Tensor(next_obs).to(device)
     next_done = torch.zeros(args.num_envs).to(device)
 
@@ -206,6 +227,13 @@ if __name__ == "__main__":
             next_obs, reward, terminations, truncations, infos = envs.step(action.cpu().numpy())
             next_done = np.logical_or(terminations, truncations)
             rewards[step] = torch.tensor(reward).to(device).view(-1)
+            # Out of time (truncated) is not the end of the task: the car could have driven on, and what that is worth, the critic says from
+            # the last observation, not from next_obs, which is the next episode's. After finished, lost or stuck (terminated) comes nothing.
+            cut = np.logical_and(truncations, np.logical_not(terminations))
+            if cut.any():
+                with torch.no_grad():
+                    last_value = agent.get_value(torch.Tensor(np.stack(infos["final_obs"][cut])).to(device)).flatten()
+                rewards[step, torch.tensor(cut).to(device)] += args.gamma * last_value
             next_obs, next_done = torch.Tensor(next_obs).to(device), torch.Tensor(next_done).to(device)
 
             if "_episode" in infos:
@@ -327,8 +355,20 @@ if __name__ == "__main__":
             )
 
     torch.save(agent.state_dict(), f"runs/{run_name}/agent.pt")
-    best = f"best time {best_time_s:.2f} s" if best_time_s < float("inf") else "no car has finished yet"
-    print(f"{best}; everything is in runs/{run_name}")
+    best = f"the fastest took {best_time_s:.2f} s" if best_time_s < float("inf") else "no car has finished yet"
+    print(f"training, all episodes: {best}")
+    if args.test_episodes > 0:
+        with open(f"runs/{run_name}/test.csv", "w", newline="") as f:
+            results = csv.writer(f)
+            results.writerow(["actions", "episodes", "finished", "median_s", "best_s"])
+            for name, greedy in [("with chance", False), ("the likeliest", True)]:
+                times = test(agent, args, env_kwargs, greedy)
+                done = times[np.isfinite(times)]
+                middle, fastest = (np.median(done), done.min()) if len(done) else (np.nan, np.nan)
+                results.writerow([name, len(times), len(done), f"{middle:.3f}", f"{fastest:.3f}"])
+                within = f", half of them within {middle:.2f} s, the fastest in {fastest:.2f} s" if len(done) else ""
+                print(f"test, actions {name}: {len(done)} of {len(times)} finished{within}")
+    print(f"everything is in runs/{run_name}")
     table.close()
     envs.close()
     writer.close()

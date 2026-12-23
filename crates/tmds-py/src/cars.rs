@@ -4,9 +4,11 @@
 use std::sync::Arc;
 
 use rayon::prelude::*;
+use tmds_core::ghosts::speed_between;
 use tmds_sim::driver::COUNTDOWN;
-use tmds_sim::ghost::{About, write_ghost};
-use tmds_sim::{Buttons, Drive, Events, PutBack, RunStart, State, Stop, step};
+use tmds_sim::ghost::{About, write_ghost_of_program};
+use tmds_sim::math::kmh;
+use tmds_sim::{Buttons, Drive, Events, PutBack, RunStart, State, Stop, World, step};
 
 use crate::course::Course;
 use crate::line::{Counts, plain};
@@ -58,10 +60,10 @@ pub enum End {
 
 impl End {
     pub fn is_terminated(self) -> bool {
-        matches!(self, End::Finished | End::Lost)
+        matches!(self, End::Finished | End::Lost | End::Stuck)
     }
     pub fn is_truncated(self) -> bool {
-        matches!(self, End::TimeLimit | End::Stuck | End::Refused)
+        matches!(self, End::TimeLimit | End::Refused)
     }
 }
 
@@ -93,6 +95,9 @@ pub struct Out<'a> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Episode {
     pub buttons: Vec<Buttons>,
+    /// Updates driven, and the state after the last one. The last decision may not have been driven to its end.
+    pub updates: u32,
+    pub last: Option<State>,
     pub end: End,
     /// Seconds x 4096, when it finished.
     pub finish_time: Option<i32>,
@@ -108,6 +113,8 @@ pub struct Car {
     pub progress_m: f32,
     /// What the last decision has gained.
     pub gained_m: f32,
+    /// Where it was shown one update before.
+    was: [i32; 3],
     /// The step of the race: updates since the "go", negative in the countdown.
     pub step: i32,
     /// The sum of the episode's rewards, and its decisions.
@@ -135,6 +142,28 @@ pub struct Cars {
     /// Every episode begins like this: the countdown is over, nothing was pressed.
     start: State,
     threads: rayon::ThreadPool,
+}
+
+/// Where a car was shown before an update, for its speed: `was`, but the place it was put back to in this update.
+pub fn shown_before(
+    world: &World,
+    was: [i32; 3],
+    now: &State,
+    put_back: Option<PutBack>,
+) -> [i32; 3] {
+    let place = || {
+        let piece = world
+            .track
+            .pieces
+            .get(usize::from(now.race.respawn_piece))?;
+        Some(piece.respawn?.position)
+    };
+    put_back.and_then(|_| place()).unwrap_or(was)
+}
+
+/// The game's speedometer goes by how far the car was moved, not by the speed its physics has (`docs/formats/physics.md` W5).
+pub fn speedometer(was: [i32; 3], now: &State) -> i32 {
+    kmh(speed_between(was, now.race.shown.position))
 }
 
 /// splitmix64.
@@ -188,6 +217,7 @@ impl Cars {
             distance_m: 0.0,
             progress_m: 0.0,
             gained_m: 0.0,
+            was: start.race.shown.position,
             step: 0,
             episode_reward: 0.0,
             episode_decisions: 0,
@@ -236,9 +266,11 @@ impl Cars {
                         car.begin(course, task, start);
                         (*reward, *end) = (0.0, End::None as u8);
                     } else {
+                        let again = car.has_nothing_left();
                         let how = car.decide(course, task, task.actions[actions[i] as usize]);
                         *reward = car.gained_m * task.reward_per_m;
-                        if how == End::Finished {
+                        // Once, also when somebody goes on with a car that has finished.
+                        if how == End::Finished && !again {
                             *reward += task.reward_finish;
                         }
                         car.episode_reward += *reward;
@@ -274,7 +306,18 @@ impl Cars {
         if e.buttons.is_empty() {
             return Err("this car has not ended an episode yet".into());
         }
+        let (updates, last) = if current {
+            (car.updates, car.state)
+        } else {
+            (e.updates, e.last.ok_or("this episode has no end")?)
+        };
         let mut drive = self.drive(&e.buttons)?;
+        if !self.is_same(&drive, COUNTDOWN + updates as usize, &last) {
+            return Err(
+                "the drive is not the same when it is driven again: a mistake in this program"
+                    .into(),
+            );
+        }
         if e.end == End::Finished {
             // Until the race is over, as in the game.
             drive
@@ -282,13 +325,20 @@ impl Cars {
                 .map_err(|e| e.to_string())?;
             drive.advance(usize::MAX);
         }
-        if drive.finish_time() != e.finish_time {
-            return Err(
-                "the drive is not the same when it is driven again: a mistake in this program"
-                    .into(),
-            );
+        write_ghost_of_program(&drive, about).map_err(|e| e.to_string())
+    }
+
+    /// Whether a drive has this state after so many updates.
+    fn is_same(&self, drive: &Drive, updates: usize, last: &State) -> bool {
+        let Some(mut state) = drive.state_at(updates) else {
+            return false;
+        };
+        if last.stopped.is_some() {
+            // The update that could not be driven is not in the drive.
+            let buttons = drive.buttons().get(updates).copied().unwrap_or_default();
+            let _ = step(&self.course.world, &mut state, buttons, &mut ());
         }
-        write_ghost(&drive, about).map_err(|e| e.to_string())
+        state == *last
     }
 
     /// The buttons of an episode, driven again from before the countdown.
@@ -314,15 +364,28 @@ impl Car {
         &self.episode
     }
 
+    /// It has finished or cannot go on, and nobody has reset it.
+    fn has_nothing_left(&self) -> bool {
+        matches!(self.episode.end, End::Finished | End::Refused)
+    }
+
+    /// What the speedometer shows.
+    pub fn kmh(&self) -> i32 {
+        speedometer(self.was, &self.state)
+    }
+
     fn begin(&mut self, course: &Course, task: &Task, start: &State) {
         // Chance alone may end an episode. After a few of those the agent has it from the start.
         for try_again in (0..8).rev() {
             if !self.episode.buttons.is_empty() && try_again == 7 {
+                self.episode.updates = self.updates;
+                self.episode.last = Some(self.state);
                 std::mem::swap(&mut self.ended, &mut self.episode);
             }
             self.episode.buttons.clear();
             (self.episode.end, self.episode.finish_time) = (End::None, None);
             self.state = *start;
+            self.was = start.race.shown.position;
             self.put_at_the_start();
             self.step = 0;
             self.updates = 0;
@@ -374,8 +437,7 @@ impl Car {
 
     /// Holds these buttons for as long as a decision lasts.
     fn decide(&mut self, course: &Course, task: &Task, buttons: Buttons) -> End {
-        if matches!(self.episode.end, End::Finished | End::Refused) {
-            // There is nothing more to drive, and nobody has reset it.
+        if self.has_nothing_left() {
             self.gained_m = 0.0;
             return self.episode.end;
         }
@@ -384,8 +446,10 @@ impl Car {
         let mut end = End::None;
         let before = self.progress_m;
         for _ in 0..task.updates {
+            let was = self.state.race.shown.position;
             match step(&course.world, &mut self.state, buttons, &mut ()) {
                 Ok(events) => {
+                    self.was = shown_before(&course.world, was, &self.state, events.put_back);
                     self.step += 1;
                     self.updates += 1;
                     self.count(course, &events);

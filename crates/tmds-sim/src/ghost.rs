@@ -28,6 +28,9 @@ const PART_HEAD: usize = 6;
 const MUST_UNDERSTAND: u16 = 0x8000;
 /// The part with the track's layout.
 const LAYOUT_PART: u16 = 1;
+/// The part that says who held the buttons, and what is in it for a program.
+const DRIVER_PART: u16 = 2;
+const PROGRAM: [u8; 1] = [1];
 /// What [`Extra::Damaged`] says of a file that was sent or saved as text.
 pub const TEXT_TRANSFER: &str = "a text transfer changed it; it has to be sent as a binary file";
 const MAX_TRACK_NAME: usize = 32;
@@ -221,6 +224,20 @@ pub fn write_plain(drive: &Drive) -> Result<Vec<u8>, WriteError> {
 
 /// The whole file: the game's part and our block, for the last attempt as far as it is driven. It was read back when this returns.
 pub fn write_ghost(drive: &Drive, about: &About) -> Result<Vec<u8>, WriteError> {
+    write_with(drive, about, Vec::new())
+}
+
+/// [`write_ghost`] for a drive whose buttons a program has chosen, such as an agent that was trained: the file says so
+/// ([`Block::driven_by_program`]), also when it is written again with another name.
+pub fn write_ghost_of_program(drive: &Drive, about: &About) -> Result<Vec<u8>, WriteError> {
+    let part = Part {
+        number: DRIVER_PART,
+        data: PROGRAM.to_vec(),
+    };
+    write_with(drive, about, vec![part])
+}
+
+fn write_with(drive: &Drive, about: &About, other_parts: Vec<Part>) -> Result<Vec<u8>, WriteError> {
     let plain = write_plain(drive)?;
     let world = drive.world();
     let TrackId {
@@ -248,7 +265,7 @@ pub fn write_ghost(drive: &Drive, about: &About) -> Result<Vec<u8>, WriteError> 
         respawns: drive.state().race.respawn_count,
         interval: INTERVAL as u16,
         checks: drive.checks(INTERVAL),
-        other_parts: Vec::new(),
+        other_parts,
     };
     block.behind(plain)
 }
@@ -274,6 +291,14 @@ pub fn write_again(file: &[u8], about: &About) -> Option<Result<Vec<u8>, WriteEr
 }
 
 impl Block {
+    /// Whether whoever wrote the file says that a program held the buttons. `false` also for files that say nothing about it: a person's, and
+    /// those of older programs. Nobody can prove it either way.
+    pub fn driven_by_program(&self) -> bool {
+        self.other_parts
+            .iter()
+            .any(|p| p.number == DRIVER_PART && p.data == PROGRAM)
+    }
+
     /// The game's part with this block behind it, read back.
     fn behind(&self, mut out: Vec<u8>) -> Result<Vec<u8>, WriteError> {
         let bad = |what| Err(WriteError::About(what));

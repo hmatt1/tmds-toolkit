@@ -115,9 +115,11 @@ fn a_driver_who_steers_by_the_observation_finishes_and_his_ghost_is_the_same_dri
     let mut b = Batch::new(&course, 1, task(&course), 1);
     let begin = b.cars.list[0].progress_m;
     let mut sum = 0.0;
+    let mut kmh = Vec::new();
     while b.ends[0] == 0 {
         let action = follow(&b.observations, 0.0);
         b.act(action);
+        kmh.push(b.cars.list[0].kmh());
         sum += b.rewards[0];
         assert!(b.observations.iter().all(|o| o.abs() <= 5.0));
     }
@@ -136,9 +138,15 @@ fn a_driver_who_steers_by_the_observation_finishes_and_his_ghost_is_the_same_dri
     let file = b.cars.ghost(0, true, &About::default()).unwrap();
     let ghost = Ghost::decode(&file).unwrap();
     assert_eq!(ghost.header().finish_time as i32, car.finish_time.unwrap());
+    // The speedometer shows what it shows when the game follows this ghost. The last decision was not driven to its end.
+    kmh.pop();
+    for (i, shown) in kmh.iter().enumerate() {
+        assert_eq!(ghost.speed_kmh(4 * (i + 1)), Some(*shown));
+    }
     let Extra::Good(block) = read_extra(&file, &ghost) else {
         panic!("no buttons in the ghost");
     };
+    assert!(block.driven_by_program());
     let mut again = block.drive(course.world.clone()).unwrap();
     again.advance(usize::MAX);
     assert_eq!(block.compare(&again, &ghost, &file), Verdict::Same);
@@ -148,6 +156,55 @@ fn a_driver_who_steers_by_the_observation_finishes_and_his_ghost_is_the_same_dri
     assert_eq!((b.rewards[0], b.ends[0]), (0.0, 0));
     assert_eq!(b.cars.list[0].last_episode().finish_time, finish);
     assert_eq!(b.cars.ghost(0, false, &About::default()).unwrap(), file);
+}
+
+/// Also those that ended otherwise, or have not ended: each is driven again, and has to come to the same state.
+#[test]
+fn every_kind_of_episode_becomes_a_ghost() {
+    let course = made_up();
+    let own = Task {
+        random_start: 10,
+        ..task(&course)
+    };
+    let mut b = Batch::new(&course, 24, own, 0);
+    let mut skip = vec![false; 24];
+    let mut kinds = [0; 6];
+    for k in 0..700i64 {
+        let actions: Vec<i64> = (0..24)
+            .map(|i| match i % 3 {
+                0 => follow(&b.observations[i * OBSERVATION..][..OBSERVATION], 0.0),
+                1 => 4,
+                _ => (k / 11 + i as i64) % 9,
+            })
+            .collect();
+        b.decide(&actions, &skip);
+        for i in (0..24).filter(|&i| b.ends[i] != 0 && !skip[i]) {
+            kinds[b.ends[i] as usize] += 1;
+            b.cars.ghost(i, true, &About::default()).unwrap();
+        }
+        skip = b.ends.iter().map(|&e| e != 0).collect();
+    }
+    assert!(
+        kinds[End::Finished as usize] > 0
+            && kinds[End::Lost as usize] > 0
+            && kinds[End::Stuck as usize] > 0,
+        "{kinds:?}"
+    );
+    let before = b.cars.ghost(0, false, &About::default()).unwrap();
+    for i in 0..24 {
+        b.cars.ghost(i, false, &About::default()).unwrap();
+        if !b.cars.list[i].current_episode().buttons.is_empty() {
+            b.cars.ghost(i, true, &About::default()).unwrap();
+        }
+    }
+    // A state that these buttons do not lead to is noticed, though no finish time says so.
+    let i = (0..24)
+        .find(|&i| b.cars.list[i].current_episode().end == End::None)
+        .unwrap();
+    b.cars.list[i].state.car.body.position[0] += 1;
+    let e = b.cars.ghost(i, true, &About::default()).unwrap_err();
+    assert!(e.contains("not the same"), "{e}");
+    assert_eq!(b.cars.ghost(0, false, &About::default()).unwrap(), before);
 }
 
 /// What the cars do is what `tmds_sim` does with the same buttons.
@@ -301,6 +358,8 @@ fn the_other_ends() {
         n += 1;
     }
     assert_eq!((b.ends[0], n), (End::Stuck as u8, 75));
+    assert!(End::Stuck.is_terminated() && !End::Stuck.is_truncated());
+    assert!(End::TimeLimit.is_truncated() && !End::TimeLimit.is_terminated());
     // Straight on, away from the road.
     let mut b = Batch::new(&course, 1, task(&course), 1);
     while b.ends[0] == 0 {
@@ -343,7 +402,11 @@ fn what_cannot_be_a_task_is_refused() {
 #[test]
 fn version_1_gives_these_numbers() {
     let course = made_up();
-    let mut b = Batch::new(&course, 9, task(&course), 0);
+    let random = Task {
+        random_start: 10,
+        ..task(&course)
+    };
+    let mut b = Batch::new(&course, 9, random, 0);
     let mut h = 0u64;
     let mut skip = vec![false; 9];
     for k in 0..300i64 {
@@ -370,7 +433,7 @@ fn version_1_gives_these_numbers() {
             h = (h.rotate_left(5) ^ u64::from(bits)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         }
     }
-    assert_eq!(h, 0xCF30_0553_83B2_5CB8, "{h:#x}");
+    assert_eq!(h, 0x2A0F_BE11_1FB8_3CD6, "{h:#x}");
 }
 
 // ---- with the game ----

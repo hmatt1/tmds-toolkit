@@ -1,7 +1,7 @@
 //! What an agent sees, and the named fields of a car (`docs/studio/training.md` 3 and 4).
 
 use tmds_sim::State;
-use tmds_sim::math::{kmh, to_f64};
+use tmds_sim::math::to_f64;
 
 use crate::cars::Car;
 use crate::course::Course;
@@ -62,8 +62,8 @@ pub enum Field {
     Truth(usize, fn(&State, &mut [bool])),
 }
 
-/// The fields that every state has, by their names with their units.
-pub const FIELDS: [(&str, Field); 19] = {
+/// The fields that every state has, by their names with their units. `kmh` is not among them: it needs the update before.
+pub const FIELDS: [(&str, Field); 18] = {
     use Field::{Floats, Truth, Whole};
     [
         (
@@ -96,8 +96,6 @@ pub const FIELDS: [(&str, Field); 19] = {
         ),
         ("steering", Floats(1, |s, o| o[0] = number(s.car.steering))),
         ("race_time_s", Floats(1, |s, o| o[0] = number(s.race.clock))),
-        // The speedometer's whole number.
-        ("kmh", Whole(|s| kmh(s.car.speed))),
         ("gear", Whole(|s| s.car.gear)),
         ("steps_in_air", Whole(|s| s.car.steps_in_air)),
         ("checkpoints", Whole(|s| s.race.checkpoints_passed as i32)),

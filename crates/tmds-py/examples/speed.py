@@ -1,6 +1,6 @@
 # How fast the cars are through Python, and what part of the time is Python's own:
 #
-#   python examples/speed.py [track]          and the same in Rust: cargo run --release -p tmds-py --example speed -- [track]
+#   python examples/speed.py [track]          and the same in Rust: cargo run --release -p tmds-py --example training_speed -- [track]
 import sys
 import time
 

@@ -169,6 +169,10 @@ After the check values comes a list of parts, up to the SHA-1:
 | Part | |
 |---|---|
 | 1 | **The track's layout**: the bytes of §2.5, at most 653. Without bit 15. Its SHA-1 has to be the fingerprint; if not, it is of no use, and is kept as an unknown part is |
+| 2 | **Who held the buttons**: one byte, 1 for a program, such as an agent that was trained. Without bit 15. Any other content says nothing and is kept. A person's drive has no such part |
+
+**Part 2 is a word, not a proof:** whoever writes the file can leave it out, and files from before it do not have it. `tmds-py` always writes it (`write_ghost_of_program`);
+`Block::driven_by_program` reads it. It stays when the file is written again with another name.
 
 **The layout is put in only when whoever makes the file agrees**, and never for one of the game's own tracks: that is the game's data. It is
 the track itself, for everybody who gets the file. Without it a ghost of an own track can only be watched and checked by somebody who has the track.

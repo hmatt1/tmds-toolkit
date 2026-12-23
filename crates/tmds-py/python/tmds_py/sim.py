@@ -11,7 +11,10 @@ from . import _native
 
 
 class Buttons(enum.IntFlag):
-    """The console's buttons, by what they do. Left and right, and up and down, are never held together."""
+    """The console's buttons, by what they do. Left and right, and up and down, are never held together.
+
+    `RESPAWN` goes back to the last checkpoint. As an action of an agent it can be farmed: see `actions` of `RaceVectorEnv`.
+    """
 
     NONE = 0
     ACCELERATE = 0x001

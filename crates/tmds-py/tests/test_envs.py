@@ -115,7 +115,124 @@ def test_arrays_are_copies_unless_asked_otherwise():
         assert np.array_equal(a, before) == copy
 
 
+def test_an_ended_car_must_be_reset():
+    """Going on would earn the finish again and again."""
+    env = gym.make("tmds/MadeUp-v1").unwrapped
+    seen, over = env.reset(seed=0)[0], False
+    while not over:
+        seen, reward, over, _, info = env.step(int(follow(seen[None])[0]))
+    assert reward > 10 and END[info["end"]] == "finished"
+    with pytest.raises(gym.error.ResetNeeded):
+        env.step(1)
+    env.reset()
+    env.step(1)
+
+    envs = RaceVectorEnv(3, autoreset_mode="Disabled")
+    envs.reset(seed=0)
+    over = np.zeros(3, bool)
+    while not over.any():
+        _, _, terminated, truncated, _ = envs.step([1, 4, 4])
+        over = terminated | truncated
+    before = envs.get("position_m")
+    with pytest.raises(gym.error.ResetNeeded, match="car"):
+        envs.step([1, 1, 1])
+    np.testing.assert_array_equal(envs.get("position_m"), before)
+    envs.reset(options={"reset_mask": over})
+    envs.step([1, 1, 1])
+
+
+def test_a_mask_is_booleans():
+    envs = RaceVectorEnv(3, autoreset_mode="Disabled")
+    envs.reset(seed=0)
+    for mask in [[0, 1, 1], [1, 2], [True, False], [[True, False, True]]]:
+        with pytest.raises(ValueError, match="3 booleans"):
+            envs.reset(options={"reset_mask": np.array(mask)})
+    envs.reset(options={"reset_mask": np.array([True, False, False])})
+
+
+def test_which_ends_are_the_tasks():
+    """Out of time could have gone on; stuck and lost are failures."""
+    for kwargs, action, name, wanted in [
+        ({}, 4, "stuck", (True, False)),
+        ({}, 1, "lost", (True, False)),
+        ({"time_limit_s": 1.0}, 1, "time limit", (False, True)),
+    ]:
+        envs = RaceVectorEnv(1, **kwargs)
+        envs.reset(seed=0)
+        terminated = truncated = np.zeros(1, bool)
+        while not (terminated | truncated).any():
+            _, _, terminated, truncated, infos = envs.step([action])
+        assert END[infos["end"][0]] == name
+        assert (terminated[0], truncated[0]) == wanted
+
+
 # ---- one's own task ----
+
+
+def test_a_batch_does_not_change_after_its_step():
+    kept = []
+
+    def reward(batch):
+        kept.append((batch, batch.observation, batch.position_m, batch.position_m.copy(), batch.observation.copy()))
+        return batch.reward
+
+    envs = RaceVectorEnv(2, reward=reward, copy=False)
+    envs.reset(seed=0)
+    for _ in range(20):
+        envs.step([1, 1])
+    for batch, seen, place, place_then, seen_then in kept:
+        np.testing.assert_array_equal(place, place_then)
+        np.testing.assert_array_equal(seen, seen_then)
+        # What was read is still there, the rest is not that of another moment.
+        assert batch.position_m is place and batch.observation is seen
+        with pytest.raises(RuntimeError, match="velocity_m_per_s was not read"):
+            _ = batch.velocity_m_per_s
+    assert not np.array_equal(kept[0][2], kept[-1][2])
+
+
+@pytest.mark.parametrize("mode", list(AutoresetMode))
+def test_an_observation_that_remembers(mode):
+    """The last three speeds of each car, against a list that is kept beside it."""
+    n = 6
+    memory = np.zeros((n, 3), np.float32)
+    calls = []
+
+    def observation(batch):
+        begun, driven, now = batch.just_begun, batch.just_driven, batch.speed_m_per_s
+        calls.append(begun)
+        memory[driven] = np.column_stack([memory[driven, 1:], now[driven]])
+        memory[begun] = now[begun, None]
+        return memory
+
+    space = gym.spaces.Box(-np.inf, np.inf, (3,), np.float32)
+    envs = RaceVectorEnv(
+        n,
+        observation=observation,
+        observation_space=space,
+        time_limit_s=3.0,
+        random_start=9,
+        autoreset_mode=mode,
+    )
+    envs.reset(seed=0)
+    assert calls.pop().all()
+    wanted = memory.copy()
+    over = np.zeros(n, bool)
+    ended = 0
+    for _ in range(120):
+        if mode is AutoresetMode.DISABLED and over.any():
+            wanted = envs.reset(options={"reset_mask": over})[0]
+        calls.clear()
+        before = over
+        seen, _, terminated, truncated, infos = envs.step(np.ones(n, int))
+        over = terminated | truncated
+        ended += over.sum()
+        speed = envs.get("speed_m_per_s")
+        begun = {AutoresetMode.NEXT_STEP: before, AutoresetMode.SAME_STEP: over}.get(mode, np.zeros(n, bool))
+        assert len(calls) == (2 if mode is AutoresetMode.SAME_STEP and over.any() else 1)
+        np.testing.assert_array_equal(calls[-1], begun)
+        wanted = np.where(begun[:, None], speed[:, None], np.column_stack([wanted[:, 1:], speed]))
+        np.testing.assert_array_equal(seen, wanted)
+    assert ended > n
 
 
 def test_ones_own_observation_reward_and_end():
@@ -151,7 +268,14 @@ def test_ones_own_observation_reward_and_end():
     # Such an episode is a ghost, too.
     assert len(envs.ghost(0)) > 1000
     with pytest.raises(AttributeError, match="position_m"):
-        _ = envs._batch().position
+        _ = envs._batch(np.zeros(6, bool)).position
+
+
+def test_an_observation_of_the_wrong_shape():
+    space = gym.spaces.Box(-np.inf, np.inf, (3,), np.float32)
+    envs = RaceVectorEnv(4, observation=lambda batch: batch.speed_m_per_s, observation_space=space)
+    with pytest.raises(ValueError, match=r"the shape \(4,\), but by observation_space it is \(4, 3\)"):
+        envs.reset(seed=0)
 
 
 def test_ones_own_actions():
@@ -212,6 +336,7 @@ def test_sim():
     # The countdown takes 181 updates.
     sim.step(held, 181)
     assert sim.get("started").all() and not sim.get("speed_m_per_s").max() > 0.1
+    assert (sim.get("kmh") == 0).all()
     saved, other, words = sim.save(), sim.copy(), sim.state()
     first = sim.step(held, 120)
     assert (sim.get("kmh")[1::2] > 50).all() and set(first) >= {"checkpoints", "put_back", "finish_time_s"}

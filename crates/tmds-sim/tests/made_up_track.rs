@@ -1117,6 +1117,30 @@ fn a_bad_name_costs_only_the_name() {
     assert_eq!(block_of(&f).track.name, None);
 }
 
+/// Whoever reads the file can tell an agent's drive from a person's, and a new name does not change that.
+#[test]
+fn a_program_says_that_it_drove() {
+    let w = world();
+    let drive = finished(&w);
+    let person = ghost::write_ghost(&drive, &about()).unwrap();
+    let program = ghost::write_ghost_of_program(&drive, &about()).unwrap();
+    assert!(!block_of(&person).driven_by_program());
+    let b = block_of(&program);
+    assert!(b.driven_by_program());
+    assert_eq!(b.buttons, block_of(&person).buttons);
+    assert_eq!(verdict(&b, &w, &program), Verdict::Same);
+    let other = About {
+        driver: Some("Kim".into()),
+        ..About::default()
+    };
+    let again = ghost::write_again(&program, &other).unwrap().unwrap();
+    assert!(block_of(&again).driven_by_program());
+    // Another word in the part is one from later.
+    let later = changed(&person, |b| add_part(b, 2, &[2]));
+    assert!(!block_of(&later).driven_by_program());
+    assert_eq!(block_of(&later).other_parts.len(), 1);
+}
+
 #[test]
 fn unknown_parts_are_skipped_and_kept() {
     let w = world();

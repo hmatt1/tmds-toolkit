@@ -18,7 +18,7 @@ use tmds_sim::{
     Stop, World, Worlds, step_batch,
 };
 
-use crate::cars::{Car, Cars, Out, Task, pool, spread};
+use crate::cars::{Car, Cars, Out, Task, pool, shown_before, speedometer, spread};
 use crate::course::{self, Course, LineFrom};
 use crate::line::Counts;
 use crate::observe::{FIELDS, Field, LIMIT, OBSERVATION, field};
@@ -208,6 +208,7 @@ impl NativeCars {
             "next_checkpoint_m" => floats(&|c| c.to_next_gate_m(course)),
             "finish_time_s" => floats(&|c| c.finish_time.map_or(f32::NAN, |t| to_f64(t) as f32)),
             "episode_reward" => floats(&|c| c.episode_reward),
+            "kmh" => table(py, n, 1, |i, row| row[0] = list[i].kmh()),
             "step" => table(py, n, 1, |i, row| row[0] = list[i].step),
             "episode_decisions" => {
                 table(py, n, 1, |i, row| row[0] = list[i].episode_decisions as i32)
@@ -262,13 +263,15 @@ impl NativeCars {
 
 /// States of all cars at one moment.
 #[pyclass(module = "tmds_py._native", frozen)]
-struct NativeSaved(Arc<World>, Vec<State>);
+struct NativeSaved(Arc<World>, Vec<State>, Vec<[i32; 3]>);
 
 /// Plain cars.
 #[pyclass(module = "tmds_py._native")]
 struct NativeSim {
     world: Arc<World>,
     states: Vec<State>,
+    /// Where each was shown one update before, for the speedometer.
+    was: Vec<[i32; 3]>,
     results: Vec<Result<Events, Stop>>,
     start: State,
     threads: Arc<rayon::ThreadPool>,
@@ -291,6 +294,7 @@ impl NativeSim {
         Ok(Self {
             world: Arc::new(world),
             states: vec![start; cars],
+            was: vec![start.race.shown.position; cars],
             results: vec![Ok(Events::default()); cars],
             start,
             threads: Arc::new(pool(threads).map_err(bad)?),
@@ -322,6 +326,9 @@ impl NativeSim {
         let mut hits = vec![0i32; n];
         py.detach(|| {
             for _ in 0..updates {
+                for (was, state) in self.was.iter_mut().zip(&self.states) {
+                    *was = state.race.shown.position;
+                }
                 let (states, results) = (&mut self.states, &mut self.results);
                 let world = &*self.world;
                 spread(&self.threads, n, CARS_A_THREAD, || {
@@ -331,6 +338,8 @@ impl NativeSim {
                     let Ok(e) = e else { continue };
                     checkpoints[i] += e.checkpoints.count_ones() as i32;
                     laps[i] += i32::from(e.laps_ended);
+                    self.was[i] =
+                        shown_before(&self.world, self.was[i], &self.states[i], e.put_back);
                     match e.put_back {
                         Some(PutBack::Start) => put_back[i] = 1,
                         Some(PutBack::Checkpoint) => put_back[i] = 2,
@@ -353,6 +362,11 @@ impl NativeSim {
     }
 
     fn get(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        if name == "kmh" {
+            return table(py, self.states.len(), 1, |i, row| {
+                row[0] = speedometer(self.was[i], &self.states[i]);
+            });
+        }
         read(py, name, self.states.len(), |i| &self.states[i])
     }
 
@@ -393,12 +407,17 @@ impl NativeSim {
         }
         for (car, state) in new {
             self.states[car] = state;
+            self.was[car] = state.race.shown.position;
         }
         Ok(())
     }
 
     fn save(&self) -> NativeSaved {
-        NativeSaved(Arc::clone(&self.world), self.states.clone())
+        NativeSaved(
+            Arc::clone(&self.world),
+            self.states.clone(),
+            self.was.clone(),
+        )
     }
 
     fn restore(&mut self, saved: &NativeSaved) -> PyResult<()> {
@@ -408,6 +427,7 @@ impl NativeSim {
             ));
         }
         self.states.copy_from_slice(&saved.1);
+        self.was.copy_from_slice(&saved.2);
         Ok(())
     }
 
@@ -415,6 +435,7 @@ impl NativeSim {
         Self {
             world: Arc::clone(&self.world),
             states: self.states.clone(),
+            was: self.was.clone(),
             results: self.results.clone(),
             start: self.start,
             threads: Arc::clone(&self.threads),
@@ -426,8 +447,9 @@ impl NativeSim {
         if which.len() != self.states.len() {
             return Err(bad("a yes or no is needed for each car"));
         }
-        for (state, _) in self.states.iter_mut().zip(which).filter(|x| *x.1) {
-            *state = self.start;
+        for (i, _) in which.iter().enumerate().filter(|x| *x.1) {
+            self.states[i] = self.start;
+            self.was[i] = self.start.race.shown.position;
         }
         Ok(())
     }
@@ -441,7 +463,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("OBSERVATION", OBSERVATION)?;
     m.add("LIMIT", LIMIT)?;
     m.add("SIM_VERSION", SIM_VERSION)?;
-    m.add("FIELDS", FIELDS.map(|f| f.0).to_vec())?;
+    let mut fields = FIELDS.map(|f| f.0).to_vec();
+    fields.push("kmh");
+    m.add("FIELDS", fields)?;
     m.add("TASK_FIELDS", TASK_FIELDS.to_vec())?;
     Ok(())
 }
