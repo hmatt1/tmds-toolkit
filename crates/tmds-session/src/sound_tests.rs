@@ -3,7 +3,9 @@
 use tmds_core::ghosts::Medal;
 use tmds_core::sound::{EngineRange, EngineSounds, SideTables};
 
-use crate::heard::{Heard, Rules, Sound, Worth};
+use std::sync::Arc;
+
+use crate::heard::{Heard, Moment, Motion, Rules, Sound, Worth};
 use crate::listener::CameraParams;
 use crate::made_up::{Playback, SEEN, finish_jobs, playback};
 use crate::*;
@@ -596,6 +598,171 @@ fn a_kept_drive_is_exact() {
     assert_eq!(p.state().how(Effect::Checkpoint), How::Exact);
 }
 
+/// With a drive of the person's, `g1`, and `g2`, a run of it that is open in the editor.
+fn with_a_run() -> Playback {
+    let mut p = playback();
+    for (name, params) in [
+        ("drive.start", serde_json::json!({})),
+        ("playback.step", serde_json::json!({ "steps": 1 })),
+        ("drive.hold", serde_json::json!({ "accelerate": true })),
+        ("playback.step", serde_json::json!({ "steps": 700 })),
+        ("drive.stop", serde_json::json!({ "keep": true })),
+        ("runs.add", serde_json::json!({ "of": "g1", "open": true })),
+    ] {
+        p.0.call(Caller::Person, name, params).expect(name);
+        for _ in 0..3 {
+            p.0.advance(0.0, SEEN);
+            host(&mut p);
+        }
+        if !p.state().drive.is_on() {
+            finish_jobs(&mut p.0);
+        }
+    }
+    p
+}
+
+/// Holds a button of the run from one step to another, and nothing else of that button there.
+fn hold(p: &mut Playback, button: &str, from: i32, to: i32) {
+    let press = serde_json::json!([{ "button": button, "from_step": from, "to_step": to }]);
+    let set = serde_json::json!({ "run": "g2", "from_step": from, "to_step": to, "buttons": [button], "presses": press });
+    p.0.call(Caller::Person, "runs.set_presses", set)
+        .expect("changes");
+}
+
+/// Somebody listens to it for a few turns. What is known of it then.
+fn listen_to(p: &mut Playback, key: GhostKey) -> Arc<Motion> {
+    for _ in 0..3 {
+        p.0.want_sounds(&[key]);
+        finish_jobs(&mut p.0);
+    }
+    let s = p.state();
+    let d = s.race.as_ref().and_then(|r| r.driver(key)).expect("driven");
+    Arc::clone(s.motions.get(key, d).expect("worked out"))
+}
+
+/// The steps, from the "go" on, of which something is so.
+fn when(m: &Motion, is: impl Fn(&Moment) -> bool) -> Vec<i64> {
+    let all = m.moments.iter().zip(m.first..);
+    all.filter(|(m, _)| is(m)).map(|(_, step)| step).collect()
+}
+
+/// A run is heard from its buttons, whatever becomes of them, and also when it is a ghost afterwards.
+#[test]
+fn a_run_is_heard_from_its_buttons() {
+    let mut p = with_a_run();
+    let run = GhostKey::Number(2);
+    assert_eq!(p.state().worth_of(run), Worth::Exact, "even before");
+    let as_it_is = |p: &Playback, m: &Motion| {
+        let run = p.state().doc.run(2).expect("a run");
+        let whole = Motion::from_buttons(&crate::made_up::ground(), &run.start, &run.buttons);
+        assert_eq!(m.worth, Worth::Exact);
+        assert_eq!((m.first, &m.moments), (whole.first, &whole.moments));
+    };
+    let before = listen_to(&mut p, run);
+    as_it_is(&p, &before);
+    assert_eq!(when(&before, |m| m.horn), [0; 0]);
+    let crashes = when(&before, |m| m.crash.is_some());
+
+    // Another horn, and another way that does not end in the same crashes.
+    hold(&mut p, "horn", 50, 60);
+    let m = listen_to(&mut p, run);
+    as_it_is(&p, &m);
+    let horns = when(&m, |m| m.horn);
+    assert_eq!(horns.len(), 1, "{horns:?}");
+    hold(&mut p, "left", 100, 260);
+    let m = listen_to(&mut p, run);
+    as_it_is(&p, &m);
+    assert_ne!(when(&m, |m| m.crash.is_some()), crashes);
+    assert_eq!(p.state().how(Effect::Horn), How::Exact);
+    p.run(EditUndo::of());
+    let m = listen_to(&mut p, run);
+    assert_eq!(when(&m, |m| m.crash.is_some()), crashes);
+
+    // It is heard where it is pressed.
+    on(&mut p);
+    let mut l = listening(&p);
+    p.seek(30.0);
+    p.play().expect("plays");
+    let turns = go(&mut p, &mut l, 60);
+    assert_eq!(l.wanted(), [run]);
+    let heard = begins(&turns, |s| matches!(s, Sound::Horn(_)));
+    assert_eq!(heard.len(), 1, "{heard:?}");
+
+    // Kept, it is what it was, at once and after its file has been tried. Undone, too.
+    p.0.call(
+        Caller::Person,
+        "runs.keep",
+        serde_json::json!({ "run": "g2" }),
+    )
+    .expect("keeps");
+    assert_eq!(p.state().worth_of(run), Worth::Exact);
+    let m = listen_to(&mut p, run);
+    assert_eq!((m.worth, when(&m, |m| m.horn)), (Worth::Exact, horns));
+    p.run(EditUndo::of());
+    let m = listen_to(&mut p, run);
+    as_it_is(&p, &m);
+}
+
+/// A run that nobody has listened to before it was kept.
+#[test]
+fn a_run_that_is_kept_unheard_is_exact() {
+    let mut p = with_a_run();
+    hold(&mut p, "horn", 50, 60);
+    p.0.call(
+        Caller::Person,
+        "runs.keep",
+        serde_json::json!({ "run": "g2" }),
+    )
+    .expect("keeps");
+    let m = listen_to(&mut p, GhostKey::Number(2));
+    assert_eq!((m.worth, when(&m, |m| m.horn).len()), (Worth::Exact, 1));
+}
+
+/// While somebody drags a press, the run is another one in every picture: none of them is worked out, and no work is left behind.
+#[test]
+fn a_run_that_is_being_dragged_is_not_worked_out() {
+    let mut p = with_a_run();
+    let run = GhostKey::Number(2);
+    for i in 0..40 {
+        hold(&mut p, "horn", 50 + i, 60 + i);
+        p.0.want_sounds(&[run]);
+        assert!(p.0.next_slice().is_none(), "at {i}");
+    }
+    // It has stopped for a moment: work, which the next change makes needless.
+    p.0.want_sounds(&[run]);
+    let mut slice = p.0.next_slice().expect("a job");
+    let job = slice.job;
+    slice.go(|| false);
+    p.0.give_back(slice);
+    hold(&mut p, "horn", 20, 25);
+    p.0.want_sounds(&[run]);
+    assert!(matches!(p.0.job(job), Some(JobState::Failed(_))));
+    assert!(p.0.next_slice().is_none());
+    let m = listen_to(&mut p, run);
+    assert_eq!(when(&m, |m| m.horn).len(), 2, "the dragged one, and this");
+    // One that nobody listens to is no work at all.
+    hold(&mut p, "horn", 30, 35);
+    finish_jobs(&mut p.0);
+    assert!(p.0.next_slice().is_none());
+}
+
+/// A run that is longer than one portion waits until all of it is driven.
+#[test]
+fn a_long_run_is_heard_when_it_is_driven() {
+    let mut p = with_a_run();
+    let run = GhostKey::Number(2);
+    let still = serde_json::json!({ "run": "g2", "from_step": 0, "to_step": 700, "presses": [] });
+    p.0.call(Caller::Person, "runs.set_presses", still)
+        .expect("stands");
+    hold(&mut p, "horn", 18_000, 18_010);
+    for _ in 0..3 {
+        p.0.want_sounds(&[run]);
+        assert!(p.0.next_slice().is_none(), "it is still being driven");
+    }
+    let m = listen_to(&mut p, run);
+    assert_eq!(when(&m, |m| m.horn).len(), 1);
+}
+
 /// Somebody has chosen their sounds for themselves, not for one game.
 #[test]
 fn the_choice_of_sounds_outlives_the_game() {
@@ -610,7 +777,7 @@ fn the_choice_of_sounds_outlives_the_game() {
     });
     p.0.close_game();
     assert_eq!(p.state().doc.preset(), Some(Preset::Quiet));
-    assert!(p.state().doc.medal_shown(Medal::Gold), "nothing else does");
+    assert!(!p.state().doc.medal_shown(Medal::Gold), "and so has this");
     // There is nothing to undo in the new project.
     p.run(EditUndo::of());
     assert_eq!(p.state().doc.preset(), Some(Preset::Quiet));

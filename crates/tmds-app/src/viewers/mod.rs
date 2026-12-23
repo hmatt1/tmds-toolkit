@@ -15,6 +15,7 @@ use eframe::egui_wgpu;
 use tmds_core::save::SaveFile;
 
 use crate::data_source::DataSource;
+use crate::stays::Stays;
 
 /// One tab of the centre panel for the selected file.
 pub trait Viewer {
@@ -103,6 +104,8 @@ pub trait SourceView {
     fn save_request(&mut self) -> Option<SaveRequest> {
         None
     }
+    /// Goes through what somebody can choose here, one line for each choice ([`Stays`]): it is as it was the next time.
+    fn choices(&mut self, s: &mut Stays<'_>);
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self);
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
@@ -228,6 +231,8 @@ impl Panels {
     pub const NO_LIST: &str = "";
     /// The same for the details. Its list is always beside the picture where it fits, so that only a phone has the bar.
     pub const NO_DETAILS: &str = "";
+    /// The view's width before its first frame, if the panels are as somebody has left them another time.
+    pub const LEFT_SO: f32 = -1.0;
 
     /// What fits a window `width` points wide, leaving most of it to the picture.
     pub fn for_width(width: f32) -> Self {
@@ -256,6 +261,20 @@ impl Panels {
         let now = ui.available_width();
         let p = open.get_or_insert_with(|| Self::for_width(now));
         p.shrink(*width, now);
+        let beside = egui::Id::unique(("panels beside the picture", list, info));
+        if *width == Self::LEFT_SO {
+            // As far as there is room, and all of it once there is.
+            ui.data_mut(|d| d.insert_temp(beside, [p.list, p.info]));
+            let fits = Self::for_width(now);
+            (p.list, p.info) = (p.list && fits.list, p.info && fits.info);
+        } else if *width > 0.0 && !Self::toggles_beside(*width) && Self::toggles_beside(now) {
+            // There is room again: as they were when there was before.
+            let was = ui.data(|d| d.get_temp(beside)).unwrap_or([true, true]);
+            [p.list, p.info] = was;
+        }
+        if Self::toggles_beside(now) {
+            ui.data_mut(|d| d.insert_temp(beside, [p.list, p.info]));
+        }
         *width = now;
         p.list &= list != Self::NO_LIST;
         p.info &= info != Self::NO_DETAILS;

@@ -382,7 +382,7 @@ impl Jobs {
     }
 
     /// Works out what can be heard of a ghost.
-    pub fn sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) {
+    pub fn sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) -> JobId {
         let id = self.add(What::Sounds(key, of));
         self.slices.push_back(Slice {
             job: id,
@@ -391,6 +391,7 @@ impl Jobs {
             is_new: false,
             stage: Stage::Sounds(Box::new(work)),
         });
+        id
     }
 
     /// Makes what cars drive on, of files that have been read.

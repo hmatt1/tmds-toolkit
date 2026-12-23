@@ -687,6 +687,15 @@ pub enum LineField {
 }
 
 impl LineField {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Shown,
+        Self::Width,
+        Self::Opacity,
+        Self::Through,
+        Self::Part,
+        Self::Colour,
+        Self::Legend,
+    ];
     /// All that a ghost can have by itself.
     const OF_A_GHOST: [Self; 6] = [
         Self::Shown,

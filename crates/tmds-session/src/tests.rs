@@ -912,9 +912,11 @@ fn another_game_starts_afresh() {
     assert!(gone.upgrade().is_none(), "the old game is let go");
     assert!(!shell.apply(), "nor is anything left to do for it");
     let s = studio.read();
-    assert!(s.race.is_none() && s.doc == Document::default());
+    assert!(s.race.is_none());
     let t = &s.stage.transport;
-    assert_eq!((t.playing, t.speed, s.stage.followed), (false, 1.0, GOLD));
+    assert_eq!((t.playing, s.stage.followed), (false, GOLD));
+    // What the person has chosen for themselves is no matter of the game.
+    assert!(t.speed == 0.5 && s.doc.medal_shown(Medal::Bronze));
     assert_eq!(t.went_behind, 1, "a number that only grows");
     drop(s);
     assert!(shell.session().history().is_empty());

@@ -148,7 +148,14 @@ fn behaves(store: &mut dyn Store, again: &mut dyn FnMut() -> Box<dyn Store>) {
     assert!(ok(again().load()).keep);
     assert!(ok(again().load()).index.items.is_empty());
     assert_eq!(store.read(&b.file, b.len), Err(Trouble::Damaged));
+    // What somebody has chosen for themselves does not outlive it, with the box and without.
+    let louder = || Setting::Choices([("sound.volume".to_owned(), Some(1.into()))].into());
+    ok(store.choose(&louder()));
+    let settings = ok(next.load()).settings;
+    assert_eq!(settings["sound"]["volume"], 1);
     ok(store.clear());
+    let settings = ok(again().load()).settings;
+    assert_eq!((settings.len(), &settings["keep"]), (3, &true.into()));
     // It can be used again.
     assert_eq!(ok(store.keep(&a, b"the game")).items.len(), 1);
 }
@@ -175,6 +182,16 @@ fn nothing_is_made_before_something_is_kept() {
     ok(f.clear());
     assert_eq!(place.files(), [LOCK, MARK]);
     assert_eq!(fs::read(place.0.join(LOCK)).expect("the lock"), b"");
+    // Nor of settings, if nobody has touched the box. What is as usual makes no file.
+    let volume =
+        |v: Option<serde_json::Value>| Setting::Choices([("sound.volume".to_owned(), v)].into());
+    ok(f.choose(&volume(Some(1.into()))));
+    assert!(place.files().contains(&SETTINGS.to_owned()));
+    ok(f.clear());
+    assert_eq!(place.files(), [LOCK, MARK]);
+    let other = Place::new("trace-usual");
+    ok(other.open().choose(&volume(None)));
+    assert!(!other.0.exists());
 }
 
 /// Ends the program after each single step of each call. The next start finds the old state or the new one, and tidies up.
@@ -334,6 +351,30 @@ fn what_cannot_be_read_is_not_called_damaged() {
 
 /// The list is damaged or missing, and one of the files cannot be read just then: another program has it. Then no list is made without it, and
 /// above all it is not tidied away as something that nobody knows.
+/// Somebody else reads the settings just when they are to be written, as virus scanners do: they are written a moment later.
+#[cfg(windows)]
+#[test]
+fn a_scanner_does_not_lose_a_choice() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let place = Place::new("scanner");
+    let mut store = place.open();
+    let choice =
+        |name: &str, v: serde_json::Value| Setting::Choices([(name.to_owned(), Some(v))].into());
+    ok(store.choose(&choice("smooth", true.into())));
+    // For reading only: nobody may replace it in the meantime.
+    let settings = place.0.join("settings.json");
+    let scanner = File::options().read(true).share_mode(1).open(&settings);
+    let scanner = scanner.expect("opens");
+    let done = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(scanner);
+    });
+    ok(store.choose(&choice("sound.volume", 0.4.into())));
+    done.join().expect("lets go");
+    let now = fs::read_to_string(&settings).expect("reads");
+    assert!(now.contains("0.4"), "{now}");
+}
+
 #[cfg(windows)]
 #[test]
 fn a_file_that_is_in_use_is_not_left_out_of_a_new_list() {

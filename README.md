@@ -1,6 +1,6 @@
 # TrackMania DS Toolkit
 
-**Drive TrackMania DS in your browser, and look inside it.** Open your copy of the game, race against its gold ghosts, keep and
+**Drive TrackMania DS in your browser, and look inside it.** Open your copy of the game, race against its gold ghosts, keep, edit and
 share your best drives, fly around the tracks, look at the cars and blocks, and see how it all works. On the desktop, too.
 
 ![Driving a blue car on a Stadium track at sunset, side by side with the red car of the gold medal ghost, with the race time and the speed in the corners](docs/images/drive.png)
@@ -36,7 +36,8 @@ It never changes your game file or your save. Medals and best times in the game 
 1. Open **[the toolkit](https://hmatt1.github.io/tmds-toolkit/)** in a recent Chrome, Edge, Firefox or Safari. It
    needs **WebGPU**, which the page checks for. If your browser doesn't have it, the page tells you.
 2. Click **Add your game…** (or drag your ROM onto the page). You need your own copy of **TrackMania DS (USA)**. The
-   toolkit doesn't include the game. It remembers yours in your browser, on your device only, so next time it opens by itself, with your drives.
+   toolkit doesn't include the game. It remembers yours in your browser, on your device only, so next time it opens by itself, with your drives and everything as you left it:
+   the track, the camera, the speed, sound and keys. **Usual settings** on the Library page sets that back.
    Browsers sometimes clear what they keep, so save the drives you care about as files.
    Untick the box if you don't want it to keep your files.
 3. Explore:
@@ -71,6 +72,7 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 | **R** | Start again |
 | **B** | Go back 2 seconds and try that bit again |
 | **Esc**, or P | Pause |
+| **H**, or Space | Horn |
 
 You can change every key under **Keys**, and your choice is kept. A gamepad works as well (on the desktop not under Linux). A phone has no
 buttons to drive with yet.
@@ -88,6 +90,33 @@ the game number by number. As far as we tested, there is no difference: not on a
 drives recorded with the original game in an emulator. Those 40 had no speed trap, no half loop and no race of several laps in them, and
 nobody has compared it with a real Nintendo DS yet. The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 
+## Hear the race
+
+Press **Sound** beside **Play** or while you drive: engines, skidding, crashes, boost pads, checkpoints and the countdown, as in the game. It is off
+until you switch it on. **Volume** opens a card with the loudness and a switch for each sound. There you can also begin a race with the
+countdown.
+
+The game stores no buttons for its medal ghosts, so some of their sounds, such as skidding, are estimated from how they move. The card says which. Your own drives
+sound exactly as you drove them. The game's music isn't here yet.
+
+## See where a drive is fast
+
+![A Stadium track from above, with the line of the gold ghost coloured from green, where it is slow, to red, where it is fast, and a scale in kilometres per hour in the corner](docs/images/line-speed.png)
+
+Tick **Driven lines** under **Details** to see the way each ghost took. **By speed** colours the line: green is slow, red is fast, and the
+scale in the corner says how fast. Compare your line with the gold one to see where you lose time.
+
+## Change a drive afterwards
+
+![The editor: below, the buttons of a drive as bars on a timeline, with one press of Right beginning a little later; above, the new green line leaving the old, fainter one where a ring marks the place, and the finish 0.41 seconds earlier](docs/images/editor.png)
+
+One bad corner? Choose your drive under **Follow** and press **Edit**. You see every button you pressed, as bars on a timeline. **Draw** a new press, pull its ends, or move
+it, and the car drives the rest again at once: the new line is on the track beside the old one, with a ring where they part, and you see whether you
+finish earlier or later. **Ctrl+Z** takes back every step.
+
+You work on a copy, so your drive stays as it is. **Keep as a ghost** keeps the new one, too. **Drive from here** takes the wheel in the middle of it. Medal
+ghosts can't be edited, because the game doesn't store their buttons, but **Steering** shows how they steered.
+
 ## Looking around
 
 In the 3D view, **drag** to turn the model, **right-drag** to move it, use the **mouse wheel** to zoom, and
@@ -97,10 +126,11 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 
 | View | What it shows |
 |---|---|
-| **Drive** | All 90 races, with the physics of the game, against the medal ghosts and your own: checkpoint times, medals, pause, going back 2 seconds. Keep your drives, watch them, and pass them on as files |
+| **Drive** | All 90 races, with the physics of the game, against the medal ghosts and your own: checkpoint times, medals, sound, pause, going back 2 seconds. Keep your drives, watch them, and pass them on as files |
+| **Edit** | The buttons of your drives on a timeline. Change them, and see at once how the rest of the drive changes |
 | **Tracks** | All 123 built-in tracks: 90 races, 15 platform tracks, 15 puzzles and the 3 starter tracks of the editor, with start, checkpoints, finish, laps and medal goals |
 | **Your tracks** | The tracks you built yourself, from your save file: in 3D, with their goals and what an unfinished one still needs. The save is only read, never changed |
-| **Ghosts** | The bronze, silver and gold runs of all 90 races, alone or together, in the Tracks view: play, pause, slow motion, a camera behind or above the car, speed, checkpoint times and the gap between medals |
+| **Ghosts** | The bronze, silver and gold runs of all 90 races, alone or together, in the Tracks view: play, pause, slow motion, a camera behind or above the car, sound, speed, checkpoint times, the gap between medals, and lines coloured by speed |
 | **Cars** | The Stadium, Desert and Rally cars with all 16 skins each: as you drive them, as others see them, in the shop and on the skin screen, with prices, top speed, acceleration, braking and grip |
 | **Game files** | Every file inside the game, with its size, its type and a hex view (the raw bytes) |
 | **Model viewer** | Any 3D model, drawn the way the DS draws it: the cars, track blocks, skies and scenery |
@@ -153,9 +183,9 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 </tr>
 </table>
 
-**Not here yet:** driving on a phone, driving on platform tracks, puzzles and your own tracks, and the game's four pieces of
+**Not here yet:** driving on a phone, driving on platform tracks, puzzles and your own tracks, smoke behind the cars, and the game's four pieces of
 music, which are stored as notes instead of recordings. See the
-[roadmap](ROADMAP.md) for what was planned and what may come later.
+[roadmap](ROADMAP.md) for what is planned.
 
 ## Words you might meet
 
@@ -242,7 +272,7 @@ One Rust codebase builds the website (WebAssembly), the desktop app and the comm
 | `tmds-core` | Reads the game's file formats into plain data. No file access, so it runs the same on the desktop and in the browser |
 | `tmds-render` | Draws DS models the way the DS does, using `wgpu` (WebGPU in the browser) |
 | `tmds-sim` | The driving: the game's physics, step by step, in whole numbers, without a picture |
-| `tmds-session` | Playing, driving, ghosts and undo as commands, without a window |
+| `tmds-session` | Playing, driving, editing, ghosts and undo as commands, without a window |
 | `tmds-app` | The viewer app (desktop and web), built with `egui` |
 | `tmds-cli` | The `tmds` command-line tool |
 | `tmds-oracle` | Test-only: compiles the game's own code from a local decompilation and checks the toolkit against it |

@@ -449,7 +449,7 @@ fn a_kept_run_is_a_ghost_with_its_number() {
         (&time, &json!("same"))
     );
     assert_eq!(s.state().stage.timeline, None);
-    assert_eq!(s.state().newest_drive(), Some(2));
+    assert_eq!(s.state().kept_last(), Some((2, 2)));
     let kept: Vec<GhostKey> = s.take_kept().into_iter().map(|k| k.0).collect();
     assert_eq!(kept, [GhostKey::Number(1), GhostKey::Number(2)]);
     // A run again, with the buttons it had; other buttons, kept again, are tried again.
@@ -466,6 +466,8 @@ fn a_kept_run_is_a_ghost_with_its_number() {
     // The one that was edited can be edited again.
     let again = call(&mut s, ME, "runs.add", json!({ "of": "g2" }));
     assert_eq!(again["run"], "g3");
+    let name = |s: &Session, n| s.state().doc.name(GhostKey::Number(n)).map(str::to_owned);
+    assert_eq!(name(&s, 3).as_deref(), Some("Mine, edited 2"));
 }
 
 #[test]

@@ -21,7 +21,8 @@ use web_sys::{
 use web_time::Instant;
 
 use super::index::{
-    Driving, Edit, Index, MAX_INDEX_LEN, Setting, Unusable, driving, is_hash, keeps, settings_with,
+    Edit, Index, MAX_INDEX_LEN, Setting, Settings, Unusable, is_hash, keeps, settings,
+    settings_with, settings_without_choices,
 };
 use super::store::{Answer, Before, Found, Trouble, now};
 use super::{Done, Job, Reply, changed, chosen, exported, loaded};
@@ -100,8 +101,7 @@ async fn work(job: Job) -> Reply {
             Reply {
                 done: Done::Read(item, bytes, start.elapsed()),
                 index: None,
-                keep: None,
-                driving: None,
+                settings: None,
             }
         }
         Job::Change(edit, bytes) => {
@@ -117,7 +117,7 @@ async fn work(job: Job) -> Reply {
         }
         Job::Choose(choice) => {
             let answer = choose(&choice).await;
-            chosen(&choice, answer)
+            chosen(choice, answer)
         }
         Job::Clear => changed(clear().await.map(|()| Index::default()), Done::Cleared),
     }
@@ -341,14 +341,14 @@ pub async fn load() -> Answer<Found> {
                 before: Before::Lost,
                 remade: false,
                 keep: true,
-                driving: Driving::default(),
+                settings: Settings::new(),
             });
         }
         db => db?,
     };
     let change = Change::begin(&db.0, IdbTransactionMode::Readonly)?;
-    let settings = change.settings().await?;
-    let own = (keeps(settings.as_deref()), driving(settings.as_deref()));
+    let json = change.settings().await?;
+    let own = (keeps(json.as_deref()), settings(json.as_deref()));
     let list = change.list().await;
     match list {
         Ok(index) => {
@@ -363,7 +363,7 @@ pub async fn load() -> Answer<Found> {
                 before,
                 remade: false,
                 keep: own.0,
-                driving: own.1,
+                settings: own.1,
             })
         }
         Err(Trouble::Damaged) => remake(&db.0, own).await,
@@ -374,7 +374,7 @@ pub async fn load() -> Answer<Found> {
 /// The list is damaged: a new one, made of the files. Reading them ends a transaction, so what they are is found out first. It is
 /// written only if the list is still damaged then and the files are the same: another tab may have been faster.
 /// `own`: the settings.
-async fn remake(db: &IdbDatabase, own: (bool, Driving)) -> Answer<Found> {
+async fn remake(db: &IdbDatabase, own: (bool, Settings)) -> Answer<Found> {
     for _ in 0..3 {
         let names = Change::begin(db, IdbTransactionMode::Readonly)?
             .files()
@@ -398,7 +398,7 @@ async fn remake(db: &IdbDatabase, own: (bool, Driving)) -> Answer<Found> {
                     before: Before::There,
                     remade: false,
                     keep: own.0,
-                    driving: own.1,
+                    settings: own.1,
                 });
             }
             Err(e) => return Err(e),
@@ -414,7 +414,7 @@ async fn remake(db: &IdbDatabase, own: (bool, Driving)) -> Answer<Found> {
             before: Before::There,
             remade: true,
             keep: own.0,
-            driving: own.1,
+            settings: own.1,
         });
     }
     // Another tab goes on adding things without a list, which none does.
@@ -500,7 +500,7 @@ pub async fn change(edit: &Edit, bytes: Option<&Blob>) -> Answer<Index> {
     Ok(index)
 }
 
-/// Remembers whether games and saves are to be kept, or how somebody drives.
+/// Remembers whether games and saves are to be kept, or what somebody has chosen for themselves.
 pub async fn choose(choice: &Setting) -> Answer<()> {
     let db = open().await?;
     let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
@@ -512,12 +512,20 @@ pub async fn choose(choice: &Setting) -> Answer<()> {
     change.done().await
 }
 
-/// Empties our database, but for the choice, which says nothing of anybody. The empty one stays: to delete it could take along what another tab has just put there.
+/// Empties our database, but for the choice whether something is to be kept, which says nothing of anybody. The empty one stays: to delete it could take along what another tab has just put there.
 pub async fn clear() -> Answer<()> {
     let db = open().await?;
     let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
     if let Err(Trouble::Newer) = change.list().await {
         return Err(Trouble::Newer);
+    }
+    let old = change.settings().await?;
+    match settings_without_choices(old.as_deref()) {
+        Some(left) => change.put_text(SETTINGS, left)?,
+        None => {
+            let gone = change.store(LISTS)?.delete(&SETTINGS.into());
+            gone.map_err(refused)?;
+        }
     }
     let list = change.store(LISTS)?.delete(&LIST.into());
     list.map_err(refused)?;

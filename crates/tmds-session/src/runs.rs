@@ -752,6 +752,13 @@ impl Driven {
         d
     }
 
+    /// What can be heard of it follows from this: what it is driven on, how it begins, and the buttons that are driven.
+    pub(crate) fn to_listen(&self) -> (World, (RunStart, Vec<Buttons>)) {
+        let driven = &self.drive.buttons()[..self.drive.progress().driven];
+        let world = self.drive.world().clone();
+        (world, (self.run.start, driven.to_vec()))
+    }
+
     fn file(&self, skin: Option<u8>, today: Option<u32>) -> Result<Vec<u8>, Error> {
         let about = About {
             skin,
@@ -1122,10 +1129,12 @@ fn name_for(doc: &Document, of: &str, is_run: bool) -> Result<Arc<str>, Error> {
             .take(MAX_NAME - EDITED.len() - 5)
             .collect::<String>()
     };
-    let base = if is_run {
-        let number = of.rsplit_once(' ');
-        let number = number.filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        short(number.map_or(of, |(name, _)| name))
+    let number = of.rsplit_once(' ');
+    let number = number.filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let without = number.map_or(of, |(name, _)| name);
+    // A run that has been kept is a ghost with such a name.
+    let base = if is_run || without.ends_with(EDITED) {
+        short(without)
     } else {
         format!("{}{EDITED}", short(of).trim_end())
     };

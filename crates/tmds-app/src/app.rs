@@ -488,7 +488,7 @@ impl TmdsApp {
                         .clicked()
                 {
                     self.loader.cancel(ui.ctx());
-                    self.after_loading();
+                    self.after_loading(&ui.ctx().clone());
                 }
                 ui.separator();
             }
@@ -583,9 +583,15 @@ impl eframe::App for TmdsApp {
         self.asks_before_closing(ctx);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_exit(&mut self) {
+        self.store_the_last();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
+        crate::sounds::has_clicked(&ctx);
         self.handle_input(&ctx);
         self.poll_gpu_health();
 

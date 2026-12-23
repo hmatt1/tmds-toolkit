@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod chase;
+pub mod choices;
 mod clock;
 mod commands;
 mod document;

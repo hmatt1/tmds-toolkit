@@ -207,7 +207,7 @@ fn a_game_that_is_not_to_be_kept_is_not() {
     let place = Place::new("not-kept");
     let mut a = App::with([1280, 900], place.open());
     a.load();
-    a.click("Keep my game, saves and drives");
+    a.click("Keep my game, saves, drives and settings");
     a.click("Add your game…");
     a.pick(&rom_path());
     assert_eq!(a.view(), "Tracks");
@@ -557,7 +557,7 @@ fn without_the_box_no_save_is_kept() {
     let dir = Folder::new("no-box-files");
     let mut a = App::with([1280, 900], place.open());
     a.load();
-    a.click("Keep my game, saves and drives");
+    a.click("Keep my game, saves, drives and settings");
     a.click("Add your game…");
     a.pick(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
     a.says("Your save is open until you close this window.");
@@ -758,7 +758,7 @@ fn a_refusal_counts_for_the_whole_visit() {
 /// The choice is there on the next visit, on both pages, in every window, and after everything has been forgotten.
 #[test]
 fn the_box_is_remembered() {
-    const BOX: &str = "Keep my game, saves and drives";
+    const BOX: &str = "Keep my game, saves, drives and settings";
     let place = Place::new("box");
     let dir = Folder::new("box-files");
     let mut a = App::with([390, 844], place.open());
@@ -776,7 +776,7 @@ fn the_box_is_remembered() {
     // On the Library page, too. What is open is not kept by that.
     a.press("Library");
     a.frames(1);
-    a.says("What is kept already stays until you forget it.");
+    a.says("Files that are kept already stay until you forget them");
     a.click(BOX);
     a.load();
     assert_eq!(a.saves(), ["s1x a open"]);
@@ -1251,29 +1251,43 @@ fn a_game_that_cannot_be_read_is_not_called_damaged() {
 
 // --- more storage that fails --------------------------------------------------------------------------------
 
+/// As long as a storage is waited for in these tests, where it does not answer at all.
+const SHORT: std::time::Duration = std::time::Duration::from_millis(150);
+
+impl App {
+    /// The storage that has been given up answers.
+    fn answers_after_all(&mut self, silence: crate::library::store::Shut) {
+        drop(silence);
+        // However slow this computer is, it is not given up again.
+        self.app.desk.library.patience = std::time::Duration::from_secs(600);
+        let patience = crate::test_ui::Patience::new();
+        while self.app.desk.library.trouble().is_some() {
+            self.frames(1);
+            patience.check("the answer");
+        }
+        self.load();
+    }
+}
+
 /// It is not waited for longer than a person would. If it answers after all, that counts.
 #[test]
 fn storage_that_never_answers_is_given_up() {
     let memory = Memory::default();
-    memory.0.lock().expect("the memory").takes = std::time::Duration::from_millis(700);
+    let silence = memory.shut();
     let dir = Folder::new("silent-files");
     let mut a = App::with([390, 700], Box::new(memory.clone()));
-    a.app.desk.library.patience = std::time::Duration::from_millis(200);
-    let start = std::time::Instant::now();
+    a.app.desk.library.patience = SHORT;
+    // This would never come back if it were waited for.
     a.open(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
-    assert!(start.elapsed().as_millis() < 650, "it is waited for");
     a.says("doesn't answer, so nothing can be kept now.");
     a.says("Your save is open until you close this window.");
     a.says("The toolkit can't keep files on this computer");
     assert!(!a.sees("Keep it") && !a.w.text.contains("for next time"));
     assert_eq!(a.saves(), ["s1x Summer open"]);
-    // Asked again when the window is looked at, it would have twice as much to do.
+    // It is not asked again when the window is looked at.
     a.comes_back();
-    while !a.w.text.contains("Keep my game, saves and drives") {
-        a.frames(1);
-        assert!(start.elapsed().as_secs() < 5, "{}", a.w.text);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    a.answers_after_all(silence);
+    a.says("Keep my game, saves, drives and settings");
     // It has answered, so that is not said any more.
     assert_eq!(a.app.desk.notices.len(), 1, "{}", a.w.text);
 }
@@ -1287,8 +1301,8 @@ fn a_newer_version_is_not_lost_with_the_storage() {
         let memory = Memory::default();
         let mut a = App::with([1280, 900], Box::new(memory.clone()));
         a.open(&file(&["ONE"]));
-        a.app.desk.library.patience = std::time::Duration::from_millis(150);
-        memory.0.lock().expect("the memory").takes = std::time::Duration::from_secs(1);
+        a.app.desk.library.patience = SHORT;
+        let _silence = memory.shut();
         if before {
             a.app.desk.library.load();
             a.load();
@@ -1298,7 +1312,6 @@ fn a_newer_version_is_not_lost_with_the_storage() {
         a.says("The toolkit can't keep files on this computer");
         assert_eq!(a.saves(), ["s1 Summer kept", "s2x My save open"]);
         assert_eq!(a.tracks("s2x"), ["ONE", "TWO"]);
-        memory.0.lock().expect("the memory").takes = std::time::Duration::ZERO;
     }
 }
 
@@ -1308,17 +1321,6 @@ fn a_newer_version_is_not_lost_with_the_storage() {
 fn an_answer_that_comes_late_is_put_right() {
     let dir = Folder::new("late-files");
     let file = |tracks: &[&str]| dir.file("Summer.sav", &with_tracks(tracks));
-    let slow = std::time::Duration::from_millis(800);
-    let patience = std::time::Duration::from_millis(150);
-    let until_it_answers = |a: &mut App| {
-        let start = std::time::Instant::now();
-        while start.elapsed() < slow * 2 {
-            a.frames(1);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        a.load();
-    };
-    let set = |memory: &Memory, takes| memory.0.lock().expect("the memory").takes = takes;
     let stored = |memory: &Memory| {
         let m = memory.0.lock().expect("the memory");
         let mut all: Vec<Vec<u8>> = m.files.values().cloned().collect();
@@ -1330,15 +1332,14 @@ fn an_answer_that_comes_late_is_put_right() {
         let memory = Memory::default();
         let mut a = App::with([1280, 900], Box::new(memory.clone()));
         a.load();
-        a.app.desk.library.patience = patience;
-        set(&memory, slow);
+        a.app.desk.library.patience = SHORT;
+        let silence = memory.shut();
         a.open(&file(&["ONE"]));
         a.says("doesn't answer, so nothing can be kept now.");
         if closed {
             a.app.close_save(1);
         }
-        set(&memory, std::time::Duration::ZERO);
-        until_it_answers(&mut a);
+        a.answers_after_all(silence);
         assert!(!a.w.text.contains("doesn't answer"), "{}", a.w.text);
         if closed {
             assert!(a.saves().is_empty() && stored(&memory).is_empty());
@@ -1352,15 +1353,14 @@ fn an_answer_that_comes_late_is_put_right() {
         let memory = Memory::default();
         let mut a = App::with([1280, 900], Box::new(memory.clone()));
         a.open(&file(&["ONE"]));
-        a.app.desk.library.patience = patience;
-        set(&memory, slow);
+        a.app.desk.library.patience = SHORT;
+        let silence = memory.shut();
         a.open(&file(&["ONE", "TWO"]));
         assert_eq!(a.saves(), ["s1 Summer kept", "s2x My save open"]);
         if closed {
             a.app.close_save(2);
         }
-        set(&memory, std::time::Duration::ZERO);
-        until_it_answers(&mut a);
+        a.answers_after_all(silence);
         assert_eq!(a.saves(), ["s1 Summer kept"]);
         let left = if closed {
             vec!["ONE"]
@@ -1638,7 +1638,7 @@ fn nothing_personal_is_stored_or_shown_elsewhere() {
     a.click("Game files");
     a.frames(2);
     leaks.check(&a, "the game's files", false);
-    assert_eq!(place.files().len(), 4);
+    assert_eq!(place.files().len(), 5, "with the view that is open");
     for (name, bytes) in place.files() {
         leaks.check_text(&name, "a stored file's name", false);
         if name == tmds_core::rom::SUPPORTED_SHA1_HEX {
@@ -1655,7 +1655,7 @@ fn nothing_personal_is_stored_or_shown_elsewhere() {
     let bytes = marked(&base);
     a.open(&dir.file(&format!("{FILE} good.sav"), &bytes));
     a.open(&dir.file(&format!("{FILE}.nsbmd"), &synth::Spec::new(1).build()));
-    assert_eq!(place.files().len(), 5, "the save, and not the model");
+    assert_eq!(place.files().len(), 6, "the save, and not the model");
     a.app.desk.notices.clear();
 
     // Its name is on the Library page, over its tracks, and over a single file. Nowhere is anything else of it.

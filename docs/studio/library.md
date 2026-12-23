@@ -13,14 +13,14 @@ single files with **Keep it**. All of it can be exported to one file and added a
 - **Library** is one page: your game, your saves, your ghosts, single files, how much room they take, and how to forget them.
 - **There is no "active save".** *Your tracks* lists the tracks of every save under that save's name.
 - **A single file opens on top** of the game, with **Back**. It never closes anything.
-- **The game, saves and drives are kept** (a ticked box says so), without a question. A message says at once that a save is kept and holds player names,
+- **The game, saves, drives and settings are kept** (a ticked box says so), without a question. A message says at once that a save is kept and holds player names,
   with **Don't keep it** beside it. A single file is kept with **Keep it**.
 - **Web:** IndexedDB. **Desktop:** a folder of our own. The same index and rules for both, no new service, one new dependency.
 
 ### What changes in the rules
 
 Until now nothing was stored between visits. These stay: nothing leaves the device; the user's own files are never changed; no name in a
-log or an error text. New: the game, saves and drives are there next time, unless the box is unticked, and what they are called is shown where it belongs (§6.2).
+log or an error text. New: the game, saves, drives and settings are there next time, unless the box is unticked, and what they are called is shown where it belongs (§6.2).
 
 ## 2. Three ways to do it
 
@@ -65,7 +65,7 @@ A message, until it is dismissed   [its buttons]                           only 
 
 ### 3.2 Step by step
 
-1. **First visit.** One big button, **Add your game…**, and below it a ticked box, **Keep my game, saves and drives for next time**. The button
+1. **First visit.** One big button, **Add your game…**, and below it a ticked box, **Keep my game, saves, drives and settings for next time**. The button
    takes any file: somebody who starts with a save or a model is not sent away.
 2. **Game added.** Tracks opens, with one message (§8). With the box unticked, the message says that the game is open for now.
 3. **Next visit.** Tracks. No message, no question.
@@ -179,7 +179,7 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 - **Import** is **+ Add file**, or dropping the file. It is recognised by its first entry, `library.json`. Other zip files are refused as before.
 - Import **adds**. What is already here is skipped, a taken name gets a number, nothing is replaced or deleted. Afterwards one message says
   how many things came back, how many were here already, and how many were left out and why. Saves in it are kept without asking again: that was the point of the file.
-- **The box still decides.** With *Keep my game, saves and drives* unticked, where nothing can be kept, and for a file on the command line, the things are only opened until the window is
+- **The box still decides.** With *Keep my game, saves, drives and settings* unticked, where nothing can be kept, and for a file on the command line, the things are only opened until the window is
   closed. Models and scripts are left out then, as only one can be open, and that is said.
 - **It may come from a stranger**, so reading is strict (`library/bundle.rs`). The file has to be laid out exactly as we write it: entries one behind the other without gaps or
   overlaps, nothing compressed, both headers of an entry the same, check values right, no name but `library.json` and `files/<sha1>`, each once. Anything else is
@@ -355,10 +355,15 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, and the fingerprint of its track if it has one (`track`), so that the page need not read them all. It is read from the file again whenever that comes in.
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
 - **Kinds** later: `project`. Kinds and fields that this version doesn't know are kept as they are and not shown.
-- **Settings** are a record of their own (`settings.json`, or the entry `settings` beside the list), so that a damaged setting never costs a file. So far: whether
-  the game, saves and drives are kept (`keep`), written when somebody changes the box; the keys for driving that are not the usual ones (`keys`); and **Smoother picture** (`smooth`). It says nothing of anybody, so it is stored even if nothing else is, and outlives
-  *Forget everything*: on a shared computer the box stays unticked. As long as it is not known, or if it is damaged, nothing is kept without a click. Later: the last
-  view, and which headings are open.
+- **Settings** are a record of their own (`settings.json`, or the entry `settings` beside the list), so that a damaged setting never costs a file. In it:
+  - **`keep`**, whether anything is kept, written when somebody changes the box. It says nothing of anybody, so it is stored even if nothing else is, and outlives *Forget everything*: on a shared computer the box stays unticked. As long as it is
+    not known, or if it is damaged, nothing is kept without a click.
+  - **What somebody has chosen for themselves,** whatever game is open: `sound { on, volume }`, `tracks { markers, language, … }` and so on. All of them, and what does not stay, are in 7.6. Only what is not as usual is there.
+  - **With the box unticked none of it is stored.** It says nothing that is secret, but on a shared computer the next person wants their own, and nobody wants to be remembered there by halves. The box names the settings. Unticking it takes out what was there; in the window it counts until that is closed, and ticking the box again stores it. *Forget everything* sets everything back, in other windows as soon as they are looked at.
+  - **Each choice is read by itself** and has to pass the command that sets it; one that does not is as usual, without a word. Width and its unit go together, and so do the part that is shown and its seconds.
+  - **Only what has changed is written,** field by field. So what a newer version has put there stays, also a value that this one does not understand, until somebody chooses that very thing. Two windows that change two things keep both.
+  - If storing fails, nothing is said, and it is tried again with the next change.
+  - An older version, which knows `keys` and `smooth`, leaves the rest as it is. It stores those two whatever the box says; what it has stored so is read once, and goes with the next change of the box.
 - **Newer `version`:** we read nothing and change nothing, and ask for a reload (web) or an update (desktop). Older ones are converted when read.
 - **Unreadable index,** or none although there are files: built again from the stored files, which are recognised by their contents. If one of them can't be read just then, no
   index is made, and the page offers **Try again**: without it that file would be missing for good, and on the desktop tidied away. Only the names are lost, and that is said. In a browser the files
@@ -383,13 +388,80 @@ at the start, then the saves; a single file when it is wanted.
 Counted from the start of the program, or from when the page began to load, on the same computer, so without the download of the page. The
 browsers ran without a window and were started again before each visit. With other work on the computer, Chrome once took up to 664 ms. That is small enough to check everything every time.
 
+### 7.6 What stays
+
+Everything that somebody chooses is as it was the next time, unless there is a reason against it. It is stored with the settings (7.4), so with the box unticked nothing of it is, and the box says so. **Usual settings** on the Library page sets all of it back, with **Undo**; where
+somebody was (the open view and track, the window) stays then.
+
+Each view has one function, `choices`, with one line for each choice; the session has `tmds_session::choices`. What is stored has the names of this table: `tracks.markers` is `markers` in the object `tracks`. A change is written 0.4 seconds after the last one, not while a mouse button
+is down, and on the desktop also when the window is closed. `stays_tests.rs` counts the checkboxes, sliders and lists of choices in every file, and fails until a new one has been decided on; another test compares this table with what the views tell.
+
+| Choice | Name | Stays? |
+|---|---|---|
+| **Everywhere** | | |
+| The open view | `app.view` | yes. It opens with the game |
+| The window's size, and whether it fills the screen (desktop) | `window.size`, `window.maximized` | yes |
+| The window's place (desktop) | `window.place` | yes, if it was on the main screen. Of another one the app cannot tell whether it is still there, and a window that nobody can see is worse than one in the usual place |
+| List and Details | `tracks.list`, `tracks.details`, `blocks.list`, `blocks.details`, `cars.list`, `cars.details`, `pictures.list`, `pictures.details`, `sounds.list`, `sounds.details`, `texts.details` | yes, as they are where both fit beside the picture. On a phone one is opened for a moment |
+| How wide a panel is, which sections are unfolded ("More options"), how far a list is scrolled | | no: it goes with what is shown just now |
+| **Tracks and ghosts** | | |
+| The open track | `tracks.track` | yes, a built-in one. One of your own depends on a save that may be gone |
+| The language of the names | `tracks.language` | yes |
+| The time of day | `tracks.time_of_day` | yes, for every track, once it is another than the track's own. Choosing the track's own time again lets every track have its own |
+| The camera | `tracks.camera` | yes, one that somebody has picked. Without that, a track opens in the overview, and Play goes behind the car |
+| How the camera behind the car is turned | `camera.*` | yes |
+| How the camera above the car is turned | `tracks.above_*` | yes |
+| How the overview is turned, where somebody has flown to | | no: every track is framed anew when it is opened |
+| How fast one flies | `tracks.fly_speed` | yes |
+| Start, checkpoints, finish; Building grid; Collision shapes; Show lines through the track; Outline every polygon | `tracks.markers`, `tracks.grid`, `tracks.collision`, `tracks.lines_on_top`, `tracks.outlines` | yes |
+| Distance haze, for each camera; Moving clouds | `tracks.haze_*`, `tracks.moving_clouds` | yes |
+| The balloon's picture | | no: the game picks one at random, and on some tracks it decides what a car drives into |
+| Detailed cars; Hide ghosts that overlap; Names over the ghosts | `tracks.detailed_cars`, `tracks.hide_overlaps`, `tracks.names` | yes |
+| Which medals' ghosts are shown | `medals.*` | yes |
+| The medal that is compared with | `tracks.against` | yes. A ghost of one's own is another one on every track |
+| The ghost that is followed | | no: it is one of this race. Which one it is to be at first comes with hunting a track |
+| Which of one's own ghosts are shown | | no: the newest five of a track are, or the one that is watched |
+| The speed of playback; Smoother picture; Begin with the countdown | `speed`, `smooth`, `countdown` | yes |
+| Playing, the moment that is shown, a drive, a stretch or tool of the editor, an open card or question | | no: that is what somebody is doing, not how they like it |
+| The keys for driving | `keys.*` | yes |
+| Sound, how loud, which sounds, signs and lamps, and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
+| How the lines of all ghosts look | `lines.*` | yes |
+| How the line of one ghost looks | | no: it is the project's |
+| **Blocks** | | |
+| All blocks or Folders; the environment; the language | `blocks.browse`, `blocks.environment`, `blocks.language` | yes |
+| The space it takes, collision shape, checkpoint line; lines through the block | `blocks.space`, `blocks.collision`, `blocks.triggers`, `blocks.lines_on_top` | yes |
+| The light; what the picture shows; outlines | `blocks.light`, `blocks.picture`, `blocks.outlines` | yes |
+| The block, its form and turn, Simple model, the search | | no: that is what is looked at |
+| **Cars** | | |
+| The car, its skin, and how it is shown | `cars.car`, `cars.skin`, `cars.look` | yes |
+| Turn slowly; Ground and shadow; Stand and mirror image; Outline every polygon | `cars.turning`, `cars.ground`, `cars.stand`, `cars.outlines` | yes |
+| Light as in a race, for the looks of a race and for the others | `cars.race_light_*` | yes |
+| Move its parts | | no: that is trying something out |
+| **Pictures** | | |
+| The ground behind a picture | `pictures.background` | yes |
+| Write a text: font, place, colour, broken lines | `pictures.text_*` | yes |
+| The text that was typed | | no: it can be personal |
+| The group, the picture, its screen, part and colours | | no: that is what is looked at |
+| **Texts** | | |
+| The languages of the table, and the two on a phone | `texts.languages`, `texts.first`, `texts.second` | yes |
+| The search | | no: it can be personal, and it would hide texts |
+| **Sounds** | | |
+| Repeat | | no: each sound begins as the game plays it |
+| **Game files and single files** | | |
+| The file, its tab, the model's light, picture, outlines, side panel, switched-off materials, the size of its textures | | no: a model opens as the game shows it, and what is chosen is about this one |
+| **Library** | | |
+| The box | `keep` | yes, also after *Forget everything* |
+| What is to be exported | | no: that is asked every time |
+
+What the command line asks for (`--view`, `--select`, `--ghosts`, `--time`) is for this one start: it is stored only when somebody changes it.
+
 ## 8. Words
 
 One sentence says what happened, a second what it means or what to do. "Game", not "ROM"; "keep" and "forget", not "store" and "delete".
 
 | When | Text | Buttons |
 |---|---|---|
-| Start | **Add your game…** · or drop the file anywhere on this page · ☑ Keep my game, saves and drives for next time · Untick this on a shared computer. · You need the game file of TrackMania DS (USA). It usually ends in .nds. Everything stays on this device: nothing is uploaded. | |
+| Start | **Add your game…** · or drop the file anywhere on this page · ☑ Keep my game, saves, drives and settings for next time · Untick this on a shared computer. · You need the game file of TrackMania DS (USA). It usually ends in .nds. Everything stays on this device: nothing is uploaded. | |
 | Files gone | Browsers sometimes clear what pages have kept. Add your game and your saves again, or a library that you have exported: the button above takes all of them. | |
 | Game added | Your game is ready. It is kept in this browser and opens by itself next time. *(Desktop: on this computer)* | OK |
 | …not kept | Your game is ready. It is open until you close this tab. | Keep it · OK |
@@ -488,7 +560,7 @@ forgotten save.
   A script has to tell a full disk from a lost GPU, so `failed` needs a `why` in M11's table, too. Texts hold no name and no path.
 - **Ids:** what is kept has the library's (`s2`, `f3`, `game1`). What is only open now has one with an `x` (`s1x`), so the two never collide. When it is kept, it
   gets the library's; the answer of `library.keep` says which.
-- The box *Keep my game, saves and drives* is the `keep` of the next `files.open`, not a hidden setting.
+- The box *Keep my game, saves, drives and settings* is the `keep` of the next `files.open`, not a hidden setting.
 
 ## 10. Code
 

@@ -144,10 +144,10 @@ impl State {
         self.stored.get(&number).copied()
     }
 
-    /// The newest kept drive that is there.
-    pub fn newest_drive(&self) -> Option<u32> {
-        let mut all = self.drives.iter().rev();
-        all.find(|n| self.doc.file(**n).is_some()).copied()
+    /// The drive or run that was kept last, if it is there, and how many had been kept by then: the same one can be kept again.
+    pub fn kept_last(&self) -> Option<(u64, u32)> {
+        let there = |k: &(u64, u32)| self.doc.file(k.1).is_some();
+        self.kept_last.filter(there)
     }
 
     /// The person is at the wheel, has finished, and has not kept it.
@@ -289,6 +289,7 @@ impl Session {
     pub(crate) fn has_drive(&mut self, number: u32) {
         self.has_ghost(number);
         let s = self.state_mut();
+        s.kept_last = Some((s.kept_last.map_or(1, |k| k.0 + 1), number));
         s.drives.insert(number);
         if !s.saved.contains(&number) {
             s.unsaved.insert(number);

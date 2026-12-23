@@ -121,6 +121,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `library/pages.rs` | The start page and the Library page. They draw, and say what was clicked.               |
 | `library/on_track.rs` | A part of `flow.rs`: one ghost in two places. Compares the library with the session in every frame, stores what is driven, and puts stored ghosts on their track. |
 | `library/mod.rs` | `Library`: gives jobs to the store, away from the UI, and has the last known list.        |
+| `library/remembered.rs` | A part of `flow.rs`: what somebody has chosen comes out of the library, and goes into it shortly after a change. |
+| `stays.rs` | What a view says of its choices, one line for each; `stays_tests.rs` fails for one that nobody has decided on. |
 | `library/index.rs`, `rules.rs` | The list of what is kept, as JSON; names, sizes, and whether a save is a newer version. Pure. |
 | `library/bundle.rs` | The library as one file: writes it, and reads it with limits, as it may come from a stranger. Pure. |
 | `library/ghost.rs` | What a ghost file is known by, its time, the fingerprint of its track, and which of the game's races it is of or fits. Pure. |
@@ -288,7 +290,7 @@ The ROM goes to `TmdsApp::show_game`, a single file to `show_single`.
 The design, with its reasons, is in [studio/library.md](studio/library.md); this is what is there today. The game, up to 20 saves and one single
 file are open side by side. **The game, saves and ghosts are kept, a single file only with Keep it.**
 
-- **First visit.** The start page has one button, **Add your game…**, and a ticked box, **Keep my game, saves and drives for next time**. It takes any
+- **First visit.** The start page has one button, **Add your game…**, and a ticked box, **Keep my game, saves, drives and settings for next time**. It takes any
   file: a save waits there for the game.
 - **Next visit.** The list and the game are read while the window is made, and Tracks opens; the saves follow. Until then the window is empty
   rather than showing the start page, which would look as if the game were gone. After 0.7 s it says what it waits for, after 4 s that this takes longer than usual.
@@ -312,7 +314,14 @@ file are open side by side. **The game, saves and ghosts are kept, a single file
   everything else works. The start page and Library say why. A full disk or quota is said when it happens.
 - **The box** is on the Library page, too, and is remembered in a record of its own, which also outlives **Forget everything**. Until it is known, nothing is
   kept without a click.
-  The keys for driving that somebody has chosen, and **Smoother picture**, are in the same record: not the usual ones, only what differs. They last whatever the box says.
+- **Settings: everything that somebody chooses stays** (`library/remembered.rs`; the list, and what does not stay and why, is in [library.md](studio/library.md#76-what-stays)):
+  the open view and track, camera, time of day, speed, panels, languages, checkboxes, keys, sound, the look of the lines, on the desktop the window. They are in the same record, as far as they are not as usual.
+  - Each view has one function for it, `SourceView::choices`, with **one line for each choice** (`stays.rs`); what belongs to the session is in `tmds_session::choices`. `stays_tests.rs` counts the checkboxes, sliders and lists in
+    each file: whoever adds one is told what to do.
+  - Written 0.4 s after the last change, not while a mouse button is down; on the desktop also when the window is closed. What the command line asks for is not written.
+  - With the box unticked none is stored, and what was stored goes; until the window is closed they still count. **Forget everything** sets them back, and so does **Usual settings** on the Library page, with **Undo**, without
+    touching a file.
+  - Damaged or unknown values are left out without a word, each by itself, and left where they are. How the line of a single ghost looks is not among them.
 - **Checks.** Length and SHA-1 every time something comes out of the store, then the same recognition as for an added file. Only what was read whole
   and is not what it was is called damaged; for the rest there is **Try again**. A damaged thing is repaired by adding it again.
 - **One change after the other.** `Library` hands jobs to the store in order; buttons that change something are grey until the last one is done.
@@ -343,13 +352,14 @@ and on the button of the question about a newer version. They are never logged, 
 `crates/tmds-app/tests/browser/run.py` tries the store in Chrome, Edge and Firefox, as far as they are installed: without windows, muted, with
 throwaway profiles and made-up data, from 127.0.0.1. Its head says how to run it. Run it before a release that changes `library/web.rs`. It checks
 keeping, reading after a restart, forgetting, damaged bytes, writing that is interrupted, two tabs, a newer version, refused and full storage, a private
-window, chosen keys, and that other databases at the same address survive **Forget everything**. With `--app` and a ROM (and `--save` with a made-up save), it also adds them to
+window, settings, and that other databases at the same address survive **Forget everything**. With `--app` and a ROM (and `--save` with a made-up save), it also adds them to
 the real app, starts the browser again and measures; it fails if they do not come back. In a private window it adds a library with that save in it, written by
 the script itself, and twice: the second time nothing may be added.
 
 With a ROM a visitor also goes the whole way (`walk.js`), with clicks and keys: adds the game, drives, keeps two drives, chooses a key, comes back after the browser was closed, watches one, races against it, saves it as a file, and opens
 that file in a browser that has never seen it, where its buttons have to give exactly the same drive. In a third profile drives are undone several times, from another track, and forgotten one after the other: each has to come back,
-and the page has to ask before it is left whenever one is nowhere else, also while a download has only begun. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
+and the page has to ask before it is left whenever one is nowhere else, also while a download has only begun. In a fifth one somebody switches the sound on, colours the lines by speed, drives, edits the drive with the mouse and keeps the edit: when the browser is started again, all of it is there,
+the sound too, and no audio device is opened before the first click. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
 `browser-tests`, never in the published one. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
@@ -553,19 +563,20 @@ trigger positions are in a collapsed **Technical details** section.
   Until another look, light or skin is loaded, the cars stay as they were. Of cars in one place one is drawn,
   the followed one or the lower medal, and shadows near the followed car are left out (ghosts.md §5.5); **More options** switches
   that off.
-- **Driven lines**: each shown ghost's path through the middle of the car, in its medal's colour.
-- **Sound** (beside Play, and in the bar while driving; [studio/sound.md](studio/sound.md)). Off until somebody clicks it. The followed ghost then sounds like the player's car in the
+- **Driven lines** ([studio/lines.md](studio/lines.md)): each shown ghost's path through the middle of the car, in the ghost's own colour, or **By speed** with a scale in km/h over the picture. Thickness and colours can be chosen; **More** has the
+  rest.
+- **Sound** (beside Play, and in the bar while driving; [studio/sound.md](studio/sound.md)). Off until somebody clicks it; the choice is there the next time, but then, too, nothing is heard before the first click or key in the window. The followed ghost then sounds like the player's car in the
   game: engine, skids, crashes, boost pads, checkpoints; the nearest other car has its engine. There is sound only while the race plays at 1x. **Volume** opens a card over the picture with the
   volume, the presets **As in the game** (without its music), **Everything** and **Signals only**, a switch for each sound, for the countdown's pictures and for the start's lamps, and the countdown before the start. The card says which sounds of this
   ghost are exact and which are estimated from its recording. **Horn** sounds the followed ghost's horn; in a narrow window it is in the card. If the sound is on and nothing can be heard,
-  the reason is over the picture.
+  the reason is over the picture, also when the computer's sound device does not answer for three seconds.
 - **Drive** (beside Play, on the 90 races only; [studio/driving.md](studio/driving.md)). While somebody drives, the picture has all the room: no list, no details, no lines of the
   track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys**, **Sound** and **Volume**. Over the picture are the game's own signs of the countdown ([formats/race-display.md](formats/race-display.md)), race time, speed, lap, and
   for three seconds each checkpoint with the gap to the ghost that was followed. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
-  The race waits until everything is loaded, so nothing is loaded on the way, except lines that grow.
+  The race waits until everything is loaded, so nothing is loaded on the way.
   - **Keys:** arrows or A and D steer; Up, W or X accelerates; Down, S or C is the console's B: it brakes and reverses, and in the air it slows the car. V is the console's Down, which slows
     the car in the air only, for landing without braking; nothing the console can do is missing. Backspace goes back to the last checkpoint, R restarts, B goes back 2 seconds, Esc or P
-    pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored, lasts as long as the page or program, and the card says which.
+    pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored or the box is unticked, lasts as long as the page or program, and the card says which.
     Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
     key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, Back restarts,
@@ -581,14 +592,14 @@ trigger positions are in a collapsed **Technical details** section.
   - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
   - **Edit** (in the bar and beside a kept drive) opens the buttons of a ghost on a timeline, as a copy that can be changed: draw a press by dragging, pull its ends, move it, type its steps, press it for one step with a click, select a stretch, copy, paste, delete, put time in or
     take it out. **New variant** makes another try beside it, each with a name and its finish. The car drives it again at once: the new line is drawn in full, the old one faintly, with a ring where they part, and the time won or lost at every checkpoint and at the finish. **Drive from here** goes on by hand from the
-    white line, in the same run. **Keep as a ghost** makes an ordinary ghost of it. Ctrl+Z undoes every change, and Ctrl+Y does it again. A medal shows its **Steering** instead, since the game does not record buttons. The copy itself is in no library: it is named before the game is closed, and comes back with it. As a ghost it is stored like a kept drive, until that is undone. **Volume** is in the editor, too.
+    white line, in the same run. **Keep as a ghost** makes an ordinary ghost of it. Ctrl+Z undoes every change, and Ctrl+Y does it again. A medal shows its **Steering** instead, since the game does not record buttons. The copy itself is in no library: it is named before the game is closed, and comes back with it. As a ghost it is stored like a kept drive, until that is undone. **Volume** is in the editor, too, and what is heard of the copy follows from its buttons, as exactly as of a drive.
   - **Smoother picture** (on the card with the keys; for watching it is *Glide between the recorded moments* under **More options**): pictures between the steps, off at first. Measured with Chrome's own moments over a
     minute: at 60 pictures a second 33 did not have exactly one step, now 11, of which 10 cannot be avoided; at 120 and 240 there were 15 and 38 uneven ones, now none. At 144 each step is shown
     for two or three pictures, which only this option evens out.
   - **Differences from the game:** the camera is the one of the replays, without the extras for one's own car (see above). No music. On a phone it says that a keyboard or a gamepad is needed.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
-  included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that no recording holds
-  the buttons.
+  included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that the medals'
+  recordings do not hold the buttons.
 - **Loading.** Opening a track reads no ghost. When its models are complete, or nobody looks, the session reads them, the shown ones first: a job
   each, on a thread or, on the web, between frames. Once the shown ones are there, one thing per frame follows: the car's model, the paints, and
   the lines. At most two looks of one environment's car in one light and

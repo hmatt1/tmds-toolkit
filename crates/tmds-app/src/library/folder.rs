@@ -23,7 +23,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::index::{
-    Driving, Edit, Index, MAX_INDEX_LEN, Setting, Unusable, driving, is_hash, keeps, settings_with,
+    Edit, Index, MAX_INDEX_LEN, Setting, Settings, Unusable, is_hash, keeps, settings,
+    settings_with, settings_without_choices,
 };
 use super::rules;
 use super::store::{Answer, Before, Found, Store, Trouble, now};
@@ -124,6 +125,24 @@ fn is_part(name: &str, of: impl Fn(&str) -> bool) -> bool {
                 && !unique.is_empty()
                 && unique.bytes().all(|b| b.is_ascii_digit() || b == b'-')
         })
+}
+
+/// Puts `part` where `path` is. Windows refuses that while a program has the old file open, such as a virus scanner, which has often just begun
+/// with a file that was written a moment ago: then a little later.
+fn take_the_place(part: &Path, path: &Path) -> std::io::Result<()> {
+    const PATIENCE: Duration = Duration::from_millis(500);
+    let since = Instant::now();
+    loop {
+        let done = fs::rename(part, path);
+        // 32: "being used by another process".
+        let is_open = done.as_ref().is_err_and(|e| {
+            e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(32)
+        });
+        if !cfg!(windows) || !is_open || since.elapsed() > PATIENCE {
+            return done;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn hash_of(bytes: &[u8]) -> String {
@@ -301,9 +320,9 @@ impl Folder {
         self.text(SETTINGS).is_ok_and(|s| keeps(s.as_deref()))
     }
 
-    fn driving(&self) -> Driving {
-        let settings = self.text(SETTINGS).ok().flatten();
-        driving(settings.as_deref())
+    fn settings(&self) -> Settings {
+        let json = self.text(SETTINGS).ok().flatten();
+        settings(json.as_deref())
     }
 
     /// The list as it is now, or one made of the files if it is damaged or missing. Only for a folder that is ours ([`Whose`]).
@@ -317,14 +336,14 @@ impl Folder {
                 before: Before::There,
                 remade: false,
                 keep: self.keeps(),
-                driving: self.driving(),
+                settings: self.settings(),
             }),
             None | Some(Err(Unusable::Damaged)) => Ok(Found {
                 index: self.list_of_files()?,
                 before: Before::There,
                 remade: parsed.is_some(),
                 keep: self.keeps(),
-                driving: self.driving(),
+                settings: self.settings(),
             }),
         }
     }
@@ -402,7 +421,7 @@ impl Folder {
             .and_then(|()| file.sync_all());
         drop(file);
         self.step()?;
-        if let Err(e) = filled.and_then(|()| fs::rename(&part, path)) {
+        if let Err(e) = filled.and_then(|()| take_the_place(&part, path)) {
             let _ = fs::remove_file(&part);
             return Err(trouble(&e));
         }
@@ -481,6 +500,30 @@ impl Folder {
     }
 }
 
+/// How large the window was, and whether it filled the screen: that is wanted before there is an app to ask. Reads one small file, if the folder
+/// is ours.
+pub fn window() -> ([f32; 2], bool) {
+    let folder = place().map(Folder::new);
+    let ours = folder.filter(|f| matches!(f.whose(), Ok(Whose::Ours)) && f.keeps());
+    ours.map_or((USUAL, false), |f| window_in(&f.settings()))
+}
+
+const USUAL: [f32; 2] = [1280.0, 800.0];
+
+pub fn window_in(settings: &Settings) -> ([f32; 2], bool) {
+    let window = settings.get("window");
+    let get = |name: &str| window.and_then(|w| w.get(name));
+    let side = |i: usize, least: f64| {
+        let v = get("size")?.get(i)?.as_f64()?;
+        (least..=16_000.0).contains(&v).then_some(v as f32)
+    };
+    let size = side(0, 320.0).zip(side(1, 240.0)).map(<[f32; 2]>::from);
+    (
+        size.unwrap_or(USUAL),
+        get("maximized").and_then(serde_json::Value::as_bool) == Some(true),
+    )
+}
+
 impl Store for Folder {
     fn load(&mut self) -> Answer<Found> {
         // Looking leaves no trace.
@@ -490,7 +533,7 @@ impl Store for Folder {
                 before: Before::None,
                 remade: false,
                 keep: true,
-                driving: Driving::default(),
+                settings: Settings::new(),
             });
         }
         // Nor where a newer version is at home.
@@ -564,10 +607,7 @@ impl Store for Folder {
 
     fn choose(&mut self, choice: &Setting) -> Answer<()> {
         if self.whose()? == Whose::Free {
-            let is_usual = |d: &Driving| *d == Driving::default();
-            if matches!(choice, Setting::Keep(true))
-                || matches!(choice, Setting::Driving(d) if is_usual(d))
-            {
+            if choice.is_usual() {
                 // As it is without a choice: nothing has to be made for that.
                 return Ok(());
             }
@@ -589,6 +629,16 @@ impl Store for Folder {
         self.read_list()?;
         let lock = self.begin()?;
         let mut index = self.read_list()?.index;
+        let old = self.text(SETTINGS)?;
+        let settings = self.root.join(SETTINGS);
+        match settings_without_choices(old.as_deref()) {
+            Some(left) if Some(&left) != old.as_ref() => self.put(&settings, &left)?,
+            Some(_) => {}
+            None => match fs::remove_file(settings) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(trouble(&e)),
+                _ => {}
+            },
+        }
         index.forget_all(now());
         let all_gone = self.put_list_and_remove(&mut index, false)?;
         self.tidy(&index, &lock);

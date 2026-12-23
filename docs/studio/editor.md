@@ -16,7 +16,7 @@ start of its own, `ghosts.get`, `ghosts.get_buttons`, `ghosts.export`, `drive.ta
 
 - **`runs.add { of }`** makes one out of a ghost whose buttons give exactly its drive. The ghost stays as it is and is what the run is compared with. The run wears another paint, so that the two cars can be told apart. It opens the
   timeline only with `open: true`: a program that adds one leaves the person's window alone.
-- **Variants:** `runs.add` of a run makes another one beside it, with its buttons, compared with the same ghost, and with a name of its own ("Drive 1, edited 2"). These are the branches of R5.5.
+- **Variants:** `runs.add` of a run makes another one beside it, with its buttons, compared with the same ghost, and with a name of its own ("Drive 1, edited 2"). These are the branches of R5.5. A kept run that is edited again is called the same way.
 - **Y behind the beginning is left out.** In a drive it can only have been pressed after the finish, where it does nothing. A run that finishes later would begin the race again there. The first line says so.
 - **`runs.keep`** turns the run into an ordinary ghost with the same number, in one step. The ghost has the buttons up to where the drive ends; undo makes it a run again, with all of them.
   The library stores such a ghost like a kept drive, and takes it out again when that is undone: the run has everything that the file had. A run itself is in no library.

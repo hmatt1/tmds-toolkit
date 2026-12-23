@@ -3,7 +3,7 @@
 
 use wasm_bindgen::prelude::*;
 
-use super::index::{Driving, Edit, Index, NewItem, SAVE, Setting};
+use super::index::{Edit, Index, NewItem, SAVE, Setting, chosen};
 use super::store::{Answer, Trouble};
 use super::web;
 
@@ -109,16 +109,11 @@ pub async fn library_keeps() -> String {
         .map_or_else(trouble, |f| f.keep.to_string())
 }
 
-/// Remembers a key for the horn, and nothing else about driving.
+/// Remembers a key for the horn, and nothing else.
 #[wasm_bindgen]
 pub async fn library_choose_horn(key: String) -> String {
-    let keys = serde_json::json!({ "horn": [key] });
-    let keys = keys.as_object().cloned().unwrap_or_default();
-    let driving = Driving {
-        keys,
-        smooth: false,
-    };
-    web::choose(&Setting::Driving(driving))
+    let horn = ("keys.horn".to_owned(), Some(serde_json::json!([key])));
+    web::choose(&Setting::Choices([horn].into()))
         .await
         .map_or_else(trouble, |()| "chosen".to_owned())
 }
@@ -126,7 +121,8 @@ pub async fn library_choose_horn(key: String) -> String {
 #[wasm_bindgen]
 pub async fn library_horn() -> String {
     web::load().await.map_or_else(trouble, |f| {
-        let horn = f.driving.keys.get("horn");
-        horn.map_or_else(|| "usual".to_owned(), ToString::to_string)
+        let horn = chosen(&f.settings, &["keys.horn".to_owned()]);
+        let horn = horn.values().next().map(ToString::to_string);
+        horn.unwrap_or_else(|| "usual".to_owned())
     })
 }

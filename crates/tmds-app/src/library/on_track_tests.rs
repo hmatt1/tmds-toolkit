@@ -4,12 +4,14 @@
 use serde_json::{Value as Json, json};
 use tmds_core::ghosts::{Medal, MedalGhost};
 use tmds_core::tracks::TrackSource;
+use tmds_session::choices::{Changes, Choices};
 use tmds_session::{Caller, Does, GhostKey, GhostsFollow, Stored};
 
 use super::flow_tests::Place;
 use super::*;
 use crate::library::index::{GHOST, Item};
 use crate::library::store::Trouble;
+use crate::stays::Stays;
 use crate::test_ui::Patience;
 
 const DRIVEN: &str = "is kept on this device.";
@@ -126,6 +128,12 @@ impl App {
         self.app.desk.notices.clear();
         self.frames(1);
         self.press("Library");
+        self.turns(3);
+    }
+
+    /// The Library page, if there is one: without the game and with nothing kept there is only the start page, which has the messages, too.
+    fn go_to_library_or_stay(&mut self) {
+        self.app.desk.page = Page::Library;
         self.turns(3);
     }
 
@@ -538,6 +546,90 @@ fn without_the_box(memory: &Memory) -> App {
     a.rest();
     a.app.desk.notices.clear();
     a
+}
+
+/// A drive that is only open, closed in the library and brought back while another track is open: it is on no track, and still nobody loses it
+/// without a question.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_that_is_only_open_is_asked_about() {
+    let none = Vec::<String>::new();
+    for with_game in [true, false] {
+        let mut a = without_the_box(&Memory::default());
+        a.drive(90);
+        assert_eq!(a.app.host.unsaved(), ["Drive 1"]);
+        a.go_to_library();
+        let id = a.app.desk.ghosts[0].id();
+        let close = pages::Act::Close(pages::Thing::Ghost(id));
+        a.app.act(&close, &a.w.ctx);
+        a.rest();
+        assert_eq!(a.app.host.unsaved(), none, "the person has let it go");
+        if with_game {
+            a.track("sta/easy/3");
+        } else {
+            a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+        }
+        a.rest();
+        a.go_to_library_or_stay();
+        a.press("Undo");
+        a.rest();
+        assert_eq!(a.app.host.unsaved(), ["Drive 1"], "game: {with_game}");
+        // It is named before everything is forgotten, and not when only the game is closed.
+        a.app.act(&pages::Act::ForgetEverything, &a.w.ctx);
+        a.turns(2);
+        a.says("Drive 1 is not kept on this device. It goes for good.");
+        assert_eq!(a.app.desk.ghosts.len(), 1);
+        // Whoever has it as a file loses nothing.
+        let hash = a.app.desk.ghosts[0].held.file.sha1.clone();
+        a.app.desk.links.have_files.insert(hash.clone());
+        a.turns(2);
+        assert_eq!(a.app.host.unsaved(), none);
+        a.app.desk.links.have_files.remove(&hash);
+        a.turns(2);
+        assert_eq!(a.app.host.unsaved(), ["Drive 1"]);
+        if with_game {
+            // On its own track it is the session's again, and counted once.
+            a.track("sta/practice/0");
+            assert_eq!(a.app.host.unsaved(), ["Drive 1"]);
+            assert_eq!(a.names_there(), ["Drive 1"]);
+            a.track("sta/easy/3");
+        }
+        // Kept, or saved as a file, it needs no question.
+        let file = a.app.desk.ghosts[0].held.file.sha1.clone();
+        if with_game {
+            a.app.desk.links.have_files.insert(file);
+        } else {
+            let id = a.app.desk.ghosts[0].id();
+            a.app
+                .act(&pages::Act::Keep(pages::Thing::Ghost(id)), &a.w.ctx);
+        }
+        a.rest();
+        assert_eq!(a.app.host.unsaved(), none);
+    }
+}
+
+/// "Watch it" begins where the race does for this person: with the countdown, if they have chosen that.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn watching_begins_with_the_countdown() {
+    for countdown in [false, true] {
+        let mut a = with_game(&Memory::default());
+        a.drive(90);
+        a.call("playback.set", json!({ "countdown": countdown }));
+        a.go_to_library();
+        a.press("Watch it");
+        let patience = Patience::new();
+        let begun = loop {
+            a.turns(1);
+            let t = a.app.host.studio().read().stage.transport.clone();
+            if t.playing {
+                break t.ticks();
+            }
+            patience.check("the race");
+        };
+        let is_before = begun < 0.0;
+        assert_eq!(is_before, countdown, "{begun}");
+    }
 }
 
 /// What is done in the library with the game closed is done to the drive that waits for it.
@@ -1029,41 +1121,770 @@ fn a_drive_as_a_file_elsewhere() {
     assert_eq!(c.items()[0].on, b.items()[0].on);
 }
 
-/// The keys and the smoother picture are there the next time, whatever the box says, and after "Forget everything".
-#[test]
-#[ignore = "needs TMDS_ROM"]
-fn chosen_keys_last() {
-    let memory = Memory::default();
-    let mut a = with_game(&memory);
-    a.app.desk.library.choose(false);
+/// What the person has chosen for themselves, as the session tells it.
+fn chosen(a: &App) -> Choices {
+    a.app.host.shell().session().choices()
+}
+
+fn stored(memory: &Memory) -> Option<Json> {
+    let settings = memory.0.lock().expect("the memory").settings.clone();
+    settings.map(|s| serde_json::from_slice(&s).expect("JSON"))
+}
+
+/// Some of everything that is remembered.
+fn choose_some(a: &mut App) {
     a.call("drive.set_keys", json!({ "does": "horn", "keys": ["Q"] }));
-    a.call("playback.set", json!({ "smooth": true }));
+    a.call("playback.set", json!({ "smooth": true, "countdown": true }));
+    a.call("sound.set", json!({ "on": true, "volume": 0.25 }));
+    a.call(
+        "effects.set",
+        json!({ "horn": { "whose": "all" }, "start_lamps": { "on": false } }),
+    );
+    a.call(
+        "lines.set",
+        json!({ "shown": true, "width": 5.0, "colour": { "by": "speed" } }),
+    );
+    a.rest();
+}
+
+const SMALL: [u32; 2] = [1280, 800];
+
+/// Choices are there the next time, in other windows, and with the game closed and opened. They need no game.
+#[test]
+fn choices_are_there_the_next_time() {
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
     a.rest();
     assert!(a.app.host.studio().read().keys_last);
-    a.app.desk.library.clear();
-    a.rest();
-    let chosen = |a: &App| {
-        let studio = a.app.host.studio();
-        let s = studio.read();
-        (s.keys.of(Does::Horn).to_vec(), s.stage.transport.smooth)
-    };
-    let mine = (vec!["Q".to_owned()], true);
-    assert_eq!(chosen(&a), mine);
-    // Another window sees them when it is looked at.
-    let mut b = App::with([1280, 800], Box::new(memory.clone()));
+    assert_eq!(stored(&memory), None, "looking leaves no trace");
+    choose_some(&mut a);
+    let mine = chosen(&a);
+    assert_eq!(mine.len(), 11, "{mine:?}");
+    assert_eq!(
+        stored(&memory).expect("settings")["effects"],
+        json!({ "horn": { "whose": "all" }, "start_lamps": { "on": false } })
+    );
+    let mut b = App::with(SMALL, Box::new(memory.clone()));
     b.rest();
     assert_eq!(chosen(&b), mine);
-    b.call("drive.set_keys", json!({ "does": "horn", "keys": null }));
+    // It was no step of anybody.
+    b.undo_key();
+    assert_eq!(chosen(&b), mine);
+    // Another window changes one thing. This one has changed another meanwhile, and both stay.
+    b.call("sound.set", json!({ "volume": 0.5 }));
+    b.call("lines.set", json!({ "shown": false }));
+    b.rest();
+    a.call("playback.set", json!({ "smooth": false }));
+    a.rest();
+    a.comes_back();
+    a.rest();
+    b.comes_back();
+    b.rest();
+    let mut both = mine;
+    both.insert("sound.volume".into(), json!(0.5));
+    both.remove("lines.shown");
+    both.remove("smooth");
+    assert_eq!((&chosen(&a), &chosen(&b)), (&both, &both));
+    drop((a, b));
+    let mut c = App::with(SMALL, Box::new(memory));
+    c.rest();
+    assert_eq!(chosen(&c), both);
+}
+
+/// With the box unticked nothing of it is stored, and what was goes; in the window it counts until that is closed. Ticked again, it is all there.
+#[test]
+fn choices_need_the_box() {
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    choose_some(&mut a);
+    let mine = chosen(&a);
+    let mut there = App::with(SMALL, Box::new(memory.clone()));
+    there.rest();
+    a.app.desk.library.choose(false);
+    a.rest();
+    there.comes_back();
+    there.rest();
+    assert!(!there.app.desk.library.keeps());
+    assert_eq!(
+        chosen(&there),
+        mine,
+        "nobody has switched anything off here"
+    );
+    let only_the_box = json!({ "format": "tmds-settings", "keep": false, "version": 1 });
+    assert_eq!(stored(&memory), Some(only_the_box.clone()));
+    assert_eq!(chosen(&a), mine, "it still counts here");
+    assert!(!a.app.host.studio().read().keys_last);
+    a.call("sound.set", json!({ "volume": 0.9 }));
+    a.rest();
+    assert_eq!(stored(&memory), Some(only_the_box));
+    let mut b = App::with(SMALL, Box::new(memory.clone()));
+    b.rest();
+    assert_eq!(chosen(&b), Choices::new());
+    // Another window without the box does not switch anything off here.
+    a.comes_back();
+    a.rest();
+    assert_eq!(chosen(&a).len(), mine.len());
+    a.app.desk.library.choose(true);
+    a.rest();
+    assert!(a.app.host.studio().read().keys_last);
+    b.comes_back();
+    b.rest();
+    assert_eq!(chosen(&b), chosen(&a));
+    assert_eq!(chosen(&b)["sound.volume"], json!(0.9));
+}
+
+/// "Forget everything" sets them back, here and in every other window, and only the box is left.
+#[test]
+fn forgetting_everything_takes_the_choices() {
+    let memory = Memory::default();
+    // One of a view, too, which waits for its game.
+    put(
+        &memory,
+        &json!({ "format": "tmds-settings", "version": 1, "tracks": { "markers": false } }),
+    );
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    a.app.desk.library.choose(true);
+    choose_some(&mut a);
+    assert_eq!(
+        stored(&memory).expect("settings")["tracks"],
+        json!({ "markers": false })
+    );
+    let mut b = App::with(SMALL, Box::new(memory.clone()));
+    b.rest();
+    assert_eq!(chosen(&b), chosen(&a));
+    let dir = Folder::new("forgotten-choices");
+    a.open(&dir.file("Summer.sav", &super::flow_tests::with_tracks(&["ONE"])));
+    a.rest();
+    a.go_to_library();
+    a.click("Forget everything…");
+    a.turns(2);
+    a.says("Forget 1 save, and close everything? Your settings are as in the beginning then.");
+    a.click("Yes, forget everything");
+    a.rest();
+    a.says("Everything is forgotten.");
+    assert_eq!(chosen(&a), Choices::new());
+    assert_eq!(
+        stored(&memory),
+        Some(json!({ "format": "tmds-settings", "keep": true, "version": 1 }))
+    );
+    b.comes_back();
+    b.rest();
+    assert_eq!(chosen(&b), Choices::new());
+    // Nothing of it comes back.
+    a.rest();
+    assert_eq!(
+        stored(&memory)
+            .expect("the box")
+            .as_object()
+            .map(|o| o.len()),
+        Some(3)
+    );
+}
+
+/// What is damaged or not known is left out without a word, and stays where it is, until somebody chooses just that.
+#[test]
+fn choices_of_a_newer_version_stay() {
+    let memory = Memory::default();
+    let there = json!({
+        "format": "tmds-settings", "version": 3, "theme": "night",
+        "keys": { "horn": ["Q"], "left": 7, "jump": ["J"] },
+        "smooth": "very", "countdown": true,
+        "sound": { "on": true, "volume": 11, "music": 0.5 },
+        "effects": { "horn": { "on": false, "whose": "the_loudest" }, "wind": { "on": true } },
+        "lines": { "shown": true, "through": "glowing", "colour": { "by": "luck" }, "width": 2.0, "glow": 1 },
+    });
+    let bytes = serde_json::to_vec(&there).expect("JSON");
+    memory.0.lock().expect("the memory").settings = Some(bytes);
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    let known: Vec<String> = chosen(&a).into_keys().collect();
+    assert_eq!(
+        known,
+        [
+            "countdown",
+            "effects.horn.on",
+            "keys.horn",
+            "lines.shown",
+            "lines.width",
+            "lines.width_in",
+            "sound.on"
+        ]
+    );
+    assert!(a.app.desk.notices.is_empty() && a.w.problems.is_empty());
+    let mut now = stored(&memory).expect("settings");
+    // How a width is meant goes with it. Nothing else has been touched.
+    now["lines"]
+        .as_object_mut()
+        .expect("lines")
+        .remove("width_in");
+    assert_eq!(now, there);
+    a.call("lines.set", json!({ "through": "full" }));
+    a.call("sound.set", json!({ "on": false }));
+    a.rest();
+    let mut wanted = there;
+    wanted["lines"]["through"] = json!("full");
+    wanted["sound"].as_object_mut().expect("sound").remove("on");
+    let mut now = stored(&memory).expect("settings");
+    now["lines"]
+        .as_object_mut()
+        .expect("lines")
+        .remove("width_in");
+    assert_eq!(now, wanted);
+    // Settings that are no settings at all.
+    for bad in ["", "{", "[1]", "\0\0"] {
+        let memory = Memory::default();
+        memory.0.lock().expect("the memory").settings = Some(bad.into());
+        let mut a = App::with(SMALL, Box::new(memory));
+        a.rest();
+        assert_eq!(chosen(&a), Choices::new());
+        assert!(a.app.desk.notices.is_empty(), "{bad:?}");
+    }
+}
+
+/// Without a storage they last until the end, and the card says so. With one that fails they are stored with the next change.
+#[test]
+fn choices_without_a_storage() {
+    let memory = Memory::default();
+    memory.0.lock().expect("the memory").always = Some(Trouble::Refused);
+    let mut a = App::with(SMALL, Box::new(memory));
+    a.rest();
+    assert!(!a.app.host.studio().read().keys_last);
+    choose_some(&mut a);
+    assert_eq!(chosen(&a).len(), 11);
+
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);
+    choose_some(&mut a);
+    assert_eq!(stored(&memory), None);
+    assert!(a.app.desk.notices.is_empty(), "nobody has asked for it");
+    a.comes_back();
+    a.rest();
+    assert_eq!(chosen(&a).len(), 11, "they still count here");
+    memory.0.lock().expect("the memory").on_keep = None;
+    a.call("sound.set", json!({ "volume": 0.6 }));
+    a.rest();
+    let mut b = App::with(SMALL, Box::new(memory));
+    b.rest();
+    assert_eq!(chosen(&b), chosen(&a));
+}
+
+/// Somebody has clicked before the settings were read: that counts, and the rest is as it was stored.
+#[test]
+fn a_choice_before_the_settings_are_read() {
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    choose_some(&mut a);
+    let mut mine = chosen(&a);
+    drop(a);
+    let gate = memory.shut();
+    let mut b = App::with(SMALL, Box::new(memory.clone()));
+    b.turns(3);
+    assert_eq!(chosen(&b), Choices::new());
+    b.call("sound.set", json!({ "volume": 1.0 }));
+    b.turns(3);
+    drop(gate);
+    b.rest();
+    mine.insert("sound.volume".into(), json!(1.0));
+    assert_eq!(chosen(&b), mine);
+    assert_eq!(stored(&memory).expect("settings")["sound"]["volume"], 1.0);
+}
+
+impl App {
+    /// A frame in which this happens.
+    fn event(&mut self, e: egui::Event) {
+        let app = &mut self.app;
+        self.w.frame(vec![e], |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+}
+
+/// Another window has stored something, and this one reads it just when somebody chooses something else here: both count.
+#[test]
+fn a_choice_while_the_settings_are_read() {
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    choose_some(&mut a);
+    let mut b = App::with(SMALL, Box::new(memory.clone()));
+    b.rest();
+    b.call("sound.set", json!({ "volume": 0.5 }));
+    b.call("lines.set", json!({ "shown": false }));
+    b.rest();
+    let gate = memory.shut();
+    a.app.desk.library.load();
+    a.call("sound.set", json!({ "volume": 0.9 }));
+    a.turns(3);
+    drop(gate);
+    a.rest();
+    let now = chosen(&a);
+    assert_eq!(now["sound.volume"], json!(0.9));
+    assert!(!now.contains_key("lines.shown"));
+    b.comes_back();
+    b.rest();
+    assert_eq!(chosen(&b), now);
+}
+
+/// A slider that is being moved is stored when it is let go.
+#[test]
+fn a_slider_is_stored_when_it_is_let_go() {
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: egui::pos2(640.0, 780.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    a.event(press(true));
+    for v in [0.1, 0.2, 0.3] {
+        a.call("sound.set", json!({ "volume": v }));
+        a.turns(3);
+    }
+    assert_eq!(stored(&memory), None);
+    a.event(press(false));
+    a.rest();
+    assert_eq!(stored(&memory).expect("settings")["sound"]["volume"], 0.3);
+}
+
+/// Everything in the views that can be chosen is as it was the next time, and the table in the document has all of it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_views_are_as_they_were() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    // Something else than usual, for every choice there is. A view that has not been drawn has no panels yet.
+    let titles = a.titles();
+    for t in &titles {
+        a.press(t);
+        a.rest();
+    }
+    // The camera is taken with the next picture.
+    a.press("Tracks");
+    a.rest();
+    let mut other = Choices::new();
+    let words = [
+        "sunset", "above", "de", "desert", "folders", "neutral", "texture", "only", "shop",
+        "black", "right",
+    ];
+    let words = words
+        .into_iter()
+        .chain(["message", "bronze", "us fr", "fr", "none", "sta/easy/3"]);
+    let values = [
+        json!(true),
+        json!(false),
+        json!(1.25),
+        json!(3.0),
+        json!(99.5),
+    ]
+    .into_iter()
+    .chain(words.map(|w| json!(w)));
+    let values: Vec<Json> = values.collect();
+    let mut names = Vec::new();
+    for v in &mut a.app.source_views {
+        let mut s = Stays::default();
+        v.choices(&mut s);
+        names.extend(s.names);
+    }
+    let table = crate::stays_tests::table();
+    for name in &names {
+        assert!(
+            crate::stays_tests::is_named(&table, name),
+            "{name} is not in the table"
+        );
+        // Whatever this one can be.
+        for v in &values {
+            a.take(&Choices::from([(name.clone(), v.clone())]));
+            if let Some(now) = a.told().get(name) {
+                other.insert(name.clone(), now.clone());
+                break;
+            }
+        }
+        a.take_usual(name);
+        assert!(
+            other.contains_key(name),
+            "nothing else than usual for {name}"
+        );
+    }
+    a.take(&other);
+    // Only the view that is shown is asked: nobody can choose anything in another one.
+    for t in &titles {
+        a.press(t);
+        a.rest();
+    }
+    let view = "Cars";
+    a.press(view);
+    a.rest();
+    let mut told = a.told();
+    assert_eq!(told, other);
+    drop(a);
+    let mut b = with_game(&memory);
+    assert_eq!(b.view(), view);
+    for t in &titles {
+        b.press(t);
+        b.rest();
+        if t == "Tracks" {
+            assert_eq!(b.open_race(), "sta/easy/3");
+        }
+    }
+    told = b.told();
+    assert_eq!(told, other);
+    // Another game, or the same one again.
+    b.app.act(&pages::Act::Close(pages::Thing::Game), &b.w.ctx);
+    b.rest();
+    b.open(&rom_path());
+    for t in &titles {
+        b.press(t);
+        b.rest();
+    }
+    assert_eq!(b.told(), other);
+    // Usual settings: all but where somebody is. And back.
+    b.go_to_library();
+    b.press("Usual settings");
+    b.rest();
+    b.says("Your settings are as in the beginning.");
+    let left: Vec<String> = b.told().into_keys().collect();
+    assert_eq!(left, ["tracks.track"]);
+    assert!(stored(&memory).expect("settings").get("cars").is_none());
+    b.press("Undo");
+    b.rest();
+    assert_eq!(b.told(), other);
+}
+
+/// What the command line asks for is for this start only; what somebody changes then is theirs.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_command_line_is_no_choice() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.track("sta/easy/3");
+    a.call("ghosts.set", json!({ "ghosts": "silver", "shown": true }));
+    a.rest();
+    let before = stored(&memory);
+    drop(a);
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    a.app.startup = Some(crate::app::Startup {
+        view: Some("Tracks".into()),
+        select: Some("des/hard/2".into()),
+        ghosts: Some("bronze".into()),
+        time: Some(3.0),
+        ..Default::default()
+    });
+    a.until_the_game();
+    a.rest();
+    assert_eq!(a.open_race(), "des/hard/2");
+    assert_eq!(stored(&memory), before);
+    // Shown by hand, one more is a choice. The rest is not.
+    a.call("ghosts.set", json!({ "ghosts": "gold", "shown": true }));
+    a.call("ghosts.set", json!({ "ghosts": "bronze", "shown": false }));
+    a.call("sound.set", json!({ "volume": 0.4 }));
+    a.rest();
+    let now = stored(&memory).expect("settings");
+    assert_eq!(now["tracks"]["track"], "sta/easy/3");
+    assert_eq!(now["sound"]["volume"], 0.4);
+    // Gold and bronze are as usual, by hand; silver was hidden by the command line, and is shown the next time.
+    assert_eq!(now["medals"], json!({ "silver": true }));
+}
+
+/// What cannot be is left out by itself, what a newer version has written is left alone, and so is it with "Usual settings".
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn damaged_choices_harm_nothing() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.rest();
+    drop(a);
+    let broken = json!({
+        "format": "tmds-settings", "version": 2, "keep": true, "speed": 0.5, "camera": 7,
+        "app": { "view": "Holodeck" },
+        "tracks": { "track": "sta/nowhere/99", "markers": false, "grid": "yes", "camera": "hologram", "fly_speed": -4,
+            "trails": "long" },
+        "cars": { "skin": 99, "car": "rally" }, "smoke": { "on": true },
+    });
+    put(&memory, &broken);
+    let mut a = with_game(&memory);
+    a.rest();
+    assert_eq!(
+        (a.view(), a.open_race().as_str()),
+        ("Tracks", "sta/practice/0")
+    );
+    let told = |a: &mut App| json!(a.told());
+    assert_eq!(
+        told(&mut a),
+        json!({ "tracks.markers": false, "cars.car": "rally" })
+    );
+    assert_eq!(
+        a.app.host.shell().session().state().stage.transport.speed,
+        0.5
+    );
+    // Something else is chosen: the rest is still there.
+    a.call("sound.set", json!({ "volume": 0.4 }));
+    a.rest();
+    let now = stored(&memory).expect("settings");
+    assert_eq!(
+        (&now["smoke"], &now["tracks"]["trails"]),
+        (&json!({ "on": true }), &json!("long"))
+    );
+    assert_eq!(
+        (&now["app"]["view"], &now["tracks"]["camera"]),
+        (&json!("Holodeck"), &json!("hologram"))
+    );
+    assert_eq!(
+        (&now["tracks"]["markers"], &now["cars"]["car"]),
+        (&json!(false), &json!("rally"))
+    );
+}
+
+/// Two windows: a choice in one is there in the other, but where somebody is stays their own.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn two_windows_share_what_somebody_likes() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    let mut b = with_game(&memory);
+    a.track("sta/easy/3");
+    a.press("Start, checkpoints, finish");
+    a.rest();
+    b.comes_back();
+    b.rest();
+    assert_eq!(b.open_race(), "sta/practice/0");
+    assert_eq!(json!(b.told()), json!({ "tracks.markers": false }));
+    b.press("Cars");
     b.rest();
     a.comes_back();
     a.rest();
-    assert_eq!(chosen(&a), (vec!["H".to_owned(), "Space".to_owned()], true));
-    // Without storage they last until the end, and the card says so.
+    assert_eq!((a.view(), a.open_race().as_str()), ("Tracks", "sta/easy/3"));
+}
+
+fn put(memory: &Memory, settings: &Json) {
+    let bytes = settings.to_string().into_bytes();
+    memory.0.lock().expect("the memory").settings = Some(bytes);
+}
+
+impl App {
+    /// The system says so of the window. Where the app puts it.
+    fn with_window(&mut self, info: egui::ViewportInfo) -> Option<egui::ViewportCommand> {
+        self.w.viewport = Some(info);
+        let mut moved = None;
+        for _ in 0..3 {
+            self.frames(1);
+            let is_place =
+                |c: &egui::ViewportCommand| matches!(c, egui::ViewportCommand::OuterPosition(_));
+            moved = moved.or_else(|| self.w.asked.iter().find(|c| is_place(c)).cloned());
+        }
+        moved
+    }
+}
+
+/// One window chooses, the other sets it back, the first chooses the same again.
+#[test]
+fn the_same_choice_twice_is_stored_twice() {
     let memory = Memory::default();
-    memory.0.lock().expect("the memory").always = Some(Trouble::Refused);
-    let mut c = App::with([1280, 800], Box::new(memory));
-    c.rest();
-    assert!(!c.app.host.studio().read().keys_last);
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    let mut b = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    b.rest();
+    let volume = |memory: &Memory| stored(memory).map(|s| s["sound"]["volume"].clone());
+    a.call("sound.set", json!({ "volume": 0.4 }));
+    a.rest();
+    b.comes_back();
+    b.rest();
+    b.call("sound.set", json!({ "volume": 0.9 }));
+    b.rest();
+    a.comes_back();
+    a.rest();
+    assert_eq!(volume(&memory), Some(json!(0.9)));
+    a.call("sound.set", json!({ "volume": 0.4 }));
+    a.rest();
+    assert_eq!(volume(&memory), Some(json!(0.4)));
+}
+
+/// How large the window is and where, once somebody has changed it.
+#[test]
+fn the_window_is_as_it_was() {
+    use egui::{Pos2, Rect, ViewportCommand, ViewportInfo, pos2, vec2};
+    let memory = Memory::default();
+    let window = |at: Pos2, size: [f32; 2], large: bool| ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(at + vec2(8.0, 30.0), size.into())),
+        outer_rect: Some(Rect::from_min_size(
+            at,
+            vec2(size[0] + 16.0, size[1] + 38.0),
+        )),
+        monitor_size: Some(vec2(1920.0, 1080.0)),
+        maximized: Some(large),
+        ..Default::default()
+    };
+    let started = |memory: &Memory, info: ViewportInfo| {
+        let mut a = App::with(SMALL, Box::new(memory.clone()));
+        a.rest();
+        a.app.desk.remembered.settles = std::time::Duration::ZERO;
+        a.app.desk.remembered.steady = std::time::Duration::ZERO;
+        let moved = a.with_window(info);
+        (a, moved)
+    };
+    let usual = window(pos2(50.0, 60.0), [1280.0, 800.0], false);
+    let (mut a, moved) = started(&memory, usual.clone());
+    a.with_window(usual.clone());
+    assert!(
+        moved.is_none() && stored(&memory).is_none(),
+        "nobody has touched it"
+    );
+    // Moved sideways, it is at another place, though as high as before.
+    a.with_window(window(pos2(200.0, 60.0), [1000.0, 700.0], false));
+    a.rest();
+    let size = json!({ "size": [1000, 700], "place": [200, 60] });
+    assert_eq!(stored(&memory).expect("settings")["window"], size);
+    // It fills the screen: how large it was before is still known. For a moment it is large and does not say why.
+    a.app.desk.remembered.steady = std::time::Duration::from_secs(600);
+    a.with_window(window(pos2(-8.0, -8.0), [1920.0, 1050.0], false));
+    a.rest();
+    a.with_window(window(pos2(-8.0, -8.0), [1920.0, 1050.0], true));
+    a.rest();
+    let now = stored(&memory).expect("settings");
+    let (folder, large) = crate::library::folder::window_in(now.as_object().expect("an object"));
+    assert_eq!((folder, large), ([1000.0, 700.0], true));
+    drop(a);
+    // Put back where it was; but not to where there is no screen.
+    let (_, moved) = started(&memory, window(pos2(50.0, 60.0), [1000.0, 700.0], false));
+    assert_eq!(
+        moved,
+        Some(ViewportCommand::OuterPosition(pos2(200.0, 60.0)))
+    );
+    // Nor one that fills the screen: it would not any more.
+    let (_, moved) = started(&memory, window(pos2(-8.0, -8.0), [1920.0, 1050.0], true));
+    assert_eq!(moved, None);
+    let mut far = now;
+    far["window"]["place"] = json!([2500, 60]);
+    put(&memory, &far);
+    let (mut a, moved) = started(&memory, window(pos2(50.0, 60.0), [1000.0, 700.0], false));
+    assert_eq!(moved, None);
+    a.with_window(window(pos2(50.0, 60.0), [1000.0, 700.0], false));
+    a.rest();
+    assert_eq!(
+        stored(&memory).expect("settings")["window"]["place"][0],
+        2500,
+        "that screen may come back"
+    );
+    // Closed at once after it was made smaller.
+    a.app.desk.remembered.steady = std::time::Duration::from_secs(600);
+    a.with_window(window(pos2(50.0, 60.0), [900.0, 600.0], false));
+    eframe::App::on_exit(&mut a.app);
+    drop(a);
+    assert_eq!(
+        stored(&memory).expect("settings")["window"]["size"],
+        json!([900, 600])
+    );
+    // Damaged, each by itself.
+    let of = |v: Json| {
+        crate::library::folder::window_in(json!({ "window": v }).as_object().expect("an object"))
+    };
+    for bad in [
+        json!(7),
+        json!({ "size": [1000, 3], "maximized": 1 }),
+        json!({ "size": ["wide", 1e300] }),
+        json!({ "size": [1000] }),
+    ] {
+        assert_eq!(of(bad), ([1280.0, 800.0], false));
+    }
+}
+
+/// It is written when somebody has stopped choosing, and at the latest when the window is closed.
+#[test]
+fn choices_are_written_shortly_after() {
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    a.app.desk.remembered.wait = std::time::Duration::from_secs(600);
+    a.call("sound.set", json!({ "volume": 0.4 }));
+    a.turns(5);
+    assert_eq!(stored(&memory), None);
+    a.app.desk.remembered.wait = std::time::Duration::ZERO;
+    a.rest();
+    assert_eq!(stored(&memory).expect("settings")["sound"]["volume"], 0.4);
+    a.app.desk.remembered.wait = std::time::Duration::from_secs(600);
+    a.call("sound.set", json!({ "volume": 0.6 }));
+    a.turns(5);
+    eframe::App::on_exit(&mut a.app);
+    drop(a);
+    assert_eq!(stored(&memory).expect("settings")["sound"]["volume"], 0.6);
+    // But not against the box.
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.call("sound.set", json!({ "volume": 0.3 }));
+    a.turns(1);
+    eframe::App::on_exit(&mut a.app);
+    drop(a);
+    let left = stored(&memory).expect("the box");
+    assert_eq!(
+        left.as_object().map(serde_json::Map::len),
+        Some(3),
+        "{left}"
+    );
+}
+
+impl App {
+    fn titles(&self) -> Vec<String> {
+        let views = self.app.source_views.iter();
+        views.map(|v| v.title().to_owned()).collect()
+    }
+
+    /// What the views tell of themselves.
+    fn told(&mut self) -> Choices {
+        let mut all = Choices::new();
+        for v in &mut self.app.source_views {
+            let mut s = Stays::default();
+            v.choices(&mut s);
+            all.extend(s.told);
+        }
+        all
+    }
+
+    fn take(&mut self, all: &Choices) {
+        let new = all.iter().map(|(k, v)| (k.clone(), Some(v.clone())));
+        self.take_changes(&new.collect());
+    }
+
+    fn take_usual(&mut self, name: &str) {
+        self.take_changes(&[(name.to_owned(), None)].into());
+    }
+
+    fn take_changes(&mut self, new: &Changes) {
+        for v in &mut self.app.source_views {
+            v.choices(&mut Stays::take(new));
+        }
+        // The camera is for the next picture.
+        self.turns(1);
+    }
+}
+
+/// With the game: closed and opened again, and with it another track, everything is as somebody has chosen it. A single ghost's line is the
+/// project's, and goes.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn choices_outlive_the_game() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    choose_some(&mut a);
+    a.call("lines.set", json!({ "ghosts": ["gold"], "width": 9.0 }));
+    a.rest();
+    let mine = chosen(&a);
+    a.track("des/easy/1");
+    assert_eq!(chosen(&a), mine);
+    a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+    a.rest();
+    assert_eq!(chosen(&a), mine);
+    drop(a);
+    let a = with_game(&memory);
+    assert_eq!(chosen(&a), mine);
+    assert!(!a.w.text.contains(DRIVEN));
 }
 
 /// "Forget everything" takes the drives along, and nothing of them comes back with the game.

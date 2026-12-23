@@ -59,6 +59,12 @@ impl TmdsApp {
             let session = shell.session();
             (session.unsaved(), !session.drive_names().is_empty())
         };
+        // Those that are only open stay so when the game is closed.
+        let unsaved = if for_good {
+            self.host.unsaved()
+        } else {
+            unsaved
+        };
         if !unsaved.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
             let text = question(&unsaved, for_good);
             self.notice(text, true, Some(Do::Anyway(act.clone())));
@@ -116,7 +122,7 @@ impl TmdsApp {
         if self.host.window_may_close || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        let unsaved = self.host.shell().session().unsaved();
+        let unsaved = self.host.unsaved();
         if unsaved.is_empty() {
             return;
         }

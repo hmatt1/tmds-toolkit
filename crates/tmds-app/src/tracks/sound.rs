@@ -34,6 +34,10 @@ impl TracksView {
             }),
         };
         let studio = self.playback.studio.clone();
+        if !crate::sounds::has_clicked(ctx) {
+            return self.sound.wait_for_a_click(&studio);
+        }
+        self.sound.wake_by(ctx);
         let again = self.sound.turn(&studio, self.rom.as_ref(), eyes.as_ref());
         if let Some(later) = again {
             ctx.request_repaint_after(later);

@@ -36,6 +36,36 @@ const click = async (text, nth = -1) => {
   point('pointerup', x, y, 0); await wait(60);
   point('mousemove', 5, 795, 0); await wait(120);
 };
+// Presses here, moves there, lets go.
+const drag = async (way) => {
+  point('mousemove', ...way[0], 0); await wait(60);
+  point('pointerdown', ...way[0], 1); await wait(60);
+  for (const at of way.slice(1)) { point('mousemove', ...at, 1); await wait(60); }
+  point('pointerup', ...way.at(-1), 0); await wait(120);
+};
+const place = (text) => seen().filter(([t]) => t === text).at(-1)[1];
+// How many devices for sound the page has asked for.
+let devices = 0;
+const Context = window.AudioContext;
+window.AudioContext = class extends Context { constructor(...a) { super(...a); devices++; } };
+// What is stored of what somebody has chosen.
+const settings = () => new Promise((ok, no) => {
+  const r = indexedDB.open('tmds-toolkit.library');
+  r.onerror = () => no(r.error);
+  r.onsuccess = () => {
+    const get = r.result.transaction('lists').objectStore('lists').get('settings');
+    get.onerror = () => no(get.error);
+    get.onsuccess = () => { r.result.close(); ok(JSON.parse(get.result ?? '{}')); };
+  };
+});
+const chosen = async (when) => {
+  const s = await settings();
+  const is = [s.sound?.on, s.countdown, s.lines?.shown, s.lines?.colour?.by, s.effects?.crash?.on].join();
+  if (is !== 'true,true,true,speed,false') throw new Error(`${when}, stored is: ${JSON.stringify(s)}`);
+  const t = s.tracks ?? {};
+  const views = [s.app?.view, s.speed, t.track, t.time_of_day, t.camera, t.markers, t.list, s.cars?.turning].join();
+  if (views !== 'cars,0.5,sta/practice/1,sunset,above,false,false,false') throw new Error(`${when}, of the views is stored: ${JSON.stringify(s)}`);
+};
 const key = (type, k) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, { key: k, code: k, bubbles: true, cancelable: true }));
 // Until the page would ask before it is left, or would not any more.
 const safe = async (yes, what) => {
@@ -229,7 +259,7 @@ const walks = {
   // The game is closed, and a drive waits for it: what is done with it in the library counts.
   async closed() {
     await until('Add your game');
-    await click('Keep my game, saves and drives for next time');
+    await click('Keep my game, saves, drives and settings for next time');
     const game = async () => drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
     await game();
     await until('It is open until you close this tab.');
@@ -267,6 +297,100 @@ const walks = {
     await wait(500);
     if (texts().includes('was undone')) throw new Error('how things are is no step of anybody');
     step('and it comes back with the game');
+  },
+  // Hears the race, colours the lines by speed, edits a drive.
+  async evening() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    if (devices) throw new Error('a device for sound before anybody wants one');
+    await click('Stadium A2');
+    await until('Gold');
+    await click('Sound');
+    if (devices !== 1) throw new Error(`${devices} devices for sound`);
+    await click('Volume');
+    await until('What you hear');
+    await click('Begin with the countdown');
+    await click('Crashes');
+    await click('Close');
+    await click('Driven lines');
+    await click('By speed');
+    await until('Speed, km/h');
+    step('sound, and lines by speed');
+    await click('Drive');
+    await until('How to drive');
+    await drive(2500);
+    await click('Keep it');
+    await until('Drive 1 is kept on this device.');
+    await click('Edit');
+    await until('Still the same as Drive 1.');
+    await wait(500);
+    const [[, y], [x]] = [place('Left'), place('0:01')];
+    await drag([[x, y], [x + 20, y], [x + 60, y]]);
+    await until('Not the same as Drive 1 from');
+    step('a press is added');
+    await click('Keep as a ghost');
+    await until('Drive 1, edited is kept on this device.');
+    await safe(true, 'both are kept');
+    if (devices !== 1) throw new Error(`${devices} devices for sound`);
+    step('the edit is kept');
+    await click('Above the car');
+    await click('Sunset');
+    await click('Start, checkpoints, finish');
+    await click('1/2x');
+    await click('List');
+    never('Names in');
+    await click('Cars');
+    await click('Turn slowly');
+    await wait(900);
+    await chosen('in the evening');
+    step('and how everything is set');
+  },
+  // The next time all of it is there, and nothing sounds before the first click.
+  async morning() {
+    await until('Turn slowly');
+    never('Driven lines');
+    step('the view that was open');
+    await wait(1500);
+    if (devices) throw new Error('a device for sound before the first click');
+    await click('Tracks');
+    await until('Drive 1, edited');
+    never('Names in');
+    await until('Speed, km/h');
+    step('drives and lines are there');
+    never('holds the sound back');
+    await chosen('in the morning');
+    // The button, not the name in the picture.
+    await click('Drive 1, edited', 0);
+    await until('Checked: its buttons give exactly this drive.');
+    await until(() => devices === 1, 5);
+    step('the sound is on after a click');
+    await click('Library');
+    await click('Usual settings');
+    await until('Your settings are as in the beginning.');
+    await wait(900);
+    const kept = await settings();
+    if (kept.speed || kept.sound || kept.cars || kept.tracks?.camera || kept.tracks?.track !== 'sta/practice/1') throw new Error(`after Usual settings: ${JSON.stringify(kept)}`);
+    await click('Undo');
+    await click('Cars');
+    await wait(900);
+    await chosen('after Undo');
+    step('Usual settings, and back');
+    await click('Library');
+    await click('Forget everything…');
+    await until('Your settings are as in the beginning then.');
+    await click('Yes, forget everything');
+    await until('Everything is forgotten.');
+    await wait(500);
+    const left = Object.keys(await settings()).filter((k) => !['format', 'version', 'keep'].includes(k));
+    if (left.length) throw new Error(`left is: ${left}`);
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await wait(500);
+    never('Speed, km/h');
+    never('Drive 1');
+    step('and forgotten with the rest');
   },
   async after() {
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);

@@ -27,6 +27,7 @@ Lines are off at first, and each has the colour of its ghost, as before.
 - **Off is off.** A line that is switched on again in the panel goes with all others. Only a program can have the line of one ghost alone; then the panel
   says *1 line is still shown* while lines are off, and can hide it.
 - **One colour** and back brings the colours that were there before, also a single one that somebody has chosen. Only this window remembers them.
+- **How all lines look is there the next time** ([library.md](library.md) 7.4). What a single ghost has of its own is not.
 - **A slider changes nothing by showing it**, also what a program has chosen beyond its ends or with more decimals.
 
 ## Commands

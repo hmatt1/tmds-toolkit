@@ -26,6 +26,7 @@ use tmds_render::RgbaImage;
 
 use crate::rom_source::RomSource;
 use crate::save::{Kind, Saver};
+use crate::stays::Stays;
 use crate::viewers::{Panels, SourceContext, SourceView};
 use canvas::{Background, Canvas};
 use items::{
@@ -1192,6 +1193,42 @@ fn picture_button(
 }
 
 impl SourceView for PicturesView {
+    fn choices(&mut self, s: &mut Stays<'_>) {
+        const GROUNDS: [(&str, Background); 3] = [
+            ("pattern", Background::Checkerboard),
+            ("white", Background::White),
+            ("black", Background::Black),
+        ];
+        const ALIGN: [(&str, HAlign); 3] = [
+            ("left", HAlign::Left),
+            ("centre", HAlign::Centre),
+            ("right", HAlign::Right),
+        ];
+        const COLOURS: [(&str, TextColour); 4] = [
+            ("normal", TextColour::Normal),
+            ("disabled", TextColour::Disabled),
+            ("own_name", TextColour::OwnName),
+            ("message", TextColour::Message),
+        ];
+        let ground = &mut self.canvas.background;
+        s.one_of(
+            "pictures.background",
+            ground,
+            Background::Checkerboard,
+            &GROUNDS,
+        );
+        let w = &mut self.writing;
+        let mut font = w.font as f32;
+        s.number("pictures.text_font", &mut font, 1.0, (0.0, 4.0));
+        w.font = font as usize;
+        s.one_of("pictures.text_align", &mut w.align, HAlign::Left, &ALIGN);
+        let normal = TextColour::Normal;
+        s.one_of("pictures.text_colour", &mut w.colour, normal, &COLOURS);
+        s.flag("pictures.text_wrap", &mut w.wrap, true);
+        let panels = [Some("pictures.list"), Some("pictures.details")];
+        s.panels(panels, &mut self.panels, &mut self.width);
+    }
+
     fn title(&self) -> &str {
         "Pictures"
     }

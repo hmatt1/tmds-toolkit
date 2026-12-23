@@ -4,7 +4,8 @@ Read-only viewing and rendering first. Each milestone ships something you can op
 browser. Every format goes through a spec gate first: its spec is written from the game's code and reviewed
 against that code before any decoder is written (see [docs/verification.md](docs/verification.md)).
 
-**Status, December 2026:** M0 to M9 are done. You can try all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
+**Status, December 2026:** M0 to M9 are done, and so is a good part of [TMDS Studio](#m10-to-m20-tmds-studio): driving, keeping and
+sharing drives, lines by speed, the sound of a race, and editing a drive. You can try all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
 What is still open:
 
 - **Side-by-side comparison with the game** running in an emulator. So far the toolkit is checked against the game's own
@@ -64,8 +65,15 @@ What is still open:
 - Publish the web build as a static site (GitHub Pages).
 
 ## M10 to M20: TMDS Studio
-Drive and record ghosts, direct replays with sound and effects, edit inputs, look inside the physics, export videos,
-script everything, and train AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+**There today:**
+- Driving on the 90 races with the game's physics, by keyboard and gamepad, and drives that are kept as ghosts, with their buttons (M10, M15).
+- A library that remembers the game, saves, drives and settings, and can save your files as one (M12).
+- Ghosts from files, and driven lines coloured by speed and other values (M13).
+- The sound of a race, the countdown with its signs and the start's lamps (the first part of M14).
+- The input editor: change a button press and see at once how the rest of the drive changes (M16).
+
+**Still plans:** smoke and the rest of the race display, driving on platform tracks, puzzles and your own tracks, buttons for the finger, a look inside
+the physics, scripts, videos, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## Later
 Tools that write: track export and editing, save editing, conversions. These come with their own safety rules

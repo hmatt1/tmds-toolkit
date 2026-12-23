@@ -51,6 +51,8 @@ pub struct Window {
     pub dropped: Vec<egui::DroppedFileHandle>,
     /// Another window has the keyboard.
     pub unfocused: bool,
+    /// What the system says of the window.
+    pub viewport: Option<egui::ViewportInfo>,
     /// Somebody closes the window in the next frame.
     pub closes: bool,
     /// What the last frame has asked of the window.
@@ -93,6 +95,7 @@ impl Window {
             spoken: String::new(),
             dropped: Vec::new(),
             unfocused: false,
+            viewport: None,
             closes: false,
             asked: Vec::new(),
             max_texture_side: None,
@@ -135,6 +138,11 @@ impl Window {
             focused: !self.unfocused,
             ..Default::default()
         };
+        if let Some(window) = &self.viewport {
+            input
+                .viewports
+                .insert(egui::ViewportId::ROOT, window.clone());
+        }
         if std::mem::take(&mut self.closes) {
             let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
             window.events.push(egui::ViewportEvent::Close);
@@ -316,9 +324,17 @@ impl Window {
         for _ in 0..2 {
             self.frame(Vec::new(), |ui| v.ui(ui));
         }
-        for button in ["List", "Details"] {
-            self.click(button, |ui| v.ui(ui));
+        assert_eq!(there(self), [true; 3], "{}", self.text);
+        // One that is closed there is closed again after the window was small for a while.
+        self.click("List", |ui| v.ui(ui));
+        for size in [[390, 700], [1280, 800]] {
+            self.size = size;
+            for _ in 0..2 {
+                self.frame(Vec::new(), |ui| v.ui(ui));
+            }
         }
+        assert_eq!(there(self), [false, true, true], "{}", self.text);
+        self.click("List", |ui| v.ui(ui));
         self.frame(Vec::new(), |ui| v.ui(ui));
         assert_eq!(there(self), [true; 3], "{}", self.text);
     }

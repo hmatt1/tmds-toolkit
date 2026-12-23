@@ -259,6 +259,41 @@ fn a_press_is_drawn_and_changed() {
     d.no_problems();
 }
 
+/// A run is made, then a drive is kept, then the run: the line under the picture is about what was kept last, whatever its number.
+#[test]
+fn the_line_is_about_what_was_kept_last() {
+    let mut d = editing(None);
+    d.drag(
+        &[d.at(Buttons::BRAKE, 60), d.at(Buttons::BRAKE, 80)],
+        Modifiers::NONE,
+    );
+    d.call("timeline.close", json!({}));
+    d.call("drive.start", json!({}));
+    let patience = Patience::new();
+    while d.v.playback.state().drive.wheel().is_none() {
+        d.frame(Vec::new());
+        patience.check("the wheel");
+    }
+    d.call("playback.step", json!({ "steps": 300 }));
+    d.call("drive.stop", json!({ "keep": true, "name": "Later" }));
+    d.rest();
+    d.says("Later is a ghost now");
+    d.call("runs.keep", json!({ "run": "g2" }));
+    d.rest();
+    d.says("Mine, edited is a ghost now");
+    // Undone and done again, it is there again. Another run kept later is told of, too.
+    d.call("edit.undo", json!({}));
+    d.rest();
+    assert!(!d.w.text.contains("is a ghost now"), "{}", d.w.text);
+    d.call("edit.redo", json!({}));
+    d.rest();
+    d.says("Mine, edited is a ghost now");
+    d.click("OK");
+    d.rest();
+    assert!(!d.w.text.contains("is a ghost now"), "{}", d.w.text);
+    d.no_problems();
+}
+
 /// Kept, undone, opened and done again: the timeline is about a ghost then whose buttons are tried like those of every other one.
 #[test]
 fn a_ghost_that_comes_back_under_the_timeline() {

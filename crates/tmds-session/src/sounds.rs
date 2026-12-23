@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tmds_core::ghosts::SplitPoint;
 use tmds_core::pieces::Environment;
 use tmds_sim::math::sub;
-use tmds_sim::{Frame, World};
+use tmds_sim::{Buttons, Frame, RunStart, World};
 
 use crate::commands::{
     Around, Done, Edit, EffectsGet, EffectsSet, SoundHorn, SoundSet, View, ViewCx, within,
@@ -20,10 +20,11 @@ use crate::error::Error;
 use crate::heard::{
     CarNow, Doing, Ears, Guess, Heard, Moment, Motion, Rules, Scene, Sound, Wanted, Worth, start_of,
 };
+use crate::jobs::JobId;
 use crate::listener::{CameraParams, GameCamera};
 use crate::names::{Change, GhostKey};
-use crate::own::GhostFile;
 use crate::race::{Driver, Race};
+use crate::runs::Driven;
 use crate::session::{Session, State};
 
 // ---- the switches ----
@@ -159,20 +160,6 @@ impl Document {
             on: flag(Part::EffectOn(e), usual.on),
             whose: if all { ForWhom::All } else { ForWhom::Followed },
         }
-    }
-
-    /// A new project with the same choice of sounds: somebody has made it for themselves, not for one game.
-    pub(crate) fn sounds_only(&self) -> Self {
-        let mut new = Self::default();
-        for part in Effect::ALL
-            .into_iter()
-            .flat_map(|e| [Part::EffectOn(e), Part::EffectOfAll(e)])
-        {
-            if let Some(slot) = self.slot(part) {
-                new.put(part, Some(slot));
-            }
-        }
-        new
     }
 
     /// The preset that the switches make up, if they make up one.
@@ -354,6 +341,8 @@ impl State {
         }
         match key {
             GhostKey::Number(n) if self.checks.get(&n) == Some(&Check::Same) => Worth::Exact,
+            // It is nothing but its buttons.
+            GhostKey::Number(n) if self.doc.run(n).is_some() => Worth::Exact,
             _ => Worth::WorkedOut,
         }
     }
@@ -443,12 +432,14 @@ struct Made {
     of: Arc<Driver>,
     /// When it was asked for last.
     used: u64,
+    /// `None` for a run that was asked for only once so far: while somebody drags its buttons it is another one in every turn.
+    job: Option<JobId>,
     /// `None` while a job is at it, and for good if that has failed: the same recording would only fail again, in every turn.
     motion: Option<Arc<Motion>>,
 }
 
 impl Motions {
-    fn get(&self, key: GhostKey, d: &Arc<Driver>) -> Option<&Arc<Motion>> {
+    pub(crate) fn get(&self, key: GhostKey, d: &Arc<Driver>) -> Option<&Arc<Motion>> {
         let made = self.all.get(&key).filter(|m| Arc::ptr_eq(&m.of, d))?;
         made.motion.as_ref()
     }
@@ -458,16 +449,31 @@ impl Motions {
         match self.all.get_mut(&key).filter(|m| Arc::ptr_eq(&m.of, d)) {
             Some(m) => {
                 m.used = self.asked;
-                false
+                m.job.is_none()
             }
             None => true,
         }
     }
 
-    fn begin(&mut self, key: GhostKey, of: Arc<Driver>) {
-        let used = self.asked;
-        let motion = None;
-        self.all.insert(key, Made { of, used, motion });
+    /// Whether this very recording has been asked for before.
+    fn knows(&self, key: GhostKey, d: &Arc<Driver>) -> bool {
+        self.all.get(&key).is_some_and(|m| Arc::ptr_eq(&m.of, d))
+    }
+
+    /// The job for an older recording of this ghost, which nobody needs any more.
+    fn outdated(&self, key: GhostKey, d: &Arc<Driver>) -> Option<JobId> {
+        let made = self.all.get(&key).filter(|m| !Arc::ptr_eq(&m.of, d));
+        made.filter(|m| m.motion.is_none()).and_then(|m| m.job)
+    }
+
+    fn begin(&mut self, key: GhostKey, of: Arc<Driver>, job: Option<JobId>) {
+        let made = Made {
+            of,
+            used: self.asked,
+            job,
+            motion: None,
+        };
+        self.all.insert(key, made);
         while self.all.len() > KEPT {
             let oldest = self.all.iter().min_by_key(|(_, m)| m.used);
             let Some(key) = oldest.map(|(k, _)| *k) else {
@@ -502,6 +508,15 @@ impl Session {
             if !self.state_mut().motions.want(key, &d) {
                 continue;
             }
+            if let Some(job) = self.state().motions.outdated(key, &d) {
+                self.drop_sounds(job);
+            }
+            if let GhostKey::Number(n) = key
+                && self.state().doc.run(n).is_some()
+            {
+                self.want_run(key, n, d);
+                continue;
+            }
             // Whether its buttons can be trusted is known soon.
             let file = match key {
                 GhostKey::Number(n) => match self.state().checks.get(&n) {
@@ -529,10 +544,30 @@ impl Session {
             let Some(env) = self.state().race.as_ref().map(|r| r.env) else {
                 return;
             };
-            let work = Working::new(&d, env, world, file);
-            self.state_mut().motions.begin(key, Arc::clone(&d));
-            self.start_sounds(key, d, work);
+            let held = file.as_ref().and_then(|f| f.block());
+            let held = held.map(|b| (b.start, b.buttons.to_vec()));
+            let work = Working::new(&d, env, world, held);
+            let job = self.start_sounds(key, Arc::clone(&d), work);
+            self.state_mut().motions.begin(key, d, Some(job));
         }
+    }
+
+    /// The same for a run, as soon as it is driven to its end. What it does follows from its buttons alone, so there is nothing to guess.
+    fn want_run(&mut self, key: GhostKey, number: u32, d: Arc<Driver>) {
+        if !self.state().motions.knows(key, &d) {
+            self.state_mut().motions.begin(key, d, None);
+            return;
+        }
+        let Some(env) = self.state().race.as_ref().map(|r| r.env) else {
+            return;
+        };
+        let driven = self.state().driven(number).filter(|r| r.is_done());
+        let Some((world, held)) = driven.map(Driven::to_listen) else {
+            return;
+        };
+        let work = Working::new(&d, env, Some(world), Some(held));
+        let job = self.start_sounds(key, Arc::clone(&d), work);
+        self.state_mut().motions.begin(key, d, Some(job));
     }
 }
 
@@ -542,7 +577,7 @@ pub(crate) enum Working {
         world: World,
         state: Box<tmds_sim::State>,
         doing: Doing,
-        file: Arc<GhostFile>,
+        buttons: Vec<Buttons>,
         out: Vec<Moment>,
     },
     Places {
@@ -557,21 +592,20 @@ pub(crate) enum Working {
 const PIECE: usize = 256;
 
 impl Working {
+    /// `held`: how it began, and its buttons, if they are known and can be trusted.
     fn new(
         of: &Arc<Driver>,
         env: Environment,
         world: Option<World>,
-        file: Option<Arc<GhostFile>>,
+        held: Option<(RunStart, Vec<Buttons>)>,
     ) -> Self {
-        if let (Some(world), Some(file)) = (&world, file)
-            && let Some(b) = file.block()
-        {
+        if let (Some(world), Some((start, buttons))) = (&world, held) {
             return Self::Buttons {
-                state: Box::new(world.start_run(&b.start)),
+                state: Box::new(world.start_run(&start)),
                 world: world.clone(),
                 doing: Doing::default(),
-                out: Vec::with_capacity(b.buttons.len()),
-                file,
+                out: Vec::with_capacity(buttons.len()),
+                buttons,
             };
         }
         Self::Places {
@@ -589,10 +623,9 @@ impl Working {
                 world,
                 state,
                 doing,
-                file,
+                buttons,
                 out,
             } => {
-                let buttons = file.block().map_or(&[][..], |b| &b.buttons);
                 let mut is_over = false;
                 for b in buttons.iter().skip(out.len()).take(PIECE) {
                     match doing.step(world, state, *b) {

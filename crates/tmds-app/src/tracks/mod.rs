@@ -58,13 +58,14 @@ use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::cars::CarRig;
+use tmds_core::ghosts::Medal;
 use tmds_core::pieces::Environment;
 use tmds_core::strings::Language;
 use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
 use tmds_render::Camera;
-use tmds_session::{Picture, Placed, Studio};
+use tmds_session::{GhostKey, Picture, Placed, Studio};
 use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
@@ -73,6 +74,7 @@ use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library};
 use crate::rom_source::RomSource;
 use crate::sounds::race::RaceSound;
+use crate::stays::{LANGUAGES, Stays};
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
@@ -91,6 +93,8 @@ use stage::Stage;
 const LOAD_BUDGET: Duration = Duration::from_millis(12);
 /// The track shown first: the first race of the campaign.
 const FIRST_TRACK: &str = "sta/practice/0";
+/// In which cameras there is the game's haze, if nobody says otherwise.
+const HAZE: [bool; 5] = [false, true, true, true, false];
 /// Problems listed at most.
 const MAX_SHOWN_PROBLEMS: usize = 12;
 
@@ -168,6 +172,14 @@ struct TracksView {
     open_error: Option<String>,
     options: PlaceOptions,
     time_of_day: TimeOfDay,
+    /// Another one than the track's own, for every track, until somebody chooses the own one of a track again.
+    time_chosen: Option<TimeOfDay>,
+    /// The built-in track that was opened last: the one to begin with the next time.
+    last_track: String,
+    /// The camera that somebody has picked last, also where it cannot be: another track may have it.
+    picked: Option<Mode>,
+    /// It is from another time, and still to be taken, by the first track that is open.
+    takes_picked: bool,
     /// The picture, with all that is on the GPU.
     screen: Screen,
     mode: Mode,
@@ -251,6 +263,10 @@ impl TracksView {
             open_error: None,
             options: PlaceOptions::default(),
             time_of_day: TimeOfDay::Day,
+            time_chosen: None,
+            last_track: FIRST_TRACK.to_owned(),
+            picked: None,
+            takes_picked: false,
             mode: Mode::Overview,
             orbit: Orbit::default(),
             orbit_untouched: true,
@@ -258,7 +274,7 @@ impl TracksView {
             aspect: 1.4,
             fly: Fly::from_camera(&Camera::default(), camera::DEFAULT_FLY_SPEED),
             take_keyboard: false,
-            haze: [false, true, true, true, false],
+            haze: HAZE,
             moving_sky: false,
             show: [true, false, false],
             on_top: true,
@@ -413,23 +429,20 @@ impl TracksView {
         match loaded {
             Ok((track, stock, own)) => {
                 self.env = track.table.environment;
-                self.time_of_day = keep.unwrap_or(track.table.time_of_day);
+                let chosen = keep.or(self.time_chosen);
+                self.time_of_day = chosen.unwrap_or(track.table.time_of_day);
                 let bounds = scene::track_bounds(&track);
                 let points = scene::track_points(&track);
                 let (markers, labels) = scene::markers(&track);
                 if keep.is_none() {
                     self.orbit = camera::overview(bounds, &points, self.aspect);
                     self.orbit_untouched = true;
-                    let stays = match self.mode {
-                        Mode::Overview | Mode::Fly => false,
-                        Mode::Start => track.start.is_some(),
-                        Mode::Follow | Mode::Above => {
-                            source.kind == TrackKind::Race && source.as_custom().is_none()
-                        }
-                    };
-                    if !stays {
+                    if !Self::can_open_with(self.mode, source, track.start.is_some()) {
                         self.mode = Mode::Overview;
                     }
+                }
+                if source.as_custom().is_none() {
+                    self.last_track = source.name();
                 }
                 let track = Arc::new(track);
                 let marked = (Arc::clone(&track), markers);
@@ -548,6 +561,39 @@ impl TracksView {
             Some(s) if self.mode == Mode::Start => s.drop.point.map(|v| v as f32 / 4096.0),
             _ => camera.eye,
         }
+    }
+
+    /// Whether a track that is opened can be looked at so.
+    fn can_open_with(mode: Mode, source: TrackSource, has_start: bool) -> bool {
+        match mode {
+            Mode::Overview => true,
+            Mode::Fly => false,
+            Mode::Start => has_start,
+            Mode::Follow | Mode::Above => {
+                source.kind == TrackKind::Race && source.as_custom().is_none()
+            }
+        }
+    }
+
+    /// The camera that somebody has picked another time, as soon as there is a track to look at.
+    fn take_camera(&mut self) {
+        let Some(track) = self.opened.as_ref().map(|o| &o.track) else {
+            return;
+        };
+        if !self.takes_picked || self.is_driving() {
+            return;
+        }
+        let has_start = track.start.is_some();
+        let source = self.selected;
+        self.takes_picked = false;
+        self.camera_chosen = self.picked.is_some();
+        let can = |m: &Mode| {
+            *m == Mode::Fly || source.is_some_and(|s| Self::can_open_with(*m, s, has_start))
+        };
+        let mode = self.picked.filter(can).unwrap_or(Mode::Overview);
+        self.set_mode(mode);
+        // The keyboard is for whoever has just begun to fly.
+        self.take_keyboard = false;
     }
 
     /// Switches camera; flying starts from where the last camera was.
@@ -688,6 +734,7 @@ impl TracksView {
                 if r.clicked() {
                     mode = m;
                     self.camera_chosen = true;
+                    (self.picked, self.takes_picked) = (Some(m), false);
                 }
             }
             if matches!(self.mode, Mode::Overview | Mode::Follow | Mode::Above)
@@ -720,6 +767,8 @@ impl TracksView {
             self.set_mode(mode);
         }
         if tod != self.time_of_day {
+            let own = self.opened.as_ref().map(|o| o.track.table.time_of_day);
+            self.time_chosen = Some(tod).filter(|t| Some(*t) != own);
             self.set_time_of_day(tod);
         }
         ui.weak(self.mode.help());
@@ -1372,6 +1421,78 @@ impl SourceView for TracksView {
         self.show_ghosts(medals, seconds)
     }
 
+    fn choices(&mut self, s: &mut Stays<'_>) {
+        const TIMES: [(&str, Option<TimeOfDay>); 4] = [
+            ("the_tracks", None),
+            ("sunrise", Some(TimeOfDay::Rise)),
+            ("day", Some(TimeOfDay::Day)),
+            ("sunset", Some(TimeOfDay::Set)),
+        ];
+        const CAMERAS: [(&str, Mode); 5] = [
+            ("overview", Mode::Overview),
+            ("fly", Mode::Fly),
+            ("start", Mode::Start),
+            ("behind", Mode::Follow),
+            ("above", Mode::Above),
+        ];
+        const MEDALS: [(&str, GhostKey); 3] = [
+            ("gold", GhostKey::Medal(Medal::Gold)),
+            ("silver", GhostKey::Medal(Medal::Silver)),
+            ("bronze", GhostKey::Medal(Medal::Bronze)),
+        ];
+        let usual = blocks::default_language();
+        s.one_of("tracks.language", &mut self.language, usual, &LANGUAGES);
+        let is_track = |w: &str| {
+            let all = TrackSource::with_track_table();
+            TrackSource::parse(w).is_some_and(|t| all.contains(&t))
+        };
+        s.word("tracks.track", &mut self.last_track, FIRST_TRACK, is_track);
+        s.one_of("tracks.time_of_day", &mut self.time_chosen, None, &TIMES);
+        let cameras = CAMERAS.map(|(w, m)| (w, Some(m)));
+        s.one_of("tracks.camera", &mut self.picked, None, &cameras);
+        self.takes_picked |= s.takes("tracks.camera");
+        let above = camera::above();
+        let turn = (-1000.0, 1000.0);
+        s.number("tracks.above_yaw", &mut self.above.yaw, above.yaw, turn);
+        s.number(
+            "tracks.above_pitch",
+            &mut self.above.pitch,
+            above.pitch,
+            (0.1, 1.6),
+        );
+        let far = &mut self.above.distance;
+        s.number("tracks.above_distance", far, above.distance, (15.0, 700.0));
+        let speeds = (*camera::FLY_SPEEDS.start(), *camera::FLY_SPEEDS.end());
+        let speed = &mut self.fly.speed;
+        s.number("tracks.fly_speed", speed, camera::DEFAULT_FLY_SPEED, speeds);
+        for ((word, _), (on, usual)) in CAMERAS.iter().zip(self.haze.iter_mut().zip(HAZE)) {
+            s.flag(&format!("tracks.haze_{word}"), on, usual);
+        }
+        s.flag("tracks.moving_clouds", &mut self.moving_sky, false);
+        s.flag("tracks.markers", &mut self.show[MARKERS], true);
+        s.flag("tracks.grid", &mut self.show[GRID], false);
+        s.flag("tracks.collision", &mut self.show[COLLISION], false);
+        s.flag("tracks.lines_on_top", &mut self.on_top, true);
+        s.flag("tracks.outlines", &mut self.wireframe, false);
+        let p = &mut self.playback;
+        s.flag("tracks.detailed_cars", &mut p.detailed, true);
+        s.flag("tracks.hide_overlaps", &mut p.hide_overlaps, true);
+        s.flag("tracks.names", &mut p.names, true);
+        if matches!(p.versus, GhostKey::Medal(_)) {
+            s.one_of("tracks.against", &mut p.versus, MEDALS[1].1, &MEDALS);
+        } else {
+            s.cannot_say("tracks.against");
+        }
+        let panels = [Some("tracks.list"), Some("tracks.details")];
+        s.panels(panels, &mut self.panels, &mut self.width);
+        if s.takes("tracks.time_of_day")
+            && let Some(own) = self.opened.as_ref().map(|o| o.track.table.time_of_day)
+        {
+            self.set_time_of_day(self.time_chosen.unwrap_or(own));
+        }
+        self.screen.render_needed |= s.takes_any();
+    }
+
     fn open_track(&mut self, track: TrackSource) {
         if matches!(self.state, DataState::NotRead | DataState::Reading) {
             self.read_data();
@@ -1421,10 +1542,12 @@ impl SourceView for TracksView {
         }
         self.prepare_own(ui.available_width());
         if self.selected.is_none()
-            && let Some(first) = TrackSource::parse(FIRST_TRACK)
+            && let Some(first) = TrackSource::parse(&self.last_track)
         {
             self.open(first);
+            self.reveal = true;
         }
+        self.take_camera();
         let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
         let covers = panels.covers(self.width);
         if panels.list && covers {

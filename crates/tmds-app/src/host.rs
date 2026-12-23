@@ -49,6 +49,8 @@ pub struct Host {
     pub window_may_close: bool,
     /// Something is being written into the library, and would be lost with the page.
     pub keeping: bool,
+    /// The names of drives that are only open, and on no track, so that the session does not know of them.
+    pub only_open: Vec<String>,
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
@@ -91,6 +93,7 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             window_may_close: false,
             keeping: false,
+            only_open: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             leave: leave::Leave::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -111,6 +114,13 @@ impl Host {
     /// A game is open: the drives that were kept in it before are back.
     pub fn bring_drives_back(&self) {
         self.shell.session().bring_drives_back();
+    }
+
+    /// The names of the drives that are gone with this window.
+    pub fn unsaved(&self) -> Vec<String> {
+        let mut all = self.shell.session().unsaved();
+        all.extend(self.only_open.iter().cloned());
+        all
     }
 
     /// Everything is forgotten.
@@ -140,7 +150,8 @@ impl Host {
             session.advance(seconds, seen);
             session.set_today(today());
             #[cfg(target_arch = "wasm32")]
-            self.leave.asks(self.keeping || session.has_unsaved());
+            self.leave
+                .asks(self.keeping || !self.only_open.is_empty() || session.has_unsaved());
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.door

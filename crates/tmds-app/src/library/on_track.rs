@@ -12,13 +12,12 @@ use std::cell::OnceCell;
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
 use tmds_session::{
-    Caller, Check, Command, EditUndo, GhostKey, GhostsFollow, GhostsRemove, GhostsSet, Keys,
-    Moment, PlaybackSeek, PlaybackSet, Stored, Wish, drive_number,
+    Caller, Check, Command, EditUndo, GhostKey, GhostsFollow, GhostsRemove, GhostsSet, Moment,
+    PlaybackSeek, Stored, Wish, drive_number,
 };
 
 use super::*;
 use crate::library::ghost::{self, Facts, Look, Print, Prints};
-use crate::library::index::Driving;
 
 /// Ghosts out of the library that are on their track when it is opened: the newest. More would fill it, and the bar under the picture, which has
 /// two buttons for each.
@@ -57,11 +56,9 @@ pub struct Links {
     /// Files that do not belong on their track after all.
     misfits: HashSet<String>,
     /// Ghosts of which the person has the file: nothing is lost with ours.
-    have_files: HashSet<String>,
+    pub have_files: HashSet<String>,
     /// What happens to these is said under the picture, and not above it as well.
     quiet: HashSet<String>,
-    /// How somebody drives, as it was read or stored last, and the state it was compared with.
-    driving: Option<(Driving, u64)>,
 }
 
 impl Links {
@@ -123,9 +120,31 @@ struct Known {
 
 impl TmdsApp {
     /// Compares the two places. In every frame.
-    pub(super) fn follow_ghosts(&mut self) {
+    pub(super) fn follow_ghosts(&mut self, ctx: &egui::Context) {
         self.host.keeping = self.desk.library.is_changing();
-        self.follow_settings();
+        self.follow_settings(ctx);
+        self.compare_both();
+        self.host.only_open = self.only_open();
+    }
+
+    /// Drives that are nowhere but here, and that the session does not have: closed in the library, for instance, and brought back while
+    /// another track is open. A ghost with our block was driven in the toolkit, and nobody has given us a file of it.
+    fn only_open(&self) -> Vec<String> {
+        let desk = &self.desk;
+        let index = desk.library.index();
+        let is_only_open = |file: &str| {
+            let links = &desk.links;
+            let has_link = links.of(file).is_some_and(|l| !l.gone);
+            let waits = links.waiting.iter().any(|w| w.1 == file);
+            let is_stored = index.is_some_and(|i| i.with_file(file).is_some());
+            !(has_link || waits || is_stored || links.have_files.contains(file))
+        };
+        let open = desk.ghosts.iter().map(|g| &g.held);
+        let open = open.filter(|h| h.file.facts.track.is_some() && is_only_open(&h.file.sha1));
+        open.map(|h| h.name.clone()).collect()
+    }
+
+    fn compare_both(&mut self) {
         if self.desk.game.is_none() {
             return self.follow_waiting();
         }
@@ -703,7 +722,9 @@ impl TmdsApp {
         let studio = self.host.studio();
         studio.send(GhostsFollow::of(key));
         if play {
-            studio.send(PlaybackSeek::of(Moment::Step(0.0)));
+            // With the countdown, if somebody begins with it.
+            let start = studio.read().start();
+            studio.send(PlaybackSeek::of(Moment::Step(start)));
             studio.send(crate::keys::play());
         }
     }
@@ -716,49 +737,5 @@ impl TmdsApp {
     /// The person has this one as a file.
     pub(super) fn has_file(&mut self, file: &str) {
         self.desk.links.have_files.insert(file.to_owned());
-    }
-
-    // --- how somebody drives -------------------------------------------------------------------------------
-
-    /// The keys and the smoother picture: out of the library, and into it when somebody chooses others.
-    fn follow_settings(&mut self) {
-        let lasts = self.desk.library.trouble().is_none();
-        let stored = self.desk.library.driving().cloned();
-        let mut session = self.host.shell().session();
-        session.keys_last(lasts && stored.is_some());
-        let Some(stored) = stored else { return };
-        let was = self.desk.links.driving.as_ref();
-        if was.is_none_or(|(d, _)| *d != stored) {
-            let chosen = serde_json::Value::Object(stored.keys.clone());
-            session.set_keys(Keys::with(
-                serde_json::from_value(chosen).unwrap_or_default(),
-            ));
-            let smooth = PlaybackSet {
-                smooth: Some(stored.smooth),
-                ..PlaybackSet::of()
-            };
-            let set = session.run(Caller::Start, smooth.into());
-            debug_assert!(set.is_ok(), "it can always be chosen");
-            let revision = session.state().revision;
-            self.desk.links.driving = Some((stored, revision));
-            return;
-        }
-        let revision = session.state().revision;
-        if was.is_some_and(|(_, r)| *r == revision) {
-            return;
-        }
-        let keys = serde_json::to_value(session.state().keys.chosen());
-        let now = Driving {
-            keys: keys
-                .ok()
-                .and_then(|k| k.as_object().cloned())
-                .unwrap_or_default(),
-            smooth: session.state().stage.transport.smooth,
-        };
-        drop(session);
-        if now != stored {
-            self.desk.library.choose_driving(now.clone());
-        }
-        self.desk.links.driving = Some((now, revision));
     }
 }

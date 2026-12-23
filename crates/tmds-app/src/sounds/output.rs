@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use tmds_session::heard::Heard;
+use web_time::Duration;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 use super::feed::FADE_S;
@@ -25,6 +26,9 @@ pub enum Fault {
     /// It was let go, because nothing had come for long.
     Slept,
 }
+
+/// Asks for another picture.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub trait Output {
     /// Opens the device, if it is not open yet, and plays with these recordings from now on. That can take a moment, in which it plays nothing;
@@ -46,6 +50,12 @@ pub trait Output {
     fn waits_for(&mut self) -> Option<&'static str> {
         None
     }
+    /// How long from now [`Output::waits_for`] may have something to say.
+    fn looks_again(&self) -> Option<Duration> {
+        None
+    }
+    /// To be called when [`Output::take_fault`] has something, from any thread: else it is only seen with the next picture.
+    fn wake_by(&mut self, _: Wake) {}
     /// Lets go of the device, once what sounds has faded.
     fn close(&mut self);
 }
@@ -97,9 +107,11 @@ impl Output for Silent {
 }
 
 /// The device has a thread that opens it, keeps it, and closes it: opening takes 15 to 30 ms on a good computer, which nobody who drives
-/// should wait for.
+/// should wait for. A driver that hangs never comes back from it, and a thread cannot be stopped. So there is never a second one before the
+/// first has got through, however often somebody switches the sound off and on.
 #[cfg(any(windows, target_os = "macos"))]
 mod native {
+    use std::any::Any;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
     use std::sync::{Arc, Mutex, PoisonError};
@@ -109,7 +121,7 @@ mod native {
     use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
     use tmds_session::heard::Heard;
 
-    use super::{Fault, Output};
+    use super::{Fault, Output, Wake};
     use crate::sounds::feed::{DRIVING, Feed, Step, WATCHING};
     use crate::sounds::mixer::{Bank, Mixer};
 
@@ -128,8 +140,14 @@ mod native {
     /// After so long without a step the device is let go, whatever has become of whoever should have said so: in a window that is minimised
     /// nobody asks for the sound any more. The second is for whoever has paused a drive.
     const IDLE: [Duration; 2] = [Duration::from_secs(15), Duration::from_secs(300)];
+    /// How long a device may take to open before anything is said.
+    const PATIENCE: Duration = Duration::from_secs(3);
 
     struct Shared {
+        /// The thread has not got through opening it.
+        opening: AtomicBool,
+        since: Instant,
+        wake: Option<Wake>,
         /// It asks for samples: from now on it can be told steps.
         ready: AtomicBool,
         /// Of an `f32`.
@@ -144,6 +162,10 @@ mod native {
         fn fail(&self, f: Fault) {
             let mut slot = self.fault.lock().unwrap_or_else(PoisonError::into_inner);
             slot.get_or_insert(f);
+            drop(slot);
+            if let Some(wake) = &self.wake {
+                wake();
+            }
         }
     }
 
@@ -155,13 +177,88 @@ mod native {
         _life: Sender<()>,
     }
 
-    #[derive(Default)]
-    pub struct Native(Option<Open>);
+    /// Opens the device; what comes of it lets go of it when it is dropped.
+    type Begin = fn(Arc<Bank>, Receiver<Word>, &Arc<Shared>) -> Result<Box<dyn Any>, String>;
+
+    pub struct Native {
+        open: Option<Open>,
+        /// A thread that is still opening the device although nobody wants what comes of it any more.
+        stuck: Option<Arc<Shared>>,
+        /// What is to be opened when it has got through.
+        next: Option<(Arc<Bank>, f32)>,
+        driving: bool,
+        wake: Option<Wake>,
+        begin: Begin,
+        /// [`PATIENCE`].
+        patience: Duration,
+    }
+
+    impl Default for Native {
+        fn default() -> Self {
+            Self::by(|bank, from, shared| Ok(Box::new(begin(bank, from, shared)?)))
+        }
+    }
 
     impl Native {
+        fn by(begin: Begin) -> Self {
+            Self {
+                open: None,
+                stuck: None,
+                next: None,
+                driving: false,
+                wake: None,
+                begin,
+                patience: PATIENCE,
+            }
+        }
+
+        /// Nobody wants this device any more.
+        fn drop_open(&mut self) {
+            let old = self.open.take();
+            let old = old.filter(|o| o.shared.opening.load(Relaxed));
+            if let Some(o) = old {
+                self.stuck = Some(o.shared);
+            }
+        }
+
+        /// The thread that is still opening the device, whoever wants it.
+        fn opening(&self) -> Option<&Arc<Shared>> {
+            let all = self.open.iter().map(|o| &o.shared).chain(&self.stuck);
+            all.into_iter().find(|s| s.opening.load(Relaxed))
+        }
+
+        fn start(&mut self, bank: Arc<Bank>, volume: f32) -> Result<(), String> {
+            let (to, from) = sync_channel(WORDS);
+            let (life, ends) = channel();
+            let shared = Arc::new(Shared {
+                opening: AtomicBool::new(true),
+                since: Instant::now(),
+                wake: self.wake.clone(),
+                ready: AtomicBool::new(false),
+                volume: AtomicU32::new(volume.to_bits()),
+                driving: AtomicBool::new(self.driving),
+                steps: AtomicU32::new(0),
+                fault: Mutex::new(None),
+            });
+            let (b, s, begin) = (Arc::clone(&bank), Arc::clone(&shared), self.begin);
+            let thread = std::thread::Builder::new().name("sound".into());
+            let run = move || keep(begin, b, from, &s, &ends);
+            thread
+                .spawn(run)
+                .map_err(|e| format!("The sound device could not be used: {e}"))?;
+            self.stuck = None;
+            self.open = Some(Open {
+                to,
+                bank,
+                shared,
+                _life: life,
+            });
+            Ok(())
+        }
+
         fn tell(&self, w: Word) {
             // Until it is ready nothing is heard, and each step says everything that is.
-            if let Some(o) = self.0.as_ref().filter(|o| o.shared.ready.load(Relaxed)) {
+            if let Some(o) = self.open.as_ref().filter(|o| o.shared.ready.load(Relaxed)) {
                 // A device that does not look any more has left its reason in `fault`, or is about to.
                 let _ = o.to.try_send(w);
             }
@@ -170,47 +267,35 @@ mod native {
 
     impl Output for Native {
         fn open(&mut self, bank: &Arc<Bank>, volume: f32) -> Result<(), String> {
-            if self.0.as_ref().is_some_and(|o| Arc::ptr_eq(&o.bank, bank)) {
+            if (self.open.as_ref()).is_some_and(|o| Arc::ptr_eq(&o.bank, bank)) {
                 return Ok(());
             }
-            let (to, from) = sync_channel(WORDS);
-            let (life, ends) = channel();
-            let shared = Arc::new(Shared {
-                ready: AtomicBool::new(false),
-                volume: AtomicU32::new(volume.to_bits()),
-                driving: AtomicBool::new(false),
-                steps: AtomicU32::new(0),
-                fault: Mutex::new(None),
-            });
-            let (b, s) = (Arc::clone(bank), Arc::clone(&shared));
-            let thread = std::thread::Builder::new().name("sound".into());
-            let run = move || keep(b, from, &s, &ends);
-            thread
-                .spawn(run)
-                .map_err(|e| format!("The sound device could not be used: {e}"))?;
-            self.0 = Some(Open {
-                to,
-                bank: Arc::clone(bank),
-                shared,
-                _life: life,
-            });
-            Ok(())
+            self.drop_open();
+            if self.opening().is_some() {
+                self.next = Some((Arc::clone(bank), volume));
+                return Ok(());
+            }
+            self.start(Arc::clone(bank), volume)
         }
 
         fn set_volume(&mut self, volume: f32) {
-            if let Some(o) = &self.0 {
+            if let Some(o) = &self.open {
                 o.shared.volume.store(volume.to_bits(), Relaxed);
+            }
+            if let Some(next) = &mut self.next {
+                next.1 = volume;
             }
         }
 
         fn set_driving(&mut self, driving: bool) {
-            if let Some(o) = &self.0 {
+            self.driving = driving;
+            if let Some(o) = &self.open {
                 o.shared.driving.store(driving, Relaxed);
             }
         }
 
         fn push(&mut self, step: &[Heard]) {
-            if let Some(o) = &self.0 {
+            if let Some(o) = &self.open {
                 o.shared.steps.fetch_add(1, Relaxed);
             }
             self.tell(Word::Step(Step::new(step)));
@@ -221,23 +306,64 @@ mod native {
         }
 
         fn take_fault(&mut self) -> Option<Fault> {
-            let slot = &self.0.as_ref()?.shared.fault;
+            if self.opening().is_none()
+                && let Some((bank, volume)) = self.next.take()
+                && let Err(e) = self.start(bank, volume)
+            {
+                return Some(Fault::Refused(e));
+            }
+            let slot = &self.open.as_ref()?.shared.fault;
             let fault = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
             if fault.is_some() {
-                self.0 = None;
+                self.open = None;
             }
             fault
         }
 
+        fn waits_for(&mut self) -> Option<&'static str> {
+            if self.open.is_none() && self.next.is_none() {
+                return None;
+            }
+            let since = self.opening()?.since;
+            (since.elapsed() >= self.patience).then_some(
+                "The sound device of this computer does not answer. If it does later, the sound begins.",
+            )
+        }
+
+        fn looks_again(&self) -> Option<Duration> {
+            let left = self
+                .patience
+                .saturating_sub(self.opening()?.since.elapsed());
+            // After that, now and then: whoever hangs may get through.
+            Some(if left.is_zero() {
+                Duration::from_secs(1)
+            } else {
+                left
+            })
+        }
+
+        fn wake_by(&mut self, wake: Wake) {
+            self.wake = Some(wake);
+        }
+
         fn close(&mut self) {
             self.silence();
-            self.0 = None;
+            self.next = None;
+            self.drop_open();
         }
     }
 
     /// The device's life, from its opening on.
-    fn keep(bank: Arc<Bank>, from: Receiver<Word>, shared: &Arc<Shared>, ends: &Receiver<()>) {
-        let _stream = match begin(bank, from, shared) {
+    fn keep(
+        begin: Begin,
+        bank: Arc<Bank>,
+        from: Receiver<Word>,
+        shared: &Arc<Shared>,
+        ends: &Receiver<()>,
+    ) {
+        let begun = begin(bank, from, shared);
+        shared.opening.store(false, Relaxed);
+        let _stream = match begun {
             Ok(s) => s,
             Err(e) => return shared.fail(Fault::Refused(e)),
         };
@@ -342,6 +468,95 @@ mod native {
             },
             None,
         )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::atomic::AtomicUsize;
+
+        use super::*;
+
+        /// Drivers of these tests: how many hang now, and how many have been asked.
+        static HANG: AtomicUsize = AtomicUsize::new(0);
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        static LET_GO: AtomicBool = AtomicBool::new(false);
+
+        fn hangs(
+            _: Arc<Bank>,
+            from: Receiver<Word>,
+            _: &Arc<Shared>,
+        ) -> Result<Box<dyn Any>, String> {
+            ASKED.fetch_add(1, Relaxed);
+            HANG.fetch_add(1, Relaxed);
+            while !LET_GO.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            HANG.fetch_sub(1, Relaxed);
+            // As a stream does.
+            Ok(Box::new(from))
+        }
+
+        fn until(mut is_so: impl FnMut() -> bool) {
+            let patience = crate::test_ui::Patience::new();
+            while !is_so() {
+                std::thread::sleep(Duration::from_millis(1));
+                patience.check("the device");
+            }
+        }
+
+        /// A driver that never answers: after three seconds that is said, and however often the sound is switched off and on, only one thread hangs.
+        #[test]
+        fn a_device_that_hangs_is_told_of_and_hangs_once() {
+            let bank = Arc::new(Bank::default());
+            let mut n = Native::by(hangs);
+            assert_eq!(n.open(&bank, 0.5), Ok(()));
+            until(|| HANG.load(Relaxed) == 1);
+            assert_eq!((n.waits_for(), n.take_fault()), (None, None), "not at once");
+            let left = n.looks_again().expect("somebody has to look");
+            assert!(left > Duration::ZERO && left <= PATIENCE);
+            // Three seconds later.
+            n.patience = Duration::ZERO;
+            assert!(n.waits_for().is_some_and(|t| t.contains("does not answer")));
+            assert!(n.looks_again().is_some_and(|d| d > Duration::ZERO));
+            for _ in 0..20 {
+                n.close();
+                assert_eq!((n.waits_for(), n.take_fault()), (None, None), "it is off");
+                // Another kind of car has other recordings.
+                assert_eq!(n.open(&Arc::new(Bank::default()), 0.5), Ok(()));
+                assert!(n.waits_for().is_some(), "that is known already");
+                assert_eq!(n.take_fault(), None);
+            }
+            assert_eq!((HANG.load(Relaxed), ASKED.load(Relaxed)), (1, 1));
+            // It answers after all: the one that is wanted now is opened.
+            LET_GO.store(true, Relaxed);
+            until(|| {
+                assert_eq!(n.take_fault(), None);
+                n.open
+                    .as_ref()
+                    .is_some_and(|o| o.shared.ready.load(Relaxed))
+            });
+            assert_eq!(n.waits_for(), None);
+            assert_eq!(n.looks_again(), None);
+            assert_eq!(ASKED.load(Relaxed), 2);
+            // Switched off while the thread was still busy, nothing is opened afterwards.
+            n.close();
+            assert!(n.take_fault().is_none() && n.open.is_none() && n.next.is_none());
+        }
+
+        /// A device that is refused is told of although nothing moves.
+        #[test]
+        fn a_fault_asks_for_a_picture() {
+            let woken = Arc::new(AtomicUsize::new(0));
+            let w = Arc::clone(&woken);
+            let mut n = Native::by(|_, _, _| Err("No.".into()));
+            n.wake_by(Arc::new(move || {
+                w.fetch_add(1, Relaxed);
+            }));
+            assert_eq!(n.open(&Arc::new(Bank::default()), 0.5), Ok(()));
+            until(|| woken.load(Relaxed) == 1);
+            assert_eq!(n.take_fault(), Some(Fault::Refused("No.".into())));
+            assert!(n.open.is_none());
+        }
     }
 }
 
@@ -542,13 +757,13 @@ mod web {
     use wasm_bindgen_futures::JsFuture;
     use web_sys::js_sys::Promise;
     use web_sys::{AudioBufferSourceNode, AudioContext, AudioContextState, AudioParam, GainNode};
-    use web_time::Instant;
+    use web_time::{Duration, Instant};
 
     use super::{Ahead, FADE_S, Fades, Fault, Output, Place, Tell};
     use crate::sounds::mixer::{Bank, Mixer, STEP};
 
     /// How long a browser may take to start before anything is said.
-    const PATIENCE_S: f64 = 1.0;
+    const PATIENCE: Duration = Duration::from_secs(1);
     /// What a browser counts as a click.
     const CLICKS: [&str; 3] = ["pointerup", "touchend", "keydown"];
     /// After so long the last fade is over, and the context can sleep, in milliseconds.
@@ -892,10 +1107,15 @@ mod web {
             if o.is_awake() {
                 return None;
             }
-            let since = o.asleep.map_or(0.0, |t| t.elapsed().as_secs_f64());
-            (since > PATIENCE_S).then_some(
+            let since = o.asleep.map_or(Duration::ZERO, |t| t.elapsed());
+            (since >= PATIENCE).then_some(
                 "Your browser holds the sound back. Click or press a key anywhere on this page.",
             )
+        }
+
+        fn looks_again(&self) -> Option<Duration> {
+            let left = PATIENCE.saturating_sub(self.open.as_ref()?.asleep?.elapsed());
+            (!left.is_zero()).then_some(left)
         }
 
         fn close(&mut self) {
@@ -1030,7 +1250,8 @@ pub mod tests {
             }
         }
         fn waits_for(&mut self) -> Option<&'static str> {
-            self.0.borrow().waits_for
+            let t = self.0.borrow();
+            t.waits_for.filter(|_| t.is_open)
         }
         fn silence(&mut self) {
             let mut t = self.0.borrow_mut();

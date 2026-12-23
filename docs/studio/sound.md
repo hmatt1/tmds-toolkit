@@ -22,7 +22,9 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 ## Rules
 
 - **Off until somebody switches it on.** On or off and the volume are the person's (`Stage::sound`); they outlive the open game and are in no project. Which effects are
-  on, and whose, is in the document and can be undone. It outlives the game as well, for as long as the program runs.
+  on, and whose, is in the document and can be undone. It outlives the game as well. All of it is there the next time ([library.md](library.md) 7.4).
+- **Never before the first click.** Also if the sound was on the last time: no device is opened, and nothing is said about that, until somebody has clicked, touched or pressed a key in this window (`sounds::has_clicked`). In a browser that very click wakes the
+  audio context.
 - **There is sound only while the race plays at 1x.** Anything else is silent after a fade of 10 ms. Whoever has the sound on and hears nothing is told why, over the picture: another speed, volume 0, every sound
   switched off, or a device that does not play. The card says it for a pause and while something loads, too.
 - **After a jump** the last 300 steps are gone through in silence, so that engines and camera are as if one had listened all along. What began before and ends by itself is
@@ -34,6 +36,8 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 - **What can be heard of a ghost is worked out by a job** the first time somebody listens to it; until that is done it has an engine by its speed. A ghost with buttons is heard exactly
   if its check says that they give its recording to the last bit. What is used is what `effects.get` and the card say: `exact`, `worked_out`, or `ours`, which the game does not play for a ghost.
   32 ghosts are kept; the one that nobody has listened to for longest goes first. A job that fails is not tried again.
+- **A run** ([editor.md](editor.md)) is nothing but its buttons, so it is always exact: worked out from its own start, buttons and balloon, as soon as it is driven to its end. Other buttons are another recording, and the job for the old one is called off. While
+  somebody drags a press the run is another one in every turn; work begins only when it has been the same for two. Kept as a ghost, it is what it was.
 - **The ground that this needs** is the track's collision shapes. The host reads the files (about 1 ms), and a job makes the shapes of them.
 - **The random crash sound** is chosen by the number of the step, so that the same moment always sounds the same.
 - **The ears** are at the picture's camera. In the view of the whole track they are behind the followed car, or nothing would be heard. While nobody has turned the camera behind the car, and always for
@@ -82,6 +86,9 @@ The switches also have two effects that are not heard: `countdown_pictures` and 
 The Sounds view keeps its own player (`sounds/player.rs`). It plays one recording as it is, tells the position, and leaves the change of rate to the browser. On the
 mixer it would need all of that again.
 
+- **A device that hangs** while it is opened cannot be stopped, only waited for. After three seconds that is said, and there is never a second thread before the first has got through, however often the sound is switched off and on. A
+  device that fails asks for a picture, so that it is said although nothing moves.
+
 ## Tests
 
 - `tmds-session/tests/heard_vs_game.rs`: against the real game's logs, and the guesses without buttons against 90 drives ([oracle.md](../oracle.md), M14).
@@ -98,5 +105,4 @@ No test makes a sound. In tests there is no device unless a test makes one up.
 
 ## Not done
 
-- The choice is not kept between visits: the library's settings hold only what is kept of files so far. What there is to keep: `Stage::sound.volume`, `Transport::countdown`, and `Document::effect` for each `Effect`.
 - `ghosts.add_horn`: a horn on the timeline of a recorded ghost.

@@ -32,6 +32,7 @@ use crate::data_source::DataSource;
 use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library, repaint_waker, scene_for, target_size};
 use crate::rom_source::RomSource;
+use crate::stays::{ENVIRONMENTS, Stays};
 use crate::tracks::scene::{Bounds, corners, race_colours};
 use crate::viewers::{Panels, SourceContext, SourceView};
 use draw::{CarDraw, CarModel, Paint};
@@ -1344,6 +1345,32 @@ fn value_text(v: &FieldValue) -> String {
 }
 
 impl SourceView for CarsView {
+    fn choices(&mut self, s: &mut Stays<'_>) {
+        const LOOKS: [(&str, Look); 4] = [
+            ("near", Look::RaceNear),
+            ("far", Look::RaceFar),
+            ("shop", Look::Shop),
+            ("skins", Look::SkinSelect),
+        ];
+        let stadium = Environment::Stadium;
+        s.one_of("cars.car", &mut self.car, stadium, &ENVIRONMENTS);
+        let mut skin = f32::from(self.skin);
+        s.number("cars.skin", &mut skin, 0.0, (0.0, 15.0));
+        self.skin = skin as u8;
+        s.one_of("cars.look", &mut self.look, Look::RaceNear, &LOOKS);
+        s.flag("cars.turning", &mut self.turning, true);
+        s.flag("cars.ground", &mut self.ground, true);
+        s.flag("cars.stand", &mut self.stand, true);
+        s.flag("cars.race_light_on_screens", &mut self.race_light[0], false);
+        s.flag("cars.race_light_in_race", &mut self.race_light[1], true);
+        s.flag("cars.outlines", &mut self.wireframe, false);
+        let panels = [Some("cars.list"), Some("cars.details")];
+        s.panels(panels, &mut self.panels, &mut self.width);
+        if s.takes_any() {
+            (self.refit, self.render_needed) = (true, true);
+        }
+    }
+
     fn title(&self) -> &str {
         "Cars"
     }

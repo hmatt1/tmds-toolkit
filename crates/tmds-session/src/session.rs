@@ -116,6 +116,8 @@ pub struct State {
     pub undone: Vec<LastDrive>,
     /// The numbers of kept drives, and which of them are nowhere but here.
     pub(crate) drives: BTreeSet<u32>,
+    /// See [`State::kept_last`].
+    pub(crate) kept_last: Option<(u64, u32)>,
     pub(crate) unsaved: BTreeSet<u32>,
     /// Those that the person has as a file.
     pub(crate) saved: BTreeSet<u32>,
@@ -470,13 +472,15 @@ impl Session {
         // A view tells a new wish by this number, so it never goes back.
         let old = std::mem::take(&mut self.state.stage);
         self.state.stage.sound = old.sound;
-        let old = old.transport;
+        let (behind, old) = (old.behind, old.transport);
+        self.state.stage.behind = behind;
+        self.state.stage.transport.speed = old.speed;
         self.state.stage.transport.went_behind = old.went_behind;
         // How somebody likes to look at things is not the game's.
         self.state.stage.transport.smooth = old.smooth;
         self.state.runs.clear();
         self.state.stage.transport.countdown = old.countdown;
-        self.state.doc = self.state.doc.sounds_only();
+        self.state.doc = self.state.doc.choices_only();
         self.history.clear();
     }
 
@@ -780,8 +784,15 @@ impl Session {
     }
 
     /// See [`Session::want_sounds`].
-    pub(crate) fn start_sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) {
-        self.jobs.sounds(key, of, work);
+    pub(crate) fn start_sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) -> JobId {
+        self.jobs.sounds(key, of, work)
+    }
+
+    /// The run is another one by now.
+    pub(crate) fn drop_sounds(&mut self, job: JobId) {
+        if self.jobs.state(job) == Some(&JobState::Running) {
+            self.jobs.cancel(job, gone("the run has other buttons now"));
+        }
     }
 
     /// The number of the next ghost. It is only taken when there is one: see [`Session::has_ghost`].
@@ -862,12 +873,7 @@ impl Session {
         Ok(number)
     }
 
-    /// The keys that the person has chosen another time.
-    pub fn set_keys(&mut self, keys: Keys) {
-        self.state.keys = keys;
-    }
-
-    /// Whether keys that are chosen now are there the next time.
+    /// Whether keys that are chosen now are there the next time ([`Session::choices`]).
     pub fn keys_last(&mut self, yes: bool) {
         self.state.keys_last = yes;
     }

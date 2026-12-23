@@ -6,6 +6,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use eframe::egui;
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Environment;
 use tmds_core::sound::{EngineSounds, SOUND_DATA_PATH, SideTables, SoundLibrary};
@@ -88,6 +89,7 @@ pub struct RaceSound {
     next_try: Option<Instant>,
     /// Why there is no sound, until it is switched off.
     error: Option<String>,
+    has_wake: bool,
 }
 
 struct Trial {
@@ -117,6 +119,7 @@ impl RaceSound {
             lost: Vec::new(),
             next_try: None,
             error: None,
+            has_wake: false,
         }
     }
 
@@ -169,11 +172,28 @@ impl RaceSound {
         if self.error.is_some() {
             return None;
         }
-        self.try_turn(studio, rom, eyes).unwrap_or_else(|e| {
+        let later = self.try_turn(studio, rom, eyes).unwrap_or_else(|e| {
             self.rest();
             self.error = Some(e);
             None
-        })
+        });
+        let look = self.output.looks_again().filter(|_| self.is_open);
+        later.into_iter().chain(look).min()
+    }
+
+    /// Whoever draws the pictures: a device can fail while nothing moves.
+    pub fn wake_by(&mut self, ctx: &egui::Context) {
+        if !std::mem::replace(&mut self.has_wake, true) {
+            let ctx = ctx.clone();
+            self.output.wake_by(Arc::new(move || ctx.request_repaint()));
+        }
+    }
+
+    /// The sound is on from another time, and nobody has clicked yet: until then nothing is opened. In a browser that click is what lets it be
+    /// heard.
+    pub fn wait_for_a_click(&mut self, studio: &Studio) {
+        self.rest();
+        about_to_play(studio.read().stage.sound.on);
     }
 
     /// A device is gone, or there is none. Whether it is worth another try.

@@ -1245,7 +1245,7 @@ fn a_game_opened_twice_is_there_once() {
 
     let mut a = App::new([1280, 800]);
     let mut old: Option<std::rc::Weak<RomSource>> = None;
-    for _ in 0..2 {
+    for speed in [1.0, 0.5] {
         a.app.show_game(Rc::new(rom()));
         if let Some(old) = old.take() {
             assert!(old.upgrade().is_none(), "the old game is still in memory");
@@ -1265,9 +1265,10 @@ fn a_game_opened_twice_is_there_once() {
         {
             let s = studio.read();
             let t = &s.stage.transport;
-            assert_eq!((t.speed, t.playing, t.ticks()), (1.0, false, 0.0));
+            // How fast it plays and whose ghosts are shown is the person's choice, not the game's.
+            assert_eq!((t.speed, t.playing, t.ticks()), (speed, false, 0.0));
             assert_eq!(s.focus().map(|f| f.0.to_string()).as_deref(), Some("gold"));
-            assert!(!s.doc.medal_shown(Medal::Bronze));
+            assert_eq!(s.doc.medal_shown(Medal::Bronze), speed < 1.0);
         }
         studio.send(PlaybackSet {
             speed: Some(0.5),

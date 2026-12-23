@@ -141,6 +141,42 @@ fn sound_while_a_race_is_watched() {
     assert!(h.w.problems.is_empty(), "{:?}", h.w.problems);
 }
 
+/// The sound is on from the last visit: nothing is opened or said before somebody has clicked or pressed a key, wherever that was, and then it is
+/// heard without another click.
+#[test]
+fn a_remembered_sound_waits_for_a_click() {
+    let on = |h: &Hall| {
+        let set = SoundSet {
+            on: true.into(),
+            ..SoundSet::of()
+        };
+        let mut s = h.w.host.shell().session();
+        s.run(tmds_session::Caller::Start, set.into()).expect("on");
+    };
+    for key in [false, true] {
+        let mut h = Hall::new([1700, 800]);
+        on(&h);
+        h.told.borrow_mut().waits_for = Some("Click anywhere.");
+        // Somebody else lets it play, or it goes on from before.
+        h.v.playback.play();
+        assert_eq!(h.steps_in(20), 0);
+        assert!(!h.told.borrow().is_open && h.told.borrow().opened == 0);
+        assert!(!h.w.text.contains("Click anywhere."), "{}", h.w.text);
+        // Moving the mouse is no click.
+        h.frame(vec![Event::PointerMoved(egui::pos2(300.0, 300.0))]);
+        assert_eq!(h.steps_in(5), 0);
+        if key {
+            h.key(Key::A, true);
+            h.key(Key::A, false);
+        } else {
+            h.w.click_at(egui::pos2(850.0, 300.0), |u| ui(&mut h.v, u));
+        }
+        h.told.borrow_mut().waits_for = None;
+        assert!(h.steps_in(20) > 10, "key: {key}");
+        assert_eq!(h.told.borrow().opened, 1);
+    }
+}
+
 /// The game is closed: its view goes, and with it the sound.
 #[test]
 fn a_closed_game_is_silent() {

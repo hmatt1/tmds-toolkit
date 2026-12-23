@@ -605,7 +605,68 @@ fn the_first_play_goes_behind_the_car() {
     }
 }
 
-/// The game is opened a second time: the new view begins like the first one, whatever was done in the old one.
+/// The camera that somebody has picked is not lost on a track that cannot have it, nor by opening another one.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_picked_camera_outlasts_the_tracks() {
+    let mut w = Window::new(None, [1500, 1000]);
+    let mut v = rom_view(&w);
+    let told = |v: &mut TracksView| {
+        let mut s = crate::stays::Stays::default();
+        v.choices(&mut s);
+        s.told.get("tracks.camera").cloned()
+    };
+    let go = |w: &mut Window, v: &mut TracksView| {
+        for _ in 0..3 {
+            w.frame(Vec::new(), |ui| v.ui(ui));
+        }
+    };
+    let new = [("tracks.camera".to_owned(), Some("above".into()))].into();
+    v.choices(&mut crate::stays::Stays::take(&new));
+    // A puzzle has no car to look down on.
+    let all = TrackSource::with_track_table();
+    let puzzle = all
+        .into_iter()
+        .find(|t| t.kind == tmds_core::tracks::TrackKind::Puzzle);
+    v.open(puzzle.expect("a puzzle"));
+    go(&mut w, &mut v);
+    assert_eq!(
+        (v.mode, told(&mut v)),
+        (Mode::Overview, Some("above".into()))
+    );
+    v.choices(&mut crate::stays::Stays::take(&new));
+    v.open(TrackSource::parse("sta/easy/1").expect("a race"));
+    go(&mut w, &mut v);
+    assert_eq!((v.mode, told(&mut v)), (Mode::Above, Some("above".into())));
+    // As usual again: from above the whole track, and Play goes behind the car.
+    v.choices(&mut crate::stays::Stays::take(
+        &[("tracks.camera".to_owned(), None)].into(),
+    ));
+    go(&mut w, &mut v);
+    assert_eq!((v.mode, v.camera_chosen), (Mode::Overview, false));
+    // A time of day is for every track, until every track is to have its own again.
+    let time = |v: &mut TracksView, to: Option<&str>| {
+        let new = [("tracks.time_of_day".to_owned(), to.map(Into::into))].into();
+        v.choices(&mut crate::stays::Stays::take(&new));
+    };
+    let own = v.time_of_day;
+    assert_ne!(own, TimeOfDay::Rise);
+    time(&mut v, Some("sunrise"));
+    assert_eq!(v.time_of_day, TimeOfDay::Rise);
+    v.open(TrackSource::parse("sta/easy/3").expect("a race"));
+    assert_eq!(v.time_of_day, TimeOfDay::Rise);
+    time(&mut v, None);
+    v.open(TrackSource::parse("sta/easy/1").expect("a race"));
+    assert_eq!(v.time_of_day, own);
+    // Picked by hand.
+    w.click("Fly around", |ui| v.ui(ui));
+    assert_eq!(told(&mut v), Some("fly".into()));
+    v.open(TrackSource::parse("sta/easy/2").expect("a race"));
+    go(&mut w, &mut v);
+    assert_eq!((v.mode, told(&mut v)), (Mode::Overview, Some("fly".into())));
+}
+
+/// The game is opened a second time: the new view begins like the first one, but for what somebody has chosen for themselves.
 #[test]
 fn a_game_that_is_opened_again_starts_afresh() {
     let mut w = Window::new(None, [900, 600]);
@@ -613,15 +674,18 @@ fn a_game_that_is_opened_again_starts_afresh() {
         v.ghost_frame(ui);
         v.viewport(ui);
     };
-    for time in ["first", "second"] {
+    for (time, speed_then, shown) in [
+        ("first", 1.0, [false, false, true]),
+        ("second", 0.5, [true, false, true]),
+    ] {
         let mut v = view(&w);
         for _ in 0..10 {
             frame(&mut w, &mut v, Vec::new());
         }
         assert_eq!(v.mode, Mode::Overview, "{time}");
         let speed = v.playback.state().stage.transport.speed;
-        assert_eq!((v.playback.ticks(), speed), (0.0, 1.0), "{time}");
-        assert_eq!(v.playback.on(), [false, false, true], "{time}");
+        assert_eq!((v.playback.ticks(), speed), (0.0, speed_then), "{time}");
+        assert_eq!(v.playback.on(), shown, "{time}");
         let followed = v.playback.focus().map(|f| f.0);
         assert_eq!(followed, Some(Medal::Gold.into()), "{time}");
         w.click("Play", |u| ui(&mut v, u));

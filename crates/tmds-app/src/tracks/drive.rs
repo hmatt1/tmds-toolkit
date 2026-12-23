@@ -52,7 +52,8 @@ pub struct DriveView {
     was_on: bool,
     /// The drive that was kept last, until somebody has read that.
     kept: Option<GhostKey>,
-    newest: Option<u32>,
+    /// What [`tmds_session::State::kept_last`] has said before.
+    last: Option<(u64, u32)>,
     /// A drive that nobody has kept, and that the person does not want to be told of any more.
     dismissed: Option<usize>,
     /// The kept drive that is being saved as a file.
@@ -273,12 +274,13 @@ impl TracksView {
     /// Somebody has got to the wheel, or left it, since the last frame.
     fn follow_the_drive(&mut self, ctx: &egui::Context) {
         crate::keys::learn_all(ctx);
-        let newest = self.playback.state().newest_drive();
+        let last = self.playback.state().kept_last();
         if !self.is_driving() {
-            if newest > self.driving.newest {
-                self.driving.kept = newest.map(GhostKey::Number);
+            // One that undo has taken away and that is there again is told of again, too.
+            if let Some((_, n)) = last.filter(|_| last != self.driving.last) {
+                self.driving.kept = Some(GhostKey::Number(n));
             }
-            self.driving.newest = newest;
+            self.driving.last = last;
         }
         let (is_on, is_persons) = {
             let s = self.playback.state();
