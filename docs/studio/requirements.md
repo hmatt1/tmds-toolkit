@@ -63,7 +63,8 @@ Two decisions carry everything else:
 - R1.6 The page says plainly what is stored and where, how much room it takes, and has **Forget this** for each item and **Forget
   everything**. If the browser refuses or clears its storage, the app still works and says so.
 - R1.7 Files are checked again when loaded from storage. A damaged one is explained and can be removed.
-- R1.8 Saves hold names and leftovers of deleted tracks, so remembering a save is a choice of its own, separate from the game.
+- R1.8 Saves are remembered like the game, without a question. Because they hold player names and leftovers of deleted tracks, a message says at once that
+  the save is kept on this device, with **Don't keep it** beside it, and **Forget** later removes all of it.
 - R1.9 **Export my library** and import it again, because a browser may clear its storage.
 - R1.10 Measured: a new user has the game open after two actions; a returning user sees Tracks without any.
 
@@ -241,7 +242,7 @@ Ghosts, projects, CSV files and scripts may come from anybody:
 
 Say so if you want one of them otherwise; each can still be changed cheaply before its milestone starts.
 
-1. The game file is **copied into the app's own storage** by default, with a visible note and a **Forget** button. For a save the app asks.
+1. The game file is **copied into the app's own storage** by default, with a visible note and a **Forget** button. **Settled by the owner:** saves are kept, too.
 2. Sound is off until you switch it on.
 3. Ghosts use the game's own ghost format, with our additions behind the recording. The studio does not write into game saves
    or game files.
