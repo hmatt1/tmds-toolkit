@@ -10,11 +10,11 @@
 //! recording. After a jump on the timeline it starts [`RUN_UP`] records early, long enough to forget how it started: a moment
 //! looks the same however it was reached.
 
-use tmds_core::ghosts::{Ghost, Medal, RECORDS_PER_SECOND};
+use tmds_core::ghosts::{Ghost, RECORDS_PER_SECOND};
 use tmds_core::tracks::Chase1Params;
-use tmds_render::math::{cross, dot, length, normalize, sub};
 
-type V = [f32; 3];
+use crate::names::GhostKey;
+use crate::vec3::{V, cross, dot, length, normalize, sub};
 
 /// Records the camera is led along before a moment that was jumped to. Nothing takes longer than the swing round a car that
 /// reverses, about 145.
@@ -187,14 +187,14 @@ impl Pole {
 /// How far the camera has been led.
 #[derive(Clone, Copy, Debug)]
 struct Led {
-    ghost: Medal,
+    ghost: GhostKey,
     record: usize,
     here: Pole,
     /// At the record after it.
     next: Pole,
 }
 
-/// The camera behind a ghost of a race.
+/// The camera behind a ghost of a race. It depends on where it was before, so whoever draws has one of its own.
 #[derive(Clone, Debug)]
 pub struct Chase {
     params: Chase1Params,
@@ -227,7 +227,7 @@ impl Chase {
     }
 
     /// The camera at `record` of the ghost `m`, from where it is now if that is not far behind.
-    fn lead_to(&self, m: Medal, g: &Ghost, record: usize) -> Option<Led> {
+    fn lead_to(&self, m: GhostKey, g: &Ghost, record: usize) -> Option<Led> {
         let near = |l: &Led| l.ghost == m && (l.record..=l.record + RUN_UP).contains(&record);
         let mut led = match self.led.filter(near) {
             Some(led) => led,
@@ -252,7 +252,7 @@ impl Chase {
 
     /// The view behind the ghost `m`, which is `g`, at a clock time; `smooth`: between two records, too. `None` for a ghost
     /// without records.
-    pub fn view(&mut self, m: Medal, g: &Ghost, ticks: f64, smooth: bool) -> Option<View> {
+    pub fn view(&mut self, m: GhostKey, g: &Ghost, ticks: f64, smooth: bool) -> Option<View> {
         let led = self.lead_to(m, g, g.shown_record(ticks)?)?;
         self.led = Some(led);
         let a = led.here.view(&self.params);
@@ -269,13 +269,15 @@ impl Chase {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
-    use super::super::ghosts::tests::{Drive, made_up};
+    use tmds_core::ghosts::Medal;
+
     use super::*;
+    use crate::made_up::{Drive, ghost as made_up};
     use tmds_core::tracks::chase1_at_rest;
 
-    const M: Medal = Medal::Gold;
+    const M: GhostKey = GhostKey::Medal(Medal::Gold);
 
     fn near(a: V, b: V, by: f32) -> bool {
         length(sub(a, b)) < by
@@ -325,9 +327,10 @@ mod tests {
         let (gold, silver) = (made_up(Drive::Circle, 400), made_up(Drive::Straight, 400));
         let p = Chase1Params::default();
         let mut c = Chase::new(p);
-        c.view(Medal::Gold, &gold, 200.0, false);
-        let after = c.view(Medal::Silver, &silver, 200.0, false);
-        let alone = Chase::new(p).view(Medal::Silver, &silver, 200.0, false);
+        c.view(M, &gold, 200.0, false);
+        let other = GhostKey::Medal(Medal::Silver);
+        let after = c.view(other, &silver, 200.0, false);
+        let alone = Chase::new(p).view(other, &silver, 200.0, false);
         assert_eq!(after, alone);
     }
 

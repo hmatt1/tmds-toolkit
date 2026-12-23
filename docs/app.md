@@ -3,18 +3,20 @@
 The viewer, built with `eframe`/`egui` on the **wgpu** renderer. It runs as a native desktop app and in the
 browser. On the web it is **WebGPU only**: there is no WebGL2 fallback.
 
-Files are only ever read locally. The app has no game data of its own and never uploads anything.
+Files are only ever read locally. The app has no game data of its own and never uploads anything. It keeps copies of the game and
+of saves for the next visit, on this device, unless that is not wanted ([Files and the library](#files-and-the-library)).
 
 ## Run natively
 
 ```powershell
 $env:CARGO_TARGET_DIR = "target/tmds-app"      # optional, any target dir works
-cargo run -p tmds-app                            # empty window: "Open file…" or drop a file
+cargo run -p tmds-app                            # the game it has kept, or the start page
 cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy for large files)
 cargo run -p tmds-app --release -- <file> --view Tracks          # then shows a whole-ROM view by its title
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0   # ... and one of its items
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0 --ghosts gold,silver --time 12.5
-cargo run -p tmds-app --release -- <rom> <save> --view Tracks --select save/3   # a track you built, by its slot
+cargo run -p tmds-app --release -- <rom> <save> --view Tracks --select save/3   # a track you built, by its slot (s2/3: of the one with this id)
+cargo run -p tmds-app --release -- --view Blocks          # without a file: the options are for the game that is kept
 cargo run -p tmds-app --release -- <file> --view Blocks --select sta/0x07
 cargo run -p tmds-app --release -- <file> --view Cars --select desert/3
 cargo run -p tmds-app --release -- <file> --view Pictures --select "Main menu"
@@ -23,13 +25,16 @@ cargo run -p tmds-app --release -- <file> --view Texts --select "new track"
 cargo run -p tmds-app --release -- <file> --open <path> --tab 0  # or selects an entry (case-insensitive) and a tab
 ```
 
-The startup options (native only, `app::Startup`) apply once the file has loaded, and the save, if one is given beside the ROM (in
+Files on the command line are open for this run and never kept. `TMDS_LIBRARY_DIR` chooses another folder for what the app keeps (in `tmds-toolkit-library` there); set it for
+everything automatic (screenshots, timing), or that uses your own library.
+
+The startup options (native only, `app::Startup`) apply once the file has loaded, or the kept game, and the save, if one is given beside the ROM (in
 either order): `--open` selects an entry in the
 file list, `--tab N` picks the selected file's tab (0-based; the hex view comes last), and `--view` switches to a
-whole-ROM view (`Files` for the file browser). Without options the supported ROM opens on **Tracks**; `--open` and
+whole-ROM view (`Files` for the game's files). Without options the supported ROM opens on **Tracks**; `--open` and
 `--tab` without `--view` mean the file browser. `--select <name>` (with `--view`) then picks an item of that view
 (`SourceView::select`): in **Tracks** a track by its name in the game's files (`sta/easy/0`, `pla/hard/2`,
-`puz/easy/1`, `tracks/prebuild0`; a puzzle's `-Layout` shows its puzzle) or a track of the open save by its slot, 0 to 59 (`save/3`), in **Blocks** a block by environment and id
+`puz/easy/1`, `tracks/prebuild0`; a puzzle's `-Layout` shows its puzzle) or a track of an open save by its slot, 0 to 59 (`save/3`: of the save that was given, or else of the first one; `s2/3`: of the one with this id), in **Blocks** a block by environment and id
 (`sta/0x07`, `rally/45`), listed in its editor folder, in **Cars** a car and its skin as the view numbers it, from 1 to 16
 (`desert/3`; its folder in the files is 2), and if wanted how it is shown: `desert/3/race` (the default), `/others`, `/shop` or
 `/choose`, in **Pictures** a title (`Main menu`) or the game's name of a picture (`HUD/Cell/HUD_Small`; with `#3` one picture of a
@@ -85,11 +90,13 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 
 ## Layout
 
-- **Top bar:** "Open file…" (native file dialog / the browser's file picker via `rfd`). Files can also be
-  dropped anywhere on the window, a ROM and a save together (at most 4 at a time; more are counted, not read). Why a
-  file was not opened is said below this bar until it is dismissed. With the supported ROM loaded: **Files** and the whole-ROM views (**Tracks**, which it
-  opens on, **Blocks**, **Cars**, **Pictures**, **Sounds** and **Texts**).
-- **Left:** the entries of the current `DataSource`, as a directory tree. Typing in the filter box switches to
+- **Top bar:** **Library**, **+ Add file** (only `+` on a phone; the native file dialog / the browser's file picker via `rfd`), and with
+  the game **Game files** and the whole-ROM views (**Tracks**, which it opens on, **Blocks**, **Cars**, **Pictures**, **Sounds** and **Texts**). Files can
+  also be dropped anywhere on the window, a ROM and a save together (at most 4 at a time; more are counted, not read). A new visitor sees no bar
+  yet, only the start page.
+- **Below it:** for a single file a line with the way back, and messages, each until it is dismissed: what was done with a file, or why it was not
+  opened, with a button for what can be done about it.
+- **Left** (in Game files, and for a single file): the entries of the current `DataSource`, as a directory tree. Typing in the filter box switches to
   a flat, virtualized list of matching paths. On a phone (a window under 560 points) the file has the width to itself, and **List**
   above it opens the list in its place; a tap on a file, also on the open one, shows it.
 - **Centre:** information about the selected entry (key/value lines from the source), then tabs: the
@@ -105,17 +112,28 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | File             | What                                                                                     |
 |------------------|------------------------------------------------------------------------------------------|
 | `main.rs`        | Native `main`, and the wasm `start_app` export with its panic hook.                      |
-| `app.rs`         | `TmdsApp` (panels, tree, selection) and the wgpu setup (`wgpu_options`).                 |
+| `app.rs`         | `TmdsApp` (the window, startup options, status bar) and the wgpu setup (`wgpu_options`). |
+| `files.rs`       | The file browser: tree, filter, information, tabs. One for the game, one for a single file. |
+| `library/flow.rs` | A part of `app.rs`: what happens with files that come in, the bars, pages and messages.  |
+| `library/pages.rs` | The start page and the Library page. They draw, and say what was clicked.               |
+| `library/mod.rs` | `Library`: gives jobs to the store, away from the UI, and has the last known list.        |
+| `library/index.rs`, `rules.rs` | The list of what is kept, as JSON; names, sizes, and whether a save is a newer version. Pure. |
+| `library/store.rs`, `folder.rs`, `web.rs` | What a store does; the desktop's folder; the browser's IndexedDB. |
+| `library/{folder,pages,flow}_tests.rs` | Interrupted writes, several windows, files of others; the pages at three widths; the whole app. |
+| `library/browser_tests.rs`, `../tests/browser/` | The browser's store in real browsers ([below](#the-library-in-real-browsers)). |
 | `intake.rs`      | What an opened file is: the ROM, a save, a single file of the game, or something we don't open, and why. |
-| `app_save_tests.rs` | The whole app with made-up saves: any order, wrong files, a phone's width, the marker test. |
+| `app_save_tests.rs` | The whole app with made-up saves: any order, wrong files, a phone's width, the marker tests. |
 | `data_source.rs` | The `DataSource` seam, and `LoadedFile` (a single file of the game, shown as one entry).    |
 | `rom_source.rs`  | `RomSource`: the supported ROM through tmds-core (NitroFS files and the game's VFS files). |
 | `loader.rs`      | Reading picked or dropped files off the UI thread, one at a time, and the SHA-1 computed in time slices. |
+| `host.rs`        | The session's link to the world: real time, a thread for its jobs, calls from other threads.   |
+| `widgets.rs`, `keys.rs` | The widgets and keys of views that have moved to the session: each sends a command.     |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
 | `viewers/mod.rs` | The viewer registries: per file (`Viewer`, `REGISTRY`, `viewers_for`) and whole-ROM (`SourceView`, `SOURCE_VIEWS`). |
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
 | `model_view/mod.rs` | The model viewer (`.nsbmd`): load context, presets, orbit view, side panel, gallery.   |
 | `model_view/adapter.rs` | tmds-core `nsbmd` → tmds-render input (draw list, materials, textures, game edits). |
+| `model_view/library.rs` | The game's files by their names, and a model with the files it is loaded with. No egui. |
 | `model_view/camera.rs` | The orbit camera, and the mouse and touch input over a 3D view.                      |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |
 | `../../tmds-render/tests/common/mod.rs` | Tests only (`test_gpu`): the one GPU device the GPU tests share.   |
@@ -124,18 +142,29 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `blocks/scene.rs` | Its view model without a GPU: names, placement transform, footprint/collision/trigger overlays. |
 | `blocks/icons.rs` | The editor's small pictures for the list: one texture per environment.                     |
 | `blocks/rom_tests.rs` | ROM tests: every piece view built and validated, headless renders, review PNGs.      |
-| `tracks/mod.rs`  | The Tracks view (whole-ROM): list, cameras, loading, info panel.                           |
+| `tracks/mod.rs`  | The Tracks view (whole-ROM): list, options, cameras and their input, info panel.           |
+| `tracks/picture.rs` | Draws a track from a description (cars, lines, overlays, camera) into any target. No egui, no ghosts, no clock, nor in any file it needs. |
+| `tracks/held_lines.rs` | The lines a picture holds on the GPU, by their names.                                 |
+| `tracks/fit.rs`  | Sky and clip planes for a free camera, which sees farther than the game's.                 |
+| `tracks/stage.rs` | A track's models at one time of day: loading, sharing and their places.                    |
+| `tracks/screen.rs` | The picture's place in the window: a target of its size, drawn again only when something changed; how far the clouds have moved. |
 | `tracks/scene.rs` | Its view model without a GPU: models and draws, overlays, labels, texts, puzzle stock.     |
 | `tracks/order.rs` | The order the pieces are drawn in, which shows where see-through surfaces overlap.          |
-| `tracks/camera.rs` | Overview framing, free flight, the start camera, and fitting the sky to a free camera.    |
-| `tracks/ghosts.rs` | The medal ghosts' playback, without a GPU or UI: clock, poses, overlapping cars, live values, notes. |
-| `tracks/chase.rs` | The game's race camera behind a ghost.                                                       |
-| `tracks/garage.rs` | The ghosts' car models and paints on the GPU, shared and bounded.                          |
-| `tracks/ghost_ui.rs` | Loading the ghosts, the bar with the timeline, their details, keys, `--ghosts`.           |
+| `tracks/camera.rs` | Overview framing, free flight and the start camera.                                       |
+| `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
+| `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
+| `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
+| `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details, `--ghosts`.   |
+| `tracks/ghost_lines.rs` | The driven lines: whether they are shown, their colours, which ones the picture holds. |
+| `tracks/over.rs` | What is written over the picture: the track's labels and the ghosts' names.                |
 | `tracks/ghost_tests.rs` | Ghosts with made-up files without a ROM; all 270 and the whole UI on the GPU with one; PNGs. |
+| `tracks/walk_tests/` | Recorded walks through the ghosts' UI, one file and one text for each area (playback, ghosts, lines, cameras); with a ROM through the whole view, area by area; frame times. |
+| `tracks/draw_log.rs` | Tests: every frame that is handed to the renderer, as text.                            |
+| `tracks/picture_tests.rs` | The picture without a view or a window: any size, a hundred cars, and what it must not know. |
+| `tracks/trial_tests.rs` | What the session's trial had to show: the same frame, hidden windows, two callers, no widget without a command. |
 | `tracks/rom_tests.rs` | ROM tests: every track built and validated, the UI in two languages and on the GPU, renders, PNGs. |
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
-| `tracks/own.rs`  | "Your tracks": the list of a save, what is said about one of its tracks, damage in plain words. |
+| `tracks/own.rs`  | "Your tracks": the lists of the open saves, what is said about one of its tracks, damage in plain words. |
 | `tracks/own_tests.rs` | Made-up saves in the list; with a ROM its 123 tables as custom tracks, and their pictures. |
 | `cars/mod.rs`    | The Cars view (whole-ROM): list with small pictures, looks, turntable, info panel.          |
 | `cars/draw.rs`   | Drawing cars, without the view: a look's models, a skin's paint, draws for any number of cars. |
@@ -152,6 +181,38 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `texts/mod.rs`   | The Texts view (whole-ROM): the table of all languages, search, copying.                   |
 | `{pictures,sounds,texts}/{rom,view}_tests.rs` | Their UI over everything in the ROM, and on made-up files.       |
 | `save.rs`        | Saving a file: a dialog on the desktop, a download in the browser.                          |
+
+## The session
+
+The playback of the ghosts, whom to follow, the camera behind the car and undo are in `crates/tmds-session`, which knows no UI, GPU or files
+([studio/session.md](studio/session.md)). `TmdsApp` owns a `Host`. It runs in `App::logic`, before every pass of the UI and, in a hidden or minimised
+window, without one: there it moves the clock by real time (egui's stands still), answers calls from other threads and runs the jobs that read
+ghosts. A view has a `Studio`: `read()` gives the state, `send(command)` queues a command. The Tracks view's picture applies them just before it
+draws, everything else happens at the end of the pass.
+
+Views that have moved use only `widgets.rs` and `keys.rs`. `clippy.toml` forbids egui's own widgets and input there; the views that have not moved
+yet are listed in `main.rs`. A new file that uses the session says `#![forbid(clippy::disallowed_methods)]` and is added to the list in `tracks/trial_tests.rs`. After an
+update of egui, Clippy may warn that something "does not refer to a reachable function": that part of the fence is gone then, and CI fails.
+
+**Whoever drops the views of a game calls `Host::close_game`**, also when the same file is opened again. Else the old game stays in memory, and the next one starts with
+the settings of the last. The jobs run on one thread (on the web between frames). A panic there ends its job, not the app.
+
+**The project's own ghosts** (`ghosts.import`) appear in the bar, the details and the picture like the medals. Only a program could bring one in so far, and there is
+no way in for programs yet, so nobody sees any.
+
+### Checking what is drawn without a graphics card
+
+wgpu has a backend that accepts everything and draws nothing. With it the views load, upload and draw as always, and `tracks/draw_log.rs` writes down each frame:
+the target's size, camera and light, every model with its place, every line. So a change of the code that should not change the picture can be checked on any computer:
+
+```text
+WGPU_BACKEND=noop WGPU_NOOP_BACKEND=1 TMDS_WALK_DIR=<folder outside the repository> TMDS_ROM=<rom> \
+  cargo test -p tmds-app --features wgpu/noop -- --include-ignored _walk_shows_the_same whole_view_with
+```
+
+Run it before and after, and compare all files it has written. They hold texts of the game, so they stay out of the repository. The picture on a car is not in them (only the
+graphics card has it), nor is what the shaders make of it all. Tests that look at pixels fail there: 22 of them, before and after. The log is off unless a
+test calls `draw_log::start`, since writing it takes longer than the frame.
 
 ## The `DataSource` seam
 
@@ -171,7 +232,7 @@ pub trait DataSource {
   per selection and keeps the bytes.
 - Errors come back as `DataSourceError::{NotFound, Read}`. No panics.
 
-Two sources exist. When a load finishes, `TmdsApp::open_file` gets a `LoadedFile` (name, size, SHA-1, bytes), and
+Two sources exist, and both can be open at once. When a load finishes, `TmdsApp::open_file` (`library/flow.rs`) gets a `LoadedFile` (name, size, SHA-1, bytes), and
 `intake::sort` tells what it is, by its contents:
 
 - **The supported ROM** becomes a `RomSource` (tmds-core): `rom/arm9.bin`, `rom/arm7.bin` and the NitroFS files
@@ -180,24 +241,78 @@ Two sources exist. When a load finishes, `TmdsApp::open_file` gets a `LoadedFile
   computed over the same bytes, so the 32 MiB are hashed once. The ROM and VFS tables are parsed once, when the
   source is built, and kept without lifetimes (`RomLayout`, `VfsIndex`, the zip's EOCD); each `read`/`info`
   re-attaches them to the owned bytes as borrowed views, which parses nothing.
-- **A save** of the game (`tmds_core::save`) is no `DataSource`: its bytes are dropped at once, and only the decoded tracks are kept
-  ([Your tracks](#your-tracks-a-save)).
+- **A save** of the game (`tmds_core::save`) is no `DataSource`: the views get only the decoded tracks. Its bytes stay in memory while it is
+  open, for the library and for **Undo** ([Your tracks](#your-tracks-a-save)).
 - **A single file of the game** (a model, a script) that tmds-core parses to the end stays a `LoadedFile`, shown as one entry with
   its hex view. Its ending does not count, nor do its first four bytes alone: other programs' Lua scripts begin like the game's and
-  hold the path of their source. They have another header (the game's numbers are 4-byte integers). It takes the place of an open
-  ROM; with a save that waits for the ROM, **Back to your save** in the top bar leads back to its page.
+  hold the path of their source. They have another header (the game's numbers are 4-byte integers). It opens on top of the game with a
+  file browser of its own, closes nothing, and **Back to …** leads to where the visitor was. Another one takes its place.
 - **Everything else is refused**, whatever is open, and nothing of it is shown: it can be a save in a wrapping that nobody expects, or a
-  private file that was dropped by mistake. A line above the views says what the app opens, or, if that can be told, what is wrong: a
+  private file that was dropped by mistake. A message says what the app opens, or, if that can be told, what is wrong: a
   packed file has to be unpacked first, other versions of the ROM and trimmed or changed copies cannot be opened, a save is damaged or
   empty. tmds-core's own text about an unsupported ROM is not repeated, since it has the header's title and the hash in it.
 
 The loader (`loader.rs`) reads one file at a time, in the order of asking, and refuses files over 64 MiB unread: by their metadata,
 in a browser by `File.size`. In a browser it reads the `File` itself, because rfd's reading never returns when the browser fails.
 No file's name is in its messages ("Reading the file…", "The file cannot be read"). Requests are numbered: a save that was asked for
-before the open one, or before a save was closed, is left out. A read that never ends (a network drive, a file that is still in the
+before the same one was closed is left out, and so is every file asked for before **Forget everything**. A read that never ends (a network drive, a file that is still in the
 cloud) is given up with **Cancel** beside "Reading the file…": the next file is read, and what still comes of the old one is dropped.
 
-Either source is passed to `TmdsApp::set_source`.
+The ROM goes to `TmdsApp::show_game`, a single file to `show_single`.
+
+## Files and the library
+
+The design, with its reasons, is in [studio/library.md](studio/library.md); this is what is there today. The game, up to 20 saves and one single
+file are open side by side. **The game and saves are kept, a single file only with Keep it.**
+
+- **First visit.** The start page has one button, **Add your game…**, and a ticked box, **Keep my game and saves for next time**. It takes any
+  file: a save waits there for the game.
+- **Next visit.** The list and the game are read while the window is made, and Tracks opens; the saves follow. Until then the window is empty
+  rather than showing the start page for a moment. After 0.7 s it says so, and after 4 s, counted from the first painted frame, the start page is
+  shown all the same.
+- **A save** is kept at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
+  unchanged tracks as different and missing ones, is a newer version and takes its place, with **Undo**; where only something points to that, the app asks, with
+  the numbers (`rules::verdict`).
+- **Library** lists what is open and what is kept. **Forget** is for what is kept (with **Undo**, out of memory), **Close** and **Keep it** for what is only
+  open now, **Rename** for saves and kept files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
+  for how long. In a browser it can also ask for lasting storage, which is never done without that click.
+- **When nothing can be kept** (refused, a folder that cannot be written to, a newer version's library, storage that does not answer for 10 s)
+  everything else works. The start page and Library say why. A full disk or quota is said when it happens.
+- **The box** is on the Library page, too, and is remembered in a record of its own, which also outlives **Forget everything**. Until it is known, nothing is
+  kept without a click.
+- **Checks.** Length and SHA-1 every time something comes out of the store, then the same recognition as for an added file. Only what was read whole
+  and is not what it was is called damaged; for the rest there is **Try again**. A damaged thing is repaired by adding it again.
+- **One change after the other.** `Library` hands jobs to the store in order; buttons that change something are grey until the last one is done.
+
+| | Desktop | Web |
+|---|---|---|
+| Where | `%LOCALAPPDATA%\tmds-toolkit\library`, `~/Library/Application Support/tmds-toolkit/library`, `~/.local/share/tmds-toolkit/library` | IndexedDB, database `tmds-toolkit.library` |
+| What | `tmds-toolkit.txt` (whose folder it is), `library.json`, `settings.json`, `library.lock`, `files/<sha1>` | stores `lists` (the list, the settings) and `files` |
+| All or nothing | written under another name, flushed, renamed; the list last | list and bytes in one transaction |
+| Several windows | a lock on `library.lock` for each change | transactions wait for each other |
+| Who works | a thread; closing the window waits up to 5 s for a file that is being written | futures on the page's own thread |
+
+Windows notice each other's changes when they get the focus: a save that was updated there is updated here, one that was forgotten there is only open
+now here. A window only ever changes a thing by its id *and* its hash; if that no longer fits, nothing happens and the window says so.
+
+**Never delete what is not ours.** The site shares its address, and so its storage, with the owner's other pages, and somebody may choose a folder
+that has other files in it. So nothing is listed, opened or removed but by our own exact names; see the head of `folder.rs` and `web.rs`.
+
+**Privacy.** The list holds a name for each thing (for the game always "TrackMania DS (USA)", never that of its file), size, hash and dates; for a
+save also the first 16 digits of a hash of its file's name, by which a newer version is known. No path, and no names out of saves; but a save's own
+bytes hold those, and the app says so. Names of saves and single files are shown on the Library page, beside a save's tracks, over the single file,
+and on the button of the question about a newer version. They are never logged, nor in a message.
+
+**Tests.** They use folders of their own. `Folder::new` panics in a test that would use the real one, and a test makes sure that it does.
+
+### The library in real browsers
+
+`crates/tmds-app/tests/browser/run.py` tries the store in Chrome, Edge and Firefox, as far as they are installed: without windows, muted, with
+throwaway profiles and made-up data, from 127.0.0.1. Its head says how to run it. Run it before a release that changes `library/web.rs`. It checks
+keeping, reading after a restart, forgetting, damaged bytes, writing that is interrupted, two tabs, a newer version, refused and full storage, a private
+window, and that other databases at the same address survive **Forget everything**. With `--app` and a ROM (and `--save` with a made-up save), it also adds them to
+the real app, starts the browser again and measures; it fails if they do not come back. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
+store is tried.
 
 ## Viewers
 
@@ -299,9 +414,9 @@ One **Model** tab (spec `docs/formats/nsbmd.md`, `docs/formats/nds-3d.md`; rende
 
 Some views are about the ROM as a whole rather than one file. `viewers::SOURCE_VIEWS` lists them
 (`SourceRegistration { name, open }`, `SourceView { title, select, hide, ui }`, `SourceContext { rom, source, render_state }`).
-When the supported ROM loads, `TmdsApp::set_rom` builds each one (cheaply: heavy work waits until the view is first
-shown); the top bar then has **Files** (the file browser) and one button per view, which takes the whole window
-below the top bar. Loading another file drops them (and their GPU resources). `RomSource::with_views` gives a view
+When the supported ROM loads, `TmdsApp::show_game` builds each one (cheaply: heavy work waits until the view is first
+shown); the top bar then has **Game files** (the file browser) and one button per view, which takes the whole window
+below the top bar. Closing or forgetting the game drops them (and their GPU resources); a single file or the Library page only hides them. `RomSource::with_views` gives a view
 the ROM and VFS (no parsing). To add one: a module with an `open(&SourceContext) -> Box<dyn SourceView>` and a line
 in `SOURCE_VIEWS`.
 
@@ -342,7 +457,7 @@ trigger positions are in a collapsed **Technical details** section.
 - **Differences from the game for the free cameras** (the start camera has none of them). The game's sky is an
   ordinary model about 1150 units around the camera, which would hide the far side of the scenery from a camera
   outside the track. So the sky is scaled up about the point under the camera until the whole scene is inside it, and
-  the clip planes follow (`camera::fit`). The clear colour is the haze colour (the start camera keeps the game's
+  the clip planes follow (`tracks/fit.rs`). The clear colour is the haze colour (the start camera keeps the game's
   transparent black, which never showed there on the six tracks the ROM tests render), since from high up a sliver
   between the ground's edge and the sky's lower rim can be uncovered.
 - **Draw order.** Of two overlapping see-through pixels the first one drawn stays ([render.md](render.md), deviation 21).
@@ -367,8 +482,8 @@ trigger positions are in a collapsed **Technical details** section.
   size or the loaded models changed (while flying or with moving clouds: every frame).
 - **Not shown.** The low-detail models and the pieces' editor arrows.
 
-**Ghosts** (the 90 races; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tracks/ghosts.rs`, `chase.rs`,
-`garage.rs`, `ghost_ui.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
+**Ghosts** (the 90 races; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
+`tracks/ghost_bar.rs`, `ghost_ui.rs`, `garage.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
 
 - **Clock.** One clock in ticks for all ghosts, 59.83 per second at 1x (1/4x to 4x). Each car stands exactly where its record
   says, as in the game; only in slow motion does it glide between records, which the speed buttons say is an addition. The race
@@ -381,7 +496,7 @@ trigger positions are in a collapsed **Technical details** section.
   another medal, written and coloured as the HUD does (− and cyan ahead, + and red behind). Play goes behind the car from the
   overview a track opens in, unless a camera was picked or the picture was turned or reset. Two recordings stop up to 16 records
   before their own time with the car across the line: they count as finished, in the official time.
-- **Keys.** Space plays and pauses (once, however long it is held), comma and full stop step one record, everywhere in the view. The arrow keys step too (with
+- **Keys.** Ctrl+Z brings back a ghost that was hidden or shown by mistake; what `--ghosts` has set at the start stays. Space plays and pauses (once, however long it is held), comma and full stop step one record, everywhere in the view. The arrow keys step too (with
   Shift by a second) while nothing or the timeline has the keyboard; once the picture has been clicked they move the camera.
 - **Behind the car** is the camera of the game's replay of your last race: its default camera (`Chase1Camera`) with the
   parameters of `config/cameras`, led along the recording; after a jump on the timeline it is led anew from 300 records earlier,
@@ -403,19 +518,22 @@ trigger positions are in a collapsed **Technical details** section.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
   included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that no recording holds
   the buttons.
-- **Loading.** Opening a track reads no ghost. When its models are complete, one thing per frame follows: the shown ghosts, the car's
-  model, the paints, then the other ghosts for their times, and the lines. At most two looks of one environment's car in one light and
+- **Loading.** Opening a track reads no ghost. When its models are complete, or nobody looks, the session reads them, the shown ones first: a job
+  each, on a thread or, on the web, between frames. Once the shown ones are there, one thing per frame follows: the car's model, the paints, and
+  the lines. At most two looks of one environment's car in one light and
   its 13 paints are kept, across tracks; another environment frees them.
 
 #### Your tracks (a save)
 
-The tracks a visitor built in the game, out of its save file (specs `docs/formats/save.md` and `custom-tracks.md`, from
+The tracks a visitor built in the game, out of their save files (specs `docs/formats/save.md` and `custom-tracks.md`, from
 `tmds_core::save` and `custom`; code `tracks/own.rs`). The file is only read.
 
-- **Getting there.** A save can be opened, dropped or given on the command line, before or after the ROM. With the ROM open, the
+- **Getting there.** A save can be added, dropped or given on the command line, before or after the ROM. With the ROM open, the
   view goes to **Your tracks** and shows the first track that can be drawn (on a phone the list comes first). Without it, a page
-  asks for the ROM, and the save waits. Without a save, the place says in plain words what to open and where emulators keep it. Another
-  save replaces the open one, another ROM keeps it, and **Close it** forgets it.
+  asks for the ROM, and the save waits. Without a save, the place says in plain words what to add and where emulators keep it.
+- **Several saves** are listed together, each under its name, which opens and closes its list; with one save there is no heading. The name is that of
+  the file without its ending, or **My save** where that says nothing (emulators name a save after the game). The same file is not opened twice.
+  A newer version of an open save changes the open track with it, if that one is different now.
 - **List.** Every used slot: name, environment, blocks, and a mark on tracks that are *not finished yet*, *damaged* (the game would drop
   them) or that *can't be shown* for another reason: the file is cut off, or a value or block is none of the game's. A block over the
   edge of the grid shows only when the track is placed; the mark follows then, and a save that has just been opened goes on to its
@@ -429,11 +547,13 @@ The tracks a visitor built in the game, out of its save file (specs `docs/format
   and tracks with values that cannot be drawn.
 - **Privacy.** Only the track's and author's names of used slots are shown, only here. Names behind a name's end, deleted tracks, the
   other copy, profiles and the file's folder are neither shown nor logged, and no name is logged at all; the log says only that a
-  save was opened. Nothing is stored between visits: eframe's `persistence` feature is off, and there is no list of recent files.
+  save was opened. Whether it is kept, and how to be rid of it, is in [Files and the library](#files-and-the-library). eframe's `persistence` feature is off, and there is no list of recent files.
+  The save's own name (that of its file) is shown over its list, in the details of its tracks when several saves are open, and on the
+  Library page, and nowhere else.
   `app_save_tests.rs` looks for pieces of a different word in every place of a save (as tmds-core's own marker test does: letters,
   numbers, hex, any bit shift), in all painted text (hover
   texts too), in the log, in what screen readers are told and in what can be copied, for good, damaged, cut, renamed, shifted and zipped saves, pieces of one and private files, opened in every way, with and
-  without a ROM.
+  without a ROM. What the library stores is compared byte for byte with what it should be.
 
 The difficulties and times of day are the game's own words in the chosen language (`difficulty...button`,
 `daytime...button`; its key for the bonus tracks says "insane"), in English where a text is missing.
@@ -643,6 +763,19 @@ closed when the view is left; a PNG and a WAV downloaded; the page requested not
 
 M8 (your tracks), with M7's views and Files on a phone: wasm 6,175,524 B raw, 2,542,074 B gzip.
 
+M11, trial of the session: wasm 6,275,302 B raw, 2,580,846 B gzip.
+
+M11, the trial put right after its reviews: wasm 6,302,024 B raw, 2,592,676 B gzip.
+
+M12 (library): wasm 6,639,615 B raw, 2,726,707 B gzip. With the game kept, Chrome and Edge (headless, WebGPU, page from this computer) had it
+open 375 to 397 ms after the page began to load; reading, checking and opening it was 32 to 34 ms of that. On the desktop (release, Vulkan, six
+starts) wgpu was ready after 540 to 660 ms and the kept game open 40 to 65 ms later. A save followed 8 to 22 ms after it there, and about 110 ms
+after it in the browsers.
+
+Session and library together: wasm 6,537,475 B raw, 2,689,847 B gzip. After `TrackPicture` and the ghosts as a list: 6,558,424 B raw, 2,699,642 B gzip. With
+the project's own ghosts: 6,633,212 B raw, 2,728,432 B gzip. After what their review
+asked for: 6,675,316 B raw, 2,748,957 B gzip.
+
 ## Known limits
 
 - **Web needs WebGPU.** Older browsers, and browsers with WebGPU turned off, get the HTML notice. That is
@@ -655,7 +788,7 @@ M8 (your tracks), with M7's views and Files on a phone: wasm 6,175,524 B raw, 2,
   hands out large owned buffers.
 - **3D views** render into their own offscreen target with depth (tmds-render), shown as an egui image; the M0
   cube spike (a paint callback inside egui's pass) is gone.
-- **One file at a time.** Dropping several files opens the first.
+- **One single file at a time.** Several can be dropped; the last model or script is the one that stays open.
 - **Native file dialog** runs on a worker thread. That is fine on Windows and Linux (xdg-portal). On macOS,
   `rfd` wants the main thread; that is untested.
 - The web adapter name is empty: browsers don't expose it.

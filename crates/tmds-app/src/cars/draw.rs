@@ -18,7 +18,7 @@ use tmds_render::presets::{Lamps, apply_lamps};
 use tmds_render::{self as tr, DrawInstance, GpuImage, Preset, formula};
 
 use crate::model_view::adapter::{self, AdaptCache, LampRule};
-use crate::model_view::load_set;
+use crate::model_view::library::load_set;
 use crate::tracks::scene::{Bounds, extend_box, transform};
 
 /// Reads a game file by game path.

@@ -156,13 +156,17 @@ impl Loader {
         self.picking = true;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
 
-        #[cfg(not(target_arch = "wasm32"))]
+        // A test must not open a window of the system: it goes on with [`Loader::picked`].
+        #[cfg(test)]
+        drop((tx, ctx));
+
+        #[cfg(all(not(test), not(target_arch = "wasm32")))]
         std::thread::spawn(move || {
             send(&tx, &ctx, Msg::Picked(rfd::FileDialog::new().pick_file()));
         });
 
         // Not rfd's own reading: it waits for ever when the browser cannot read the file.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(not(test), target_arch = "wasm32"))]
         wasm_bindgen_futures::spawn_local(async move {
             let file = rfd::AsyncFileDialog::new().pick_file().await;
             send(&tx, &ctx, Msg::Picked(file.map(|f| f.inner().clone())));

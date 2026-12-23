@@ -1,0 +1,644 @@
+//! The start page and the Library page by themselves, in both places and at every width: what is said, what is offered, and that every
+//! button is within reach.
+
+use super::super::rules::GAME_NAME;
+use super::*;
+use crate::test_ui::Window;
+
+const SIZES: [[u32; 2]; 3] = [[1280, 800], [390, 700], [320, 568]];
+const PLACES: [Place; 2] = [Place::Browser, Place::Computer];
+const GAME_LEN: u64 = 32 << 20;
+
+struct Case {
+    place: Place,
+    game: Option<State>,
+    /// How each save is.
+    saves: Vec<State>,
+    single: Option<State>,
+    others: usize,
+    /// The list has been read.
+    known: bool,
+    left: bool,
+    trouble: Option<Trouble>,
+    changing: bool,
+    promise: Option<Promise>,
+    confirm: bool,
+    keep: bool,
+    renaming: Option<(Thing, String)>,
+}
+
+fn full(place: Place) -> Case {
+    Case {
+        place,
+        game: Some(State::Kept),
+        saves: vec![State::Kept, State::Open],
+        single: Some(State::Open),
+        others: 0,
+        known: true,
+        left: false,
+        trouble: None,
+        changing: false,
+        promise: None,
+        confirm: false,
+        keep: true,
+        renaming: None,
+    }
+}
+
+const NAMES: [&str; 3] = [
+    "Summer",
+    "My save",
+    "A name as long as names may be, forty letters",
+];
+
+fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
+    move |ui: &mut egui::Ui| {
+        let saves = c.saves.iter().enumerate().map(|(i, state)| Row {
+            thing: Thing::Save(i as u32 + 1),
+            name: NAMES[i % 3],
+            what: count(i, "track", "tracks"),
+            state: *state,
+            can_show: c.game.is_some_and(|g| g != State::Damaged),
+            can_rename: true,
+        });
+        let mut shown = Shown {
+            place: c.place,
+            game: c.game.map(|state| Row {
+                thing: Thing::Game,
+                name: GAME_NAME,
+                what: size(GAME_LEN),
+                state,
+                can_show: true,
+                can_rename: false,
+            }),
+            saves: saves.collect(),
+            singles: c
+                .single
+                .map(|state| Row {
+                    thing: Thing::Single,
+                    name: "car.nsbmd",
+                    what: "Model · 38 KB".into(),
+                    state,
+                    can_show: true,
+                    can_rename: state == State::Kept,
+                })
+                .into_iter()
+                .collect(),
+            kept: c.known.then_some(GAME_LEN),
+            left: c.left,
+            others: c.others,
+            trouble: c.trouble,
+            busy: false,
+            changing: c.changing,
+            loading: false,
+            promise: c.promise,
+            confirm: &mut c.confirm,
+            keep: &mut c.keep,
+            renaming: &mut c.renaming,
+        };
+        if let Some(act) = library(ui, &mut shown) {
+            *clicked = Some(act);
+        }
+    }
+}
+
+fn frame(w: &mut Window, c: &mut Case, events: Vec<egui::Event>) -> Option<Act> {
+    let mut clicked = None;
+    w.frame(events, draw(c, &mut clicked));
+    clicked
+}
+
+fn frames(w: &mut Window, c: &mut Case) {
+    for _ in 0..3 {
+        frame(w, c, Vec::new());
+    }
+}
+
+fn click(w: &mut Window, c: &mut Case, text: &str) -> Option<Act> {
+    let mut clicked = None;
+    let mut ui = draw(c, &mut clicked);
+    // The button, not a sentence with the word in it.
+    match w.middle_of(text) {
+        Some(at) => w.click_at(at, &mut ui),
+        None => w.click(text, &mut ui),
+    }
+    drop(ui);
+    clicked
+}
+
+fn how_many(w: &Window, text: &str) -> usize {
+    w.places.iter().filter(|(t, _)| t == text).count()
+}
+
+/// Every button of the page, in reading order.
+fn buttons(w: &Window) -> Vec<&str> {
+    let all = [
+        "Show tracks",
+        "Open",
+        "Rename",
+        "Keep it",
+        "Forget",
+        "Close",
+        "Try again",
+    ];
+    let mut found: Vec<_> = w
+        .places
+        .iter()
+        .filter(|(t, _)| all.contains(&t.as_str()))
+        .collect();
+    found.sort_by(|(_, a), (_, b)| {
+        (a.top(), a.left())
+            .partial_cmp(&(b.top(), b.left()))
+            .expect("numbers")
+    });
+    found.iter().map(|(t, _)| t.as_str()).collect()
+}
+
+/// What is kept can be forgotten; what is only open can be kept, or closed.
+#[test]
+fn each_thing_offers_what_can_be_done_with_it() {
+    for place in PLACES {
+        let mut w = Window::new(None, [1280, 1000]);
+        let mut c = full(place);
+        frames(&mut w, &mut c);
+        assert_eq!(
+            buttons(&w),
+            [
+                ["Show tracks", "Forget"].as_slice(),
+                &["Show tracks", "Rename", "Forget"],
+                &["Show tracks", "Rename", "Keep it", "Close"],
+                &["Open", "Keep it", "Close"],
+            ]
+            .concat()
+        );
+        for said in [
+            "32 MB · kept",
+            "0 tracks · kept",
+            "1 track · only open now",
+            "Model · 38 KB · only open now",
+        ] {
+            assert!(w.find(said).is_some(), "{said}\n{}", w.text);
+        }
+        for (button, act) in [
+            ("Forget", Act::Forget(Thing::Game)),
+            ("Show tracks", Act::Show(Thing::Game)),
+            ("Open", Act::Show(Thing::Single)),
+            ("Keep it", Act::Keep(Thing::Save(2))),
+            ("Close", Act::Close(Thing::Save(2))),
+            ("Add a file…", Act::Add),
+        ] {
+            assert_eq!(click(&mut w, &mut c, button), Some(act));
+        }
+
+        // What cannot be shown says why, and offers what helps.
+        c.game = Some(State::Damaged);
+        c.saves = vec![State::Damaged, State::Unread];
+        c.single = None;
+        frames(&mut w, &mut c);
+        assert_eq!(w.text.matches("damaged while it was kept").count(), 2);
+        assert!(w.find("It couldn't be opened just now.").is_some());
+        assert_eq!(buttons(&w), ["Forget", "Forget", "Try again", "Forget"]);
+        assert_eq!(click(&mut w, &mut c, "Try again"), Some(Act::TryAgain));
+
+        c.game = None;
+        c.saves = vec![State::Kept, State::Open];
+        frames(&mut w, &mut c);
+        assert!(w.find("Not here yet.").is_some());
+        assert_eq!(
+            buttons(&w),
+            ["Rename", "Forget", "Rename", "Keep it", "Close"]
+        );
+    }
+}
+
+/// One after the other: while something is being changed, nothing else is. Looking around goes on.
+#[test]
+fn while_the_library_changes_nothing_else_does() {
+    let mut w = Window::new(None, [1280, 1000]);
+    let mut c = Case {
+        changing: true,
+        ..full(Place::Computer)
+    };
+    frames(&mut w, &mut c);
+    for button in [
+        "Forget",
+        "Rename",
+        "Keep it",
+        "Close",
+        "Forget everything…",
+        KEEP,
+    ] {
+        assert_eq!(click(&mut w, &mut c, button), None, "{button}");
+    }
+    assert!(c.renaming.is_none() && !c.confirm && c.keep);
+    assert_eq!(
+        click(&mut w, &mut c, "Open"),
+        Some(Act::Show(Thing::Single))
+    );
+    c.changing = false;
+    frames(&mut w, &mut c);
+    click(&mut w, &mut c, KEEP);
+    assert!(!c.keep, "the box is here, too");
+    assert_eq!(
+        click(&mut w, &mut c, "Forget"),
+        Some(Act::Forget(Thing::Game))
+    );
+}
+
+#[test]
+fn a_new_name_is_typed_in_place() {
+    for size in SIZES {
+        let mut w = Window::new(None, [size[0], 1200]);
+        let mut c = full(Place::Computer);
+        frames(&mut w, &mut c);
+        assert_eq!(click(&mut w, &mut c, "Rename"), None, "not yet");
+        assert_eq!(c.renaming, Some((Thing::Save(1), "Summer".into())));
+        frames(&mut w, &mut c);
+        assert_eq!([how_many(&w, "Save name"), how_many(&w, "Cancel")], [1, 1]);
+        // It has the keyboard at once.
+        frame(&mut w, &mut c, vec![egui::Event::Text(" 2010".into())]);
+        let typed = c.renaming.as_ref().map(|r| r.1.clone());
+        assert!(typed.is_some_and(|t| t.contains("Summer") && t.contains(" 2010")));
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let rename = Some(Act::Rename(Thing::Save(1)));
+        assert_eq!(frame(&mut w, &mut c, vec![key(egui::Key::Enter)]), rename);
+        assert_eq!(click(&mut w, &mut c, "Save name"), rename);
+        // Never longer than a name may be.
+        frames(&mut w, &mut c);
+        let long = egui::Event::Text("x".repeat(100));
+        frame(&mut w, &mut c, vec![long]);
+        let typed = c.renaming.as_ref().map_or(0, |r| r.1.chars().count());
+        assert!(typed <= super::super::rules::MAX_NAME, "{typed}");
+        assert_eq!(click(&mut w, &mut c, "Cancel"), None);
+        assert!(c.renaming.is_none());
+        frames(&mut w, &mut c);
+        assert_eq!(how_many(&w, "Summer"), 1);
+    }
+}
+
+/// Without storage nothing is called kept, and nothing is there to be forgotten.
+#[test]
+fn without_storage_everything_is_only_open() {
+    for place in PLACES {
+        for trouble in [Trouble::Refused, Trouble::Newer, Trouble::Busy] {
+            let mut w = Window::new(None, [1280, 1000]);
+            let mut c = Case {
+                game: Some(State::Open),
+                saves: vec![State::Open; 2],
+                trouble: Some(trouble),
+                ..full(place)
+            };
+            frames(&mut w, &mut c);
+            assert_eq!(how_many(&w, "Close"), 4);
+            for never in [
+                "Forget",
+                "Keep it",
+                "kept in",
+                "kept on",
+                "Where are my files",
+            ] {
+                assert!(!w.text.contains(never), "{never}\n{}", w.text);
+            }
+            let why = place.trouble(trouble);
+            assert!(w.text.contains(why), "{}", w.text);
+            let can_reload = trouble == Trouble::Newer && place == Place::Browser;
+            assert_eq!(how_many(&w, "Reload"), usize::from(can_reload));
+        }
+    }
+}
+
+/// "Nothing is kept" is said only when that is known.
+#[test]
+fn what_is_not_known_is_not_claimed() {
+    let mut w = Window::new(None, [390, 1000]);
+    let mut c = Case {
+        game: None,
+        saves: Vec::new(),
+        single: None,
+        known: false,
+        ..full(Place::Computer)
+    };
+    frames(&mut w, &mut c);
+    assert!(!w.text.contains("Nothing is kept"), "{}", w.text);
+    assert!(w.text.contains(UNREAD));
+    assert_eq!(click(&mut w, &mut c, "Try again"), Some(Act::TryAgain));
+    c.known = true;
+    frames(&mut w, &mut c);
+    assert!(w.text.contains("Nothing is kept") && !w.text.contains("Forget everything"));
+    // A copy that could not be removed is there, whatever the list says.
+    c.left = true;
+    frames(&mut w, &mut c);
+    assert!(!w.text.contains("Nothing is kept") && w.text.contains("Forget everything"));
+    assert!(w.text.contains("is still there"), "{}", w.text);
+}
+
+#[test]
+fn everything_is_forgotten_only_after_a_question() {
+    let (kept, open) = (State::Kept, State::Open);
+    let mut w = Window::new(None, [1280, 1000]);
+    for (game, saves, single, others, asks) in [
+        (Some(kept), vec![], None, 0, "Forget the game, and close"),
+        (
+            Some(kept),
+            vec![kept, State::Damaged, open],
+            Some(kept),
+            0,
+            "Forget the game, 2 saves and 1 file, and close",
+        ),
+        (
+            Some(State::Damaged),
+            vec![],
+            Some(open),
+            2,
+            "Forget the game and 2 other things, and close",
+        ),
+        (Some(open), vec![kept], None, 0, "Forget 1 save, and close"),
+        (None, vec![], None, 1, "Forget 1 other thing, and close"),
+    ] {
+        let mut c = Case {
+            game,
+            saves,
+            single,
+            others,
+            ..full(Place::Browser)
+        };
+        frames(&mut w, &mut c);
+        assert_eq!(click(&mut w, &mut c, "Forget everything…"), None);
+        frames(&mut w, &mut c);
+        assert!(w.find(asks).is_some(), "{asks}\n{}", w.text);
+        assert_eq!(click(&mut w, &mut c, "No"), None);
+        frames(&mut w, &mut c);
+        assert!(w.find(asks).is_none());
+        click(&mut w, &mut c, "Forget everything…");
+        frames(&mut w, &mut c);
+        let act = click(&mut w, &mut c, "Yes, forget everything");
+        assert_eq!(act, Some(Act::ForgetEverything));
+        assert!(!c.confirm);
+    }
+}
+
+#[test]
+fn it_is_said_where_the_files_are() {
+    for place in PLACES {
+        let mut w = Window::new(None, [1280, 1200]);
+        let mut c = full(place);
+        frames(&mut w, &mut c);
+        assert!(
+            w.find("Nothing is uploaded").is_none(),
+            "not before it is asked"
+        );
+        click(&mut w, &mut c, "Where are my files");
+        for _ in 0..20 {
+            frames(&mut w, &mut c);
+        }
+        assert!(
+            w.find("Nothing is uploaded, and your original files are never changed.")
+                .is_some()
+        );
+        // The shared address and what browsers clear are no matter of a computer's folder.
+        let browser = place == Place::Browser;
+        for said in [
+            "in Safari after a week",
+            "in a private window when you close it",
+            "hmatt1.github.io",
+            "The answer counts for all pages",
+        ] {
+            assert_eq!(w.text.contains(said), browser, "{said}");
+        }
+        assert!(w.text.contains("Saves hold player names"));
+        // Not there yet.
+        assert!(!w.text.contains("export"));
+        if browser {
+            let act = click(&mut w, &mut c, "Ask my browser to keep them");
+            assert_eq!(act, Some(Act::AskToKeep));
+            for (promise, said) in [
+                (Promise::Yes, "has promised"),
+                (Promise::No, "has made no promise"),
+            ] {
+                c.promise = Some(promise);
+                frames(&mut w, &mut c);
+                assert!(w.find(said).is_some());
+            }
+        } else {
+            assert_eq!(
+                click(&mut w, &mut c, "Open the folder"),
+                Some(Act::OpenFolder)
+            );
+        }
+    }
+}
+
+/// At every width each button is inside the window, if need be after scrolling down.
+#[test]
+fn every_button_is_within_reach() {
+    for size in SIZES {
+        for place in PLACES {
+            let mut c = Case {
+                saves: vec![State::Kept; 3],
+                confirm: true,
+                ..full(place)
+            };
+            // As high as it needs: what is outside at the sides is not seen all the same.
+            let mut w = Window::new(None, [size[0], 1400]);
+            frames(&mut w, &mut c);
+            let all = [
+                ("Show tracks", 4),
+                ("Rename", 3),
+                ("Forget", 4),
+                ("Keep it", 1),
+                ("Close", 1),
+                ("Open", 1),
+                ("Add a file…", 1),
+                ("Yes, forget everything", 1),
+                ("No", 1),
+            ];
+            for (button, n) in all {
+                assert_eq!(how_many(&w, button), n, "{size:?}: {button}\n{}", w.text);
+            }
+            for name in ["Summer", "My save", "car.nsbmd", GAME_NAME] {
+                assert_eq!(how_many(&w, name), 1, "{size:?}: {name}");
+            }
+            // It scrolls where it is higher than the window.
+            let mut w = Window::new(None, size);
+            frames(&mut w, &mut c);
+            assert!(w.find("Library").is_some());
+        }
+    }
+}
+
+// --- the start page -----------------------------------------------------------------------------------------
+
+struct First {
+    place: Place,
+    save_waits: bool,
+    trouble: Option<Trouble>,
+    unread: bool,
+    keep: bool,
+    gone: bool,
+}
+
+fn first(w: &mut Window, f: &mut First, text: Option<&str>) -> Option<Act> {
+    let mut act = None;
+    let mut ui = |ui: &mut egui::Ui| {
+        let mut s = Start {
+            place: f.place,
+            save_waits: f.save_waits,
+            trouble: f.trouble,
+            unread: f.unread,
+            busy: false,
+            keep: &mut f.keep,
+            gone: &mut f.gone,
+        };
+        act = start(ui, &mut s).or(act.take());
+    };
+    match text {
+        Some(text) => w.click(text, &mut ui),
+        None => {
+            for _ in 0..3 {
+                w.frame(Vec::new(), &mut ui);
+            }
+        }
+    }
+    act
+}
+
+#[test]
+fn the_start_page_has_one_thing_to_do() {
+    for size in SIZES {
+        for place in PLACES {
+            let mut w = Window::new(None, size);
+            let mut f = First {
+                place,
+                save_waits: false,
+                trouble: None,
+                unread: false,
+                keep: true,
+                gone: false,
+            };
+            first(&mut w, &mut f, None);
+            for said in [
+                "TrackMania DS toolkit",
+                "Add your game…",
+                "or drop the file anywhere",
+                "Keep my game and saves for next time",
+                "Untick this on a shared computer.",
+                "It usually ends in .nds",
+            ] {
+                let at = w.find(said);
+                let at = at.unwrap_or_else(|| panic!("{size:?}: {said}\n{}", w.text));
+                // In the middle, as far as a line of text can be.
+                let middle = size[0] as f32 / 2.0;
+                assert!(
+                    (at.center().x - middle).abs() < 12.0,
+                    "{size:?} {said}: {at:?}"
+                );
+            }
+            assert_eq!(
+                first(&mut w, &mut f, Some("Add your game…")),
+                Some(Act::Add)
+            );
+            // The box can be unticked.
+            first(&mut w, &mut f, Some("Keep my game and saves"));
+            assert!(!f.keep);
+            // Only a browser clears anything by itself.
+            let link = "Been here before, and your files are gone?";
+            assert_eq!(w.find(link).is_some(), place == Place::Browser);
+            if place == Place::Browser {
+                first(&mut w, &mut f, Some(link));
+                first(&mut w, &mut f, None);
+                assert!(
+                    w.find("Browsers sometimes clear what pages have kept.")
+                        .is_some()
+                );
+            }
+        }
+    }
+}
+
+/// A box that could not keep its promise is not there; the reason is.
+#[test]
+fn the_start_page_promises_nothing_without_storage() {
+    for place in PLACES {
+        for trouble in [Trouble::Refused, Trouble::Newer] {
+            let mut w = Window::new(None, [390, 700]);
+            let mut f = First {
+                place,
+                save_waits: true,
+                trouble: Some(trouble),
+                unread: false,
+                keep: true,
+                gone: false,
+            };
+            first(&mut w, &mut f, None);
+            assert!(!w.text.contains("for next time") && !w.text.contains("Been here before"));
+            assert!(w.text.contains(place.trouble(trouble)), "{}", w.text);
+            assert!(w.find("Now add your game").is_some() && w.find("Add your game…").is_some());
+        }
+    }
+}
+
+/// Another window holds the library: somebody who has kept things is not treated as new.
+#[test]
+fn the_start_page_says_when_the_library_is_in_use() {
+    let mut w = Window::new(None, [390, 700]);
+    let mut f = First {
+        place: Place::Browser,
+        save_waits: false,
+        trouble: None,
+        unread: true,
+        keep: true,
+        gone: false,
+    };
+    first(&mut w, &mut f, None);
+    assert!(w.text.contains(UNREAD) && !w.text.contains("for next time"));
+    assert_eq!(
+        first(&mut w, &mut f, Some("Try again")),
+        Some(Act::TryAgain)
+    );
+}
+
+#[test]
+fn messages_about_saves() {
+    let account = Place::Computer.saves(Saves::Kept, 1);
+    assert!(account.ends_with("anyone who uses this computer account can see it."));
+    for (how, n, said) in [
+        (
+            Saves::Kept,
+            1,
+            "Your save is open, and kept on this device. It holds player names; anyone who uses this browser can see it.",
+        ),
+        (
+            Saves::Kept,
+            3,
+            "Your 3 saves are open, and kept on this device. They hold player names; anyone who uses this browser can see them.",
+        ),
+        (
+            Saves::Open,
+            1,
+            "Your save is open until you close this tab.",
+        ),
+        (
+            Saves::Open,
+            2,
+            "Your 2 saves are open until you close this tab.",
+        ),
+        (
+            Saves::NotKept,
+            1,
+            "Your save is no longer kept. It is open until you close this tab.",
+        ),
+        (
+            Saves::NotKept,
+            2,
+            "Your 2 saves are no longer kept. They are open until you close this tab.",
+        ),
+    ] {
+        assert_eq!(Place::Browser.saves(how, n), said);
+    }
+}

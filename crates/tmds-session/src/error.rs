@@ -1,0 +1,140 @@
+//! Why a command did not work.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::ser::{Serialize, SerializeStruct, Serializer};
+use serde_json::Value as Json;
+
+/// What a script goes by (`docs/studio/commands.md` §5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Wrong parameters.
+    Invalid,
+    /// No such command.
+    NoSuchCommand,
+    NotFound,
+    /// Something is missing first.
+    NotNow,
+    /// A query for something that is still being worked out.
+    NotReady,
+    /// Somebody else has changed it since, or it is gone.
+    Conflict,
+    /// Too much is waiting already.
+    Busy,
+    /// Somebody has called it off.
+    Cancelled,
+    /// A file that is not one of ours, or damaged.
+    RefusedFile,
+    /// More than a limit allows.
+    TooLarge,
+    /// The system or the file said no.
+    Failed,
+    /// Our own mistake.
+    Internal,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Invalid => "invalid",
+            Self::NoSuchCommand => "no_such_command",
+            Self::NotFound => "not_found",
+            Self::NotNow => "not_now",
+            Self::NotReady => "not_ready",
+            Self::Conflict => "conflict",
+            Self::Busy => "busy",
+            Self::Cancelled => "cancelled",
+            Self::RefusedFile => "refused_file",
+            Self::TooLarge => "too_large",
+            Self::Failed => "failed",
+            Self::Internal => "internal",
+        }
+    }
+
+    /// The number for JSON-RPC: the standard's own where it has one, else ours.
+    pub fn code(self) -> i32 {
+        match self {
+            Self::NoSuchCommand => -32601,
+            Self::Invalid => -32602,
+            Self::Internal => -32603,
+            Self::NotFound => 1001,
+            Self::NotNow => 1002,
+            Self::RefusedFile => 1005,
+            Self::TooLarge => 1006,
+            Self::Conflict => 1008,
+            Self::Cancelled => 1013,
+            Self::Busy => 1014,
+            Self::Failed => 1015,
+            Self::NotReady => 1016,
+        }
+    }
+}
+
+/// A kind, one plain sentence, and data. No path and no text out of a file is in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub kind: Kind,
+    pub message: String,
+    pub data: Vec<(&'static str, Json)>,
+}
+
+impl Error {
+    pub fn new(kind: Kind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            data: Vec::new(),
+        }
+    }
+
+    pub fn with(mut self, key: &'static str, value: impl Into<Json>) -> Self {
+        self.data.push((key, value.into()));
+        self
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new(Kind::Invalid, message)
+    }
+
+    /// The one answer to a number outside its limits. Nothing is cut to fit in silence.
+    pub fn out_of_range(what: &str, min: f64, max: f64) -> Self {
+        let e = Self::invalid(format!("{what} is from {min} to {max}"));
+        e.with("min", min).with("max", max)
+    }
+
+    /// More than `limit` of something.
+    pub fn too_large(what: &'static str, limit: usize) -> Self {
+        let e = Self::new(
+            Kind::TooLarge,
+            format!("there can be {limit} {what} at most"),
+        );
+        e.with("what", what).with("limit", limit)
+    }
+
+    /// Something has to be there first: `game`, `track`, `ghost`.
+    pub fn needs(what: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Kind::NotNow, message).with("needs", what)
+    }
+}
+
+/// As JSON-RPC writes it, wherever an error is told: `{ "code": 1008, "message": "...", "data": { "kind": "conflict", "by": "c3" } }`.
+impl Serialize for Error {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut data: BTreeMap<&str, Json> = self.data.iter().cloned().collect();
+        data.insert("kind", self.kind.name().into());
+        let mut e = s.serialize_struct("Error", 3)?;
+        e.serialize_field("code", &self.kind.code())?;
+        e.serialize_field("message", &self.message)?;
+        e.serialize_field("data", &data)?;
+        e.end()
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}

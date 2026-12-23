@@ -73,7 +73,7 @@ pub const REGISTRY: &[Registration] = &[
 ];
 
 /// A view over the whole loaded ROM rather than one file (the block catalog, ...). The app shows each as a
-/// top-level mode next to "Files" once the supported ROM is loaded; it is built when the ROM loads (cheaply: heavy
+/// top-level mode next to "Game files" once the supported ROM is loaded; it is built when the ROM loads (cheaply: heavy
 /// work waits until it is first shown) and dropped with the ROM.
 pub trait SourceView {
     /// The mode's label in the menu bar.
@@ -93,8 +93,8 @@ pub trait SourceView {
     fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
         Err("only the Tracks view has ghosts".to_owned())
     }
-    /// A save has been opened, or closed (`None`). Whether this view shows the tracks in it.
-    fn set_save(&mut self, _save: Option<&Rc<SaveFile>>) -> bool {
+    /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
+    fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false
     }
     /// What the visitor has asked for in this view since the last call.
@@ -107,13 +107,35 @@ pub trait SourceView {
     fn ui(&mut self, ui: &mut egui::Ui);
 }
 
+/// A save that is open. No `Debug`: names are personal.
+#[derive(Clone)]
+pub struct OpenSave {
+    /// Never used again in this run, and the same as long as the save is open.
+    pub id: u32,
+    /// What commands call it (`docs/studio/session.md` §2): `s2`, as the library does, or `s1x` for one that is only open now.
+    pub call: String,
+    pub name: String,
+    pub save: Rc<SaveFile>,
+    /// The whole file, for the library, and to take back a change; with its hash.
+    pub bytes: Rc<Vec<u8>>,
+    pub sha1: String,
+    /// By what the file is known again when it comes once more ([`crate::library::rules::source`]).
+    pub source: Option<String>,
+    /// Its place in the library, if it is kept: the id, and since when, as ids begin anew after "Forget everything".
+    pub kept: Option<(String, u64)>,
+}
+
 /// What a view asks the app to do about saves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveRequest {
     /// Let the visitor pick one.
     Open,
-    /// Forget the open one.
-    Close,
+}
+
+/// All but the one that is shown.
+pub fn others<T>(all: &mut [T], shown: Option<usize>) -> impl Iterator<Item = &mut T> {
+    let all = all.iter_mut().enumerate();
+    all.filter(move |(i, _)| Some(*i) != shown).map(|(_, v)| v)
 }
 
 /// What a source view gets when it opens.
@@ -124,6 +146,8 @@ pub struct SourceContext {
     pub source: Rc<dyn DataSource>,
     /// The app's wgpu state, if it runs on wgpu.
     pub render_state: Option<egui_wgpu::RenderState>,
+    /// The session, for the views that have moved to it.
+    pub studio: tmds_session::Studio,
 }
 
 /// A whole-ROM view and how to build it.

@@ -2,17 +2,32 @@
 //! [--tab N]`.
 //! Web: `trunk serve` in this crate's directory. See `docs/app.md`.
 
+// The views that have not moved to the session yet may use egui's own widgets and input (clippy.toml). A test keeps this list.
+#[allow(clippy::disallowed_methods)]
 mod app;
+#[allow(clippy::disallowed_methods)]
 mod blocks;
+#[allow(clippy::disallowed_methods)]
 mod cars;
 mod data_source;
+#[allow(clippy::disallowed_methods)]
+mod files;
+#[allow(clippy::disallowed_methods)]
 mod hex_view;
+mod host;
 mod intake;
+mod keys;
+#[allow(clippy::disallowed_methods)]
+mod library;
 mod loader;
+#[allow(clippy::disallowed_methods)]
 mod model_view;
+#[allow(clippy::disallowed_methods)]
 mod pictures;
 mod rom_source;
+#[allow(clippy::disallowed_methods)]
 mod save;
+#[allow(clippy::disallowed_methods)]
 mod sounds;
 /// The one GPU device the ROM tests share (see there for why).
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -25,9 +40,13 @@ mod test_saves;
 /// Runs the views' real UI and painting on the shared test device.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_ui;
+#[allow(clippy::disallowed_methods)]
 mod texts;
+#[allow(clippy::disallowed_methods)]
 mod tracks;
+#[allow(clippy::disallowed_methods)]
 mod viewers;
+mod widgets;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
@@ -42,6 +61,9 @@ fn main() -> eframe::Result {
         }
     };
 
+    // At once, beside the making of the window: the game may be there before it.
+    let library = library::Library::of_this_user();
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TrackMania DS toolkit")
@@ -55,7 +77,8 @@ fn main() -> eframe::Result {
         "tmds-app",
         options,
         Box::new(move |cc| {
-            let app = app::TmdsApp::new(cc).with_initial_file(&cc.egui_ctx, initial, startup);
+            let app =
+                app::TmdsApp::new(cc, library).with_initial_file(&cc.egui_ctx, initial, startup);
             Ok(Box::new(app))
         }),
     )
@@ -105,7 +128,10 @@ mod web {
             .start(
                 canvas,
                 web_options,
-                Box::new(|cc| Ok(Box::new(crate::app::TmdsApp::new(cc)))),
+                Box::new(|cc| {
+                    let library = crate::library::Library::of_this_user();
+                    Ok(Box::new(crate::app::TmdsApp::new(cc, library)))
+                }),
             )
             .await
     }

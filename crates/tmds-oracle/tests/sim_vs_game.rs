@@ -1554,6 +1554,13 @@ fn same_ghost(
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
 fn ghost_files_are_the_games_own() {
+    // One lock around game code: the race's side ends before the reader's begins.
+    let files = ghost_files();
+    read_by_the_game(&files);
+}
+
+/// The files of many drives, each compared with what the game's own recorder makes of it.
+fn ghost_files() -> Vec<(String, Vec<u8>)> {
     let mut g = open_game();
     let mut n = Counts::default();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1581,9 +1588,7 @@ fn ghost_files_are_the_games_own() {
     ] {
         assert!(n.0.contains_key(must), "never: {must}");
     }
-    // One lock around game code: the race's side ends before the reader's begins.
-    drop(g);
-    read_by_the_game(&files);
+    files
 }
 
 /// The game's own `loadFile` and `readFrame` on our files: header, table, every record's state, and that it stops before our block.

@@ -35,15 +35,19 @@ It is a read-only viewer: it never changes your game file or your save.
 
 1. Open **[the toolkit](https://hmatt1.github.io/tmds-toolkit/)** in a recent Chrome, Edge, Firefox or Safari. It
    needs **WebGPU**, which the page checks for. If your browser doesn't have it, the page tells you.
-2. Click **Open file…** (or drag your ROM onto the page). You need your own copy of **TrackMania DS (USA)**. The
-   toolkit doesn't include the game.
+2. Click **Add your game…** (or drag your ROM onto the page). You need your own copy of **TrackMania DS (USA)**. The
+   toolkit doesn't include the game. It remembers yours in your browser, on your device only, so next time it opens by itself.
+   Untick the box if you don't want it to keep your files.
 3. Explore:
    - **Tracks** opens first. Pick a track on the left, then turn it, fly around it, or see it from the start line. You
      can switch between sunrise, day and sunset. On a race, press **Play** to watch its medal ghosts drive.
-   - **Your tracks**, inside Tracks, shows the tracks you built. Open your **save file** there. Emulators
+   - **Your tracks**, inside Tracks, shows the tracks you built. Add your **save file** with **+ Add file**. Emulators
      keep it beside the ROM or in a folder called Battery or Saves. It has the ROM's name and ends in `.sav` or `.dsv`.
+     A copy of the save is kept on your device, too, unless you click **Don't keep it**. Saves hold player names, and
+     anyone who uses the same browser can see them, so untick the box on a shared computer.
    - **Cars** shows the three cars with all their skins, and compares them.
-   - **Files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
+   - **Library** shows what is open and what is kept. **Forget** removes the toolkit's copy; your own file stays as it is.
+   - **Game files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
      as readable tables.
    - **Blocks** lists every track block of the three environments (Stadium, Desert, Rally), with a search. **Folders**
      sorts them the way the track editor does.
@@ -60,7 +64,7 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 | **Your tracks** | The tracks you built yourself, from your save file: in 3D, with their goals and what an unfinished one still needs. The save is only read, never changed |
 | **Ghosts** | The bronze, silver and gold runs of all 90 races, alone or together, in the Tracks view: play, pause, slow motion, a camera behind or above the car, speed, checkpoint times and the gap between medals |
 | **Cars** | The Stadium, Desert and Rally cars with all 16 skins each: as you drive them, as others see them, in the shop and on the skin screen, with prices, top speed, acceleration, braking and grip |
-| **Files** | Every file inside the game, with its size, its type and a hex view (the raw bytes) |
+| **Game files** | Every file inside the game, with its size, its type and a hex view (the raw bytes) |
 | **Model viewer** | Any 3D model, drawn the way the DS draws it: the cars, track blocks, skies and scenery |
 | **Script viewer** | The game's scripts as readable tables (car settings, shop prices, track layouts) |
 | **Blocks** | All 402 track blocks, with their grid footprint, collision shape, checkpoint lines, shop price and name in each language |
@@ -95,11 +99,11 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 </tr>
 <tr>
 <td><img src="docs/images/your-tracks.png" alt="A list of tracks from a save file on the left, one of them in 3D in the Desert, and its medal goals on the right"></td>
-<td></td>
+<td><img src="docs/images/library.png" alt="The Library page, with the game, three saves and a single model, each with buttons such as Rename and Forget, and how much is kept on this device"></td>
 </tr>
 <tr>
 <td align="center"><b>Your tracks</b>, from a save file. This one is made up for the picture.</td>
-<td></td>
+<td align="center">The <b>Library</b>: what the toolkit keeps for you, and how to be rid of it. These saves are made up, too.</td>
 </tr>
 </table>
 

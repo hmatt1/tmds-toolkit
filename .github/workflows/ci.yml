@@ -28,12 +28,23 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
+      # `shell: bash` also makes a pipe fail with its first command.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        shell: bash
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee clippy.txt
 
       # The app's web-only code (`cfg(target_arch = "wasm32")`) is not seen by the native Clippy run above.
       - name: Clippy (app, WebAssembly)
-        run: cargo clippy -p tmds-app --target wasm32-unknown-unknown --locked -- -D warnings
+        shell: bash
+        run: cargo clippy -p tmds-app --target wasm32-unknown-unknown --locked -- -D warnings 2>&1 | tee -a clippy.txt
+
+      # A function in crates/tmds-app/clippy.toml that egui no longer has is only a warning, even with `-D warnings`, and forbids
+      # nothing any more (docs/studio/session.md §4).
+      - name: Every function that clippy.toml forbids exists
+        shell: bash
+        run: |
+          test -s clippy.txt
+          if grep -F "does not refer to a reachable function" clippy.txt; then exit 1; fi
 
       - name: Tests (non-ignored)
         run: cargo test --workspace --locked

@@ -70,7 +70,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   caller decides the order; nothing is sorted**: opaque pixels are drawn first and translucent ones after them, both in
   list order. Where two translucent pixels with the same polygon ID overlap, the first in the list shows (deviation 21),
   so pass the instances in the game's draw order. Before any GPU work `validate_instances` checks the counts
-  (`limits::MAX_INSTANCES` = 4096, `limits::MAX_SCENE_MESHES` = 2¹⁵ over all instances; a track has at most 641
+  (`limits::MAX_INSTANCES` = 8192, `limits::MAX_SCENE_MESHES` = 2¹⁵ over all instances; a track has at most 641
   instances, ≤ 10 897 meshes: 127 pieces with up to four pillar parts each, and 6 for sky, ground and
   surroundings, all with the ROM's largest model's 17 meshes; a unit test derives it, and tmds-app's ROM tests measure
   2 196 meshes for the worst track the catalog allows and 200 instances, 597 meshes for the largest built-in one), each material override's length and that every transform is finite
@@ -79,7 +79,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   range of a dynamic offset) before the buffer grows, to the next power of two or, when only that fits, to exactly
   the slots needed. Their bytes are assembled in one buffer the renderer keeps, not a new one per frame. Repeated pipeline, texture, stencil and vertex-buffer state is not re-sent between draws.
   `render`/`render_with_overlays` are the one-instance case (`Scene::model` as its transform). A viewer whose camera
-  leaves the track must enlarge the sky itself (tmds-app's `tracks::camera::fit`): as in the game, the sky is depth
+  leaves the track must enlarge the sky itself (tmds-app's `tracks::fit`): as in the game, the sky is depth
   tested and would hide what is farther away than it.
 - **Track scenes** (`track.rs`, [formats/tracks.md](formats/tracks.md) §4): the game's draw orders (ground 4, sky
   11, surroundings 21; `Layer::sortVisuals` is ascending and stable), the race clip planes (1.0, 1400.0) and aspect;
@@ -125,7 +125,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   `validate_overlay` checks the count (`overlay::limits::MAX_OVERLAY_LINES` = 2²⁰ lines, 32 MiB; the block viewer's
   largest is a 10 080-cell collision grid, 120 960 lines) and that every coordinate is finite before anything is
   allocated (`RenderError::{TooLarge, BadOverlay}`), the buffer is checked against `max_buffer_size`, at most
-  `MAX_OVERLAY_DRAWS` (256) per frame, and the GPU calls run inside the renderer's error scopes. An empty model
+  `MAX_OVERLAY_MATRICES` (256) different matrices per frame (overlays with the same one share its uniform slot, so any number of lines in world space fits), and the GPU calls run inside the renderer's error scopes. An empty model
   (`upload(&RenderModel::default())`) draws overlays alone.
 
 ## Frame structure

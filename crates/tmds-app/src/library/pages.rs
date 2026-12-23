@@ -1,0 +1,722 @@
+//! The start page and the Library page (`docs/studio/library.md` 3 and 5), and the words for what has happened. They only draw and say
+//! what was clicked; `flow.rs` does it.
+
+use eframe::egui;
+
+use super::rules::size;
+use super::store::Trouble;
+
+/// Where things are kept, which decides about the words.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Browser,
+    Computer,
+}
+
+/// This app's.
+pub const HERE: Place = if cfg!(target_arch = "wasm32") {
+    Place::Browser
+} else {
+    Place::Computer
+};
+
+/// What a row is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Thing {
+    Game,
+    /// An open save, by its number in this run.
+    Save(u32),
+    /// The single file that is open.
+    Single,
+    /// Something in the library that is not open, by its id there.
+    Stored(String),
+}
+
+/// What was clicked. A new name is in [`Shown::renaming`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    Add,
+    Show(Thing),
+    Keep(Thing),
+    Forget(Thing),
+    Close(Thing),
+    Rename(Thing),
+    /// What could not be read.
+    TryAgain,
+    ForgetEverything,
+    /// Of the browser: that it does not clear our storage.
+    AskToKeep,
+    OpenFolder,
+    Reload,
+}
+
+/// What came of asking the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Promise {
+    Yes,
+    No,
+}
+
+/// How saves are, for the message about them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saves {
+    /// Just opened, and kept.
+    Kept,
+    /// Just opened, and not kept.
+    Open,
+    /// They were kept until now.
+    NotKept,
+}
+
+impl Place {
+    /// "until you close ..."
+    fn closing(self) -> &'static str {
+        match self {
+            Self::Browser => "until you close this tab",
+            Self::Computer => "until you close this window",
+        }
+    }
+
+    pub fn game_kept(self) -> &'static str {
+        match self {
+            Self::Browser => {
+                "Your game is ready. It is kept in this browser and opens by itself next time."
+            }
+            Self::Computer => {
+                "Your game is ready. It is kept on this computer and opens by itself next time."
+            }
+        }
+    }
+
+    pub fn game_open(self) -> String {
+        format!("Your game is ready. It is open {}.", self.closing())
+    }
+
+    pub fn saves(self, how: Saves, n: usize) -> String {
+        let closing = self.closing();
+        let (your, are, they) = if n == 1 {
+            ("Your save".to_owned(), "is", "It is")
+        } else {
+            (format!("Your {n} saves"), "are", "They are")
+        };
+        let (hold, them) = if n == 1 {
+            ("It holds", "it")
+        } else {
+            ("They hold", "them")
+        };
+        let who = match self {
+            Self::Browser => "anyone who uses this browser",
+            Self::Computer => "anyone who uses this computer account",
+        };
+        match how {
+            Saves::Kept => {
+                format!(
+                    "{your} {are} open, and kept on this device. {hold} player names; {who} can see {them}."
+                )
+            }
+            Saves::Open => format!("{your} {are} open {closing}."),
+            Saves::NotKept => format!("{your} {are} no longer kept. {they} open {closing}."),
+        }
+    }
+
+    pub fn full(self) -> String {
+        format!(
+            "There is no room to keep this file on this device. You can use it {}.",
+            self.closing()
+        )
+    }
+
+    pub fn full_for_update(self) -> String {
+        format!(
+            "There is no room to keep the newer version of your save. It is open beside the old one {}.",
+            self.closing()
+        )
+    }
+
+    pub fn silent(self) -> &'static str {
+        match self {
+            Self::Browser => {
+                "This browser's storage doesn't answer, so nothing can be kept now. Everything works until you close this tab."
+            }
+            Self::Computer => {
+                "The folder of the toolkit doesn't answer, so nothing can be kept now. Everything works until you close this window."
+            }
+        }
+    }
+
+    /// Why nothing can be kept.
+    pub fn trouble(self, why: Trouble) -> &'static str {
+        match (self, why) {
+            (Self::Browser, Trouble::Newer) => {
+                "Your library was last used by a newer version of the toolkit. Reload this page to use it."
+            }
+            (Self::Computer, Trouble::Newer) => {
+                "Your library was last used by a newer version of the toolkit. Get that version to use it."
+            }
+            (Self::Browser, _) => {
+                "Your browser doesn't let this page keep files. Everything works until you close this tab. Its privacy \
+                 settings may be the reason."
+            }
+            (Self::Computer, _) => {
+                "The toolkit can't keep files on this computer, because it may not use its folder. Everything works until you \
+                 close this window."
+            }
+        }
+    }
+
+    /// Why something was not forgotten, or not wholly.
+    pub fn not_forgotten(self, why: Trouble) -> &'static str {
+        match (why, self) {
+            (Trouble::Left, _) => {
+                "It is off the list, but the copy is still on this device, because another program is using it. The toolkit removes \
+                 it as soon as it can."
+            }
+            (Trouble::Changed, _) => {
+                "It was not forgotten, because another window has just changed it. Look at it again."
+            }
+            (Trouble::Full, _) => {
+                "It was not forgotten, because this device has no room left at all. Make some room, and try again."
+            }
+            (Trouble::Busy, _) => {
+                "It was not forgotten, because another window is using the library. Try again."
+            }
+            (Trouble::Newer, place) => place.trouble(Trouble::Newer),
+            (Trouble::Refused | Trouble::Damaged, Self::Browser) => {
+                "It was not forgotten, because your browser doesn't let this page change what it has kept."
+            }
+            (Trouble::Refused | Trouble::Damaged, Self::Computer) => {
+                "It was not forgotten, because the toolkit may not change its folder."
+            }
+        }
+    }
+
+    fn where_and_how_long(self) -> &'static [&'static str] {
+        match self {
+            Self::Browser => &[
+                "In this browser's own storage, on this device. Nothing is uploaded, and your original files are never changed. Saves \
+                 hold player names and what is left of deleted tracks.",
+                "Your browser may clear that storage: when the device runs out of room, when you clear your browsing data, \
+                 in Safari after a week without a visit, and in a private window when you close it. So keep your original \
+                 files.",
+                "The other pages at hmatt1.github.io, by the same author, share this storage and could technically read it.",
+            ],
+            Self::Computer => &[
+                "In a folder of the toolkit's own, on this computer. Nothing is uploaded, and your original files are never \
+                 changed. Saves hold player names and what is left of deleted tracks.",
+                "They stay there until you forget them here.",
+            ],
+        }
+    }
+}
+
+/// The box, on both pages. A new visitor has not chosen yet.
+const KEEP: &str = "Keep my game and saves for next time";
+const SHARED: &str = "Untick this on a shared computer.";
+
+/// Another window holds the library.
+const UNREAD: &str =
+    "What you have kept can't be read just now, because another window is using it.";
+
+// --- the start page -----------------------------------------------------------------------------------------
+
+pub struct Start<'a> {
+    pub place: Place,
+    /// A save waits for the game.
+    pub save_waits: bool,
+    pub trouble: Option<Trouble>,
+    /// There is a library, but another window holds it.
+    pub unread: bool,
+    /// The dialog is open, or a file is being read.
+    pub busy: bool,
+    /// Whether the game and saves shall be kept.
+    pub keep: &'a mut bool,
+    /// Whether it is explained why files may be gone.
+    pub gone: &'a mut bool,
+}
+
+/// One thing to do: add the game.
+pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
+    let mut act = None;
+    let area = ui.available_rect_before_wrap();
+    let width = area.width().min(460.0);
+    let top = (area.height() * 0.2).clamp(12.0, 170.0);
+    let middle = egui::Rect::from_min_max(
+        egui::pos2(area.center().x - width / 2.0, area.top()),
+        egui::pos2(area.center().x + width / 2.0, area.bottom()),
+    );
+    let layout = egui::Layout::top_down(egui::Align::Center);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(middle).layout(layout), |ui| {
+        egui::ScrollArea::vertical().id_salt("start").show(ui, |ui| {
+            ui.add_space(top);
+            let title = if s.save_waits {
+                "Now add your game"
+            } else {
+                "TrackMania DS toolkit"
+            };
+            ui.label(egui::RichText::new(title).size(28.0).strong());
+            ui.add_space(4.0);
+            let below = if s.save_waits {
+                "Your save is here. Your tracks are built from the blocks in the game."
+            } else {
+                "See the tracks, cars and sounds in your own copy of the game."
+            };
+            ui.label(egui::RichText::new(below).size(15.0));
+            ui.add_space(24.0);
+            let text = egui::RichText::new("Add your game…").size(19.0);
+            let fill = ui.visuals().selection.bg_fill;
+            let text = text.color(ui.visuals().selection.stroke.color);
+            let button = egui::Button::new(text).fill(fill).min_size(egui::vec2(230.0, 46.0));
+            if ui.add_enabled(!s.busy, button).clicked() {
+                act = Some(Act::Add);
+            }
+            ui.add_space(4.0);
+            ui.weak(match s.place {
+                Place::Browser => "or drop the file anywhere on this page",
+                Place::Computer => "or drop the file anywhere on this window",
+            });
+            ui.add_space(14.0);
+            match s.trouble {
+                // A box that could not keep its promise is not offered.
+                Some(why) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, s.place.trouble(why));
+                    if why == Trouble::Newer && s.place == Place::Browser && ui.button("Reload").clicked() {
+                        act = Some(Act::Reload);
+                    }
+                }
+                None if s.unread => {
+                    ui.colored_label(ui.visuals().warn_fg_color, UNREAD);
+                    if ui.button("Try again").clicked() {
+                        act = Some(Act::TryAgain);
+                    }
+                }
+                None => {
+                    ui.checkbox(s.keep, KEEP);
+                    ui.weak(SHARED);
+                }
+            }
+            ui.add_space(22.0);
+            ui.weak(
+                "You need the game file of TrackMania DS (USA). It usually ends in .nds. Everything stays on this device: \
+                 nothing is uploaded.",
+            );
+            // On a computer nobody clears it.
+            if s.place == Place::Browser && s.trouble.is_none() && !s.unread {
+                ui.add_space(8.0);
+                if *s.gone {
+                    ui.label(
+                        "Browsers sometimes clear what pages have kept. Add your game and your saves again: the button above takes both.",
+                    );
+                } else if ui.link("Been here before, and your files are gone?").clicked() {
+                    *s.gone = true;
+                }
+            }
+            ui.add_space(12.0);
+        });
+    });
+    act
+}
+
+// --- the Library page ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Kept,
+    /// Only until the window is closed.
+    Open,
+    /// Kept, but its file is damaged.
+    Damaged,
+    /// Kept, but it could not be read the last time.
+    Unread,
+}
+
+impl State {
+    /// Whether there is something in the storage.
+    pub fn is_kept(self) -> bool {
+        self != Self::Open
+    }
+}
+
+pub struct Row<'a> {
+    pub thing: Thing,
+    pub name: &'a str,
+    /// "4 tracks", "Model · 38 KB".
+    pub what: String,
+    pub state: State,
+    /// Whether there is something to be seen.
+    pub can_show: bool,
+    pub can_rename: bool,
+}
+
+pub struct Shown<'a> {
+    pub place: Place,
+    pub game: Option<Row<'a>>,
+    pub saves: Vec<Row<'a>>,
+    pub singles: Vec<Row<'a>>,
+    /// Bytes of ours in the storage. `None`: that cannot be told, as the list has not been read.
+    pub kept: Option<u64>,
+    /// Something that is forgotten is still in the storage.
+    pub left: bool,
+    /// Things there that this version does not know.
+    pub others: usize,
+    pub trouble: Option<Trouble>,
+    /// The dialog is open, or a file is being read.
+    pub busy: bool,
+    /// The library is changing something: until that is done, nothing else is.
+    pub changing: bool,
+    /// The list is still on its way.
+    pub loading: bool,
+    pub promise: Option<Promise>,
+    /// "Forget everything" has been clicked and is to be confirmed.
+    pub confirm: &'a mut bool,
+    /// Whether the game and saves that are added are kept.
+    pub keep: &'a mut bool,
+    /// The thing that is being given another name, and what has been typed so far.
+    pub renaming: &'a mut Option<(Thing, String)>,
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+const CLOSE: &str = "It is not kept. Your own file stays as it is.";
+const DAMAGED: &str = "This file was damaged while it was kept. Forget it, or add it again.";
+
+impl Row<'_> {
+    /// What is said about it, and whether that is a warning.
+    fn about(&self) -> (String, bool) {
+        match self.state {
+            State::Kept => (format!("{} · kept", self.what), false),
+            State::Open => (format!("{} · only open now", self.what), false),
+            State::Damaged => (DAMAGED.into(), true),
+            State::Unread => ("It couldn't be opened just now.".into(), true),
+        }
+    }
+
+    /// Label, hover text, what it does, and whether it changes something.
+    fn buttons(&self, can_keep: bool) -> Vec<(&'static str, &'static str, Act, bool)> {
+        let thing = || self.thing.clone();
+        let mut all = Vec::new();
+        let is_whole = matches!(self.state, State::Kept | State::Open);
+        if is_whole && self.can_show {
+            let is_file = matches!(self.thing, Thing::Single | Thing::Stored(_));
+            let (label, hover) = if is_file {
+                ("Open", "Look at it")
+            } else {
+                ("Show tracks", "Go to its tracks")
+            };
+            all.push((label, hover, Act::Show(thing()), false));
+        }
+        if self.state == State::Unread {
+            all.push(("Try again", "Read it once more", Act::TryAgain, false));
+        }
+        if is_whole && self.can_rename {
+            all.push((
+                "Rename",
+                "Give it another name here. Your own file keeps its name.",
+                Act::Rename(thing()),
+                true,
+            ));
+        }
+        if self.state.is_kept() {
+            all.push((
+                "Forget",
+                "Remove the toolkit's copy. Your own file stays as it is.",
+                Act::Forget(thing()),
+                true,
+            ));
+        } else {
+            if can_keep {
+                let hover = "Then it is there next time";
+                all.push(("Keep it", hover, Act::Keep(thing()), true));
+            }
+            all.push(("Close", CLOSE, Act::Close(thing()), true));
+        }
+        all
+    }
+}
+
+/// One thing: what it is, and its buttons beside it, or below it on a phone.
+fn item(
+    ui: &mut egui::Ui,
+    row: &Row<'_>,
+    can_keep: bool,
+    changing: bool,
+    renaming: &mut Option<(Thing, String)>,
+) -> Option<Act> {
+    let mut act = None;
+    let frame = egui::Frame::group(ui.style());
+    if let Some((thing, typed)) = renaming
+        && *thing == row.thing
+    {
+        let mut done = false;
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let width = ui.available_width().min(300.0);
+                let edit = egui::TextEdit::singleline(typed)
+                    .char_limit(super::rules::MAX_NAME)
+                    .desired_width(width);
+                let edit = ui.add(edit);
+                edit.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, "New name")
+                });
+                let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.memory(|m| m.focused().is_none()) && !entered {
+                    edit.request_focus();
+                }
+                let save = ui.add_enabled(!changing, egui::Button::new("Save name"));
+                if save.clicked() || entered && !changing {
+                    act = Some(Act::Rename(row.thing.clone()));
+                }
+                done =
+                    ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+        });
+        if done {
+            *renaming = None;
+        }
+        return act;
+    }
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let (about, warn) = row.about();
+        let text = |ui: &mut egui::Ui| {
+            ui.vertical(|ui| {
+                let name = egui::RichText::new(row.name).strong().size(15.0);
+                ui.add(egui::Label::new(name).truncate());
+                if warn {
+                    ui.colored_label(ui.visuals().warn_fg_color, about);
+                } else {
+                    ui.weak(about);
+                }
+            });
+        };
+        let buttons = row.buttons(can_keep);
+        let mut button =
+            |ui: &mut egui::Ui, (label, hover, a, changes): &(&str, &str, Act, bool)| {
+                let button = ui.add_enabled(!(*changes && changing), egui::Button::new(*label));
+                if button.on_hover_text(*hover).clicked() {
+                    act = Some(a.clone());
+                }
+            };
+        if ui.available_width() < 480.0 {
+            text(ui);
+            ui.horizontal_wrapped(|ui| buttons.iter().for_each(|b| button(ui, b)));
+        } else {
+            // As high as its two lines, not as all that is left of the page.
+            let size = egui::vec2(ui.available_width(), 40.0);
+            let line = egui::Layout::right_to_left(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, line, |ui| {
+                buttons.iter().rev().for_each(|b| button(ui, b));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), text);
+            });
+        }
+    });
+    // Not done yet: first the new name is typed.
+    if let Some(Act::Rename(thing)) = &act {
+        *renaming = Some((thing.clone(), row.name.to_owned()));
+        return None;
+    }
+    act
+}
+
+pub fn library(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
+    let mut act = None;
+    egui::ScrollArea::vertical()
+        .id_salt("library")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let width = ui.available_width().min(720.0);
+            let side = (ui.available_width() - width) / 2.0;
+            ui.horizontal_top(|ui| {
+                // Not even its own gap where there is no room.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.reset_style();
+                    ui.set_width(width);
+                    act = contents(ui, s);
+                });
+            });
+        });
+    act
+}
+
+fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
+    let mut act = None;
+    ui.add_space(6.0);
+    ui.heading("Library");
+    ui.add_space(8.0);
+    if let Some(why) = s.trouble {
+        ui.colored_label(ui.visuals().warn_fg_color, s.place.trouble(why));
+        if why == Trouble::Newer && s.place == Place::Browser && ui.button("Reload").clicked() {
+            act = Some(Act::Reload);
+        }
+        ui.add_space(8.0);
+    }
+    let can_keep = s.trouble.is_none();
+    ui.strong("Your game");
+    if s.game.is_none() {
+        ui.weak("Not here yet. Everything in the toolkit is made from it.");
+    }
+    for (title, rows) in [
+        ("", s.game.as_slice()),
+        ("Your saves", &s.saves),
+        ("Single files", &s.singles),
+    ] {
+        if !title.is_empty() && !rows.is_empty() {
+            ui.add_space(10.0);
+            ui.strong(title);
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let clicked = ui.push_id((title, i), |ui| {
+                item(ui, row, can_keep, s.changing, s.renaming)
+            });
+            act = act.or(clicked.inner);
+        }
+    }
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(!s.busy, egui::Button::new("Add a file…"))
+            .clicked()
+        {
+            act = Some(Act::Add);
+        }
+        ui.weak("or drop files anywhere: your game, saves of it, single models and scripts");
+    });
+    if s.trouble.is_none() {
+        ui.add_space(10.0);
+        ui.separator();
+        act = act.or(storage(ui, s));
+    }
+    ui.add_space(12.0);
+    act
+}
+
+/// "Forget the game, 2 saves and 1 file, and close everything?"
+fn question(s: &Shown<'_>) -> String {
+    let kept = |rows: &[Row<'_>]| rows.iter().filter(|r| r.state.is_kept()).count();
+    let mut all = Vec::new();
+    if kept(s.game.as_slice()) > 0 {
+        all.push("the game".to_owned());
+    }
+    for (n, one, many) in [
+        (kept(&s.saves), "save", "saves"),
+        (kept(&s.singles), "file", "files"),
+        (s.others, "other thing", "other things"),
+    ] {
+        if n > 0 {
+            all.push(count(n, one, many));
+        }
+    }
+    let last = all.pop().unwrap_or_else(|| "what is left".into());
+    let list = if all.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", all.join(", "))
+    };
+    format!("Forget {list}, and close everything?")
+}
+
+/// How much is kept, and how to be rid of it.
+fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
+    let mut act = None;
+    let here = match s.place {
+        Place::Browser => "in this browser, on this device only",
+        Place::Computer => "on this computer only",
+    };
+    let Some(kept) = s.kept else {
+        if s.loading {
+            ui.weak("Reading what is kept…");
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, UNREAD);
+                if ui.button("Try again").clicked() {
+                    act = Some(Act::TryAgain);
+                }
+            });
+        }
+        return act;
+    };
+    let rows = s.game.iter().chain(&s.saves).chain(&s.singles);
+    let is_empty = !rows.into_iter().any(|r| r.state.is_kept()) && s.others == 0 && !s.left;
+    ui.horizontal_wrapped(|ui| {
+        if is_empty {
+            ui.label(format!("Nothing is kept {here}."));
+            *s.confirm = false;
+            return;
+        }
+        ui.label(format!("{} kept {here}.", size(kept)));
+        if !*s.confirm {
+            let button = egui::Button::new("Forget everything…");
+            if ui.add_enabled(!s.changing, button).clicked() {
+                *s.confirm = true;
+            }
+            return;
+        }
+        ui.colored_label(ui.visuals().warn_fg_color, question(s));
+        let yes = egui::Button::new("Yes, forget everything");
+        if ui.add_enabled(!s.changing, yes).clicked() {
+            act = Some(Act::ForgetEverything);
+            *s.confirm = false;
+        }
+        if ui.button("No").clicked() {
+            *s.confirm = false;
+        }
+    });
+    ui.add_enabled(!s.changing, egui::Checkbox::new(s.keep, KEEP));
+    ui.weak(format!(
+        "{SHARED} What is kept already stays until you forget it."
+    ));
+    if s.left {
+        ui.weak(
+            "A copy of something you have forgotten is still there, because another program is using it. The toolkit removes it as \
+             soon as it can.",
+        );
+    }
+    if s.others > 0 {
+        ui.weak(format!(
+            "{} in it can't be shown by this version of the toolkit.",
+            count(s.others, "thing", "things")
+        ));
+    }
+    ui.collapsing("Where are my files, and for how long?", |ui| {
+        for text in s.place.where_and_how_long() {
+            ui.label(*text);
+        }
+        ui.add_space(4.0);
+        match s.place {
+            Place::Computer => {
+                if !is_empty && ui.button("Open the folder").clicked() {
+                    act = Some(Act::OpenFolder);
+                }
+            }
+            Place::Browser => {
+                let button = ui.button("Ask my browser to keep them");
+                if button.on_hover_text("Your browser may ask you a question, too").clicked() {
+                    act = Some(Act::AskToKeep);
+                }
+                ui.weak("The answer counts for all pages at hmatt1.github.io, not only for this one.");
+                match s.promise {
+                    Some(Promise::Yes) => {
+                        ui.label("Your browser has promised to keep them until you clear them yourself.");
+                    }
+                    Some(Promise::No) => {
+                        ui.label("Your browser has made no promise. It may do so when you have been here more often.");
+                    }
+                    None => {}
+                }
+            }
+        }
+    });
+    act
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "pages_tests.rs"]
+mod tests;

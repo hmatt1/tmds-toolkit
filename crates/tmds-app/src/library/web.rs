@@ -1,0 +1,461 @@
+//! The library in a browser: one IndexedDB database of our own (`docs/studio/library.md` §7.1).
+//!
+//! The site shares its address, and so its storage, with other pages. **So everything here goes by our own exact name:** one database,
+//! two stores in it, nothing else is opened, listed or deleted.
+//!
+//! The list and the bytes change in one transaction. The browser makes sure that all of it happens or nothing, also when the page is
+//! closed in the middle, and lets the changes of several tabs wait for each other. The database is opened for each job and closed
+//! again, so that a tab with an older version of the site is never in the way of a newer one that wants to change its form.
+
+use std::cell::{Cell, RefCell};
+use std::sync::mpsc::Receiver;
+
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+use web_sys::{
+    Blob, IdbDatabase, IdbFactory, IdbObjectStore, IdbOpenDbRequest, IdbRequest, IdbTransaction,
+    IdbTransactionMode,
+};
+use web_time::Instant;
+
+use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash, keeps, settings_with};
+use super::store::{Answer, Found, Trouble, now};
+use super::{Done, Job, Reply, changed, chosen, loaded};
+
+/// Nobody else's: `docs/studio/library.md` §6.3.
+pub const DATABASE: &str = "tmds-toolkit.library";
+/// Of the database's form. The list has a version of its own.
+const VERSION: u32 = 1;
+const LISTS: &str = "lists";
+const FILES: &str = "files";
+/// The entries in [`LISTS`], as JSON texts: the list, and whether games and saves are to be kept, once somebody has chosen.
+const LIST: &str = "library";
+const SETTINGS: &str = "settings";
+
+// --- one job after the other --------------------------------------------------------------------------------
+
+thread_local! {
+    /// Lets the worker look for jobs.
+    static WAKE: RefCell<Option<Function>> = const { RefCell::new(None) };
+}
+
+/// There is a new job.
+pub fn wake() {
+    let wake = WAKE.with(|w| w.borrow_mut().take());
+    if let Some(wake) = wake {
+        let _ = wake.call0(&JsValue::NULL);
+    }
+}
+
+/// Works on jobs as long as the page is there.
+pub(super) fn work_on(todo: Receiver<Job>, reply: impl Fn(Reply) + 'static) {
+    spawn_local(async move {
+        loop {
+            while let Ok(job) = todo.try_recv() {
+                reply(work(job).await);
+            }
+            let next = Promise::new(&mut |resolve, _| {
+                WAKE.with(|w| *w.borrow_mut() = Some(resolve));
+            });
+            let _ = JsFuture::from(next).await;
+        }
+    });
+}
+
+async fn work(job: Job) -> Reply {
+    let start = Instant::now();
+    match job {
+        Job::Load => loaded(load().await),
+        Job::Read(item) => {
+            let bytes = read(&item.file, item.len).await;
+            Reply {
+                done: Done::Read(item, bytes, start.elapsed()),
+                index: None,
+                keep: None,
+            }
+        }
+        Job::Change(edit, bytes) => {
+            let answer = change(&edit, bytes.as_ref()).await;
+            changed(answer, |a| Done::Changed(edit, a))
+        }
+        Job::Choose(keep) => chosen(keep, choose(keep).await),
+        Job::Clear => changed(clear().await.map(|()| Index::default()), Done::Cleared),
+    }
+}
+
+// --- IndexedDB as futures -----------------------------------------------------------------------------------
+
+/// What an error of the browser means. Its own words are not kept.
+fn trouble(e: &JsValue) -> Trouble {
+    let name = Reflect::get(e, &"name".into())
+        .ok()
+        .and_then(|n| n.as_string());
+    match name.as_deref() {
+        Some("QuotaExceededError") => Trouble::Full,
+        // The database has a newer form than we know.
+        Some("VersionError") => Trouble::Newer,
+        _ => Trouble::Refused,
+    }
+}
+
+fn refused(e: JsValue) -> Trouble {
+    trouble(&e)
+}
+
+type Hook = Closure<dyn FnMut()>;
+
+/// The result of a request. What is done with it in the same turn is still part of its transaction.
+async fn answer(request: &IdbRequest) -> Answer<JsValue> {
+    // Both are freed at the end. One of them is never called, and would hold the request for ever, with the bytes it has brought.
+    let mut hooks: Option<[Hook; 2]> = None;
+    let promise = Promise::new(&mut |resolve, reject| {
+        let r = request.clone();
+        let ok = Closure::once(move || {
+            let _ = resolve.call1(&JsValue::NULL, &r.result().unwrap_or(JsValue::UNDEFINED));
+        });
+        let r = request.clone();
+        let no = Closure::once(move || {
+            let e = r
+                .error()
+                .ok()
+                .flatten()
+                .map_or(JsValue::UNDEFINED, Into::into);
+            let _ = reject.call1(&JsValue::NULL, &e);
+        });
+        request.set_onsuccess(Some(ok.as_ref().unchecked_ref()));
+        request.set_onerror(Some(no.as_ref().unchecked_ref()));
+        hooks = Some([ok, no]);
+    });
+    let answer = JsFuture::from(promise).await.map_err(refused);
+    request.set_onsuccess(None);
+    request.set_onerror(None);
+    drop(hooks);
+    answer
+}
+
+/// A transaction. Only when [`Change::done`] has said so has anything happened: one that is left before that is taken back whole.
+struct Change {
+    transaction: IdbTransaction,
+    end: Promise,
+    _no: Option<Hook>,
+    is_done: Cell<bool>,
+}
+
+impl Drop for Change {
+    fn drop(&mut self) {
+        self.transaction.set_oncomplete(None);
+        self.transaction.set_onabort(None);
+        if !self.is_done.get() {
+            // One that has only read may be over already.
+            let _ = self.transaction.abort();
+        }
+    }
+}
+
+impl Change {
+    fn begin(db: &IdbDatabase, mode: IdbTransactionMode) -> Answer<Self> {
+        let stores = Array::of2(&LISTS.into(), &FILES.into());
+        // Not finished before it is on the disk.
+        let options = Object::new();
+        let _ = Reflect::set(&options, &"durability".into(), &"strict".into());
+        let begin = Reflect::get(db, &"transaction".into()).map_err(refused)?;
+        let begin: Function = begin.dyn_into().map_err(refused)?;
+        let mode: JsValue = mode.into();
+        let transaction = begin.call3(db, &stores, &mode, &options).map_err(refused)?;
+        let transaction: IdbTransaction = transaction.dyn_into().map_err(refused)?;
+        let mut hook = None;
+        let end = Promise::new(&mut |resolve, reject| {
+            transaction.set_oncomplete(Some(&resolve));
+            let t = transaction.clone();
+            let no = Closure::once(move || {
+                let e = t.error().map_or(JsValue::UNDEFINED, Into::into);
+                let _ = reject.call1(&JsValue::NULL, &e);
+            });
+            transaction.set_onabort(Some(no.as_ref().unchecked_ref()));
+            hook = Some(no);
+        });
+        Ok(Self {
+            transaction,
+            end,
+            _no: hook,
+            is_done: Cell::new(false),
+        })
+    }
+
+    fn store(&self, name: &str) -> Answer<IdbObjectStore> {
+        self.transaction.object_store(name).map_err(refused)
+    }
+
+    async fn list(&self) -> Answer<Index> {
+        let request = self.store(LISTS)?.get(&LIST.into()).map_err(refused)?;
+        let list = answer(&request).await?;
+        if list.is_undefined() {
+            return Ok(Index::default());
+        }
+        let text = list.as_string().ok_or(Trouble::Damaged)?;
+        if text.len() as u64 > MAX_INDEX_LEN {
+            return Err(Trouble::Damaged);
+        }
+        Index::parse(text.as_bytes()).map_err(|e| match e {
+            Unusable::Newer => Trouble::Newer,
+            Unusable::Damaged => Trouble::Damaged,
+        })
+    }
+
+    fn put_list(&self, index: &Index) -> Answer<()> {
+        self.put_text(LIST, index.to_json())
+    }
+
+    fn put_text(&self, key: &str, json: Vec<u8>) -> Answer<()> {
+        let text = String::from_utf8(json).map_err(|_| Trouble::Damaged)?;
+        let store = self.store(LISTS)?;
+        let put = store.put_with_key(&text.into(), &key.into());
+        put.map(drop).map_err(refused)
+    }
+
+    /// The settings as text. Something else in their place is no text of ours, and is read as damaged.
+    async fn settings(&self) -> Answer<Option<Vec<u8>>> {
+        let request = self.store(LISTS)?.get(&SETTINGS.into()).map_err(refused)?;
+        let settings = answer(&request).await?;
+        let there = !settings.is_undefined();
+        Ok(there.then(|| settings.as_string().unwrap_or_default().into_bytes()))
+    }
+
+    /// The names of all stored files.
+    async fn files(&self) -> Answer<Vec<String>> {
+        let keys = self.store(FILES)?.get_all_keys().map_err(refused)?;
+        let keys: Array = answer(&keys).await?.dyn_into().map_err(refused)?;
+        Ok(keys.iter().filter_map(|k| k.as_string()).collect())
+    }
+
+    /// Waits until all of it is on the disk.
+    async fn done(self) -> Answer<()> {
+        let end = JsFuture::from(self.end.clone()).await;
+        self.is_done.set(true);
+        end.map(drop).map_err(refused)
+    }
+}
+
+fn factory() -> Answer<IdbFactory> {
+    let window = web_sys::window().ok_or(Trouble::Refused)?;
+    window.indexed_db().ok().flatten().ok_or(Trouble::Refused)
+}
+
+/// The database, closed again when this goes.
+struct Open(IdbDatabase);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+async fn open() -> Answer<Open> {
+    let request: IdbOpenDbRequest = factory()?
+        .open_with_u32(DATABASE, VERSION)
+        .map_err(refused)?;
+    let r = request.clone();
+    let make = Closure::once(move || {
+        // It is new: older forms don't exist yet.
+        let db = r
+            .result()
+            .ok()
+            .and_then(|db| db.dyn_into::<IdbDatabase>().ok());
+        for store in [LISTS, FILES] {
+            let _ = db.as_ref().map(|db| db.create_object_store(store));
+        }
+    });
+    request.set_onupgradeneeded(Some(make.as_ref().unchecked_ref()));
+    let db = answer(&request).await;
+    request.set_onupgradeneeded(None);
+    drop(make);
+    db?.dyn_into().map(Open).map_err(refused)
+}
+
+// --- the calls ----------------------------------------------------------------------------------------------
+
+pub async fn load() -> Answer<Found> {
+    let db = open().await?;
+    let change = Change::begin(&db.0, IdbTransactionMode::Readonly)?;
+    let keep = keeps(change.settings().await?.as_deref());
+    let list = change.list().await;
+    match list {
+        Ok(index) => Ok(Found {
+            index,
+            remade: false,
+            keep,
+        }),
+        Err(Trouble::Damaged) => remake(&db.0, keep).await,
+        Err(e) => Err(e),
+    }
+}
+
+/// The list is damaged: a new one, made of the files. Reading them ends a transaction, so what they are is found out first. It is
+/// written only if the list is still damaged then and the files are the same: another tab may have been faster.
+async fn remake(db: &IdbDatabase, keep: bool) -> Answer<Found> {
+    for _ in 0..3 {
+        let names = Change::begin(db, IdbTransactionMode::Readonly)?
+            .files()
+            .await?;
+        let mut things = Vec::new();
+        for name in names.iter().filter(|n| is_hash(n)) {
+            if let Ok(bytes) = stored(db, name, None).await {
+                things.push(super::rules::recognise(name, &bytes));
+            }
+        }
+        let change = Change::begin(db, IdbTransactionMode::Readwrite)?;
+        match change.list().await {
+            Err(Trouble::Damaged) => {}
+            Ok(index) => {
+                return Ok(Found {
+                    index,
+                    remade: false,
+                    keep,
+                });
+            }
+            Err(e) => return Err(e),
+        }
+        if change.files().await? != names {
+            continue;
+        }
+        let index = Index::of(things, now());
+        change.put_list(&index)?;
+        change.done().await?;
+        return Ok(Found {
+            index,
+            remade: true,
+            keep,
+        });
+    }
+    // Another tab goes on adding things without a list, which none does.
+    Err(Trouble::Refused)
+}
+
+/// The bytes that are stored under a hash, if it is theirs. `len`: how many there have to be, if that is known.
+async fn stored(db: &IdbDatabase, hash: &str, len: Option<u64>) -> Answer<Vec<u8>> {
+    let change = Change::begin(db, IdbTransactionMode::Readonly)?;
+    let request = change.store(FILES)?.get(&hash.into()).map_err(refused)?;
+    let blob: Blob = answer(&request)
+        .await?
+        .dyn_into()
+        .map_err(|_| Trouble::Damaged)?;
+    // Before anything of it is in our memory.
+    let size = blob.size();
+    if size > crate::loader::MAX_FILE_LEN as f64 || len.is_some_and(|len| size != len as f64) {
+        return Err(Trouble::Damaged);
+    }
+    let buffer = JsFuture::from(blob.array_buffer()).await;
+    let buffer = buffer.map_err(|e| {
+        let name = Reflect::get(&e, &"name".into()).ok();
+        // The browser has lost the file behind it. Anything else may be better the next time.
+        if name.and_then(|n| n.as_string()).as_deref() == Some("NotFoundError") {
+            Trouble::Damaged
+        } else {
+            Trouble::Refused
+        }
+    })?;
+    let bytes = Uint8Array::new(&buffer).to_vec();
+    let digest = match sha1(&buffer).await {
+        Some(digest) => digest,
+        // No fault of the file's.
+        None => sha1_smol::Sha1::from(&bytes).digest().to_string(),
+    };
+    if digest != hash {
+        return Err(Trouble::Damaged);
+    }
+    Ok(bytes)
+}
+
+/// By the browser, which does it off the page's thread. It offers that only where it also offers WebGPU.
+async fn sha1(buffer: &JsValue) -> Option<String> {
+    let crypto = web_sys::window()?.crypto().ok()?;
+    let digest = crypto
+        .subtle()
+        .digest_with_str_and_buffer_source("SHA-1", buffer.unchecked_ref::<Object>())
+        .ok()?;
+    let hash = Uint8Array::new(&JsFuture::from(digest).await.ok()?).to_vec();
+    Some(hash.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub async fn read(file: &str, len: u64) -> Answer<Vec<u8>> {
+    let db = open().await?;
+    stored(&db.0, file, Some(len)).await
+}
+
+/// Makes one change, list and bytes at once. The new item has the hash of these bytes: the loader has just computed it.
+pub async fn change(edit: &Edit, bytes: Option<&Blob>) -> Answer<Index> {
+    let new = match (edit.new_item(), bytes) {
+        (Some(new), Some(bytes)) if is_hash(&new.file) && bytes.size() == new.len as f64 => {
+            Some((new, bytes))
+        }
+        (None, _) => None,
+        _ => return Err(Trouble::Damaged),
+    };
+    let db = open().await?;
+    let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
+    let mut index = change.list().await?;
+    index.apply(edit, now())?;
+    let files = change.store(FILES)?;
+    if let Some((new, bytes)) = new {
+        let put = files.put_with_key(bytes, &new.file.as_str().into());
+        put.map_err(refused)?;
+    }
+    // Both at once: nothing is left to be removed later.
+    for gone in index.gone.drain(..) {
+        files.delete(&gone.into()).map_err(refused)?;
+    }
+    change.put_list(&index)?;
+    change.done().await?;
+    Ok(index)
+}
+
+/// Remembers whether games and saves are to be kept.
+pub async fn choose(keep: bool) -> Answer<()> {
+    let db = open().await?;
+    let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
+    if let Err(Trouble::Newer) = change.list().await {
+        return Err(Trouble::Newer);
+    }
+    let old = change.settings().await?;
+    change.put_text(SETTINGS, settings_with(old.as_deref(), keep))?;
+    change.done().await
+}
+
+/// Empties our database, but for the choice, which says nothing of anybody. The empty one stays: to delete it could take along what another tab has just put there.
+pub async fn clear() -> Answer<()> {
+    let db = open().await?;
+    let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
+    if let Err(Trouble::Newer) = change.list().await {
+        return Err(Trouble::Newer);
+    }
+    let list = change.store(LISTS)?.delete(&LIST.into());
+    list.map_err(refused)?;
+    change.store(FILES)?.clear().map_err(refused)?;
+    change.done().await
+}
+
+/// Bytes as the browser stores them best: measured in `docs/studio/library.md` §7.1.
+pub fn blob(bytes: &[u8]) -> Blob {
+    let parts = Array::of1(&Uint8Array::from(bytes));
+    // Only a page without any memory left cannot make one; an empty one is refused later, by its size.
+    Blob::new_with_u8_array_sequence(&parts).unwrap_or_else(|_| JsValue::NULL.unchecked_into())
+}
+
+// --- the browser itself -------------------------------------------------------------------------------------
+
+/// Asks the browser not to clear the storage of this address. `None`: it cannot be asked.
+pub async fn ask_to_keep() -> Option<bool> {
+    let storage = web_sys::window()?.navigator().storage();
+    if storage.is_undefined() {
+        return None;
+    }
+    let asked = JsFuture::from(storage.persist().ok()?).await.ok()?;
+    asked.as_bool()
+}
+
+pub fn reload_page() {
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().reload();
+    }
+}

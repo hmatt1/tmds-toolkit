@@ -10,6 +10,7 @@ use eframe::egui::{self, epaint, mutex::RwLock};
 use eframe::egui_wgpu::{self, RenderState};
 
 use crate::data_source::{DataSource, DataSourceError, Entry};
+use crate::host::Host;
 use crate::model_view::{NO_ROOM, SharedGpu};
 use crate::test_gpu::Gpu;
 use crate::viewers::{Panels, SourceView};
@@ -23,6 +24,8 @@ pub struct Window {
     pub text: String,
     /// The same with where they are, for those that can be seen whole.
     pub places: Vec<(String, egui::Rect)>,
+    /// Where all texts of the last frame are, also those that cannot be seen.
+    pub painted: Vec<egui::Rect>,
     /// How many filled polygons were painted in the last frame (the triangles of play buttons).
     pub polygons: usize,
     /// What was copied last.
@@ -31,9 +34,15 @@ pub struct Window {
     pub spoken: String,
     /// Files that are dropped on the window in the next frame.
     pub dropped: Vec<egui::DroppedFileHandle>,
+    /// Another window has the keyboard.
+    pub unfocused: bool,
     /// What the device takes; egui assumes 2048 if nobody says.
     pub max_texture_side: Option<usize>,
     pub render_state: Option<RenderState>,
+    /// The session of the views in it. Its turn comes before every pass, as in the app.
+    pub host: Host,
+    /// Commands of the person that did not work, in words.
+    pub problems: Vec<String>,
     time: f64,
 }
 
@@ -49,15 +58,20 @@ impl Window {
     pub fn new(gpu: Option<&Gpu>, size: [u32; 2]) -> Self {
         crate::model_view::forget_shared_gpu();
         let format = wgpu::TextureFormat::Rgba8Unorm;
+        let ctx = egui::Context::default();
         Self {
-            ctx: egui::Context::default(),
+            host: Host::here(&ctx),
+            problems: Vec::new(),
+            ctx,
             size,
             text: String::new(),
             places: Vec::new(),
+            painted: Vec::new(),
             polygons: 0,
             copied: None,
             spoken: String::new(),
             dropped: Vec::new(),
+            unfocused: false,
             max_texture_side: None,
             render_state: gpu.map(|g| RenderState {
                 adapter: g.adapter.clone(),
@@ -93,10 +107,16 @@ impl Window {
             max_texture_side: self.max_texture_side,
             events,
             dropped_files: std::mem::take(&mut self.dropped),
+            focused: !self.unfocused,
             ..Default::default()
         };
+        crate::widgets::check::forget();
+        let (host, problems) = (&mut self.host, &mut self.problems);
         let mut out = self.ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            host.turn_by(&ctx, 1.0 / 60.0);
             egui::CentralPanel::default().show(ui, |ui| add(ui));
+            problems.extend(host.after_ui(&ctx));
         });
         for command in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
@@ -107,6 +127,7 @@ impl Window {
         self.spoken = spoken.map_or_else(String::new, |s| format!("{s:?}"));
         self.text.clear();
         self.places.clear();
+        self.painted.clear();
         let filled =
             |s: &&epaint::ClippedShape| matches!(&s.shape, epaint::Shape::Path(p) if p.closed);
         self.polygons = out.shapes.iter().filter(filled).count();
@@ -116,6 +137,7 @@ impl Window {
             collect_text(&s.shape, &mut |text, at| {
                 self.text.push_str(text);
                 self.text.push('\n');
+                self.painted.push(at);
                 if seen.contains_rect(at) {
                     self.places.push((text.to_owned(), at));
                 }

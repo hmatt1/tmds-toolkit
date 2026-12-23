@@ -1,0 +1,2048 @@
+//! What happens with files: a part of `app.rs`, in a file of its own. The game, saves and a single file are open side by side. The game
+//! and saves are kept in the library, unless that is not wanted, and come back out of it at the next start; a single file is kept if
+//! somebody says so (`docs/studio/library.md` 3 and 4).
+//!
+//! Nothing here logs or says a file's name. Names are painted where 6.2 allows it: on the Library page, over a save's tracks, over a
+//! single file, and on a button that acts on that thing.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+use eframe::egui;
+use tmds_core::rom::SUPPORTED_SHA1_HEX;
+use tmds_core::save::SaveFile;
+use web_time::{Duration, Instant};
+
+use super::{TmdsApp, mode_buttons, say, view_named};
+use crate::data_source::{DataSource, LoadedFile};
+use crate::files::Files;
+use crate::intake::{self, Intake};
+use crate::library::index::{Edit, GAME, Item, MODEL, NewItem, OTHER, SAVE, SCRIPT};
+use crate::library::pages::{self, Act, HERE, Place, Promise, Saves, State, Thing};
+use crate::library::store::{Answer, Trouble, now};
+use crate::library::{Done, Library, bytes_to_keep, rules};
+use crate::loader::{LoadEvent, LoadTimings};
+use crate::rom_source::RomSource;
+use crate::viewers::{self, OpenSave, SaveRequest, SourceContext, extension};
+
+/// Files taken from one drop: a ROM, a save, and some more to explain. The others are only counted.
+const MAX_DROPPED: usize = 4;
+/// Open saves. Each has at most 60 tracks.
+const MAX_SAVES: usize = 20;
+/// Saves that are offered in a question.
+const MAX_OFFERED: usize = 3;
+/// How long the window stays empty at the start, for the game that may come out of the library. If it takes longer, something is wrong,
+/// and the start page is shown; the game still opens when it comes.
+const EMPTY_FOR: Duration = Duration::from_secs(4);
+/// From then on the empty window says that something is being done.
+const SAY_AFTER: Duration = Duration::from_millis(700);
+/// How often the empty window looks at the clock.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// A save that comes is compared with those that are kept. It waits for them, but not for ever.
+const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
+
+/// The view a game opens on, by title: what most people come for.
+pub const FIRST_VIEW: &str = "Tracks";
+/// What the file browser is called among the views.
+pub const FILES_VIEW: &str = "Game files";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// The game's views and files; without a game the page that asks for it.
+    Views,
+    Library,
+    /// The single file that is open beside the game.
+    Single,
+}
+
+/// A single file that is open beside the game.
+pub struct Single {
+    name: String,
+    is_model: bool,
+    len: u64,
+    /// The file itself, to keep it. A test may show something else.
+    file: Option<Rc<LoadedFile>>,
+    pub files: Files,
+}
+
+/// The contents of a save, as it was at some time.
+#[derive(Clone)]
+pub struct Version {
+    save: Rc<SaveFile>,
+    bytes: Rc<Vec<u8>>,
+    sha1: String,
+    source: Option<String>,
+}
+
+/// A save that has come, and waits until the ones that are kept have been read: it may be a newer version of one of them.
+#[derive(Clone)]
+pub struct Waiting {
+    version: Version,
+    /// What its file is called.
+    name: String,
+    /// Which request it was.
+    number: u64,
+    since: Instant,
+}
+
+/// Something that was forgotten or replaced, and can come back: it is still in memory as long as the message is there.
+pub enum Back {
+    Game(Rc<RomSource>),
+    Save(Box<OpenSave>),
+    Single(Rc<LoadedFile>, String),
+    /// The version of this save before the newer one.
+    Version(u32, Box<Version>),
+}
+
+/// What can be done about a message.
+pub enum Do {
+    Undo(Back),
+    Keep(Vec<Thing>),
+    DontKeep(Vec<u32>),
+    ForgetGame,
+    /// It is a newer version of this save.
+    Update(u32, Rc<Waiting>),
+    /// It is none of them.
+    IsNew(Rc<Waiting>),
+    TryAgain,
+    /// Says which file is the right one.
+    WhichFile,
+    OpenLibrary,
+    Reload,
+}
+
+impl Do {
+    /// `many`: there are several saves to choose from.
+    fn label(&self, saves: &[OpenSave], many: bool) -> String {
+        let label = match self {
+            Self::Undo(_) => "Undo",
+            Self::Keep(all) if all.len() > 1 => "Keep them",
+            Self::Keep(_) => "Keep it",
+            Self::DontKeep(all) if all.len() > 1 => "Don't keep them",
+            Self::DontKeep(_) => "Don't keep it",
+            Self::ForgetGame => "Forget",
+            Self::Update(id, w) => {
+                let Some(s) = saves.iter().find(|s| s.id == *id) else {
+                    return "Yes".into();
+                };
+                let how = if many {
+                    let news = rules::news(&s.save, &w.version.save);
+                    format!(" ({})", news.short())
+                } else {
+                    String::new()
+                };
+                return format!("Yes, update \"{}\"{how}", s.name);
+            }
+            Self::IsNew(_) => "No, it's another one",
+            Self::TryAgain => "Try again",
+            Self::WhichFile => "Which file do I need?",
+            Self::OpenLibrary => "Open the library",
+            Self::Reload => "Reload",
+        };
+        label.into()
+    }
+
+    /// Whether it changes the library, which does one thing after the other.
+    fn changes(&self) -> bool {
+        !matches!(self, Self::WhichFile | Self::OpenLibrary | Self::Reload)
+    }
+
+    fn is_answer(&self) -> bool {
+        matches!(self, Self::Update(..) | Self::IsNew(_))
+    }
+}
+
+/// A message above everything else, until it is dismissed.
+pub struct Notice {
+    pub text: String,
+    /// Something did not work, as opposed to something that did.
+    warn: bool,
+    what: Vec<Do>,
+    /// About which saves it is: the next one of the same kind joins them.
+    saves: Option<(Saves, Vec<u32>)>,
+}
+
+impl Notice {
+    /// It has something that is open nowhere else, so it stays until it is answered.
+    fn is_question(&self) -> bool {
+        self.what.iter().any(Do::is_answer)
+    }
+
+    /// The save it asks about, and those it may be a newer version of.
+    fn asks_about(&self) -> Option<(Rc<Waiting>, Vec<u32>)> {
+        let mut what = self.what.iter();
+        let w = what.find_map(|d| match d {
+            Do::IsNew(w) => Some(Rc::clone(w)),
+            _ => None,
+        })?;
+        let ids = self.what.iter().filter_map(|d| match d {
+            Do::Update(id, _) => Some(*id),
+            _ => None,
+        });
+        Some((w, ids.collect()))
+    }
+}
+
+/// What happens to a thing in the window when it has been forgotten.
+enum Parting {
+    /// It is closed, and can come back.
+    Close(Option<Back>),
+    /// It stays open: it was only not to be kept.
+    Stay(u32),
+}
+
+/// Another version for a save, and why.
+enum Coming {
+    Newer(Waiting),
+    /// The old one is wanted back.
+    Undone(Version),
+}
+
+impl Coming {
+    fn version(&self) -> &Version {
+        match self {
+            Self::Newer(w) => &w.version,
+            Self::Undone(v) => v,
+        }
+    }
+}
+
+/// Something on its way into the library.
+struct Keeping {
+    /// When that began, in seconds since 1970.
+    since: u64,
+    /// It took so long that the app has said it could not be kept.
+    given_up: bool,
+}
+
+/// What is wanted of something in the library that is not open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Want {
+    Show,
+    /// First its bytes, so that it can come back.
+    Forget,
+}
+
+/// What is open, what is kept, and which page is shown.
+pub struct Desk {
+    pub library: Library,
+    pub page: Page,
+    /// Where "Back" leads from a single file.
+    back: Page,
+    pub game: Option<Rc<RomSource>>,
+    /// In the order of the lists: the command line's first, then as they are in the library.
+    pub saves: Vec<OpenSave>,
+    last_save: u32,
+    /// The one from the command line.
+    given: Option<u32>,
+    /// The save to go to when the game is there.
+    arrived: Option<u32>,
+    pub waiting: VecDeque<Waiting>,
+    /// Saves that were closed, by their hash, and the first request after that: an older one does not bring them back.
+    closed: Vec<(String, u64)>,
+    pub single: Option<Single>,
+    /// The first request of the person at the window; those before are the command line's, and never kept.
+    pub by_hand_from: u64,
+    /// Requests before this one were made before everything was forgotten.
+    asked_from: u64,
+    pub notices: Vec<Notice>,
+    /// Saves that are not to be kept, by their hash: somebody has said so in this visit.
+    refused: HashSet<String>,
+    /// What is on its way into the library, by its hash.
+    keeping: HashMap<String, Keeping>,
+    /// A game that somebody has added, and whether it was open already. What to do with it is decided when the box is known.
+    added: Option<bool>,
+    /// It is explained why files may be gone.
+    gone: bool,
+    /// "Forget everything" is to be confirmed.
+    confirm: bool,
+    /// What is being given another name, and what has been typed.
+    pub renaming: Option<(Thing, String)>,
+    promise: Option<Promise>,
+    #[cfg(target_arch = "wasm32")]
+    promised: Rc<std::cell::Cell<Option<Option<bool>>>>,
+    /// The game is being read out of the library.
+    reading: bool,
+    /// What is kept but could not be read, by its id, and why. It is not tried again by itself.
+    pub unread: HashMap<String, Trouble>,
+    wanted: Option<(String, Want)>,
+    /// What is being forgotten, by its id.
+    parting: Vec<(String, Parting)>,
+    /// What is being replaced: which save, and by what.
+    coming: Vec<(u32, Coming)>,
+    /// How long the game took out of the library, if it came from there.
+    pub from_library: Option<Duration>,
+    /// When the window was painted for the first time.
+    pub since: Option<Instant>,
+    had_focus: bool,
+}
+
+impl Desk {
+    pub fn new(library: Library, ctx: &egui::Context) -> Self {
+        library.attach(ctx);
+        Self {
+            library,
+            page: Page::Views,
+            back: Page::Views,
+            game: None,
+            saves: Vec::new(),
+            last_save: 0,
+            given: None,
+            arrived: None,
+            waiting: VecDeque::new(),
+            closed: Vec::new(),
+            single: None,
+            by_hand_from: 0,
+            asked_from: 0,
+            notices: Vec::new(),
+            refused: HashSet::new(),
+            keeping: HashMap::new(),
+            added: None,
+            gone: false,
+            confirm: false,
+            renaming: None,
+            promise: None,
+            #[cfg(target_arch = "wasm32")]
+            promised: Rc::default(),
+            reading: false,
+            unread: HashMap::new(),
+            wanted: None,
+            parting: Vec::new(),
+            coming: Vec::new(),
+            from_library: None,
+            since: None,
+            had_focus: true,
+        }
+    }
+
+    /// Whether the game may still come out of the library: until then nothing else is shown in its place.
+    pub fn is_starting(&self) -> bool {
+        let unknown = self.library.index().is_none() && self.library.trouble().is_none();
+        let unknown = unknown && self.library.is_busy();
+        let waited = self.since.map_or(Duration::ZERO, |s| s.elapsed());
+        self.game.is_none() && (unknown || self.reading) && waited < EMPTY_FOR
+    }
+
+    /// The kept game, as the list has it.
+    fn kept_game(&self) -> Option<&Item> {
+        self.library.index().and_then(|i| i.game())
+    }
+
+    /// The single file that is open, as the list has it, if it is kept.
+    fn kept_single(&self) -> Option<&Item> {
+        let file = self.single.as_ref()?.file.as_ref()?;
+        self.library.index()?.with_file(file.sha1_hex())
+    }
+
+    /// Nothing is open or kept: a new visitor.
+    fn is_bare(&self) -> bool {
+        let kept = self.library.index().is_some_and(|i| !i.items.is_empty());
+        let open = !self.saves.is_empty() || !self.waiting.is_empty();
+        self.game.is_none() && !open && self.single.is_none() && !kept
+    }
+
+    fn can_keep(&self) -> bool {
+        self.library.trouble().is_none()
+    }
+
+    fn save(&self, id: u32) -> Option<&OpenSave> {
+        self.saves.iter().find(|s| s.id == id)
+    }
+
+    /// The names that saves have, but for this one's.
+    fn names_beside(&self, id: Option<u32>) -> Vec<&str> {
+        let open = self.saves.iter().filter(|s| Some(s.id) != id);
+        let mut names: Vec<&str> = open.map(|s| s.name.as_str()).collect();
+        // Kept ones that are not open, such as a damaged one.
+        let items = self.library.index().into_iter().flat_map(|i| &i.items);
+        let shut = items.filter(|i| {
+            let is_open = |s: &OpenSave| s.kept.as_ref().is_some_and(|k| k.0 == i.id);
+            i.kind == SAVE && !self.saves.iter().any(is_open)
+        });
+        names.extend(shut.map(|i| i.name.as_str()));
+        names
+    }
+}
+
+/// With the numbers it takes to decide. With several to choose from, they are on the buttons.
+fn question(saves: &[OpenSave], ids: &[u32], w: &Waiting) -> String {
+    let asks = "Is this a newer version of a save you have?";
+    match ids {
+        [id] => match saves.iter().find(|s| s.id == *id) {
+            Some(s) => {
+                let news = rules::news(&s.save, &w.version.save);
+                format!("{asks} {}", news.compared())
+            }
+            None => asks.into(),
+        },
+        _ => asks.into(),
+    }
+}
+
+fn version_of(s: &OpenSave) -> Version {
+    Version {
+        save: Rc::clone(&s.save),
+        bytes: Rc::clone(&s.bytes),
+        sha1: s.sha1.clone(),
+        source: s.source.clone(),
+    }
+}
+
+fn set_version(s: &mut OpenSave, v: &Version) {
+    s.save = Rc::clone(&v.save);
+    s.bytes = Rc::clone(&v.bytes);
+    s.sha1.clone_from(&v.sha1);
+    s.source.clone_from(&v.source);
+}
+
+fn item_of(name: &str, v: &Version) -> NewItem {
+    NewItem {
+        kind: SAVE,
+        name: name.to_owned(),
+        file: v.sha1.clone(),
+        len: v.bytes.len() as u64,
+        source: v.source.clone(),
+    }
+}
+
+impl TmdsApp {
+    // --- the game -------------------------------------------------------------------------------------------
+
+    /// Shows the game: its files, and the whole-ROM views ([`viewers::SOURCE_VIEWS`]), opening on [`FIRST_VIEW`].
+    pub fn show_game(&mut self, rom: Rc<RomSource>) {
+        // The old ones and their GPU resources go first.
+        self.close_game();
+        let source: Rc<dyn DataSource> = rom.clone();
+        self.source_views = viewers::source_views_for(&SourceContext {
+            rom: Rc::clone(&rom),
+            source: Rc::clone(&source),
+            render_state: self.render_state.clone(),
+            studio: self.host.studio(),
+        });
+        self.files = Some(Files::new(source, self.render_state.clone()));
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = view_named(&titles, FIRST_VIEW);
+        self.desk.game = Some(rom);
+        // A save that has waited for the game is what is wanted; those that are only kept are not.
+        let arrived = self.desk.arrived.take();
+        self.hand_over_saves(arrived);
+    }
+
+    fn close_game(&mut self) {
+        self.source_views.clear();
+        self.host.close_game();
+        self.files = None;
+        self.mode = None;
+        self.desk.game = None;
+        self.desk.from_library = None;
+        self.error = None;
+    }
+
+    /// A game out of a file that somebody has chosen.
+    fn add_game(&mut self, rom: RomSource, by_hand: bool) {
+        let fresh = self.desk.game.is_none();
+        if fresh {
+            say(&format!("opened the ROM: {}", rom.summary()));
+            if by_hand && self.desk.arrived.is_none() {
+                // "Now add your game", said the page, for the tracks in the save.
+                self.desk.arrived = self.desk.saves.last().map(|s| s.id);
+            }
+            self.show_game(Rc::new(rom));
+        }
+        self.desk.page = Page::Views;
+        if by_hand {
+            self.desk.added = Some(!fresh);
+            self.keep_added_game();
+        }
+    }
+
+    /// Keeps the game that has just been added, if that is wanted. As long as the library has not been read, nobody knows.
+    fn keep_added_game(&mut self) {
+        let library = &self.desk.library;
+        if library.index().is_none() && library.trouble().is_none() && library.is_busy() {
+            return;
+        }
+        let Some(was_open) = self.desk.added.take() else {
+            return;
+        };
+        let item = self.desk.kept_game();
+        let is_bad = item.is_some_and(|i| self.desk.unread.contains_key(&i.id));
+        let is_kept = item.is_some() && !is_bad;
+        let can = self.desk.can_keep();
+        if !is_kept && (self.desk.library.keeps_new() || can && is_bad) {
+            // What came of it is said when it has come.
+            self.keep(&Thing::Game);
+        } else if was_open && (is_kept || !can) {
+            self.tell("You already have this file.".into(), None);
+        } else if is_kept {
+            self.tell(HERE.game_kept().into(), None);
+        } else {
+            let what = can.then(|| Do::Keep(vec![Thing::Game]));
+            self.tell(HERE.game_open(), what);
+        }
+    }
+
+    // --- keeping and forgetting -----------------------------------------------------------------------------
+
+    /// Stores something that is open. What came of it is said when it has come ([`TmdsApp::library_done`]).
+    fn keep(&mut self, thing: &Thing) {
+        let (new, bytes) = match thing {
+            Thing::Game => match &self.desk.game {
+                Some(rom) => (rules::game(), bytes_to_keep(rom.bytes())),
+                None => return,
+            },
+            Thing::Save(id) => match self.desk.save(*id) {
+                Some(s) => (item_of(&s.name, &version_of(s)), bytes_to_keep(&s.bytes)),
+                None => return,
+            },
+            Thing::Single => {
+                let single = self.desk.single.as_ref();
+                let Some((single, file)) = single.and_then(|s| Some((s, s.file.as_ref()?))) else {
+                    return;
+                };
+                let items = self.desk.library.index().into_iter().flat_map(|i| &i.items);
+                let taken: Vec<&str> = items.map(|i| i.name.as_str()).collect();
+                let new = NewItem {
+                    kind: if single.is_model { MODEL } else { SCRIPT },
+                    name: rules::accepted(&single.name, &taken).unwrap_or_else(|| "A file".into()),
+                    file: file.sha1_hex().to_owned(),
+                    len: single.len,
+                    source: None,
+                };
+                (new, bytes_to_keep(file.bytes()))
+            }
+            Thing::Stored(_) => return,
+        };
+        self.desk.refused.remove(&new.file);
+        let keeping = Keeping {
+            since: now(),
+            given_up: false,
+        };
+        self.desk.keeping.insert(new.file.clone(), keeping);
+        self.desk.library.change(Edit::Keep(new), Some(bytes));
+    }
+
+    fn is_open(&self, new: &NewItem) -> bool {
+        let desk = &self.desk;
+        match new.kind {
+            GAME => desk.game.is_some(),
+            SAVE => desk.saves.iter().any(|s| s.sha1 == new.file),
+            _ => {
+                let file = desk.single.as_ref().and_then(|s| s.file.as_ref());
+                file.is_some_and(|f| f.sha1_hex() == new.file)
+            }
+        }
+    }
+
+    fn has_kept(&mut self, new: &NewItem) {
+        let keeping = self.desk.keeping.remove(&new.file);
+        let index = self.desk.library.index();
+        if let Some(item) = index.and_then(|i| i.with_file(&new.file)).cloned() {
+            self.desk.unread.remove(&item.id);
+            // It was said that it could not be kept, and it was closed since: then it does not come back. Unless another window has
+            // kept it, too.
+            if keeping.is_some_and(|k| k.given_up && item.added >= k.since) && !self.is_open(new) {
+                say("forgot something that was closed before it was kept");
+                return self.desk.library.change(Edit::forget(&item), None);
+            }
+        }
+        match new.kind {
+            GAME => self.tell(HERE.game_kept().into(), None),
+            SAVE => {
+                let save = self.desk.saves.iter().find(|s| s.sha1 == new.file);
+                if let Some(id) = save.map(|s| s.id) {
+                    self.tell_of_save(Saves::Kept, id);
+                }
+            }
+            _ => {
+                let text = "This file is kept. You find it again on the page Library.";
+                self.tell(text.into(), None);
+            }
+        }
+    }
+
+    fn has_not_kept(&mut self, new: &NewItem, why: Trouble) {
+        self.desk.keeping.remove(&new.file);
+        match why {
+            Trouble::Full => self.warn(HERE.full(), Some(Do::OpenLibrary)),
+            Trouble::Refused | Trouble::Newer => self.library_trouble(why),
+            _ => {
+                let save = self.desk.saves.iter().find(|s| s.sha1 == new.file);
+                let thing = match (new.kind, save) {
+                    (GAME, _) => Thing::Game,
+                    (_, Some(s)) => Thing::Save(s.id),
+                    _ => Thing::Single,
+                };
+                let text = "It is open, but it could not be kept just now.";
+                self.warn(text.into(), Some(Do::Keep(vec![thing])));
+            }
+        }
+    }
+
+    /// Removes a thing from the library, and closes it when that is done.
+    pub fn forget(&mut self, thing: &Thing) {
+        let index = self.desk.library.index();
+        let (item, back) = match thing {
+            Thing::Game => {
+                let back = self.desk.game.clone().map(Back::Game);
+                (self.desk.kept_game(), back)
+            }
+            Thing::Save(id) => {
+                let save = self.desk.save(*id);
+                let kept = save.and_then(|s| s.kept.as_ref());
+                let item = kept.and_then(|(id, _)| index?.item(id));
+                (item, save.map(|s| Back::Save(Box::new(s.clone()))))
+            }
+            Thing::Single => {
+                let single = self.desk.single.as_ref();
+                let back = single.and_then(|s| {
+                    let file = Rc::clone(s.file.as_ref()?);
+                    Some(Back::Single(file, s.name.clone()))
+                });
+                (self.desk.kept_single(), back)
+            }
+            Thing::Stored(id) => {
+                let item = index.and_then(|i| i.item(id));
+                let is_single = item.is_some_and(|i| i.kind == MODEL || i.kind == SCRIPT);
+                if is_single && !self.desk.unread.contains_key(id) {
+                    self.desk.wanted = Some((id.clone(), Want::Forget));
+                    return;
+                }
+                (item, None)
+            }
+        };
+        if let Some(item) = item.cloned() {
+            self.part(&item, Parting::Close(back));
+        }
+    }
+
+    fn part(&mut self, item: &Item, how: Parting) {
+        self.desk.parting.push((item.id.clone(), how));
+        self.desk.library.change(Edit::forget(item), None);
+    }
+
+    /// Removes saves from the library that stay open.
+    fn dont_keep(&mut self, ids: &[u32]) {
+        for id in ids {
+            let Some(save) = self.desk.save(*id) else {
+                continue;
+            };
+            let kept = save.kept.clone();
+            self.desk.refused.insert(save.sha1.clone());
+            let index = self.desk.library.index();
+            let item = kept.and_then(|(id, _)| index?.item(&id)).cloned();
+            match item {
+                Some(item) => self.part(&item, Parting::Stay(*id)),
+                None => self.tell_of_save(Saves::NotKept, *id),
+            }
+        }
+    }
+
+    fn has_forgotten(&mut self, item: &str) {
+        self.desk.unread.remove(item);
+        let at = self.desk.parting.iter().position(|(id, _)| id == item);
+        let Some((_, how)) = at.map(|i| self.desk.parting.remove(i)) else {
+            return;
+        };
+        let back = match how {
+            Parting::Stay(id) => return self.tell_of_save(Saves::NotKept, id),
+            Parting::Close(back) => back,
+        };
+        match &back {
+            Some(Back::Game(_)) => self.close_game(),
+            Some(Back::Save(s)) => self.close_save(s.id),
+            Some(Back::Single(file, _)) => {
+                let open = self.desk.single.as_ref().and_then(|s| s.file.as_ref());
+                if open.is_some_and(|f| Rc::ptr_eq(f, file)) {
+                    self.desk.single = None;
+                }
+            }
+            Some(Back::Version(..)) | None => {}
+        }
+        let text = "Forgotten. Your own file is still where it was.";
+        self.tell(text.into(), back.map(Do::Undo));
+    }
+
+    fn undo(&mut self, back: Back) {
+        let thing = match back {
+            Back::Game(rom) => {
+                if self.desk.game.is_none() {
+                    self.show_game(rom);
+                }
+                self.desk.page = Page::Views;
+                Thing::Game
+            }
+            Back::Save(mut s) => {
+                // It may have come back in another way.
+                let open = self.desk.saves.iter().find(|o| o.sha1 == s.sha1);
+                let id = open.map_or(s.id, |o| o.id);
+                if open.is_none() {
+                    s.kept = None;
+                    self.desk.saves.push(*s);
+                    self.hand_over_saves(None);
+                }
+                Thing::Save(id)
+            }
+            Back::Single(file, name) => {
+                self.show_file(file, &name);
+                Thing::Single
+            }
+            Back::Version(id, v) => return self.bring(id, Coming::Undone(*v)),
+        };
+        self.keep(&thing);
+    }
+
+    // --- saves ----------------------------------------------------------------------------------------------
+
+    /// Hands the open saves to the views. `arrived`: shows the tracks of this one.
+    fn hand_over_saves(&mut self, arrived: Option<u32>) {
+        for (i, v) in self.source_views.iter_mut().enumerate() {
+            if v.set_saves(&self.desk.saves, arrived) && arrived.is_some() {
+                self.mode = Some(i);
+            }
+        }
+        self.review_questions();
+    }
+
+    /// A question may have answered itself: its save has come in another way, or the ones it is about are gone.
+    fn review_questions(&mut self) {
+        let Desk {
+            saves,
+            notices,
+            waiting,
+            ..
+        } = &mut self.desk;
+        notices.retain_mut(|n| {
+            let Some((w, _)) = n.asks_about() else {
+                return true;
+            };
+            if saves.iter().any(|s| s.sha1 == w.version.sha1) {
+                return false;
+            }
+            let is_there = |id: u32| saves.iter().any(|s| s.id == id);
+            n.what
+                .retain(|d| !matches!(d, Do::Update(id, _) if !is_there(*id)));
+            let ids = n.asks_about().map(|(_, ids)| ids).unwrap_or_default();
+            if ids.is_empty() {
+                // It is compared again, with those that are left.
+                waiting.push_back((*w).clone());
+                return false;
+            }
+            n.text = question(saves, &ids, &w);
+            true
+        });
+    }
+
+    /// Takes the saves that have come, when those that are kept are there to compare them with.
+    fn take_waiting(&mut self, ctx: &egui::Context) {
+        while let Some(w) = self.desk.waiting.front() {
+            if !self.is_settled() && w.since.elapsed() < WAIT_FOR_LIBRARY {
+                ctx.request_repaint_after(LOOK_EVERY);
+                return;
+            }
+            if let Some(w) = self.desk.waiting.pop_front() {
+                self.add_save(w);
+            }
+        }
+    }
+
+    fn add_save(&mut self, w: Waiting) {
+        let by_hand = w.number >= self.desk.by_hand_from;
+        let is_it = |sha1: &str| sha1 == w.version.sha1;
+        // It was closed after this file had been asked for.
+        let mut closed = self.desk.closed.iter();
+        if closed.any(|(s, from)| is_it(s) && w.number < *from) {
+            return say("left out a save that has been closed");
+        }
+        let open = self.desk.saves.iter().find(|s| is_it(&s.sha1));
+        if let Some((id, is_kept)) = open.map(|s| (s.id, s.kept.is_some())) {
+            if !by_hand {
+                self.desk.given = Some(id);
+                self.compare_notes();
+            }
+            self.show_save(id);
+            if by_hand && is_kept {
+                self.tell("You already have this file.".into(), None);
+            } else if by_hand {
+                self.keep_or_say(id);
+            }
+            return;
+        }
+        if by_hand {
+            let like = |s: &OpenSave| rules::Likeness {
+                file: s.source.is_some() && s.source == w.version.source,
+                news: rules::news(&s.save, &w.version.save),
+            };
+            let all: Vec<_> = self.desk.saves.iter().map(|s| (s.id, like(s))).collect();
+            match rules::verdict(&all) {
+                rules::Verdict::New => {}
+                rules::Verdict::Update(id) => return self.bring(id, Coming::Newer(w)),
+                rules::Verdict::Ask(ids) => return self.ask(&ids, w),
+            }
+        }
+        self.add_new_save(w, by_hand);
+    }
+
+    fn ask(&mut self, ids: &[u32], w: Waiting) {
+        say("asked whether a save is a newer version of another");
+        let w = Rc::new(w);
+        let ids = &ids[..ids.len().min(MAX_OFFERED)];
+        let text = question(&self.desk.saves, ids, &w);
+        let mut what: Vec<Do> = ids
+            .iter()
+            .map(|id| Do::Update(*id, Rc::clone(&w)))
+            .collect();
+        what.push(Do::IsNew(w));
+        self.desk.notices.push(Notice {
+            text,
+            warn: false,
+            what,
+            saves: None,
+        });
+    }
+
+    fn add_new_save(&mut self, w: Waiting, by_hand: bool) {
+        let Some(id) = self.open_save(&w) else {
+            return;
+        };
+        if !by_hand {
+            self.desk.given = Some(id);
+            self.compare_notes();
+        }
+        self.show_save(id);
+        if by_hand {
+            self.keep_or_say(id);
+        }
+    }
+
+    /// Keeps a save that has just been added, unless that is not wanted: by the box, or as somebody has said of this very file.
+    fn keep_or_say(&mut self, id: u32) {
+        let refused = self.desk.save(id);
+        let refused = refused.is_some_and(|s| self.desk.refused.contains(&s.sha1));
+        if self.desk.library.keeps_new() && !refused {
+            self.keep(&Thing::Save(id));
+        } else {
+            self.tell_of_save(Saves::Open, id);
+        }
+    }
+
+    /// Opens it beside the others, under a name of its own.
+    fn open_save(&mut self, w: &Waiting) -> Option<u32> {
+        if self.desk.saves.len() >= MAX_SAVES {
+            let text =
+                format!("{MAX_SAVES} saves are open, and there can't be more. Remove one first.");
+            self.warn(text, Some(Do::OpenLibrary));
+            return None;
+        }
+        say("opened a save");
+        let name = rules::save_name(&w.name, &self.desk.names_beside(None));
+        Some(self.push_save(name, &w.version, None))
+    }
+
+    fn push_save(&mut self, name: String, v: &Version, kept: Option<(String, u64)>) -> u32 {
+        self.desk.last_save += 1;
+        let id = self.desk.last_save;
+        self.desk.saves.push(OpenSave {
+            id,
+            call: format!("s{id}x"),
+            name,
+            save: Rc::clone(&v.save),
+            bytes: Rc::clone(&v.bytes),
+            sha1: v.sha1.clone(),
+            source: v.source.clone(),
+            kept,
+        });
+        id
+    }
+
+    /// Goes to a save's tracks, or to the page that asks for the game they need.
+    fn show_save(&mut self, id: u32) {
+        self.desk.page = Page::Views;
+        if self.desk.game.is_none() {
+            self.desk.arrived = Some(id);
+        }
+        self.hand_over_saves(Some(id));
+    }
+
+    /// Closes a save in the window. The library is left as it is, so a kept one comes back.
+    pub fn close_save(&mut self, id: u32) {
+        let next = self.loader.next_number();
+        if let Some(at) = self.desk.saves.iter().position(|s| s.id == id) {
+            let save = self.desk.saves.remove(at);
+            self.desk.closed.retain(|(sha1, _)| *sha1 != save.sha1);
+            self.desk.closed.push((save.sha1, next));
+        }
+        self.drop_notices_of(id);
+        self.hand_over_saves(None);
+    }
+
+    /// Puts another version in a save's place: first in the library, if it is kept, then in the window.
+    fn bring(&mut self, id: u32, coming: Coming) {
+        let Some(s) = self.desk.save(id) else {
+            // It was closed while the question was there.
+            if let Coming::Newer(w) = coming {
+                self.add_new_save(w, true);
+            }
+            return;
+        };
+        let Some((item, _)) = &s.kept else {
+            return self.has_come(id, coming);
+        };
+        if !self.desk.can_keep() {
+            return self.has_not_come(id, coming, Trouble::Refused);
+        }
+        let v = coming.version();
+        let edit = Edit::Replace {
+            id: item.clone(),
+            file: s.sha1.clone(),
+            new: item_of(&s.name, v),
+        };
+        let bytes = bytes_to_keep(&v.bytes);
+        self.desk.coming.push((id, coming));
+        self.desk.library.change(edit, Some(bytes));
+    }
+
+    fn has_come(&mut self, id: u32, coming: Coming) {
+        self.drop_notices_of(id);
+        let Some(s) = self.desk.saves.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        let old = version_of(s);
+        set_version(s, coming.version());
+        let news = rules::news(&old.save, &s.save);
+        if let Coming::Undone(_) = coming {
+            self.hand_over_saves(None);
+            return self.tell("Your save is as it was before.".into(), None);
+        }
+        self.show_save(id);
+        let undo = Do::Undo(Back::Version(id, Box::new(old)));
+        let is_kept = self.desk.save(id).is_some_and(|s| s.kept.is_some());
+        if !is_kept || self.desk.library.keeps() {
+            return self.tell(news.text(), Some(undo));
+        }
+        // Not what the box says: the old version was kept, and this one has taken its place.
+        let text = format!(
+            "{} It is kept on this device, as the old version was.",
+            news.text()
+        );
+        self.tell(text, Some(undo));
+        if let Some(n) = self.desk.notices.last_mut() {
+            n.what.push(Do::DontKeep(vec![id]));
+        }
+    }
+
+    /// A newer version is in the library after all, though the app has said that it could not be kept.
+    fn has_come_late(&mut self, item: &str, new: &NewItem) {
+        let is_it = |s: &&OpenSave| s.kept.as_ref().is_some_and(|k| k.0 == item);
+        let Some(old) = self.desk.saves.iter().find(is_it) else {
+            return;
+        };
+        if old.sha1 == new.file {
+            return;
+        }
+        let (id, version) = (old.id, version_of(old));
+        let beside = self.desk.saves.iter().find(|s| s.sha1 == new.file);
+        if let Some((other, newer)) = beside.map(|s| (s.id, version_of(s))) {
+            // It was open beside the old one until now.
+            self.close_save(other);
+            if let Some(s) = self.desk.saves.iter_mut().find(|s| s.id == id) {
+                set_version(s, &newer);
+            }
+            self.show_save(id);
+            let text = "The newer version of your save is kept after all.";
+            let back = Back::Version(id, Box::new(version));
+            return self.tell(text.into(), Some(Do::Undo(back)));
+        }
+        // It was closed since. The old one is what is open, and what is to be kept.
+        say("put back a version, as the newer one was closed before it was kept");
+        let edit = Edit::Replace {
+            id: item.to_owned(),
+            file: new.file.clone(),
+            new: item_of(&new.name, &version),
+        };
+        let bytes = bytes_to_keep(&version.bytes);
+        self.desk.library.change(edit, Some(bytes));
+    }
+
+    fn has_not_come(&mut self, id: u32, coming: Coming, why: Trouble) {
+        match (coming, why) {
+            // It is compared again, with what is there now.
+            (Coming::Newer(mut w), Trouble::Changed) => {
+                w.since = Instant::now();
+                self.desk.waiting.push_front(w);
+            }
+            (Coming::Newer(w), _) => {
+                if let Some(new) = self.open_save(&w) {
+                    self.show_save(new);
+                }
+                match why {
+                    Trouble::Full => self.warn(HERE.full_for_update(), Some(Do::OpenLibrary)),
+                    Trouble::Refused | Trouble::Newer => self.library_trouble(why),
+                    _ => {
+                        let text = "The newer version of your save could not be kept just now. It is open beside the old one.";
+                        self.warn(text.into(), Some(Do::OpenLibrary));
+                    }
+                }
+            }
+            (Coming::Undone(_), Trouble::Changed) => {
+                let text =
+                    "This can't be undone any more: another window has changed the save since.";
+                self.warn(text.into(), None);
+            }
+            (Coming::Undone(v), _) => {
+                let back = Back::Version(id, Box::new(v));
+                self.warn(
+                    "It could not be undone just now.".into(),
+                    Some(Do::Undo(back)),
+                );
+            }
+        }
+    }
+
+    // --- a single file --------------------------------------------------------------------------------------
+
+    /// Shows something as if it were a single file.
+    #[cfg(test)]
+    pub fn show_single(&mut self, source: Rc<dyn DataSource>) {
+        let name = source.label().to_owned();
+        self.show_source(source, None, name);
+    }
+
+    /// Shows a file on its own, on top of whatever is open.
+    fn show_file(&mut self, file: Rc<LoadedFile>, name: &str) {
+        let source: Rc<dyn DataSource> = file.clone();
+        self.show_source(source, Some(file), name.to_owned());
+    }
+
+    fn show_source(
+        &mut self,
+        source: Rc<dyn DataSource>,
+        file: Option<Rc<LoadedFile>>,
+        name: String,
+    ) {
+        let len = source.entries().iter().map(|e| e.size).sum();
+        let first = source.entries().first();
+        let bytes = first.and_then(|e| source.read(&e.path).ok());
+        let is_model = bytes.is_some_and(|b| b.starts_with(b"BMD0")) || extension(&name) == "nsbmd";
+        if self.desk.page != Page::Single {
+            self.desk.back = self.desk.page;
+        }
+        // The old one's GPU resources first.
+        self.desk.single = None;
+        self.desk.single = Some(Single {
+            name,
+            is_model,
+            len,
+            file,
+            files: Files::new(source, self.render_state.clone()),
+        });
+        self.desk.page = Page::Single;
+    }
+
+    /// What "Back" calls the place it leads to.
+    fn back_to(&self) -> String {
+        if self.desk.back == Page::Library {
+            return "Back to the library".into();
+        }
+        if self.desk.game.is_none() {
+            let save = !self.desk.saves.is_empty();
+            return if save { "Back to your save" } else { "Back" }.into();
+        }
+        let view = self.mode.and_then(|i| self.source_views.get(i));
+        format!("Back to {}", view.map_or(FILES_VIEW, |v| v.title()))
+    }
+
+    // --- messages -------------------------------------------------------------------------------------------
+
+    /// Something has worked. It is logged as well, so it names no file.
+    fn tell(&mut self, text: String, what: Option<Do>) {
+        self.notice(text, false, what);
+    }
+
+    /// Something has not.
+    fn warn(&mut self, text: String, what: Option<Do>) {
+        self.notice(text, true, what);
+    }
+
+    pub(super) fn notice(&mut self, text: String, warn: bool, what: Option<Do>) {
+        say(&text);
+        // Not the same one again and again: the last one counts.
+        self.desk.notices.retain(|n| n.text != text);
+        self.desk.notices.push(Notice {
+            text,
+            warn,
+            what: what.into_iter().collect(),
+            saves: None,
+        });
+    }
+
+    /// About one save, or one more: several that are dropped together get one message.
+    fn tell_of_save(&mut self, how: Saves, id: u32) {
+        let mut ids = Vec::new();
+        self.desk.notices.retain(|n| match &n.saves {
+            Some((h, all)) if *h == how => {
+                ids.extend(all.iter().filter(|i| **i != id));
+                false
+            }
+            _ => true,
+        });
+        self.drop_notices_of(id);
+        ids.push(id);
+        let text = HERE.saves(how, ids.len());
+        let what = match how {
+            Saves::Kept => Some(Do::DontKeep(ids.clone())),
+            Saves::Open | Saves::NotKept => self.desk.can_keep().then(|| {
+                let things = ids.iter().map(|id| Thing::Save(*id));
+                Do::Keep(things.collect())
+            }),
+        };
+        self.notice(text, false, what);
+        if let Some(n) = self.desk.notices.last_mut() {
+            n.saves = Some((how, ids));
+        }
+    }
+
+    /// What was said of this save is not so any more, or cannot be done any more.
+    fn drop_notices_of(&mut self, id: u32) {
+        self.desk.notices.retain(|n| {
+            let is_about = n.saves.as_ref().is_some_and(|(_, ids)| ids[..] == [id]);
+            let undoes = |d: &Do| matches!(d, Do::Undo(Back::Version(of, _)) if *of == id);
+            !is_about && !n.what.iter().any(undoes)
+        });
+    }
+
+    /// Something new begins. Questions stay: what they are about is open nowhere else.
+    fn clear_notices(&mut self) {
+        self.desk.notices.retain(Notice::is_question);
+    }
+
+    fn library_trouble(&mut self, why: Trouble) {
+        let reload = why == Trouble::Newer && HERE == Place::Browser;
+        self.warn(HERE.trouble(why).into(), reload.then_some(Do::Reload));
+    }
+
+    /// Each message until it is dismissed, or until what it offers has been chosen.
+    fn notice_bar(&mut self, ui: &mut egui::Ui) {
+        let changing = self.desk.library.is_changing();
+        let mut chosen = None;
+        for (i, n) in self.desk.notices.iter().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if n.warn {
+                        ui.colored_label(ui.visuals().warn_fg_color, &n.text);
+                    } else {
+                        ui.strong(&n.text);
+                    }
+                    for (k, what) in n.what.iter().enumerate() {
+                        let button =
+                            egui::Button::new(what.label(&self.desk.saves, n.what.len() > 2));
+                        if ui
+                            .add_enabled(!(changing && what.changes()), button)
+                            .clicked()
+                        {
+                            chosen = Some((i, Some(k)));
+                        }
+                    }
+                    // A question is answered, not dismissed.
+                    if !n.is_question() && ui.button("OK").clicked() {
+                        chosen = Some((i, None));
+                    }
+                });
+            });
+        }
+        let Some((i, k)) = chosen else { return };
+        let mut n = self.desk.notices.remove(i);
+        let what = k.map(|k| n.what.swap_remove(k));
+        match what {
+            Some(Do::Undo(back)) => self.undo(back),
+            Some(Do::Keep(things)) => {
+                for thing in &things {
+                    self.keep(thing);
+                }
+            }
+            Some(Do::DontKeep(ids)) => self.dont_keep(&ids),
+            Some(Do::ForgetGame) => self.forget(&Thing::Game),
+            Some(Do::Update(id, w)) => self.bring(id, Coming::Newer((*w).clone())),
+            Some(Do::IsNew(w)) => self.add_new_save((*w).clone(), true),
+            Some(Do::TryAgain) => self.try_again(),
+            Some(Do::WhichFile) => {
+                // The same message goes on.
+                n.text = format!(
+                    "The right file is a copy of the American cartridge, 33,554,432 bytes long. Its SHA-1 is \
+                     {SUPPORTED_SHA1_HEX}. The README of the toolkit says more about it."
+                );
+                n.warn = false;
+                self.desk.notices.insert(i, n);
+            }
+            Some(Do::OpenLibrary) => self.desk.page = Page::Library,
+            Some(Do::Reload) => reload(),
+            None => {}
+        }
+    }
+
+    // --- files that come in ---------------------------------------------------------------------------------
+
+    fn pick_file(&mut self, ctx: &egui::Context) {
+        self.clear_notices();
+        self.loader.pick_file(ctx);
+    }
+
+    /// Takes dropped files, and what the loader and the library have ready.
+    pub fn handle_input(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if !dropped.is_empty() {
+            self.clear_notices();
+        }
+        for file in dropped.iter().take(MAX_DROPPED) {
+            self.loader.load_dropped(ctx, file);
+        }
+        if dropped.len() > MAX_DROPPED {
+            let text = format!(
+                "Only the first {MAX_DROPPED} of the {} files were looked at. Drop the others again, a few at a time.",
+                dropped.len()
+            );
+            self.warn(text, None);
+        }
+        match self.loader.poll(ctx) {
+            Some(LoadEvent::Done {
+                file,
+                timings,
+                number,
+            }) => self.open_file(file, timings, number),
+            Some(LoadEvent::Failed(reason)) => {
+                self.warn(format!("The file cannot be read: {reason}"), None);
+            }
+            None => {}
+        }
+        self.poll_library(ctx);
+        self.after_loading();
+    }
+
+    /// Applies the startup options once the last of the files is there, or has been given up.
+    pub fn after_loading(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.loader.is_busy()
+            && self.desk.waiting.is_empty()
+            && !self.desk.is_starting()
+            && self.is_settled()
+            && let Some(startup) = self.startup.take()
+        {
+            self.apply_startup(&startup);
+        }
+    }
+
+    /// Opens what has been loaded. The identity check reuses the SHA-1 the loader just computed (no second hash).
+    fn open_file(&mut self, file: LoadedFile, timings: LoadTimings, number: u64) {
+        say(&format!(
+            "loaded a file of {} bytes: read {:.1} ms, sha-1 {:.1} ms",
+            timings.size,
+            timings.read.as_secs_f64() * 1e3,
+            timings.hash.as_secs_f64() * 1e3
+        ));
+        if number < self.desk.asked_from {
+            return say("left out a file: everything has been forgotten since");
+        }
+        self.last_load = Some(timings);
+        match intake::sort(file) {
+            Intake::Rom(rom) => self.add_game(*rom, number >= self.desk.by_hand_from),
+            Intake::Save(save) => self.desk.waiting.push_back(Waiting {
+                version: Version {
+                    source: Some(rules::source(&save.name)),
+                    save: Rc::new(save.save),
+                    bytes: Rc::new(save.bytes),
+                    sha1: save.sha1,
+                },
+                name: save.name,
+                number,
+                since: Instant::now(),
+            }),
+            Intake::Single(file) => {
+                say("opened a single file of the game");
+                let name = file.label().to_owned();
+                self.show_file(Rc::new(file), &name);
+            }
+            Intake::WrongGame(why) => self.warn(why, Some(Do::WhichFile)),
+            Intake::Refused(why) => self.warn(why, None),
+        }
+    }
+
+    // --- the library ----------------------------------------------------------------------------------------
+
+    fn poll_library(&mut self, ctx: &egui::Context) {
+        // Another window may have changed something while this one was not looked at.
+        let focus = ctx.input(|i| i.focused);
+        if focus && !self.desk.had_focus && !self.desk.library.is_busy() {
+            self.desk.library.load();
+        }
+        self.desk.had_focus = focus;
+        while let Some(done) = self.desk.library.poll() {
+            self.library_done(done);
+            self.compare_notes();
+        }
+        self.keep_added_game();
+        self.take_waiting(ctx);
+        if let Some(item) = self.next_read() {
+            self.desk.reading = item.kind == GAME;
+            self.desk.library.read(&item);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(answer) = self.desk.promised.take() {
+            let yes = answer == Some(true);
+            self.desk.promise = Some(if yes { Promise::Yes } else { Promise::No });
+        }
+    }
+
+    /// What is to be read out of the library next. What is kept opens by itself, at the start and when another window has added or
+    /// changed it: the game first, then the saves. A single file waits until it is wanted.
+    fn next_read(&self) -> Option<Item> {
+        let desk = &self.desk;
+        if desk.library.is_busy() || !desk.can_keep() {
+            return None;
+        }
+        let index = desk.library.index()?;
+        let is_good = |i: &&Item| !desk.unread.contains_key(&i.id);
+        let game = index.game().filter(is_good);
+        if let Some(game) = game
+            && desk.game.is_none()
+            && !self.loader.is_busy()
+        {
+            return Some(game.clone());
+        }
+        if let Some((id, _)) = &desk.wanted
+            && let Some(item) = index.item(id)
+        {
+            return Some(item.clone());
+        }
+        let is_open = |i: &Item| {
+            let is_it = |s: &OpenSave| {
+                s.sha1 == i.file && s.kept.as_ref().is_some_and(|(id, _)| *id == i.id)
+            };
+            desk.saves.iter().any(is_it)
+        };
+        let mut saves = index.items.iter().filter(|i| i.kind == SAVE);
+        saves.find(|i| is_good(i) && !is_open(i)).cloned()
+    }
+
+    /// Whether everything that is kept is open, as far as it can be.
+    pub fn is_settled(&self) -> bool {
+        !self.desk.library.is_busy() && self.next_read().is_none()
+    }
+
+    /// Brings the open saves in line with the list: what is kept, under which id and name, and in which order.
+    fn compare_notes(&mut self) {
+        let desk = &mut self.desk;
+        let items: &[Item] = match (desk.library.index(), desk.library.trouble()) {
+            (Some(index), _) => &index.items,
+            // A newer version's library: nothing here is part of it.
+            (None, Some(_)) => &[],
+            (None, None) => return,
+        };
+        let is_it = |i: &Item, kept: &(String, u64)| i.id == kept.0 && i.added == kept.1;
+        let mut changed = false;
+        let known: Vec<Option<usize>> = desk
+            .saves
+            .iter()
+            .map(|s| {
+                let kept = s.kept.as_ref()?;
+                items.iter().position(|i| is_it(i, kept))
+            })
+            .collect();
+        for (n, s) in desk.saves.iter_mut().enumerate() {
+            // Or the same save, kept by another window.
+            let at = known[n].or_else(|| {
+                let same = |i: &Item| i.kind == SAVE && i.file == s.sha1;
+                let at = items.iter().position(same)?;
+                (!known.contains(&Some(at))).then_some(at)
+            });
+            let item = at.map(|at| &items[at]);
+            let kept = item.map(|i| (i.id.clone(), i.added));
+            if s.kept != kept {
+                s.kept = kept;
+                changed = true;
+            }
+            if let Some(item) = item
+                && s.name != item.name
+            {
+                s.name.clone_from(&item.name);
+                changed = true;
+            }
+            let call = match &s.kept {
+                Some((id, _)) => id.clone(),
+                None => format!("s{}x", s.id),
+            };
+            if s.call != call {
+                s.call = call;
+                changed = true;
+            }
+        }
+        if let Some(single) = &mut desk.single
+            && let Some(file) = &single.file
+            && let Some(item) = items.iter().find(|i| i.file == file.sha1_hex())
+        {
+            single.name.clone_from(&item.name);
+        }
+        let given = desk.given;
+        let place = |s: &OpenSave| {
+            let kept = s.kept.as_ref();
+            let at = kept.and_then(|k| items.iter().position(|i| is_it(i, k)));
+            let at = at.unwrap_or(usize::MAX);
+            (given != Some(s.id), at, s.id)
+        };
+        if !desk.saves.is_sorted_by_key(place) {
+            desk.saves.sort_by_key(place);
+            changed = true;
+        }
+        if changed {
+            self.hand_over_saves(None);
+        }
+    }
+
+    fn library_done(&mut self, done: Done) {
+        if !matches!(done, Done::Silent) {
+            // It does answer.
+            self.desk.notices.retain(|n| n.text != HERE.silent());
+        }
+        match done {
+            Done::Loaded(Ok(remade)) => {
+                say("read the library");
+                if remade {
+                    let text = "The list of your library was damaged and has been made again. Only names may be missing.";
+                    self.warn(text.into(), None);
+                }
+            }
+            Done::Loaded(Err(Trouble::Newer)) => self.library_trouble(Trouble::Newer),
+            // Said on the start page and in the library, where it matters.
+            Done::Loaded(Err(why)) => say(&format!("the library cannot be read: {why:?}")),
+            Done::Read(item, bytes, took) => {
+                if item.kind == GAME {
+                    self.desk.reading = false;
+                }
+                self.has_read(&item, bytes, took);
+            }
+            Done::Changed(edit, answer) => self.has_changed(edit, answer),
+            Done::Chosen(Ok(())) => say("remembered whether to keep files"),
+            Done::Chosen(Err(why)) => {
+                say(&format!("the choice cannot be stored: {why:?}"));
+                let text = "Your choice could not be stored. It counts until you leave.";
+                self.warn(text.into(), None);
+            }
+            Done::Cleared(Err(why)) => self.not_forgotten(why),
+            Done::Cleared(Ok(())) => self.start_anew(),
+            Done::Silent => {
+                self.desk.reading = false;
+                for k in self.desk.keeping.values_mut() {
+                    k.given_up = true;
+                }
+                // Newer versions are not to be lost with it.
+                for (id, coming) in std::mem::take(&mut self.desk.coming) {
+                    self.has_not_come(id, coming, Trouble::Refused);
+                }
+                self.warn(HERE.silent().into(), None);
+            }
+        }
+    }
+
+    fn has_changed(&mut self, edit: Edit, answer: Answer<()>) {
+        // The list here may be an old one.
+        if let Err(Trouble::Changed | Trouble::Left | Trouble::Full) = answer {
+            self.desk.library.load();
+        }
+        match (edit, answer) {
+            (Edit::Keep(new), Ok(())) => self.has_kept(&new),
+            (Edit::Keep(new), Err(why)) => self.has_not_kept(&new, why),
+            (Edit::Replace { id: item, new, .. }, answer) => {
+                let coming = &mut self.desk.coming;
+                let at = coming
+                    .iter()
+                    .position(|(_, c)| c.version().sha1 == new.file);
+                let Some((id, c)) = at.map(|at| coming.remove(at)) else {
+                    if answer.is_ok() {
+                        self.has_come_late(&item, &new);
+                    }
+                    return;
+                };
+                match answer {
+                    Ok(()) => self.has_come(id, c),
+                    Err(why) => self.has_not_come(id, c, why),
+                }
+            }
+            (Edit::Rename { .. }, Ok(())) => say("renamed something"),
+            (Edit::Rename { .. }, Err(_)) => {
+                self.warn("The new name could not be kept just now.".into(), None);
+            }
+            (Edit::Forget { id, .. }, Ok(())) => self.has_forgotten(&id),
+            (Edit::Forget { id, .. }, Err(why)) => {
+                self.desk.parting.retain(|(p, _)| *p != id);
+                self.not_forgotten(why);
+            }
+        }
+    }
+
+    fn not_forgotten(&mut self, why: Trouble) {
+        self.warn(HERE.not_forgotten(why).into(), Some(Do::OpenLibrary));
+    }
+
+    fn has_read(&mut self, item: &Item, bytes: Answer<Vec<u8>>, took: Duration) {
+        let wanted = &mut self.desk.wanted;
+        let want = wanted.take_if(|(id, _)| *id == item.id).map(|(_, w)| w);
+        // Forgotten meanwhile, or replaced.
+        let index = self.desk.library.index();
+        if index.and_then(|i| i.item(&item.id)).map(|i| &i.file) != Some(&item.file) {
+            return;
+        }
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(why) => return self.has_not_read(item, why),
+        };
+        self.desk.unread.remove(&item.id);
+        match (item.kind.as_str(), want) {
+            (GAME, _) => self.game_out_of_library(item, bytes, took),
+            (SAVE, _) => self.save_out_of_library(item, bytes),
+            (_, None) => {}
+            (_, Some(want)) => {
+                // The store has compared the bytes with this hash.
+                let file = LoadedFile::new(item.name.clone(), bytes, item.file.clone());
+                let file = Rc::new(file);
+                if want == Want::Forget {
+                    let back = Back::Single(file, item.name.clone());
+                    self.part(item, Parting::Close(Some(back)));
+                } else {
+                    say("opened a single file out of the library");
+                    self.show_file(file, &item.name);
+                }
+            }
+        }
+    }
+
+    /// Only what has been read whole and is not what it was is called damaged. Everything else may be better the next time.
+    fn has_not_read(&mut self, item: &Item, why: Trouble) {
+        self.desk.unread.insert(item.id.clone(), why);
+        let is_game = item.kind == GAME;
+        if why == Trouble::Damaged {
+            let (text, what) = if is_game {
+                (
+                    "Your game was damaged while it was kept. Forget it, or add it again.",
+                    Do::ForgetGame,
+                )
+            } else {
+                (
+                    "Something in your library was damaged while it was kept. Forget it there, or add it again.",
+                    Do::OpenLibrary,
+                )
+            };
+            return self.warn(text.into(), Some(what));
+        }
+        let text = if is_game {
+            "Your game couldn't be opened just now."
+        } else {
+            "Something in your library couldn't be opened just now."
+        };
+        self.warn(text.into(), Some(Do::TryAgain));
+    }
+
+    fn try_again(&mut self) {
+        self.desk.unread.retain(|_, why| *why == Trouble::Damaged);
+        self.desk.library.load();
+    }
+
+    fn game_out_of_library(&mut self, item: &Item, bytes: Vec<u8>, took: Duration) {
+        // Added by hand meanwhile.
+        if self.desk.game.is_some() {
+            return;
+        }
+        let file = LoadedFile::new(rules::GAME_NAME.into(), bytes, item.file.clone());
+        if let Ok(rom) = RomSource::try_new(file) {
+            let ms = took.as_secs_f64() * 1e3;
+            say(&format!("opened the game out of the library: {ms:.0} ms"));
+            self.show_game(Rc::new(rom));
+            self.desk.from_library = Some(took);
+        } else {
+            self.has_not_read(item, Trouble::Damaged);
+        }
+    }
+
+    fn save_out_of_library(&mut self, item: &Item, bytes: Vec<u8>) {
+        let Ok(save) = SaveFile::parse(&bytes) else {
+            return self.has_not_read(item, Trouble::Damaged);
+        };
+        let version = Version {
+            save: Rc::new(save),
+            bytes: Rc::new(bytes),
+            sha1: item.file.clone(),
+            source: item.source.clone(),
+        };
+        let kept = (item.id.clone(), item.added);
+        let open = self.desk.saves.iter_mut();
+        let open = open
+            .filter(|s| s.kept.as_ref() == Some(&kept))
+            .find(|s| s.sha1 != item.file);
+        if let Some(s) = open {
+            set_version(s, &version);
+            let id = s.id;
+            self.drop_notices_of(id);
+            let text = "Another window has added a newer version of your save.";
+            self.tell(text.into(), None);
+        } else {
+            say("opened a save out of the library");
+            self.push_save(item.name.clone(), &version, Some(kept));
+        }
+        self.hand_over_saves(None);
+    }
+
+    /// Everything has been forgotten: as for a new visitor.
+    fn start_anew(&mut self) {
+        self.close_game();
+        let desk = &mut self.desk;
+        desk.saves.clear();
+        desk.waiting.clear();
+        desk.closed.clear();
+        desk.given = None;
+        desk.arrived = None;
+        desk.single = None;
+        desk.unread.clear();
+        desk.wanted = None;
+        desk.parting.clear();
+        desk.coming.clear();
+        desk.renaming = None;
+        desk.notices.clear();
+        desk.keeping.clear();
+        desk.added = None;
+        desk.page = Page::Views;
+        // Nor what is still being read.
+        desk.asked_from = self.loader.next_number();
+        self.last_load = None;
+        let text = "Everything is forgotten. Your own files are still where they were.";
+        self.tell(text.into(), None);
+    }
+
+    /// Takes the name that has been typed.
+    fn rename(&mut self, thing: &Thing) {
+        let Some((_, typed)) = self.desk.renaming.take() else {
+            return;
+        };
+        let desk = &mut self.desk;
+        let index = desk.library.index();
+        let (item, name) = match thing {
+            Thing::Save(id) => {
+                let name = rules::accepted(&typed, &desk.names_beside(Some(*id)));
+                let kept = desk.save(*id).and_then(|s| s.kept.as_ref());
+                (kept.and_then(|(id, _)| index?.item(id)), name)
+            }
+            Thing::Single | Thing::Stored(_) => {
+                let item = match thing {
+                    Thing::Stored(id) => index.and_then(|i| i.item(id)),
+                    _ => desk.kept_single(),
+                };
+                let all = index.into_iter().flat_map(|i| &i.items);
+                let others = all.filter(|i| Some(&i.id) != item.map(|i| &i.id) && i.kind != SAVE);
+                let taken: Vec<&str> = others.map(|i| i.name.as_str()).collect();
+                (item, rules::accepted(&typed, &taken))
+            }
+            Thing::Game => return,
+        };
+        let Some(name) = name else { return };
+        match (item, thing) {
+            (Some(item), _) if item.name == name => {}
+            (Some(item), _) => {
+                let edit = Edit::Rename {
+                    id: item.id.clone(),
+                    file: item.file.clone(),
+                    name,
+                };
+                desk.library.change(edit, None);
+            }
+            // Only open now: so is its name.
+            (None, Thing::Save(id)) => {
+                if let Some(s) = desk.saves.iter_mut().find(|s| s.id == *id) {
+                    s.name = name;
+                }
+                self.hand_over_saves(None);
+            }
+            (None, _) => {}
+        }
+    }
+
+    fn act(&mut self, act: &Act, ctx: &egui::Context) {
+        match act {
+            Act::Add => self.pick_file(ctx),
+            Act::Show(Thing::Game) => {
+                let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+                self.mode = view_named(&titles, FIRST_VIEW);
+                self.desk.page = Page::Views;
+            }
+            Act::Show(Thing::Save(id)) => self.show_save(*id),
+            Act::Show(Thing::Single) => {
+                self.desk.back = Page::Library;
+                self.desk.page = Page::Single;
+            }
+            Act::Show(Thing::Stored(id)) => self.desk.wanted = Some((id.clone(), Want::Show)),
+            Act::Keep(thing) => self.keep(thing),
+            Act::Forget(thing) => self.forget(thing),
+            Act::Close(Thing::Game) => self.close_game(),
+            Act::Close(Thing::Save(id)) => self.close_save(*id),
+            Act::Close(_) => self.desk.single = None,
+            Act::Rename(thing) => self.rename(thing),
+            Act::TryAgain => self.try_again(),
+            Act::ForgetEverything => self.desk.library.clear(),
+            Act::AskToKeep => self.ask_to_keep(ctx),
+            Act::OpenFolder => open_folder(),
+            Act::Reload => reload(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn ask_to_keep(&mut self, ctx: &egui::Context) {
+        let (answer, ctx) = (Rc::clone(&self.desk.promised), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            answer.set(Some(crate::library::web::ask_to_keep().await));
+            ctx.request_repaint();
+        });
+    }
+
+    /// A computer does not clear anything.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ask_to_keep(&mut self, _ctx: &egui::Context) {
+        let promise = if HERE == Place::Computer {
+            Promise::Yes
+        } else {
+            Promise::No
+        };
+        self.desk.promise = Some(promise);
+    }
+
+    // --- bars and pages -------------------------------------------------------------------------------------
+
+    /// The bar with the library and the views, the line of a single file, and the messages.
+    pub fn bars(&mut self, ui: &mut egui::Ui) {
+        self.desk.since.get_or_insert_with(Instant::now);
+        if self.desk.page == Page::Single && self.desk.single.is_none()
+            || self.desk.page == Page::Library && self.desk.is_bare()
+        {
+            self.desk.page = Page::Views;
+        }
+        if self.desk.page != Page::Library {
+            self.desk.renaming = None;
+        }
+        // At the start it comes with the game, or not at all.
+        let starting = self.desk.is_starting() && self.desk.page == Page::Views;
+        if !self.desk.is_bare() && !starting {
+            egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        }
+        if self.desk.page == Page::Single {
+            egui::Panel::top("single").show(ui, |ui| self.single_bar(ui));
+        }
+        if !self.desk.notices.is_empty() {
+            egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui));
+        }
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let library = ui.selectable_label(self.desk.page == Page::Library, "Library");
+            let hover = "Your game, your saves, and what is kept on this device";
+            if library.on_hover_text(hover).clicked() {
+                self.desk.page = Page::Library;
+            }
+            let text = if viewers::on_a_phone(ui) {
+                " + "
+            } else {
+                "+ Add file"
+            };
+            let enabled = !self.loader.is_busy();
+            let add = ui.add_enabled(enabled, egui::Button::new(text));
+            add.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Add a file")
+            });
+            let hover = "Add a file: your game, a save of it, a single model or script. Or drop it anywhere.";
+            if add.on_hover_text(hover).clicked() {
+                self.pick_file(ui.ctx());
+            }
+            if self.source_views.is_empty() {
+                return;
+            }
+            ui.separator();
+            let mut shown = (self.desk.page == Page::Views).then_some(self.mode);
+            let titles = self.source_views.iter().map(|v| v.title());
+            if mode_buttons(ui, &mut shown, titles)
+                && let Some(mode) = shown
+            {
+                self.mode = mode;
+                self.desk.page = Page::Views;
+            }
+        });
+    }
+
+    fn single_bar(&mut self, ui: &mut egui::Ui) {
+        let back = self.back_to();
+        let Some(single) = &self.desk.single else {
+            return;
+        };
+        let is_kept = self.desk.kept_single().is_some();
+        let can_keep = single.file.is_some() && !is_kept && self.desk.can_keep();
+        let changing = self.desk.library.is_changing();
+        let (leave, keep) = ui
+            .horizontal_wrapped(|ui| {
+                let leave = ui.button(back).clicked();
+                ui.strong(&single.name);
+                let what = if single.is_model { "model" } else { "script" };
+                let kept = if is_kept { " · kept" } else { "" };
+                ui.weak(format!("a single {what}{kept}"));
+                let button = egui::Button::new("Keep it");
+                let keep = can_keep && ui.add_enabled(!changing, button).clicked();
+                (leave, keep)
+            })
+            .inner;
+        if leave {
+            self.desk.page = self.desk.back;
+        }
+        if keep {
+            self.keep(&Thing::Single);
+        }
+    }
+
+    /// Tells the views and tabs that are not shown.
+    pub fn hide_others(&mut self) {
+        // Behind another page, no view is shown.
+        let shown = if self.desk.page == Page::Views {
+            self.mode
+        } else {
+            Some(usize::MAX)
+        };
+        for v in viewers::others(&mut self.source_views, shown) {
+            v.hide();
+        }
+        if let Some(files) = &mut self.files {
+            files.hide_others(shown.is_none());
+        }
+        if let Some(single) = &mut self.desk.single {
+            single.files.hide_others(self.desk.page == Page::Single);
+        }
+    }
+
+    /// What fills the window between the bars.
+    pub fn page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut act = None;
+        match self.desk.page {
+            Page::Single => {
+                if let Some(single) = &mut self.desk.single {
+                    single.files.ui(ui);
+                }
+            }
+            Page::Library => {
+                let page = egui::CentralPanel::default();
+                act = page.show(ui, |ui| self.library_page(ui)).inner;
+            }
+            Page::Views if self.desk.game.is_none() => {
+                let page = egui::CentralPanel::default();
+                act = page.show(ui, |ui| self.start_page(ui)).inner;
+            }
+            Page::Views => match self.mode.and_then(|i| self.source_views.get_mut(i)) {
+                Some(view) => {
+                    egui::CentralPanel::default().show(ui, |ui| view.ui(ui));
+                }
+                None => {
+                    if let Some(files) = &mut self.files {
+                        files.ui(ui);
+                    }
+                }
+            },
+        }
+        // What the views have asked for.
+        let asked = self.source_views.iter_mut().find_map(|v| v.save_request());
+        if asked == Some(SaveRequest::Open) && !self.loader.is_busy() {
+            act = Some(Act::Add);
+        }
+        if let Some(act) = act {
+            self.act(&act, &ctx);
+            ctx.request_repaint();
+        }
+    }
+
+    fn library_page(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        // What is typed is not part of what is shown beside it.
+        let mut renaming = self.desk.renaming.take();
+        let mut confirm = self.desk.confirm;
+        let mut keep = self.desk.library.keeps();
+        let desk = &self.desk;
+        let index = desk.library.index();
+        let items = || index.into_iter().flat_map(|i| &i.items);
+        let state = |item: Option<&Item>| match item.map(|i| desk.unread.get(&i.id)) {
+            None => State::Open,
+            Some(None) => State::Kept,
+            Some(Some(Trouble::Damaged)) => State::Damaged,
+            Some(Some(_)) => State::Unread,
+        };
+        let kept_game = desk.kept_game();
+        let game = (desk.game.is_some() || kept_game.is_some()).then(|| pages::Row {
+            thing: Thing::Game,
+            name: rules::GAME_NAME,
+            what: rules::size(tmds_core::rom::SUPPORTED_SIZE as u64),
+            state: state(kept_game),
+            can_show: desk.game.is_some(),
+            can_rename: false,
+        });
+        let open = desk.saves.iter().map(|s| {
+            let n = s.save.used_slots().count();
+            let kept = s.kept.as_ref();
+            pages::Row {
+                thing: Thing::Save(s.id),
+                name: &s.name,
+                what: format!("{n} track{}", if n == 1 { "" } else { "s" }),
+                state: state(kept.and_then(|(id, _)| index?.item(id))),
+                // Without the game there is nothing to show them with.
+                can_show: desk.game.is_some(),
+                can_rename: true,
+            }
+        });
+        let is_open = |i: &&Item| {
+            let is_it = |s: &OpenSave| s.kept.as_ref().is_some_and(|(id, _)| *id == i.id);
+            desk.saves.iter().any(is_it)
+        };
+        let stored = |i: &'_ Item, what: &str| {
+            let thing = Thing::Stored(i.id.clone());
+            let what = format!("{what} · {}", rules::size(i.len));
+            (thing, what, state(Some(i)))
+        };
+        let shut = items().filter(|i| i.kind == SAVE && !is_open(i));
+        let saves = open.chain(shut.map(|i| {
+            let (thing, what, state) = stored(i, "Save");
+            pages::Row {
+                thing,
+                name: &i.name,
+                what,
+                state,
+                can_show: false,
+                can_rename: false,
+            }
+        }));
+        let single = desk.single.as_ref().map(|s| {
+            let kept = desk.kept_single();
+            pages::Row {
+                thing: Thing::Single,
+                name: &s.name,
+                what: format!(
+                    "{} · {}",
+                    if s.is_model { "Model" } else { "Script" },
+                    rules::size(s.len)
+                ),
+                state: state(kept),
+                can_show: true,
+                can_rename: kept.is_some(),
+            }
+        });
+        let shown = desk.kept_single().map(|i| &i.id);
+        let singles = items().filter(|i| Some(&i.id) != shown);
+        let singles = singles.filter_map(|i| {
+            let kind = match i.kind.as_str() {
+                MODEL => "Model",
+                SCRIPT => "Script",
+                OTHER => "File",
+                _ => return None,
+            };
+            let (thing, what, state) = stored(i, kind);
+            Some(pages::Row {
+                thing,
+                name: &i.name,
+                what,
+                state,
+                can_show: i.kind != OTHER,
+                can_rename: true,
+            })
+        });
+        let known = [GAME, SAVE, MODEL, SCRIPT, OTHER];
+        let mut page = pages::Shown {
+            place: HERE,
+            game,
+            saves: saves.collect(),
+            singles: single.into_iter().chain(singles).collect(),
+            kept: index.map(|i| i.len()),
+            left: index.is_some_and(|i| !i.gone.is_empty()),
+            others: items()
+                .filter(|i| !known.contains(&i.kind.as_str()))
+                .count(),
+            trouble: desk.library.trouble(),
+            busy: self.loader.is_busy(),
+            changing: desk.library.is_changing(),
+            loading: desk.library.is_busy(),
+            promise: desk.promise,
+            confirm: &mut confirm,
+            keep: &mut keep,
+            renaming: &mut renaming,
+        };
+        let act = pages::library(ui, &mut page);
+        (self.desk.renaming, self.desk.confirm) = (renaming, confirm);
+        self.choose(keep);
+        act
+    }
+
+    fn start_page(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        // Files of the command line are on their way.
+        #[cfg(not(target_arch = "wasm32"))]
+        let given = self.startup.is_some() && self.loader.is_busy();
+        #[cfg(target_arch = "wasm32")]
+        let given = false;
+        if given || self.desk.is_starting() {
+            // Not the start page: it would flash up before the game.
+            let waited = self.desk.since.map_or(Duration::ZERO, |s| s.elapsed());
+            let next = if waited > SAY_AFTER {
+                let what = if given { "file" } else { "game" };
+                ui.centered_and_justified(|ui| ui.weak(format!("Opening your {what}…")));
+                EMPTY_FOR
+            } else {
+                SAY_AFTER
+            };
+            let next = next.saturating_sub(waited).max(LOOK_EVERY);
+            ui.ctx().request_repaint_after(next);
+            return None;
+        }
+        let kept = self.desk.library.index().into_iter().flat_map(|i| &i.items);
+        let save_waits = !self.desk.saves.is_empty() || kept.into_iter().any(|i| i.kind == SAVE);
+        let mut keep = self.desk.library.keeps();
+        let mut start = pages::Start {
+            place: HERE,
+            save_waits,
+            trouble: self.desk.library.trouble(),
+            unread: self.desk.library.is_unread(),
+            busy: self.loader.is_busy(),
+            keep: &mut keep,
+            gone: &mut self.desk.gone,
+        };
+        let act = pages::start(ui, &mut start);
+        self.choose(keep);
+        act
+    }
+
+    /// The box as it is now.
+    fn choose(&mut self, keep: bool) {
+        if keep != self.desk.library.keeps() {
+            self.desk.library.choose(keep);
+        }
+    }
+}
+
+fn reload() {
+    #[cfg(target_arch = "wasm32")]
+    crate::library::web::reload_page();
+}
+
+/// Shows the library's folder in the system's own window for files.
+fn open_folder() {
+    #[cfg(not(any(target_arch = "wasm32", test)))]
+    if let Some(place) = crate::library::folder::place().filter(|p| p.is_dir()) {
+        let program = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if std::process::Command::new(program)
+            .arg(place)
+            .spawn()
+            .is_err()
+        {
+            say("the folder cannot be shown");
+        }
+    }
+}

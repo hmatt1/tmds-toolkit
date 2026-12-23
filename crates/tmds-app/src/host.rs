@@ -1,0 +1,457 @@
+//! The app's side of the session (`tmds-session`): real time, files, threads, and commands from outside.
+//!
+//! [`Host::turn`] runs in `App::logic`, before every pass of the UI and, while the window is hidden, without one.
+//! [`Host::after_ui`] runs at the end of a pass.
+
+use eframe::egui;
+use tmds_session::{Picture, Shell, Studio};
+use web_time::{Duration, Instant};
+
+/// Time for the session's work in one turn between two frames.
+const JOBS_BUDGET: Duration = Duration::from_millis(4);
+
+/// Who does the work of the jobs.
+enum Runner {
+    /// This thread, between frames: in a browser, in tests, and where the system gives no other thread.
+    Here,
+    #[cfg(not(target_arch = "wasm32"))]
+    Thread(worker::Worker),
+}
+
+pub struct Host {
+    shell: Shell,
+    runner: Runner,
+    /// The last turn's time.
+    last: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    door: door::Door,
+}
+
+impl Host {
+    /// With a thread for the jobs, where there are threads.
+    pub fn new(ctx: &egui::Context) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let runner = worker::Worker::new(ctx.clone(), |slice| while !slice.go(|| true) {})
+            .map_or(Runner::Here, Runner::Thread);
+        #[cfg(target_arch = "wasm32")]
+        let runner = Runner::Here;
+        Self::with(runner, ctx)
+    }
+
+    /// With everything on this thread.
+    #[cfg(test)]
+    pub fn here(ctx: &egui::Context) -> Self {
+        Self::with(Runner::Here, ctx)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
+    fn with(runner: Runner, ctx: &egui::Context) -> Self {
+        Self {
+            shell: Shell::default(),
+            runner,
+            last: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            door: door::Door::new(ctx.clone(), door::WAITING),
+        }
+    }
+
+    pub fn studio(&self) -> Studio {
+        self.shell.studio()
+    }
+
+    /// The game is closed, or about to be replaced, be it by the same file. **To be called wherever the views of a game are dropped**: else
+    /// the old race goes on, the whole game stays in memory, and the next one starts with the settings of the last.
+    pub fn close_game(&self) {
+        self.shell.close_game();
+    }
+
+    /// One turn with the time that has passed since the last one. egui's own time stands still while the window is hidden.
+    pub fn turn(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let passed = self.last.replace(now).map(|t| now.duration_since(t));
+        self.turn_by(ctx, passed.map_or(0.0, |d| d.as_secs_f64()));
+    }
+
+    /// One turn after `seconds`.
+    pub fn turn_by(&mut self, ctx: &egui::Context, seconds: f64) {
+        // What the last pass of the UI has told. No view may have shown the race; that does not mean that the window is hidden.
+        let seen = self.shell.take_report();
+        self.shell.session().advance(seconds, seen);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.door
+            .serve(&self.shell, crate::widgets::window_is_hidden(ctx));
+        // The track comes first, unless nobody looks.
+        let waits = seen.picture == Some(Picture::Loading);
+        if !waits {
+            self.work();
+        }
+        let session = self.shell.session();
+        // A thread that works on a job asks for a turn itself when it is done.
+        if session.is_running(seen) || session.has_work() && !waits {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Runs the jobs, or takes back what the thread has done.
+    fn work(&mut self) {
+        let start = Instant::now();
+        let more = || start.elapsed() < JOBS_BUDGET;
+        self.shell.session().start_jobs();
+        self.shell.answer_asks(more);
+        match &mut self.runner {
+            Runner::Here => loop {
+                let slice = self.shell.session().next_slice();
+                let Some(mut slice) = slice else { break };
+                slice.go(more);
+                self.shell.session().give_back(slice);
+                if !more() {
+                    break;
+                }
+            },
+            #[cfg(not(target_arch = "wasm32"))]
+            Runner::Thread(w) => {
+                let mut session = self.shell.session();
+                while let Some(slice) = session.next_slice() {
+                    w.hand(slice);
+                }
+                while let Some(done) = w.done() {
+                    match done {
+                        Ok(slice) => session.give_back(slice),
+                        Err(job) => session.job_broke(job),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs what the views have sent, and asks for the next frame if there is something to see or to do. What did not work, in
+    /// words.
+    pub fn after_ui(&mut self, ctx: &egui::Context) -> Vec<String> {
+        let sent = self.shell.apply();
+        let seen = self.shell.report();
+        let session = self.shell.session();
+        let waits = seen.picture == Some(Picture::Loading);
+        if sent || session.is_running(seen) || session.has_work() && !waits {
+            ctx.request_repaint();
+        }
+        drop(session);
+        let problems = self.shell.take_problems();
+        problems.into_iter().map(|e| e.message).collect()
+    }
+
+    /// A way in for other threads.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn caller(&self) -> door::Outside {
+        self.door.outside()
+    }
+
+    #[cfg(test)]
+    pub fn shell(&self) -> &Shell {
+        &self.shell
+    }
+}
+
+/// A thread that works on what it is handed, in that order.
+#[cfg(not(target_arch = "wasm32"))]
+mod worker {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+
+    use eframe::egui;
+    use tmds_session::{JobId, Slice};
+
+    pub struct Worker {
+        to: Sender<Slice>,
+        from: Receiver<Result<Slice, JobId>>,
+        /// What the thread has been handed and has not given back.
+        out: Vec<JobId>,
+    }
+
+    /// Asks for a turn when the thread ends, whatever the reason.
+    struct Last(egui::Context);
+
+    impl Drop for Last {
+        fn drop(&mut self) {
+            self.0.request_repaint();
+        }
+    }
+
+    impl Worker {
+        /// `None` if the system gives no thread.
+        pub fn new(ctx: egui::Context, work: fn(&mut Slice)) -> Option<Self> {
+            let (to, slices) = channel::<Slice>();
+            let (done, from) = channel();
+            // It ends when the app drops its end of the channel.
+            let run = move || {
+                let last = Last(ctx);
+                // Dropped before `last`, so that whoever is woken by that finds the channel closed.
+                let done = done;
+                for mut slice in slices {
+                    let job = slice.job;
+                    // A panic is a mistake of ours in one job. It ends that job, and neither the thread nor the others.
+                    let r = catch_unwind(AssertUnwindSafe(move || {
+                        work(&mut slice);
+                        slice
+                    }));
+                    if done.send(r.map_err(|_| job)).is_err() {
+                        break;
+                    }
+                    last.0.request_repaint();
+                }
+            };
+            let thread = std::thread::Builder::new().name("jobs".into()).spawn(run);
+            thread.ok()?;
+            Some(Self {
+                to,
+                from,
+                out: Vec::new(),
+            })
+        }
+
+        pub fn hand(&mut self, slice: Slice) {
+            self.out.push(slice.job);
+            // If the thread is gone, `done` says so of this one, too.
+            let _ = self.to.send(slice);
+        }
+
+        /// What has come back, or the job that nothing will come of any more.
+        pub fn done(&mut self) -> Option<Result<Slice, JobId>> {
+            match self.from.try_recv() {
+                Ok(r) => {
+                    let job = r.as_ref().map_or_else(|job| *job, |slice| slice.job);
+                    self.out.retain(|j| *j != job);
+                    Some(r)
+                }
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => self.out.pop().map(Err),
+            }
+        }
+
+        /// One whose thread is gone.
+        #[cfg(test)]
+        pub fn without_thread() -> Self {
+            Self {
+                to: channel().0,
+                from: channel().1,
+                out: Vec::new(),
+            }
+        }
+    }
+}
+
+/// Commands from other threads, answered between two frames. There is no server yet: only tests use it.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod door {
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, sync_channel};
+    #[cfg(test)]
+    use std::sync::mpsc::{TrySendError, channel};
+    use std::time::{Duration, Instant};
+
+    use eframe::egui;
+    use tmds_session::{Caller, Error, Shell};
+
+    /// How long calls may take of a turn: little while somebody looks. A hidden window has only about ten turns per second, and
+    /// nothing else to do: there it also waits that long for the next call of a program that thinks between two.
+    const SEEN: Duration = Duration::from_millis(4);
+    const HIDDEN: Duration = Duration::from_millis(50);
+
+    /// Calls that may wait, of all programs together. Whoever comes then is told `busy`: a program that does not wait for its answers
+    /// must not fill the memory.
+    pub const WAITING: usize = 100;
+
+    type Json = serde_json::Value;
+    pub type Answer = Result<Json, Error>;
+
+    pub struct Call {
+        who: Caller,
+        name: String,
+        params: Json,
+        answer: Sender<Answer>,
+    }
+
+    pub struct Door {
+        calls: Receiver<Call>,
+        #[cfg_attr(not(test), expect(dead_code))]
+        way_in: SyncSender<Call>,
+        #[cfg_attr(not(test), expect(dead_code))]
+        ctx: egui::Context,
+    }
+
+    impl Door {
+        pub fn new(ctx: egui::Context, waiting: usize) -> Self {
+            let (way_in, calls) = sync_channel(waiting);
+            Self { calls, way_in, ctx }
+        }
+
+        pub fn serve(&self, shell: &Shell, hidden: bool) {
+            let start = Instant::now();
+            let budget = if hidden { HIDDEN } else { SEEN };
+            let mut any = false;
+            while let Some(left) = budget.checked_sub(start.elapsed()) {
+                // Nobody waits before the first call.
+                let patience = if any && hidden { left } else { Duration::ZERO };
+                let c = match self.calls.recv_timeout(patience) {
+                    Ok(c) => c,
+                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
+                };
+                any = true;
+                let answer = shell.session().call(c.who, &c.name, c.params);
+                // Whoever asked may be gone.
+                let _ = c.answer.send(answer);
+            }
+        }
+
+        #[cfg(test)]
+        pub fn outside(&self) -> Outside {
+            Outside {
+                way_in: self.way_in.clone(),
+                ctx: self.ctx.clone(),
+            }
+        }
+    }
+
+    /// What another thread has.
+    #[cfg(test)]
+    #[derive(Clone)]
+    pub struct Outside {
+        way_in: SyncSender<Call>,
+        ctx: egui::Context,
+    }
+
+    #[cfg(test)]
+    impl Outside {
+        /// Sends a command and waits for its answer, unless too many wait already. `None` when the app is gone.
+        pub fn call(&self, who: Caller, name: &str, params: Json) -> Option<Answer> {
+            let (answer, wait) = channel();
+            let name = name.to_owned();
+            let call = Call {
+                who,
+                name,
+                params,
+                answer,
+            };
+            match self.way_in.try_send(call) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    let busy = "too many calls are waiting for an answer";
+                    return Some(Err(Error::new(tmds_session::Kind::Busy, busy)));
+                }
+                Err(TrySendError::Disconnected(_)) => return None,
+            }
+            // Also wakes a hidden window.
+            self.ctx.request_repaint();
+            wait.recv().ok()
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::channel;
+
+    use tmds_session::made_up::{Drive, file, finish_of, race};
+    use tmds_session::{Caller, Kind, Recording};
+
+    use super::worker::Worker;
+    use super::*;
+
+    /// How the ghosts of a race come out that are read by this worker: gold, silver, bronze.
+    fn read_with(worker: Worker) -> Vec<Result<(), String>> {
+        let ctx = egui::Context::default();
+        let mut host = Host::with(Runner::Thread(worker), &ctx);
+        {
+            let mut s = host.shell.session();
+            s.open_race(Some(tmds_session::made_up::unread_race()));
+            s.start_jobs();
+            while let Some(ask) = s.next_ask() {
+                let bytes = file(Drive::Circle, finish_of(ask.ghost.medal));
+                s.answer(ask, Ok(bytes));
+            }
+        }
+        for _ in 0..5000 {
+            host.turn_by(&ctx, 0.0);
+            if !host.shell.session().is_busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let studio = host.studio();
+        let s = studio.read();
+        let ghosts = &s.race.as_ref().expect("a race").ghosts;
+        let how = ghosts.iter().map(|e| match &e.recording {
+            Recording::Ready(_) => Ok(()),
+            Recording::Failed(why) => Err(why.clone()),
+            Recording::Waiting | Recording::Reading(_) => panic!("{} never ends", e.key),
+        });
+        how.collect()
+    }
+
+    /// A panic in one job ends that job, and the thread goes on with the next one.
+    #[test]
+    fn a_panic_ends_one_job() {
+        static FIRST: AtomicBool = AtomicBool::new(true);
+        let ctx = egui::Context::default();
+        let worker = Worker::new(ctx, |slice| {
+            assert!(!FIRST.swap(false, Ordering::Relaxed), "made up");
+            while !slice.go(|| true) {}
+        });
+        let how = read_with(worker.expect("a thread"));
+        let why = how[0].as_ref().expect_err("gold's job broke");
+        assert!(why.contains("mistake"), "{why}");
+        assert_eq!(how[1..], [Ok(()), Ok(())]);
+    }
+
+    #[test]
+    fn without_its_thread_no_job_waits_for_ever() {
+        let how = read_with(Worker::without_thread());
+        assert!(how.len() == 3 && how.iter().all(Result::is_err), "{how:?}");
+    }
+
+    /// Whether the window is hidden is the window's to say, not whether a view with a race is open.
+    #[test]
+    fn another_view_is_not_a_hidden_window() {
+        let ctx = egui::Context::default();
+        let hidden = |minimized, occluded| {
+            let mut input = egui::RawInput::default();
+            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            (info.minimized, info.occluded) = (minimized, occluded);
+            let mut hidden = None;
+            let _ = ctx.run_logic(&input, |ctx| {
+                hidden = Some(crate::widgets::window_is_hidden(ctx));
+            });
+            hidden.expect("runs")
+        };
+        assert!(!hidden(None, None), "a system that does not say");
+        assert!(!hidden(Some(false), Some(false)));
+        assert!(hidden(Some(true), None));
+        assert!(hidden(Some(false), Some(true)));
+    }
+
+    /// With more calls than may wait, the last one is told so at once; the others are answered.
+    #[test]
+    fn a_full_queue_says_so() {
+        let ctx = egui::Context::default();
+        let shell = Shell::default();
+        shell.session().open_race(Some(race()));
+        let door = door::Door::new(ctx, 2);
+        let (to, answers) = channel();
+        std::thread::scope(|threads| {
+            for n in 0..3 {
+                let (outside, to) = (door.outside(), to.clone());
+                threads.spawn(move || {
+                    let params = serde_json::json!({ "ghost": "gold" });
+                    let answer = outside.call(Caller::Connection(n), "ghosts.get", params);
+                    to.send(answer.expect("the app is there")).expect("sends");
+                });
+            }
+            // Nobody serves yet, so this can only be the one that found no room.
+            let refused = answers.recv().expect("an answer");
+            assert_eq!(refused.map_err(|e| e.kind), Err(Kind::Busy));
+            for _ in 0..2 {
+                door.serve(&shell, false);
+                assert!(answers.recv().expect("an answer").is_ok());
+            }
+        });
+    }
+}
