@@ -13,6 +13,7 @@ cargo run -p tmds-app                            # empty window: "Open file…" 
 cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy for large files)
 cargo run -p tmds-app --release -- <file> --view Tracks          # then shows a whole-ROM view by its title
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0   # ... and one of its items
+cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0 --ghosts gold,silver --time 12.5
 cargo run -p tmds-app --release -- <file> --view Blocks --select sta/0x07
 cargo run -p tmds-app --release -- <file> --view Cars --select desert/3
 cargo run -p tmds-app --release -- <file> --open <path> --tab 0  # or selects an entry (case-insensitive) and a tab
@@ -26,7 +27,8 @@ whole-ROM view (`Files` for the file browser). Without options the supported ROM
 `puz/easy/1`, `tracks/prebuild0`; a puzzle's `-Layout` shows its puzzle), in **Blocks** a block by environment and id
 (`sta/0x07`, `rally/45`), listed in its editor folder, in **Cars** a car and its skin as the view numbers it, from 1 to 16
 (`desert/3`; its folder in the files is 2), and if wanted how it is shown: `desert/3/race` (the default), `/others`, `/shop` or
-`/choose`. Case does not matter. Anything not found becomes the error line
+`/choose`. Case does not matter. On a race, `--ghosts <medals>` shows these ghosts (`gold,silver`; the camera is behind the
+first) and `--time <seconds>` puts them at a race time, paused (`SourceView::ghosts`). Anything not found becomes the error line
 and is printed to stderr.
 They make documentation screenshots reproducible: `docs/images/` was captured this way.
 
@@ -111,6 +113,11 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/scene.rs` | Its view model without a GPU: models and draws, overlays, labels, texts, puzzle stock.     |
 | `tracks/order.rs` | The order the pieces are drawn in, which shows where see-through surfaces overlap.          |
 | `tracks/camera.rs` | Overview framing, free flight, the start camera, and fitting the sky to a free camera.    |
+| `tracks/ghosts.rs` | The medal ghosts' playback, without a GPU or UI: clock, poses, overlapping cars, live values, notes. |
+| `tracks/chase.rs` | The game's race camera behind a ghost.                                                       |
+| `tracks/garage.rs` | The ghosts' car models and paints on the GPU, shared and bounded.                          |
+| `tracks/ghost_ui.rs` | Loading the ghosts, the bar with the timeline, their details, keys, `--ghosts`.           |
+| `tracks/ghost_tests.rs` | Ghosts with made-up files without a ROM; all 270 and the whole UI on the GPU with one; PNGs. |
 | `tracks/rom_tests.rs` | ROM tests: every track built and validated, the UI in two languages and on the GPU, renders, PNGs. |
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
 | `cars/mod.rs`    | The Cars view (whole-ROM): list with small pictures, looks, turntable, info panel.          |
@@ -270,14 +277,18 @@ trigger positions are in a collapsed **Technical details** section.
 - **What is drawn (centre).** Ground, sky, the four surroundings, every block and pillar part with its full model, in
   an order made from the game's (below), with the lights, colours and haze of `config/tracks` for the chosen time of day (default: the
   one set in the track's file, tracks.md §1.2; of the built-in tracks the game uses it only for races in Quick Race, and
-  the info panel says so). Only the start block has its lamp lit (§5.4: red, as before the countdown); other blocks'
-  lamp materials are ordinary, unlike in the model viewer and Blocks, which show any gate as if it were the start.
-- **Panels.** In a small window the details, then also the list, start closed; **List** and **Details** above the
-  picture open and close them.
+  the info panel says so). Only the start block has its lamps lit (§5.4): red, as before the countdown, and green once
+  the ghosts drive (`RaceState::updateCountdown`), which only changes materials. Of the 15 start models 4 have these lamps, one
+  has an amber one alone and 10 have none. Other blocks' lamp materials are ordinary, unlike in the model viewer and Blocks, which show any gate as if it were the start.
+- **Panels** (the same in Blocks and Cars; `viewers::Panels`). **List** and **Details** open and close them. Where not both fit
+  (under 860 points) the two buttons are in a bar above the panels, and opening one closes the other. On a phone (under 560) an
+  open panel takes the picture's place, the race waits meanwhile, and choosing something from the list shows it. In a small window the
+  details, then also the list, start closed, and a window that becomes too small for them closes them.
 - **Cameras.** *Overview* orbits the track, framed on the cells its blocks fill and kept above the ground. *Fly
   around* starts where the last camera was: drag to look, W A S D or the arrow keys to move, E and Q up and down,
   Shift for speed, the wheel or the slider to set it. *Start line* is the game's default camera at rest (§5.5), in the
-  DS screen's 4:3 shape with black beside it and without the car; dragging it flies off from there.
+  DS screen's 4:3 shape with black beside it and a ghost in place of the player's car; dragging it flies off from there.
+  *Behind the car* and *Above the car* go with a ghost (below).
 - **Lines.** *Start, checkpoints, finish*: the game's trigger rectangles, an arrow at the start (the dropped start
   point, §5.3), and labels painted over the picture. Checkpoint labels count from 1 (the game's names, `cp0`..., from
   0) in file order, which is not the driving order. Under **More options**: the grid cells each block fills (cells used
@@ -313,7 +324,46 @@ trigger positions are in a collapsed **Technical details** section.
   replaced when it is complete. The CPU copies are dropped after the upload, and the environment's texture batch is
   parsed once. Collision lines are built when switched on. A frame is rendered only when the camera, an option, the
   size or the loaded models changed (while flying or with moving clouds: every frame).
-- **Not shown.** The low-detail models, the pieces' editor arrows, and cars.
+- **Not shown.** The low-detail models and the pieces' editor arrows.
+
+**Ghosts** (the 90 races; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tracks/ghosts.rs`, `chase.rs`,
+`garage.rs`, `ghost_ui.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
+
+- **Clock.** One clock in ticks for all ghosts, 59.83 per second at 1x (1/4x to 4x). Each car stands exactly where its record
+  says, as in the game; only in slow motion does it glide between records, which the speed buttons say is an addition. The race
+  time is the HUD's: it stops at the followed ghost's finish while the car rolls out. A long frame moves the clock by at most
+  0.25 s, so a hidden browser tab pauses the race; so do another view and a picture that cannot be shown. A frame is drawn only
+  when another record is shown.
+- **Bar.** Play, restart, single moments, speeds, the ghosts with their times, and which one is followed. The timeline has a mark at
+  each checkpoint of the followed ghost, and its darker end is the car rolling out. Its height and
+  the places of its buttons depend on the width alone, whatever is ticked. At the bottom: race time, the game's speedometer (0 once the recording is over), lap, and the last checkpoint with the gap to
+  another medal, written and coloured as the HUD does (− and cyan ahead, + and red behind). Play goes behind the car from the
+  overview a track opens in, unless a camera was picked or the picture was turned or reset. Two recordings stop up to 16 records
+  before their own time with the car across the line: they count as finished, in the official time.
+- **Keys.** Space plays and pauses (once, however long it is held), comma and full stop step one record, everywhere in the view. The arrow keys step too (with
+  Shift by a second) while nothing or the timeline has the keyboard; once the picture has been clicked they move the camera.
+- **Behind the car** is the camera of the game's replay of your last race: its default camera (`Chase1Camera`) with the
+  parameters of `config/cameras`, led along the recording; after a jump on the timeline it is led anew from 300 records earlier,
+  so a moment looks the same however it is reached. In that replay the car is a recording too, and the game takes it to be on the
+  road all the time. While you drive yourself the camera also hardly turns in the air, rises on long jumps, widens on boost pads and
+  goes on board in loops. Dragging and zooming turn the whole view round the car. **Above the car** is an orbit whose middle is
+  the car.
+- **Names.** In the picture each ghost's name is at its car, but moves up or down where it would cover the track's labels or
+  another name; one without room is left out.
+- **Cars.** `lod3` with its shadow and the recorded lean, in the skins the game's rule allows (always the same for a track), lit by
+  the track's colours and drawn where the game draws other cars: after the backdrop, before the pieces. **Detailed cars** shows `lod1`
+  with wheels and suspension, as the game's replay of your last race does; that its wheels roll with the road (`roll_wheels`) is an
+  addition. A recording holds less spring travel than the car has, so after hard landings the wheels can sink into the road.
+  Until another look, light or skin is loaded, the cars stay as they were. Of cars in one place one is drawn,
+  the followed one or the lower medal, and shadows near the followed car are left out (ghosts.md §5.5); **More options** switches
+  that off.
+- **Driven lines**: each shown ghost's path through the middle of the car, in its medal's colour.
+- **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
+  included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that no recording holds
+  the buttons.
+- **Loading.** Opening a track reads no ghost. When its models are complete, one thing per frame follows: the shown ghosts, the car's
+  model, the paints, then the other ghosts for their times, and the lines. At most two looks of one environment's car in one light and
+  its 13 paints are kept, across tracks; another environment frees them.
 
 The difficulties and times of day are the game's own words in the chosen language (`difficulty...button`,
 `daytime...button`; its key for the bonus tracks says "insane"), in English where a text is missing.
@@ -434,12 +484,16 @@ converts once per selection or preset change.
 
 M4 (Tracks view), native release, from the ROM test (no GPU upload in these times): library, texts and all 123 track
 headers 12 ms, once; opening a track (placing it and converting every model it uses) 7 ms on average, 20 ms at most.
-The largest tracks draw 200 instances (`pla/medium/2`), 597 meshes (`pla/easy/0`) and 27 150 triangles
+The largest tracks draw 200 instances (`pla/medium/2`), 599 meshes (`pla/easy/0`) and 27 166 triangles
 (`sta/medium/4`). wasm 5,481,884 B raw, 2,244,514 B gzip. Frame times in a browser were not measured.
 
 These maxima are asserted by the ROM test.
 
 M5 (Cars view): wasm 5,667,015 B raw, 2,326,795 B gzip.
+
+M6 (ghosts), native release, from the ROM test: decoding a ghost, checking its path against its track's checkpoints and working out
+its notes takes 0.4 ms on average and 1.4 ms at most (270 ghosts); the longest driven line has 10 379 segments. wasm 5,773,771 B
+raw, 2,369,713 B gzip.
 
 ## Known limits
 

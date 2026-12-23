@@ -118,15 +118,19 @@ struct Selected {
 }
 
 /// What to show once the file given on the command line has loaded (native only): `tmds-app FILE [--view NAME
-/// [--select ITEM]] [--open PATH] [--tab N]`.
+/// [--select ITEM]] [--ghosts MEDALS] [--time SECONDS] [--open PATH] [--tab N]`.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Startup {
     /// A whole-ROM view by its title (`Blocks`, case-insensitive), or `Files` for the file browser. Without it a
     /// ROM opens on its tracks, or on the files when `open` or `tab` ask for one.
     pub view: Option<String>,
     /// What to show in that view: a track (`sta/easy/0`), a block (`sta/0x07`) or a car's skin (`desert/3`).
     pub select: Option<String>,
+    /// The ghosts to show on that track, by medal (`gold,silver`): the camera is behind the first.
+    pub ghosts: Option<String>,
+    /// The race time they are shown at, in seconds.
+    pub time: Option<f64>,
     /// A path in the source's entry list (case-insensitive), selected in the file browser.
     pub open: Option<String>,
     /// The selected file's tab, 0-based; the hex view comes after the viewers.
@@ -135,8 +139,7 @@ pub struct Startup {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Startup {
-    pub const USAGE: &'static str =
-        "usage: tmds-app [FILE] [--view NAME [--select ITEM]] [--open PATH] [--tab N]";
+    pub const USAGE: &'static str = "usage: tmds-app [FILE] [--view NAME [--select ITEM]] [--ghosts MEDALS] [--time SECONDS] [--open PATH] [--tab N]";
 
     /// Splits the command line (without the program name) into the file to open and the startup options.
     ///
@@ -149,7 +152,9 @@ impl Startup {
         let mut startup = Self::default();
         while let Some(arg) = args.next() {
             match arg.to_str() {
-                Some(flag @ ("--view" | "--select" | "--open" | "--tab")) => {
+                Some(
+                    flag @ ("--view" | "--select" | "--ghosts" | "--time" | "--open" | "--tab"),
+                ) => {
                     let value = args
                         .next()
                         .and_then(|v| v.into_string().ok())
@@ -157,6 +162,12 @@ impl Startup {
                     match flag {
                         "--view" => startup.view = Some(value),
                         "--select" => startup.select = Some(value),
+                        "--ghosts" => startup.ghosts = Some(value),
+                        "--time" => {
+                            let seconds = value.parse().ok().filter(|t: &f64| t.is_finite());
+                            let bad = || format!("--time: not a number of seconds: {value}");
+                            startup.time = Some(seconds.ok_or_else(bad)?);
+                        }
                         "--open" => startup.open = Some(value),
                         _ => {
                             startup.tab = Some(
@@ -175,10 +186,13 @@ impl Startup {
             }
         }
         if file.is_none() && startup != Self::default() {
-            return Err("--view, --select, --open and --tab need a file to open".to_owned());
+            return Err("the options need a file to open".to_owned());
         }
         if startup.select.is_some() && startup.view.is_none() {
             return Err("--select needs --view".to_owned());
+        }
+        if (startup.ghosts.is_some() || startup.time.is_some()) && startup.select.is_none() {
+            return Err("--ghosts and --time need --view Tracks and --select".to_owned());
         }
         Ok((file, startup))
     }
@@ -347,6 +361,10 @@ impl TmdsApp {
                     (Some(name), Some(v)) => {
                         if let Err(e) = v.select(name) {
                             problems.push(format!("--select: {e}"));
+                        } else if (startup.ghosts.is_some() || startup.time.is_some())
+                            && let Err(e) = v.ghosts(startup.ghosts.as_deref(), startup.time)
+                        {
+                            problems.push(format!("--ghosts, --time: {e}"));
                         }
                     }
                     (Some(_), None) => {
@@ -514,14 +532,20 @@ impl TmdsApp {
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui
+        // With a ROM open, a narrow window needs the room for the views, which must all stay reachable: the bar wraps.
+        const HINT_FROM: f32 = 900.0;
+        let hint = "or drop a file on the window. Files stay on this device.";
+        let show_hint = self.source_views.is_empty() || ui.available_width() >= HINT_FROM;
+        ui.horizontal_wrapped(|ui| {
+            let open = ui
                 .add_enabled(!self.loader.is_busy(), egui::Button::new("Open file…"))
-                .clicked()
-            {
+                .on_hover_text(hint);
+            if open.clicked() {
                 self.loader.pick_file(ui.ctx());
             }
-            ui.label("or drop a file on the window. Files stay on this device.");
+            if show_hint {
+                ui.label(hint);
+            }
             if !self.source_views.is_empty() {
                 ui.separator();
                 ui.selectable_value(&mut self.mode, None, "Files");
@@ -814,7 +838,15 @@ mod tests {
                 select: Some("sta/0x07".to_owned()),
                 open: Some("vfs/a.nsbmd".to_owned()),
                 tab: Some(1),
+                ..Startup::default()
             }
+        );
+        let track = ["rom.nds", "--view", "Tracks", "--select", "sta/easy/0"];
+        let ghosts = ["--ghosts", "gold,silver", "--time", "12.5"];
+        let s = parse(&[&track[..], &ghosts].concat()).unwrap().1;
+        assert_eq!(
+            (s.ghosts.as_deref(), s.time),
+            (Some("gold,silver"), Some(12.5))
         );
         // Options may come before the file.
         assert_eq!(parse(&["--tab", "0", "rom.nds"]).unwrap().1.tab, Some(0));
@@ -827,6 +859,25 @@ mod tests {
             &["--view", "Blocks"],
             &["rom.nds", "--select", "sta/easy/0"],
             &["rom.nds", "--view", "Tracks", "--select"],
+            &["rom.nds", "--view", "Tracks", "--ghosts", "gold"],
+            &[
+                "rom.nds",
+                "--view",
+                "Tracks",
+                "--select",
+                "sta/easy/0",
+                "--time",
+                "soon",
+            ],
+            &[
+                "rom.nds",
+                "--view",
+                "Tracks",
+                "--select",
+                "sta/easy/0",
+                "--time",
+                "inf",
+            ],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

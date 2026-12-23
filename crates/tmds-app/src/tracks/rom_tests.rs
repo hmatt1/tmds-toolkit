@@ -33,7 +33,7 @@ use crate::viewers::{SourceContext, SourceView};
 /// Every source with a track (tracks.md §6.1).
 const TRACKS: usize = 123;
 
-fn rom_source() -> Rc<RomSource> {
+pub fn rom_source() -> Rc<RomSource> {
     let path = match std::env::var_os("TMDS_ROM") {
         Some(v) if !v.is_empty() => std::path::PathBuf::from(v),
         _ => panic!("TMDS_ROM is not set: this test needs the ROM; see docs/development.md"),
@@ -294,8 +294,8 @@ fn every_track_builds_and_validates() {
         assert_eq!((m.0, m.1.as_str()), (v, what), "docs/app.md says otherwise");
     };
     quoted(&max.instances, 200, "pla/medium/2");
-    quoted(&max.meshes, 597, "pla/easy/0");
-    quoted(&max.triangles, 27_150, "sta/medium/4");
+    quoted(&max.meshes, 599, "pla/easy/0");
+    quoted(&max.triangles, 27_166, "sta/medium/4");
     // The renderer's limits, with room.
     assert!(max.instances.0 * 4 <= limits::MAX_INSTANCES, "{max:?}");
     assert!(max.meshes.0 * 4 <= limits::MAX_SCENE_MESHES, "{max:?}");
@@ -563,7 +563,7 @@ fn ui_runs_over_every_track_in_two_languages() {
     // Every camera and time of day; the other colours load beside the shown picture.
     v.select("sta/easy/0").expect("selects");
     load_all(&mut v);
-    for mode in Mode::ALL {
+    for mode in Mode::FREE {
         v.set_mode(mode);
         frame(&ctx, &mut v, input());
     }
@@ -759,6 +759,7 @@ fn the_whole_view_works_on_the_gpu() {
         s.models[0] = Some(Rc::new(Loaded {
             failed: true,
             gpu: None,
+            started: None,
             bounds: None,
             problems: vec!["made up".into()],
             stats: Default::default(),
@@ -946,6 +947,7 @@ fn shoot(
         *slot = Some(Rc::new(Loaded {
             failed: false,
             gpu: Some(r.upload(&c.model).expect("upload")),
+            started: None,
             bounds: old.bounds,
             problems: Vec::new(),
             stats: old.stats,
@@ -984,7 +986,7 @@ fn shoot(
     s.clear_alpha = shot.clear_alpha;
     let target = r.create_target(size[0], size[1]).expect("target");
     stage.set_order(v.order_origin(&camera), shot.mode == Mode::Start);
-    let instances = stage.instances(&camera, fit.sky);
+    let instances = stage.instances(&camera, fit.sky, Vec::new());
     assert_eq!(instances.len(), stage.plan.draws.len(), "{name}");
     r.render_scene(&target, &instances, &s, &draws)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -1018,7 +1020,7 @@ fn tracks_render_headless() {
         "tracks/prebuild2",
     ] {
         let mut images = Vec::new();
-        for mode in Mode::ALL {
+        for mode in Mode::FREE {
             let img = shoot(
                 &mut r,
                 &mut v,

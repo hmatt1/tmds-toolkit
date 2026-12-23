@@ -7,6 +7,7 @@ use tmds_core::tracks::CameraPose;
 use tmds_render::track::{RACE_ASPECT, RACE_FAR_CLIP, RACE_NEAR_CLIP};
 use tmds_render::{Camera, math};
 
+use super::chase::{View, turn};
 use super::scene::{Bounds, corners};
 use crate::model_view::camera::Orbit;
 
@@ -34,16 +35,29 @@ pub enum Mode {
     Fly,
     /// The game's default camera, waiting at the start line.
     Start,
+    /// The camera of the game's replay of the last race behind a ghost ([`super::chase`]), which can be turned round it.
+    Follow,
+    /// Above a ghost.
+    Above,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Overview, Mode::Fly, Mode::Start];
+    /// The cameras that need no ghost.
+    pub const FREE: [Mode; 3] = [Mode::Overview, Mode::Fly, Mode::Start];
+    /// The cameras that go with one.
+    pub const GHOST: [Mode; 2] = [Mode::Follow, Mode::Above];
+
+    pub fn needs_ghost(self) -> bool {
+        Self::GHOST.contains(&self)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Mode::Overview => "Overview",
             Mode::Fly => "Fly around",
             Mode::Start => "Start line",
+            Mode::Follow => "Behind the car",
+            Mode::Above => "Above the car",
         }
     }
 
@@ -52,9 +66,11 @@ impl Mode {
             Mode::Overview => "Look at the whole track and turn it around",
             Mode::Fly => "Move freely with the keyboard and the mouse",
             Mode::Start => {
-                "What you see in the game just before the race starts, in the shape of the DS screen. The car \
-                 isn't drawn."
+                "What you see in the game just before the race starts, in the shape of the DS screen, with a ghost in \
+                 place of your car"
             }
+            Mode::Follow => "Follow a ghost with the camera of the game's replay of your last race",
+            Mode::Above => "Follow a ghost from above",
         }
     }
 
@@ -70,6 +86,14 @@ impl Mode {
                  hide the scenery."
             }
             Mode::Start => "The game's own camera at the start line. Drag to fly off from here.",
+            Mode::Follow => {
+                "Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back \
+                 behind it. After a click, the arrow keys and + and - do the same."
+            }
+            Mode::Above => {
+                "Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the \
+                 arrow keys and + and - do the same."
+            }
         }
     }
 }
@@ -219,6 +243,71 @@ impl Fly {
             near: RACE_NEAR_CLIP,
             far: RACE_FAR_CLIP,
         }
+    }
+}
+
+/// How the view behind a ghost has been turned by hand: `yaw`, `pitch` and `distance` are on top of the game's camera, which
+/// has 0, 0 and 1.
+pub fn behind() -> Orbit {
+    Orbit {
+        yaw: 0.0,
+        pitch: 0.0,
+        distance: 1.0,
+        target: [0.0; 3],
+        radius: 1.0,
+        fov_y: 1.0,
+    }
+}
+
+/// Straight above a ghost, a few blocks in view.
+pub fn above() -> Orbit {
+    Orbit {
+        yaw: 0.0,
+        pitch: 1.5,
+        distance: 110.0,
+        target: [0.0; 3],
+        radius: 40.0,
+        fov_y: 45f32.to_radians(),
+    }
+}
+
+/// Keeps the distances of [`behind`] and [`above`] useful.
+pub fn limit_ghost_orbits(behind: &mut Orbit, above: &mut Orbit) {
+    behind.distance = behind.distance.clamp(0.5, 8.0);
+    above.distance = above.distance.clamp(15.0, 700.0);
+    above.pitch = above.pitch.max(0.1);
+}
+
+/// The game's camera behind the car at `car`, turned round it by hand as `o` says ([`behind`]). `fov_y` is that of the DS
+/// screen; in a view that is narrower than the screen, what the screen shows at the sides stays in view.
+pub fn follow(v: &View, fov_y: f32, car: [f32; 3], o: &Orbit, aspect: f32) -> Camera {
+    let pivot = [car[0], car[1] + 0.8, car[2]];
+    let world_up = [0.0, 1.0, 0.0];
+    let turned = |v: [f32; 3]| turn(v, world_up, o.yaw);
+    let mut eye = turned(math::sub(v.eye, pivot));
+    let mut look = turned(math::sub(v.look, pivot));
+    let mut up = turned(v.up);
+    if o.pitch != 0.0 {
+        let back = math::normalize(eye);
+        let height = back[1].clamp(-1.0, 1.0).asin();
+        // Not under the road, nor over the top.
+        let by = (height + o.pitch).clamp(height.min(0.03), height.max(1.5)) - height;
+        let right = math::normalize(math::cross(world_up, back));
+        for v in [&mut eye, &mut look, &mut up] {
+            *v = turn(*v, right, -by);
+        }
+    }
+    let place = |v: [f32; 3]| std::array::from_fn(|k| pivot[k] + v[k] * o.distance);
+    let (mut eye, target): ([f32; 3], [f32; 3]) = (place(eye), place(look));
+    eye[1] = eye[1].max(0.4);
+    let narrow = (RACE_ASPECT / aspect.max(0.05)).max(1.0);
+    Camera {
+        eye,
+        target,
+        up,
+        fov_y: 2.0 * ((fov_y * 0.5).tan() * narrow).atan(),
+        near: RACE_NEAR_CLIP,
+        far: RACE_FAR_CLIP,
     }
 }
 
@@ -378,6 +467,44 @@ mod tests {
                 (f.width() - v.width()).abs() < 0.01 || (f.height() - v.height()).abs() < 0.01;
             assert!(fills, "{f:?} could be larger in {v:?}");
         }
+    }
+
+    #[test]
+    fn the_view_behind_a_car_turns_round_it() {
+        let v = View {
+            eye: [100.0, 7.5, 95.0],
+            look: [100.0, 7.5, 98.5],
+            up: [0.0, 1.0, 0.0],
+        };
+        let car = [100.0, 5.0, 100.0];
+        let far = |c: &Camera| math::length(math::sub(c.eye, [car[0], car[1] + 0.8, car[2]]));
+        // Untouched it is the game's.
+        let mut o = behind();
+        let c = follow(&v, 1.2, car, &o, 1.5);
+        assert!(close(c.eye, v.eye) && close(c.target, v.look), "{c:?}");
+        assert!((c.fov_y - 1.2).abs() < 1e-5);
+        // Half round it looks at the front, from as far away.
+        o.yaw = std::f32::consts::PI;
+        let front = follow(&v, 1.2, car, &o, 1.5);
+        assert!((front.eye[2] - 105.0).abs() < 0.01 && (far(&front) - far(&c)).abs() < 1e-3);
+        assert!(front.target[2] < front.eye[2]);
+        // Up, but not over the top; down, but not under the road; closer.
+        for (pitch, height) in [(9.0, 1.5f32), (-9.0, 0.03)] {
+            let mut o = behind();
+            o.pitch = pitch;
+            let c = follow(&v, 1.2, car, &o, 1.5);
+            assert!(
+                (c.eye[1] - 5.8 - far(&c) * height.sin()).abs() < 0.02,
+                "{pitch}: {c:?}"
+            );
+        }
+        let mut o = behind();
+        o.distance = 0.5;
+        assert!((far(&follow(&v, 1.2, car, &o, 1.5)) * 2.0 - far(&c)).abs() < 1e-3);
+        // A narrow view shows what the DS screen does at the sides.
+        let narrow = follow(&v, 1.2, car, &behind(), 0.5);
+        let side = |c: &Camera, aspect: f32| (c.fov_y * 0.5).tan() * aspect;
+        assert!((side(&narrow, 0.5) - side(&c, RACE_ASPECT)).abs() < 1e-4);
     }
 
     #[test]

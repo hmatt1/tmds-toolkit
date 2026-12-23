@@ -12,7 +12,7 @@ pub mod figures;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod view_tests;
+pub(crate) mod view_tests;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -137,6 +137,12 @@ struct Play {
     spin: [i32; 4],
 }
 
+/// What the buttons of the side panels say when pointed at.
+const PANELS: [&str; 2] = [
+    "Show or hide the list of cars and skins",
+    "Show or hide what is known about this car",
+];
+
 struct CarsView {
     /// `None` only in tests without a ROM, which hand the view its data directly.
     rom: Option<Rc<RomSource>>,
@@ -174,6 +180,8 @@ struct CarsView {
     render_error: Option<String>,
     /// Which side panels are open; unset until the first frame shows how much room there is.
     panels: Option<Panels>,
+    /// The view's width in the last frame.
+    width: f32,
     /// Bring the selected skin into view (it was not chosen by clicking it).
     reveal: bool,
 }
@@ -219,6 +227,7 @@ impl CarsView {
             render_needed: true,
             render_error: None,
             panels: None,
+            width: 0.0,
             reveal: false,
         }
     }
@@ -616,12 +625,12 @@ impl CarsView {
         let mut look = self.look;
         let before = (self.stand, self.ground);
         ui.horizontal_wrapped(|ui| {
-            if let Some(p) = &mut self.panels {
-                p.toggles(
-                    ui,
-                    "Show or hide the list of cars and skins",
-                    "Show or hide what is known about this car",
-                );
+            if let Some(p) = &mut self.panels
+                && Panels::toggles_beside(self.width)
+            {
+                let [list, info] = PANELS;
+                p.toggles(ui, list, info);
+                ui.separator();
             }
             ui.label("Show the car");
             for l in LOOKS {
@@ -1378,8 +1387,21 @@ impl SourceView for CarsView {
             ui.colored_label(ui.visuals().error_fg_color, e);
             return;
         }
-        let width = ui.available_width();
-        let panels = *self.panels.get_or_insert_with(|| Panels::for_width(width));
+        let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
+        if panels.covers(self.width) {
+            if panels.info {
+                self.info(ui);
+                return;
+            }
+            let skin = self.skin;
+            self.list(ui);
+            if self.skin != skin {
+                // It was the list's turn; now the car's.
+                self.panels = Some(Panels::for_width(self.width));
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         if panels.list {
             egui::Panel::left("cars_list")
                 .resizable(true)

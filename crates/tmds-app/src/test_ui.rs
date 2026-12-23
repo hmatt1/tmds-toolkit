@@ -12,6 +12,7 @@ use eframe::egui_wgpu::{self, RenderState};
 use crate::data_source::{DataSource, DataSourceError, Entry};
 use crate::model_view::{NO_ROOM, SharedGpu};
 use crate::test_gpu::Gpu;
+use crate::viewers::{Panels, SourceView};
 
 /// The window. Declare it before the views it shows: they free their textures in its renderer.
 pub struct Window {
@@ -20,6 +21,8 @@ pub struct Window {
     pub size: [u32; 2],
     /// Every text painted in the last frame, one per line.
     pub text: String,
+    /// The same with where they are, for those that can be seen whole.
+    pub places: Vec<(String, egui::Rect)>,
     pub render_state: Option<RenderState>,
     time: f64,
 }
@@ -40,6 +43,7 @@ impl Window {
             ctx: egui::Context::default(),
             size,
             text: String::new(),
+            places: Vec::new(),
             render_state: gpu.map(|g| RenderState {
                 adapter: g.adapter.clone(),
                 available_adapters: vec![g.adapter.clone()],
@@ -78,8 +82,17 @@ impl Window {
             egui::CentralPanel::default().show(ui, |ui| add(ui));
         });
         self.text.clear();
+        self.places.clear();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
         for s in &out.shapes {
-            collect_text(&s.shape, &mut self.text);
+            let seen = s.clip_rect.intersect(window).expand(1.0);
+            collect_text(&s.shape, &mut |text, at| {
+                self.text.push_str(text);
+                self.text.push('\n');
+                if seen.contains_rect(at) {
+                    self.places.push((text.to_owned(), at));
+                }
+            });
         }
         let shapes = std::mem::take(&mut out.shapes);
         if let Some(rs) = &self.render_state {
@@ -138,13 +151,97 @@ impl Window {
     }
 }
 
-fn collect_text(s: &epaint::Shape, out: &mut String) {
-    match s {
-        epaint::Shape::Text(t) => {
-            out.push_str(t.galley.text());
-            out.push('\n');
+impl Window {
+    /// Where the first text that contains `text` is, if all of it can be seen.
+    pub fn find(&self, text: &str) -> Option<egui::Rect> {
+        let mut all = self.places.iter();
+        all.find(|(t, _)| t.contains(text)).map(|(_, r)| *r)
+    }
+
+    /// Clicks on that text and runs another frame.
+    pub fn click(&mut self, text: &str, mut ui: impl FnMut(&mut egui::Ui)) {
+        let at = self.find(text);
+        let at = at.unwrap_or_else(|| panic!("no {text} to click in:\n{}", self.text));
+        self.click_at(at.center(), &mut ui);
+    }
+
+    pub fn click_at(&mut self, at: egui::Pos2, mut ui: impl FnMut(&mut egui::Ui)) {
+        self.frame(vec![egui::Event::PointerMoved(at)], &mut ui);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![press], &mut ui);
         }
-        epaint::Shape::Vec(v) => v.iter().for_each(|s| collect_text(s, out)),
+        self.frame(Vec::new(), &mut ui);
+    }
+
+    /// A whole-ROM view in small windows: whichever panels are open, their buttons are there and work. `open` sets the
+    /// panels; `list`, `info` and `picture` are texts of the list, the details and the controls of the picture.
+    pub fn check_side_panels<V>(
+        &mut self,
+        v: &mut V,
+        open: impl Fn(&mut V, Panels),
+        [list, info, picture]: [&str; 3],
+    ) where
+        V: SourceView,
+    {
+        let there = |w: &Self| [list, info, picture].map(|t| w.find(t).is_some());
+        for (size, alone) in [([390, 700], true), ([788, 851], false)] {
+            self.size = size;
+            for start in [(false, false), (true, false), (false, true), (true, true)] {
+                let what = format!("{size:?} {start:?}");
+                open(
+                    v,
+                    Panels {
+                        list: start.0,
+                        info: start.1,
+                    },
+                );
+                for _ in 0..3 {
+                    self.frame(Vec::new(), |ui| v.ui(ui));
+                }
+                let [l, i, p] = there(self);
+                assert!(!(l && i), "{what}: one at a time");
+                assert_eq!(l || i, start != (false, false), "{what}:\n{}", self.text);
+                assert_eq!(p, !(alone && (l || i)), "{what}:\n{}", self.text);
+                // Closed again, then each opened, which closes the other.
+                if l || i {
+                    self.click(if l { "List" } else { "Details" }, |ui| v.ui(ui));
+                }
+                assert_eq!(there(self), [false, false, true], "{what}: closed");
+                for (button, want) in [
+                    ("List", [true, false, !alone]),
+                    ("Details", [false, true, !alone]),
+                    ("List", [true, false, !alone]),
+                    ("List", [false, false, true]),
+                ] {
+                    self.click(button, |ui| v.ui(ui));
+                    self.frame(Vec::new(), |ui| v.ui(ui));
+                    assert_eq!(there(self), want, "{what}: {button}\n{}", self.text);
+                }
+            }
+        }
+        // Where there is room, both.
+        self.size = [1280, 800];
+        for _ in 0..2 {
+            self.frame(Vec::new(), |ui| v.ui(ui));
+        }
+        for button in ["List", "Details"] {
+            self.click(button, |ui| v.ui(ui));
+        }
+        self.frame(Vec::new(), |ui| v.ui(ui));
+        assert_eq!(there(self), [true; 3], "{}", self.text);
+    }
+}
+
+fn collect_text(s: &epaint::Shape, found: &mut impl FnMut(&str, egui::Rect)) {
+    match s {
+        epaint::Shape::Text(t) => found(t.galley.text(), t.galley.rect.translate(t.pos.to_vec2())),
+        epaint::Shape::Vec(v) => v.iter().for_each(|s| collect_text(s, found)),
         _ => {}
     }
 }

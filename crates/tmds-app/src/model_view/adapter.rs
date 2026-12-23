@@ -221,7 +221,8 @@ enum TexSource {
 pub enum LampRule {
     /// A model shown on its own: race cars at rest, and any track piece as if it were the start piece.
     ByKind,
-    /// The start piece of a loaded track: the red lamp, as before the countdown (tracks.md §5.4).
+    /// The start piece of a loaded track, with all three lamps lit, so that none is left out of the model: whoever shows it
+    /// puts out the ones that are off ([`presets::apply_lamps`]; tracks.md §5.4).
     StartGate,
     /// Any other piece of a loaded track: no shader, so lamp materials are ordinary materials (tracks.md §5.4).
     None,
@@ -473,6 +474,11 @@ fn prepare_model(
             ModelKind::TrackOrMisc if path.ends_with("_low") || path.ends_with("_low.nsbmd") => {
                 None
             }
+            ModelKind::TrackOrMisc if rule == LampRule::StartGate => Some(Lamps {
+                lamp0: 13,
+                lamp1: 13,
+                lamp2: 13,
+            }),
             ModelKind::TrackOrMisc => Some(Lamps {
                 lamp0: 13,
                 lamp1: 0,

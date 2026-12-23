@@ -84,6 +84,14 @@ pub trait SourceView {
     /// What is wrong with the name, or why the item cannot be shown.
     #[cfg(not(target_arch = "wasm32"))]
     fn select(&mut self, name: &str) -> Result<(), String>;
+    /// Shows ghosts by their medals (`gold,silver`) at a race time in seconds, as `--ghosts` and `--time` ask.
+    ///
+    /// # Errors
+    /// What is wrong with the request; most views have no ghosts.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
+        Err("only the Tracks view has ghosts".to_owned())
+    }
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self);
     /// Draw the whole view (it fills the window below the menu bar, above the status bar).
@@ -156,12 +164,60 @@ pub struct Panels {
 }
 
 impl Panels {
+    /// From this width on both fit beside the picture.
+    const BOTH: f32 = 860.0;
+    /// From this width on one of them does. In a narrower view, as on a phone, an open panel takes the picture's place.
+    const ONE: f32 = 560.0;
+
     /// What fits a window `width` points wide, leaving most of it to the picture.
     pub fn for_width(width: f32) -> Self {
         Self {
-            list: width >= 560.0,
-            info: width >= 860.0,
+            list: width >= Self::ONE,
+            info: width >= Self::BOTH,
         }
+    }
+
+    /// The window has become `width` points wide, `before` it was another width: closes what no longer fits.
+    pub fn shrink(&mut self, before: f32, width: f32) {
+        let (had, has) = (Self::for_width(before), Self::for_width(width));
+        self.list &= has.list || !had.list;
+        self.info &= has.info || !had.info;
+    }
+
+    /// Which panels to show in this frame; call it before anything else is laid out. `width`: the view's in the last frame.
+    /// Where not both panels fit, their buttons are in a bar above them, so that no panel can push them out, and opening one
+    /// closes the other. Where both do, the buttons belong to the view's other controls ([`Panels::toggles_beside`]).
+    pub fn begin(
+        open: &mut Option<Self>,
+        width: &mut f32,
+        ui: &mut egui::Ui,
+        [list, info]: [&str; 2],
+    ) -> Self {
+        let now = ui.available_width();
+        let p = open.get_or_insert_with(|| Self::for_width(now));
+        p.shrink(*width, now);
+        *width = now;
+        if now < Self::BOTH {
+            let list_was_open = p.list;
+            egui::Panel::top("side_panels").show(ui, |ui| {
+                ui.horizontal(|ui| p.toggles(ui, list, info));
+            });
+            if p.list && p.info {
+                p.list = !list_was_open;
+                p.info = list_was_open;
+            }
+        }
+        *p
+    }
+
+    /// Whether the buttons go among the view's other controls.
+    pub fn toggles_beside(width: f32) -> bool {
+        width >= Self::BOTH
+    }
+
+    /// Whether the open panel is shown instead of the picture.
+    pub fn covers(self, width: f32) -> bool {
+        width < Self::ONE && (self.list || self.info)
     }
 
     /// The buttons that open and close them, with what each says when pointed at.
@@ -169,7 +225,6 @@ impl Panels {
         ui.toggle_value(&mut self.list, "List").on_hover_text(list);
         ui.toggle_value(&mut self.info, "Details")
             .on_hover_text(info);
-        ui.separator();
     }
 }
 
@@ -212,6 +267,24 @@ mod tests {
         assert_eq!(p(1280.0), (true, true));
         assert_eq!(p(700.0), (true, false));
         assert_eq!(p(400.0), (false, false));
+    }
+
+    #[test]
+    fn a_window_that_shrinks_closes_panels_once() {
+        let mut p = Panels::for_width(1280.0);
+        let open = |p: &Panels| (p.list, p.info);
+        p.shrink(1280.0, 900.0);
+        assert_eq!(open(&p), (true, true));
+        p.shrink(900.0, 700.0);
+        assert_eq!(open(&p), (true, false));
+        // Opened by hand it stays, and a wider window opens nothing by itself.
+        (p.list, p.info) = (false, true);
+        p.shrink(700.0, 690.0);
+        assert_eq!(open(&p), (false, true));
+        p.shrink(690.0, 400.0);
+        assert_eq!(open(&p), (false, true));
+        p.shrink(400.0, 1280.0);
+        assert_eq!(open(&p), (false, true));
     }
 
     #[test]

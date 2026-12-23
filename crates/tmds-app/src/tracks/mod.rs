@@ -1,7 +1,7 @@
 //! Track viewer: every built-in track (campaign races, platform tracks, puzzles, the editor's starter tracks),
 //! built block by block as the game builds it, with its sky, ground, scenery, lights and haze at any time of day;
 //! the start, checkpoints and finish marked; three cameras (overview, free flight, the game's at the start line);
-//! and the medal goals.
+//! the medal goals; and, on the 90 races, the medal ghosts driving ([`ghosts`], [`ghost_ui`]).
 //!
 //! A whole-ROM view ([`crate::viewers::SOURCE_VIEWS`]). The library (`tmds_core::tracks::TrackLibrary`), the texts and
 //! every track's header are read once, the first time the view is shown. Opening a track places it at once and then
@@ -11,6 +11,12 @@
 //! frame is rendered only when something changed. The view model (no GPU) is in [`scene`], the cameras in [`camera`].
 
 pub mod camera;
+mod chase;
+mod garage;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod ghost_tests;
+mod ghost_ui;
+mod ghosts;
 pub mod order;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
@@ -22,6 +28,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use eframe::egui;
+use tmds_core::cars::CarRig;
 use tmds_core::pieces::Environment;
 use tmds_core::strings::Language;
 use tmds_core::tracks::{
@@ -38,7 +45,9 @@ use crate::model_view::{GpuView, Library, repaint_waker, target_size};
 use crate::rom_source::RomSource;
 use crate::viewers::{Panels, SourceContext, SourceView, swatch};
 use camera::{Fly, Mode};
-use order::{DrawOrder, NoCull};
+use garage::{Garage, Placed};
+use ghosts::Playback;
+use order::{DrawOrder, NoCull, Order};
 use scene::{Bounds, Converter, Header, Label, Motion, Plan, Words};
 
 /// Time converting and uploading models may take per frame (at least one model per frame).
@@ -96,6 +105,8 @@ struct Loaded {
     /// Not shown at all: it could not be read, converted or uploaded (`problems` says why).
     failed: bool,
     gpu: Option<tr::GpuModel>,
+    /// The start piece's materials once the race has started ([`scene::Converted::started`]).
+    started: Option<Vec<tr::Material>>,
     bounds: Option<Bounds>,
     problems: Vec<String>,
     stats: tr::ModelStats,
@@ -117,6 +128,8 @@ struct Stage {
     sky_angle: i32,
     /// Fraction of a game frame not yet applied to the sky.
     sky_clock: f32,
+    /// The race has started: the start's lamp is green.
+    started: bool,
 }
 
 impl Stage {
@@ -129,6 +142,7 @@ impl Stage {
             sky_radius: 0.0,
             sky_angle: plan.sky_angle,
             sky_clock: 0.0,
+            started: false,
             order: DrawOrder::default(),
             plan,
         }
@@ -170,6 +184,7 @@ impl Stage {
             *slot = Some(Rc::new(Loaded {
                 failed: true,
                 gpu: None,
+                started: None,
                 bounds: m.bounds,
                 problems,
                 stats: m.stats,
@@ -238,20 +253,39 @@ impl Stage {
         );
     }
 
-    /// The instances of the models loaded so far, in the order last set.
-    fn instances(&self, camera: &Camera, sky_scale: f32) -> Vec<DrawInstance<'_>> {
-        self.order
-            .draws()
-            .iter()
-            .filter_map(|&i| {
-                let d = self.plan.draws.get(i)?;
-                let gpu = self.models[d.spec].as_ref()?.gpu.as_ref()?;
-                Some(DrawInstance::new(
-                    gpu,
-                    self.transform(&d.motion, camera, sky_scale),
-                ))
-            })
-            .collect()
+    /// The instances of the models loaded so far, in the order last set, with `cars` (their `drawOrder` first, in that order)
+    /// where the game draws them: after the backdrop of the same value, before every piece (cars.md §2.7).
+    fn instances<'a>(
+        &'a self,
+        camera: &Camera,
+        sky_scale: f32,
+        cars: Vec<(u8, DrawInstance<'a>)>,
+    ) -> Vec<DrawInstance<'a>> {
+        let mut out = Vec::with_capacity(self.plan.draws.len() + cars.len());
+        let mut cars = cars.into_iter().peekable();
+        for &i in self.order.draws() {
+            let Some(d) = self.plan.draws.get(i) else {
+                continue;
+            };
+            let until = match d.order {
+                Order::Backdrop(v) => v,
+                Order::Piece(_) => u8::MAX,
+            };
+            while let Some((_, car)) = cars.next_if(|(order, _)| *order < until) {
+                out.push(car);
+            }
+            if let Some(m) = &self.models[d.spec]
+                && let Some(gpu) = &m.gpu
+            {
+                let place = self.transform(&d.motion, camera, sky_scale);
+                out.push(DrawInstance {
+                    materials: m.started.as_deref().filter(|_| self.started),
+                    ..DrawInstance::new(gpu, place)
+                });
+            }
+        }
+        out.extend(cars.map(|(_, car)| car));
+        out
     }
 
     /// Turns the sky for `dt` seconds of the game's 60 frames per second. Whether it moved.
@@ -306,8 +340,16 @@ const COLLISION: usize = 2;
 #[derive(Default)]
 struct Errors {
     overlay: Option<String>,
+    /// The ghosts' driven lines.
+    lines: Option<String>,
     render: Option<String>,
 }
+
+/// What the buttons of the side panels say when pointed at.
+const PANELS: [&str; 2] = [
+    "Show or hide the list of tracks",
+    "Show or hide what is known about this track",
+];
 
 struct TracksView {
     /// `None` only in tests without a ROM, which hand the view its models directly.
@@ -340,6 +382,8 @@ struct TracksView {
     orbit: Orbit,
     /// Whether the overview is still as opened (it then follows the window's shape).
     orbit_untouched: bool,
+    /// The user has picked a camera or put one back: Play does not change it any more.
+    camera_chosen: bool,
     fly: Fly,
     /// The view should get the keyboard on the next frame (flying has just begun).
     take_keyboard: bool,
@@ -347,7 +391,7 @@ struct TracksView {
     aspect: f32,
     /// The game's distance haze, by camera: off by default in the overview, which looks from farther away than the
     /// haze lets the game's cameras see.
-    haze: [bool; 3],
+    haze: [bool; 5],
     moving_sky: bool,
     /// Which overlays are shown, and whether they show through the track.
     show: [bool; 3],
@@ -359,6 +403,18 @@ struct TracksView {
     errors: Errors,
     /// Which side panels are open; unset until the first frame shows how much room there is.
     panels: Option<Panels>,
+    /// The view's width in the last frame.
+    width: f32,
+    playback: Playback,
+    /// The cars' measures by environment, read with the first ghost.
+    rigs: Option<Result<[CarRig; 3], String>>,
+    garage: Garage,
+    ghost_lines: [Option<tr::GpuOverlay>; 3],
+    /// How the cameras of [`Mode::Follow`] and [`Mode::Above`] have been turned by hand.
+    behind: Orbit,
+    above: Orbit,
+    /// The picture's id, to know whether it has the keyboard.
+    view_id: Option<egui::Id>,
 }
 
 impl TracksView {
@@ -398,10 +454,11 @@ impl TracksView {
             mode: Mode::Overview,
             orbit: Orbit::default(),
             orbit_untouched: true,
+            camera_chosen: false,
             aspect: 1.4,
             fly: Fly::from_camera(&Camera::default(), camera::DEFAULT_FLY_SPEED),
             take_keyboard: false,
-            haze: [false, true, true],
+            haze: [false, true, true, true, false],
             moving_sky: false,
             show: [true, false, false],
             on_top: true,
@@ -411,6 +468,14 @@ impl TracksView {
             render_needed: true,
             errors: Errors::default(),
             panels: None,
+            width: 0.0,
+            playback: Playback::default(),
+            rigs: None,
+            garage: Garage::default(),
+            ghost_lines: [None, None, None],
+            behind: camera::behind(),
+            above: camera::above(),
+            view_id: None,
         }
     }
 
@@ -557,7 +622,12 @@ impl TracksView {
                 if keep.is_none() {
                     self.orbit = camera::overview(bounds, &points, self.aspect);
                     self.orbit_untouched = true;
-                    if self.mode != Mode::Start || track.start.is_none() {
+                    let stays = match self.mode {
+                        Mode::Overview | Mode::Fly => false,
+                        Mode::Start => track.start.is_some(),
+                        Mode::Follow | Mode::Above => source.kind == TrackKind::Race,
+                    };
+                    if !stays {
                         self.mode = Mode::Overview;
                     }
                 }
@@ -570,6 +640,9 @@ impl TracksView {
                     stock,
                 });
                 self.open_error = None;
+                if keep.is_none() {
+                    self.open_ghosts();
+                }
                 self.load_stage(keep.is_some());
             }
             Err(e) => {
@@ -577,6 +650,7 @@ impl TracksView {
                 self.shown = None;
                 self.loading = None;
                 self.open_error = Some(e);
+                self.open_ghosts();
             }
         }
         self.render_needed = true;
@@ -656,6 +730,7 @@ impl TracksView {
             let mut loaded = Loaded {
                 failed: false,
                 gpu: None,
+                started: None,
                 bounds: None,
                 problems: Vec::new(),
                 stats: tr::ModelStats::default(),
@@ -663,6 +738,7 @@ impl TracksView {
             match self.converter.convert(&stage.plan, spec, &read) {
                 Ok(c) => {
                     loaded.bounds = c.bounds;
+                    loaded.started = c.started;
                     loaded.problems = c.problems;
                     // Natively the GPU's own errors are known at once: a model whose buffers could not be made is left
                     // out, or it would spoil every frame. On the web `late_errors` does that when they arrive.
@@ -707,7 +783,20 @@ impl TracksView {
         self.shown.as_ref().or(self.loading.as_ref())
     }
 
-    fn camera(&self) -> Camera {
+    fn camera(&mut self) -> Camera {
+        let car = self.playback.focus_position();
+        if let (Mode::Above, Some(car)) = (self.mode, car) {
+            return Orbit {
+                target: car,
+                ..self.above
+            }
+            .camera_for(self.aspect);
+        }
+        if let (Mode::Follow, Some(car), Some((view, fov))) =
+            (self.mode, car, self.playback.chase())
+        {
+            return camera::follow(&view, fov, car, &self.behind, self.aspect);
+        }
         let start = || {
             let s = self.opened.as_ref()?.track.start.as_ref()?;
             s.camera.as_ref().map(camera::start_camera)
@@ -715,13 +804,21 @@ impl TracksView {
         match self.mode {
             Mode::Overview => self.orbit.camera(),
             Mode::Fly => self.fly.camera(),
-            Mode::Start => start().unwrap_or_else(|| self.orbit.camera()),
+            // Also until the ghost is there.
+            Mode::Start | Mode::Follow | Mode::Above => {
+                start().unwrap_or_else(|| self.orbit.camera())
+            }
         }
     }
 
     /// Where the pieces' distances are measured from, for the draw order: the car waiting at the start in the game's
-    /// camera (races measure from the car), else the camera, as the game's track editor does.
+    /// camera (races measure from the car), the followed ghost, else the camera, as the game's track editor does.
     fn order_origin(&self, camera: &Camera) -> [f32; 3] {
+        if self.mode.needs_ghost()
+            && let Some(car) = self.playback.focus_position()
+        {
+            return car;
+        }
         let start = self.opened.as_ref().and_then(|o| o.track.start.as_ref());
         match start {
             Some(s) if self.mode == Mode::Start => s.drop.point.map(|v| v as f32 / 4096.0),
@@ -833,22 +930,35 @@ impl TracksView {
             .is_some_and(|s| s.camera.is_some());
         let (mut mode, mut tod) = (self.mode, self.time_of_day);
         ui.horizontal_wrapped(|ui| {
-            if let Some(p) = &mut self.panels {
-                p.toggles(
-                    ui,
-                    "Show or hide the list of tracks",
-                    "Show or hide what is known about this track",
-                );
+            if let Some(p) = &mut self.panels
+                && Panels::toggles_beside(self.width)
+            {
+                let [list, info] = PANELS;
+                p.toggles(ui, list, info);
+                ui.separator();
             }
             ui.label("Camera");
-            for m in Mode::ALL {
-                ui.add_enabled_ui(m != Mode::Start || has_start, |ui| {
-                    ui.selectable_value(&mut mode, m, m.label())
-                        .on_hover_text(m.hover());
-                });
+            let ghosts = self.playback.focus().is_some();
+            let with_ghost = Mode::GHOST
+                .into_iter()
+                .filter(|_| self.playback.race.is_some());
+            for m in Mode::FREE.into_iter().chain(with_ghost) {
+                let possible = match m {
+                    Mode::Overview | Mode::Fly => true,
+                    Mode::Start => has_start,
+                    Mode::Follow | Mode::Above => ghosts || self.mode == m,
+                };
+                let button = egui::Button::selectable(mode == m, m.label());
+                let r = ui.add_enabled(possible, button).on_hover_text(m.hover());
+                if r.clicked() {
+                    mode = m;
+                    self.camera_chosen = true;
+                }
             }
-            if self.mode == Mode::Overview && ui.button("Reset view").clicked() {
-                self.reset_overview();
+            if matches!(self.mode, Mode::Overview | Mode::Follow | Mode::Above)
+                && ui.button("Reset view").clicked()
+            {
+                self.reset_view();
             }
             if self.mode == Mode::Fly {
                 ui.separator();
@@ -880,6 +990,17 @@ impl TracksView {
         ui.weak(self.mode.help());
     }
 
+    /// Puts the current camera back to how it began, as the user asked.
+    fn reset_view(&mut self) {
+        self.camera_chosen = true;
+        match self.mode {
+            Mode::Follow => self.behind = camera::behind(),
+            Mode::Above => self.above = camera::above(),
+            Mode::Overview | Mode::Fly | Mode::Start => self.reset_overview(),
+        }
+        self.render_needed = true;
+    }
+
     fn reset_overview(&mut self) {
         if let Some(o) = &self.opened {
             self.orbit = camera::overview(o.bounds, &o.points, self.aspect);
@@ -903,6 +1024,12 @@ impl TracksView {
                 any = true;
             }
         }
+        let lines = self.ghost_lines.iter().flatten();
+        if let Some(e) = lines.into_iter().find_map(|g| g.work().error()) {
+            self.fail_lines(&e);
+            any = true;
+        }
+        any |= self.garage.drop_failed();
         if any {
             self.render_needed = true;
             // The number of missing models is above the picture.
@@ -962,7 +1089,7 @@ impl TracksView {
                     self.render_needed = true;
                 }
                 if response.double_clicked() {
-                    self.reset_overview();
+                    self.reset_view();
                 }
             }
             Mode::Fly => {
@@ -1016,6 +1143,27 @@ impl TracksView {
                 }
             }
             Mode::Start => {}
+            Mode::Follow | Mode::Above => {
+                let o = if self.mode == Mode::Follow {
+                    &mut self.behind
+                } else {
+                    &mut self.above
+                };
+                let keys = o.apply_keys(ui, response);
+                // Any button turns: the camera stays with its car.
+                let round = Pointer {
+                    turning: turning || panning,
+                    panning: false,
+                    ..pointer
+                };
+                if o.apply(&round, 0.7, 1.0) || keys.turned || keys.zoomed {
+                    self.render_needed = true;
+                }
+                camera::limit_ghost_orbits(&mut self.behind, &mut self.above);
+                if response.double_clicked() {
+                    self.reset_view();
+                }
+            }
         }
     }
 
@@ -1034,6 +1182,7 @@ impl TracksView {
             ui.scope_id().with("tracks_view"),
             egui::Sense::click_and_drag(),
         );
+        self.view_id = Some(response.id);
         let aspect = view.width() / view.height();
         if (aspect - self.aspect).abs() > 0.01 {
             self.aspect = aspect;
@@ -1053,13 +1202,16 @@ impl TracksView {
         // A drag may have turned the start camera into a flying one: its picture fills the view.
         let rect = if self.mode == Mode::Start { rect } else { view };
         let camera = self.camera();
-        self.draw(ui, rect, &camera);
+        let cars = self.ghost_cars();
+        self.draw(ui, rect, &camera, &cars);
+        let mut taken = Vec::new();
         if self.show[MARKERS]
             && let Some(o) = &self.opened
         {
-            draw_labels(ui, rect, &camera, &o.labels);
+            taken = draw_labels(ui, rect, &camera, &o.labels);
         }
-        if self.mode == Mode::Overview {
+        self.ghost_names(ui, rect, &camera, &cars, &mut taken);
+        if self.mode == Mode::Overview || self.mode.needs_ghost() {
             focus_ring(ui, rect, &response);
         }
         if let Some(l) = &self.loading {
@@ -1074,7 +1226,13 @@ impl TracksView {
     }
 
     /// Renders when needed and shows the picture.
-    fn draw(&mut self, ui: &egui::Ui, rect: egui::Rect, camera: &Camera) {
+    fn draw(
+        &mut self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        camera: &Camera,
+        cars: &[Option<Placed>; 3],
+    ) {
         ui.painter()
             .rect_filled(rect, 0.0, egui::Color32::from_rgb(16, 16, 20));
         if self.gpu.is_none() {
@@ -1107,14 +1265,16 @@ impl TracksView {
         if self.render_needed
             && let Some(target) = &gpu.target
         {
-            let game = self.mode == Mode::Start;
+            // Close to the road, as the game's cameras; only the start camera also clears as the game does.
+            let game = matches!(self.mode, Mode::Start | Mode::Follow);
             stage.set_order(origin, game);
+            stage.started = self.playback.has_started();
             let fit = camera::fit(camera.eye, stage.world, stage.sky_radius, game);
             let s = frame_scene(
                 stage,
                 *camera,
                 fit,
-                game,
+                self.mode == Mode::Start,
                 self.haze[self.mode as usize],
                 self.wireframe,
             );
@@ -1127,8 +1287,25 @@ impl TracksView {
                     depth_test: !self.on_top,
                     ..OverlayDraw::new(g)
                 })
+                .chain(
+                    self.playback
+                        .shown()
+                        .filter(|_| self.playback.lines)
+                        .filter_map(|(m, _)| self.ghost_lines[m.index()].as_ref())
+                        // Close by, a line that shows through everything would only confuse.
+                        .map(|g| OverlayDraw {
+                            depth_test: !self.on_top || self.mode == Mode::Follow,
+                            ..OverlayDraw::new(g)
+                        }),
+                )
                 .collect();
-            let instances = stage.instances(camera, fit.sky);
+            let ghosts = self.garage.draws(
+                self.playback.race.as_ref().map(|r| r.env),
+                stage.plan.config,
+                self.playback.detailed,
+                cars.iter().flatten(),
+            );
+            let instances = stage.instances(camera, fit.sky, ghosts);
             let drawn = renderer.render_scene(target, &instances, &s, &draws);
             self.errors.render = drawn
                 .err()
@@ -1137,7 +1314,16 @@ impl TracksView {
         }
         renderer.poll_errors(&repaint_waker(ui.ctx()));
         drop(renderer);
-        gpu.paint(ui, rect, &[&self.errors.overlay, &self.errors.render]);
+        gpu.paint(
+            ui,
+            rect,
+            &[
+                &self.errors.overlay,
+                &self.errors.lines,
+                &self.errors.render,
+                &self.ghost_problem(),
+            ],
+        );
     }
 
     fn info(&mut self, ui: &mut egui::Ui) {
@@ -1146,12 +1332,16 @@ impl TracksView {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 self.about(ui);
+                self.ghost_info(ui);
                 ui.add_space(8.0);
                 self.more_options(ui);
                 if let (Some(o), Some(stage)) = (&self.opened, self.visible()) {
                     egui::CollapsingHeader::new("Technical details")
                         .id_salt("tracks_technical")
-                        .show(ui, |ui| technical(ui, o, stage));
+                        .show(ui, |ui| {
+                            technical(ui, o, stage);
+                            self.ghost_technical(ui);
+                        });
                 }
             });
     }
@@ -1291,6 +1481,7 @@ impl TracksView {
                     );
                 ui.checkbox(&mut self.on_top, "Show lines through the track");
                 ui.checkbox(&mut self.wireframe, "Outline every polygon");
+                self.ghost_options(ui);
                 if has_balloon {
                     ui.horizontal(|ui| {
                         ui.label("Balloon picture");
@@ -1380,24 +1571,64 @@ fn project(rect: egui::Rect, c: &Camera, p: [f32; 3]) -> Option<egui::Pos2> {
     rect.contains(at).then_some(at)
 }
 
-fn draw_labels(ui: &egui::Ui, rect: egui::Rect, camera: &Camera, labels: &[Label]) {
+/// Where a label that belongs at `want` covers none of `taken`: there, else just above what is in its way, else just below.
+/// `None` when that is outside the view.
+fn free_place(want: egui::Rect, taken: &[egui::Rect], view: egui::Rect) -> Option<egui::Rect> {
+    const GAP: f32 = 2.0;
+    let in_the_way = |r: egui::Rect| taken.iter().find(|t| t.shrink(0.01).intersects(r)).copied();
+    if in_the_way(want).is_none() {
+        return Some(want);
+    }
+    [true, false].into_iter().find_map(|up| {
+        let mut r = want;
+        // Every step passes one of them for good.
+        while let Some(t) = in_the_way(r) {
+            let by = if up {
+                t.top() - GAP - r.bottom()
+            } else {
+                t.bottom() + GAP - r.top()
+            };
+            r = r.translate(egui::vec2(0.0, by));
+        }
+        view.contains_rect(r).then_some(r)
+    })
+}
+
+/// A text on a dark ground at a place in the view, or beside it where `taken` leaves room. The place it takes; `None` when
+/// there is no room for it.
+fn draw_label(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    at: egui::Pos2,
+    text: &str,
+    [r, g, b]: [u8; 3],
+    taken: &[egui::Rect],
+) -> Option<egui::Rect> {
     let painter = ui.painter().with_clip_rect(rect);
     let font = egui::TextStyle::Button.resolve(ui.style());
-    for l in labels {
-        let Some(at) = project(rect, camera, l.at) else {
-            continue;
-        };
+    let color = egui::Color32::from_rgb(r, g, b);
+    let text = painter.layout_no_wrap(text.to_owned(), font, color);
+    let bg = egui::Rect::from_center_size(at, text.size() + egui::vec2(10.0, 4.0));
+    let bg = free_place(bg, taken, rect)?;
+    painter.rect_filled(bg, 5.0, egui::Color32::from_black_alpha(190));
+    let place = egui::Align2::CENTER_CENTER.anchor_size(bg.center(), text.size());
+    painter.galley(place.min, text, color);
+    Some(bg)
+}
+
+/// The track's own labels, each where it belongs. The places they take.
+fn draw_labels(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    camera: &Camera,
+    labels: &[Label],
+) -> Vec<egui::Rect> {
+    let place = |l: &Label| {
+        let at = project(rect, camera, l.at)?;
         let [r, g, b, _] = l.color;
-        let color = egui::Color32::from_rgb(r, g, b);
-        let text = painter.layout_no_wrap(l.text.clone(), font.clone(), color);
-        let bg = egui::Rect::from_center_size(at, text.size() + egui::vec2(10.0, 4.0));
-        painter.rect_filled(bg, 5.0, egui::Color32::from_black_alpha(190));
-        painter.galley(
-            egui::Align2::CENTER_CENTER.anchor_size(at, text.size()).min,
-            text,
-            color,
-        );
-    }
+        draw_label(ui, rect, at, &l.text, [r, g, b], &[])
+    };
+    labels.iter().filter_map(place).collect()
 }
 
 fn point(p: [i32; 3]) -> String {
@@ -1530,6 +1761,11 @@ impl SourceView for TracksView {
         self.open_error.clone().map_or(Ok(()), Err)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ghosts(&mut self, medals: Option<&str>, seconds: Option<f64>) -> Result<(), String> {
+        self.show_ghosts(medals, seconds)
+    }
+
     fn hide(&mut self) {
         if let Some(g) = &mut self.gpu {
             g.release();
@@ -1561,9 +1797,17 @@ impl SourceView for TracksView {
         {
             self.open(first);
         }
-        let width = ui.available_width();
-        let panels = *self.panels.get_or_insert_with(|| Panels::for_width(width));
-        if panels.list {
+        let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
+        let covers = panels.covers(self.width);
+        if panels.list && covers {
+            let before = self.selected;
+            self.list(ui);
+            if self.selected != before {
+                // It was the list's turn; now the track's.
+                self.panels = Some(Panels::for_width(self.width));
+                ui.ctx().request_repaint();
+            }
+        } else if panels.list {
             egui::Panel::left("tracks_list")
                 .resizable(true)
                 .default_size(220.0)
@@ -1576,6 +1820,15 @@ impl SourceView for TracksView {
         if self.loading.is_some() && !self.device_lost() {
             ui.ctx().request_repaint();
         }
+        if covers {
+            // The race waits meanwhile, as it does behind another view.
+            self.step_ghosts(ui.ctx());
+            if panels.info {
+                self.info(ui);
+            }
+            return;
+        }
+        self.ghost_frame(ui);
         if panels.info {
             egui::Panel::right("tracks_info")
                 .resizable(true)
@@ -1617,6 +1870,28 @@ mod tests {
         assert!(p.x > mid.x && p.y < mid.y);
         assert_eq!(project(rect, &c, [0.0, 0.0, 20.0]), None, "behind");
         assert_eq!(project(rect, &c, [100.0, 0.0, 0.0]), None, "outside");
+    }
+
+    #[test]
+    fn labels_make_room_for_each_other() {
+        let view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let label =
+            |x: f32, y: f32| egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(60.0, 20.0));
+        let want = label(100.0, 100.0);
+        assert_eq!(free_place(want, &[], view), Some(want));
+        assert_eq!(free_place(want, &[label(200.0, 100.0)], view), Some(want));
+        // One in the way, then another one above that: over both, still in the same column.
+        let mut taken = vec![label(110.0, 105.0)];
+        let first = free_place(want, &taken, view).expect("room");
+        assert_eq!((first.center().x, first.bottom()), (100.0, 93.0));
+        taken.push(first);
+        let second = free_place(want, &taken, view).expect("room");
+        assert_eq!(second.bottom(), first.top() - 2.0);
+        assert!(taken.iter().all(|t| !t.intersects(second)));
+        // At the upper edge it goes below; with no room at all it is left out.
+        let top = free_place(label(100.0, 12.0), &[label(100.0, 14.0)], view).expect("room");
+        assert_eq!(top.top(), 26.0);
+        assert_eq!(free_place(want, &[view], view), None);
     }
 
     #[test]
@@ -1687,6 +1962,7 @@ mod tests {
             Some(Rc::new(Loaded {
                 failed,
                 gpu: None,
+                started: None,
                 bounds: None,
                 problems: Vec::new(),
                 stats: tr::ModelStats::default(),

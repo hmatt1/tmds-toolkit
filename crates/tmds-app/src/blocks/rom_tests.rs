@@ -481,6 +481,26 @@ fn the_view_leaves_out_what_does_not_fit() {
     assert_eq!(gpu.health.take_errors(), (Vec::new(), 0));
 }
 
+/// On a phone the buttons of the panels stay within reach.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn side_panels_open_and_close_in_a_small_window() {
+    use crate::viewers::SourceView;
+    let mut w = crate::test_ui::Window::new(None, [390, 700]);
+    let mut v = open_view(None);
+    SourceView::select(&mut v, "sta/0x07").expect("selects");
+    let texts = ["Names in", "More options", "Space it takes"];
+    w.check_side_panels(&mut v, |v, p| v.panels = Some(p), texts);
+    // With nothing chosen there are buttons, too.
+    v.placement = None;
+    w.size = [390, 700];
+    for _ in 0..2 {
+        w.frame(Vec::new(), |ui| v.ui(ui));
+    }
+    w.click("List", |ui| v.ui(ui));
+    assert!(w.find("Names in").is_some(), "{}", w.text);
+}
+
 /// Pieces for the GPU test and the review renders: (environment, id) picked by what they show.
 fn showcase() -> Vec<(Environment, u8, &'static str)> {
     let c = corpus();

@@ -25,12 +25,12 @@ fn read(g: &GpuView) -> RgbaImage {
 }
 
 /// The picture the view itself drew last.
-pub fn picture(v: &CarsView) -> RgbaImage {
+pub(super) fn picture(v: &CarsView) -> RgbaImage {
     read(v.gpu.as_ref().expect("a GPU"))
 }
 
 /// The list's small pictures as the view drew them, by skin.
-pub fn small_pictures(v: &CarsView) -> Vec<Vec<[u8; 4]>> {
+pub(super) fn small_pictures(v: &CarsView) -> Vec<Vec<[u8; 4]>> {
     let sheet = read(v.sheet.as_ref().expect("a GPU"));
     let [w, h] = [
         sheet.width / SHEET[0] as u32,
@@ -48,7 +48,7 @@ pub fn small_pictures(v: &CarsView) -> Vec<Vec<[u8; 4]>> {
 }
 
 /// No GPU error reached the view or the device's handler, and nothing is missing.
-pub fn assert_all_well(v: &CarsView) {
+pub(super) fn assert_all_well(v: &CarsView) {
     assert_eq!((&v.render_error, &v.sheet_error), (&None, &None));
     for g in v.gpu.iter().chain(&v.sheet) {
         assert_eq!(g.errors(), Vec::<String>::new());
@@ -66,12 +66,12 @@ pub fn assert_all_well(v: &CarsView) {
     }
 }
 
-pub fn frame(w: &mut Window, v: &mut CarsView, events: Vec<egui::Event>) -> Duration {
+pub(super) fn frame(w: &mut Window, v: &mut CarsView, events: Vec<egui::Event>) -> Duration {
     w.frame(events, |ui| v.ui(ui))
 }
 
 /// Runs the whole UI until the list has all its pictures.
-pub fn settle(w: &mut Window, v: &mut CarsView) {
+pub(super) fn settle(w: &mut Window, v: &mut CarsView) {
     for i in 0.. {
         frame(w, v, Vec::new());
         let done = v.sheet.is_none() || v.sheet_for.is_some_and(|s| s.1 == u16::MAX);
@@ -107,8 +107,18 @@ fn model(skin: u8, materials: usize) -> Vec<u8> {
 
 /// The view on made-up cars, all of whose files exist.
 fn view(w: &Window) -> CarsView {
+    let files = files(&Environment::ALL);
+    let files = files.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    let mut v = CarsView::with_source(None, Rc::new(Files::new(files)), w.render_state.as_ref());
+    let data = Data::new(made_up_library(), Ok([RaceConfig::default(); 3]));
+    v.state = DataState::Ready(Box::new(data));
+    v
+}
+
+/// All files of made-up cars.
+pub fn files(cars: &[Environment]) -> Vec<(String, Vec<u8>)> {
     let mut files = Vec::new();
-    for car in Environment::ALL {
+    for car in cars {
         let dir = format!("vfs/graphics/cars/{}", car.name().to_lowercase());
         for skin in 0..SKINS {
             files.push((format!("{dir}/{skin}/lod1.nsbmd"), model(skin, 3)));
@@ -122,11 +132,7 @@ fn view(w: &Window) -> CarsView {
             files.push((format!("{dir}/0/{name}.nsbmd"), body(0)));
         }
     }
-    let files = files.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
-    let mut v = CarsView::with_source(None, Rc::new(Files::new(files)), w.render_state.as_ref());
-    let data = Data::new(made_up_library(), Ok([RaceConfig::default(); 3]));
-    v.state = DataState::Ready(Box::new(data));
-    v
+    files
 }
 
 #[test]
@@ -720,4 +726,24 @@ fn the_parts_move() {
     // Other looks have no moving parts.
     v.look = Look::RaceFar;
     assert_eq!(v.parts().body, rest.body);
+}
+
+/// On a phone the buttons of the panels stay within reach.
+#[test]
+fn side_panels_open_and_close_in_a_small_window() {
+    let mut w = Window::new(None, [390, 700]);
+    let mut v = view(&w);
+    let texts = ["Skin 2", "is the one you drive on", "Show the car"];
+    w.check_side_panels(&mut v, |v, p| v.panels = Some(p), texts);
+    // Choosing a skin in the list that covers the picture shows it.
+    w.size = [390, 700];
+    v.panels = None;
+    for _ in 0..2 {
+        w.frame(Vec::new(), |ui| v.ui(ui));
+    }
+    w.click("List", |ui| v.ui(ui));
+    w.click("Skin 2", |ui| v.ui(ui));
+    w.frame(Vec::new(), |ui| v.ui(ui));
+    assert_eq!(v.skin, 1);
+    assert!(w.find("Show the car").is_some(), "{}", w.text);
 }

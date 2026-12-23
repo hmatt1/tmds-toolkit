@@ -7,7 +7,7 @@
 //!   ([`super::order`]). Each
 //!   distinct model is converted and uploaded once ([`Spec`]); pieces share it.
 //! - **Lamps** (§5.4): only the start piece has the lamp shader, so its model is a separate [`Spec`] when another
-//!   piece uses the same file.
+//!   piece uses the same file. It is red until the race starts, then green ([`Converted::started`]).
 //! - **Units**: tmds-core's fx32 values become `f32` here (raw / 4096), after all of the game's arithmetic.
 
 use std::collections::HashMap;
@@ -22,7 +22,7 @@ use tmds_core::tracks::{
     TrackTable, TriggerKind,
 };
 use tmds_render::overlay::{LineOverlay, surface_color};
-use tmds_render::presets::{Preset, RaceConfig, SlotColors};
+use tmds_render::presets::{Lamps, Preset, RaceConfig, SlotColors, apply_lamps, is_lamp_material};
 use tmds_render::{self as tr, ModelTransform, Rgb5, track as rt};
 
 use crate::blocks::scene::{CELL, CHECKPOINT_COLOR, FINISH_COLOR, OCCUPIED_COLOR};
@@ -130,7 +130,7 @@ pub enum Use {
     Ground,
     /// Surroundings, pieces, pillars.
     Model,
-    /// The start piece (red lamp, §5.4).
+    /// The start piece, with its lamps (§5.4).
     StartGate,
 }
 
@@ -259,9 +259,24 @@ pub fn plan(track: &Track, scene: &core::Scene, code: &CodeTables, no_cull: &NoC
     }
 }
 
+/// The start's lamps before the countdown, and once the cars may go (`RaceState::updateCountdown`).
+const RED: Lamps = Lamps {
+    lamp0: 13,
+    lamp1: 0,
+    lamp2: 0,
+};
+const GREEN: Lamps = Lamps {
+    lamp0: 0,
+    lamp1: 0,
+    lamp2: 13,
+};
+
 /// A converted model, ready to upload.
 pub struct Converted {
     pub model: tr::RenderModel,
+    /// A start piece with lamps (not every one has them): the model's materials once the race has started, with the green
+    /// lamp. The model itself has the red one.
+    pub started: Option<Vec<tr::Material>>,
     /// Bounds in model space.
     pub bounds: Option<Bounds>,
     /// Problems worth showing (a shape that cannot be decoded, a texture not found, ...).
@@ -338,6 +353,15 @@ impl Converter {
             &mut AdaptCache::default(),
         )
         .map_err(|e| fail(e.to_string()))?;
+        let mut started = None;
+        let mut model = adapted.model;
+        let lamps = model.materials.iter().any(|m| is_lamp_material(&m.name));
+        if spec.usage == Use::StartGate && lamps {
+            let mut green = model.materials.clone();
+            apply_lamps(&GREEN, &mut green);
+            started = Some(green);
+            apply_lamps(&RED, &mut model.materials);
+        }
         let mut problems: Vec<String> = adapted.errors.iter().map(|e| fail(e.clone())).collect();
         if adapted.errors_suppressed > 0 {
             problems.push(fail(format!("{} more errors", adapted.errors_suppressed)));
@@ -347,14 +371,15 @@ impl Converter {
         }
         if spec.usage != Use::Ground {
             return Ok(Converted {
-                model: adapted.model,
+                model,
+                started,
                 bounds: adapted.bounds,
                 problems,
             });
         }
         // The game takes the model's widest bound texture (`particleContextFindTexture`) and draws its own quads.
         let mut widest: Option<tr::RgbaTexture> = None;
-        for t in adapted.model.textures {
+        for t in model.textures {
             if widest.as_ref().is_none_or(|w| t.width > w.width) {
                 widest = Some(t);
             }
@@ -372,6 +397,7 @@ impl Converter {
         }
         Ok(Converted {
             model,
+            started,
             bounds,
             problems,
         })
@@ -723,6 +749,11 @@ pub fn time_text(raw: i32) -> String {
     HudTime::from_raw(raw).to_string()
 }
 
+/// The medals' colours.
+pub const GOLD: [u8; 3] = [240, 200, 60];
+pub const SILVER: [u8; 3] = [190, 195, 205];
+pub const BRONZE: [u8; 3] = [205, 135, 80];
+
 /// A medal goal: name, what it takes, colour.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Goal {
@@ -736,9 +767,6 @@ pub struct Goal {
 /// (`getPlatformMedal`: `retries <= target`; `src/menus/race_result_screens.cpp:577-654`).
 pub fn goals(m: &Medals) -> Option<(&'static str, Vec<Goal>)> {
     const AUTHOR: [u8; 3] = [90, 200, 120];
-    const GOLD: [u8; 3] = [240, 200, 60];
-    const SILVER: [u8; 3] = [190, 195, 205];
-    const BRONZE: [u8; 3] = [205, 135, 80];
     let goal = |medal, text, color| Goal { medal, text, color };
     match *m {
         Medals::Race {

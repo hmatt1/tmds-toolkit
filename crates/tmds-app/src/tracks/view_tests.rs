@@ -41,7 +41,7 @@ fn model(path: &str) -> Spec {
 }
 
 /// A square of 40 units for each spec, side by side.
-fn stage(specs: &[&str], fog: u8, tod: TimeOfDay) -> Stage {
+pub fn stage(specs: &[&str], fog: u8, tod: TimeOfDay) -> Stage {
     Stage::new(
         Plan {
             specs: specs.iter().map(|p| model(p)).collect(),
@@ -71,6 +71,11 @@ fn stage(specs: &[&str], fog: u8, tod: TimeOfDay) -> Stage {
 
 /// The view on a source with the models `a` and `b`, and `broken`, which is no model.
 fn view(w: &Window) -> TracksView {
+    view_with(w, Vec::new())
+}
+
+/// The same with more files.
+pub fn view_with(w: &Window, more: Vec<(String, Vec<u8>)>) -> TracksView {
     let square = |materials| {
         let mut s = synth::Spec::new(materials).with_tex0();
         for m in &mut s.mats {
@@ -79,11 +84,13 @@ fn view(w: &Window) -> TracksView {
         }
         s.build()
     };
-    let files = Files::new(vec![
+    let mut files = vec![
         ("vfs/graphics/test/a.nsbmd", square(1)),
         ("vfs/graphics/test/b.nsbmd", square(2)),
         ("vfs/graphics/test/broken.nsbmd", b"BMD0".to_vec()),
-    ]);
+    ];
+    files.extend(more.iter().map(|(p, b)| (p.as_str(), b.clone())));
+    let files = Files::new(files);
     let mut v = TracksView::with_source(
         None,
         Rc::new(files),
@@ -93,7 +100,7 @@ fn view(w: &Window) -> TracksView {
     v
 }
 
-const A: &str = "graphics/test/a.nsbmd";
+pub const A: &str = "graphics/test/a.nsbmd";
 const B: &str = "graphics/test/b.nsbmd";
 const BROKEN: &str = "graphics/test/broken.nsbmd";
 

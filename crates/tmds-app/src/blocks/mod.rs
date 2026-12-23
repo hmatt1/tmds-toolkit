@@ -30,7 +30,7 @@ use crate::model_view::camera::Orbit;
 use crate::model_view::{GpuView, Library, repaint_waker, scene_for, target_size};
 use crate::rom_source::RomSource;
 use crate::tracks::scene::readable;
-use crate::viewers::{SourceContext, SourceView, swatch};
+use crate::viewers::{Panels, SourceContext, SourceView, swatch};
 use scene::{NameSource, PieceRow, PieceView, Placement, Texts, Variant};
 
 /// Largest offscreen target side, in pixels (as the model viewer).
@@ -132,7 +132,17 @@ struct BlocksView {
     errors: GpuErrors,
     /// The selected piece's row in its own environment (the list may show another).
     heading: Option<PieceRow>,
+    /// Which side panels are open; unset until the first frame shows how much room there is.
+    panels: Option<Panels>,
+    /// The view's width in the last frame.
+    width: f32,
 }
+
+/// What the buttons of the side panels say when pointed at.
+const PANELS: [&str; 2] = [
+    "Show or hide the list of blocks",
+    "Show or hide what is known about this block",
+];
 
 impl BlocksView {
     fn new(cx: &SourceContext) -> Self {
@@ -168,6 +178,8 @@ impl BlocksView {
             render_needed: true,
             errors: GpuErrors::default(),
             heading: None,
+            panels: None,
+            width: 0.0,
         }
     }
 
@@ -480,8 +492,14 @@ impl BlocksView {
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
+        if let Some(p) = &mut self.panels
+            && Panels::toggles_beside(self.width)
+        {
+            let [list, info] = PANELS;
+            ui.horizontal(|ui| p.toggles(ui, list, info));
+        }
         let Some(p) = self.placement else {
-            ui.weak("Pick a block on the left.");
+            ui.weak("Pick a block from the list.");
             return;
         };
         let DataState::Ready(data) = &self.state else {
@@ -1304,14 +1322,34 @@ impl SourceView for BlocksView {
             ui.colored_label(ui.visuals().error_fg_color, e);
             return;
         }
-        egui::Panel::left("blocks_browser")
-            .resizable(true)
-            .default_size(300.0)
-            .show(ui, |ui| self.browser(ui));
-        egui::Panel::right("blocks_info")
-            .resizable(true)
-            .default_size(340.0)
-            .show(ui, |ui| self.info_panel(ui));
+        let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
+        if panels.covers(self.width) {
+            if panels.info {
+                self.info_panel(ui);
+                return;
+            }
+            let chosen = |v: &Self| v.placement.map(|p| (p.env, p.id));
+            let before = chosen(self);
+            self.browser(ui);
+            if chosen(self) != before {
+                // It was the list's turn; now the block's.
+                self.panels = Some(Panels::for_width(self.width));
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        if panels.list {
+            egui::Panel::left("blocks_browser")
+                .resizable(true)
+                .default_size(300.0)
+                .show(ui, |ui| self.browser(ui));
+        }
+        if panels.info {
+            egui::Panel::right("blocks_info")
+                .resizable(true)
+                .default_size(340.0)
+                .show(ui, |ui| self.info_panel(ui));
+        }
         egui::Panel::top("blocks_controls").show(ui, |ui| self.controls(ui));
         if let Some(e) = &self.view_error {
             ui.colored_label(ui.visuals().error_fg_color, e);
@@ -1320,7 +1358,7 @@ impl SourceView for BlocksView {
             self.viewport(ui);
         } else {
             ui.centered_and_justified(|ui| {
-                ui.label("Pick a block on the left.");
+                ui.label("Pick a block from the list.");
             });
         }
     }

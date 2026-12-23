@@ -1,4 +1,4 @@
-//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [file] [--view V] [--select NAME] [--open PATH]
+//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [file] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS] [--open PATH]
 //! [--tab N]`.
 //! Web: `trunk serve` in this crate's directory. See `docs/app.md`.
 
