@@ -67,6 +67,10 @@ What is still open:
 Drive and record ghosts, direct replays with sound and effects, edit inputs, look inside the physics, export videos,
 script everything, and train AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
+## M21 to M25: build your own tracks and blocks
+A track builder, 3D models out and in, a block editor, a converter for tracks from other TrackMania games, and all of it on a real DS.
+Nothing of it is built yet: [docs/studio/tracks-and-blocks.md](docs/studio/tracks-and-blocks.md).
+
 ## Later
 Tools that write: track export and editing, save editing, conversions. These come with their own safety rules
 (never edit in place, refuse rather than clamp, keep every unknown byte) and an in-game check of everything they
