@@ -1,0 +1,10 @@
+# Downloads, the compiler, a private Rust: setup.ps1 and build.ps1 make them.
+/tools/
+target/
+# What the comparisons print.
+/out/
+# The kernels as the build leaves them here.
+*.ptx
+*.ll
+.*.lock
+__pycache__/

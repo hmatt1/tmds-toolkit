@@ -1,0 +1,14 @@
+# The very same files as tmds-sim, for the GPU: with tmds-core-gpu in the place of tmds-core.
+[package]
+name = "tmds-sim-gpu"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../../crates/tmds-sim/src/lib.rs"
+doctest = false
+test = false
+
+[dependencies]
+tmds-core = { package = "tmds-core-gpu", path = "../tmds-core-gpu" }
