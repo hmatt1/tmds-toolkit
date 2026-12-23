@@ -299,8 +299,8 @@ impl TmdsApp {
         let (there, was_undone) = {
             let session = self.host.shell().session();
             let s = session.state();
-            let undone = s.undone.as_ref().and_then(|u| u.was.as_ref());
-            (s.doc.has(number), undone.is_some_and(|w| w.0 == number))
+            let mut undone = s.undone.iter().filter_map(|u| u.was.as_ref());
+            (s.doc.has(number), undone.any(|w| w.0 == number))
         };
         let desk = &self.desk;
         let item = desk.library.index().and_then(|i| i.with_file(&file));

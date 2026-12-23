@@ -115,6 +115,10 @@ impl Saver {
     #[cfg(all(not(test), target_arch = "wasm32"))]
     fn deliver(&mut self, _ctx: &egui::Context, file: String, kind: Kind, bytes: Vec<u8>) {
         self.message = Some(match web::download(&file, kind.mime(), &bytes) {
+            // What has no original elsewhere. The download can still be called off, and nobody tells us.
+            Ok(()) if matches!(kind, Kind::Ghost | Kind::Zip) => Ok(format!(
+                "Your browser is downloading {file}. Check that it arrived."
+            )),
             Ok(()) => Ok(format!("Your browser is downloading {file}.")),
             Err(e) => Err(format!("The browser did not take the file: {e:?}")),
         });
@@ -148,9 +152,9 @@ impl Saver {
         self.message.take()
     }
 
-    /// Whether the last file has arrived where it was to go.
+    /// Whether the last file has arrived where it was to go, for certain: a browser only says that a download has begun.
     pub fn is_saved(&self) -> bool {
-        matches!(self.message, Some(Ok(_)))
+        !cfg!(target_arch = "wasm32") && matches!(self.message, Some(Ok(_)))
     }
 
     fn poll(&mut self) {

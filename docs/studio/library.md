@@ -172,8 +172,8 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 ### 5.1 Export and import (R1.9)
 
 - **Export my library…** opens two boxes in place: *Saves*, ticked, with the note that they hold names and leftovers of deleted tracks; and *The
-  game, too (32 MB)*, not ticked, with the note that it must not be passed on. Ghosts and single files are always included, and it is said that a ghost can hold
-  its driver's name. **Save the file…** makes it. What is only open is not in it, nor what a newer version has added (that is said).
+  game, too (32 MB)*, not ticked, with the note that it must not be passed on. Ghosts and single files are always included, and it is said that a ghost holds
+  its buttons and the day of the drive, can hold its driver's name, and that the names given to things are in the file. **Save the file…** makes it. What is only open is not in it, nor what a newer version has added (that is said).
 - The result is an ordinary **zip** file, `TMDS library 2026-12-22.zip`, uncompressed: `library.json` (the index of §7.4) and a folder
   `files`. So people can get at their files without us. The list in it has no dates and no fields that we don't know: a file that is passed on says no more than it has to.
 - **Import** is **+ Add file**, or dropping the file. It is recognised by its first entry, `library.json`. Other zip files are refused as before.
@@ -212,7 +212,10 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
   the track; its **Undo** takes that step back if nothing was done since, and else brings the ghost back as a new one.
 - **When its track is opened,** the newest five ghosts of it are there and shown. The others stay in the library, a line in the details says how many, and **Watch it** brings one. Which ones were switched off is not remembered.
 - **Names.** "Drive 7" goes on from the highest number that is in the library or on a track. Two ghosts may have one name.
-- **Warnings** name only drives that are stored nowhere and that nobody has saved as a file. They wait for the game if it is closed, until the window is closed, too.
+- **Nothing goes for good unasked.** All drives that Ctrl+Z has taken away wait in the session, whatever track is open: *Drive 3 and Drive 2 were undone*, with **Bring them back** and **Let them go**. Ghosts that were
+  forgotten or closed wait together in one message with **Undo**, which only **OK** ends: another file or the dialog for one does not.
+- **Warnings** name only drives that are stored nowhere and that nobody has saved as a file: open ones, undone ones, and those that wait for a closed game. They come before the page is left, before the desktop window
+  closes, and before *Forget everything*. In a browser a download that has begun is no proof of a file, so there the warning stays.
 - Another window: what is kept there comes here at the next look. What is forgotten there stays on the track here, as only open.
 
 ## 6. Privacy
@@ -413,13 +416,15 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | No answer | This browser's storage doesn't answer, so nothing can be kept now. Everything works until you close this tab. | OK |
 | Not forgotten | It is off the list, but the copy is still on this device, because another program is using it. The toolkit removes it as soon as it can. *(Or the other reasons: changed by another window, no room at all, library in use, not allowed.)* | Open the library · OK |
 | Forgotten | Forgotten. Your own file is still where it was. | Undo · OK |
-| Forgotten, a ghost | Forgotten. If you have it as a file, that stays. | Undo · OK |
+| Forgotten, a ghost | Forgotten. If you have it as a file, that stays. *(Several: 2 ghosts are forgotten. If you have them as files, those stay.)* | Undo · OK |
 | Forget everything | Forget the game, 1 save and 1 file, and close everything? *(With kept ghosts also: Drives that you have not saved as files are gone for good then.)* | Yes, forget everything · Keep them |
 | Ghost added | Your ghost is kept on this device. It fits Stadium A1. *(Or: It was driven on Stadium A1. Or: It fits Stadium E4 or Stadium E5.)* | Don't keep it · Watch it · Open the library · OK |
 | …several | Your 3 ghosts are kept on this device. | Don't keep them · Open the library · OK |
 | …not kept | Your ghost is open until you close this tab. It fits Stadium A1. | Keep it · Watch it · OK |
 | …which one | This ghost fits more than one track: they begin alike. On which one was it driven? | Stadium E4 · Stadium E5 · OK |
-| Drive kept | **Drive 1 is kept on this device.** You find it on this track the next time, and in the library. *(Under the picture)* | Watch it · Drive again · Save as a file · Don't keep it · OK |
+| Drive kept | **Drive 1 is kept on this device.** You find it on this track the next time, and in the library. *(In a browser also: But your browser may clear what it keeps: save a drive that you care about as a file.)* *(Under the picture)* | Watch it · Drive again · Save as a file · Don't keep it · OK |
+| …undone | **Drive 3 and Drive 2 were undone.** *(Under the picture. With the track, if it is another one)* | Bring them back · Let them go |
+| …the window closes | Drive 1 is not kept on this device. It goes for good. *(Desktop; a browser asks in its own words)* | Close anyway · OK |
 | …not kept | **Drive 1 is a ghost now, and not kept on this device.** It stays until you close this page. Save it as a file: "Add file" opens it again. | Watch it · Drive again · Save as a file · Keep it on this device · OK |
 | Half a ghost | This ghost is damaged: its drive breaks off in the middle. | OK |
 | Exported | Saved as TMDS library 2026-12-22.zip. It has your saves in it, with the player names: give it only to people who may see them. | OK |
@@ -434,7 +439,7 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 **Where are my files, and for how long?** In this browser's own storage, on this device. Nothing is uploaded, and your original files are never changed. Saves hold player names and what is
 left of deleted tracks.
 Your browser may clear that storage: when the device runs out of room, when you clear your browsing data, in Safari after a week without a visit, and in
-a private window when you close it. So keep your original files, or export your library. The other pages at hmatt1.github.io, by the same author, share
+a private window when you close it. So keep your original files, or export your library. A drive that you have made here has no original elsewhere: save the drives that you care about as files. The other pages at hmatt1.github.io, by the same author, share
 this storage and could technically read it. **Ask my browser to keep them** · The answer counts for all pages at hmatt1.github.io, not only for this one.
 
 ## 9. Commands

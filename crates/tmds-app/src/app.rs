@@ -579,6 +579,8 @@ impl eframe::App for TmdsApp {
     /// Before every pass of the UI, and without one while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.host.turn(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.asks_before_closing(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

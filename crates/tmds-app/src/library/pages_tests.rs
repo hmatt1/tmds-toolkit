@@ -47,6 +47,32 @@ fn full(place: Place) -> Case {
     }
 }
 
+/// A drive has no original elsewhere, so nobody is told that their own file stays.
+#[test]
+fn nobody_promises_a_file_that_may_not_be() {
+    for state in [State::Kept, State::Open] {
+        for is_ghost in [false, true] {
+            let row = Row {
+                thing: Thing::Stored("gf1".into()),
+                name: "Drive 1",
+                what: String::new(),
+                state,
+                can_show: true,
+                can_rename: true,
+                is_ghost,
+            };
+            let hovers: Vec<_> = row.buttons(true).into_iter().map(|b| b.1).collect();
+            let promises = hovers.iter().any(|h| h.contains("Your own file"));
+            let warns = hovers.iter().any(|h| h.contains("there is no other copy"));
+            assert_eq!((promises, warns), (!is_ghost, is_ghost), "{hovers:?}");
+        }
+    }
+    for place in [Place::Browser, Place::Computer] {
+        let said = place.where_and_how_long().join(" ");
+        assert!(said.contains("A drive that you have made here has no original elsewhere"));
+    }
+}
+
 const NAMES: [&str; 3] = [
     "Summer",
     "My save",

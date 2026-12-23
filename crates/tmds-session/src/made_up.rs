@@ -185,7 +185,7 @@ pub fn hold_drives(s: &mut Session) {
     let last = crate::kept::LastDrive::like(s.state(), 1);
     let undone = last.clone().map(|l| l.once(3, "Undone"));
     let state = s.state_mut();
-    (state.last, state.undone) = (last, undone);
+    (state.last, state.undone) = (last, undone.into_iter().collect());
 }
 
 /// Three made-up ghosts on a race.

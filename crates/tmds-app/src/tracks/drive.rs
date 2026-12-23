@@ -47,8 +47,8 @@ pub struct DriveView {
     /// The drive that was kept last, until somebody has read that.
     kept: Option<GhostKey>,
     newest: Option<u32>,
-    /// Drives that nobody has kept, or that were undone, and that the person does not want to be told of any more.
-    dismissed: [Option<usize>; 2],
+    /// A drive that nobody has kept, and that the person does not want to be told of any more.
+    dismissed: Option<usize>,
     /// The kept drive that is being saved as a file.
     saving: Option<u32>,
     /// The followed ghost is being given another name: which one, and what has been typed.
@@ -78,6 +78,14 @@ fn result(time: i32, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Opt
     });
     (title.to_owned(), more)
 }
+
+/// What becomes of a drive that is in the library. There is no original of it elsewhere, and a browser can clear what it keeps.
+const KEPT_HERE: &str = if cfg!(target_arch = "wasm32") {
+    "You find it on this track the next time, and in the library. But your browser may clear what it keeps: save a drive that you care about as a \
+     file."
+} else {
+    "You find it on this track the next time, and in the library."
+};
 
 /// What becomes of a drive that is only here, said plainly: nobody should lose one by surprise.
 const ONLY_HERE: &str = if cfg!(target_arch = "wasm32") {
@@ -177,14 +185,21 @@ fn card(ui: &egui::Ui, rect: egui::Rect, name: &str, add: impl FnOnce(&mut egui:
 }
 
 /// A line above the bar with what can be done, and OK. Whether that was pressed.
-fn line(ui: &mut egui::Ui, id: &'static str, text: &str, add: impl FnOnce(&mut egui::Ui)) -> bool {
+/// `ok`: the last button, and what it does.
+fn line(
+    ui: &mut egui::Ui,
+    id: &'static str,
+    text: &str,
+    ok: [&str; 2],
+    add: impl FnOnce(&mut egui::Ui),
+) -> bool {
     let mut close = false;
     egui::Panel::bottom(id).show(ui, |ui| {
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.strong(text);
             add(ui);
-            close = crate::widgets::button_here(ui, "OK", "Hides this line");
+            close = crate::widgets::button_here(ui, ok[0], ok[1]);
         });
         ui.add_space(2.0);
     });
@@ -759,7 +774,7 @@ impl TracksView {
             ui.horizontal_wrapped(|ui| match stored {
                 Some(Stored::Kept) => {
                     ui.strong(format!("{name} is kept on this device."));
-                    ui.label("You find it on this track the next time, and in the library.");
+                    ui.label(KEPT_HERE);
                 }
                 Some(Stored::Waits) => {
                     ui.strong(format!("{name} is a ghost now."));
@@ -799,12 +814,13 @@ impl TracksView {
     /// A finished drive that nobody has kept.
     fn last_line(&mut self, ui: &mut egui::Ui) {
         let id = self.playback.state().last.as_ref().map(|l| l.id());
-        let Some(time) = self.last_here().filter(|_| id != self.driving.dismissed[0]) else {
+        let Some(time) = self.last_here().filter(|_| id != self.driving.dismissed) else {
             return;
         };
         let text = format!("Your last drive, {time}, is not kept.");
         let studio = &self.playback.studio;
-        let close = line(ui, "tracks_last", &text, |ui| {
+        let ok = ["OK", "Hides this line"];
+        let close = line(ui, "tracks_last", &text, ok, |ui| {
             let w = &mut Widgets::new(ui, studio);
             let hover = "Makes a ghost of it, with its buttons";
             w.button(
@@ -814,37 +830,45 @@ impl TracksView {
             );
         });
         if close {
-            self.driving.dismissed[0] = id;
+            self.driving.dismissed = id;
         }
     }
 
-    /// A kept drive that Ctrl+Z has taken away.
+    /// Kept drives that Ctrl+Z has taken away, of whichever track: they are nowhere else.
     fn undone_line(&mut self, ui: &mut egui::Ui) {
-        let undone = {
+        let undone: Vec<String> = {
             let s = self.playback.state();
             let here = s.race.as_ref().map(|r| r.source);
-            let u = s.undone.as_ref().filter(|u| Some(u.track) == here);
-            u.and_then(|u| Some((u.id(), u.was.as_ref()?.1.to_string())))
-        };
-        let Some((id, name)) = undone.filter(|(id, _)| Some(*id) != self.driving.dismissed[1])
-        else {
-            return;
-        };
-        let text = format!("{name} was undone.");
-        let studio = &self.playback.studio;
-        let close = line(ui, "tracks_undone", &text, |ui| {
-            let w = &mut Widgets::new(ui, studio);
-            let hover = "It is a ghost again, with its buttons and its name";
-            w.button(egui::Button::new("Bring it back"), hover, || {
-                DriveBringBack {}
+            let all = s.undone.iter().filter_map(|u| {
+                let name = &u.was.as_ref()?.1;
+                let elsewhere = Some(u.track).filter(|t| Some(*t) != here);
+                let on = elsewhere.map(|t| format!(" ({})", crate::library::ghost::race_name(&t)));
+                Some(format!("{name}{}", on.unwrap_or_default()))
             });
+            all.collect()
+        };
+        let (text, back, go) = match &undone[..] {
+            [] => return,
+            [one] => (format!("{one} was undone."), "Bring it back", "Let it go"),
+            [some @ .., last] => {
+                let text = format!("{} and {last} were undone.", some.join(", "));
+                (text, "Bring them back", "Let them go")
+            }
+        };
+        let studio = &self.playback.studio;
+        let ok = [go, "Then nobody can bring back what is not saved as a file"];
+        let close = line(ui, "tracks_undone", &text, ok, |ui| {
+            let w = &mut Widgets::new(ui, studio);
+            let hover = "A ghost again, with its buttons and its name";
+            let all = undone.iter().map(|_| DriveBringBack {}.into());
+            w.button_for_all(egui::Button::new(back), hover, all);
         });
         if close {
-            self.driving.dismissed[1] = Some(id);
+            studio.let_undone_go();
         }
     }
 
-    /// The file that was asked for is there.
+    /// The file that was asked for is there. In a browser nobody can say that ([`crate::save::Saver::is_saved`]).
     fn has_been_saved(&mut self) {
         if self.driving.saver.is_saved()
             && let Some(n) = self.driving.saving.take()

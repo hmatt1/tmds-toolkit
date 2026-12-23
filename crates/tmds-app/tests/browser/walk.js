@@ -25,17 +25,22 @@ const point = (type, x, y, buttons) => {
   const how = { clientX: x, clientY: y, button: 0, buttons, pointerId: 1, isPrimary: true, bubbles: true, cancelable: true };
   canvas().dispatchEvent(type.startsWith('pointer') ? new PointerEvent(type, how) : new MouseEvent(type, how));
 };
-// Clicks on the text that is exactly this: the last one, or the one with this number.
+// Clicks on the text that is exactly this, or begins with this line: the last one, or the one with this number.
 const click = async (text, nth = -1) => {
-  await until(() => seen().filter(([t]) => t === text).at(nth));
+  const is = (t) => t === text || t.startsWith(`${text}\n`);
+  await until(() => seen().filter(([t]) => is(t)).at(nth));
   await wait(120);
-  const [, [x, y]] = seen().filter(([t]) => t === text).at(nth);
+  const [, [x, y]] = seen().filter(([t]) => is(t)).at(nth);
   point('mousemove', x, y, 0); await wait(60);
   point('pointerdown', x, y, 1); await wait(60);
   point('pointerup', x, y, 0); await wait(60);
   point('mousemove', 5, 795, 0); await wait(120);
 };
 const key = (type, k) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, { key: k, code: k, bubbles: true, cancelable: true }));
+const undo = () => {
+  const how = { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true };
+  for (const type of ['keydown', 'keyup']) (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent(type, how));
+};
 const drop = (file) => {
   const data = new DataTransfer();
   data.items.add(file);
@@ -84,6 +89,7 @@ const walks = {
     await drive(2500);
     await click('Keep it');
     await until('Drive 1 is kept on this device.');
+    await until('your browser may clear what it keeps');
     step('the drive is kept');
     // Another key for the horn, and a second drive.
     await click('Drive again');
@@ -151,6 +157,77 @@ const walks = {
     await until('Checked: its buttons give exactly this drive.');
     await until('From a friend');
     step('and gives exactly this drive');
+  },
+  // Everything that takes a drive away, one after the other: each has a way back, and the page is not left without a question before.
+  async gone() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    const safe = async (yes, what) => {
+      await until(() => asks() !== yes, 10).catch(() => { throw new Error(`${yes ? 'it asks' : 'it does not ask'}: ${what}`); });
+    };
+    for (let n = 1; n <= 3; n++) {
+      await click('Drive');
+      if (n === 1) await until('How to drive');
+      await drive(300);
+      await click('Keep it');
+      await until(`Drive ${n} is kept on this device.`);
+    }
+    await safe(true, 'three are kept');
+    for (const said of ['Drive 3 was undone.', 'Drive 3 and Drive 2 were undone.', 'Drive 3, Drive 2 and Drive 1 were undone.']) {
+      undo();
+      await until(said);
+      // Until it has left the library.
+      await wait(700);
+      await safe(false, said);
+    }
+    await click('Bring them back');
+    await safe(true, 'they are back');
+    step('three undone drives are back');
+    await click('Stadium A2');
+    await until('author 0:19.01');
+    await wait(1500);
+    undo();
+    await until('(Stadium A1) was undone.');
+    await wait(700);
+    await safe(false, 'undone from another track');
+    await click('Bring it back');
+    await safe(true, 'it is back');
+    step('one from another track, too');
+
+    await click('Library');
+    await until('Your ghosts');
+    const ghosts = () => texts().split('\n').filter((t) => /^Drive \d$/.test(t)).sort().join();
+    await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
+    await click('Forget');
+    await until('Forgotten. If you have it as a file, that stays.');
+    await wait(300);
+    await click('Forget');
+    await until('2 ghosts are forgotten.');
+    drop(new File(['nothing at all'], 'nothing.txt'));
+    await until("The toolkit can't open this file.");
+    if (!texts().includes('2 ghosts are forgotten.')) throw new Error('a file has taken the way back away');
+    await click('Undo');
+    await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
+    step('two forgotten ones are back');
+
+    await click('Watch it');
+    await until('Pause');
+    await click('Pause');
+    await click("Don't keep it");
+    await safe(false, 'it is only here');
+    await click('Save as a file');
+    await until('Check that it arrived.');
+    await wait(300);
+    if (!asks()) throw new Error('a download that has begun counts as a file');
+    await click('Keep it on this device');
+    await safe(true, 'it is kept again');
+    step('a download is no proof');
+  },
+  async after() {
+    for (const n of [1, 2, 3]) await until(`Drive ${n}`);
+    step('all three the next time');
   },
 };
 

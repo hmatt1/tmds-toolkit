@@ -93,8 +93,8 @@ pub struct State {
     pub keys: Keys,
     /// The person's last finished drive that they have not kept.
     pub last: Option<LastDrive>,
-    /// The kept drive that undo has taken away last.
-    pub undone: Option<LastDrive>,
+    /// The kept drives that undo has taken away, the last one at the end. They are nowhere else.
+    pub undone: Vec<LastDrive>,
     /// The numbers of kept drives, and which of them are nowhere but here.
     pub(crate) drives: BTreeSet<u32>,
     pub(crate) unsaved: BTreeSet<u32>,

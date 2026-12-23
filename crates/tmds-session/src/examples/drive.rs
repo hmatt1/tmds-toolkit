@@ -72,7 +72,7 @@ pub fn last_area() -> Area {
                 r["ghost"] == "g2" && s.last.is_none()
             }),
             ("drive.bring_back", json!({}), |r, s| {
-                r["ghost"] == "g3" && s.undone.is_none()
+                r["ghost"] == "g3" && s.undone.is_empty()
             }),
         ],
     }

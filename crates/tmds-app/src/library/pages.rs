@@ -245,16 +245,20 @@ impl Place {
                 "Your browser may clear that storage: when the device runs out of room, when you clear your browsing data, \
                  in Safari after a week without a visit, and in a private window when you close it. So keep your original \
                  files, or export your library.",
+                NO_ORIGINAL,
                 "The other pages at hmatt1.github.io, by the same author, share this storage and could technically read it.",
             ],
             Self::Computer => &[
                 "In a folder of the toolkit's own, on this computer. Nothing is uploaded, and your original files are never \
                  changed. Saves hold player names and what is left of deleted tracks.",
                 "They stay there until you forget them here.",
+                NO_ORIGINAL,
             ],
         }
     }
 }
+
+const NO_ORIGINAL: &str = "A drive that you have made here has no original elsewhere: save the drives that you care about as files.";
 
 /// The box, on both pages. A new visitor has not chosen yet.
 const KEEP: &str = "Keep my game, saves and drives for next time";
@@ -444,6 +448,10 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 const CLOSE: &str = "It is not kept. Your own file stays as it is.";
+/// The same for a ghost, which may have been driven here.
+const CLOSE_GHOST: &str =
+    "It is not kept. If you have not saved it as a file, there is no other copy.";
+const FORGET_GHOST: &str = "Remove it from the library and from its track. If you have not saved it as a file, there is no other copy.";
 const DAMAGED: &str = "This file was damaged while it was kept. Forget it, or add it again.";
 
 impl Row<'_> {
@@ -480,26 +488,27 @@ impl Row<'_> {
             all.push(("Try again", "Read it once more", Act::TryAgain, false));
         }
         if is_whole && self.can_rename {
-            all.push((
-                "Rename",
-                "Give it another name here. Your own file keeps its name.",
-                Act::Rename(thing()),
-                true,
-            ));
+            let hover = if self.is_ghost {
+                "Give it another name, here and on its track"
+            } else {
+                "Give it another name here. Your own file keeps its name."
+            };
+            all.push(("Rename", hover, Act::Rename(thing()), true));
         }
         if self.state.is_kept() {
-            all.push((
-                "Forget",
-                "Remove the toolkit's copy. Your own file stays as it is.",
-                Act::Forget(thing()),
-                true,
-            ));
+            let hover = if self.is_ghost {
+                FORGET_GHOST
+            } else {
+                "Remove the toolkit's copy. Your own file stays as it is."
+            };
+            all.push(("Forget", hover, Act::Forget(thing()), true));
         } else {
             if can_keep {
                 let hover = "Then it is there next time";
                 all.push(("Keep it", hover, Act::Keep(thing()), true));
             }
-            all.push(("Close", CLOSE, Act::Close(thing()), true));
+            let hover = if self.is_ghost { CLOSE_GHOST } else { CLOSE };
+            all.push(("Close", hover, Act::Close(thing()), true));
         }
         all
     }
@@ -732,8 +741,12 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             ui.weak("For yourself only: it must not be passed on.");
         }
         if rest {
-            ui.weak("Ghosts and single files are always in it. A ghost can hold the name of its driver.");
+            ui.weak(
+                "Ghosts and single files are always in it. A ghost holds the buttons that were pressed and the day of the drive, and can hold the name \
+                 of its driver.",
+            );
         }
+        ui.weak("The names that you have given things are in it, too.");
         let any = rest || saves && what.saves || game && what.game;
         ui.horizontal_wrapped(|ui| {
             let make = egui::Button::new("Save the file…");

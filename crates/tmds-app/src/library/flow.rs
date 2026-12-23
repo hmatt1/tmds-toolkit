@@ -113,6 +113,13 @@ pub struct OpenGhost {
     pub held: Held,
 }
 
+#[cfg(test)]
+impl OpenGhost {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+}
+
 /// Things that are being added out of an exported library, one after the other.
 struct Importing {
     bundle: Bundle,
@@ -139,8 +146,8 @@ pub enum Back {
     Game(Rc<RomSource>),
     Save(Box<OpenSave>),
     Single(Rc<LoadedFile>, String),
-    /// Whether it was kept.
-    Ghost(Held, bool),
+    /// Ghosts, and whether each was kept. There may be no other copy, so nothing but the person ends their message.
+    Ghosts(Vec<(Held, bool)>),
     /// The version of this save before the newer one.
     Version(u32, Box<Version>),
 }
@@ -169,6 +176,9 @@ pub enum Do {
     /// Kept drives go with it (`drives.rs`).
     Anyway(Act),
     Reopen(Rc<RomSource>),
+    /// The same with the window.
+    #[cfg(not(target_arch = "wasm32"))]
+    CloseWindow,
 }
 
 impl Do {
@@ -205,6 +215,8 @@ impl Do {
             Self::Anyway(Act::Close(_)) => "Close it anyway",
             Self::Anyway(_) => "Forget anyway",
             Self::Reopen(_) => "Undo",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::CloseWindow => "Close anyway",
         };
         label.into()
     }
@@ -238,6 +250,12 @@ impl Notice {
     /// It has something that is open nowhere else, so it stays until it is answered.
     fn is_question(&self) -> bool {
         self.what.iter().any(Do::is_answer)
+    }
+
+    /// It has ghosts that are nowhere else.
+    fn holds_ghosts(&self) -> bool {
+        let holds = |d: &Do| matches!(d, Do::Undo(Back::Ghosts(_)));
+        self.what.iter().any(holds)
     }
 
     /// The save it asks about, and those it may be a newer version of.
@@ -822,17 +840,14 @@ impl TmdsApp {
                     self.desk.single = None;
                 }
             }
-            Some(Back::Ghost(held, _)) => {
-                let file = held.file.sha1.clone();
-                self.take_off_track(&file);
+            Some(Back::Ghosts(all)) => {
+                let all = all.clone();
+                all.iter().for_each(|g| self.take_off_track(&g.0.file.sha1));
+                return self.tell_of_gone_ghosts(all);
             }
             Some(Back::Version(..)) | None => {}
         }
-        let text = match &back {
-            // It may have been driven here: then there is no other one.
-            Some(Back::Ghost(..)) => "Forgotten. If you have it as a file, that stays.",
-            _ => "Forgotten. Your own file is still where it was.",
-        };
+        let text = "Forgotten. Your own file is still where it was.";
         self.tell(text.into(), back.map(Do::Undo));
     }
 
@@ -860,15 +875,7 @@ impl TmdsApp {
                 self.show_file(file, &name);
                 Thing::Single
             }
-            Back::Ghost(held, was_kept) => {
-                let file = held.file.sha1.clone();
-                let id = self.push_ghost(held);
-                self.back_on_track(&file);
-                if !was_kept {
-                    return;
-                }
-                Thing::Ghost(id)
-            }
+            Back::Ghosts(all) => return self.bring_ghosts_back(all),
             Back::Version(id, v) => return self.bring(id, Coming::Undone(*v)),
         };
         self.keep(&thing);
@@ -883,7 +890,75 @@ impl TmdsApp {
 
     // --- ghosts ---------------------------------------------------------------------------------------------
 
+    /// They are only in their message now. Those that go one after the other have one together.
+    fn tell_of_gone_ghosts(&mut self, gone: Vec<(Held, bool)>) {
+        let mut all = Vec::new();
+        self.desk.notices.retain_mut(|n| {
+            let Some(Do::Undo(Back::Ghosts(before))) = n.what.first_mut() else {
+                return true;
+            };
+            all.append(before);
+            false
+        });
+        for (held, was_kept) in gone {
+            all.retain(|(h, _): &(Held, bool)| h.file.sha1 != held.file.sha1);
+            all.push((held, was_kept));
+        }
+        let (n, kept) = (all.len(), all.iter().filter(|g| g.1).count());
+        let text = match (n, kept) {
+            (0, _) => return,
+            // It may have been driven here: then there is no other one.
+            (1, 1) => "Forgotten. If you have it as a file, that stays.".into(),
+            (1, _) => "Closed. It was not kept.".into(),
+            _ if kept == n => {
+                format!("{n} ghosts are forgotten. If you have them as files, those stay.")
+            }
+            (_, 0) => format!("{n} ghosts are closed. They were not kept."),
+            _ => format!("{n} ghosts are closed or forgotten."),
+        };
+        self.tell(text, Some(Do::Undo(Back::Ghosts(all))));
+    }
+
+    /// All that one message had.
+    fn bring_ghosts_back(&mut self, all: Vec<(Held, bool)>) {
+        let files: Vec<String> = all.iter().map(|g| g.0.file.sha1.clone()).collect();
+        let mut keep = Vec::new();
+        for (held, was_kept) in all {
+            // Another window may have kept it, or somebody has added its file.
+            let index = self.desk.library.index();
+            if index.is_some_and(|i| i.with_file(&held.file.sha1).is_some()) {
+                continue;
+            }
+            let id = self.push_ghost(held);
+            keep.extend(was_kept.then_some(Thing::Ghost(id)));
+        }
+        // The last one first, as with Ctrl+Z.
+        files.iter().rev().for_each(|f| self.back_on_track(f));
+        keep.iter().for_each(|thing| self.keep(thing));
+    }
+
+    /// It is there again in another way: its message has it no more.
+    fn is_no_longer_gone(&mut self, file: &str) {
+        let mut left = Vec::new();
+        self.desk.notices.retain_mut(|n| {
+            let Some(Do::Undo(Back::Ghosts(all))) = n.what.first_mut() else {
+                return true;
+            };
+            let before = all.len();
+            all.retain(|g| g.0.file.sha1 != file);
+            if all.len() == before {
+                return true;
+            }
+            left.append(all);
+            false
+        });
+        if !left.is_empty() {
+            self.tell_of_gone_ghosts(left);
+        }
+    }
+
     fn push_ghost(&mut self, held: Held) -> u32 {
+        self.is_no_longer_gone(&held.file.sha1.clone());
         let there = self.desk.ghosts.iter();
         let there = there
             .filter(|g| g.held.file.sha1 == held.file.sha1)
@@ -905,8 +980,7 @@ impl TmdsApp {
             return;
         };
         self.take_off_track(&held.file.sha1);
-        let text = "Closed. It was not kept.";
-        self.tell(text.into(), Some(Do::Undo(Back::Ghost(held, false))));
+        self.tell_of_gone_ghosts(vec![(held, false)]);
     }
 
     /// Whether it is known what is kept, or that this cannot be found out; and nothing is being changed, such as everything forgotten:
@@ -951,6 +1025,8 @@ impl TmdsApp {
                 on: here.map(|t| t.name()),
             });
             if let Some(on) = here {
+                // It may have been taken off this track before.
+                self.back_on_track(&hash);
                 self.show_there(&hash, on, false);
             }
             if by_hand && self.keeps_ghosts() && !self.desk.refused.contains(&hash) {
@@ -1750,9 +1826,10 @@ impl TmdsApp {
         });
     }
 
-    /// Something new begins. Questions stay: what they are about is open nowhere else.
+    /// Something new begins. Questions stay, and so do ghosts that can come back: what they are about is open nowhere else.
     fn clear_notices(&mut self) {
-        self.desk.notices.retain(Notice::is_question);
+        let stays = |n: &Notice| n.is_question() || n.holds_ghosts();
+        self.desk.notices.retain(stays);
     }
 
     fn library_trouble(&mut self, why: Trouble) {
@@ -1830,6 +1907,11 @@ impl TmdsApp {
             }
             Some(Do::OpenLibrary) => self.desk.page = Page::Library,
             Some(Do::Reload) => reload(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(Do::CloseWindow) => {
+                self.host.window_may_close = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             None => {}
         }
     }
@@ -2212,7 +2294,7 @@ impl TmdsApp {
             on: item.on.clone(),
         };
         match want {
-            Want::Forget => self.part(item, Parting::Close(Some(Back::Ghost(held, true)))),
+            Want::Forget => self.part(item, Parting::Close(Some(Back::Ghosts(vec![(held, true)])))),
             Want::LetGo => {
                 self.desk.refused.insert(item.file.clone());
                 self.part(item, Parting::StayGhost(held));
