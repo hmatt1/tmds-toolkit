@@ -6,6 +6,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use web_time::{Duration, Instant};
+
 use crate::Error;
 use crate::clock::{Clock, Moment};
 use crate::colour::{Pixels, to_nv12};
@@ -24,6 +26,10 @@ pub enum Picture {
 pub trait PictureSource {
     /// Draws picture `number`, which shows this moment of the race. They are asked for one after the other, from 0 on.
     ///
+    /// **Draw the moment, not its step.** Pictures lie between the steps, in slow motion nearly all of them. Whoever draws only
+    /// `at.step` shows one step twice about every six seconds at 60 pictures a second, and the race stutters: cars, camera and all that moves have to be moved on by
+    /// `at.part / at.of` of the way to the next step.
+    ///
     /// # Errors
     /// What went wrong, in words for the visitor. It ends the film.
     fn draw(&mut self, number: u64, at: Moment) -> Result<Picture, String>;
@@ -33,6 +39,11 @@ pub trait PictureSource {
 pub trait SoundSource {
     /// Fills `out` with the samples from number `first` on, left and right, from -1 to 1. They are asked for one after the other, from 0 on;
     /// [`Clock::sample`] and [`Clock::first_sample_of`] say which belong to which step.
+    ///
+    /// - **At the film's first moment sounds may already be playing**, such as the engine or a crash of the step before. Whoever makes the sound has
+    ///   to lead up to it.
+    /// - **It is asked for a little more than the steps of the film**, up to a picture's length ([`Clock::samples`]). `out` is silence at first, so whoever has
+    ///   nothing left leaves it as it is.
     ///
     /// # Errors
     /// As for [`PictureSource::draw`].
@@ -58,11 +69,17 @@ pub trait Encoder {
     /// # Errors
     /// The film cannot be made.
     fn sound(&mut self, samples: &[[f32; 2]]) -> Result<(), Error>;
-    /// That was all.
+    /// These were all pictures. There may still be sound to come, and the other way round: an encoder that mixes both waits for whichever is behind,
+    /// so it has to know at once that nothing more will come of one.
     ///
     /// # Errors
     /// The film cannot be made.
-    fn end(&mut self) -> Result<(), Error>;
+    fn end_of_pictures(&mut self) -> Result<(), Error>;
+    /// That was all the sound, or there is none.
+    ///
+    /// # Errors
+    /// The film cannot be made.
+    fn end_of_sound(&mut self) -> Result<(), Error>;
     /// Goes on with what it has. The film, when it is done.
     ///
     /// # Errors
@@ -70,6 +87,18 @@ pub trait Encoder {
     fn poll(&mut self) -> Result<Option<Self::Made>, Error>;
     /// Gives up, and removes everything it has written so far.
     fn stop(&mut self);
+    /// While the finished film is put together or read again: how many bytes of how many are done.
+    fn saving(&self) -> Option<(u64, u64)> {
+        None
+    }
+    /// Another number whenever it has done something. An encoder whose number stays the same for long is stuck.
+    fn pulse(&self) -> u64 {
+        0
+    }
+    /// For the visitor, while it goes on.
+    fn warning(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Samples of sound that are made at once.
@@ -90,13 +119,57 @@ impl Cancel {
     }
 }
 
+/// What is being done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Pictures are drawn and given to the encoder.
+    Pictures,
+    /// It has all of them, and works on the last ones.
+    Encoding,
+    /// The film is put together, or read once more.
+    Saving { bytes: u64, of: u64 },
+}
+
 /// How far a film is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
+    pub stage: Stage,
     /// Pictures the encoder has.
     pub pictures: u64,
     pub of: u64,
+    /// For the visitor. The film goes on all the same.
+    pub warning: Option<String>,
 }
+
+/// After this time without anything done it is said that the encoder may be stuck.
+pub const QUIET: Duration = Duration::from_secs(30);
+/// A turn counts for this long at most: a page that sleeps in a hidden tab is no encoder that is stuck.
+const LONGEST_TURN: Duration = Duration::from_secs(1);
+
+/// Notices that nothing has been done for a while.
+#[derive(Default)]
+struct Watch {
+    last: Option<Duration>,
+    done: [u64; 6],
+    quiet: Duration,
+}
+
+impl Watch {
+    /// `done`: numbers of which one changes with everything that is done.
+    fn look(&mut self, now: Duration, done: [u64; 6]) {
+        let since = self.last.map_or(Duration::ZERO, |l| now.saturating_sub(l));
+        self.last = Some(now);
+        if self.done == done {
+            self.quiet += since.min(LONGEST_TURN);
+        } else {
+            self.done = done;
+            self.quiet = Duration::ZERO;
+        }
+    }
+}
+
+/// What tells the time.
+type Time = Box<dyn Fn() -> Duration + Send>;
 
 /// What a turn came to.
 #[derive(Debug, PartialEq, Eq)]
@@ -122,9 +195,14 @@ pub struct Film<P, S, E: Encoder> {
     drawn: u64,
     given: u64,
     heard: u64,
-    ended: bool,
+    /// The encoder knows that all pictures, all of the sound were there.
+    ended: [bool; 2],
     over: bool,
     cancel: Cancel,
+    time: Time,
+    watch: Watch,
+    /// What the encoder has said last about saving.
+    saving: Option<(u64, u64)>,
 }
 
 impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
@@ -159,10 +237,23 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
             drawn: 0,
             given: 0,
             heard: 0,
-            ended: false,
+            ended: [false; 2],
             over: false,
             cancel: Cancel::default(),
+            time: {
+                let start = Instant::now();
+                Box::new(move || start.elapsed())
+            },
+            watch: Watch::default(),
+            saving: None,
         })
+    }
+
+    /// Another clock on the wall, for tests. It is only used to notice an encoder that is stuck.
+    #[must_use]
+    pub fn with_time(mut self, time: impl Fn() -> Duration + Send + 'static) -> Self {
+        self.time = Box::new(time);
+        self
     }
 
     /// To end it from elsewhere.
@@ -173,9 +264,20 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
 
     #[must_use]
     pub fn progress(&self) -> Progress {
+        let quiet = self.watch.quiet;
+        let stuck = (quiet >= QUIET).then(|| {
+            let s = quiet.as_secs();
+            format!("The video encoder has not moved for {s} seconds. You can wait or cancel.")
+        });
         Progress {
+            stage: match self.saving {
+                Some((bytes, of)) => Stage::Saving { bytes, of },
+                None if self.given == self.clock.pictures() => Stage::Encoding,
+                None => Stage::Pictures,
+            },
             pictures: self.given,
             of: self.clock.pictures(),
+            warning: stuck.or_else(|| self.encoder.warning()),
         }
     }
 
@@ -188,6 +290,21 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
             return Err(Error::Cancelled);
         }
         let turn = self.turn(more);
+        self.saving = match &turn {
+            // The last piece and the end come at once.
+            Ok(Turn::Done(_)) => self.saving.map(|(_, of)| (of, of)),
+            _ => self.encoder.saving(),
+        };
+        let saved = self.saving.map_or(0, |s| s.0);
+        let done = [
+            self.drawn,
+            self.given,
+            self.heard,
+            self.ended.iter().map(|e| u64::from(*e)).sum(),
+            saved,
+            self.encoder.pulse(),
+        ];
+        self.watch.look((self.time)(), done);
         match &turn {
             Ok(Turn::Done(_)) => self.over = true,
             Ok(_) => {}
@@ -209,14 +326,17 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
             let sound = self.next_sound()?;
             let given = self.give_picture()?;
             let drawn = self.draw_picture()?;
-            let all = self.clock.pictures();
+            if !self.ended[0] && self.given == self.clock.pictures() {
+                self.ended[0] = true;
+                self.encoder.end_of_pictures()?;
+            }
             let silent = self.sound.is_none() || self.heard == self.clock.samples();
-            if !self.ended && self.given == all && silent {
-                self.ended = true;
-                self.encoder.end()?;
+            if !self.ended[1] && silent {
+                self.ended[1] = true;
+                self.encoder.end_of_sound()?;
             }
             if let Some(made) = self.encoder.poll()? {
-                if !self.ended {
+                if self.ended != [true; 2] {
                     return Err(Error::Encoder("it stopped too early".into()));
                 }
                 return Ok(Turn::Done(made));

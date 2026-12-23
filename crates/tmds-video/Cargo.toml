@@ -16,6 +16,8 @@ thiserror = "2.0"
 miniz_oxide = "0.9"
 # The check values in PNG and zip files. Already in the tree (tmds-core).
 crc32fast = "1.5"
+# `Instant` that works in browsers, to notice an encoder that has stopped moving. Already in the tree (tmds-app).
+web-time = "1.1"
 
 # wgpu, the same version and backend set as tmds-render.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -32,10 +34,14 @@ windows = { version = "0.62.2", features = [
     "Media_Transcoding",
     "Security_Cryptography",
     "Storage",
+    "Storage_FileProperties",
+    "Storage_Search",
     "Storage_Streams",
 ] }
 # The types of what Windows does in the background. In the tree with `windows`, which does not pass them on.
 windows-future = "0.3.2"
+# Its lists, to ask for the free room on a disk. In the tree the same way.
+windows-collections = "0.3.2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "webgpu"] }

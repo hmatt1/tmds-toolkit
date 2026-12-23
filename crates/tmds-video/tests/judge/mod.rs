@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use tmds_video::{Moment, Settings};
+use tmds_video::{Moment, Quality, Settings};
 
 use super::made_up::{BITS, COLOURS, EVERY, beep, flashes};
 
@@ -39,8 +39,8 @@ fn probe(film: &Path, stream: &str, what: &str) -> String {
 
 /// What picture `n` shows, worked out without the crate's clock.
 fn moment(s: &Settings, n: u64) -> Moment {
-    let of = u128::from(s.rate.num) * 560_190;
-    let all = u128::from(n) * u128::from(s.rate.den) * 33_513_982;
+    let of = u128::from(s.rate.num) * 512 * u128::from(s.speed.den);
+    let all = u128::from(n) * u128::from(s.rate.den) * 30_631 * u128::from(s.speed.num);
     Moment {
         step: s.from_step + (all / of) as i64,
         part: (all % of) as u64,
@@ -51,6 +51,8 @@ fn moment(s: &Settings, n: u64) -> Moment {
 /// Checks all of it.
 pub fn judge(film: &Path, s: &Settings) {
     let all = s.clock().pictures();
+    assert!(moment(s, all - 1).step < s.to_step, "too many pictures");
+    assert!(moment(s, all).step >= s.to_step, "too few pictures");
 
     // What the file says. `ffprobe` has an order of its own for these.
     let (w, h) = s.size;
@@ -125,8 +127,13 @@ fn pictures(film: &Path, s: &Settings, all: u64) {
         .spawn()
         .expect("ffmpeg");
     let mut out = child.stdout.take().expect("its output");
-    // What packing loses: more where a field is only a few pixels wide. With the factors of BT.601 it would be 23 and more.
-    let lost = if w < 200 { 16 } else { 6 };
+    // What packing loses: more where a field is only a few pixels wide, or where noise beside it takes all the room (only such films are *Best*
+    // here). With the factors of BT.601 it would be 23 and more.
+    let lost = if w < 200 || s.quality == Quality::Best {
+        16
+    } else {
+        6
+    };
     let mut rows = vec![0_u8; 3 * w * 6];
     let mut n = 0;
     while out.read_exact(&mut rows).is_ok() {
@@ -165,16 +172,18 @@ fn sound(film: &Path, s: &Settings) {
         all.len()
     );
     let tone: Vec<f32> = (0..2400).map(beep).collect();
-    let full: f32 = tone.iter().map(|t| t * t).sum();
     let mut beeps = 0;
     let first = s.from_step + (-s.from_step).rem_euclid(EVERY);
     for step in (first..s.to_step).step_by(EVERY as usize) {
         // The first sample at or after the step's beginning, without the crate's clock.
         let steps = u128::from(step.abs_diff(s.from_step));
-        let begin = (steps * 48_000 * 560_190).div_ceil(33_513_982) as usize;
-        if begin + 2400 + 40 > want {
-            break;
+        let begin = (steps * 48_000 * 512).div_ceil(30_631) as usize;
+        // Near the end only the beginning of a beep is there. A hundredth of a second is enough to find its place.
+        let tone = &tone[..tone.len().min(want.saturating_sub(begin))];
+        if tone.len() < 480 {
+            continue;
         }
+        let full: f32 = tone.iter().map(|t| t * t).sum();
         let fits = |shift: isize, side: usize| -> f32 {
             let sum = tone.iter().enumerate().map(|(i, t)| {
                 let k = (begin + i).checked_add_signed(shift);

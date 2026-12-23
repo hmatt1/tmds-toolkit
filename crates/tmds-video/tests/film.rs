@@ -5,12 +5,15 @@ mod made_up;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use made_up::{Beeper, Painter, paint};
 use tmds_video::colour::to_nv12;
 use tmds_video::{
-    BLOCK, Encoder, Error, Film, Moment, Picture, PictureSource, Pixels, Quality, Ratio, Settings,
-    Turn,
+    BLOCK, Clock, Encoder, Error, Film, Moment, Picture, PictureSource, Pixels, Quality, Ratio,
+    Settings, SoundSource, Stage, Turn,
 };
 
 /// What it was given.
@@ -18,7 +21,8 @@ use tmds_video::{
 struct Got {
     pictures: Vec<(u64, Vec<u8>)>,
     sound: Vec<[f32; 2]>,
-    ended: u32,
+    /// How often it was told that all pictures, all of the sound were there.
+    ended: [u32; 2],
     stopped: u32,
 }
 
@@ -30,6 +34,12 @@ struct Moody {
     looks: u32,
     /// Says that it is done before it was given everything.
     hasty: bool,
+    /// It takes only so many pictures.
+    most: usize,
+    /// It mixes both: it takes none that is ahead of the other by more than this, unless the other has ended.
+    mixes: Option<(Clock, f64)>,
+    /// It takes nothing more, but it works.
+    beats: bool,
 }
 
 impl Moody {
@@ -40,8 +50,26 @@ impl Moody {
             moody,
             looks: 0,
             hasty,
+            most: usize::MAX,
+            mixes: None,
+            beats: false,
         };
         (new, got)
+    }
+
+    /// Whether the sound, the pictures are too far ahead.
+    fn ahead(&self) -> (bool, bool) {
+        let Some((clock, most)) = self.mixes else {
+            return (false, false);
+        };
+        let got = self.got.borrow();
+        let sound = got.sound.len() as f64 / 48_000.0;
+        // How long the last one is seen it learns from the next one, or from the end.
+        let pictures = got.pictures.len().saturating_sub(1) as f64 / clock.rate().as_f64();
+        (
+            sound > pictures + most && got.ended[0] == 0,
+            pictures > sound + most && got.ended[1] == 0,
+        )
     }
 
     fn yes(&self) -> bool {
@@ -57,11 +85,13 @@ impl Encoder for Moody {
     }
 
     fn wants_picture(&self) -> bool {
-        self.yes()
+        let (_, ahead) = self.ahead();
+        self.yes() && self.got.borrow().pictures.len() < self.most && !ahead
     }
 
     fn wants_sound(&self) -> bool {
-        self.yes()
+        let (ahead, _) = self.ahead();
+        self.yes() && !ahead
     }
 
     fn picture(&mut self, number: u64, pixels: &[u8]) -> Result<(), Error> {
@@ -75,8 +105,13 @@ impl Encoder for Moody {
         Ok(())
     }
 
-    fn end(&mut self) -> Result<(), Error> {
-        self.got.borrow_mut().ended += 1;
+    fn end_of_pictures(&mut self) -> Result<(), Error> {
+        self.got.borrow_mut().ended[0] += 1;
+        Ok(())
+    }
+
+    fn end_of_sound(&mut self) -> Result<(), Error> {
+        self.got.borrow_mut().ended[1] += 1;
         Ok(())
     }
 
@@ -85,12 +120,16 @@ impl Encoder for Moody {
             return Ok(Some("nothing"));
         }
         self.looks += 1;
-        let ended = self.got.borrow().ended > 0;
+        let ended = self.got.borrow().ended == [1; 2];
         Ok((ended && self.looks.is_multiple_of(5)).then_some("a film"))
     }
 
     fn stop(&mut self) {
         self.got.borrow_mut().stopped += 1;
+    }
+
+    fn pulse(&self) -> u64 {
+        if self.beats { self.looks.into() } else { 0 }
     }
 }
 
@@ -101,6 +140,7 @@ fn settings() -> Settings {
         quality: Quality::Good,
         from_step: -10,
         to_step: 90,
+        speed: Ratio::ONE,
         sound: true,
     }
 }
@@ -110,7 +150,7 @@ type Made = Film<Painter, Beeper, Moody>;
 fn film(s: &Settings, moody: bool) -> (Made, Rc<RefCell<Got>>) {
     let (encoder, got) = Moody::new(moody, false);
     let sound = Some(Beeper { clock: s.clock() });
-    let film = Film::new(s, Painter { size: s.size }, sound, encoder, None);
+    let film = Film::new(s, Painter::new(s.size), sound, encoder, None);
     (film.expect("a film"), got)
 }
 
@@ -152,7 +192,7 @@ fn the_encoder_gets_everything_once_and_in_order() {
         assert!(begin > 8000);
         assert!(got.sound[..=begin].iter().all(|v| v == &[0.0; 2]));
         assert!(got.sound[begin + 1..begin + 20].iter().all(|v| v[0] > 0.0));
-        assert_eq!((got.ended, got.stopped), (1, 0));
+        assert_eq!((got.ended, got.stopped), ([1, 1], 0));
     }
     let p = one.progress();
     assert_eq!((p.pictures, p.of), (clock.pictures(), clock.pictures()));
@@ -187,7 +227,7 @@ fn whatever_ends_a_film_removes_it_once() {
     assert!(matches!(f.go(&mut || true), Err(Error::Cancelled)));
     assert!(matches!(f.go(&mut || true), Err(Error::Cancelled)));
     drop(f);
-    assert_eq!((got.borrow().stopped, got.borrow().ended), (1, 0));
+    assert_eq!((got.borrow().stopped, got.borrow().ended), (1, [0, 0]));
     // Forgotten.
     let (f, got) = film(&settings(), false);
     drop(f);
@@ -223,15 +263,155 @@ fn what_goes_wrong_is_said() {
         assert_eq!(got.borrow().stopped, 1);
     }
     let (e, _) = Moody::new(false, true);
-    let mut f = Film::new(&s, Painter { size: s.size }, sound(), e, None).expect("a film");
+    let mut f = Film::new(&s, Painter::new(s.size), sound(), e, None).expect("a film");
     assert!(matches!(f.go(&mut || true), Err(Error::Encoder(_))));
     // Sound is wanted, and there is none.
     let (e, _) = Moody::new(false, false);
-    let f = Film::new(&s, Painter { size: s.size }, None::<Beeper>, e, None);
+    let f = Film::new(&s, Painter::new(s.size), None::<Beeper>, e, None);
     assert!(matches!(f, Err(Error::Source(_))));
     let size = (65, 64);
     let odd = Settings { size, ..s.clone() };
     let (e, _) = Moody::new(false, false);
-    let f = Film::new(&odd, Painter { size }, sound(), e, None);
+    let f = Film::new(&odd, Painter::new(size), sound(), e, None);
     assert!(matches!(f, Err(Error::Invalid { field: "size", .. })));
+}
+
+/// Has sound for the film's steps and nothing after them, and notes for which moments it was asked.
+struct Ends {
+    clock: Clock,
+    end: i64,
+    last: Rc<RefCell<f64>>,
+}
+
+impl SoundSource for Ends {
+    fn fill(&mut self, first: u64, out: &mut [[f32; 2]]) -> Result<(), String> {
+        for (k, o) in (first..).zip(out) {
+            let at = self.clock.sample(k);
+            *self.last.borrow_mut() = at.steps();
+            if at.step < self.end {
+                *o = [0.5, -0.5];
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn sound_that_ends_with_the_last_step_is_followed_by_silence() {
+    for (rate, most) in [(30, 2.0), (60, 1.0)] {
+        let s = Settings {
+            rate: Ratio { num: rate, den: 1 },
+            ..settings()
+        };
+        let clock = s.clock();
+        let (encoder, got) = Moody::new(false, false);
+        let last = Rc::new(RefCell::new(0.0));
+        let sound = Ends {
+            clock,
+            end: s.to_step,
+            last: Rc::clone(&last),
+        };
+        let film = Film::new(&s, Painter::new(s.size), Some(sound), encoder, None);
+        let mut film = film.expect("a film");
+        while !matches!(film.go(&mut || true).expect("it goes on"), Turn::Done(_)) {}
+        let later = *last.borrow() - s.to_step as f64;
+        assert!(later > 0.0 && later < most, "{later} steps after the end");
+        let end = clock.first_sample_of(s.to_step) as usize;
+        let sound = &got.borrow().sound;
+        assert!(sound[..end].iter().all(|v| *v == [0.5, -0.5]));
+        assert!(sound.len() > end && sound[end..].iter().all(|v| *v == [0.0; 2]));
+    }
+}
+
+/// An encoder that takes no more is noticed after 30 seconds, and nothing is given up.
+#[test]
+fn an_encoder_that_is_stuck_is_said() {
+    let s = settings();
+    let (mut encoder, got) = Moody::new(false, false);
+    encoder.most = 10;
+    let sound = Some(Beeper { clock: s.clock() });
+    let film = Film::new(&s, Painter::new(s.size), sound, encoder, None);
+    let now = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&now);
+    let time = move || Duration::from_millis(clock.load(Ordering::Relaxed));
+    let mut film = film.expect("a film").with_time(time);
+    let wait = |film: &mut Film<_, _, _>, ms: u64| {
+        now.fetch_add(ms, Ordering::Relaxed);
+        film.go(&mut || true).expect("it goes on");
+        film.progress().warning
+    };
+    // Slow, but it moves until it has ten pictures.
+    assert_eq!(wait(&mut film, 60_000), None);
+    assert_eq!(film.progress().pictures, 10);
+    for _ in 0..299 {
+        assert_eq!(wait(&mut film, 100), None);
+    }
+    let said = wait(&mut film, 100).expect("a word");
+    assert!(said.contains("30 seconds"), "{said}");
+    assert_eq!(film.progress().stage, Stage::Pictures);
+    assert_eq!(got.borrow().stopped, 0);
+}
+
+/// One that only takes its time is left alone.
+#[test]
+fn an_encoder_that_works_is_not_stuck() {
+    let s = settings();
+    let (mut encoder, _) = Moody::new(false, false);
+    (encoder.most, encoder.beats) = (10, true);
+    let sound = Some(Beeper { clock: s.clock() });
+    let film = Film::new(&s, Painter::new(s.size), sound, encoder, None);
+    let now = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&now);
+    let time = move || Duration::from_secs(clock.load(Ordering::Relaxed));
+    let mut film = film.expect("a film").with_time(time);
+    for _ in 0..100 {
+        now.fetch_add(1, Ordering::Relaxed);
+        film.go(&mut || true).expect("it goes on");
+        assert_eq!(film.progress().warning, None);
+    }
+}
+
+/// A page in a hidden tab sleeps for minutes. That is not the encoder's fault.
+#[test]
+fn a_sleeping_page_is_no_stuck_encoder() {
+    let s = settings();
+    let (mut encoder, _) = Moody::new(false, false);
+    encoder.most = 10;
+    let sound = Some(Beeper { clock: s.clock() });
+    let film = Film::new(&s, Painter::new(s.size), sound, encoder, None);
+    let now = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&now);
+    let time = move || Duration::from_secs(clock.load(Ordering::Relaxed));
+    let mut film = film.expect("a film").with_time(time);
+    for _ in 0..20 {
+        now.fetch_add(60, Ordering::Relaxed);
+        film.go(&mut || true).expect("it goes on");
+        assert_eq!(film.progress().warning, None);
+    }
+}
+
+/// Windows mixes pictures and sound and waits for whichever is behind. With few pictures a second the last sound comes long after the last picture:
+/// it has to be told that there are no more.
+#[test]
+fn an_encoder_that_mixes_gets_to_the_end() {
+    for rate in [1, 2, 60] {
+        for steps in [30, 61, 200] {
+            let s = Settings {
+                rate: Ratio { num: rate, den: 1 },
+                from_step: 0,
+                to_step: steps,
+                ..settings()
+            };
+            for most in [0.03, 0.1, 0.9] {
+                let (mut encoder, got) = Moody::new(false, false);
+                encoder.mixes = Some((s.clock(), most));
+                let sound = Some(Beeper { clock: s.clock() });
+                let film = Film::new(&s, Painter::new(s.size), sound, encoder, None);
+                finish(&mut film.expect("a film"), u32::MAX);
+                let got = got.borrow();
+                assert_eq!(got.pictures.len() as u64, s.clock().pictures());
+                assert_eq!(got.sound.len() as u64, s.clock().samples());
+            }
+        }
+    }
 }

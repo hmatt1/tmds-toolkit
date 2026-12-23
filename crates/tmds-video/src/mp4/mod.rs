@@ -6,5 +6,5 @@
 pub mod read;
 pub mod write;
 
-pub use read::{Found, Kind, Sample, find_index, read_index};
+pub use read::{Found, Kind, Sample, find_index, is_whole, read_index};
 pub use write::Index;

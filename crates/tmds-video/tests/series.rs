@@ -7,8 +7,8 @@ mod made_up;
 use std::io::Read;
 
 use made_up::{Beeper, Painter, paint};
-use tmds_video::series::{Folder, Series, Zip};
-use tmds_video::{Error, Film, Quality, Ratio, Settings, SoundSource};
+use tmds_video::series::{Folder, Series, Shelf, Zip, wav};
+use tmds_video::{Encoder, Error, Film, Quality, Ratio, Settings, SoundSource};
 
 /// Odd sides are fine for pictures.
 fn settings() -> Settings {
@@ -18,6 +18,7 @@ fn settings() -> Settings {
         quality: Quality::Good,
         from_step: 0,
         to_step: 20,
+        speed: Ratio::ONE,
         sound: true,
     }
 }
@@ -60,7 +61,7 @@ fn a_folder_with_every_picture_and_the_sound() {
         let shelf = Folder::new(&path).expect("a folder");
         let sound = Some(Beeper { clock });
         let encoder = Series::new(&s, shelf);
-        Film::new(&s, Painter { size: s.size }, sound, encoder, None).expect("a film")
+        Film::new(&s, Painter::new(s.size), sound, encoder, None).expect("a film")
     };
     let made = make().run().expect("pictures");
     let files = std::fs::read_dir(&made).expect("the folder");
@@ -78,7 +79,9 @@ fn a_folder_with_every_picture_and_the_sound() {
         let want: Vec<u8> = want.chunks(4).flat_map(|p| p[..3].to_vec()).collect();
         assert!(unpack(&png) == (s.size, want), "{name}");
     }
+    let alone = wav(&clock, &mut Beeper { clock }).expect("the sound alone");
     let wav = std::fs::read(made.join("sound.wav")).expect("the sound");
+    assert!(wav == alone, "the same as beside a silent film");
     let samples = clock.samples() as usize;
     assert_eq!(wav.len(), 44 + 4 * samples);
     assert_eq!((&wav[..4], &wav[8..16]), (&b"RIFF"[..], &b"WAVEfmt "[..]));
@@ -136,4 +139,54 @@ fn a_zip_that_others_can_read() {
         f.read_to_end(&mut got).expect("its bytes");
         assert_eq!(got, want);
     }
+}
+
+/// Holds so many bytes.
+struct Small(u64);
+
+impl Shelf for Small {
+    type Made = ();
+
+    fn put(&mut self, _: &str, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<Option<()>, Error> {
+        Ok(Some(()))
+    }
+
+    fn remove(&mut self) {}
+
+    fn most(&self) -> u64 {
+        self.0
+    }
+}
+
+/// How big a picture gets is only known when there are some. Then it is said if all of them will not fit.
+#[test]
+fn too_many_pictures_are_said_early() {
+    let s = Settings {
+        to_step: 6000,
+        ..settings()
+    };
+    let rgba = paint(s.size, 0, s.clock().picture(0));
+    let series = |most| {
+        let mut series = Series::new(&s, Small(most));
+        for n in 0..4 {
+            series.picture(n, &rgba).expect("room");
+            assert_eq!((series.about_bytes(), series.warning()), (None, None));
+        }
+        series.picture(4, &rgba).expect("room");
+        series
+    };
+    let about = series(0).about_bytes().expect("a number");
+    // 3009 pictures of about 800 bytes, and 100 seconds of sound.
+    let sound = 4 * s.clock().samples();
+    assert!(
+        about > sound + 3009 * 100 && about < sound + 3009 * 5000,
+        "{about}"
+    );
+    assert_eq!(series(about).warning(), None);
+    let said = series(about - 1).warning().expect("a word");
+    assert!(said.contains("shorter film"), "{said}");
 }

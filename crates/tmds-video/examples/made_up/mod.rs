@@ -77,11 +77,45 @@ pub fn beep(i: u64) -> f32 {
 /// The pictures, from memory.
 pub struct Painter {
     pub size: (u32, u32),
+    /// Rows of rustle in place of the pattern: nobody can pack it, so films get as big as they may.
+    rustle: Vec<u8>,
+}
+
+/// How many rows more of rustle there are than a picture has, so that each has others.
+const SPARE: usize = 64;
+
+impl Painter {
+    pub fn new(size: (u32, u32)) -> Self {
+        let rustle = Vec::new();
+        Self { size, rustle }
+    }
+
+    pub fn hard_to_pack(size: (u32, u32)) -> Self {
+        let mut seed = 1_u32;
+        let next = |_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        let bytes = 4 * size.0 as usize * (size.1 as usize + SPARE);
+        let rustle = (0..bytes).map(next).collect();
+        Self { size, rustle }
+    }
+
+    fn paint(&self, number: u64, at: Moment) -> Vec<u8> {
+        let mut all = paint(self.size, number, at);
+        if !self.rustle.is_empty() {
+            let (row, h) = (4 * self.size.0 as usize, self.size.1 as usize);
+            let (from, to) = ((h / 2 + 1) * row, h * 7 / 8 * row);
+            let shift = (number as usize * 29 % SPARE) * row;
+            all[from..to].copy_from_slice(&self.rustle[shift..][..to - from]);
+        }
+        all
+    }
 }
 
 impl PictureSource for Painter {
     fn draw(&mut self, number: u64, at: Moment) -> Result<Picture, String> {
-        Ok(Picture::Rgba(paint(self.size, number, at)))
+        Ok(Picture::Rgba(self.paint(number, at)))
     }
 }
 
@@ -89,15 +123,19 @@ impl PictureSource for Painter {
 pub struct GpuPainter {
     queue: wgpu::Queue,
     texture: wgpu::Texture,
-    size: (u32, u32),
+    painter: Painter,
 }
 
 impl GpuPainter {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, size: (u32, u32)) -> Self {
+        Self::of(device, queue, Painter::new(size))
+    }
+
+    pub fn of(device: &wgpu::Device, queue: &wgpu::Queue, painter: Painter) -> Self {
         Self {
             queue: queue.clone(),
-            texture: texture(device, size),
-            size,
+            texture: texture(device, painter.size),
+            painter,
         }
     }
 }
@@ -132,7 +170,7 @@ pub fn upload(queue: &wgpu::Queue, texture: &wgpu::Texture, rgba: &[u8]) {
 
 impl PictureSource for GpuPainter {
     fn draw(&mut self, number: u64, at: Moment) -> Result<Picture, String> {
-        upload(&self.queue, &self.texture, &paint(self.size, number, at));
+        upload(&self.queue, &self.texture, &self.painter.paint(number, at));
         Ok(Picture::Texture(self.texture.clone()))
     }
 }

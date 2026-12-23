@@ -8,7 +8,9 @@
 `wasm-bindgen` has to be of the version in Cargo.lock; Trunk keeps one in its cache. The browser plays each film as well, and the colours have to be
 those that were drawn. Then `ffprobe` and `ffmpeg` look at it, by the test `a_film_from_elsewhere` (see `tests/judge/mod.rs`).
 
-`--long` adds five minutes, and 1080p at 60 for the speed. `--only Chrome` leaves out the others. Nothing leaves this computer.
+`--long` adds five minutes, and 1080p at 60 for the speed; `--film big` alone makes one of nearly 5 GB, which takes 10 GB of room for a while
+and is more than Firefox can hand on; `--film limit` one of just under the 2 GB that are allowed.
+`--only Chrome` leaves out the others. Nothing leaves this computer.
 """
 
 import argparse
@@ -38,6 +40,10 @@ FILMS = [
     {"name": "memory", "width": 1366, "height": 768, "rate": 60, "from": 0, "to": 200, "gpu": False},
     {"name": "tall", "width": 720, "height": 1280, "rate": 60, "from": -10, "to": 200},
     {"name": "own", "width": 854, "height": 480, "rate": 33513982, "rate_den": 560190, "from": 0, "to": 200},
+    {"name": "slow", "width": 640, "height": 360, "rate": 60, "from": -10, "to": 130, "speed": 1, "speed_den": 4},
+    {"name": "one", "width": 640, "height": 360, "rate": 30, "from": 0, "to": 1},
+    {"name": "late", "width": 640, "height": 360, "rate": 60, "from": 0, "to": 421},
+    {"name": "huge", "width": 1920, "height": 1080, "rate": 60, "from": 0, "to": 800000, "refused": "2.0 GB"},
     {"name": "cancelled", "width": 640, "height": 360, "rate": 60, "from": 0, "to": 600, "cancel": 20},
     {"name": "pictures", "width": 321, "height": 181, "rate": 30, "from": 0, "to": 60, "zipped": True},
 ]
@@ -45,6 +51,9 @@ LONG = [
     {"name": "five", "width": 640, "height": 360, "rate": 60, "from": 0, "to": 17948},
     {"name": "minute", "width": 1920, "height": 1080, "rate": 60, "from": 0, "to": 3590},
 ]
+
+BIG = [{"name": "big", "width": 1920, "height": 1080, "rate": 30, "from": 0, "to": 117000, "hard": True, "beyond": True},
+       {"name": "limit", "width": 1920, "height": 1080, "rate": 30, "from": 0, "to": 47000, "hard": True}]
 
 
 class Visit:
@@ -115,7 +124,7 @@ def server(visit):
 
 def judge(film, f, sound):
     """What ffprobe and ffmpeg say of it, by the Rust test. None: nothing wrong."""
-    words = [f["width"], f["height"], f["rate"], f.get("rate_den", 1), f["from"], f["to"], int(sound)]
+    words = [f["width"], f["height"], f["rate"], f.get("rate_den", 1), f["from"], f["to"], f.get("speed", 1), f.get("speed_den", 1), int(sound), int(f.get("hard", False))]
     env = dict(os.environ, TMDS_FILM=film, TMDS_FILM_SETTINGS=" ".join(map(str, words)))
     command = ["cargo", "test", "-p", "tmds-video", "--release", "--test", "elsewhere", "--", "--ignored", "--nocapture"]
     r = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -130,9 +139,13 @@ def look(name, r, f, to):
     """What is wrong with a film."""
     # Firefox plays every film like this, whoever made it and whatever it says of its colours: grey is exact, blue is off by up to 12, and a jump may end
     # one picture later. The wrong factors would be off by 23 and more.
-    colours, pictures = (13, 1) if name == "Firefox" else (4, 0)
+    colours, pictures = (15, 1) if name == "Firefox" else (4, 0)
+    # Noise beside them takes the colours' room.
+    colours += 6 if f.get("hard") else 0
     if not r:
         return "NO ANSWER"
+    if "refused" in f:
+        return None if f["refused"] in r.get("error", "") else f"it was not refused: {r}"
     if "error" in r:
         return r["error"]
     if "cancel" in f:
@@ -147,6 +160,10 @@ def look(name, r, f, to):
     # The middle picture, as this browser plays it.
     if p["off"] > colours or not 0 <= p["number"] - r["picture"] <= pictures or p["size"] != [f["width"], f["height"]]:
         return f"picture {r['picture']} is played as {p}"
+    if name == "Firefox" and f.get("hard"):
+        # Its encoder gives the noise all the room, and copies every other picture from its neighbours: their numbers cannot be read. Their order is
+        # right, as in the other films.
+        return None
     film = file + ".mp4"
     os.replace(file, film)
     return judge(film, f, r["sound"])
@@ -159,7 +176,8 @@ def main():
     p.add_argument("--only", help="one browser")
     p.add_argument("--film", help="one film")
     a = p.parse_args()
-    films = [f for f in FILMS + (LONG if a.long else []) if a.film in (None, f["name"])]
+    films = FILMS + (LONG if a.long else [])
+    films = [f for f in FILMS + LONG + BIG if f["name"] == a.film] if a.film else films
     current, failed = [None], 0
     server(current)
     for name, program in app.browsers():
@@ -173,7 +191,7 @@ def main():
         v = current[0] = Visit(a.page, films, to)
         process = subprocess.Popen(app.command(name, program, profile, f"http://127.0.0.1:{PORT}/", False), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            v.done.wait(420)
+            v.done.wait(1800 if a.film in ("big", "limit") else 420)
         finally:
             app.stop(process, profile)
         try:

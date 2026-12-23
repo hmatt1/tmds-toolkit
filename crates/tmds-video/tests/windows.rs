@@ -6,64 +6,20 @@
 mod judge;
 #[path = "../examples/made_up/mod.rs"]
 mod made_up;
-
-use std::path::{Path, PathBuf};
+#[path = "place/mod.rs"]
+mod place;
 
 use judge::judge;
 use made_up::{Beeper, GpuPainter, Painter};
-use tmds_video::media_foundation::{MediaFoundation, look};
-use tmds_video::{Error, Film, Quality, Ratio, Settings, Turn, UPDATES};
-
-/// An empty folder, gone afterwards.
-struct Place(PathBuf);
-
-impl Place {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("tmds-video-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&path).expect("a folder");
-        Self(path)
-    }
-
-    fn files(&self) -> Vec<String> {
-        let all = std::fs::read_dir(&self.0).expect("the folder");
-        let name = |f: std::io::Result<std::fs::DirEntry>| {
-            f.expect("a file")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        };
-        all.map(name).collect()
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn settings(size: (u32, u32), rate: u32, steps: std::ops::Range<i64>) -> Settings {
-    Settings {
-        size,
-        rate: Ratio { num: rate, den: 1 },
-        quality: Quality::Good,
-        from_step: steps.start,
-        to_step: steps.end,
-        sound: true,
-    }
-}
-
-fn film(s: &Settings, to: &Path) -> Film<Painter, Beeper, MediaFoundation> {
-    let encoder = MediaFoundation::new(s, to, false).expect("an encoder");
-    let sound = s.sound.then(|| Beeper { clock: s.clock() });
-    Film::new(s, Painter { size: s.size }, sound, encoder, None).expect("a film")
-}
+use place::{Place, film, settings};
+use tmds_video::media_foundation::MediaFoundation;
+use tmds_video::{Film, Quality, Ratio, Settings, UPDATES};
 
 fn make_and_judge(name: &str, s: &Settings) {
     let place = Place::new(name);
     let to = place.0.join("film.mp4");
-    let made = film(s, &to).run().expect("the film");
-    assert_eq!(made, to);
+    let made = film(s, &to, false).run().expect("the film");
+    assert_eq!((made.path, made.why), (to.clone(), None));
     assert_eq!(place.files(), ["film.mp4"], "nothing else is left");
     judge(&to, s);
     let (size, about) = (
@@ -116,6 +72,31 @@ fn a_silent_film() {
     make_and_judge("silent", &s);
 }
 
+/// The last beep is cut by the end of the film, a hundredth to a twentieth of a second after it has begun.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_beep_at_the_very_end() {
+    for steps in [421, 422, 423] {
+        make_and_judge(&format!("late{steps}"), &settings((640, 360), 60, 0..steps));
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn slow_and_fast_motion() {
+    for (num, den) in [(1, 4), (2, 1), (3, 7)] {
+        let mut s = settings((640, 360), 60, -20..130);
+        (s.speed, s.sound) = (Ratio { num, den }, false);
+        make_and_judge(&format!("speed{num}-{den}"), &s);
+    }
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn one_picture() {
+    make_and_judge("one", &settings((640, 360), 30, 0..1));
+}
+
 #[test]
 #[ignore = "needs ffmpeg and a GPU"]
 fn pictures_from_the_gpu() {
@@ -134,73 +115,30 @@ fn pictures_from_the_gpu() {
     }
 }
 
+/// Beyond 4 GB places in a file need more digits, in Windows' file and in ours.
 #[test]
-#[ignore = "needs Windows' encoder"]
-fn windows_says_what_it_can_do() {
-    let offer = look(&settings((1920, 1080), 60, 0..600));
-    assert!(offer.video && offer.sound, "{offer:?}");
-    assert_eq!(offer.why, None);
-}
-
-/// However far it has come, a cancelled film leaves nothing behind, and neither does one that is dropped.
-#[test]
-#[ignore = "needs Windows' encoder"]
-fn a_cancelled_film_leaves_nothing() {
-    for pictures in [0, 1, 20, 119] {
-        let place = Place::new(&format!("cancel{pictures}"));
-        let s = settings((640, 360), 60, 0..119);
-        let to = place.0.join("film.mp4");
-        let mut film = film(&s, &to);
-        while film.progress().pictures < pictures {
-            if film.go(&mut || false).expect("it goes on") == Turn::Waiting {
-                std::thread::yield_now();
-            }
-        }
-        if pictures == 1 {
-            drop(film);
-        } else {
-            film.cancel().cancel();
-            assert!(matches!(film.go(&mut || true), Err(Error::Cancelled)));
-        }
-        assert_eq!(place.files(), [""; 0], "after {pictures}");
-    }
-}
-
-/// An encoder that no film was made with, and a film that was refused.
-#[test]
-#[ignore = "needs Windows' encoder"]
-fn an_unused_encoder_leaves_nothing() {
-    let place = Place::new("unused");
-    let s = settings((640, 360), 60, 0..119);
-    let encoder = || MediaFoundation::new(&s, &place.0.join("film.mp4"), false);
-    let one = encoder().expect("an encoder");
-    assert_eq!(place.files().len(), 1, "Windows' own file");
-    drop(one);
-    assert_eq!(place.files(), [""; 0]);
-    let one = encoder().expect("an encoder");
-    let film = Film::new(&s, Painter { size: s.size }, None::<Beeper>, one, None);
-    assert!(film.is_err());
-    assert_eq!(place.files(), [""; 0]);
-}
-
-#[test]
-#[ignore = "needs Windows' encoder"]
-fn a_file_that_is_there_is_not_touched() {
-    let place = Place::new("there");
+#[ignore = "needs ffmpeg, 10 GB of room and 10 minutes"]
+fn more_than_four_gigabytes() {
+    let place = Place::new("big");
     let to = place.0.join("film.mp4");
-    std::fs::write(&to, "mine").expect("a file");
-    let s = settings((640, 360), 30, 0..10);
-    assert!(matches!(
-        MediaFoundation::new(&s, &to, false),
-        Err(Error::File(_))
-    ));
-    assert_eq!(std::fs::read(&to).expect("the file"), b"mine");
-    // Unless that is wanted, and then not before the film is done.
-    let encoder = MediaFoundation::new(&s, &to, true).expect("an encoder");
+    // Few pictures a second get many bytes each.
+    let mut s = settings((1920, 1080), 2, 0..0);
+    s.quality = Quality::Best;
+    s.to_step = 540_000;
+    let g = pollster::block_on(tmds_render::create_gpu()).expect("a GPU");
+    let pictures = GpuPainter::of(&g.device, &g.queue, Painter::hard_to_pack(s.size));
+    let encoder = MediaFoundation::new(&s, &to, false).expect("an encoder");
     let sound = Some(Beeper { clock: s.clock() });
-    let mut film = Film::new(&s, Painter { size: s.size }, sound, encoder, None).expect("a film");
-    assert_eq!(std::fs::read(&to).expect("the file"), b"mine");
-    film.run().expect("the film");
-    assert_eq!(place.files(), ["film.mp4"]);
-    assert!(std::fs::metadata(&to).expect("the film").len() > 1000);
+    let film = Film::new(&s, pictures, sound, encoder, Some((g.device, g.queue)));
+    let start = std::time::Instant::now();
+    film.expect("a film").run().expect("the film");
+    let bytes = std::fs::metadata(&to).expect("the film").len();
+    println!(
+        "{} pictures, {bytes} bytes, about {} expected, {:.0} s",
+        s.clock().pictures(),
+        s.about_bytes(),
+        start.elapsed().as_secs_f64()
+    );
+    assert!(bytes > u64::from(u32::MAX), "{bytes}");
+    judge(&to, &s);
 }

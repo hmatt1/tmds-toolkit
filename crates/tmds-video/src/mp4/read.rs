@@ -79,6 +79,29 @@ pub fn find_index(file: &mut (impl Read + Seek)) -> Result<Vec<u8>, Error> {
     Err(damaged())
 }
 
+/// Whether a file of ours has everything in it that its boxes promise: a film whose writing was cut off is shorter.
+#[must_use]
+pub fn is_whole(file: &mut (impl Read + Seek)) -> bool {
+    let mut go = || -> Option<bool> {
+        let end = file.seek(SeekFrom::End(0)).ok()?;
+        let (mut at, mut names) = (0, Vec::new());
+        while at < end {
+            file.seek(SeekFrom::Start(at)).ok()?;
+            let mut head = [0; 16];
+            file.read_exact(&mut head[..8]).ok()?;
+            let mut bytes = u64::from(u32_at(&head, 0)?);
+            if bytes == 1 {
+                file.read_exact(&mut head[8..]).ok()?;
+                bytes = u64_at(&head, 8)?;
+            }
+            names.push(*head[4..].first_chunk::<4>()?);
+            at = at.checked_add(bytes).filter(|_| bytes >= 8)?;
+        }
+        Some(at == end && names == [*b"ftyp", *b"moov", *b"mdat"])
+    };
+    go().unwrap_or(false)
+}
+
 /// What is in an index: its pictures and its sound. Tracks of other kinds are left out.
 ///
 /// # Errors
@@ -330,6 +353,17 @@ mod tests {
         // To the last byte.
         let last = sound.samples[89];
         assert_eq!(last.at as usize + 2, file.len());
+    }
+
+    #[test]
+    fn a_film_that_was_cut_off_is_not_whole() {
+        let (_, file) = film();
+        assert!(is_whole(&mut Cursor::new(&file)));
+        for n in 0..file.len() {
+            assert!(!is_whole(&mut Cursor::new(&file[..n])), "{n}");
+        }
+        let longer = [&file[..], &[0; 9]].concat();
+        assert!(!is_whole(&mut Cursor::new(longer)));
     }
 
     #[test]

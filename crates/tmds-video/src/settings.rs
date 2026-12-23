@@ -33,6 +33,9 @@ pub struct Settings {
     pub from_step: i64,
     /// The step after the last one that is shown.
     pub to_step: i64,
+    /// How fast the race goes by: 1/4 is slow motion. From 1/16 to 16, in whole numbers up to 1000.
+    pub speed: Ratio,
+    /// For now there is sound at speed 1 only.
     pub sound: bool,
 }
 
@@ -50,10 +53,28 @@ const LEVELS: [(u8, u32, u32, u32); 9] = [
     (52, 2_073_600, 36_864, 300_000_000),
 ];
 
+/// For the visitor.
+pub(crate) const NOT_AT_THIS_SPEED: &str =
+    "Films have sound only at normal speed for now, so this one will be silent.";
+
 impl Settings {
+    /// Whether a film of this speed can have sound.
+    #[must_use]
+    pub fn can_be_heard(&self) -> bool {
+        self.speed.num == self.speed.den
+    }
+
+    /// These, without sound where there can be none.
+    pub(crate) fn as_far_as_heard(&self) -> Self {
+        Self {
+            sound: self.sound && self.can_be_heard(),
+            ..self.clone()
+        }
+    }
+
     #[must_use]
     pub fn clock(&self) -> Clock {
-        Clock::new(self.from_step, self.to_step, self.rate)
+        Clock::new(self.from_step, self.to_step, self.rate, self.speed)
     }
 
     /// # Errors
@@ -100,9 +121,17 @@ impl Settings {
         if self.to_step <= self.from_step {
             return bad("to_step", "the end is not after the start".into());
         }
+        let Ratio { num, den } = self.speed;
+        let whole = (1..=1000).contains(&num) && (1..=1000).contains(&den);
+        if !whole || num > 16 * den || den > 16 * num {
+            return bad("speed", "it is not between 1/16 and 16".into());
+        }
+        if self.sound && !self.can_be_heard() {
+            return bad("sound", NOT_AT_THIS_SPEED.into());
+        }
         // Before the clock multiplies them.
         let steps = self.to_step.abs_diff(self.from_step);
-        if steps > (MAX_SECONDS * 60.0) as u64 || self.clock().seconds() > MAX_SECONDS {
+        if steps > 16 * (MAX_SECONDS * 60.0) as u64 || self.clock().seconds() > MAX_SECONDS {
             return bad("to_step", "a film can be 4 hours long at most".into());
         }
         Ok(())
@@ -143,7 +172,7 @@ impl Settings {
         LEVELS.iter().find(fits).map(|l| l.0)
     }
 
-    /// About how many bytes the film will have. Encoders keep to their number of bits only more or less, and stay below it where little moves.
+    /// About how many bytes the film will have, or fewer. Encoders keep to their number of bits only more or less, and stay below it where little moves.
     #[must_use]
     pub fn about_bytes(&self) -> u64 {
         let clock = self.clock();
@@ -165,6 +194,7 @@ pub(crate) mod tests {
             quality: Quality::Good,
             from_step: 0,
             to_step: 600,
+            speed: Ratio::ONE,
             sound: true,
         }
     }
@@ -210,9 +240,37 @@ pub(crate) mod tests {
             let rate = Ratio { num, den };
             assert_eq!(refused(Settings { rate, ..some() }), "rate");
         }
-        for to_step in [0, -5, i64::MAX, 2_000_000] {
+        for to_step in [0, -5, i64::MAX, 20_000_000] {
             assert_eq!(refused(Settings { to_step, ..some() }), "to_step");
         }
+        for (num, den) in [
+            (0, 1),
+            (1, 0),
+            (1, 17),
+            (17, 1),
+            (2000, 2000),
+            (u32::MAX, u32::MAX),
+        ] {
+            let speed = Ratio { num, den };
+            let sound = false;
+            let s = Settings {
+                speed,
+                sound,
+                ..some()
+            };
+            assert_eq!(refused(s), "speed", "{speed:?}");
+        }
+        let slow = Settings {
+            speed: Ratio { num: 1, den: 4 },
+            ..some()
+        };
+        assert_eq!(refused(slow.clone()), "sound");
+        let silent = Settings {
+            sound: false,
+            ..slow
+        };
+        silent.check().expect("slow motion");
+        assert_eq!(silent.clock().pictures(), 2407);
         let far = Settings {
             from_step: i64::MIN,
             to_step: i64::MAX,

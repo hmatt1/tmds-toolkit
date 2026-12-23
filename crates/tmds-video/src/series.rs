@@ -1,7 +1,7 @@
 //! Where there is no encoder: every picture as a numbered PNG, and the sound as a WAV file. Any program that cuts films takes them.
 
 use crate::clock::SAMPLE_RATE;
-use crate::{Encoder, Error, Pixels, Settings};
+use crate::{BLOCK, Clock, Encoder, Error, Pixels, Settings, SoundSource, in_words};
 
 /// Where the files go.
 pub trait Shelf {
@@ -10,12 +10,25 @@ pub trait Shelf {
     /// # Errors
     /// It cannot be written.
     fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error>;
+    /// That was all. Asked again and again until it is ready.
+    ///
     /// # Errors
     /// It cannot be written.
-    fn finish(&mut self) -> Result<Self::Made, Error>;
+    fn finish(&mut self) -> Result<Option<Self::Made>, Error>;
     /// Removes what was put.
     fn remove(&mut self);
+    /// The most bytes it can hold.
+    fn most(&self) -> u64 {
+        u64::MAX
+    }
+    /// See [`Encoder::saving`].
+    fn saving(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
+
+/// How many pictures tell how big all of them get.
+const FIRST: u64 = 5;
 
 /// See the module's text.
 pub struct Series<S> {
@@ -23,7 +36,11 @@ pub struct Series<S> {
     shelf: S,
     /// The samples so far: 11 MB a minute.
     sound: Option<Vec<u8>>,
-    ended: bool,
+    /// Whether all pictures and all of the sound are there.
+    ended: [bool; 2],
+    clock: Clock,
+    /// Pictures so far, and their bytes.
+    put: (u64, u64),
 }
 
 impl<S: Shelf> Series<S> {
@@ -32,8 +49,19 @@ impl<S: Shelf> Series<S> {
             size: settings.size,
             shelf,
             sound: settings.sound.then(Vec::new),
-            ended: false,
+            ended: [false; 2],
+            clock: settings.clock(),
+            put: (0, 0),
         }
+    }
+
+    /// About how many bytes there will be in the end, once a few pictures have told.
+    #[must_use]
+    pub fn about_bytes(&self) -> Option<u64> {
+        let (pictures, bytes) = self.put;
+        let sound = self.sound.as_ref().map_or(0, |_| 4 * self.clock.samples());
+        let all = u128::from(bytes) * u128::from(self.clock.pictures());
+        (pictures >= FIRST).then(|| (all / u128::from(pictures)) as u64 + sound)
     }
 }
 
@@ -55,36 +83,88 @@ impl<S: Shelf> Encoder for Series<S> {
     fn picture(&mut self, number: u64, pixels: &[u8]) -> Result<(), Error> {
         // Six digits are more than an hour at 240 a second, and programs sort by name.
         let name = format!("picture-{number:06}.png");
-        self.shelf.put(&name, &png(self.size, pixels))
+        let png = png(self.size, pixels);
+        self.put.0 += 1;
+        self.put.1 += png.len() as u64;
+        self.shelf.put(&name, &png)
     }
 
     fn sound(&mut self, samples: &[[f32; 2]]) -> Result<(), Error> {
-        let whole = |v: &f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         if let Some(s) = &mut self.sound {
-            let all = samples.as_flattened().iter();
-            s.extend(all.flat_map(|v| whole(v).to_le_bytes()));
+            add_whole(s, samples);
         }
         Ok(())
     }
 
-    fn end(&mut self) -> Result<(), Error> {
-        self.ended = true;
+    fn end_of_pictures(&mut self) -> Result<(), Error> {
+        self.ended[0] = true;
+        Ok(())
+    }
+
+    fn end_of_sound(&mut self) -> Result<(), Error> {
+        self.ended[1] = true;
         if let Some(s) = self.sound.take() {
-            let head = wav_head(s.len())
-                .ok_or_else(|| Error::Encoder("the sound is too long for one file".into()))?;
-            self.shelf.put("sound.wav", &[&head[..], &s].concat())?;
+            self.shelf.put("sound.wav", &wav_file(&s)?)?;
         }
         Ok(())
     }
 
     fn poll(&mut self) -> Result<Option<S::Made>, Error> {
-        self.ended.then(|| self.shelf.finish()).transpose()
+        if self.ended == [true; 2] {
+            return self.shelf.finish();
+        }
+        Ok(None)
+    }
+
+    fn saving(&self) -> Option<(u64, u64)> {
+        self.shelf.saving()
+    }
+
+    fn warning(&self) -> Option<String> {
+        let most = self.shelf.most();
+        let about = self.about_bytes().filter(|b| *b > most)?;
+        Some(format!(
+            "These pictures may come to about {}, and here they have to fit into {}. Choose a shorter film or a smaller size, or it will stop before the end.",
+            in_words(about),
+            in_words(most)
+        ))
     }
 
     fn stop(&mut self) {
         self.sound = None;
         self.shelf.remove();
     }
+}
+
+/// The film's sound alone, as a WAV file: to go beside a film that has to be silent.
+///
+/// # Errors
+/// What the source says, or it is longer than a WAV file can be (6 hours).
+pub fn wav(clock: &Clock, sound: &mut impl SoundSource) -> Result<Vec<u8>, Error> {
+    let mut all = Vec::new();
+    let mut first = 0;
+    while first < clock.samples() {
+        let mut block = [[0.0; 2]; BLOCK];
+        let left = clock.samples() - first;
+        let block = &mut block[..left.min(BLOCK as u64) as usize];
+        sound.fill(first, block).map_err(Error::Source)?;
+        add_whole(&mut all, block);
+        first += block.len() as u64;
+    }
+    wav_file(&all)
+}
+
+/// Samples in 16 bits.
+fn add_whole(to: &mut Vec<u8>, samples: &[[f32; 2]]) {
+    let whole = |v: &f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+    let all = samples.as_flattened().iter();
+    to.extend(all.flat_map(|v| whole(v).to_le_bytes()));
+}
+
+fn wav_file(samples: &[u8]) -> Result<Vec<u8>, Error> {
+    let head = wav_head(samples.len());
+    let head = head.ok_or_else(|| Error::Encoder("the sound is too long for one file".into()))?;
+    Ok([&head[..], samples].concat())
 }
 
 /// What stands before 16-bit samples, left and right.
@@ -172,8 +252,8 @@ impl Shelf for Folder {
         Ok(std::fs::write(path, bytes)?)
     }
 
-    fn finish(&mut self) -> Result<Self::Made, Error> {
-        Ok(self.path.clone())
+    fn finish(&mut self) -> Result<Option<Self::Made>, Error> {
+        Ok(Some(self.path.clone()))
     }
 
     fn remove(&mut self) {

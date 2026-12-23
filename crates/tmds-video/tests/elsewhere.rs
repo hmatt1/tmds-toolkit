@@ -9,21 +9,38 @@ mod made_up;
 use tmds_video::{Quality, Ratio, Settings};
 
 #[test]
-#[ignore = "needs TMDS_FILM, a film, and TMDS_FILM_SETTINGS: width height rate rate_den from to sound"]
+#[ignore = "needs TMDS_FILM, a film, and TMDS_FILM_SETTINGS: width height rate rate_den from to speed speed_den sound best"]
 fn a_film_from_elsewhere() {
     let film = std::env::var("TMDS_FILM").expect("TMDS_FILM");
     let words = std::env::var("TMDS_FILM_SETTINGS").expect("TMDS_FILM_SETTINGS");
     let words = words.split(' ').map(|w| w.parse().expect("a number"));
     let words: Vec<i64> = words.collect();
-    let [w, h, num, den, from_step, to_step, sound] = words[..] else {
-        panic!("seven numbers, please");
+    let [
+        w,
+        h,
+        num,
+        den,
+        from_step,
+        to_step,
+        speed,
+        speed_den,
+        sound,
+        best,
+    ] = words[..]
+    else {
+        panic!("ten numbers, please");
     };
     let settings = Settings {
         size: (w as u32, h as u32),
         rate: Ratio::new(num as u32, den as u32).expect("a rate"),
-        quality: Quality::Good,
+        quality: if best == 1 {
+            Quality::Best
+        } else {
+            Quality::Good
+        },
         from_step,
         to_step,
+        speed: Ratio::new(speed as u32, speed_den as u32).expect("a speed"),
         sound: sound == 1,
     };
     judge::judge(film.as_ref(), &settings);

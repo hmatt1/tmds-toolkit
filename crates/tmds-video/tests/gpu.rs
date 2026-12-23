@@ -1,4 +1,5 @@
-//! Reading back from the GPU: the shader gives the same bytes as `colour.rs`, and pictures come in order although the texture is used again at once.
+//! Needs a GPU, so these are ignored unless they are asked for (`-- --ignored`), and then they fail without one: nobody should think that they have
+//! passed where they could not run. Reading back from the GPU: the shader gives the same bytes as `colour.rs`, and pictures come in order although the texture is used again at once.
 #![cfg(not(target_arch = "wasm32"))]
 
 #[path = "../../tmds-render/tests/common/mod.rs"]
@@ -12,6 +13,10 @@ use tmds_video::gpu::Reader;
 use tmds_video::{
     Encoder, Error, Film, Moment, Picture, PictureSource, Pixels, Quality, Ratio, Settings,
 };
+
+fn gpu(test: &str) -> common::Gpu {
+    common::gpu(test).expect("this test needs a GPU")
+}
 
 /// Any colours, without a pattern that could hide a mistake.
 fn noise((w, h): (u32, u32), mut seed: u32) -> Vec<u8> {
@@ -49,10 +54,9 @@ fn back(g: &common::Gpu, size: (u32, u32), pixels: Pixels, all: &[Vec<u8>]) -> V
 }
 
 #[test]
+#[ignore = "needs a GPU"]
 fn the_shader_and_the_processor_give_the_same_bytes() {
-    let Some(g) = common::gpu("nv12") else {
-        return;
-    };
+    let g = gpu("nv12");
     for size in [(64, 64), (66, 70), (642, 362), (1920, 1080)] {
         let all: Vec<Vec<u8>> = (1..6).map(|n| noise(size, n)).collect();
         for (rgba, got) in all.iter().zip(back(&g, size, Pixels::Nv12, &all)) {
@@ -66,10 +70,9 @@ fn the_shader_and_the_processor_give_the_same_bytes() {
 }
 
 #[test]
+#[ignore = "needs a GPU"]
 fn whole_pictures_come_back_as_they_are() {
-    let Some(g) = common::gpu("rgba") else {
-        return;
-    };
+    let g = gpu("rgba");
     // 65 x 4 bytes are no multiple of the 256 that a row has in a buffer.
     for size in [(65, 67), (64, 64)] {
         let all: Vec<Vec<u8>> = (1..8).map(|n| noise(size, n)).collect();
@@ -78,10 +81,9 @@ fn whole_pictures_come_back_as_they_are() {
 }
 
 #[test]
+#[ignore = "needs a GPU"]
 fn another_texture_than_agreed_is_an_error() {
-    let Some(g) = common::gpu("wrong textures") else {
-        return;
-    };
+    let g = gpu("wrong textures");
     let mut reader = Reader::new(&g.device, &g.queue, (64, 64), Pixels::Nv12);
     let small = texture(&g.device, (64, 62));
     assert!(matches!(reader.send(0, &small), Err(Error::Source(_))));
@@ -134,8 +136,11 @@ impl Encoder for Keeps {
     fn sound(&mut self, _: &[[f32; 2]]) -> Result<(), Error> {
         Ok(())
     }
-    fn end(&mut self) -> Result<(), Error> {
+    fn end_of_pictures(&mut self) -> Result<(), Error> {
         self.1 = true;
+        Ok(())
+    }
+    fn end_of_sound(&mut self) -> Result<(), Error> {
         Ok(())
     }
     fn poll(&mut self) -> Result<Option<Self::Made>, Error> {
@@ -145,10 +150,9 @@ impl Encoder for Keeps {
 }
 
 #[test]
+#[ignore = "needs a GPU"]
 fn pictures_from_both_places_stay_in_order() {
-    let Some(g) = common::gpu("both places") else {
-        return;
-    };
+    let g = gpu("both places");
     let size = (64, 64);
     let s = Settings {
         size,
@@ -156,6 +160,7 @@ fn pictures_from_both_places_stay_in_order() {
         quality: Quality::Good,
         from_step: 0,
         to_step: 50,
+        speed: Ratio::ONE,
         sound: false,
     };
     let pictures = Both {

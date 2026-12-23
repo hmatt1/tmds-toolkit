@@ -53,7 +53,7 @@ try {
   for (const f of all) {
     const out = { name: f.name };
     try {
-      const [offer, film, seconds, pictures, megabytes, sound] = await make(f.width, f.height, f.rate, f.rate_den ?? 1, f.from, f.to, gpu && (f.gpu ?? true), f.zipped ?? false, f.cancel);
+      const [offer, film, seconds, pictures, megabytes, sound] = await make(f.width, f.height, f.rate, f.rate_den ?? 1, f.from, f.to, f.speed ?? 1, f.speed_den ?? 1, f.hard ?? false, f.beyond ?? false, gpu && (f.gpu ?? true), f.zipped ?? false, f.cancel);
       Object.assign(out, { offer, seconds, pictures, megabytes, sound, gpu, bytes: film?.size ?? null });
       if (film) {
         if (!f.zipped) {

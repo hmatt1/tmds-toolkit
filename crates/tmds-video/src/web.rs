@@ -6,13 +6,14 @@
 //! **The sound's delay is measured.** Every encoder of AAC puts some samples before the first one, each another number, and no browser says how many.
 //! So a short sound goes through the browser's encoder and decoder, and where it comes out is the delay.
 //!
-//! The film is collected in pieces that the browser keeps ([`Pieces`]), not in the memory of this program.
+//! The film is collected in pieces that the browser keeps ([`Pieces`]), not in the memory of this program. Whether it could really keep them is only
+//! known when they are read: so the whole film is read once before it is handed over ([`Handover`]).
 //!
 //! `web-sys` has all of this only behind a switch for the whole build, because the standard is still a draft. The few functions used
 //! here are declared below.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use js_sys::{Array, Float32Array, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
@@ -24,7 +25,7 @@ use crate::mp4::Index;
 use crate::mp4::write::PACKET;
 use crate::series::{Shelf, Zip};
 use crate::settings::SOUND_BITS;
-use crate::{Encoder, Error, Offer, Pixels, Settings, avc};
+use crate::{Encoder, Error, Offer, Pixels, Settings, avc, in_words};
 
 #[wasm_bindgen]
 extern "C" {
@@ -96,6 +97,12 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = copyTo)]
     fn copy_to(this: &Chunk, to: &Uint8Array) -> Result<(), JsValue>;
 }
+
+/// The largest film that a browser is asked for, by the estimate: 21 minutes at 1920 x 1080, 60 pictures a second and *Good*.
+///
+/// A page cannot find out how much room there is: browsers tell it made-up numbers, so that nobody is recognised by them. Chrome made a film of 4.9 GB
+/// here. But Firefox keeps films in memory, several times over: with that one it had 17 GB, and got stuck at 4 GB when it was to hand it on.
+pub const MOST_BYTES: u64 = 2_000_000_000;
 
 /// Pictures that wait for the browser.
 const PICTURES: u32 = 4;
@@ -174,6 +181,8 @@ fn description(about: &JsValue) -> Option<Vec<u8>> {
 struct Pieces {
     done: Array,
     now: Vec<u8>,
+    /// How long each piece is, and its check value.
+    sums: Vec<(usize, u32)>,
 }
 
 const PIECE: usize = 4 << 20;
@@ -191,18 +200,97 @@ impl Pieces {
         let bytes = Array::of1(&Uint8Array::from(&self.now[..]));
         let piece = Blob::new_with_u8_array_sequence(&bytes)?;
         self.done.push(&piece);
+        let sum = crc32fast::hash(&self.now);
+        self.sums.push((self.now.len(), sum));
         self.now.clear();
         Ok(())
     }
 
-    /// All of it as one file, behind `head`.
-    fn file(&mut self, head: &[u8], kind: &str) -> Result<Blob, JsValue> {
+    /// All of it as one file, behind `head`. It is read before it is handed over.
+    fn file(&mut self, head: &[u8], kind: &str) -> Result<Handover, JsValue> {
         self.close()?;
         let first = Blob::new_with_u8_array_sequence(&Array::of1(&Uint8Array::from(head)))?;
         let how = BlobPropertyBag::new();
         how.set_type(kind);
         let all = Array::of1(&first).concat(&self.done);
-        Blob::new_with_blob_sequence_and_options(&all, &how)
+        let film = Blob::new_with_blob_sequence_and_options(&all, &how)?;
+        let mut sums = vec![(head.len(), crc32fast::hash(head))];
+        sums.append(&mut self.sums);
+        Ok(Handover::new(film, sums))
+    }
+}
+
+/// How far a finished film has been read.
+#[derive(Default)]
+struct Reading {
+    bytes: u64,
+    /// It is through, or why it is not.
+    end: Option<Result<(), String>>,
+}
+
+/// A finished film, while it is read once more and compared with what was put into it.
+struct Handover {
+    film: Blob,
+    of: u64,
+    reading: Rc<RefCell<Reading>>,
+}
+
+impl Handover {
+    fn new(film: Blob, sums: Vec<(usize, u32)>) -> Self {
+        let reading: Rc<RefCell<Reading>> = Rc::default();
+        spawn_local(read(film.clone(), sums.clone(), Rc::downgrade(&reading)));
+        Self {
+            film,
+            of: sums.iter().map(|s| s.0 as u64).sum(),
+            reading,
+        }
+    }
+
+    fn saving(&self) -> (u64, u64) {
+        (self.reading.borrow().bytes, self.of)
+    }
+
+    /// The film, once it is known to be good.
+    fn poll(&self) -> Result<Option<Blob>, Error> {
+        match &self.reading.borrow().end {
+            None => Ok(None),
+            Some(Ok(())) => Ok(Some(self.film.clone())),
+            Some(Err(e)) => Err(Error::Encoder(format!(
+                "the browser could not keep the film, perhaps because its disk or memory is full ({e})"
+            ))),
+        }
+    }
+}
+
+/// Reads a film piece by piece. Ends early if nobody waits for it any more.
+async fn read(film: Blob, sums: Vec<(usize, u32)>, to: Weak<RefCell<Reading>>) {
+    let mut at = 0.0;
+    let mut end = Ok(());
+    for (bytes, sum) in sums {
+        if to.strong_count() == 0 {
+            return;
+        }
+        let next = at + bytes as f64;
+        let piece = async {
+            let piece = film.slice_with_f64_and_f64(at, next)?;
+            let read = JsFuture::from(piece.array_buffer()).await?;
+            Ok::<_, JsValue>(crc32fast::hash(&Uint8Array::new(&read).to_vec()))
+        };
+        end = match piece.await {
+            Ok(read) if read == sum => Ok(()),
+            Ok(_) => Err("it has changed".into()),
+            Err(e) => Err(words(&e)),
+        };
+        if end.is_err() {
+            break;
+        }
+        at = next;
+        if let Some(to) = to.upgrade() {
+            to.borrow_mut().bytes = at as u64;
+        }
+    }
+    if let Some(to) = to.upgrade() {
+        to.borrow_mut().end = Some(end);
     }
 }
 
@@ -213,6 +301,8 @@ struct Made {
     error: Option<String>,
     /// Encoders that have given everything.
     flushed: u32,
+    /// The pieces they have given.
+    chunks: u64,
 }
 
 type Shared = Rc<RefCell<Made>>;
@@ -232,6 +322,7 @@ fn keep(made: &Shared, chunk: &Chunk, time: Option<f64>) -> Result<(), JsValue> 
     }
     let long = bytes.len() as u32;
     let made = &mut *made.borrow_mut();
+    made.chunks += 1;
     match time {
         Some(t) => made.index.picture(long, chunk.kind() == "key", t as i64),
         None => made.index.packet(long),
@@ -320,8 +411,31 @@ fn has(names: &[&str]) -> bool {
     names.iter().all(known)
 }
 
-/// Whether the browser can do this. Everything is tried once, which takes a part of a second.
+/// Whether the browser can do this. Everything is tried once, which takes a part of a second. A film above [`MOST_BYTES`] is refused.
 pub async fn look(settings: &Settings) -> Choice {
+    let fits = not_too_big(&settings.as_far_as_heard());
+    if let Err(e) = settings.as_far_as_heard().check().and(fits) {
+        return Choice::none(e.to_string());
+    }
+    look_at_any_size(settings).await
+}
+
+impl Choice {
+    fn none(why: String) -> Self {
+        Self {
+            offer: Offer {
+                video: false,
+                sound: false,
+                why: Some(why),
+            },
+            codec: String::new(),
+            delay: 0,
+        }
+    }
+}
+
+/// As [`look`], for somebody who knows that this browser can hold it.
+pub async fn look_at_any_size(settings: &Settings) -> Choice {
     let mut choice = Choice {
         offer: Offer {
             video: false,
@@ -331,6 +445,7 @@ pub async fn look(settings: &Settings) -> Choice {
         codec: String::new(),
         delay: 0,
     };
+    let settings = &settings.as_far_as_heard();
     let level = match settings.check() {
         // Checked: there is one.
         Ok(()) => settings.level().unwrap_or(52),
@@ -364,11 +479,27 @@ pub async fn look(settings: &Settings) -> Choice {
             choice.offer.sound = true;
         } else {
             choice.offer.why = Some(
-                "This browser cannot put sound into an .mp4, so the film will be silent.".into(),
+                "This browser cannot put sound into an .mp4, so the film will be silent. Chrome and Edge can, on Windows or a Mac. The sound can be saved beside it as a WAV file.".into(),
             );
         }
     }
+    choice.offer = choice.offer.at_speed(settings);
     choice
+}
+
+fn not_too_big(settings: &Settings) -> Result<(), Error> {
+    let about = settings.about_bytes();
+    if about <= MOST_BYTES {
+        return Ok(());
+    }
+    Err(Error::Invalid {
+        field: "to_step",
+        why: format!(
+            "This film may have up to {}, and in a browser the toolkit makes films of up to {}. Choose a shorter film or a smaller size, or use the desktop version",
+            in_words(about),
+            in_words(MOST_BYTES)
+        ),
+    })
 }
 
 /// Encodes one grey picture.
@@ -497,10 +628,10 @@ pub struct Web {
     pictures: u64,
     /// Samples given so far, with the silence before them.
     heard: u64,
-    /// Encoders that have to give everything before the film is done. 0: not asked yet.
-    wanted: u32,
     /// Pictures from one whole one to the next. Players can jump to those.
     keys: u64,
+    /// The finished film, while it is read once more.
+    handover: Option<Handover>,
 }
 
 impl Web {
@@ -523,6 +654,7 @@ impl Web {
             data: Pieces::default(),
             error: None,
             flushed: 0,
+            chunks: 0,
         }));
 
         let (to, errors) = (Rc::clone(&made), Rc::clone(&made));
@@ -570,8 +702,8 @@ impl Web {
             made,
             pictures: 0,
             heard: 0,
-            wanted: 0,
             keys: (2.0 * settings.rate.as_f64()).ceil() as u64,
+            handover: None,
         };
         if settings.sound {
             new.sound(&[[0.0; 2]; PACKET as usize])?;
@@ -599,7 +731,6 @@ impl Web {
     fn flush(&mut self, promise: Result<Promise, JsValue>) -> Result<(), Error> {
         let promise = promise.map_err(failed)?;
         let made = Rc::clone(&self.made);
-        self.wanted += 1;
         spawn_local(async move {
             match JsFuture::from(promise).await {
                 Ok(_) => made.borrow_mut().flushed += 1,
@@ -658,14 +789,17 @@ impl Encoder for Web {
         Ok(())
     }
 
-    fn end(&mut self) -> Result<(), Error> {
+    fn end_of_pictures(&mut self) -> Result<(), Error> {
+        self.flush(self.video.flush())
+    }
+
+    fn end_of_sound(&mut self) -> Result<(), Error> {
         if self.sound.is_some() {
             self.made.borrow_mut().index.samples = self.clock.samples();
             // Silence, so that the last sound comes out as well where the encoder has a delay (Chrome's and Edge's have none). The film
             // ends before it.
             self.sound(&[[0.0; 2]; 4 * PACKET as usize])?;
         }
-        self.flush(self.video.flush())?;
         if let Some(p) = self.sound.as_ref().map(AudioEncoder::flush) {
             self.flush(p)?;
         }
@@ -674,8 +808,12 @@ impl Encoder for Web {
 
     fn poll(&mut self) -> Result<Option<Blob>, Error> {
         self.check()?;
+        if let Some(h) = &self.handover {
+            return h.poll();
+        }
         let made = &mut *self.made.borrow_mut();
-        if self.wanted == 0 || made.flushed < self.wanted {
+        // Each encoder has given everything.
+        if made.flushed < 1 + u32::from(self.sound.is_some()) {
             return Ok(None);
         }
         if made.index.pictures() as u64 != self.clock.pictures() {
@@ -684,11 +822,21 @@ impl Encoder for Web {
         let head = made.index.head()?;
         let film = made.data.file(&head, "video/mp4").map_err(failed)?;
         self.close();
-        Ok(Some(film))
+        self.handover = Some(film);
+        Ok(None)
+    }
+
+    fn saving(&self) -> Option<(u64, u64)> {
+        self.handover.as_ref().map(Handover::saving)
+    }
+
+    fn pulse(&self) -> u64 {
+        self.made.borrow().chunks
     }
 
     fn stop(&mut self) {
         self.close();
+        self.handover = None;
         self.made.borrow_mut().data = Pieces::default();
     }
 }
@@ -698,6 +846,7 @@ impl Encoder for Web {
 pub struct Zipped {
     zip: Zip,
     data: Pieces,
+    handover: Option<Handover>,
 }
 
 impl Shelf for Zipped {
@@ -709,13 +858,27 @@ impl Shelf for Zipped {
         self.data.add(bytes).map_err(failed)
     }
 
-    fn finish(&mut self) -> Result<Blob, Error> {
+    fn finish(&mut self) -> Result<Option<Blob>, Error> {
+        if let Some(h) = &self.handover {
+            return h.poll();
+        }
         let end = self.zip.end();
         self.data.add(&end).map_err(failed)?;
-        self.data.file(&[], "application/zip").map_err(failed)
+        let file = self.data.file(&[], "application/zip").map_err(failed)?;
+        self.handover = Some(file);
+        Ok(None)
     }
 
     fn remove(&mut self) {
-        self.data = Pieces::default();
+        *self = Self::default();
+    }
+
+    /// As much as a zip file of our simple kind holds.
+    fn most(&self) -> u64 {
+        u32::MAX.into()
+    }
+
+    fn saving(&self) -> Option<(u64, u64)> {
+        self.handover.as_ref().map(Handover::saving)
     }
 }

@@ -13,7 +13,7 @@
 //! size, and a card's encoder that works a little differently would be noticed by nobody. The software one is the same everywhere.
 
 use std::collections::VecDeque;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -40,6 +40,7 @@ use crate::clock::{Clock, SAMPLE_RATE};
 use crate::mp4::write::PACKET;
 use crate::mp4::{Index, Kind, find_index, read_index};
 use crate::settings::SOUND_BITS;
+use crate::working::{Kind as Working, Part, Saved, free_room};
 use crate::{Encoder, Error, Offer, Pixels, Settings, avc};
 
 /// Pictures that wait for Windows. Each has 3 MB at 1920 x 1080.
@@ -239,45 +240,14 @@ fn can(ready: &PrepareTranscodeResult) -> Result<(), Error> {
     }))
 }
 
-/// A file of ours that is not finished. It goes when this goes, unless it has got its real name.
-struct Part {
-    path: PathBuf,
-    kept: bool,
-}
-
-impl Part {
-    /// A new file beside `to`. Nothing that is there already is touched.
-    fn new(to: &Path, ending: &str) -> io::Result<(Self, File)> {
-        let mut last = io::ErrorKind::AlreadyExists.into();
-        for n in 1..100 {
-            let mut name = to.as_os_str().to_owned();
-            name.push(format!(".{ending}{n}"));
-            let path = PathBuf::from(name);
-            let mut options = OpenOptions::new();
-            match options.read(true).write(true).create_new(true).open(&path) {
-                Ok(f) => return Ok((Self { path, kept: false }, f)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = e,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(last)
-    }
-}
-
-impl Drop for Part {
-    fn drop(&mut self) {
-        if !self.kept {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
 /// The film is put together from what Windows has written.
 struct Joining {
     from: File,
     to: BufWriter<File>,
     /// Where the pictures and the sound are, and how many bytes each has: neighbours as one.
     left: VecDeque<(u64, u64)>,
+    done: u64,
+    of: u64,
 }
 
 enum Stage {
@@ -308,14 +278,18 @@ impl MediaFoundation {
     /// Will make the film `to`. While it works, there are two more files beside it, which need about as much room each.
     ///
     /// # Errors
-    /// `to` cannot be written, or it is there already and `overwrite` is not set.
+    /// `to` cannot be written, or it is there already and `overwrite` is not set, or there may not be enough room ([`Error::NoRoom`]).
     pub fn new(settings: &Settings, to: &Path, overwrite: bool) -> Result<Self, Error> {
         settings.check()?;
         let to = std::path::absolute(to)?;
         if !overwrite && to.exists() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
-        let (encoded, file) = Part::new(&to, "encoding")?;
+        // Windows may not say how much there is, as for some network drives. Then it is tried.
+        if let Some(free) = to.parent().and_then(free_room) {
+            enough(settings, free)?;
+        }
+        let (encoded, file) = Part::new(&to, Working::Encoding)?;
         drop(file);
         let shared = Shared::default();
         let open = || -> windows::core::Result<_> {
@@ -402,31 +376,37 @@ impl MediaFoundation {
         if index.aac.is_empty() == self.settings.sound {
             return Err(wrong("it left out the sound"));
         }
-        let (film, to) = Part::new(&self.to, "part")?;
+        let (film, to) = Part::new(&self.to, Working::Film)?;
         self.film = Some(film);
         let mut to = BufWriter::new(to);
         to.write_all(&index.head()?)?;
-        Ok(Joining { from, to, left })
+        let of = left.iter().map(|l| l.1).sum();
+        let done = 0;
+        Ok(Joining {
+            from,
+            to,
+            left,
+            done,
+            of,
+        })
     }
 
     /// Gives the finished film its name.
-    fn finish(&mut self, joining: Joining) -> Result<PathBuf, Error> {
+    fn finish(&mut self, joining: Joining) -> Result<Saved, Error> {
         let file = joining
             .to
             .into_inner()
             .map_err(io::IntoInnerError::into_error)?;
-        file.sync_all()?;
+        let film = self.film.take();
+        let mut film = film.ok_or_else(|| Error::Encoder("the film is gone".into()))?;
+        // Every byte is written. From here on nothing can make the film disappear.
+        film.is_finished();
+        // Some network drives cannot tell whether it is really on the disk. Then nobody can.
+        let _ = file.sync_all();
         drop(file);
         drop(joining.from);
         self.encoded = None;
-        if !self.overwrite && self.to.exists() {
-            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
-        }
-        if let Some(mut film) = self.film.take() {
-            std::fs::rename(&film.path, &self.to)?;
-            film.kept = true;
-        }
-        Ok(self.to.clone())
+        Ok(film.name(&self.to, self.overwrite))
     }
 
     fn close(&mut self) {
@@ -434,6 +414,15 @@ impl MediaFoundation {
             let _ = s.Close();
         }
     }
+}
+
+/// Whether a film fits, for as long as it is there twice. The estimate is more than most films need, so there is no reserve.
+fn enough(settings: &Settings, free: u64) -> Result<(), Error> {
+    let needed = 2 * settings.about_bytes();
+    if needed <= free {
+        return Ok(());
+    }
+    Err(Error::NoRoom { needed, free })
 }
 
 impl Joining {
@@ -453,6 +442,7 @@ impl Joining {
             *at += now;
             *bytes -= now;
             room -= now;
+            self.done += now;
             if *bytes == 0 {
                 self.left.pop_front();
             }
@@ -465,7 +455,7 @@ impl Joining {
 const STARTED: i32 = 0;
 
 impl Encoder for MediaFoundation {
-    type Made = PathBuf;
+    type Made = Saved;
 
     fn pixels(&self) -> Pixels {
         Pixels::Nv12
@@ -505,13 +495,28 @@ impl Encoder for MediaFoundation {
             .map_err(|e| said(&e))
     }
 
-    fn end(&mut self) -> Result<(), Error> {
-        give(&self.shared, |l| &mut l.pictures, None)
-            .and_then(|()| give(&self.shared, |l| &mut l.sound, None))
-            .map_err(|e| said(&e))
+    fn end_of_pictures(&mut self) -> Result<(), Error> {
+        give(&self.shared, |l| &mut l.pictures, None).map_err(|e| said(&e))
     }
 
-    fn poll(&mut self) -> Result<Option<PathBuf>, Error> {
+    fn end_of_sound(&mut self) -> Result<(), Error> {
+        give(&self.shared, |l| &mut l.sound, None).map_err(|e| said(&e))
+    }
+
+    fn saving(&self) -> Option<(u64, u64)> {
+        match &self.stage {
+            Stage::Joining(j) => Some((j.done, j.of)),
+            _ => None,
+        }
+    }
+
+    /// Its file grows, also after the last picture.
+    fn pulse(&self) -> u64 {
+        let size = self.stream.as_ref().and_then(|s| s.Size().ok());
+        size.unwrap_or(0) ^ u64::from(matches!(self.stage, Stage::Preparing(_))) << 63
+    }
+
+    fn poll(&mut self) -> Result<Option<Saved>, Error> {
         match &mut self.stage {
             Stage::Preparing(p) => {
                 let ready = || -> windows::core::Result<_> {
@@ -557,11 +562,28 @@ impl Encoder for MediaFoundation {
             _ => {}
         }
         // Windows' threads do not notice while they wait for a picture.
-        let _ = self.end();
+        let _ = self.end_of_pictures();
+        let _ = self.end_of_sound();
         // Nobody waits for them: what they still want to write fails, as the file is closed. An open file could be removed on the disks that
         // Windows formats today, but not on every USB stick.
         self.close();
         self.encoded = None;
         self.film = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::tests::some;
+
+    #[test]
+    fn a_film_that_may_not_fit_is_refused_with_both_numbers() {
+        let s = some();
+        let needed = 2 * s.about_bytes();
+        enough(&s, needed).expect("just enough");
+        let e = enough(&s, needed - 1).expect_err("not enough");
+        assert!(matches!(e, Error::NoRoom { needed: n, .. } if n == needed));
+        assert!(e.to_string().contains("up to 31 MB"), "{e}");
     }
 }

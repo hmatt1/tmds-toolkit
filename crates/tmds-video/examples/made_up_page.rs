@@ -9,7 +9,7 @@ fn main() {}
 #[cfg(target_arch = "wasm32")]
 mod page {
     use tmds_video::series::Series;
-    use tmds_video::web::{Web, Zipped, look};
+    use tmds_video::web::{Web, Zipped, look, look_at_any_size};
     use tmds_video::{
         Encoder, Film, Moment, Picture, PictureSource, Quality, Ratio, Settings, Turn,
     };
@@ -51,6 +51,10 @@ mod page {
         rate_den: u32,
         from: i32,
         to: i32,
+        speed: u32,
+        speed_den: u32,
+        hard: bool,
+        beyond: bool,
         gpu: bool,
         zipped: bool,
         cancel: Option<u32>,
@@ -58,12 +62,17 @@ mod page {
         let mut s = Settings {
             size: (width, height),
             rate: Ratio::new(rate, rate_den).ok_or("a rate above 0, please")?,
-            quality: Quality::Good,
+            quality: if hard { Quality::Best } else { Quality::Good },
             from_step: from.into(),
             to_step: to.into(),
+            speed: Ratio::new(speed, speed_den).ok_or("a speed above 0, please")?,
             sound: true,
         };
-        let choice = look(&s).await;
+        let choice = if beyond {
+            look_at_any_size(&s).await
+        } else {
+            look(&s).await
+        };
         s.sound = zipped || choice.offer.sound;
         let offer = format!("{choice:?}");
         let device = if gpu {
@@ -76,10 +85,10 @@ mod page {
         let start = now();
         let made = if zipped {
             let encoder = Series::new(&s, Zipped::default());
-            run(&s, encoder, device, cancel).await?
+            run(&s, encoder, device, hard, cancel).await?
         } else {
             let encoder = Web::new(&s, &choice).map_err(|e| e.to_string())?;
-            run(&s, encoder, device, cancel).await?
+            run(&s, encoder, device, hard, cancel).await?
         };
         let out = js_sys::Array::new();
         out.push(&offer.into());
@@ -96,11 +105,17 @@ mod page {
         s: &Settings,
         encoder: E,
         device: Option<(wgpu::Device, wgpu::Queue)>,
+        hard: bool,
         cancel: Option<u32>,
     ) -> Result<Option<Blob>, JsValue> {
+        let painter = if hard {
+            Painter::hard_to_pack(s.size)
+        } else {
+            Painter::new(s.size)
+        };
         let pictures = match &device {
-            Some((d, q)) => Any::Gpu(GpuPainter::new(d, q, s.size)),
-            None => Any::Memory(Painter { size: s.size }),
+            Some((d, q)) => Any::Gpu(GpuPainter::of(d, q, painter)),
+            None => Any::Memory(painter),
         };
         let sound = Some(Beeper { clock: s.clock() });
         let film = Film::new(s, pictures, sound, encoder, device);

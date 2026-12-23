@@ -20,10 +20,14 @@ pub mod series;
 pub mod settings;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+#[cfg(windows)]
+pub mod working;
 
 pub use clock::{Clock, Moment, Ratio, SAMPLE_RATE, UPDATES};
 pub use colour::Pixels;
-pub use film::{BLOCK, Cancel, Encoder, Film, Picture, PictureSource, Progress, SoundSource, Turn};
+pub use film::{
+    BLOCK, Cancel, Encoder, Film, Picture, PictureSource, Progress, SoundSource, Stage, Turn,
+};
 pub use settings::{Quality, Settings};
 
 /// What this computer or browser can do with some settings. Ask before starting: the visitor is told.
@@ -41,6 +45,7 @@ pub struct Offer {
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn look(settings: &Settings) -> Offer {
+    let settings = &settings.as_far_as_heard();
     if let Err(e) = settings.check() {
         return Offer {
             video: false,
@@ -49,12 +54,32 @@ pub fn look(settings: &Settings) -> Offer {
         };
     }
     #[cfg(windows)]
-    return media_foundation::look(settings);
+    let offer = media_foundation::look(settings);
     #[cfg(not(windows))]
-    Offer {
+    let offer = Offer {
         video: false,
         sound: false,
         why: Some("On this system the toolkit cannot make .mp4 films yet. It can save numbered pictures and the sound.".into()),
+    };
+    offer.at_speed(settings)
+}
+
+impl Offer {
+    /// Says why a film in slow motion is silent, unless there is something worse to say.
+    fn at_speed(mut self, settings: &Settings) -> Self {
+        if self.video && !settings.can_be_heard() {
+            self.why
+                .get_or_insert_with(|| settings::NOT_AT_THIS_SPEED.into());
+        }
+        self
+    }
+}
+
+/// A size for people.
+fn in_words(bytes: u64) -> String {
+    match bytes as f64 / 1e9 {
+        gb if gb >= 1.0 => format!("{gb:.1} GB"),
+        gb => format!("{:.0} MB", (gb * 1e3).max(1.0)),
     }
 }
 
@@ -79,6 +104,12 @@ pub enum Error {
     Encoder(String),
     #[error("The film could not be written: {0}")]
     File(#[from] std::io::Error),
+    #[error(
+        "This film may need up to {} while it is made, and {} are free there. Choose another folder, a shorter film or a smaller size",
+        in_words(*.needed),
+        in_words(*.free)
+    )]
+    NoRoom { needed: u64, free: u64 },
     #[error("The film was cancelled.")]
     Cancelled,
 }
