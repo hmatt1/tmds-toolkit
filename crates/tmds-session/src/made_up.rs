@@ -1,5 +1,9 @@
 //! Tests only, here and in the app: made-up ghosts, a race with three of them, and a session to play it in.
 
+/// Cars and a course that were made up for the tests of `tmds-sim`.
+#[path = "../../tmds-sim/tests/made_up/mod.rs"]
+mod course;
+
 use std::sync::Arc;
 
 use tmds_core::cars::CarRig;
@@ -14,7 +18,7 @@ use crate::error::Error;
 use crate::history::Caller;
 use crate::names::Moment;
 use crate::own::GhostFile;
-use crate::race::{Driver, Race, Recording};
+use crate::race::{Driver, Ground, Race, Recording};
 use crate::session::{Session, State};
 use crate::studio::{Picture, Report};
 use crate::{PlaybackSet, WhenHidden};
@@ -86,12 +90,102 @@ pub fn ghost(drive: Drive, finish: u32) -> Ghost {
 /// Never: the track is a race.
 pub fn unread_race() -> Race {
     let source = TrackSource::parse("sta/practice/0").expect("a race");
-    Race::new(source, Environment::Stadium, Chase1Params::default(), None).expect("a race")
+    let r = Race::new(source, Environment::Stadium, Chase1Params::default(), None);
+    let mut r = r.expect("a race");
+    r.grounds[0] = Ground::Ready(ground());
+    r
 }
 
 /// How long the ghost of a medal takes in [`race`]: gold is the fastest.
 pub fn finish_of(m: Medal) -> u32 {
     [400, 360, 300][m.index()]
+}
+
+/// What can be driven on in [`race`]. It has nothing to do with where the made-up ghosts go.
+pub fn ground() -> tmds_sim::World {
+    course::course(Environment::Stadium)
+}
+
+/// The same race with a road that the simulation cannot drive to its end: six pieces reach over all of it, so none of them is ever far, and
+/// where a sixth is near the game itself goes wrong.
+pub fn crowded_race() -> Race {
+    let mut r = race();
+    r.grounds[0] = Ground::Ready(straight(13, &[], true));
+    r
+}
+
+/// A straight road along +z, with the finish line across cell `finish`. With checkpoints that line also ends the laps, of which there is one.
+fn straight(finish: u8, checkpoints: &[u8], crowded: bool) -> tmds_sim::World {
+    use tmds_core::tracks::TriggerKind;
+    use tmds_sim::{PieceParts, TrackMap, TrackParts, Trigger};
+    const ROAD: i32 = course::ROAD;
+    let piece = |z: i32| PieceParts {
+        id: 1,
+        cell: [5, 0, z],
+        cells: vec![[5, 0, z]],
+        bodies: vec![(format!("road{z}"), 0, course::at([5, 0, z], ROAD))],
+        ..PieceParts::default()
+    };
+    let mut pieces: Vec<PieceParts> = (1..14).map(piece).collect();
+    let crowd = if crowded { 6 } else { 0 };
+    for (i, piece) in pieces.iter_mut().take(crowd).enumerate() {
+        let (x, y) = (4 + i as i32 % 3, 1 + i as i32 / 3);
+        piece.cells.extend((4..=9).map(|z| [x, y, z]));
+    }
+    pieces[0].respawn = Some(course::at([5, 0, 1], ROAD + 4096));
+    let across = |cell: u8| tmds_sim::Frame {
+        left: [32 * 4096, 0, 0],
+        up: [0, 16 * 4096, 0],
+        ..course::at([5, 0, cell.into()], ROAD)
+    };
+    let mut triggers = vec![Trigger::new(
+        TriggerKind::Finish,
+        finish - 1,
+        &across(finish),
+    )];
+    for (number, cell) in checkpoints.iter().enumerate() {
+        let kind = TriggerKind::Checkpoint {
+            number: number as _,
+        };
+        let piece = &mut pieces[usize::from(*cell) - 1];
+        piece.checkpoint_number = Some(number as _);
+        piece.respawn = Some(course::at([5, 0, i32::from(*cell)], ROAD + 4096));
+        // Close to the line: a car that rolls out after the finish gets there.
+        let mut place = across(finish);
+        place.position[2] += (i32::from(*cell) - i32::from(finish)).signum() * 5 * 4096;
+        triggers.push(Trigger::new(kind, cell - 1, &place));
+    }
+    let multilap = !checkpoints.is_empty();
+    let map = TrackMap::from_parts(TrackParts {
+        id: Some(course::track_id(Environment::Stadium, 1, &pieces)),
+        environment: Environment::Stadium,
+        laps: 1,
+        multilap,
+        checkpoint_count: checkpoints.len() as u8 + u8::from(multilap),
+        pieces,
+        meshes: vec![course::plate(0, 0)],
+        triggers,
+        start: 0,
+    });
+    let map = map.expect("a track");
+    let car = course::car(Environment::Stadium);
+    tmds_sim::World::new(map.into(), car.into())
+}
+
+/// The same race with laps, on a straight road: the first time over the line does not count, and whoever comes back over it has finished.
+/// There is a checkpoint on each side of it.
+pub fn laps_race() -> Race {
+    let mut r = race();
+    r.grounds[0] = Ground::Ready(straight(4, &[3, 5], false));
+    r
+}
+
+/// As if the person had finished a drive like the ghost `g1` without keeping it, and had undone another one, `g3`.
+pub fn hold_drives(s: &mut Session) {
+    let last = crate::kept::LastDrive::like(s.state(), 1);
+    let undone = last.clone().map(|l| l.once(3, "Undone"));
+    let state = s.state_mut();
+    (state.last, state.undone) = (last, undone);
 }
 
 /// Three made-up ghosts on a race.
@@ -123,6 +217,7 @@ pub fn rig() -> CarRig {
 pub const SEEN: Report = Report {
     picture: Some(Picture::Shown),
     held: false,
+    ready_to_drive: true,
 };
 
 /// A session and a person at it, who does everything with commands.
@@ -135,19 +230,7 @@ pub fn playback() -> Playback {
     Playback(s)
 }
 
-/// As a script sends a file.
-pub fn to_base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let group = |g: &[u8]| {
-        let all = g.iter().fold(0u32, |a, b| a << 8 | u32::from(*b)) << (8 * (3 - g.len()));
-        let digit = |k: usize| match k <= g.len() {
-            true => DIGITS[(all >> (18 - 6 * k)) as usize & 63] as char,
-            false => '=',
-        };
-        [0, 1, 2, 3].map(digit)
-    };
-    bytes.chunks(3).flat_map(group).collect()
-}
+pub use crate::own::to_base64;
 
 /// Opens the made-up race with `n` ghosts of the project besides the medals: `g1`, `g2` and so on, which is what they are called, too.
 pub fn open_crowd(s: &mut Session, n: u32) {
@@ -161,10 +244,19 @@ pub fn open_crowd(s: &mut Session, n: u32) {
 
 /// Does all that is waiting, at once.
 pub fn finish_jobs(s: &mut Session) {
-    s.start_jobs();
-    while let Some(mut slice) = s.next_slice() {
-        slice.go(|| true);
-        s.give_back(slice);
+    loop {
+        s.start_jobs();
+        while let Some(balloon) = s.next_ground() {
+            s.answer_ground(balloon, Ok(ground()));
+        }
+        while let Some(mut slice) = s.next_slice() {
+            slice.go(|| true);
+            s.give_back(slice);
+        }
+        // What has just been read may have buttons to be tried. Files that only a host can read stay unread.
+        if !s.has_work() || s.is_waiting_for_files() {
+            break;
+        }
     }
 }
 
@@ -219,7 +311,10 @@ impl Playback {
     }
 
     pub fn speed(&mut self, speed: f64) {
-        self.run(PlaybackSet { speed });
+        self.run(PlaybackSet {
+            speed: Some(speed),
+            smooth: None,
+        });
     }
 
     /// By medal.

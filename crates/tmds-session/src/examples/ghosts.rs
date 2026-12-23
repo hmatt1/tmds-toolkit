@@ -20,6 +20,11 @@ pub fn area() -> Area {
             ("ghosts.import", import("Anna"), |r, _| {
                 r["ghost"] == "g1" && r["job"] == "j4"
             }),
+            (
+                "ghosts.export",
+                json!({ "ghost": "g1", "to": "return" }),
+                |r, _| r["buttons"] == false && r["bytes"].as_str().is_some_and(|b| b.len() > 1000),
+            ),
             ("ghosts.remove", json!({ "ghosts": "own" }), |_, s| {
                 !s.doc.has(1)
             }),

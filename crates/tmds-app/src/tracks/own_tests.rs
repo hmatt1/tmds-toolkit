@@ -106,6 +106,11 @@ fn every_kind() -> Image {
     i
 }
 
+/// An open save for tests of other parts.
+pub fn made_up_save() -> OpenSave {
+    open(&[&save_of(&every_kind())]).remove(0)
+}
+
 #[test]
 fn the_list_has_every_used_slot_and_says_what_is_wrong() {
     let rows = rows(&save_of(&every_kind()), &library().catalog);
@@ -266,7 +271,7 @@ fn view_without_rom() -> TracksView {
         tmds_session::Shell::default().studio(),
     );
     v.state = DataState::Ready(Box::new(Data {
-        library: library(),
+        library: library().into(),
         no_cull: NoCull([[0; _]; 3]),
         texts: Err("none".into()),
         entries: Vec::new(),

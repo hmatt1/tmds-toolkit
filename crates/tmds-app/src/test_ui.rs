@@ -15,6 +15,21 @@ use crate::model_view::{NO_ROOM, SharedGpu};
 use crate::test_gpu::Gpu;
 use crate::viewers::{Panels, SourceView};
 
+/// For waiting until something is there that a job or a thread makes. How many frames that takes depends on what else the computer does, so
+/// the bound is a time, and one that is only reached when it never comes.
+pub struct Patience(std::time::Instant);
+
+impl Patience {
+    pub fn new() -> Self {
+        Self(std::time::Instant::now())
+    }
+
+    /// To be called in every round.
+    pub fn check(&self, what: &str) {
+        assert!(self.0.elapsed().as_secs() < 120, "never comes: {what}");
+    }
+}
+
 /// The window. Declare it before the views it shows: they free their textures in its renderer.
 pub struct Window {
     pub ctx: egui::Context,
@@ -43,6 +58,8 @@ pub struct Window {
     pub host: Host,
     /// Commands of the person that did not work, in words.
     pub problems: Vec<String>,
+    /// How long a frame takes.
+    pub seconds: f64,
     time: f64,
 }
 
@@ -86,17 +103,19 @@ impl Window {
                     egui_wgpu::RendererOptions::default(),
                 ))),
             }),
+            seconds: 1.0 / 60.0,
             time: 0.0,
         }
     }
 
-    /// One frame at 60 per second; returns when egui wants the next one ([`Duration::MAX`]: not before new input).
+    /// One frame, at 60 per second unless `seconds` says otherwise; returns when egui wants the next one ([`Duration::MAX`]: not before new input).
     pub fn frame(
         &mut self,
         events: Vec<egui::Event>,
         mut add: impl FnMut(&mut egui::Ui),
     ) -> Duration {
-        self.time += 1.0 / 60.0;
+        self.time += self.seconds;
+        let seconds = self.seconds;
         let [w, h] = self.size;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -114,7 +133,7 @@ impl Window {
         let (host, problems) = (&mut self.host, &mut self.problems);
         let mut out = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
-            host.turn_by(&ctx, 1.0 / 60.0);
+            host.turn_by(&ctx, seconds);
             egui::CentralPanel::default().show(ui, |ui| add(ui));
             problems.extend(host.after_ui(&ctx));
         });

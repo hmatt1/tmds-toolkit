@@ -127,7 +127,11 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `rom_source.rs`  | `RomSource`: the supported ROM through tmds-core (NitroFS files and the game's VFS files). |
 | `loader.rs`      | Reading picked or dropped files off the UI thread, one at a time, and the SHA-1 computed in time slices. |
 | `host.rs`        | The session's link to the world: real time, a thread for its jobs, calls from other threads.   |
-| `widgets.rs`, `keys.rs` | The widgets and keys of views that have moved to the session: each sends a command.     |
+| `host/pace.rs`   | Even time out of the trembling moments at which pictures are asked for.                      |
+| `host/leave.rs`  | Web: the browser's question before a page with unsaved drives is left.                      |
+| `drives.rs`      | A part of `app.rs`: kept drives are named before a game is closed or forgotten.              |
+| `host/pads.rs`   | Gamepads: the browser's interface, `gilrs` on Windows and macOS, none on Linux.             |
+| `widgets.rs`, `keys.rs` | The widgets and keys of views that have moved to the session: each sends a command. The keys for driving go to the session directly. |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
 | `viewers/mod.rs` | The viewer registries: per file (`Viewer`, `REGISTRY`, `viewers_for`) and whole-ROM (`SourceView`, `SOURCE_VIEWS`). |
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
@@ -153,6 +157,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/camera.rs` | Overview framing, free flight and the start camera.                                       |
 | `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
 | `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
+| `tracks/drive.rs` | Driving: the button, the bar, time and speed over the picture, the cards for keys and results, what can be done with a kept drive. |
+| `tracks/drive_tests.rs` | Whole drives through the real UI with made-up clocks, keys and pads; with a ROM the emulator's six drives by commands, and one of them by keys. |
 | `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
 | `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details, `--ghosts`.   |
 | `tracks/ghost_lines.rs` | The driven lines: whether they are shown, their colours, which ones the picture holds. |
@@ -198,7 +204,7 @@ update of egui, Clippy may warn that something "does not refer to a reachable fu
 the settings of the last. The jobs run on one thread (on the web between frames). A panic there ends its job, not the app.
 
 **The project's own ghosts** (`ghosts.import`) appear in the bar, the details and the picture like the medals. Only a program could bring one in so far, and there is
-no way in for programs yet, so nobody sees any.
+no way in for programs yet. What a visitor sees of them are the drives they have kept.
 
 ### Checking what is drawn without a graphics card
 
@@ -515,6 +521,30 @@ trigger positions are in a collapsed **Technical details** section.
   the followed one or the lower medal, and shadows near the followed car are left out (ghosts.md §5.5); **More options** switches
   that off.
 - **Driven lines**: each shown ghost's path through the middle of the car, in its medal's colour.
+- **Drive** (beside Play, on the 90 races only; [studio/driving.md](studio/driving.md)). While somebody drives, the picture has all the room: no list, no details, no lines of the
+  track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop** and **Keys**. Over the picture are the countdown in plain numbers, race time, speed, lap, and
+  for three seconds each checkpoint with the gap to the ghost that was followed. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
+  The race waits until everything is loaded, so nothing is loaded on the way, except lines that grow.
+  - **Keys:** arrows or A and D steer; Up, W or X accelerates; Down, S or C is the console's B: it brakes and reverses, and in the air it slows the car. V is the console's Down, which slows
+    the car in the air only, for landing without braking; nothing the console can do is missing. Backspace goes back to the last checkpoint, R restarts, B goes back 2 seconds, Esc or P
+    pauses, H or Space is the horn (no sound yet). They are shown with every drive until a driving key has been used, and each can be changed; the choice lasts as long as the page or program.
+    Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
+    key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
+  - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, Back restarts,
+    the left shoulder button goes back 2 seconds, Start pauses. Unplugging the one that is driven with pauses, too. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
+    0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
+  - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
+    plays it. A kept drive lasts until the page or program is closed, which the line above the bar says, with **Save as a file** (`.ghost`: the game's format with the buttons behind it, the paint and the
+    day in UTC, but no name; the details say so).
+  - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars. Ctrl+Z takes a kept drive away, once however long it
+    is held, and **Bring it back** undoes that. Before the game is closed or forgotten, unsaved drives are named; they are back when it is opened again. In a browser the page asks before it is left (on
+    the desktop nothing asks yet when the window is closed). A save that is dropped on the window waits until nobody drives.
+  - **In the details** of such a ghost: whether its buttons give exactly this drive, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
+  - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
+  - **Smoother picture** (on the card with the keys; for watching it is *Glide between the recorded moments* under **More options**): pictures between the steps, off at first. Measured with Chrome's own moments over a
+    minute: at 60 pictures a second 33 did not have exactly one step, now 11, of which 10 cannot be avoided; at 120 and 240 there were 15 and 38 uneven ones, now none. At 144 each step is shown
+    for two or three pictures, which only this option evens out.
+  - **Differences from the game:** the camera is the one of the replays, without the extras for one's own car (see above). No sounds. On a phone it says that a keyboard or a gamepad is needed.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
   included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that no recording holds
   the buttons.

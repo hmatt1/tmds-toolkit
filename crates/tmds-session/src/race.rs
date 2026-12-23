@@ -8,6 +8,7 @@ use tmds_core::ghosts::{
 };
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource};
+use tmds_sim::World;
 
 use crate::document::{Document, Whose};
 use crate::jobs::JobId;
@@ -278,6 +279,17 @@ pub struct Entry {
     pub recording: Recording,
 }
 
+/// What a car drives on: the track's collision shapes, which only the host can read out of the game.
+#[derive(Clone, Default)]
+pub enum Ground {
+    #[default]
+    Unknown,
+    Wanted,
+    Asked,
+    Ready(World),
+    Failed(String),
+}
+
 /// The ghosts of the open track: the medals, the best first, then the project's own. The list follows the document ([`Race::sync`]).
 pub struct Race {
     pub source: TrackSource,
@@ -287,6 +299,10 @@ pub struct Race {
     /// Tells this race from every other one that was open, also from the same track opened again.
     pub serial: u64,
     pub(crate) track: Option<Arc<Track>>,
+    /// Which of the three balloons the picture shows. On eight tracks they decide a collision shape.
+    pub balloon: u8,
+    /// By balloon.
+    pub(crate) grounds: [Ground; 3],
 }
 
 impl Race {
@@ -306,6 +322,8 @@ impl Race {
             chase,
             serial: 0,
             track,
+            balloon: 0,
+            grounds: Default::default(),
         })
     }
 

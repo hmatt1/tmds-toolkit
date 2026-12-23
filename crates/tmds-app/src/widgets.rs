@@ -15,6 +15,8 @@ use crate::model_view::camera::{Orbit, Pointer};
 pub struct Widgets<'a> {
     pub ui: &'a mut egui::Ui,
     studio: &'a Studio,
+    /// Whether the buttons that come next can be pressed.
+    pub enabled: bool,
 }
 
 /// One of several choices.
@@ -53,7 +55,11 @@ const KNOB: f32 = 9.0;
 
 impl<'a> Widgets<'a> {
     pub fn new(ui: &'a mut egui::Ui, studio: &'a Studio) -> Self {
-        Self { ui, studio }
+        Self {
+            ui,
+            studio,
+            enabled: true,
+        }
     }
 
     /// Everything that can be dragged calls this in every frame it is held, whether it sends something or not: what it sends with
@@ -71,12 +77,39 @@ impl<'a> Widgets<'a> {
         hover: &str,
         make: impl Fn() -> C,
     ) -> egui::Rect {
-        let r = self.ui.add(button).on_hover_text(hover);
-        note(&r);
+        let r = self.add(button, hover);
         if r.clicked() {
             self.studio.send(make());
         }
         r.rect
+    }
+
+    fn add(&mut self, button: egui::Button<'_>, hover: &str) -> egui::Response {
+        let mut r = self.ui.add_enabled(self.enabled, button);
+        if !hover.is_empty() {
+            r = r.on_hover_text(hover).on_disabled_hover_text(hover);
+        }
+        note(&r);
+        r
+    }
+
+    /// A button that does several things, one after the other.
+    pub fn button_for_all(
+        &mut self,
+        button: egui::Button<'_>,
+        hover: &str,
+        commands: impl IntoIterator<Item = Command>,
+    ) {
+        if self.add(button, hover).clicked() {
+            for c in commands {
+                self.studio.send(c);
+            }
+        }
+    }
+
+    /// A button for something that only this window has, like opening a card. Whether it was pressed.
+    pub fn button_here(&mut self, button: egui::Button<'_>, hover: &str) -> bool {
+        self.add(button, hover).clicked()
     }
 
     /// A checkbox that shows `now`.
@@ -86,8 +119,22 @@ impl<'a> Widgets<'a> {
         text: String,
         make: impl Fn(bool) -> C,
     ) {
+        self.checkbox_with(now, text, "", make);
+    }
+
+    /// The same with an explanation.
+    pub fn checkbox_with<C: Into<Command>>(
+        &mut self,
+        now: bool,
+        text: String,
+        hover: &str,
+        make: impl Fn(bool) -> C,
+    ) {
         let mut on = now;
-        let r = self.ui.checkbox(&mut on, text);
+        let mut r = self.ui.checkbox(&mut on, text);
+        if !hover.is_empty() {
+            r = r.on_hover_text(hover);
+        }
         note(&r);
         if on != now {
             self.studio.send(make(on));
@@ -96,7 +143,8 @@ impl<'a> Widgets<'a> {
 
     pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {
         let button = egui::Button::selectable(c.chosen, c.text);
-        let mut r = self.ui.add_enabled(c.disabled.is_none(), button);
+        let can = self.enabled && c.disabled.is_none();
+        let mut r = self.ui.add_enabled(can, button);
         if let Some(why) = c.disabled {
             r = r.on_disabled_hover_text(why);
         }
@@ -184,6 +232,27 @@ impl<'a> Widgets<'a> {
             self.studio.send_drag(make(o));
         }
     }
+}
+
+/// [`Widgets::button_here`] where there is nothing to send.
+pub fn button_here(ui: &mut egui::Ui, text: &str, hover: &str) -> bool {
+    let r = ui.button(text).on_hover_text(hover);
+    note(&r);
+    r.clicked()
+}
+
+/// The picture has the keyboard while somebody drives, unless they have gone to a button with Tab: else the arrow keys would look for one.
+pub fn keep_the_keyboard(ui: &egui::Ui, picture: &egui::Response) {
+    if ui.memory(|m| m.focused()).is_none() {
+        picture.request_focus();
+    }
+    let filter = egui::EventFilter {
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        escape: true,
+        ..Default::default()
+    };
+    ui.memory_mut(|m| m.set_focus_lock_filter(picture.id, filter));
 }
 
 /// Runs what was sent in this pass, for the picture that is about to be drawn: a drag is seen in the same frame. **The one place

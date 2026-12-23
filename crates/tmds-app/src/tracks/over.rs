@@ -104,7 +104,9 @@ impl TracksView {
         if !self.playback.names {
             return;
         }
-        let followed = self.playback.focus().map(|(m, _)| m);
+        // Whoever drives sees it from their own car.
+        let followed = self.playback.focus().filter(|_| !self.is_driving());
+        let followed = followed.map(|(m, _)| m);
         for c in cars {
             if self.mode == Mode::Follow && followed == Some(c.key) {
                 continue;

@@ -12,6 +12,8 @@ use eframe::egui;
 /// What kind of file it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// The game's own format, with our block behind it.
+    Ghost,
     Png,
     Wav,
 }
@@ -19,6 +21,7 @@ pub enum Kind {
 impl Kind {
     pub fn extension(self) -> &'static str {
         match self {
+            Self::Ghost => "ghost",
             Self::Png => "png",
             Self::Wav => "wav",
         }
@@ -27,6 +30,7 @@ impl Kind {
     #[cfg(all(not(test), not(target_arch = "wasm32")))]
     fn label(self) -> &'static str {
         match self {
+            Self::Ghost => "Ghost of TrackMania DS",
             Self::Png => "PNG picture",
             Self::Wav => "WAV sound",
         }
@@ -35,6 +39,7 @@ impl Kind {
     #[cfg(all(not(test), target_arch = "wasm32"))]
     fn mime(self) -> &'static str {
         match self {
+            Self::Ghost => "application/octet-stream",
             Self::Png => "image/png",
             Self::Wav => "audio/wav",
         }
@@ -114,6 +119,11 @@ impl Saver {
     /// Forgets the last message: it was about something else.
     pub fn clear(&mut self) {
         self.message = None;
+    }
+
+    /// Whether the last file has arrived where it was to go.
+    pub fn is_saved(&self) -> bool {
+        matches!(self.message, Some(Ok(_)))
     }
 
     /// The button. Returns whether it was clicked.

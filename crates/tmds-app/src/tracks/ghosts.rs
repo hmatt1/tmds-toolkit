@@ -95,6 +95,11 @@ impl Playback {
         }
         // The last of the list first, as it has always been: a car that hides others should not come after them.
         skins.reverse();
+        // Whoever drives waits for their own car.
+        if let Some(own) = s.drive.skin() {
+            skins.retain(|s| *s != own);
+            skins.insert(0, own);
+        }
         skins
     }
 
@@ -174,10 +179,14 @@ impl Playback {
         tmds_session::cars(&self.studio.read(), rig, options, painted)
     }
 
-    /// The game's camera behind [`Playback::focus`], and its vertical field of view on the DS screen.
+    /// The game's camera behind the car that is driven, or else behind [`Playback::focus`], and its vertical field of view on the DS
+    /// screen.
     pub fn chase(&self) -> Option<(View, f32)> {
         let s = self.studio.read();
         let (race, t) = (s.race.as_ref()?, &s.stage.transport);
+        if let Some(w) = s.drive.wheel() {
+            return Some((w.view(), Chase::new(race.chase).fov_y()));
+        }
         let (key, d) = s.focus()?;
         let mut chase = self.chase.borrow_mut();
         if chase
@@ -278,7 +287,10 @@ mod hands {
         }
 
         pub fn set_speed(&self, speed: f64) {
-            self.run(PlaybackSet { speed });
+            self.run(PlaybackSet {
+                speed: Some(speed),
+                ..PlaybackSet::of()
+            });
         }
 
         pub fn set_focus(&self, m: Medal) {

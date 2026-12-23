@@ -15,6 +15,9 @@
 pub mod camera;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod draw_log;
+mod drive;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod drive_tests;
 mod fit;
 mod garage;
 mod ghost_bar;
@@ -94,7 +97,8 @@ struct Entry {
 
 /// What is read once per ROM.
 struct Data {
-    library: TrackLibrary,
+    /// Shared with what makes the ground that somebody drives on.
+    library: Rc<TrackLibrary>,
     no_cull: NoCull,
     texts: Result<Texts, String>,
     /// Every source with a track, in the game's order.
@@ -181,6 +185,7 @@ struct TracksView {
     /// The view's width in the last frame.
     width: f32,
     playback: Playback,
+    driving: drive::DriveView,
     lines: GhostLines,
     /// The cars' measures by environment, read with the first ghost.
     rigs: Option<Result<[CarRig; 3], String>>,
@@ -246,6 +251,7 @@ impl TracksView {
             panels: None,
             width: 0.0,
             playback: Playback::new(studio),
+            driving: drive::DriveView::default(),
             lines: GhostLines::default(),
             rigs: None,
             above: camera::above(),
@@ -287,7 +293,7 @@ impl TracksView {
             .and_then(|r| r);
         self.state = match data {
             Ok((library, no_cull, entries)) => DataState::Ready(Box::new(Data {
-                library,
+                library: Rc::new(library),
                 no_cull,
                 texts: Texts::load(&|p: &str| self.library.read(p)),
                 entries,
@@ -420,6 +426,9 @@ impl TracksView {
                 self.open_error = None;
                 if keep.is_none() {
                     self.open_ghosts();
+                } else {
+                    // Perhaps with another balloon.
+                    self.bring_grounds();
                 }
                 self.load_stage(keep.is_some());
             }
@@ -485,7 +494,13 @@ impl TracksView {
         if let (Mode::Follow, Some(car), Some((view, fov))) =
             (self.mode, car, self.playback.chase())
         {
-            return camera::follow(&view, fov, car, &self.playback.behind(), self.aspect);
+            // While driving it is the game's camera, however somebody has turned it to look at a ghost.
+            let turned = if self.is_driving() {
+                camera::behind()
+            } else {
+                self.playback.behind()
+            };
+            return camera::follow(&view, fov, car, &turned, self.aspect);
         }
         let start = || {
             let s = self.opened.as_ref()?.track.start.as_ref()?;
@@ -840,7 +855,11 @@ impl TracksView {
                 self.reset_overview();
             }
         }
-        self.handle_input(ui, &response);
+        if self.is_driving() {
+            crate::widgets::keep_the_keyboard(ui, &response);
+        } else {
+            self.handle_input(ui, &response);
+        }
         widgets::before_the_picture(ui, &self.playback.studio);
         self.follow_the_session();
         if self.moving_sky {
@@ -854,12 +873,13 @@ impl TracksView {
         self.tell_picture();
         let mut taken = Vec::new();
         if self.show[MARKERS]
+            && !self.is_driving()
             && let Some(o) = &self.opened
         {
             taken = draw_labels(ui, rect, &camera, &o.labels);
         }
         self.ghost_names(ui, rect, &camera, &cars, &mut taken);
-        if self.mode == Mode::Overview || self.mode.needs_ghost() {
+        if (self.mode == Mode::Overview || self.mode.needs_ghost()) && !self.is_driving() {
             focus_ring(ui, rect, &response);
         }
         if let Some(l) = &self.screen.picture.loading {
@@ -905,8 +925,12 @@ impl TracksView {
     /// Draws the picture, with the cars of this frame.
     fn draw(&mut self, ui: &egui::Ui, rect: egui::Rect, camera: Camera, cars: &[Placed]) {
         // Of cars with the same rank the last of the list comes first, so that the best medal lies over the others.
-        let cars: Vec<Car> = cars.iter().rev().map(Car::from).collect();
+        let mut cars: Vec<Car> = cars.iter().rev().map(Car::from).collect();
+        cars.extend(self.drivers_car());
         let lines = self.ghost_lines();
+        // Whoever drives sees what the game shows.
+        let mut overlays = self.show;
+        overlays[MARKERS] &= !self.is_driving();
         // Whoever adds a field to the frame need not come here, unless the view is to show it.
         #[allow(clippy::needless_update)]
         let frame = Frame {
@@ -918,7 +942,7 @@ impl TracksView {
             haze: self.haze[self.mode as usize],
             sky_angle: self.screen.sky_angle(),
             wireframe: self.wireframe,
-            overlays: self.show,
+            overlays,
             overlays_through: self.on_top,
             lines: &lines,
             cars: Cars {
@@ -1352,6 +1376,10 @@ impl SourceView for TracksView {
         }
         if let DataState::Failed(e) = &self.state {
             ui.colored_label(ui.visuals().error_fg_color, e);
+            return;
+        }
+        // First: what else has come, like a save that was dropped here, waits until nobody drives.
+        if self.drive_ui(ui) {
             return;
         }
         self.prepare_own(ui.available_width());

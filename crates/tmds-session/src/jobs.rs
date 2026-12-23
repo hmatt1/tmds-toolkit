@@ -11,8 +11,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer};
 use tmds_core::ghosts::{Ghost, GhostError, MedalGhost};
 use tmds_core::tracks::{Track, TrackSource};
+use tmds_sim::ghost::{Extra, Verdict, read_extra};
+use tmds_sim::{Drive, World};
 
 use crate::document::StepId;
+use crate::drive::{Check, Rest, UpTo};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::names::GhostKey;
@@ -76,6 +79,22 @@ pub(crate) enum What {
     /// Reads a ghost of the open race. Another race, and nobody wants it any more.
     Read(Target),
     Import(Import),
+    /// Drives the buttons of one of the project's ghosts again, and compares.
+    Check(u32),
+    /// Gets somebody to the wheel.
+    Drive,
+}
+
+impl What {
+    /// Results take effect in the order the jobs were started in, but only within what has to do with each other: a long check holds up
+    /// nobody who wants to drive.
+    fn lane(&self) -> u8 {
+        match self {
+            Self::Read(_) | Self::Import(_) => 0,
+            Self::Check(_) => 1,
+            Self::Drive => 2,
+        }
+    }
 }
 
 /// Why nothing will come of jobs that are given up.
@@ -98,7 +117,7 @@ impl Job {
     fn import(&self) -> Option<&Import> {
         match &self.what {
             What::Import(i) => Some(i),
-            What::Read(_) => None,
+            _ => None,
         }
     }
 }
@@ -110,13 +129,26 @@ pub struct Ask {
     pub ghost: MedalGhost,
 }
 
-pub(crate) type Decoded = Result<Driver, Error>;
+/// What has come of a slice.
+pub(crate) enum Outcome {
+    Ghost(Driver),
+    Check(Check),
+    Wheel(Rest),
+}
+
+pub(crate) type Decoded = Result<Outcome, Error>;
 
 enum Stage {
     Bytes(Arc<[u8]>),
     Ghost(Box<Ghost>),
+    /// A ghost's buttons, on the way to the end of its drive.
+    Check(Box<Drive>, Arc<GhostFile>, Arc<Driver>),
+    UpTo(Box<UpTo>),
     Done(Box<Decoded>),
 }
+
+/// Updates that are driven before anybody asks whether there is more time: about a millisecond.
+const UPDATES: usize = 256;
 
 /// Work to be done, with all it needs.
 pub struct Slice {
@@ -124,10 +156,47 @@ pub struct Slice {
     /// `None`: a file that somebody has brought.
     medal: Option<MedalGhost>,
     track: Option<Arc<Track>>,
+    /// Somebody has just brought it: nobody knows yet whether it belongs to this track.
+    is_new: bool,
     stage: Stage,
 }
 
+/// Which work comes first: what somebody waits for at the wheel, and last what only confirms something.
+fn rank(s: &Slice) -> u8 {
+    match s.stage {
+        Stage::UpTo(_) => 0,
+        Stage::Check(..) => 2,
+        _ => 1,
+    }
+}
+
 impl Slice {
+    /// Whether it has to stand back while somebody drives, or wants to: a check. Whoever works on it stops then and gives it back.
+    pub fn can_wait(&self) -> bool {
+        rank(self) == 2
+    }
+
+    /// Our block names the track by its layout, which is more exact than laps, checkpoints and lines.
+    fn other_track(&self, bytes: &[u8], ghost: &Ghost) -> Option<Error> {
+        let track = self.track.as_ref().filter(|_| self.is_new)?;
+        let Extra::Good(block) = read_extra(bytes, ghost) else {
+            return None;
+        };
+        let here = tmds_core::ghosts::TrackLayout::of(track).fingerprint();
+        if block.track.fingerprint == here {
+            return None;
+        }
+        // Only a name that is one of the game's: any other text is somebody else's.
+        let name = block.track.name.as_deref().and_then(TrackSource::parse);
+        let name = name.map(|t| t.name());
+        let text = "This ghost was driven on another track.";
+        let e = Error::new(Kind::RefusedFile, text).with("why", "another_track");
+        Some(match name {
+            Some(name) => e.with("track", name),
+            None => e,
+        })
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Ghost, Error> {
         let Some(medal) = &self.medal else {
             return own::decode(bytes);
@@ -163,13 +232,45 @@ impl Slice {
             let stage = std::mem::replace(&mut self.stage, Stage::Bytes(Arc::new([])));
             self.stage = match stage {
                 Stage::Bytes(bytes) => match self.decode(&bytes) {
-                    Ok(g) => Stage::Ghost(Box::new(g)),
+                    Ok(g) => match self.other_track(&bytes, &g) {
+                        None => Stage::Ghost(Box::new(g)),
+                        Some(e) => Stage::Done(Box::new(Err(e))),
+                    },
                     Err(e) => Stage::Done(Box::new(Err(e))),
                 },
-                Stage::Ghost(g) => Stage::Done(Box::new(match &self.track {
-                    Some(t) => Driver::on_track(*g, t, self.origin()).map_err(|e| self.misfit(e)),
-                    None => Ok(Driver::from(*g, None, self.origin())),
-                })),
+                Stage::Ghost(g) => {
+                    let driver = match &self.track {
+                        Some(t) => {
+                            Driver::on_track(*g, t, self.origin()).map_err(|e| self.misfit(e))
+                        }
+                        None => Ok(Driver::from(*g, None, self.origin())),
+                    };
+                    Stage::Done(Box::new(driver.map(Outcome::Ghost)))
+                }
+                Stage::Check(mut drive, file, ghost) => {
+                    let before = drive.progress().driven;
+                    if drive.advance(UPDATES).driven > before {
+                        Stage::Check(drive, file, ghost)
+                    } else {
+                        let same = file
+                            .block()
+                            .map(|b| b.compare(&drive, &ghost.ghost, &file.bytes));
+                        Stage::Done(Box::new(Ok(Outcome::Check(match same {
+                            Some(Verdict::Same) => Check::Same,
+                            Some(Verdict::Differs(d)) => {
+                                Check::differs(&d, file.block().map_or(0, |b| b.sim_version))
+                            }
+                            None => Check::NotChecked("it has no buttons".into()),
+                        }))))
+                    }
+                }
+                Stage::UpTo(up_to) => match up_to.go(&mut more) {
+                    Err(rest) => {
+                        self.stage = Stage::UpTo(rest);
+                        return false;
+                    }
+                    Ok(rest) => Stage::Done(Box::new(rest.map(Outcome::Wheel))),
+                },
                 done @ Stage::Done(_) => done,
             };
             if matches!(self.stage, Stage::Done(_)) {
@@ -236,9 +337,52 @@ impl Jobs {
             job: id,
             medal: None,
             track,
+            is_new: false,
             stage: Stage::Bytes(Arc::clone(&file.bytes)),
         });
         id
+    }
+
+    /// Drives a ghost's buttons again, in a world that is its own.
+    pub fn check(
+        &mut self,
+        number: u32,
+        file: &Arc<GhostFile>,
+        ghost: &Arc<Driver>,
+        world: World,
+    ) -> Option<JobId> {
+        let drive = file.block()?.drive(world).ok()?;
+        let id = self.add(What::Check(number));
+        self.slices.push_back(Slice {
+            job: id,
+            medal: None,
+            track: None,
+            is_new: false,
+            stage: Stage::Check(Box::new(drive), Arc::clone(file), Arc::clone(ghost)),
+        });
+        Some(id)
+    }
+
+    /// Somebody wants to the wheel. What it needs is not known yet.
+    pub fn drive(&mut self) -> JobId {
+        self.add(What::Drive)
+    }
+
+    /// The work for [`Jobs::drive`] that takes over a ghost. Before all others: somebody waits for it.
+    pub fn up_to(&mut self, job: JobId, up_to: UpTo) {
+        self.slices.push_front(Slice {
+            job,
+            medal: None,
+            track: None,
+            is_new: false,
+            stage: Stage::UpTo(Box::new(up_to)),
+        });
+    }
+
+    /// A job that needed nobody's work, or got nowhere.
+    pub fn end(&mut self, id: JobId, state: JobState) {
+        self.open.remove(&id);
+        self.set_state(id, state, None);
     }
 
     pub fn import(&mut self, import: Import, track: Option<Arc<Track>>) -> JobId {
@@ -248,6 +392,7 @@ impl Jobs {
             job: id,
             medal: None,
             track,
+            is_new: true,
             stage: Stage::Bytes(bytes),
         });
         id
@@ -298,9 +443,15 @@ impl Jobs {
         !self.open.is_empty()
     }
 
-    /// Whether the host has something to do for them now. Not while it only waits for a thread.
-    pub fn wants_host(&self) -> bool {
-        !self.asks.is_empty() || !self.slices.is_empty()
+    /// Whether the host has something to do for them now. Not while it only waits for a thread, nor for what waits until nobody drives.
+    pub fn wants_host(&self, driving: bool) -> bool {
+        let now = |s: &Slice| !(driving && s.can_wait());
+        !self.asks.is_empty() || self.slices.iter().any(now)
+    }
+
+    #[cfg(any(test, feature = "made-up"))]
+    pub fn has_asks(&self) -> bool {
+        !self.asks.is_empty()
     }
 
     pub fn next_ask(&mut self) -> Option<Ask> {
@@ -313,14 +464,19 @@ impl Jobs {
                 job: a.job,
                 medal: Some(a.ghost),
                 track,
+                is_new: false,
                 stage: Stage::Bytes(bytes.into()),
             }),
             Err(e) => self.finish(a.job, Err(Error::new(Kind::Failed, e))),
         }
     }
 
-    pub fn next_slice(&mut self) -> Option<Slice> {
-        self.slices.pop_front()
+    /// `driving`: somebody is at the wheel, or on the way to it.
+    pub fn next_slice(&mut self, driving: bool) -> Option<Slice> {
+        let all = self.slices.iter().enumerate();
+        let now = all.filter(|(_, s)| !(driving && s.can_wait()));
+        let (at, _) = now.min_by_key(|(at, s)| (rank(s), *at))?;
+        self.slices.remove(at)
     }
 
     pub fn give_back(&mut self, s: Slice) {
@@ -339,9 +495,14 @@ impl Jobs {
         }
     }
 
-    /// The next result that may take effect: that of the oldest open job.
+    /// The next result that may take effect: that of the oldest open job of a lane.
     pub fn next_result(&mut self) -> Option<(JobId, What, Decoded)> {
-        let id = *self.open.first()?;
+        let mut lanes = BTreeSet::new();
+        let first = |id: &&JobId| {
+            let lane = self.list.get(id).map(|j| j.what.lane());
+            lanes.insert(lane) && self.results.contains_key(id)
+        };
+        let id = *self.open.iter().find(first)?;
         let r = self.results.remove(&id)?;
         self.open.remove(&id);
         let what = self.list.get(&id)?.what.clone();

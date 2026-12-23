@@ -7,11 +7,14 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer};
 use tmds_core::ghosts::{Ghost, GhostRecord, Split, SplitPoint};
 use tmds_core::tracks::TrackSource;
+use tmds_sim::ghost::{Extra, read_extra};
 
 use crate::error::{Error, Kind};
 
-/// The largest file, in bytes. The longest medal ghost has 10 399 records in 88 KB.
-pub const MAX_FILE: usize = 1 << 20;
+/// The largest file, in bytes. The longest medal ghost has 10 399 records in 88 KB; half an hour of driving has up to 2 MB.
+pub const MAX_FILE: usize = 4 << 20;
+/// The longest call from outside, in bytes of JSON: the largest file in base64 fits into it, with room for the rest. For whoever reads calls.
+pub const MAX_CALL: usize = MAX_FILE / 3 * 4 + (64 << 10);
 /// Half an hour of driving.
 pub const MAX_RECORDS: usize = 108_000;
 /// Ghosts of the project, of all tracks together.
@@ -35,7 +38,8 @@ pub const MAX_OFFSET: i32 = MAX_RECORDS as i32;
 /// A decoded record, and the distance driven up to it.
 const BYTES_PER_RECORD: usize = size_of::<GhostRecord>() + size_of::<f64>();
 
-/// A ghost file as the project keeps it: header and records, and nothing of what may be behind them.
+/// A ghost file as the project keeps it: header and records, and behind them our own block with the buttons, if there is one
+/// (`docs/formats/studio-ghost.md`). Other bytes behind the records are not kept.
 #[derive(Clone, PartialEq, Eq)]
 pub struct GhostFile {
     /// Where it was driven.
@@ -44,6 +48,8 @@ pub struct GhostFile {
     pub records: usize,
     /// Its times, for as long as its track is not open: then nobody has decoded it.
     pub splits: Arc<[Split]>,
+    /// The buttons and what belongs to them.
+    pub extra: Extra,
 }
 
 /// No bytes: they are long, and somebody else's.
@@ -55,11 +61,18 @@ impl fmt::Debug for GhostFile {
 
 impl GhostFile {
     /// `ghost` is what `file` has been decoded to. What comes after its records is left out: in the game's own files those are pieces of
-    /// other recordings. The header stays as it is, so a damaged recording still says that it is one.
+    /// other recordings. The header stays as it is, so a damaged recording still says that it is one. A block of ours stays whatever its
+    /// state: a newer toolkit may still understand it.
     pub fn new(track: TrackSource, file: &[u8], ghost: &Ghost) -> Self {
+        let extra = read_extra(file, ghost);
+        let end = match extra {
+            Extra::None => end_of(ghost).min(file.len()),
+            _ => file.len(),
+        };
         Self {
             track,
-            bytes: file[..end_of(ghost).min(file.len())].into(),
+            bytes: file[..end].into(),
+            extra,
             records: ghost.records().len(),
             splits: ghost.splits().into(),
         }
@@ -73,7 +86,19 @@ impl GhostFile {
 
     /// What it takes in memory as the project keeps it.
     pub fn size(&self) -> usize {
-        self.bytes.len() + size_of_val(&*self.splits)
+        let block = match &self.extra {
+            Extra::Good(b) => size_of_val(&*b.buttons) + size_of_val(&*b.checks),
+            _ => 0,
+        };
+        self.bytes.len() + size_of_val(&*self.splits) + block
+    }
+
+    /// Our block, if it can be used.
+    pub fn block(&self) -> Option<&tmds_sim::ghost::Block> {
+        match &self.extra {
+            Extra::Good(b) => Some(b),
+            _ => None,
+        }
     }
 
     /// What it takes in memory while it is decoded.
@@ -100,7 +125,7 @@ pub fn decode(file: &[u8]) -> Result<Ghost, Error> {
         })
     };
     let mut ghost = read(file)?;
-    if ghost.leftover_bytes() > 0 {
+    if ghost.leftover_bytes() > 0 && read_extra(file, &ghost) == Extra::None {
         // As it will be kept, so that it is the same now and when it is read again.
         ghost = read(&file[..end_of(&ghost)])?;
     }
@@ -189,10 +214,24 @@ fn from_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// As [`FileFrom`] reads it.
+pub fn to_base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let group = |g: &[u8]| {
+        let all = g.iter().fold(0u32, |a, b| a << 8 | u32::from(*b)) << (8 * (3 - g.len()));
+        let digit = |k: usize| match k <= g.len() {
+            true => DIGITS[(all >> (18 - 6 * k)) as usize & 63] as char,
+            false => '=',
+        };
+        [0, 1, 2, 3].map(digit)
+    };
+    bytes.chunks(3).flat_map(group).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::made_up::{Drive, file, to_base64};
+    use crate::made_up::{Drive, file};
 
     #[test]
     fn base64_is_read_as_the_standard_has_it() {

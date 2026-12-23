@@ -21,7 +21,7 @@ use super::view_tests::{A, assert_no_gpu_errors, picture, stage, view_with};
 use super::{DataState, TracksView};
 use crate::data_source::DataSource;
 use crate::test_gpu::gpu;
-use crate::test_ui::Window;
+use crate::test_ui::{Patience, Window};
 use crate::viewers::{SourceContext, SourceView};
 
 // --- made up ------------------------------------------------------------------------------------------------
@@ -53,7 +53,8 @@ fn problem(v: &TracksView) -> Option<String> {
 /// Runs until nothing is loading any more.
 pub fn settle(w: &mut Window, v: &mut TracksView) {
     let mut calm = 0;
-    for i in 0.. {
+    let patience = Patience::new();
+    loop {
         let delay = frame(w, v, Vec::new());
         calm = if delay == Duration::MAX && v.screen.picture.loading.is_none() {
             calm + 1
@@ -63,7 +64,7 @@ pub fn settle(w: &mut Window, v: &mut TracksView) {
         if calm > 2 {
             break;
         }
-        assert!(i < 200, "never comes to rest");
+        patience.check("rest");
     }
 }
 
@@ -93,12 +94,10 @@ fn put(w: &Window, m: Medal, what: Result<Driver, String>) {
 
 /// Lets the session read the ghosts of the track that has just been opened, without drawing anything.
 fn read_ghosts(w: &mut Window, v: &TracksView) {
-    for i in 0.. {
-        if v.playback.unread() == 0 {
-            break;
-        }
+    let patience = Patience::new();
+    while v.playback.unread() != 0 {
         w.host.turn_by(&w.ctx, 0.0);
-        assert!(i < 100, "never reads them");
+        patience.check("the ghosts");
     }
 }
 
@@ -1193,7 +1192,8 @@ fn full_frame(w: &mut Window, v: &mut TracksView) -> Duration {
 /// The whole UI until everything, the ghosts included, is there.
 fn full_settle(w: &mut Window, v: &mut TracksView) {
     let mut calm = 0;
-    for i in 0.. {
+    let patience = Patience::new();
+    loop {
         let delay = full_frame(w, v);
         let there = v.screen.picture.shown.is_some() && v.screen.picture.loading.is_none();
         let there = there && v.playback.unread() == 0;
@@ -1205,7 +1205,7 @@ fn full_settle(w: &mut Window, v: &mut TracksView) {
         if calm > 3 {
             break;
         }
-        assert!(i < 2000, "never comes to rest");
+        patience.check("rest");
     }
     assert_no_gpu_errors(v);
     assert_eq!((problem(v), &v.screen.picture.lines.error), (None, &None));
@@ -1509,12 +1509,13 @@ fn names_make_room_for_each_other() {
 }
 
 fn full_settle_without_gpu(w: &mut Window, v: &mut TracksView) {
-    for i in 0.. {
+    let patience = Patience::new();
+    loop {
         let delay = full_frame(w, v);
         if v.screen.picture.shown.is_some() && v.playback.unread() == 0 && delay == Duration::MAX {
             break;
         }
-        assert!(i < 2000, "never comes to rest");
+        patience.check("rest");
     }
 }
 

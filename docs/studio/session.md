@@ -329,7 +329,29 @@ pushes out its own steps, not theirs.
 
 - A press shorter than an update still lasts one: it is held until an update has read it.
 - When the window loses the focus, or the keyboard goes elsewhere, all buttons are let go.
-- `tracks.open` and `playback.seek` from anybody else get the error `busy`. The driver's own ask first.
+- `playback.seek` from anybody else gets the error `busy`, and so will `tracks.open`. The driver's own ask first: `not_now` until they have stopped.
+
+**Built** (`drive.rs`; how `Driver` works is in [driving.md](driving.md)):
+
+- `State::drive` is `No`, `Preparing` or `At(Wheel)`. The wheel has the simulation and, for every update, what cannot be worked out from the car
+  alone: the camera, the distance rolled, the speed. So going back gives the same picture again, and costs nothing.
+- **Keys go straight to it**, by `Session::press` and `release`, not as commands. The host reads them at the beginning of a turn, before time goes by: what is
+  pressed in a frame is driven and drawn in that frame.
+- The picture is the last update. With `playback.set { smooth }` (off at first) it goes from the update before to the last one while the time for the next goes by: even motion on
+  screens that show more pictures than there are steps, one update later. Car, camera and ghosts go together, and the drive stays the same to the last bit.
+- **Even time:** the host gives each turn the screen's own distance between two pictures and makes good a 64th of what that is off (`host/pace.rs` in the app). No time is lost. By
+  the measured moments alone a race of 59.83 steps on 60 pictures gets none and then two now and then.
+- **A program's drive** begins paused, and nothing but `drive.resume` starts its clock. When its connection goes, the host calls `Session::caller_left`, and the wheel is free.
+- **No finished drive is lost by mistake** (`kept.rs`): the person's last one that they have not kept is held in `State::last`, whatever took it away. A kept one that they undo is held in
+  `State::undone`. `State::unsaved` names what is nowhere but here, for questions before it goes. Closing the game sets kept drives aside, and `Session::bring_drives_back`
+  puts them into the next game that is opened, as part of how it begins; `Session::forget_drives` is for "forget everything".
+- Of the kept drives of one track the newest five stay shown; older ones are switched off in the same step.
+- Checks stand back while somebody drives or wants to, also in the middle of one, and a take-over goes before them.
+- **It waits, paused, with nothing held,** when no view shows the race, when the picture cannot be shown (a lost device), after a gap of more than a second (a sleeping
+  computer, a hidden tab), and without the focus. Only for a person: whoever drives by commands needs no picture. Any key for gas, brake or steering goes on.
+- **A drive's ground** (`tmds_sim::World`) is asked of the host once per track and balloon, by `Studio::bring_grounds`, and kept with the race.
+- **What was kept** the host can fetch with `Session::take_kept`: numbers and files since the last call. From then on `unsaved` leaves them out. The library will store them; nobody calls it yet, so
+  a kept drive lives as long as the page or the program, and the app says so.
 
 An export has its own copy of the document (cheap, §5) and its own clock, so one can go on working. Picture *k* shows step
 *start + k × speed × 30631 / (512 × rate)*, worked out from *k* each time and never added up. Sound samples use the same formula, so
@@ -439,7 +461,7 @@ pub enum Extra { None, Damaged, Newer(u16), Good(Arc<Additions>) }   // Addition
   `differs` from a step on, or `not_checked` (no simulation for this kind of track yet). One that differs is still watched, and says so.
 - **Built so far:** importing a plain ghost onto the open track, as bytes. Its laps and checkpoints have to be the track's; if they are and it still never crosses the finish, it comes in with
   a note. Of three real ghosts on all other races, 241 of 267 cases are refused and 26 get the note. Only the 90 races can have ghosts yet:
-  `Race::new` knows no other tracks, and own tracks need it most (M13). Our block has its spec with M15 and is not read yet: until that step it counts as leftover bytes, so a file that is imported before it loses its buttons in the project.
+  `Race::new` knows no other tracks, and own tracks need it most (M13). Our block ([studio-ghost.md](../formats/studio-ghost.md)) is read and kept to the last byte, also a damaged or newer one. The buttons are tried by a job, once per ghost and never while somebody drives; the result is in `State::checks`.
 - **Importing a plain ghost** needs a track. Without one, `ghosts.import` returns `needs_track` with the tracks whose laps and checkpoints fit the header.
   The person chooses; the session never does.
 - **Leftover bytes are not kept.** They are pieces of other recordings (ghosts.md §3.1). We write header, records and our block, nothing else.
@@ -502,13 +524,13 @@ Checked **before** memory is taken, in the session, for every source. All *propo
 | Zip entry names | exactly those `project.json` lists; no folders but `ghosts/`; nothing is unpacked to the disk |
 | Ghosts per project / of those, shown at once on one track (built) | 2000 / 500 |
 | Longest run | 108 000 steps (30 minutes; the longest medal ghost has 10 399) |
-| Ghost file / memory of all the project's ghosts, if decoded at once; the bytes of files on their way count (built) | 1 MiB / 1 GiB, on the web 256 MiB |
+| Ghost file / memory of all the project's ghosts, if decoded at once; the bytes of files on their way count (built) | 4 MiB (a long drive with its buttons takes more than 1) / 1 GiB, on the web 256 MiB |
 | Memory of the history | 128 MiB; on the web 32 MiB (built). Half of it for the person |
 | Presses per run, versions per run | 50 000, 200 |
 | Name of anything / tag / tags per ghost | 64 characters / 32 / 16 |
 | CSV | 2 MiB, 2000 rows, 64 columns |
 | Script | 1 MiB, 10 000 commands |
-| One call / calls in a batch / calls that wait, of all connections together | 1 MiB / 100 / 100, then `busy` |
+| One call / calls in a batch / calls that wait, of all connections together | 5.4 MiB (`MAX_CALL`: a ghost of 4 MiB in base64 fits) / 100 / 100, then `busy` |
 | Events waiting per connection | 1024, then `events.missed` |
 
 - **500 ghosts shown** is as many as were measured to be drawn in time (§17). The renderer's own limits (8192 models, 32 768 meshes in a picture) hold them beside the largest valid track,

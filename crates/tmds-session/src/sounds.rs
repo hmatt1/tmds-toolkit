@@ -679,9 +679,15 @@ mod tests {
         assert!(matches!(turns[0], Turn::Anew(_)), "{:?}", turns[0]);
         assert!(turns[1..].iter().all(|t| matches!(t, Turn::On(_))));
         assert!(steps_of(&turns).iter().all(|s| !s.is_empty()), "an engine");
-        p.run(PlaybackSet::of(2.0));
+        p.run(PlaybackSet {
+            speed: Some(2.0),
+            ..PlaybackSet::of()
+        });
         assert!(go(&mut p, &mut l, 3).iter().all(|t| *t == Turn::Silence));
-        p.run(PlaybackSet::of(1.0));
+        p.run(PlaybackSet {
+            speed: Some(1.0),
+            ..PlaybackSet::of()
+        });
         assert!(matches!(go(&mut p, &mut l, 1)[0], Turn::Anew(_)));
         p.run(PlaybackPause::of());
         assert_eq!(l.turn(p.state(), None), Turn::Silence);

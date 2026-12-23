@@ -137,11 +137,11 @@ fn a_hidden_race_goes_on_unless_it_was_told_to_wait() {
     let hidden = Report::default();
     let unable = Report {
         picture: Some(Picture::Unable),
-        held: false,
+        ..Report::default()
     };
     let loading = Report {
         picture: Some(Picture::Loading),
-        held: false,
+        ..Report::default()
     };
     let mut p = playback();
     p.play().expect("the app's button: it waits");
@@ -761,7 +761,7 @@ fn what_cannot_be_imported_says_why() {
         (with("from", json!({ "path": "C:/PRIVATE" })), Kind::Invalid),
         (with("from", json!({ "bytes": "PRIVATE!" })), Kind::Invalid),
         (
-            with("from", json!({ "bytes": "AAAA".repeat(400_000) })),
+            with("from", json!({ "bytes": "AAAA".repeat(1_500_000) })),
             Kind::TooLarge,
         ),
     ] {
@@ -895,7 +895,10 @@ fn another_game_starts_afresh() {
         Err("not read".into())
     });
     studio.bring_race(Some(made_up::race()), Some(reader));
-    studio.send(PlaybackSet { speed: 0.5 });
+    studio.send(PlaybackSet {
+        speed: Some(0.5),
+        smooth: None,
+    });
     studio.send(GhostsFollow::of(Medal::Bronze));
     studio.send(PlaybackPlay {
         go_behind: true,
@@ -990,7 +993,10 @@ fn a_view_sends_and_the_shell_applies() {
     assert_eq!((shell.apply(), ticks()), (true, 30.0));
     assert_ne!(studio.read().picture_key(), key);
     assert!(!shell.apply());
-    studio.send(PlaybackSet { speed: 100.0 });
+    studio.send(PlaybackSet {
+        speed: Some(100.0),
+        smooth: None,
+    });
     studio.send(PlaybackStep { steps: 1 });
     assert_eq!((studio.apply_before_the_picture(), ticks()), (true, 31.0));
     let problems = shell.take_problems();
@@ -1042,7 +1048,10 @@ fn applying_while_somebody_reads_is_put_off() {
     let shell = Shell::default();
     let studio = shell.studio();
     studio.bring_race(Some(made_up::race()), None);
-    studio.send(PlaybackSet { speed: 2.0 });
+    studio.send(PlaybackSet {
+        speed: Some(2.0),
+        smooth: None,
+    });
     let reads = studio.read();
     assert!(shell.apply(), "another frame");
     assert_eq!(reads.stage.transport.speed, 1.0);
