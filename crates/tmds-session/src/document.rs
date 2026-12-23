@@ -8,7 +8,7 @@ use tmds_core::tracks::TrackSource;
 
 use crate::error::{Error, Kind};
 use crate::names::GhostKey;
-use crate::own::GhostFile;
+use crate::own::{GhostFile, MAX_GHOSTS, MAX_MEMORY, MAX_SHOWN};
 
 /// The number of an undo step. It is kept with every value the step has put into the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -92,7 +92,7 @@ impl Value {
         match self {
             Self::Flag(_) | Self::Number(_) => 0,
             Self::Text(t) => t.len(),
-            Self::Ghost(g) => g.bytes.len(),
+            Self::Ghost(g) => g.size(),
         }
     }
 }
@@ -205,7 +205,13 @@ impl Document {
         all.filter(move |p| p.thing() == Some(thing))
     }
 
-    /// Nothing is left of a thing that is not there. Checked before every change, an undo too, takes effect.
+    /// How many of the project's own ghosts are switched on, on one track.
+    pub(crate) fn shown_on(&self, track: TrackSource) -> usize {
+        let on = |(n, file): &(u32, &Arc<GhostFile>)| file.track == track && self.shown(*n);
+        self.own_ghosts().filter(on).count()
+    }
+
+    /// The limits, and that nothing is left of a thing that is not there. Checked before every change, an undo too, takes effect.
     pub(crate) fn check(&self) -> Result<(), Error> {
         let there = self.slots.iter().filter(|(_, s)| s.value.is_some());
         for part in there.map(|(p, _)| *p) {
@@ -218,6 +224,22 @@ impl Document {
                     "this would leave a part of a ghost that is gone",
                 ));
             }
+        }
+        let (mut count, mut memory) = (0, 0);
+        let mut shown: BTreeMap<TrackSource, usize> = BTreeMap::new();
+        for (n, file) in self.own_ghosts() {
+            count += 1;
+            memory += file.memory();
+            *shown.entry(file.track).or_default() += usize::from(self.shown(n));
+        }
+        if count > MAX_GHOSTS {
+            return Err(Error::too_large("ghosts in a project", MAX_GHOSTS));
+        }
+        if memory > MAX_MEMORY {
+            return Err(Error::too_large("bytes of ghosts in a project", MAX_MEMORY));
+        }
+        if shown.values().any(|n| *n > MAX_SHOWN) {
+            return Err(Error::too_large("ghosts shown on one track", MAX_SHOWN));
         }
         Ok(())
     }

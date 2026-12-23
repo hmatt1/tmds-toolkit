@@ -7,22 +7,12 @@ use std::sync::Arc;
 use tmds_core::cars::CarRig;
 use tmds_core::ghosts::Medal;
 use tmds_core::pieces::Environment;
-use tmds_render::LineOverlay;
 use tmds_session::{
     Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, State, Studio,
     View, WhichCamera,
 };
 
 use crate::model_view::camera::Orbit;
-
-/// The driven path as lines in one colour.
-pub fn line(d: &Driver, [r, g, b]: [u8; 3]) -> LineOverlay {
-    let mut o = LineOverlay::new();
-    for s in d.path() {
-        o.push(s.a, s.b, [r, g, b, 255]);
-    }
-    o
-}
 
 /// The race as the view sees it. The choices outlive the track.
 pub struct Playback {
@@ -33,7 +23,6 @@ pub struct Playback {
     pub hide_overlaps: bool,
     /// The near model with its wheels, as in the game's replay of the last race; else the one it draws for other cars.
     pub detailed: bool,
-    pub lines: bool,
     pub names: bool,
     /// The camera behind the car of the race with this serial number.
     chase: RefCell<Option<(u64, Chase)>>,
@@ -46,7 +35,6 @@ impl Playback {
             versus: Medal::Silver.into(),
             hide_overlaps: true,
             detailed: true,
-            lines: false,
             names: true,
             chase: RefCell::new(None),
         }
@@ -143,12 +131,12 @@ impl Playback {
         Some((k, Arc::clone(d)))
     }
 
-    /// The ghost [`Playback::focus`] is compared with: the chosen one, or another. It need not be shown.
+    /// The ghost [`Playback::focus`] is compared with: the chosen one, or the first other one that could be read. It need not be shown.
     pub fn versus(&self) -> Option<(GhostKey, Arc<Driver>)> {
         let (focus, _) = self.focus()?;
-        let others = [self.versus, Medal::Silver.into(), Medal::Gold.into()];
-        let key = others.into_iter().find(|k| *k != focus)?;
-        Some((key, self.driver(key)?))
+        let usual = [self.versus, Medal::Silver.into(), Medal::Gold.into()];
+        let mut others = usual.into_iter().chain(self.list()).filter(|k| *k != focus);
+        others.find_map(|k| Some((k, self.driver(k)?)))
     }
 
     pub fn ticks(&self) -> f64 {
@@ -346,7 +334,7 @@ pub fn set_behind(o: Orbit) -> CameraSet {
 mod tests {
     use super::*;
     use tmds_session::Shell;
-    use tmds_session::made_up::{Drive, ghost, race};
+    use tmds_session::made_up::race;
 
     #[test]
     fn a_ghost_is_compared_with_another_one() {
@@ -359,23 +347,22 @@ mod tests {
         p.set_focus(Medal::Bronze);
         p.versus = Medal::Bronze.into();
         assert_eq!(p.versus().map(|f| f.0), key(Medal::Silver), "not itself");
+        // One that cannot be read is no reason to compare with nobody.
+        let fail = |m: Medal| {
+            let mut s = shell.session();
+            let race = s.race_mut().expect("a race");
+            let e = race.ghosts.iter_mut().find(|e| e.key == m.into());
+            e.expect("there").recording = Recording::Failed("broken".into());
+        };
+        p.set_focus(Medal::Gold);
+        p.versus = Medal::Bronze.into();
+        fail(Medal::Bronze);
+        assert_eq!(p.versus().map(|f| f.0), key(Medal::Silver));
+        p.set_focus(Medal::Silver);
+        fail(Medal::Gold);
+        assert_eq!(names(&p), (key(Medal::Silver), None), "nobody is left");
         p.show([false; 3]);
         assert_eq!(names(&p), (None, None));
-    }
-
-    #[test]
-    fn the_driven_line_is_whole() {
-        let d = Driver::new(ghost(Drive::Straight, 200), None);
-        let l = line(&d, [1, 2, 3]).lines;
-        assert!(l.windows(2).all(|w| w[0].b == w[1].a), "no gap");
-        let (first, last) = (l[0].a, l[l.len() - 1].b);
-        assert!((first[2] - 100.0).abs() < 0.01 && (last[2] - 219.5).abs() < 0.01);
-        assert!(
-            (first[1] - 5.5).abs() < 0.01,
-            "through the car, not the road"
-        );
-        assert!(l.len() < 245, "standing still adds nothing");
-        assert_eq!(l[0].color, [1, 2, 3, 255]);
     }
 
     /// Degrees and back turn the camera by nothing.

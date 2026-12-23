@@ -4,7 +4,7 @@
 #![forbid(clippy::disallowed_methods)]
 
 use eframe::egui;
-use tmds_core::ghosts::TICK;
+use tmds_core::ghosts::{Split, TICK};
 use tmds_session::{
     Driver, GhostKey, GhostsFollow, GhostsSet, Live, Moment, PlaybackPause, PlaybackSeek,
     PlaybackSet, PlaybackStep, SPEEDS, gap, point_name,
@@ -53,6 +53,27 @@ fn play_symbol(ui: &egui::Ui, button: egui::Rect, playing: bool) {
         let none = egui::Stroke::NONE;
         ui.painter()
             .add(egui::Shape::convex_polygon(triangle, color, none));
+    }
+}
+
+/// What the timeline says at a place: a time that the followed ghost has there, or else the timeline's own. With an offset the two are not
+/// the same clock, so it says which one it means.
+fn said_at(split: Option<&Split>, ticks: f64, has_offset: bool) -> String {
+    let (text, whose) = match split {
+        Some(s) => (
+            format!("{}: {}", point_name(s.point), raw_time(s.time_raw)),
+            "of this ghost's own time",
+        ),
+        None => {
+            let text = scene::time_text((ticks.abs() as i32).saturating_mul(TICK));
+            let sign = if ticks <= -1.0 { "-" } else { "" };
+            (format!("{sign}{text}"), "on the timeline")
+        }
+    };
+    if has_offset {
+        format!("{text} {whose}")
+    } else {
+        text
     }
 }
 
@@ -266,20 +287,13 @@ impl TracksView {
             painter.rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
         }
         if let Some(p) = line.pointer().filter(|_| end > start) {
-            let time = |ticks: f64| {
-                let text = scene::time_text((ticks.abs() as i32).saturating_mul(TICK));
-                if ticks <= -1.0 {
-                    format!("-{text}")
-                } else {
-                    text
-                }
-            };
             let near = marks().find(|(_, at)| (x_at(*at) - p.x).abs() < 5.0);
-            let text = match near {
-                Some((s, _)) => format!("{}: {}", point_name(s.point), raw_time(s.time_raw)),
-                None => time(ticks_at(p.x).clamp(start, end)),
-            };
-            line.tooltip(text);
+            let near = near.map(|(s, _)| s);
+            line.tooltip(said_at(
+                near,
+                ticks_at(p.x).clamp(start, end),
+                offset != 0.0,
+            ));
         }
     }
 
@@ -295,7 +309,7 @@ impl TracksView {
                 GhostKey::Medal(m) => self.opened.as_ref().and_then(|o| goal(&o.track, m)),
                 GhostKey::Number(_) => {
                     let ghost = self.playback.driver(k);
-                    ghost.map(|d| raw_time(d.ghost.header().finish_time))
+                    ghost.map(|d| d.time_raw().map_or("not finished".into(), raw_time))
                 }
             };
             // The colour and its box stay in one row.
@@ -331,5 +345,28 @@ impl TracksView {
             };
             w.choice(choice, || GhostsFollow::of(k));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tmds_core::ghosts::SplitPoint;
+
+    use super::*;
+
+    /// A split is in the ghost's own time, the rest of the line in the timeline's.
+    #[test]
+    fn the_timeline_says_whose_time_it_means() {
+        let split = Split {
+            point: SplitPoint::Finish,
+            time_raw: 60 * TICK as u32,
+        };
+        assert_eq!(said_at(Some(&split), 90.0, false), "Finish: 0:00.99");
+        assert_eq!(said_at(None, 60.0, false), "0:00.99");
+        assert_eq!(
+            said_at(Some(&split), 90.0, true),
+            "Finish: 0:00.99 of this ghost's own time"
+        );
+        assert_eq!(said_at(None, -60.0, true), "-0:00.99 on the timeline");
     }
 }

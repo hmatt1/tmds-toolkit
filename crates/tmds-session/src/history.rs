@@ -133,7 +133,8 @@ impl History {
         self.steps.iter().map(|s| (s.who, s.words.as_str()))
     }
 
-    fn number(&mut self) -> StepId {
+    /// The next number. Also for what is no step yet but will be one, to know what came first.
+    pub(crate) fn number(&mut self) -> StepId {
         self.next += 1;
         StepId(self.next - 1)
     }
@@ -274,6 +275,11 @@ impl History {
         }
     }
 
+    /// The number of somebody's newest step.
+    pub(crate) fn last_of(&self, who: Caller) -> Option<StepId> {
+        Some(self.steps[self.newest_of(who)?].id)
+    }
+
     fn newest_of(&self, who: Caller) -> Option<usize> {
         self.steps.iter().rposition(|s| s.who == who)
     }
@@ -281,7 +287,8 @@ impl History {
     /// Takes back the newest step of `who`. Its words, or `None` when there is none.
     ///
     /// # Errors
-    /// `conflict` if somebody has changed any of it since, or a thing that would go away with it. Nothing has changed then.
+    /// `conflict` if somebody has changed any of it since, or a thing that would go away with it; `too_large` if what comes back does not
+    /// fit any more beside what others have added. Nothing has changed then.
     pub fn undo(&mut self, doc: &mut Document, who: Caller) -> Result<Option<String>, Error> {
         let Some(at) = self.newest_of(who) else {
             return Ok(None);

@@ -469,6 +469,49 @@ fn track_limits_cover_the_rom() {
     assert!(worst.0 <= limits::MAX_INSTANCES && worst.1 <= limits::MAX_SCENE_MESHES);
 }
 
+/// The ghosts that can be shown at once, all in detail, fit into a picture beside the largest valid track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_picture_holds_all_ghosts_that_can_be_shown() {
+    use super::garage::{Car, Garage};
+    use tmds_core::cars::CarParts;
+    let Some(shared) = gpu("a_picture_holds_all_ghosts_that_can_be_shown") else {
+        return;
+    };
+    let mut r = tmds_render::Renderer::new(&shared.device, &shared.queue);
+    let v = view();
+    let read = |p: &str| v.library.read(p);
+    let race = scene::race_colours(&read).expect("the race's colours");
+    let (mut instances, mut meshes) = (0, 0);
+    for env in Environment::ALL {
+        for detailed in [false, true] {
+            let mut g = Garage::default();
+            let light = race[env.index()];
+            while g.step(env, light, detailed, [0], &read, Some(&mut r)) {}
+            let car = Car {
+                skin: 0,
+                parts: CarParts::default(),
+                shadow: true,
+            };
+            let draws = g.draws(Some(env), light, detailed, [&car]);
+            let draws: Vec<_> = draws.into_iter().map(|(_, d)| d).collect();
+            let one = tmds_render::validate_instances(&draws).expect("valid");
+            println!("{}, detailed {detailed}: {one:?}", env.name());
+            instances = instances.max(one.instances);
+            meshes = meshes.max(one.meshes);
+        }
+    }
+    // The track's part: `scene_limits_cover_the_largest_valid_track` in tmds-render.
+    const TRACK: usize = 641;
+    let cars = tmds_session::MAX_SHOWN + 3;
+    let (all, all_meshes) = (
+        TRACK + cars * instances,
+        TRACK * limits::ROM_MAX_MESHES + cars * meshes,
+    );
+    println!("{cars} cars and the track: at most {all} instances, {all_meshes} meshes");
+    assert!(all <= limits::MAX_INSTANCES && all_meshes <= limits::MAX_SCENE_MESHES);
+}
+
 fn frame(ctx: &egui::Context, v: &mut TracksView, input: egui::RawInput) {
     let mut out = ctx.run_ui(input, |ui| {
         egui::CentralPanel::default().show(ui, |ui| v.ui(ui));
@@ -1005,7 +1048,7 @@ fn shoot(
         })
         .collect();
     let camera = v.camera();
-    let fit = super::camera::fit(
+    let fit = super::fit::fit(
         camera.eye,
         stage.world,
         stage.sky_radius,
@@ -1018,7 +1061,7 @@ fn shoot(
     s.clear_alpha = shot.clear_alpha;
     let target = r.create_target(size[0], size[1]).expect("target");
     stage.set_order(v.order_origin(&camera), shot.mode == Mode::Start);
-    let instances = stage.instances(&camera, fit.sky, Vec::new());
+    let instances = stage.instances(&camera, None, fit.sky, Vec::new());
     assert_eq!(instances.len(), stage.plan.draws.len(), "{name}");
     r.render_scene(&target, &instances, &s, &draws)
         .unwrap_or_else(|e| panic!("{name}: {e}"));

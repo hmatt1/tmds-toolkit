@@ -1,7 +1,6 @@
 //! The Tracks view's ghosts besides the bar ([`super::ghost_bar`]): handing the race to the session, loading the cars, the details
-//! beside the picture, and the names in it.
+//! beside the picture. The lines are in [`super::ghost_lines`], the names in the picture in [`super::over`].
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -9,17 +8,11 @@ use tmds_core::cars::{CarLibrary, CarRig};
 use tmds_core::ghosts::{Medal, MedalGhost, StreamEnd};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{Medals, Track};
-use tmds_render::Camera;
 use tmds_session::{GhostKey, Placed, Race, Recording, gap, point_name};
 
-use super::camera::Mode;
 use super::garage::Car;
-use super::ghosts::line;
-use super::picture::{LineDraw, LineId, TrackPicture};
-use super::{Opened, TracksView, project, scene};
-
-/// How high above a car its name is (u).
-const NAME_HEIGHT: f32 = 2.4;
+use super::picture::TrackPicture;
+use super::{Opened, TracksView, scene};
 
 /// The colours of gaps.
 const AHEAD: egui::Color32 = egui::Color32::from_rgb(80, 205, 225);
@@ -66,14 +59,6 @@ pub fn gap_text(ui: &mut egui::Ui, gap: &str) {
         .on_hover_text("- is ahead, + is behind, as in the game");
 }
 
-/// What a ghost's line is called in the picture: no two ghosts have the same.
-pub fn line_id(key: GhostKey) -> LineId {
-    LineId(match key {
-        GhostKey::Number(n) => n.into(),
-        GhostKey::Medal(m) => (1 << 32) + m.index() as u64,
-    })
-}
-
 impl From<&Placed> for Car {
     fn from(p: &Placed) -> Self {
         Self {
@@ -117,7 +102,7 @@ impl TracksView {
             })
         });
         self.playback.studio.bring_race(race, reader);
-        self.screen.picture.clear_lines();
+        self.screen.picture.lines.clear();
         self.screen.picture.garage.retry();
     }
 
@@ -170,39 +155,6 @@ impl TracksView {
         self.screen.load_car(env, self.playback.detailed, skins)
     }
 
-    /// Uploads a driven line that is shown and not there yet.
-    fn step_lines(&mut self) -> bool {
-        if !self.playback.lines {
-            return false;
-        }
-        // Of those that have been removed nothing is kept.
-        let list: BTreeSet<LineId> = self.playback.list().into_iter().map(line_id).collect();
-        self.screen.picture.lines.retain(|id, _| list.contains(id));
-        let lines = &self.screen.picture.lines;
-        let mut shown = self.playback.shown().into_iter();
-        let Some((m, d)) = shown.find(|(m, _)| !lines.contains_key(&line_id(*m))) else {
-            return false;
-        };
-        let put = self.screen.put_line(line_id(m), &line(&d, color(m)));
-        self.stop_what_failed();
-        put
-    }
-
-    /// The driven lines of this frame.
-    pub(super) fn ghost_lines(&self) -> Vec<LineDraw> {
-        if !self.playback.lines {
-            return Vec::new();
-        }
-        // Close by, a line that shows through everything would only confuse.
-        let through = self.on_top && self.mode != Mode::Follow;
-        let shown = self.playback.shown().into_iter();
-        let id = |(m, _)| LineDraw {
-            id: line_id(m),
-            through,
-        };
-        shown.map(id).collect()
-    }
-
     pub(super) fn rig(&self) -> Option<&CarRig> {
         let env = self.playback.env()?;
         self.rigs.as_ref()?.as_ref().ok().map(|r| &r[env.index()])
@@ -217,7 +169,7 @@ impl TracksView {
         self.playback.cars(rig, self.mode.needs_ghost(), painted)
     }
 
-    fn moved(&mut self, ctx: &egui::Context) {
+    pub(super) fn moved(&mut self, ctx: &egui::Context) {
         self.screen.render_needed = true;
         ctx.request_repaint();
     }
@@ -229,17 +181,15 @@ impl TracksView {
         }
         ui.add_space(6.0);
         ui.strong("Ghosts");
-        let before = (self.playback.lines, self.playback.detailed);
-        ui.checkbox(&mut self.playback.lines, "Driven lines")
-            .on_hover_text("The way each ghost takes, in the colour of its medal");
+        self.lines_option(ui);
+        let before = self.playback.detailed;
         ui.checkbox(&mut self.playback.detailed, "Detailed cars")
             .on_hover_text(
                 "This shows the car as in the game's replay of your last race. After hard landings its wheels can sink into \
                  the road, because the recording doesn't hold the full spring travel. Wheels that roll with the road are this \
                  viewer's addition.",
             );
-        if before != (self.playback.lines, self.playback.detailed) {
-            self.screen.picture.errors.lines = None;
+        if before != self.playback.detailed {
             self.moved(ui.ctx());
         }
         for (m, d) in self.playback.shown() {
@@ -367,33 +317,6 @@ impl TracksView {
         }
     }
 
-    /// The names over the cars, but for the one the camera is behind. They make room for the labels at `taken` and for each
-    /// other, the first of the list first; one that finds no room is left out.
-    pub(super) fn ghost_names(
-        &self,
-        ui: &egui::Ui,
-        rect: egui::Rect,
-        camera: &Camera,
-        cars: &[Placed],
-        taken: &mut Vec<egui::Rect>,
-    ) {
-        if !self.playback.names {
-            return;
-        }
-        let followed = self.playback.focus().map(|(m, _)| m);
-        for c in cars {
-            if self.mode == Mode::Follow && followed == Some(c.key) {
-                continue;
-            }
-            let mut at = c.parts.body.m[3].map(|v| v as f32 / 4096.0);
-            at[1] += NAME_HEIGHT;
-            if let Some(p) = project(rect, camera, at) {
-                let name = self.playback.name(c.key);
-                taken.extend(super::draw_label(ui, rect, p, &name, color(c.key), taken));
-            }
-        }
-    }
-
     /// Shows ghosts by their medals (`gold,silver`; the first is followed) at a race time in seconds, as the command line asks.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn show_ghosts(
@@ -434,7 +357,7 @@ impl TracksView {
         if studio.read().stage.transport.playing {
             studio.send_at_start(PlaybackPause {});
         }
-        self.set_mode(Mode::Follow);
+        self.set_mode(super::Mode::Follow);
         Ok(())
     }
 }

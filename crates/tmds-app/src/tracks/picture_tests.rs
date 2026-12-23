@@ -11,7 +11,8 @@ use web_time::Duration;
 
 use super::draw_log;
 use super::garage::Car;
-use super::picture::{Cars, Frame, LineDraw, LineId, TrackPicture};
+use super::held_lines::{LineDraw, LineId};
+use super::picture::{Cars, Frame, TrackPicture};
 use super::view_tests::{A, stage};
 use crate::model_view::camera::Orbit;
 use crate::model_view::{Library, synth};
@@ -73,7 +74,7 @@ fn a_hundred_cars_are_drawn_into_any_target_without_a_window() {
     line.push([260.0, 6.0, 300.0], [380.0, 6.0, 300.0], [255, 0, 0, 255]);
     // A name is only a name.
     let id = LineId(7_000_000_000);
-    p.put_line(&mut r, id, &line);
+    p.lines.put(&mut r, id, &line);
     let uploads = r.uploads_made();
 
     let around = ([250.0, 0.0, 250.0], [450.0, 10.0, 450.0]);
@@ -81,19 +82,14 @@ fn a_hundred_cars_are_drawn_into_any_target_without_a_window() {
     let frame = Frame {
         camera: Orbit::fitted(Some(around)).camera(),
         origin: [320.0, 5.0, 320.0],
-        close: false,
-        clears_black: false,
         started: true,
-        haze: false,
-        wireframe: false,
-        overlays: [false; 3],
-        overlays_through: false,
         lines: &[LineDraw { id, through: true }],
         cars: Cars {
             env: Some(env),
             detailed: true,
             cars: &cars,
         },
+        ..Frame::default()
     };
     draw_log::start();
     // As on a phone, for a video, and larger than any window here.
@@ -138,26 +134,133 @@ fn a_hundred_cars_are_drawn_into_any_target_without_a_window() {
     assert_eq!(draw_log::take(), Vec::<String>::new());
 }
 
-/// What the picture must not learn, or it can only draw what the Tracks view shows.
+/// As many cars and lines as there can be at once: nothing of the picture is missing, and nothing has failed.
+#[test]
+fn all_ghosts_that_can_be_shown_are_drawn_with_their_lines() {
+    let Some(shared) = gpu("all_ghosts_that_can_be_shown_are_drawn_with_their_lines") else {
+        return;
+    };
+    const MOST: usize = tmds_session::MAX_SHOWN + 3;
+    let mut r = Renderer::new(&shared.device, &shared.queue);
+    let mut p = TrackPicture::new(library());
+    p.start(stage(&[A], 10, TimeOfDay::Day), false);
+    while p.load(Some(&mut r), Duration::ZERO) {}
+    let env = Environment::Stadium;
+    while p.load_car(Some(&mut r), env, true, 0..5) {}
+    let lines: Vec<LineDraw> = (0..MOST)
+        .map(|i| {
+            let mut l = LineOverlay::new();
+            let z = 250.0 + i as f32 * 0.4;
+            l.push([260.0, 6.0, z], [380.0, 6.0, z], [255, 0, 0, 255]);
+            let id = LineId(i as u64);
+            p.lines.put(&mut r, id, &l);
+            LineDraw { id, through: true }
+        })
+        .collect();
+    let cars = cars(MOST);
+    let around = ([250.0, 0.0, 250.0], [450.0, 10.0, 450.0]);
+    let frame = Frame {
+        camera: Orbit::fitted(Some(around)).camera(),
+        lines: &lines,
+        cars: Cars {
+            env: Some(env),
+            detailed: true,
+            cars: &cars,
+        },
+        ..Frame::default()
+    };
+    let target = r.create_target(640, 400).expect("a target");
+    draw_log::start();
+    p.drop_failed();
+    p.render(&mut r, &target, &frame);
+    assert_eq!((&p.errors.render, &p.lines.error), (&None, &None));
+    assert_eq!((r.take_error(), p.drop_failed()), (None, false));
+    let log = draw_log::take();
+    assert!(log[0].contains(&format!(" {MOST} shadows")), "{log:?}");
+    assert_eq!(log[0].matches(" 1t").count(), MOST);
+}
+
+/// The code of a file, without its comments and its tests.
+fn code(file: &std::path::Path) -> String {
+    let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let text = text.split("mod tests {").next().unwrap_or_default();
+    let lines = text.lines().filter_map(|l| l.split("//").next());
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The files of this crate that a file names, by `crate::` or `super::`.
+fn named_in(file: &std::path::Path, src: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let text = code(file);
+    let mut found = Vec::new();
+    for (root, start) in [
+        ("crate::", src),
+        ("super::", file.parent().expect("a folder")),
+    ] {
+        for after in text.split(root).skip(1) {
+            let mut dir = start.to_owned();
+            let mut last = None;
+            for name in after.split("::") {
+                let name: String = name
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                let (file, folder) = (dir.join(format!("{name}.rs")), dir.join(&name));
+                if file.is_file() {
+                    last = Some(file);
+                } else if !name.is_empty() && folder.join("mod.rs").is_file() {
+                    last = Some(folder.join("mod.rs"));
+                } else {
+                    break;
+                }
+                dir = folder;
+            }
+            found.extend(last);
+        }
+    }
+    found
+}
+
+/// What the picture must not learn, or it can only draw what the Tracks view shows. None of all the files that it needs, and that those
+/// need, knows egui.
 #[test]
 fn the_picture_knows_no_ghosts_and_no_window() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tracks");
-    for name in ["picture.rs", "stage.rs", "garage.rs"] {
-        let text = std::fs::read_to_string(dir.join(name)).expect("reads");
-        let code: String = text
-            .lines()
-            .filter_map(|l| l.split("//").next())
-            .collect::<Vec<_>>()
-            .join("\n")
-            .to_ascii_lowercase();
-        for word in [
-            "egui",
-            "tmds_session",
-            "medal",
-            "ghost",
-            "playback",
-            "panel",
-        ] {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("tracks/picture.rs")];
+    let mut i = 0;
+    while let Some(file) = files.get(i).cloned() {
+        for f in named_in(&file, &src) {
+            let is_log = f.ends_with("draw_log.rs");
+            if !files.contains(&f) && !is_log {
+                files.push(f);
+            }
+        }
+        i += 1;
+    }
+    let is_there = |name: &str| files.iter().any(|f| f.ends_with(name));
+    for name in [
+        "tracks/fit.rs",
+        "tracks/scene.rs",
+        "cars/draw.rs",
+        "model_view/library.rs",
+    ] {
+        assert!(is_there(name), "{name} is not found any more: {files:?}");
+    }
+    for file in &files {
+        assert!(
+            !code(file).contains("egui"),
+            "{} knows egui",
+            file.display()
+        );
+    }
+    for name in [
+        "picture.rs",
+        "held_lines.rs",
+        "fit.rs",
+        "stage.rs",
+        "garage.rs",
+    ] {
+        let code = code(&src.join("tracks").join(name)).to_ascii_lowercase();
+        for word in ["tmds_session", "medal", "ghost", "playback", "panel"] {
             assert!(!code.contains(word), "{name} knows {word}");
         }
     }

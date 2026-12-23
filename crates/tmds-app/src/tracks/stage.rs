@@ -11,9 +11,6 @@ use super::order::{DrawOrder, Order};
 use super::scene::{self, Bounds, Converter, Motion, Plan};
 use crate::cars::draw::Read;
 
-/// The game's frame rate: the sky turns once per frame.
-const FRAMES_PER_SECOND: f32 = 60.0;
-
 /// A converted and (with a GPU) uploaded model.
 pub struct Loaded {
     /// Not shown at all: it could not be read, converted or uploaded (`problems` says why).
@@ -39,9 +36,6 @@ pub struct Stage {
     /// The box around everything but the sky, and the sky's horizontal radius, of what has loaded.
     pub world: Option<Bounds>,
     pub sky_radius: f32,
-    sky_angle: i32,
-    /// Fraction of a game frame not yet applied to the sky.
-    sky_clock: f32,
     /// The race has started: the start's lamp is green.
     pub started: bool,
 }
@@ -54,8 +48,6 @@ impl Stage {
             next: 0,
             world: None,
             sky_radius: 0.0,
-            sky_angle: plan.sky_angle,
-            sky_clock: 0.0,
             started: false,
             order: DrawOrder::default(),
             plan,
@@ -202,12 +194,19 @@ impl Stage {
     }
 
     /// The transform of a draw for a camera.
-    fn transform(&self, m: &Motion, camera: &Camera, sky_scale: f32) -> ModelTransform {
+    fn transform(
+        &self,
+        m: &Motion,
+        camera: &Camera,
+        sky_angle: Option<i32>,
+        sky_scale: f32,
+    ) -> ModelTransform {
         match m {
             Motion::Fixed(t) => *t,
             Motion::Ground => tr::track::ground_transform(camera.eye[1]),
             Motion::Sky => {
-                let (s, c) = core::fx::sin_cos_folded(self.sky_angle).unwrap_or((0, 4096));
+                let angle = sky_angle.unwrap_or(self.plan.sky_angle);
+                let (s, c) = core::fx::sin_cos_folded(angle).unwrap_or((0, 4096));
                 let mut t = tr::track::sky_transform(camera.eye, s, c);
                 t.scale = t.scale.map(|v| v * sky_scale);
                 t
@@ -233,6 +232,7 @@ impl Stage {
     pub fn instances<'a>(
         &'a self,
         camera: &Camera,
+        sky_angle: Option<i32>,
         sky_scale: f32,
         cars: Vec<(u8, DrawInstance<'a>)>,
     ) -> Vec<DrawInstance<'a>> {
@@ -252,7 +252,7 @@ impl Stage {
             if let Some(m) = &self.models[d.spec]
                 && let Some(gpu) = &m.gpu
             {
-                let place = self.transform(&d.motion, camera, sky_scale);
+                let place = self.transform(&d.motion, camera, sky_angle, sky_scale);
                 out.push(DrawInstance {
                     materials: m.started.as_deref().filter(|_| self.started),
                     ..DrawInstance::new(gpu, place)
@@ -261,20 +261,6 @@ impl Stage {
         }
         out.extend(cars.map(|(_, car)| car));
         out
-    }
-
-    /// Turns the sky for `dt` seconds of the game's 60 frames per second. Whether it moved.
-    pub fn turn_sky(&mut self, dt: f32) -> bool {
-        if self.plan.sky_spin == 0 {
-            return false;
-        }
-        self.sky_clock += dt.clamp(0.0, 0.25) * FRAMES_PER_SECOND;
-        let frames = self.sky_clock.floor();
-        self.sky_clock -= frames;
-        for _ in 0..frames as u32 {
-            self.sky_angle = tr::track::advance_sky_angle(self.sky_angle, self.plan.sky_spin);
-        }
-        frames >= 1.0
     }
 }
 
@@ -302,32 +288,6 @@ mod tests {
                 "{a}"
             );
         }
-    }
-
-    #[test]
-    fn the_sky_turns_at_sixty_frames_per_second() {
-        let plan = Plan {
-            specs: Vec::new(),
-            draws: Vec::new(),
-            pieces: Vec::new(),
-            config: Default::default(),
-            ground_color: tr::Rgb5::WHITE,
-            sky_angle: 100,
-            sky_spin: 2,
-        };
-        let mut s = Stage::new(plan.clone(), TimeOfDay::Day);
-        // 120 pictures a second: the sky moves on every second one.
-        assert!(!s.turn_sky(1.0 / 120.0));
-        assert!(s.turn_sky(1.0 / 120.0));
-        assert_eq!(s.sky_angle, 102);
-        let mut still = Stage::new(
-            Plan {
-                sky_spin: 0,
-                ..plan
-            },
-            TimeOfDay::Set,
-        );
-        assert!(!still.turn_sky(1.0));
     }
 
     #[test]

@@ -15,13 +15,17 @@
 pub mod camera;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod draw_log;
+mod fit;
 mod garage;
 mod ghost_bar;
+mod ghost_lines;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod ghost_tests;
 mod ghost_ui;
 mod ghosts;
+mod held_lines;
 pub mod order;
+mod over;
 mod own;
 mod picture;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -48,7 +52,7 @@ use tmds_core::strings::Language;
 use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
-use tmds_render::{Camera, math};
+use tmds_render::Camera;
 use tmds_session::{Picture, Placed, Studio};
 use web_time::Duration;
 
@@ -61,8 +65,10 @@ use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
 use garage::Car;
+use ghost_lines::GhostLines;
 use ghosts::Playback;
 use order::NoCull;
+use over::draw_labels;
 use own::{Own, OwnTrack};
 use picture::{COLLISION, Cars, Frame, GRID, MARKERS};
 use scene::{Bounds, Header, Label, Words};
@@ -175,6 +181,7 @@ struct TracksView {
     /// The view's width in the last frame.
     width: f32,
     playback: Playback,
+    lines: GhostLines,
     /// The cars' measures by environment, read with the first ghost.
     rigs: Option<Result<[CarRig; 3], String>>,
     /// How the camera of [`Mode::Above`] has been turned by hand. That of [`Mode::Follow`] is in the session.
@@ -239,6 +246,7 @@ impl TracksView {
             panels: None,
             width: 0.0,
             playback: Playback::new(studio),
+            lines: GhostLines::default(),
             rigs: None,
             above: camera::above(),
             drawn: (0, 0),
@@ -899,6 +907,8 @@ impl TracksView {
         // Of cars with the same rank the last of the list comes first, so that the best medal lies over the others.
         let cars: Vec<Car> = cars.iter().rev().map(Car::from).collect();
         let lines = self.ghost_lines();
+        // Whoever adds a field to the frame need not come here, unless the view is to show it.
+        #[allow(clippy::needless_update)]
         let frame = Frame {
             camera,
             origin: self.order_origin(&camera),
@@ -906,6 +916,7 @@ impl TracksView {
             clears_black: self.mode == Mode::Start,
             started: self.playback.has_started(),
             haze: self.haze[self.mode as usize],
+            sky_angle: self.screen.sky_angle(),
             wireframe: self.wireframe,
             overlays: self.show,
             overlays_through: self.on_top,
@@ -915,6 +926,7 @@ impl TracksView {
                 detailed: self.playback.detailed,
                 cars: &cars,
             },
+            ..Frame::default()
         };
         let (rigs, playback) = (&self.rigs, &self.playback);
         self.screen.show(ui, rect, &frame, |p| {
@@ -929,7 +941,7 @@ impl TracksView {
         for (show, failed) in self.show.iter_mut().zip(failed.overlays) {
             *show &= !failed;
         }
-        self.playback.lines &= !failed.lines;
+        self.lines.on &= !failed.lines;
     }
 
     fn info(&mut self, ui: &mut egui::Ui) {
@@ -1162,83 +1174,6 @@ fn list_row(
         ui.add(egui::Button::selectable(selected, job))
     })
     .inner
-}
-
-/// Where a world point is in the view, `None` behind the camera or outside the view.
-fn project(rect: egui::Rect, c: &Camera, p: [f32; 3]) -> Option<egui::Pos2> {
-    let view = math::look_at(c.eye, c.target, c.up);
-    let aspect = rect.width() / rect.height().max(1.0);
-    // Only x, y and w are used, so any clip planes do.
-    let proj = math::perspective(c.fov_y, aspect, 1.0, 2.0);
-    let q = math::transform_point(p, &math::mul4(&view, &proj));
-    if q[3] <= 0.1 || !q.iter().all(|v| v.is_finite()) {
-        return None;
-    }
-    let at = egui::pos2(
-        rect.left() + (q[0] / q[3] + 1.0) * 0.5 * rect.width(),
-        rect.top() + (1.0 - q[1] / q[3]) * 0.5 * rect.height(),
-    );
-    rect.contains(at).then_some(at)
-}
-
-/// Where a label that belongs at `want` covers none of `taken`: there, else just above what is in its way, else just below.
-/// `None` when that is outside the view.
-fn free_place(want: egui::Rect, taken: &[egui::Rect], view: egui::Rect) -> Option<egui::Rect> {
-    const GAP: f32 = 2.0;
-    let in_the_way = |r: egui::Rect| taken.iter().find(|t| t.shrink(0.01).intersects(r)).copied();
-    if in_the_way(want).is_none() {
-        return Some(want);
-    }
-    [true, false].into_iter().find_map(|up| {
-        let mut r = want;
-        // Every step passes one of them for good.
-        while let Some(t) = in_the_way(r) {
-            let by = if up {
-                t.top() - GAP - r.bottom()
-            } else {
-                t.bottom() + GAP - r.top()
-            };
-            r = r.translate(egui::vec2(0.0, by));
-        }
-        view.contains_rect(r).then_some(r)
-    })
-}
-
-/// A text on a dark ground at a place in the view, or beside it where `taken` leaves room. The place it takes; `None` when
-/// there is no room for it.
-fn draw_label(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    at: egui::Pos2,
-    text: &str,
-    [r, g, b]: [u8; 3],
-    taken: &[egui::Rect],
-) -> Option<egui::Rect> {
-    let painter = ui.painter().with_clip_rect(rect);
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let color = egui::Color32::from_rgb(r, g, b);
-    let text = painter.layout_no_wrap(text.to_owned(), font, color);
-    let bg = egui::Rect::from_center_size(at, text.size() + egui::vec2(10.0, 4.0));
-    let bg = free_place(bg, taken, rect)?;
-    painter.rect_filled(bg, 5.0, egui::Color32::from_black_alpha(190));
-    let place = egui::Align2::CENTER_CENTER.anchor_size(bg.center(), text.size());
-    painter.galley(place.min, text, color);
-    Some(bg)
-}
-
-/// The track's own labels, each where it belongs. The places they take.
-fn draw_labels(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    camera: &Camera,
-    labels: &[Label],
-) -> Vec<egui::Rect> {
-    let place = |l: &Label| {
-        let at = project(rect, camera, l.at)?;
-        let [r, g, b, _] = l.color;
-        draw_label(ui, rect, at, &l.text, [r, g, b], &[])
-    };
-    labels.iter().filter_map(place).collect()
 }
 
 fn point(p: [i32; 3]) -> String {
@@ -1479,45 +1414,6 @@ impl SourceView for TracksView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn labels_project_where_the_camera_looks() {
-        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(400.0, 200.0));
-        let c = Camera {
-            eye: [0.0, 0.0, 10.0],
-            target: [0.0; 3],
-            ..Camera::default()
-        };
-        let mid = project(rect, &c, [0.0; 3]).expect("in view");
-        assert!((mid - rect.center()).length() < 0.01, "{mid:?}");
-        // Up in the world is up on the screen, +x is right.
-        let p = project(rect, &c, [1.0, 1.0, 0.0]).expect("in view");
-        assert!(p.x > mid.x && p.y < mid.y);
-        assert_eq!(project(rect, &c, [0.0, 0.0, 20.0]), None, "behind");
-        assert_eq!(project(rect, &c, [100.0, 0.0, 0.0]), None, "outside");
-    }
-
-    #[test]
-    fn labels_make_room_for_each_other() {
-        let view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
-        let label =
-            |x: f32, y: f32| egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(60.0, 20.0));
-        let want = label(100.0, 100.0);
-        assert_eq!(free_place(want, &[], view), Some(want));
-        assert_eq!(free_place(want, &[label(200.0, 100.0)], view), Some(want));
-        // One in the way, then another one above that: over both, still in the same column.
-        let mut taken = vec![label(110.0, 105.0)];
-        let first = free_place(want, &taken, view).expect("room");
-        assert_eq!((first.center().x, first.bottom()), (100.0, 93.0));
-        taken.push(first);
-        let second = free_place(want, &taken, view).expect("room");
-        assert_eq!(second.bottom(), first.top() - 2.0);
-        assert!(taken.iter().all(|t| !t.intersects(second)));
-        // At the upper edge it goes below; with no room at all it is left out.
-        let top = free_place(label(100.0, 12.0), &[label(100.0, 14.0)], view).expect("room");
-        assert_eq!(top.top(), 26.0);
-        assert_eq!(free_place(want, &[view], view), None);
-    }
 
     #[test]
     fn missing_models_are_counted_in_words() {

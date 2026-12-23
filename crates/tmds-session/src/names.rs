@@ -80,6 +80,8 @@ impl From<Medal> for GhostRef {
 }
 
 const NO_GHOST_NAME: &str = "a ghost is named gold, silver, bronze, g12, or sta/easy/0:gold";
+const NO_GHOSTS_NAME: &str =
+    "ghosts are named gold, silver, bronze, g12, sta/easy/0:gold, own, all, shown or followed";
 
 impl<'de> Deserialize<'de> for GhostRef {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -104,6 +106,8 @@ impl<'de> Deserialize<'de> for TrackName {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
     All,
+    /// The project's own of the open track, so without the medals.
+    Own,
     Shown,
     Followed,
     One(GhostRef),
@@ -145,24 +149,64 @@ impl<'de> Deserialize<'de> for Ghosts {
         }
         let one = |n: &String| match n.as_str() {
             "all" => Some(Which::All),
+            "own" => Some(Which::Own),
             "shown" => Some(Which::Shown),
             "followed" => Some(Which::Followed),
             name => GhostRef::parse(name).map(Which::One),
         };
         let all: Option<Vec<Which>> = names.iter().map(one).collect();
         all.map(Self)
-            .ok_or_else(|| serde::de::Error::custom(NO_GHOST_NAME))
+            .ok_or_else(|| serde::de::Error::custom(NO_GHOSTS_NAME))
     }
 }
 
-/// A moment, as an object with one field: `{ "step": 753 }` or `{ "race_s": 12.5 }`.
+/// A moment, as an object with one field: `{ "step": 753 }`, `{ "race_s": 12.5 }` or `{ "of": { "ghost": "g12", "race_s": 12.5 } }`.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Moment {
-    /// Steps of the race clock; 0 is the start.
+    /// Steps of the timeline; 0 is where the race clock starts.
     Step(f64),
-    /// Race time in seconds, as the game shows it. The nearest step.
+    /// The timeline in seconds, as the game counts them. The nearest step. This is the race time of every ghost that has no offset.
     RaceS(f64),
+    /// A moment of one ghost's own drive, wherever its offset has moved that to.
+    Of(OwnMoment),
+}
+
+/// A step of a ghost's own drive, or its own race time: one of the two.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "WrittenMoment")]
+pub struct OwnMoment {
+    pub ghost: GhostRef,
+    pub step: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenMoment {
+    ghost: GhostRef,
+    step: Option<f64>,
+    race_s: Option<f64>,
+}
+
+impl TryFrom<WrittenMoment> for OwnMoment {
+    type Error = &'static str;
+
+    fn try_from(w: WrittenMoment) -> Result<Self, Self::Error> {
+        let step = match (w.step, w.race_s) {
+            (Some(step), None) => step,
+            (None, Some(s)) => steps_of(s),
+            _ => return Err("a moment of a ghost has either a step or race_s"),
+        };
+        Ok(Self {
+            ghost: w.ghost,
+            step,
+        })
+    }
+}
+
+/// The step nearest to a time in the game's seconds.
+pub(crate) fn steps_of(seconds: f64) -> f64 {
+    (seconds * 4096.0 / f64::from(tmds_core::ghosts::TICK)).round()
 }
 
 /// A field that can be left out (it stays), `null` (back to its default) or a value.
@@ -239,7 +283,24 @@ mod tests {
             read(r#"{"race_s":12.5}"#).expect("reads"),
             Moment::RaceS(12.5)
         );
-        for bad in ["753", "{}", r#"{"step":1,"race_s":2}"#, r#"{"at":1}"#] {
+        let gold = GhostRef::from(Medal::Gold);
+        for own in [r#""step":60"#, r#""race_s":1"#] {
+            let text = format!(r#"{{"of":{{"ghost":"gold",{own}}}}}"#);
+            let of = OwnMoment {
+                ghost: gold,
+                step: 60.0,
+            };
+            assert_eq!(read(&text).expect("reads"), Moment::Of(of));
+        }
+        for bad in [
+            "753",
+            "{}",
+            r#"{"step":1,"race_s":2}"#,
+            r#"{"at":1}"#,
+            r#"{"of":{"ghost":"gold"}}"#,
+            r#"{"of":{"step":1}}"#,
+            r#"{"of":{"ghost":"gold","step":1,"race_s":2}}"#,
+        ] {
             assert!(read(bad).is_err(), "{bad}");
         }
     }

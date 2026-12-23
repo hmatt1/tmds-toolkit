@@ -6,17 +6,44 @@ use eframe::egui;
 use tmds_render::Renderer;
 use web_time::Duration;
 
-use super::picture::{Frame, LineId, TrackPicture};
+use super::held_lines::LineId;
+use super::picture::{Frame, TrackPicture};
 use super::stage::Stage;
 use crate::model_view::{GpuView, Library, repaint_waker, target_size};
 
 /// Largest offscreen target side, in pixels (as the model viewer).
 const MAX_VIEW_SIDE: u32 = 4096;
+/// The game's frame rate: the sky turns once per frame.
+const FRAMES_PER_SECOND: f32 = 60.0;
+
+/// How far the clouds have moved on while somebody was looking.
+#[derive(Default)]
+struct Sky {
+    /// `None` until they move.
+    angle: Option<i32>,
+    /// Fraction of a game frame that is still to come.
+    clock: f32,
+}
+
+impl Sky {
+    /// Goes on for `dt` seconds. `start` and `spin`: see [`TrackPicture::sky`]. Whether that changes the picture.
+    fn turn(&mut self, (start, spin): (i32, i32), dt: f32) -> bool {
+        self.clock += dt.clamp(0.0, 0.25) * FRAMES_PER_SECOND;
+        let frames = self.clock.floor();
+        self.clock -= frames;
+        let angle = self.angle.get_or_insert(start);
+        for _ in 0..frames as u32 {
+            *angle = tmds_render::track::advance_sky_angle(*angle, spin);
+        }
+        frames >= 1.0
+    }
+}
 
 pub struct Screen {
     /// `None` without a graphics device.
     pub gpu: Option<GpuView>,
     pub picture: TrackPicture,
+    sky: Sky,
     /// Something has changed since the last frame was drawn.
     pub render_needed: bool,
 }
@@ -26,6 +53,7 @@ impl Screen {
         Self {
             gpu,
             picture: TrackPicture::new(library),
+            sky: Sky::default(),
             render_needed: true,
         }
     }
@@ -51,6 +79,9 @@ impl Screen {
         if let Some(gpu) = &mut self.gpu {
             gpu.retry_target();
         }
+        if !beside || self.picture.shown.is_none() {
+            self.sky = Sky::default();
+        }
         self.picture.start(stage, beside);
         self.render_needed = true;
     }
@@ -61,7 +92,13 @@ impl Screen {
             return;
         }
         let mut renderer = Self::renderer(&self.gpu);
-        self.render_needed |= self.picture.load(renderer.as_deref_mut(), budget);
+        let replaces = self.picture.shown.is_some();
+        let any = self.picture.load(renderer.as_deref_mut(), budget);
+        if any && replaces && self.picture.loading.is_none() {
+            // Another time of day, whose sky begins somewhere else.
+            self.sky = Sky::default();
+        }
+        self.render_needed |= any;
     }
 
     /// See [`TrackPicture::load_car`].
@@ -76,12 +113,12 @@ impl Screen {
             .load_car(renderer.as_deref_mut(), env, detailed, skins)
     }
 
-    /// See [`TrackPicture::put_line`]. Whether there is a device for it.
+    /// See [`super::held_lines::HeldLines::put`]. Whether there is a device for it.
     pub fn put_line(&mut self, id: LineId, line: &tmds_render::LineOverlay) -> bool {
         let Some(mut renderer) = Self::renderer(&self.gpu) else {
             return false;
         };
-        self.picture.put_line(&mut renderer, id, line);
+        self.picture.lines.put(&mut renderer, id, line);
         true
     }
 
@@ -91,10 +128,15 @@ impl Screen {
             return;
         }
         let dt = ui.input(|i| i.stable_dt);
-        if let Some(moved) = self.picture.turn_sky(dt) {
-            self.render_needed |= moved;
+        if let Some(sky) = self.picture.sky() {
+            self.render_needed |= self.sky.turn(sky, dt);
             ui.ctx().request_repaint();
         }
+    }
+
+    /// For [`Frame::sky_angle`].
+    pub fn sky_angle(&self) -> Option<i32> {
+        self.sky.angle
     }
 
     /// Frees the target while the view is not shown.
@@ -157,6 +199,24 @@ impl Screen {
         drop(renderer);
         let more = more(&self.picture);
         let e = &self.picture.errors;
-        gpu.paint(ui, rect, &[&e.overlay, &e.lines, &e.render, &more]);
+        gpu.paint(
+            ui,
+            rect,
+            &[&e.overlay, &self.picture.lines.error, &e.render, &more],
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sky_turns_at_sixty_frames_per_second() {
+        let mut s = Sky::default();
+        // 120 pictures a second: the sky moves on every second one.
+        assert!(!s.turn((100, 2), 1.0 / 120.0));
+        assert!(s.turn((100, 2), 1.0 / 120.0));
+        assert_eq!(s.angle, Some(102));
     }
 }

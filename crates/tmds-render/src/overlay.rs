@@ -20,8 +20,9 @@ pub mod limits {
     /// 10 080 cells (12 edges each, 120 960 lines). At 32 bytes per line this is 32 MiB, far inside WebGPU's default
     /// 256 MiB `maxBufferSize`.
     pub const MAX_OVERLAY_LINES: usize = 1 << 20;
-    /// Most overlay draws in one frame (one 256-byte uniform slot each).
-    pub const MAX_OVERLAY_DRAWS: usize = 256;
+    /// Most different matrices among the overlays of one frame (one 256-byte uniform slot each). Overlays with the same matrix share a
+    /// slot, so there can be any number of those: the driven lines of hundreds of ghosts are all in world space.
+    pub const MAX_OVERLAY_MATRICES: usize = 256;
 }
 
 /// A line segment with an RGBA8 colour (alpha blends over what is drawn).
@@ -182,6 +183,33 @@ impl<'a> OverlayDraw<'a> {
     }
 }
 
+/// The different matrices of a frame's overlays, and which of them each overlay has.
+///
+/// # Errors
+/// [`RenderError::TooLarge`] for more than [`limits::MAX_OVERLAY_MATRICES`].
+pub(crate) fn overlay_slots(
+    overlays: &[OverlayDraw<'_>],
+) -> Result<(Vec<Mat4>, Vec<usize>), RenderError> {
+    let mut matrices: Vec<Mat4> = Vec::new();
+    let mut slots = Vec::with_capacity(overlays.len());
+    for d in overlays {
+        // Mostly the one before has the same.
+        let known = matrices.iter().rposition(|m| *m == d.matrix);
+        slots.push(known.unwrap_or(matrices.len()));
+        if known.is_none() {
+            matrices.push(d.matrix);
+        }
+        if matrices.len() > limits::MAX_OVERLAY_MATRICES {
+            return Err(RenderError::TooLarge {
+                what: "overlay matrices",
+                count: matrices.len(),
+                max: limits::MAX_OVERLAY_MATRICES,
+            });
+        }
+    }
+    Ok((matrices, slots))
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct LineVertex {
@@ -258,7 +286,7 @@ pub(crate) struct OverlayUniform {
     pub mvp: [[f32; 4]; 4],
 }
 
-/// Pipelines and the per-draw uniform buffer for overlays, created on first use.
+/// Pipelines and the uniform buffer with the overlays' matrices, created on first use.
 pub(crate) struct OverlayGpu {
     shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
@@ -314,7 +342,7 @@ impl OverlayGpu {
         }
     }
 
-    /// Grows the uniform buffer to hold `slots` draws (`slots` ≤ [`limits::MAX_OVERLAY_DRAWS`], checked by the
+    /// Grows the uniform buffer to hold `slots` matrices (`slots` ≤ [`limits::MAX_OVERLAY_MATRICES`], checked by the
     /// caller).
     pub fn ensure_capacity(&mut self, device: &wgpu::Device, slots: u64) {
         if slots <= self.capacity {

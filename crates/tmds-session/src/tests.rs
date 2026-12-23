@@ -7,7 +7,6 @@ use tmds_core::ghosts::{Crossing, Ghost, Medal, RECORDS_PER_SECOND, SplitPoint, 
 use tmds_core::tracks::HudTime;
 
 use crate::made_up::{Drive, Playback, SEEN, file, ghost, playback, unread_race};
-use crate::registry::CommandKind;
 use crate::*;
 
 fn focus(p: &Playback) -> (GhostKey, Arc<Driver>) {
@@ -365,7 +364,7 @@ fn states(s: &Session) -> Vec<&'static str> {
     race.ghosts.iter().map(state).collect()
 }
 
-fn started() -> (Session, Vec<Slice>) {
+pub fn started() -> (Session, Vec<Slice>) {
     let mut s = Session::default();
     s.open_race(Some(unread_race()));
     assert!(s.is_busy());
@@ -510,127 +509,9 @@ fn a_file_that_cannot_be_read_ends_its_job_alone() {
 // --- the registry -------------------------------------------------------------------------------------------
 
 /// What a script sends for a ghost with a finish at step 200.
-fn import(name: &str) -> Json {
+pub fn import(name: &str) -> Json {
     let bytes = made_up::to_base64(&file(Drive::Straight, 200));
     json!({ "from": { "bytes": bytes }, "name": name })
-}
-
-/// A name and parameters for every command, run after the other commands before it, and what must be true then.
-type Example = (&'static str, Json, fn(&Json, &State) -> bool);
-
-fn examples() -> Vec<Example> {
-    vec![
-        ("playback.play", json!({}), |_, s| {
-            s.stage.transport.playing && s.stage.transport.went_behind == 0
-        }),
-        ("playback.pause", json!({}), |_, s| {
-            !s.stage.transport.playing
-        }),
-        ("playback.seek", json!({ "at": { "step": 75 } }), |r, s| {
-            r["step"] == 75.0 && s.stage.transport.ticks() == 75.0
-        }),
-        ("playback.step", json!({ "steps": -5 }), |r, _| {
-            r["step"] == 70.0
-        }),
-        ("playback.set", json!({ "speed": 0.5 }), |_, s| {
-            s.stage.transport.speed == 0.5
-        }),
-        (
-            "camera.set",
-            json!({ "of": "behind", "yaw_deg": 90 + 720, "distance": 8 }),
-            |r, s| r["distance"] == 8.0 && s.stage.behind.yaw == std::f32::consts::FRAC_PI_2,
-        ),
-        (
-            "ghosts.set",
-            json!({ "ghosts": ["silver", "bronze"], "shown": true }),
-            |_, s| Medal::ALL.iter().all(|m| s.doc.medal_shown(*m)),
-        ),
-        ("ghosts.follow", json!({ "ghost": "silver" }), |_, s| {
-            s.stage.followed == GhostKey::Medal(Medal::Silver)
-        }),
-        ("edit.undo", json!({}), |r, s| {
-            r["undone"] == "Show silver, bronze" && !s.doc.medal_shown(Medal::Silver)
-        }),
-        ("ghosts.import", import("Anna"), |r, _| {
-            r["ghost"] == "g1" && r["job"] == "j4"
-        }),
-        ("ghosts.remove", json!({ "ghosts": "g1" }), |_, s| {
-            !s.doc.has(1)
-        }),
-        ("playback.get", json!({}), |r, _| {
-            r["track"] == "sta/practice/0" && r["step"] == 70.0 && r["last_split"].is_null()
-        }),
-        ("ghosts.list", json!({}), |r, _| {
-            r["ghosts"][0]["ghost"] == "gold" && r["ghosts"][1]["shown"] == false
-        }),
-        ("ghosts.get", json!({ "ghost": "gold" }), |r, _| {
-            r["splits"][2]["at"] == json!({ "kind": "checkpoint", "number": 1, "lap": 2 })
-                && r["splits"][1]["at"] == json!({ "kind": "lap_end", "lap": 1 })
-                && r["splits"][3]["at"] == json!({ "kind": "finish" })
-        }),
-        ("jobs.get", json!({ "job": "j1" }), |r, _| {
-            r["state"] == "done"
-        }),
-    ]
-}
-
-#[test]
-fn every_command_has_a_working_example_and_documentation() {
-    let (mut s, slices) = started();
-    for mut w in slices {
-        w.go(|| true);
-        s.give_back(w);
-    }
-    let who = Caller::Connection(1);
-    let mut left: Vec<&Spec> = commands::specs().collect();
-    for (name, params, holds) in examples() {
-        let at = left.iter().position(|s| s.name == name);
-        let spec = left.remove(at.unwrap_or_else(|| panic!("{name}: twice, or not there")));
-        let before = (s.state().doc.clone(), s.state().revision);
-        let r = call(&mut s, who, name, params.clone());
-        let r = r.unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert!(holds(&r, s.state()), "{name}: {r}");
-        let changed = s.state().doc != before.0;
-        match spec.kind {
-            CommandKind::Edit => {
-                assert!(changed, "{name}: an example should change something");
-                let after = s.state().doc.clone();
-                call(&mut s, who, "edit.undo", json!({})).expect("undoes");
-                assert_eq!(s.state().doc, before.0, "{name}: undone");
-                call(&mut s, who, name, params).expect("again");
-                let shown = |d: &Document| Medal::ALL.map(|m| d.medal_shown(m));
-                assert_eq!(shown(&s.state().doc), shown(&after));
-            }
-            CommandKind::Query => assert_eq!(s.state().revision, before.1, "{name}"),
-            CommandKind::View => assert!(!changed, "{name}: changes the document"),
-            CommandKind::Undo => {}
-            // Its result comes when the work is done.
-            CommandKind::Job => {
-                assert!(!changed, "{name}: not at once");
-                made_up::finish_jobs(&mut s);
-                assert!(
-                    s.state().doc != before.0,
-                    "{name}: it should make something"
-                );
-            }
-        }
-    }
-    let left: Vec<&str> = left.iter().map(|s| s.name).collect();
-    assert!(left.is_empty(), "no example: {left:?}");
-
-    for s in commands::specs() {
-        let (group, verb) = s.name.split_once('.').expect("group.verb");
-        for part in [group, verb] {
-            let plain = part.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-            assert!(plain && !part.is_empty() && part != "rpc", "{}", s.name);
-        }
-        assert!(!verb.contains("toggle"), "{}", s.name);
-        let is_text = |t: &str| t.trim().len() > 5 && t.trim_end().ends_with('.');
-        assert!(is_text(s.doc), "{}: {:?}", s.name, s.doc);
-        for f in s.fields {
-            assert!(is_text(f.doc), "{} {}: {:?}", s.name, f.name, f.doc);
-        }
-    }
 }
 
 /// What the race display shows, for a script.
@@ -825,8 +706,11 @@ fn a_ghost_stays_with_its_track() {
     // By its number it can be changed from there, not followed.
     let name = json!({ "ghosts": "g1", "name": "Berta" });
     call(&mut s, SCRIPT, "ghosts.set", name).expect("renames");
-    let e = call(&mut s, SCRIPT, "ghosts.follow", json!({ "ghost": "g1" }));
-    assert_eq!(e.map_err(|e| e.kind), Err(Kind::NotFound));
+    let e = call(&mut s, SCRIPT, "ghosts.follow", json!({ "ghost": "g1" })).expect_err("not here");
+    assert_eq!(
+        (e.kind, &e.data[1]),
+        (Kind::NotNow, &("track", json!("sta/practice/0")))
+    );
     // A medal's skin and offset are those of one track.
     let gold = json!({ "ghosts": "gold", "skin": 3, "offset_steps": 10 });
     call(&mut s, SCRIPT, "ghosts.set", gold).expect("sets");
@@ -919,7 +803,11 @@ fn what_cannot_be_imported_says_why() {
     }
     let all = json!({ "ghosts": "all" });
     let e = call(&mut s, SCRIPT, "ghosts.remove", all).expect_err("medals are in it");
-    assert_eq!(e.message, "a medal cannot be removed, only hidden");
+    assert!(
+        e.message
+            .starts_with("a medal cannot be removed, only hidden"),
+        "{e}"
+    );
     assert!(s.state().doc.has(1), "all or none");
 
     // Full: with those that are on their way.
@@ -1172,4 +1060,447 @@ fn applying_while_somebody_reads_is_a_bug() {
     studio.send(PlaybackPause {});
     let _reads = studio.read();
     shell.apply();
+}
+
+// --- found in the review of the first own ghosts ----------------------------------------------------------------
+
+/// The error of a call that must not work.
+fn refused(s: &mut Session, name: &str, params: Json) -> Error {
+    call(s, SCRIPT, name, params).expect_err("refused")
+}
+
+fn with_race() -> Session {
+    let mut s = Session::default();
+    s.open_race(Some(made_up::race()));
+    s
+}
+
+/// `n` copies of a small ghost on a track.
+fn copies(track: &str, n: usize) -> Vec<GhostFile> {
+    let bytes = file(Drive::Straight, 10);
+    let one = Ghost::decode(&bytes).expect("a ghost");
+    let track = tmds_core::tracks::TrackSource::parse(track).expect("a track");
+    vec![GhostFile::new(track, &bytes, &one); n]
+}
+
+/// While a ghost is on its way its number is known, and nobody is told that there is no such ghost.
+#[test]
+fn a_ghost_on_its_way_is_not_ready() {
+    let mut s = with_race();
+    let is = call(&mut s, SCRIPT, "ghosts.import", import("Anna")).expect("begins");
+    for (name, params) in [
+        ("ghosts.get", json!({ "ghost": "g1" })),
+        ("ghosts.set", json!({ "ghosts": "g1", "skin": 3 })),
+        ("ghosts.follow", json!({ "ghost": "g1" })),
+        ("ghosts.remove", json!({ "ghosts": ["g1"] })),
+    ] {
+        let e = refused(&mut s, name, params);
+        assert_eq!(
+            (e.kind, &e.data),
+            (Kind::NotReady, &vec![("job", is["job"].clone())])
+        );
+    }
+    let e = refused(&mut s, "ghosts.get", json!({ "ghost": "g2" }));
+    assert_eq!(e.kind, Kind::NotFound);
+    made_up::finish_jobs(&mut s);
+    call(&mut s, SCRIPT, "ghosts.get", json!({ "ghost": "g1" })).expect("there");
+    // One that is refused in the end was never there.
+    let junk = json!({ "from": { "bytes": "UFJJVkFURQ==" } });
+    call(&mut s, SCRIPT, "ghosts.import", junk).expect("begins");
+    made_up::finish_jobs(&mut s);
+    let e = refused(&mut s, "ghosts.get", json!({ "ghost": "g2" }));
+    assert_eq!(e.kind, Kind::NotFound);
+}
+
+/// Undo takes back what the caller did last, and that can be an import that is not done yet.
+#[test]
+fn undo_calls_off_an_import() {
+    let mut s = with_race();
+    let undo = |s: &mut Session, who| {
+        let r = call(s, who, "edit.undo", json!({})).expect("undoes");
+        r["undone"].clone()
+    };
+    let other = Caller::Connection(2);
+    let silver = json!({ "ghosts": "silver", "shown": true });
+    call(&mut s, SCRIPT, "ghosts.set", silver).expect("shows");
+    let first = call(&mut s, SCRIPT, "ghosts.import", import("PRIVATE")).expect("begins");
+    s.start_jobs();
+    // A thread has it already.
+    let mut slice = s.next_slice().expect("the import");
+    assert!(!slice.go(|| false), "half done");
+    assert_eq!(undo(&mut s, other), Json::Null, "it is not theirs");
+    assert_eq!(undo(&mut s, SCRIPT), "Import g1");
+    let is = call(&mut s, SCRIPT, "jobs.get", json!({ "job": first["job"] })).expect("known");
+    assert_eq!(
+        (&is["state"], &is["error"]["code"]),
+        (&json!("failed"), &json!(1013))
+    );
+    s.give_back(slice);
+    assert!(
+        s.next_slice().is_none() && !s.is_busy(),
+        "nobody goes on with it"
+    );
+    assert!(s.state().coming.is_empty() && !s.state().doc.has(1));
+    // Then what was done before it.
+    assert_eq!(undo(&mut s, SCRIPT), "Show silver");
+
+    // An edit after it comes first, and once it is done it is a step like any other, called by its number.
+    call(&mut s, SCRIPT, "ghosts.import", import("PRIVATE")).expect("begins");
+    let bronze = json!({ "ghosts": "bronze", "shown": true });
+    call(&mut s, SCRIPT, "ghosts.set", bronze).expect("shows");
+    assert_eq!(undo(&mut s, SCRIPT), "Show bronze");
+    made_up::finish_jobs(&mut s);
+    call(
+        &mut s,
+        other,
+        "ghosts.set",
+        json!({ "ghosts": "g2", "skin": 1 }),
+    )
+    .expect("sets");
+    let e = refused(&mut s, "edit.undo", json!({}));
+    assert!(
+        e.message.starts_with("\"Import g2\" cannot be undone") && !e.message.contains("PRIVATE"),
+        "{e}"
+    );
+    undo(&mut s, other);
+    assert_eq!(undo(&mut s, SCRIPT), "Import g2");
+}
+
+/// What became of an import can be asked for, however many recordings have been read since.
+#[test]
+fn reading_does_not_push_out_what_became_of_an_import() {
+    let mut s = with_race();
+    let is = call(&mut s, SCRIPT, "ghosts.import", import("Anna")).expect("begins");
+    made_up::finish_jobs(&mut s);
+    for _ in 0..100 {
+        s.open_race(Some(unread_race()));
+        s.start_jobs();
+    }
+    let job = |s: &mut Session, id: &Json| call(s, SCRIPT, "jobs.get", json!({ "job": id }));
+    let job_is = job(&mut s, &is["job"]).expect("known");
+    assert_eq!(job_is["ghost"], "g1");
+    let old = job(&mut s, &json!("j2")).expect_err("forgotten");
+    assert_eq!(old.kind, Kind::NotFound);
+}
+
+/// Bytes of files that wait to be read count like those that are there.
+#[test]
+fn files_on_their_way_count() {
+    let mut s = with_race();
+    let bytes = made_up::to_base64(&vec![0; 1 << 20]);
+    let from = FileFrom(vec![0; 1 << 20].into());
+    assert_eq!(bytes.len(), 1_398_104);
+    let one = || GhostsImport::of(from.clone());
+    let mut n = 0;
+    let e = loop {
+        match s.run(SCRIPT, one().into()) {
+            Ok(()) => n += 1,
+            Err(e) => break e,
+        }
+        assert!(n <= 1024, "never full");
+    };
+    // 1 GiB, and with other limits the web's.
+    assert_eq!((n, e.kind), (1024, Kind::TooLarge));
+    assert_eq!(e.data[0].1, "bytes of ghosts in a project");
+}
+
+/// 500 of the project's ghosts can be shown on one track; more can be there. Undo knows that, too.
+#[test]
+fn only_so_many_ghosts_can_be_shown() {
+    let mut s = with_race();
+    let here = "sta/practice/0";
+    s.put_ghosts(copies(here, MAX_SHOWN + 1));
+    s.put_ghosts(copies("des/easy/1", 5));
+    let track = unread_race().source;
+    let shown = |s: &Session| s.state().doc.shown_on(track);
+    assert_eq!(shown(&s), MAX_SHOWN, "each track by itself");
+    let over = format!("g{}", MAX_SHOWN + 1);
+    let show = |who: &str, on: bool| json!({ "ghosts": who, "shown": on });
+    let full = |e: Error| {
+        let limit = json!(MAX_SHOWN);
+        assert_eq!(
+            (e.kind, &e.data[1]),
+            (Kind::TooLarge, &("limit", limit)),
+            "{e}"
+        );
+    };
+    full(refused(&mut s, "ghosts.set", show("own", true)));
+    // Following it would show it: neither happens.
+    full(refused(&mut s, "ghosts.follow", json!({ "ghost": over })));
+    assert_eq!(s.state().stage.followed, GOLD);
+    // An import comes in all the same, hidden.
+    call(&mut s, SCRIPT, "ghosts.import", import("one more")).expect("begins");
+    s.start_jobs();
+    made_up::finish_jobs(&mut s);
+    let last = format!("g{}", MAX_SHOWN + 7);
+    let is = call(&mut s, SCRIPT, "ghosts.get", json!({ "ghost": last })).expect("there");
+    assert_eq!((&is["ghost"], shown(&s)), (&json!(last), MAX_SHOWN));
+    // I hide one, somebody shows another: there is no room to undo that.
+    call(&mut s, SCRIPT, "ghosts.set", show("g1", false)).expect("hides");
+    let other = Caller::Connection(2);
+    call(&mut s, other, "ghosts.set", show(&over, true)).expect("in its place");
+    let before = s.state().doc.clone();
+    full(refused(&mut s, "edit.undo", json!({})));
+    assert_eq!(s.state().doc, before, "nothing changed");
+    call(&mut s, other, "ghosts.set", show(&over, false)).expect("makes room");
+    call(&mut s, SCRIPT, "edit.undo", json!({})).expect("undoes");
+    assert_eq!(shown(&s), MAX_SHOWN);
+}
+
+/// 0 is how the game writes that nobody got to the finish. It is no time.
+#[test]
+fn a_ghost_without_a_finish_has_no_time() {
+    let mut bytes = file(Drive::Straight, 200);
+    bytes[4..8].fill(0);
+    let sent = json!({ "from": { "bytes": made_up::to_base64(&bytes) } });
+    let mut s = with_race();
+    call(&mut s, SCRIPT, "ghosts.import", sent).expect("begins");
+    made_up::finish_jobs(&mut s);
+    let row = |s: &mut Session| {
+        let list = call(s, SCRIPT, "ghosts.list", json!({ "all_tracks": true })).expect("lists");
+        let all = list["ghosts"].as_array().expect("a list");
+        all.last().expect("the import").clone()
+    };
+    let get = |s: &mut Session| call(s, SCRIPT, "ghosts.get", json!({ "ghost": "g1" }));
+    let is = get(&mut s).expect("there");
+    assert!(is["time_raw"].is_null() && row(&mut s)["time_raw"].is_null());
+    assert_eq!(is["splits"].as_array().map(Vec::len), Some(3), "no finish");
+    s.open_race(None);
+    let is = get(&mut s).expect("elsewhere");
+    assert!(is["time_raw"].is_null() && row(&mut s)["time_raw"].is_null());
+    // Its clock runs to the end, though the car crosses the line.
+    let run = TrackRun {
+        crossings: vec![Crossing {
+            point: SplitPoint::Finish,
+            record: 200,
+            time_raw: None,
+        }],
+    };
+    let d = Driver::new(Ghost::decode(&bytes).expect("a ghost"), Some(&run));
+    let l = d.live(249.0);
+    assert_eq!((l.raw, l.finished, l.ended), (249 * TICK, false, true));
+    assert!(d.notes.is_empty(), "{:?}", d.notes);
+}
+
+/// What is said about somebody's file is about that, not about the game's.
+#[test]
+fn a_brought_file_has_words_of_its_own() {
+    let time = Some(200 * TICK as u32);
+    let run = |crossings: &[(SplitPoint, usize, Option<u32>)]| TrackRun {
+        crossings: crossings
+            .iter()
+            .map(|(point, record, time_raw)| Crossing {
+                point: *point,
+                record: *record,
+                time_raw: *time_raw,
+            })
+            .collect(),
+    };
+    let checkpoint = SplitPoint::Checkpoint {
+        lap: 0,
+        checkpoint: 0,
+    };
+    let notes = |bytes: &[u8], run: &TrackRun, origin| {
+        let g = Ghost::decode(bytes).expect("a ghost");
+        Driver::from(g, Some(run), origin).notes.join(" ")
+    };
+    let whole = file(Drive::Straight, 200);
+    let mut broken = whole.clone();
+    let at = broken.len() / 2;
+    broken[at..at + 40].fill(0xFF);
+    let never = run(&[(checkpoint, 50, Some(50 * TICK as u32))]);
+    let ahead = run(&[(SplitPoint::Finish, 100, time)]);
+    let moved = run(&[
+        (checkpoint, 10, Some(50 * TICK as u32)),
+        (SplitPoint::Finish, 200, time),
+    ]);
+    for (bytes, run, both, only_game) in [
+        (&broken, &never, "is damaged", "the game's own files"),
+        (&whole, &ahead, "runs ahead of its car", "in the game"),
+        (
+            &whole,
+            &moved,
+            "The time of checkpoint 1",
+            "was probably moved",
+        ),
+    ] {
+        let (game, brought) = (
+            notes(bytes, run, Origin::Game),
+            notes(bytes, run, Origin::Brought),
+        );
+        assert!(game.contains(both) && game.contains(only_game), "{game}");
+        assert!(
+            brought.contains(both) && !brought.contains(only_game),
+            "{brought}"
+        );
+    }
+    // The same laps and checkpoints, but another track.
+    let said = notes(&whole, &never, Origin::Brought);
+    assert!(said.contains("never crosses this track's finish"), "{said}");
+}
+
+/// The timeline and a ghost's own time are two things as soon as it has an offset.
+#[test]
+fn a_moment_can_be_one_ghosts_own() {
+    let mut s = with_race();
+    call(&mut s, SCRIPT, "ghosts.import", import("Anna")).expect("begins");
+    made_up::finish_jobs(&mut s);
+    let set = json!({ "ghosts": "g1", "offset_steps": -30 });
+    call(&mut s, SCRIPT, "ghosts.set", set).expect("sets");
+    let mut at = |at: Json| {
+        let r = call(&mut s, SCRIPT, "playback.seek", json!({ "at": at }));
+        r.map(|r| r["step"].as_f64().expect("a step"))
+    };
+    assert_eq!(at(json!({ "race_s": 1 })), Ok(60.0));
+    for own in [
+        json!({ "ghost": "g1", "race_s": 1.0 }),
+        json!({ "ghost": "g1", "step": 60 }),
+    ] {
+        assert_eq!(at(json!({ "of": own })), Ok(30.0));
+    }
+    assert_eq!(at(json!({ "of": { "ghost": "g1", "step": 0 } })), Ok(-30.0));
+    assert_eq!(
+        at(json!({ "of": { "ghost": "gold", "step": 60 } })),
+        Ok(60.0)
+    );
+    let kind = |r: Result<f64, Error>| r.map_err(|e| e.kind);
+    assert_eq!(
+        kind(at(json!({ "of": { "ghost": "g1", "step": -1 } }))),
+        Err(Kind::Invalid)
+    );
+    assert_eq!(
+        kind(at(json!({ "of": { "ghost": "g7", "step": 1 } }))),
+        Err(Kind::NotFound)
+    );
+}
+
+/// Whole numbers may be written as `-60.0`, and an error says which field it is about.
+#[test]
+fn numbers_and_errors_name_what_they_are() {
+    let mut p = playback();
+    p.seek(100.0);
+    call(&mut p.0, SCRIPT, "playback.step", json!({ "steps": -60.0 })).expect("steps");
+    assert_eq!(p.ticks(), 40.0);
+    let set = json!({ "ghosts": "gold", "skin": 3.0, "offset_steps": -5.0 });
+    call(&mut p.0, SCRIPT, "ghosts.set", set).expect("sets");
+    let mut said = |name: &str, params: Json| {
+        let e = refused(&mut p.0, name, params);
+        let field = e.data.iter().find(|(k, _)| *k == "field");
+        let field = field.and_then(|(_, v)| v.as_str()).unwrap_or("").to_owned();
+        assert!(
+            e.kind == Kind::Invalid && !e.message.contains("PRIVATE"),
+            "{e}"
+        );
+        (field, e.message)
+    };
+    for (name, params, field, message) in [
+        (
+            "playback.step",
+            json!({ "steps": 0.5 }),
+            "steps",
+            "a whole number",
+        ),
+        (
+            "playback.step",
+            json!({ "steps": 1e10 }),
+            "steps",
+            "a whole number",
+        ),
+        (
+            "ghosts.set",
+            json!({ "ghosts": "gold", "skin": "PRIVATE" }),
+            "skin",
+            "a whole number",
+        ),
+        // The first one that is wrong, whatever else is right or missing.
+        (
+            "ghosts.set",
+            json!({ "skin": true }),
+            "skin",
+            "a whole number",
+        ),
+        ("ghosts.set", json!({ "ghosts": 5 }), "ghosts", "wrong kind"),
+        (
+            "ghosts.set",
+            json!({ "ghosts": "PRIVATE" }),
+            "ghosts",
+            "g12",
+        ),
+        (
+            "playback.seek",
+            json!({ "at": { "PRIVATE": 1 } }),
+            "at",
+            "expected one of",
+        ),
+        ("jobs.get", json!({ "job": "PRIVATE" }), "job", "like j7"),
+        (
+            "ghosts.set",
+            json!({ "ghosts": "gold", "PRIVATE": 1 }),
+            "",
+            "unknown field",
+        ),
+        (
+            "ghosts.set",
+            json!({ "skin": 1 }),
+            "",
+            "missing field `ghosts`",
+        ),
+        ("playback.step", json!([5]), "", "an object"),
+    ] {
+        let (f, m) = said(name, params.clone());
+        assert!(f == field && m.contains(message), "{params}: {f:?} {m:?}");
+        assert!(field.is_empty() || m.starts_with(field), "{m}");
+    }
+}
+
+/// Ghosts whose track is not open can be listed and looked at. Nothing is read for that.
+#[test]
+fn ghosts_of_other_tracks_can_be_asked_for() {
+    let mut s = with_race();
+    call(&mut s, SCRIPT, "ghosts.import", import("Anna")).expect("begins");
+    made_up::finish_jobs(&mut s);
+    s.put_ghosts(copies("des/easy/1", 1));
+    let here = call(&mut s, SCRIPT, "ghosts.get", json!({ "ghost": "g1" })).expect("open");
+    assert_eq!(here["notes"], json!([]));
+    let names = |s: &mut Session, params: Json| {
+        let list = call(s, SCRIPT, "ghosts.list", params).expect("lists");
+        let all = list["ghosts"].as_array().expect("a list");
+        let one = |g: &Json| format!("{} {} {}", g["ghost"], g["track"], g["state"]);
+        all.iter()
+            .map(one)
+            .collect::<Vec<_>>()
+            .join(", ")
+            .replace('"', "")
+    };
+    let of_track = "gold sta/practice/0 ready, silver sta/practice/0 ready, bronze sta/practice/0 ready, g1 sta/practice/0 ready";
+    assert_eq!(names(&mut s, json!({})), of_track);
+    let all = json!({ "all_tracks": true });
+    assert_eq!(
+        names(&mut s, all.clone()),
+        format!("{of_track}, g2 des/easy/1 elsewhere")
+    );
+    s.open_race(None);
+    assert_eq!(
+        names(&mut s, all),
+        "g1 sta/practice/0 elsewhere, g2 des/easy/1 elsewhere"
+    );
+    let there = call(&mut s, SCRIPT, "ghosts.get", json!({ "ghost": "g1" })).expect("known");
+    assert!(!s.is_busy() && there["notes"].is_null());
+    for same in ["track", "time_raw", "last_step", "splits"] {
+        assert_eq!(there[same], here[same], "{same}");
+    }
+    // All of the project's ghosts of the open track, and never more than that.
+    let own = json!({ "ghosts": "own" });
+    assert_eq!(
+        refused(&mut s, "ghosts.remove", own.clone()).kind,
+        Kind::NotNow
+    );
+    s.open_race(Some(made_up::race()));
+    call(&mut s, SCRIPT, "ghosts.remove", own.clone()).expect("removes");
+    assert!(!s.state().doc.has(1) && s.state().doc.has(2));
+    call(&mut s, SCRIPT, "ghosts.remove", own).expect("nothing left to do");
+    assert_eq!(
+        s.history().words().last().map(|w| w.1),
+        Some("Remove all of the project's")
+    );
 }

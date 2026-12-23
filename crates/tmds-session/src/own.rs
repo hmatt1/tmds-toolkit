@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
-use tmds_core::ghosts::{Ghost, GhostRecord};
+use tmds_core::ghosts::{Ghost, GhostRecord, Split, SplitPoint};
 use tmds_core::tracks::TrackSource;
 
 use crate::error::{Error, Kind};
@@ -16,6 +16,9 @@ pub const MAX_FILE: usize = 1 << 20;
 pub const MAX_RECORDS: usize = 108_000;
 /// Ghosts of the project, of all tracks together.
 pub const MAX_GHOSTS: usize = 2000;
+/// Of the project's own ghosts of one track, how many can be shown at once: as many as a picture holds beside the largest track that is
+/// valid, with every car in detail (`tmds_render::limits`; `a_picture_holds_all_ghosts_that_can_be_shown` in the app).
+pub const MAX_SHOWN: usize = 500;
 /// What all of them may take in memory, in bytes, if they were decoded at once.
 pub const MAX_MEMORY: usize = if cfg!(target_arch = "wasm32") {
     256 << 20
@@ -39,6 +42,8 @@ pub struct GhostFile {
     pub track: TrackSource,
     pub bytes: Arc<[u8]>,
     pub records: usize,
+    /// Its times, for as long as its track is not open: then nobody has decoded it.
+    pub splits: Arc<[Split]>,
 }
 
 /// No bytes: they are long, and somebody else's.
@@ -56,12 +61,24 @@ impl GhostFile {
             track,
             bytes: file[..end_of(ghost).min(file.len())].into(),
             records: ghost.records().len(),
+            splits: ghost.splits().into(),
         }
+    }
+
+    /// Its race time; `None` if it has not finished.
+    pub fn time_raw(&self) -> Option<u32> {
+        let finish = self.splits.iter().find(|s| s.point == SplitPoint::Finish);
+        finish.map(|s| s.time_raw)
+    }
+
+    /// What it takes in memory as the project keeps it.
+    pub fn size(&self) -> usize {
+        self.bytes.len() + size_of_val(&*self.splits)
     }
 
     /// What it takes in memory while it is decoded.
     pub fn memory(&self) -> usize {
-        self.bytes.len() + self.records * BYTES_PER_RECORD
+        self.size() + self.records * BYTES_PER_RECORD
     }
 }
 

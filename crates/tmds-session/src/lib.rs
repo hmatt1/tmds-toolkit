@@ -11,9 +11,12 @@ mod clock;
 mod commands;
 mod document;
 mod error;
+#[cfg(test)]
+mod examples;
 mod frame;
 mod history;
 mod jobs;
+mod lines;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
 mod names;
@@ -34,9 +37,10 @@ pub use error::{Error, Kind};
 pub use frame::{CarOptions, Placed, cars};
 pub use history::{By, Caller, History};
 pub use jobs::{Ask, JobId, JobState, Slice};
-pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, Which};
-pub use own::{FileFrom, GhostFile, MAX_GHOSTS, MAX_OFFSET, SKINS};
-pub use race::{Driver, Entry, Live, Race, Recording, Segment, gap, point_name};
+pub use lines::Segment;
+pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
+pub use own::{FileFrom, GhostFile, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};
+pub use race::{Driver, Entry, Live, Origin, Race, Recording, gap, point_name};
 pub use registry::{CommandKind, FieldSpec, Spec};
 pub use session::{Behind, Session, Stage, State};
 pub use studio::{Picture, Reader, Report, Shell, Studio};

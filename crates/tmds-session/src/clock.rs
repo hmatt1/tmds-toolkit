@@ -3,11 +3,14 @@
 //!
 //! Real time comes from outside, in [`Transport::advance`]. The same calls give the same state.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
-use tmds_core::ghosts::{Interpolation, TICK, advance_ticks};
+use tmds_core::ghosts::{Interpolation, advance_ticks};
 
 use crate::document::Document;
-use crate::names::{GhostKey, Moment};
+use crate::jobs::JobId;
+use crate::names::GhostKey;
 use crate::race::Race;
 use crate::studio::{Picture, Report};
 
@@ -33,12 +36,14 @@ pub enum WhenHidden {
     Wait,
 }
 
-/// What the clock depends on.
+/// What the clock depends on, and what commands look things up in.
 #[derive(Clone, Copy)]
 pub(crate) struct Sight<'a> {
     pub race: Option<&'a Race>,
     pub doc: &'a Document,
     pub followed: GhostKey,
+    /// The numbers of ghosts that are being imported, each with its job.
+    pub coming: &'a BTreeMap<u32, JobId>,
 }
 
 impl Sight<'_> {
@@ -179,15 +184,5 @@ impl Transport {
             self.playing = false;
         }
         self.moment() != before
-    }
-}
-
-impl Moment {
-    pub(crate) fn ticks(self) -> f64 {
-        match self {
-            Self::Step(n) => n,
-            // The nearest record.
-            Self::RaceS(s) => (s * 4096.0 / f64::from(TICK)).round(),
-        }
     }
 }

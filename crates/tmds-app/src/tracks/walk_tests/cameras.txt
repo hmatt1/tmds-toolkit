@@ -1,0 +1,117 @@
+# start
++Ghosts
++Driven lines
++Detailed cars
++Gold against
++silver
++bronze
++Checkpoint 1
++0:01.24
++-0:00.24
++End of lap 1
++0:02.49
++-0:00.49
++Checkpoint 1
++0:03.73
++-0:00.74
++Finish
++0:04.98
++-0:00.99
++A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
++Hide ghosts that overlap
++Names over the ghosts
++Play
++Restart
++‹
++›
++1/4x
++1/2x
++1x
++2x
++4x
++Ghosts
++Gold
++Silver
++Bronze
++Follow
++Gold
++Silver
++Bronze
++0:00.00
++0 km/h
++Lap 1 of 2
++Camera
++Overview
++Fly around
++Start line
++Behind the car
++Above the car
++Reset view
++Time of day
++Sunrise
++Day
++Sunset
++Start, checkpoints, finish
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
++No graphics device: the track cannot be drawn.
++Gold
+# overview: press
+# overview: 1
+# overview: let go
+# click Reset view 0
+# click Behind the car 0
+-Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
+-Gold
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# behind: press
+# behind: 1
+# behind: 2
+# behind: 3
+# behind: let go
+# behind, other button: press
+# behind, other button: 1
+# behind, other button: let go
+# wheel 120
+# wheel -400
+# key ArrowUp Modifiers::NONE
+# key Plus Modifiers::NONE
+# click Play 0
+-Play
+-0:00.00
++Pause
++0:00.04
+# 10 frames
+-0:00.04
+-0 km/h
++0:00.21
++107 km/h
+# click Pause 0
+-Pause
+-0:00.21
++Play
++0:00.26
+# click Reset view 0
+# click Above the car 0
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
++Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the arrow keys and + and - do the same.
++Gold
+# click › 0
+-0:00.26
++0:00.28
+# click Overview 0
+-Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the arrow keys and + and - do the same.
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
+# click › 0
+-0:00.28
++0:00.29
+# click Start line 0
+# click › 0
+-0:00.29
++0:00.31
+# click Behind the car 0
+-Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
+-Gold
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click › 0
+-0:00.31
++0:00.33

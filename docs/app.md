@@ -133,6 +133,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
 | `model_view/mod.rs` | The model viewer (`.nsbmd`): load context, presets, orbit view, side panel, gallery.   |
 | `model_view/adapter.rs` | tmds-core `nsbmd` → tmds-render input (draw list, materials, textures, game edits). |
+| `model_view/library.rs` | The game's files by their names, and a model with the files it is loaded with. No egui. |
 | `model_view/camera.rs` | The orbit camera, and the mouse and touch input over a 3D view.                      |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |
 | `../../tmds-render/tests/common/mod.rs` | Tests only (`test_gpu`): the one GPU device the GPU tests share.   |
@@ -142,18 +143,22 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `blocks/icons.rs` | The editor's small pictures for the list: one texture per environment.                     |
 | `blocks/rom_tests.rs` | ROM tests: every piece view built and validated, headless renders, review PNGs.      |
 | `tracks/mod.rs`  | The Tracks view (whole-ROM): list, options, cameras and their input, info panel.           |
-| `tracks/picture.rs` | Draws a track from a description (cars, lines, overlays, camera) into any target. No egui, no ghosts, no clock. |
-| `tracks/stage.rs` | A track's models at one time of day: loading, sharing, their places and the sky's turn.    |
-| `tracks/screen.rs` | The picture's place in the window: a target of its size, drawn again only when something changed. |
+| `tracks/picture.rs` | Draws a track from a description (cars, lines, overlays, camera) into any target. No egui, no ghosts, no clock, nor in any file it needs. |
+| `tracks/held_lines.rs` | The lines a picture holds on the GPU, by their names.                                 |
+| `tracks/fit.rs`  | Sky and clip planes for a free camera, which sees farther than the game's.                 |
+| `tracks/stage.rs` | A track's models at one time of day: loading, sharing and their places.                    |
+| `tracks/screen.rs` | The picture's place in the window: a target of its size, drawn again only when something changed; how far the clouds have moved. |
 | `tracks/scene.rs` | Its view model without a GPU: models and draws, overlays, labels, texts, puzzle stock.     |
 | `tracks/order.rs` | The order the pieces are drawn in, which shows where see-through surfaces overlap.          |
-| `tracks/camera.rs` | Overview framing, free flight, the start camera, and fitting the sky to a free camera.    |
+| `tracks/camera.rs` | Overview framing, free flight and the start camera.                                       |
 | `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
 | `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
 | `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
-| `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details and names, `--ghosts`. |
+| `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details, `--ghosts`.   |
+| `tracks/ghost_lines.rs` | The driven lines: whether they are shown, their colours, which ones the picture holds. |
+| `tracks/over.rs` | What is written over the picture: the track's labels and the ghosts' names.                |
 | `tracks/ghost_tests.rs` | Ghosts with made-up files without a ROM; all 270 and the whole UI on the GPU with one; PNGs. |
-| `tracks/walk_tests.rs`, `walk.txt` | Recorded walks: through the ghosts' UI (110 steps), and with a ROM through the whole view (150 steps). |
+| `tracks/walk_tests/` | Recorded walks through the ghosts' UI, one file and one text for each area (playback, ghosts, lines, cameras); with a ROM through the whole view, area by area; frame times. |
 | `tracks/draw_log.rs` | Tests: every frame that is handed to the renderer, as text.                            |
 | `tracks/picture_tests.rs` | The picture without a view or a window: any size, a hundred cars, and what it must not know. |
 | `tracks/trial_tests.rs` | What the session's trial had to show: the same frame, hidden windows, two callers, no widget without a command. |
@@ -202,10 +207,10 @@ the target's size, camera and light, every model with its place, every line. So 
 
 ```text
 WGPU_BACKEND=noop WGPU_NOOP_BACKEND=1 TMDS_WALK_DIR=<folder outside the repository> TMDS_ROM=<rom> \
-  cargo test -p tmds-app --features wgpu/noop -- --include-ignored walk_tests::the
+  cargo test -p tmds-app --features wgpu/noop -- --include-ignored _walk_shows_the_same whole_view_with
 ```
 
-Run it before and after, and compare the four files. They hold texts of the game, so they stay out of the repository. The picture on a car is not in them (only the
+Run it before and after, and compare all files it has written. They hold texts of the game, so they stay out of the repository. The picture on a car is not in them (only the
 graphics card has it), nor is what the shaders make of it all. Tests that look at pixels fail there: 22 of them, before and after. The log is off unless a
 test calls `draw_log::start`, since writing it takes longer than the frame.
 
@@ -452,7 +457,7 @@ trigger positions are in a collapsed **Technical details** section.
 - **Differences from the game for the free cameras** (the start camera has none of them). The game's sky is an
   ordinary model about 1150 units around the camera, which would hide the far side of the scenery from a camera
   outside the track. So the sky is scaled up about the point under the camera until the whole scene is inside it, and
-  the clip planes follow (`camera::fit`). The clear colour is the haze colour (the start camera keeps the game's
+  the clip planes follow (`tracks/fit.rs`). The clear colour is the haze colour (the start camera keeps the game's
   transparent black, which never showed there on the six tracks the ROM tests render), since from high up a sliver
   between the ground's edge and the sky's lower rim can be uncovered.
 - **Draw order.** Of two overlapping see-through pixels the first one drawn stays ([render.md](render.md), deviation 21).
@@ -768,7 +773,8 @@ starts) wgpu was ready after 540 to 660 ms and the kept game open 40 to 65 ms la
 after it in the browsers.
 
 Session and library together: wasm 6,537,475 B raw, 2,689,847 B gzip. After `TrackPicture` and the ghosts as a list: 6,558,424 B raw, 2,699,642 B gzip. With
-the project's own ghosts: 6,633,212 B raw, 2,728,432 B gzip.
+the project's own ghosts: 6,633,212 B raw, 2,728,432 B gzip. After what their review
+asked for: 6,675,316 B raw, 2,748,957 B gzip.
 
 ## Known limits
 

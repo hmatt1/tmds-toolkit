@@ -12,20 +12,17 @@ use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource};
 use crate::document::{Document, Whose};
 use crate::jobs::JobId;
 use crate::names::GhostKey;
-use crate::vec3::{length, sub};
 
 /// Ticks between a ghost's clock and its car worth a note: a sixth of a second.
 const NOTABLE_TICKS: i64 = 10;
-/// How far above the car's origin, along its up direction, the driven line runs: through the middle of the car (u).
-const LINE_HEIGHT: f32 = 0.5;
-/// Shorter steps of the driven line are left out (u).
-const LINE_STEP: f32 = 0.2;
 
-/// A piece of a driven line.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Segment {
-    pub a: [f32; 3],
-    pub b: [f32; 3],
+/// Where a recording comes from: what is said about its oddities depends on that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// One of the game's own medal ghosts.
+    Game,
+    /// A file that somebody has brought.
+    Brought,
 }
 
 /// A decoded ghost and what is worked out once.
@@ -41,12 +38,17 @@ pub struct Driver {
 }
 
 impl Driver {
-    /// `run`: the ghost's path through its track's checkpoints, if it is known.
+    /// One of the game's own. `run`: the ghost's path through its track's checkpoints, if it is known.
     pub fn new(ghost: Ghost, run: Option<&TrackRun>) -> Self {
+        Self::from(ghost, run, Origin::Game)
+    }
+
+    pub fn from(ghost: Ghost, run: Option<&TrackRun>, origin: Origin) -> Self {
+        let crosses = run.is_some_and(|r| r.finish().is_some());
         Self {
             splits: ghost.splits(),
-            notes: notes(&ghost, run),
-            short: !ghost.reaches_finish_time() && run.is_some_and(|r| r.finish().is_some()),
+            notes: notes(&ghost, run, origin),
+            short: ghost.finish_record().is_some() && !ghost.reaches_finish_time() && crosses,
             ghost,
             distances: OnceLock::new(),
         }
@@ -56,10 +58,15 @@ impl Driver {
     ///
     /// # Errors
     /// The ghost is of another track.
-    pub fn on_track(ghost: Ghost, track: &Track) -> Result<Self, String> {
+    pub fn on_track(ghost: Ghost, track: &Track, origin: Origin) -> Result<Self, String> {
         let ghost = ghost.with_track(track).map_err(|e| e.to_string())?;
         let run = tmds_core::ghosts::run_track(&ghost, track).ok();
-        Ok(Self::new(ghost, run.as_ref()))
+        Ok(Self::from(ghost, run.as_ref(), origin))
+    }
+
+    /// Its race time; `None` if it has not finished, which the game writes as 0.
+    pub fn time_raw(&self) -> Option<u32> {
+        Some(self.ghost.header().finish_time).filter(|t| *t != 0)
     }
 
     /// The clock time a split is passed at in this recording.
@@ -90,34 +97,6 @@ impl Driver {
         let here = all[i];
         let next = all.get(i + 1).copied().unwrap_or(here);
         here + (next - here) * (ticks - i as f64).clamp(0.0, 1.0)
-    }
-
-    /// The driven path as lines through the middle of the car.
-    pub fn path(&self) -> Vec<Segment> {
-        let mut out = Vec::new();
-        let point = |i: usize| -> Option<[f32; 3]> {
-            let m = self.ghost.records().get(i)?.matrix().m;
-            let f = |v: i32| v as f32 / 4096.0;
-            Some(std::array::from_fn(|k| {
-                f(m[3][k]) + f(m[1][k]) * LINE_HEIGHT
-            }))
-        };
-        let Some(mut from) = point(0) else {
-            return out;
-        };
-        let last = self.ghost.records().len() - 1;
-        for i in 1..=last {
-            let Some(to) = point(i) else { break };
-            if self.ghost.is_jump(i) {
-                from = to;
-                continue;
-            }
-            if length(sub(to, from)) >= LINE_STEP || i == last {
-                out.push(Segment { a: from, b: to });
-                from = to;
-            }
-        }
-        out
     }
 
     /// What the player's HUD would show for it at a clock time.
@@ -155,12 +134,18 @@ impl Driver {
 }
 
 /// What a visitor should know about a ghost that is not as it should be, in plain words.
-fn notes(g: &Ghost, run: Option<&TrackRun>) -> Vec<String> {
+fn notes(g: &Ghost, run: Option<&TrackRun>, origin: Origin) -> Vec<String> {
     let seconds = |ticks: f64| ticks * f64::from(TICK) / 4096.0;
+    let is_games = origin == Origin::Game;
     let mut out = Vec::new();
     if matches!(g.end(), StreamEnd::Damaged(_)) {
+        let whose = if is_games {
+            " in the game's own files"
+        } else {
+            ""
+        };
         out.push(format!(
-            "This recording is damaged in the game's own files. It breaks off after {:.1} seconds, and in this viewer the car \
+            "This recording is damaged{whose}. It breaks off after {:.1} seconds, and in this viewer the car \
              stops there. Its times are not affected.",
             seconds(g.last_tick())
         ));
@@ -176,18 +161,36 @@ fn notes(g: &Ghost, run: Option<&TrackRun>) -> Vec<String> {
         return out;
     }
     let Some(run) = run else { return out };
+    if g.finish_record().is_some() && run.finish().is_none() {
+        // Laps and checkpoints are as many as here, or it would not have been taken.
+        out.push(
+            "This car never crosses this track's finish, though it has a time. It was probably driven on another track."
+                .into(),
+        );
+        return out;
+    }
     let ahead = run
         .finish()
         .and_then(|c| c.clock_ahead_ticks())
         .unwrap_or(0);
     if ahead >= NOTABLE_TICKS {
+        let same = if is_games {
+            " The same happens in the game."
+        } else {
+            ""
+        };
         out.push(format!(
             "The clock of this recording runs ahead of its car: the car crosses the finish line {:.1} seconds before its \
-             own time. The same happens in the game.",
+             own time.{same}",
             seconds(ahead as f64)
         ));
         return out;
     }
+    let why = if is_games {
+        "The checkpoint was probably moved after the ghost was recorded."
+    } else {
+        "It was probably driven on another version of this track."
+    };
     for c in &run.crossings {
         let SplitPoint::Checkpoint { checkpoint, .. } = c.point else {
             continue;
@@ -195,8 +198,7 @@ fn notes(g: &Ghost, run: Option<&TrackRun>) -> Vec<String> {
         let late = c.clock_ahead_ticks().unwrap_or(0);
         if late >= NOTABLE_TICKS {
             out.push(format!(
-                "The time of checkpoint {} is {:.1} seconds later than the car gets there. The checkpoint was probably \
-                 moved after the ghost was recorded.",
+                "The time of checkpoint {} is {:.1} seconds later than the car gets there. {why}",
                 checkpoint + 1,
                 seconds(late as f64)
             ));

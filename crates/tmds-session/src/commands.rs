@@ -6,11 +6,11 @@ use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 
 use crate::clock::{Sight, WhenHidden};
-use crate::document::{Document, EditCx, Part, Value, Whose};
+use crate::document::{Document, EditCx, Part, StepId, Value, Whose};
 use crate::error::{Error, Kind};
 use crate::history::By;
 use crate::jobs::{Import, JobId, JobState, Jobs};
-use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which};
+use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, steps_of};
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, MAX_OFFSET, SKINS, clean_name};
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
@@ -51,6 +51,8 @@ pub struct JobCx<'a> {
     /// The number of the last ghost.
     pub(crate) ghosts: &'a mut u32,
     pub(crate) by: By,
+    /// The place of what begins now among everybody's steps.
+    pub(crate) begun: StepId,
 }
 
 pub trait Start {
@@ -61,12 +63,51 @@ pub trait Start {
 }
 
 pub(crate) fn read<T: DeserializeOwned>(params: Json) -> Result<T, Error> {
-    let params = match params {
+    let mut params = match params {
         // No parameters at all are the same as none in it.
-        Json::Null => Json::Object(serde_json::Map::new()),
-        p => p,
+        Json::Null => serde_json::Map::new(),
+        Json::Object(o) => o,
+        _ => return Err(Error::invalid("parameters are an object, by their names")),
     };
-    serde_json::from_value(params).map_err(|e| Error::invalid(without_input(&e.to_string())))
+    params.values_mut().for_each(write_whole);
+    let params = Json::Object(params);
+    T::deserialize(&params).map_err(|e| explain::<T>(&params, &e.to_string()))
+}
+
+/// Writes `-60.0` as `-60`: in many languages all numbers look like that, and it is the same number.
+fn write_whole(v: &mut Json) {
+    /// Up to here every whole number can be told from its neighbours.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    match v {
+        Json::Array(all) => all.iter_mut().for_each(write_whole),
+        Json::Object(all) => all.values_mut().for_each(write_whole),
+        Json::Number(n) if n.is_f64() => {
+            let whole = n.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < EXACT);
+            if let Some(f) = whole {
+                *v = (f as i64).into();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What is wrong with parameters, and with which one. Each is tried alone: the first that is refused for its value is the one. Its name
+/// is one of ours then, or it would have been refused for that.
+fn explain<T: DeserializeOwned>(params: &Json, text: &str) -> Error {
+    let refused = |(name, value): (&String, &Json)| {
+        let alone = Json::Object([(name.clone(), value.clone())].into_iter().collect());
+        let text = T::deserialize(&alone).err()?.to_string();
+        let is_strange = text.starts_with(&format!("unknown field `{name}`"));
+        (!is_strange && !text.starts_with("missing field")).then(|| (name.clone(), text))
+    };
+    // An unknown field is refused before any value is looked at, if it comes first.
+    let found = params.as_object().into_iter().flatten().find_map(refused);
+    match found {
+        Some((name, text)) => {
+            Error::invalid(format!("{name}: {}", without_input(&text))).with("field", name)
+        }
+        None => Error::invalid(without_input(text)),
+    }
 }
 
 /// What serde says, without what was typed: that can be anything. Kept are its lists of what is possible, a field that is missing,
@@ -78,8 +119,11 @@ fn without_input(text: &str) -> String {
             return format!("{what}, expected {possible}");
         }
     }
-    if text.starts_with("invalid") {
-        return "a parameter has a value of the wrong kind".to_owned();
+    if text.ends_with("expected i32") {
+        return "this has to be a whole number, and not a very large one".to_owned();
+    }
+    if text.starts_with("invalid") || text.starts_with("data did not match") {
+        return "this is a value of the wrong kind".to_owned();
     }
     text.to_owned()
 }
@@ -128,7 +172,9 @@ commands! {
     /// Goes to a moment of the race. Whether it plays or not stays as it is. While its ghosts are still being read nobody knows how long
     /// the race is: then a moment after its end becomes the end.
     View PlaybackSeek = "playback.seek" {
-        /// The moment: `{ "step": 753 }` or `{ "race_s": 12.5 }`, from the start to the last step.
+        /// The moment, from the start of the timeline to its last step: `{ "step": 753 }`, or `{ "race_s": 12.5 }`, which is the timeline
+        /// in seconds. That is the race time of every ghost without an offset. In one ghost's own time, whatever its offset:
+        /// `{ "of": { "ghost": "g12", "race_s": 12.5 } }`, or with `step`.
         at: Moment,
     } optional {}
 
@@ -159,10 +205,11 @@ commands! {
 
     /// Changes ghosts. Fields that are left out stay, `null` puts one back to its default.
     Edit GhostsSet = "ghosts.set" {
-        /// One or several of `gold`, `silver`, `bronze`, `all`, `shown`, `followed`.
+        /// One or several of `gold`, `silver`, `bronze`, a ghost of the project like `g12`, `own` (all of those on the open track), `all`,
+        /// `shown`, `followed`.
         ghosts: Ghosts,
     } optional {
-        /// Whether they are shown. For medals this holds for every track.
+        /// Whether they are shown. For medals this holds for every track. Of the project's own, 500 can be shown on one track.
         shown: Change<bool>,
         /// What one is called, in 1 to 64 letters. Medals keep their names.
         name: Change<String>,
@@ -173,7 +220,8 @@ commands! {
     }
 
     /// Adds a ghost from a file in the game's own format to the open track, as a ghost of the project. The answer has the job that reads the
-    /// file, and the number the ghost will have. Undo takes it away again.
+    /// file, and the number the ghost will have. Undo takes it away again, or calls it off if it is not done yet. If 500 ghosts of the
+    /// project are shown on this track, it comes in hidden.
     Job GhostsImport = "ghosts.import" {
         /// Where the file comes from. So far only `{ "bytes": "..." }`, in base64, at most 1 MiB.
         from: FileFrom,
@@ -186,7 +234,7 @@ commands! {
 
     /// Takes ghosts out of the project, with everything they have. Undo brings them back. A medal cannot be removed, only hidden.
     Edit GhostsRemove = "ghosts.remove" {
-        /// One or several, like `g12`.
+        /// One or several, like `g12`, or `own` for all of the open track.
         ghosts: Ghosts,
     } optional {}
 
@@ -206,9 +254,13 @@ queries! {
     Query PlaybackGet = "playback.get" {} optional {}
 
     /// Lists the ghosts of the open track.
-    Query GhostsList = "ghosts.list" {} optional {}
+    Query GhostsList = "ghosts.list" {} optional {
+        /// The project's ghosts of all other tracks as well, after them. This works without an open track, too.
+        all_tracks: bool,
+    }
 
-    /// Tells about one ghost: its times and what is odd about it. While it is still being read, the error `not_ready` names the job.
+    /// Tells about one ghost: its times and what is odd about it. While it is still being read, the error `not_ready` names the job. Of a
+    /// ghost of the project whose track is not open, what is odd is not known, and `notes` is `null`.
     Query GhostsGet = "ghosts.get" {
         /// Which one, like `gold`.
         ghost: GhostRef,
@@ -275,7 +327,15 @@ impl View for PlaybackSeek {
         if cx.sight.race.is_none() {
             return Err(Error::needs("track", "no track with ghosts is open"));
         }
-        let ticks = self.at.ticks();
+        let ticks = match self.at {
+            Moment::Step(n) => n,
+            Moment::RaceS(s) => steps_of(s),
+            Moment::Of(own) => {
+                let key = resolve(&cx.sight, own.ghost)?;
+                let entry = cx.sight.race.and_then(|r| r.entry(key));
+                own.step + entry.map_or(0.0, |e| f64::from(e.offset))
+            }
+        };
         let start = cx.sight.start();
         if !cx.sight.is_ready() {
             if !(ticks.is_finite() && ticks >= start) {
@@ -361,18 +421,28 @@ impl View for CameraSet {
 
 // --- ghosts -------------------------------------------------------------------------------------------------
 
+fn still_read(job: JobId) -> Error {
+    let e = Error::new(Kind::NotReady, "this ghost is still being read");
+    e.with("job", job.to_string())
+}
+
 /// The ghost that is meant, if it is one of the open track.
 fn resolve(sight: &Sight<'_>, g: GhostRef) -> Result<GhostKey, Error> {
+    let elsewhere = || Error::needs("track", "that ghost's track is not open");
     let here = sight.race.map(|r| r.source);
     if g.track.is_some() && g.track != here {
-        return Err(Error::needs("track", "that ghost's track is not open"));
+        return Err(elsewhere());
     }
     let is_here = sight.race.is_some_and(|r| r.entry(g.key).is_some());
-    // Whether medals are shown can be chosen before there is a race.
-    if is_here || g.key.medal().is_some() {
-        Ok(g.key)
-    } else {
-        Err(Error::new(Kind::NotFound, "there is no such ghost"))
+    match g.key {
+        // Whether medals are shown can be chosen before there is a race.
+        GhostKey::Medal(_) => Ok(g.key),
+        GhostKey::Number(_) if is_here => Ok(g.key),
+        GhostKey::Number(n) => Err(match (sight.coming.get(&n), sight.doc.file(n)) {
+            (Some(job), _) => still_read(*job),
+            (_, Some(file)) => elsewhere().with("track", file.track.name()),
+            (None, None) => Error::new(Kind::NotFound, "there is no such ghost"),
+        }),
     }
 }
 
@@ -380,6 +450,7 @@ fn resolve(sight: &Sight<'_>, g: GhostRef) -> Result<GhostKey, Error> {
 fn names(ghosts: &Ghosts) -> String {
     let name = |w: &Which| match w {
         Which::All => "all".to_owned(),
+        Which::Own => "all of the project's".to_owned(),
         Which::Shown => "the shown".to_owned(),
         Which::Followed => "the followed".to_owned(),
         Which::One(g) => g.key.to_string(),
@@ -400,6 +471,12 @@ fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>, Error> {
     for w in &ghosts.0 {
         match w {
             Which::All => keys.extend(all()),
+            Which::Own => {
+                if sight.race.is_none() {
+                    return Err(Error::needs("track", "no track with ghosts is open"));
+                }
+                keys.extend(all().into_iter().filter(|k| k.medal().is_none()));
+            }
             Which::Shown => {
                 let on = all().into_iter().filter(|k| Race::is_on(sight.doc, *k));
                 keys.extend(on);
@@ -509,7 +586,8 @@ impl Edit for GhostsRemove {
             match key {
                 GhostKey::Number(n) => cx.remove(n),
                 GhostKey::Medal(_) => {
-                    return Err(Error::invalid("a medal cannot be removed, only hidden"));
+                    let text = "a medal cannot be removed, only hidden; own means all others";
+                    return Err(Error::invalid(text));
                 }
             }
         }
@@ -517,17 +595,21 @@ impl Edit for GhostsRemove {
     }
 }
 
-/// Whether the project can take one more ghost, of `memory` bytes, when `coming` others are on their way.
-pub(crate) fn room_for(doc: &Document, coming: usize, memory: usize) -> Result<(), Error> {
-    let (mut count, mut all) = (coming, memory);
+/// Whether the project can take one more file of so many bytes, with those that are on their way. What they take once they are decoded is
+/// known only then, and checked again ([`Document::check`]).
+fn room_for(
+    doc: &Document,
+    (mut count, mut memory): (usize, usize),
+    bytes: usize,
+) -> Result<(), Error> {
     for (_, file) in doc.own_ghosts() {
         count += 1;
-        all += file.memory();
+        memory += file.memory();
     }
     if count >= MAX_GHOSTS {
         return Err(Error::too_large("ghosts in a project", MAX_GHOSTS));
     }
-    if all > MAX_MEMORY {
+    if memory + bytes > MAX_MEMORY {
         return Err(Error::too_large("bytes of ghosts in a project", MAX_MEMORY));
     }
     Ok(())
@@ -553,10 +635,11 @@ impl Start for GhostsImport {
             return Err(Error::too_large("bytes in a ghost file", MAX_FILE));
         }
         let name = self.name.map(|n| clean_name(&n)).transpose()?;
-        room_for(cx.sight.doc, cx.jobs.imports(), 0)?;
+        room_for(cx.sight.doc, cx.jobs.load(), self.from.0.len())?;
         *cx.ghosts += 1;
         let import = Import {
             by: cx.by,
+            begun: cx.begun,
             track: race.source,
             number: *cx.ghosts,
             name,
@@ -719,11 +802,14 @@ impl PlaybackGet {
 #[derive(Serialize)]
 pub struct GhostIs {
     pub ghost: String,
+    pub track: String,
     pub name: String,
+    /// `null` until it has been read, and for one that has not finished.
+    pub time_raw: Option<u32>,
     pub shown: bool,
     pub skin: u8,
     pub offset_steps: i32,
-    /// `waiting`, `reading`, `ready` or `failed`.
+    /// `waiting`, `reading`, `ready`, `failed`, or `elsewhere` while its track is not open.
     pub state: &'static str,
     pub job: Option<String>,
     pub why: Option<String>,
@@ -737,9 +823,12 @@ pub struct GhostList {
 impl GhostsList {
     fn get(self, s: &Session) -> Result<GhostList, Error> {
         let s = s.state();
-        let race = s.race.as_ref();
-        let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
-        let ghosts = race.ghosts.iter().map(|e| {
+        let name = |key: GhostKey| {
+            s.doc
+                .name(key)
+                .map_or_else(|| key.to_string(), str::to_owned)
+        };
+        let here = |race: &Race, e: &crate::race::Entry| {
             let (state, job, why) = match &e.recording {
                 Recording::Waiting => ("waiting", None, None),
                 Recording::Reading(j) => ("reading", Some(j.to_string()), None),
@@ -748,10 +837,9 @@ impl GhostsList {
             };
             GhostIs {
                 ghost: e.key.to_string(),
-                name: s
-                    .doc
-                    .name(e.key)
-                    .map_or_else(|| e.key.to_string(), str::to_owned),
+                track: race.source.name(),
+                name: name(e.key),
+                time_raw: race.driver(e.key).and_then(|d| d.time_raw()),
                 shown: Race::is_on(&s.doc, e.key),
                 skin: e.skin,
                 offset_steps: e.offset,
@@ -759,43 +847,81 @@ impl GhostsList {
                 job,
                 why,
             }
-        });
-        Ok(GhostList {
-            ghosts: ghosts.collect(),
-        })
+        };
+        let mut ghosts = Vec::new();
+        match &s.race {
+            Some(race) => ghosts.extend(race.ghosts.iter().map(|e| here(race, e))),
+            None if self.all_tracks => {}
+            None => return Err(Error::needs("track", "no track with ghosts is open")),
+        }
+        if self.all_tracks {
+            let open = s.race.as_ref().map(|r| r.source);
+            let others = s.doc.own_ghosts().filter(|(_, f)| Some(f.track) != open);
+            ghosts.extend(others.map(|(n, file)| GhostIs {
+                ghost: GhostKey::Number(n).to_string(),
+                track: file.track.name(),
+                name: name(GhostKey::Number(n)),
+                time_raw: file.time_raw(),
+                shown: s.doc.shown(n),
+                skin: s.doc.skin(Whose::Own(n)).unwrap_or(0),
+                offset_steps: s.doc.offset(Whose::Own(n)),
+                state: "elsewhere",
+                job: None,
+                why: None,
+            }));
+        }
+        Ok(GhostList { ghosts })
     }
 }
 
 #[derive(Serialize)]
 pub struct GhostDetails {
     pub ghost: String,
-    pub time_raw: u32,
+    pub track: String,
+    /// `null` if it has not finished.
+    pub time_raw: Option<u32>,
     pub last_step: f64,
     pub splits: Vec<SplitIs>,
-    pub notes: Vec<String>,
+    /// `null` if nobody knows, because its track is not open.
+    pub notes: Option<Vec<String>>,
 }
 
 impl GhostsGet {
     fn get(self, s: &Session) -> Result<GhostDetails, Error> {
         let s = s.state();
-        let key = resolve(&s.sight(), self.ghost)?;
         let race = s.race.as_ref();
+        if let GhostKey::Number(n) = self.ghost.key
+            && let Some(file) = s.doc.file(n)
+            && race.is_none_or(|r| r.source != file.track)
+        {
+            return Ok(GhostDetails {
+                ghost: self.ghost.key.to_string(),
+                track: file.track.name(),
+                time_raw: file.time_raw(),
+                last_step: file.records.saturating_sub(1) as f64,
+                splits: file.splits.iter().map(SplitIs::from).collect(),
+                notes: None,
+            });
+        }
+        let key = resolve(&s.sight(), self.ghost)?;
         let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
         let entry = race.entry(key);
         let entry = entry.ok_or_else(|| Error::new(Kind::NotFound, "there is no such ghost"))?;
-        let not_yet = || Error::new(Kind::NotReady, "this ghost is still being read");
         let d: &Driver = match &entry.recording {
             Recording::Ready(d) => d,
-            Recording::Waiting => return Err(not_yet()),
-            Recording::Reading(j) => return Err(not_yet().with("job", j.to_string())),
+            Recording::Waiting => {
+                return Err(Error::new(Kind::NotReady, "this ghost is still being read"));
+            }
+            Recording::Reading(j) => return Err(still_read(*j)),
             Recording::Failed(why) => return Err(Error::new(Kind::Failed, why.clone())),
         };
         Ok(GhostDetails {
             ghost: key.to_string(),
-            time_raw: d.ghost.header().finish_time,
+            track: race.source.name(),
+            time_raw: d.time_raw(),
             last_step: d.ghost.last_tick(),
             splits: d.splits.iter().map(SplitIs::from).collect(),
-            notes: d.notes.clone(),
+            notes: Some(d.notes.clone()),
         })
     }
 }

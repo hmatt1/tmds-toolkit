@@ -22,6 +22,8 @@ pub enum Kind {
     Conflict,
     /// Too much is waiting already.
     Busy,
+    /// Somebody has called it off.
+    Cancelled,
     /// A file that is not one of ours, or damaged.
     RefusedFile,
     /// More than a limit allows.
@@ -42,6 +44,7 @@ impl Kind {
             Self::NotReady => "not_ready",
             Self::Conflict => "conflict",
             Self::Busy => "busy",
+            Self::Cancelled => "cancelled",
             Self::RefusedFile => "refused_file",
             Self::TooLarge => "too_large",
             Self::Failed => "failed",
@@ -60,6 +63,7 @@ impl Kind {
             Self::RefusedFile => 1005,
             Self::TooLarge => 1006,
             Self::Conflict => 1008,
+            Self::Cancelled => 1013,
             Self::Busy => 1014,
             Self::Failed => 1015,
             Self::NotReady => 1016,

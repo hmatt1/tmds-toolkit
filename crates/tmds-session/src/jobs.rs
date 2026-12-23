@@ -12,11 +12,12 @@ use serde::{Deserialize, Deserializer};
 use tmds_core::ghosts::{Ghost, GhostError, MedalGhost};
 use tmds_core::tracks::{Track, TrackSource};
 
+use crate::document::StepId;
 use crate::error::{Error, Kind};
-use crate::history::By;
+use crate::history::{By, Caller};
 use crate::names::GhostKey;
-use crate::own::{self, FileFrom, GhostFile};
-use crate::race::Driver;
+use crate::own::{self, FileFrom, GhostFile, MAX_GHOSTS};
+use crate::race::{Driver, Origin};
 
 /// Written `j7`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,8 +46,10 @@ pub enum JobState {
     Failed(Error),
 }
 
-/// Finished jobs that are remembered.
-const KEPT: usize = 200;
+/// Finished jobs that are remembered, of each kind: opening a track with many ghosts must not push out what became of an import, and
+/// whoever brings a whole project's ghosts at once can still ask about each.
+const KEPT_READS: usize = 200;
+const KEPT_IMPORTS: usize = MAX_GHOSTS;
 
 /// What a job is for: a ghost of the race with this serial number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,8 @@ pub(crate) struct Target {
 #[derive(Clone, Debug)]
 pub(crate) struct Import {
     pub by: By,
+    /// Its place among the steps of everybody, for undo.
+    pub begun: StepId,
     pub track: TrackSource,
     /// The ghost's, given at the start.
     pub number: u32,
@@ -73,12 +78,29 @@ pub(crate) enum What {
     Import(Import),
 }
 
+/// Why nothing will come of jobs that are given up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Over {
+    /// Another track is open. Imports go on.
+    Track,
+    /// The game is closed.
+    Game,
+}
+
 struct Job {
-    id: JobId,
     what: What,
     state: JobState,
     /// What it has made.
     made: Option<GhostKey>,
+}
+
+impl Job {
+    fn import(&self) -> Option<&Import> {
+        match &self.what {
+            What::Import(i) => Some(i),
+            What::Read(_) => None,
+        }
+    }
 }
 
 /// A file the host has to read, on the thread that has the game.
@@ -119,6 +141,13 @@ impl Slice {
         })
     }
 
+    fn origin(&self) -> Origin {
+        match self.medal {
+            Some(_) => Origin::Game,
+            None => Origin::Brought,
+        }
+    }
+
     /// The ghost does not belong to the track.
     fn misfit(&self, why: String) -> Error {
         if self.medal.is_some() {
@@ -138,8 +167,8 @@ impl Slice {
                     Err(e) => Stage::Done(Box::new(Err(e))),
                 },
                 Stage::Ghost(g) => Stage::Done(Box::new(match &self.track {
-                    Some(t) => Driver::on_track(*g, t).map_err(|e| self.misfit(e)),
-                    None => Ok(Driver::new(*g, None)),
+                    Some(t) => Driver::on_track(*g, t, self.origin()).map_err(|e| self.misfit(e)),
+                    None => Ok(Driver::from(*g, None, self.origin())),
                 })),
                 done @ Stage::Done(_) => done,
             };
@@ -156,7 +185,7 @@ impl Slice {
 #[derive(Default)]
 pub(crate) struct Jobs {
     next: u32,
-    list: VecDeque<Job>,
+    list: BTreeMap<JobId, Job>,
     asks: VecDeque<Ask>,
     slices: VecDeque<Slice>,
     /// Those that have not taken effect yet.
@@ -168,15 +197,22 @@ impl Jobs {
     fn add(&mut self, what: What) -> JobId {
         self.next += 1;
         let id = JobId(self.next);
-        self.list.push_back(Job {
-            id,
+        let job = Job {
             what,
             state: JobState::Running,
             made: None,
-        });
-        while self.list.len() > KEPT && self.list[0].state != JobState::Running {
-            self.list.pop_front();
+        };
+        let is_import = job.import().is_some();
+        let kept = if is_import { KEPT_IMPORTS } else { KEPT_READS };
+        let alike = self
+            .list
+            .iter()
+            .filter(|(_, j)| j.import().is_some() == is_import && j.state != JobState::Running);
+        let over: Vec<JobId> = alike.map(|(id, _)| *id).collect();
+        for old in &over[..over.len().saturating_sub(kept)] {
+            self.list.remove(old);
         }
+        self.list.insert(id, job);
         self.open.insert(id);
         id
     }
@@ -218,18 +254,44 @@ impl Jobs {
     }
 
     /// The imports that are still going on.
-    pub fn imports(&self) -> usize {
-        let open = self.list.iter().filter(|j| j.state == JobState::Running);
-        open.filter(|j| matches!(j.what, What::Import(_))).count()
+    fn imports(&self) -> impl DoubleEndedIterator<Item = (JobId, &Import)> {
+        let open = self.open.iter();
+        open.filter_map(|id| Some((*id, self.list.get(id)?.import()?)))
+    }
+
+    /// How many ghosts are on their way, and the bytes of their files.
+    pub fn load(&self) -> (usize, usize) {
+        let all = self.imports().map(|(_, i)| i.file.0.len());
+        all.fold((0, 0), |(n, sum), bytes| (n + 1, sum + bytes))
+    }
+
+    /// The numbers of the ghosts that are on their way.
+    pub fn coming(&self) -> BTreeMap<u32, JobId> {
+        self.imports().map(|(id, i)| (i.number, id)).collect()
+    }
+
+    /// The import that this caller has begun last, if it is still going on: its job, its ghost's number and its place among the steps.
+    pub fn last_import(&self, who: Caller) -> Option<(JobId, u32, StepId)> {
+        let mut theirs = self.imports().filter(|(_, i)| i.by.who == who);
+        theirs.next_back().map(|(id, i)| (id, i.number, i.begun))
+    }
+
+    /// Calls a job off. What still comes of it is dropped.
+    pub fn cancel(&mut self, id: JobId, why: Error) {
+        self.open.remove(&id);
+        self.results.remove(&id);
+        self.asks.retain(|a| a.job != id);
+        self.slices.retain(|s| s.job != id);
+        self.set_state(id, JobState::Failed(why), None);
     }
 
     /// What a finished job has made.
     pub fn made(&self, id: JobId) -> Option<GhostKey> {
-        self.list.iter().find(|j| j.id == id)?.made
+        self.list.get(&id)?.made
     }
 
     pub fn state(&self, id: JobId) -> Option<&JobState> {
-        self.list.iter().find(|j| j.id == id).map(|j| &j.state)
+        self.list.get(&id).map(|j| &j.state)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -264,8 +326,9 @@ impl Jobs {
     pub fn give_back(&mut self, s: Slice) {
         match s.stage {
             Stage::Done(r) => self.finish(s.job, *r),
-            // Not done: it goes on before the others.
-            _ => self.slices.push_front(s),
+            // Not done: it goes on before the others, unless it was given up meanwhile.
+            _ if self.open.contains(&s.job) => self.slices.push_front(s),
+            _ => {}
         }
     }
 
@@ -281,12 +344,12 @@ impl Jobs {
         let id = *self.open.first()?;
         let r = self.results.remove(&id)?;
         self.open.remove(&id);
-        let what = self.list.iter().find(|j| j.id == id)?.what.clone();
+        let what = self.list.get(&id)?.what.clone();
         Some((id, what, r))
     }
 
     pub fn set_state(&mut self, id: JobId, state: JobState, made: Option<GhostKey>) {
-        if let Some(j) = self.list.iter_mut().find(|j| j.id == id) {
+        if let Some(j) = self.list.get_mut(&id) {
             j.state = state;
             j.made = made;
             // The file of an import is in the document now, or not wanted.
@@ -296,25 +359,25 @@ impl Jobs {
         }
     }
 
-    /// What they were for is gone: nothing waits for them any more, and what still comes of them is dropped. `all`: the imports, too, which
-    /// go on when another track is opened.
-    pub fn give_up(&mut self, all: bool) {
-        let is_over = |j: &&Job| all || matches!(j.what, What::Read(_));
-        let over = self.list.iter().filter(|j| self.open.contains(&j.id));
-        let over: BTreeSet<JobId> = over.filter(is_over).map(|j| j.id).collect();
-        for id in &over {
-            self.open.remove(id);
-            self.results.remove(id);
-            self.set_state(*id, JobState::Failed(gone()), None);
+    /// What they were for is gone: nothing waits for them any more, and what still comes of them is dropped.
+    pub fn give_up(&mut self, over: Over) {
+        let ends = |id: &&JobId| {
+            let import = self.list.get(id).and_then(Job::import);
+            over == Over::Game || import.is_none()
+        };
+        let all: Vec<JobId> = self.open.iter().filter(ends).copied().collect();
+        let why = match over {
+            Over::Track => gone("another track has been opened"),
+            Over::Game => gone("the game has been closed"),
+        };
+        for id in all {
+            self.cancel(id, why.clone());
         }
-        self.asks.retain(|a| !over.contains(&a.job));
-        self.slices.retain(|s| !over.contains(&s.job));
     }
 }
 
-pub(crate) fn gone() -> Error {
-    Error::new(
-        Kind::Conflict,
-        "What this was for is no longer there: another track has been opened.",
-    )
+/// What a job was for is no longer there.
+pub(crate) fn gone(why: &str) -> Error {
+    let text = format!("What this was for is no longer there: {why}.");
+    Error::new(Kind::Conflict, text)
 }

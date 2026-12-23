@@ -1,5 +1,6 @@
 //! The state, and the one place where it changes.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::Value as Json;
@@ -9,14 +10,13 @@ use tmds_core::tracks::fx;
 use crate::clock::{Sight, Transport};
 use crate::commands::{
     Around, Command, Edit, EditUndo, JobCx, Start, Undone, View, ViewCx, call_command, call_query,
-    room_for,
 };
 use crate::document::{Document, EditCx, Part, Value};
 use crate::error::{Error, Kind};
 use crate::history::{By, History};
-use crate::jobs::{Ask, Decoded, Import, JobId, JobState, Jobs, Slice, Target, What, gone};
+use crate::jobs::{Ask, Decoded, Import, JobId, JobState, Jobs, Over, Slice, Target, What, gone};
 use crate::names::GhostKey;
-use crate::own::GhostFile;
+use crate::own::{GhostFile, MAX_SHOWN};
 use crate::race::{Driver, Race, Recording};
 use crate::studio::Report;
 
@@ -78,6 +78,8 @@ pub struct State {
     /// The ghosts of the open track, if it has any.
     pub race: Option<Race>,
     pub stage: Stage,
+    /// The numbers of ghosts that are being imported, each with its job. They are in no list yet.
+    pub coming: BTreeMap<u32, JobId>,
     /// Grows with every change but the running clock.
     pub revision: u64,
     /// What could be seen in the last turn.
@@ -90,6 +92,7 @@ impl State {
             race: self.race.as_ref(),
             doc: &self.doc,
             followed: self.stage.followed,
+            coming: &self.coming,
         }
     }
 
@@ -145,6 +148,11 @@ impl State {
     pub fn picture_key(&self) -> (u64, u64) {
         (self.revision, self.stage.transport.moment().to_bits())
     }
+}
+
+/// What an import is called in the list of steps.
+fn import_words(number: u32) -> String {
+    format!("Import {}", GhostKey::Number(number))
 }
 
 pub struct Session {
@@ -205,7 +213,11 @@ impl Session {
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
     fn settle(&mut self) {
         let State {
-            doc, race, stage, ..
+            doc,
+            race,
+            stage,
+            coming,
+            ..
         } = &mut self.state;
         if let Some(race) = race {
             race.sync(doc);
@@ -214,6 +226,7 @@ impl Session {
             race: race.as_ref(),
             doc,
             followed: stage.followed,
+            coming,
         };
         stage.transport.settle(sight);
         self.state.revision += 1;
@@ -221,13 +234,18 @@ impl Session {
 
     pub(crate) fn run_edit<E: Edit>(&mut self, e: E, by: By) -> Result<E::Out, Error> {
         let State {
-            doc, race, stage, ..
+            doc,
+            race,
+            stage,
+            coming,
+            ..
         } = &mut self.state;
         let was = doc.clone();
         let around = Around(Sight {
             race: race.as_ref(),
             doc: &was,
             followed: stage.followed,
+            coming,
         });
         let words = e.words();
         let run = |cx: &mut EditCx| e.run(cx, &around);
@@ -240,13 +258,19 @@ impl Session {
 
     pub(crate) fn run_view<V: View>(&mut self, v: V, by: By) -> Result<V::Out, Error> {
         let State {
-            doc, race, stage, ..
+            doc,
+            race,
+            stage,
+            coming,
+            ..
         } = &mut self.state;
+        let was = stage.clone();
         let mut cx = ViewCx {
             sight: Sight {
                 race: race.as_ref(),
                 doc,
                 followed: stage.followed,
+                coming,
             },
             stage,
             then: None,
@@ -254,13 +278,28 @@ impl Session {
         let out = v.run(&mut cx)?;
         let then = cx.then.take();
         self.settle();
-        if let Some(e) = then {
-            self.run_edit(e, by)?;
+        if let Some(e) = then
+            && let Err(e) = self.run_edit(e, by)
+        {
+            // Both or neither.
+            self.state.stage = was;
+            self.settle();
+            return Err(e);
         }
         Ok(out)
     }
 
     pub(crate) fn run_undo(&mut self, _: EditUndo, by: By) -> Result<Undone, Error> {
+        // An import that is still going on is what the caller did last: it is called off, and never becomes a step.
+        if let Some((job, number, begun)) = self.jobs.last_import(by.who)
+            && self.history.last_of(by.who).is_none_or(|step| step < begun)
+        {
+            let why = "This import was called off before it was done.";
+            self.jobs.cancel(job, Error::new(Kind::Cancelled, why));
+            self.state.coming = self.jobs.coming();
+            let undone = Some(import_words(number));
+            return Ok(Undone { undone });
+        }
         let undone = self.history.undo(&mut self.state.doc, by.who)?;
         if undone.is_some() {
             self.settle();
@@ -269,12 +308,15 @@ impl Session {
     }
 
     pub(crate) fn run_start<S: Start>(&mut self, c: S, by: By) -> Result<S::Out, Error> {
-        c.run(&mut JobCx {
+        let out = c.run(&mut JobCx {
             sight: self.state.sight(),
             jobs: &mut self.jobs,
             ghosts: &mut self.ghosts,
             by,
-        })
+            begun: self.history.number(),
+        });
+        self.state.coming = self.jobs.coming();
+        out
     }
 
     // --- the host's part ------------------------------------------------------------------------------------
@@ -282,7 +324,7 @@ impl Session {
     /// Another track is open, with these ghosts or without any. They wait at the start.
     pub fn open_race(&mut self, race: Option<Race>) {
         self.races += 1;
-        self.jobs.give_up(false);
+        self.jobs.give_up(Over::Track);
         self.state.race = race.map(|r| Race {
             serial: self.races,
             ..r
@@ -298,8 +340,9 @@ impl Session {
     /// The game is closed, or another one takes its place, be it the same file again: nothing of the old one stays, and everything is
     /// as at the start. Its undo steps were about ghosts that are gone.
     pub fn close_game(&mut self) {
+        self.jobs.give_up(Over::Game);
+        self.state.coming.clear();
         self.open_race(None);
-        self.jobs.give_up(true);
         // A view tells a new wish by this number, so it never goes back.
         let went_behind = self.state.stage.transport.went_behind;
         self.state.stage = Stage::default();
@@ -312,12 +355,17 @@ impl Session {
     pub fn advance(&mut self, seconds: f64, seen: Report) -> bool {
         self.state.seen = seen;
         let State {
-            doc, race, stage, ..
+            doc,
+            race,
+            stage,
+            coming,
+            ..
         } = &mut self.state;
         let sight = Sight {
             race: race.as_ref(),
             doc,
             followed: stage.followed,
+            coming,
         };
         stage.transport.advance(sight, seen, seconds)
     }
@@ -423,6 +471,7 @@ impl Session {
             any = true;
         }
         if any {
+            self.state.coming = self.jobs.coming();
             // A moment that was asked for before may be past the end.
             self.settle();
         }
@@ -432,7 +481,7 @@ impl Session {
         let race = self.state.race.as_mut();
         let race = race.filter(|r| r.serial == target.race);
         match race.and_then(|r| r.entry_mut(target.ghost)) {
-            None => JobState::Failed(gone()),
+            None => JobState::Failed(gone("the ghost has been removed")),
             Some(entry) => match result {
                 Ok(d) => {
                     entry.recording = Recording::Ready(Arc::new(d));
@@ -450,13 +499,17 @@ impl Session {
     fn take_import(&mut self, i: Import, driver: Driver) -> Result<GhostKey, Error> {
         let key = GhostKey::Number(i.number);
         let file = GhostFile::new(i.track, &i.file.0, &driver.ghost);
-        // Others may have come in since it began.
-        room_for(&self.state.doc, 0, file.memory())?;
         let name = i.name.unwrap_or_else(|| key.to_string().into());
-        let words = format!("Import {name}");
+        // By its number: a name can be somebody else's text, and these words end up in sentences of ours.
+        let words = import_words(i.number);
+        let is_full = self.state.doc.shown_on(i.track) >= MAX_SHOWN;
+        // Whether there is room is checked with the edit: others may have come in since it began.
         let add = |cx: &mut EditCx| {
             cx.set(Part::Name(i.number), Some(Value::Text(name)));
             cx.set(Part::File(i.number), Some(Value::Ghost(file.into())));
+            if is_full {
+                cx.set(Part::Shown(i.number), Some(Value::Flag(false)));
+            }
             Ok(())
         };
         let by = i.by.who;
@@ -470,13 +523,16 @@ impl Session {
         Ok(key)
     }
 
-    /// For tests: puts ghosts into the project as if they had been imported long ago.
+    /// For tests: puts ghosts into the project as if they had been imported long ago, and shows as many as can be.
     #[cfg(any(test, feature = "made-up"))]
     pub fn put_ghosts(&mut self, files: Vec<GhostFile>) {
         let mut number = self.ghosts;
         let put = |cx: &mut EditCx| {
             for f in files {
                 number += 1;
+                if cx.doc().shown_on(f.track) >= MAX_SHOWN {
+                    cx.set(Part::Shown(number), Some(Value::Flag(false)));
+                }
                 let name = GhostKey::Number(number).to_string();
                 cx.set(Part::Name(number), Some(Value::Text(name.into())));
                 cx.set(Part::File(number), Some(Value::Ghost(f.into())));

@@ -14,7 +14,8 @@ use tmds_session::{Driver, GhostKey, Race, Recording, SPEEDS, made_up};
 
 use super::camera::{self, Mode};
 use super::garage::Car;
-use super::ghost_ui::{car_problem, line_id};
+use super::ghost_lines::line_id;
+use super::ghost_ui::car_problem;
 use super::rom_tests::rom_source;
 use super::view_tests::{A, assert_no_gpu_errors, picture, stage, view_with};
 use super::{DataState, TracksView};
@@ -222,7 +223,7 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
 
     // Every ghost, line and detail; the shared cars stay few.
     v.playback.show([true; 3]);
-    v.playback.lines = true;
+    v.lines.on = true;
     v.set_mode(Mode::Overview);
     settle(&mut w, &mut v);
     assert!(v.screen.picture.lines.len() == 3);
@@ -242,7 +243,7 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
     assert!(v.playback.playing() && v.playback.ticks() > 50.0);
     assert_eq!(gpu.renderer.borrow().uploads_made(), uploads);
     assert_no_gpu_errors(&v);
-    assert_eq!((problem(&v), &v.screen.picture.errors.lines), (None, &None));
+    assert_eq!((problem(&v), &v.screen.picture.lines.error), (None, &None));
 }
 
 /// The cars of a frame in the scene's list: after the backdrop, before the pieces, and gone when they are switched off.
@@ -266,7 +267,7 @@ fn cars_come_after_the_backdrop() {
                 .draws(Some(Environment::Stadium), s.plan.config, false, &cars);
         let orders: Vec<u8> = draws.iter().map(|d| d.0).collect();
         let c = v.orbit.camera();
-        let all = s.instances(&c, 1.0, draws);
+        let all = s.instances(&c, None, 1.0, draws);
         (
             orders,
             all.len(),
@@ -354,17 +355,17 @@ fn what_does_not_fit_is_left_out_and_said() {
     let mut v = view(&w);
     // The one that is a single body, so that what fails is seen from everywhere.
     v.playback.detailed = false;
-    v.playback.lines = true;
+    v.lines.on = true;
     settle(&mut w, &mut v);
     let lines = v
         .screen
         .picture
         .lines
-        .get(&line_id(Medal::Gold.into()))
+        .get(line_id(Medal::Gold.into()))
         .expect("gold's line");
     lines.work().fail("no memory".into());
     settle(&mut w, &mut v);
-    assert!(!v.playback.lines);
+    assert!(!v.lines.on);
     let said = "The driven lines cannot be shown: no memory";
     assert!(w.text.contains(said), "{}", w.text);
 
@@ -749,7 +750,7 @@ fn every_ghost_of_the_list_is_there() {
     let mut v = view(&w);
     made_up::open_crowd(&mut w.host.shell().session(), 3);
     v.playback.show([true; 3]);
-    v.playback.lines = true;
+    v.lines.on = true;
     settle(&mut w, &mut v);
     let ui = |v: &mut TracksView, ui: &mut egui::Ui| {
         egui::Panel::right("details").show(ui, |ui| v.ghost_info(ui));
@@ -788,6 +789,30 @@ fn every_ghost_of_the_list_is_there() {
     assert!(!v.playback.is_on(GhostKey::Number(3)));
     assert_eq!(v.playback.on(), [true; 3]);
     assert_eq!(w.problems, Vec::<String>::new());
+}
+
+/// The line of a ghost that has been removed is let go, also while no lines are shown.
+#[test]
+fn lines_of_removed_ghosts_are_let_go() {
+    let Some(shared) = gpu("lines_of_removed_ghosts_are_let_go") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [900, 600]);
+    let mut v = view(&w);
+    made_up::open_crowd(&mut w.host.shell().session(), 2);
+    v.lines.on = true;
+    settle(&mut w, &mut v);
+    let held = |v: &TracksView| v.screen.picture.lines.len();
+    assert_eq!(held(&v), 3, "gold and the two");
+    v.lines.on = false;
+    settle(&mut w, &mut v);
+    assert_eq!(held(&v), 3, "they can come back at once");
+    let own = serde_json::json!({ "ghosts": "own" });
+    let who = tmds_session::Caller::Person;
+    let removed = w.host.shell().session().call(who, "ghosts.remove", own);
+    removed.expect("removes");
+    settle(&mut w, &mut v);
+    assert_eq!(held(&v), 1);
 }
 
 /// Until something new is loaded, the cars stay as they were: none disappears, and none is without its paint.
@@ -880,7 +905,7 @@ fn the_start_light_turns_green() {
         v.screen.render_needed = true;
         frame(w, v, Vec::new());
         let s = v.screen.picture.shown.as_ref().expect("complete");
-        let all = s.instances(&v.orbit.camera(), 1.0, Vec::new());
+        let all = s.instances(&v.orbit.camera(), None, 1.0, Vec::new());
         let model = s.models[0].as_ref().and_then(|m| m.gpu.as_ref());
         let own = model.expect("uploaded").materials();
         let materials = all[0].materials.unwrap_or(own);
@@ -985,7 +1010,7 @@ fn every_ghost_is_ready_to_drive() {
                     moved += 1;
                 }
             }
-            most_lines = most_lines.max(super::ghosts::line(&d, [0; 3]).lines.len());
+            most_lines = most_lines.max(super::ghost_lines::line(&d, [0; 3]).lines.len());
             // The car faces where it goes.
             for i in (1..g.records().len()).step_by(7) {
                 let (a, b) = (g.records()[i - 1].position(), g.records()[i].matrix().m);
@@ -1083,7 +1108,13 @@ fn a_file_of_the_game_can_be_imported() {
             let (a, b) = (v.playback.driver(m), v.playback.driver(own));
             let (a, b) = (a.expect("a medal"), b.expect("its copy"));
             assert_eq!(a.ghost.records(), b.ghost.records(), "{name}");
-            assert_eq!((&a.splits, &a.notes), (&b.splits, &b.notes), "{name}");
+            // The same oddities, but what is said about them is not about the game's own files.
+            let as_brought = |n: &String| {
+                n.replace(" in the game's own files", "")
+                    .replace(" The same happens in the game.", "")
+            };
+            let notes: Vec<String> = a.notes.iter().map(as_brought).collect();
+            assert_eq!((&a.splits, &notes), (&b.splits, &b.notes), "{name}");
             leftover += a.ghost.leftover_bytes();
             assert_eq!(b.ghost.leftover_bytes(), 0);
             // Followed 100 steps later it is where the medal was.
@@ -1108,30 +1139,51 @@ fn a_file_of_the_game_can_be_imported() {
         same == 12 && leftover > 0,
         "some of these files have leftovers"
     );
-    // On a track with other laps or checkpoints it does not belong.
-    let wrong = bytes("sta/easy/0", Medal::Gold);
-    let mut refused = 0;
-    for name in [
-        "des/practice/1",
-        "ral/extreme/0",
-        "sta/practice/1",
-        "des/easy/2",
-    ] {
-        v.select(name).expect("selects");
-        full_settle_without_gpu(&mut w, &mut v);
-        let sent = json!({ "from": { "bytes": made_up::to_base64(&wrong) } });
-        let is = call(&w, "ghosts.import", sent).expect("begins");
-        full_settle_without_gpu(&mut w, &mut v);
-        let job = call(&w, "jobs.get", json!({ "job": is["job"] })).expect("known");
-        if job["state"] == "failed" {
-            refused += 1;
-            assert_eq!(job["error"]["data"]["why"], "another_track", "{job}");
-            assert!(!v.playback.list().iter().any(|k| k.medal().is_none()));
+    assert_eq!(w.problems, Vec::<String>::new());
+}
+
+/// A ghost on every race it does not belong to: refused where laps or checkpoints differ, and else there is a note. Never in silence.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_ghost_of_another_track_is_noticed() {
+    use serde_json::json;
+    let mut w = Window::new(None, [400, 300]);
+    let mut v = rom_view(&w);
+    let who = tmds_session::Caller::Connection(1);
+    let rom = rom_source();
+    let call = |w: &Window, name: &str, params| w.host.shell().session().call(who, name, params);
+    let (mut refused, mut noted) = (0, 0);
+    for from in ["sta/easy/0", "des/practice/1", "ral/medium/0"] {
+        let source = TrackSource::parse(from).expect("a race");
+        let medal = Medal::Gold;
+        let path = tmds_core::ghosts::MedalGhost { source, medal }.path();
+        let path = path.expect("a file");
+        let bytes = rom.with_views(|_, vfs| vfs.read_path(&path).expect("reads").to_vec());
+        let bytes = made_up::to_base64(&bytes.expect("the ROM"));
+        for s in races().into_iter().filter(|s| *s != source) {
+            v.open(s);
+            read_ghosts(&mut w, &v);
+            let sent = json!({ "from": { "bytes": bytes } });
+            let is = call(&w, "ghosts.import", sent).expect("begins");
+            while w.host.shell().session().is_busy() {
+                w.host.turn_by(&w.ctx, 0.0);
+            }
+            let job = call(&w, "jobs.get", json!({ "job": is["job"] })).expect("known");
+            if job["state"] == "failed" {
+                assert_eq!(job["error"]["data"]["why"], "another_track", "{job}");
+                refused += 1;
+                continue;
+            }
+            let own = call(&w, "ghosts.get", json!({ "ghost": is["ghost"] })).expect("there");
+            let notes = own["notes"].to_string();
+            let said = "never crosses this track's finish";
+            assert!(notes.contains(said), "{from} on {}: {notes}", s.name());
+            call(&w, "ghosts.remove", json!({ "ghosts": "own" })).expect("removes");
+            noted += 1;
         }
     }
-    println!("{same} files imported; {refused} of 4 other tracks refuse one");
-    assert!(refused > 0);
-    assert_eq!(w.problems, Vec::<String>::new());
+    println!("{refused} refused, {noted} taken with a note");
+    assert!(refused + noted == 3 * 89 && noted > 0);
 }
 
 fn full_frame(w: &mut Window, v: &mut TracksView) -> Duration {
@@ -1156,7 +1208,7 @@ fn full_settle(w: &mut Window, v: &mut TracksView) {
         assert!(i < 2000, "never comes to rest");
     }
     assert_no_gpu_errors(v);
-    assert_eq!((problem(v), &v.screen.picture.errors.lines), (None, &None));
+    assert_eq!((problem(v), &v.screen.picture.lines.error), (None, &None));
 }
 
 /// Pixels that differ clearly.
@@ -1283,7 +1335,7 @@ fn ghosts_drive_in_the_whole_view() {
     // Everything on, playing at every speed with the whole UI; then the command line's request, twice the same picture.
     v.select("des/practice/1").expect("selects");
     v.playback.show([true; 3]);
-    v.playback.lines = true;
+    v.lines.on = true;
     v.playback.detailed = true;
     full_settle(&mut w, &mut v);
     for mode in Mode::FREE.into_iter().chain(Mode::GHOST) {
@@ -1555,7 +1607,7 @@ fn write_ghost_review_renders() {
     v.playback.detailed = false;
     for track in ["sta/easy/0", "des/easy/0", "ral/easy/1"] {
         v.select(track).expect("selects");
-        v.playback.lines = true;
+        v.lines.on = true;
         v.ghosts(Some("bronze,silver,gold"), Some(3.0))
             .expect("ghosts");
         v.playback.reset_behind();

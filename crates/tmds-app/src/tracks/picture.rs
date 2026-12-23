@@ -4,10 +4,16 @@
 //! drives, of clocks, panels or egui, and must not learn it: a picture for a file, a video or a hundred cars is drawn by the same code.
 //!
 //! In this order: [`TrackPicture::set_track`] and [`TrackPicture::start`], [`TrackPicture::load`] until nothing is loading any more,
-//! [`TrackPicture::load_car`] until it has nothing to do, [`TrackPicture::put_line`] for each line, and for every frame
+//! [`TrackPicture::load_car`] until it has nothing to do, [`HeldLines::put`] for each line, and for every frame
 //! [`TrackPicture::upload_overlays`] and [`TrackPicture::render`]. [`super::screen::Screen`] does the frame's part for a window.
+//!
+//! **Nothing here fails aloud.** Whoever draws without a [`super::screen::Screen`] has to do what that does:
+//!
+//! - call [`TrackPicture::drop_failed`] before each frame. What did not fit on the GPU is known only some time after its upload on the
+//!   web, and a frame with it in it is lost as a whole;
+//! - look at [`TrackPicture::errors`], the lines' [`HeldLines::error`] and [`Garage::problems`] after each frame: the picture is empty, or
+//!   without its lines or cars, and nothing else says so.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tmds_core::pieces::Environment;
@@ -18,31 +24,20 @@ use tmds_render::{
 };
 use web_time::Duration;
 
-use super::camera;
+use super::fit::{Fit, fit};
 use super::garage::{Car, Garage};
+use super::held_lines::{HeldLines, LineDraw};
 use super::scene::{self, Converter};
 use super::stage::Stage;
-use crate::model_view::Library;
+use crate::model_view::library::Library;
 
 /// Overlay slots.
 pub const MARKERS: usize = 0;
 pub const GRID: usize = 1;
 pub const COLLISION: usize = 2;
 
-/// Names a line for as long as it is held. Whoever puts it there chooses the number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct LineId(pub u64);
-
-/// A line in a frame.
-#[derive(Clone, Copy, Debug)]
-pub struct LineDraw {
-    pub id: LineId,
-    /// Not hidden by what is in front of it.
-    pub through: bool,
-}
-
 /// The cars of a frame.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Cars<'a> {
     /// Whose cars they are. Nothing is drawn while those of another environment are loaded.
     pub env: Option<Environment>,
@@ -51,8 +46,9 @@ pub struct Cars<'a> {
     pub cars: &'a [Car],
 }
 
-/// What a frame shows.
-#[derive(Clone, Copy)]
+/// What a frame shows. By default nothing but the track, without haze, from outside: whoever adds a field gives it a default that changes
+/// nothing for the others.
+#[derive(Clone, Copy, Default)]
 pub struct Frame<'a> {
     pub camera: Camera,
     /// Where the pieces' distances are measured from, for the order they are drawn in.
@@ -64,6 +60,8 @@ pub struct Frame<'a> {
     /// The race runs: the start's lamp is green.
     pub started: bool,
     pub haze: bool,
+    /// How far the sky has turned; `None` for how the track's time of day has it at the start.
+    pub sky_angle: Option<i32>,
     pub wireframe: bool,
     /// By [`MARKERS`], [`GRID`] and [`COLLISION`]; and whether they show through the track.
     pub overlays: [bool; 3],
@@ -72,12 +70,10 @@ pub struct Frame<'a> {
     pub cars: Cars<'a>,
 }
 
-/// What went wrong besides the picture itself ([`GpuView::errors`]).
+/// What went wrong with the overlays and the frame. The lines have their own ([`HeldLines::error`]).
 #[derive(Default)]
 pub struct Errors {
     pub overlay: Option<String>,
-    /// Of [`TrackPicture::put_line`].
-    pub lines: Option<String>,
     pub render: Option<String>,
 }
 
@@ -99,9 +95,9 @@ pub struct TrackPicture {
     pub loading: Option<Stage>,
     pub overlays: [Option<GpuOverlay>; 3],
     pub garage: Garage,
-    pub lines: BTreeMap<LineId, GpuOverlay>,
+    pub lines: HeldLines,
     pub errors: Errors,
-    failed: Failed,
+    failed: [bool; 3],
 }
 
 impl TrackPicture {
@@ -115,9 +111,9 @@ impl TrackPicture {
             loading: None,
             overlays: [None, None, None],
             garage: Garage::default(),
-            lines: BTreeMap::new(),
+            lines: HeldLines::default(),
             errors: Errors::default(),
-            failed: Failed::default(),
+            failed: [false; 3],
         }
     }
 
@@ -175,14 +171,13 @@ impl TrackPicture {
         self.shown.as_ref().or(self.loading.as_ref())
     }
 
-    /// Turns the sky for `dt` seconds. `None` if it does not turn at this time of day, else whether that changes the picture.
-    pub fn turn_sky(&mut self, dt: f32) -> Option<bool> {
-        let stage = self.shown.as_mut().or(self.loading.as_mut());
-        let stage = stage.filter(|s| s.plan.sky_spin != 0)?;
-        Some(stage.turn_sky(dt))
+    /// Where the sky begins and how fast it turns, if it does at this time of day.
+    pub fn sky(&self) -> Option<(i32, i32)> {
+        let plan = &self.stage()?.plan;
+        (plan.sky_spin != 0).then_some((plan.sky_angle, plan.sky_spin))
     }
 
-    // --- cars and lines -------------------------------------------------------------------------------------
+    // --- cars -----------------------------------------------------------------------------------------------
 
     /// The light the cars are made for: the complete stage's.
     fn light(&self) -> Option<RaceConfig> {
@@ -204,28 +199,6 @@ impl TrackPicture {
         let read = |p: &str| library.read(p);
         self.garage
             .step(env, light, detailed, skins, &read, renderer)
-    }
-
-    /// Holds a line from now on, in place of the one that had this name.
-    pub fn put_line(&mut self, renderer: &mut Renderer, id: LineId, line: &LineOverlay) {
-        match renderer.upload_overlay(line) {
-            Ok(g) => {
-                self.lines.insert(id, g);
-            }
-            Err(e) => self.fail_lines(&e.to_string()),
-        }
-    }
-
-    /// Lets go of all lines. Whatever went wrong with them is forgotten.
-    pub fn clear_lines(&mut self) {
-        self.lines.clear();
-        self.errors.lines = None;
-    }
-
-    fn fail_lines(&mut self, error: &str) {
-        self.lines.clear();
-        self.errors.lines = Some(format!("The driven lines cannot be shown: {error}"));
-        self.failed.lines = true;
     }
 
     // --- a frame --------------------------------------------------------------------------------------------
@@ -250,7 +223,7 @@ impl TrackPicture {
             match uploaded {
                 Ok(g) => self.overlays[slot] = Some(g),
                 Err(e) => {
-                    self.failed.overlays[slot] = true;
+                    self.failed[slot] = true;
                     self.errors.overlay = Some(format!("These lines cannot be shown: {e}"));
                 }
             }
@@ -266,7 +239,7 @@ impl TrackPicture {
         for stage in self.shown.iter_mut().chain(&mut self.loading) {
             any |= stage.drop_failed();
         }
-        for (g, failed) in self.overlays.iter_mut().zip(&mut self.failed.overlays) {
+        for (g, failed) in self.overlays.iter_mut().zip(&mut self.failed) {
             if let Some(e) = g.as_ref().and_then(|g| g.work().error()) {
                 *g = None;
                 *failed = true;
@@ -274,16 +247,15 @@ impl TrackPicture {
                 any = true;
             }
         }
-        if let Some(e) = self.lines.values().find_map(|g| g.work().error()) {
-            self.fail_lines(&e);
-            any = true;
-        }
-        any | self.garage.drop_failed()
+        any | self.lines.drop_failed() | self.garage.drop_failed()
     }
 
     /// What has failed since the last call.
     pub fn take_failed(&mut self) -> Failed {
-        std::mem::take(&mut self.failed)
+        Failed {
+            overlays: std::mem::take(&mut self.failed),
+            lines: self.lines.take_failed(),
+        }
     }
 
     /// Draws a frame into `target`, whatever its size. Without a track nothing is drawn. What goes wrong is in
@@ -294,25 +266,20 @@ impl TrackPicture {
         };
         stage.set_order(f.origin, f.close);
         stage.started = f.started;
-        let fit = camera::fit(f.camera.eye, stage.world, stage.sky_radius, f.close);
+        let fit = fit(f.camera.eye, stage.world, stage.sky_radius, f.close);
         let s = frame_scene(stage, f.camera, fit, f.clears_black, f.haze, f.wireframe);
         let overlays = self.overlays.iter().zip(f.overlays);
         let overlays = overlays.filter_map(|(g, on)| g.as_ref().filter(|_| on));
-        let overlays = overlays.map(|g| (g, f.overlays_through));
-        let lines = f.lines.iter();
-        let lines = lines.filter_map(|l| Some((self.lines.get(&l.id)?, l.through)));
-        let draws: Vec<OverlayDraw<'_>> = overlays
-            .chain(lines)
-            .map(|(g, through)| OverlayDraw {
-                depth_test: !through,
-                ..OverlayDraw::new(g)
-            })
-            .collect();
+        let overlays = overlays.map(|g| OverlayDraw {
+            depth_test: !f.overlays_through,
+            ..OverlayDraw::new(g)
+        });
+        let draws: Vec<_> = overlays.chain(self.lines.draws(f.lines)).collect();
         let c = f.cars;
         let cars = self
             .garage
             .draws(c.env, stage.plan.config, c.detailed, c.cars);
-        let instances = stage.instances(&f.camera, fit.sky, cars);
+        let instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         super::draw_log::note(target, &instances, &s, &draws);
         let drawn = renderer.render_scene(target, &instances, &s, &draws);
@@ -327,7 +294,7 @@ impl TrackPicture {
 pub fn frame_scene(
     stage: &Stage,
     mut camera: Camera,
-    fit: camera::Fit,
+    fit: Fit,
     game: bool,
     haze: bool,
     wire: bool,
