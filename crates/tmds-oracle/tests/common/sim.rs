@@ -13,11 +13,11 @@ use tmds_core::tracks::{PlaceOptions, Track, TrackKind, TrackLibrary, TrackSourc
 use tmds_core::vfs::Vfs;
 use tmds_oracle::cars::CarFiles;
 use tmds_oracle::game_code_built;
-use tmds_oracle::sim::{GameEnd, GamePiece, GameRaceTrack, GameTrigger, SimGame};
-use tmds_sim::trace::Detail;
+use tmds_oracle::sim::{GameEnd, GamePiece, GameRaceTrack, GameRules, GameTrigger, SimGame};
+use tmds_sim::trace::{Detail, Stage};
 use tmds_sim::{
-    AirTurn, Buttons, CarModel, CarState, Frame, NO_PIECE, NearPieces, Shape, State, Stop, Trace,
-    TrackMap, Wheel, World, model_height, step,
+    AirTurn, Buttons, CarModel, CarState, Frame, NO_PIECE, NearPieces, Rules, Shape, State, Stop,
+    Trace, TrackMap, Wheel, World, model_height, step_frames,
 };
 
 use crate::common::rom_bytes;
@@ -96,6 +96,15 @@ pub fn open_game() -> SimGame<'static> {
     SimGame::open(car_files(), meshes).unwrap_or_else(|e| panic!("session: {e}"))
 }
 
+/// The simulation's rules for one of the game's race states.
+pub fn rules(r: GameRules) -> Rules {
+    match r {
+        GameRules::Race | GameRules::Quick | GameRules::Platform => Rules::Race,
+        GameRules::Puzzle => Rules::Puzzle,
+        GameRules::TestDrive => Rules::TestDrive,
+    }
+}
+
 /// A track for both sides.
 pub struct Course {
     pub name: String,
@@ -119,6 +128,11 @@ impl Course {
         let map = TrackMap::load(vfs(), tracks(), &track).unwrap_or_else(|e| panic!("{name}: {e}"));
         let catalog = tracks().catalog.env(environment);
         let game = GameRaceTrack {
+            rules: match source.kind {
+                TrackKind::Platform => GameRules::Platform,
+                TrackKind::Puzzle => GameRules::Puzzle,
+                _ => GameRules::Race,
+            },
             environment: environment.index(),
             laps: track.table.lap_count,
             checkpoint_count: p.checkpoint_count,
@@ -164,10 +178,18 @@ impl Course {
         };
         Self {
             name,
-            world: World::new(Arc::new(map), car_model(environment)),
+            world: World::new(Arc::new(map), car_model(environment)).with_rules(rules(game.rules)),
             track,
             game,
         }
+    }
+
+    /// The same track with other rules, on both sides.
+    pub fn with_rules(mut self, r: GameRules) -> Self {
+        self.game.rules = r;
+        self.world = self.world.with_rules(rules(r));
+        self.name = format!("{}, {r:?}", self.name);
+        self
     }
 
     pub fn environment(&self) -> Environment {
@@ -352,6 +374,16 @@ pub fn first_difference(names: &[String], sim: &[i32], game: &[i32]) -> Option<S
     (0..sim.len())
         .find(|&i| sim[i] != game[i])
         .map(|i| format!("{}: sim {} game {}", names[i], sim[i], game[i]))
+}
+
+/// A row without what means nothing, for a hash.
+pub fn same_in_every_game(mut row: Vec<i32>) -> Vec<i32> {
+    if row[AIR_ACTIVE] == 0 {
+        for i in ONLY_IN_AIR {
+            row[i] = 0;
+        }
+    }
+    row
 }
 
 pub fn same_car(car: &CarState, game: &[i32]) -> Result<(), String> {
@@ -580,6 +612,64 @@ impl Trace for Recorder {
     }
 }
 
+/// The simulation at the place in an update where the emulator's trace tool stops the real game: at the beginning of
+/// `LocalPlayer::update`, so after the car's step and **before** the buttons of this update are handed to the car. That car is the
+/// one after [`Stage::UpdateWheels`], not the one after the whole update. Race and near pieces are those after [`Stage::StepRecording`],
+/// because nothing between touches them.
+#[derive(Default)]
+pub struct AtStop {
+    pub car: Option<CarState>,
+    /// In the order of `SimGame::at_stop`, without the buttons.
+    pub race: [i32; 10],
+}
+
+impl Trace for AtStop {
+    fn car_stage(&mut self, stage: Stage, car: &CarState, _: &Frame) {
+        // The steps in which a car settles come before; the last one stays.
+        if stage == Stage::UpdateWheels {
+            self.car = Some(*car);
+        }
+    }
+    fn stage(&mut self, stage: Stage, s: &State) {
+        if stage == Stage::StepRecording {
+            let r = &s.race;
+            self.race[..4].copy_from_slice(&[
+                r.started.into(),
+                r.finish_time,
+                r.clock,
+                r.clock_runs.into(),
+            ]);
+            for (o, p) in self.race[4..]
+                .iter_mut()
+                .zip(s.near.slots.iter().chain([&s.near.current]))
+            {
+                *o = piece_number(*p);
+            }
+        }
+    }
+}
+
+impl AtStop {
+    /// Against the real game's car words and race: of an emulator's trace, or of the host build at the same place.
+    pub fn same(&self, car: &[i32], race: &[i32; 10]) -> Result<(), String> {
+        same_car(&self.car.ok_or("no step of the car")?, car)?;
+        let names = [
+            "started",
+            "finish_time",
+            "clock",
+            "clock_running",
+            "near 0",
+            "near 1",
+            "near 2",
+            "near 3",
+            "near 4",
+            "current",
+        ]
+        .map(String::from);
+        first_difference(&names, &self.race, race).map_or(Ok(()), Err)
+    }
+}
+
 /// One update on both sides, everything compared. `Ok(false)`: both stopped at a sixth near piece, or the race is over.
 pub fn step_both(
     course: &Course,
@@ -588,15 +678,42 @@ pub fn step_both(
     g: &mut SimGame<'_>,
     trace: &mut impl Trace,
 ) -> Result<bool, String> {
-    let buttons = Buttons::from_pad(raw, state.buttons_before);
-    let sim = step(&course.world, state, buttons, trace);
-    let game = g.update(raw.0, 1).map_err(|e| e.to_string())?;
+    step_both_frames(course, state, raw, 1, g, trace)
+}
+
+pub fn step_both_frames(
+    course: &Course,
+    state: &mut State,
+    raw: Buttons,
+    frames: u8,
+    g: &mut SimGame<'_>,
+    trace: &mut impl Trace,
+) -> Result<bool, String> {
+    let before = state.buttons_before;
+    let buttons = Buttons::from_pad(raw, before);
+    let mut stop = AtStop::default();
+    let sim = step_frames(
+        &course.world,
+        state,
+        buttons,
+        frames,
+        &mut (&mut stop, trace),
+    );
+    let game = g.update(raw.0, frames.into()).map_err(|e| e.to_string())?;
     match (sim, game) {
         (Ok(()), GameEnd::Done) => {}
         (Err(Stop::SixthNearPiece { .. }), GameEnd::SixthPiece) => return Ok(false),
         other => return Err(format!("the ends differ: {other:?}")),
     }
     same_state(&course.world, state, g)?;
+    let (car, [a, b, c, d, now, previous, near @ ..]) = g.at_stop().unwrap();
+    let mut race = [a, b, c, d, 0, 0, 0, 0, 0, 0];
+    race[4..].copy_from_slice(&near);
+    stop.same(&car.words, &race)
+        .map_err(|e| format!("where LocalPlayer::update begins: {e}"))?;
+    if (now, previous) != (buttons.0.into(), before.0.into()) {
+        return Err(format!("the buttons at the stop: {now:#x} {previous:#x}"));
+    }
     Ok(!state.race.over)
 }
 
@@ -901,6 +1018,8 @@ pub struct Sums {
     pub values: [i32; 14],
     pub corners: i32,
     pub corner_spin: [i32; 3],
+    pub corner_bounce: [i32; 3],
+    pub corner_normal: [i32; 3],
 }
 
 impl Trace for Sums {
@@ -937,6 +1056,8 @@ impl Trace for Sums {
             Detail::Corner(c) => {
                 self.corners += 1;
                 self.corner_spin = add(self.corner_spin, c.spin);
+                self.corner_bounce = add(self.corner_bounce, c.bounce);
+                self.corner_normal = add(self.corner_normal, c.hit.normal);
             }
             _ => {}
         }

@@ -11,7 +11,7 @@ use crate::near::NearPieces;
 use crate::physics::step_car;
 use crate::state::{CarState, RaceState, State, TriggerState};
 use crate::trace::{Detail, Stage, Trace};
-use crate::{Stop, World};
+use crate::{Rules, Stop, World};
 
 /// The countdown: 3 seconds.
 const COUNTDOWN: i32 = 3 * ONE;
@@ -48,10 +48,22 @@ pub fn step<T: Trace>(
     buttons: Buttons,
     trace: &mut T,
 ) -> Result<(), Stop> {
+    step_frames(world, state, buttons, 1, trace)
+}
+
+/// [`step`] for an update that stands for `frames` pictures of the screen (1 to 4), as after a slow one: for following a trace of
+/// the real game. In a single race only the run-out after the finish counts them (8.3); car and clock move by one step.
+pub fn step_frames<T: Trace>(
+    world: &World,
+    state: &mut State,
+    buttons: Buttons,
+    frames: u8,
+    trace: &mut T,
+) -> Result<(), Stop> {
     if let Some(stop) = state.stopped {
         return Err(stop);
     }
-    let result = update(world, state, buttons, trace);
+    let result = update(world, state, buttons, frames, trace);
     if let Err(stop) = result {
         state.stopped = Some(stop);
     }
@@ -62,11 +74,33 @@ fn update<T: Trace>(
     world: &World,
     state: &mut State,
     buttons: Buttons,
+    frames: u8,
     trace: &mut T,
 ) -> Result<(), Stop> {
     if state.race.over {
         return Err(Stop::RaceOver);
     }
+    // A puzzle's test drive does W9 and W10 first (`PuzzleTestDrive::update`), the others last.
+    let puzzle = world.rules == Rules::Puzzle;
+    if puzzle {
+        count_down(state, trace);
+        finish(world.rules, state, frames, trace);
+    }
+    update_race(world, state, buttons, trace)?;
+    if !puzzle {
+        count_down(state, trace);
+        finish(world.rules, state, frames, trace);
+    }
+    Ok(())
+}
+
+/// W1 to W8, `updateRace`.
+fn update_race<T: Trace>(
+    world: &World,
+    state: &mut State,
+    buttons: Buttons,
+    trace: &mut T,
+) -> Result<(), Stop> {
     let (track, car) = (&*world.track, &*world.car);
     let before = std::mem::replace(&mut state.buttons_before, buttons);
     // W1.
@@ -115,7 +149,11 @@ fn update<T: Trace>(
         };
     }
     trace.stage(Stage::RaceHudUpdate, state);
-    // W9.
+    Ok(())
+}
+
+/// W9, `updateCountdown`.
+fn count_down<T: Trace>(state: &mut State, trace: &mut T) {
     let race = &mut state.race;
     if race.waiting_for_start {
         race.clock_runs = true;
@@ -129,7 +167,10 @@ fn update<T: Trace>(
         }
     }
     trace.stage(Stage::UpdateCountdown, state);
-    // W10.
+}
+
+/// W10: the finish time, and the run-out (8.3).
+fn finish<T: Trace>(rules: Rules, state: &mut State, frames: u8, trace: &mut T) {
     let race = &mut state.race;
     if race.finished {
         if !race.finish_noted {
@@ -140,16 +181,19 @@ fn update<T: Trace>(
             }
         }
         race.restart_allowed = false;
-        // One frame per update; the game takes more after a slow picture (8.3).
-        race.run_out -= 1;
+        race.run_out = race.run_out.wrapping_sub(frames.into());
         if race.run_out <= 0 {
-            race.restart_allowed = true;
-            race.finished = false;
             race.over = true;
+            // Each kind of race leaves its own way.
+            if rules == Rules::Race {
+                race.restart_allowed = true;
+            }
+            if rules != Rules::TestDrive {
+                race.finished = false;
+            }
         }
     }
     trace.stage(Stage::Finish, state);
-    Ok(())
 }
 
 /// What `CarRecording::writeFrame` reads (4.4).
@@ -238,7 +282,11 @@ fn restart<T: Trace>(
         race.counting_down = true;
         race.clock_runs = true;
         race.checkpoints_passed = 0;
-        race.laps_left = track.laps;
+        // `EditorTestDrive::startTestDrive` sets one lap for a puzzle, whatever the track says.
+        race.laps_left = match world.rules {
+            Rules::Puzzle => 1,
+            _ => track.laps,
+        };
         race.skip_first_crossing = true;
         race.respawn_piece = track.start;
         for (t, trigger) in race.triggers.iter_mut().zip(&track.triggers) {

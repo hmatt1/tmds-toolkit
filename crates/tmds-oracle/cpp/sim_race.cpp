@@ -394,8 +394,13 @@ struct StateMachine {
 };
 static StateMachine tmdsStateMachine;
 static StateMachine* stateMachine = &tmdsStateMachine;
-struct TrackEditor {
+// The state of the machine while a track or puzzle is driven in the editor: always driving.
+struct TrackEditor : GameState {
     u8 testDriving;
+    TrackEditor() : GameState(0x56, 2), testDriving(1) {}
+    virtual ~TrackEditor() {}
+    virtual void enter(int) {}
+    virtual void update(int) {}
 };
 
 struct VisualShader {
@@ -466,6 +471,7 @@ struct MapRef {
 };
 struct RaceHud {
     HudTimer raceClock;
+    u8 unk_03C[0x40];  // the messages panel's bytes, written by the drive from a placed piece
     // The same words as in raceClock: race_state.cpp and update_race.cpp know them by other names.
     s32& raceTime;
     u8& clockRunning;
@@ -481,7 +487,7 @@ struct RaceHud {
     Visual2dMap strip;
     Visual2dMap* topStrip;
     RaceHud()
-        : raceClock(), raceTime(raceClock.time.seconds), clockRunning(raceClock.running), unk_128((u8*)(void*)&raceClock),
+        : raceClock(), unk_03C(), raceTime(raceClock.time.seconds), clockRunning(raceClock.running), unk_128((u8*)(void*)&raceClock),
           bottomBackground(), bottomScrolls(0), topShown(1), targetPanelShown(1), retriesShown(1), countdownShown(1),
           splitShown(0), letterboxOn(0), bottomShown(1), clockShown(1), bottomScrollX(0), bottomScrollY(0), splitFrames(0),
           topStripHideFrames(0), backingStore(), backing(&backingStore), topTree(&trees), bottomTree(&trees), strip(),
@@ -683,12 +689,63 @@ static TrackPieceInfoView* getPiece(void*, u32 id) {
 #undef getPlayerCarMatrix
 #undef clearNearPieces
 
+static void raceHudSetGhostChoice(RaceHud*, int) {}
 #include "sim_race_mode.inc"
+#include "sim_quick_race.inc"
+#include "sim_platform_race.inc"
+
+// The editor's drives. Their pieces are the race's, given by the test; palettes, texts and models show nothing.
+struct EditorGrid {
+    TrackPiece** pieces;
+};
+static EditorGrid* editorGrid;
+struct EditorUi {};
+static EditorUi* editorUi;
+static EditorGrid tmdsNoGrid;
+struct TmdsNoGraphics {
+    void setSpritePalette(const NameId<GraphicsNames>&, int) {}
+};
+static TmdsNoGraphics tmdsNoGraphics;
+struct EditorVisual {
+    u8* shader;
+};
+static void raceTrackSetPieces(RaceTrack*, TrackPiece**, BOOL) {}
+static BOOL raceTrackSetCurrentPieceAt(RaceTrack*, VecFx32*) {
+    tmdsNotReached("raceTrackSetCurrentPieceAt");
+    return FALSE;
+}
+static void trackPieceReloadModel(TrackPiece*) {}
+static void trackSceneSetStartModel(TrackScene*, EditorVisual*) {}
+static void raceHudHideTop(RaceHud*) {}
+static void raceHudShowRetries(RaceHud*) {}
+static void raceHudShowClock(RaceHud*) {}
+static void raceHudUpdateTrackName(RaceHud*) {}
+static void carAudioFadeOut(CarAudio*, int) {}
+#define Visual3dView EditorVisual
+#define Visual3d TmdsModel
+#define graphicsManager (&tmdsNoGraphics)
+#define SpriteNames GraphicsNames
+#include "sim_test_drive_struct.inc"
+extern "C" {
+void editorTestDriveSetStart(EditorTestDrive* self, int hasStart, VecFx32* pos, u8 rot);
+}
+#include "sim_test_drive_can_restart.inc"
+#include "sim_test_drive.inc"
+#include "sim_puzzle_test_drive.inc"
+#undef Visual3dView
+#undef Visual3d
+#undef graphicsManager
+#undef SpriteNames
 
 // ---- the run ----
 
 static CollisionWorld* g_world;
-static RaceModeRace* g_state;
+static RaceState* g_state;
+enum { RULES_RACE, RULES_QUICK, RULES_PLATFORM, RULES_PUZZLE, RULES_TEST_DRIVE };
+static int g_rules;
+static TrackEditor* g_editor;
+// The state's own two flags: the finish was handled; it is fading out for good (0 when it has none).
+static u8 *g_finishHandled, *g_fadingOut;
 static PadTouchInput* g_padTouch;
 static PlayerView* g_player;
 static CarPhysics* g_car;  // owned by vehicleConfig
@@ -704,6 +761,9 @@ static void endRun() {
     g_triggers.clear();
     delete g_state;
     g_state = 0;
+    g_finishHandled = g_fadingOut = 0;
+    delete g_editor;
+    g_editor = 0;
     raceTrack = 0;
     if (g_world != 0) {
         g_world->removeAllShapes();
@@ -831,6 +891,11 @@ static void carExtras(CarPhysics* p, int* o) {
 }
 enum { CAR_EXTRAS = 25 };
 
+// Whether the state has begun to leave: the fade, or the next state where there is none.
+static u8 raceIsOver() {
+    return g_fadingOut != 0 ? *g_fadingOut : g_rules == RULES_QUICK ? stateMachine->next == 47 : stateMachine->next == 0x2d;
+}
+
 // The race: the shown matrix, 17 words, then side, inside and armed of each trigger. *count: the triggers.
 template <class F>
 static void raceFields(F& f) {
@@ -840,10 +905,39 @@ static void raceFields(F& f) {
     f(g_player->started), f(g_player->finishTime);
     f(g_hud->raceClock.time.seconds), f(g_hud->raceClock.time.countingDown), f(g_hud->raceClock.running);
     f(g_state->countdownRunning), f(g_state->checkpointsPassed), f(g_state->lapsLeft), f(g_state->skipFinishLine);
-    f(g_state->finished), f(g_state->finishHandled), f(g_state->finishDelayFrames), f(g_state->restartAllowed);
-    f(g_state->respawnCheckpoint), f(raceTrack->lastCheckpointPiece), f(raceTrack->respawnCount), f(g_state->fadingOut);
+    f(g_state->finished), f(*g_finishHandled), f(g_state->finishDelayFrames), f(g_state->restartAllowed);
+    f(g_state->respawnCheckpoint), f(raceTrack->lastCheckpointPiece), f(raceTrack->respawnCount);
+    u8 over = raceIsOver();
+    f(over);
+    if (g_fadingOut != 0) {
+        *g_fadingOut = over;
+    }
 }
 enum { RACE_WORDS = 12 + 17 };
+
+// What the emulator's trace tool sees (docs/studio/emulator-trace.md): it stops the real game where LocalPlayer::update begins. The
+// player writes down the car and the race at just that place, then runs the game's update.
+static int g_stopCar[CAR_WORDS], g_stopExtras[CAR_EXTRAS], g_stopRace[12];
+struct StopPlayer : PlayerView {
+    StopPlayer() : PlayerView(0) {}
+    virtual void update(int frames) {
+        Out out = {g_stopCar};
+        carFields(g_car, out);
+        carExtras(g_car, g_stopExtras);
+        int* o = g_stopRace;
+        *o++ = started;
+        *o++ = finishTime;
+        *o++ = g_hud->raceClock.time.seconds;
+        *o++ = g_hud->raceClock.running;
+        *o++ = g_padTouch->keys;
+        *o++ = g_padTouch->prevKeys;
+        for (int i = 0; i < 6; i++) {
+            TrackPiece* p = i < 5 ? raceTrack->nearPieces[i] : raceTrack->currentPiece;
+            *o++ = p != 0 ? raceTrackIndexOf(raceTrack, p) : -1;
+        }
+        PlayerView::update(frames);
+    }
+};
 
 static int planeSide(const TriggerPlane& plane) { return plane.sides[0] < 0 ? -1 : plane.sides[0] > 0; }
 
@@ -890,11 +984,16 @@ int tmds_sim_file(const char* path, const unsigned char* data, int len) {
 
 // A new, empty track: the race's objects as InGameMode::enter makes them, the ground plane as trackSceneLoad makes it.
 // Precondition (Rust): the car reference has loaded all three cars (tmds_cars_begin).
-int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, int groundSurface) {
+int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, int groundSurface, int rules) {
     TMDS_ENTRY_BEGIN
     endRun();
     raceSetup = new RaceSetup();
-    raceSetup->mode = 1;
+    static const s32 modes[5] = {1, 3, 8, 7, 6};
+    if (rules < 0 || rules > 4) {
+        return 2;
+    }
+    g_rules = rules;
+    raceSetup->mode = modes[rules];
     raceSetup->difficulty = 0;
     raceSetup->trackNumber = 0;
     raceSetup->environment = environment;
@@ -922,7 +1021,7 @@ int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, 
     playerManager = new PlayerManager();
     playerManager->ghostCount = 0;
     playerManager->localPlayerIndex = 0;
-    g_player = new PlayerView(0);
+    g_player = new StopPlayer();
     playerManager->players.push_back(g_player);
     playerManager->unk_0C.push_back(g_player);
     memset(g_carBytes, 0, sizeof(g_carBytes));
@@ -936,8 +1035,27 @@ int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, 
     g_car->playerCar = (PlayerCarView*)(void*)g_carBytes;
     g_player->physics = g_car;
     triggerList = new TriggerList();
-    g_state = new RaceModeRace();
-    stateMachine->current = g_state;
+    if (rules == RULES_RACE) {
+        RaceModeRace* s = new RaceModeRace();
+        g_state = s, g_finishHandled = &s->finishHandled, g_fadingOut = &s->fadingOut;
+    } else if (rules == RULES_QUICK) {
+        QuickRace* s = new QuickRace();
+        g_state = s, g_finishHandled = &s->finishHandled;
+    } else if (rules == RULES_PLATFORM) {
+        PlatformRace* s = new PlatformRace();
+        g_state = s, g_finishHandled = &s->finishHandled, g_fadingOut = &s->fadingOut;
+    } else if (rules == RULES_PUZZLE) {
+        PuzzleTestDrive* s = new PuzzleTestDrive();
+        g_state = s, g_finishHandled = &s->finishHandled, g_fadingOut = &s->fadingOut;
+    } else {
+        EditorTestDrive* s = new EditorTestDrive();
+        g_state = s, g_finishHandled = &s->endHandled;
+    }
+    raceTrack->trackInfo.lapCount = (u8)laps;
+    raceTrack->trackInfo.isPlatform = 0;
+    editorGrid = &tmdsNoGrid;
+    g_editor = new TrackEditor();
+    stateMachine->current = rules >= RULES_PUZZLE ? (GameState*)g_editor : g_state;
     stateMachine->next = 0;
     TMDS_ENTRY_END
 }
@@ -995,6 +1113,7 @@ int tmds_sim_trigger(int checkpoint, int piece, const int* matrix12) {
 }
 
 // The grid ([y][x][z]); then the race as the game begins it: RaceModeRace::enter from the loading state (35), `menuUpdates` race
+// (races and quick races)
 // updates behind the ghost menu, GhostSelectScreen::leave's raceTrackResetWithHud, and enter from the ghost menu (88).
 int tmds_sim_race(const unsigned char* grid8000, int menuUpdates) {
     TMDS_ENTRY_BEGIN
@@ -1002,12 +1121,26 @@ int tmds_sim_race(const unsigned char* grid8000, int menuUpdates) {
         return 2;
     }
     memcpy(raceTrack->grid, grid8000, sizeof(raceTrack->grid));
+    if (g_rules >= RULES_PUZZLE) {
+        // TrackEditor::toggleTestDrive; a puzzle's drive has fullRun too, until startTestDrive clears it.
+        EditorTestDrive* drive = static_cast<EditorTestDrive*>(g_state);
+        VecFx32 none = {0, 0, 0};
+        drive->fullRun = 1;
+        editorTestDriveSetStart(drive, 0, &none, 0);
+        raceTrack->respawnCount = 0;
+        drive->startTestDrive();
+        return 0;
+    }
     g_state->enter(35);
+    if (g_rules == RULES_PLATFORM) {
+        return 0;
+    }
     for (int i = 0; i < menuUpdates; i++) {
         updateRace(raceTrack, 1);
     }
     raceTrackResetWithHud(raceTrack);
     g_state->enter(88);
+    stateMachine->next = 0;
     TMDS_ENTRY_END
 }
 
@@ -1039,6 +1172,18 @@ int tmds_sim_get_car(int* o, int* extras) {
         throw std::runtime_error("CAR_WORDS is wrong");
     }
     carExtras(g_car, extras);
+    TMDS_ENTRY_END
+}
+// The last update's car and race where LocalPlayer::update began: started, finish time, clock, clock running, buttons now and
+// before, five near slots, `current`.
+int tmds_sim_get_stop(int* car, int* extras, int* race12) {
+    TMDS_ENTRY_BEGIN
+    if (g_car == 0) {
+        return 2;
+    }
+    memcpy(car, g_stopCar, sizeof(g_stopCar));
+    memcpy(extras, g_stopExtras, sizeof(g_stopExtras));
+    memcpy(race12, g_stopRace, sizeof(g_stopRace));
     TMDS_ENTRY_END
 }
 int tmds_sim_set_car(const int* v) {

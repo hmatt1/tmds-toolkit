@@ -52,13 +52,13 @@ pub use map::{
 pub use math::Frame;
 pub use near::{MAX_SHAPES, NearPieces, Shape, cell_ahead};
 pub use physics::step_car;
-pub use race::step;
+pub use race::{step, step_frames};
 pub use rays::{FirstHits, Hit, MAX_RAYS, Ray, RayKind, Target, cast_rays};
 pub use state::{AirTurn, CarState, RaceState, State, TriggerState, Wheel};
 pub use trace::{Detail, Stage, Trace};
 
 use tmds_core::cars::CarLibrary;
-use tmds_core::tracks::{Track, TrackLibrary};
+use tmds_core::tracks::{Track, TrackKind, TrackLibrary};
 use tmds_core::vfs::Vfs;
 
 /// Why a [`World`] cannot be made.
@@ -112,19 +112,42 @@ impl std::fmt::Display for Stop {
 
 impl std::error::Error for Stop {}
 
-/// What does not change in a race. Cloning it is cheap: both parts are shared.
+/// The rules around the drive (physics.md 8.4). The car is the same in all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Rules {
+    /// Races, quick races and platform tracks, built-in or your own. A platform track's result is
+    /// [`RaceState::respawn_count`] instead of the time.
+    #[default]
+    Race,
+    /// A puzzle's drive: always one lap, and one more update after the run-out.
+    Puzzle,
+    /// The track editor's drive from the start to the finish. After the finish nothing puts the car back.
+    TestDrive,
+}
+
+/// What does not change in a race. Cloning it is cheap: track and car are shared.
 #[derive(Debug, Clone)]
 pub struct World {
     pub track: Arc<TrackMap>,
     pub car: Arc<CarModel>,
+    pub rules: Rules,
 }
 
 impl World {
+    /// With the rules of a race.
     pub fn new(track: Arc<TrackMap>, car: Arc<CarModel>) -> Self {
-        Self { track, car }
+        Self {
+            track,
+            car,
+            rules: Rules::Race,
+        }
     }
 
-    /// A track of the game with its own car.
+    pub fn with_rules(self, rules: Rules) -> Self {
+        Self { rules, ..self }
+    }
+
+    /// A track of the game with its own car, and a puzzle with its own rules.
     pub fn load(
         vfs: &Vfs<'_>,
         tracks: &TrackLibrary,
@@ -134,6 +157,10 @@ impl World {
         Ok(Self::new(
             Arc::new(TrackMap::load(vfs, tracks, track)?),
             Arc::new(CarModel::load(vfs, cars, track.placement.environment)?),
-        ))
+        )
+        .with_rules(match track.source.kind {
+            TrackKind::Puzzle => Rules::Puzzle,
+            _ => Rules::Race,
+        }))
     }
 }

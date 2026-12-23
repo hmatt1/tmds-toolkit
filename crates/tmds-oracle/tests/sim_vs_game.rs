@@ -760,13 +760,38 @@ fn the_other_tables_agree() {
 #[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
 fn made_up_moments_agree() {
     let mut g = open_game();
-    let mut rng = Rng(5);
     let mut n = Counts::default();
-    for course in races() {
+    moments(races(), 40, 5, &mut g, &mut n);
+    n.print("made-up moments:");
+    for must in [
+        "respawns",
+        "restarts",
+        "checkpoints",
+        "finishes",
+        "laps",
+        "speed trap",
+        "half loop",
+        "slow pictures in the run-out",
+        "races over",
+    ] {
+        assert!(n.0.contains_key(must), "never reached: {must}");
+    }
+}
+
+/// `count` made-up moments on each course.
+fn moments(
+    courses: Vec<Course>,
+    count: u32,
+    seed: u64,
+    g: &mut tmds_oracle::sim::SimGame<'_>,
+    n: &mut Counts,
+) {
+    let mut rng = Rng(seed);
+    for course in courses {
         g.track(&course.game, 0).unwrap();
         let map = &course.world.track;
         let start = course.world.start(Buttons::NONE);
-        for _ in 0..40 {
+        for _ in 0..count {
             let mut s = start;
             let pieces = neighbours(&course, &mut rng);
             let current = if rng.chance(2) {
@@ -776,7 +801,7 @@ fn made_up_moments_agree() {
             };
             s.near = near_of(map, &pieces, current);
             s.car = random_car(&course, rng.pick(&pieces), &mut rng);
-            if rng.chance(3) {
+            if !map.triggers.is_empty() && rng.chance(3) {
                 // Just before or behind a checkpoint or finish line, driving through it.
                 let t = rng.pick(&map.triggers);
                 let way = tmds_sim::math::scale(t.normal, rng.pick(&[0x1000, -0x1000]));
@@ -808,7 +833,7 @@ fn made_up_moments_agree() {
                 rng.range(0, 0x40000)
             };
             s.race.skip_first_crossing = rng.chance(3);
-            s.race.laps_left = rng.range(1, map.laps);
+            s.race.laps_left = rng.range(1, start.race.laps_left.max(1));
             let checkpoints: Vec<u8> = (0..map.pieces.len() as u8)
                 .filter(|&p| p != map.start && map.pieces[usize::from(p)].respawn.is_some())
                 .collect();
@@ -830,20 +855,30 @@ fn made_up_moments_agree() {
                 s.race.checkpoints_passed = if all {
                     map.checkpoint_count
                 } else {
-                    rng.range(1, map.checkpoint_count as i32) as u32
+                    rng.range(1, map.checkpoint_count.max(1) as i32) as u32
                 };
             }
             s.buttons_before = Buttons::from_pad(random_buttons(&mut rng), Buttons::NONE);
-            set_game(&course.world, &s, &mut g);
-            same_state(&course.world, &s, &mut g)
+            set_game(&course.world, &s, g);
+            same_state(&course.world, &s, g)
                 .unwrap_or_else(|e| panic!("{}: setting the state: {e}", course.name));
             let mut driver = Driver::new(rng.next(), Vec::new());
             driver.respawn_one_in = 60;
             driver.restart_one_in = 400;
-            for u in 0..90 {
+            for u in 0..130 {
                 let raw = driver.next(&s);
                 let before = s;
-                match step_both(&course, &mut s, raw, &mut g, &mut Events(&mut n)) {
+                // Slow pictures count in the run-out.
+                let frames = if rng.chance(8) {
+                    rng.range(2, 4) as u8
+                } else {
+                    1
+                };
+                if frames > 1 && s.race.finished {
+                    n.add("slow pictures in the run-out");
+                }
+                let r = step_both_frames(&course, &mut s, raw, frames, g, &mut Events(n));
+                match r {
                     Ok(true) => n.add("updates"),
                     Ok(false) => {
                         n.add(if s.race.over {
@@ -864,17 +899,59 @@ fn made_up_moments_agree() {
             n.add("moments");
         }
     }
-    n.print("made-up moments:");
-    for must in [
-        "respawns",
-        "restarts",
-        "checkpoints",
-        "finishes",
-        "laps",
-        "speed trap",
-        "half loop",
-    ] {
-        assert!(n.0.contains_key(must), "never reached: {must}");
+}
+
+/// The game's other race states, each on the tracks it is made for and on races: quick races, platform tracks, a puzzle's drive and
+/// the track editor's.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn the_other_rules_agree() {
+    use tmds_core::tracks::TrackKind;
+    use tmds_oracle::sim::GameRules;
+    let mut g = open_game();
+    for (k, (rules, own)) in [
+        (GameRules::Quick, TrackKind::Race),
+        (GameRules::Platform, TrackKind::Platform),
+        (GameRules::Puzzle, TrackKind::Puzzle),
+        (GameRules::TestDrive, TrackKind::Puzzle),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let all = || -> Vec<Course> {
+            courses(|s| s.kind == own || s.kind == TrackKind::Race)
+                .into_iter()
+                .map(|c| c.with_rules(rules))
+                .collect()
+        };
+        let mut n = Counts::default();
+        for (i, course) in all().iter().enumerate() {
+            g.track(&course.game, 3).unwrap();
+            let start = course.world.start(Buttons::NONE);
+            same_car(&start.car, &g.car().unwrap().words)
+                .unwrap_or_else(|e| panic!("{}: the start: {e}", course.name));
+            let mut driver = Driver::new((i + 1000 * k) as u64, medal_line(course));
+            driver.wild_one_in = 30;
+            driver.respawn_one_in = 2000;
+            driver.restart_one_in = 6000;
+            race(course, &mut driver, 2500, &mut g, &mut n);
+        }
+        moments(all(), 25, 50 + k as u64, &mut g, &mut n);
+        n.print(&format!("{rules:?}:"));
+        for must in [
+            "respawns",
+            "restarts",
+            "checkpoints",
+            "finishes",
+            "races over",
+        ] {
+            assert!(n.0.contains_key(must), "{rules:?}: never reached: {must}");
+        }
+        assert_eq!(
+            n.0.contains_key("laps"),
+            rules != GameRules::Puzzle,
+            "a puzzle has one lap"
+        );
     }
 }
 
@@ -983,6 +1060,11 @@ fn race(
             "{} slots in use",
             state.near.slots.iter().filter(|&&p| p != NO_PIECE).count()
         ));
+    }
+    if course.game.rules == tmds_oracle::sim::GameRules::TestDrive {
+        // The editor records nothing.
+        assert!(g.recording().is_err());
+        return;
     }
     let recording = g.recording().unwrap();
     assert!(

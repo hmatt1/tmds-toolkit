@@ -154,8 +154,8 @@ Between updates nothing changes the state, except the pad. Sound, drawing and th
 | W10 | `finish` | the race state's `update`, e.g. `src/race/quick_race.cpp`, `src/overlay2/ov002_race_mode_race.cpp` | Notes the finish time and lets the car roll out |
 
 W1 to W8 are `updateRace`, W9 and W10 follow in the race state's `update` (races, quick races, platform). A puzzle's test drive
-runs W9 and W10 **before** W1 (`src/race/puzzle_test_drive.cpp:97-142`). By reading, that gives the same car, clock and recording,
-because nothing between W8 of one update and W1 of the next depends on it.
+runs W9 and W10 **before** W1 (`src/race/puzzle_test_drive.cpp:97-142`). That gives the same car, clock and recording, because
+nothing between W8 of one update and W1 of the next depends on it; only the end comes one update later (§8.4).
 
 The camera, sky, particles and car models come between W7 and W8 and feed nothing back into the state. The only thing the pad does
 there is change the camera.
@@ -671,8 +671,25 @@ finish.
   screen comes. Usually an update is one frame, and 99 updates follow the crossing one. After slow pictures the first update of a
   picture counts for up to 4 (`src/core/application.cpp:217-228`), so fewer follow. The simulation takes 1; a comparison with an
   emulator feeds in the game's own argument. In this time X and Y do nothing.
+- Nothing else in a single race counts frames. The race clock does not: `raceHudUpdate` sets `frames` to 1 outside a network game
+  (`src/overlay2/ov002_race_hud.cpp:812-814`). In the emulator an update for 4 frames moves it by one 0x44, like any other.
 - A pause (START) stops everything between two updates. Going on changes nothing in the state of §4. After the finish there is no
   pause.
+
+### 8.4 The other kinds of race
+
+The car, the triggers, X and Y, the clock and the recording are the same in all of them. What differs:
+
+| Kind (race mode) | State | Difference to a single race |
+|---|---|---|
+| Quick race (3) | `QuickRace` | none in the drive |
+| Platform (8), also your own track made as one | `PlatformRace` | none in the drive. The result is the respawn count of W1. `restartCount` is counted, but nothing reads it |
+| Your own track, raced (1) | `RaceModeRace` | none |
+| Puzzle (7) | `PuzzleTestDrive`, `src/race/puzzle_test_drive.cpp` | W9 and W10 come before W1. Always **one lap**, whatever the track says (`EditorTestDrive::startTestDrive` with `fullRun` 0). The run-out begins one update later, and the update that ends it still drives: 100 updates follow the crossing one |
+| The editor's test drive from the start (6) | `EditorTestDrive` with `fullRun`, `src/overlay2/ov002_editor_test_drive.cpp` | The track's laps. Nothing is recorded (`raceTrackRestart`, `ov002_race_track.cpp:1080`). After the end `finished` stays set and X and Y stay off |
+
+A test drive **from a placed piece** (`fullRun` 0) has no countdown, no checkpoints and no finish, and starts under the place that
+was tapped. It is not simulated.
 
 ## 9. Reset, respawn, restart
 

@@ -1,6 +1,10 @@
-//! The second witness for M10: `tmds-sim` against traces of the real game in an emulator (`docs/oracle.md`, "M10", "Traces from an
-//! emulator"). It needs no decompilation, only `TMDS_ROM` and, for the traces, `TMDS_EMULATOR_TRACES`: a folder of `*.jsonl` files
-//! in the format `tmds-emulator-trace`, version 1. Traces hold game data and stay out of the repository.
+//! The second witness for M10: `tmds-sim` against the real game in an emulator (`docs/oracle.md`, "M10", "Traces from an emulator").
+//! It needs no decompilation, only `TMDS_ROM`.
+//!
+//! - `the_six_drives_end_as_in_the_real_game`: the button files of `tools/emulator-trace/cases`, with what the real game made of them
+//!   as a few pinned numbers and a hash over the car after every step.
+//! - `emulator_traces_agree`: every field of every step, for the traces in the folder `TMDS_EMULATOR_TRACES` (`*.jsonl`, format
+//!   `tmds-emulator-trace`, version 1). Traces hold game data and stay out of the repository.
 //!
 //! Ignored by default; fails (never passes) without its variables or with an empty folder.
 
@@ -9,7 +13,12 @@ mod common;
 mod sim;
 
 use sim::*;
-use tmds_sim::{Buttons, NO_PIECE, State, step};
+use tmds_core::pieces::Environment;
+use tmds_sim::math::div;
+use tmds_sim::trace::VelocityCause;
+use tmds_sim::{
+    Buttons, CarModel, CarState, Detail, Frame, Stage, State, Trace, step, step_frames,
+};
 
 // ---- as much JSON as a trace needs ----
 
@@ -228,46 +237,367 @@ impl Memory {
         }
     }
     fn row(&self) -> Vec<i32> {
-        places()
-            .into_iter()
-            .map(|p| match p {
-                At::Car(o) => word(&self.car, o),
-                At::CarByte(o) => self.car[o].into(),
-                At::Gearbox(o) => word(&self.gearbox, o),
-                At::Wheel(w, o) => word(&self.wheels[w], o),
-                At::WheelByte(w, o) => self.wheels[w][o].into(),
-            })
-            .collect()
+        places().into_iter().map(|p| self.at(p)).collect()
     }
-    /// The bytes the game would have for this row, 0 where the simulation has nothing.
-    fn from_row(row: &[i32], frame_count: i32) -> Self {
+    fn at(&self, p: At) -> i32 {
+        match p {
+            At::Car(o) => word(&self.car, o),
+            At::CarByte(o) => self.car[o].into(),
+            At::Gearbox(o) => word(&self.gearbox, o),
+            At::Wheel(w, o) => word(&self.wheels[w], o),
+            At::WheelByte(w, o) => self.wheels[w][o].into(),
+        }
+    }
+    /// The bytes the game would have for these numbers, 0 where nothing is known.
+    fn from(numbers: impl IntoIterator<Item = (At, i32)>) -> Self {
         let mut m = Self {
             car: vec![0; 0x3FC],
             gearbox: vec![0; 0x78],
             wheels: vec![vec![0; 0x48]; 4],
         };
-        let mut put = |p: At, v: i32| {
+        for (p, v) in numbers {
             let (b, o) = match p {
-                At::CarByte(o) => return m.car[o] = v as u8,
-                At::WheelByte(w, o) => return m.wheels[w][o] = v as u8,
+                At::CarByte(o) => {
+                    m.car[o] = v as u8;
+                    continue;
+                }
+                At::WheelByte(w, o) => {
+                    m.wheels[w][o] = v as u8;
+                    continue;
+                }
                 At::Car(o) => (&mut m.car, o),
                 At::Gearbox(o) => (&mut m.gearbox, o),
                 At::Wheel(w, o) => (&mut m.wheels[w], o),
             };
             b[o..o + 4].copy_from_slice(&v.to_le_bytes());
-        };
-        for (p, &v) in places().into_iter().zip(row) {
-            put(p, v);
         }
-        put(At::Car(FRAME_COUNT), frame_count);
         m
     }
 }
 
+// ---- what a step works out besides the state ----
+
+/// The values of a step that nothing needs afterwards, but the game keeps too.
+#[derive(Default)]
+struct Watch {
+    sums: Sums,
+    gas: i32,
+    at_edge: bool,
+    was_on_ground: bool,
+    put_back: Option<bool>,
+}
+
+impl Trace for Watch {
+    const DETAILS: bool = true;
+    fn car_stage(&mut self, stage: Stage, car: &CarState, _: &Frame) {
+        if stage == Stage::UpdateSurface {
+            self.was_on_ground = car.on_ground;
+        }
+    }
+    fn detail(&mut self, d: &Detail<'_>) {
+        match d {
+            // A step of the car begins; only the last one of an update counts.
+            Detail::Surface { .. } => {
+                (self.sums, self.at_edge) = (Sums::default(), false);
+            }
+            Detail::Engine(e) => self.gas = e.gas,
+            Detail::Velocity {
+                cause: VelocityCause::WorldEdge,
+                ..
+            } => self.at_edge = true,
+            Detail::PutBack { to_start } => self.put_back = Some(*to_start),
+            _ => {}
+        }
+        self.sums.detail(d);
+    }
+}
+
+type Expected = Vec<(&'static str, At, i32)>;
+
+/// The car's numbers as they lie in its memory: they never change in a race.
+fn constants(m: &CarModel) -> Expected {
+    use At::*;
+    let n = &m.numbers;
+    let own = m.numbers_on(-1);
+    let mut v = vec![
+        ("own side friction", Car(0), own.side_friction),
+        ("own steer when fast", Car(4), own.steer_when_fast),
+        ("own steer when slow", Car(8), own.steer_when_slow),
+        (
+            "own turning friction",
+            Car(0xC),
+            own.angular_friction_y_ground,
+        ),
+        (
+            "own driving friction",
+            Car(0x10),
+            own.normal_driving_friction,
+        ),
+        ("front radius", Car(0x30), n.front_radius),
+        ("rear radius", Car(0x34), n.rear_radius),
+        ("gravity", Car(0x38), m.gravity),
+        (
+            "steer fraction 1",
+            Car(0x40),
+            n.steer_effect_speed_fraction_1,
+        ),
+        (
+            "steer fraction 2",
+            Car(0x44),
+            n.steer_effect_speed_fraction_2,
+        ),
+        ("steer when fast", Car(0x50), n.steer_when_fast),
+        (
+            "steer speed multiplier",
+            Car(0x54),
+            n.steer_speed_multiplier,
+        ),
+        ("spring y", Car(0x5C), n.suspension_force_linear_y),
+        ("spring xz", Car(0x60), n.suspension_force_linear_xz),
+        ("spring damping", Car(0x64), n.suspension_friction_linear),
+        ("spring roll", Car(0x68), n.suspension_force_roll),
+        ("spring pitch", Car(0x6C), n.suspension_force_pitch),
+        (
+            "turning friction in the air",
+            Car(0x70),
+            n.angular_friction_y_air,
+        ),
+        (
+            "AngularFrictionYHandbrake",
+            Car(0x74),
+            n.angular_friction_y_handbrake,
+        ),
+        ("AngularFrictionXZAir", Car(0x7C), n.angular_friction_xz_air),
+        ("tipping friction", Car(0x80), n.angular_friction_xz_ground),
+        ("bounce", Car(0x88), m.bounce),
+        ("SelfRightingTorque", Car(0x8C), n.self_righting_torque),
+        ("HandbrakeFriction", Car(0x90), n.handbrake_friction),
+        ("brake friction", Car(0x94), n.brake_friction),
+        ("wheel travel", Car(0xC8), n.wheel_travel_phys),
+        ("least drawn travel", Car(0xCC), n.wheel_travel_visual_min),
+        ("most drawn travel", Car(0xD0), n.wheel_travel_visual_max),
+        ("top speed", Car(0x238), m.top_speed),
+        ("spring steering", CarByte(0x254), m.spring_steering.into()),
+        ("steer spring", Car(0x25C), n.steer_spring),
+        ("steer friction", Car(0x260), n.steer_friction),
+        ("steer rate", Car(0x2C8), n.steer_rate),
+        ("half first gear speed", Car(0x310), m.half_first_gear_speed),
+        ("air turn decay", Car(0x33C), n.air_turn_decay),
+        ("air turn factor", Car(0x344), n.air_turn_factor),
+        ("air brake", Car(0x348), n.air_brake_factor),
+        ("air drag", Car(0x34C), n.air_drag_factor),
+        ("lean multiplier", Car(0x3B0), n.body_roll_multiplier),
+        ("most lean", Car(0x3B4), n.body_roll_max),
+        ("nose pull", Car(0x3B8), n.centre_of_gravity_in_z),
+        ("boost", Car(0x3BC), n.speed_boost_torque),
+        ("trap", Car(0x3C0), n.speed_trap_torque),
+        ("steer brake friction", Car(0x3C4), n.steer_brake_friction),
+        ("its low speed", Car(0x3C8), n.steer_brake_friction_low),
+        ("its high speed", Car(0x3CC), n.steer_brake_friction_high),
+        ("its ramp", Car(0x3D0), n.steer_brake_ramp),
+        (
+            "slide energy multiplier",
+            Car(0x3DC),
+            n.drift_forward_multiplier,
+        ),
+        ("slide energy decay", Car(0x3E0), n.drift_energy_decay),
+        ("grip lost", Car(0x3E4), n.power_slide_increment),
+        ("grip regained", Car(0x3E8), n.power_slide_decrement),
+        (
+            "is Desert",
+            CarByte(0x3FA),
+            (m.car == Environment::Desert).into(),
+        ),
+        (
+            "is Rally",
+            CarByte(0x3FB),
+            (m.car == Environment::Rally).into(),
+        ),
+        (
+            "engine braking torque",
+            Gearbox(0),
+            m.gearbox.torque_engine_braking,
+        ),
+        ("least rpm", Gearbox(4), n.rpm_min),
+        ("most rpm", Gearbox(8), m.gearbox.rpm_max),
+        (
+            "rpm of full engine braking",
+            Gearbox(0xC),
+            m.gearbox.rpm_full_engine_braking,
+        ),
+        ("upshift rpm", Gearbox(0x14), m.gearbox.rpm_auto_upshift),
+        ("reverse ratio", Gearbox(0x24), m.gearbox.reverse.ratio),
+        ("reverse torque", Gearbox(0x28), m.gearbox.reverse.torque),
+        (
+            "reverse start rpm",
+            Gearbox(0x2C),
+            m.gearbox.reverse.start_rpm,
+        ),
+        (
+            "falling rpm friction",
+            Gearbox(0x70),
+            n.falling_rpm_friction,
+        ),
+        ("shift delay", Gearbox(0x74), n.gear_up_shift_delay),
+    ];
+    let three = |v: &mut Expected, name, at: &dyn Fn(usize) -> At, w: [i32; 3]| {
+        v.extend((0..3).map(|i| (name, at(4 * i), w[i])));
+    };
+    // The game's order: right front, left front, right rear, left rear.
+    for (k, c) in [1, 0, 3, 2].into_iter().enumerate() {
+        three(&mut v, "corner", &|o| Car(0x370 + 12 * k + o), m.corners[c]);
+    }
+    for (o, w) in [(0x98, 0), (0xA4, 2), (0xB0, 0), (0xBC, 2)] {
+        three(&mut v, "wheel place", &|k| Car(o + k), m.wheels[w]);
+    }
+    for w in 0..4 {
+        three(
+            &mut v,
+            "a wheel's place",
+            &|k| Wheel(w, 0x10 + k),
+            m.wheels[w],
+        );
+        three(
+            &mut v,
+            "a wheel's place",
+            &|k| Wheel(w, 0x1C + k),
+            m.wheels[w],
+        );
+        v.push(("a wheel's travel", Wheel(w, 0x30), n.wheel_travel_phys));
+        v.push(("a wheel's radius", Wheel(w, 0x34), m.wheel_radius[w]));
+        v.push((
+            "a wheel's travel",
+            Wheel(w, 0x3C),
+            n.wheel_travel_visual_min,
+        ));
+        v.push((
+            "a wheel's travel",
+            Wheel(w, 0x40),
+            n.wheel_travel_visual_max,
+        ));
+    }
+    v
+}
+
+/// What the step worked out. `count`: the car's own counter of its steps.
+fn witnesses(car: &CarState, w: &Watch, model: &CarModel, count: i32) -> Expected {
+    use At::*;
+    let [
+        forward,
+        side,
+        rpm,
+        pull,
+        brake,
+        coasting,
+        boost,
+        on_loop,
+        half_loop,
+        numbers @ ..,
+    ] = w.sums.values;
+    let touches = car.wheels.map(|w| i32::from(w.touches));
+    let mut v = vec![
+        ("steps since placed", Car(FRAME_COUNT), count),
+        ("time since placed", Car(0x274), count * 0x44),
+        ("forward speed", Car(0x220), forward),
+        ("side speed", Car(0x224), side),
+        (
+            "part of the top speed",
+            Car(0x300),
+            div(forward, model.top_speed),
+        ),
+        ("on a boost", CarByte(0x368), boost),
+        ("on a loop", CarByte(0x36A), on_loop),
+        ("on a half loop", CarByte(0x36B), half_loop),
+        ("at the world's edge", CarByte(0x36C), w.at_edge.into()),
+        (
+            "all wheels touch",
+            CarByte(0x105),
+            (touches == [1; 4]).into(),
+        ),
+        (
+            "landed",
+            CarByte(0x214),
+            (car.on_ground && !w.was_on_ground).into(),
+        ),
+        ("corner hits", Car(0x138), w.sums.corners),
+        ("crashed", CarByte(0x30C), (w.sums.corners > 0).into()),
+        ("gearbox speed", Gearbox(0x38), forward),
+        ("pull", Gearbox(0x40), pull),
+        ("rpm", Gearbox(0x44), rpm),
+        ("gas", Gearbox(0x48), w.gas),
+        ("gearbox brake", Gearbox(0x4C), brake),
+        ("slowing without gas", Gearbox(0x6C), coasting),
+    ];
+    let mut row = |name, at: usize, w: &[i32]| {
+        v.extend(
+            w.iter()
+                .enumerate()
+                .map(|(i, &w)| (name, Car(at + 4 * i), w)),
+        );
+    };
+    row("numbers on this surface", 0x18, &numbers);
+    row("sum of the bounces", 0x120, &w.sums.corner_bounce);
+    row("sum of the corners' spins", 0x12C, &w.sums.corner_spin);
+    let hits = w.sums.corners.max(1);
+    row(
+        "mean direction of the walls",
+        0x13C,
+        &w.sums.corner_normal.map(|c| c / hits),
+    );
+    let b = &car.body;
+    row(
+        "body before the next step",
+        0x298,
+        &[b.left, b.up, b.forward, b.position].concat(),
+    );
+    v.extend((0..4).map(|i| ("a wheel touches", CarByte(0x106 + i), touches[i])));
+    v
+}
+
 // ---- the comparison ----
 
-/// How many steps agree, and what happened in them.
-fn compare(text: &str) -> Result<(String, usize, Counts), String> {
+/// What an update's buttons are as the pad's values: gas, brake, steering.
+fn pad(keys: Buttons) -> [i64; 3] {
+    let full = |b| if keys.has(b) { 255 } else { 0 };
+    let steering = if keys.has(Buttons::LEFT) {
+        127
+    } else if keys.has(Buttons::RIGHT) {
+        -127
+    } else {
+        0
+    };
+    [full(Buttons::ACCELERATE), full(Buttons::BRAKE), steering]
+}
+
+/// What a drive comes to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Outcome {
+    /// Up to the end of the race; the replay after it is not driven.
+    steps: usize,
+    respawns: usize,
+    restarts: usize,
+    checkpoints: usize,
+    laps: usize,
+    /// The step that finished, and the car's finish time.
+    finish: Option<(usize, i32)>,
+    /// SHA-1 of the 80 words of the car after every step.
+    cars: String,
+}
+
+struct Agreed {
+    track: String,
+    outcome: Outcome,
+    inputs: String,
+    keys: Vec<Buttons>,
+    /// Steps of the replay after the finish, in which the car's physics does not run.
+    replay: usize,
+    /// Numbers compared in each step.
+    numbers: usize,
+    counts: Counts,
+}
+
+/// Follows a trace. The error names the first difference.
+fn compare(text: &str) -> Result<Agreed, String> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header = Reader::read(lines.next().ok_or("an empty trace")?)?;
     if header.get("format").text() != "tmds-emulator-trace" || header.get("version").number() != 1 {
@@ -301,95 +631,374 @@ fn compare(text: &str) -> Result<(String, usize, Counts), String> {
         if !own.eq(pieces.iter().copied()) {
             continue;
         }
-        let mut counts = Counts::default();
-        match compare_on(course, &steps, &mut counts) {
-            Ok(n) => return Ok((course.name.clone(), n, counts)),
+        match compare_on(course, &steps) {
+            Ok(mut a) => {
+                a.inputs = header.get("inputs").text().into();
+                return Ok(a);
+            }
             Err(e) => best = Err(format!("{}: {e}", course.name)),
         }
     }
     best
 }
 
-fn compare_on(course: &Course, steps: &[Json], counts: &mut Counts) -> Result<usize, String> {
-    let first = steps.first().ok_or("no step")?;
-    let count = |s: &Json| word(&s.get("car").bytes(), FRAME_COUNT);
-    // The trace begins somewhere in the countdown. The car counts its 16 settling steps and one for each update.
-    let before = count(first) - 17;
-    if first.get("started").number() != 0 || !(0..200).contains(&before) {
+/// The updates before a trace, without buttons: the trace does not say what was held in them. `count`: the car's own counter in the
+/// trace's first step, which begins with the 16 steps in which the car settles.
+fn before_the_trace(course: &Course, count: i32) -> Result<State, String> {
+    if !(17..190).contains(&count) {
         return Err("the trace does not begin in the countdown".into());
     }
-    let earlier = Buttons(first.get("keys_previous").number() as u16);
-    let mut s = course.world.start(earlier);
-    for i in 0..before {
-        let held = if i + 1 == before {
-            earlier
-        } else {
-            Buttons::NONE
-        };
-        step(&course.world, &mut s, held, &mut ()).map_err(|e| e.to_string())?;
+    let mut s = course.world.start(Buttons::NONE);
+    for _ in 17..count {
+        step(&course.world, &mut s, Buttons::NONE, &mut ()).map_err(|e| e.to_string())?;
     }
-    for (i, t) in steps.iter().enumerate() {
-        let trouble = |what: String| Err(format!("step {i}: {what}"));
-        if s.race.finish_time != 0 && t.get("finish_time").number() == 0 {
-            // The replay after the finish.
-            return Ok(i);
-        }
-        if t.get("clock").number() != i64::from(s.race.clock) {
-            return trouble(format!(
-                "clock: sim {} game {:?}",
-                s.race.clock,
-                t.get("clock")
-            ));
-        }
-        let keys = Buttons(t.get("keys").number() as u16);
-        let near = s.near;
-        let put_back = {
-            let mut watch = PutBack(false);
-            step(&course.world, &mut s, keys, &mut watch).map_err(|e| format!("step {i}: {e}"))?;
-            watch.0
-        };
-        let m = Memory::of(t);
-        if let Err(e) = same_car(&s.car, &m.row()) {
-            return trouble(e);
-        }
-        // What this step could hit. A step that puts the car back has other pieces than the update began with.
-        let slots = near
-            .slots
-            .map(|p| if p == NO_PIECE { -1 } else { i64::from(p) });
-        let game: Vec<i64> = t
-            .get("near_pieces")
-            .list()
-            .iter()
-            .map(|p| if *p == Json::Null { -1 } else { p.number() })
-            .collect();
-        if !put_back && slots[..] != game[..] {
-            return trouble(format!("near pieces: sim {slots:?} game {game:?}"));
-        }
-        if put_back {
-            counts.add("put back");
-        }
-        if t.get("frames").number() != 1 {
-            counts.add("steps for more than one picture");
-        }
-        if s.car.air_turn.active {
-            counts.add("steps with air control");
-        }
-        if s.race.finish_time != 0 {
-            counts.add("steps after the finish");
-        }
-        if s.race.over {
-            return Ok(i + 1);
-        }
-    }
-    Ok(steps.len())
+    Ok(s)
 }
 
-struct PutBack(bool);
+/// One step of a drive, noted in its outcome.
+fn drive_step(
+    course: &Course,
+    s: &mut State,
+    keys: Buttons,
+    frames: u8,
+    outcome: &mut Outcome,
+    cars: &mut sha1_smol::Sha1,
+) -> Result<(AtStop, Watch), String> {
+    let (mut stop, mut watch) = (AtStop::default(), Watch::default());
+    let (mut quick, race) = (*s, s.race);
+    step_frames(&course.world, s, keys, frames, &mut (&mut stop, &mut watch))
+        .map_err(|e| e.to_string())?;
+    step_frames(&course.world, &mut quick, keys, frames, &mut ()).map_err(|e| e.to_string())?;
+    if quick != *s {
+        return Err("not the same without a trace".into());
+    }
+    for w in same_in_every_game(car_row(&stop.car.ok_or("no step of the car")?)) {
+        cars.update(&w.to_le_bytes());
+    }
+    match watch.put_back {
+        Some(true) => outcome.restarts += 1,
+        Some(false) => outcome.respawns += 1,
+        None => {
+            outcome.checkpoints +=
+                s.race
+                    .checkpoints_passed
+                    .saturating_sub(race.checkpoints_passed) as usize;
+            outcome.laps += (race.laps_left - s.race.laps_left).max(0) as usize;
+        }
+    }
+    if s.race.finish_time != 0 && race.finish_time == 0 {
+        outcome.finish = Some((outcome.steps, s.race.finish_time));
+    }
+    outcome.steps += 1;
+    Ok((stop, watch))
+}
 
-impl tmds_sim::Trace for PutBack {
-    const DETAILS: bool = true;
-    fn detail(&mut self, d: &tmds_sim::Detail<'_>) {
-        self.0 |= matches!(d, tmds_sim::Detail::PutBack { .. });
+fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
+    let first = steps.first().ok_or("no step")?;
+    let mut count = word(&first.get("car").bytes(), FRAME_COUNT);
+    let mut s = before_the_trace(course, count)?;
+    // Of the real game's cars, not of the simulation's.
+    let (mut cars, mut real_cars) = (sha1_smol::Sha1::new(), sha1_smol::Sha1::new());
+    let mut a = Agreed {
+        track: course.name.clone(),
+        outcome: Outcome::default(),
+        inputs: String::new(),
+        keys: Vec::new(),
+        replay: 0,
+        numbers: 0,
+        counts: Counts::default(),
+    };
+    let model = &course.world.car;
+    let constants = constants(model);
+    for (i, t) in steps.iter().enumerate() {
+        let trouble = |what: String| Err(format!("step {i}: {what}"));
+        let number = |name: &str| t.get(name).number();
+        if s.race.over {
+            // The game shows the replay: it puts the car back and lets only the clock run.
+            if number("finish_time") != 0 {
+                return trouble("the simulation's race is over, the game's is not".into());
+            }
+            a.replay = steps.len() - i;
+            break;
+        }
+        let keys = Buttons(number("keys") as u16);
+        if i > 0 && number("keys_previous") != i64::from(s.buttons_before.0) {
+            return trouble("the buttons of the update before".into());
+        }
+        let held: Vec<i64> = t.get("pad").list().iter().map(Json::number).collect();
+        if held != pad(keys) {
+            return trouble(format!("the pad: sim {:?} game {held:?}", pad(keys)));
+        }
+        let frames = u8::try_from(number("frames")).map_err(|e| e.to_string())?;
+        let (stop, watch) = drive_step(course, &mut s, keys, frames, &mut a.outcome, &mut cars)
+            .map_err(|e| format!("step {i}: {e}"))?;
+        a.keys.push(keys);
+        count = if watch.put_back.is_some() || i == 0 && count == 17 {
+            17
+        } else {
+            count + i32::from(i > 0)
+        };
+        let mut race = [
+            number("started"),
+            number("finish_time"),
+            number("clock"),
+            number("clock_running"),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        .map(|v| v as i32);
+        let near = t.get("near_pieces").list().iter();
+        for (o, p) in race[4..]
+            .iter_mut()
+            .zip(near.chain([t.get("current_piece")]))
+        {
+            *o = if *p == Json::Null {
+                -1
+            } else {
+                p.number() as i32
+            };
+        }
+        let m = Memory::of(t);
+        let row = m.row();
+        for w in same_in_every_game(row.clone()) {
+            real_cars.update(&w.to_le_bytes());
+        }
+        if let Err(e) = stop.same(&row, &race) {
+            return trouble(e);
+        }
+        let car = stop.car.ok_or("no car")?;
+        let more = witnesses(&car, &watch, model, count);
+        for (name, at, sim) in more.iter().chain(&constants) {
+            let game = m.at(*at);
+            if game != *sim {
+                return trouble(format!("{name}: sim {sim} game {game}"));
+            }
+        }
+        // The car's, the race's, the buttons now and before, the pad's three.
+        a.numbers = row.len() + race.len() + 5 + more.len() + constants.len();
+        for (on, what) in [
+            (frames != 1, "steps for more than one picture"),
+            (watch.put_back.is_some(), "steps that put the car back"),
+            (car.air_turn.active, "steps with air control"),
+            (!car.on_ground, "steps in the air"),
+            (car.gear == -1, "steps in reverse"),
+            (car.upside_down, "steps upside down"),
+            (watch.at_edge, "steps at the world's edge"),
+            (watch.sums.corners > 0, "steps with a crash"),
+            (
+                watch.sums.corners > 1,
+                "steps with more than one corner in a crash",
+            ),
+            (watch.sums.values[6] != 0, "steps on a boost"),
+            (watch.sums.values[7] != 0, "steps on a loop"),
+            (car.on_trap, "steps under a speed trap"),
+            (car.lost_grip > 0, "steps with lost grip"),
+            (race[1] != 0, "steps after the finish"),
+        ] {
+            if on {
+                a.counts.add(what);
+            }
+        }
+    }
+    a.outcome.cars = real_cars.digest().to_string();
+    Ok(a)
+}
+
+/// A button file of the trace tool: `# StadiumB3`, then `a+left:4` for 4 pictures.
+fn button_file(name: &str) -> (String, String, Vec<Buttons>) {
+    let path = format!(
+        "{}/../../tools/emulator-trace/cases/{name}.txt",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (first, rest) = text.split_once('\n').expect("a race's name, then buttons");
+    let inputs: Vec<&str> = rest.split_whitespace().collect();
+    let mut keys = Vec::new();
+    for part in &inputs {
+        let (names, n) = part.split_once(':').expect("buttons:pictures");
+        let held = names.split('+').fold(Buttons::NONE, |held, name| {
+            held | match name {
+                "a" => Buttons::ACCELERATE,
+                "b" => Buttons::BRAKE,
+                "left" => Buttons::LEFT,
+                "right" => Buttons::RIGHT,
+                "x" => Buttons::RESPAWN,
+                "y" => Buttons::RESTART,
+                "-" => Buttons::NONE,
+                other => panic!("{path}: button {other:?}"),
+            }
+        });
+        keys.extend(std::iter::repeat_n(held, n.parse::<usize>().unwrap()));
+    }
+    let race = first.trim_start_matches(['#', ' ']).trim().to_string();
+    (race, inputs.join(" "), keys)
+}
+
+/// StadiumB3 is `sta/easy/2`.
+fn course_of(race: &str) -> Course {
+    let (name, number) = race.split_at(race.len() - 2);
+    let number = number.as_bytes();
+    let environment = ["Stadium", "Desert", "Rally"]
+        .iter()
+        .position(|n| *n == name)
+        .unwrap();
+    let group =
+        ["practice", "easy", "medium", "hard", "extreme", "bonus"][usize::from(number[0] - b'A')];
+    let path = format!(
+        "{}/{group}/{}",
+        ["sta", "des", "ral"][environment],
+        number[1] - b'1'
+    );
+    Course::new(&tmds_core::tracks::TrackSource::parse(&path).unwrap(), 0)
+}
+
+/// A drive of `tools/emulator-trace/cases` as it went in the real game.
+struct Case {
+    file: &'static str,
+    /// The car's own counter in the first step.
+    count: i32,
+    /// After these steps the game took so long that this many pictures of the button file were never read.
+    unread: &'static [(usize, usize)],
+    respawns: usize,
+    restarts: usize,
+    checkpoints: usize,
+    laps: usize,
+    finish: Option<(usize, i32)>,
+    steps: usize,
+    /// Of the real game's car, see [`Outcome::cars`].
+    cars: &'static str,
+}
+
+/// 117 952 is 28.797 s.
+const CASES: [Case; 6] = [
+    Case {
+        file: "stadium-straight",
+        count: 34,
+        unread: &[],
+        respawns: 0,
+        restarts: 0,
+        checkpoints: 0,
+        laps: 0,
+        finish: None,
+        steps: 900,
+        cars: "19f6696f7e1df247481cf05b97de59d18548c875",
+    },
+    Case {
+        file: "stadium-steer-brake-restart",
+        count: 34,
+        unread: &[(632, 3), (782, 2)],
+        respawns: 0,
+        restarts: 2,
+        checkpoints: 0,
+        laps: 0,
+        finish: None,
+        steps: 983,
+        cars: "a758015b74f49e77b75a5b71d3e4d8dd25d70c01",
+    },
+    Case {
+        file: "stadium-loop",
+        count: 34,
+        unread: &[],
+        respawns: 0,
+        restarts: 0,
+        checkpoints: 2,
+        laps: 0,
+        finish: None,
+        steps: 2400,
+        cars: "d73326366449e125f1baeadf94b9643c2571b398",
+    },
+    Case {
+        file: "stadium-respawn",
+        count: 34,
+        unread: &[(1200, 1)],
+        respawns: 1,
+        restarts: 0,
+        checkpoints: 1,
+        laps: 0,
+        finish: None,
+        steps: 1602,
+        cars: "70d90359fb83a22530b1aa3876b3b99ad7a9d94a",
+    },
+    Case {
+        file: "desert-landing",
+        count: 36,
+        unread: &[],
+        respawns: 0,
+        restarts: 0,
+        checkpoints: 1,
+        laps: 0,
+        finish: None,
+        steps: 2600,
+        cars: "0bc1e23a19bb407644ab5d7917fe243c119278df",
+    },
+    Case {
+        file: "rally-finish",
+        count: 36,
+        unread: &[],
+        respawns: 0,
+        restarts: 0,
+        checkpoints: 1,
+        laps: 0,
+        finish: Some((1897, 117952)),
+        steps: 1997,
+        cars: "b81443d0b6967a4536d01c32c3a4700d38426057",
+    },
+];
+
+impl Case {
+    fn outcome(&self) -> Outcome {
+        Outcome {
+            steps: self.steps,
+            respawns: self.respawns,
+            restarts: self.restarts,
+            checkpoints: self.checkpoints,
+            laps: self.laps,
+            finish: self.finish,
+            cars: self.cars.into(),
+        }
+    }
+    /// The buttons of each step.
+    fn keys(&self) -> Vec<Buttons> {
+        let all = button_file(self.file).2;
+        let mut at = 0;
+        let mut out = Vec::new();
+        for i in 0..self.steps {
+            out.push(all[at]);
+            at += 1 + self
+                .unread
+                .iter()
+                .filter(|u| u.0 == i)
+                .map(|u| u.1)
+                .sum::<usize>();
+        }
+        out
+    }
+}
+
+/// No trace is needed for this one: the hash is over all 80 words of the car after every step in the real game.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_six_drives_end_as_in_the_real_game() {
+    for case in &CASES {
+        let course = course_of(&button_file(case.file).0);
+        let mut s = before_the_trace(&course, case.count).unwrap();
+        let mut cars = sha1_smol::Sha1::new();
+        let mut outcome = Outcome::default();
+        for keys in case.keys() {
+            drive_step(&course, &mut s, keys, 1, &mut outcome, &mut cars)
+                .unwrap_or_else(|e| panic!("{}: {e}", case.file));
+        }
+        outcome.cars = cars.digest().to_string();
+        eprintln!(
+            "{}: {} steps, {:?}",
+            case.file, outcome.steps, outcome.finish
+        );
+        assert_eq!(outcome, case.outcome(), "{}", case.file);
+        assert_eq!(s.race.over, case.finish.is_some(), "{}", case.file);
     }
 }
 
@@ -405,26 +1014,49 @@ fn emulator_traces_agree() {
         .collect();
     files.sort();
     assert!(!files.is_empty(), "no *.jsonl in {folder}");
-    let mut wrong = 0;
+    let (mut wrong, mut steps, mut numbers, mut replay) = (0, 0, 0, 0);
+    let mut counts = Counts::default();
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
+        let name = f.file_name().unwrap().to_string_lossy();
         match compare(&text) {
-            Ok((track, steps, counts)) => {
-                counts.print(&format!("{}: {track}: {steps} steps the same", f.display()));
+            Ok(a) => {
+                eprintln!("{name}: {}: {} steps agree", a.track, a.outcome.steps);
+                steps += a.outcome.steps;
+                numbers += a.outcome.steps * a.numbers;
+                replay += a.replay;
+                for (k, v) in a.counts.0 {
+                    *counts.0.entry(k).or_default() += v;
+                }
+                // The pinned results are those of the real game.
+                for case in CASES.iter().filter(|c| button_file(c.file).1 == a.inputs) {
+                    eprintln!("  {}: {:?}", case.file, a.outcome);
+                    if a.outcome != case.outcome() || a.keys != case.keys() {
+                        wrong += 1;
+                        eprintln!("  not the pinned result, or not the file's buttons");
+                    }
+                    counts.add(format!("traces of {}", case.file));
+                }
             }
             Err(e) => {
                 wrong += 1;
-                eprintln!("{}: {e}", f.display());
+                eprintln!("{name}: {e}");
             }
         }
     }
+    counts.print(&format!(
+        "{} traces: {steps} steps, {numbers} numbers; {replay} steps of a replay are not driven",
+        files.len()
+    ));
     assert_eq!(wrong, 0, "traces that differ");
 }
 
-/// A trace as the tool would write it, made from the simulation itself: it checks this reader, not the simulation.
+/// A trace as the tool would write it, made from the simulation itself: it checks this reader, not the simulation. What the tool
+/// sees at its stop is `AtStop`, which `sim_vs_game.rs` holds against the game's own code at that place.
+/// `change`: one unit more in this number of this step, by its place in the list of all.
 fn made_up_trace(
     course: &Course,
-    skip: i32,
+    count: i32,
     steps: usize,
     change: Option<(usize, usize)>,
 ) -> String {
@@ -442,49 +1074,45 @@ fn made_up_trace(
         })
         .collect();
     let mut out = format!(
-        "{{\"format\":\"tmds-emulator-trace\",\"version\":1,\"found\":{{}},\"pieces\":[{}],\"steps\":{steps}}}\n",
+        "{{\"format\":\"tmds-emulator-trace\",\"version\":1,\"inputs\":\"\",\"pieces\":[{}],\"steps\":{steps}}}\n",
         pieces.join(",")
     );
     let hex = |b: &[u8]| -> String { b.iter().map(|b| format!("{b:02x}")).collect() };
     let mut driver = Driver::new(3, medal_line(course));
-    let mut s: State = course.world.start(Buttons::NONE);
-    let mut frame_count = 16;
-    for _ in 0..skip {
-        step(&course.world, &mut s, Buttons::NONE, &mut ()).unwrap();
-        frame_count += 1;
-    }
+    let mut s = before_the_trace(course, count).unwrap();
+    let (mut outcome, mut cars) = (Outcome::default(), sha1_smol::Sha1::new());
     for i in 0..steps {
         let previous = s.buttons_before;
         let keys = Buttons::from_pad(driver.next(&s), previous);
-        let (clock, near) = (s.race.clock, s.near.slots);
-        step(&course.world, &mut s, keys, &mut ()).unwrap();
-        frame_count += 1;
-        let mut row = car_row(&s.car);
-        if let Some((at, field)) = change
+        let (stop, watch) = drive_step(course, &mut s, keys, 1, &mut outcome, &mut cars).unwrap();
+        let mut numbers: Vec<(At, i32)> =
+            numbers_of(course, &stop.car.unwrap(), &watch, count + i as i32)
+                .into_iter()
+                .map(|(_, at, v)| (at, v))
+                .collect();
+        if let Some((at, which)) = change
             && at == i
         {
-            row[field] += 1;
+            numbers[which].1 += 1;
         }
-        let m = Memory::from_row(&row, frame_count);
-        let near: Vec<String> = near
-            .iter()
-            .map(|&p| {
-                if p == NO_PIECE {
-                    "null".into()
-                } else {
-                    p.to_string()
-                }
-            })
-            .collect();
+        let m = Memory::from(numbers);
+        let r = stop
+            .race
+            .map(|v| if v < 0 { "null".into() } else { v.to_string() });
         let wheels: Vec<String> = m.wheels.iter().map(|w| format!("\"{}\"", hex(w))).collect();
         out.push_str(&format!(
-            "{{\"step\":{i},\"frames\":1,\"keys\":{},\"keys_previous\":{},\"started\":{},\"finish_time\":{},\"clock\":{clock},\
-             \"near_pieces\":[{}],\"car\":\"{}\",\"gearbox\":\"{}\",\"wheels\":[{}]}}\n",
+            "{{\"step\":{i},\"frames\":1,\"keys\":{},\"keys_previous\":{},\"pad\":{:?},\"started\":{},\"finish_time\":{},\
+             \"clock\":{},\"clock_running\":{},\"near_pieces\":[{}],\"current_piece\":{},\"car\":\"{}\",\"gearbox\":\"{}\",\
+             \"wheels\":[{}]}}\n",
             keys.0,
             previous.0,
-            i32::from(s.race.started),
-            s.race.finish_time,
-            near.join(","),
+            pad(keys),
+            r[0],
+            r[1],
+            r[2],
+            r[3],
+            r[4..9].join(","),
+            r[9],
             hex(&m.car),
             hex(&m.gearbox),
             wheels.join(",")
@@ -493,32 +1121,44 @@ fn made_up_trace(
     out
 }
 
+/// Every number of the car's memory that is compared, with its name.
+fn numbers_of(course: &Course, car: &CarState, w: &Watch, count: i32) -> Vec<(String, At, i32)> {
+    let state = car_names().into_iter().zip(places()).zip(car_row(car));
+    let model = &course.world.car;
+    state
+        .map(|((name, at), v)| (name, at, v))
+        .chain(
+            witnesses(car, w, model, count)
+                .into_iter()
+                .chain(constants(model))
+                .map(|(name, at, v)| (name.to_string(), at, v)),
+        )
+        .collect()
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn the_reader_of_traces_works() {
     let source = tmds_core::tracks::TrackSource::parse("sta/easy/0").unwrap();
     let course = Course::new(&source, 0);
-    let good = made_up_trace(&course, 18, 700, None);
-    let (name, steps, _) = compare(&good).unwrap();
-    assert_eq!((name, steps), (course.name.clone(), 700));
+    let good = compare(&made_up_trace(&course, 34, 700, None)).unwrap();
+    assert_eq!((good.track, good.outcome.steps), (course.name.clone(), 700));
     // One unit in one number of one step is found, whichever it is.
-    let names = car_names();
-    for (field, name) in names.iter().enumerate() {
-        let at = 300 + field;
-        let e = compare(&made_up_trace(&course, 20, 420, Some((at, field)))).err();
+    let s = before_the_trace(&course, 34).unwrap();
+    let names: Vec<String> = numbers_of(&course, &s.car, &Watch::default(), 34)
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect();
+    for (which, name) in names.iter().enumerate() {
         // While the car does not turn in the air, these mean nothing.
-        if [
-            "air left",
-            "air right",
-            "air start_velocity.x",
-            "air start_velocity.y",
-            "air start_velocity.z",
-        ]
-        .contains(&name.as_str())
-        {
+        let of_the_air = ["air left", "air right", "air step", "air start"];
+        if of_the_air.iter().any(|n| name.starts_with(n)) {
             continue;
         }
-        let e = e.unwrap_or_else(|| panic!("{}: not found", name));
-        assert!(e.contains(&format!("step {at}: {}", name)), "{}: {e}", name);
+        let at = 5 + which % 40;
+        let e = compare(&made_up_trace(&course, 34, 50, Some((at, which)))).err();
+        let e = e.unwrap_or_else(|| panic!("{name}: not found"));
+        assert!(e.contains(&format!("step {at}: ")), "{name}: {e}");
     }
+    eprintln!("{} numbers of the car's memory in each step", names.len());
 }

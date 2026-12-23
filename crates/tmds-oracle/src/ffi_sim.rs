@@ -18,6 +18,7 @@ unsafe extern "C" {
         checkpoints: c_int,
         model_height: c_int,
         ground_surface: c_int,
+        rules: c_int,
     ) -> c_int;
     fn tmds_sim_piece(
         id: c_int,
@@ -36,6 +37,7 @@ unsafe extern "C" {
     fn tmds_sim_update(keys: c_int, frames: c_int) -> c_int;
     fn tmds_sim_car_words(words: *mut c_int, extras: *mut c_int) -> c_int;
     fn tmds_sim_get_car(out: *mut c_int, extras: *mut c_int) -> c_int;
+    fn tmds_sim_get_stop(car: *mut c_int, extras: *mut c_int, race12: *mut c_int) -> c_int;
     fn tmds_sim_set_car(words: *const c_int) -> c_int;
     fn tmds_sim_car_step(keys: c_int) -> c_int;
     fn tmds_sim_car_stage(stage: c_int, keys: c_int) -> c_int;
@@ -126,9 +128,10 @@ pub fn begin(
     checkpoints: i32,
     height: i32,
     ground: i32,
+    rules: i32,
 ) -> Result<(), Failure> {
     // SAFETY: plain numbers; the precondition keeps the glue's name table in range; common precondition.
-    check(unsafe { tmds_sim_begin(environment, laps, checkpoints, height, ground) })
+    check(unsafe { tmds_sim_begin(environment, laps, checkpoints, height, ground, rules) })
 }
 
 /// The numbers of a piece: id, cell, position, rotation (0..=3), raised, checkpoint number, matrix, and the catalog's ground
@@ -199,6 +202,18 @@ pub fn get_car() -> Result<(Vec<i32>, Vec<i32>), Failure> {
     // SAFETY: buffers of the lengths the glue names; common precondition.
     check(unsafe { tmds_sim_get_car(w.as_mut_ptr(), e.as_mut_ptr()) })?;
     Ok((w, e))
+}
+
+/// A car's words, its witnesses, and the race's twelve numbers.
+pub type Stopped = (Vec<i32>, Vec<i32>, [i32; 12]);
+
+/// The last update's car, its witnesses and the race where `LocalPlayer::update` began.
+pub fn get_stop() -> Result<Stopped, Failure> {
+    let (words, extras) = car_words();
+    let (mut w, mut e, mut r) = (vec![0; words], vec![0; extras], [0; 12]);
+    // SAFETY: buffers of the lengths the glue names; common precondition.
+    check(unsafe { tmds_sim_get_stop(w.as_mut_ptr(), e.as_mut_ptr(), r.as_mut_ptr()) })?;
+    Ok((w, e, r))
 }
 
 pub fn set_car(words: &[i32]) -> Result<(), Failure> {

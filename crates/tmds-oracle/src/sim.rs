@@ -35,8 +35,24 @@ pub struct GameTrigger {
     pub matrix: Rows,
 }
 
+/// Which of the game's race states runs the update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GameRules {
+    /// `RaceModeRace`.
+    Race,
+    /// `QuickRace`.
+    Quick,
+    /// `PlatformRace`: platform tracks, and your own ones made as such.
+    Platform,
+    /// `PuzzleTestDrive`.
+    Puzzle,
+    /// `EditorTestDrive` from the track's start.
+    TestDrive,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameRaceTrack {
+    pub rules: GameRules,
     /// 0 Stadium, 1 Desert, 2 Rally.
     pub environment: usize,
     pub laps: u8,
@@ -124,6 +140,7 @@ mod stub {
         track(&GameRaceTrack, u32) -> GameEnd;
         update(u16, i32) -> GameEnd;
         car() -> GameCar;
+        at_stop() -> (GameCar, [i32; 12]);
         set_car(&[i32]) -> ();
         car_step(u16) -> ();
         car_stage(usize, u16) -> ();
@@ -202,7 +219,7 @@ mod session {
         }
 
         /// A track, and its race begun as the game does: the loading state, `menu_updates` updates behind the ghost menu, the
-        /// menu's end.
+        /// menu's end. Platform, puzzle and test drives have no such menu.
         pub fn track(
             &mut self,
             t: &GameRaceTrack,
@@ -234,6 +251,7 @@ mod session {
                 t.checkpoint_count.into(),
                 t.model_height,
                 t.ground_surface,
+                t.rules as i32,
             )
             .map_err(fault)?;
             for p in &t.pieces {
@@ -271,6 +289,13 @@ mod session {
         pub fn car(&mut self) -> Result<GameCar, OracleError> {
             let (words, extras) = ffi::get_car().map_err(fault)?;
             Ok(GameCar { words, extras })
+        }
+
+        /// The last update as the emulator's trace tool sees it: the car and the race where `LocalPlayer::update` began. The race:
+        /// started, finish time, clock, clock running, buttons now and before, five near slots, `current`.
+        pub fn at_stop(&mut self) -> Result<(GameCar, [i32; 12]), OracleError> {
+            let (words, extras, race) = ffi::get_stop().map_err(fault)?;
+            Ok((GameCar { words, extras }, race))
         }
 
         /// Sets everything of the car that a step reads. A gear the car does not have is refused.

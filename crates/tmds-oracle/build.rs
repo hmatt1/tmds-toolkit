@@ -2510,6 +2510,69 @@ fn sim_extracts() -> Vec<M3Extract> {
                 One("void RaceModeRace::update("),
             ],
         ),
+        extract(
+            "sim_quick_race.inc",
+            "race/quick_race.cpp",
+            vec![
+                One("struct QuickRace : RaceState {"),
+                One("QuickRace::QuickRace()"),
+                One("void QuickRace::enter("),
+                One("void QuickRace::update("),
+                One("BOOL QuickRace::canRestart() {"),
+            ],
+        ),
+        extract(
+            "sim_platform_race.inc",
+            "race/platform_race.cpp",
+            vec![
+                One("struct PlatformRace : RaceState {"),
+                One("PlatformRace::PlatformRace()"),
+                One("void PlatformRace::enter("),
+                One("void PlatformRace::update("),
+                One("void PlatformRace::restart("),
+                One("BOOL PlatformRace::canRestart() {"),
+            ],
+        ),
+        extract(
+            "sim_test_drive_struct.inc",
+            "overlay2/ov002_editor_test_drive.h",
+            vec![One("struct EditorTestDrive : RaceState {")],
+        ),
+        extract(
+            "sim_test_drive_can_restart.inc",
+            "editor/track_editor.cpp",
+            vec![One("BOOL EditorTestDrive::canRestart() {")],
+        ),
+        extract(
+            "sim_test_drive.inc",
+            "overlay2/ov002_editor_test_drive.cpp",
+            vec![
+                One("EditorTestDrive::EditorTestDrive()"),
+                One("EditorTestDrive::~EditorTestDrive() {"),
+                One("void EditorTestDrive::restart("),
+                One("void EditorTestDrive::startTestDrive() {"),
+                One("void editorTestDriveSetStart("),
+                One("void EditorTestDrive::update("),
+                One("void EditorTestDrive::onCheckpoint("),
+                One("void EditorTestDrive::onFinishLine("),
+                One("void EditorTestDrive::leave("),
+            ],
+        ),
+        extract(
+            "sim_puzzle_test_drive.inc",
+            "race/puzzle_test_drive.cpp",
+            vec![
+                One("struct PuzzleTestDrive : EditorTestDrive {"),
+                One("PuzzleTestDrive::PuzzleTestDrive() {"),
+                One("PuzzleTestDrive::~PuzzleTestDrive() {"),
+                One("void PuzzleTestDrive::restart("),
+                One("void PuzzleTestDrive::startTestDrive() {"),
+                One("void PuzzleTestDrive::leave("),
+                One("void PuzzleTestDrive::update("),
+                One("void PuzzleTestDrive::onCheckpoint("),
+                One("void PuzzleTestDrive::onFinishLine("),
+            ],
+        ),
     ]
 }
 

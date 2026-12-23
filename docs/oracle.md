@@ -1555,7 +1555,8 @@ the start. In the order they were made:
 | `single_steps_agree_stage_by_stage` | cars in made-up states, after each of the 11 stages; the game's stages one by one against its own `update` | 314 400 steps |
 | `starts_agree` | the game's way from loading to the race, after 0, 1 and 200 updates in the ghost menu | 131 tables each |
 | `whole_races_agree`, `the_other_tables_agree` | drives from the start, along a medal ghost's line or wild, with respawns and restarts | 605 085 and about 99 000 updates; 6.3 MB of ghosts |
-| `made_up_moments_agree` | short drives from made-up moments of a race | 3920 moments, 352 714 updates |
+| `made_up_moments_agree` | short drives from made-up moments of a race | 3920 moments, 505 020 updates, some for 2 to 4 pictures |
+| `the_other_rules_agree` | the same for `QuickRace`, `PlatformRace`, `PuzzleTestDrive` and `EditorTestDrive`, on their own tracks and on all races | 2 448 858 updates, 431 finishes, 425 ends |
 | `an_old_piece_ahead_after_a_restart_agrees` | every start and checkpoint, with the `current` that matters there | 1342 times |
 | `saved_states_go_on_exactly` | the state put into a race just begun: now and then, and after every single update | 290 642 updates with 1975 restores; 24 500 updates with one each |
 | `long_random_runs_agree` | 20 000 updates per drive, any driver | 1 129 620 updates in 20 s; longer runs on demand |
@@ -1569,8 +1570,10 @@ Desert's hop 558; the spin of a corner hit in the air 16 867; the nose's drop 25
 **The trace:** in every single step the changes of velocity and spin it reports add up to the whole change, and its speeds, revolutions,
 pull, brakes, surface numbers and corner sums are the game's own. The step gives the same with and without a trace.
 
-**Deliberate mistakes:** 63, one at a time, in arithmetic, collision, each stage and the race's rules (rounding, order of tests, limits
-off by one, a forgotten value). 62 are caught. One cannot be: whether x / 0 is 1 or -1. The quotient only goes on into products that
+Every update of these drives is also compared where the emulator's tool stops (below).
+
+**Deliberate mistakes:** 69, one at a time, in arithmetic, collision, each stage and the race's rules (rounding, order of tests, limits
+off by one, a forgotten value). 68 are caught. One cannot be: whether x / 0 is 1 or -1. The quotient only goes on into products that
 round both to 0, for every number but the most negative one.
 
 **What the game does that the spec did not say**
@@ -1582,44 +1585,71 @@ round both to 0, for every number but the most negative one.
 
 ### Traces from an emulator
 
-The second witness is the real game in an emulator: the trace tool of `tools/emulator-trace`, whose files
-(`tmds-emulator-trace`, version 1; one JSON object per line) are read as they are. `tests/sim_vs_emulator.rs` uses of the first line
-`format`, `version` and `pieces`, and of each step:
+The second witness is the real game in an emulator ([emulator-trace.md](studio/emulator-trace.md)). `tests/sim_vs_emulator.rs`
+reads the tool's files as they are (`tmds-emulator-trace`, version 1).
 
-| Field | Use |
+**Result (2026-12-23): 40 traces, 45 267 steps, 271 numbers in each step, no difference.** All three cars, 27 races of groups A and
+B, 34 318 different steps. In them: 3177 steps in the air, 1792 with air control, 608 with a crash (90 with several corners), 728 on a boost, 568 on
+a loop, 1281 at the world's edge, 2831 with lost grip, 10 in reverse, 6 that put the car back, 6 for more than one picture, one finish
+with its run-out. The 583 steps of the replay after that finish are not driven: the game's physics does not run in them.
+
+**Where the tool stops.** At the beginning of `LocalPlayer::update`: after the car's step (W4), **before** `applyControls` hands this
+update's buttons to the car (W5, `ov002_local_player.cpp:185-215`). So the car at stop n has the pedals of update n - 1, and race and near
+pieces are those after W1. In the simulation that is the car after `Stage::UpdateWheels` and the state after
+`Stage::StepRecording`: `AtStop` in `tests/common/sim.rs`.
+
+*The mistake in the first version of this test:* it compared the car at the **end** of the update. Until the countdown ended the
+two are equal, because the pedals are 0. In the update after the one that sets `started` (`race_state.cpp:464`, from W9) W5
+hands over the gas, so the test saw it one step early: "accelerator: sim 4096 game 0" at step 162 to 164, in all 40 traces. Simulation, spec and glue
+were right. The reader's own test did not notice, because its made-up traces had the same mistake.
+
+*What would have caught it, and now does:* the host build writes down car and race at just that place, in a player of ours that then
+calls the game's `LocalPlayer::update` (`StopPlayer`, `cpp/sim_race.cpp`), and every update of every drive compares it with the same
+`AtStop`. With the old mistake put back, five host tests fail with the same message.
+
+**What is compared in each step**
+
+| | Numbers |
 |---|---|
-| `keys` | the buttons of this update (already cleaned by the game) |
-| `keys_previous` | only of the first step: the buttons before it |
-| `clock` | the race clock **before** this update |
-| `near_pieces` | the slots **before** this update, so what the step could hit; not compared in an update that puts the car back |
-| `started`, `finish_time` | the trace has to begin in the countdown; it ends for us when the finish time goes back to 0 (the replay) |
-| `frames` | counted only |
-| `car`, `gearbox`, `wheels` | all 80 words of the car after this step, at the DS's offsets (`places`) |
+| The car's state (`car_row`) | 80 |
+| What the step worked out: speeds, rpm, pull, brakes, surface numbers, corner hits with their sums, landed, crashed, at the edge, step counter, time | 49 |
+| The car's constants, as they lie in its memory | 127 |
+| Started, finish time, clock, clock running, near pieces, current piece | 10 |
+| Buttons now and before; the pad's gas, brake and steering | 5 |
 
-The track is found by its pieces, with either balloon mesh. The updates before the trace follow from the car's own step counter,
-minus 16 settling steps; no buttons are assumed in them. A header without `pieces`, or a trace that begins after the countdown, is refused.
-The reader is checked with traces made from the simulation: a change of one unit in any of the numbers is found at its step.
+`frames` goes into `step_frames`. The track is found by its pieces. The updates before the trace follow from the car's own step counter,
+without the 16 settling steps; no buttons are assumed in them. A trace that begins after the countdown is refused.
 
-**Done so far: the six cases' published events, not their numbers.** No trace file was at hand. Their button files were
-driven in the simulation, and what the tool's description says about the real runs came out at the same steps:
+**Not compared, though in the traces:** 391 of the car's 1020 bytes, 44 of the gearbox's 120, 11 of each wheel's 72. Most never change:
+pointers, padding, `loaded` flags, the random generator (unused), the vehicle's name. These do change, and nothing in the car's step reads them:
 
-| Case | In the emulator | In the simulation |
+- for drawing: the turns of the wheels (car 0x23C, 0x240, wheel 0x38), the front wheels' angle (0x2F8);
+- for sound: the last crash's place (0x148) and strength (0x32C);
+- times nothing uses (0x11C, 0x280, 0x284); the direction when air control began (0x35C);
+- a wheel's compression before it is limited (wheel 0x2C); the ends of the hit lists (0x158 to 0x17C).
+
+**The six drives** (`the_six_drives_end_as_in_the_real_game`) need no trace: the button files of `tools/emulator-trace/cases`, with
+the respawns, restarts, checkpoints and the finish of the real game, and a SHA-1 over the 80 words of the real car after every step. Wherever a
+trace of a case is there, `emulator_traces_agree` checks the pinned numbers and the buttons against it. After a restart the real game
+misses a few pictures of the button file; how many is pinned too.
+
+| Case | Steps | Outcome |
 |---|---|---|
-| `stadium-straight` | boosts 269, 687; landing 872 after 109 steps | the same |
-| `stadium-steer-brake-restart` | X at 632, a restart | the same (the Y after it is 3 updates off: a restart swallows frames of the button file) |
-| `stadium-loop` | loop 1634 to 1917, landing 2003 after 49 | the same |
-| `stadium-respawn` | X at 1200, back to the checkpoint | the same |
-| `desert-landing` | landings after 51, 32, 124 steps | the same |
-| `rally-finish` | finish 28.797 s, replay from 1997 | the same |
+| `stadium-straight` | 900 | under way |
+| `stadium-steer-brake-restart` | 983 | 2 restarts |
+| `stadium-loop` | 2400 | 2 checkpoints |
+| `stadium-respawn` | 1602 | 1 checkpoint, 1 respawn |
+| `desert-landing` | 2600 | 1 checkpoint |
+| `rally-finish` | 1997 | 1 checkpoint, finish in step 1897 at 28.797 s, end 99 steps later |
 
-The start of these states is 17 updates into the countdown in Stadium and 19 in the other two; with 17 instead of 19, the drives
-are quite different ones.
+**Not reached by any trace:** a half loop, a speed trap, a car on its roof, more than one lap, a ring as the last checkpoint, the
+other balloon mesh, groups C to F.
 
 ### Not run, and why
 
-- **Wireless, hot seat, platform and puzzle rules:** later rounds. On platform, puzzle and prebuilt tables the race mode ran, not
-  their own.
-- **`frames` above 1:** the run-out counts pictures (physics.md 8.3); the simulation counts one per update. Nothing else depends on it.
+- **Wireless and hot seat:** later rounds. **A test drive from a placed piece** (physics.md 8.4).
+- **Your own tracks:** their rules are compared, and their placement is (M8), but no drive on one: the tests' tracks are the game's. Puzzle
+  and test drive get the race's placement; the editor's grid can place pieces 57 and 45 otherwise ("The editor's route").
 - **After a sixth near piece:** the game's behaviour is undefined, both sides stop.
 - **The model's height:** see above. **Surface 4** is on no mesh of the game; only made-up wheels stand on it.
 - **`castSegment`, box and sphere shapes, debug drawing:** no part of an update in a race.

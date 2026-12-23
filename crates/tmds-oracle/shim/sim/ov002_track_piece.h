@@ -10,6 +10,7 @@ struct TmdsModel {
 struct TmdsModelRef {
     TmdsModel* ptr;
     TmdsModel* operator->() const { return ptr; }
+    operator TmdsModel*() const { return ptr; }
 };
 struct TrackPiece {
     s32 id;
