@@ -291,6 +291,12 @@ enum Edit {
     },
     /// The one forward declaration `struct name;` (with the `template` line before it) dropped.
     DropForward { name: &'static str },
+    /// The cast `(from)` right after `member =`, exactly once.
+    AssignedCast {
+        member: &'static str,
+        from: &'static str,
+        to: &'static str,
+    },
 }
 
 /// One `$OUT_DIR/m3/<include>`: items cut verbatim out of one game source, in the order given, each behind a `#line`
@@ -2170,6 +2176,413 @@ fn m8_extracts() -> Vec<M3Extract> {
     ]
 }
 
+/// Our glue for M10 (see docs/oracle.md, "M10"): whole race updates.
+const SIM_GLUE_SOURCES: &[&str] = &["cpp/sim_race.cpp"];
+
+/// Game files the M10 glue `#include`s whole from the checkout (tracked so that edits trigger a rebuild).
+const SIM_WHOLE_FILES: &[&str] = &[
+    "car/car_physics.cpp",
+    "car/car_physics.h",
+    "car/car_params.h",
+    "car/car_wheel.cpp",
+    "car/vehicle_config.h",
+    "collision/checkpoint_trigger_part.cpp",
+    "collision/collision_grid.cpp",
+    "collision/collision_grid.h",
+    "collision/collision_mesh.h",
+    "collision/collision_shape.cpp",
+    "collision/collision_shape.h",
+    "collision/fx_vec3.h",
+    "collision/fx_vec3_impl.h",
+    "collision/matrix_math.h",
+    "collision/trigger.cpp",
+    "collision/trigger.h",
+    "collision/trigger_plane.cpp",
+    "collision/trigger_plane.h",
+    "core/game_state.h",
+    "core/input.h",
+    "core/random_generators.cpp",
+    "core/random_generators.h",
+    "core/ref_counted.h",
+    "core/startup_globals.h",
+    "core/timer.h",
+    "overlay2/ov002_editor_grid_decls.h",
+    "overlay2/ov002_gearbox.cpp",
+    "overlay2/ov002_gearbox.h",
+    "overlay2/ov002_local_player.h",
+    "overlay2/ov002_player.h",
+    "overlay2/ov002_race_track.h",
+    "overlay2/ov002_track_object_setup.h",
+    "overlay2/ov002_trigger_list.h",
+    "race/car_recording.h",
+    "race/race_setup.h",
+    "race/race_state.h",
+    "race/recording_manager.h",
+];
+
+/// What the M10 glue takes out of the checkout besides whole files (docs/oracle.md, "M10"). It also uses extracts of
+/// [`m4_extracts`], [`m5_extracts`] and [`m6_extracts`].
+fn sim_extracts() -> Vec<M3Extract> {
+    use Cut::{EveryLine, One, Whole};
+    const MATRICES: &str = "two matrix pointers passed as u32";
+    let world = "collision/collision_world.cpp";
+    let race_track = "overlay2/ov002_race_track.cpp";
+    let extract = |include, file, cuts| M3Extract {
+        include,
+        file,
+        cuts,
+        edits: Vec::new(),
+    };
+    let matrices = || {
+        (
+            Edit::InList {
+                name: "transformMeshFromOriginal",
+                from: "u32",
+                to: "uintptr_t",
+                count: 2,
+            },
+            MATRICES,
+        )
+    };
+    vec![
+        // ---- the pad ----
+        extract(
+            "sim_pad_keys.inc",
+            "vendor/NitroSDK/include/nitro/pad/common/pad.h",
+            vec![EveryLine("#define PAD_KEY_", 4)],
+        ),
+        extract(
+            "sim_pad_touch.inc",
+            "core/pad_touch_input.cpp",
+            vec![
+                One("struct PadTouchInput : Input {"),
+                One("PadTouchInput::PadTouchInput()"),
+                One("PadTouchInput::~PadTouchInput() {"),
+                One("void PadTouchInput::update() {"),
+                One("BOOL PadTouchInput::isHeld(int mask) {"),
+                One("void PadTouchInput::ignoreUntilReleased(int mask) {"),
+                One("BOOL PadTouchInput::isPressed(int mask) {"),
+            ],
+        ),
+        extract(
+            "sim_pad_input.inc",
+            "core/pad_input.cpp",
+            vec![
+                One("void padInputUpdate(PadInput* self) {"),
+                One("void padInputSetKeys("),
+            ],
+        ),
+        // ---- collision ----
+        M3Extract {
+            include: "sim_collision_world_h.inc",
+            file: "collision/collision_world.h",
+            cuts: vec![Whole],
+            edits: vec![
+                matrices(),
+                (
+                    Edit::Local {
+                        name: "hitOut",
+                        from: "u32",
+                        to: "uintptr_t",
+                    },
+                    "a pointer kept in a u32",
+                ),
+            ],
+        },
+        extract(
+            "sim_collision_world.inc",
+            world,
+            vec![
+                One("struct Plane3dPrimitive : PlaneShape {"),
+                One("CollisionShape* CollisionWorld::createPlane("),
+                One("CollisionShape* CollisionWorld::createTrimesh("),
+                One("BOOL CollisionWorld::castSegment("),
+                One("void CollisionWorld::setQueryMasks("),
+                One("void CollisionWorld::queueSegment("),
+                One("BOOL CollisionWorld::castQueuedSegments() {"),
+                One("void CollisionWorld::addShape("),
+                One("void CollisionWorld::removeShape("),
+            ],
+        ),
+        extract(
+            "sim_query_box.inc",
+            "collision/collision_mesh.cpp",
+            vec![
+                One("static inline void collisionMeshQueryBox_resize("),
+                One("extern \"C\" void collisionMeshQueryBox("),
+            ],
+        ),
+        M3Extract {
+            include: "sim_trimesh.inc",
+            file: "collision/trimesh_primitive.cpp",
+            cuts: vec![
+                One("static inline CollisionVertex subVertexFromPoint("),
+                One("BOOL TrimeshPrimitive::intersectQueuedSegments("),
+            ],
+            edits: vec![(
+                Edit::AssignedCast {
+                    member: "hitOut",
+                    from: "u32",
+                    to: "uintptr_t",
+                },
+                "a pointer kept in a u32",
+            )],
+        },
+        // ---- the car, the recording ----
+        extract(
+            "sim_vehicle_config.inc",
+            "car/vehicle_config.cpp",
+            vec![
+                One("VehicleConfig::~VehicleConfig() {"),
+                One("const CarParams* VehicleConfig::getCarParams("),
+                One("CarPhysics* VehicleConfig::createCar("),
+                One("void VehicleConfig::updateCars() {"),
+                One("BOOL VehicleConfig::getSurfaceParams("),
+            ],
+        ),
+        extract(
+            "sim_recording_manager.inc",
+            "race/recording_manager.cpp",
+            vec![
+                One("void RecordingManager::allocBuffer() {"),
+                One("void RecordingManager::startRecordingIn("),
+                One("void RecordingManager::startRecording() {"),
+                One("void RecordingManager::stepRecording() {"),
+                One("u8* RecordingManager::getSharedBuffer("),
+            ],
+        ),
+        // ---- the players ----
+        extract(
+            "sim_local_player.inc",
+            "overlay2/ov002_local_player.cpp",
+            vec![
+                One("void LocalPlayer::setFinishTime("),
+                One("void LocalPlayer::applyControls() {"),
+                One("void LocalPlayer::setActive("),
+                One("s32 LocalPlayer::isInAir() {"),
+                One("void localPlayerPassCheckpoint("),
+            ],
+        ),
+        extract(
+            "sim_local_player_update.inc",
+            "car/local_player_update.cpp",
+            vec![
+                One("static inline fx32 distanceBetween("),
+                One("static inline const FxVec3& getLocalPlayerPosition("),
+                One("void LocalPlayer::update(int frames) {"),
+            ],
+        ),
+        extract(
+            "sim_player_manager.inc",
+            "overlay2/ov002_player_manager.cpp",
+            vec![
+                One("bool playerIndexLess(PlayerView* a, PlayerView* b) {"),
+                One("void playerManagerStartAll("),
+                One("void playerManagerResetAll("),
+                One("void playerManagerUpdateAll("),
+                One("PlayerView* playerManagerGetLocalPlayer("),
+                One("PlayerView* playerManagerGetGhost("),
+                One("void playerManagerUpdateDistances("),
+            ],
+        ),
+        // ---- the HUD's clock ----
+        extract(
+            "sim_hud_timer.inc",
+            "overlay2/ov002_hud_timer.cpp",
+            vec![
+                One("void hudTimerReset("),
+                One("void HudTimer::setShown("),
+                One("void HudTimer::update("),
+                One("void hudTimerBlink("),
+                One("void HudTimer::setTime("),
+                One("void hudTimerSetCountUp("),
+                One("void hudTimerSetCountDown("),
+                One("void hudTimerStart("),
+                One("void hudTimerStop("),
+            ],
+        ),
+        extract(
+            "sim_race_hud.inc",
+            "overlay2/ov002_race_hud.cpp",
+            vec![
+                One("void raceHudRestart("),
+                One("void raceHudOnFinish("),
+                One("void raceHudUpdate(RaceHud* self, int frames) {"),
+                One("void raceHudReset("),
+            ],
+        ),
+        // ---- the race ----
+        M3Extract {
+            include: "sim_trigger_list.inc",
+            file: "overlay2/ov002_trigger_list.cpp",
+            cuts: vec![Whole],
+            edits: vec![(
+                Edit::Token {
+                    from: "0x94",
+                    to: "TMDS_PLAYER_VELOCITY",
+                    count: 2,
+                },
+                "a view of the player with the DS's byte offset of its velocity (once in the code, once in a comment)",
+            )],
+        },
+        extract(
+            "sim_track_scene.inc",
+            "overlay2/ov002_track_scene.cpp",
+            vec![One("extern \"C\" void trackSceneSetStartPoint(")],
+        ),
+        M3Extract {
+            include: "sim_track_piece.inc",
+            file: "overlay2/ov002_track_piece.cpp",
+            cuts: vec![
+                One("extern \"C\" BOOL trackPieceIsStart("),
+                One("extern \"C\" BOOL trackPieceIsMultilap("),
+                One("extern \"C\" void trackPieceSetCollision("),
+            ],
+            edits: vec![matrices()],
+        },
+        M3Extract {
+            include: "sim_race_track.inc",
+            file: race_track,
+            cuts: vec![
+                One("static inline s32 maxFarCullCount() {"),
+                One("static inline s32 roundFx32(fx32 v) {"),
+                One("static inline TrackPiece* findStartPiece("),
+                One("static inline s32 indexOfPiece("),
+                One("static inline s32 followedPlayerIndex("),
+                One("static inline CameraManager* getCameraManager() {"),
+                One("struct PlayerPtrBox {"),
+                One("void raceTrackResetToStart(RaceTrack* self) {"),
+                One("s32 raceTrackGetFollowedPlayer("),
+                One("void raceTrackResetWithHud("),
+                One("void raceTrackOnCheckpoint("),
+                One("void raceTrackOnFinishLine("),
+                One("BOOL raceTrackIsPieceNear("),
+                One("TrackPiece* raceTrackSetCurrentPiece("),
+                One("void raceTrackUpdate("),
+                One("s32 raceTrackIndexOf("),
+                One("void raceTrackRestart("),
+                One("TrackPiece* raceTrackGetStart("),
+            ],
+            edits: vec![(
+                Edit::Indexing {
+                    function: "raceTrackSetCurrentPiece",
+                    member: "nearPieces",
+                    index: Some("slot"),
+                    with: "tmdsNearSlot",
+                    count: 1,
+                },
+                "a sixth near piece is written to nearPieces[255], outside the object: the glue ends the run there",
+            )],
+        },
+        extract(
+            "sim_race_state.inc",
+            "race/race_state.cpp",
+            vec![
+                One("static inline int RAD_TO_IDX(fx32 rad) {"),
+                EveryLine("#define RotY(", 1),
+                One("RaceState::RaceState(u32 index_)"),
+                One("RaceState::~RaceState() {"),
+                One("void RaceState::enter("),
+                One("void RaceState::restart("),
+                One("void RaceState::update("),
+                One("void RaceState::onFinishLine("),
+                One("void RaceState::onCheckpoint("),
+                One("void RaceState::updateCountdown() {"),
+                One("void RaceState::setRespawnPoint("),
+            ],
+        ),
+        extract(
+            "sim_update_race.inc",
+            "race/update_race.cpp",
+            vec![
+                One("static inline void clearNearPieces("),
+                One("static inline PlayerView* getPlayer("),
+                One("extern \"C\" void updateRace("),
+            ],
+        ),
+        extract(
+            "sim_race_mode.inc",
+            "overlay2/ov002_race_mode_race.cpp",
+            vec![
+                One("struct RaceModeRace : RaceState {"),
+                One("RaceModeRace::RaceModeRace()"),
+                One("void RaceModeRace::enter("),
+                One("void RaceModeRace::update("),
+            ],
+        ),
+    ]
+}
+
+/// Builds the M10 reference (whole race updates) into the static library `tmds_oracle_sim` (C++): the extracts of
+/// [`sim_extracts`] cut into `$OUT_DIR/sim/`, those of M4 to M6 it shares, the files of [`SIM_WHOLE_FILES`] included from the
+/// checkout, and our glue, in the namespace `tmds_sim`. Include order: `shim/sim` first, then as for M5; compiler settings as for
+/// M4, but optimised: runs of millions of updates are compared. Nothing is written into this repository.
+fn build_sim(src: &Path, manifest: &Path, out_dir: &Path) {
+    let sets = [
+        (sim_extracts(), "sim"),
+        (m6_extracts(), "m6"),
+        (m5_extracts(), "m5"),
+        (m4_extracts(), "m4"),
+    ];
+    let missing: Vec<String> = sets
+        .iter()
+        .flat_map(|(extracts, _)| extracts.iter().map(|e| e.file))
+        .chain(SIM_WHOLE_FILES.iter().copied())
+        .filter(|p| !src.join(p).exists())
+        .map(|p| src.join(p).display().to_string())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these M10 paths are missing: {}",
+        missing.join(", ")
+    );
+    for file in SIM_WHOLE_FILES {
+        println!("cargo::rerun-if-changed={}", src.join(file).display());
+    }
+    let mut build = cc::Build::new();
+    build.cpp(true).opt_level(2);
+    for shim in [
+        "shim/sim",
+        "shim/cars",
+        "shim/tracks",
+        "shim/g3d",
+        "shim",
+        "cpp",
+    ] {
+        build.include(manifest.join(shim));
+    }
+    for (extracts, name) in &sets {
+        let dir = out_dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("creating {}: {e}", dir.display()));
+        write_extracts(extracts, src, &dir);
+        build.include(dir);
+    }
+    for d in M5_INCLUDE_DIRS {
+        build.include(src.join(d));
+    }
+    build
+        .include(src.join(SDK_INCLUDE_DIR))
+        .define("SDK_FROM_TOOL", None);
+    for file in SIM_GLUE_SOURCES {
+        build.file(manifest.join(file));
+    }
+    build.warnings(false);
+    if build.get_compiler().is_like_msvc() {
+        build
+            .flag("/EHs")
+            .flag("/bigobj")
+            .define("_CRT_SECURE_NO_WARNINGS", None)
+            .define("NOMINMAX", None);
+    } else {
+        build
+            .flag("-fsigned-char")
+            .flag("-fwrapv")
+            .flag("-fno-strict-aliasing")
+            .flag_if_supported("-fpermissive");
+    }
+    build.compile("tmds_oracle_sim");
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(tmds_oracle_game)");
     println!("cargo::rerun-if-env-changed=TMDS_DECOMP_DIR");
@@ -2244,6 +2657,8 @@ fn main() {
     // The car glue uses all of those and the track glue's fixed-point library, so it is built before that; the ghosts'
     // race uses the car glue. The texts, pictures and sounds use the fixed-point library, the name tables and Lua.
     // The saves use only the entry points' fault text of those.
+    // The whole race update uses the car glue, the ghosts' fixed-point library and `normalizePath`.
+    build_sim(&src, &manifest, &out_dir);
     build_m8(&src, &manifest, &out_dir);
     build_m7(&src, &manifest, &out_dir);
     build_m6(&src, &manifest, &out_dir);
@@ -3229,6 +3644,22 @@ impl Edit {
                 (new, n) if n == count => Ok(Some(new)),
                 (_, n) => Err(format!("{n} times {from}, not {count}")),
             },
+            Edit::AssignedCast { member, from, to } => {
+                let cast = format!("({from})");
+                let at: Vec<usize> = token_offsets(text, member)
+                    .into_iter()
+                    .filter_map(|i| {
+                        let after = i + member.len();
+                        let value = text[after..].trim_start().strip_prefix('=')?.trim_start();
+                        value.starts_with(&cast).then(|| text.len() - value.len())
+                    })
+                    .collect();
+                match at[..] {
+                    [] => Ok(None),
+                    [i] => Ok(Some(splice(i, i + cast.len(), &format!("({to})")))),
+                    _ => Err(format!("{} casts of what {member} is set to", at.len())),
+                }
+            }
             Edit::DropForward { name } => {
                 let declaration = format!("struct {name};");
                 match text.match_indices(&declaration).collect::<Vec<_>>()[..] {

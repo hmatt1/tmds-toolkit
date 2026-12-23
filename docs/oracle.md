@@ -1486,6 +1486,162 @@ $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test custom_core_vs_game --test saves_core_vs_game -- --include-ignored
 ```
 
+## M10: driving
+
+L2 for M10: `tmds-sim`, a race update computed exactly, against the game's own `RaceModeRace::update`, host-built, and in it
+`updateRace` with everything that can influence the drive. Module `tmds_oracle::sim` (`SimGame`); tests
+`tests/sim_vs_game.rs` and, for traces of the real game, `tests/sim_vs_emulator.rs`. Specs: [formats/physics.md](formats/physics.md),
+[formats/collision.md](formats/collision.md).
+
+Every number is compared as it is; there is no tolerance. Three inputs of the game's side come from elsewhere, each compared on
+its own before:
+
+- **The placed pieces, the grid, the triggers' matrices:** tmds-core's placement (M4).
+- **The cars' numbers:** the M5 reference, so the game's own reader of `config/vehicles`.
+- **The height of the car's model:** `tmds_sim::model_height`, given to both sides. *Not compared here.*
+
+The collision files are read by the game's own `CollisionMesh::load`.
+
+### What is compared, and whose code runs
+
+| tmds-sim | The game's code |
+|---|---|
+| `math` | `FX_*`, `VEC_*`, `MTX_*` as host-built for M2 to M6, `FxVec3` (`src/collision/fx_vec3.h`) |
+| `cast_rays` | `queueSegment`, `castQueuedSegments`, `collisionMeshQueryBox`, `TrimeshPrimitive::intersectQueuedSegments`, `PlaneShape` |
+| `NearPieces` | `raceTrackUpdate`, `raceTrackSetCurrentPiece`, `raceTrackIsPieceNear`, `trackPieceSetCollision`, `addShape`, `removeShape`, `CollisionMesh::transformFromOriginal` |
+| `step_car` | `CarPhysics::update` and its stages, `CarWheel`, `Gearbox`, `VehicleConfig::getSurfaceParams` |
+| `Buttons::from_pad` | `PadTouchInput::update` |
+| `World::start`, `step` | `RaceModeRace::enter`, `update`, `updateRace`, `RaceState`, `LocalPlayer`, `triggerListUpdate`, `CheckpointTrigger`, `FinishLineTrigger`, `HudTimer` |
+| `Trace::record` with `RecordWriter` | `RecordingManager::stepRecording`, `CarRecording::writeFrame` |
+
+After each update the test compares: 80 words of the car; the five near slots, `current`, and the shape list in order with the place
+of each shape's mesh; the shown matrix and 17 values of the race; side, inside and armed of every trigger; the cleaned buttons;
+the steering and lean a ghost records. At the end of a race, every byte of the recording.
+
+**Left out of the comparison:** the sides, step and start velocity of an air turn while none is active (the game keeps old values and
+does not read them); `lastCheckpointPiece` before the first checkpoint (not set, not read). At the end of a race the game sets
+`fadingOut` and leaves; `RaceState::over` stands for it.
+
+### Build (`build.rs`, `build_sim`)
+
+`tmds_oracle_sim` has one unit, `cpp/sim_race.cpp`, in a namespace of its own, because M5 and M6 build some of the same classes with
+other stand-ins. `sim_extracts` lists what is cut out, `SIM_WHOLE_FILES` what is included whole. Names with C linkage would still
+meet: `shim/sim/sim_rename.h` renames them.
+
+| Game code | Problem on the host | Handling |
+|---|---|---|
+| `race_state.cpp` finds a checkpoint's `armed` by the DS's byte offset | another layout | the same byte by reference (`TriggerView`) |
+| One car seen through three views | the DS's offsets | the same bytes, `static_assert`s |
+| The game writes a sixth near piece outside its object | would destroy the host's memory | the slot is checked; the run ends (`GameEnd::SixthPiece`) |
+| `getPlayerCarMatrix` is declared with another type in each file | does not compile in one unit | one function for each type |
+
+Stand-ins (ours): `shim/sim/*.h`, the HUD's panels, cameras, sound, rumble, particles, screen fades, save tables, network. None gives
+back anything the update uses. The clock and the countdown are the game's own.
+
+**Gates** (refuse; never decide a result): the M3 gate on every mesh file; indices of pieces, pillars, triggers and grid cells; the
+gears and the piece of the last checkpoint in a state set by hand, which the game looks up without a check.
+
+### What the comparison established (2026-12-22)
+
+**No difference.** No line of the simulation had to change after the first comparison. What failed at first were the tests' own
+expectations: that some mesh has surface 4, that a random flight meets a sixth piece, and that nothing of the ghost menu is left at
+the start. In the order they were made:
+
+| Test | What | How much |
+|---|---|---|
+| `arithmetic_agrees` | products, quotients, wide inverse, dot, cross, length, unit, matrix times vector, turn about an axis, inverse; numbers of 1 to 32 bits | 400 000 sets, 36 570 divisions by zero |
+| `rays_agree` | bundles of 1 to 10 rays, all hits in order, on all 123 tables and the 8 tracks with the other balloon | 117 900 bundles; 232 899 hits, 25 930 on a mesh another piece holds, 1117 on the two flat meshes, 74 986 behind the start |
+| `near_pieces_agree`, `sixth_near_pieces_agree` | random flights; every place with a sixth piece | 314 400 updates, up to 5 slots; 4440 places on 97 tables |
+| `single_steps_agree_stage_by_stage` | cars in made-up states, after each of the 11 stages; the game's stages one by one against its own `update` | 314 400 steps |
+| `starts_agree` | the game's way from loading to the race, after 0, 1 and 200 updates in the ghost menu | 131 tables each |
+| `whole_races_agree`, `the_other_tables_agree` | drives from the start, along a medal ghost's line or wild, with respawns and restarts | 605 085 and about 99 000 updates; 6.3 MB of ghosts |
+| `made_up_moments_agree` | short drives from made-up moments of a race | 3920 moments, 352 714 updates |
+| `an_old_piece_ahead_after_a_restart_agrees` | every start and checkpoint, with the `current` that matters there | 1342 times |
+| `saved_states_go_on_exactly` | the state put into a race just begun: now and then, and after every single update | 290 642 updates with 1975 restores; 24 500 updates with one each |
+| `long_random_runs_agree` | 20 000 updates per drive, any driver | 1 129 620 updates in 20 s; longer runs on demand |
+
+**Branches reached** in the single steps and the drives, by count: corner hits 0 to 4 at once (226 994, 30 125, 42 031, 8118, 7132);
+0 to 4 springs; surfaces -1 to 11, each as the counted one at least 16 672 times; boost 55 319, trap 80 660, loop 55 240, half
+loop 55 168; change between forward and reverse 19 654; all gears; the roof's floor 30 005; lifted out of the ground 12 443; the
+Desert's hop 558; the spin of a corner hit in the air 16 867; the nose's drop 25 316; the speed limit in a loop 4050, of the spin
+4426; the world's edge 5332. In the drives: 1500 and more checkpoints, about 200 finishes, 63 laps.
+
+**The trace:** in every single step the changes of velocity and spin it reports add up to the whole change, and its speeds, revolutions,
+pull, brakes, surface numbers and corner sums are the game's own. The step gives the same with and without a trace.
+
+**Deliberate mistakes:** 63, one at a time, in arithmetic, collision, each stage and the race's rules (rounding, order of tests, limits
+off by one, a forgotten value). 62 are caught. One cannot be: whether x / 0 is 1 or -1. The quotient only goes on into products that
+round both to 0, for every number but the most negative one.
+
+**What the game does that the spec did not say**
+
+- An old `current` does leave pieces out on built-in tables (collision.md 7).
+- Behind the ghost menu the car already uses up the first crossing of a line that ends laps on 27 tables, and on `des/hard/0` a second
+  piece is on. After the first update of the race nothing of that is left. So the defined start (physics.md 9.4) gives the same drive as
+  the game's own way through the menu.
+
+### Traces from an emulator
+
+The second witness is the real game in an emulator: the trace tool of `tools/emulator-trace`, whose files
+(`tmds-emulator-trace`, version 1; one JSON object per line) are read as they are. `tests/sim_vs_emulator.rs` uses of the first line
+`format`, `version` and `pieces`, and of each step:
+
+| Field | Use |
+|---|---|
+| `keys` | the buttons of this update (already cleaned by the game) |
+| `keys_previous` | only of the first step: the buttons before it |
+| `clock` | the race clock **before** this update |
+| `near_pieces` | the slots **before** this update, so what the step could hit; not compared in an update that puts the car back |
+| `started`, `finish_time` | the trace has to begin in the countdown; it ends for us when the finish time goes back to 0 (the replay) |
+| `frames` | counted only |
+| `car`, `gearbox`, `wheels` | all 80 words of the car after this step, at the DS's offsets (`places`) |
+
+The track is found by its pieces, with either balloon mesh. The updates before the trace follow from the car's own step counter,
+minus 16 settling steps; no buttons are assumed in them. A header without `pieces`, or a trace that begins after the countdown, is refused.
+The reader is checked with traces made from the simulation: a change of one unit in any of the numbers is found at its step.
+
+**Done so far: the six cases' published events, not their numbers.** No trace file was at hand. Their button files were
+driven in the simulation, and what the tool's description says about the real runs came out at the same steps:
+
+| Case | In the emulator | In the simulation |
+|---|---|---|
+| `stadium-straight` | boosts 269, 687; landing 872 after 109 steps | the same |
+| `stadium-steer-brake-restart` | X at 632, a restart | the same (the Y after it is 3 updates off: a restart swallows frames of the button file) |
+| `stadium-loop` | loop 1634 to 1917, landing 2003 after 49 | the same |
+| `stadium-respawn` | X at 1200, back to the checkpoint | the same |
+| `desert-landing` | landings after 51, 32, 124 steps | the same |
+| `rally-finish` | finish 28.797 s, replay from 1997 | the same |
+
+The start of these states is 17 updates into the countdown in Stadium and 19 in the other two; with 17 instead of 19, the drives
+are quite different ones.
+
+### Not run, and why
+
+- **Wireless, hot seat, platform and puzzle rules:** later rounds. On platform, puzzle and prebuilt tables the race mode ran, not
+  their own.
+- **`frames` above 1:** the run-out counts pictures (physics.md 8.3); the simulation counts one per update. Nothing else depends on it.
+- **After a sixth near piece:** the game's behaviour is undefined, both sides stop.
+- **The model's height:** see above. **Surface 4** is on no mesh of the game; only made-up wheels stand on it.
+- **`castSegment`, box and sphere shapes, debug drawing:** no part of an update in a race.
+- **The console's divider and root units** are the shims of the Lua oracle, as documented; the emulator's traces are the test of them.
+
+### Commands
+
+```powershell
+$env:CARGO_TARGET_DIR = "target/sim"
+$env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
+$env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
+cargo test --release -p tmds-oracle --test sim_vs_game -- --include-ignored --nocapture
+# As long as wanted, and other drives:
+$env:TMDS_SIM_SECONDS = 540; $env:TMDS_SIM_SEED = 2
+cargo test --release -p tmds-oracle --test sim_vs_game -- --ignored --nocapture long_random
+# Traces of the real game:
+$env:TMDS_EMULATOR_TRACES = "C:\path\to\folder"
+cargo test --release -p tmds-oracle --test sim_vs_emulator -- --ignored --nocapture
+# Speed:
+cargo run --release -p tmds-sim --example speed -- $env:TMDS_ROM
+```
+
 ## Unicorn (ROM ARM code)
 
 - Crate `unicorn-engine` 2.1.5, features `arch_arm` only. **License GPL-2.0.** It is an optional dependency of a

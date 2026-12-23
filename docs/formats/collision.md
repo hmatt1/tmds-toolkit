@@ -1,6 +1,6 @@
 # Collision: the world the car drives on
 
-Status: spec for M10, written 2026-12-22 from the decompilation; not yet reviewed, nothing implemented. Part of
+Status: spec for M10, written 2026-12-22 from the decompilation, reviewed and corrected the same day. Part of
 [physics.md](physics.md), which says when each piece of this runs.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
@@ -268,7 +268,10 @@ Vertices, normals and candidate lists follow from these. The hit lists are empti
 
 **After a restart** (`updateRace`, `update_race.cpp:141-148`): slots 0..4 are disabled in order, then the start piece (or, on a
 respawn, the checkpoint piece) is enabled in slot 0. `current` keeps its **old** value. If the first cell ahead holds exactly that
-old piece, it is not enabled, although it should be. No built-in start was found where this matters, but the rule has to be there.
+old piece, it is not enabled, although it should be. The same holds after a **respawn**, where the car stands at a checkpoint and `current` is whatever it last drove over.
+**(measured)** Of the 671 places where a car is put back (123 tables, 8 of them with both balloon meshes), it first sees another
+piece than its own at 23. At four of these an old `current` then really leaves a piece out: the start of `des/hard/0` (piece 0) and
+its checkpoint piece 25, and the checkpoint pieces 0 and 17 of `puz/hard/1`. The game does the same ([oracle.md](../oracle.md), "M10").
 
 **Before the first race** (`raceTrackResetToStart`, `ov002_race_track.cpp:548-585`): the slots and `current` are emptied
 **without** disabling anything. The ghost menu runs race updates behind it ([physics.md](physics.md) §9.4), so a second piece
@@ -280,7 +283,14 @@ of [physics.md](physics.md) §9.4 instead.
 
 A throwaway program (not in this repository) built on `tmds-core`: for each of the 270 medal ghosts, §3 run over the recorded
 positions, and the four wheel rays of §4 cast from the recorded matrices. Recorded positions are up to 15 raw off, chassis rays
-were left out, and the box therefore was the wheels' own. The numbers show how common a case is. They are not a reference.
+were left out, and the box therefore was the wheels' own. The numbers show how common a case is. They are not a reference. Close
+to standstill they are unreliable: the direction of a movement of a few raw units is mostly the recording's own rounding, and it
+decides which cell lies ahead.
+
+The counts of tables were made without any drive. *Two pieces that share a mesh* (112, 25): pairs with the same mesh name whose
+cells, footprint or pillar, lie within two cells of each other on every axis. *A sixth piece* (26, 97): for each cell
+A from which the game finds a piece, how many different pieces the window of §3.3 around it holds, the found one included; possible
+when some window holds more than five. In the comparison with the game both stop at all 4440 such places.
 
 | | Stadium | Desert | Rally |
 |---|---|---|---|
@@ -295,7 +305,8 @@ were left out, and the box therefore was the wheels' own. The numbers show how c
 - **Once per track:** §2.2 for every (mesh, matrix) pair, with e1, e2 and n per triangle. In the game this is the cost of enabling
   a piece; here enabling becomes a change of index.
 - **Per step:** the box and its cells per shape, then candidates × segments triangle tests. With 12 candidates and 8 to 10
-  segments that is about 100 tests, and most end at the first or second condition. D and n do not depend on the segment's start.
+  segments that is about 100 tests, and most end at the first or second condition. This is a low estimate: it rests on the wheels'
+  own box, and the corners' rays make the box and the list longer. D and n do not depend on the segment's start.
 - ⌊2^56 / D⌋ is a real 64-bit division. Do it only after all conditions hold; the game starts it early only because its divider
   runs alongside.
 - Finding double candidates: a small "seen in this query" stamp per triangle gives the same order as the game's search.

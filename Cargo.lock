@@ -3561,6 +3561,7 @@ dependencies = [
  "cc",
  "sha1_smol",
  "tmds-core",
+ "tmds-sim",
  "unicorn-engine",
 ]
 
@@ -3573,6 +3574,13 @@ dependencies = [
  "pollster",
  "thiserror 2.0.21",
  "wgpu",
+]
+
+[[package]]
+name = "tmds-sim"
+version = "0.0.0"
+dependencies = [
+ "tmds-core",
 ]
 
 [[package]]

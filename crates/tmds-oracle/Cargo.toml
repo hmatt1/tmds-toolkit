@@ -23,6 +23,7 @@ cc = "1.15"
 sha1_smol = "1.0"
 # The code under test in the core-vs-game comparisons.
 tmds-core = { path = "../tmds-core" }
+tmds-sim = { path = "../tmds-sim" }
 
 # Not the workspace lints: FFI into host-built game code needs unsafe, allowed locally in the FFI module only.
 [lints.rust]

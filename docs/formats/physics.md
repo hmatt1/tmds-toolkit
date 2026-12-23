@@ -1,7 +1,8 @@
 # Driving physics: one race step, exactly
 
-Status: spec for M10 (`tmds-sim`), written 2026-12-22 from the decompilation; not yet reviewed, nothing implemented. The collision
-world is in [collision.md](collision.md).
+Status: spec for M10 (`tmds-sim`), written 2026-12-22 from the decompilation, reviewed and corrected the same day. What the
+comparison with the game's own code has confirmed is in [oracle.md](../oracle.md), "M10". The collision world is in
+[collision.md](collision.md).
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22. Everything is read from the code unless marked: **(ROM)** observed on the supported ROM,
@@ -43,7 +44,8 @@ Wheels are numbered front left, front right, rear left, rear right.
 
 ## 2. Arithmetic
 
-`tmds_core::tracks::fx` has these already, except where noted.
+`tmds_core::tracks::fx` has these already, except `inv64`, `mul64` and `dot`, which `tmds-sim` adds. Its `div` answers `None` for
+a zero divisor; in this document that means 0 (§2.4).
 
 ### 2.1 Numbers
 
@@ -133,8 +135,8 @@ So the simulation needs no floating point.
 ## 3. One race update
 
 `Application::runFrames` (`src/core/application.cpp:184-234`) runs 0 to 3 updates per picture. **Each update is the same whatever
-their number:** the pad is read before each one, and outside network races nothing in the step looks at how many frames have
-passed. The simulation has no notion of a picture.
+their number**, with one exception: the pad is read before each one, and in a single race only the run-out after the finish (§8.3)
+looks at how many frames have passed. The simulation has no notion of a picture; every update is one frame.
 
 Between updates nothing changes the state, except the pad. Sound, drawing and the camera read it only.
 
@@ -192,7 +194,7 @@ read, or read by nothing.
 | Any wheel touches | | **1** | S | C7 | `onGround` (`setMatrix` sets it, `car_physics.cpp:827`) |
 | Per wheel: touches | | 0 | S | C7 | `touching` |
 | Per wheel: ground normal | 1 | 0 | S | C7 | `contactNormal`; kept when the ray hits nothing |
-| Per wheel: compression | u | 0 | | C7, C8 | `compression` |
+| Per wheel: compression | u | 0 | S | C7, C8 | `compression`. The step does not read the old one, but W3 records it, one step late |
 | Per wheel: surface number | | 0 | S | C12 | `surface`; used in the **next** step |
 | Ground direction | 1 | (0, 1.0, 0) | S | C4 | `groundNormalX..Z`; kept in the air |
 | Steps on the ground / in the air | steps | 0 | S | C4 | `framesOnGround`, `framesInAir` |
@@ -212,6 +214,7 @@ read, or read by nothing.
 | Drive | 1 | see below | S | C2 | `drive` |
 | Lost grip | 1 | 0 | S | C3 | `powerSlide`, 0..0xF9A |
 | Slide energy | u | 0 | S | C5 | `driftEnergy` |
+| Body lean | rad | 0 | S | C9 | `bodyRoll`; a running value, recorded by W3 |
 | Pull factor | 1 | 1.0 | S | C1, C2 | `torqueScale` |
 | On a speed trap; drive kept there | | 0 | S | C1, C7, W7 | `onSpeedTrap`, `speedTrapDrive` |
 | Gear | | 1 | S | C2 | `Gearbox::gear`, −1 or 1.. |
@@ -222,7 +225,9 @@ read, or read by nothing.
 | Velocity when air control began | u/s | – | S | C6 | `airStartVelocity` |
 | Steering spring speed | 1/s | 0 | S | C2 | `steeringSpeed`; never moves with the ROM's cars |
 
-`drive` is not cleared by a reset, but the first C2 after one writes it before C1 can read it. Save it for any other moment.
+`drive` is not cleared by a reset, but the first C2 after one writes it before C1 can read it. Save it for any other moment. In
+the same way left, right and start velocity of the air turning keep their old values over a reset; C6 sets all three before it
+reads them.
 
 ### 4.4 World and race
 
@@ -236,8 +241,15 @@ read, or read by nothing.
 | Per trigger: side of the plane, inside, armed | §9.1 | S | W1, W7 |
 | Respawn position, direction, piece; last checkpoint piece | the start's | S | W1, W7 |
 | Respawn count | 0 | S | W1. For the display and platform medals |
-| Updates left after the finish; restart allowed | 100; yes | S | W10 |
+| Frames left of the run-out; restart allowed | 100; yes | S | W10 |
 | The pad's buttons in the last update | – | S | for "pressed" (§5.1) |
+| The recorder: packed matrix, last written values, record count, bytes | empty | S, or see below | W3 |
+
+**The recorder** (`CarRecording::writeFrame`, `src/race/car_recording.cpp:145-285`) runs before the car's step, so it writes the
+lean, steering and drawn compressions of the **previous** step (`src/overlay2/ov002_player_car.cpp:959-966`), beside the shown
+matrix. It has state of its own: what it wrote last decides what the next record holds. That state belongs to a saved one too,
+unless ghosts are written afterwards from the values W3 saw. `tmds-sim` does the latter: every step reports them, and
+`tmds_core::ghosts::RecordWriter` makes the file.
 
 ### 4.5 For display and sound
 
@@ -246,7 +258,7 @@ exactly.
 
 | What | Rule |
 |---|---|
-| Body lean | C9; **recorded**, so a ghost file needs it |
+| Body lean | C9; **recorded**, so it is state (§4.3) |
 | Wheel angles, wheel places | C12; [cars.md](cars.md) §2.3 |
 | Drawn compression | compression clamped to the visual travel; recorded |
 | Shown rpm | moves towards the engine's by `mul(difference, 0x4CD)` when falling, `0x19A` when rising (`local_player_update.cpp:99-102`) |
@@ -293,8 +305,10 @@ touch screen do nothing in a race. START pauses, unless R is held; SELECT change
 **Pressed** means held now and not in the last update. X, Y and START use it.
 
 **Opposite directions.** `PadTouchInput::update` (`src/core/pad_touch_input.cpp`) cleans the buttons first: the direction held
-longer wins, and two pressed at the same moment cancel. So the race never sees Left and Right together. A tool should apply this
-rule to raw input, or refuse both at once. A closed lid counts as no buttons.
+longer wins, and two pressed at the same moment cancel. So the race never sees Left and Right together. Up and Down get the same
+rule (`:84-92`), so **Up can cancel Down**, which slows the car in the air; Up does nothing else. A tool should apply this rule to
+raw input, or refuse both at once. A closed lid counts as no buttons. The class can also hold buttons back until they are released
+(`ignoreUntilReleased`, `:102-112`), but nothing in the decompiled source calls that.
 
 ### 5.2 From the pad to the car
 
@@ -444,7 +458,8 @@ A wheel counts for a special surface even if it did not touch, as long as its ra
 9. Forward gears: if rpm > `RpmAutoUpshift` and there is a higher gear: gear + 1, shift pause = `GearUpShiftDelay`. Else if rpm <
    the gear's downshift rpm and g > 1: gear − 1.
 
-Rule 1 uses the gear before rule 4, rules 5 to 9 the one after it.
+Rules 1 and 3 use the gear before rule 4, rules 5 to 9 the one after it. The value rule 7 puts in place of the gas is only for the
+pull; rule 8 tests the gas as rule 2 left it.
 
 ### 7.3 C3 `applyDriveForce`
 
@@ -475,9 +490,10 @@ Grip does not limit the pull.
 
 4. Push p = p ∘ 0xF33 (95 %).
 5. Ground direction: if wheels touch, the sum of their normals, else the old one; then `norm`, also of the old one. Steps on the
-   ground + 1 and in the air = 0 if any wheel touches; otherwise the other way round.
+   ground + 1 and in the air = 0 if any wheel touches; otherwise the other way round. C6, C7 and C9 use the counts as they stand
+   here; C7 does not change them.
 6. **Gravity.** Off loops (surfaces 9 and 10) the acceleration is (0, G, 0). On them it leans towards the track with speed: r =
-   `div(clamp(speed − 2.0, 0, 20.0), 20.0)`, a = `norm`al n ∘ G ∘ 0xC00 (75 %, rounded twice), and
+   `div(clamp(speed − 2.0, 0, 20.0), 20.0)`, a = n ∘ G ∘ 0xC00 (75 %, rounded twice; n is the ground direction of rule 5), and
 
    g = ((r·a.x) >> 12, G + ((r·(a.y − G)) >> 12), (r·a.z) >> 12), products in 32 bits.
 
@@ -485,19 +501,19 @@ Grip does not limit the pull.
 
 ### 7.5 C5 `steerAndMove`
 
-1. **Turning**, on the ground: e = speed fraction, times `SteerSpeedMultiplier` when the accelerator is not pressed; q = 1.0 −
-   clamp(`div0(e − F1, F2 − F1)`, 0, 1.0) with F1, F2 = `SteerEffectSpeedFraction1`, `2`; q = `mul(q, q)`; strength = slow +
-   `mul(fast − slow, 1.0 − q)`. **ω −= up ∘ `mul(mul(mul(steering, strength), f), dt)`.** Backwards f is negative, so the same
-   steering turns the car the other way.
+1. **Turning**, on the ground and with a top speed above 0: e = speed fraction, times `SteerSpeedMultiplier` when the accelerator
+   is not pressed; q = 1.0 − clamp(`div0(e − F1, F2 − F1)`, 0, 1.0) with F1, F2 = `SteerEffectSpeedFraction1`, `2`; q = `mul(q,
+   q)`; strength = slow + `mul(fast − slow, 1.0 − q)`. **ω −= up ∘ `mul(mul(mul(steering, strength), f), dt)`.** Backwards f is
+   negative, so the same steering turns the car the other way.
 2. **Slide energy** (also in the air): h = 1.0 − |steering|. If h < 0xE66 (steering more than 10 %): energy += `mul(|mul(s, dt)|,
    |steering|)`. If the accelerator is above 10 %: **v += forward ∘ `mul(mul(energy, DriftForwardMultiplier), h)`.** Then energy =
    `mul(energy, DriftEnergyDecay)`. Because of h the energy is given back when the steering is straightened, not in the turn.
 3. **Move:** w = v + p. If the car rests on its roof, or the accelerator is 0 and `dot(w, w)` < 0x19A: w = 0 and the car does not
    turn (the dead zone of [cars.md](cars.md) §2.4). Otherwise θ = `mul(−mag(ω), dt)` and **M = M · `rotAxis(norm(ω), θ)`** (3 × 3
    part). Then **position += w ∘ dt**, in both cases.
-4. Resting on the roof = no. If up.y < 0 and "upside down" (from the last C7): if position.y < floor: position.y = floor, v.y = 0,
-   v.x and v.z × 0x59A, ω and p × 0x733, resting = yes. Otherwise, if position.y < −0xCCC (−0.8): v.y = 0 and position.y = −0x7FF
-   (−0.5).
+4. Resting on the roof = no. Then, with up.y as step 3 left it: (a) up.y < 0 **and** "upside down" (from the last C7): if
+   position.y < floor: position.y = floor, v.y = 0, v.x and v.z × 0x59A, ω and p × 0x733, resting = yes; nothing else in this
+   case. (b) In every other case: if position.y < −0xCCC (−0.8): v.y = 0 and position.y = −0x7FF (−0.5).
 5. **The world's edges**, in the order x low, x high, z low, z high: beyond −0x2FFFF or 0x290000 (−48 and 656) the coordinate is
    set to the edge and v ∘ 0xF85 (97 %).
 6. Speed = `mag(v)`, without p.
@@ -528,6 +544,8 @@ M is the matrix after C5. Queued in this order, then cast at once ([collision.md
 | Roof | position | +up | 2.0 | up.y < 0 |
 | Loop | position | −up | 1.0 | on a loop or half loop |
 
+Before the rays are queued, **in every step**: upside down = (up.y < 0) (`:1134-1137`).
+
 A wheel's ray starts 1.5 u above the bottom of the tyre and ends 1.2 u below it.
 
 **Wheels** (`setWheelContact`, `:1283-1302`), with entry 0 of each list:
@@ -557,12 +575,13 @@ normal:
 
 Then, still in `updateContacts` (`:1178-1250`):
 
-9. Upside down: with a roof hit the floor = its y + 1.0, else no longer upside down.
+9. If upside down: with a roof hit, floor = the hit's y + 1.0; without one, upside down = no. In every other case the floor keeps
+   its value.
 10. Loop ray hit: **v += (−n ∘ |d|) ∘ `mul(div(clamp(speed − 1.0, 0, 5.0), 5.0), 2.0)`**. It keeps the car on the track.
 11. No corner hit: done. Otherwise N = normal sum / hits (each component cut toward 0, not normalised); **v −= N ∘ `dot(N, v)`**,
     unless N is zero.
 12. Resting on the roof: done.
-13. With i = `inv(hits)`: **v += impulse sum ∘ i; ω += spin sum ∘ i.**
+13. With i = `inv(hits << 12)`: **v += impulse sum ∘ i; ω += spin sum ∘ i.**
 14. Desert only: q = `norm(impulse sum)`; if fewer than 16 steps on the ground and 0xE3D < q.y < 0xFAE: v += q ∘ 15.0.
 15. **v ∘ 0xEF6** (93.5 %); in the Desert only x and z. Kept drive − 0x400, not below 0.
 
@@ -586,8 +605,8 @@ F = 0, T = 0. "On the ground" is the new one from C7, speed is C5's.
    −`mul(o.z, XZ)`), Y = the surface's `AngularFrictionYGround` on the ground, else `AngularFrictionYAir`; XZ =
    `AngularFrictionXZGround` always. If the determinant is 0, M itself takes the place of the inverse.
 3. **Body lean** ([cars.md](cars.md) §5.4), with D.y.
-4. In the air for more than 4 steps, **the nose drops:** if up.y ≥ 0xF29: T −= left ∘ `CentreOfGravityInZ`; else if up.y > 0: T −=
-   left ∘ `mul(CentreOfGravityInZ, up.y >> 2)`.
+4. **The nose drops** if no wheel touches after C7 **and** C4's count of steps in the air is above 4: if up.y ≥ 0xF29: T −= left ∘
+   `CentreOfGravityInZ`; else if up.y > 0: T −= left ∘ `mul(CentreOfGravityInZ, up.y >> 2)`.
 5. T += `rotate(D, M)`.
 6. **Damping:** if n > 0 springs acted: F −= up ∘ `mul(dot(v, up), SuspensionFrictionLinear · n)`.
 7. **v += F ∘ dt; ω += T ∘ dt.**
@@ -647,7 +666,11 @@ finish.
   (`setFinishTime`, `ov002_local_player.cpp:175-180`); the recording gets the full value. From W5 of the next update on,
   accelerator and brake are 0. (A finish at clock 0, in the first update after the countdown, would count as "not finished" for
   the pedals.)
-- The car goes on for 100 updates; then the result screen comes. In this time X and Y do nothing.
+- **The run-out:** a count of 100 goes down by the update's number of **frames**, beginning in the crossing update
+  (`src/race/quick_race.cpp:110`, `src/overlay2/ov002_race_mode_race.cpp:146`, `src/race/platform_race.cpp:118`); at 0 the result
+  screen comes. Usually an update is one frame, and 99 updates follow the crossing one. After slow pictures the first update of a
+  picture counts for up to 4 (`src/core/application.cpp:217-228`), so fewer follow. The simulation takes 1; a comparison with an
+  emulator feeds in the game's own argument. In this time X and Y do nothing.
 - A pause (START) stops everything between two updates. Going on changes nothing in the state of §4. After the finish there is no
   pause.
 
@@ -674,7 +697,10 @@ pillars and the ground (and leaks, [collision.md](collision.md) §3.4).
 
 ### 9.3 X and Y in a race (W1)
 
-If restarting is allowed (always, until the finish; in a hot-seat turn not in the countdown), and not in a replay:
+The keys count (`update_race.cpp:118-121`) while a race camera is on, the state machine is in none of five result and menu states
+(0x2B, 0x2C, 0x2E, 0x2F, 0x58), the race is not the replay chosen by button, and the race state allows a restart (always, until
+the finish; in a hot-seat turn not in the countdown). While somebody drives a single race, only the last matters. **Restart in the
+pause menu** (`src/overlay2/ov002_pause_screen.cpp:506-530`) does the same as Y: near pieces off, `raceTrackRestart` to the start.
 
 **X pressed:**
 
@@ -740,6 +766,7 @@ code's names, plus these inside C2 and C7:
 | C7 | rays, wheels, corners 0..3, loop pull, response | each ray with all its hits, triangle and shape; j, J, spin and push per corner |
 | C9 | springs, turning friction, nose, damping, limits | F and T per wheel and per cause |
 
+- **The sub-stages of C4 and C9 are ours.** The game's functions do all of it in one go, so only their sum can be compared.
 - The hook is a type parameter with empty default methods, so an unused trace compiles to nothing. It receives references and
   cannot change the state.
 - A stage reports its inputs, its results and the state after it. For "explain this step", recomputing a formula from the reported
@@ -789,10 +816,11 @@ Host traps:
 1. **Whole updates:** track, car, balloon variant, buttons per update in; after each update the state of §4 and the near slots,
    shape list and mesh holders out.
 2. **Per stage:** the glue calls C1 to C12 itself in the order of §7 on one copy, and `CarPhysics::update` on another, and
-   compares the two. So the stage-wise trace is proven to be the game's. Its output feeds a comparison per stage.
+   compares the two. The glue also has to count `frameCount` and `time`, which `CarPhysics::update` does itself. So the stage-wise
+   trace is proven to be the game's. Its output feeds a comparison per stage.
 3. **From any state:** set all S fields, run one step. Millions of made-up states reach branches that drives rarely do.
 4. **World alone:** a list of positions and velocities through `raceTrackUpdate`; rays through `castQueuedSegments`, with all
-   hits.
+   hits. For made-up worlds, append the shapes in the wanted order, then move each mesh to the piece that shall hold it.
 
 Compare raw integers, all fields, no tolerance; report the first stage that differs, not only the first update.
 
@@ -828,6 +856,8 @@ of ours. It is not proof about real hardware.
 | `CarPhysics::update` (r0 = the car) | 0x020A5320 |
 | C1, C2, C3, C4 | 0x020A074C, 0x020A32A4, 0x020A5024, 0x020A49A0 |
 | C5, C6, C7, C9, C12 | 0x020A3FE4, 0x020A0444, 0x020A17C0, 0x020A35C0, 0x020A25A8 |
+| C8 and C10 | 0x01FFF404, four calls each. C7 calls it too, for every wheel whose ray hit |
+| C11 | inlined into `CarPhysics::update`; its result shows at the entry of C12 |
 | `Gearbox::update` | 0x021127E0 |
 | `raceTrackUpdate`, `raceTrackSetCurrentPiece`, `trackPieceSetCollision` | 0x021150E4, 0x02115730, 0x02108B6C |
 | `triggerListUpdate`, `raceHudUpdate`, `trackSceneSetStartPoint` | 0x0210FDB4, 0x0211B924, 0x02120BF4 |
@@ -838,7 +868,8 @@ of ours. It is not proof about real hardware.
 pointers is at +0x244) and the gearbox (0x78 bytes; pointer at +0x308). At each entry of `updateRace`: the pad's held and previous
 buttons (two 16-bit words at +4 and +6), the local player's matrix, velocity, finish time and started flag (+0x64, +0x94, +0xA8,
 +0xE6), the race's `current` piece and near slots (+0x21A0, +0x23A0), and the shape list (+4 of the collision world). Function
-entries and exits are enough; no instruction trace is needed.
+entries and exits are enough; no instruction trace is needed. Log every `trackPieceSetCollision` call too: it is the history of
+the shape list. The rays' hits are not compared in the emulator; they show in the wheels and corners.
 
 **Feeding buttons:** play them in, but **take as input what the game itself saw**, the pad words at each `updateRace`. That makes
 the comparison independent of dropped pictures and of the emulator's timing. Start from an emulator state saved in the ghost menu,
@@ -865,14 +896,14 @@ seen flat ground.
 4. The car on real tracks from made-up states (entry point 3), then whole updates.
 5. Race: triggers, clock, countdown, respawn, restart, finish.
 6. Save and restore: at every update of a run, save, restore into a fresh simulation, run on, compare. Any forgotten field shows
-   here.
+   here. Compare the ghost's bytes too.
 7. The second witness; its first race as early as step 3.
 
 ### 13.6 Blind spots
 
 - The divider and square root on real hardware, above all x / 0 (used by two flat meshes) and 0 / 0.
-- Interrupts that use the divider while the game waits for it: the SDK saves the units when it switches threads; whether every
-  handler leaves them alone was not checked.
+- Interrupts that use the divider while the game waits for it: the game's own interrupt handlers touch neither unit, and the SDK
+  saves both when it switches threads. The SDK's own handlers were not checked.
 - The heap word of [collision.md](collision.md) §3.4.
 - Our glue around `updateRace`, if both sides are given the same wrong order. The second witness covers it.
 - Paths neither generators nor tracks reach; the branch count shows which.
