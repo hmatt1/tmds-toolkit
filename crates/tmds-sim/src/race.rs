@@ -1,14 +1,13 @@
 //! One whole update of a race (`docs/formats/physics.md` 3, 8, 9): `updateRace` and the race state's few lines after it.
 
 use tmds_core::ghosts::{CarSample, REFRESH_RATE, trigger_look_ahead};
-use tmds_core::tracks::TriggerKind;
 
 use crate::buttons::Buttons;
 use crate::car::CarModel;
-use crate::map::{TrackMap, Trigger};
+use crate::map::{NO_PIECE, TrackMap};
 use crate::math::{Frame, ONE, STEP_TIME, add, length, scale, sub, unit};
 use crate::near::NearPieces;
-use crate::physics::step_car;
+use crate::physics::{StepValues, step_car};
 use crate::state::{CarState, RaceState, State, TriggerState};
 use crate::trace::{Detail, Stage, Trace};
 use crate::{Rules, Stop, World};
@@ -18,7 +17,73 @@ const COUNTDOWN: i32 = 3 * ONE;
 /// The steps in which a car settles after a reset.
 const SETTLING_STEPS: u8 = 16;
 
+/// What an update did that a player hears or sees at once. It costs nothing, unlike a trace with details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Events {
+    /// X or Y put the car back.
+    pub put_back: Option<PutBack>,
+    /// "Go": the pedals work from the next update on, and the clock is at 0.
+    pub started: bool,
+    /// The checkpoints that counted, as bits: bit `i` for [`TrackMap::triggers`]`[i]`. Almost always one at most.
+    pub checkpoints: u64,
+    /// Laps that ended, the last one not included: that is the finish.
+    pub laps_ended: u8,
+    /// The lap the car is in after this update, from 0.
+    pub lap: i32,
+    /// The race clock at which checkpoints, laps and the finish of this update count. Seconds x 4096.
+    pub time: i32,
+    /// The finish time in full, in the update that notes it.
+    pub finish: Option<i32>,
+    /// The engine, the speeds and crashes of this update's step.
+    pub step: StepValues,
+}
+
+/// Where the car was put back to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PutBack {
+    /// A new attempt begins: the clock and the recording too.
+    Start,
+    /// The last checkpoint. The clock runs on.
+    Checkpoint,
+}
+
+/// All a run needs besides its track, car, rules and buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RunStart {
+    /// The buttons held in the update before the run's first one: X and Y count when they are *pressed*.
+    pub before: Buttons,
+    /// The piece last seen ahead of the car before the reset, or [`NO_PIECE`]. A restart does not clear it, and at a few places it leaves a
+    /// piece out of the collision world (collision.md 7).
+    pub piece_ahead: u8,
+}
+
+impl Default for RunStart {
+    /// The defined start: nothing pressed, nothing seen.
+    fn default() -> Self {
+        Self {
+            before: Buttons::NONE,
+            piece_ahead: NO_PIECE,
+        }
+    }
+}
+
 impl World {
+    /// The laps of a drive on this track. A puzzle always has one (`EditorTestDrive::startTestDrive`).
+    pub fn laps(&self) -> i32 {
+        match self.rules {
+            Rules::Puzzle => 1,
+            _ => self.track.laps,
+        }
+    }
+
+    /// The state before the first update of a run.
+    pub fn start_run(&self, start: &RunStart) -> State {
+        let mut state = self.start(start.before);
+        state.buttons_before = start.before;
+        state.near.current = start.piece_ahead;
+        state
+    }
+
     /// The defined start of a run (9.4): the car settled on the start piece, the countdown at 3 seconds, nothing pressed.
     /// `buttons`: those held while the car settles; only a start in mid-air reads them.
     pub fn start(&self, buttons: Buttons) -> State {
@@ -42,12 +107,15 @@ impl World {
 
 /// One update with these buttons held. After an error the state stays where the simulation stopped, and every further step
 /// gives the same error.
+///
+/// The state has to belong to this world: one from [`World::start`] or [`World::from_words`], or one [`World::check`] accepts. With another
+/// it can panic, or drive on wrongly.
 pub fn step<T: Trace>(
     world: &World,
     state: &mut State,
     buttons: Buttons,
     trace: &mut T,
-) -> Result<(), Stop> {
+) -> Result<Events, Stop> {
     step_frames(world, state, buttons, 1, trace)
 }
 
@@ -59,7 +127,7 @@ pub fn step_frames<T: Trace>(
     buttons: Buttons,
     frames: u8,
     trace: &mut T,
-) -> Result<(), Stop> {
+) -> Result<Events, Stop> {
     if let Some(stop) = state.stopped {
         return Err(stop);
     }
@@ -76,22 +144,24 @@ fn update<T: Trace>(
     buttons: Buttons,
     frames: u8,
     trace: &mut T,
-) -> Result<(), Stop> {
+) -> Result<Events, Stop> {
     if state.race.over {
         return Err(Stop::RaceOver);
     }
     // A puzzle's test drive does W9 and W10 first (`PuzzleTestDrive::update`), the others last.
     let puzzle = world.rules == Rules::Puzzle;
+    let mut events = Events::default();
     if puzzle {
-        count_down(state, trace);
-        finish(world.rules, state, frames, trace);
+        events.started = count_down(state, trace);
+        events.finish = finish(world.rules, state, frames, trace);
     }
-    update_race(world, state, buttons, trace)?;
+    update_race(world, state, buttons, &mut events, trace)?;
     if !puzzle {
-        count_down(state, trace);
-        finish(world.rules, state, frames, trace);
+        events.started = count_down(state, trace);
+        events.finish = finish(world.rules, state, frames, trace);
     }
-    Ok(())
+    events.lap = world.laps().wrapping_sub(state.race.laps_left);
+    Ok(events)
 }
 
 /// W1 to W8, `updateRace`.
@@ -99,13 +169,14 @@ fn update_race<T: Trace>(
     world: &World,
     state: &mut State,
     buttons: Buttons,
+    events: &mut Events,
     trace: &mut T,
 ) -> Result<(), Stop> {
     let (track, car) = (&*world.track, &*world.car);
     let before = std::mem::replace(&mut state.buttons_before, buttons);
     // W1.
     if state.race.restart_allowed {
-        restart_keys(world, state, buttons, before, trace)?;
+        events.put_back = restart_keys(world, state, buttons, before, trace)?;
     }
     trace.stage(Stage::RestartKeys, state);
     // W3: the place of the last update, and the lean, steering and springs of the last step.
@@ -114,7 +185,7 @@ fn update_race<T: Trace>(
     }
     trace.stage(Stage::StepRecording, state);
     // W4.
-    step_car(car, track, &state.near, &mut state.car, buttons, trace);
+    events.step = step_car(car, track, &state.near, &mut state.car, buttons, trace);
     // W5.
     apply_controls(state, buttons);
     let moved = sub(state.car.body.position, state.race.shown.position);
@@ -133,9 +204,10 @@ fn update_race<T: Trace>(
     // W7.
     let ahead = scale(unit(velocity), trigger_look_ahead(track.environment));
     let point = add(state.race.shown.position, ahead);
+    events.time = state.race.clock;
     for i in 0..track.triggers.len() {
         if enters(track, &mut state.race, i, point) {
-            pass(track, state, i, trace);
+            pass(track, state, i, events, trace);
         }
     }
     trace.stage(Stage::TriggerListUpdate, state);
@@ -152,30 +224,35 @@ fn update_race<T: Trace>(
     Ok(())
 }
 
-/// W9, `updateCountdown`.
-fn count_down<T: Trace>(state: &mut State, trace: &mut T) {
+/// W9, `updateCountdown`. Whether the race starts.
+fn count_down<T: Trace>(state: &mut State, trace: &mut T) -> bool {
     let race = &mut state.race;
+    let mut started = false;
     if race.waiting_for_start {
         race.clock_runs = true;
         if race.clock == 0 {
             race.waiting_for_start = false;
             race.counting_down = false;
             race.started = true;
+            started = true;
             if T::DETAILS {
                 trace.detail(&Detail::Started);
             }
         }
     }
     trace.stage(Stage::UpdateCountdown, state);
+    started
 }
 
-/// W10: the finish time, and the run-out (8.3).
-fn finish<T: Trace>(rules: Rules, state: &mut State, frames: u8, trace: &mut T) {
+/// W10: the finish time, which it returns in the update that notes it, and the run-out (8.3).
+fn finish<T: Trace>(rules: Rules, state: &mut State, frames: u8, trace: &mut T) -> Option<i32> {
     let race = &mut state.race;
+    let mut time = None;
     if race.finished {
         if !race.finish_noted {
             race.finish_time = race.clock & !0x1F;
             race.finish_noted = true;
+            time = Some(race.clock);
             if T::DETAILS {
                 trace.detail(&Detail::Finished { time: race.clock });
             }
@@ -194,6 +271,7 @@ fn finish<T: Trace>(rules: Rules, state: &mut State, frames: u8, trace: &mut T) 
         }
     }
     trace.stage(Stage::Finish, state);
+    time
 }
 
 /// What `CarRecording::writeFrame` reads (4.4).
@@ -237,7 +315,8 @@ fn restart_keys<T: Trace>(
     buttons: Buttons,
     before: Buttons,
     trace: &mut T,
-) -> Result<(), Stop> {
+) -> Result<Option<PutBack>, Stop> {
+    let mut put_back = None;
     if buttons.pressed(before, Buttons::RESPAWN) {
         let race = &mut state.race;
         race.respawn_count = if race.checkpoints_passed != 0 {
@@ -254,14 +333,14 @@ fn restart_keys<T: Trace>(
             race.respawn_count = 0;
         }
         state.near.clear(&world.track);
-        restart(world, state, to_start, buttons, trace)?;
+        put_back = Some(restart(world, state, to_start, buttons, trace)?);
     }
     if buttons.pressed(before, Buttons::RESTART) {
         state.race.respawn_count = 0;
         state.near.clear(&world.track);
-        restart(world, state, true, buttons, trace)?;
+        put_back = Some(restart(world, state, true, buttons, trace)?);
     }
-    Ok(())
+    Ok(put_back)
 }
 
 /// `RaceState::restart` (9.3), with the car's reset (9.1).
@@ -271,7 +350,7 @@ fn restart<T: Trace>(
     to_start: bool,
     buttons: Buttons,
     trace: &mut T,
-) -> Result<(), Stop> {
+) -> Result<PutBack, Stop> {
     let track = &*world.track;
     let to_start = to_start || state.race.checkpoints_passed == 0 || state.race.finished;
     if to_start {
@@ -282,18 +361,16 @@ fn restart<T: Trace>(
         race.counting_down = true;
         race.clock_runs = true;
         race.checkpoints_passed = 0;
-        // `EditorTestDrive::startTestDrive` sets one lap for a puzzle, whatever the track says.
-        race.laps_left = match world.rules {
-            Rules::Puzzle => 1,
-            _ => track.laps,
-        };
+        race.laps_left = world.laps();
+        // The game leaves the old one, and does not read it before the next checkpoint.
+        race.last_checkpoint_piece = track.start;
         race.skip_first_crossing = true;
         race.respawn_piece = track.start;
         for (t, trigger) in race.triggers.iter_mut().zip(&track.triggers) {
             *t = TriggerState {
                 side: 0,
                 inside: false,
-                armed: is_checkpoint(trigger),
+                armed: trigger.is_checkpoint(),
             };
         }
     }
@@ -321,9 +398,7 @@ fn restart<T: Trace>(
     state.car = CarState::at_rest(&place);
     state.car.drive = drive;
     for step in 0..SETTLING_STEPS {
-        if T::DETAILS {
-            trace.detail(&Detail::Settling { step });
-        }
+        trace.settling(Some(step));
         step_car(
             &world.car,
             track,
@@ -333,7 +408,12 @@ fn restart<T: Trace>(
             trace,
         );
     }
-    Ok(())
+    trace.settling(None);
+    Ok(if to_start {
+        PutBack::Start
+    } else {
+        PutBack::Checkpoint
+    })
 }
 
 /// Whether the car just went through a checkpoint's or finish line's rectangle (`testPoint`).
@@ -348,14 +428,18 @@ fn enters(track: &TrackMap, race: &mut RaceState, i: usize, point: [i32; 3]) -> 
 }
 
 /// W7 (8.1): the car went through trigger `i`.
-fn pass<T: Trace>(track: &TrackMap, state: &mut State, i: usize, trace: &mut T) {
-    match track.triggers[i].kind {
-        TriggerKind::Checkpoint { .. } => {
-            if std::mem::take(&mut state.race.triggers[i].armed) {
-                pass_checkpoint(track, state, track.triggers[i].piece, trace);
-            }
-        }
-        TriggerKind::Finish => cross_finish(track, state, trace),
+fn pass<T: Trace>(
+    track: &TrackMap,
+    state: &mut State,
+    i: usize,
+    events: &mut Events,
+    trace: &mut T,
+) {
+    if !track.triggers[i].is_checkpoint() {
+        cross_finish(track, state, events, trace);
+    } else if std::mem::take(&mut state.race.triggers[i].armed) {
+        events.checkpoints |= 1 << i;
+        pass_checkpoint(track, state, track.triggers[i].piece, trace);
     }
 }
 
@@ -375,7 +459,7 @@ fn pass_checkpoint<T: Trace>(track: &TrackMap, state: &mut State, piece: u8, tra
 }
 
 /// `RaceState::onFinishLine`.
-fn cross_finish<T: Trace>(track: &TrackMap, state: &mut State, trace: &mut T) {
+fn cross_finish<T: Trace>(track: &TrackMap, state: &mut State, events: &mut Events, trace: &mut T) {
     let race = &mut state.race;
     let finish = |race: &mut RaceState| {
         race.finished = true;
@@ -397,6 +481,7 @@ fn cross_finish<T: Trace>(track: &TrackMap, state: &mut State, trace: &mut T) {
     if race.laps_left == 0 {
         finish(race);
     } else {
+        events.laps_ended += 1;
         if T::DETAILS {
             let (left, time) = (race.laps_left, race.clock);
             trace.detail(&Detail::Lap { left, time });
@@ -404,10 +489,6 @@ fn cross_finish<T: Trace>(track: &TrackMap, state: &mut State, trace: &mut T) {
         pass_checkpoint(track, state, track.start, trace);
     }
     for (t, trigger) in state.race.triggers.iter_mut().zip(&track.triggers) {
-        t.armed |= is_checkpoint(trigger);
+        t.armed |= trigger.is_checkpoint();
     }
-}
-
-fn is_checkpoint(trigger: &Trigger) -> bool {
-    matches!(trigger.kind, TriggerKind::Checkpoint { .. })
 }

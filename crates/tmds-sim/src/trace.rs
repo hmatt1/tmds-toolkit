@@ -167,8 +167,6 @@ pub enum SpinCause {
 /// A value the step worked out, with what it was made from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Detail<'a> {
-    /// One of the 16 steps in which a car settles after a reset begins (0..15).
-    Settling { step: u8 },
     /// C1. `counted`: the surface most wheels stand on, -1 for none.
     Surface {
         counted: i32,
@@ -298,6 +296,11 @@ pub trait Trace {
     #[inline(always)]
     fn stage(&mut self, _stage: Stage, _state: &State) {}
 
+    /// The car's next steps are number `step` (0 to 15) of the 16 in which it settles after a reset, or, with `None`, the one step of
+    /// the update again. So [`Trace::car_stage`] and [`Trace::detail`] can be told apart.
+    #[inline(always)]
+    fn settling(&mut self, _step: Option<u8>) {}
+
     /// The record a ghost gets in this update. See [`tmds_core::ghosts::RecordWriter`].
     #[inline(always)]
     fn record(&mut self, _sample: &CarSample) {}
@@ -327,6 +330,11 @@ impl<A: Trace, B: Trace> Trace for (A, B) {
         self.1.stage(stage, state);
     }
     #[inline(always)]
+    fn settling(&mut self, step: Option<u8>) {
+        self.0.settling(step);
+        self.1.settling(step);
+    }
+    #[inline(always)]
     fn record(&mut self, sample: &CarSample) {
         self.0.record(sample);
         self.1.record(sample);
@@ -353,6 +361,10 @@ impl<T: Trace> Trace for &mut T {
     #[inline(always)]
     fn stage(&mut self, stage: Stage, state: &State) {
         (**self).stage(stage, state);
+    }
+    #[inline(always)]
+    fn settling(&mut self, step: Option<u8>) {
+        (**self).settling(step);
     }
     #[inline(always)]
     fn record(&mut self, sample: &CarSample) {

@@ -41,6 +41,12 @@ jobs:
       - name: WebAssembly build of tmds-core
         run: cargo build -p tmds-core --target wasm32-unknown-unknown --locked
 
+      # The simulation in WebAssembly: builds, and gives the pinned drives on a made-up track.
+      - name: WebAssembly check of tmds-sim
+        run: |
+          cargo build -p tmds-sim --example made_up_drive --target wasm32-unknown-unknown --release --locked
+          node crates/tmds-sim/tests/run_wasm.mjs target/wasm32-unknown-unknown/release/examples/made_up_drive.wasm
+
   # Code only Windows compiles, such as the desktop app's sound player. macOS has its own workflow (macos.yml).
   windows:
     runs-on: windows-latest

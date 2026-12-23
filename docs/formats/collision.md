@@ -159,8 +159,26 @@ depend on the menu path taken. The code alone cannot say.
   there.
 - No medal ghost does it. In 815 020 updates and 15 936 changes of piece at most **four** slots are in use.
 
+**How often does it happen? (measured**, 2026-12-23, `sim_census.rs`, 3000 drives of at most 90 seconds on each of the 98 races, with both
+balloon meshes where there are two)
+
+| Driver | Drives | Hours driven | Ended by a sixth piece |
+|---|---|---|---|
+| along the gold medal's line, with mistakes | 294 000 | 5280 | **9**: `ral/medium/3` 8, `des/medium/3` 1 |
+| random buttons, with respawns | 294 000 | 7343 | **452**: `des/hard/0` 389, `ral/medium/3` 46, `ral/medium/1` 8, `sta/easy/4`, `des/easy/1` and `ral/hard/1` 3 each |
+
+So a person who drives the track meets it about once in 600 hours. Only who leaves the road on `des/hard/0` meets it often: 13 % of the random
+drives there. On 90 of the 98 it never happened.
+
 **Rule for the simulation:** stop with a clear result, `sixth near piece`, before the write. The exact continuation above may be
 offered as an option once an emulator has shown what the word is (§10).
+
+**Driving live** (`Drive::live`) refuses only the one update: the car stands where it was, and the update is not part of the drive. Other buttons can
+be tried from there. X and Y work as in the game, which empties the slots before it needs a new one. A list of buttons that is driven again
+ends there.
+
+**For the driving view:** pause, and say *"The game itself could crash here: too many track blocks at one place. Go back a few seconds, or
+press X or Y."* The first choice is to go back two seconds. Never end the drive, never drive on as if nothing had happened.
 
 ## 4. The car's rays
 
@@ -276,7 +294,8 @@ its checkpoint piece 25, and the checkpoint pieces 0 and 17 of `puz/hard/1`. The
 **Before the first race** (`raceTrackResetToStart`, `ov002_race_track.cpp:548-585`): the slots and `current` are emptied
 **without** disabling anything. The ghost menu runs race updates behind it ([physics.md](physics.md) §9.4), so a second piece
 enabled in the menu stays enabled without a slot. (measured) A waiting car enables only the start piece on every built-in track;
-on `des/hard/0` it can enable one more in the first update, if the settling car moves down. The simulation uses the defined start
+on `des/hard/0` it can enable one more in the first update, if the settling car moves down. On your own tracks that can change how the
+car settles, and Y does not always end it. The simulation uses the defined start
 of [physics.md](physics.md) §9.4 instead.
 
 ## 8. How the measured numbers were made
@@ -317,8 +336,7 @@ when some window holds more than five. In the comparison with the game both stop
 1. **The word at `nearPieces[255]`.** *Default: stop the run and say so.* To settle it: in an emulator, read the race object's
    address (`raceTrack`, 0x0212E598) once a race has loaded, look at the heap block that holds address + 0x279C, repeat with other
    tracks and menu paths, and see who reads it.
-2. **Can six near pieces be reached by driving on a built-in track?** *Default: assume yes.* The finished simulation can search
-   for it.
+2. **Can six near pieces be reached by driving on a built-in track?** Yes, on at least 7 of the 90 races; rarely (§3.4).
 3. **Division by zero for the two flat grids** rests on documentation, not on a test on hardware ([oracle.md](../oracle.md), M4).
    *Default: quotient −1. An emulator trace over such a piece checks the emulator's model only.*
 4. **A piece whose nine dup variants are all taken** gets no mesh name; enabling it reads through a null pointer. No ROM table has

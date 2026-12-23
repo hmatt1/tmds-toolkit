@@ -353,8 +353,9 @@ To repeat a drive exactly:
    `ral/easy/3`, `ral/medium/0`, `2` and `3`, `ral/hard/2` and `4`, `ral/extreme/2`, `ral/bonus/1`. Stadium's zeppelins collide
    alike in all three.
 5. **What an earlier attempt left:** the `current` piece, any piece enabled without a slot, and so the shape list
-   ([collision.md](collision.md) §7). After a full restart everything else is new. Simplest: begin every recording at the defined
-   start of §9.4 and never carry anything over.
+   ([collision.md](collision.md) §7). After a full restart everything else is new. In `tmds-sim` this and point 1's buttons before
+   the reset are the whole `RunStart`. The race also keeps its old last checkpoint piece, but does not read it before the next
+   checkpoint; `tmds-sim` sets it to the start piece, so that equal situations are equal states.
 6. The race mode, as far as it changes the rules (§8, §9): single race, platform, puzzle, hot seat or network (the last has its
    own bounce, §10).
 
@@ -750,6 +751,11 @@ That is the game's state after the ghost menu closes (`GhostSelectScreen::leave`
 `src/menus/ghost_select_screen.cpp:69-101`), except for leaks from the menu's own updates and the buttons. After Y in a race, only
 `current` differs.
 
+One of these leaks can move the car: a second piece that the menu's updates switched on ([collision.md](collision.md) §7) is still
+there when the car settles. **(measured)** On all 131 built-in tables the car stands exactly as at the defined start. Of 160 made-up
+layouts, 3 had such a second piece, and on one of them the car then stood a few raw units differently: a drive from
+there is not one from the defined start. Y does not always switch the piece off, because no slot holds it any more: it did on one of the three.
+
 ### 9.5 Falling off
 
 There is no "off the track". Below everything lies the ground plane at y = 0, with grass or sand. A car under y = −0.8 is lifted
@@ -803,7 +809,31 @@ code's names, plus these inside C2 and C7:
 - **Parallel:** one car per task, no locks. Within one car's step nothing is worth splitting.
 - **Saved states:** §4's S rows and [collision.md](collision.md) §7 are small and have a fixed size, except the shape list (five
   pieces with up to four pillars each, so at most 26 entries). A save is a copy without pointers.
-- The target of R5.3 should be set from a measurement of the finished step, not from this list.
+
+**Measured** (2026-12-23, `examples/speed.rs`, 300 000 updates on each race, random driving; AMD Ryzen 9 9950X, 16 cores, 32 threads;
+rustc 1.99.1, release). Three runs, the middle one. The computer was **not idle**: other programs took about a quarter of it. The numbers for one
+core moved by less than 3 %, those for all cores by up to 25 %.
+
+| | Stadium | Desert | Rally |
+|---|---|---|---|
+| Updates per second, one core | 1.26 million | 1.21 million | 1.39 million |
+| The same with every value traced | 1.15 million | 1.13 million | 1.34 million |
+| All cores | 17.5 million | 16.4 million | 19.4 million |
+| A drive of one minute (3771 updates), ready for a ghost and for changes | 3.7 ms | 3.6 ms | 3.0 ms |
+| One button changed 30 s before its end | 1.8 ms | 1.7 ms | 1.4 ms |
+| One button changed 1 s before its end | 0.12 ms | 0.10 ms | 0.09 ms |
+| A reset, with its 16 settling steps | 14 µs | 9 µs | 10 µs |
+
+A state has 688 bytes. **WebAssembly** (Node 22, one thread, the made-up course of `examples/made_up_speed.rs`): 3 million updates in 1.86 s,
+against 1.35 s natively, so 1.4 times as long. A drive of one minute takes about 5 ms there.
+
+**Proposed targets**
+
+- **R5.3, the input editor:** after a change of a button anywhere in a drive of one minute, the new path is there within one picture,
+  **16 ms, in the browser** too. Here that takes about 5 ms at most, so a processor of a third of this speed is enough. Longer drives: show the
+  part up to the next saved state first and the rest over the following pictures; `Drive::advance(n)` stops after n updates for that.
+- **R10.2, training:** **1 million updates per second and core, 10 million on this computer**, without a trace. That is 46 hours of
+  driving in one second. A reset costs as much as 11 to 18 updates, so short attempts are not a problem.
 
 ## 13. Oracle plan
 
@@ -927,7 +957,7 @@ seen flat ground.
 
 ## 14. Open questions
 
-1. **A sixth near piece.** *Default: stop and say so ([collision.md](collision.md) §3.4).*
+1. **A sixth near piece.** *Default: stop and say so ([collision.md](collision.md) §3.4). A live drive refuses only that one update.*
 2. **Balloon variant.** *Default: 0, as in quick races; stored in every recording, and a choice in the UI for the eight Rally
    tracks.*
 3. **Leftovers of the ghost menu.** *Default: the defined start of §9.4.*
@@ -940,3 +970,13 @@ seen flat ground.
 7. **Network races** (bounce 205, points games). *Default: not simulated; the number is a parameter.*
 8. **Buttons across a pause.** The pause menu's buttons can be held when the race goes on. *Default: a recording holds what each
    race update saw, so nothing special is needed.*
+
+## 15. Later
+
+Wanted, and not begun:
+
+- **A trace that explains itself:** it gives every input of each value, and a test works the results out again from them.
+- **Changed cars:** one `CarModel::modified(changes)` that updates all copies of a number, and marks the car, so that no ghost can be written
+  with it.
+- **`step_batch`:** many cars in one call, for training.
+- **More traces from the emulator:** several laps, a speed trap, a half loop, a respawn at a ring, groups C to F, an own track.

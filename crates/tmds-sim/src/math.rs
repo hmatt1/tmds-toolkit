@@ -6,6 +6,14 @@
 use tmds_core::tracks::Mtx43;
 use tmds_core::tracks::fx;
 
+/// An fx32 number as a plain one: `raw / 4096`. For showing; nothing in the simulation uses it.
+pub use tmds_core::tracks::fx::to_f64;
+
+/// A speed (fx32 u/s) as the game's speedometer shows it: whole km/h, cut off (`Speedometer::update`).
+pub fn kmh(speed: i32) -> i32 {
+    mul(speed, 14746) >> 12
+}
+
 /// Three fx32 numbers: x, y, z.
 pub type Vec3 = [i32; 3];
 

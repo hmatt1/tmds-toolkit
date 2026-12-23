@@ -74,18 +74,21 @@ pub type FirstHits = [Option<Hit>; MAX_RAYS];
 
 /// Sends up to [`MAX_RAYS`] rays at once through what a car can hit now, and gives the hit the car would use of each: the first
 /// in the game's order, not always the nearest. A trace gets every hit. The rays belong together: they share one box, which
-/// decides what is tested, so the same ray in other company can hit something else.
+/// decides what is tested, so the same ray in other company can hit something else. `None` for more rays than that.
 pub fn cast_rays<T: Trace>(
     map: &TrackMap,
     near: &NearPieces,
     rays: &[Ray],
     trace: &mut T,
-) -> FirstHits {
+) -> Option<FirstHits> {
+    if rays.len() > MAX_RAYS {
+        return None;
+    }
     let mut all = Rays::new();
     for r in rays {
         all.add(*r);
     }
-    all.cast(map, near, trace)
+    Some(all.cast(map, near, trace))
 }
 
 impl Rays {
@@ -104,13 +107,14 @@ impl Rays {
         }
     }
 
-    /// `queueSegment`.
+    /// `queueSegment`. A step has at most [`MAX_RAYS`]; [`cast_rays`] counts its own.
     #[inline]
     pub fn add(&mut self, ray: Ray) {
         for p in [ray.start, ray.end()] {
             self.low = std::array::from_fn(|i| self.low[i].min(p[i]));
             self.high = std::array::from_fn(|i| self.high[i].max(p[i]));
         }
+        debug_assert!(self.count < MAX_RAYS);
         if let Some(r) = self.rays.get_mut(self.count) {
             *r = ray;
             self.count += 1;

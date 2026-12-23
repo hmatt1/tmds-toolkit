@@ -123,12 +123,17 @@ impl Course {
         let track = tracks()
             .load(vfs(), source, PlaceOptions { balloon_variant })
             .unwrap_or_else(|e| panic!("{name}: {e}"));
+        Self::of(track, name)
+    }
+
+    /// Of a track that is placed already: a built-in one or your own.
+    pub fn of(track: Track, name: String) -> Self {
         let p = &track.placement;
         let environment = p.environment;
         let map = TrackMap::load(vfs(), tracks(), &track).unwrap_or_else(|e| panic!("{name}: {e}"));
         let catalog = tracks().catalog.env(environment);
         let game = GameRaceTrack {
-            rules: match source.kind {
+            rules: match track.source.kind {
                 TrackKind::Platform => GameRules::Platform,
                 TrackKind::Puzzle => GameRules::Puzzle,
                 _ => GameRules::Race,
@@ -137,7 +142,6 @@ impl Course {
             laps: track.table.lap_count,
             checkpoint_count: p.checkpoint_count,
             model_height: model_height(vfs(), environment).unwrap(),
-            ground_surface: map.ground_surface,
             pieces: p
                 .pieces
                 .iter()
@@ -701,7 +705,7 @@ pub fn step_both_frames(
     );
     let game = g.update(raw.0, frames.into()).map_err(|e| e.to_string())?;
     match (sim, game) {
-        (Ok(()), GameEnd::Done) => {}
+        (Ok(_), GameEnd::Done) => {}
         (Err(Stop::SixthNearPiece { .. }), GameEnd::SixthPiece) => return Ok(false),
         other => return Err(format!("the ends differ: {other:?}")),
     }
@@ -1098,6 +1102,13 @@ pub struct Counts(pub BTreeMap<String, u64>);
 impl Counts {
     pub fn add(&mut self, what: impl Into<String>) {
         *self.0.entry(what.into()).or_default() += 1;
+    }
+    /// Fails when something happened less often than this: a test that reaches nothing proves nothing.
+    pub fn at_least(&self, wanted: &[(&str, u64)]) {
+        for (what, least) in wanted {
+            let n = self.0.get(*what).copied().unwrap_or(0);
+            assert!(n >= *least, "only {n} {what}, not {least}");
+        }
     }
     pub fn print(&self, title: &str) {
         eprintln!("{title}");

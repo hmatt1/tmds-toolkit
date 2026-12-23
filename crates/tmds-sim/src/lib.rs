@@ -1,5 +1,11 @@
-//! TrackMania DS driving, exactly as the game computes it: with the same start and the same buttons, every number equals the
-//! game's, step by step. No drawing, no sound, no I/O, no floating point.
+//! TrackMania DS driving, as the game computes it: the same start and the same buttons give the same drive. No drawing, no sound, no I/O,
+//! no floating point.
+//!
+//! **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:
+//! with the game's own code, rebuilt for the PC from a decompilation, on all 90 races and the 33 other built-in tracks; with the original
+//! game in an emulator: 40 recorded runs on 27 races, 45,267 steps, 34,318 of them different. The emulator runs did not include a speed trap, a
+//! half loop, a race of several laps or your own tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a
+//! sixth nearby piece), the simulation stops.
 //!
 //! - [`World`]: what does not change in a race, the track ([`TrackMap`]) and the car ([`CarModel`]). Any number of cars on any
 //!   number of threads can share it.
@@ -32,6 +38,8 @@
 
 mod buttons;
 mod car;
+mod drive;
+pub mod ghost;
 mod map;
 pub mod math;
 mod near;
@@ -40,22 +48,25 @@ mod race;
 mod rays;
 mod state;
 pub mod trace;
+mod words;
 
 use std::sync::Arc;
 
 pub use buttons::Buttons;
 pub use car::{CarModel, NETWORK_BOUNCE, model_height};
+pub use drive::{Attempt, Drive, DriveError, MAX_UPDATES, Mark, Progress, SAVE_EVERY};
 pub use map::{
     Body, GRID, MAX_TRIANGLES, MAX_TRIGGERS, Mesh, NO_PIECE, Piece, PieceParts, TrackMap,
     TrackParts, Triangle, Trigger,
 };
 pub use math::Frame;
 pub use near::{MAX_SHAPES, NearPieces, Shape, cell_ahead};
-pub use physics::step_car;
-pub use race::{step, step_frames};
+pub use physics::{StepValues, step_car};
+pub use race::{Events, PutBack, RunStart, step, step_frames};
 pub use rays::{FirstHits, Hit, MAX_RAYS, Ray, RayKind, Target, cast_rays};
 pub use state::{AirTurn, CarState, RaceState, State, TriggerState, Wheel};
 pub use trace::{Detail, Stage, Trace};
+pub use words::{BadState, CAR_WORDS, RACE_WORDS, SIM_VERSION};
 
 use tmds_core::cars::CarLibrary;
 use tmds_core::tracks::{Track, TrackKind, TrackLibrary};
@@ -95,6 +106,8 @@ pub enum Stop {
     SixthNearPiece { piece: u8 },
     /// The car has crossed the finish and rolled out.
     RaceOver,
+    /// The drive is as long as one can be: [`MAX_UPDATES`]. Only [`Drive::live`] says so.
+    Longest,
 }
 
 impl std::fmt::Display for Stop {
@@ -106,6 +119,7 @@ impl std::fmt::Display for Stop {
                  continued exactly"
             ),
             Stop::RaceOver => f.write_str("the race is over"),
+            Stop::Longest => f.write_str("the drive is as long as one can be"),
         }
     }
 }

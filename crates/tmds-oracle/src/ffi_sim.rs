@@ -17,7 +17,6 @@ unsafe extern "C" {
         laps: c_int,
         checkpoints: c_int,
         model_height: c_int,
-        ground_surface: c_int,
         rules: c_int,
     ) -> c_int;
     fn tmds_sim_piece(
@@ -127,11 +126,10 @@ pub fn begin(
     laps: i32,
     checkpoints: i32,
     height: i32,
-    ground: i32,
     rules: i32,
 ) -> Result<(), Failure> {
     // SAFETY: plain numbers; the precondition keeps the glue's name table in range; common precondition.
-    check(unsafe { tmds_sim_begin(environment, laps, checkpoints, height, ground, rules) })
+    check(unsafe { tmds_sim_begin(environment, laps, checkpoints, height, rules) })
 }
 
 /// The numbers of a piece: id, cell, position, rotation (0..=3), raised, checkpoint number, matrix, and the catalog's ground

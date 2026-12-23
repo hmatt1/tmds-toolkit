@@ -984,7 +984,7 @@ int tmds_sim_file(const char* path, const unsigned char* data, int len) {
 
 // A new, empty track: the race's objects as InGameMode::enter makes them, the ground plane as trackSceneLoad makes it.
 // Precondition (Rust): the car reference has loaded all three cars (tmds_cars_begin).
-int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, int groundSurface, int rules) {
+int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, int rules) {
     TMDS_ENTRY_BEGIN
     endRun();
     raceSetup = new RaceSetup();
@@ -1003,7 +1003,8 @@ int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, 
     g_world = new CollisionWorld();
     CarWorldHolder<CarWorldView>::s_instance = (CarWorldView*)(void*)static_cast<CollisionWorldBase*>(g_world);
     VecFx32 up = {0, FX32_ONE, 0};
-    g_world->addShape(g_world->createPlane(&up, 0, (u32)-1, groundSurface));
+    // trackSceneLoad, ov002_track_scene.cpp:269-277: sand in the Desert, else grass.
+    g_world->addShape(g_world->createPlane(&up, 0, (u32)-1, environment == 1 ? 3 : 1));
     raceHud = g_hud = new RaceHud();
     recordingManager = new RecordingManager();
     recordingManager->allocBuffer();

@@ -589,6 +589,12 @@ struct Agreed {
     outcome: Outcome,
     inputs: String,
     keys: Vec<Buttons>,
+    /// The car's own counter in the first step.
+    count: i32,
+    /// Where the real game's car was after each step.
+    positions: Vec<[i32; 3]>,
+    /// Which of the compared numbers were not the same in every step.
+    changing: std::collections::BTreeSet<usize>,
     /// Steps of the replay after the finish, in which the car's physics does not run.
     replay: usize,
     /// Numbers compared in each step.
@@ -604,6 +610,13 @@ fn compare(text: &str) -> Result<Agreed, String> {
         return Err("not a trace of version 1".into());
     }
     let steps: Vec<Json> = lines.map(Reader::read).collect::<Result<_, _>>()?;
+    let promised = header.get("steps").number();
+    if promised != steps.len() as i64 {
+        return Err(format!("cut short: {} of {promised} steps", steps.len()));
+    }
+    if let Some(i) = (0..steps.len()).find(|&i| steps[i].get("step").number() != i as i64) {
+        return Err(format!("step {i} is missing or in another place"));
+    }
     // The track with these pieces, with one balloon mesh or the other: the trace does not say which.
     let pieces: Vec<[i64; 5]> = header
         .get("pieces")
@@ -704,12 +717,16 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
         outcome: Outcome::default(),
         inputs: String::new(),
         keys: Vec::new(),
+        count,
+        positions: Vec::new(),
+        changing: std::collections::BTreeSet::new(),
         replay: 0,
         numbers: 0,
         counts: Counts::default(),
     };
     let model = &course.world.car;
     let constants = constants(model);
+    let mut before: Option<Vec<i32>> = None;
     for (i, t) in steps.iter().enumerate() {
         let trouble = |what: String| Err(format!("step {i}: {what}"));
         let number = |name: &str| t.get(name).number();
@@ -718,6 +735,7 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
             if number("finish_time") != 0 {
                 return trouble("the simulation's race is over, the game's is not".into());
             }
+            replay_agrees(course, &steps[i..]).map_err(|e| format!("replay, step {i} + {e}"))?;
             a.replay = steps.len() - i;
             break;
         }
@@ -764,6 +782,7 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
         }
         let m = Memory::of(t);
         let row = m.row();
+        a.positions.push([row[9], row[10], row[11]]);
         for w in same_in_every_game(row.clone()) {
             real_cars.update(&w.to_le_bytes());
         }
@@ -778,6 +797,13 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
                 return trouble(format!("{name}: sim {sim} game {game}"));
             }
         }
+        let mut all: Vec<i32> = row.iter().chain(&race).copied().collect();
+        all.extend(more.iter().chain(&constants).map(|c| c.2));
+        if let Some(before) = &before {
+            let changed = (0..all.len()).filter(|&k| all[k] != before[k]);
+            a.changing.extend(changed);
+        }
+        before = Some(all);
         // The car's, the race's, the buttons now and before, the pad's three.
         a.numbers = row.len() + race.len() + 5 + more.len() + constants.len();
         for (on, what) in [
@@ -806,6 +832,46 @@ fn compare_on(course: &Course, steps: &[Json]) -> Result<Agreed, String> {
     }
     a.outcome.cars = real_cars.digest().to_string();
     Ok(a)
+}
+
+/// After the race the game shows its replay: the ghosts drive, and the player's own car stands still. The game puts it to the start while
+/// the pieces' collision is off, with the buttons held at that moment, and then runs no physics for it: it lies on the ground plane, below
+/// the start piece. So every step of the replay has the same car, number for number that of 16 settling steps on bare ground.
+fn replay_agrees(course: &Course, steps: &[Json]) -> Result<(), String> {
+    let map = &course.world.track;
+    let held = Buttons(steps[0].get("keys").number() as u16);
+    let mut car = CarState::at_rest(&map.pieces[usize::from(map.start)].respawn.unwrap());
+    for _ in 0..16 {
+        let bare = tmds_sim::NearPieces::default();
+        tmds_sim::step_car(&course.world.car, map, &bare, &mut car, held, &mut ());
+    }
+    let mut clock = 0;
+    for (k, t) in steps.iter().enumerate() {
+        let mut row = Memory::of(t).row();
+        // The buttons are still handed over: accelerator, brake, wanted steering.
+        row[57..60].fill(0);
+        let mut expected = car;
+        (
+            expected.accelerator,
+            expected.brake,
+            expected.wanted_steering,
+        ) = (0, 0, 0);
+        same_car(&expected, &row).map_err(|e| format!("{k}: {e}"))?;
+        let number = |name: &str| t.get(name).number();
+        if (
+            number("started"),
+            number("finish_time"),
+            number("frame_count"),
+        ) != (1, 0, 16)
+        {
+            return Err(format!("{k}: started, finish time or the car's counter"));
+        }
+        if number("clock") != clock {
+            return Err(format!("{k}: clock {} instead of {clock}", number("clock")));
+        }
+        clock += 0x44;
+    }
+    Ok(())
 }
 
 /// A button file of the trace tool: `# StadiumB3`, then `a+left:4` for 4 pictures.
@@ -979,6 +1045,78 @@ impl Case {
     }
 }
 
+/// A ghost file of each drive (docs/formats/studio-ghost.md): written, read, driven again, and held against the pinned real car.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_six_drives_as_ghost_files() {
+    use tmds_core::ghosts::Ghost;
+    use tmds_sim::ghost::{self, About, Extra, Verdict};
+    for case in &CASES {
+        let course = course_of(&button_file(case.file).0);
+        let mut d = tmds_sim::Drive::new(course.world.clone(), tmds_sim::RunStart::default());
+        let mut all = vec![Buttons::NONE; case.count as usize - 17];
+        all.extend(case.keys());
+        d.extend(&all).unwrap();
+        d.advance(usize::MAX);
+        assert_eq!(d.progress().driven, all.len(), "{}", case.file);
+        let file = ghost::write_ghost(&d, &About::of(&course.track, 0)).unwrap();
+        let g = Ghost::decode(&file).unwrap();
+        let Extra::Good(block) = ghost::read_extra(&file, &g) else {
+            panic!("{}: no block", case.file);
+        };
+        let mut again = block.drive(course.world.clone()).unwrap();
+        again.advance(usize::MAX);
+        assert_eq!(
+            block.compare(&again, &g, &file),
+            Verdict::Same,
+            "{}",
+            case.file
+        );
+        assert_eq!(again.state(), d.state());
+        assert_eq!(block.respawns as usize, case.respawns, "{}", case.file);
+        assert_eq!(d.attempts().len(), 1 + case.restarts, "{}", case.file);
+        // The file has the finish in full, the car has it without its low bits.
+        let finish = case.finish.map_or(0, |f| f.1);
+        assert_eq!(
+            g.header().finish_time as i32 & !0x1F,
+            finish,
+            "{}",
+            case.file
+        );
+        let passed = g.checkpoint_times().iter().filter(|t| **t != 0).count();
+        assert_eq!(passed, case.checkpoints, "{}", case.file);
+        eprintln!(
+            "{}: {} bytes, {} of them ours; {} records, {} updates",
+            case.file,
+            file.len(),
+            file.len() - g.stream_offset() - g.stream_len(),
+            g.records().len(),
+            block.buttons.len()
+        );
+    }
+}
+
+/// None of the 270 medal ghosts has a block, whatever its leftover bytes are.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn medal_ghosts_have_no_block() {
+    use tmds_core::ghosts::{Ghost, MedalGhost};
+    use tmds_sim::ghost::{Extra, MARK, read_extra};
+    let mut with_leftovers = 0;
+    for id in MedalGhost::all() {
+        let file = read(&id.path().unwrap());
+        let g = Ghost::decode(&file).unwrap();
+        assert_eq!(read_extra(&file, &g), Extra::None, "{}", id.name());
+        assert!(
+            !file.windows(MARK.len()).any(|w| w == MARK),
+            "{}",
+            id.name()
+        );
+        with_leftovers += usize::from(g.leftover_bytes() > 0);
+    }
+    eprintln!("270 medal ghosts, {with_leftovers} with leftover bytes: no block");
+}
+
 /// No trace is needed for this one: the hash is over all 80 words of the car after every step in the real game.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -1002,6 +1140,59 @@ fn the_six_drives_end_as_in_the_real_game() {
     }
 }
 
+/// A ghost file made of a trace's buttons gives the real game's cars again, and its table and finish.
+fn ghost_of(a: &Agreed) {
+    use tmds_core::ghosts::Ghost;
+    use tmds_sim::ghost::{self, About, Extra, Verdict};
+    let name = a.track.split(' ').next().unwrap();
+    let source = tmds_core::tracks::TrackSource::parse(name).unwrap();
+    let course = Course::new(&source, u8::from(a.track.contains("balloon 1")));
+    let mut d = tmds_sim::Drive::new(course.world.clone(), tmds_sim::RunStart::default());
+    let mut all = vec![Buttons::NONE; a.count as usize - 17];
+    all.extend(&a.keys);
+    d.extend(&all).unwrap();
+    d.advance(usize::MAX);
+    let file = ghost::write_ghost(&d, &About::of(&course.track, 0)).unwrap();
+    let g = Ghost::decode(&file).unwrap();
+    let Extra::Good(block) = ghost::read_extra(&file, &g) else {
+        panic!("{name}: no block");
+    };
+    let mut again = block.drive(course.world.clone()).unwrap();
+    again.advance(usize::MAX);
+    assert_eq!(block.compare(&again, &g, &file), Verdict::Same, "{name}");
+    // Each record holds the car the trace has after the update before, within what a record leaves out: 15 raw.
+    let from = all.len() - d.run().len() + d.first_record_update().unwrap();
+    let skip = a.count as usize - 17;
+    let mut compared = 0;
+    for (i, r) in g.records().iter().enumerate() {
+        // The record of an update that puts the car back holds the place it is put to.
+        if d.marks()
+            .iter()
+            .any(|m| m.update == from + i && m.events.put_back.is_some())
+        {
+            compared += 1;
+            continue;
+        }
+        let Some(p) = (from + i)
+            .checked_sub(1 + skip)
+            .and_then(|s| a.positions.get(s))
+        else {
+            continue;
+        };
+        let off = tmds_sim::math::sub(r.position(), *p);
+        assert!(
+            off.iter().all(|c| c.abs() <= 15),
+            "{name}, record {i}: {off:?}"
+        );
+        compared += 1;
+    }
+    assert!(
+        compared + 1 >= g.records().len(),
+        "{name}: {compared} of {}",
+        g.records().len()
+    );
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_EMULATOR_TRACES"]
 fn emulator_traces_agree() {
@@ -1013,9 +1204,33 @@ fn emulator_traces_agree() {
         .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
         .collect();
     files.sort();
-    assert!(!files.is_empty(), "no *.jsonl in {folder}");
+    // Every trace of the list has to be there, as it was.
+    let mut listed = 0;
+    for line in include_str!("emulator_traces.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let [name, steps, sha1] = line.split(' ').collect::<Vec<_>>()[..] else {
+            panic!("emulator_traces.txt: {line:?}");
+        };
+        let bytes = std::fs::read(std::path::Path::new(&folder).join(name))
+            .unwrap_or_else(|e| panic!("the trace {name} is missing: {e}"));
+        assert_eq!(
+            sha1_smol::Sha1::from(&bytes).digest().to_string(),
+            sha1,
+            "{name} was changed"
+        );
+        assert_eq!(
+            bytes.iter().filter(|b| **b == b'\n').count(),
+            1 + steps.parse::<usize>().unwrap(),
+            "{name}"
+        );
+        listed += 1;
+    }
+    assert!(listed >= 40, "the list of traces is short: {listed}");
     let (mut wrong, mut steps, mut numbers, mut replay) = (0, 0, 0, 0);
     let mut counts = Counts::default();
+    let mut changing = std::collections::BTreeSet::<usize>::new();
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
         let name = f.file_name().unwrap().to_string_lossy();
@@ -1025,9 +1240,12 @@ fn emulator_traces_agree() {
                 steps += a.outcome.steps;
                 numbers += a.outcome.steps * a.numbers;
                 replay += a.replay;
-                for (k, v) in a.counts.0 {
-                    *counts.0.entry(k).or_default() += v;
+                changing.extend(&a.changing);
+                for (k, v) in &a.counts.0 {
+                    *counts.0.entry(k.clone()).or_default() += v;
                 }
+                // The pinned results are those of the real game.
+                ghost_of(&a);
                 // The pinned results are those of the real game.
                 for case in CASES.iter().filter(|c| button_file(c.file).1 == a.inputs) {
                     eprintln!("  {}: {:?}", case.file, a.outcome);
@@ -1045,8 +1263,9 @@ fn emulator_traces_agree() {
         }
     }
     counts.print(&format!(
-        "{} traces: {steps} steps, {numbers} numbers; {replay} steps of a replay are not driven",
-        files.len()
+        "{} traces: {steps} steps, {numbers} numbers, {} places of them change; {replay} steps of a replay",
+        files.len(),
+        changing.len()
     ));
     assert_eq!(wrong, 0, "traces that differ");
 }
@@ -1143,6 +1362,20 @@ fn the_reader_of_traces_works() {
     let course = Course::new(&source, 0);
     let good = compare(&made_up_trace(&course, 34, 700, None)).unwrap();
     assert_eq!((good.track, good.outcome.steps), (course.name.clone(), 700));
+    // A trace that is cut short is not a trace.
+    let whole = made_up_trace(&course, 34, 60, None);
+    let cut: Vec<&str> = whole.lines().take(40).collect();
+    let e = compare(&cut.join("\n")).err().unwrap();
+    assert!(e.contains("cut short: 39 of 60"), "{e}");
+    let gap: Vec<&str> = whole
+        .lines()
+        .enumerate()
+        .filter(|(i, _)| *i != 30)
+        .map(|l| l.1)
+        .collect();
+    let gap = gap.join("\n").replace("\"steps\":60", "\"steps\":59");
+    let e = compare(&gap).err().unwrap();
+    assert!(e.contains("step 29 is missing"), "{e}");
     // One unit in one number of one step is found, whichever it is.
     let s = before_the_trace(&course, 34).unwrap();
     let names: Vec<String> = numbers_of(&course, &s.car, &Watch::default(), 34)

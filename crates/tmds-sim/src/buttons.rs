@@ -23,6 +23,18 @@ impl Buttons {
     /// Y: back to the start.
     pub const RESTART: Buttons = Buttons(0x800);
 
+    /// Everything a drive can use.
+    pub const ALL: Buttons = Buttons(0xDF3);
+
+    /// Whether these can be held in one update: nothing but [`Buttons::ALL`], and never left with right or up with down.
+    /// [`Buttons::from_pad`] makes them so.
+    pub fn is_possible(self) -> bool {
+        let both = |a, b| self.has(a) && self.has(b);
+        self.0 & !Buttons::ALL.0 == 0
+            && !both(Buttons::LEFT, Buttons::RIGHT)
+            && !both(Buttons::UP, Buttons::DOWN)
+    }
+
     /// Whether any of `these` is held.
     #[inline(always)]
     pub fn has(self, these: Buttons) -> bool {
@@ -94,6 +106,8 @@ mod tests {
             Buttons::UP,
             "up cancels down"
         );
+        assert!(!both.is_possible() && Buttons::from_pad(both, Buttons::NONE).is_possible());
+        assert!(!(Buttons::UP | Buttons::DOWN).is_possible() && !Buttons(0x200).is_possible());
         let x = Buttons::RESPAWN;
         assert!(x.pressed(Buttons::NONE, x) && !x.pressed(x, x));
     }

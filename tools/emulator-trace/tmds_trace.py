@@ -244,6 +244,19 @@ def read_trace(path):
     return lines[0], lines[1:]
 
 
+def refuse_existing(*paths):
+    """A trace or a state takes minutes to make, and other files may depend on it: none is ever written over."""
+    for path in paths:
+        if path and os.path.exists(path):
+            raise WorkbenchError("%s exists already" % path)
+
+
+def check_image(status):
+    """The emulator runs the image we think it does, and without the JIT."""
+    if status["rom_sha1"] != IMAGE_SHA1 or status["jit_enabled"]:
+        raise WorkbenchError("unexpected image %s or JIT %s" % (status["rom_sha1"], status["jit_enabled"]))
+
+
 def steps_sha1(steps):
     """A hash of the steps alone: the same for every state of the same race, which differ in the clock and the saved time."""
     return hashlib.sha1("".join(json.dumps(s, separators=(",", ":")) + "\n" for s in steps).encode("ascii")).hexdigest()
@@ -399,6 +412,7 @@ def main():
         return compare(a.one, a.two)
     if not a.melonds or not a.rom:
         parser.error("give --melonds and --rom, or set TMDS_MELONDS and TMDS_ROM")
+    refuse_existing(a.out)
     if sha1_file(a.rom) != ROM_SHA1:
         parser.error("this is not TrackMania DS (USA)")
     if a.command == "state":
@@ -413,9 +427,7 @@ def main():
     try:
         with Workbench(a.melonds, a.rom, os.path.join(folder, "emulator"), a.port, a.command == "state") as bench:
             bench.call("game.boot", path=bench.rom)
-            status = bench.wait_paused()
-            if status["rom_sha1"] != IMAGE_SHA1 or status["jit_enabled"]:
-                raise WorkbenchError("unexpected image %s or JIT %s" % (status["rom_sha1"], status["jit_enabled"]))
+            check_image(bench.wait_paused())
             if a.command == "state":
                 first = make_state(bench, a.track, a.out, a.pictures)
                 print("%s: the race starts at step %d of this state" % (a.out, first))

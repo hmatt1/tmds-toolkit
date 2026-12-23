@@ -111,7 +111,10 @@ impl CarModel {
     pub fn gear(&self, gear: i32) -> Option<&GearboxGear> {
         match gear {
             -1 => Some(&self.gearbox.reverse),
-            n => self.gearbox.gears.get(usize::try_from(n - 1).ok()?),
+            n => self
+                .gearbox
+                .gears
+                .get(usize::try_from(n.wrapping_sub(1)).ok()?),
         }
     }
 }

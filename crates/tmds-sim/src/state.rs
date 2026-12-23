@@ -2,8 +2,10 @@
 //! [`State`] saves it, and assigning the copy restores it.
 //!
 //! What a step works out and uses only within itself is not here; a [`crate::Trace`] shows it.
-
-use std::hash::{Hash, Hasher};
+//!
+//! **Units.** Every number that is not a count or a truth value is fx32: a whole number that stands for a 4096th
+//! ([`crate::math::to_f64`] turns it into a plain number, [`crate::math::kmh`] a speed into what the game shows). Places and lengths are in u
+//! (1 u = 1 m), velocities in u/s, spins in rad/s, times in seconds. Directions are vectors about 1.0 long.
 
 use crate::Stop;
 use crate::buttons::Buttons;
@@ -29,9 +31,9 @@ pub struct AirTurn {
     pub active: bool,
     pub left: bool,
     pub right: bool,
-    /// What the next step with the button held adds to the spin.
+    /// What the next step with the button held adds to the spin. rad/s.
     pub step: i32,
-    /// The velocity when it began. Slowing down in the air never turns the car's movement round.
+    /// The velocity when it began, u/s. Slowing down in the air never turns the car's movement round.
     pub start_velocity: Vec3,
 }
 
@@ -40,13 +42,13 @@ pub struct AirTurn {
 pub struct CarState {
     // ---- motion (4.1) ----
     pub body: Frame,
-    /// In u/s.
+    /// Of the whole car, in the world's axes. u/s.
     pub velocity: Vec3,
     /// How fast the car turns about the world's axes, in rad/s.
     pub spin: Vec3,
-    /// Walls push the car away with this extra velocity, which fades by 5 % per step.
+    /// Walls push the car away with this extra velocity, which fades by 5 % per step. u/s.
     pub push: Vec3,
-    /// The length of the velocity after the last move. Rules that ask for the speed use this one.
+    /// The length of the velocity after the last move. Rules that ask for the speed use this one. u/s.
     pub speed: i32,
     /// Which part of the body's frame is repaired next (0..3): each step mends one rounding error.
     pub row_to_repair: u8,
@@ -59,28 +61,28 @@ pub struct CarState {
     pub steps_on_ground: i32,
     pub steps_in_air: i32,
     pub upside_down: bool,
-    /// The height at which a car on its roof is stopped.
+    /// The height (y) at which a car on its roof is stopped. u.
     pub floor_under_roof: i32,
     pub resting_on_roof: bool,
     pub steps_on_half_loop: i32,
 
     // ---- driver and engine (4.3) ----
-    /// 0 to 1.0. What the driver held one update ago, as is the brake and the wanted steering.
+    /// 0 or 1.0, as is the brake. What the driver held one update ago, as is the brake and the wanted steering.
     pub accelerator: i32,
     pub brake: i32,
     /// 1.0 left, 0, or -1.0 right.
     pub wanted_steering: i32,
-    /// Where the steering is: it follows the wanted one.
+    /// Where the steering is, 1.0 left to -1.0 right: it follows the wanted one.
     pub steering: i32,
     /// The steering as the brakes feel it: it follows slowly.
     pub slowed_steering: i32,
     /// Only for spring steering, which no car of the game has.
     pub steering_spring_speed: i32,
-    /// What the engine is asked for: forward above 0, backwards or braking below.
+    /// What the engine is asked for, 1.0 to -1.0: forward above 0, backwards or braking below.
     pub drive: i32,
-    /// The part of the grip lost by braking in a turn.
+    /// The part of the grip lost by braking in a turn, 0 to 0.975.
     pub lost_grip: i32,
-    /// Collected while sliding, given back as speed when the steering is straightened.
+    /// Collected while sliding, given back as speed when the steering is straightened. u.
     pub slide_energy: i32,
     /// The engine's pull is multiplied by this: 1.0, more on a boost, less and less on a speed trap.
     pub pull_factor: i32,
@@ -91,7 +93,7 @@ pub struct CarState {
     pub gear: i32,
     /// Seconds without pull after changing up.
     pub shift_pause: i32,
-    /// How long the car has been asked to change between forward and reverse. Not cleared when the button is let go.
+    /// Seconds the car has been asked to change between forward and reverse. Not cleared when the button is let go.
     pub direction_hold_time: i32,
     pub air_turn: AirTurn,
     /// The drawn body's lean in a turn, in radians. A ghost records it.
@@ -152,11 +154,14 @@ pub struct TriggerState {
     pub armed: bool,
 }
 
-const UNUSED_TRIGGER: TriggerState = TriggerState {
-    side: 0,
-    inside: false,
-    armed: false,
-};
+impl TriggerState {
+    /// Of a place in the list that this track does not use.
+    pub(crate) const UNUSED: TriggerState = TriggerState {
+        side: 0,
+        inside: false,
+        armed: false,
+    };
+}
 
 /// The race around the car (4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -165,7 +170,7 @@ pub struct RaceState {
     pub shown: Frame,
     /// The countdown is over and the pedals work.
     pub started: bool,
-    /// The race clock at the finish with its lowest five bits cleared, as the car gets it; 0 before. The pedals stop working
+    /// Seconds: the race clock at the finish with its lowest five bits cleared, as the car gets it; 0 before. The pedals stop working
     /// when it is not 0.
     pub finish_time: i32,
     /// Seconds: down to 0 in the countdown, then up.
@@ -222,7 +227,7 @@ impl RaceState {
             respawn_piece: map.start,
             last_checkpoint_piece: map.start,
             respawn_count: 0,
-            triggers: [UNUSED_TRIGGER; MAX_TRIGGERS],
+            triggers: [TriggerState::UNUSED; MAX_TRIGGERS],
         }
     }
 }
@@ -237,62 +242,4 @@ pub struct State {
     pub buttons_before: Buttons,
     /// Set when the simulation had to stop. No step goes on from such a state.
     pub stopped: Option<Stop>,
-}
-
-impl State {
-    /// A number made from the whole state, the same on every computer. Two different states have the same one only by a chance
-    /// of about 1 in 2^64, so it can check that a replay still follows its recording.
-    pub fn hash64(&self) -> u64 {
-        let mut h = StableHasher(0xCBF2_9CE4_8422_2325);
-        self.hash(&mut h);
-        h.finish()
-    }
-}
-
-/// Hashes whole numbers independently of the computer: the standard library's default hasher may change, and `usize` has
-/// another size on the web.
-struct StableHasher(u64);
-
-impl StableHasher {
-    #[inline]
-    fn word(&mut self, v: u64) {
-        self.0 = (self.0 ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.0 ^= self.0 >> 29;
-    }
-}
-
-impl Hasher for StableHasher {
-    fn finish(&self) -> u64 {
-        let mut h = self.0;
-        h = (h ^ (h >> 32)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
-        h ^ (h >> 32)
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for c in bytes.chunks(8) {
-            let mut b = [0; 8];
-            b[..c.len()].copy_from_slice(c);
-            self.word(u64::from_le_bytes(b));
-        }
-    }
-    fn write_u8(&mut self, v: u8) {
-        self.word(u64::from(v));
-    }
-    fn write_u16(&mut self, v: u16) {
-        self.word(u64::from(v));
-    }
-    fn write_u32(&mut self, v: u32) {
-        self.word(u64::from(v));
-    }
-    fn write_i8(&mut self, v: i8) {
-        self.word(v as u64);
-    }
-    fn write_i32(&mut self, v: i32) {
-        self.word(v as u64);
-    }
-    fn write_usize(&mut self, v: usize) {
-        self.word(v as u64);
-    }
-    fn write_isize(&mut self, v: isize) {
-        self.word(v as i64 as u64);
-    }
 }

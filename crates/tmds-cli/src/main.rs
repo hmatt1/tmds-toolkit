@@ -17,6 +17,8 @@ mod tracks_cmd;
 mod cars_cmd;
 // G-core (M6).
 mod ghosts_cmd;
+// M15.
+mod drive_cmd;
 // A-core (M7).
 mod images_cmd;
 mod sounds_cmd;
@@ -90,7 +92,7 @@ enum Command {
         #[command(subcommand)]
         command: CarsCommand,
     },
-    /// Medal ghosts: the recorded bronze, silver and gold drives of the 90 races.
+    /// Ghosts: the recorded bronze, silver and gold drives of the 90 races, and new ones made of buttons.
     Ghosts {
         #[command(subcommand)]
         command: GhostsCommand,
@@ -240,6 +242,54 @@ enum GhostsCommand {
         /// A warning on stderr says when the recording stops before the finish.
         #[arg(long, conflicts_with = "json")]
         path: bool,
+    },
+    /// Drive a list of buttons exactly as the game would, and write the ghost: a normal ghost of the game that also holds the buttons.
+    ///
+    /// BUTTONS is a text file such as `a:220 a+left:5 -:8 b+right:12`: buttons, a colon, and for how many updates they are held (59.83 a
+    /// second). The buttons are a (accelerate), b (brake), left, right, up, down, r (horn), x (back to the checkpoint), y (back to the
+    /// start), and - for none. The list begins with the countdown, 181 updates; --from-go leaves that out. `#` begins a remark.
+    ///
+    /// TRACK is any track of `tracks list`, e.g. `sta/practice/0`, `pla/easy/1`, `puz/hard/2`.
+    Drive {
+        rom: PathBuf,
+        track: String,
+        buttons: PathBuf,
+        /// The ghost file to write.
+        #[arg(short, long)]
+        output: PathBuf,
+        /// The list begins with the "go"; the countdown is added in front.
+        #[arg(long)]
+        from_go: bool,
+        /// Write over an existing file.
+        #[arg(long)]
+        force: bool,
+        /// A skin for the car (folder 0..15), kept in the file.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..16))]
+        skin: Option<u8>,
+        /// The driver's name, kept in the file. Everybody who gets the file can read it.
+        #[arg(long)]
+        driver: Option<String>,
+        /// A date for the file, like 2026-12-23. Without this it has none.
+        #[arg(long)]
+        date: Option<String>,
+        /// Which balloons a Rally or Stadium track has (0..2), as in `tracks show`. The game picks one at random.
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..3))]
+        balloon: u8,
+        /// Print JSON instead of text, with the units of `ghosts list --json`.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Look into a ghost file, and drive its buttons again: do they give exactly the recorded drive, and if not, from where on? Medal ghosts and
+    /// ghosts of other programs have no buttons. The exit code is 1 when the file is damaged or differs.
+    Check {
+        rom: PathBuf,
+        file: PathBuf,
+        /// Print JSON instead of text, without the driver's name.
+        #[arg(long)]
+        json: bool,
+        /// Put the driver's name into the JSON. It can be personal.
+        #[arg(long, requires = "json")]
+        names: bool,
     },
 }
 #[derive(Subcommand)]
@@ -539,6 +589,47 @@ fn main() -> ExitCode {
                     path,
                 },
         } => ghosts_show(&rom, &track, &medal, json, path),
+        Command::Ghosts {
+            command:
+                GhostsCommand::Drive {
+                    rom,
+                    track,
+                    buttons,
+                    output,
+                    from_go,
+                    force,
+                    skin,
+                    driver,
+                    date,
+                    balloon,
+                    json,
+                },
+        } => date
+            .map(|d| drive_cmd::parse_date(&d))
+            .transpose()
+            .and_then(|date| {
+                let options = drive_cmd::DriveOptions {
+                    balloon,
+                    skin,
+                    driver,
+                    date,
+                    from_go,
+                };
+                ghosts_drive(&rom, &track, &buttons, &output, force, json, options)
+            }),
+        Command::Ghosts {
+            command:
+                GhostsCommand::Check {
+                    rom,
+                    file,
+                    json,
+                    names,
+                },
+        } => match ghosts_check(&rom, &file, json, names) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::from(1),
+            Err(e) => Err(e),
+        },
         Command::Images {
             command: ImagesCommand::List { rom, json },
         } => images_list(&rom, json),
@@ -714,6 +805,70 @@ fn ghosts_show(rom_path: &Path, track: &str, medal: &str, json: bool, path: bool
         ghosts_cmd::show_text(&medals, medal)?
     };
     write_stdout(text.as_bytes())
+}
+
+/// Files a person names: a button list or a ghost. Both are far smaller.
+const MAX_SMALL_FILE: u64 = 16 << 20;
+
+fn read_small(path: &Path) -> Result<Vec<u8>> {
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let size = std::fs::metadata(path).map_err(fail)?.len();
+    if size > MAX_SMALL_FILE {
+        return Err(format!("{}: {size} bytes are too many for this", path.display()).into());
+    }
+    Ok(std::fs::read(path).map_err(fail)?)
+}
+
+/// Runs `f` with the game's files that driving needs.
+fn with_game<T>(rom_path: &Path, f: impl FnOnce(&drive_cmd::Game<'_>) -> Result<T>) -> Result<T> {
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let tracks = tmds_core::tracks::TrackLibrary::from_rom(&rom, &vfs)?;
+    let cars = tmds_core::cars::CarLibrary::from_vfs(&vfs)?;
+    f(&drive_cmd::Game { vfs, tracks, cars })
+}
+
+fn ghosts_drive(
+    rom: &Path,
+    track: &str,
+    buttons: &Path,
+    output: &Path,
+    force: bool,
+    json: bool,
+    options: drive_cmd::DriveOptions,
+) -> Result<()> {
+    if output.exists() && !force {
+        return Err(format!(
+            "{} exists already; --force writes over it",
+            output.display()
+        )
+        .into());
+    }
+    let list = String::from_utf8(read_small(buttons)?)
+        .map_err(|_| format!("{}: this is not a text file", buttons.display()))?;
+    let done = with_game(rom, |game| drive_cmd::drive(game, track, &list, options))?;
+    std::fs::write(output, &done.file).map_err(|e| format!("{}: {e}", output.display()))?;
+    if json {
+        return write_stdout(done.json.as_bytes());
+    }
+    let text = format!(
+        "{}Written:    {} ({} bytes)\n",
+        done.text,
+        output.display(),
+        done.file.len()
+    );
+    write_stdout(text.as_bytes())
+}
+
+/// Whether all is well with the file.
+fn ghosts_check(rom: &Path, file: &Path, json: bool, names: bool) -> Result<bool> {
+    let bytes = read_small(file)?;
+    let done = with_game(rom, |game| {
+        drive_cmd::check(game, &bytes, names).map_err(|e| format!("{}: {e}", file.display()).into())
+    })?;
+    write_stdout(if json { &done.json } else { &done.text }.as_bytes())?;
+    Ok(done.fine)
 }
 
 fn images_list(rom_path: &Path, json: bool) -> Result<()> {

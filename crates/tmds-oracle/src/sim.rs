@@ -59,7 +59,6 @@ pub struct GameRaceTrack {
     pub checkpoint_count: u8,
     /// Of the car's `lod1` model.
     pub model_height: i32,
-    pub ground_surface: i32,
     pub pieces: Vec<GamePiece>,
     /// `[y][x][z]`, 0xFF empty.
     pub grid: Vec<u8>,
@@ -207,10 +206,15 @@ mod session {
             let mut game = CarGame::open(cars)?;
             game.load([true; 3], 0)?;
             ffi::end();
-            for (path, bytes) in &meshes {
+            let given = meshes.iter().try_for_each(|(path, bytes)| {
                 crate::m3::hzc::check_layout(bytes, &|_| Ok(()))
                     .map_err(|why| OracleError::SimRejected(format!("{path}: {why}")))?;
-                ffi::file(path, bytes).map_err(fault)?;
+                ffi::file(path, bytes).map_err(fault)
+            });
+            if let Err(e) = given {
+                // The glue holds pointers to files that are gone in a moment.
+                ffi::end();
+                return Err(e);
             }
             Ok(Self {
                 _files: meshes,
@@ -250,7 +254,6 @@ mod session {
                 t.laps.into(),
                 t.checkpoint_count.into(),
                 t.model_height,
-                t.ground_surface,
                 t.rules as i32,
             )
             .map_err(fault)?;

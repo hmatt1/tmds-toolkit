@@ -17,7 +17,8 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from tmds_trace import Tracer, format_inputs, parse_inputs, sha1_file, summary, write_trace, ADDRESSES, ROM_SHA1  # noqa: E402
+from tmds_trace import (Tracer, check_image, format_inputs, parse_inputs, refuse_existing, sha1_file, summary,  # noqa: E402
+                        write_trace, ADDRESSES, ROM_SHA1)
 from workbench import Workbench, WorkbenchError  # noqa: E402
 
 ONE = 4096.0
@@ -115,12 +116,13 @@ def main():
     a = p.parse_args()
     if not a.melonds or not a.rom or sha1_file(a.rom) != ROM_SHA1:
         p.error("give --melonds and --rom (TrackMania DS, USA), or set TMDS_MELONDS and TMDS_ROM")
+    refuse_existing(a.out, a.trace)
     path = read_path(a.path)
     folder = tempfile.mkdtemp(prefix="tmds-drive-")
     try:
         with Workbench(a.melonds, a.rom, os.path.join(folder, "emulator"), a.port) as bench:
             bench.call("game.boot", path=bench.rom)
-            bench.wait_paused()
+            check_image(bench.wait_paused())
             tracer, inputs = drive(bench, a.state, path, a.frames)
     finally:
         shutil.rmtree(folder, ignore_errors=True)

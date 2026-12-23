@@ -111,7 +111,9 @@ class _Process:
         if not self._desktop:
             raise ctypes.WinError(ctypes.get_last_error())
         start.lpDesktop = "winsta0\\" + name
-        environment = {**os.environ, **SDL_SETTINGS}
+        # a copy of the program must not find the owner's settings, wherever it looks for them
+        own = {name: cwd for name in ("APPDATA", "LOCALAPPDATA", "USERPROFILE")}
+        environment = {**{k: v for k, v in os.environ.items() if k.upper() not in own}, **SDL_SETTINGS, **own}
         block = ctypes.create_unicode_buffer("".join("%s=%s\0" % i for i in sorted(environment.items(), key=lambda i: i[0].upper())))
         info = _ProcessInfo()
         try:

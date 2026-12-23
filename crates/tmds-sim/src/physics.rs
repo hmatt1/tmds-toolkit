@@ -27,6 +27,77 @@ const HALF_LOOP: i32 = 10;
 const TENTH: i32 = 0x19A;
 /// A car without gas whose speed, squared, is below this does not move at all.
 const STILL: i32 = 0x19A;
+/// Braking in a turn takes away at most 97.5 % of the grip.
+const MOST_LOST_GRIP: i32 = 0xF9A;
+/// Below 2 u/s nothing slides sideways.
+const SLIDES_FROM: i32 = 0x2000;
+/// What is left of a wall's push after a step: 95 %.
+const PUSH_KEPT: i32 = 0xF33;
+/// On a loop, 75 % of gravity turns towards the track, from 2 u/s on, and all of that at 22 u/s.
+const LOOP_GRAVITY: i32 = 0xC00;
+const LOOP_GRAVITY_SPEEDS: (i32, i32) = (0x2000, 0x16000);
+/// Wheels turned by more than 10 % collect the energy of a slide.
+const NEARLY_STRAIGHT: i32 = 0xE66;
+/// A car that touches the floor with its roof keeps 35 % of its speed, and 45 % of its spin and of a wall's push.
+const ROOF_SPEED_KEPT: i32 = 0x59A;
+const ROOF_SPIN_KEPT: i32 = 0x733;
+/// A car more than 0.8 u under the ground is put 0.5 u under it.
+const LIFTED_BELOW: i32 = -0xCCC;
+const LIFTED_TO: i32 = -0x7FF;
+/// The world ends at these x and z, 1.5 cells before the grid and 0.5 behind it. There a car loses 3 % of its speed in a step.
+const WORLD_LOW: i32 = -0x2_FFFF;
+const WORLD_HIGH: i32 = 0x29_0000;
+const EDGE_SPEED_KEPT: i32 = 0xF85;
+/// A wheel's ray begins 1.5 u above the wheel's lowest point and ends 1.2 u below it.
+const RAY_ABOVE: i32 = 0x1800;
+const RAY_BELOW: i32 = 0x1332;
+/// The ray out of the roof is 2 u long.
+const ROOF_RAY: i32 = 0x2000;
+/// On a loop the car is held to the track from 1 u/s on, with full strength (2.0) at 6 u/s.
+const LOOP_HOLD_SPEEDS: (i32, i32) = (ONE, 0x6000);
+const LOOP_HOLD: i32 = 0x2000;
+/// A crash reckons with a mass of 10 and a moment of inertia of 2, a hair less in the game.
+const CRASH_MASS: i32 = 10 * ONE;
+const CRASH_INERTIA: i32 = 0x1FFE;
+/// The spin of a corner that hits in the air: 20 % of the lever's height counts, more the closer the hit is than 3 u, and 10 %
+/// of the wall's steepness for tipping.
+const CORNER_LEVER_HEIGHT: i32 = 0x333;
+const CORNER_DEPTH: i32 = 0x3000;
+const CORNER_TIPPING: i32 = 0x19A;
+/// A wall pushes away along its direction less 75 % of the lever, 4.25 times as strong as the corner is far from the roof.
+const PUSH_LEVER: i32 = 0xC00;
+const PUSH_STRENGTH: i32 = 0x4400;
+/// The Desert car hops with 15 u/s when it has been on the ground for fewer than 16 steps and hits ground that is this steep
+/// (0.89 to 0.98 upwards).
+const HOP_STEPS: i32 = 16;
+const HOP_FROM: i32 = 0xE3D;
+const HOP_TO: i32 = 0xFAE;
+const HOP_SPEED: i32 = 15 * ONE;
+/// What is left of the speed after a crash: 93.5 %.
+const CRASH_SPEED_KEPT: i32 = 0xEF6;
+/// A crash takes a quarter off the drive a speed trap keeps.
+const CRASH_DRIVE_LOSS: i32 = 0x400;
+/// The drawn lean: 80 % of it stays, and 10 % less of that in a car that is tilted by more than 52 degrees.
+const LEAN_KEPT: i32 = 0xCCD;
+const LEAN_KEPT_TILTED: i32 = 0xE66;
+const TILTED: i32 = 0x9C3;
+/// The nose drops with full strength in a car that is tilted by less than 19 degrees.
+const NOSE_FULL: i32 = 0xF29;
+
+/// What a step gives back besides the car.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StepValues {
+    /// Revolutions a minute, x 4096.
+    pub rpm: i32,
+    /// Along the car, u/s x 4096: negative backwards.
+    pub forward_speed: i32,
+    /// Across the car, u/s x 4096: positive to its left. Large when it slides.
+    pub side_speed: i32,
+    /// Corners of the body that hit something.
+    pub corner_hits: u8,
+    /// How fast the fastest of them went into it, u/s x 4096.
+    pub hardest_hit: i32,
+}
 
 /// What a step works out for itself. Nothing of it is needed afterwards.
 struct Now<'a> {
@@ -41,12 +112,14 @@ struct Now<'a> {
     pull: i32,
     gearbox_brake: i32,
     coasting: i32,
+    values: StepValues,
     /// The body before the step.
     before: Frame,
 }
 
 /// The car's own step alone (`CarPhysics::update`), without the race around it: for looking at single steps from states made by
-/// hand. `buttons`: those held in this update; only a car in the air reads them here. A drive uses [`crate::step`].
+/// hand. `buttons`: those held in this update; only a car in the air reads them here. A drive uses [`crate::step`]. The near pieces
+/// have to belong to this map: see [`crate::World::check`].
 pub fn step_car<T: Trace>(
     model: &CarModel,
     map: &TrackMap,
@@ -54,7 +127,7 @@ pub fn step_car<T: Trace>(
     car: &mut CarState,
     buttons: Buttons,
     trace: &mut T,
-) {
+) -> StepValues {
     let mut now = Now {
         numbers: model.numbers_on(-1),
         on_boost: false,
@@ -66,6 +139,7 @@ pub fn step_car<T: Trace>(
         pull: 0,
         gearbox_brake: 0,
         coasting: 0,
+        values: StepValues::default(),
         before: car.body,
     };
     update_surface(model, car, &mut now, trace);
@@ -80,7 +154,7 @@ pub fn step_car<T: Trace>(
     trace.car_stage(Stage::SteerAndMove, car, &now.before);
     apply_air_control(model, car, buttons, trace);
     trace.car_stage(Stage::ApplyAirControl, car, &now.before);
-    let surfaces = update_contacts(model, map, near, car, &now, trace);
+    let (surfaces, corner_hits, hardest_hit) = update_contacts(model, map, near, car, &now, trace);
     trace.car_stage(Stage::UpdateContacts, car, &now.before);
     for w in &mut car.wheels {
         w.compression = clamp_compression(model, w.compression);
@@ -95,6 +169,13 @@ pub fn step_car<T: Trace>(
         w.surface = s;
     }
     trace.car_stage(Stage::UpdateWheels, car, &now.before);
+    StepValues {
+        forward_speed: now.forward_speed,
+        side_speed: now.side_speed,
+        corner_hits,
+        hardest_hit,
+        ..now.values
+    }
 }
 
 /// Changes the velocity, and tells the trace what did it.
@@ -317,6 +398,7 @@ fn run_engine<T: Trace>(model: &CarModel, car: &mut CarState, now: &mut Now<'_>,
         }
     }
     (now.pull, now.gearbox_brake, now.coasting) = (pull, brake, coasting);
+    now.values.rpm = rpm;
     if T::DETAILS {
         trace.detail(&Detail::Engine(EngineReport {
             drive,
@@ -352,8 +434,8 @@ fn apply_drive_force<T: Trace>(
     let n = &model.numbers;
     if car.brake != 0 && car.gear != -1 && car.wanted_steering.wrapping_abs() > ONE / 2 {
         car.lost_grip = car.lost_grip.wrapping_add(n.power_slide_increment);
-        if car.lost_grip > 0xF9A {
-            car.lost_grip = 0xF9A;
+        if car.lost_grip > MOST_LOST_GRIP {
+            car.lost_grip = MOST_LOST_GRIP;
         }
     } else if car.lost_grip > 0 {
         car.lost_grip = car.lost_grip.wrapping_sub(n.power_slide_decrement).max(0);
@@ -381,7 +463,7 @@ fn apply_friction_and_gravity<T: Trace>(
     trace: &mut T,
 ) {
     if car.on_ground {
-        let grip = if car.speed < 0x2000 {
+        let grip = if car.speed < SLIDES_FROM {
             500 * ONE
         } else {
             mul(now.numbers.side_friction, ONE.wrapping_sub(car.lost_grip))
@@ -412,7 +494,7 @@ fn apply_friction_and_gravity<T: Trace>(
         let to = sub(car.velocity, scale(car.velocity, drag));
         change_velocity(car, to, VelocityCause::Drag, trace);
     }
-    car.push = scale(car.push, 0xF33);
+    car.push = scale(car.push, PUSH_KEPT);
 
     // The mean direction of the ground; without a wheel on it, the old one, made a unit vector again.
     let mut touching = car.wheels.iter().filter(|w| w.touches).map(|w| w.ground);
@@ -433,8 +515,8 @@ fn apply_friction_and_gravity<T: Trace>(
     // On a loop, gravity leans towards the track the faster the car is.
     let g = model.gravity;
     let gravity = if now.on_loop || now.on_half_loop {
-        let [x, y, z] = scale(scale(car.ground_direction, g), 0xC00);
-        let lean = fraction_between(car.speed, 0x2000, 0x16000);
+        let [x, y, z] = scale(scale(car.ground_direction, g), LOOP_GRAVITY);
+        let lean = fraction_between(car.speed, LOOP_GRAVITY_SPEEDS.0, LOOP_GRAVITY_SPEEDS.1);
         // Products in 32 bits, cut.
         let part = |v: i32| lean.wrapping_mul(v) >> 12;
         [part(x), g.wrapping_add(part(y.wrapping_sub(g))), part(z)]
@@ -496,7 +578,7 @@ fn steer_and_move<T: Trace>(model: &CarModel, car: &mut CarState, now: &Now<'_>,
     // 2: a slide stores energy, straightening the wheels gives it back.
     let steering = car.steering.wrapping_abs();
     let straight = ONE.wrapping_sub(steering);
-    if straight < 0xE66 {
+    if straight < NEARLY_STRAIGHT {
         let slid = mul(now.side_speed, STEP_TIME).wrapping_abs();
         car.slide_energy = car.slide_energy.wrapping_add(mul(slid, steering));
     }
@@ -535,29 +617,29 @@ fn steer_and_move<T: Trace>(model: &CarModel, car: &mut CarState, now: &Now<'_>,
             let [x, _, z] = car.velocity;
             change_velocity(
                 car,
-                [mul(x, 0x59A), 0, mul(z, 0x59A)],
+                [mul(x, ROOF_SPEED_KEPT), 0, mul(z, ROOF_SPEED_KEPT)],
                 VelocityCause::RoofFloor,
                 trace,
             );
-            let to = scale(car.spin, 0x733);
+            let to = scale(car.spin, ROOF_SPIN_KEPT);
             change_spin(car, to, SpinCause::RoofFloor, trace);
-            car.push = scale(car.push, 0x733);
+            car.push = scale(car.push, ROOF_SPIN_KEPT);
             car.resting_on_roof = true;
         }
-    } else if car.body.position[1] < -0xCCC {
+    } else if car.body.position[1] < LIFTED_BELOW {
         let [x, _, z] = car.velocity;
         change_velocity(car, [x, 0, z], VelocityCause::LiftedOut, trace);
-        car.body.position[1] = -0x7FF;
+        car.body.position[1] = LIFTED_TO;
     }
     // 5: the edges of the world.
     for axis in [0, 2] {
         for (beyond, edge) in [
-            (car.body.position[axis] < -0x2FFFF, -0x2FFFF),
-            (car.body.position[axis] > 0x290000, 0x290000),
+            (car.body.position[axis] < WORLD_LOW, WORLD_LOW),
+            (car.body.position[axis] > WORLD_HIGH, WORLD_HIGH),
         ] {
             if beyond {
                 car.body.position[axis] = edge;
-                let to = scale(car.velocity, 0xF85);
+                let to = scale(car.velocity, EDGE_SPEED_KEPT);
                 change_velocity(car, to, VelocityCause::WorldEdge, trace);
             }
         }
@@ -625,12 +707,14 @@ fn apply_air_control<T: Trace>(
 #[derive(Default)]
 struct Crash {
     hits: i32,
+    /// How fast the fastest corner went into something.
+    hardest: i32,
     normals: Vec3,
     bounce: Vec3,
     spin: Vec3,
 }
 
-/// 7.7 and 7.8. Returns the surface under each wheel, for the next step.
+/// 7.7 and 7.8. Returns the surface under each wheel, for the next step; how many corners hit something, and how hard.
 fn update_contacts<T: Trace>(
     model: &CarModel,
     map: &TrackMap,
@@ -638,7 +722,7 @@ fn update_contacts<T: Trace>(
     car: &mut CarState,
     now: &Now<'_>,
     trace: &mut T,
-) -> [i32; 4] {
+) -> ([i32; 4], u8, i32) {
     let body = car.body;
     let up = body.up;
     let mut rays = Rays::new();
@@ -650,13 +734,13 @@ fn update_contacts<T: Trace>(
     };
     for (i, (&place, &radius)) in model.wheels.iter().zip(&model.wheel_radius).enumerate() {
         let bottom = sub(body.place(place), scale(up, radius));
-        let mut start = add(bottom, scale(up, 0x1800));
+        let mut start = add(bottom, scale(up, RAY_ABOVE));
         start[1] = start[1].max(20);
         send(Ray {
             kind: RayKind::Wheel(i as u8),
             start,
             direction: neg(up),
-            length: 0x1800 + 0x1332,
+            length: RAY_ABOVE + RAY_BELOW,
         });
     }
     // In a loop nothing feels for walls.
@@ -682,7 +766,7 @@ fn update_contacts<T: Trace>(
             kind: RayKind::Roof,
             start: body.position,
             direction: up,
-            length: 0x2000,
+            length: ROOF_RAY,
         });
     }
     let in_loop = now.on_loop || now.on_half_loop;
@@ -706,10 +790,10 @@ fn update_contacts<T: Trace>(
         match next() {
             None => {
                 w.touches = false;
-                w.compression = model.wheel_radius[i].wrapping_sub(0x1332);
+                w.compression = model.wheel_radius[i].wrapping_sub(RAY_BELOW);
             }
             Some(hit) => {
-                let compression = 0x1800i32.wrapping_sub(hit.distance);
+                let compression = RAY_ABOVE.wrapping_sub(hit.distance);
                 w.touches = compression > 0;
                 w.ground = hit.normal;
                 w.compression = clamp_compression(model, compression);
@@ -735,7 +819,10 @@ fn update_contacts<T: Trace>(
         }
     }
     if in_loop && let Some(hit) = next() {
-        let hold = mul(fraction_between(car.speed, ONE, 0x6000), 0x2000);
+        let hold = mul(
+            fraction_between(car.speed, LOOP_HOLD_SPEEDS.0, LOOP_HOLD_SPEEDS.1),
+            LOOP_HOLD,
+        );
         let towards = scale(neg(hit.normal), hit.distance.wrapping_abs());
         let to = add(car.velocity, scale(towards, hold));
         change_velocity(car, to, VelocityCause::LoopHold, trace);
@@ -743,7 +830,7 @@ fn update_contacts<T: Trace>(
     if crash.hits > 0 {
         bounce_off(model, car, &crash, trace);
     }
-    surfaces
+    (surfaces, crash.hits as u8, crash.hardest)
 }
 
 /// `collideCorner` (7.8 steps 1 to 8).
@@ -763,9 +850,8 @@ fn collide_corner<T: Trace>(
     let corner_velocity = scale(moved, div(ONE, STEP_TIME));
     let lever = sub(corner, car.body.position);
     let approach = dot(corner_velocity, normal).min(0);
-    // A mass of 10 and a moment of inertia of 2.
     let arm = cross(lever, normal);
-    let resistance = div(ONE, 10 * ONE).wrapping_add(div(dot(arm, arm), 0x1FFE));
+    let resistance = div(ONE, CRASH_MASS).wrapping_add(div(dot(arm, arm), CRASH_INERTIA));
     let wanted = mul(model.bounce.wrapping_add(ONE).wrapping_neg(), approach);
     let strength = div(wanted, resistance);
     let impulse = [
@@ -777,10 +863,10 @@ fn collide_corner<T: Trace>(
     let mut spin = [0; 3];
     if car.steps_in_air > 8 {
         let mut back = neg(unit(lever));
-        back[1] = mul(back[1], 0x333);
-        let deep = (0x3000i32.wrapping_sub(hit.distance) / 2).max(0);
+        back[1] = mul(back[1], CORNER_LEVER_HEIGHT);
+        let deep = (CORNER_DEPTH.wrapping_sub(hit.distance) / 2).max(0);
         spin = scale(cross(back, normal), mul(deep, 60 * ONE));
-        let flat = mul(normal[1], 0x19A).wrapping_abs();
+        let flat = mul(normal[1], CORNER_TIPPING).wrapping_abs();
         spin[0] = mul(spin[0], flat);
         spin[2] = mul(spin[2], flat);
         if model.car != Environment::Rally {
@@ -788,13 +874,14 @@ fn collide_corner<T: Trace>(
         }
         crash.spin = add(crash.spin, spin);
     }
-    let bounce = scale(impulse, div(ONE, 10 * ONE));
+    let bounce = scale(impulse, div(ONE, CRASH_MASS));
     crash.bounce = add(crash.bounce, bounce);
-    let away = unit(sub(normal, scale(lever, 0xC00)));
-    let push = scale([away[0], 0, away[2]], mul(hit.distance, 0x4400));
+    let away = unit(sub(normal, scale(lever, PUSH_LEVER)));
+    let push = scale([away[0], 0, away[2]], mul(hit.distance, PUSH_STRENGTH));
     car.push = add(car.push, push);
     crash.normals = add(crash.normals, normal);
     crash.hits += 1;
+    crash.hardest = crash.hardest.max(approach.wrapping_neg());
     if T::DETAILS {
         trace.detail(&Detail::Corner(CornerReport {
             corner: i as u8,
@@ -826,17 +913,17 @@ fn bounce_off<T: Trace>(model: &CarModel, car: &mut CarState, crash: &Crash, tra
     let desert = model.car == Environment::Desert;
     if desert {
         let direction = unit(crash.bounce);
-        if car.steps_on_ground < 16 && direction[1] > 0xE3D && direction[1] < 0xFAE {
-            let to = add(car.velocity, scale(direction, 15 * ONE));
+        if car.steps_on_ground < HOP_STEPS && direction[1] > HOP_FROM && direction[1] < HOP_TO {
+            let to = add(car.velocity, scale(direction, HOP_SPEED));
             change_velocity(car, to, VelocityCause::DesertHop, trace);
         }
     }
-    let mut to = scale(car.velocity, 0xEF6);
+    let mut to = scale(car.velocity, CRASH_SPEED_KEPT);
     if desert {
         to[1] = car.velocity[1];
     }
     change_velocity(car, to, VelocityCause::WallDamping, trace);
-    car.kept_drive = car.kept_drive.wrapping_sub(0x400).max(0);
+    car.kept_drive = car.kept_drive.wrapping_sub(CRASH_DRIVE_LOSS).max(0);
 }
 
 /// 7.9.
@@ -905,10 +992,10 @@ fn apply_suspension<T: Trace>(model: &CarModel, car: &mut CarState, now: &Now<'_
     // 3: the drawn lean.
     let more = mul(mul(car.speed, n.body_roll_multiplier), slowing[1]) >> 7;
     car.lean = car.lean.wrapping_add(more);
-    if body.up[1] < 0x9C3 {
-        car.lean = mul(car.lean, 0xE66);
+    if body.up[1] < TILTED {
+        car.lean = mul(car.lean, LEAN_KEPT_TILTED);
     }
-    car.lean = mul(car.lean, 0xCCD);
+    car.lean = mul(car.lean, LEAN_KEPT);
     if car.lean > n.body_roll_max {
         car.lean = n.body_roll_max;
     } else if car.lean < n.body_roll_max.wrapping_neg() {
@@ -916,7 +1003,7 @@ fn apply_suspension<T: Trace>(model: &CarModel, car: &mut CarState, now: &Now<'_
     }
     // 4: the nose drops.
     if !car.on_ground && car.steps_in_air > 4 {
-        let pull = if body.up[1] >= 0xF29 {
+        let pull = if body.up[1] >= NOSE_FULL {
             n.centre_of_gravity_in_z
         } else if body.up[1] > 0 {
             mul(n.centre_of_gravity_in_z, body.up[1] >> 2)

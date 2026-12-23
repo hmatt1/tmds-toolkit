@@ -183,6 +183,8 @@ pub struct Piece {
     pub respawn: Option<Frame>,
     /// Stadium's rings (0x80, 0x81) count as a checkpoint, but do not move the respawn point.
     pub is_ring: bool,
+    /// Its column in a ghost's table of times. The start piece of a track with laps has one too, the last.
+    pub checkpoint_number: Option<u8>,
 }
 
 /// A checkpoint or finish line: a rectangle in space (`TriggerPlane`).
@@ -198,6 +200,11 @@ pub struct Trigger {
 }
 
 impl Trigger {
+    /// A checkpoint, not a finish line.
+    pub fn is_checkpoint(&self) -> bool {
+        matches!(self.kind, TriggerKind::Checkpoint { .. })
+    }
+
     /// From the trigger's matrix: left and up as long as the rectangle is wide and high.
     pub fn new(kind: TriggerKind, piece: u8, place: &Frame) -> Self {
         let normal = unit(place.forward);
@@ -303,6 +310,7 @@ pub struct PieceParts {
     pub bodies: Vec<(String, usize, Frame)>,
     pub respawn: Option<Frame>,
     pub is_ring: bool,
+    pub checkpoint_number: Option<u8>,
 }
 
 /// A track made of parts, by hand or from the game's files.
@@ -397,6 +405,7 @@ impl TrackMap {
                 bodies: first..bodies.len() as u16,
                 respawn: p.respawn,
                 is_ring: p.is_ring,
+                checkpoint_number: p.checkpoint_number,
             });
         }
         for t in &parts.triggers {
@@ -510,6 +519,7 @@ impl TrackMap {
                 respawn,
                 is_ring: placement.environment == Environment::Stadium
                     && matches!(p.id, 0x80 | 0x81),
+                checkpoint_number: p.checkpoint_number,
             });
         }
         let n = GRID as usize;
