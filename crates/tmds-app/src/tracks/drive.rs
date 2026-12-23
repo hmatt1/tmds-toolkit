@@ -12,8 +12,8 @@ use tmds_core::tracks::HudTime;
 use tmds_session::{
     Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
     DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, GhostsRemove, GhostsSet,
-    Grade, Moment, PlaybackSeek, PlaybackSet, StartSign, Status, Stored, Wheel, Wish, World, gap,
-    point_name,
+    Grade, LastDrive, Moment, PlaybackSeek, PlaybackSet, StartSign, Status, Stored, Wheel, Wish,
+    World, gap, point_name,
 };
 use tmds_sim::{CarModel, SetupError, TrackMap};
 
@@ -54,8 +54,8 @@ pub struct DriveView {
     kept: Option<GhostKey>,
     /// What [`tmds_session::State::kept_last`] has said before.
     last: Option<(u64, u32)>,
-    /// A drive that nobody has kept, and that the person does not want to be told of any more.
-    dismissed: Option<usize>,
+    /// Those of the held drives that the person does not want to be told of any more.
+    not_wanted: Vec<usize>,
     /// The kept drive that is being saved as a file.
     saving: Option<u32>,
     /// If that is a run: what of it is being saved. It may be changed before the file is there.
@@ -210,6 +210,13 @@ pub(super) fn plain_start_sign(p: &egui::Painter, rect: egui::Rect, sign: StartS
     say(p, middle, Align2::CENTER_CENTER, sign.text(), size, color);
 }
 
+fn keep(fastest: bool) -> DriveKeepLast {
+    DriveKeepLast {
+        fastest,
+        ..DriveKeepLast::of()
+    }
+}
+
 /// A card in the middle of the picture.
 pub(super) fn card(ui: &egui::Ui, rect: egui::Rect, name: &str, add: impl FnOnce(&mut egui::Ui)) {
     let width = (rect.width() - 24.0).clamp(200.0, 460.0);
@@ -322,6 +329,9 @@ impl TracksView {
         let loads_track = self.screen.picture.loading.is_some();
         let loads_cars = self.step_ghosts(ui.ctx());
         egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
+        if self.has_lab() {
+            self.lab_side(ui);
+        }
         let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
         self.drive_over(ui, rect);
@@ -390,6 +400,7 @@ impl TracksView {
                 began,
             )
         };
+        let looks_back = crate::keys::looks_back(&self.playback.state());
         let mut open_keys = false;
         let mut open_sound = false;
         let mut stop = false;
@@ -404,18 +415,24 @@ impl TracksView {
             }
             w.enabled = began;
             w.button_for_all(button("Restart"), &hint(Does::Restart), again());
-            w.button_for_all(button("Back 2 s"), &hint(Does::Back), back());
+            let hover = if looks_back {
+                "Looks 2 seconds further back. Your drive stays whole.".into()
+            } else {
+                hint(Does::Back)
+            };
+            w.button_for_all(button("Back 2 s"), &hover, back(looks_back));
             w.enabled = true;
             let hover = "Stop driving, and choose what becomes of this drive";
             stop = w.button_here(button("Stop"), hover);
             open_keys = w.button_here(button("Keys"), "Which keys do what, and choosing others");
             crate::sounds::panel::button(w, &self.playback.studio);
             open_sound = w.button_here(button("Volume"), VOLUME);
+            self.lab_button(w, 30.0);
             // A finished drive that a restart has taken away.
-            if let Some(last) = self.last_here() {
-                let text = format!("Keep the last drive ({last})");
+            for (which, time, _, fastest) in self.held_here() {
+                let text = format!("Keep the {which} drive ({time})");
                 let hover = "You have finished it and not kept it";
-                w.button(button(&text), hover, DriveKeepLast::of);
+                w.button(button(&text), hover, || keep(fastest));
             }
         });
         if stop {
@@ -442,12 +459,18 @@ impl TracksView {
         ui.add_space(4.0);
     }
 
-    /// The time of the last finished drive on this track that is not kept.
-    fn last_here(&self) -> Option<HudTime> {
+    /// The finished drives on this track that are held and not kept: the last one, and the fastest if that is another. What each is called, its time, what
+    /// tells it from others, and whether it is the fastest.
+    fn held_here(&self) -> Vec<(&'static str, HudTime, usize, bool)> {
         let s = self.playback.state();
-        let last = s.last.as_ref()?;
-        let here = s.race.as_ref()?.source == last.track;
-        here.then(|| last.time_raw.map(HudTime::from_raw)).flatten()
+        let here = s.race.as_ref().map(|r| r.source);
+        let (last, fastest) = s.held();
+        let all = [("last", last, false), ("fastest", fastest, true)];
+        let of = |(which, d, is_fastest): (&'static str, Option<&LastDrive>, bool)| {
+            let d = d.filter(|d| Some(d.track) == here)?;
+            Some((which, HudTime::from_raw(d.time_raw?), d.id(), is_fastest))
+        };
+        all.into_iter().filter_map(of).collect()
     }
 
     // --- over the picture -----------------------------------------------------------------------------------
@@ -487,9 +510,12 @@ impl TracksView {
             .wheel()
             .and_then(Wheel::refused)
             .is_some();
-        if matches!(status, Some(Status::Over | Status::Full)) || self.driving.stopping {
+        // Whoever looks back into a drive that is over wants to see that.
+        let looks_back = crate::keys::looks_back(&self.playback.state());
+        let is_over = matches!(status, Some(Status::Over | Status::Full)) && !looks_back;
+        if is_over || self.driving.stopping {
             self.end_card(ui, rect);
-        } else if refused {
+        } else if refused && !looks_back {
             self.refused_card(ui, rect);
         }
     }
@@ -523,6 +549,8 @@ impl TracksView {
             && !self.driving.stopping
             && !self.driving.keys_open
             && !self.sound_open.get()
+            // The arrows are there.
+            && !self.has_lab()
             && w.refused().is_none()
         {
             let center = rect.center();
@@ -536,6 +564,19 @@ impl TracksView {
             );
             let at = center + egui::vec2(0.0, big);
             say(&p, at, Align2::CENTER_CENTER, GOES_ON, mid, Color32::WHITE);
+        }
+        if w.looks_back().is_some() {
+            // Between the clock and the speed: the game's display has the top.
+            let at = egui::pos2(rect.center().x, below);
+            let said = "Looking back. Your drive waits at its end.";
+            say(
+                &p,
+                at,
+                Align2::CENTER_BOTTOM,
+                said,
+                mid * 0.8,
+                Color32::WHITE,
+            );
         }
         if w.late() > TOO_LATE {
             let at = egui::pos2(rect.center().x, below);
@@ -565,14 +606,14 @@ impl TracksView {
             let lap = format!("Lap {lap} of {laps}");
             say(p, at, Align2::LEFT_BOTTOM, &lap, mid, Color32::WHITE);
         }
-        let step = w.step_now();
+        let step = w.step_shown();
         let middle = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.28);
         // The last checkpoint, against the ghost that is raced.
         let top = egui::pos2(rect.center().x, rect.top() + 12.0);
         let s = self.playback.state();
         let race = s.race.as_ref();
         let last = w.last_split().filter(|(_, at)| step - at < SPLIT_SHOWN);
-        if let Some((split, _)) = last.filter(|_| w.finish_raw().is_none()) {
+        if let Some((split, _)) = last.filter(|_| w.finish_shown().is_none()) {
             let said = format!("{}  {}", point_name(split.point), raw_time(split.time_raw));
             say(p, top, Align2::CENTER_TOP, &said, mid, Color32::WHITE);
             let rival = w.against.and_then(|k| Some((k, race?.driver(k)?)));
@@ -584,7 +625,7 @@ impl TracksView {
                 say(p, at, Align2::CENTER_TOP, &said, mid, gap_color(&gap));
             }
         }
-        if let Some(time) = w.finish_raw()
+        if let Some(time) = w.finish_shown()
             && w.status() != Status::Over
         {
             let goals = race.map(|r| r.goals()).unwrap_or_default();
@@ -618,7 +659,7 @@ impl TracksView {
             ui.add_space(6.0);
             let w = &mut Widgets::new(ui, &self.playback.studio);
             let text = egui::RichText::new("Go back 2 seconds").strong();
-            w.button_for_all(egui::Button::new(text), GOES_ON, back());
+            w.button_for_all(egui::Button::new(text), GOES_ON, back(false));
         });
     }
 
@@ -639,7 +680,7 @@ impl TracksView {
             None if w.step_now() <= 0 => ("Not started yet".to_owned(), Vec::new()),
             None => (
                 "Stopped before the finish".to_owned(),
-                vec![format!("At {}", w.clock())],
+                vec![format!("At {}", w.clock_at_the_end())],
             ),
         };
         // With the countdown, if that is wanted.
@@ -889,24 +930,30 @@ impl TracksView {
 
     /// A finished drive that nobody has kept.
     fn last_line(&mut self, ui: &mut egui::Ui) {
-        let id = self.playback.state().last.as_ref().map(|l| l.id());
-        let Some(time) = self.last_here().filter(|_| id != self.driving.dismissed) else {
+        let held = self.held_here();
+        let ids: Vec<usize> = held.iter().map(|h| h.2).collect();
+        if ids.iter().all(|id| self.driving.not_wanted.contains(id)) {
             return;
+        }
+        let text = match held[..] {
+            [(_, last, ..), (_, best, ..)] => {
+                format!("Your last drive, {last}, and your fastest, {best}, are not kept.")
+            }
+            [(_, time, ..), ..] => format!("Your last drive, {time}, is not kept."),
+            [] => return,
         };
-        let text = format!("Your last drive, {time}, is not kept.");
         let studio = &self.playback.studio;
         let ok = ["OK", "Hides this line"];
         let close = line(ui, "tracks_last", &text, ok, |ui| {
             let w = &mut Widgets::new(ui, studio);
             let hover = "Makes a ghost of it, with its buttons";
-            w.button(
-                egui::Button::new("Keep the last drive"),
-                hover,
-                DriveKeepLast::of,
-            );
+            for (which, _, _, fastest) in held {
+                let text = format!("Keep the {which} drive");
+                w.button(egui::Button::new(text), hover, || keep(fastest));
+            }
         });
         if close {
-            self.driving.dismissed = id;
+            self.driving.not_wanted = ids;
         }
     }
 

@@ -5,6 +5,7 @@ use tmds_core::ghosts::{Medal, roll_wheels};
 use tmds_core::tracks::fx;
 
 use crate::names::GhostKey;
+use crate::physics::Who;
 use crate::race::{Driver, Entry, Recording};
 use crate::session::State;
 
@@ -35,6 +36,19 @@ fn pose(s: &State, e: &Entry, d: &Driver, rig: &CarRig, detailed: bool) -> Optio
         pose.spin = roll_wheels(d.distance(e.own_ticks(t.moment())), rig.radius);
     }
     Some(pose)
+}
+
+/// How the wheels of a car have rolled in the picture that is shown, for whoever draws a pose of their own there.
+pub fn rolled(s: &State, who: Who, rig: &CarRig) -> [i32; 4] {
+    let distance = match who {
+        Who::Driver => s.drive.wheel().map(crate::Wheel::distance),
+        Who::Ghost(key) => {
+            let race = s.race.as_ref();
+            let of = race.and_then(|r| r.entry(key).zip(r.driver(key)));
+            of.map(|(e, d)| d.distance(e.own_ticks(s.stage.transport.moment())))
+        }
+    };
+    roll_wheels(distance.unwrap_or(0.0), rig.radius)
 }
 
 /// The cars to draw. `painted`: whether a skin is there; a car without its skin waits, and hides no other one.

@@ -128,6 +128,8 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   allocated (`RenderError::{TooLarge, BadOverlay}`), the buffer is checked against `max_buffer_size`, at most
   `MAX_OVERLAY_MATRICES` (256) different matrices per frame (overlays with the same one share its uniform slot, so any number of lines in world space fits), and the GPU calls run inside the renderer's error scopes. An empty model
   (`upload(&RenderModel::default())`) draws overlays alone.
+  `LineOverlay::fill(corners, color)` adds **filled triangles** (M17): seen from both sides, drawn before the overlay's lines in the order they were added, with
+  the same depth test and blending, and no depth of their own. At most as many as lines. A ribbon has none.
 
 - **Pictures over the frame** (`over.rs`, M14): `draw_over(&target, &[OverDraw { image, part, at, room }])` draws uploaded pictures (`upload_texture`), or parts of them, over a finished frame, at places given in pixels of a
   DS screen. `OverFit` lays that screen into a frame of any size; `room` says where, if the shape differs. A text is one draw for each letter, out of one picture. A DS pixel keeps sharp sides at any scale
@@ -141,7 +143,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
 2. Copy the W target to a sampled texture.
 3. Pass B: depth-equal opaque meshes; then translucent pixels (final alpha 1-30) of meshes that can produce them,
    in the same order as pass A, alpha-blended; then the wireframe.
-4. Pass C (only with overlays): the line overlays in the order given, colour and depth loaded, depth tested or not
+4. Pass C (only with overlays): the line overlays in the order given, of each first its filled triangles, colour and depth loaded, depth tested or not
    per overlay, never written. Overlay lines are not DS geometry: no lighting, fog, polygon ID or W.
 5. Pass D (`draw_over`, a call of its own): the pictures over the frame, in the order given, without depth.
 

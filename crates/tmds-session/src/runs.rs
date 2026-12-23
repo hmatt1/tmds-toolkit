@@ -592,6 +592,11 @@ impl Driven {
         })
     }
 
+    /// All its buttons, as far as they are driven.
+    pub(crate) fn drive(&self) -> &Drive {
+        &self.drive
+    }
+
     /// The car before a step, if that is driven.
     pub fn car_at(&self, step: i64) -> Option<CarAt> {
         let updates = usize::try_from(step + COUNTDOWN).ok()?;

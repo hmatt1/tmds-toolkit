@@ -26,7 +26,7 @@ use crate::model::{Material, PolygonMode, RenderModel, RgbaTexture, TexGen, limi
 use crate::over::{OverDraw, OverGpu};
 use crate::overlay::{
     GpuOverlay, LINE_VERTEX_SIZE, LineOverlay, OverlayDraw, OverlayGpu, OverlayUniform,
-    line_vertices, overlay_slots, upload_vertices, validate_overlay,
+    filled_vertices, line_vertices, overlay_slots, upload_vertices, validate_overlay,
 };
 use crate::ribbon::{self, RibbonGpu};
 use crate::scene::{ModelTransform, Scene, ViewMode, Wireframe};
@@ -1170,6 +1170,12 @@ impl Renderer {
             2 * LINE_VERTEX_SIZE,
             self.device.limits().max_buffer_size,
         )?;
+        buffer_bytes(
+            "overlay triangle buffer",
+            overlay.filled.len(),
+            3 * LINE_VERTEX_SIZE,
+            self.device.limits().max_buffer_size,
+        )?;
         let is_ribbon = !overlay.along.is_empty();
         if is_ribbon {
             buffer_bytes(
@@ -1186,11 +1192,14 @@ impl Renderer {
         } else {
             line_vertices(overlay)
         };
+        let filled = filled_vertices(overlay);
         let ribbon = is_ribbon.then(|| ribbon::upload(&self.device, &self.queue, overlay));
         let mut out = GpuOverlay {
             buffer: upload_vertices(&self.device, &self.queue, &vertices),
             // ≤ 2 · MAX_OVERLAY_LINES, far below u32::MAX.
             vertices: 2 * lines as u32,
+            filled: upload_vertices(&self.device, &self.queue, &filled)
+                .map(|b| (b, filled.len() as u32)),
             ribbon: ribbon.flatten(),
             draw: Cell::new(crate::overlay::plain(overlay)),
             work: GpuWork::default(),
@@ -1231,6 +1240,7 @@ impl Renderer {
         let mut out = GpuOverlay {
             buffer: None,
             vertices: 0,
+            filled: None,
             ribbon: Some(ribbon::growing(&self.device, most)),
             draw: Cell::new(crate::overlay::plain(&LineOverlay::new())),
             work: GpuWork::default(),
@@ -1855,7 +1865,13 @@ impl Renderer {
         }
         self.queue.write_buffer(&ov.buffer, 0, &bytes);
         for d in overlays {
-            ov.pipeline(device, d.depth_test, DEPTH_FORMAT, COLOR_FORMAT);
+            for fills in [false, true] {
+                // Most overlays have no triangles, and need no pipeline for them.
+                if !fills || d.overlay.filled.is_some() {
+                    let kind = (d.depth_test, fills);
+                    ov.pipeline(device, kind, DEPTH_FORMAT, COLOR_FORMAT);
+                }
+            }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tmds-render pass C (overlays)"),
@@ -1886,17 +1902,23 @@ impl Renderer {
         // State that is set already is not set again: of hundreds of lines only the buffers differ.
         let (mut last_pipeline, mut last_slot) = (None, None);
         for (d, slot) in overlays.iter().zip(slots) {
-            let (Some(buffer), Some(pipeline)) = (&d.overlay.buffer, ov.get(d.depth_test)) else {
-                continue;
-            };
-            if last_pipeline.replace(d.depth_test) != Some(d.depth_test) {
-                pass.set_pipeline(pipeline);
+            let filled = d.overlay.filled.as_ref().map(|(b, n)| (b, *n, true));
+            let lines = d.overlay.buffer.as_ref();
+            let lines = lines.map(|b| (b, d.overlay.vertices, false));
+            for (buffer, vertices, fills) in filled.into_iter().chain(lines) {
+                let kind = (d.depth_test, fills);
+                let Some(pipeline) = ov.get(kind) else {
+                    continue;
+                };
+                if last_pipeline.replace(kind) != Some(kind) {
+                    pass.set_pipeline(pipeline);
+                }
+                if last_slot.replace(slot) != Some(slot) {
+                    pass.set_bind_group(0, &ov.bind_group, &[(slot * stride) as u32]);
+                }
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..vertices, 0..1);
             }
-            if last_slot.replace(slot) != Some(slot) {
-                pass.set_bind_group(0, &ov.bind_group, &[(slot * stride) as u32]);
-            }
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..d.overlay.vertices, 0..1);
         }
     }
 

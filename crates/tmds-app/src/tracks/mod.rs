@@ -39,6 +39,7 @@ mod over;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod over_rom_tests;
 mod own;
+mod physics;
 mod picture;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod picture_tests;
@@ -220,6 +221,7 @@ struct TracksView {
     sound_open: Cell<bool>,
     lines: GhostLines,
     editor: editor::Editor,
+    lab: physics::LabView,
     /// What the game draws over the picture.
     foreground: foreground::Foreground,
     /// The cars' measures by environment, read with the first ghost.
@@ -296,6 +298,7 @@ impl TracksView {
             sound_open: Cell::new(false),
             lines: GhostLines::default(),
             editor: editor::Editor::default(),
+            lab: physics::LabView::default(),
             foreground,
             rigs: None,
             above: camera::above(),
@@ -536,7 +539,7 @@ impl TracksView {
             (self.mode, car, self.playback.chase())
         {
             // While driving it is the game's camera, however somebody has turned it to look at a ghost.
-            let turned = if self.is_driving() {
+            let turned = if self.is_driving() && !self.can_turn_beside_the_drive() {
                 camera::behind()
             } else {
                 self.playback.behind()
@@ -751,6 +754,10 @@ impl TracksView {
             {
                 self.reset_view();
             }
+            if self.lab.has_room() {
+                ui.separator();
+                self.lab_button(&mut Widgets::new(ui, &self.playback.studio), 0.0);
+            }
             if self.mode == Mode::Fly {
                 ui.separator();
                 ui.label("Speed");
@@ -934,6 +941,7 @@ impl TracksView {
         }
         if self.is_driving() {
             crate::widgets::keep_the_keyboard(ui, &response);
+            self.turn_beside_the_drive(ui, &response);
         } else {
             self.handle_input(ui, &response);
         }
@@ -946,7 +954,10 @@ impl TracksView {
         // A drag may have turned the start camera into a flying one: its picture fills the view.
         let rect = if self.mode == Mode::Start { rect } else { view };
         let camera = self.camera();
-        let cars = self.ghost_cars();
+        self.look_into_the_step();
+        let mut cars = self.ghost_cars();
+        self.stage_the_ghosts(&mut cars);
+        self.draw_the_step(&camera);
         self.draw(ui, rect, camera, &cars);
         self.tell_picture();
         self.sound_turn(ui.ctx(), &camera);
@@ -957,6 +968,7 @@ impl TracksView {
         {
             taken = draw_labels(ui, rect, &camera, &o.labels);
         }
+        self.lab_over(ui, rect, &camera, &mut taken);
         self.ghost_names(ui, rect, &camera, &cars, &mut taken);
         self.lines_legend(ui, rect.shrink(8.0));
         self.editor_marks(ui, rect, &camera);
@@ -1017,7 +1029,7 @@ impl TracksView {
     fn draw(&mut self, ui: &egui::Ui, rect: egui::Rect, camera: Camera, cars: &[Placed]) {
         // Of cars with the same rank the last of the list comes first, so that the best medal lies over the others.
         let (mut cars, smoke) = self.cars_and_smoke(cars);
-        cars.extend(self.drivers_car());
+        cars.extend(self.stage_the_driver(self.drivers_car()));
         let lines = self.ghost_lines();
         let over = self.over();
         // Whoever drives sees what the game shows.
@@ -1560,6 +1572,7 @@ impl SourceView for TracksView {
             ui.colored_label(ui.visuals().error_fg_color, e);
             return;
         }
+        self.begin_lab(ui);
         // First: what else has come, like a save that was dropped here, waits until nobody drives.
         if self.drive_ui(ui) {
             return;
@@ -1603,7 +1616,9 @@ impl SourceView for TracksView {
             return;
         }
         self.ghost_frame(ui);
-        if panels.info {
+        if self.has_lab() {
+            self.lab_side(ui);
+        } else if panels.info {
             egui::Panel::right("tracks_info")
                 .resizable(true)
                 .default_size(300.0)
