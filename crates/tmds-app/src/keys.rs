@@ -337,9 +337,9 @@ fn release(s: &mut Session, b: Buttons) {
 fn command(s: &mut Session, does: Does) {
     let status = {
         let wheel = s.state().drive.wheel().filter(|w| w.has_begun());
-        wheel.map(|w| (w.status(), w.refused().is_some()))
+        wheel.map(|w| (w.status(), w.refused().is_some(), w.can_change_camera()))
     };
-    let Some((status, refused)) = status else {
+    let Some((status, refused, can_change)) = status else {
         return;
     };
     let mut run = |c: Command| {
@@ -352,7 +352,8 @@ fn command(s: &mut Session, does: Does) {
         (Does::Pause, Status::Paused) if !refused => run(DriveResume {}.into()),
         (Does::Restart, _) => again().into_iter().for_each(run),
         (Does::Back, _) => back().into_iter().for_each(run),
-        (Does::Camera, _) => run(next_camera().into()),
+        // As in the game, not in a loop, where the camera is on board anyway, nor when it stands still after the finish.
+        (Does::Camera, _) if can_change => run(next_camera().into()),
         _ => {}
     }
 }

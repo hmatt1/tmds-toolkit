@@ -308,12 +308,12 @@ impl Wheel {
         }
     }
 
-    /// What can be heard of the car since the update `after`, and the number of the last one. `after`: as this gave it the last time. `None` if
+    /// What can be heard of the car since the update `after`, with where the cameras were, and the number of the last one. `after`: as this gave it the last time. `None` if
     /// something came between, so that it begins anew: then it is only the last update.
     pub(crate) fn heard(
         &self,
         after: Option<Hearing>,
-    ) -> (Hearing, bool, impl Iterator<Item = &HeardMoment>) {
+    ) -> (Hearing, bool, impl Iterator<Item = (&HeardMoment, &Rig)>) {
         let n = &self.noise;
         let now = Hearing {
             begun: n.begun,
@@ -330,7 +330,10 @@ impl Wheel {
             .min(usize::try_from(self.step_now() + COUNTDOWN).unwrap_or(0));
         let is_start = self.step_now() + COUNTDOWN <= HEARD as i64 && all == n.last.len();
         let count = new.unwrap_or(if is_start { all } else { all.min(1) });
-        (now, new.is_some(), n.last.iter().skip(n.last.len() - count))
+        // Each update has left a place behind, too.
+        let rigs = self.past[self.past.len().saturating_sub(count)..].iter();
+        let moments = n.last.iter().skip(n.last.len() - count);
+        (now, new.is_some(), moments.zip(rigs.map(|p| &p.rig)))
     }
 
     /// After each update.
@@ -601,6 +604,16 @@ impl Wheel {
     /// Where the car is, in u.
     pub fn position(&self) -> [f32; 3] {
         self.shown().matrix.m[3].map(|v| fx::to_f64(v) as f32)
+    }
+
+    /// The cameras after the last update.
+    pub(crate) fn rig(&self) -> &Rig {
+        &self.here().rig
+    }
+
+    /// Whether the game's SELECT would change the camera now ([`Rig::can_change`]).
+    pub fn can_change_camera(&self) -> bool {
+        self.rig().can_change()
     }
 
     /// What this camera of the game shows.

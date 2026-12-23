@@ -569,8 +569,8 @@ trigger positions are in a collapsed **Technical details** section.
     pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored, lasts as long as the page or program, and the card says which.
     Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
     key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
-  - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, Back restarts,
-    the left shoulder button goes back 2 seconds, Start pauses. Unplugging the one that is driven with pauses, too. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
+  - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, cross up the horn,
+    Back (Select) the next camera as on the console, the right shoulder button restarts, the left one goes back 2 seconds, Start pauses. Unplugging the one that is driven with pauses, too. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
     0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
   - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
     plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is only here. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
@@ -586,7 +586,9 @@ trigger positions are in a collapsed **Technical details** section.
   - **Smoother picture** (on the card with the keys; for watching it is *Glide between the recorded moments* under **More options**): pictures between the steps, off at first. Measured with Chrome's own moments over a
     minute: at 60 pictures a second 33 did not have exactly one step, now 11, of which 10 cannot be avoided; at 120 and 240 there were 15 and 38 uneven ones, now none. At 144 each step is shown
     for two or three pictures, which only this option evens out.
-  - **Differences from the game:** the camera is the one of the replays, without the extras for one's own car (see above). No music. On a phone it says that a keyboard or a gamepad is needed.
+  - **Camera:** F, or Select on a pad, goes to the next one: near, on board, far. In a loop and after the finish that does nothing, as in the game. What the camera does by itself is on the card with the keys
+    ([formats/cameras.md](formats/cameras.md)).
+  - **Differences from the game:** no music. On a phone it says that a keyboard or a gamepad is needed.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
   included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that no recording holds
   the buttons.

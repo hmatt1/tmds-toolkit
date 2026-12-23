@@ -10,7 +10,7 @@ unsafe extern "C" {
     fn tmds_cars_set_sine(pairs: *const i16);
     fn tmds_cameras_end();
     fn tmds_cameras_value(name: *const c_char, v3: *const c_int);
-    fn tmds_cameras_begin(frame_time: c_int);
+    fn tmds_cameras_begin(frame_time: c_int) -> c_int;
     fn tmds_cameras_switch(kind: c_int, reset: c_int);
     fn tmds_cameras_fade(kind: c_int, speed: c_int);
     fn tmds_cameras_loop_mode(on: c_int);
@@ -35,9 +35,10 @@ pub fn value(name: &CStr, v: [i32; 3]) {
     unsafe { tmds_cameras_value(name.as_ptr(), v.as_ptr()) }
 }
 
-pub fn begin(frame_time: i32) {
+/// Whether there is a manager now: not if its unit has other sizes for the classes than theirs.
+pub fn begin(frame_time: i32) -> bool {
     // SAFETY: common precondition.
-    unsafe { tmds_cameras_begin(frame_time) }
+    unsafe { tmds_cameras_begin(frame_time) != 0 }
 }
 
 pub fn end() {

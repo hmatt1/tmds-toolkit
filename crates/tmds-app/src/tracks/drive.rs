@@ -127,7 +127,8 @@ const KEYS_LAST: &str = if cfg!(target_arch = "wasm32") {
 /// What a gamepad does, where there can be one.
 const PAD: &str = if cfg!(any(windows, target_os = "macos", target_arch = "wasm32")) {
     "Gamepad: the stick or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, Y goes back to the \
-     checkpoint, Start pauses."
+     checkpoint, Start pauses, Back (Select) changes the camera. Of the shoulder buttons the right one restarts and the left one goes back 2 \
+     seconds. Up on the cross is the horn."
 } else {
     "Gamepads don't work in this program on Linux yet. They do in the browser version."
 };

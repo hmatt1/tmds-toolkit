@@ -20,8 +20,7 @@ impl TracksView {
     pub(super) fn sound_turn(&mut self, ctx: &egui::Context, camera: &Camera) {
         let turned = self.playback.state().stage.behind != Behind::default();
         let eyes = match self.mode {
-            // From up there nothing would be heard. So the ears are behind the car, where the game has them, as they are if nobody has
-            // turned the camera there.
+            // From up there nothing would be heard. So the ears are where the chosen camera of the game is, as they are if nobody has turned it.
             Mode::Overview => None,
             Mode::Follow if !turned => None,
             Mode::Fly | Mode::Start | Mode::Follow | Mode::Above => Some(Eyes {

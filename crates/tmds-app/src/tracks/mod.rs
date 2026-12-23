@@ -67,7 +67,7 @@ use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
 use tmds_render::Camera;
-use tmds_session::{Picture, Placed, Studio, When};
+use tmds_session::{CarCamera, Picture, Placed, Studio, When};
 use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
@@ -509,6 +509,7 @@ impl TracksView {
     }
 
     fn camera(&mut self) -> Camera {
+        self.on_board = false;
         let car = self.playback.focus_position();
         if let (Mode::Above, Some(car)) = (self.mode, car) {
             return Orbit {
@@ -517,8 +518,7 @@ impl TracksView {
             }
             .camera_for(self.aspect);
         }
-        self.on_board = false;
-        if let (Mode::Follow, Some(car), Some(seen)) = (self.mode, car, self.playback.chase()) {
+        if let (Mode::Follow, Some(seen)) = (self.mode, self.playback.chase()) {
             self.on_board = seen.on_board;
             // While driving it is the game's camera, however somebody has turned it to look at a ghost.
             let turned = if self.is_driving() {
@@ -526,7 +526,7 @@ impl TracksView {
             } else {
                 self.playback.behind()
             };
-            return camera::follow(&seen, car, &turned, self.aspect);
+            return camera::follow(&seen, &turned, self.aspect);
         }
         let start = || {
             let s = self.opened.as_ref()?.track.start.as_ref()?;
@@ -739,7 +739,11 @@ impl TracksView {
         if tod != self.time_of_day {
             self.set_time_of_day(tod);
         }
-        ui.weak(self.mode.help());
+        let camera = self.playback.state().stage.cameras.camera;
+        ui.weak(match self.mode {
+            Mode::Follow if camera == CarCamera::Bumper => camera_menu::ON_BOARD,
+            mode => mode.help(),
+        });
     }
 
     /// Puts the current camera back to how it began, as the user asked.
@@ -840,6 +844,8 @@ impl TracksView {
                     ui.ctx().request_repaint();
                 }
             }
+            // On board there is nothing to turn, and nobody would see how far away it is.
+            Mode::Start | Mode::Follow if self.on_board => {}
             Mode::Start => {}
             Mode::Follow => {
                 let now = self.playback.behind();

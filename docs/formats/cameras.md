@@ -38,7 +38,9 @@ A field of view is vertical, in degrees. A key that is missing in an entry reads
 - **SELECT**, unless R is held: near, bumper, far, and near again. It changes at once: nothing glides, and no camera starts anew. Only while a
   race runs, and only while exactly one camera is active, so not in a loop and not after the finish.
 - The choice is written into the profile, **for each environment** (0 near, 1 bumper, 2 far). The display options set the same value.
-- X, Y and the start of a race switch to the chosen camera and start it anew.
+- X and Y start both cameras behind the car anew and switch to the chosen one. **The start of a race** (`raceTrackResetToStart`) starts only the
+  chosen one anew, and lets it look at the car once before that has settled on its wheels: a trace of that stays in its numbers. The other one goes on
+  from wherever it was before the race. In a log of the real game the far camera looked 2 of 4096 to the side because of that, until the car turned.
 
 Both cameras behind the car follow it also while another one is shown, so a switch finds them where they would have been. Only what depends on where
 the eye is (the rise in section 3) stands still meanwhile.
@@ -136,32 +138,51 @@ Swinging round a car that reverses works from its speed, so it is the same.
 
 ## 8. Slips of the game, and what we do
 
-- If the car comes onto a loop again while the picture is still fading back, and more than half on board, the game takes the bumper for the player's
-  choice, and stays there until SELECT is pressed. We go back to the player's choice.
-- Y in a loop leaves the loop mode on, so that the bumper camera is 0.15 u higher until the next loop. We end it.
-- The far camera's rise (section 4): we leave it out, as the game's pictures do.
+1. If the car comes onto a loop again while the picture is still fading back, and more than half on board, the game takes the bumper for the
+   player's choice and stays there afterwards. SELECT goes on from the real choice, so from the near camera the first press leads to the bumper again, and only
+   the second one away from it. X or Y end it, too. We go back to the player's choice.
+2. X or Y in a loop leaves the loop mode on, so that the bumper camera is 0.15 u higher, and without `UpDamp`, until the next loop is over. We end it.
+3. The far camera's rise (section 4) does nothing. We leave it out, as the game's pictures do.
+4. After a finish in a loop, `LocalPlayer::update` still ends the loop: 0.2 s after the car has left the surface, the game fades from the camera at the
+   finish back to the car, and SELECT works again. A loop that the car reaches after the finish does the same. With us the camera at the finish stays.
 
 **Ours, on purpose:**
 
 - One choice for all environments.
+- Behind a ghost with buttons, with what the camera does by itself switched on, it goes by the exact car and has watched the countdown, as for a driver. Otherwise it
+  goes by the recording, as in the replay.
+- A view that somebody has turned round a ghost by hand goes back to the game's on the way on board, and is not turned there.
 - The rise of the near camera also goes on while another camera is shown.
 - Behind a ghost that was put back at a checkpoint the camera starts anew, as while driving, and not as in the replay.
 - Between two steps the picture may glide. Then the camera goes the same share of the way as the car does.
 
 ## 9. What was compared
 
-**With the game's own code** (`tmds-oracle`, `tests/cameras_vs_game.rs`). `Chase1Camera`, `Chase2Camera`, `CarMountedCamera`, `PullBackCamera`,
-`CameraController`, the matrix functions, and of `CameraManager` the order of SELECT, switching, fading, blending and the field of view are compiled from
-the decompilation. The cars are those of all 270 medal ghosts, a third of them backwards, and 180 made-up ones that tumble about every axis; jumps,
-loops, boost pads, changes of the camera and restarts come at made-up times, and every drive has a finish. In all **1 085 020 steps** the scene camera's matrix, its field of view and the
-question whether it is on board are the same to the last bit, for all three cameras. When the loop camera begins and ends, and what a restart does, is
-written in the test a second time (`LocalPlayer::update` is not compiled there).
+**With the real game's numbers, step by step** (`tmds-session`, `cameras/game_tests.rs`). The emulator has written down the game's camera in every step of
+four drives: StadiumB3 (a boost pad, a loop, long jumps, a finish in the air) with each of the three cameras, DesertC3 with the bumper's. Here
+the same buttons are driven, as the app does it, and compared are the eye, the three directions, the field of view, its widening, how much is on board, and which
+camera counts, all to the bit. So speed, jumps, loops, boost pads and the finish are found right, too.
 
-**With pictures of the real game** (`tmds-app`, `tracks/camera_tests.rs`), only the near camera so far. Nine drives are driven again by their buttons, and each
-picture is laid over ours, in whole pixels of the DS. Of **1326 pictures** 1134 are at exactly the same place, and the others are off by one pixel; among them are boost
-pads, jumps, crashes, drifts, the swing to the front of a car that reverses, and the camera that draws back at the finish. By the replay's rules (section 7) only 587 are at the same
-place, and the others are up to 12 pixels off, which is as far as the test looks.
+| Way to the camera | Steps the same | Not |
+|---|---|---|
+| Somebody at the wheel | 9322 of 9453 | 131 |
+| The moments that the sounds go by | 9453 of 9453 | |
+| The same drive as a ghost with buttons, all switches on | 8745 of 8803 | 58 |
+
+All that differ are steps 90 to 220 of the drive with the far camera, by at most 14 of 4096 u: what is left in the game from before the race (section 2). Given the same leftover, as
+the moments are in this test, ours is the same there, too. In the last 10 steps of each log the game shows the replay already.
+
+**With the game's own code** (`tmds-oracle`, `tests/cameras_vs_game.rs`). `Chase1Camera`, `Chase2Camera`, `CarMountedCamera`, `PullBackCamera`,
+`CameraController`, the matrix functions, and `CameraManager` with its constructor, the order of SELECT, switching, fading, blending and the field of view are compiled from
+the decompilation. The cars are those of all 270 medal ghosts, a third of them backwards, and 180 made-up ones that tumble about every axis; jumps,
+loops, boost pads, changes of the camera and restarts come at made-up times, and every drive has a finish. In all **1 066 627 steps** matrix, field of view and
+the question whether it is on board are the same to the bit, with each camera on each kind of drive: among them 98 000 steps in front of a car that reverses, 1451 loops
+that begin while the picture still fades back from the one before, and 11 535 steps after a finish in a loop. Where the game slips (section 8) nothing is
+compared. When the loop camera begins and ends, and what a restart does, is written in the test a second time (`LocalPlayer::update` is not compiled there).
+
+**With pictures of the real game** (`tmds-app`, `tracks/camera_tests.rs`). 13 drives are driven again by their buttons, through all three cameras, and each picture is laid over ours, in
+whole pixels of the DS. Of **1550 pictures** 1333 are at exactly the same place, and 214 are off by one pixel. In the other 3, which show almost nothing but
+sky, only the clouds are elsewhere: how far the sky has turned depends on how long the game has been running. By the replay's rules (section 7) 604 are at the same place, and the others are up to 12 pixels off,
+which is as far as the test looks.
 
 **The step of the finish** is one after the finish time: the time is the clock before that step moves the car.
-
-**Not seen in pictures yet:** the bumper and the far camera, and loops. Those are compared with the code alone.

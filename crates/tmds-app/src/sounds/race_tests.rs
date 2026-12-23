@@ -267,13 +267,13 @@ fn limited(kit: &Kit, steps: &[Vec<Heard>], name: &str, volume: f32) {
 
 /// What the game's files give for the open race.
 fn kit(h: &Hall<'_>) -> Kit {
-    let (env, chase) = {
+    let env = {
         let studio = h.shell.studio();
         let s = studio.read();
         let race = s.race.as_ref().expect("a race");
-        (race.env, race.chase)
+        race.env
     };
-    Kit::read(&h.game.rom, env, chase).expect("the recordings")
+    Kit::read(&h.game.rom, env).expect("the recordings")
 }
 
 /// Mixes it, tells how loud it is, and writes it to `TMDS_LISTEN`.

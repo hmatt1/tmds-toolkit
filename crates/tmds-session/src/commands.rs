@@ -207,26 +207,28 @@ commands! {
         countdown: Option<bool>,
     }
 
-    /// Turns a camera. Fields that are left out stay, `null` puts one back.
+    /// Turns the game's cameras round the car, all three of them, for whoever watches: what is set for one holds for the others. Whoever drives sees
+    /// them as in the game, and on board nothing is turned. Fields that are left out stay, `null` puts one back.
     View CameraSet = "camera.set" {
-        /// Which camera. So far only the one `behind` the car.
+        /// Which cameras. So far only those that go with the car, called `behind`.
         of: WhichCamera,
     } optional {
         /// Around the car, in degrees; 0 is behind it, and 360 is once round.
         yaw_deg: Change<f64>,
         /// Up and down, in degrees, from -89 to 89; 0 is as in the game.
         pitch_deg: Change<f64>,
-        /// How far away, as a share of the game's distance; from 0.5 to 8.
+        /// How far away, as a share of the game's distance; from 0.5 to 8. Not on board.
         distance: Change<f64>,
     }
 
-    /// Chooses which of the game's cameras goes with the car, for whoever watches and whoever drives, and what it does by itself. Fields that are
-    /// left out stay. A preference: it stays when another game is opened.
+    /// Chooses which of the game's cameras goes with the car, for whoever watches and whoever drives, and what it does by itself. It does not
+    /// switch the view to that camera: a view from above stays there, and the button "Behind the car" goes to the chosen one. Fields that are left
+    /// out stay. A preference: it stays when another game is opened.
     View CameraChoose = "camera.choose" {} optional {
         /// `near` the car, on its `bumper`, `far` behind it, or `next`: the one that comes after it with the game's SELECT.
         camera: Option<WhichCar>,
-        /// For which of the two the rest is: `driving`, which is meant if it is left out, or `watching` a ghost. As in the game all of it is on
-        /// for driving, and only `reversing` for watching, as in its replay.
+        /// For which of the two the rest is: `driving`, or `watching` a ghost. The rest needs it. As in the game all of it is on for driving, and only
+        /// `reversing` for watching, as in its replay. `null` puts one back to that.
         when: Option<When>,
         /// Goes on board in loops.
         loops: Change<bool>,
@@ -872,6 +874,17 @@ pub enum When {
 impl View for CameraChoose {
     type Out = CameraChoice;
     fn run(self, cx: &mut ViewCx<'_>) -> Result<CameraChoice, Error> {
+        let all = [
+            self.loops,
+            self.jumps,
+            self.boosts,
+            self.finish,
+            self.reversing,
+        ];
+        if self.when.is_none() && all.iter().any(|c| *c != Change::Keep) {
+            let text = "say for whom that is: `when` is `driving` or `watching`";
+            return Err(Error::invalid(text).with("field", "when"));
+        }
         let c = &mut cx.stage.cameras;
         c.camera = match self.camera {
             None => c.camera,

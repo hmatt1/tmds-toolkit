@@ -44,7 +44,7 @@ mod studio;
 mod tests;
 mod vec3;
 
-pub use cameras::{CameraChoice, Cameras, CarCamera, Far, Habits, Met, Rig, Seen, Shot};
+pub use cameras::{Bumper, CameraChoice, Cameras, CarCamera, Far, Habits, Met, Rig, Seen, Shot};
 pub use chase::{Chase, View, Watched, turn};
 pub use clock::{SPEEDS, Transport, WhenHidden};
 pub use commands::*;

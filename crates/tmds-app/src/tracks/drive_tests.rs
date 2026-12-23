@@ -555,6 +555,58 @@ fn the_card_has_the_camera_of_whoever_drives() {
     }
 }
 
+/// Select on a pad is the console's: the drive goes on. The right shoulder button restarts, and up is the horn.
+#[test]
+fn a_pads_select_changes_the_camera() {
+    let mut h = Hall::made_up();
+    h.w.host.pads.made_up = Some(Pad::default());
+    h.drive();
+    h.until(40);
+    let camera = |h: &Hall| h.v.playback.state().stage.cameras.camera;
+    let press = |h: &mut Hall, pad: Pad| {
+        h.w.host.pads.made_up = Some(pad);
+        h.frames(2);
+    };
+    let none = Pad::default();
+    press(
+        &mut h,
+        Pad {
+            select: true,
+            ..none
+        },
+    );
+    assert_eq!(camera(&h), CarCamera::Bumper);
+    press(&mut h, none);
+    assert!(h.step() >= 40, "nothing is lost");
+    press(&mut h, Pad { up: true, ..none });
+    assert!(h.last().has(Buttons::HORN) && h.step() >= 40);
+    press(
+        &mut h,
+        Pad {
+            right_shoulder: true,
+            ..none
+        },
+    );
+    assert!(h.step() < 0);
+    assert_eq!(camera(&h), CarCamera::Bumper);
+    h.no_problems();
+}
+
+/// As in the game F does nothing after the finish: the camera stands still, and the next drive begins with the one that was chosen.
+#[test]
+fn a_key_changes_no_camera_after_the_finish() {
+    let mut h = Hall::made_up();
+    h.drive();
+    h.until(30);
+    let camera = |h: &Hall| h.v.playback.state().stage.cameras.camera;
+    h.tap(Key::F);
+    assert_eq!(camera(&h), CarCamera::Bumper);
+    h.wait("the finish", |h| h.wheel(|w| w.finish_raw().is_some()));
+    h.tap(Key::F);
+    assert_eq!(camera(&h), CarCamera::Bumper);
+    h.no_problems();
+}
+
 /// F is the console's SELECT. On the bumper the own car is not drawn, and everybody else's is.
 #[test]
 fn a_key_changes_the_camera() {

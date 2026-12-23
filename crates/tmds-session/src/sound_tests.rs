@@ -4,7 +4,6 @@ use tmds_core::ghosts::Medal;
 use tmds_core::sound::{EngineRange, EngineSounds, SideTables};
 
 use crate::heard::{Heard, Rules, Sound, Worth};
-use crate::listener::CameraParams;
 use crate::made_up::{Playback, SEEN, finish_jobs, playback};
 use crate::*;
 
@@ -38,7 +37,7 @@ fn rules() -> Rules {
 
 fn listening(p: &Playback) -> Listening {
     let race = p.state().race.as_ref().expect("a race");
-    Listening::new(p.state(), race, rules(), CameraParams::default())
+    Listening::new(p.state(), race, rules())
 }
 
 /// Lets about so many steps go by.
@@ -690,4 +689,47 @@ fn the_ground_is_made_by_a_job() {
         }
     }
     assert_eq!((asked, p.state().drive.is_on()), (1, false));
+}
+
+/// The ears are where the chosen camera of the game is, for whoever watches and for whoever drives. As it is seen, so it is heard.
+#[test]
+fn the_ears_are_at_the_chosen_camera() {
+    use crate::{CarCamera, Chase};
+    let mut heard = Vec::new();
+    for camera in CarCamera::ALL {
+        let mut p = playback();
+        finish_jobs(&mut p.0);
+        // Without the game's files it is as near as the near one.
+        p.0.race_mut().expect("a race").cameras.far.distance *= 4;
+        on(&mut p);
+        p.run(CameraChoose {
+            camera: Some(camera.into()),
+            ..CameraChoose::of()
+        });
+        p.play().expect("plays");
+        let (mut own, mut told) = (listening(&p), listening(&p));
+        let mut chase = Chase::new(p.state().race.as_ref().expect("a race").cameras);
+        let mut all = Vec::new();
+        for _ in 0..200 {
+            p.0.advance(512.0 / 30_631.0, SEEN);
+            let s = p.state();
+            let (key, _) = s.focus().expect("somebody");
+            let watched = s.watched(key).expect("there");
+            let step = s.own_ticks(key).floor() as i64;
+            let shot = chase.shot(&watched, &s.stage.cameras, step);
+            let eyes = Eyes {
+                camera: shot.expect("records").matrix,
+                follows: true,
+            };
+            let (a, b) = (own.turn(s, None), told.turn(s, Some(&eyes)));
+            // One step at a time, so that both ears are there in each.
+            if let (Turn::On(a), Turn::On(b)) = (a, b) {
+                assert_eq!(a, b, "{camera:?} {step}");
+                all.extend(a);
+            }
+        }
+        assert!(all.len() > 100);
+        heard.push(all);
+    }
+    assert!(heard[0] != heard[1] && heard[1] != heard[2] && heard[0] != heard[2]);
 }

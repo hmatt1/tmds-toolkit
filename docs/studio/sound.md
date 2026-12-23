@@ -10,7 +10,7 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 | Part | What it does |
 |---|---|
 | `tmds-session/src/heard.rs` | `Doing`: what can be heard of a car that is driven by its buttons, exact. `Guess`: the same of a plain recording, worked out. `Ears`: the game's rules, step by step |
-| `tmds-session/src/listener.rs` | `GameCamera`: the game's own driving camera in whole numbers, also for R2.11. `seen_from`: a camera of ours as the ears |
+| `tmds-session/src/listener.rs` | How far and on which side a sound is. `seen_from`: a camera of ours as the ears. Else the ears are at the chosen camera of the game (`cameras.rs`) |
 | `tmds-session/src/sounds.rs` | the switches, the presets, `Listening`, and the commands `effects.set`, `effects.get`, `sound.set`, `sound.horn` |
 | `sounds/mixer.rs` | `Mixer`: one step in, that step's samples out, the same every time |
 | `sounds/feed.rs` | `Feed`: the delay and the fades, for a device that asks for samples itself |

@@ -1062,13 +1062,18 @@ fn a_camera_can_be_changed_at_any_time() {
         &mut a,
         ME,
         "camera.choose",
-        json!({ "finish": false, "jumps": false }),
+        json!({ "when": "driving", "finish": false, "jumps": false }),
     );
     assert_eq!(
         (&is["driving"]["finish"], &is["watching"]["reversing"]),
         (&json!(false), &json!(true))
     );
-    let is = call(&mut a, ME, "camera.choose", json!({ "finish": null }));
+    let is = call(
+        &mut a,
+        ME,
+        "camera.choose",
+        json!({ "when": "driving", "finish": null }),
+    );
     assert_eq!(
         (&is["driving"]["finish"], &is["driving"]["jumps"]),
         (&json!(true), &json!(false))
@@ -1079,7 +1084,12 @@ fn a_camera_can_be_changed_at_any_time() {
 #[test]
 fn the_choice_holds_from_the_first_step_on() {
     let mut s = session();
-    call(&mut s, ME, "camera.choose", json!({ "jumps": false }));
+    call(
+        &mut s,
+        ME,
+        "camera.choose",
+        json!({ "when": "driving", "jumps": false }),
+    );
     call(&mut s, ME, "drive.start", json!({}));
     while s.state().drive.wheel().is_none() {
         s.advance(FRAME, SEEN);
@@ -1090,12 +1100,48 @@ fn the_choice_holds_from_the_first_step_on() {
     assert!(!habits.jumps && habits.loops);
 }
 
+/// What is heard of a step comes with the cameras of that step.
+#[test]
+fn the_cameras_go_with_what_is_heard() {
+    let mut s = driving();
+    until(&mut s, 60);
+    let mut after = None;
+    let mut all = 0;
+    for _ in 0..60 {
+        s.advance(1.0 / 20.0, SEEN);
+        let w = wheel(&s);
+        let (now, _, new) = w.heard(after);
+        let new: Vec<_> = new.collect();
+        for (m, rig) in &new {
+            let near = w.following.cameras.near;
+            let far = rig
+                .shot(&w.following.cameras, CarCamera::Near)
+                .matrix
+                .position;
+            let apart = tmds_sim::math::length(tmds_sim::math::sub(far, m.frame.position));
+            assert!(apart < near.distance * 2, "{apart}");
+        }
+        let (m, rig) = new.last().expect("some");
+        assert_eq!(*rig, w.rig());
+        // The last one is of the car as it stands there now.
+        assert_eq!(m.frame.position, w.place(0).expect("here").at);
+        all += new.len();
+        after = Some(now);
+    }
+    assert!(all > 150, "{all}");
+}
+
 /// At the finish the camera stays, unless it is told not to.
 #[test]
 fn the_camera_stays_at_the_finish() {
     for stays in [true, false] {
         let mut s = session();
-        call(&mut s, ME, "camera.choose", json!({ "finish": stays }));
+        call(
+            &mut s,
+            ME,
+            "camera.choose",
+            json!({ "when": "driving", "finish": stays }),
+        );
         start(&mut s, json!({}));
         to_the_finish(&mut s);
         // The car has rolled out since.

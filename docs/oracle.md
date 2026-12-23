@@ -1870,9 +1870,9 @@ ROM code under Unicorn (leaf functions only):
 ## The cameras of a race
 
 L2 for R2.11: [formats/cameras.md](formats/cameras.md), implemented in `tmds-session` (`cameras.rs`). `tmds_oracle::cameras` runs the game's camera classes and
-the parts of `CameraManager` a race needs (`cpp/cameras_harness.cpp`, `cpp/cameras_math.cpp`): the classes are included whole from the checkout, the
-manager's functions are cut out at build time. Made here: the script's numbers (Rust hands over the entry of `config/cameras`), the scene's camera, the step's time, and the
-manager's constructor, which leaves out the two cameras that no race shows. SELECT and the loop's beginning and end are the test's. What is compared: section 9 there.
+the parts of `CameraManager` a race needs (`cpp/cameras_harness.cpp`, `cameras_game.h`, `cameras_math.cpp`): each class is a unit of its own, as in the game, included whole from the checkout;
+the manager's code, constructor and all, is cut out at build time. Made here: the script's numbers (Rust hands over the entry of `config/cameras`), the scene's camera and the step's time.
+SELECT and the loop's beginning and end are the test's. What is compared: section 9 there.
 
 ```
 cargo test --release -p tmds-oracle --test cameras_vs_game -- --include-ignored --nocapture

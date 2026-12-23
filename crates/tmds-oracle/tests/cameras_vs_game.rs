@@ -2,7 +2,8 @@
 //! `docs/formats/cameras.md` 9): the scene camera's matrix, its field of view, and which camera counts most, after every step, to the bit.
 //!
 //! The cars are those of the medal ghosts, with jumps, boost pads and loops at made-up times, and made-up ones that spin about every axis. Only
-//! when the loop camera begins and ends is written here a second time (`LocalPlayer::update`), and what the game does at a restart.
+//! when the loop camera begins and ends is written here a second time (`LocalPlayer::update`), and what the game does at a restart. Where the game
+//! slips and we do not (`docs/formats/cameras.md` 8) nothing is compared. The four drives of `tmds-session`, `cameras/game_tests.rs`, are the real game's.
 //!
 //! Ignored by default; fails (never passes) without a build with `TMDS_DECOMP_DIR` and without `TMDS_ROM`.
 
@@ -16,9 +17,9 @@ use tmds_core::rom::Rom;
 use tmds_core::tracks::{CAMERAS_PATH, TrackKind, TrackLibrary, TrackSource, env_short};
 use tmds_core::vfs::Vfs;
 use tmds_oracle::cameras::{CameraGame, GameShot};
-use tmds_session::{Cameras, CarCamera, Habits, Met, Rig};
+use tmds_session::{Cameras, CarCamera, Habits, Met, Rig, Shot};
 use tmds_sim::Frame;
-use tmds_sim::math::{ONE, Vec3, scale, sub, unit};
+use tmds_sim::math::{ONE, Vec3, dot, scale, sub, unit};
 
 /// The game's numbers for the cameras, in the order of its enumeration.
 fn kind(c: CarCamera) -> i32 {
@@ -128,6 +129,8 @@ struct Plan {
     camera: CarCamera,
     /// Another camera is chosen now and then. The game's near camera only rises while it is shown, so there are no long jumps then.
     switches: bool,
+    /// The car is on a loop when it finishes.
+    ends_in_loop: bool,
 }
 
 #[derive(Default, Debug)]
@@ -135,11 +138,34 @@ struct Seen {
     steps: usize,
     in_air: usize,
     in_loops: usize,
+    /// Loops that began while the picture was still fading back from the one before.
+    loops_in_fades: usize,
     wider: usize,
     reversing: usize,
+    /// Seen from the front: the near camera, and the far one.
+    from_the_front: [usize; 2],
     upside_down: usize,
     after_finish: usize,
+    after_finish_in_loop: usize,
     restarts: usize,
+}
+
+fn same(rig: &Rig, theirs: &GameShot, p: &Cameras, camera: CarCamera, what: &str) -> Shot {
+    let ours = rig.shot(p, camera);
+    let m = &ours.matrix;
+    let matrix = [m.left, m.up, m.forward, m.position];
+    assert_eq!(matrix, theirs.matrix, "{what}: {camera:?} {ours:?} {rig:?}");
+    assert_eq!(
+        ours.fov, theirs.fov,
+        "{what}: the field of view of {camera:?}"
+    );
+    assert_eq!(
+        ours.on_board,
+        theirs.main == 3,
+        "{what}: {camera:?} {}",
+        theirs.main
+    );
+    ours
 }
 
 /// One drive through both. Panics where they differ.
@@ -158,45 +184,55 @@ fn compare(
     game.switch(kind(camera), true);
     // The drive before may have ended in a loop.
     game.loop_mode(false);
-    let mut rig = Rig::new(p);
+    // `raceTrackResetToStart`: they look at the car once before it has settled on its wheels, and keep that.
+    let mut start = cars[0].turned_by(&Frame::turn_about(cars[0].left, 40));
+    start.position = [
+        cars[0].position[0],
+        cars[0].position[1] + 700,
+        cars[0].position[2],
+    ];
+    let rows = |c: &Frame| [c.left, c.up, c.forward, c.position];
+    let mut last = game.update(&rows(&start), [0; 3], false);
+    let mut rig = Rig::behind(p, &h, start);
+    same(&rig, &last, p, camera, &format!("{what}, the start"));
     let mut looped = LoopCamera::default();
-    // How many steps each thing still lasts, and how long no loop may begin: before a fade is over the game takes the bumper for the choice.
-    let (mut air, mut on_loop, mut no_loop) = (0, 0, 100);
+    // How many steps each thing still lasts.
+    let (mut air, mut on_loop, mut flown) = (0u64, 0u64, 0);
     let finish = cars.len() - 130;
-    let mut last = GameShot {
-        matrix: [[0; 3]; 4],
-        fov: 0,
-        main: kind(camera),
-    };
-    let mut before = cars[0].position;
+    let mut before = start.position;
     for (i, car) in cars.iter().enumerate() {
         let is_racing = i <= finish;
-        no_loop -= 1;
         if is_racing && dice.once_in(900) && i > 0 {
             // X.
             game.restart();
             game.switch(kind(camera), true);
             looped = LoopCamera::default();
+            // The game leaves it on until the next loop, and we do not.
             game.loop_mode(false);
             rig = Rig::new(p);
-            (air, on_loop, no_loop) = (0, 0, 100);
+            (air, on_loop, flown) = (0, 0, 0);
+            last.main = kind(camera);
             seen.restarts += 1;
-        } else if is_racing && plan.switches && looped.time == 0 && no_loop < 0 && dice.once_in(90)
-        {
+        } else if is_racing && plan.switches && rig.can_change() && dice.once_in(90) {
             camera = camera.next();
             game.switch(kind(camera), false);
             last.main = kind(camera);
         }
-        if air == 0 && on_loop == 0 && dice.once_in(60) {
-            air = if plan.switches {
-                1 + dice.roll() % 12
-            } else {
-                1 + dice.roll() % 160
-            };
+        let is_free = air == 0 && on_loop == 0;
+        // The game counts the steps in the air down again, so short jumps add up to a long one.
+        if is_free && (!plan.switches || flown == 0) && dice.once_in(60) {
+            air = 1 + dice.roll() % if plan.switches { 12 } else { 160 };
         }
-        if air == 0 && on_loop == 0 && no_loop < 0 && dice.once_in(300) {
-            on_loop = 1 + dice.roll() % 150;
-            no_loop = on_loop as i32 + 90;
+        // While more than half of the picture is still on board the game would take that for the choice, and we do not.
+        let may_loop = is_racing && (looped.on || last.main == kind(camera));
+        let is_fading = !looped.on && !rig.can_change();
+        let ends = plan.ends_in_loop && i + 30 >= finish;
+        if may_loop
+            && on_loop == 0
+            && (ends || is_free && dice.once_in(if is_fading { 20 } else { 200 }))
+        {
+            (air, on_loop) = (0, if ends { 60 } else { 1 + dice.roll() % 150 });
+            seen.loops_in_fades += usize::from(is_fading);
         }
         let met = Met {
             car: *car,
@@ -206,56 +242,44 @@ fn compare(
             boost: dice.once_in(200),
         };
         before = car.position;
-        (air, on_loop) = (u64::saturating_sub(air, 1), u64::saturating_sub(on_loop, 1));
-        // CarPhysics::updateSurface, then LocalPlayer::update.
+        flown = (flown + if met.in_air { 1 } else { -1 }).max(0);
+        (air, on_loop) = (air.saturating_sub(1), on_loop.saturating_sub(1));
+        // CarPhysics::updateSurface, then LocalPlayer::update, which goes on after the finish.
         if met.boost {
             game.kick();
         }
-        if is_racing {
-            if met.on_loop && !looped.on {
-                looped = LoopCamera {
-                    on: true,
-                    time: 0x333,
-                    saved: last.main,
-                };
-                game.loop_mode(true);
-                game.fade(3, 0x1800);
-            } else if looped.on && !met.on_loop {
-                looped.time -= TICK;
-                if looped.time < 0 {
-                    looped = LoopCamera {
-                        saved: looped.saved,
-                        ..LoopCamera::default()
-                    };
-                    game.fade(looped.saved, 0x20CD);
-                    game.loop_mode(false);
+        if met.on_loop && !looped.on {
+            looped = LoopCamera {
+                on: true,
+                time: 0x333,
+                saved: last.main,
+            };
+            game.loop_mode(true);
+            game.fade(3, 0x1800);
+        } else if looped.on && !met.on_loop {
+            looped.time -= TICK;
+            if looped.time < 0 {
+                if !is_racing {
+                    // From here on the game fades from the camera at the finish back to the car, and we do not.
+                    return;
                 }
+                looped = LoopCamera {
+                    saved: looped.saved,
+                    ..LoopCamera::default()
+                };
+                game.fade(looped.saved, 0x20CD);
+                game.loop_mode(false);
             }
         }
-        let theirs = game.update(
-            &[car.left, car.up, car.forward, car.position],
-            met.velocity,
-            met.in_air,
-        );
+        last = game.update(&rows(car), met.velocity, met.in_air);
         rig = rig.led(p, &h, &met);
-        let ours = rig.shot(p, camera);
-        let m = &ours.matrix;
-        let matrix = [m.left, m.up, m.forward, m.position];
-        assert_eq!(
-            matrix, theirs.matrix,
-            "{what}, step {i}: {camera:?} {met:?} {ours:?} {rig:?}"
+        let ours = same(
+            &rig,
+            &last,
+            p,
+            camera,
+            &format!("{what}, step {i}, {met:?}"),
         );
-        assert_eq!(
-            ours.fov, theirs.fov,
-            "{what}, step {i}: {camera:?}, the field of view"
-        );
-        assert_eq!(
-            ours.on_board,
-            theirs.main == 3,
-            "{what}, step {i}: {camera:?} {}",
-            theirs.main
-        );
-        last = theirs;
         if i == finish {
             game.switch(FINISH, false);
             rig.finish();
@@ -265,10 +289,13 @@ fn compare(
         seen.in_loops += usize::from(met.on_loop);
         seen.upside_down += usize::from(car.up[1] < -0x132 && met.in_air);
         seen.after_finish += usize::from(!is_racing);
-        let usual = [p.near.fov, p.far.fov, p.bumper_fov];
+        seen.after_finish_in_loop += usize::from(!is_racing && looped.on);
+        let usual = [p.near.fov, p.far.fov, p.bumper.fov];
         seen.wider += usize::from(ours.fov > usual.into_iter().max().unwrap());
-        let back = tmds_sim::math::dot(met.velocity, car.forward) < -0x28CC;
-        seen.reversing += usize::from(back);
+        seen.reversing += usize::from(dot(met.velocity, car.forward) < -0x28CC);
+        if ours.share == 0 && is_racing && dot(ours.matrix.forward, car.forward) < -ONE / 2 {
+            seen.from_the_front[usize::from(camera == CarCamera::Far)] += 1;
+        }
     }
 }
 
@@ -291,7 +318,7 @@ fn the_cameras_are_the_games() {
         let tracks = TrackSource::with_track_table().into_iter();
         let tracks =
             tracks.filter(|s| s.kind == TrackKind::Race && s.folder_environment == Some(env));
-        for source in tracks {
+        for (n, source) in tracks.enumerate() {
             for (g, ghost) in load_medals(&vfs, &source)
                 .expect("the medals")
                 .iter()
@@ -304,10 +331,11 @@ fn the_cameras_are_the_games() {
                     cars.reverse();
                 }
                 let what = format!("{} ghost {g}", source.name());
-                let camera = CarCamera::ALL[g % 3];
                 let plan = Plan {
-                    camera,
+                    // Each camera has each kind of drive.
+                    camera: CarCamera::ALL[(g + n) % 3],
                     switches: g == 1,
+                    ends_in_loop: (g + n / 3) % 4 == 0,
                 };
                 compare(&mut game, &p, &cars, &plan, &mut dice, &mut seen, &what);
             }
@@ -340,21 +368,24 @@ fn the_cameras_are_the_games() {
             let plan = Plan {
                 camera: CarCamera::ALL[n % 3],
                 switches: n % 4 == 3,
+                ends_in_loop: n % 5 == 4,
             };
             let what = format!("{env:?}, tumbling {n}");
             compare(&mut game, &p, &cars, &plan, &mut dice, &mut seen, &what);
         }
     }
     println!(">> the same in every step: {seen:?}");
-    let all = [
+    let many = [
         seen.in_air,
         seen.in_loops,
         seen.wider,
         seen.reversing,
         seen.upside_down,
+        seen.after_finish,
+        seen.after_finish_in_loop,
+        seen.from_the_front[0],
+        seen.from_the_front[1],
     ];
-    assert!(
-        all.iter().all(|n| *n > 5000) && seen.after_finish > 5000 && seen.restarts > 100,
-        "{seen:?}"
-    );
+    assert!(many.iter().all(|n| *n > 2000), "{seen:?}");
+    assert!(seen.restarts > 100 && seen.loops_in_fades > 100, "{seen:?}");
 }

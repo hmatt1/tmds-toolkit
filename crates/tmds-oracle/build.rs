@@ -2652,22 +2652,38 @@ const CAMERA_WHOLE_FILES: &[&str] = &[
     "collision/fx_vec3_impl.h",
     "collision/matrix_math.cpp",
     "overlay2/ov002_camera_manager.h",
-    "overlay2/ov002_car_mounted_camera.cpp",
     "race/camera_controller.cpp",
     "race/camera_controller.h",
-    "race/chase1_camera.cpp",
-    "race/chase2_camera.cpp",
-    "race/pull_back_camera.cpp",
 ];
 
-/// Of the game's camera manager what a race needs: the order of the cameras, switching, fading, blending and the field of view.
+/// The camera classes, each a game file and a unit of its own, with the class in it.
+const CAMERA_CLASSES: &[(&str, &str)] = &[
+    ("race/chase1_camera.cpp", "Chase1Camera"),
+    ("race/chase2_camera.cpp", "Chase2Camera"),
+    ("overlay2/ov002_car_mounted_camera.cpp", "CarMountedCamera"),
+    ("race/pull_back_camera.cpp", "PullBackCamera"),
+    ("race/spring_camera.cpp", "SpringCamera"),
+    ("overlay2/ov002_static_camera.cpp", "StaticCamera"),
+];
+
+/// Of the game's camera manager: the classes as it sees them, its constructor and destructor, the order of the cameras, switching, fading, blending
+/// and the field of view.
 fn camera_extracts() -> Vec<M3Extract> {
     use Cut::One;
     vec![M3Extract {
         include: "cameras_manager.inc",
         file: "overlay2/ov002_camera_manager.cpp",
         cuts: vec![
+            One("struct Chase1Camera : CameraController {"),
+            One("struct Chase2Camera : CameraController {"),
+            One("struct CarMountedCamera : CameraController {"),
+            One("struct PullBackCamera : CameraController {"),
+            One("struct SpringCamera : CameraController {"),
+            One("struct StaticCamera : CameraController {"),
             One("static const s32 cameraSwitchCycle[3]"),
+            One("static inline s32 getCamKind("),
+            One("CameraManager::CameraManager()"),
+            One("CameraManager::~CameraManager() {"),
             One("void cameraManagerUpdate(CameraManager* self, const CameraTarget* target"),
             One("void cameraManagerActivate(CameraManager* self, s32 kind, BOOL instant"),
             One("void cameraManagerSwitchTo(CameraManager* self, s32 kind, BOOL reset) {"),
@@ -2678,8 +2694,34 @@ fn camera_extracts() -> Vec<M3Extract> {
     }]
 }
 
+/// Writes the units of the camera classes: our glue's header, the game's file, and what lets the manager's unit use the class.
+fn write_camera_units(dir: &Path) -> Vec<PathBuf> {
+    let base = [("race/camera_controller.cpp", None)].into_iter();
+    let classes = CAMERA_CLASSES.iter().map(|(f, c)| (*f, Some(*c)));
+    let write = |(file, class): (&str, Option<&str>)| {
+        let more = class.map_or(String::new(), |c| {
+            // Whoever sees only a declaration needs the destructor from here, also where it is inline.
+            let mut more = format!(
+                "unsigned sizeOf{c}() {{ return sizeof({c}); }}\nvoid use{c}(struct {c}* c) {{ c->{c}::~{c}(); }}\n"
+            );
+            if c == "CarMountedCamera" {
+                more += "void setLoopMode(CameraController* camera, int on) { static_cast<CarMountedCamera*>(camera)->loopMode = (u8)on; }\n";
+            }
+            more
+        });
+        let name = file.replace('/', "_");
+        let path = dir.join(format!("unit_{name}"));
+        let text = format!(
+            "#include \"cameras_game.h\"\nnamespace tmds_cameras {{\n#include \"{file}\"\n{more}}}\n"
+        );
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+        path
+    };
+    base.chain(classes).map(write).collect()
+}
+
 /// Builds the cameras of a race into the static library `tmds_oracle_cameras` (C++): the camera classes included from the checkout, the
-/// manager's functions cut into `$OUT_DIR/cameras/`, and our glue, in the namespace `tmds_cameras`. Include order and compiler settings as
+/// manager's code cut into `$OUT_DIR/cameras/`, and our glue, in the namespace `tmds_cameras`. Include order and compiler settings as
 /// for M5, whose fixed-point library it uses. Nothing is written into this repository.
 fn build_cameras(src: &Path, manifest: &Path, out_dir: &Path) {
     let sets = [
@@ -2691,6 +2733,7 @@ fn build_cameras(src: &Path, manifest: &Path, out_dir: &Path) {
         .iter()
         .flat_map(|(extracts, _)| extracts.iter().map(|e| e.file))
         .chain(CAMERA_WHOLE_FILES.iter().copied())
+        .chain(CAMERA_CLASSES.iter().map(|(file, _)| *file))
         .filter(|p| !src.join(p).exists())
         .map(|p| src.join(p).display().to_string())
         .collect();
@@ -2699,7 +2742,8 @@ fn build_cameras(src: &Path, manifest: &Path, out_dir: &Path) {
         "TMDS_DECOMP_DIR is set but these paths of the cameras are missing: {}",
         missing.join(", ")
     );
-    for file in CAMERA_WHOLE_FILES {
+    let classes = CAMERA_CLASSES.iter().map(|(file, _)| file);
+    for file in CAMERA_WHOLE_FILES.iter().chain(classes) {
         println!("cargo::rerun-if-changed={}", src.join(file).display());
     }
     let mut build = cc::Build::new();
@@ -2721,6 +2765,7 @@ fn build_cameras(src: &Path, manifest: &Path, out_dir: &Path) {
         .define("SDK_FROM_TOOL", None)
         .file(manifest.join("cpp/cameras_harness.cpp"))
         .file(manifest.join("cpp/cameras_math.cpp"))
+        .files(write_camera_units(&out_dir.join("cameras")))
         .warnings(false);
     if build.get_compiler().is_like_msvc() {
         build

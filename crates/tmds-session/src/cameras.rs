@@ -13,7 +13,7 @@ use tmds_sim::Frame;
 use tmds_sim::math::{ONE, Vec3, add, cross, div, dot, length, mul, neg, scale, sub, unit};
 
 use crate::chase::View;
-use crate::listener::{Bumper, CameraParams};
+use crate::heard::Moment;
 
 /// A step of the race clock.
 const TICK: i32 = 0x44;
@@ -107,6 +107,16 @@ impl Default for CameraChoice {
     }
 }
 
+/// The camera on the car's bumper (`CarMountedCamera`), fx32 raw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bumper {
+    /// Where it is and what it looks at, in the car's axes.
+    pub at: Vec3,
+    pub target: Vec3,
+    pub up_damp: i32,
+    pub fov: i32,
+}
+
 /// The far camera's numbers (`Chase2Camera`), fx32 raw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Far {
@@ -125,7 +135,6 @@ pub struct Cameras {
     pub near: Chase1Params,
     pub far: Far,
     pub bumper: Bumper,
-    pub bumper_fov: i32,
 }
 
 impl From<Chase1Params> for Cameras {
@@ -143,8 +152,12 @@ impl From<Chase1Params> for Cameras {
                 distance_multiplier: p.distance_multiplier,
                 look_at_offset: p.look_at_offset,
             },
-            bumper: CameraParams::default().bumper,
-            bumper_fov: FINISH_FOV,
+            bumper: Bumper {
+                at: [0, 0, 0x259A],
+                target: [0, 0, 0x2800],
+                up_damp: 0,
+                fov: FINISH_FOV,
+            },
         }
     }
 }
@@ -155,7 +168,6 @@ impl Cameras {
     /// # Errors
     /// The script is missing or has other values than the game reads.
     pub fn from_vfs(vfs: &Vfs<'_>, near: Chase1Params, car: Environment) -> Result<Self, String> {
-        let bumper = CameraParams::from_vfs(vfs, near, car)?.bumper;
         let bytes = vfs.read_path(CAMERAS_PATH).map_err(|e| e.to_string())?;
         let chunk = lua::Chunk::parse(&bytes).map_err(|e| e.to_string())?;
         let ev = lua::evaluate(&chunk).map_err(|e| e.to_string())?;
@@ -177,6 +189,20 @@ impl Cameras {
             None | Some(Value::Nil) => Ok(0),
             Some(_) => Err(format!("config/cameras: {name} is not a number")),
         };
+        let vector = |name: &str| {
+            let Some(Value::Table(t)) = field(own, name) else {
+                return Err(format!("config/cameras: {name} is not a list"));
+            };
+            let mut out = [0; 3];
+            for (i, v) in out.iter_mut().enumerate() {
+                let key = Value::Number((i as i32 + 1) << 12);
+                match ev.entries(t).find(|(k, _)| *k == key) {
+                    Some((_, Value::Number(n))) => *v = n,
+                    _ => return Err(format!("config/cameras: {name} is not three numbers")),
+                }
+            }
+            Ok(out)
+        };
         Ok(Self {
             near,
             far: Far {
@@ -188,8 +214,12 @@ impl Cameras {
                 distance_multiplier: number("Chase2DistanceMultiplier")?,
                 look_at_offset: number("Chase2LookAtOffset")?,
             },
-            bumper,
-            bumper_fov: number("BumperCamFOV")?,
+            bumper: Bumper {
+                at: vector("BumperCamPos")?,
+                target: vector("BumperCamTarget")?,
+                up_damp: number("BumperCamUpDamp")?,
+                fov: number("BumperCamFOV")?,
+            },
         })
     }
 }
@@ -236,6 +266,8 @@ pub struct Shot {
     /// Up before it was put at right angles.
     pub up: Vec3,
     pub fov: i32,
+    /// How much the bumper's camera counts in it: 0 to 4096.
+    pub share: i32,
     /// It is on the bumper: the own car is not drawn.
     pub on_board: bool,
 }
@@ -244,6 +276,12 @@ pub struct Shot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seen {
     pub view: View,
+    /// The same without what of it is on board, for whoever turns it round the car.
+    pub behind: View,
+    /// Where the car is that it goes with, in u: at the finish it stays there.
+    pub car: [f32; 3],
+    /// How much of the view is on board, from 0 to 1.
+    pub share: f32,
     /// Vertical field of view of the DS screen, in radians.
     pub fov_y: f32,
     /// It is on the bumper: the own car is not drawn.
@@ -255,6 +293,9 @@ impl Seen {
     pub(crate) fn towards(&self, to: &Self, t: f32) -> Self {
         Self {
             view: self.view.towards(&to.view, t),
+            behind: self.behind.towards(&to.behind, t),
+            car: std::array::from_fn(|k| self.car[k] + (to.car[k] - self.car[k]) * t),
+            share: self.share + (to.share - self.share) * t,
             fov_y: self.fov_y + (to.fov_y - self.fov_y) * t,
             on_board: if t < 0.5 { self.on_board } else { to.on_board },
         }
@@ -338,7 +379,7 @@ fn above_the_road(at: Vec3, ahead: Vec3) -> (Vec3, Vec3) {
 }
 
 /// `mtxBasisFromDirection`.
-fn look(at: Vec3, direction: Vec3, up: Vec3) -> Frame {
+pub(crate) fn look(at: Vec3, direction: Vec3, up: Vec3) -> Frame {
     let forward = unit(direction);
     let left = unit(cross(up, forward));
     Frame {
@@ -452,6 +493,36 @@ impl Rig {
         self
     }
 
+    /// One step later, with everything that a moment of a race tells: also that the car was put back, and that it has finished.
+    #[must_use]
+    pub fn after(self, p: &Cameras, h: &Habits, m: &Moment) -> Self {
+        let before = if m.put_back.is_some() {
+            Self::new(p)
+        } else {
+            self
+        };
+        let mut rig = before.led(
+            p,
+            h,
+            &Met {
+                car: m.frame,
+                velocity: m.velocity,
+                in_air: m.in_air,
+                on_loop: m.on_loop,
+                boost: m.boost,
+            },
+        );
+        if m.finish && h.finish {
+            rig.finish();
+        }
+        rig
+    }
+
+    /// Whether SELECT does something: not from the beginning of a loop until the picture is behind the car again, nor after the finish.
+    pub fn can_change(&self) -> bool {
+        !self.in_loop && self.on_board == 0 && self.finished.is_none()
+    }
+
     /// The race ended with this step.
     pub fn finish(&mut self) {
         self.finished = Some(0);
@@ -556,6 +627,7 @@ impl Rig {
             target,
             up: self.up,
             fov: p.fov,
+            share: 0,
             on_board: false,
         }
     }
@@ -572,6 +644,7 @@ impl Rig {
             target,
             up,
             fov: p.fov,
+            share: 0,
             on_board: false,
         }
     }
@@ -594,7 +667,8 @@ impl Rig {
             matrix: look(at, direction, up),
             target: add(at, direction),
             up,
-            fov: p.bumper_fov,
+            fov: p.bumper.fov,
+            share: ONE,
             on_board: true,
         }
     }
@@ -615,6 +689,7 @@ impl Rig {
                 target: add(matrix.position, scale(matrix.forward, 4 * ONE)),
                 up: matrix.up,
                 fov: mul(s.fov, ONE - t) + mul(b.fov, t),
+                share: t,
                 on_board: t > ONE / 2,
             };
         }
@@ -632,12 +707,21 @@ impl Rig {
     pub fn seen(&self, p: &Cameras, camera: CarCamera) -> Seen {
         let s = self.shot(p, camera);
         let f = |v: Vec3| v.map(|c| c as f32 / ONE as f32);
+        let view = |s: &Shot| View {
+            eye: f(s.matrix.position),
+            look: f(s.target),
+            up: f(s.up),
+        };
+        let behind = match camera {
+            CarCamera::Near if s.share > 0 => view(&self.near_shot(&p.near)),
+            CarCamera::Far if s.share > 0 => view(&self.far_shot(&p.far)),
+            _ => view(&s),
+        };
         Seen {
-            view: View {
-                eye: f(s.matrix.position),
-                look: f(s.target),
-                up: f(s.up),
-            },
+            view: view(&s),
+            behind,
+            car: f(self.car.position),
+            share: s.share as f32 / ONE as f32,
             fov_y: (s.fov as f32 / ONE as f32).to_radians(),
             on_board: s.on_board,
         }
@@ -664,10 +748,11 @@ fn pulled_back(forward: Vec3, steps: u16) -> Vec3 {
 }
 
 #[cfg(test)]
+mod game_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heard::Moment;
-    use crate::listener::GameCamera;
 
     /// A car on a hilly circle that is upside down, in the air, on loops and on boost pads now and then.
     fn drive(steps: i32) -> impl Iterator<Item = Met> {
@@ -704,28 +789,6 @@ mod tests {
                 boost: i % 400 == 50,
             }
         })
-    }
-
-    /// The camera that the sounds are heard from was written before this one, and by the real game's sounds it is right.
-    #[test]
-    fn the_near_one_is_where_the_game_listens() {
-        let p = Cameras::from(Chase1Params::default());
-        let mut ears = GameCamera::new(CameraParams {
-            chase: p.near,
-            bumper: p.bumper,
-        });
-        let mut rig = Rig::new(&p);
-        for (i, m) in drive(3000).enumerate() {
-            let mut moment = Moment::standing(m.car);
-            (moment.velocity, moment.in_air, moment.on_loop) = (m.velocity, m.in_air, m.on_loop);
-            moment.finish = i == 2800;
-            ears.follow(&moment);
-            rig = rig.led(&p, &Habits::DRIVING, &m);
-            if moment.finish {
-                rig.finish();
-            }
-            assert_eq!(rig.shot(&p, CarCamera::Near).matrix, *ears.matrix(), "{i}");
-        }
     }
 
     /// Each habit alone, against a camera without any.

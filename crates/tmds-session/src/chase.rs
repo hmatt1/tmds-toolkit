@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use tmds_core::ghosts::{Ghost, SplitPoint};
 
-use crate::cameras::{CameraChoice, Cameras, Habits, Met, Rig, Seen};
-use crate::heard::{Moment, Motion};
+use crate::cameras::{CameraChoice, Cameras, Habits, Rig, Seen, Shot};
+use crate::heard::{Moment, Motion, Worth};
 use crate::names::GhostKey;
 use crate::race::Driver;
 use crate::session::State;
@@ -139,7 +139,9 @@ impl Chase {
     /// Goes with this ghost from now on. What was worked out stays as far as it is still so: somebody who changes a run changes only its end.
     fn go_with(&mut self, w: &Watched, habits: Habits) {
         let common = match &self.of {
-            Some((before, h)) if *h == habits && before.is_same_motion(w) => {
+            Some((before, h))
+                if *h == habits && (before.is_same_motion(w) || !h.need_the_ground()) =>
+            {
                 let common = before.in_common(w);
                 if common == usize::MAX {
                     return;
@@ -160,24 +162,35 @@ impl Chase {
         if record >= ghost.records().len() {
             return *before;
         }
-        let m = Moment::of_record(ghost, record as i64, None);
-        if m.put_back.is_some() {
-            // Put back at a checkpoint: from there they start anew.
-            return Rig::behind(&self.cameras, h, m.frame);
+        let known = w.motion.as_ref().filter(|_| h.need_the_ground());
+        let is_exact = known.is_some_and(|all| all.worth == Worth::Exact);
+        let known = known.and_then(|all| all.at(record as i64));
+        if let Some(m) = known.filter(|_| is_exact) {
+            // A recording has the car's directions only roughly.
+            return before.after(&self.cameras, h, m);
         }
-        let known = w.motion.as_ref().and_then(|all| all.at(record as i64));
-        let met = Met {
-            car: m.frame,
-            velocity: m.velocity,
-            in_air: known.is_some_and(|k| k.in_air),
-            on_loop: known.is_some_and(|k| k.on_loop),
-            boost: known.is_some_and(|k| k.boost),
+        let mut m = Moment::of_record(ghost, record as i64, None);
+        if let Some(k) = known.filter(|_| m.put_back.is_none()) {
+            (m.in_air, m.on_loop, m.boost) = (k.in_air, k.on_loop, k.boost);
+        }
+        m.finish = w.finish() == Some(record);
+        // Put back at a checkpoint they start anew from there.
+        before.after(&self.cameras, h, &m)
+    }
+
+    /// The cameras before record 0. In the game's replay they begin with it. As for a driver they have watched the car since the countdown, if that is
+    /// known: they keep traces of it for the whole race.
+    fn before(&self, w: &Watched, h: &Habits) -> Rig {
+        let Some(m) = w
+            .motion
+            .as_ref()
+            .filter(|m| m.first < 0 && h.need_the_ground())
+        else {
+            return Rig::new(&self.cameras);
         };
-        let mut rig = before.led(&self.cameras, h, &met);
-        if h.finish && w.finish() == Some(record) {
-            rig.finish();
-        }
-        rig
+        let countdown = m.moments.iter().take(m.first.unsigned_abs() as usize);
+        let start = Rig::behind(&self.cameras, h, m.start);
+        countdown.fold(start, |rig, m| rig.after(&self.cameras, h, m))
     }
 
     fn lead_to(&mut self, w: &Watched, h: &Habits, record: usize) -> Led {
@@ -191,7 +204,7 @@ impl Chase {
                 next: self.lead(w, h, here, note * APART + 1),
             },
             (_, None) => {
-                let here = self.lead(w, h, &Rig::new(&self.cameras), 0);
+                let here = self.lead(w, h, &self.before(w, h), 0);
                 self.notes.push(here);
                 Led {
                     record: 0,
@@ -209,6 +222,21 @@ impl Chase {
             led.next = self.lead(w, h, &led.here, led.record + 1);
         }
         led
+    }
+
+    /// Where the chosen camera is at a record, in the game's numbers. Before the first one it waits there, and after the last one, too.
+    pub(crate) fn shot(&mut self, w: &Watched, choice: &CameraChoice, record: i64) -> Option<Shot> {
+        let rig = self.rig(w, choice.watching, record)?;
+        Some(rig.shot(&self.cameras, choice.camera))
+    }
+
+    pub(crate) fn rig(&mut self, w: &Watched, habits: Habits, record: i64) -> Option<Rig> {
+        let last = w.ghost().records().len().checked_sub(1)?;
+        let record = usize::try_from(record).unwrap_or(0).min(last);
+        self.go_with(w, habits);
+        let led = self.lead_to(w, &habits, record);
+        self.led = Some(led);
+        Some(led.here)
     }
 
     /// What is seen with the ghost at a clock time of its own; `smooth`: between two records, too. `None` for a ghost without records.
@@ -412,6 +440,10 @@ mod tests {
             assert_eq!(at(&game, t).fov_y, at(&game, 0.0).fov_y, "{t}");
         }
         assert_eq!(at(&all, 90.0), at(&game, 90.0));
+        // On the way on board it is still known what the camera behind the car sees, for whoever has turned that one.
+        let half = at(&all, 115.0);
+        assert!(half.share > 0.2 && half.share < 0.8 && half.behind != half.view);
+        assert_eq!(half.behind, at(&game, 115.0).view);
         assert!(at(&all, 150.0).on_board && !at(&all, 260.0).on_board);
         assert!(at(&all, 210.0).fov_y > at(&game, 0.0).fov_y + 0.05);
         // It stays at the finish, and then draws back while the car drives on.

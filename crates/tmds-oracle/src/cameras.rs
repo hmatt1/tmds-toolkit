@@ -108,7 +108,7 @@ mod session {
                 let name = CString::new(*name).expect("a name without a zero");
                 ffi::value(&name, *v);
             }
-            ffi::begin(frame_time);
+            assert!(ffi::begin(frame_time), "the classes have one size");
             Ok(game)
         }
 

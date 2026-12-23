@@ -88,11 +88,71 @@ fn the_car_under_the_camera_is_not_drawn() {
         assert_eq!(is_there, is_drawn, "{camera}");
         assert!(all.len() > 1 && cars.len() + usize::from(!is_drawn) == all.len());
     }
-    // From above it is there again.
+    // From above it is there again, also right after a picture from on board.
     call(&w, "camera.choose", json!({ "camera": "bumper" }));
+    w.frame(Vec::new(), |u| ui(&mut v, u));
+    assert_eq!(v.cars_in_view().len(), v.ghost_cars().len() - 1);
     v.set_mode(Mode::Above);
     w.frame(Vec::new(), |u| ui(&mut v, u));
     assert_eq!(v.cars_in_view().len(), v.ghost_cars().len());
+}
+
+/// On board nothing is turned or zoomed by hand, and what was turned before is there again behind the car.
+#[test]
+fn on_board_nothing_is_turned_by_hand() {
+    let mut w = Window::new(None, [1280, 800]);
+    let mut v = view(&w);
+    for _ in 0..10 {
+        w.frame(Vec::new(), |u| ui(&mut v, u));
+    }
+    v.set_mode(Mode::Follow);
+    let turn = json!({ "of": "behind", "yaw_deg": 70, "pitch_deg": 10, "distance": 2 });
+    let mut look = |w: &mut Window, camera: &str, events: Vec<egui::Event>| {
+        call(w, "camera.choose", json!({ "camera": camera }));
+        w.frame(Vec::new(), |u| ui(&mut v, u));
+        for e in events {
+            w.frame(vec![e], |u| ui(&mut v, u));
+        }
+        for _ in 0..20 {
+            w.frame(Vec::new(), |u| ui(&mut v, u));
+        }
+        (v.camera(), v.playback.behind())
+    };
+    let (own, _) = look(&mut w, "bumper", Vec::new());
+    call(&w, "camera.set", turn);
+    let (behind, turned) = look(&mut w, "near", Vec::new());
+    assert_eq!(look(&mut w, "bumper", Vec::new()), (own, turned));
+    // A drag and the wheel.
+    let at = |x| egui::pos2(x, 400.0);
+    let press = |pressed, x| egui::Event::PointerButton {
+        pos: at(x),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 200.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let hand = || {
+        vec![
+            egui::Event::PointerMoved(at(600.0)),
+            press(true, 600.0),
+            egui::Event::PointerMoved(at(700.0)),
+            press(false, 700.0),
+            wheel.clone(),
+        ]
+    };
+    assert_eq!(look(&mut w, "bumper", hand()), (own, turned));
+    assert_eq!(look(&mut w, "near", Vec::new()), (behind, turned));
+    // The same hand turns that one.
+    let (_, now) = look(&mut w, "near", hand());
+    assert!(now.yaw != turned.yaw && now.distance != turned.distance);
+    let _ = look(&mut w, "bumper", Vec::new());
+    assert!(w.text.contains(super::camera_menu::ON_BOARD));
 }
 
 /// However wide the window is, a phone's 390 points among them: the row takes no more lines, and the picture does not move, when the button
@@ -135,6 +195,7 @@ struct Shown {
     log: &'static str,
     track: &'static str,
     medals: bool,
+    camera: CarCamera,
 }
 
 const fn shown(
@@ -148,10 +209,24 @@ const fn shown(
         log,
         track,
         medals,
+        camera: CarCamera::Near,
     }
 }
 
-const SHOWN: [Shown; 9] = [
+/// StadiumB3 or DesertC3 through one of the cameras, without other cars.
+const fn through(
+    folder: &'static str,
+    log: &'static str,
+    track: &'static str,
+    camera: CarCamera,
+) -> Shown {
+    Shown {
+        camera,
+        ..shown(folder, log, track, false)
+    }
+}
+
+const SHOWN: [Shown; 13] = [
     shown(
         "StadiumA1-finish",
         "StadiumA1-finish",
@@ -186,6 +261,30 @@ const SHOWN: [Shown; 9] = [
         "ral/medium/3",
         true,
     ),
+    through(
+        "StadiumB3-camera-near",
+        "StadiumB3-finish",
+        "sta/easy/2",
+        CarCamera::Near,
+    ),
+    through(
+        "StadiumB3-camera-bumper",
+        "StadiumB3-finish",
+        "sta/easy/2",
+        CarCamera::Bumper,
+    ),
+    through(
+        "StadiumB3-camera-far",
+        "StadiumB3-finish",
+        "sta/easy/2",
+        CarCamera::Far,
+    ),
+    through(
+        "DesertC3-camera-bumper",
+        "DesertC3-finish",
+        "des/medium/2",
+        CarCamera::Bumper,
+    ),
 ];
 
 /// The buttons from the reset on, and how many updates of them are before the first picture could be.
@@ -212,7 +311,8 @@ fn buttons(folder: &Path, s: &Shown) -> (Vec<Buttons>, i64) {
                     "b" => 2,
                     "right" => 0x10,
                     "left" => 0x20,
-                    "-" => 0,
+                    // Changing the camera drives nothing.
+                    "-" | "select" => 0,
                     k => panic!("{k}?"),
                 });
                 let held = all.fold(0, |a, b| a | b);
@@ -233,11 +333,12 @@ fn pictures_of(folder: &Path) -> Vec<(i64, String)> {
     let text = std::fs::read_to_string(folder.join("moments.csv")).expect("the list");
     let mut lines = text.lines();
     let heads: Vec<&str> = lines.next().expect("a head").split(',').collect();
-    let what = heads.iter().position(|h| *h == "what").expect("a column");
+    let what = heads.iter().position(|h| *h == "what");
     lines
         .map(|l| {
             let row: Vec<&str> = l.split(',').collect();
-            (row[0].parse().expect("a number"), row[what].to_owned())
+            let what = what.map_or("", |i| row[i]).to_owned();
+            (row[0].parse().expect("a number"), what)
         })
         .collect()
 }
@@ -376,22 +477,24 @@ fn step_of(number: i64, first: i64) -> i64 {
     first + number - 2 + 1 - tmds_session::COUNTDOWN
 }
 
-/// The near camera beside the game's, in every picture of these drives: boost pads, jumps, crashes, drifts, reversing, and the finish. Nowhere is
+/// Ours beside the game's, in every picture of these drives: boost pads, jumps, crashes, drifts, reversing, loops, and the finish. Nowhere is
 /// ours moved by more than a pixel. By the replay's rules it is, where a car flies, so the pictures can tell.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_EMULATOR_TRACES"]
-fn the_near_camera_is_where_the_games_is() {
-    let Some(shared) = gpu("the_near_camera_is_where_the_games_is") else {
+fn the_cameras_are_where_the_games_are() {
+    let Some(shared) = gpu("the_cameras_are_where_the_games_are") else {
         return;
     };
     let folder = variable("TMDS_EMULATOR_TRACES");
     let out = std::env::var_os("TMDS_PICTURES_OUT").filter(|v| !v.is_empty());
-    let mut far_off = Vec::new();
+    let (mut far_off, mut clouds) = (Vec::new(), 0);
     // Pictures at exactly the same place, all of them, and the largest move: by all rules, and by the replay's.
     let mut sum = [(0, 0, 0); 2];
     for s in &SHOWN {
         let mut w = Window::new(Some(&shared), [256 + 16, 192 + 16]);
         let (mut v, first) = driven(&mut w, &folder, s);
+        let camera = serde_json::to_value(s.camera).expect("a name");
+        call(&w, "camera.choose", json!({ "camera": camera }));
         let pictures = folder.join("pictures").join(s.folder);
         let mut count = [(0, 0, 0); 2];
         for (which, count) in count.iter_mut().enumerate() {
@@ -410,14 +513,19 @@ fn the_near_camera_is_where_the_games_is() {
                 look(&mut w, &mut v);
                 let ours = picture(&v);
                 assert_eq!((ours.width, ours.height), (256, 192));
-                let [dx, dy] = Grey::of(&theirs.rgba).shift(&Grey::of(&ours.rgba));
+                let (a, b) = (Grey::of(&theirs.rgba), Grey::of(&ours.rgba));
+                let [dx, dy] = a.shift(&b);
                 let far = dx.abs().max(dy.abs());
                 *count = (
                     count.0 + usize::from(far == 0),
                     count.1 + 1,
                     count.2.max(far),
                 );
-                if which == 0 && far > 1 {
+                // Where nearly all is sky its clouds decide, and how far those have turned depends on how long the game has been running: then
+                // no move makes both much more alike.
+                let is_clear = a.apart(&b, [dx, dy]) < a.apart(&b, [0, 0]) * 0.9;
+                clouds += usize::from(which == 0 && far > 1 && !is_clear);
+                if which == 0 && far > 1 && is_clear {
                     far_off.push(format!("{} {number} ({what}): {dx}, {dy}", s.folder));
                 }
                 if let Some(out) = &out {
@@ -436,7 +544,11 @@ fn the_near_camera_is_where_the_games_is() {
             *sum = (sum.0 + c.0, sum.1 + c.1, sum.2.max(c.2));
         }
     }
-    println!(">> all: {:?}, by the replay's rules {:?}", sum[0], sum[1]);
+    println!(
+        ">> all: {:?}, by the replay's rules {:?}; {clouds} by their clouds",
+        sum[0], sum[1]
+    );
+    assert!(clouds <= 5, "{clouds}");
     assert!(far_off.is_empty(), "{far_off:#?}");
     assert!(sum[0].1 > 1200 && sum[0].0 * 5 > sum[0].1 * 4, "{sum:?}");
     assert!(sum[1].2 > 5, "the pictures would not tell: {sum:?}");

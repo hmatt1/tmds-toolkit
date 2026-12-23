@@ -10,6 +10,10 @@ use tmds_session::{CameraChoose, Cameras, CarCamera, Change, Habits, Placed, Stu
 use super::{DataState, TracksView};
 use crate::widgets::{Choice, Widgets};
 
+/// Below the row, when the camera on board is chosen.
+pub(super) const ON_BOARD: &str =
+    "The view from the car's bumper, as in the game. It can't be turned or moved.";
+
 /// Its name, as the button has it, and what there is to know about it.
 pub(super) fn words(c: CarCamera) -> (&'static str, &'static str) {
     match c {
