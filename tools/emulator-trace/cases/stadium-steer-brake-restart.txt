@@ -1,0 +1,2 @@
+# StadiumA1
+a:200 a+left:30 a:20 a+right:25 -:10 b+left:40 a:3 a+left:1 a:1 a+right:2 a:300 a+x:3 a:150 a+y:3 a:200
