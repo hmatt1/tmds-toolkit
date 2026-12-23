@@ -1,0 +1,445 @@
+# Library: opening files, and finding them again
+
+Design for R1 ([requirements](requirements.md)), milestone M12. Nothing here is built yet.
+
+## 1. In short
+
+- **Add your game once.** After that the toolkit opens straight into Tracks.
+- **One button, `+`, takes every file**, and so does dropping it anywhere. The toolkit says what it did with the file.
+- **Library** is one page: your game, your saves, single files, how much room they take, and how to forget them.
+- **There is no "active save".** *Your tracks* lists the tracks of every save under that save's name.
+- **A single file opens on top** of the game, with **Back**. It never closes anything.
+- **The game is kept** (a ticked box says so). **A save is kept only if you say so**, in one small line. A single file is kept with
+  **Keep it**.
+- **Web:** IndexedDB. **Desktop:** a folder of our own. The same index and rules for both, no new service, one new dependency.
+
+### What changes in the rules
+
+Until now nothing was stored between visits. These stay: nothing leaves the device; the user's own files are never changed; no name in a
+log or an error text. New: what the user chose to keep is there next time, and its name is shown where it belongs (§6.2).
+
+## 2. Three ways to do it
+
+| | A. Home first | **B. Straight in** | C. Tabs |
+|---|---|---|---|
+| Idea | Every visit starts at a page with a card for each thing | The game opens by itself; the library is a page beside the views | Everything that is open is a tab, as in a browser |
+| Always on the screen | 1 button | 2 buttons | a tab for each file, and `+` |
+| Good | Very clear what there is; easy to explain | Nothing between you and the tracks; fits a phone | Familiar; what is open is always in sight |
+| Bad | One more step on every visit, for people who nearly always want the same thing | What is kept is one click away, so a message has to say it once | Two bars on top of each other; no room at 390 points; a save is no place of its own, it only has tracks |
+
+Actions for common cases. Choosing a file in the system's dialog counts as one. Dropping a file is one action
+in place of two, the button and the dialog.
+
+| Case | Today | A | **B** | C |
+|---|---|---|---|---|
+| First visit until the game is open | 2 | 3 | **2** | 2 |
+| Next visit until Tracks | 2 | 1 | **0** | 0 |
+| Add a save and keep it | 2, never kept | 4 | **3** | 3 |
+| From a track of one save to a track of another | 3 | 3 | **1** (2 if that save's list is closed) | 2 |
+| Look at a model from outside, and go back | 4 (the game has to be opened again) | 5 | **3** | 3 |
+| Newer version of a save, dropped | 1, never kept | 1 | **1** | 1 |
+| Forget one thing | not needed | 2 | **2** | 3 |
+
+**Recommendation: B.** It is the only one that meets R1.10 (two actions for a new user, none for a returning one) and still fits a phone.
+From A it takes the page with everything on it, but as a place to go to, not one to pass through. The honest weak point of B is that
+people may not notice that something is kept. The ticked box before, and the message after adding the game, are there for that.
+
+## 3. The flow
+
+### 3.1 What is where
+
+```
+Library  +  |  Tracks  Blocks  Cars  Pictures  Sounds  Texts  Files        always
+Back to Tracks   car.nsbmd   a single model   [Keep it]                    only with a single file open
+A message, until it is dismissed   [its buttons]                           only when there is one
+```
+
+- `+` replaces "Open file…". Its hover text and its name for screen readers is **Add a file**.
+- At 390 points the bar has two lines, as today.
+- The hint "or drop a file on the window" moves to the start page and the Library page.
+- Without a game there are no views, so the bar has only **Library** and `+`. On the very first page there is no bar at all.
+
+### 3.2 Step by step
+
+1. **First visit.** One big button, **Add your game…**, and below it a ticked box, **Keep it on this device for next time**. The button
+   takes any file: somebody who starts with a save or a model is not sent away.
+2. **Game added.** Tracks opens, with one message (§8). With the box unticked, the message says that the game is open for now.
+3. **Next visit.** Tracks. No message, no question.
+4. **A save.** *Your tracks* opens on its first track. One line asks whether to keep it. The line can be ignored: the save then stays open
+   until the window is closed, and Library shows it as *only open now* with **Keep it**.
+5. **A second save.** The same. *Your tracks* now has two headings with the saves' names. With one save there is no heading, as today.
+6. **The same save again, newer.** It replaces the old version, and the message says what changed, with **Undo** (§4.3).
+7. **A single model or script.** It opens on top. **Back to …** names the view it came from, and choosing any view does the same.
+   A model inside the game is still opened in **Files**; nothing changes there.
+8. **A wrong file.** A message says why. Whatever was open stays open.
+9. **Forget.** One click, at once, with **Undo** as long as the message is there. **Forget everything** asks first, in the same line, and
+   names how much.
+10. **Several files dropped together** are taken in order, up to four, as today.
+
+A save without the game waits, with one button: **Add your game…**.
+
+### 3.3 When storage doesn't work
+
+| What happens | What the user sees |
+|---|---|
+| Refused by the browser, or no folder to write to | Everything works. Things are marked *only open now*, and Library says why. No message at the start |
+| Full | The file is open anyway. A message says that it could not be kept |
+| Cleared by the browser | **We can't know that.** A browser clears a whole address at once, so it looks like a first visit. The start page therefore always has a small link, **Been here before, and your files are gone?**, which explains it and mentions an exported library |
+| A kept file is damaged | Its row says so, with **Forget**. Adding the file again repairs it |
+| A private window | Storage works there, until the window is closed. A page can't reliably tell, so *Where are my files* mentions it |
+
+## 4. Saves
+
+### 4.1 Names
+
+- Suggested: **the file's name without its ending**. That is acceptable now: the user keeps it here on purpose, and it is shown only where the
+  user looks for it.
+- But emulators name a save after the game's file, so most would be called "TrackMania DS (U)". A name that contains "trackmania", or that is
+  taken, or empty, becomes **My save**, **My save 2** and so on.
+- No question about it. **Rename** is beside the name in Library. At most 40 characters; control characters are removed.
+- Not used: player names out of the save. They are never shown ([save.md](../formats/save.md) §6).
+
+### 4.2 No "active save"
+
+Only *Your tracks* uses saves. So all of them are listed there, each under its name, and the headings open and close. That is the switch
+(R1.3), and it always shows which save a track is from. What is open is remembered. With an active save, people would have to learn a
+second idea, and they would look for a track in the wrong one.
+
+- Up to 20 saves. Each is read when *Your tracks* is first shown (64 KiB each).
+- A track's address becomes `save-2/5`: the save's id and the slot. `save/5` keeps working and means the first save.
+
+### 4.3 Is it a newer version?
+
+Emulators write the same file again and again. Two signs are compared, in memory only:
+
+- **File:** the file has the same name as the one that was added before.
+- **Track:** at least one slot holds exactly the same track as the slot with the same number. Any slot would be too weak, because the game can
+  send a track to somebody else's cartridge.
+
+| File | Track | What we do |
+|---|---|---|
+| the same bytes | | Say that it is already here, and show it |
+| yes | yes | **Update it**, say what changed, offer **Undo** |
+| yes | no | Ask: *Is this a newer version of a save you have?* Two players' saves often have the same file name |
+| no | yes | Ask, too: probably a copy with another name |
+| no | no | A new save |
+
+- If several saves fit, ask, with a button for each (at most three) and **No, it's another one**.
+- An update keeps the save's name and whether it is kept. It is not asked again.
+- **Undo** holds the old version in memory only, until the window is closed. Older versions are not stored: they would hold deleted tracks that
+  nobody expects to be there.
+- Later, desktop only: **Follow this file**, a switch for each save that remembers where the emulator keeps it, and updates by itself.
+  It is off by default, because a path often contains the user's name.
+
+## 5. The Library page
+
+```
+Library
+Your game      TrackMania DS (USA)          32 MB · kept                 [Show tracks] [Forget]
+Your saves     My save            Rename    4 tracks · kept              [Show tracks] [Forget]
+               Old cartridge      Rename    2 tracks · only open now     [Show tracks] [Keep it] [Close]
+Single files   car.nsbmd          Rename    Model · 38 KB · kept         [Open] [Forget]
+[Add a file…]  or drop files anywhere
+33 MB kept in this browser, on this device only.   [Export my library…] [Forget everything…]
+> Where are my files, and for how long?
+```
+
+- Sections without anything are left out. Ghosts and projects get their own later, in the same form.
+- The size is the sum of our own files. The browser's figure counts all pages of the address, so it is not shown.
+- *Where are my files* also has the button **Ask my browser to keep them** (§7.2). On the desktop it has **Open the folder**.
+
+### 5.1 Export and import (R1.9)
+
+- **Export my library…** opens two boxes in place: *Saves*, ticked, with the note that they hold names and leftovers of deleted tracks; and *The
+  game too (32 MB)*, not ticked. Single files are always included.
+- The result is an ordinary **zip** file, `TMDS library 2026-12-22.zip`, uncompressed: `library.json` (the index of §7.4) and a folder
+  `files`. So people can get at their files without us.
+- **Import** is `+`, or dropping the file. It is recognised by its first entry, `library.json` with our format name. Other zip files are refused as today.
+- Import **adds**. What is already here is skipped, a taken name gets a number, nothing is replaced or deleted. Afterwards one message says
+  how many things came back. Saves in it are kept without asking again: that was the point of the file.
+- It may come from a stranger. At most 1,000 entries and 256 MiB, checked in the zip's directory first. Every file goes through the same
+  recognition as a dropped one. Paths in the zip are only used to look entries up, never to write to.
+
+## 6. Privacy
+
+### 6.1 Kept, and not kept
+
+| | Kept |
+|---|---|
+| Game | yes, unless the box is unticked |
+| Save | only after **Keep it**, as the whole file, because it is checked and read again by the same code. It holds player names and what is left of deleted tracks |
+| Single file | only after **Keep it** |
+| Name given to a thing | with the thing |
+| The file's name, for §4.3 | only the first 16 digits of its SHA-1. Enough to recognise it, without a second name that nobody sees |
+| Folder or path | never (later only with **Follow this file**) |
+| Track or player names in the index | never |
+
+**Forget** deletes the bytes and the entry at once. Undo comes out of memory. It is an ordinary deletion, not a secure one, and we don't claim
+more.
+
+### 6.2 Where a name may appear
+
+- On the Library page, as a heading in *Your tracks*, in the line above a single file, and on a button that acts on that thing (*Yes, update "My save"*).
+- **Never** in the log, on the terminal, in an error text, in an event for subscribers, or in the window's title.
+- Commands that ask for the list get the names, because they asked. Their documentation says so.
+
+### 6.3 The shared address
+
+The site is at `hmatt1.github.io/tmds-toolkit`, and a browser's storage belongs to the whole of `hmatt1.github.io`
+([MDN](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria): quota and clearing "apply to an entire
+origin, even if this origin is used to run several websites"). That is settled, and means:
+
+- Every name starts with `tmds-toolkit`: one database, `tmds-toolkit.library`. Later caches start with `tmds-toolkit.` too.
+- We open, read and delete by exact name. Never `localStorage.clear()`, `indexedDB.databases()`, or a loop over all caches.
+- **Forget everything** means everything of ours. Our database is emptied, then deleted.
+- The owner's other pages could read ours, and filling or clearing their storage affects ours. The page says it in one sentence (§8).
+- `navigator.storage.persist()` and `estimate()` speak for the whole address, not for us alone. Another reason not to call the first by ourselves.
+
+## 7. Storage
+
+### 7.1 Web: IndexedDB or the origin private file system?
+
+Measured on this project's Windows computer: 32 MiB of random bytes, median of five, browsers without a window, on the main thread, writes with
+`durability: "strict"`. *Next visit* is a read after the browser was started again.
+
+| | Chrome 159 | Edge 159 | Firefox 162 | Firefox, private |
+|---|---|---|---|---|
+| IndexedDB, `Blob`: write / read | 43 / 10 ms | 52 / 13 ms | 51 / 30 ms | 74 / 44 ms |
+| IndexedDB, bytes: write / read | 46 / 18 ms | 49 / 19 ms | 130 / 97 ms | 166 / 120 ms |
+| Private file system: write / read | 63 / 24 ms | 70 / 25 ms | 33 / 28 ms | **refused** (`SecurityError`) |
+| Next visit: IndexedDB / file system | 15 / 35 ms | 12 / 38 ms | 33 / 39 ms | nothing left |
+| Longest pause of the page, `Blob` | under 1 ms | 3 ms | 1 ms | 1 ms |
+| SHA-1 by the browser (`crypto.subtle`) | 17 ms | 18 ms | 29 ms | 29 ms |
+
+Safari could not be measured here. A [published benchmark](https://asset.plus/guides/opfs-vs-indexeddb-benchmark) found the file system 5 to 10 times
+faster at *saving* 50 MB, but of many small records, not of one file; reading was level in Safari.
+
+| | IndexedDB | Origin private file system |
+|---|---|---|
+| Index and bytes change together | **yes, in one transaction** | no: two files, so there are half-finished states |
+| Private windows | work until closed | refused in Firefox (measured), and in others ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/StorageManager/getDirectory)) |
+| Several tabs | transactions queue up | the last writer wins, or a lock ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/FileSystemFileHandle/createWritable)) |
+| Writing without a worker | always there | since September 2025, Safari 26 (enough for us: WebGPU needs that, too) |
+| Limits and clearing | the same | the same |
+
+**IndexedDB, with the bytes as `Blob`.** The file system's advantage, writing and reading parts of large files, is one we don't need.
+
+### 7.2 Limits and clearing
+
+| | Room for one address | Clears by itself |
+|---|---|---|
+| Chrome, Edge | 60 % of the disk | when the device runs out of room, longest unused address first |
+| Firefox | 10 % of the disk, at most 10 GiB | the same |
+| Safari 17 and later | about 60 % of the disk | the same, and **after seven days of using Safari without a click or tap on the page** |
+
+Sources: [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria),
+[WebKit on storage](https://webkit.org/blog/14403/updates-to-storage-policy/),
+[WebKit on the seven days](https://webkit.org/tracking-prevention/). Room is no problem for 33 MB. The figure is no promise either: a full disk still refuses.
+
+- **`persist()`** asks the browser to spare us. Chrome decides silently, by bookmarks, notifications and how much the page is used
+  ([web.dev](https://web.dev/articles/persistent-storage)); it said no in our test on a fresh profile. Firefox asks the user. Safari goes by whether the page is
+  on the Home Screen, among other things.
+  So we never rely on it and never ask unprompted. The button in *Where are my files* does, and says what came of it.
+- A page on Safari's Home Screen is exempt from the seven days but has **its own storage**: the game has to be added there once more.
+- Clearing by the browser is rare according to Chrome's team (web.dev, same page), and costs the user two actions. That is why export is a
+  button and not a reminder.
+
+### 7.3 Desktop: a copy in our folder
+
+| System | Folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\tmds-toolkit\library` (not `Roaming`: 32 MB should not travel with a company profile) |
+| macOS | `~/Library/Application Support/tmds-toolkit/library` |
+| Linux | `$XDG_DATA_HOME/tmds-toolkit/library`, else `~/.local/share/…`, for the user only (0700) |
+
+- **A copy, not the path.** A path breaks when the file is moved or its drive is away, and it often contains the user's name. A copy costs 32 MB and gives
+  desktop and web the same behaviour.
+- `TMDS_LIBRARY_DIR` chooses another folder, for tests and portable use. Files on the command line are opened for this run and never kept.
+- **Interrupted writes:** first the bytes, into a new file that is flushed and then renamed (`save.rs` already does exactly this); then the index in
+  the same way. [`rename`](https://doc.rust-lang.org/std/fs/fn.rename.html) replaces the old one in one go. Forgetting goes the other way round: index first, then the
+  bytes. What can be left over is a file that the index doesn't know. The next start deletes it, if its name has our form.
+- **Several windows:** every change takes a lock on `library.lock` ([`File::lock`](https://doc.rust-lang.org/std/fs/struct.File.html#method.lock), in Rust since
+  1.89; we use 1.99), reads the index again, changes it and writes it.
+
+### 7.4 The index
+
+The same JSON on both sides, as `library.json` or as one record in the database:
+
+```json
+{ "format": "tmds-library", "version": 1, "generation": 17, "next": 4,
+  "items": [
+    { "id": "game-1", "kind": "game", "name": "TrackMania DS (USA)", "file": "cb3d…f1ade", "len": 33554432, "added": 1797997000 },
+    { "id": "save-2", "kind": "save", "name": "My save", "file": "77e0…12ab", "len": 65536, "added": 1797997100,
+      "updated": 1797999000, "source": "a41f09c2d3e4b566" } ] }
+```
+
+- **`file`** is the SHA-1 of the bytes, and also the name they are stored under (`files/<sha1>`). The same bytes are never stored twice, and a stored file never
+  changes. SHA-1 finds damage here; it is no protection against an attacker.
+- **`id`** is never used again. Commands use it, so renaming breaks nothing.
+- **`generation`** goes up with each change. Windows and tabs compare it when they get the focus, and read the index again. No messages between
+  tabs are needed.
+- **Kinds** later: `ghost`, `project`. Kinds and fields that this version doesn't know are kept as they are and not shown.
+- **Preferences** are a record of their own (`settings`), so that a damaged setting never costs a file. First: the last view, and which headings are open.
+- **Newer `version`:** we read nothing and change nothing, and ask for a reload (web) or an update (desktop). Older ones are converted when read.
+- **Unreadable index:** built again from the stored files, which are recognised by their contents. Only the names are lost, and that is said.
+- **Two tabs, two versions of the site:** the older one closes the database when the newer one asks (`versionchange`), and tells its user to reload.
+
+### 7.5 Checks when loading
+
+Length and SHA-1 before anything is parsed, each time a file is opened from storage; then the same recognition as for a dropped file. The game is read
+at the start, saves when they are first shown.
+
+**Start with the game remembered:**
+
+| | Desktop, measured | Web, put together from measured parts |
+|---|---|---|
+| Window or page ready | 610 to 670 ms | as today |
+| Read 32 MiB | 8 ms | 12 to 33 ms |
+| SHA-1 | 50 to 65 ms | 17 to 29 ms |
+| Open the ROM | 3 ms | not measured |
+| **More than without a game** | **about 0.1 s** | **about 0.1 s** (estimate) |
+
+That is small enough to check every time. On the web the browser computes the SHA-1, so our own slices over several frames are no longer needed there.
+
+## 8. Words
+
+One sentence says what happened, a second what it means or what to do. "Game", not "ROM"; "keep" and "forget", not "store" and "delete".
+
+| When | Text | Buttons |
+|---|---|---|
+| Start | **Add your game…** · or drop the file anywhere on this page · ☑ Keep it on this device for next time · You need the game file of TrackMania DS (USA). It usually ends in .nds. It stays on this device: nothing is uploaded. | |
+| Files gone | Browsers sometimes clear what pages have kept. Add your game again, or a library you exported: the button above takes both. | |
+| Game added | Your game is ready. It is kept in this browser and opens by itself next time. *(Desktop: on this computer)* | OK |
+| …not kept | Your game is ready. It is open until you close this tab. | Keep it · OK |
+| Save added | Your save is open. Keep it for next time? It holds player names, and stays on this device. | Keep it · Just for now |
+| Save without the game | **Now add your game** · Your tracks are built from the blocks in it. | Add your game… |
+| Save updated | Your save was updated: 2 new tracks, 1 is gone. | Undo · OK |
+| Unsure | Is this a newer version of a save you have? | Yes, update "My save" · No, it's another one |
+| Already here | You already have this file. | OK |
+| Another version of the game | This isn't the right game file. The toolkit works with TrackMania DS (USA) only, not with other versions or changed copies. | Which file do I need? · OK |
+| Packed | This file is packed (zip). Unpack it first, then add the file that is inside. | OK |
+| Something else | The toolkit can't open this file. It takes your game, saves of it, and single models and scripts from it. | OK |
+| Refused | Your browser doesn't let this page keep files. Everything works until you close this tab. Its privacy settings may be the reason. | |
+| Full | There is no room to keep this file on this device. You can use it until you close this tab. | Open the library · OK |
+| Damaged | This file was damaged while it was kept. Forget it, or add it again. | Forget |
+| Forgotten | Forgotten. Your own file is still where it was. | Undo · OK |
+| Forget everything | Forget the game, 1 save and 1 file? | Yes, forget everything · Keep them |
+| Imported | Your library is back: the game, 2 saves and 1 file. | OK |
+| Newer library | Your library was last used by a newer version of the toolkit. Reload this page to use it. | Reload |
+
+**Where are my files, and for how long?** In this browser's own storage, on this device. Nothing is uploaded, and your original files are never changed.
+Your browser may clear that storage: when the device runs out of room, when you clear your browsing data, in Safari after a week without a visit, and in
+a private window when you close it. So keep your original files, or export your library. The other pages at hmatt1.github.io, by the same author, share
+this storage and could technically read it.
+
+## 9. Commands
+
+For the session design (M11), which decides on form and names. In its terms these are **jobs** (they read and write files) and **queries**. They are not part of
+a project's undo: undoing a camera move must never bring back a forgotten save.
+
+| Command | Kind | Takes | Gives |
+|---|---|---|---|
+| `library.add` | job | a path (desktop, in allowed folders) or bytes with a name (web); `keep`: `ask`, `yes`, `no`; `replaces`: an id | what it was, its id, and `kept`, `open`, `updated`, `already_here` or `question` with the possible ids |
+| `library.list` | query | | items with id, kind, name, size, dates, kept or not, damaged or not |
+| `library.open` | job | id | |
+| `library.close` | job | id of something that is only open now | |
+| `library.keep` | job | id | |
+| `library.rename` | job | id, name | the name as it was accepted |
+| `library.replace` | job | id, file | how many tracks are new, changed, gone |
+| `library.forget` | job | id, or `everything: true`; `dry_run` | what was, or would be, forgotten, and its size |
+| `library.undo` | job | | takes back the last replace or forget of this window |
+| `library.export` | job | where to; `saves`, `game` | size, number of items |
+| `library.import` | job | file; `dry_run` | what was added and skipped |
+| `library.status` | query | | `kept`, `refused`, `full` or `newer`; bytes; place (*browser* or *folder*, never the path); whether the browser promised to keep it |
+
+- **Event** `library.changed`: the generation and ids, no names.
+- **Errors:** `not_recognised`, `wrong_game`, `packed`, `too_large`, `cannot_read`, `no_such_item`, `storage_refused`, `storage_full`, `damaged`,
+  `newer_version`. Texts hold no name and no path.
+- An answer of `question` is no error. A script gives `replaces` or `keep` and is never asked.
+- The app's own switch *Keep it on this device* is the `keep` of its next `library.add`, not a hidden setting.
+
+## 10. Code
+
+```
+library/index.rs    the index: read, write, convert, apply one change. Pure
+library/rules.rs    what an added file means: new, newer, the same, a question; names. Pure
+library/bundle.rs   the exported zip: write, read with limits. Pure
+library/store.rs    keeps the index and bytes: Folder (a worker thread), Browser (IndexedDB), Memory (refused storage, and tests)
+library/page.rs     the Library page and the start page
+```
+
+- The three pure files know neither egui nor a browser, so they can move to `tmds-session` when it is there.
+- **The app holds three things instead of one source:** `game`, `saves` (a list) and `single`. Today `set_shared_source` (`app.rs:480`) throws the game and its views
+  away for any single file; that function goes. A single file gets its own entry list and viewers, and the views stay as they are behind it.
+- `intake::sort` and the loader stay. New: a zip with our `library.json` first is a library, and only that may be larger than 64 MiB.
+- Every answer of the store carries its request's number, as the loader's do now, so that a late answer after *Forget* or *Cancel* is dropped.
+- `eframe`'s own persistence stays off: it would write window state and egui's memory, which can hold typed text.
+
+**Dependencies:** `serde` with `serde_json` (MIT or Apache-2.0), which M11 needs as well. Measured in a small test program for the web: 69 KB, 28 KB compressed, about
+1 % of the app. `serde` itself is in the tree already. IndexedDB, `crypto.subtle` and the storage manager come from `web-sys`, which we have, with more of its features
+switched on. Folders, locks and atomic files are in Rust's standard library. The zip is written and read by us: it is uncompressed, and `tmds-core` already reads zip
+files. Not needed: `dirs`, a database wrapper, a zip crate.
+
+### Working offline, later
+
+Not now. It needs a service worker, a second place where an old version of the site can get stuck, and that risk deserves its own step. Nothing here is in its way: all
+addresses of the page are relative or carry the right prefix, Trunk's files have a hash in their names, a worker at `/tmds-toolkit/` is
+[limited to that folder](https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerContainer/register), and its cache would be called `tmds-toolkit.site`. It should come
+together with a web app manifest, since *Add to Home Screen* also ends Safari's seven days.
+
+## 11. Tests
+
+**Automatic**
+
+- **Rules and index:** every row of the table in §4.3; names; conversion; unknown kinds and fields survive; ids are never used again; damaged and newer indexes.
+- **One set of tests for `Folder` and `Memory`:** add, open, replace, forget, undo, refused, full, damaged bytes, wrong length.
+- **Interrupted writes:** the store stops after each single step (bytes written, renamed, index written). After every one the library opens, and holds either the old or
+  the new state.
+- **Two windows:** two stores on one folder change things in turn and at the same time (threads and a second process). Nothing is lost.
+- **Whole app** at 1280, 390 and 320 points: each step of §3.2 through the real UI, with the actions counted (R1.10); a single file never closes the game or a save;
+  every button of the Library page is within reach; *Forget everything* leaves the folder empty but for files that are not ours.
+- **Strangers' zip files:** too many entries, false lengths, `..` and absolute paths, two entries with one name, a library in a library, cut off anywhere.
+
+**The privacy marker test under the new rule**
+
+- Today's test with a marked save stays: screen, screen readers, clipboard and log, for all broken and private files.
+- New places to look: the index, the names of stored files, the export, events, and each command's errors.
+- **Nothing before the choice:** after adding a marked save and *Just for now*, the folder holds no piece of any marker, at any bit shift. After **Keep it**, only the
+  save's own bytes do.
+- **Nothing after Forget:** no marker is left in the folder, and none after the window is closed following an *Undo* that was not used.
+- The name given to a save is a marker of its own: allowed in the four places of §6.2, nowhere else.
+- Planted mistakes, one at a time, must be caught: the file's name in the index, a path in an error, a kept save without the choice, a name in an event.
+
+**Tests of the old rule.** No test states "nothing is stored" by itself; `docs/app.md` ("Nothing is stored between visits") and [save.md](../formats/save.md) §6 do. They are
+rewritten with the first step that stores something. These tests are rewritten for what they protect: `outdated_saves_are_left_out` (a closed or forgotten save doesn't come back,
+now also not from storage), `a_save_without_a_rom_asks_for_the_rom` and `a_single_file_on_a_phone` (*Back to your save* becomes the general way back), and both marker tests.
+
+**In real browsers, by a script** like the one used for §7.1, with made-up data, run before each release: write, close the browser, read again; two tabs; a private window; a database of
+another project at the same address, which must survive *Forget everything*; a refused and a full storage (the browser's functions replaced by failing ones); an older tab beside
+a newer version.
+
+**Only by hand:** Safari on a Mac and an iPhone, its seven days and Home Screen; Firefox's question after **Ask my browser to keep them**; a phone that is really full; choosing files on
+Android and iOS, where the dialog may hide files with unknown endings.
+
+## 12. Steps
+
+1. **Side by side.** Game, saves and single file apart; `Library` and `+`; saves under their names; *Back*. Still nothing stored. Useful by itself: opening a model no
+   longer closes the game.
+2. **The game is remembered.** Index, stores for desktop and web, the start page, refused and full, Forget, *Where are my files*. This is what the owner asked for
+   most, so **steps 1 and 2 go live together first.** The rule in the documentation changes here.
+3. **Saves are kept, if wanted.** The question, names, updates with Undo. Single files with **Keep it**.
+4. **Export and import.**
+5. **Commands**, when M11 is there: the page's buttons already call the functions behind them, one for each command of §9.
+6. Later, each on its own: working offline with a Home Screen icon; *Follow this file* on the desktop; ghosts and projects.
+
+## 13. Open questions
+
+| Question | Default |
+|---|---|
+| Is the box *Keep it on this device* ticked for the game? | Yes, with the message afterwards. Unticked suits shared computers |
+| All saves listed together instead of one active save? | Yes |
+| Are single files kept without asking? | No. "Have a look" is the usual case, and the list would fill up |
+| Is the game part of the export? | Only if ticked. An exported file is easily passed on, and the game must not be |
+| Ask the browser for lasting storage by ourselves? | No, only by the button: Firefox would show a question out of nowhere, and the answer counts for all pages of the address |
+| May a model from outside take missing textures from the open game? | Not in this milestone. The model viewer can already search the game's own models, so it would be small |
+| "TrackMania DS toolkit" or "TMDS Studio" on the start page? | Toolkit, until the owner renames it. The storage names stay `tmds-toolkit` either way |
