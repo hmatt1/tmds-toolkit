@@ -125,7 +125,9 @@ fn medal_text() -> String {
                     gold_retries,
                     silver_retries,
                     bronze_retries,
-                } => format!("{gold_retries} {silver_retries} {bronze_retries}"),
+                } => [gold_retries, silver_retries, bronze_retries]
+                    .map(|n| n.expect("a built-in goal").to_string())
+                    .join(" "),
                 Medals::Puzzle {
                     gold,
                     silver,

@@ -1,5 +1,5 @@
-//! The built-in track sources (`docs/formats/tracks.md` §1): the 135 scenes and the 3 editor prebuilds, their
-//! kinds, script names, display names and order.
+//! The track sources: the built-in ones (`docs/formats/tracks.md` §1), i.e. the 135 scenes and the 3 editor prebuilds,
+//! their kinds, script names, display names and order; and custom tracks (`docs/formats/custom-tracks.md` §2.5).
 
 use crate::pieces::Environment;
 
@@ -150,16 +150,40 @@ impl TrackKind {
     }
 }
 
-/// One built-in source.
+/// Where a custom track comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CustomSource {
+    /// A slot of a save file, 0..59 (`docs/formats/save.md` §3).
+    Slot(u8),
+    /// A bare packed track.
+    PackedFile,
+}
+
+impl CustomSource {
+    /// `slot 12` or `packed track`: what messages call the track. Never the name its author gave it.
+    pub fn name(self) -> String {
+        match self {
+            CustomSource::Slot(n) => format!("slot {n}"),
+            CustomSource::PackedFile => "packed track".to_owned(),
+        }
+    }
+}
+
+/// [`TrackSource::number`] of [`CustomSource::PackedFile`]; no slot has it.
+const PACKED_FILE_NUMBER: u8 = 0xFF;
+
+/// One source: built-in, or a custom track ([`TrackSource::custom`]), which is a race or platform track without a
+/// difficulty. That is how the game has it too: mode 1 or 8 with difficulty 6, `custom` (`StartRaceState::enter`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TrackSource {
     pub kind: TrackKind,
     /// Races: the folder's environment. Prebuilds: the environment of `prebuild<n>`. Platform and puzzle
-    /// sources have none in their name (the file's `Environment` row decides).
+    /// sources have none in their name (the file's `Environment` row decides). Custom tracks: the stored one.
     pub folder_environment: Option<Environment>,
-    /// `None` for prebuilds.
+    /// `None` for prebuilds and custom tracks.
     pub difficulty: Option<Difficulty>,
-    /// The track number n (races 0..4, platform and puzzle 0..2, prebuilds the environment index).
+    /// The track number n (races 0..4, platform and puzzle 0..2, prebuilds the environment index, saved tracks the
+    /// slot).
     pub number: u8,
 }
 
@@ -171,6 +195,33 @@ pub const CHALLENGES_PER_DIFFICULTY: u8 = 3;
 pub const CHALLENGE_DIFFICULTIES: usize = 5;
 
 impl TrackSource {
+    /// The source of a custom track.
+    pub fn custom(from: CustomSource, environment: Environment, is_platform: bool) -> TrackSource {
+        TrackSource {
+            kind: if is_platform {
+                TrackKind::Platform
+            } else {
+                TrackKind::Race
+            },
+            folder_environment: Some(environment),
+            difficulty: None,
+            number: match from {
+                CustomSource::Slot(n) => n,
+                CustomSource::PackedFile => PACKED_FILE_NUMBER,
+            },
+        }
+    }
+
+    /// Where a custom track comes from, `None` for a built-in one.
+    pub fn as_custom(&self) -> Option<CustomSource> {
+        let custom =
+            matches!(self.kind, TrackKind::Race | TrackKind::Platform) && self.difficulty.is_none();
+        custom.then_some(match self.number {
+            PACKED_FILE_NUMBER => CustomSource::PackedFile,
+            n => CustomSource::Slot(n),
+        })
+    }
+
     /// Every built-in source in [`TrackSource::order`]: 90 races, 15 platform tracks, 15 puzzles, 15 puzzle
     /// layouts, 3 prebuilds (138; the first 135 are the `Scenes/**.dcsc` files).
     pub fn all() -> Vec<TrackSource> {
@@ -223,13 +274,18 @@ impl TrackSource {
             .collect()
     }
 
+    /// Whether its script has a `Track` table: not a puzzle layout, and not a custom track, which has no script.
     pub fn has_track_table(&self) -> bool {
-        self.kind != TrackKind::PuzzleLayout
+        self.kind != TrackKind::PuzzleLayout && self.as_custom().is_none()
     }
 
     /// The script name the game loads (`raceTrackLoad`, `TrackEditor::enter`): `sta/practice/0`,
-    /// `pla/easy/1`, `puz/hard/2`, `puz/hard/2-Layout`, `tracks/prebuild0`.
+    /// `pla/easy/1`, `puz/hard/2`, `puz/hard/2-Layout`, `tracks/prebuild0`. For a custom track, which has no script, its
+    /// [`CustomSource::name`].
     pub fn name(&self) -> String {
+        if let Some(c) = self.as_custom() {
+            return c.name();
+        }
         let d = self.difficulty.map_or("", |d| d.name());
         match self.kind {
             TrackKind::Race => format!(
@@ -265,8 +321,12 @@ impl TrackSource {
 
     /// The text key of the display name (`getTrackName`): the environment's (`StadiumEnvironment`, ...) for
     /// races, `PlatformMode` / `PuzzleMode` for platform and puzzle sources (by mode, whatever their
-    /// environment). Prebuilds have none (the editor shows the saved track's name).
+    /// environment). Prebuilds have none (the editor shows the saved track's name), nor have custom tracks: theirs is
+    /// [`crate::custom::TrackHeader::track_name`].
     pub fn display_key(&self) -> Option<&'static str> {
+        if self.as_custom().is_some() {
+            return None;
+        }
         match self.kind {
             TrackKind::Race => self.folder_environment.map(|e| match e {
                 Environment::Stadium => "StadiumEnvironment",
@@ -286,8 +346,12 @@ impl TrackSource {
     }
 
     /// The display name given the text of [`TrackSource::display_key`] (Latin-1 bytes as the text table holds
-    /// them): text + suffix, decoded as Latin-1. Prebuilds: `Prebuild (<Environment>)`.
+    /// them): text + suffix, decoded as Latin-1. Prebuilds: `Prebuild (<Environment>)`. Custom tracks:
+    /// [`CustomSource::name`].
     pub fn display_name(&self, key_text: &[u8]) -> String {
+        if let Some(c) = self.as_custom() {
+            return c.name();
+        }
         match (self.display_key(), self.display_suffix()) {
             (Some(_), Some(suffix)) => format!("{}{suffix}", crate::lua::latin1(key_text)),
             _ => format!(
@@ -390,5 +454,29 @@ mod tests {
         assert_eq!(p.progress_index(), Some(2 + 4 * 3));
         assert_eq!(s.ghost_paths().unwrap()[2], "ghosts/ral/hard/4/gold.bin");
         assert!(p.ghost_paths().is_none());
+    }
+
+    #[test]
+    fn custom_sources() {
+        for (from, name) in [
+            (CustomSource::Slot(0), "slot 0"),
+            (CustomSource::Slot(59), "slot 59"),
+            (CustomSource::PackedFile, "packed track"),
+        ] {
+            for platform in [false, true] {
+                let s = TrackSource::custom(from, Environment::Desert, platform);
+                assert_eq!(s.as_custom(), Some(from));
+                assert_eq!(s.name(), name);
+                assert_eq!(s.display_name(b"Desert"), name);
+                assert_eq!(s.mode(), if platform { 8 } else { 1 });
+                // No script, no ghosts, no place among the built-in tracks' records.
+                assert!(!s.has_track_table());
+                assert_eq!(s.ghost_paths(), None);
+                assert_eq!(s.progress_index(), None);
+                assert_eq!(s.display_key(), None);
+                assert_eq!(TrackSource::parse(&s.name()), None);
+            }
+        }
+        assert!(TrackSource::all().iter().all(|s| s.as_custom().is_none()));
     }
 }

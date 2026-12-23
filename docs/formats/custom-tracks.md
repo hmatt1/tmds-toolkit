@@ -1,7 +1,7 @@
 # Custom tracks: the packed track, placement, medals, names, validity
 
-Status: spec for M8, written 2026-12-22 from the decompilation; spec gate pending. Read-only: this document describes how to read
-and show a track, not how to write one.
+Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::custom`. Read-only: this
+document describes how to read and show a track, not how to write one.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -101,7 +101,7 @@ table, "refuse" means: do not draw the track, list it with its reason.
 | Environment 3 | indexes past every 3-entry table (`pieceYOffsetByEnvironment`, folder names) | refuse |
 | Time of day 3 | the same: no such sky | refuse to draw as stored; offer the three real ones |
 | `lapCount` 0 | a multilap race never ends, since the laps left count down from 0 (`RaceState::onFinishLine`, `src/race/race_state.cpp:350-353`); no effect on other tracks | show, "0 laps: cannot be finished" |
-| `lapCount` ≠ 1 without a multilap start | sets `multilap`, but the finish line follows the start piece (tracks.md §2.6) | show as one lap, note it |
+| `lapCount` ≠ 1 with an ordinary start | sets `multilap`, but the finish line follows the start piece (tracks.md §2.6) | show as one lap, note it |
 | Difficulty 5..15 | not used in a race | show "unknown" |
 | Names without an end | cut at 11 characters by `parseInfo` (`saved_tracks.cpp:234-235`) | §4 |
 | Date out of range | printed as it is | "date not set"; raw value in the details |
@@ -109,7 +109,8 @@ table, "refuse" means: do not draw the track, list it with its reason.
 
 **Where to check:** the decoder refuses sizes, environment, time of day, id 0 and cells above 19 itself, so that the reason names
 the piece and the value. `place` would refuse them too, but with a message about script numbers. Ids missing from the catalog and
-footprints outside the grid are left to `place`, which has the catalog and names them. A refused track still gives its header.
+footprints outside the grid are left to `place`, which has the catalog and names them. A refused track still gives its header; of a
+bare file whose size does not fit (§6) nothing is shown, since it is probably no track at all.
 
 Several pieces in one cell are allowed: the game draws them all (tracks.md §6). A viewer lists them as an oddity.
 
@@ -202,12 +203,15 @@ no pillars in a test drive, but has them when raced. Loading the track makes the
 `place` then checks ids and cells itself. `MAX_PIECES` = 127 is right for a packed track. `TrackLibrary::start` works unchanged
 and gives `None` without a start.
 
-What does **not** fit and needs new types:
+What does **not** fit, and where it is instead:
 
-- `Track::source` is a `TrackSource`, which knows only built-in tracks. It needs a "saved slot" and a "packed file" source.
-- `Medals` has no variant for stored goals. `custom_medal_times` gives the default goals, **not** the track's (§3).
-- Names, date, difficulty and the platform flag have no place in `TrackTable`. Keep the decoded header beside it, in a type whose
-  `Debug` leaves the names out.
+- `Track::source`: `TrackSource::custom` makes one from a `CustomSource` (a saved slot or a packed file): a race or platform track
+  **without a difficulty**, as the game has it with mode 1 or 8 and difficulty 6 (`StartRaceState::enter`,
+  `src/overlay3/race_starter.cpp:58-75`). `TrackSource::as_custom` tells them from built-in ones.
+- `Medals` holds the stored goals in its race and platform variants, each `None` where "none" is stored. The author's retries have no place there, so they are read
+  from the header. `custom_medal_times` gives the default goals, **not** the track's (§3).
+- Names, date, difficulty and the platform flag have no place in `TrackTable`. `CustomTrack` keeps the decoded header beside it, in
+  a type whose `Debug` leaves the names out.
 - `path` is copied into error messages. Pass "slot 12", never the track's or author's name.
 - `lap_count` 0 is accepted here, unlike in a script.
 

@@ -1,0 +1,77 @@
+//! Custom tracks: the packed form in which the game saves and sends them. Spec: `docs/formats/custom-tracks.md`.
+//! Read-only. Where they lie in a save file: [`crate::save`].
+//!
+//! - [`PackedTrack::decode`]: every field, with the size rule; [`PackedTrack::problems`] names what is wrong (§1).
+//! - [`TrackHeader`]: names, date, difficulty, goals as stored (§3, §4). [`StoredName`] keeps a name out of `Debug`.
+//! - [`CustomTrack::load`]: the placed track, as raced, in the form of the built-in ones (§2).
+//! - [`missing`]: what a track lacks before it can be raced to the end (§5).
+//!
+//! # Names are personal
+//! Only [`StoredName::text`] and [`StoredName::shown`] give a name out. No error, no `Debug` and no
+//! [`crate::tracks::TrackTable`] holds one, and the bytes behind a name's end are dropped while decoding.
+//!
+//! ```no_run
+//! # fn demo(rom: &[u8], save: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+//! use tmds_core::custom::CustomTrack;
+//! use tmds_core::save::SaveFile;
+//! use tmds_core::tracks::{CustomSource, PlaceOptions, TrackLibrary};
+//! let rom = tmds_core::rom::Rom::open(rom)?;
+//! let vfs = tmds_core::vfs::Vfs::from_rom(&rom)?;
+//! let lib = TrackLibrary::from_rom(&rom, &vfs)?;
+//! let save = SaveFile::parse(save)?;
+//! for slot in save.used_slots() {
+//!     let name = slot.header().map_or("", |h| h.track_name.shown());
+//!     println!("{} {name} {}", slot.number, slot.problem_text().unwrap_or_default());
+//! }
+//! let options = PlaceOptions::default();
+//! let t = CustomTrack::load(&lib, &vfs, CustomSource::Slot(12), save.track(12)?, None, options)?;
+//! for m in &t.missing {
+//!     println!("{m}");
+//! }
+//! # Ok(()) }
+//! ```
+
+mod header;
+mod packed;
+mod track;
+
+pub use header::{
+    MAX_NAME_LEN, NAME_FIELD_LEN, NO_RETRIES, Note, RetryGoals, SavedDate, StoredName, TimeGoals,
+    TrackHeader,
+};
+pub use packed::{
+    HEADER_BITS, MAX_PACKED_LEN, MIN_PACKED_LEN, PIECE_BITS, PackedPiece, PackedTrack, Problem,
+    packed_len,
+};
+pub use track::{CustomTrack, Missing, missing};
+
+use crate::tracks::TrackError;
+
+/// Why a custom track cannot be read or drawn. The texts hold no name and no byte of the file.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CustomError {
+    #[error("{len} bytes are too few for a packed track: the smallest has {MIN_PACKED_LEN}")]
+    TooShort { len: usize },
+    #[error("its {len} bytes do not fit its {pieces} pieces, which need {needed}")]
+    Size {
+        len: usize,
+        pieces: u8,
+        needed: usize,
+    },
+    #[error("{path}: {}", problems_text(problems))]
+    Refused {
+        path: String,
+        problems: Vec<Problem>,
+    },
+    #[error(transparent)]
+    Track(#[from] TrackError),
+}
+
+/// The first problem, and how many more there are.
+pub(crate) fn problems_text(problems: &[Problem]) -> String {
+    match problems {
+        [] => "it cannot be drawn".to_owned(),
+        [one] => one.to_string(),
+        [first, rest @ ..] => format!("{first} (and {} more)", rest.len()),
+    }
+}

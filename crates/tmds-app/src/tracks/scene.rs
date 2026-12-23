@@ -796,10 +796,11 @@ pub fn goals(m: &Medals) -> Option<(&'static str, Vec<Goal>)> {
             silver_retries,
             bronze_retries,
         } => {
-            let retries = |n: i32| match n {
-                0 => "no retries".to_owned(),
-                1 => "1 retry or none".to_owned(),
-                n => format!("{n} retries or fewer"),
+            let retries = |n: Option<i32>| match n {
+                None => "not set".to_owned(),
+                Some(0) => "no retries".to_owned(),
+                Some(1) => "1 retry or none".to_owned(),
+                Some(n) => format!("{n} retries or fewer"),
             };
             Some((
                 "Time doesn't matter here: medals count how often you go back to a checkpoint.",
@@ -1013,9 +1014,9 @@ mod tests {
     #[test]
     fn medal_words() {
         let (_, g) = goals(&Medals::Platform {
-            gold_retries: 0,
-            silver_retries: 1,
-            bronze_retries: 5,
+            gold_retries: Some(0),
+            silver_retries: Some(1),
+            bronze_retries: Some(5),
         })
         .expect("platform goals");
         let texts: Vec<&str> = g.iter().map(|g| g.text.as_str()).collect();

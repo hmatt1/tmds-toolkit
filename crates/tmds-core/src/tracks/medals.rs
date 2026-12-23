@@ -97,21 +97,24 @@ pub enum Medals {
     /// Built-in races, all fx32 raw seconds: author from `AuthorTime`, gold/silver/bronze the `finishTime` of
     /// ghosts 2, 1, 0 (`None` when the ghost is missing or not version 4). The grade is strict: < author, < gold,
     /// < silver, < bronze.
+    ///
+    /// Custom races: all four as stored in the track; `None` is a stored 0, "no goal".
     Race {
         author: i32,
         gold: Option<u32>,
         silver: Option<u32>,
         bronze: Option<u32>,
     },
-    /// Platform: retry counts (0..=255) from `PlatformProgression` `[6..8]`.
+    /// Platform: retry counts from `PlatformProgression` `[6..8]` (0..=255, always `Some`). Custom platform tracks: as
+    /// stored (0..=254); `None` is a stored 255, "no goal".
     Platform {
-        gold_retries: i32,
-        silver_retries: i32,
-        bronze_retries: i32,
+        gold_retries: Option<i32>,
+        silver_retries: Option<i32>,
+        bronze_retries: Option<i32>,
     },
     /// Puzzle: fx32 raw seconds from `PuzzleProgression` `[6..8]`.
     Puzzle { gold: i32, silver: i32, bronze: i32 },
-    /// No medals (prebuilds, or a progression row missing).
+    /// No medals (prebuilds, a progression row missing, or a custom track without goals).
     None,
 }
 

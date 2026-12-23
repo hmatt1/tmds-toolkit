@@ -249,9 +249,15 @@ fn medals_text(m: &Medals) -> String {
             gold_retries,
             silver_retries,
             bronze_retries,
-        } => format!(
-            "retries: gold {gold_retries}, silver {silver_retries}, bronze {bronze_retries} (PlatformProgression)"
-        ),
+        } => {
+            let n = |v: Option<i32>| v.map_or_else(|| "none".to_owned(), |v| v.to_string());
+            format!(
+                "retries: gold {}, silver {}, bronze {} (PlatformProgression)",
+                n(gold_retries),
+                n(silver_retries),
+                n(bronze_retries)
+            )
+        }
         Medals::Puzzle {
             gold,
             silver,
@@ -515,10 +521,15 @@ pub fn show_json(lib: &TrackLibrary, t: &Track, display: &str) -> Result<String>
             gold_retries,
             silver_retries,
             bronze_retries,
-        } => format!(
-            "{{\"mode\": \"platform\", \"gold_retries\": {gold_retries}, \"silver_retries\": {silver_retries}, \
-             \"bronze_retries\": {bronze_retries}}}"
-        ),
+        } => {
+            let n = |v: Option<i32>| v.map_or_else(|| "null".to_owned(), |v| v.to_string());
+            format!(
+                "{{\"mode\": \"platform\", \"gold_retries\": {}, \"silver_retries\": {}, \"bronze_retries\": {}}}",
+                n(gold_retries),
+                n(silver_retries),
+                n(bronze_retries)
+            )
+        }
         Medals::Puzzle {
             gold,
             silver,
@@ -1034,9 +1045,9 @@ mod tests {
     fn show_json_parses() {
         let lib = library();
         let platform = Medals::Platform {
-            gold_retries: 1,
-            silver_retries: 2,
-            bronze_retries: 3,
+            gold_retries: Some(1),
+            silver_retries: Some(2),
+            bronze_retries: Some(3),
         };
         let puzzle = Medals::Puzzle {
             gold: 1,

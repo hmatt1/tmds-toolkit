@@ -1,11 +1,12 @@
-//! Built-in tracks: sources, the `Track` table, placement exactly as the game does it, the scene (sky, ground,
+//! Tracks: sources, the `Track` table, placement exactly as the game does it, the scene (sky, ground,
 //! surroundings, lights, fog), start, checkpoints, finish and medals. Spec: `docs/formats/tracks.md`.
 //!
 //! Pure data: everything takes chunk bytes, evaluated chunks or a [`Vfs`] (an in-memory view of the ROM).
 //! Positions, matrices and colours stay fx32 (`1.0 = 4096`), computed with the game's own fixed-point
 //! arithmetic ([`fx`]); a renderer converts with [`fx::to_f64`] / [`fx::Mtx43::to_f64`].
 //!
-//! - [`TrackSource`]: the 135 scenes and 3 prebuilds, kinds, names, display names, order (§1).
+//! - [`TrackSource`]: the 135 scenes and 3 prebuilds, kinds, names, display names, order (§1); custom tracks
+//!   ([`CustomSource`]), which [`crate::custom`] reads.
 //! - [`read_track_table`]: the `Track` table (§2), fail closed (§3.6).
 //! - [`place`]: positions, models, matrices, pillars, the Rally order, grid fill, `_dup` variants, roles,
 //!   checkpoint numbers and trigger matrices (§3, §5.1, §5.2).
@@ -57,7 +58,8 @@ pub use scene::{
     preset_key, read_preset, surroundings,
 };
 pub use source::{
-    Difficulty, TimeOfDay, TrackKind, TrackSource, env_short, ground_name, script_candidates,
+    CustomSource, Difficulty, TimeOfDay, TrackKind, TrackSource, env_short, ground_name,
+    script_candidates,
 };
 pub use start::{
     CAMERAS_PATH, CameraPose, Chase1Params, CollisionBody, DROP_DIRECTION, DROP_LENGTH, DROP_LIFT,
@@ -156,6 +158,15 @@ pub fn vfs_model_exists<'v>(vfs: &'v Vfs<'_>) -> impl Fn(&str) -> bool + 'v {
     move |name: &str| vfs.find(&model_file(name)).is_some()
 }
 
+/// The collision mesh of a part of the start.
+pub(crate) fn read_collision(vfs: &Vfs<'_>, body: &CollisionBody) -> Result<Hzc, TrackError> {
+    let bytes = read(vfs, &body.hzc_path)?;
+    Hzc::parse(&bytes).map_err(|source| TrackError::Hzc {
+        path: body.hzc_path.clone(),
+        source,
+    })
+}
+
 /// The start of a track (§5.3-§5.5).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
@@ -172,11 +183,11 @@ pub struct Start {
     pub camera: Option<CameraPose>,
 }
 
-/// A loaded built-in track.
+/// A loaded track: a built-in one, or the placed part of a [`crate::custom::CustomTrack`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
     pub source: TrackSource,
-    /// The VFS path the chunk came from.
+    /// The VFS path the chunk came from; for a custom track its [`CustomSource::name`].
     pub path: String,
     pub table: TrackTable,
     pub placement: Placement,
@@ -370,9 +381,9 @@ impl TrackLibrary {
             }
             (TrackKind::Platform, Some(d)) => match self.progression.platform(d, source.number) {
                 Some(r) => Medals::Platform {
-                    gold_retries: r.retries[0],
-                    silver_retries: r.retries[1],
-                    bronze_retries: r.retries[2],
+                    gold_retries: Some(r.retries[0]),
+                    silver_retries: Some(r.retries[1]),
+                    bronze_retries: Some(r.retries[2]),
                 },
                 None => Medals::None,
             },
@@ -401,7 +412,12 @@ impl TrackLibrary {
             return Err(TrackError::Schema {
                 path: name,
                 at: "Track".into(),
-                reason: "a puzzle layout has no Track table".into(),
+                reason: if source.as_custom().is_some() {
+                    "a custom track is not among the game's files"
+                } else {
+                    "a puzzle layout has no Track table"
+                }
+                .into(),
             });
         }
         let path = resolve_script(vfs, &name).ok_or_else(|| TrackError::NotFound {
@@ -411,13 +427,7 @@ impl TrackLibrary {
         let chunk = read(vfs, &path)?;
         let exists = vfs_model_exists(vfs);
         let (table, placement) = self.place_chunk(&path, &chunk, options, &exists)?;
-        let start = self.start(&placement, &|b: &CollisionBody| {
-            let bytes = read(vfs, &b.hzc_path)?;
-            Hzc::parse(&bytes).map_err(|source| TrackError::Hzc {
-                path: b.hzc_path.clone(),
-                source,
-            })
-        })?;
+        let start = self.start(&placement, &|b| read_collision(vfs, b))?;
         let medals = self.medals(source, &table, &|p: &str| read(vfs, p).ok());
         Ok(Track {
             source: *source,

@@ -983,7 +983,8 @@ fn medals_agree_in_every_mode() {
                     silver_retries,
                     bronze_retries,
                 } => {
-                    let want = [gold_retries, silver_retries, bronze_retries];
+                    let want = [gold_retries, silver_retries, bronze_retries]
+                        .map(|r| r.expect("a built-in track has every goal"));
                     challenges += same_targets(&mut g, &name, 8, s, want);
                 }
                 Medals::Puzzle {

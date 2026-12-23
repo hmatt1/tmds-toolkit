@@ -20,10 +20,14 @@ mod ghosts_cmd;
 // A-core (M7).
 mod images_cmd;
 mod sounds_cmd;
+// S-core (M8).
+mod saves_cmd;
 
+use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use tmds_core::lua;
 use tmds_core::rom::{Rom, SUPPORTED_SHA1_HEX};
+use tmds_core::tracks::TimeOfDay;
 use tmds_core::vfs::{NodeKind, Vfs};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -101,6 +105,61 @@ enum Command {
         #[command(subcommand)]
         command: SoundsCommand,
     },
+    /// Custom tracks: what a save file holds, and one of its tracks placed on the grid. Files are only read, and
+    /// nothing leaves this computer.
+    Saves {
+        #[command(subcommand)]
+        command: SavesCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum SavesCommand {
+    /// List the custom tracks of a save file: slot (0 to 59), names, type, environment, blocks, the author's result, and
+    /// what is wrong with a slot. Reads raw saves (.sav) and DeSmuME's (.dsv). Needs no ROM.
+    Show {
+        save: PathBuf,
+        /// Print JSON instead of a table, without the names of tracks and authors. Times are in the keys ending in
+        /// `_raw`: fx32 raw seconds (an integer, value × 4096).
+        #[arg(long)]
+        json: bool,
+        /// Put the names of tracks and authors into the JSON. They can be personal.
+        #[arg(long, requires = "json")]
+        names: bool,
+    },
+    /// Show the track of one slot: header, medal goals, what it lacks for a race to the end, and every piece with its world
+    /// position and model.
+    Track {
+        rom: PathBuf,
+        save: PathBuf,
+        /// The slot's number in `saves show`.
+        #[arg(value_parser = clap::value_parser!(u8).range(0..60))]
+        slot: u8,
+        #[command(flatten)]
+        options: CustomOptions,
+    },
+    /// Show a track from a file that holds nothing but the packed track, as a tool may have cut it out of a save. Such
+    /// files cannot be recognised: only use this when you know that it is one.
+    Packed {
+        rom: PathBuf,
+        file: PathBuf,
+        #[command(flatten)]
+        options: CustomOptions,
+    },
+}
+
+#[derive(clap::Args)]
+struct CustomOptions {
+    /// Print JSON instead of text, without the names of track and author. Keys ending in `_raw` are fx32 raw (integers,
+    /// value × 4096): positions in world units, times in seconds.
+    #[arg(long)]
+    json: bool,
+    /// Put the names of track and author into the JSON. They can be personal.
+    #[arg(long, requires = "json")]
+    names: bool,
+    /// Another time of day than the track's own: rise, day or set.
+    #[arg(long)]
+    time_of_day: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -370,7 +429,16 @@ enum VfsCommand {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|e| {
+        // Help and version go their usual way.
+        let mistake =
+            e.use_stderr() && e.kind() != ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
+        if mistake && std::env::args_os().nth(1).is_some_and(|a| a == "saves") {
+            eprintln!("{}", saves_cmd::usage_error(&e));
+            std::process::exit(e.exit_code());
+        }
+        e.exit()
+    });
     let result = match cli.command {
         Command::Rom {
             command: RomCommand::Info { rom },
@@ -497,6 +565,23 @@ fn main() -> ExitCode {
                     force,
                 },
         } => sounds_export(&rom, &outdir, &ids, force),
+        Command::Saves {
+            command: SavesCommand::Show { save, json, names },
+        } => saves_show(&save, json, names),
+        Command::Saves {
+            command:
+                SavesCommand::Track {
+                    rom,
+                    save,
+                    slot,
+                    options,
+                },
+        } => custom_track(&options, |time| {
+            saves_cmd::load_slot(&rom, &save, slot, time)
+        }),
+        Command::Saves {
+            command: SavesCommand::Packed { rom, file, options },
+        } => custom_track(&options, |time| saves_cmd::load_packed(&rom, &file, time)),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -693,6 +778,31 @@ fn sounds_export(rom_path: &Path, outdir: &Path, ids: &[String], force: bool) ->
     let count = sounds_cmd::export(archive, &effects, outdir)?;
     println!("wrote {count} sounds to {}", outdir.display());
     Ok(())
+}
+
+fn saves_show(save: &Path, json: bool, names: bool) -> Result<()> {
+    let save = saves_cmd::open(save)?;
+    let text = if json {
+        saves_cmd::show_json(&save, names)
+    } else {
+        saves_cmd::show_text(&save)
+    };
+    write_stdout(text.as_bytes())
+}
+
+/// `tmds saves track|packed`, which differ in how the track is loaded.
+fn custom_track(
+    options: &CustomOptions,
+    load: impl FnOnce(Option<TimeOfDay>) -> Result<saves_cmd::Shown>,
+) -> Result<()> {
+    let time = options.time_of_day.as_deref();
+    let track = load(time.map(saves_cmd::time_of_day).transpose()?)?;
+    let text = if options.json {
+        saves_cmd::track_json(&track, options.names)
+    } else {
+        saves_cmd::track_text(&track)
+    };
+    write_stdout(text.as_bytes())
 }
 
 fn write_stdout(bytes: &[u8]) -> Result<()> {

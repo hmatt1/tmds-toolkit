@@ -1,0 +1,279 @@
+//! Custom tracks made from the ROM's own 123 `Track` tables by the test-only encoder: decoded, placed and compared with
+//! the built-in track they came from, bare and out of a save image. Ignored by default; run with
+//! `TMDS_ROM=<rom> cargo test -p tmds-core --test custom_corpus -- --include-ignored`. When included and `TMDS_ROM` is
+//! missing they fail, never pass. No value read from the ROM is written into this file.
+
+#[path = "common/custom.rs"]
+mod custom;
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use custom::{Image, Packed};
+use tmds_core::custom::{CustomTrack, Missing, PackedTrack, missing};
+use tmds_core::pieces::Role;
+use tmds_core::rom::Rom;
+use tmds_core::save::SaveFile;
+use tmds_core::tracks::{
+    CustomSource, Medals, PlaceOptions, Placement, TimeOfDay, Track, TrackKind, TrackLibrary,
+    TrackSource,
+};
+use tmds_core::vfs::Vfs;
+
+fn rom() -> &'static Rom<'static> {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    static ROM: OnceLock<Rom<'static>> = OnceLock::new();
+    ROM.get_or_init(|| {
+        let bytes = BYTES.get_or_init(|| {
+            let path = std::env::var_os("TMDS_ROM")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .expect("TMDS_ROM is not set: corpus tests need the ROM; see docs/development.md");
+            std::fs::read(path).expect("reading TMDS_ROM")
+        });
+        Rom::open(bytes).expect("TMDS_ROM is the supported ROM")
+    })
+}
+
+fn vfs() -> Vfs<'static> {
+    Vfs::from_rom(rom()).expect("VFS")
+}
+
+fn library() -> &'static TrackLibrary {
+    static L: OnceLock<TrackLibrary> = OnceLock::new();
+    L.get_or_init(|| TrackLibrary::from_rom(rom(), &vfs()).expect("library"))
+}
+
+fn tracks() -> &'static Vec<Track> {
+    static T: OnceLock<Vec<Track>> = OnceLock::new();
+    T.get_or_init(|| {
+        let vfs = vfs();
+        let all: Vec<Track> = TrackSource::with_track_table()
+            .iter()
+            .map(|s| {
+                library()
+                    .load(&vfs, s, PlaceOptions::default())
+                    .unwrap_or_else(|e| panic!("{}: {e}", s.name()))
+            })
+            .collect();
+        assert_eq!(all.len(), 123);
+        all
+    })
+}
+
+/// A built-in track as its author would have saved it, with goals of its own.
+fn saved(t: &Track) -> Packed {
+    let author = t.table.author_time_or_zero().max(1 << 12);
+    Packed {
+        platform: t.source.kind == TrackKind::Platform,
+        laps: t.table.lap_count,
+        environment: t.table.environment.index() as u8,
+        time_of_day: t.table.time_of_day.index(),
+        times: [author, author + 7, author + 900, author + 50_000],
+        retries: [3, 5, 8, 200],
+        pieces: t
+            .table
+            .pieces
+            .iter()
+            .map(|p| {
+                let [x, y, z] = p.cell;
+                [p.id, p.rotation, x, y, z]
+            })
+            .collect(),
+        ..Packed::race()
+    }
+}
+
+/// A placement without the one thing that must differ: where a piece's row was among the script's other rows.
+fn without_rows(p: &Placement) -> Placement {
+    let mut p = p.clone();
+    for x in &mut p.pieces {
+        x.row = x.file_index;
+    }
+    p
+}
+
+fn compare(vfs: &Vfs<'_>, built_in: &Track, packed: &PackedTrack, source: CustomSource) {
+    let name = built_in.source.name();
+    let options = PlaceOptions::default();
+    let c = CustomTrack::load(library(), vfs, source, packed, None, options)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert!(
+        without_rows(&c.track.placement) == without_rows(&built_in.placement),
+        "{name}: placed elsewhere"
+    );
+    assert!(c.track.start == built_in.start, "{name}: another start");
+    assert_eq!(c.track.source.as_custom(), Some(source));
+    let (a, b) = (&c.track.table, &built_in.table);
+    assert_eq!(
+        (a.environment, a.time_of_day, a.lap_count),
+        (b.environment, b.time_of_day, b.lap_count),
+        "{name}"
+    );
+    // Every built-in track passes the game's check (custom-tracks.md 2.4).
+    assert!(c.is_raceable(), "{name}: {:?}", c.missing);
+    assert_eq!(c.laps, b.lap_count, "{name}");
+    let goals = saved(built_in);
+    let want = if goals.platform {
+        Medals::Platform {
+            gold_retries: Some(5),
+            silver_retries: Some(8),
+            bronze_retries: Some(200),
+        }
+    } else {
+        let t = |k: usize| Some(goals.times[k] as u32);
+        Medals::Race {
+            author: goals.times[0],
+            gold: t(1),
+            silver: t(2),
+            bronze: t(3),
+        }
+    };
+    assert_eq!(c.track.medals, want, "{name}");
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn packed_tables_are_placed_like_the_built_in_tracks() {
+    let vfs = vfs();
+    let mut pieces = 0;
+    for t in tracks() {
+        let packed = PackedTrack::decode(&saved(t).pack()).expect("decodes");
+        assert!(packed.problems().is_empty() && packed.notes().is_empty());
+        compare(&vfs, t, &packed, CustomSource::PackedFile);
+        pieces += packed.pieces.len();
+    }
+    assert_eq!(pieces, 6478);
+    println!("custom tracks: 123 tables packed, decoded and placed alike, {pieces} pieces");
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_same_out_of_save_images() {
+    let vfs = vfs();
+    let (mut count, mut images) = (0, 0);
+    for chunk in tracks().chunks(50) {
+        // With free slots between them, and every third read from its second copy.
+        let mut image = Image::default();
+        let slot = |i: usize| i + i / 5;
+        for (i, t) in chunk.iter().enumerate() {
+            image.save(slot(i), &saved(t).pack());
+            if i % 3 == 0 {
+                image.bytes[custom::slot_at(slot(i), 1) + 33] ^= 1;
+            }
+        }
+        let save = SaveFile::parse(&image.build()).expect("a save");
+        assert_eq!(save.used_slots().count(), chunk.len());
+        assert!(!save.is_damaged());
+        for (i, t) in chunk.iter().enumerate() {
+            let n = slot(i) as u8;
+            let second = save.slots()[slot(i)].copy_used() == Some(2);
+            assert_eq!(second, i % 3 == 0);
+            compare(
+                &vfs,
+                t,
+                save.track(n).expect("a track"),
+                CustomSource::Slot(n),
+            );
+            count += 1;
+        }
+        images += 1;
+    }
+    assert_eq!((count, images), (123, 3));
+    println!("save images: {count} tracks in {images} images placed alike");
+}
+
+/// The game's check on the ROM's tracks with their starts, finishes and checkpoints taken away (5).
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_is_missing_when_blocks_are_taken_away() {
+    let catalog = &library().catalog;
+    let (mut multilap, mut plain) = (0, 0);
+    for t in tracks() {
+        let name = t.source.name();
+        let env = t.table.environment;
+        let full = PackedTrack::decode(&saved(t).pack()).expect("decodes");
+        let without = |roles: &[Role]| {
+            let mut x = full.clone();
+            x.pieces.retain(|p| {
+                !roles
+                    .iter()
+                    .any(|&r| catalog.env(env).roles.get(r).contains(&p.id))
+            });
+            missing(&x, catalog)
+        };
+        assert_eq!(missing(&full, catalog), [], "{name}");
+        let is_multilap = t.placement.pieces[t.placement.start.unwrap()].has_role(Role::Multilap);
+        let no_start = without(&[Role::Start, Role::Multilap]);
+        if is_multilap {
+            multilap += 1;
+            // Its start is its finish as well.
+            assert_eq!(no_start, [Missing::Start, Missing::Finish], "{name}");
+            let no_checkpoint = without(&[Role::Checkpoint]);
+            assert_eq!(no_checkpoint, [Missing::Checkpoint], "{name}");
+        } else {
+            plain += 1;
+            assert_eq!(no_start, [Missing::Start], "{name}");
+            assert_eq!(without(&[Role::Finish]), [Missing::Finish], "{name}");
+            assert_eq!(without(&[Role::Checkpoint]), [], "{name}");
+        }
+        let mut no_run = full.clone();
+        no_run.header.times.author = 0;
+        no_run.header.retries.author = 0xFF;
+        assert_eq!(missing(&no_run, catalog), [Missing::AuthorRun], "{name}");
+    }
+    // custom-tracks.md 2.6 counts the multilap tracks.
+    assert_eq!((multilap, plain), (25, 98));
+    println!("check: {multilap} multilap and {plain} other tracks");
+}
+
+/// Every id in every environment, in the middle, high up, at two corners and outside: an answer for each, and what is
+/// refused names the piece.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_id_in_every_environment() {
+    let vfs = vfs();
+    let (mut good, mut bad) = (0, 0);
+    for environment in 0..3u8 {
+        let pieces = &library().catalog.envs[usize::from(environment)].pieces;
+        for id in 0..=255u8 {
+            for [x, y, z] in [
+                [10, 0, 10],
+                [10, 6, 10],
+                [0, 0, 19],
+                [19, 19, 0],
+                [10, 20, 10],
+            ] {
+                let p = Packed {
+                    environment,
+                    pieces: vec![[id, 1, x, y, z]],
+                    ..Packed::race()
+                };
+                let t = PackedTrack::decode(&p.pack()).expect("decodes");
+                let c = CustomTrack::load(
+                    library(),
+                    &vfs,
+                    CustomSource::Slot(7),
+                    &t,
+                    Some(TimeOfDay::Set),
+                    PlaceOptions::default(),
+                );
+                match c {
+                    Ok(c) => {
+                        assert!(pieces.contains_key(&id) && y < 20, "id {id}");
+                        assert_eq!(c.track.placement.pieces.len(), 1);
+                        good += 1;
+                    }
+                    Err(e) => {
+                        let e = e.to_string();
+                        assert!(e.starts_with("slot 7: piece 0 "), "{e}");
+                        bad += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(good + bad, 3 * 256 * 5);
+    assert!(good > 500 && bad > 1500, "{good} placed, {bad} refused");
+    println!("ids: {good} pieces placed, {bad} refused by name");
+}

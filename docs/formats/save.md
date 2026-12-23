@@ -1,7 +1,8 @@
 # Save files: finding and checking the custom tracks
 
-Status: spec for M8, written 2026-12-22 from the decompilation; spec gate pending. **Read-only.** It specifies what a tool needs
-to find and check the 60 track slots, and maps the rest. It is not a base for writing, repairing or editing saves.
+Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::save`. **Read-only.**
+It specifies what a tool needs to find and check the 60 track slots, and maps the rest. It is not a base for writing, repairing
+or editing saves.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22 and will drift. **(save)** marks a fact checked on one real save file, whose contents are not
@@ -192,6 +193,9 @@ chip type, address size, chip size, footer version (0). Accept it if the version
 Without a custom track the game stays below 0x2000, so such a save may have 8 KiB (inferred). It then has no tracks to show, but
 it is a good save.
 
+A record that runs past the end of the file can still pass, if all the missing bytes were 0xFF. Its check value decides: such a
+record is good. "Cut off" is for one that fails and runs past the end.
+
 The file name's ending proves nothing. Decide by content.
 
 ### 5.2 Is it a save of this game?
@@ -245,7 +249,8 @@ a viewer can do here.
 - Open the file for reading only. In the browser it stays on the visitor's machine; say so beside the button.
 - Log and report slot numbers and verdicts, never names or bytes.
 - **The file's path can contain the visitor's name.** Messages, logs and JSON say "the save file". The app may show the file's
-  name without its folders.
+  name without its folders. A command line parser repeats what it did not expect, so its messages need the same care.
+- **A save can be given in the ROM's place.** The message about an unsupported ROM must not quote its header or its SHA-1 then.
 - JSON holds names only with an explicit option (custom-tracks.md §4).
 - Forget the file when it is closed. Do not reopen it at the next start without asking.
 
@@ -288,12 +293,14 @@ inside the tests, with invented names.
 - The table of §7, and the four verdicts of §5.2.
 - **Containers:** raw 64 KiB; 512 KiB filled with 0xFF, with 0x00, and with other data; `.dsv` with 64 and 8 KiB; a footer with
   wrong version or size; a file cut at every table's and slot's edge.
-- **Robustness:** random files of all sizes, slot sizes 0..1023, files of many megabytes. Read at most 0x10000 bytes plus the
-  footer.
+- **Robustness:** random files of all sizes, slot sizes 0..1023, files of many megabytes. Interpret at most 0x10000 bytes plus the
+  footer. What lies behind them is only tested for being one repeated value (§5.1), and files over 64 MiB are refused unread.
 - **Privacy, the marker test.** One image with a **different** invented word in each place, so that a leak shows its source:
   profile name, hot-seat name, author, track name, the tail after a name, a deleted track, a differing copy 2, a slot remainder,
   and a folder in the file's path. Run every command and view, with good and damaged saves, and search all output, errors, logs
-  and `Debug` texts. Only author and track name may appear, and in JSON only with the option.
+  and `Debug` texts. Only author and track name may appear, and in JSON only with the option. A leak need not be a whole word: search
+  for pieces of a few letters, as text and as byte lists and hex, at all eight bit shifts (the profile's names are not
+  byte-aligned), and with other bytes between (a packed track's names).
 - **Read-only:** no function in `tmds-core` that writes this format; test encoders live in the tests.
 
 ## 9. Open questions
