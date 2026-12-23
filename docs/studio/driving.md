@@ -1,7 +1,7 @@
 # Driving live: `Driver`, and the commands that use it
 
-For whoever writes the session (`tmds-session`) and the driving view. `tmds_sim::Driver` is done and tested; the commands below are a proposal
-on top of commands.md, R3, and session.md, §6 (both in the session's branch).
+For whoever works on the session (`tmds-session`) and the driving view. `tmds_sim::Driver` is done and tested, and so are the commands on top of it:
+[commands.md](commands.md), R3, has them as they are, [session.md](session.md), 6, how the session holds a drive, and [app.md](../app.md) what the person sees.
 
 ## 1. What `Driver` is
 
@@ -46,29 +46,24 @@ It happens about once in 600 hours of ordinary driving ([collision.md](../format
 
 ## 3. The session
 
-It holds an `Option<Driver>` in the Transport. While there is one, the clock follows it (`driver.step()`), and other ghosts are shown at the same step.
+`Session` has a `Wheel` with the `Driver` in it. While there is one, the clock follows it (`driver.step()`), and other ghosts are shown at the same step.
 
-| Command | What it does |
+| Command | What it does with `Driver` |
 |---|---|
-| `drive.start` | Makes the world (a job: the track is placed already, its collision map takes some milliseconds), `Driver::new`, and `resume` when the view is ready. The balloon variant is chosen here, and goes into the world |
-| `drive.take_over { ghost, at }` | `at` is a step: update = step + 181. A job advances the ghost's `Drive`; then `Driver::take_over`. Only for a ghost that was checked as `same`: on one that differs, the car would be elsewhere than in the picture. It waits paused |
-| `drive.hold { left: true, ... }` | `press` for each true, `release` for each false. `respawn`, `restart` and `horn` act when they go from false to true |
-| `drive.pause`, `drive.resume`, `drive.restart` | The calls of the same name. `drive.restart` returns the old drive: keep it when it has a finish or was asked for |
-| `drive.back { steps }` | **New.** `back` |
-| `drive.stop { keep, name, include_track }` | `into_drive`; with `keep` a ghost from `write_ghost`, an edit of its own. **`include_track` is new:** only for an own track, only when the person said yes. Never for a layout that is one of the game's |
-| `playback.step`, `playback.advance { steps }` | While driving: `update()` so many times, with the buttons held |
-| `drive.get` | **New.** `status` with `piece`, step, race time, checkpoints, respawns, `late` of the last second |
+| `drive.start` | Makes the world (a job: the track is placed already, its collision map takes some milliseconds), `Driver::new`, and `resume` when the view is ready. The balloon variant is the one the picture shows |
+| `drive.take_over { ghost, at }` | update = the ghost's own step + 181. A job advances its `Drive` one update at a time, for the camera's sake; then `Driver::take_over` |
+| `drive.hold { left: true, ... }` | `press` for each true, `release` for each false |
+| `drive.pause`, `.resume`, `.restart`, `.back { steps }` | The calls of the same name |
+| `drive.stop { keep, name }` | with `keep` a ghost from `write_ghost`, an edit of its own. Later `include_track`: only for an own track, only when the person said yes, never for a layout that is one of the game's |
+| `playback.step { steps }` | While driving: `update()` so many times with the buttons held, or `back` |
+| `drive.get` | `status`, and what happened in this attempt, from `Drive::marks` |
 
-**Every frame:** `turn(elapsed)`, then the events. The app's keys go straight to `press` and `release` through the session, not as commands in the
-log: 60 a second would drown it. What happened is in the drive itself.
+**Every frame:** the keys, then `turn`, in pieces of at most 16 ms, so that each update can be looked at by itself: the camera behind the car depends on every one of them. `turn` adds
+the pieces up exactly, so the drive is the same. The app's keys go straight to `press` and `release` through the session, not as commands: 60 a second would drown the log.
 
-**Events:** `drive.checkpoint`, `drive.finished` from `Events`; new: `drive.refused` with the piece, `drive.put_back`. The horn is `Events::horn`, engine and crashes
-`Events::step`.
+**Not there yet:** events to listen to (`drive.checkpoint`, `drive.finished`, `drive.refused`, `drive.put_back`; M18), sounds from `Events::horn` and `Events::step`.
 
-**Errors:** `needs_buttons` for a ghost without them, `busy` as designed, and for a changed car `WriteError::ModifiedCar`: "a drive with changed physics
-is never a ghost".
-
-**When nobody can see it:** `pause()`. A hidden tab gives no frames, and the time of a pause is never driven afterwards.
+**Wishes for `Driver`:** a way to look at the state after each update within one `turn`, and room for some minutes in the lists of a new `Drive`, which now grow while somebody drives.
 
 ## 4. What goes into a file
 
@@ -80,7 +75,8 @@ The fingerprint does **not** hold the kind (race or platform), and counts the pi
 
 ## 5. Not there yet
 
-- Slow motion on purpose, and pictures between two updates on a fast screen. Both need only the last two states; the drive would not change.
-- Touch controls and choosing keys: the app's.
+- Slow motion on purpose, and pictures between two updates on a fast screen. Both need only the last two states; the drive would not change. The second would show
+  the car one update later than now, so it stays off.
+- Touch controls: the app's.
 - Several attempts of one session as ghosts: `Drive::attempts()` and `Drive::only(i)` give each of them. An attempt can have 30 minutes; when a session gets longer
   than that, the earlier attempts are forgotten to make room.

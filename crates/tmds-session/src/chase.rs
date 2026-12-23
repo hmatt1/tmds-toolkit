@@ -11,7 +11,7 @@
 //! looks the same however it was reached.
 
 use tmds_core::ghosts::{Ghost, RECORDS_PER_SECOND};
-use tmds_core::tracks::Chase1Params;
+use tmds_core::tracks::{Chase1Params, Mtx43};
 
 use crate::names::GhostKey;
 use crate::vec3::{V, cross, dot, length, normalize, sub};
@@ -80,13 +80,17 @@ struct Car {
 
 impl Car {
     fn at(g: &Ghost, record: usize) -> Option<Self> {
-        let [side, up, ahead, at] = g.records().get(record)?.matrix().m.map(|r| r.map(fx));
-        Some(Self {
+        Some(Self::placed(&g.records().get(record)?.matrix()))
+    }
+
+    fn placed(m: &Mtx43) -> Self {
+        let [side, up, ahead, at] = m.m.map(|r| r.map(fx));
+        Self {
             side,
             up,
             ahead,
             at,
-        })
+        }
     }
 }
 
@@ -266,6 +270,29 @@ impl Chase {
             look: lerp(a.look, b.look, t),
             up: lerp(a.up, b.up, t),
         })
+    }
+}
+
+/// The same camera behind a car that is being driven: led by one update at a time, and copied to go back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LiveChase(Pole);
+
+impl LiveChase {
+    /// Right behind a car that stands still.
+    pub fn behind(p: &Chase1Params, car: Mtx43) -> Self {
+        Self(Pole::behind(p, &Car::placed(&car)))
+    }
+
+    /// One update later, with the car there.
+    pub fn led(self, p: &Chase1Params, car: Mtx43) -> Self {
+        let car = Car::placed(&car);
+        let step = sub(car.at, self.0.foot);
+        let velocity = step.map(|x| x * RECORDS_PER_SECOND as f32);
+        Self(self.0.led(p, &car, velocity))
+    }
+
+    pub fn view(&self, p: &Chase1Params) -> View {
+        self.0.view(p)
     }
 }
 

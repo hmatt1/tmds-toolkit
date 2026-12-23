@@ -26,7 +26,12 @@ pub struct Report {
     pub picture: Option<Picture>,
     /// The timeline is held.
     pub held: bool,
+    /// All there is for somebody to drive: the car, its paint, and nobody reading what the keys are.
+    pub ready_to_drive: bool,
 }
+
+/// Makes what a car drives on, with one of the three balloons.
+pub type Grounds = Box<dyn Fn(u8) -> Result<tmds_sim::World, String>>;
 
 /// Reads a medal's file.
 pub type Reader = Box<dyn Fn(&tmds_core::ghosts::MedalGhost) -> Result<Vec<u8>, String>>;
@@ -40,6 +45,7 @@ struct Inner {
     problems: RefCell<Vec<Error>>,
     report: Cell<Report>,
     reader: RefCell<Option<Reader>>,
+    grounds: RefCell<Option<Grounds>>,
 }
 
 impl Inner {
@@ -121,9 +127,27 @@ impl Studio {
         self.0.report.set(r);
     }
 
+    /// Everything is there for somebody to drive.
+    pub fn tell_ready_to_drive(&self) {
+        let mut r = self.0.report.get();
+        r.ready_to_drive = true;
+        self.0.report.set(r);
+    }
+
+    /// The open track can be driven on. `balloon`: the ones it is shown with. To be called again when that changes.
+    pub fn bring_grounds(&self, balloon: u8, grounds: Option<Grounds>) {
+        if let Some(race) = self.0.session.borrow_mut().race_to_change() {
+            race.balloon = balloon.min(2);
+        }
+        if grounds.is_some() {
+            *self.0.grounds.borrow_mut() = grounds;
+        }
+    }
+
     /// Another track is open. Until tracks are opened by a command, the view that opens them says so here, and nobody else.
     pub fn bring_race(&self, race: Option<Race>, reader: Option<Reader>) {
         *self.0.reader.borrow_mut() = reader;
+        *self.0.grounds.borrow_mut() = None;
         self.0.session.borrow_mut().open_race(race);
         // The track comes first.
         self.tell_picture(Picture::Loading);
@@ -158,6 +182,7 @@ impl Shell {
     /// for its views.
     pub fn close_game(&self) {
         *self.0.reader.borrow_mut() = None;
+        *self.0.grounds.borrow_mut() = None;
         self.0.sent.borrow_mut().clear();
         self.0.report.take();
         self.session().close_game();
@@ -175,11 +200,23 @@ impl Shell {
 
     /// Commands of the person that did not work.
     pub fn take_problems(&self) -> Vec<Error> {
-        std::mem::take(&mut *self.0.problems.borrow_mut())
+        let mut all = std::mem::take(&mut *self.0.problems.borrow_mut());
+        all.append(&mut self.session().take_troubles());
+        all
     }
 
     /// Reads the files the jobs have asked for, for as long as `more` says yes, at least one.
     pub fn answer_asks(&self, mut more: impl FnMut() -> bool) {
+        // Somebody waits for this one.
+        loop {
+            let ask = self.session().next_ground();
+            let Some(balloon) = ask else { break };
+            let ground = match &*self.0.grounds.borrow() {
+                Some(make) => make(balloon),
+                None => Err("this track cannot be driven here".into()),
+            };
+            self.session().answer_ground(balloon, ground);
+        }
         let reader = self.0.reader.borrow();
         loop {
             // In a line of its own: the reader must not run while the session is borrowed.

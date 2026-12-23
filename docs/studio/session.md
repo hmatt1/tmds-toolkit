@@ -329,7 +329,20 @@ pushes out its own steps, not theirs.
 
 - A press shorter than an update still lasts one: it is held until an update has read it.
 - When the window loses the focus, or the keyboard goes elsewhere, all buttons are let go.
-- `tracks.open` and `playback.seek` from anybody else get the error `busy`. The driver's own ask first.
+- `playback.seek` from anybody else gets the error `busy`, and so will `tracks.open`. The driver's own ask first: `not_now` until they have stopped.
+
+**Built** (`drive.rs`; how `Driver` works is in [driving.md](driving.md)):
+
+- `State::drive` is `No`, `Preparing` or `At(Wheel)`. The wheel has the simulation and, for every update, what cannot be worked out from the car
+  alone: the camera, the distance rolled, the speed. So going back gives the same picture again, and costs nothing.
+- **Keys go straight to it**, by `Session::press` and `release`, not as commands. The host reads them at the beginning of a turn, before time goes by: what is
+  pressed in a frame is driven and drawn in that frame.
+- The picture is the last update, never one between two: that would show everything one update later, and the ghosts beside the car stand on whole steps, too.
+- **It waits, paused, with nothing held,** when no view shows the race, when the picture cannot be shown (a lost device), after a gap of more than a second (a sleeping
+  computer, a hidden tab), and without the focus. Only for a person: whoever drives by commands needs no picture. Any key for gas, brake or steering goes on.
+- **A drive's ground** (`tmds_sim::World`) is asked of the host once per track and balloon, by `Studio::bring_grounds`, and kept with the race.
+- **What was kept** the host can fetch with `Session::take_kept`: numbers and files since the last call. The library will store them; nobody calls it yet, so
+  a kept drive lives as long as the page or the program, and the app says so.
 
 An export has its own copy of the document (cheap, §5) and its own clock, so one can go on working. Picture *k* shows step
 *start + k × speed × 30631 / (512 × rate)*, worked out from *k* each time and never added up. Sound samples use the same formula, so
@@ -439,7 +452,7 @@ pub enum Extra { None, Damaged, Newer(u16), Good(Arc<Additions>) }   // Addition
   `differs` from a step on, or `not_checked` (no simulation for this kind of track yet). One that differs is still watched, and says so.
 - **Built so far:** importing a plain ghost onto the open track, as bytes. Its laps and checkpoints have to be the track's; if they are and it still never crosses the finish, it comes in with
   a note. Of three real ghosts on all other races, 241 of 267 cases are refused and 26 get the note. Only the 90 races can have ghosts yet:
-  `Race::new` knows no other tracks, and own tracks need it most (M13). Our block has its spec with M15 and is not read yet: until that step it counts as leftover bytes, so a file that is imported before it loses its buttons in the project.
+  `Race::new` knows no other tracks, and own tracks need it most (M13). Our block ([studio-ghost.md](../formats/studio-ghost.md)) is read and kept to the last byte, also a damaged or newer one. The buttons are tried by a job, once per ghost and never while somebody drives; the result is in `State::checks`.
 - **Importing a plain ghost** needs a track. Without one, `ghosts.import` returns `needs_track` with the tracks whose laps and checkpoints fit the header.
   The person chooses; the session never does.
 - **Leftover bytes are not kept.** They are pieces of other recordings (ghosts.md §3.1). We write header, records and our block, nothing else.
@@ -502,7 +515,7 @@ Checked **before** memory is taken, in the session, for every source. All *propo
 | Zip entry names | exactly those `project.json` lists; no folders but `ghosts/`; nothing is unpacked to the disk |
 | Ghosts per project / of those, shown at once on one track (built) | 2000 / 500 |
 | Longest run | 108 000 steps (30 minutes; the longest medal ghost has 10 399) |
-| Ghost file / memory of all the project's ghosts, if decoded at once; the bytes of files on their way count (built) | 1 MiB / 1 GiB, on the web 256 MiB |
+| Ghost file / memory of all the project's ghosts, if decoded at once; the bytes of files on their way count (built) | 4 MiB (a long drive with its buttons takes more than 1) / 1 GiB, on the web 256 MiB |
 | Memory of the history | 128 MiB; on the web 32 MiB (built). Half of it for the person |
 | Presses per run, versions per run | 50 000, 200 |
 | Name of anything / tag / tags per ghost | 64 characters / 32 / 16 |

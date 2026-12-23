@@ -60,12 +60,17 @@ wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", 
 pollster = "1.0"
 # With its made-up ghosts and races.
 tmds-session = { path = "../tmds-session", features = ["made-up"] }
+# To look into the ghosts that were driven.
+tmds-sim = { path = "../tmds-sim" }
 
 # The sound device, for the Sounds view (Apache-2.0). On Windows it brings itself and `dasp_sample`; the `windows` crates
 # are there for wgpu anyway. Not on Linux: there it needs the ALSA development files for every build, and Linux builds of
 # this app (CI) need no dev packages. The app then says that it cannot play.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 cpal = { version = "0.18.2", default-features = false }
+# Gamepads, for driving (Apache-2.0 or MIT). In a browser the app asks the browser. Not on Linux, for the same reason: there it needs
+# the development files of libudev. Keys work everywhere.
+gilrs = { version = "0.11.2", default-features = false, features = ["wgi"] }
 
 # Not used directly: restores two winit features that eframe's default set (dropped above) turns
 # on. `wayland-dlopen` loads libwayland at run time, so Linux builds (CI) need no Wayland dev
@@ -96,6 +101,9 @@ web-sys = { version = "0.3.103", features = [
     "DomException",
     "EventTarget",
     "File",
+    "Gamepad",
+    "GamepadButton",
+    "GamepadMappingType",
     "HtmlAnchorElement",
     "IdbDatabase",
     "IdbFactory",

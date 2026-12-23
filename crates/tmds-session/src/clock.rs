@@ -99,6 +99,12 @@ impl Transport {
         self.ticks = start;
     }
 
+    /// Somebody drives: the clock is where they are.
+    pub(crate) fn follow(&mut self, step: i64) {
+        self.playing = false;
+        self.ticks = step as f64;
+    }
+
     pub fn ticks(&self) -> f64 {
         self.ticks
     }

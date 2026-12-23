@@ -137,11 +137,11 @@ fn a_hidden_race_goes_on_unless_it_was_told_to_wait() {
     let hidden = Report::default();
     let unable = Report {
         picture: Some(Picture::Unable),
-        held: false,
+        ..Report::default()
     };
     let loading = Report {
         picture: Some(Picture::Loading),
-        held: false,
+        ..Report::default()
     };
     let mut p = playback();
     p.play().expect("the app's button: it waits");
@@ -761,7 +761,7 @@ fn what_cannot_be_imported_says_why() {
         (with("from", json!({ "path": "C:/PRIVATE" })), Kind::Invalid),
         (with("from", json!({ "bytes": "PRIVATE!" })), Kind::Invalid),
         (
-            with("from", json!({ "bytes": "AAAA".repeat(400_000) })),
+            with("from", json!({ "bytes": "AAAA".repeat(1_500_000) })),
             Kind::TooLarge,
         ),
     ] {

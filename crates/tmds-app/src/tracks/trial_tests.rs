@@ -478,7 +478,7 @@ fn the_fence_stands_where_it_should() {
     assert_eq!(holes(&main), open.len(), "one that is not before a `mod`");
 
     // Files that have moved, though what is around them has not. `forbid` cannot be taken back inside.
-    let moved = ["tracks/ghost_bar.rs"];
+    let moved = ["tracks/ghost_bar.rs", "tracks/drive.rs"];
     for name in moved {
         let text = read(&src.join(name));
         let line = "#![forbid(clippy::disallowed_methods)]";

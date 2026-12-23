@@ -2,7 +2,7 @@
 
 use super::{begin, ui};
 use crate::test_gpu::gpu;
-use crate::test_ui::Window;
+use crate::test_ui::{Patience, Window};
 use crate::tracks::TracksView;
 use crate::tracks::camera::Mode;
 use crate::tracks::ghost_tests::rom_view;
@@ -89,9 +89,12 @@ fn a_crowd_of_ghosts_takes() {
             });
         };
         v.lines.on = true;
-        // A line per frame.
-        for _ in 0..500 + own {
+        // The track, then the ghosts, which jobs read, then a line per frame.
+        let patience = Patience::new();
+        while v.screen.picture.lines.len() < own + 3 {
             frame(&mut v);
+            assert_eq!(v.screen.picture.lines.error, None);
+            patience.check("the lines");
         }
         assert_eq!(v.screen.picture.lines.len(), own + 3);
         for (mode, detailed, lines) in [

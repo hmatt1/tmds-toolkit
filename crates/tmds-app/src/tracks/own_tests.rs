@@ -266,7 +266,7 @@ fn view_without_rom() -> TracksView {
         tmds_session::Shell::default().studio(),
     );
     v.state = DataState::Ready(Box::new(Data {
-        library: library(),
+        library: library().into(),
         no_cull: NoCull([[0; _]; 3]),
         texts: Err("none".into()),
         entries: Vec::new(),

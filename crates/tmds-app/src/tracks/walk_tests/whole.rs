@@ -7,7 +7,7 @@ use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
 
 use super::{button, wheel};
 use crate::test_gpu::gpu;
-use crate::test_ui::Window;
+use crate::test_ui::{Patience, Window};
 use crate::tracks::ghost_tests::rom_view;
 use crate::tracks::view_tests::picture;
 use crate::tracks::{TracksView, draw_log};
@@ -30,13 +30,14 @@ impl Whole {
     /// Until nothing moves any more. How many frames that took.
     fn settle(&mut self) -> usize {
         let mut calm = 0;
+        let patience = Patience::new();
         for i in 0.. {
             let rests = self.frame(Vec::new()) == std::time::Duration::MAX;
             calm = if rests { calm + 1 } else { 0 };
             if calm > 3 {
                 return i;
             }
-            assert!(i < 3000, "never comes to rest");
+            patience.check("rest");
         }
         0
     }

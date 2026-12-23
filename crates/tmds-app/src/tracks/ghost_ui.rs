@@ -53,9 +53,12 @@ pub fn goal(track: &Track, m: Medal) -> Option<String> {
 }
 
 /// A gap in the game's colours: cyan is ahead, red behind (`SplitTimeDisplay::setAhead`, `setBehind`).
+pub fn gap_color(gap: &str) -> egui::Color32 {
+    if gap.starts_with('-') { AHEAD } else { BEHIND }
+}
+
 pub fn gap_text(ui: &mut egui::Ui, gap: &str) {
-    let color = if gap.starts_with('-') { AHEAD } else { BEHIND };
-    ui.monospace(egui::RichText::new(gap).color(color))
+    ui.monospace(egui::RichText::new(gap).color(gap_color(gap)))
         .on_hover_text("- is ahead, + is behind, as in the game");
 }
 
@@ -101,7 +104,11 @@ impl TracksView {
                 read.and_then(|r| r)
             })
         });
+        let is_race = race.is_some();
         self.playback.studio.bring_race(race, reader);
+        if is_race {
+            self.bring_grounds();
+        }
         self.screen.picture.lines.clear();
         self.screen.picture.garage.retry();
     }
@@ -115,25 +122,28 @@ impl TracksView {
         self.step_ghosts(ui.ctx());
         if self.playback.has_race() {
             egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.ghost_bar(ui));
+            self.kept_line(ui);
         }
     }
 
     /// Loads one more thing the ghosts' cars need, once the track itself is complete: opening a track takes no longer because it
-    /// has ghosts.
-    pub(super) fn step_ghosts(&mut self, ctx: &egui::Context) {
+    /// has ghosts. Whether there was one.
+    pub(super) fn step_ghosts(&mut self, ctx: &egui::Context) -> bool {
         let picture = &self.screen.picture;
         if picture.loading.is_some() || picture.shown.is_none() || self.screen.device_lost() {
-            return;
+            return false;
         }
         let Some(env) = self.playback.env() else {
-            return;
+            return false;
         };
         // The recordings come first; the session asks for the next frame itself while it reads them.
         let ready = self.playback.state().is_ready();
-        if ready && (self.step_cars(env) || self.step_lines()) {
+        let any = ready && (self.step_cars(env) || self.step_lines());
+        if any {
             self.screen.render_needed = true;
             ctx.request_repaint();
         }
+        any
     }
 
     /// Loads one more thing for the cars of the ghosts that are on. Whether there was one.
@@ -166,7 +176,14 @@ impl TracksView {
             return Vec::new();
         };
         let painted = |skin| self.screen.picture.garage.has_paint(skin);
-        self.playback.cars(rig, self.mode.needs_ghost(), painted)
+        let following = self.mode.needs_ghost() && !self.is_driving();
+        let mut cars = self.playback.cars(rig, following, painted);
+        cars.retain_mut(|c| {
+            let (is_seen, has_shadow) = self.beside_the_driver(c.parts.body.m[3]);
+            c.shadow &= has_shadow;
+            is_seen
+        });
+        cars
     }
 
     pub(super) fn moved(&mut self, ctx: &egui::Context) {
@@ -199,10 +216,14 @@ impl TracksView {
             }
         }
         self.splits(ui);
-        ui.weak(
-            "A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were \
-             pressed.",
-        );
+        let is_medal = |(k, _): (GhostKey, _)| k.medal().is_some();
+        if self.playback.focus().is_none_or(is_medal) {
+            ui.weak(
+                "A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were \
+                 pressed.",
+            );
+        }
+        self.own_ghost(ui);
     }
 
     fn splits(&mut self, ui: &mut egui::Ui) {

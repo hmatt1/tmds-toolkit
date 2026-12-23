@@ -2,6 +2,7 @@
 //! area's file: whoever adds a group of commands adds a file, and one line to [`areas`].
 
 mod camera;
+mod drive;
 mod edit;
 mod ghosts;
 mod playback;
@@ -27,6 +28,8 @@ fn areas() -> Vec<Area> {
     vec![
         playback::area(),
         camera::area(),
+        drive::area(),
+        drive::over_area(),
         ghosts::area(),
         edit::area(),
     ]
@@ -42,6 +45,10 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
     for (name, params) in area.before {
         s.call(who, name, params)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    if s.state().doc.has(1) {
+        // Its buttons are tried first.
+        made_up::finish_jobs(&mut s);
     }
     for (name, params, holds) in area.examples {
         let at = left.iter().position(|s| s.name == name);
@@ -63,7 +70,8 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
             }
             CommandKind::Query => assert_eq!(s.state().revision, before.1, "{name}"),
             CommandKind::View => assert!(!changed, "{name}: changes the document"),
-            CommandKind::Undo => {}
+            // What it makes is a ghost, if anything.
+            CommandKind::Undo | CommandKind::Drive => {}
             // Its result comes when the work is done.
             CommandKind::Job => {
                 assert!(!changed, "{name}: not at once");

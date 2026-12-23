@@ -7,8 +7,14 @@ use eframe::egui;
 use tmds_session::{Picture, Shell, Studio};
 use web_time::{Duration, Instant};
 
+use crate::keys::Hands;
+
+pub mod pads;
+
 /// Time for the session's work in one turn between two frames.
 const JOBS_BUDGET: Duration = Duration::from_millis(4);
+/// How often a gamepad is looked at while the race waits. While it runs, that is once a frame.
+const PAD: Duration = Duration::from_millis(100);
 
 /// Who does the work of the jobs.
 enum Runner {
@@ -23,6 +29,9 @@ pub struct Host {
     runner: Runner,
     /// The last turn's time.
     last: Option<Instant>,
+    /// Of whoever drives.
+    hands: Hands,
+    pub pads: pads::Pads,
     #[cfg(not(target_arch = "wasm32"))]
     door: door::Door,
 }
@@ -50,6 +59,8 @@ impl Host {
             shell: Shell::default(),
             runner,
             last: None,
+            hands: Hands::default(),
+            pads: pads::Pads::default(),
             #[cfg(not(target_arch = "wasm32"))]
             door: door::Door::new(ctx.clone(), door::WAITING),
         }
@@ -76,7 +87,14 @@ impl Host {
     pub fn turn_by(&mut self, ctx: &egui::Context, seconds: f64) {
         // What the last pass of the UI has told. No view may have shown the race; that does not mean that the window is hidden.
         let seen = self.shell.take_report();
-        self.shell.session().advance(seconds, seen);
+        {
+            let mut session = self.shell.session();
+            // Keys first, then time: what is pressed now is in the picture of this frame.
+            if self.hands.turn(ctx, &mut session, &mut self.pads, seen) {
+                ctx.request_repaint_after(PAD);
+            }
+            session.advance(seconds, seen);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.door
             .serve(&self.shell, crate::widgets::window_is_hidden(ctx));
@@ -369,11 +387,13 @@ mod tests {
                 s.answer(ask, Ok(bytes));
             }
         }
-        for _ in 0..5000 {
+        let patience = crate::test_ui::Patience::new();
+        loop {
             host.turn_by(&ctx, 0.0);
             if !host.shell.session().is_busy() {
                 break;
             }
+            patience.check("the end of the jobs");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let studio = host.studio();

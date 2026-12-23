@@ -21,6 +21,7 @@
 +Hide ghosts that overlap
 +Names over the ghosts
 +Play
++Drive
 +Restart
 +‹
 +›

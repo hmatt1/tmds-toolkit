@@ -9,6 +9,8 @@ pub enum CommandKind {
     View,
     /// Starts long work, and answers with its job.
     Job,
+    /// For whoever is at the wheel. Not undone; what is kept of a drive is an edit of its own.
+    Drive,
     /// Undo itself.
     Undo,
     /// Changes nothing.
@@ -123,6 +125,7 @@ macro_rules! commands {
     (@run Edit $s:ident $c:ident $by:ident) => { $s.run_edit($c, $by) };
     (@run View $s:ident $c:ident $by:ident) => { $s.run_view($c, $by) };
     (@run Job $s:ident $c:ident $by:ident) => { $s.run_start($c, $by) };
+    (@run Drive $s:ident $c:ident $by:ident) => { $c.run($s, $by) };
     (@run Undo $s:ident $c:ident $by:ident) => { $s.run_undo($c, $by) };
 }
 

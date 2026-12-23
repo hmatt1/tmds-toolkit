@@ -22,7 +22,7 @@ pub fn timeline_id() -> egui::Id {
 
 /// The bar's width from which everything but the timeline fits one row, and from which the ghosts' buttons and the live line
 /// need one row each.
-const ONE_ROW: f32 = 1240.0;
+const ONE_ROW: f32 = 1330.0;
 const TWO_ROWS: f32 = 640.0;
 /// Room for a ghost's colour, name and time.
 const GHOST_WIDTH: f32 = 135.0;
@@ -39,8 +39,11 @@ enum LinePart {
 }
 
 /// The sign for play, or for pause, at the left of a button.
-fn play_symbol(ui: &egui::Ui, button: egui::Rect, playing: bool) {
-    let color = ui.visuals().strong_text_color();
+fn play_symbol(ui: &egui::Ui, button: egui::Rect, (playing, enabled): (bool, bool)) {
+    let mut color = ui.visuals().strong_text_color();
+    if !enabled {
+        color = ui.visuals().disable(color);
+    }
     let c = egui::pos2(button.left() + 20.0, button.center().y);
     let at = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
     if playing {
@@ -82,19 +85,16 @@ impl TracksView {
     /// the width alone, or a click would miss the button that has just moved, and the picture would change its size.
     pub(super) fn ghost_bar(&self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        let anyone = self.playback.focus().is_some();
         // In one row where there is room for all of it, else each in its own, which may wrap.
         if ui.available_width() >= ONE_ROW {
             ui.horizontal(|ui| {
-                ui.add_enabled_ui(anyone, |ui| self.transport(ui));
+                self.transport(ui);
                 ui.separator();
                 self.medals(ui);
                 self.follow(ui);
             });
         } else {
-            ui.add_enabled_ui(anyone, |ui| {
-                ui.horizontal_wrapped(|ui| self.transport(ui));
-            });
+            ui.horizontal_wrapped(|ui| self.transport(ui));
             if ui.available_width() >= TWO_ROWS {
                 ui.horizontal(|ui| {
                     self.medals(ui);
@@ -128,6 +128,9 @@ impl TracksView {
 
     fn transport(&self, ui: &mut egui::Ui) {
         let w = &mut Widgets::new(ui, &self.playback.studio);
+        // Without a ghost there is nothing to play, but there is a track to drive on.
+        let anyone = self.playback.focus().is_some();
+        w.enabled = anyone;
         let (start, _) = self.playback.ends();
         let (playing, speed) = {
             let t = &self.playback.state().stage.transport;
@@ -142,7 +145,10 @@ impl TracksView {
         } else {
             w.button(play, "Space", crate::keys::play)
         };
-        play_symbol(w.ui, at, playing);
+        play_symbol(w.ui, at, (playing, anyone));
+        w.enabled = true;
+        self.drive_button(w);
+        w.enabled = anyone;
         let restart = egui::Button::new("Restart");
         w.button(restart, "Back to the start", || {
             PlaybackSeek::of(Moment::Step(start))
