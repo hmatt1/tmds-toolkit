@@ -13,7 +13,7 @@ use super::drive::{card, plain_start_sign};
 use crate::widgets::Widgets;
 
 /// What the button says that opens the card.
-pub const VOLUME: &str = "How loud it is, which sounds are heard, and whose";
+pub const VOLUME: &str = "How loud it is, what you hear and see, and of which cars";
 
 impl TracksView {
     /// Once in every pass that shows the race, after the picture.
@@ -85,7 +85,11 @@ impl TracksView {
         let studio = &self.playback.studio;
         let mut close = false;
         card(ui, rect, "tracks_sound", |ui| {
-            ui.label(egui::RichText::new("What you hear").size(20.0).strong());
+            ui.label(
+                egui::RichText::new("What you hear and see")
+                    .size(20.0)
+                    .strong(),
+            );
             egui::ScrollArea::vertical()
                 .max_height((rect.height() - 110.0).max(60.0))
                 .show(ui, |ui| {

@@ -428,7 +428,7 @@ the picture. Sizes are parts of the picture's height, not egui's points.
 
 - `tmds-render` lays them out and draws them **into the picture**. Which label gives way needs the width of the text, so it belongs there:
   `project`, `free_place` and `draw_label` (`tracks/over.rs`) move over nearly as they are.
-- **Built so far:** the signs of the countdown ([race-display.md](../formats/race-display.md)), in the frame, by `Renderer::draw_over`. `State::start_sign` and `State::start_lamp` tell which. Labels and names are still egui's.
+- **Built so far:** the signs of the countdown ([race-display.md](../formats/race-display.md)), in the frame, by `Renderer::draw_over`. `State::start_sign` and `State::start_lamp` tell which. In the same way the game's race display (`State::race_display`), which depends on nothing but the step. Labels and names are still egui's.
 - egui draws none of them any more. It draws buttons, panels, the timeline and tooltips.
 - The race display uses the game's own fonts and pictures from the user's ROM. Names can have letters those fonts lack, so
   `tmds-render` needs a free font with a rasteriser. Which one is a question for that design.

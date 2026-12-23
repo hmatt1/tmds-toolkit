@@ -353,16 +353,26 @@ fn cars_stand_on_the_ground_and_their_shadow_falls_on_it() {
             v.render_needed = true;
             frame(&mut w, &mut v, Vec::new());
             let no_floor = picture(&v);
+            v.models[i].1.take_lamps();
+            v.render_needed = true;
+            frame(&mut w, &mut v, Vec::new());
+            let no_lamps = picture(&v);
             let px = |i: &RgbaImage| i.rgba.as_chunks::<4>().0.to_vec();
-            let (mut dark, mut car_pixels) = (0, 0);
+            let (mut dark, mut car_pixels, mut dark_lamps) = (0, 0, 0);
             let no_floor = px(&no_floor);
-            for ((a, b), n) in px(&with).iter().zip(&px(&without)).zip(&no_floor) {
+            let lamps = px(&no_lamps);
+            let lamps = lamps.iter().zip(&no_floor).map(|(l, n)| l != n);
+            let (with, without) = (px(&with), px(&without));
+            let all = with.iter().zip(&without).zip(&no_floor).zip(lamps);
+            for (((a, b), n), is_lamp) in all {
                 // The car's own pixels are the ones the floor does not change.
-                if b == n && *n != no_floor[0] {
-                    car_pixels += 1;
-                    assert_eq!(a, b, "{what}: a shadow on the car");
-                } else if a != b {
+                let is_car = b == n && *n != no_floor[0];
+                car_pixels += usize::from(is_car);
+                // Its shadow spares the car's body, but not its lamps, which have other polygon IDs.
+                assert!(a == b || !is_car || is_lamp, "{what}: a shadow on the car");
+                if a != b {
                     dark += 1;
+                    dark_lamps += usize::from(is_car);
                     for k in 0..3 {
                         let want = f32::from(b[k]) * 17.0 / 32.0;
                         assert!(
@@ -372,7 +382,12 @@ fn cars_stand_on_the_ground_and_their_shadow_falls_on_it() {
                     }
                 }
             }
-            println!("{what}: {dark} pixels in shadow, {car_pixels} of the car");
+            println!(
+                "{what}: {dark} pixels in shadow, {car_pixels} of the car, {dark_lamps} of lamps in shadow"
+            );
+            // At rest only Desert's are lit, and those of the detailed car.
+            let is_lit = (look, car) == (Look::RaceNear, Environment::Desert);
+            assert_eq!(dark_lamps > 0, is_lit, "{what}: {dark_lamps}");
             assert!(
                 dark > 1500 && car_pixels > 10_000,
                 "{what}: {dark} {car_pixels}"

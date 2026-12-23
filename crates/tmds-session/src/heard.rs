@@ -14,10 +14,11 @@ use tmds_core::sound::{EngineSounds, SideTables};
 use tmds_sim::math::{ONE, Vec3, add, div, dot, length, mul, scale, sub, unit};
 use tmds_sim::trace::VelocityCause;
 use tmds_sim::{
-    Buttons, CarState, Detail, Frame, PutBack, RunStart, State, Stop, Trace, World, step,
+    Buttons, CarState, Detail, Events, Frame, PutBack, RunStart, State, Stop, Trace, World, step,
 };
 
 use crate::listener::heard_from;
+use crate::looks::Looks;
 
 /// A step of the race clock.
 const TICK: i32 = 0x44;
@@ -133,6 +134,14 @@ pub struct Moment {
     pub beep: bool,
     pub go: bool,
     pub finish: bool,
+    /// Along the car and across it, u/s x 4096: what its tyres go by.
+    pub forward_speed: i32,
+    pub side_speed: i32,
+    /// Which wheels are on the ground: front left, front right, rear left, rear right.
+    pub touches: [bool; 4],
+    /// The button that would slow it is held, whether the car goes by it or not: the brake, or the accelerator in reverse gear.
+    pub brakes: bool,
+    pub reverses: bool,
 }
 
 impl Moment {
@@ -157,6 +166,11 @@ impl Moment {
             beep: false,
             go: false,
             finish: false,
+            forward_speed: 0,
+            side_speed: 0,
+            touches: [true; 4],
+            brakes: false,
+            reverses: false,
         }
     }
 }
@@ -208,6 +222,8 @@ pub struct Motion {
     /// The record of its ghost that the first moment belongs to: below 0 with a countdown.
     pub first: i64,
     pub moments: Vec<Moment>,
+    /// Its lamps, smoke and view after each of them.
+    pub looks: Looks,
 }
 
 /// What of a step only a trace tells.
@@ -326,6 +342,35 @@ fn rear(car: &CarState) -> (bool, bool) {
     )
 }
 
+/// What can be seen of the car after an update with these buttons that left it so. `before`: the state before it.
+pub(crate) fn seen(
+    world: &World,
+    before: &State,
+    after: &State,
+    events: &Events,
+    held: Buttons,
+) -> Moment {
+    let car = &after.car;
+    let v = &events.step;
+    Moment {
+        forward_speed: v.forward_speed,
+        side_speed: v.side_speed,
+        touches: car.wheels.map(|w| w.touches),
+        // `LocalPlayer::update` goes by the buttons themselves: also before "go" and after the finish, when the car does not.
+        brakes: held.has(if car.gear < 0 {
+            Buttons::ACCELERATE
+        } else {
+            Buttons::BRAKE
+        }),
+        reverses: car.gear < 0,
+        boost: events.put_back.is_none()
+            && surface_under(&before.car, SPEED_BOOST)
+            && before.car.pull_factor != world.car.numbers.speed_boost_torque,
+        put_back: events.put_back,
+        ..Moment::standing(car.body)
+    }
+}
+
 /// Drives a car by its buttons, update by update, and tells what can be heard of it.
 #[derive(Clone, Debug, Default)]
 pub struct Doing {
@@ -380,17 +425,13 @@ impl Doing {
             in_air: car.steps_in_air != 0,
             on_loop: still_same && surface_under(&before.car, LOOP),
             crash: self.crashes.step(car, &w, from),
-            boost: still_same
-                && surface_under(&before.car, SPEED_BOOST)
-                && before.car.pull_factor != world.car.numbers.speed_boost_torque,
             // The finish is no checkpoint, and `laps_ended` leaves the last lap out.
             checkpoint: events.checkpoints != 0 || events.laps_ended != 0,
             horn: events.horn,
-            put_back: events.put_back,
             beep: state.race.waiting_for_start && self.countdown.step(state.race.clock),
             go: events.started,
             finish: events.finish.is_some(),
-            ..Moment::standing(car.body)
+            ..seen(world, &before, state, &events, b)
         })
     }
 }
@@ -416,20 +457,32 @@ impl Guess {
     pub fn step(&mut self, ghost: &Ghost, record: usize) -> Moment {
         let mut m = Moment::of_record(ghost, record as i64, self.start.as_ref());
         if let Some(feel) = &mut self.feel {
-            feel.step(&mut m, self.speed);
+            let steering = ghost
+                .records()
+                .get(record)
+                .map_or(0, |r| r.state().steering_raw());
+            feel.step(&mut m, self.speed, steering);
         }
         self.speed = m.speed;
         m
     }
 
     /// All of it, once every record has had its turn.
-    pub fn finish(&self, car: Environment, moments: Vec<Moment>) -> Motion {
+    pub fn finish(&self, car: Environment, mut moments: Vec<Moment>) -> Motion {
+        // The pedal that a step is slowed by was read in the one before it.
+        // Nobody taps it for a single step: two of three have to say so.
+        let all: Vec<bool> = moments.iter().map(|m| m.brakes).collect();
+        for (i, m) in moments.iter_mut().enumerate() {
+            let near = [i, i + 1, i + 2].map(|k| all.get(k).is_some_and(|b| *b));
+            m.brakes = near.into_iter().filter(|b| *b).count() > 1;
+        }
         let first = moments.first().map_or(Frame::LEVEL, |m| m.frame);
         Motion {
             car,
             worth: Worth::WorkedOut,
             start: self.start.unwrap_or(first),
             first: 0,
+            looks: Looks::of(car, &moments),
             moments,
         }
     }
@@ -454,6 +507,7 @@ impl Motion {
             start: start_of(world),
             // Record 0 is written in the update after the "go", but before the car moves: it holds the car as the "go" has left it.
             first: -go.map_or(COUNTDOWN as i64 - 1, |i| i as i64),
+            looks: Looks::of(world.car.car, &moments),
             moments,
         }
     }
@@ -475,6 +529,21 @@ impl Motion {
 /// The side speed above which tyres are heard, u/s x 4096. To the other side it is one less, which nobody hears.
 const SQUEALS: i32 = 0x1666;
 
+/// Slower than this backwards, u/s x 4096, a car may only be shaking.
+const BACKWARDS: i32 = 0x1000;
+
+/// Whether a car that has moved by `moved` was slowed by its brake. `foreseen`: without a pedal, and with the brake. A guess, and not a good one
+/// (`docs/formats/car-effects.md` 5): with gas and brake together a car hardly gets slower.
+fn is_nearer_to_the_brake(moved: Vec3, [without, with]: [Vec3; 2]) -> bool {
+    /// The least difference the brake has to make, u/s x 4096: more than a recording cuts off.
+    const TELLS: i64 = 200;
+    let axis = sub(with, without).map(i64::from);
+    let far: i64 = axis.iter().map(|v| v * v).sum();
+    let along = |k: usize| i64::from(moved[k] - without[k]) * axis[k];
+    let part: i64 = (0..3).map(along).sum();
+    far > TELLS * TELLS && part * 2 > far
+}
+
 fn squeals(side_speed: i32) -> bool {
     !(1 - SQUEALS..=SQUEALS).contains(&side_speed)
 }
@@ -488,6 +557,8 @@ struct Feel {
     was_on_boost: bool,
     /// Its side speed after the record before, which is what the physics goes by in this one.
     side: i32,
+    /// How it would have moved until now without a pedal since the record before, and with the brake.
+    foreseen: Option<[Vec3; 2]>,
 }
 
 impl Feel {
@@ -498,10 +569,30 @@ impl Feel {
             crashes: Crashes::default(),
             was_on_boost: false,
             side: 0,
+            foreseen: None,
         }
     }
 
-    fn step(&mut self, m: &mut Moment, last_speed: i32) {
+    /// Where the next step would take the car, as a speed: without a pedal, and with the brake.
+    fn foresee(&self, m: &Moment, push: Vec3, steering: i32) -> Option<[Vec3; 2]> {
+        let after = |brake: i32| {
+            let mut s = self.state;
+            s.car.body = m.frame;
+            s.car.velocity = sub(m.velocity, push);
+            s.car.speed = length(s.car.velocity);
+            (s.car.steering, s.car.wanted_steering) = (steering, steering);
+            (s.car.accelerator, s.car.brake) = (0, brake);
+            s.race.shown = m.frame;
+            step(&self.world, &mut s, Buttons::NONE, &mut ()).ok()?;
+            Some(scale(
+                sub(s.car.body.position, m.frame.position),
+                REFRESH_RATE,
+            ))
+        };
+        Some([after(0)?, after(ONE)?])
+    }
+
+    fn step(&mut self, m: &mut Moment, last_speed: i32, steering: i32) {
         let jump = m.put_back.is_some();
         let steps_in_air = self.state.car.steps_in_air;
         // One step back: the step then ends where the recording is, and its corners touch what they touched there.
@@ -532,6 +623,7 @@ impl Feel {
         let Ok(_) = step(&self.world, &mut self.state, Buttons::NONE, &mut w) else {
             // Six pieces are near: nothing is known here.
             self.state.near = self.world.start(Buttons::NONE).near;
+            self.foreseen = None;
             return;
         };
         // The game has put it back onto the edge already, so here it never gets beyond it.
@@ -550,7 +642,18 @@ impl Feel {
             0
         };
         m.slides = squeals(self.side) && car.on_ground;
+        m.side_speed = self.side;
         self.side = side;
+        m.forward_speed = dot(m.velocity, m.frame.forward);
+        m.touches = car.wheels.map(|w| w.touches);
+        m.reverses = car.on_ground && m.forward_speed < -BACKWARDS;
+        let foreseen = self.foreseen.take().filter(|_| !jump);
+        m.brakes =
+            m.forward_speed > 0 && foreseen.is_some_and(|f| is_nearer_to_the_brake(m.velocity, f));
+        let stands_free = car.on_ground && w.corners == 0;
+        if stands_free && m.forward_speed > ONE {
+            self.foreseen = self.foresee(m, push, steering);
+        }
         m.in_air = !car.on_ground;
         let on_boost = surface_under(car, SPEED_BOOST);
         m.boost = on_boost && !self.was_on_boost && !jump;

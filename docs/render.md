@@ -150,8 +150,10 @@ with both face bits clear, pixels whose final alpha is 0 (texel alpha 0 included
 
 **Shadow volumes** (`DrawInstance::shadow`; `drawShadowVolume`, §11; formats/cars.md §2.5) take their place among the
 translucent draws, in list order. The stencil's 8 bits are: 0-5 the polygon ID + 1 of the last translucent pixel, 6 "the
-pixel has polygon ID 2" (written by every opaque pixel, 1 for cars and 0 for all else, so whatever covers a car clears it), 7
-the shadow mask. Each volume is drawn three times, never writing depth: back faces set bit 7 where the depth test fails;
+pixel has polygon ID 2" (written by every opaque pixel, 1 for cars and 0 for all else, so whatever covers a car clears it, and by
+every translucent one that comes before the last shadow, by its own ID: a lamp on a car is darkened), 7 the shadow mask. After the
+last shadow translucent pixels leave bit 6 alone, because the ribbons take it for what is a car, also behind smoke; and a car's lamps
+are drawn once more, without colours, to set it again where no shadow has. Each volume is drawn three times, never writing depth: back faces set bit 7 where the depth test fails;
 both faces darken (17/32 of the pixel stays) where the test passes, bit 7 is set and bit 6 is not, and flip both bits, so a
 pixel is darkened once, however many faces or other cars' shadows cover it; the last pass clears what is left of bit 7. Over
 fogged ground the fog colour × its density is blended instead of black, since the DS fogs the darkened pixel.
@@ -281,9 +283,8 @@ items marked (hw) are the L3 checks against melonDS.
     them).
 25. **Shadow polygons** (mode 3) in a file are not drawn (none in the ROM). The game's shadow volumes, drawn by
     `drawShadowVolume` outside the model data, are (see Frame structure). A shadow never falls on polygon ID 2 only: the DS
-    compares with whatever ID the pixel has, which is the same here, because all shadows have ID 2. A translucent pixel with ID
-    2 drawn before the shadow does not keep it away, as it may on the DS: only the cars' faint sheen is such, and it is on
-    opaque car pixels.
+    compares with whatever ID the pixel has, which is the same here, because all shadows have ID 2. That is the ID of the last
+    polygon drawn there, translucent ones included, as pictures of the running game show (`formats/car-effects.md` 5).
 
 ### Fog and global effects
 26. **Fog depth**: the fog depth (0-0x7FFF) is W · `Fog::depth_per_unit`, by default 0x7FFF/far (far plane at the

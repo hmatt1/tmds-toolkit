@@ -29,6 +29,7 @@ use super::garage::{Car, Garage};
 use super::held_lines::{HeldLines, LineDraw};
 use super::held_over::{HeldOver, PictureDraw};
 use super::scene::{self, Converter, Lamp};
+use super::smoke::{PuffDraw, Smoke};
 use super::stage::Stage;
 use crate::model_view::library::Library;
 
@@ -69,6 +70,8 @@ pub struct Frame<'a> {
     pub overlays_through: bool,
     pub lines: &'a [LineDraw],
     pub cars: Cars<'a>,
+    /// What the cars' tyres let go.
+    pub smoke: &'a [PuffDraw],
     /// Over all of it, the last one on top. [`HeldOver`] has them.
     pub over: &'a [PictureDraw],
 }
@@ -98,6 +101,7 @@ pub struct TrackPicture {
     pub loading: Option<Stage>,
     pub overlays: [Option<GpuOverlay>; 3],
     pub garage: Garage,
+    smoke: Smoke,
     pub lines: HeldLines,
     pub over: HeldOver,
     pub errors: Errors,
@@ -115,11 +119,17 @@ impl TrackPicture {
             loading: None,
             overlays: [None, None, None],
             garage: Garage::default(),
+            smoke: Smoke::default(),
             lines: HeldLines::default(),
             over: HeldOver::default(),
             errors: Errors::default(),
             failed: [false; 3],
         }
+    }
+
+    /// A file of the game.
+    pub fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.library.read(path)
     }
 
     // --- the track ------------------------------------------------------------------------------------------
@@ -202,8 +212,12 @@ impl TrackPicture {
         };
         let library = &self.library;
         let read = |p: &str| library.read(p);
-        self.garage
-            .step(env, light, detailed, skins, &read, renderer)
+        let mut renderer = renderer;
+        let any = self
+            .garage
+            .step(env, light, detailed, skins, &read, renderer.as_deref_mut());
+        self.smoke.step(light, &read, renderer);
+        any
     }
 
     // --- a frame --------------------------------------------------------------------------------------------
@@ -252,7 +266,10 @@ impl TrackPicture {
                 any = true;
             }
         }
-        any | self.lines.drop_failed() | self.over.drop_failed() | self.garage.drop_failed()
+        any | self.lines.drop_failed()
+            | self.over.drop_failed()
+            | self.garage.drop_failed()
+            | self.smoke.drop_failed()
     }
 
     /// What has failed since the last call.
@@ -281,9 +298,10 @@ impl TrackPicture {
         });
         let draws: Vec<_> = overlays.chain(self.lines.draws(f.lines)).collect();
         let c = f.cars;
-        let cars = self
-            .garage
-            .draws(c.env, stage.plan.config, c.detailed, c.cars);
+        let light = stage.plan.config;
+        self.garage.light(light, c.detailed, c.cars);
+        let mut cars = self.garage.draws(c.env, light, c.detailed, c.cars);
+        cars.extend(self.smoke.draws(&f.camera, f.smoke));
         let instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         super::draw_log::note(target, &instances, &s, &draws, f.over);

@@ -20,10 +20,12 @@ use crate::commands::{
     resolve, step_of, still_read, within,
 };
 use crate::error::{Error, Kind};
-use crate::heard::{Doing, Moment as HeardMoment};
+use crate::heard::{Doing, Moment as HeardMoment, seen};
 use crate::history::{By, Caller};
 use crate::jobs::JobId;
+use crate::looks::Looks;
 use crate::names::{Change, GhostKey};
+use crate::over;
 use crate::own::{SKINS, clean_name};
 use crate::race::Race;
 use crate::session::{Session, State};
@@ -170,6 +172,10 @@ pub struct Wheel {
     /// It has just gone on: the time until then is nobody's.
     just_resumed: bool,
     noise: Noise,
+    /// Its lamps, smoke and view after each update.
+    looks: Looks,
+    /// Updates' time since the end of the race, as long as it fades.
+    ended: f64,
     /// Updates that came too late, in the last second and in the one before.
     late: [u32; 2],
     since: f64,
@@ -218,6 +224,7 @@ impl Wheel {
 
     fn with(p: &Preparing, sim: Sim, chase: Chase1Params, past: Vec<Past>) -> Self {
         let noise = Noise::new(&sim);
+        let looks = Looks::new(sim.drive().world().car.car);
         Self {
             who: p.who,
             skin: p.skin,
@@ -237,6 +244,8 @@ impl Wheel {
             touched: false,
             just_resumed: false,
             noise,
+            looks,
+            ended: 0.0,
             late: [0; 2],
             since: 0.0,
         }
@@ -310,7 +319,12 @@ impl Wheel {
     }
 
     /// After each update.
-    fn remember(&mut self, was: CarPose, e: &Events) {
+    fn remember(&mut self, was: CarPose, before: &tmds_sim::State, e: &Events) {
+        let drive = self.sim.drive();
+        let held = drive.buttons().get(drive.progress().driven.wrapping_sub(1));
+        let held = held.copied().unwrap_or_default();
+        let now = seen(drive.world(), before, self.sim.state(), e, held);
+        self.looks.push(&now);
         self.was = e.put_back.is_none().then_some(was);
         let next = after(&self.sim, &self.chase, self.here(), e);
         self.past.push(next);
@@ -341,6 +355,10 @@ impl Wheel {
         if std::mem::take(&mut self.just_resumed) {
             return false;
         }
+        if self.fades() {
+            self.ended += seconds.min(0.25) * UPDATES_PER_SECOND;
+            return true;
+        }
         // In pieces that are shorter than an update, because each update leaves something behind. The simulation adds them up exactly.
         const PIECE: Duration = Duration::from_millis(16);
         let mut left = Duration::try_from_secs_f64(seconds).unwrap_or_default();
@@ -353,7 +371,7 @@ impl Wheel {
             let state = *self.state();
             let turn = self.sim.turn(piece);
             if let Some(e) = turn.events().first() {
-                self.remember(was, e);
+                self.remember(was, &state, e);
                 self.listen(state);
                 driven += 1;
             } else if self.sim.status() != Status::Driving {
@@ -415,11 +433,13 @@ impl Wheel {
     /// From the countdown. The clock runs on if it was running, else it stands.
     fn restart(&mut self) {
         let ran = !self.began || self.is_running();
+        self.ended = 0.0;
         self.sim.restart();
         self.noise.doing = doing(&self.sim);
         let start = first(&self.sim, &self.chase);
         self.past.clear();
         self.past.push(start);
+        self.looks = Looks::new(self.world().car.car);
         self.late = [0; 2];
         self.is_kept = false;
         self.of_the_ghost = 0;
@@ -442,8 +462,9 @@ impl Wheel {
         let mut driven = 0;
         while driven < steps {
             let was = self.pose();
+            let before = *self.state();
             let Ok(e) = self.sim.update() else { break };
-            self.remember(was, &e);
+            self.remember(was, &before, &e);
             driven += 1;
         }
         self.noise.doing = doing(&self.sim);
@@ -456,6 +477,12 @@ impl Wheel {
         self.sim.back(updates);
         self.noise.doing = doing(&self.sim);
         let driven = self.sim.drive().progress().driven;
+        self.ended = 0.0;
+        // As many of its last steps as are left of the drive: an attempt before it has been forgotten, or is still there.
+        let gone = before.saturating_sub(driven);
+        let left = self.looks.len().saturating_sub(gone);
+        self.looks
+            .truncate(left, self.sim.state().car.body.position);
         self.past.truncate(driven + 1);
         self.is_kept = false;
         self.of_the_ghost = self.of_the_ghost.min(driven);
@@ -481,6 +508,28 @@ impl Wheel {
     /// Whether the clock runs.
     pub fn is_running(&self) -> bool {
         self.began && self.sim.status() == Status::Driving
+    }
+
+    /// The race is over, and its picture goes to white and comes back.
+    pub fn fades(&self) -> bool {
+        self.began && self.status() == Status::Over && self.ended < 2.0 * over::FADE as f64
+    }
+
+    /// What the car shows besides itself, update by update. The last one is now.
+    pub fn looks(&self) -> &Looks {
+        &self.looks
+    }
+
+    /// See [`State::white`].
+    pub(crate) fn white(&self) -> u8 {
+        let n = self.ended as i64;
+        if !self.fades() {
+            0
+        } else if n < over::FADE {
+            over::to_white(n + 1)
+        } else {
+            over::from_white(n + 1 - over::FADE)
+        }
     }
 
     /// Whether the race has begun, countdown included.
@@ -520,7 +569,7 @@ impl Wheel {
         HudTime::from_raw(self.time_raw())
     }
 
-    fn time_raw(&self) -> i32 {
+    pub(crate) fn time_raw(&self) -> i32 {
         let race = &self.state().race;
         let finish = self.finish_raw();
         finish.unwrap_or(if race.started { race.clock } else { 0 })
@@ -744,6 +793,7 @@ pub(crate) struct UpTo {
     drive: tmds_sim::Drive,
     until: usize,
     past: Vec<Past>,
+    looks: Looks,
     chase: Chase1Params,
 }
 
@@ -762,6 +812,7 @@ impl UpTo {
     /// Of a drive that has its buttons and is not driven yet.
     pub fn of(drive: tmds_sim::Drive, until: usize, chase: Chase1Params) -> Self {
         Self {
+            looks: Looks::new(drive.world().car.car),
             drive,
             until,
             past: Vec::with_capacity(until + ROOM),
@@ -777,8 +828,17 @@ impl UpTo {
             if self.past.is_empty() {
                 self.past.push(at_rest(&self.drive, &self.chase));
             }
+            let state = *self.drive.state();
             if self.drive.advance(1).driven == before {
                 break;
+            }
+            // The tyres' speeds are known only within the update, so it is driven once more.
+            let world = self.drive.world();
+            let mut again = state;
+            if let Some(b) = self.drive.buttons().get(before)
+                && let Ok(e) = tmds_sim::step(world, &mut again, *b, &mut ())
+            {
+                self.looks.push(&seen(world, &state, &again, &e, *b));
             }
             let events = self.drive.marks().last().filter(|m| m.update == before);
             let events = events.map(|m| m.events).unwrap_or_default();
@@ -797,6 +857,7 @@ impl UpTo {
             Ok(sim) => Ok(Rest {
                 sim: Box::new(sim),
                 past: self.past,
+                looks: self.looks,
                 chase: self.chase,
             }),
             Err(e) => Err(Error::new(Kind::Failed, format!("{e}."))),
@@ -808,12 +869,14 @@ impl UpTo {
 pub(crate) struct Rest {
     sim: Box<Sim>,
     past: Vec<Past>,
+    looks: Looks,
     chase: Chase1Params,
 }
 
 impl Rest {
     pub fn wheel(self, p: &Preparing) -> Wheel {
         let mut w = Wheel::with(p, *self.sim, self.chase, self.past);
+        w.looks = self.looks;
         // It waits until somebody presses something: nobody's fingers are ready in the middle of a race.
         w.began = true;
         w.sim.pause();

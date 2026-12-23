@@ -178,6 +178,15 @@ impl CarModel {
         let i = self.parts.iter().position(|p| p.part == Part::Shadow);
         self.parts.remove(i.expect("a shadow"));
     }
+
+    /// The same for its lamps.
+    pub fn take_lamps(&mut self) {
+        for g in self.files.iter_mut().filter_map(|f| f.gpu.as_mut()) {
+            let all = g.materials_mut().iter_mut();
+            let lamps = all.filter(|m| tr::presets::is_lamp_material(&m.name));
+            lamps.for_each(|m| m.alpha = 0);
+        }
+    }
 }
 
 impl File {
@@ -434,7 +443,6 @@ pub struct CarMaterials(Vec<Vec<tr::Material>>);
 
 impl CarModel {
     /// The model's materials with other lamps (cars.md §2.6: a race car that brakes, or a ghost, which never does).
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the ghosts of M6"))]
     pub fn materials_with(&self, lamps: &Lamps) -> CarMaterials {
         let files = self.files.iter().map(|f| {
             let mut own = f

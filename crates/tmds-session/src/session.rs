@@ -194,8 +194,11 @@ impl State {
     }
 
     /// What a picture of it depends on: equal means the same picture.
-    pub fn picture_key(&self) -> (u64, u64) {
-        (self.revision, self.stage.transport.moment().to_bits())
+    pub fn picture_key(&self) -> (u64, u64, u8) {
+        let moment = self.stage.transport.moment().to_bits();
+        // Whoever stops the race sees what blinks and what is white otherwise.
+        let stands = u8::from(self.stands()) << 7;
+        (self.revision, moment, self.white_for_a_person() | stands)
     }
 }
 
@@ -513,7 +516,7 @@ impl Session {
     /// Whether the clock runs, if the next turn finds things as `seen`.
     pub fn is_running(&self, seen: Report) -> bool {
         if let Some(w) = self.state.drive.wheel() {
-            return w.is_running();
+            return w.is_running() || w.fades();
         }
         let t = &self.state.stage.transport;
         t.playing && t.hindrance(self.state.sight(), seen).is_none()
@@ -782,6 +785,10 @@ impl Session {
     /// See [`Session::want_sounds`].
     pub(crate) fn start_sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) {
         self.jobs.sounds(key, of, work);
+    }
+
+    pub(crate) fn is_at_sounds_of(&self, key: GhostKey) -> bool {
+        self.jobs.is_at_sounds_of(key)
     }
 
     /// The number of the next ghost. It is only taken when there is one: see [`Session::has_ghost`].

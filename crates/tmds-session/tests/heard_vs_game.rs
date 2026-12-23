@@ -14,6 +14,7 @@ use tmds_core::rom::Rom;
 use tmds_core::sound::{EngineSounds, SOUND_DATA_PATH, SideTables, SoundLibrary};
 use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
+use tmds_session::Looks;
 use tmds_session::heard::{CarNow, Ears, Heard, Moment, Motion, Rules, Scene, Sound, Wanted};
 use tmds_session::listener::{CameraParams, GameCamera};
 use tmds_sim::{Buttons, Drive, RunStart, World};
@@ -422,7 +423,7 @@ fn guesses_against_the_truth() {
         while drive.advance(1000).left > 0 && drive.progress().stop.is_none() {}
         let from = drive.first_record_update().unwrap();
         let ghost = Ghost::decode(&drive.header().to_file(drive.records())).unwrap();
-        let guess = Motion::from_recording(&ghost, env, Some(&world));
+        let guessed = Motion::from_recording(&ghost, env, Some(&world));
         // A record is written before the car moves on, so record 0 is the car after the update before that.
         let truth = &exact.moments[from - 1..from - 1 + drive.record_count()];
         for (r, m) in truth.iter().enumerate().step_by(97) {
@@ -432,7 +433,7 @@ fn guesses_against_the_truth() {
             );
             assert_eq!(exact.at(r as i64), Some(m));
         }
-        let guess = &guess.moments[..truth.len()];
+        let guess = &guessed.moments[..truth.len()];
         let mut count = |kind, right: usize, more: usize, missed: usize| {
             let f = found.entry((env.name(), kind)).or_default();
             f[0] += right;
@@ -447,6 +448,33 @@ fn guesses_against_the_truth() {
                 is(!t.slides && g.slides),
                 is(t.slides && !g.slides),
             );
+        }
+        // What is seen: pedals, lamps by their brightness, and how many puffs there are.
+        for (r, (t, g)) in truth.iter().zip(guess).enumerate() {
+            for (kind, t, g) in [
+                ("steps of braking", t.brakes, g.brakes),
+                ("steps of reversing", t.reverses, g.reverses),
+            ] {
+                count(kind, is(t && g), is(!t && g), is(t && !g));
+            }
+            let (a, b) = (r as i64 - exact.first, r as i64);
+            let (t, g) = (exact.looks.lamps(a), guessed.looks.lamps(b));
+            let (t, g) = (usize::from(t.brake), usize::from(g.brake));
+            count(
+                "brake lamps",
+                t.min(g),
+                g.saturating_sub(t),
+                t.saturating_sub(g),
+            );
+            let puffs = |l: &Looks, i: i64, rear: bool| {
+                let all = l.puffs(i);
+                all.iter().filter(|p| (p.wheel > 1) == rear).count()
+            };
+            for (kind, rear) in [("puffs in front", false), ("puffs behind", true)] {
+                let t = puffs(&exact.looks, a, rear);
+                let g = puffs(&guessed.looks, b, rear);
+                count(kind, t.min(g), g.saturating_sub(t), t.saturating_sub(g));
+            }
         }
         // How loud the squealing is, which rises and falls by 18 of 127 a step: what is heard of all that.
         let squeal = |all: &[Moment]| -> Vec<usize> {
@@ -499,7 +527,7 @@ fn guesses_against_the_truth() {
     // In parts of a hundred of what is really there, a little below what it was on 2026-12-23.
     for ((env, kind), [right, more, missed]) in &found {
         if right + missed == 0 {
-            assert_eq!(*more, 0, "{env} {kind}");
+            assert!(*more == 0 || *kind == "steps of reversing", "{env} {kind}");
             continue;
         }
         let share = |part: usize| part as f64 * 100.0 / (right + missed) as f64;
@@ -507,6 +535,11 @@ fn guesses_against_the_truth() {
             "boosts" => (100.0, 0.0),
             "crashes" => (99.0, 15.0),
             "hits of the edge" => (100.0, 13.0),
+            "puffs behind" => (79.0, 9.0),
+            // Only guessed, and nobody sees them unless they ask for it. Reversing hardly ever happens in these drives.
+            "steps of braking" | "brake lamps" | "puffs in front" | "steps of reversing" => {
+                continue;
+            }
             _ => (86.0, 10.5),
         };
         assert!(
