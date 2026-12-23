@@ -1,5 +1,9 @@
 //! What is known about every command, and the macros that make it, the structs and the lookup by name out of one description of each.
 
+use serde_json::{Value as Json, json};
+
+use crate::shape::{Needs, Visit};
+
 /// The kinds of session.md §3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandKind {
@@ -24,6 +28,8 @@ pub struct FieldSpec {
     pub name: &'static str,
     pub doc: &'static str,
     pub optional: bool,
+    pub schema: fn() -> Json,
+    pub visit: fn(&mut Json, &mut Visit),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -32,12 +38,89 @@ pub struct Spec {
     pub kind: CommandKind,
     pub doc: &'static str,
     pub fields: &'static [FieldSpec],
+    /// Whoever holds the session does it: it needs files, or other callers.
+    pub of_the_host: bool,
+}
+
+impl Spec {
+    /// Looks through the parameters of a call as they were written.
+    pub fn visit(&self, params: &mut Json, seen: &mut Visit) {
+        for f in self.fields {
+            if let Some(v) = params.get_mut(f.name) {
+                (f.visit)(v, seen);
+            }
+        }
+    }
+
+    /// What a call with these parameters does outside of the session.
+    pub fn needs(&self, params: &mut Json) -> Needs {
+        let mut seen = Visit::default();
+        self.visit(params, &mut seen);
+        seen.needs
+    }
+
+    /// The parameters, as JSON Schema.
+    pub fn schema(&self) -> Json {
+        let property = |f: &FieldSpec| {
+            let mut s = (f.schema)();
+            crate::shape::limit(&mut s, self.name, f.name);
+            // What the type says of itself is about its parts; this is about the field.
+            let doc = f.doc.split_whitespace().collect::<Vec<_>>().join(" ");
+            let more = s.get("description").and_then(Json::as_str);
+            s["description"] = match more {
+                Some(more) => format!("{doc} {more}").into(),
+                None => doc.into(),
+            };
+            (f.name.to_owned(), s)
+        };
+        let all: serde_json::Map<String, Json> = self.fields.iter().map(property).collect();
+        let needed = self.fields.iter().filter(|f| !f.optional).map(|f| f.name);
+        let needed: Vec<&str> = needed.collect();
+        let mut out = json!({ "type": "object", "properties": all, "additionalProperties": false });
+        if !needed.is_empty() {
+            out["required"] = needed.into();
+        }
+        out
+    }
+
+    /// What it changes, for whoever wants to know before calling it: `nothing`, `view` (what is open, played, driven or looked at), or `project` (the
+    /// ghosts, runs and lines).
+    pub fn changes(&self) -> &'static str {
+        use CommandKind as K;
+        match (self.name, self.kind) {
+            ("calls.cancel" | "events.subscribe", _) | (_, K::Query) => "nothing",
+            ("tracks.open", _) => "view",
+            // What is kept of a drive is a ghost.
+            ("drive.stop" | "drive.restart" | "drive.keep_last" | "drive.bring_back", _) => {
+                "project"
+            }
+            (_, K::View | K::Drive) => "view",
+            (_, K::Edit | K::Job | K::Run | K::Undo) => "project",
+        }
+    }
+
+    /// Whether `edit.undo` takes back what it changes in the project.
+    pub fn can_be_undone(&self) -> bool {
+        self.changes() == "project"
+            && self.kind != CommandKind::Undo
+            && self.name != "timeline.close"
+    }
+
+    /// What it does, on one line.
+    pub fn words(&self) -> String {
+        self.doc.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Whether it can say what it would do ([`crate::Options::dry_run`]).
+    pub fn has_dry_run(&self) -> bool {
+        self.kind == CommandKind::Edit || self.fields.iter().any(|f| f.name == "to")
+    }
 }
 
 /// Makes, for each entry, a struct with the parameters, and a table `$table` with the name and documentation of all. Only the two
 /// macros below use it.
 macro_rules! describe {
-    ($table:ident: $(
+    ($table:ident $of_the_host:literal: $(
         $(#[doc = $doc:literal])+
         $kind:ident $name:ident = $text:literal {
             $( $(#[doc = $fdoc:literal])+ $field:ident : $ty:ty ),* $(,)?
@@ -74,11 +157,14 @@ macro_rules! describe {
                 fields: &[
                     $( $crate::registry::FieldSpec {
                         name: stringify!($field), doc: concat!($($fdoc),+), optional: false,
+                        schema: <$ty as $crate::shape::Shape>::schema, visit: <$ty as $crate::shape::Shape>::visit,
                     }, )*
                     $( $crate::registry::FieldSpec {
                         name: stringify!($opt), doc: concat!($($odoc),+), optional: true,
+                        schema: <$oty as $crate::shape::Shape>::schema, visit: <$oty as $crate::shape::Shape>::visit,
                     }, )*
                 ],
+                of_the_host: $of_the_host,
             },
         )+];
     };
@@ -91,7 +177,7 @@ macro_rules! commands {
         $(#[doc = $doc:literal])+
         $kind:ident $name:ident = $text:literal { $($need:tt)* } optional { $($opt:tt)* }
     )+) => {
-        $crate::registry::describe! { COMMANDS: $(
+        $crate::registry::describe! { COMMANDS false: $(
             $(#[doc = $doc])+
             $kind $name = $text { $($need)* } optional { $($opt)* }
         )+ }
@@ -138,7 +224,7 @@ macro_rules! queries {
         $(#[doc = $doc:literal])+
         $kind:ident $name:ident = $text:literal { $($need:tt)* } optional { $($opt:tt)* }
     )+) => {
-        $crate::registry::describe! { QUERIES: $(
+        $crate::registry::describe! { QUERIES false: $(
             $(#[doc = $doc])+
             $kind $name = $text { $($need)* } optional { $($opt)* }
         )+ }
@@ -156,4 +242,17 @@ macro_rules! queries {
     };
 }
 
-pub(crate) use {commands, describe, queries};
+/// What whoever holds the session does itself: only their structs and table.
+macro_rules! of_the_host {
+    ($(
+        $(#[doc = $doc:literal])+
+        $kind:ident $name:ident = $text:literal { $($need:tt)* } optional { $($opt:tt)* }
+    )+) => {
+        $crate::registry::describe! { HOST true: $(
+            $(#[doc = $doc])+
+            $kind $name = $text { $($need)* } optional { $($opt)* }
+        )+ }
+    };
+}
+
+pub(crate) use {commands, describe, of_the_host, queries};

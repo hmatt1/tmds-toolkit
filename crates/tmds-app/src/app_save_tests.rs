@@ -1312,7 +1312,7 @@ fn drives_do_not_go_with_the_game_unasked() {
     };
     call(&a, "drive.start", json!({}));
     a.app.host.turn_by(&a.w.ctx, 0.0);
-    call(&a, "playback.step", json!({ "steps": 300 }));
+    call(&a, "drive.step", json!({ "steps": 300 }));
     call(&a, "drive.stop", json!({ "keep": true, "name": "My best" }));
     a.frames(3);
     a.click("Library");

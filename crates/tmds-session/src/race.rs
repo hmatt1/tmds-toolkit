@@ -7,7 +7,7 @@ use tmds_core::ghosts::{
     Ghost, Medal, Split, SplitPoint, StreamEnd, TICK, TrackRun, ghost_skins, split_difference,
 };
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource};
+use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource, fx};
 use tmds_sim::World;
 
 use crate::document::{Document, Whose};
@@ -99,6 +99,60 @@ impl Driver {
         let here = all[i];
         let next = all.get(i + 1).copied().unwrap_or(here);
         here + (next - here) * (ticks - i as f64).clamp(0.0, 1.0)
+    }
+
+    /// How many places where its time is taken are behind it at a clock time, and whether the finish is.
+    pub(crate) fn passed_at(&self, ticks: f64) -> (usize, bool) {
+        let passed = self.splits.iter().filter(|s| self.tick_of(s) <= ticks);
+        let count = passed.clone().count();
+        (
+            count,
+            passed.into_iter().any(|s| s.point == SplitPoint::Finish),
+        )
+    }
+
+    /// How far along this one's way somebody has got who has passed so many places where the time is taken, or the finish, and is at `at`. It is looked for
+    /// behind the last of them and before the next, so a shortcut past a checkpoint gains nothing.
+    pub(crate) fn progress_of(&self, (passed, finished): (usize, bool), at: [i32; 3]) -> f64 {
+        let place = |n: usize| self.splits.get(n).map(|s| self.tick_of(s));
+        let next = place(passed).unwrap_or_else(|| self.ghost.last_tick());
+        if finished {
+            return self.distance(self.splits.last().map_or(next, |s| self.tick_of(s)));
+        }
+        let behind = passed.checked_sub(1).and_then(place).unwrap_or(0.0);
+        self.nearest_distance(at, behind, next)
+    }
+
+    /// How far along its way the nearest place to `at` is, in u, among what it drives between two clock times.
+    pub(crate) fn nearest_distance(&self, at: [i32; 3], from: f64, to: f64) -> f64 {
+        let (all, records) = (self.distances(), self.ghost.records());
+        let Some(last) = records.len().checked_sub(1) else {
+            return 0.0;
+        };
+        let index = |ticks: f64| (ticks.max(0.0) as usize).min(last);
+        let place = |i: usize| records[i].position().map(fx::to_f64);
+        let at = at.map(fx::to_f64);
+        let (from, to) = (index(from), index(to));
+        let mut best = (f64::MAX, all[from]);
+        for i in from..=to.max(from) {
+            // On the way from this record to the next one.
+            let next = (i + 1).min(to.max(from));
+            let (a, b) = (place(i), place(next));
+            let way = [0, 1, 2].map(|k| b[k] - a[k]);
+            let long: f64 = way.iter().map(|v| v * v).sum();
+            let along: f64 = (0..3).map(|k| way[k] * (at[k] - a[k])).sum();
+            let share = if long > 0.0 {
+                (along / long).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let apart = |k: usize| (a[k] + way[k] * share - at[k]).powi(2);
+            let apart = apart(0) + apart(1) + apart(2);
+            if apart < best.0 {
+                best = (apart, all[i] + (all[next] - all[i]) * share);
+            }
+        }
+        best.1
     }
 
     /// What the player's HUD would show for it at a clock time.
@@ -358,6 +412,8 @@ impl Race {
             e.skin = doc.skin(whose).unwrap_or(e.usual_skin);
             e.offset = doc.offset(whose);
         }
+        let place = |e: &Entry| doc.place(Whose::of(self.source, e.key));
+        self.ghosts.sort_by_cached_key(place);
     }
 
     pub fn entry(&self, key: GhostKey) -> Option<&Entry> {

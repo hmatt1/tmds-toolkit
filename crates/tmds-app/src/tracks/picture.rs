@@ -25,7 +25,7 @@ use tmds_render::{
 use web_time::Duration;
 
 use super::fit::{Fit, fit};
-use super::garage::{Car, Garage};
+use super::garage::{Car, Garage, far_first};
 use super::held_lines::{HeldLines, LineDraw};
 use super::held_over::{HeldOver, PictureDraw};
 use super::physics::held::HeldLab;
@@ -305,9 +305,13 @@ impl TrackPicture {
         let draws: Vec<_> = overlays.chain(self.lines.draws(f.lines)).collect();
         let c = f.cars;
         let light = stage.plan.config;
-        self.garage.light(light, c.detailed, c.cars);
-        let mut cars = self.garage.draws(c.env, light, c.detailed, c.cars);
+        let sorted = far_first(c.cars, f.camera.eye);
+        self.garage.prepare(light, c.detailed, &sorted);
+        let seen = (&sorted, f.camera.eye);
+        let mut cars = self.garage.draws(c.env, light, c.detailed, seen);
         cars.extend(self.smoke.draws(&f.camera, f.smoke));
+        // By their `drawOrder`: the smoke comes after the cars, but before those that can be seen through.
+        cars.sort_by_key(|(order, _)| *order);
         let instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         super::draw_log::note(target, &instances, &s, &draws, f.over);

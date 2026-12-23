@@ -11,7 +11,7 @@ pub fn area() -> Area {
         before: vec![
             ("drive.start", json!({})),
             ("drive.hold", json!({ "accelerate": true })),
-            ("playback.step", json!({ "steps": 300 })),
+            ("drive.step", json!({ "steps": 300 })),
             ("drive.stop", json!({ "keep": true })),
         ],
         examples: vec![
@@ -46,7 +46,7 @@ pub fn area() -> Area {
                     r["state"] == "no_more_buttons"
                         && r["of"] == "g1"
                         && r["last_step"] == 118
-                        && r["at"]["kmh"].as_i64() > Some(10)
+                        && r["car"]["kmh"].as_i64() > Some(10)
                 },
             ),
             (
@@ -54,7 +54,7 @@ pub fn area() -> Area {
                 json!({ "run": "g2", "at_step": 110, "most_steps": 5000, "variants": [{ "changes": [] },
                     { "changes": [{ "from_step": 80, "to_step": 119, "buttons": ["accelerate"], "presses": [] }] }] }),
                 |r, _| {
-                    let kmh = |i: usize| r["results"][i]["at"]["kmh"].as_i64();
+                    let kmh = |i: usize| r["results"][i]["car"]["kmh"].as_i64();
                     r["tried"] == 2 && kmh(1) < kmh(0)
                 },
             ),

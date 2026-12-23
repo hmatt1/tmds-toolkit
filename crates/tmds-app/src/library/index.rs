@@ -52,6 +52,9 @@ pub struct Item {
     /// ([`super::ghost::Races::places`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+    /// How a ghost looks on its track, if somebody has chosen anything (`docs/studio/ghost-list.md` 5). The session checks what is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Value>,
     /// What a newer version has written there.
     #[serde(flatten)]
     more: Map<String, Value>,
@@ -71,6 +74,8 @@ pub struct NewItem {
     pub ghost: Option<Facts>,
     /// As [`Item::on`].
     pub on: Option<String>,
+    /// As [`Item::look`].
+    pub look: Option<Value>,
 }
 
 /// One change to the library. Things that are there are meant by their id **and** their bytes, so that a window that has not noticed
@@ -99,6 +104,8 @@ pub enum Edit {
         id: String,
         file: String,
     },
+    /// How ghosts look now, by the hash of their files. What is not there any more is left out.
+    Look(Vec<(String, Option<Value>)>),
 }
 
 impl Edit {
@@ -113,7 +120,7 @@ impl Edit {
     pub fn new_item(&self) -> Option<&NewItem> {
         match self {
             Self::Keep(new) | Self::Replace { new, .. } => Some(new),
-            Self::Rename { .. } | Self::Place { .. } | Self::Forget { .. } => None,
+            Self::Rename { .. } | Self::Place { .. } | Self::Forget { .. } | Self::Look(_) => None,
         }
     }
 }
@@ -396,6 +403,14 @@ impl Index {
                 self.meant(id, file)?.on = Some(on.clone());
                 self.changed(now);
             }
+            Edit::Look(looks) => {
+                for (file, look) in looks {
+                    if let Some(i) = self.items.iter_mut().find(|i| i.file == *file) {
+                        i.look.clone_from(look);
+                    }
+                }
+                self.changed(now);
+            }
             Edit::Forget { id, file } => {
                 let before = self.items.len();
                 self.items.retain(|i| !(i.id == *id && i.file == *file));
@@ -445,6 +460,7 @@ impl Index {
             source: new.source.clone(),
             ghost: new.ghost,
             on: new.on.clone(),
+            look: new.look.clone(),
             more: Map::new(),
         });
     }
@@ -465,6 +481,7 @@ impl Index {
         let items = items.map(|i| Item {
             added: 0,
             updated: None,
+            look: None,
             more: Map::new(),
             ..i.clone()
         });
@@ -497,6 +514,7 @@ mod tests {
             source: None,
             ghost: None,
             on: None,
+            look: None,
         }
     }
 
@@ -774,5 +792,26 @@ mod tests {
         // A newer one is told apart, whatever else is in it.
         let newer = r#"{"format":"tmds-library","version":2,"things":"other"}"#;
         assert_eq!(unusable(newer), Unusable::Newer);
+    }
+
+    #[test]
+    fn looks_stay_here_and_leave_no_trace() {
+        let mut i = Index::of([new(GHOST, 'a'), new(GHOST, 'b')], 1);
+        let plain = i.to_json();
+        assert!(!String::from_utf8_lossy(&plain).contains("look"));
+        let file = "a".repeat(40);
+        let look = serde_json::json!({ "skin": 3 });
+        let edit = Edit::Look(vec![
+            (file.clone(), Some(look.clone())),
+            ("c".repeat(40), Some(look.clone())),
+        ]);
+        i.apply(&edit, 2).expect("whoever is gone is left out");
+        assert_eq!(i.items.len(), 2);
+        let again = Index::parse(&i.to_json()).unwrap_or_else(|_| panic!("the same version"));
+        assert_eq!(again.items[0].look, Some(look));
+        // What is passed on does not have it.
+        assert!(!String::from_utf8_lossy(&again.only(|_| true).to_json()).contains("look"));
+        i.apply(&Edit::Look(vec![(file, None)]), 3).expect("goes");
+        assert!(!String::from_utf8_lossy(&i.to_json()).contains("look"));
     }
 }

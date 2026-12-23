@@ -55,7 +55,7 @@ It happens about once in 600 hours of ordinary driving ([collision.md](../format
 | `drive.hold { left: true, ... }` | `press` for each true, `release` for each false |
 | `drive.pause`, `.resume`, `.restart`, `.back { steps }` | The calls of the same name |
 | `drive.stop { keep, name }` | with `keep` a ghost from `write_ghost`, an edit of its own. Later `include_track`: only for an own track, only when the person said yes, never for a layout that is one of the game's |
-| `playback.step { steps }` | While driving: `update()` so many times with the buttons held, or `back`; a finished drive that goes with it is held |
+| `drive.step { steps }` | While driving: `update()` so many times with the buttons held, or `back`; a finished drive that goes with it is held |
 | `physics.step`, `physics.step_stages` | Nothing: `Drive::state_at` for the picture, and the drive waits at its end |
 | `drive.from_here` | `back` to the step that is looked at |
 | `drive.get` | `status`, and what happened in this attempt, from `Drive::marks` |

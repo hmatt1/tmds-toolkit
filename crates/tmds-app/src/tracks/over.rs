@@ -9,7 +9,6 @@ use tmds_session::{Placed, StartLamp, StartSign};
 use super::TracksView;
 use super::camera::Mode;
 use super::foreground::Holder;
-use super::ghost_ui::color;
 use super::held_over::{PictureDraw, PictureId};
 use super::scene::{Label, Lamp};
 
@@ -209,14 +208,21 @@ impl TracksView {
         let followed = self.playback.focus().filter(|_| !self.is_driving());
         let followed = followed.map(|(m, _)| m);
         for c in cars {
-            if self.mode == Mode::Follow && followed == Some(c.key) {
+            if !c.name_tag || self.mode == Mode::Follow && followed == Some(c.key) {
                 continue;
             }
             let mut at = c.parts.body.m[3].map(|v| v as f32 / 4096.0);
             at[1] += NAME_HEIGHT;
             if let Some(p) = project(rect, camera, at) {
                 let name = self.playback.name(c.key);
-                taken.extend(draw_label(ui, rect, p, &name, color(c.key), taken));
+                taken.extend(draw_label(
+                    ui,
+                    rect,
+                    p,
+                    &name,
+                    self.playback.color(c.key),
+                    taken,
+                ));
             }
         }
     }

@@ -3,8 +3,11 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer};
+use serde_json::Value as Json;
 use tmds_core::ghosts::Medal;
-use tmds_core::tracks::TrackSource;
+use tmds_core::tracks::{TrackKind, TrackSource};
+
+use crate::ghost_looks::GhostFilter;
 
 /// A ghost of a track: one of its medals, or one of the project's own by its number, which is never used again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -55,7 +58,7 @@ pub struct GhostRef {
 }
 
 impl GhostRef {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         let (track, key) = match s.rsplit_once(':') {
             Some((track, key)) => (Some(TrackSource::parse(track)?), key),
             None => (None, s),
@@ -80,8 +83,7 @@ impl From<Medal> for GhostRef {
 }
 
 const NO_GHOST_NAME: &str = "a ghost is named gold, silver, bronze, g12, or sta/easy/0:gold";
-const NO_GHOSTS_NAME: &str =
-    "ghosts are named gold, silver, bronze, g12, sta/easy/0:gold, own, all, shown or followed";
+const NO_GHOSTS_NAME: &str = "ghosts are named gold, silver, bronze, g12, sta/easy/0:gold, own, all, shown, selected, followed, or by a filter";
 
 impl<'de> Deserialize<'de> for GhostRef {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -90,27 +92,53 @@ impl<'de> Deserialize<'de> for GhostRef {
     }
 }
 
-/// A track as a command names it: `sta/easy/0`.
+/// A track as a command names it: `sta/easy/0`, or by its name in the app, `Stadium B1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrackName(pub TrackSource);
 
+/// What the app calls a track of the game: `Stadium A1`, `Platform B2`.
+pub fn track_title(t: &TrackSource) -> String {
+    let word = match (t.kind, t.folder_environment) {
+        (TrackKind::Race, Some(e)) => e.name(),
+        (TrackKind::Platform, _) => "Platform",
+        _ => "Puzzle",
+    };
+    t.display_name(format!("{word} ").as_bytes())
+}
+
+impl TrackName {
+    fn parse(text: &str) -> Option<Self> {
+        let plain = |s: &str| s.replace(char::is_whitespace, "").to_lowercase();
+        let wanted = plain(text);
+        let by_title = || {
+            let mut all = TrackSource::with_track_table().into_iter();
+            all.find(|t| plain(&track_title(t)) == wanted)
+        };
+        TrackSource::parse(text).or_else(by_title).map(Self)
+    }
+}
+
 impl<'de> Deserialize<'de> for TrackName {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let track = TrackSource::parse(&String::deserialize(d)?);
-        let bad = || serde::de::Error::custom("a track is named like sta/easy/0");
-        track.map(Self).ok_or_else(bad)
+        let track = Self::parse(&String::deserialize(d)?);
+        let bad = "a track is named like sta/easy/0, or as the app shows it, like Stadium B1";
+        track.ok_or_else(|| serde::de::Error::custom(bad))
     }
 }
 
 /// One entry of a parameter that takes several ghosts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Which {
     All,
     /// The project's own of the open track, so without the medals.
     Own,
     Shown,
     Followed,
+    /// See `ghosts.select`.
+    Selected,
     One(GhostRef),
+    /// Those of the open track for which all of it is so.
+    Where(GhostFilter),
 }
 
 /// One or several ghosts.
@@ -120,6 +148,18 @@ pub struct Ghosts(pub Vec<Which>);
 impl From<GhostKey> for Ghosts {
     fn from(key: GhostKey) -> Self {
         Self(vec![Which::One(key.into())])
+    }
+}
+
+impl From<Which> for Ghosts {
+    fn from(which: Which) -> Self {
+        Self(vec![which])
+    }
+}
+
+impl FromIterator<GhostKey> for Ghosts {
+    fn from_iter<I: IntoIterator<Item = GhostKey>>(keys: I) -> Self {
+        Self(keys.into_iter().map(|k| Which::One(k.into())).collect())
     }
 }
 
@@ -134,29 +174,37 @@ const MAX_NAMES: usize = 2000;
 
 impl<'de> Deserialize<'de> for Ghosts {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Names {
-            One(String),
-            Several(Vec<String>),
-        }
-        let names = match Names::deserialize(d)? {
-            Names::One(n) => vec![n],
-            Names::Several(all) => all,
+        use serde::de::Error as _;
+        let names = match Json::deserialize(d)? {
+            Json::Array(all) => all,
+            one => vec![one],
         };
         if names.is_empty() || names.len() > MAX_NAMES {
             return Err(serde::de::Error::custom("name 1 to 2000 ghosts"));
         }
-        let one = |n: &String| match n.as_str() {
-            "all" => Some(Which::All),
-            "own" => Some(Which::Own),
-            "shown" => Some(Which::Shown),
-            "followed" => Some(Which::Followed),
-            name => GhostRef::parse(name).map(Which::One),
+        let one = |n: Json| match &n {
+            Json::Object(_) => {
+                let filter = GhostFilter::deserialize(&n).map_err(D::Error::custom)?;
+                if filter == GhostFilter::default() {
+                    return Err(D::Error::custom("a filter says at least one thing"));
+                }
+                Ok(Which::Where(filter))
+            }
+            Json::String(s) => Ok(match s.as_str() {
+                "all" => Which::All,
+                "own" => Which::Own,
+                "shown" => Which::Shown,
+                "followed" => Which::Followed,
+                "selected" => Which::Selected,
+                name => {
+                    let one = GhostRef::parse(name).map(Which::One);
+                    one.ok_or_else(|| D::Error::custom(NO_GHOSTS_NAME))?
+                }
+            }),
+            _ => Err(D::Error::custom("invalid type")),
         };
-        let all: Option<Vec<Which>> = names.iter().map(one).collect();
+        let all: Result<Vec<Which>, D::Error> = names.into_iter().map(one).collect();
         all.map(Self)
-            .ok_or_else(|| serde::de::Error::custom(NO_GHOSTS_NAME))
     }
 }
 
@@ -202,6 +250,12 @@ impl TryFrom<WrittenMoment> for OwnMoment {
             step,
         })
     }
+}
+
+/// The game's own units of time, written as `*_raw`, in seconds: a race time that the game shows as `0:54.12` is 221675, or 54.119873046875. No digit is
+/// lost, so equal times are equal.
+pub(crate) fn seconds(raw: impl Into<f64>) -> f64 {
+    raw.into() / 4096.0
 }
 
 /// The step nearest to a time in the game's seconds.
@@ -260,6 +314,25 @@ mod tests {
         for bad in ["sta/easy/0:g1", "nowhere:gold", ":gold", "sta/easy/0:"] {
             assert_eq!(GhostRef::parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_track_has_the_apps_name_too() {
+        let mut seen = std::collections::BTreeSet::new();
+        for t in TrackSource::with_track_table() {
+            let title = track_title(&t);
+            assert!(seen.insert(title.clone()), "{title}: one for each");
+            for name in [
+                t.name(),
+                title.clone(),
+                title.replace(' ', "").to_uppercase(),
+            ] {
+                assert_eq!(TrackName::parse(&name), Some(TrackName(t)), "{name}");
+            }
+        }
+        let first = TrackSource::parse("sta/practice/0").expect("a race");
+        assert_eq!(track_title(&first), "Stadium A1");
+        assert_eq!(TrackName::parse("Stadium"), None);
     }
 
     #[test]

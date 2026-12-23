@@ -10,6 +10,7 @@ mod chase;
 pub mod choices;
 mod clock;
 mod commands;
+mod csv;
 mod document;
 mod drive;
 #[cfg(test)]
@@ -18,6 +19,9 @@ mod error;
 #[cfg(test)]
 mod examples;
 mod frame;
+mod ghost_looks;
+#[cfg(test)]
+mod ghost_looks_tests;
 pub mod heard;
 #[cfg(test)]
 mod held_tests;
@@ -31,6 +35,8 @@ mod looks;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
 mod names;
+#[cfg(test)]
+mod outside_tests;
 mod over;
 mod own;
 mod physics;
@@ -43,6 +49,7 @@ mod runs_tests;
 #[cfg(test)]
 mod seen_tests;
 mod session;
+mod shape;
 #[cfg(test)]
 mod sound_tests;
 mod sounds;
@@ -54,10 +61,14 @@ mod vec3;
 pub use chase::{Chase, View, turn};
 pub use clock::{SPEEDS, Transport, WhenHidden};
 pub use commands::*;
+pub use csv::{CsvChange, CsvPreview, CsvRow, without_names};
 pub use document::{Document, EditCx, Part, Value, Whose};
 pub use drive::{COUNTDOWN, Check, Driving, Ended, Grade, Preparing, Wheel};
 pub use error::{Error, Kind};
 pub use frame::{CarOptions, Placed, cars, rolled};
+pub use ghost_looks::{
+    GapsBy, GhostFilter, GhostKind, GhostLook, MAX_TAG, MAX_TAGS, SOLID, SelectHow,
+};
 pub use history::{By, Caller, History};
 pub use jobs::{Ask, JobId, JobState, Slice};
 pub use kept::{LastDrive, Stored, drive_number};
@@ -68,9 +79,12 @@ pub use lines::{
     Spreads, Stop, TRAIL_S, Through, Way, WidthIn,
 };
 pub use looks::{CarLamps, Looks, PUFFS, Puff, Seen};
-pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
+pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which, track_title};
 pub use over::{Audience, Over, StartLamp, StartSign};
-pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};
+pub use own::{
+    FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_NAME, MAX_OFFSET, MAX_SHOWN, SKINS, clean_text,
+    from_base64, to_base64,
+};
 pub use physics::{
     Estimate, Force, Known, Lab, Overlays, Pull, Seen as SeenStep, StageName, Text, Who, forces,
     phase_line, phase_title, sentences, surface_name, text_of, with_unit,
@@ -82,7 +96,8 @@ pub use runs::{
     CarAt, Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton,
     presses_of, to_make,
 };
-pub use session::{Behind, Session, Stage, State};
+pub use session::{Answer, Behind, Session, Stage, State, Waiting};
+pub use shape::{EnvironmentName, EventName, Needs, Options, Overwrite, Shape, Visit};
 pub use sounds::{
     Effect, EffectChange, Eyes, ForWhom, How, Listening, Loudness, Preset, SeenPreset, Switch,
     Turn, die,

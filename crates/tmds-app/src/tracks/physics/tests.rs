@@ -87,7 +87,7 @@ impl Desk {
             patience.check("the wheel");
         }
         self.call("drive.hold", json!({ "accelerate": true }));
-        self.call("playback.step", json!({ "steps": steps }));
+        self.call("drive.step", json!({ "steps": steps }));
         // The keys are shown with the first drive.
         if self.w.text.contains("How to drive") {
             self.click("Close");
@@ -115,7 +115,7 @@ fn from_the_button_to_a_formula() {
     d.drives(0);
     d.click("Physics");
     d.says("Nothing has happened yet.");
-    d.call("playback.step", json!({ "steps": 420 }));
+    d.call("drive.step", json!({ "steps": 420 }));
     for text in [
         "This step",
         "Your drive",
@@ -230,7 +230,7 @@ fn a_finished_drive_can_be_looked_into() {
     let mut d = Desk::new(None, [1360, 900]);
     d.drives(420);
     for _ in 0..200 {
-        d.call("playback.step", json!({ "steps": 50 }));
+        d.call("drive.step", json!({ "steps": 50 }));
         let s = d.v.playback.state();
         if s.drive.wheel().expect("drives").status() == tmds_session::Status::Over {
             break;
@@ -272,9 +272,9 @@ fn the_fastest_drive_is_offered_beside_the_last() {
     for wait in [181, 300] {
         d.call("drive.restart", json!({}));
         d.call("drive.hold", json!({ "accelerate": false }));
-        d.call("playback.step", json!({ "steps": wait }));
+        d.call("drive.step", json!({ "steps": wait }));
         d.call("drive.hold", json!({ "accelerate": true }));
-        d.call("playback.step", json!({ "steps": 3000 }));
+        d.call("drive.step", json!({ "steps": 3000 }));
         let s = d.v.playback.state();
         assert!(s.drive.wheel().expect("drives").finish_raw().is_some());
     }
@@ -296,7 +296,7 @@ fn the_speed_that_is_written_is_the_arrows() {
     let mut d = Desk::new(None, [1360, 900]);
     d.drives(260);
     d.call("drive.hold", json!({ "left": true }));
-    d.call("playback.step", json!({ "steps": 640 }));
+    d.call("drive.step", json!({ "steps": 640 }));
     let s = d.v.playback.state();
     let end = s.drive.wheel().expect("drives").step_now();
     let show = Overlays::default();

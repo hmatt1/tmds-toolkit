@@ -11,13 +11,14 @@ use super::held_over::PictureDraw;
 use super::smoke::PuffDraw;
 
 /// Where the puffs of a car are in the world.
-fn puffs(parts: &CarParts, all: &[Puff]) -> impl Iterator<Item = PuffDraw> {
-    all.iter().filter_map(|p| {
+/// `solid`: how solid it is, in percent, and so is its smoke.
+fn puffs(parts: &CarParts, all: &[Puff], solid: u8) -> impl Iterator<Item = PuffDraw> {
+    all.iter().filter_map(move |p| {
         let wheel = parts.wheels.get(p.wheel)?.wheel.m[3];
         Some(PuffDraw {
             at: [0, 1, 2].map(|k| fx::to_f64(wheel[k].wrapping_add(p.at[k])) as f32),
             size: fx::to_f64(p.size) as f32,
-            alpha: p.alpha,
+            alpha: (u32::from(p.alpha) * u32::from(solid)).div_ceil(100) as u8,
             place: p.place,
         })
     })
@@ -57,7 +58,7 @@ impl TracksView {
             if shown.contains(&p.key) {
                 let looks = s.looks_of(p.key);
                 car.lamps = looks.lamps.map(|l| [l.brake, l.reverse]);
-                smoke.extend(puffs(&p.parts, &looks.puffs));
+                smoke.extend(puffs(&p.parts, &looks.puffs, p.solid));
             }
             car
         });
@@ -65,7 +66,7 @@ impl TracksView {
         if let Some(rig) = self.rig()
             && let Some(parts) = s.drive.wheel().and_then(|w| w.car(rig))
         {
-            smoke.extend(puffs(&parts, &s.looks_of_the_driver().puffs));
+            smoke.extend(puffs(&parts, &s.looks_of_the_driver().puffs, 100));
         }
         (cars, smoke)
     }

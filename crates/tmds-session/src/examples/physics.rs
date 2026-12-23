@@ -9,7 +9,7 @@ pub fn area() -> Area {
         before: vec![
             ("drive.start", json!({})),
             ("drive.hold", json!({ "accelerate": true })),
-            ("playback.step", json!({ "steps": 300 })),
+            ("drive.step", json!({ "steps": 300 })),
             ("drive.stop", json!({ "keep": true })),
         ],
         examples: vec![
@@ -53,7 +53,7 @@ pub fn look_area() -> Area {
         before: vec![
             ("drive.start", json!({})),
             ("drive.hold", json!({ "accelerate": true })),
-            ("playback.step", json!({ "steps": 300 })),
+            ("drive.step", json!({ "steps": 300 })),
         ],
         examples: vec![
             ("+physics.step", json!({ "steps": -50 }), |_, _| true),

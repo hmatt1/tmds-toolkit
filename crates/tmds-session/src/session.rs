@@ -22,7 +22,9 @@ use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
 use crate::physics::{KeptDrive, KeptNear, Lab};
 use crate::race::{Driver, Ground, Origin, Race, Recording};
+use crate::registry::CommandKind;
 use crate::runs::{Driven, Run};
+use crate::shape::{Options, Visit};
 use crate::sounds::{Loudness, Motions, Working};
 use crate::studio::{Build, Report};
 
@@ -65,6 +67,8 @@ pub struct Stage {
     /// The ghost the clock, the details and the camera are about; see [`State::focus`].
     pub followed: GhostKey,
     pub behind: Behind,
+    /// The ghosts that `ghosts.select` has chosen, for whatever is to be done with all of them.
+    pub selected: BTreeSet<GhostKey>,
     /// The ghost whose timeline is open, with its buttons or its steering.
     pub timeline: Option<GhostKey>,
     /// The person's own, whatever is open.
@@ -81,6 +85,7 @@ impl Default for Stage {
             transport: Transport::default(),
             followed: GhostKey::Medal(Medal::Gold),
             behind: Behind::default(),
+            selected: BTreeSet::new(),
             timeline: None,
             sound: Loudness::default(),
             lab: Lab::default(),
@@ -155,6 +160,7 @@ impl State {
             race: self.race.as_ref(),
             doc: &self.doc,
             followed: self.stage.followed,
+            selected: &self.stage.selected,
             coming: &self.coming,
         }
     }
@@ -219,6 +225,23 @@ fn import_words(number: u32) -> String {
     format!("Import {}", GhostKey::Number(number))
 }
 
+/// What comes of a call from outside.
+pub enum Answer {
+    Now(Result<Json, Error>),
+    /// When its job is done.
+    Later(Waiting),
+}
+
+/// A call that waits for its job: [`Session::answer_of`].
+pub struct Waiting {
+    pub job: JobId,
+    answer: Json,
+}
+
+fn not_connected<T>() -> Result<T, Error> {
+    Err(Error::new(Kind::Internal, "the command is not connected"))
+}
+
 pub struct Session {
     state: State,
     history: History,
@@ -231,6 +254,10 @@ pub struct Session {
     fresh: Vec<u32>,
     /// What went wrong with a job of the person's, for the app to say.
     troubles: Vec<Error>,
+    /// The ghost or run that each caller has made last.
+    made_last: BTreeMap<Caller, u32>,
+    /// Nobody looks and no real time goes by ([`Session::without_window`]).
+    has_no_window: bool,
     pub(crate) drives: Drives,
 }
 
@@ -244,6 +271,8 @@ impl Default for Session {
             ghosts: 0,
             fresh: Vec::new(),
             troubles: Vec::new(),
+            made_last: BTreeMap::new(),
+            has_no_window: false,
             drives: Drives::default(),
         }
     }
@@ -271,15 +300,186 @@ impl Session {
     /// # Errors
     /// No such command, wrong parameters, or the command's own error.
     pub fn call(&mut self, by: impl Into<By>, name: &str, params: Json) -> Result<Json, Error> {
-        // Which of the two it is, the parameters are for one of them only.
-        if crate::commands::specs().all(|s| s.name != name) {
-            return Err(Error::new(Kind::NoSuchCommand, "there is no such command"));
+        self.call_with(by.into(), name, params, &Options::default())
+    }
+
+    /// The same with what any call can have besides. Whether it waits, and whether names are told, is for whoever passes the answer on.
+    fn call_with(
+        &mut self,
+        by: By,
+        name: &str,
+        mut params: Json,
+        options: &Options,
+    ) -> Result<Json, Error> {
+        let spec = crate::commands::spec(name);
+        let spec =
+            spec.ok_or_else(|| Error::new(Kind::NoSuchCommand, "there is no such command"))?;
+        if spec.of_the_host {
+            let text = "this command does not work here";
+            return Err(Error::unavailable("not_here", text));
         }
-        if let Some(r) = call_query(self, name, params.clone()) {
-            return r;
+        let last = self.made_last.get(&by.who);
+        let mut seen = Visit {
+            last: last.map(|n| GhostKey::Number(*n).to_string()),
+            ..Visit::default()
+        };
+        spec.visit(&mut params, &mut seen);
+        if seen.no_last {
+            let text = "you have not made a ghost or a run yet, so there is no last one";
+            return Err(Error::needs("ghost", text).with("why", "no_last"));
         }
-        call_command(self, by.into(), name, params)
-            .unwrap_or_else(|| Err(Error::new(Kind::Internal, "the command is not connected")))
+        if seen.needs.reads_file.is_some()
+            || seen.needs.reads_stored.is_some()
+            || seen.needs.writes_file.is_some()
+        {
+            let text = "there are no files here: send the bytes, or take them out of the answer";
+            return Err(Error::unavailable("no_files", text));
+        }
+        let now = self.revision();
+        if options.if_revision.is_some_and(|r| r != now) {
+            let text = "the project has been changed since then";
+            let e = Error::new(Kind::Conflict, text).with("why", "revision");
+            return Err(e.with("revision", now));
+        }
+        if self.has_no_window && matches!(name, "playback.play" | "drive.resume") {
+            let instead = match name {
+                "drive.resume" => "drive.step",
+                _ => "playback.advance",
+            };
+            let text = format!(
+                "no time goes by without a window: {instead} lets as much go by as you say"
+            );
+            let e = Error::unavailable("no_window", text);
+            return Err(e.with("instead", instead));
+        }
+        if spec.kind == CommandKind::Query {
+            let answer = call_query(self, name, params);
+            return answer.unwrap_or_else(not_connected);
+        }
+        if options.dry_run {
+            if spec.kind != CommandKind::Edit {
+                let text = "only edits and what writes a file can say what they would do";
+                return Err(Error::unavailable("no_dry_run", text));
+            }
+            self.history.only_tried = Some(false);
+            let answer = call_command(self, by, name, params);
+            let would = self.history.only_tried.take().unwrap_or(false);
+            let mut answer = answer.unwrap_or_else(not_connected)?;
+            answer["dry_run"] = true.into();
+            answer["would_change"] = would.into();
+            return Ok(answer);
+        }
+        let before = self.ghosts;
+        let answer = call_command(self, by, name, params).unwrap_or_else(not_connected)?;
+        if let Some(n) = self.has_made(name, before, &answer) {
+            self.made_last.insert(by.who, n);
+        }
+        Ok(answer)
+    }
+
+    /// The ghost or run that a call has made, the last one of several.
+    fn has_made(&self, name: &str, before: u32, answer: &Json) -> Option<u32> {
+        if self.ghosts > before {
+            return Some(self.ghosts);
+        }
+        // Without a new number: a drive that was kept in the run it came from, and one that is back.
+        let keeps = matches!(
+            name,
+            "drive.stop" | "drive.restart" | "drive.bring_back" | "runs.keep"
+        );
+        let ghost = keeps.then(|| answer.get("ghost")?.as_str()).flatten()?;
+        ghost.strip_prefix('g')?.parse().ok()
+    }
+
+    /// A call from another program. A command that starts a job is answered when that is done, unless the options say otherwise: until then whoever asked
+    /// waits, and nobody else. Its answer has `job` and `state` then, `done` or `running`, whatever the command.
+    pub fn call_from_outside(
+        &mut self,
+        who: Caller,
+        name: &str,
+        params: Json,
+        options: &Options,
+    ) -> Answer {
+        let before = self.revision();
+        let mut answer = match self.call_with(who.into(), name, params, options) {
+            Ok(a) => a,
+            Err(e) => return Answer::Now(Err(e)),
+        };
+        let is_query = crate::commands::spec(name).is_some_and(|s| s.kind == CommandKind::Query);
+        if is_query {
+            return Answer::Now(Ok(answer));
+        }
+        let now = self.revision();
+        if now != before {
+            answer["revision"] = now.into();
+        }
+        let job = answer.get("job").and_then(Json::as_str);
+        let Some(job) = job.and_then(|j| j.strip_prefix('j')?.parse().ok()) else {
+            return Answer::Now(Ok(answer));
+        };
+        let waiting = Waiting {
+            job: JobId(job),
+            answer,
+        };
+        if !options.waits() {
+            let running = matches!(self.job(waiting.job), Some(JobState::Running));
+            let mut answer = waiting.answer;
+            answer["state"] = if running { "running" } else { "done" }.into();
+            return Answer::Now(Ok(answer));
+        }
+        match self.answer_of(&waiting) {
+            Some(answer) => Answer::Now(answer),
+            None => Answer::Later(waiting),
+        }
+    }
+
+    /// The answer to a call that waits for its job, once that is done.
+    pub fn answer_of(&self, w: &Waiting) -> Option<Result<Json, Error>> {
+        Some(match self.job(w.job) {
+            Some(JobState::Running) => return None,
+            Some(JobState::Failed(e)) => Err(e.clone().with("job", w.job.to_string())),
+            // Whoever waits asks every turn, and more jobs than are remembered never end in one.
+            Some(JobState::Done) | None => {
+                let mut answer = w.answer.clone();
+                answer["state"] = "done".into();
+                answer["revision"] = self.revision().into();
+                Ok(answer)
+            }
+        })
+    }
+
+    /// Nobody looks, and time goes by only when somebody says so. What would wait for time is refused.
+    pub fn without_window(&mut self) {
+        self.has_no_window = true;
+    }
+
+    pub fn has_window(&self) -> bool {
+        !self.has_no_window
+    }
+
+    /// About what the project's ghosts, its runs and the undo steps take in memory, in bytes.
+    pub fn memory(&self) -> usize {
+        let doc = &self.state.doc;
+        let ghosts: usize = doc.own_ghosts().map(|(_, f)| f.memory()).sum();
+        let runs: usize = doc.runs().map(|(_, r)| r.memory()).sum();
+        ghosts + runs + self.history.size()
+    }
+
+    /// Grows with every change of the project, whoever makes it, undo as well. What is only looked at does not count.
+    pub fn revision(&self) -> u64 {
+        self.history.revision
+    }
+
+    /// A job of the host's own, for whatever it opens. It ends with [`Session::end_job`].
+    pub fn begin_job(&mut self) -> JobId {
+        self.jobs.drive()
+    }
+
+    pub fn end_job(&mut self, job: JobId, result: Result<(), Error>) {
+        self.jobs.end(
+            job,
+            result.map_or_else(JobState::Failed, |()| JobState::Done),
+        );
     }
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
@@ -291,6 +491,13 @@ impl Session {
             let was = race.start(doc);
             race.countdown = clock.countdown;
             clock.begins_at(was, race.start(doc));
+        }
+        if !self.state.stage.selected.is_empty() {
+            // Whoever is gone, or of another track, is not selected.
+            let race = self.state.race.as_ref();
+            let there: BTreeSet<GhostKey> =
+                race.map_or_else(BTreeSet::new, |r| r.ghosts.iter().map(|e| e.key).collect());
+            self.state.stage.selected.retain(|k| there.contains(k));
         }
         self.state.sync_runs();
         self.state.sync_timeline();
@@ -311,6 +518,7 @@ impl Session {
             race: race.as_ref(),
             doc,
             followed: stage.followed,
+            selected: &stage.selected,
             coming,
         };
         stage.transport.settle(sight);
@@ -330,6 +538,7 @@ impl Session {
             race: race.as_ref(),
             doc: &was,
             followed: stage.followed,
+            selected: &stage.selected,
             coming,
         });
         let words = e.words();
@@ -338,7 +547,10 @@ impl Session {
         if changed {
             self.settle();
         }
-        Ok(out)
+        if self.history.only_tried.is_some() {
+            return Ok(out);
+        }
+        Ok(E::after(out, self))
     }
 
     pub(crate) fn run_view<V: View>(&mut self, v: V, by: By) -> Result<V::Out, Error> {
@@ -348,9 +560,6 @@ impl Session {
             stage,
             coming,
             drive,
-            last,
-            earlier,
-            today,
             ..
         } = &mut self.state;
         let was = stage.clone();
@@ -359,13 +568,11 @@ impl Session {
                 race: race.as_ref(),
                 doc,
                 followed: stage.followed,
+                selected: &was.selected,
                 coming,
             },
             stage,
             drive,
-            last,
-            earlier,
-            today: *today,
             by: by.who,
             then: None,
         };
@@ -387,10 +594,7 @@ impl Session {
     pub(crate) fn run_redo(&mut self, by: By) -> Result<Redone, Error> {
         let redone = self.history.redo(&mut self.state.doc, by.who)?;
         if redone.is_some() {
-            let doc = &self.state.doc;
-            // A drive that is back need not be brought back.
-            let is_back = |u: &LastDrive| u.was.as_ref().is_some_and(|(n, _)| doc.has(*n));
-            self.state.undone.retain(|u| !is_back(u));
+            self.are_back();
             self.settle();
         }
         Ok(Redone { redone })
@@ -469,6 +673,7 @@ impl Session {
             race.countdown = self.state.stage.transport.countdown;
         }
         self.state.stage.timeline = None;
+        self.state.stage.selected.clear();
         self.state.sync_runs();
         let start = self.state.start();
         self.state.stage.transport.rewind(start);
@@ -531,6 +736,7 @@ impl Session {
             race: race.as_ref(),
             doc,
             followed: stage.followed,
+            selected: &stage.selected,
             coming,
         };
         stage.transport.advance(sight, seen, seconds)
@@ -560,12 +766,13 @@ impl Session {
                     let source = race.source;
                     self.jobs.read_medal(target, MedalGhost { source, medal })
                 }
-                GhostKey::Number(n) => {
-                    let Some(file) = self.state.doc.file(n) else {
-                        continue;
-                    };
-                    self.jobs.read_own(target, file, race.track.clone())
-                }
+                GhostKey::Number(n) => match (self.state.doc.file(n), self.state.doc.copy_of(n)) {
+                    (Some(file), _) => self.jobs.read_own(target, file, race.track.clone()),
+                    (None, Some((source, medal))) => {
+                        self.jobs.read_medal(target, MedalGhost { source, medal })
+                    }
+                    (None, None) => continue,
+                },
             };
             if let Some(e) = race.entry_mut(key) {
                 e.recording = Recording::Reading(id);
@@ -901,6 +1108,34 @@ impl Session {
         self.state.brought.insert(number);
         self.came_back(file);
         Ok(number)
+    }
+
+    /// Runs something whoever has locked a ghost: a lock is against mistakes on the track, and not against what is done in the host's storage. It stays as it
+    /// is, also in what undo brings back.
+    pub fn past_locks<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.history.past_locks = true;
+        let out = run(self);
+        self.history.past_locks = false;
+        out
+    }
+
+    /// A ghost of the project that `who` has removed is wanted back, whatever they have done since: it is the same one, with its number and its looks. That is no
+    /// step; the one that has removed it has no part in it any more. Whether it was one of theirs, and has come.
+    pub fn bring_removed_back(&mut self, who: Caller, number: u32) -> bool {
+        let back = self.history.bring_back(&mut self.state.doc, who, number);
+        let is_back = back.is_ok_and(|b| b);
+        if is_back {
+            self.are_back();
+            self.settle();
+        }
+        is_back
+    }
+
+    /// Undone drives that are there again need not be brought back.
+    fn are_back(&mut self) {
+        let doc = &self.state.doc;
+        let is_back = |u: &LastDrive| u.was.as_ref().is_some_and(|(n, _)| doc.has(*n));
+        self.state.undone.retain(|u| !is_back(u));
     }
 
     /// Whether keys that are chosen now are there the next time ([`Session::choices`]).

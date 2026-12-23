@@ -16,6 +16,10 @@ pub struct Placed {
     pub skin: u8,
     pub parts: CarParts,
     pub shadow: bool,
+    /// How solid it is, in percent.
+    pub solid: u8,
+    /// Its name is to be over it, if names are.
+    pub name_tag: bool,
 }
 
 /// How the cars are shown. These options are still the view's own.
@@ -83,12 +87,17 @@ pub fn cars(s: &State, rig: &CarRig, o: CarOptions, painted: impl Fn(u8) -> bool
     let place = |(key, skin, pose): (GhostKey, u8, CarPose)| {
         let seen = seen(key);
         (seen != Seen::Hidden).then_some(())?;
+        let whose = crate::document::Whose::of(race.source, key);
+        let solid = s.doc.solid(whose);
         Some(Placed {
             key,
             skin,
             // The only error is an angle that no recording holds.
             parts: rig.assemble(&pose, PoseSource::Recording).ok()?,
-            shadow: seen == Seen::Whole,
+            // Nothing that can be seen through darkens the road.
+            shadow: seen == Seen::Whole && solid == 100,
+            solid,
+            name_tag: s.doc.name_tag(whose),
         })
     };
     posed.into_iter().filter_map(place).collect()

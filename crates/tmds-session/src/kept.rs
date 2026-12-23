@@ -210,7 +210,7 @@ fn is_worth_it(all: &[Finish], i: usize) -> bool {
 
 /// Holds one more finished drive. Of those that nobody has decided about each track's last and fastest stay; one that was left on purpose replaces none of
 /// them.
-pub(crate) fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, new: LastDrive) {
+fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, new: LastDrive) {
     let waits = |d: &LastDrive| !d.declined && d.track == new.track;
     if new.declined && earlier.iter().chain(&*last).any(waits) {
         return;
@@ -234,12 +234,7 @@ fn persons_finish(w: &Wheel) -> Option<i32> {
 }
 
 /// The person's finished drive, if it is not kept.
-pub(crate) fn finished(
-    race: &Race,
-    w: &Wheel,
-    today: Option<u32>,
-    declined: bool,
-) -> Option<LastDrive> {
+fn finished(race: &Race, w: &Wheel, today: Option<u32>, declined: bool) -> Option<LastDrive> {
     let time = persons_finish(w)?;
     // A finished drive can always be written.
     let file = file_of(w, today).ok()?;

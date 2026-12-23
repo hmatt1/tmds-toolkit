@@ -343,7 +343,7 @@ fn the_numbers_are_the_games() {
         let numbers = numbers(drive);
         // The drive begins within the countdown.
         let (first, buttons) = buttons_of(drive, trace);
-        call(&mut w, "playback.step", json!({ "steps": first }));
+        call(&mut w, "drive.step", json!({ "steps": first }));
         let mut held = Json::Null;
         // A picture shows the step of two updates before it.
         for (n, b) in (2i64..).zip(buttons) {
@@ -351,7 +351,7 @@ fn the_numbers_are_the_games() {
                 call(&mut w, "drive.hold", b.clone());
                 held = b;
             }
-            call(&mut w, "playback.step", json!({ "steps": 1 }));
+            call(&mut w, "drive.step", json!({ "steps": 1 }));
             if !numbers.contains(&n) {
                 continue;
             }
@@ -551,7 +551,7 @@ fn there_is_one_display_at_the_wheel() {
     };
     call(&mut w, "drive.start", json!({ "skin": 0 }));
     while frame(&mut w, &mut v) || v.playback.state().drive.wheel().is_none() {}
-    call(&mut w, "playback.step", json!({ "steps": 400 }));
+    call(&mut w, "drive.step", json!({ "steps": 400 }));
     for on in [true, false, true] {
         call(
             &mut w,
@@ -694,7 +694,7 @@ fn a_drive_fades_as_the_game_does() {
         if b != json!({}) {
             call(&mut w, "drive.hold", b);
         }
-        call(&mut w, "playback.step", json!({ "steps": 1 }));
+        call(&mut w, "drive.step", json!({ "steps": 1 }));
         let is_over = {
             let s = v.playback.state();
             s.drive.wheel().expect("drives").status() == tmds_session::Status::Over
@@ -771,7 +771,7 @@ fn the_display_takes() {
             while frame(&mut w, &mut v) || v.playback.state().drive.wheel().is_none() {
                 patience.check("the car");
             }
-            call(&mut w, "playback.step", json!({ "steps": 1000 }));
+            call(&mut w, "drive.step", json!({ "steps": 1000 }));
         }
         v.set_mode(Mode::Follow);
         // By turns, so that both have the same quiet or noise.

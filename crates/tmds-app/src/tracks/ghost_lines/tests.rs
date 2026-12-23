@@ -279,7 +279,7 @@ fn looks_change_at_once_and_upload_nothing() {
     let mut d = Desk::new(Some(&gpu));
     d.click("Lines");
     let uploads = d.cost().0;
-    let gold = color(Medal::Gold.into());
+    let gold = crate::tracks::ghost_ui::usual_color(Medal::Gold.into());
     assert!(d.has_colour(gold), "each its own");
     // All of them go at one speed here: the highest colour, or nearly.
     d.call(
@@ -951,7 +951,10 @@ fn the_scale_says_whose_it_is() {
     d.place("≤ 10");
     d.v.lines.whose = None;
     // Each one its own: another one's would be another. Here all have the same speeds, but not one that is somewhere else.
-    d.call("lines.set", json!({ "ghosts": "silver", "own": false }));
+    d.call(
+        "lines.set",
+        json!({ "ghosts": "silver", "as_all_others": true }),
+    );
     d.call(
         "lines.set",
         json!({ "colour": { "by": "speed", "range": "ghost" } }),

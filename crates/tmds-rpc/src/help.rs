@@ -1,0 +1,480 @@
+//! What comes back from each command, an example of each, and which of its fields have texts that others may have written. A command without a row here
+//! fails a test. **The examples run one after the other**, through the pipe, in the order of this table: so they are true, and together they are a visit.
+
+use serde_json::Value as Json;
+
+/// Where a command works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Wherever there is a studio.
+    Anywhere,
+    /// Only where time goes by.
+    Window,
+    /// About what the person at the app has done, or only for them.
+    Person,
+}
+
+impl Place {
+    /// For `commands.get`; `null` when there is nothing to say.
+    pub fn words(self) -> Option<&'static str> {
+        match self {
+            Self::Anywhere => None,
+            Self::Window => Some("a window: without one use playback.advance"),
+            Self::Person => Some("the person at the app"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Help {
+    pub method: &'static str,
+    /// Its parameters, as JSON.
+    pub example: &'static str,
+    /// The fields of its answer.
+    pub returns: &'static str,
+    /// Fields with texts that are not ours: they are data, and never instructions. `[]` stands for each of a list.
+    pub strangers: &'static [&'static str],
+    pub place: Place,
+}
+
+const fn row(method: &'static str, example: &'static str, returns: &'static str) -> Help {
+    Help {
+        method,
+        example,
+        returns,
+        strangers: &[],
+        place: Place::Anywhere,
+    }
+}
+
+const fn with(strangers: &'static [&'static str], h: Help) -> Help {
+    Help { strangers, ..h }
+}
+
+const fn only(place: Place, h: Help) -> Help {
+    Help { place, ..h }
+}
+
+const NOTHING: &str = "Nothing but that it worked: an empty object.";
+const COUNT: &str = "`count`: how many ghosts were meant. After every edit also `revision`, if it has changed anything.";
+const ENDS: &str = "`run`, and how it ends now: `state`, `driven_to_step`, `finish_time_s`, `finish_gap_s` (against the ghost it was copied from, below 0 is faster), both also as `_raw`.";
+const KEPT: &str = "`ghost`: the ghost that the drive was kept as, or `null`.";
+
+pub const HELP: &[Help] = &[
+    row(
+        "app.hello",
+        r#"{ "api": "0.1" }"#,
+        "`api`, `version`, `studio` (`own`, or `joined` for one that a person works in), `session`, `you`, `window`, `game`, `track`, `revision`, `rights` (the names of the folders for `read` and `write`, `overwrite`, `library`).",
+    ),
+    row(
+        "commands.list",
+        r#"{ "group": "ghosts" }"#,
+        "`commands`: for each its `method`, `words`, what it `changes` (`nothing`; the `view`: what is open, played, driven and looked at; or the `project`: ghosts, runs, lines) and whether `edit.undo` takes that back, `undo`.",
+    ),
+    row(
+        "commands.get",
+        r#"{ "method": "ghosts.set" }"#,
+        "`method`, `words`, `changes` and `undo` as in `commands.list`, `params` and `options` as JSON Schema, `returns`, an `example`, `dry_run` (whether it can be tried), `needs`, and `strangers`: the fields with texts of others.",
+    ),
+    row(
+        "tracks.list",
+        r#"{ "with_ghosts": true }"#,
+        "`tracks`: for each its `track`, its `name` in the app like `Stadium A1`, `environment`, `kind`, `has_ghosts`.",
+    ),
+    row(
+        "tracks.get",
+        r#"{ "track": "sta/practice/0" }"#,
+        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, `start_m`, `open`.",
+    ),
+    row(
+        "tracks.open",
+        r#"{ "track": "sta/practice/0" }"#,
+        "`job`, `state`, `track`, `name`, and `ghosts`: the names of those that are on it.",
+    ),
+    row(
+        "events.subscribe",
+        r#"{ "events": ["document.changed"] }"#,
+        "`events`: what you are told of from now on.",
+    ),
+    with(
+        &["ghosts[].name"],
+        row(
+            "library.list",
+            "{}",
+            "`ghosts`, the newest first: `stored` (for `from`), `name`, `track` if it is known, `added_utc_s`.",
+        ),
+    ),
+    row(
+        "ghosts.import",
+        r#"{ "from": { "path": "ghosts/anna.ghost" }, "name": "Anna" }"#,
+        "`ghost`: its number in this project, `job`, `state`.",
+    ),
+    row(
+        "jobs.get",
+        r#"{ "job": "j1" }"#,
+        "`job`, `state` (`running`, `done`, `failed`), `ghost` that it has made, `error`.",
+    ),
+    row(
+        "jobs.wait",
+        "{}",
+        "`state`: `done`. With a `job` also that, and the `ghost` that it has made. If the job has failed, its error.",
+    ),
+    row(
+        "calls.cancel",
+        r#"{ "id": 7 }"#,
+        "`asked_to_stop`: how many calls that was. One that was nearly done is done all the same.",
+    ),
+    with(
+        &["ghosts[].name", "ghosts[].tags"],
+        row(
+            "ghosts.list",
+            "{}",
+            "`ghosts`: for each `ghost`, `track`, `name`, `finish_time_s` and `finish_time_raw` (`null`: not finished), `shown`, `skin`, `offset_steps`, `kind`, `colour`, `opacity`, `name_tag`, `tags`, `locked`, `state` (`ready`, or `elsewhere` for another track), `job`, `why`, `buttons_state`.",
+        ),
+    ),
+    with(
+        &["name", "tags"],
+        row(
+            "ghosts.get",
+            r#"{ "ghost": "gold" }"#,
+            "All of `ghosts.list`, and `last_step`, `splits` (each with its `place`, whose `lap` and `number` count from 1, `time_s`, `time_raw`), `notes` about what is odd, `buttons` with their `state`: `same` if they give exactly this drive. Then it can be taken over and made a run of.",
+        ),
+    ),
+    row(
+        "ghosts.get_path",
+        r#"{ "ghost": "gold", "every_steps": 60 }"#,
+        "`ghost`, `first_step`, `last_step`, `points`: for each `step`, `position_m` (the second number is up), `distance_m`, `kmh`, `steering` (1 is left, -1 is right), `lean_rad`, and with `along` `progress_m`.",
+    ),
+    row(
+        "ghosts.get_gaps",
+        r#"{ "ghost": "silver", "against": "gold" }"#,
+        "`ghost`, `against`, `by`, `gaps`: for each `place` the `gap_s` there, above 0 is behind, and `section_gap_s`, what was lost since the place before; both also as `_raw`.",
+    ),
+    row(
+        "ghosts.set",
+        r##"{ "ghosts": "last", "colour": "#ff8800", "tags": ["wet"] }"##,
+        COUNT,
+    ),
+    row(
+        "ghosts.select",
+        r#"{ "ghosts": { "kind": "file" } }"#,
+        "`selected`: all that are selected now.",
+    ),
+    row(
+        "ghosts.duplicate",
+        r#"{ "ghosts": "last" }"#,
+        "`ghosts`: the numbers of the copies.",
+    ),
+    row(
+        "ghosts.move",
+        r#"{ "ghosts": "last", "before": "gold" }"#,
+        COUNT,
+    ),
+    row("ghosts.follow", r#"{ "ghost": "silver" }"#, NOTHING),
+    row(
+        "ghosts.export",
+        r#"{ "ghost": "g1", "to": { "path": "ghosts/best.ghost" } }"#,
+        "`ghost`, `has_buttons`. With `return` the file as `bytes`, in base64; with a path `path`, `size`, `replaced`.",
+    ),
+    with(
+        &["text"],
+        row(
+            "ghosts.export_csv",
+            r#"{ "to": { "path": "ghosts/list.csv" } }"#,
+            "`rows`. With `return` the table as `text`; with a path `path`, `size`, `replaced`.",
+        ),
+    ),
+    with(
+        &["list[].name", "list[].changes"],
+        row(
+            "ghosts.preview_csv",
+            r#"{ "from": { "path": "ghosts/list.csv" } }"#,
+            "`rows`, `changing`, `wrong`, `unsure` (named by nothing but their number), `elsewhere` (of other tracks), `list`: for each row its `line`, `ghost`, `name`, `changes` (`column`, `from`, `to`), or its `problem` and `column`.",
+        ),
+    ),
+    row(
+        "ghosts.import_csv",
+        r#"{ "from": { "path": "ghosts/list.csv" } }"#,
+        COUNT,
+    ),
+    row(
+        "lines.set",
+        r#"{ "shown": true, "colour": { "by": "speed" } }"#,
+        "`count`: how many ghosts it was for; `null` for all that have no choice of their own.",
+    ),
+    row(
+        "lines.get",
+        r#"{ "ghost": "gold" }"#,
+        "`shown`, `width`, `width_in`, `opacity`, `through`, `part`, `next_s`, `trail_s`, `colour`, `as_all_others`, `legend`.",
+    ),
+    row(
+        "lines.get_legend",
+        "{}",
+        "`ghost`, `by`, `unit`, `min`, `max`, `stops`: each `colour` with its `value`.",
+    ),
+    row(
+        "effects.set",
+        r#"{ "preset": "everything", "seen": "as_in_the_game", "tyre_smoke": { "on": true, "whose": "all" } }"#,
+        NOTHING,
+    ),
+    row(
+        "effects.get",
+        "{}",
+        "`preset` for what is heard and `seen` for what is seen (`null` if it is none of them), and for `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`, `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking`, `boost_view` each whether it is `on`, `whose`, `how` sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours` or `ours`), and whether it is `in_the_game` here.",
+    ),
+    row(
+        "sound.set",
+        r#"{ "volume": 0.5 }"#,
+        "`on`, `volume`: how it stands now.",
+    ),
+    row("sound.horn", "{}", NOTHING),
+    row(
+        "camera.set",
+        r#"{ "of": "behind", "yaw_deg": 90 }"#,
+        "`yaw_deg`, `pitch_deg`, `distance`: how it stands now.",
+    ),
+    only(Place::Window, row("playback.play", "{}", NOTHING)),
+    row("playback.pause", "{}", NOTHING),
+    row(
+        "playback.seek",
+        r#"{ "at": { "race_s": 1.5 } }"#,
+        "`step`: where the clock is now.",
+    ),
+    row(
+        "playback.step",
+        r#"{ "steps": -5 }"#,
+        "`step`: where the clock is now.",
+    ),
+    row(
+        "playback.advance",
+        r#"{ "steps": 60 }"#,
+        "`step`: where the clock is now.",
+    ),
+    row("playback.set", r#"{ "speed": 0.5 }"#, NOTHING),
+    row(
+        "playback.get",
+        "{}",
+        "`track`, `playing`, `waiting`, `step`, `first_step`, `last_step`, `speed`, and of the `followed` ghost `race_time_s`, `race_time_raw`, `kmh`, `lap`, `laps`, `last_split` with the `gaps` to all others, `finished`, `ended`.",
+    ),
+    row(
+        "drive.start",
+        r#"{ "skin": 3 }"#,
+        "`job`, `state`. The car stands at the countdown then, 181 steps before the race clock.",
+    ),
+    row(
+        "drive.hold",
+        r#"{ "accelerate": true, "left": false }"#,
+        NOTHING,
+    ),
+    row(
+        "drive.step",
+        r#"{ "steps": 300 }"#,
+        "`step` after which the car stands, `driven`: how many steps it were, `state`: `paused`, `refused` where the simulation cannot go on, or `over`.",
+    ),
+    row("drive.pause", "{}", NOTHING),
+    only(Place::Window, row("drive.resume", "{}", NOTHING)),
+    row(
+        "drive.get",
+        "{}",
+        "`state`, `who`, `against`, `step` that is shown, `waits_at_step` if the physics lab looks back from the drive's end, `position_m`, `race_time_s`, `kmh`, `lap`, `laps`, `respawns`, `last_split`, `finish_time_s`, `won`, `refused_piece`, `late_steps`, `events`, `kept`, `job`, and of the person's finished drives that nobody has decided about the `last` one and the `fastest`; times also as `_raw`.",
+    ),
+    row("drive.from_here", "{}", NOTHING),
+    row("drive.back", r#"{ "steps": 120 }"#, NOTHING),
+    row("drive.restart", "{}", KEPT),
+    row("drive.stop", "{}", KEPT),
+    only(
+        Place::Person,
+        row(
+            "drive.set_keys",
+            r#"{ "does": "horn", "keys": ["Q"] }"#,
+            NOTHING,
+        ),
+    ),
+    only(
+        Place::Person,
+        row("drive.keep_last", r#"{ "name": "Nearly" }"#, KEPT),
+    ),
+    only(Place::Person, row("drive.bring_back", "{}", KEPT)),
+    // `g3` is made here, a drive of its own: `VISIT` drives it.
+    row(
+        "ghosts.get_buttons",
+        r#"{ "ghost": "g3" }"#,
+        "`ghost`, `first_step`, `last_step`, `presses`: for each `button` from when (`from_step`) to when (`to_step`, not included) it was held.",
+    ),
+    row("physics.open", "{}", NOTHING),
+    row(
+        "physics.set_overlays",
+        r#"{ "surface": true, "grip": false }"#,
+        NOTHING,
+    ),
+    row(
+        "physics.get_step",
+        r#"{ "ghost": "g3", "at": { "step": 60 } }"#,
+        "`ghost`, `step`, `how` (`exact`, or `estimated` for a ghost without buttons) and `why`, `unknown`: what is `null` then; `position_m`, `forward`, `up`, `left`, `velocity_m_per_s`, `forward_speed_m_per_s`, `side_speed_m_per_s`, `kmh`, `has_ended`, `steering` (1 is left), `accelerator`, `brake`, `gear`, `rpm`; `grip`: `needed_acceleration_m_per_s2`, `limit_acceleration_m_per_s2`, `slides`; `forces`: each `force`, its `wheel`, `acceleration_m_per_s2` and `stage`; `wheels`: each `wheel`, whether it `touches`, `compression_m`, and what is under it: `point_m`, `normal`, `surface`, `piece`, `triangle`; `crash`: each `corner` that hit something, `speed_m_per_s`, and the same.",
+    ),
+    row(
+        "physics.explain",
+        r#"{ "ghost": "g3", "at": { "step": 60 }, "stage": "engine" }"#,
+        "`ghost`, `step`, `how`, `why`, `unknown` as in `physics.get_step`; `sentences`: what matters most; `stages`: each `stage` with its `title`, a `sentence`, and its `equations`: the number of the `equation`, its `rule`, the `part` of the car, what it is `about`, the `formula`, the same `with_numbers`, `why` this case applied, its `result` and its `inputs`, which have a `name`, `unit`, `value`, `raw`, and where they come `from` (an `equation`, or a `key` of the game's numbers).",
+    ),
+    row(
+        "physics.step",
+        r#"{ "steps": -1 }"#,
+        "`step` that is looked at, and for whoever drives `waits_at_step`: the drive's end, where nothing has changed.",
+    ),
+    row(
+        "physics.step_stages",
+        r#"{ "stages": 3 }"#,
+        "`step`, the `stage` that was worked out last, and `waits_at_step` as in `physics.step`.",
+    ),
+    row("physics.close", "{}", NOTHING),
+    row("runs.add", r#"{ "of": "g3" }"#, "`run`: its number."),
+    row(
+        "runs.set_presses",
+        r#"{ "run": "g4", "from_step": 40, "to_step": 60, "buttons": ["left"], "presses": [{ "button": "left", "from_step": 45, "to_step": 55 }] }"#,
+        ENDS,
+    ),
+    row(
+        "runs.move_presses",
+        r#"{ "run": "g4", "from_step": 40, "to_step": 60, "by_steps": 20, "buttons": ["left"] }"#,
+        ENDS,
+    ),
+    row(
+        "runs.insert_steps",
+        r#"{ "run": "g4", "at_step": 10, "steps": 30 }"#,
+        ENDS,
+    ),
+    row(
+        "runs.delete_steps",
+        r#"{ "run": "g4", "from_step": 0, "to_step": 30 }"#,
+        ENDS,
+    ),
+    with(
+        &["name"],
+        row(
+            "runs.get",
+            r#"{ "run": "g4", "at_step": 100 }"#,
+            "`run`, `name`, `of`, `first_step`, `last_step`, `changed_from_step` (the buttons), `differs_from_step` (the car), `state` (`finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`), `driven_to_step`, `finish_time_s`, `finish_gap_s`, `splits`, `missed`, and `car` before `at_step`: `step`, `position_m`, `kmh`, `velocity_m_per_s`, `direction`.",
+        ),
+    ),
+    row(
+        "runs.try",
+        r#"{ "run": "g4", "along": "gold", "variants": [{ "changes": [] }, { "changes": [{ "from_step": 80, "to_step": 119, "buttons": ["accelerate"], "presses": [] }] }] }"#,
+        "`tried`: how many of the variants, from the first on; `results`: for each `state`, `step`, `finish_time_s`, `progress_m`, `splits`, `car`.",
+    ),
+    row(
+        "runs.hold_last",
+        r#"{ "run": "g4" }"#,
+        "`steps`: how many it is longer now.",
+    ),
+    row(
+        "runs.keep",
+        r#"{ "run": "g4", "name": "Better" }"#,
+        "`ghost`: the same number.",
+    ),
+    row("timeline.open", r#"{ "ghost": "gold" }"#, NOTHING),
+    row("timeline.close", "{}", NOTHING),
+    row(
+        "edit.undo",
+        "{}",
+        "`undone`: what it was, in words; `null` if there was nothing.",
+    ),
+    row(
+        "edit.redo",
+        "{}",
+        "`redone`: what it was, in words; `null` if there was nothing.",
+    ),
+    row(
+        "drive.take_over",
+        r#"{ "ghost": "g3", "at": { "of": { "ghost": "g3", "step": 60 } } }"#,
+        "`job`, `state`. The car is there then, and waits.",
+    ),
+    row("ghosts.remove", r#"{ "ghosts": "g1" }"#, COUNT),
+    // `g5` is another run.
+    row("runs.discard", r#"{ "run": "g5" }"#, NOTHING),
+];
+
+/// What is done in the visit between the examples: before this method, these calls.
+pub const VISIT: &[(&str, &[(&str, &str)])] = &[
+    (
+        "drive.from_here",
+        &[("physics.step", r#"{ "steps": -20 }"#)],
+    ),
+    (
+        "ghosts.get_buttons",
+        &[
+            ("drive.start", "{}"),
+            ("drive.hold", r#"{ "accelerate": true }"#),
+            ("drive.step", r#"{ "steps": 300 }"#),
+            ("drive.stop", r#"{ "keep": true, "name": "Mine" }"#),
+        ],
+    ),
+    (
+        "runs.discard",
+        &[("drive.stop", "{}"), ("runs.add", r#"{ "of": "g3" }"#)],
+    ),
+];
+
+pub fn help(method: &str) -> Option<&'static Help> {
+    HELP.iter().find(|h| h.method == method)
+}
+
+/// Takes the texts of others out of an answer. In place of a name there is the ghost's number, and `names_left_out` says how many it were.
+pub fn leave_out_names(method: &str, answer: &mut Json) {
+    let mut count = 0;
+    for path in help(method).map_or(&[][..], |h| h.strangers) {
+        let parts: Vec<&str> = path.split('.').collect();
+        count += leave_out(&parts, answer);
+    }
+    if count > 0 {
+        answer["names_left_out"] = count.into();
+    }
+}
+
+fn leave_out(path: &[&str], within: &mut Json) -> usize {
+    let [first, rest @ ..] = path else { return 0 };
+    if let Some(list) = first.strip_suffix("[]") {
+        let all = within.get_mut(list).and_then(Json::as_array_mut);
+        return all
+            .into_iter()
+            .flatten()
+            .map(|one| leave_out(rest, one))
+            .sum();
+    }
+    // The number of the ghost or run that this is about, which is what it is called until somebody gives it a name.
+    let number = ["ghost", "run", "stored"]
+        .iter()
+        .find_map(|k| within.get(*k).filter(|v| v.is_string()).cloned());
+    let Some(field) = within.get_mut(*first) else {
+        return 0;
+    };
+    match (*first, &mut *field) {
+        ("changes", Json::Array(all)) => {
+            let of_theirs = all
+                .iter_mut()
+                .filter(|c| c["column"] == "name" || c["column"] == "tags");
+            of_theirs
+                .map(|c| (c["from"], c["to"]) = (Json::Null, Json::Null))
+                .count()
+        }
+        ("text", Json::String(table)) => {
+            let (without, count) = tmds_session::without_names(table);
+            *field = without.into();
+            count
+        }
+        (_, Json::Array(tags)) if tags.is_empty() => 0,
+        (_, Json::Array(tags)) => {
+            let count = tags.len();
+            *field = Json::Null;
+            count
+        }
+        (_, Json::String(name))
+            if Some(name.as_str()) != number.as_ref().and_then(Json::as_str)
+                && !name.is_empty() =>
+        {
+            *field = number.unwrap_or(Json::Null);
+            1
+        }
+        _ => 0,
+    }
+}

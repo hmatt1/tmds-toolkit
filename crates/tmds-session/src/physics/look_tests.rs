@@ -144,8 +144,8 @@ fn the_drive_goes_on_from_its_end() {
     call(&mut s, "drive.pause", json!({}));
     let end = wheel(&s).step_now();
     call(&mut s, "physics.step", json!({ "steps": -50 }));
-    let r = call(&mut s, "playback.step", json!({ "steps": 10 }));
-    assert_eq!(r["step"], (end + 10) as f64);
+    let r = call(&mut s, "drive.step", json!({ "steps": 10 }));
+    assert_eq!((&r["step"], &r["driven"]), (&json!(end + 10), &json!(10)));
 }
 
 /// The finish is there, and stays there.
@@ -204,17 +204,23 @@ fn only_from_here_cuts_and_a_finish_is_held() {
     );
 }
 
-/// `playback.step` takes steps away, as it always did, but not a finish.
+/// `drive.step` takes steps away, but not a finish.
 #[test]
 fn steps_that_are_taken_back_hold_a_finish() {
     let mut s = driving(|w| w.status() == Status::Over);
     let time = wheel(&s).finish_raw();
     // Only the run-out: the finish is still in it.
-    call(&mut s, "playback.step", json!({ "steps": -3 }));
+    call(&mut s, "drive.step", json!({ "steps": -3 }));
     assert!(s.state().last.is_none() && wheel(&s).finish_raw() == time);
-    call(&mut s, "playback.step", json!({ "steps": -900 }));
+    call(&mut s, "drive.step", json!({ "steps": -900 }));
     assert_eq!(wheel(&s).finish_raw(), None);
     assert_eq!(s.state().last.as_ref().expect("held").time_raw, time);
+    // Time that goes by drives on, from the end as well.
+    let end = wheel(&s).step_now();
+    call(&mut s, "physics.step", json!({ "steps": -20 }));
+    let r = call(&mut s, "playback.advance", json!({ "steps": 30 }));
+    assert_eq!(r["step"], (end + 30) as f64);
+    assert!(wheel(&s).looks_back().is_none());
 }
 
 #[test]

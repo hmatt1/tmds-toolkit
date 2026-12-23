@@ -67,7 +67,13 @@ fn a_crowd_of_ghosts_takes() {
     let bytes = rom.with_views(|_, vfs| vfs.read_path(&path).expect("reads").to_vec());
     let bytes = bytes.expect("the ROM");
     let ghost = Ghost::decode(&bytes).expect("a ghost");
-    for own in [0, 100, 500] {
+    // In a debug build all of them would only take minutes, and say nothing about how fast it is.
+    let crowds = if cfg!(debug_assertions) {
+        &[0, 10][..]
+    } else {
+        &[0, 100, 500]
+    };
+    for own in crowds.iter().copied() {
         let mut w = Window::new(Some(&shared), [1920, 1080]);
         let mut v = rom_view(&w);
         v.select(name).expect("selects");

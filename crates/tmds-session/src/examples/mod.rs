@@ -110,7 +110,8 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
 
 #[test]
 fn every_command_has_a_working_example_and_documentation() {
-    let mut left: Vec<&Spec> = commands::specs().collect();
+    // What the host does has its examples in `tmds-rpc`, where one is.
+    let mut left: Vec<&Spec> = commands::specs().filter(|s| !s.of_the_host).collect();
     for area in areas() {
         run(area, &mut left);
     }

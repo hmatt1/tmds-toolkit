@@ -36,10 +36,10 @@ fn finish(s: &mut Session, late: i32) -> i32 {
     }
     call(s, "drive.restart", json!({}));
     call(s, "drive.hold", json!({ "accelerate": false }));
-    call(s, "playback.step", json!({ "steps": 181 + late }));
+    call(s, "drive.step", json!({ "steps": 181 + late }));
     call(s, "drive.hold", json!({ "accelerate": true }));
     for _ in 0..200 {
-        call(s, "playback.step", json!({ "steps": 50 }));
+        call(s, "drive.step", json!({ "steps": 50 }));
         if let Some(time) = s.state().drive.wheel().and_then(Wheel::finish_raw) {
             return time;
         }
@@ -72,7 +72,10 @@ fn the_last_and_the_fastest_are_held() {
     assert_eq!(s.state().unsaved(), names);
     let is = call(&mut s, "drive.get", json!({}));
     assert_eq!(
-        (&is["last"]["time_raw"], &is["fastest"]["time_raw"]),
+        (
+            &is["last"]["finish_time_raw"],
+            &is["fastest"]["finish_time_raw"]
+        ),
         (&json!(slow), &json!(fast))
     );
     // Each can be kept, and the other one stays.
@@ -112,7 +115,7 @@ fn a_better_one_takes_both_places() {
     assert_eq!(held(&s), (Some(best), None));
     // The same time twice is one of them.
     finish(&mut s, 0);
-    call(&mut s, "playback.step", json!({ "steps": -900 }));
+    call(&mut s, "drive.step", json!({ "steps": -900 }));
     assert_eq!(held(&s), (Some(best), None));
     assert_eq!(s.state().unsaved(), ["your last drive"]);
 }

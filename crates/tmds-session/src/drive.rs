@@ -15,16 +15,16 @@ use tmds_sim::{Buttons, Driver as Sim, Events, PutBack, Status, Stop, World};
 
 use crate::chase::{LiveChase, View};
 use crate::commands::{
-    Done, DriveBack, DriveBringBack, DriveFromHere, DriveGet, DriveHold, DriveKeepLast, DrivePause,
-    DriveRestart, DriveResume, DriveSetKeys, DriveStart, DriveStop, DriveTakeOver, LastSplitIs,
-    PointIs, gaps, resolve, step_of, still_read, within,
+    DRIVEN, Done, DriveBack, DriveBringBack, DriveFromHere, DriveGet, DriveHold, DriveKeepLast,
+    DrivePause, DriveRestart, DriveResume, DriveSetKeys, DriveStart, DriveStep, DriveStop,
+    DriveTakeOver, LastSplitIs, PointIs, gaps, resolve, step_of, still_read, within,
 };
 use crate::error::{Error, Kind};
 use crate::heard::{Doing, Moment as HeardMoment, seen};
 use crate::history::{By, Caller};
 use crate::jobs::JobId;
 use crate::looks::Looks;
-use crate::names::{Change, GhostKey};
+use crate::names::{Change, GhostKey, seconds};
 use crate::over;
 use crate::own::{SKINS, clean_name};
 use crate::race::Race;
@@ -113,7 +113,7 @@ impl Driving {
     /// For what cannot be done meanwhile.
     pub(crate) fn in_the_way_of(&self, who: Caller) -> Option<Error> {
         Some(if self.who()? == who {
-            Error::new(Kind::NotNow, "stop driving first")
+            Error::not_now("you_drive", "stop driving first")
         } else {
             let e = Error::new(Kind::Busy, "somebody is driving");
             e.with("why", "driving")
@@ -518,7 +518,7 @@ impl Wheel {
         let (first, driven) = (drive.attempt().first, drive.progress().driven);
         let end = self.step_now();
         if !self.began || end <= -COUNTDOWN {
-            return Err(Error::new(Kind::NotNow, "nothing has been driven yet"));
+            return Err(Error::not_now("not_started", "nothing has been driven yet"));
         }
         let step = step.clamp(1 - COUNTDOWN, end);
         let back = driven - (first + (step + COUNTDOWN) as usize);
@@ -1168,7 +1168,7 @@ pub(crate) fn file_of(w: &Wheel, today: Option<u32>) -> Result<Vec<u8>, Error> {
     };
     tmds_sim::ghost::write_ghost(w.drive(), &about).map_err(|e| match e {
         WriteError::NotStarted => {
-            Error::new(Kind::NotNow, "there is nothing to keep before the start")
+            Error::not_now("not_started", "there is nothing to keep before the start")
         }
         e => Error::new(Kind::Failed, format!("{e}.")),
     })
@@ -1354,6 +1354,38 @@ impl DriveHold {
     }
 }
 
+/// How far a drive has come.
+#[derive(Serialize)]
+pub struct Stepped {
+    pub step: i64,
+    /// How many steps it were, which can be fewer than asked for; below 0 is back.
+    pub driven: i32,
+    /// As in `drive.get`.
+    pub state: &'static str,
+}
+
+impl DriveStep {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Stepped, Error> {
+        within("steps", f64::from(self.steps), DRIVEN)?;
+        at_the_wheel(s, by)?;
+        let finished = s.finished(false).filter(|_| self.steps < 0);
+        let w = at_the_wheel(s, by)?;
+        let driven = w.step(self.steps);
+        let out = Stepped {
+            step: w.step_now(),
+            driven,
+            state: w.state_name(),
+        };
+        // As with `drive.back`: whatever goes back over a finish, the finished drive is not lost.
+        let still = w.finish_raw().is_some();
+        if let Some(new) = finished.filter(|_| !still) {
+            s.hold(new);
+        }
+        s.turned();
+        Ok(out)
+    }
+}
+
 impl DrivePause {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
         at_the_wheel(s, by)?.pause();
@@ -1374,10 +1406,8 @@ impl DriveFromHere {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
         let back = at_the_wheel(s, by)?.looks_back();
         let end = || {
-            Error::new(
-                Kind::NotNow,
-                "the picture shows the end of the drive already",
-            )
+            let text = "the picture shows the end of the drive already";
+            Error::not_now("at_the_end", text)
         };
         let steps = back.ok_or_else(end)?;
         let steps = i32::try_from(steps).unwrap_or(i32::MAX);
@@ -1508,7 +1538,11 @@ pub enum Happening {
     /// The countdown is over.
     Started,
     /// The time was taken.
-    Split { at: PointIs, time_raw: u32 },
+    Split {
+        place: PointIs,
+        time_raw: u32,
+        time_s: f64,
+    },
     /// The car was put back, to the `start` or the last `checkpoint`.
     PutBack { to: &'static str },
 }
@@ -1528,15 +1562,17 @@ pub struct DriveIs {
     pub step: Option<i64>,
     /// While the physics lab looks back: the drive's end. It waits there and goes on from there.
     pub waits_at_step: Option<i64>,
-    /// Where the car is, in u.
-    pub position: Option<[f32; 3]>,
+    /// Where the car is. 1 m is 1 u of the game, and the second number is up.
+    pub position_m: Option<[f32; 3]>,
     pub race_time_raw: Option<i32>,
+    pub race_time_s: Option<f64>,
     pub kmh: Option<i32>,
     pub lap: Option<i32>,
     pub laps: Option<i32>,
     pub respawns: Option<u32>,
     pub last_split: Option<LastSplitIs>,
     pub finish_time_raw: Option<i32>,
+    pub finish_time_s: Option<f64>,
     /// What the finish time would have won: `bronze`, `silver`, `gold`, `author`.
     pub won: Option<&'static str>,
     /// The sixth near piece, where the simulation cannot go on: `drive.back`, or press `respawn` or `restart`.
@@ -1557,7 +1593,8 @@ impl LastIs {
     fn new(d: &crate::LastDrive) -> Self {
         Self {
             track: d.track.name(),
-            time_raw: d.time_raw,
+            finish_time_raw: d.time_raw,
+            finish_time_s: d.time_raw.map(seconds),
             won: d.won.map(Grade::name),
         }
     }
@@ -1566,7 +1603,8 @@ impl LastIs {
 #[derive(Serialize)]
 pub struct LastIs {
     pub track: String,
-    pub time_raw: Option<i32>,
+    pub finish_time_raw: Option<i32>,
+    pub finish_time_s: Option<f64>,
     pub won: Option<&'static str>,
 }
 
@@ -1594,6 +1632,7 @@ impl DriveGet {
                 gaps: gaps(race?, None, &split),
             })
         });
+        let finish_time = finish.or(ended.and_then(|e| e.time_raw));
         Ok(DriveIs {
             state,
             job: preparing,
@@ -1601,14 +1640,16 @@ impl DriveGet {
             against: w.and_then(|w| w.against).map(|k| k.to_string()),
             step: w.map(Wheel::step_shown),
             waits_at_step: w.filter(|w| w.looks_back().is_some()).map(Wheel::step_now),
-            position: w.map(Wheel::position),
+            position_m: w.map(Wheel::position),
             race_time_raw: w.map(Wheel::time_raw),
+            race_time_s: w.map(|w| seconds(w.time_raw())),
             kmh: w.map(Wheel::kmh),
             lap: w.map(|w| w.lap().0),
             laps: w.map(|w| w.lap().1),
             respawns: w.map(Wheel::respawns),
             last_split,
-            finish_time_raw: finish.or(ended.and_then(|e| e.time_raw)),
+            finish_time_raw: finish_time,
+            finish_time_s: finish_time.map(seconds),
             won: won.or(ended.and_then(|e| e.won)).map(Grade::name),
             refused_piece: w.and_then(Wheel::refused),
             late_steps: w.map(Wheel::late),
@@ -1665,8 +1706,9 @@ impl Wheel {
             }
             for s in points(self.world(), &m.events) {
                 add(Happening::Split {
-                    at: s.point.into(),
+                    place: s.point.into(),
                     time_raw: s.time_raw,
+                    time_s: seconds(s.time_raw),
                 });
             }
         }

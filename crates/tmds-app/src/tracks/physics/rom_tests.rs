@@ -68,14 +68,14 @@ impl Show {
             }
         }
         let (first, buttons) = buttons_of(trace, trace);
-        self.call("playback.step", json!({ "steps": first }));
+        self.call("drive.step", json!({ "steps": first }));
         let mut held = Json::Null;
         for b in buttons.into_iter().take(most) {
             if b != held {
                 self.call("drive.hold", b.clone());
                 held = b;
             }
-            if self.call("playback.step", json!({ "steps": 1 }))["driven"] != 1 {
+            if self.call("drive.step", json!({ "steps": 1 }))["driven"] != 1 {
                 break;
             }
         }

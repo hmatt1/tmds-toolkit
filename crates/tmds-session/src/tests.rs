@@ -528,10 +528,14 @@ fn a_script_is_told_what_the_bar_shows() {
     assert!(is["last_split"].is_null());
     let is = at(230);
     let split = json!({
-        "at": { "kind": "checkpoint", "number": 1, "lap": 2 },
+        "place": { "kind": "checkpoint", "number": 1, "lap": 2 },
         "time_raw": 225 * TICK,
+        "time_s": f64::from(225 * TICK) / 4096.0,
         // Silver's checkpoint is at 270, bronze's at 300.
-        "gaps": [{ "to": "silver", "gap_raw": -45 * TICK }, { "to": "bronze", "gap_raw": -75 * TICK }],
+        "gaps": [
+            { "to": "silver", "gap_raw": -45 * TICK, "gap_s": f64::from(-45 * TICK) / 4096.0 },
+            { "to": "bronze", "gap_raw": -75 * TICK, "gap_s": f64::from(-75 * TICK) / 4096.0 },
+        ],
     });
     assert_eq!((&is["lap"], &is["last_split"]), (&json!(2), &split));
     let is = at(320);
@@ -708,8 +712,8 @@ fn a_ghost_stays_with_its_track() {
     call(&mut s, SCRIPT, "ghosts.set", name).expect("renames");
     let e = call(&mut s, SCRIPT, "ghosts.follow", json!({ "ghost": "g1" })).expect_err("not here");
     assert_eq!(
-        (e.kind, &e.data[1]),
-        (Kind::NotNow, &("track", json!("sta/practice/0")))
+        (e.kind, e.data.last()),
+        (Kind::NotNow, Some(&("track", json!("sta/practice/0"))))
     );
     // A medal's skin and offset are those of one track.
     let gold = json!({ "ghosts": "gold", "skin": 3, "offset_steps": 10 });
@@ -758,7 +762,10 @@ fn what_cannot_be_imported_says_why() {
         (with("track", json!("nowhere")), Kind::Invalid),
         (with("name", json!("x".repeat(65))), Kind::Invalid),
         (with("name", json!("\u{202e}")), Kind::Invalid),
-        (with("from", json!({ "path": "C:/PRIVATE" })), Kind::Invalid),
+        (
+            with("from", json!({ "path": "C:/PRIVATE" })),
+            Kind::Unavailable,
+        ),
         (with("from", json!({ "bytes": "PRIVATE!" })), Kind::Invalid),
         (
             with("from", json!({ "bytes": "AAAA".repeat(1_500_000) })),
@@ -1277,11 +1284,11 @@ fn a_ghost_without_a_finish_has_no_time() {
     };
     let get = |s: &mut Session| call(s, SCRIPT, "ghosts.get", json!({ "ghost": "g1" }));
     let is = get(&mut s).expect("there");
-    assert!(is["time_raw"].is_null() && row(&mut s)["time_raw"].is_null());
+    assert!(is["finish_time_raw"].is_null() && row(&mut s)["finish_time_raw"].is_null());
     assert_eq!(is["splits"].as_array().map(Vec::len), Some(3), "no finish");
     s.open_race(None);
     let is = get(&mut s).expect("elsewhere");
-    assert!(is["time_raw"].is_null() && row(&mut s)["time_raw"].is_null());
+    assert!(is["finish_time_raw"].is_null() && row(&mut s)["finish_time_raw"].is_null());
     // Its clock runs to the end, though the car crosses the line.
     let run = TrackRun {
         crossings: vec![Crossing {

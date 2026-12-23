@@ -576,7 +576,7 @@ fn a_kept_drive_is_exact() {
     p.0.press(Buttons::ACCELERATE);
     p.0.call(
         Caller::Person,
-        "playback.step",
+        "drive.step",
         serde_json::json!({ "steps": 700 }),
     )
     .expect("drives");
@@ -603,9 +603,9 @@ fn with_a_run() -> Playback {
     let mut p = playback();
     for (name, params) in [
         ("drive.start", serde_json::json!({})),
-        ("playback.step", serde_json::json!({ "steps": 1 })),
+        ("drive.step", serde_json::json!({ "steps": 1 })),
         ("drive.hold", serde_json::json!({ "accelerate": true })),
-        ("playback.step", serde_json::json!({ "steps": 700 })),
+        ("drive.step", serde_json::json!({ "steps": 700 })),
         ("drive.stop", serde_json::json!({ "keep": true })),
         ("runs.add", serde_json::json!({ "of": "g1", "open": true })),
     ] {

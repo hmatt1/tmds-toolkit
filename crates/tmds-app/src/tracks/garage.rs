@@ -9,7 +9,7 @@ use tmds_core::pieces::Environment;
 use tmds_render::presets::{Lamps, Preset, RaceConfig};
 use tmds_render::{DrawInstance, Renderer};
 
-use crate::cars::draw::{self, CarDraw, CarMaterials, CarModel, Paint, Read};
+use crate::cars::draw::{self, CarDraw, CarMaterials, CarModel, Glass, Paint, Read, Thin};
 
 /// A car in a frame.
 #[derive(Clone, Copy)]
@@ -19,6 +19,16 @@ pub struct Car {
     pub shadow: bool,
     /// How bright the lamps for braking and for reverse gear are (0 to 31); `None`: as at rest.
     pub lamps: Option<[u8; 2]>,
+    /// How solid it is, in percent.
+    pub solid: u8,
+}
+
+impl Car {
+    /// How far it is from a place in u, squared.
+    fn far(&self, from: [f32; 3]) -> f32 {
+        let at = self.parts.body.m[3].map(|v| v as f32 / 4096.0);
+        (0..3).map(|k| (at[k] - from[k]).powi(2)).sum()
+    }
 }
 
 /// The look of a car in a race.
@@ -28,6 +38,27 @@ pub fn look(detailed: bool) -> Look {
     } else {
         Look::RaceFar
     }
+}
+
+/// Each car with how it is drawn if it can be seen through.
+fn numbered<'p>(
+    cars: impl IntoIterator<Item = &'p Car>,
+) -> impl Iterator<Item = (&'p Car, Option<Glass>)> {
+    let mut thin = 0;
+    cars.into_iter().map(move |c| {
+        let glass = Glass::new(c.solid, thin);
+        thin += usize::from(glass.is_some());
+        (c, glass)
+    })
+}
+
+/// The cars, those that can be seen through by how far they are from `eye`: what is behind one shines through it.
+pub fn far_first(cars: &[Car], eye: [f32; 3]) -> Vec<Car> {
+    let (mut all, mut thin): (Vec<Car>, Vec<Car>) =
+        cars.iter().partition(|c| Glass::new(c.solid, 0).is_none());
+    thin.sort_by(|a, b| b.far(eye).total_cmp(&a.far(eye)));
+    all.append(&mut thin);
+    all
 }
 
 #[derive(Default)]
@@ -86,60 +117,68 @@ impl Garage {
         self.paints.contains_key(&skin)
     }
 
-    /// The model for a look and a light or, until that is loaded, the one shown before it.
-    fn shown(&self, config: RaceConfig, detailed: bool) -> Option<(usize, &CarModel)> {
-        let [want, other] = [detailed, !detailed].map(|d| {
-            let i = usize::from(d);
-            self.models[i].as_ref().map(|(c, m)| (*c == config, i, m))
-        });
-        let right = |m: &(bool, usize, &CarModel)| m.0;
-        let all = [want.filter(right), other.filter(right), want, other];
-        all.into_iter().flatten().next().map(|(_, i, m)| (i, m))
+    /// Which model is there for a look and a light or, until that is loaded, the one shown before it.
+    fn shown(&self, config: RaceConfig, detailed: bool) -> Option<usize> {
+        let [want, other] = [detailed, !detailed].map(usize::from);
+        let is_there = |i: &usize| self.models[*i].is_some();
+        let is_right = |i: &usize| self.models[*i].as_ref().is_some_and(|m| m.0 == config);
+        let right = [want, other].into_iter().find(is_right);
+        right.or_else(|| [want, other].into_iter().find(is_there))
     }
 
-    /// Gets the lamps of these cars ready, for the next [`Garage::draws`]. Nothing goes to the GPU for that.
-    pub fn light<'p>(
-        &mut self,
-        config: RaceConfig,
-        detailed: bool,
-        cars: impl IntoIterator<Item = &'p Car>,
-    ) {
-        let Some((i, _)) = self.shown(config, detailed) else {
+    /// Makes the materials that these cars need and the model does not have, for the next [`Garage::draws`] of the same ones: other lamps than at rest, and
+    /// those of cars that can be seen through. Nothing goes to the GPU for that.
+    pub fn prepare(&mut self, config: RaceConfig, detailed: bool, cars: &[Car]) {
+        let Some(i) = self.shown(config, detailed) else {
             return;
         };
-        let Some((_, model)) = &self.models[i] else {
+        let Some((_, model)) = &mut self.models[i] else {
             return;
         };
         let rest = Lamps::race_car_at_rest(self.env == Some(Environment::Desert));
-        for lamps in cars.into_iter().filter_map(|c| c.lamps) {
-            if let Entry::Vacant(free) = self.lit[i].entry(lamps) {
-                free.insert(model.materials_with(&Lamps {
-                    lamp0: lamps[0],
-                    lamp1: lamps[1],
-                    ..rest
-                }));
+        let lit = |[brake, reverse]: [u8; 2]| Lamps {
+            lamp0: brake,
+            lamp1: reverse,
+            ..rest
+        };
+        let mut thin: Vec<Thin> = Vec::new();
+        for (c, glass) in numbered(cars) {
+            match (glass, c.lamps) {
+                (Some(g), lamps) => thin.push((g, lamps)),
+                (None, Some(lamps)) => {
+                    if let Entry::Vacant(free) = self.lit[i].entry(lamps) {
+                        free.insert(model.materials_with(&lit(lamps)));
+                    }
+                }
+                (None, None) => {}
             }
+        }
+        if !thin.is_empty() {
+            model.need(&thin, lit);
         }
     }
 
-    /// The draws of the cars of `env` with their `drawOrder`, in the game's order.
+    /// The draws of the cars of `env` with their `drawOrder`, in the game's order. Those that can be seen through come last, in the order in which they
+    /// are given: the farthest should be the first ([`far_first`]). `eye`: from where they are seen.
     pub fn draws<'a, 'p>(
         &'a self,
         env: Option<Environment>,
         config: RaceConfig,
         detailed: bool,
-        cars: impl IntoIterator<Item = &'p Car>,
+        (cars, eye): (impl IntoIterator<Item = &'p Car>, [f32; 3]),
     ) -> Vec<(u8, DrawInstance<'a>)> {
-        let model = self.shown(config, detailed).filter(|_| self.env == env);
-        let Some((i, model)) = model else {
+        let shown = self.shown(config, detailed).filter(|_| self.env == env);
+        let found = shown.and_then(|i| Some((i, &self.models[i].as_ref()?.1)));
+        let Some((i, model)) = found else {
             return Vec::new();
         };
-        draw::draws(cars.into_iter().map(|c| CarDraw {
+        draw::draws(numbered(cars).map(|(c, glass)| CarDraw {
             model,
             paint: self.paints.get(&c.skin).and_then(|p| p.image.as_ref()),
             parts: &c.parts,
             materials: c.lamps.and_then(|l| self.lit[i].get(&l)),
             shadow: c.shadow,
+            glass: glass.map(|g| ((g, c.lamps), eye)),
         }))
     }
 

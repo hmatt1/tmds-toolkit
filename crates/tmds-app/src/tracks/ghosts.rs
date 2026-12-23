@@ -5,7 +5,7 @@ use std::cell::{Ref, RefCell};
 use std::sync::Arc;
 
 use tmds_core::cars::CarRig;
-use tmds_core::ghosts::{Interpolation, Medal};
+use tmds_core::ghosts::{Interpolation, Medal, Split};
 use tmds_core::pieces::Environment;
 use tmds_session::{
     Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, State, Studio,
@@ -24,6 +24,8 @@ pub struct Playback {
     /// The near model with its wheels, as in the game's replay of the last race; else the one it draws for other cars.
     pub detailed: bool,
     pub names: bool,
+    /// Whether two ghosts that do not start together are compared as they are seen, and not each from its own start.
+    pub on_the_timeline: bool,
     /// The camera behind the car of the race with this serial number.
     chase: RefCell<Option<(u64, Chase)>>,
 }
@@ -36,6 +38,7 @@ impl Playback {
             hide_overlaps: true,
             detailed: true,
             names: true,
+            on_the_timeline: false,
             chase: RefCell::new(None),
         }
     }
@@ -101,6 +104,20 @@ impl Playback {
             skins.insert(0, own);
         }
         skins
+    }
+
+    /// The colour that tells a ghost from the others.
+    pub fn color(&self, key: GhostKey) -> [u8; 3] {
+        color_in(&self.studio.read(), key)
+    }
+
+    /// How far a ghost is behind another one at a place, as the race display writes it.
+    pub fn gap(&self, at: &Split, key: GhostKey, other: GhostKey) -> Option<String> {
+        let gap = self
+            .studio
+            .read()
+            .gap(at, (key, other), self.on_the_timeline)?;
+        Some(gap.to_string())
     }
 
     /// What a ghost is called, at the start of a line.
@@ -208,6 +225,12 @@ impl Playback {
             ..super::camera::behind()
         }
     }
+}
+
+/// [`Playback::color`] for whoever reads the state already.
+pub fn color_in(s: &State, key: GhostKey) -> [u8; 3] {
+    let chosen = s.whose(key).and_then(|w| s.doc.colour(w));
+    chosen.map_or_else(|| super::ghost_ui::usual_color(key), |c| c.0)
 }
 
 /// Tests set the scene with the same commands, applied at once.

@@ -113,3 +113,15 @@ taken out. The pixels that differ are the lamps'. There ours is compared with th
 | Boost pads | 100, 0 | 100, 0 | 100, 0 |
 
 Braking can hardly be seen: a car with gas and brake together loses almost no speed, and drivers do that to slide. Reversing hardly happens in these drives, so nothing is known about it.
+
+## See-through cars (not from the game)
+
+A ghost can be made see-through (`ghosts.set { opacity }`). The game has no such car, so this is ours (`tmds-app/src/cars/draw.rs`, `Glass`):
+
+- It is drawn after everything else, the farthest car first, and so **after the last shadow**. A shadow leaves out whatever has been drawn over the ground before it: drawn earlier, such a car would leave a bright hole of its shape in the shadows
+  of others.
+- Each has **two polygon IDs of its own** (14 to 45), one for its body and one for its lamps. Two polygons with the same ID do not blend: of two such cars only the first would be seen. The smoke has 10 to 13, the lamps of whole cars 47 to 49.
+- In the models a lamp comes before the body. That does no harm to a whole car, but here the body would lie over its lamps, so they are drawn again after it, and only from outside: nothing of such a car hides them from the other side.
+- Its smoke is as strong as the car.
+
+`tracks/glass_tests.rs` holds all of this in pictures.

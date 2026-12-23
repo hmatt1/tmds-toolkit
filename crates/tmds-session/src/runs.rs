@@ -17,13 +17,13 @@ use tmds_sim::{Buttons, Drive, MAX_UPDATES, PutBack, RunStart, SAVE_EVERY, Stop,
 use crate::commands::{
     Around, Done, Edit, PointIs, RunsAdd, RunsDeleteSteps, RunsDiscard, RunsGet, RunsHoldLast,
     RunsInsertSteps, RunsKeep, RunsMovePresses, RunsSetPresses, RunsTry, SplitIs, TimelineClose,
-    TimelineOpen, View, ViewCx, resolve,
+    TimelineOpen, View, ViewCx, read_ghost, resolve,
 };
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::drive::{COUNTDOWN, file_of, kmh_of, points};
 use crate::error::{Error, Kind};
 use crate::history::By;
-use crate::names::{GhostKey, GhostRef};
+use crate::names::{GhostKey, GhostRef, seconds};
 use crate::own::{GhostFile, MAX_NAME, SKINS, clean_name};
 use crate::race::{Driver, Ground, Origin, Recording};
 use crate::session::{Session, State};
@@ -445,11 +445,13 @@ pub struct Driven {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct CarAt {
     pub step: i64,
-    /// In u.
+    /// 1 m is 1 u of the game. The second number is up.
+    #[serde(rename = "position_m")]
     pub position: [f64; 3],
     /// What the game's speedometer shows, which has whole numbers only.
     pub kmh: i32,
-    /// In u per second. 0 up to the start, where the car only settles on its wheels.
+    /// 0 up to the start, where the car only settles on its wheels.
+    #[serde(rename = "velocity_m_per_s")]
     pub velocity: [f64; 3],
     /// The way it goes, of length 1; not always the way it looks. `null` while it stands.
     pub direction: Option<[f64; 3]>,
@@ -612,6 +614,7 @@ impl Driven {
         changes: &[Rewrite],
         until: Option<usize>,
         report: Option<usize>,
+        along: &Driver,
     ) -> Result<(Tried, usize), Error> {
         let own = &*self.run.buttons;
         let mut want = own.to_vec();
@@ -675,6 +678,8 @@ impl Driven {
             }
             state = next;
         }
+        let passed = (splits.len(), finish.is_some());
+        let progress = along.progress_of(passed, state.race.shown.position);
         let state = match (finish, how) {
             (Some(_), _) => "finished",
             (None, Some(how)) => how,
@@ -685,8 +690,10 @@ impl Driven {
             state,
             step: step_of(finish.map_or(at, |(_, behind)| behind)),
             finish_time_raw: finish.map(|(time, _)| time),
+            finish_time_s: finish.map(|(time, _)| seconds(time)),
+            progress_m: progress,
             splits: splits.iter().map(SplitIs::from).collect(),
-            at: car,
+            car,
         };
         // Up to a state that is kept it is less than that many.
         Ok((tried, at - from + SAVE_EVERY + touched / BUTTONS_A_STEP))
@@ -742,6 +749,16 @@ impl Driven {
         splits.map(|s| (s, self.original.ghost.time_at(s.point)))
     }
 
+    /// Its time at the finish, and how much later than the original's that is.
+    fn finish(&self) -> (Option<i32>, Option<i32>) {
+        let Ending::Finished { time_raw } = self.ending() else {
+            return (None, None);
+        };
+        let last = self.splits().last();
+        let gap = last.and_then(|(s, theirs)| Some(split_difference(s.time_raw, theirs?).raw));
+        (Some(time_raw), gap)
+    }
+
     /// The places where the original's time was taken and this one's is not. Not known before all of it is driven.
     pub fn missed(&self) -> Vec<&Split> {
         let there = |s: &&Split| self.splits().all(|(own, _)| own.point != s.point);
@@ -771,8 +788,8 @@ impl Driven {
             ..About::default()
         };
         write_ghost(&self.drive, &about).map_err(|e| match e {
-            tmds_sim::ghost::WriteError::NotStarted => Error::new(
-                Kind::NotNow,
+            tmds_sim::ghost::WriteError::NotStarted => Error::not_now(
+                "not_started",
                 "this run does not get past the countdown, so there is nothing to keep",
             ),
             e => Error::new(Kind::Failed, format!("{e}.")),
@@ -801,7 +818,8 @@ impl Document {
     /// Where a ghost of the project was driven, whether it is a recording or a run.
     pub fn track_of(&self, number: u32) -> Option<TrackSource> {
         let file = self.file(number).map(|f| f.track);
-        file.or_else(|| self.run(number).map(|r| r.track))
+        let run = || self.run(number).map(|r| r.track);
+        file.or_else(run).or_else(|| Some(self.copy_of(number)?.0))
     }
 }
 
@@ -1024,7 +1042,7 @@ fn set_of(
 }
 
 /// Puts what comes out of a change into the document.
-fn rewrite(cx: &mut EditCx, (n, run): (u32, Arc<Run>), change: &Rewrite) -> Result<Done, Error> {
+fn rewrite(cx: &mut EditCx, (n, run): (u32, Arc<Run>), change: &Rewrite) -> Result<RunEnds, Error> {
     let after = change.apply(&run.buttons);
     if after.len() > MAX_UPDATES {
         return Err(Error::too_large("steps of a run", MAX_UPDATES));
@@ -1036,7 +1054,44 @@ fn rewrite(cx: &mut EditCx, (n, run): (u32, Arc<Run>), change: &Rewrite) -> Resu
     if *after != *run.buttons {
         cx.set(Part::Run(n), Some(run.with(after)));
     }
-    Ok(Done {})
+    Ok(RunEnds {
+        run: GhostKey::Number(n).to_string(),
+        number: n,
+        ..RunEnds::default()
+    })
+}
+
+/// How a run ends now that its buttons are others. The fields are those of `runs.get`.
+#[derive(Default, Serialize)]
+pub struct RunEnds {
+    pub run: String,
+    #[serde(skip)]
+    number: u32,
+    /// `null` while its track is not open.
+    pub state: Option<&'static str>,
+    pub driven_to_step: Option<i64>,
+    pub finish_time_raw: Option<i32>,
+    pub finish_time_s: Option<f64>,
+    pub finish_gap_raw: Option<i32>,
+    pub finish_gap_s: Option<f64>,
+}
+
+impl RunEnds {
+    fn told(self, s: &Session) -> Self {
+        let Some(d) = s.state().driven(self.number) else {
+            return self;
+        };
+        let (finish, gap) = d.finish();
+        Self {
+            state: Some(d.ending().name()),
+            driven_to_step: Some(d.last_step()),
+            finish_time_raw: finish,
+            finish_time_s: finish.map(seconds),
+            finish_gap_raw: gap,
+            finish_gap_s: gap.map(seconds),
+            ..self
+        }
+    }
 }
 
 fn found(cx: &EditCx, run: GhostRef) -> Result<(u32, Arc<Run>), Error> {
@@ -1044,13 +1099,17 @@ fn found(cx: &EditCx, run: GhostRef) -> Result<(u32, Arc<Run>), Error> {
 }
 
 impl Edit for RunsSetPresses {
-    type Out = Done;
+    type Out = RunEnds;
+
+    fn after(out: RunEnds, s: &mut Session) -> RunEnds {
+        out.told(s)
+    }
 
     fn words(&self) -> String {
         format!("Change the buttons of {}", self.run.key)
     }
 
-    fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<Done, Error> {
+    fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<RunEnds, Error> {
         let found = found(cx, self.run)?;
         let steps = (self.from_step, self.to_step);
         let change = set_of(steps, self.buttons.as_deref(), &self.presses)?;
@@ -1059,13 +1118,17 @@ impl Edit for RunsSetPresses {
 }
 
 impl Edit for RunsMovePresses {
-    type Out = Done;
+    type Out = RunEnds;
+
+    fn after(out: RunEnds, s: &mut Session) -> RunEnds {
+        out.told(s)
+    }
 
     fn words(&self) -> String {
         format!("Move buttons of {}", self.run.key)
     }
 
-    fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<Done, Error> {
+    fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<RunEnds, Error> {
         let found = found(cx, self.run)?;
         let (from, to) = stretch(self.from_step, self.to_step, found.1.buttons.len())?;
         let least = -(from as i64);
@@ -1085,13 +1148,17 @@ impl Edit for RunsMovePresses {
 }
 
 impl Edit for RunsInsertSteps {
-    type Out = Done;
+    type Out = RunEnds;
+
+    fn after(out: RunEnds, s: &mut Session) -> RunEnds {
+        out.told(s)
+    }
 
     fn words(&self) -> String {
         format!("Insert time into {}", self.run.key)
     }
 
-    fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<Done, Error> {
+    fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<RunEnds, Error> {
         let found = found(cx, self.run)?;
         let len = found.1.buttons.len();
         let room = MAX_UPDATES - len;
@@ -1107,13 +1174,17 @@ impl Edit for RunsInsertSteps {
 }
 
 impl Edit for RunsDeleteSteps {
-    type Out = Done;
+    type Out = RunEnds;
+
+    fn after(out: RunEnds, s: &mut Session) -> RunEnds {
+        out.told(s)
+    }
 
     fn words(&self) -> String {
         format!("Take time out of {}", self.run.key)
     }
 
-    fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<Done, Error> {
+    fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<RunEnds, Error> {
         let found = found(cx, self.run)?;
         let (from, to) = stretch(self.from_step, self.to_step, found.1.buttons.len())?;
         rewrite(cx, found, &Rewrite::Delete { from, to })
@@ -1236,14 +1307,15 @@ impl RunsHoldLast {
         let (n, run) = run_of(&s.state().doc, self.run)?;
         let run = Arc::clone(run);
         let d = driven_to_the_end(s, n)?;
-        let steps = d.to_the_finish().ok_or_else(|| {
-            let why = match d.ending() {
-                Ending::NoMoreButtons { .. } => {
-                    "with these buttons the car does not get to the finish within 10 seconds"
-                }
-                _ => "this run does not end because its buttons do",
-            };
-            Error::new(Kind::NotNow, why)
+        let steps = d.to_the_finish().ok_or_else(|| match d.ending() {
+            Ending::NoMoreButtons { .. } => Error::not_now(
+                "no_finish",
+                "with these buttons the car does not get to the finish within 10 seconds",
+            ),
+            _ => Error::not_now(
+                "other_ending",
+                "this run does not end because its buttons do",
+            ),
         })?;
         let mut buttons = run.buttons.to_vec();
         buttons.resize(buttons.len() + steps, d.last_held());
@@ -1392,13 +1464,15 @@ pub struct RunIs {
     /// The last step that is driven.
     pub driven_to_step: Option<i64>,
     pub finish_time_raw: Option<i32>,
+    pub finish_time_s: Option<f64>,
     /// How much later than the original it finishes; below 0 is earlier.
     pub finish_gap_raw: Option<i32>,
+    pub finish_gap_s: Option<f64>,
     pub splits: Vec<RunSplit>,
     /// Where the original's time was taken and this one's is not.
     pub missed: Vec<PointIs>,
     /// The car before the step that was asked for; `null` without one, and where nothing is driven.
-    pub at: Option<CarAt>,
+    pub car: Option<CarAt>,
 }
 
 #[derive(Serialize)]
@@ -1407,6 +1481,7 @@ pub struct RunSplit {
     pub split: SplitIs,
     /// Against the original.
     pub gap_raw: Option<i32>,
+    pub gap_s: Option<f64>,
 }
 
 impl RunsGet {
@@ -1416,10 +1491,7 @@ impl RunsGet {
         let key = GhostKey::Number(n);
         let d = s.driven(n);
         let ending = d.map(Driven::ending);
-        let finish = match ending {
-            Some(Ending::Finished { time_raw }) => Some(time_raw),
-            _ => None,
-        };
+        let (finish, finish_gap) = d.map_or((None, None), Driven::finish);
         let gap = |s: &Split, theirs: Option<u32>| Some(split_difference(s.time_raw, theirs?).raw);
         let splits: Vec<RunSplit> = d
             .into_iter()
@@ -1427,6 +1499,7 @@ impl RunsGet {
             .map(|(s, theirs)| RunSplit {
                 split: s.into(),
                 gap_raw: gap(s, theirs),
+                gap_s: gap(s, theirs).map(seconds),
             })
             .collect();
         let missed = d.map(Driven::missed).unwrap_or_default();
@@ -1444,10 +1517,12 @@ impl RunsGet {
             state: ending.map_or("waiting", Ending::name),
             driven_to_step: d.map(Driven::last_step),
             finish_time_raw: finish,
-            finish_gap_raw: finish.and(splits.last()).and_then(|s| s.gap_raw),
+            finish_time_s: finish.map(seconds),
+            finish_gap_raw: finish_gap,
+            finish_gap_s: finish_gap.map(seconds),
             splits,
             missed: missed.iter().map(|s| s.point.into()).collect(),
-            at: self.at_step.and_then(|step| d?.car_at(step.into())),
+            car: self.at_step.and_then(|step| d?.car_at(step.into())),
         })
     }
 }
@@ -1479,9 +1554,13 @@ pub struct Tried {
     /// The step before which that was so. Behind the finish nothing counts any more, and nothing is driven but what is needed for `at`.
     pub step: i64,
     pub finish_time_raw: Option<i32>,
+    pub finish_time_s: Option<f64>,
+    /// How far the car has got at `step`, along the way of the ghost that it is measured by. That is searched behind the last place where a time was
+    /// taken and before the next one, so a shortcut past a checkpoint gains nothing.
+    pub progress_m: f64,
     pub splits: Vec<SplitIs>,
     /// The car before `at_step`; `null` if it never gets that far.
-    pub at: Option<CarAt>,
+    pub car: Option<CarAt>,
 }
 
 #[derive(Serialize)]
@@ -1493,6 +1572,8 @@ pub struct AllTried {
 
 impl RunsTry {
     pub(crate) fn get(self, s: &Session) -> Result<AllTried, Error> {
+        // Nobody's picture stands still where nobody looks.
+        let usual = if s.has_window() { TRIED } else { TRIED_AT_MOST };
         let s = s.state();
         let (n, _) = run_of(&s.doc, self.run)?;
         let d = s.driven(n).filter(|d| d.is_done());
@@ -1507,7 +1588,7 @@ impl RunsTry {
             at.transpose()
         };
         let most = match self.most_steps {
-            None => TRIED,
+            None => usual,
             Some(n) => {
                 let n = usize::try_from(n).ok();
                 let n = n.filter(|n| (1..=TRIED_AT_MOST).contains(n));
@@ -1516,6 +1597,10 @@ impl RunsTry {
         };
         let until = update("until_step", self.until_step)?;
         let report = update("at_step", self.at_step)?;
+        let along = match self.along {
+            Some(g) => read_ghost(s, resolve(&s.sight(), g)?)?,
+            None => &**d.original(),
+        };
         let (mut results, mut driven) = (Vec::new(), 0);
         for v in &self.variants {
             if driven >= most {
@@ -1533,7 +1618,7 @@ impl RunsTry {
                 fits.then_some(all).ok_or_else(e)
             });
             let changes = changes.map_err(|e| e.with("variant", results.len()))?;
-            let (tried, steps) = d.try_out(&changes, until, report)?;
+            let (tried, steps) = d.try_out(&changes, until, report, along)?;
             results.push(tried);
             driven += steps;
         }

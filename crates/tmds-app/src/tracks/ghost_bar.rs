@@ -7,10 +7,10 @@ use eframe::egui;
 use tmds_core::ghosts::{Split, TICK};
 use tmds_session::{
     Driver, GhostKey, GhostsFollow, GhostsSet, Live, Moment, PlaybackPause, PlaybackSeek,
-    PlaybackSet, PlaybackStep, SPEEDS, gap, point_name,
+    PlaybackSet, PlaybackStep, SPEEDS, point_name,
 };
 
-use super::ghost_ui::{color, gap_text, goal, raw_time};
+use super::ghost_ui::{gap_text, goal, raw_time};
 use super::sound::VOLUME;
 use super::{TracksView, scene};
 use crate::viewers::swatch;
@@ -95,14 +95,13 @@ impl TracksView {
     /// the width alone, or a click would miss the button that has just moved, and the picture would change its size.
     pub(super) fn ghost_bar(&self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        // In one row where there is room for all of it, else each in its own, which may wrap. More ghosts than the medals need room of their
-        // own at any width: whoever is out of sight cannot be followed.
+        // In one row where there is room for all of it, else each in its own, which may wrap. More ghosts than the medals have a list of their
+        // own beside the picture, and only one row here, however many they are.
         let only_medals = self.playback.list().iter().all(|k| k.medal().is_some());
         let has_room = ui.available_width() >= TWO_ROWS;
         if !only_medals {
             ui.horizontal_wrapped(|ui| self.transport(ui, has_room));
-            ui.horizontal_wrapped(|ui| self.medals(ui));
-            ui.horizontal_wrapped(|ui| self.follow(ui));
+            self.whom(ui);
         } else if ui.available_width() >= ONE_ROW {
             ui.horizontal(|ui| {
                 self.transport(ui, true);
@@ -227,10 +226,10 @@ impl TracksView {
         };
         let l = d.live(self.playback.ticks_of(m));
         if part == LinePart::Last {
-            self.last_split(ui, &d, &l);
+            self.last_split(ui, m, &d, &l);
             return;
         }
-        swatch(ui, color(m));
+        swatch(ui, self.playback.color(m));
         // Of one width whatever the digits are, so that nothing beside it jumps.
         let clock = egui::RichText::new(l.clock.to_string())
             .monospace()
@@ -246,7 +245,7 @@ impl TracksView {
     }
 
     /// The last checkpoint, the gap there, and whether the race or the recording is over.
-    fn last_split(&self, ui: &mut egui::Ui, d: &Driver, l: &Live) {
+    fn last_split(&self, ui: &mut egui::Ui, key: GhostKey, d: &Driver, l: &Live) {
         let last = l.passed.checked_sub(1).and_then(|i| d.splits.get(i));
         if let Some(s) = last {
             let name = if l.finished {
@@ -255,11 +254,16 @@ impl TracksView {
                 point_name(s.point)
             };
             ui.label(name);
-            if let Some((other, o)) = self.playback.versus()
-                && let Some(gap) = gap(s, &o)
+            if let Some((other, _)) = self.playback.versus()
+                && let Some(gap) = self.playback.gap(s, key, other)
             {
                 gap_text(ui, &gap);
-                ui.weak(format!("to {}", self.playback.name_inside(other)));
+                let whose = match self.playback.state().start_apart(key, other) {
+                    false => "",
+                    true if self.playback.on_the_timeline => ", on the timeline",
+                    true => ", in race time",
+                };
+                ui.weak(format!("to {}{whose}", self.playback.name_inside(other)));
             }
         }
         if l.ended && !l.finished {
@@ -308,7 +312,7 @@ impl TracksView {
         }
         painter.rect_filled(bar(rail.left(), x_at(now)), 3.0, v.selection.bg_fill);
         let mark_color = focus.as_ref().map_or(v.text_color(), |(m, _)| {
-            let [r, g, b] = color(*m);
+            let [r, g, b] = self.playback.color(*m);
             egui::Color32::from_rgb(r, g, b)
         });
         for (_, at) in marks() {
@@ -337,6 +341,31 @@ impl TracksView {
         }
     }
 
+    /// Whom the clock and the camera are about, and the way to the list of all ghosts.
+    fn whom(&self, ui: &mut egui::Ui) {
+        let size = egui::vec2(ui.available_width(), 24.0);
+        let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let mut line = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
+        line.set_clip_rect(row.intersect(ui.clip_rect()));
+        let list = self.playback.list();
+        let on = list.iter().filter(|k| self.playback.is_on(**k)).count();
+        let text = format!("Ghosts: {on} of {} shown", list.len());
+        let w = &mut Widgets::new(&mut line, &self.playback.studio);
+        let hover =
+            "The list of all ghosts: show and hide them, follow one, and change how they look";
+        if w.button_here(egui::Button::new(text), hover) {
+            self.list.asked.set(true);
+        }
+        if let Some((key, _)) = self.playback.focus() {
+            line.label("Following").on_hover_text(
+                "The ghost the camera, the clock and the details are about. The clock runs for all of them.",
+            );
+            swatch(&mut line, self.playback.color(key));
+            line.add(egui::Label::new(self.playback.name(key)).truncate());
+        }
+    }
+
     /// Which ghosts are shown.
     fn medals(&self, ui: &mut egui::Ui) {
         // Of a whole row.
@@ -360,7 +389,7 @@ impl TracksView {
                 w.ui.end_row();
                 w.ui.set_row_height(w.ui.spacing().interact_size.y);
             }
-            swatch(w.ui, color(k));
+            swatch(w.ui, self.playback.color(k));
             let on = self.playback.is_on(k);
             w.checkbox(on, text, |on| GhostsSet {
                 shown: on.into(),

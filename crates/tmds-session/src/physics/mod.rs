@@ -304,7 +304,7 @@ fn record_of(drive: &Drive, update: usize) -> Result<StepRecord, Error> {
 fn update_of(step: i64) -> Result<usize, Error> {
     let before = || {
         let text = "nothing has happened yet: the first step is -180";
-        Error::new(Kind::NotNow, text).with("min", 1 - COUNTDOWN)
+        Error::not_now("not_started", text).with("min", 1 - COUNTDOWN)
     };
     usize::try_from(step + COUNTDOWN - 1).map_err(|_| before())
 }
@@ -397,7 +397,7 @@ impl State {
     pub fn look_into_step(&self, who: Who, step: Option<i64>) -> Result<Seen, Error> {
         match who {
             Who::Driver => {
-                let nobody = || Error::new(Kind::NotNow, "nobody drives");
+                let nobody = || Error::needs("drive", "nobody drives");
                 let w = self.drive.wheel().ok_or_else(nobody)?;
                 let step = step.unwrap_or(w.step_shown());
                 let update = w.drive().attempt().first + update_of(step)?;

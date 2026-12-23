@@ -109,7 +109,7 @@ fn a_script_drives_to_the_finish() {
     );
     call(&mut s, SCRIPT, "drive.hold", json!({ "accelerate": true }));
     // Its clock is everybody's: the ghosts are at the same step.
-    let at = call(&mut s, SCRIPT, "playback.step", json!({ "steps": 281 }));
+    let at = call(&mut s, SCRIPT, "drive.step", json!({ "steps": 281 }));
     assert_eq!(at["step"], 100.0);
     let clock = call(&mut s, SCRIPT, "playback.get", json!({}));
     assert_eq!(
@@ -120,7 +120,7 @@ fn a_script_drives_to_the_finish() {
     assert_eq!(now["state"], "paused");
     assert!(now["kmh"].as_i64() > Some(10), "{now}");
     while get(&mut s)["state"] != "over" {
-        call(&mut s, SCRIPT, "playback.step", json!({ "steps": 50 }));
+        call(&mut s, SCRIPT, "drive.step", json!({ "steps": 50 }));
     }
     let now = get(&mut s);
     let finish = now["finish_time_raw"].as_i64().expect("a time");
@@ -130,7 +130,7 @@ fn a_script_drives_to_the_finish() {
     assert_eq!(kinds.first(), Some(&"started"));
     let last = events.last().expect("the finish");
     assert_eq!(
-        (&last["at"], &last["time_raw"]),
+        (&last["place"], &last["time_raw"]),
         (&json!({ "kind": "finish" }), &json!(finish))
     );
 
@@ -145,7 +145,7 @@ fn a_script_drives_to_the_finish() {
     let list = call(&mut s, SCRIPT, "ghosts.list", json!({}));
     let own = &list["ghosts"][3];
     assert_eq!(
-        (&own["name"], &own["skin"], &own["time_raw"]),
+        (&own["name"], &own["skin"], &own["finish_time_raw"]),
         (&json!("Mine"), &json!(5), &json!(finish))
     );
     // Its buttons are driven again.
@@ -166,7 +166,7 @@ fn a_script_drives_to_the_finish() {
     );
     let to = json!({ "ghost": "g1", "to": "return" });
     let file = call(&mut s, SCRIPT, "ghosts.export", to);
-    assert_eq!(file["buttons"], true);
+    assert_eq!(file["has_buttons"], true);
     let from = json!({ "from": { "bytes": file["bytes"] } });
     call(&mut s, SCRIPT, "ghosts.import", from);
     finish_jobs(&mut s);
@@ -353,7 +353,7 @@ fn others_wait_until_the_drive_is_over() {
     for (name, params) in [
         ("playback.seek", json!({ "at": { "step": 5 } })),
         ("playback.play", json!({})),
-        ("playback.step", json!({ "steps": 1 })),
+        ("drive.step", json!({ "steps": 1 })),
         ("drive.start", json!({})),
         ("drive.hold", json!({ "left": true })),
         ("drive.stop", json!({})),
@@ -447,7 +447,7 @@ fn what_cannot_be_kept_is_not_lost() {
     let kept = call(&mut s, ME, "drive.stop", json!({ "keep": true }));
     assert_eq!(kept["ghost"], "g1", "no number was lost");
     let is = call(&mut s, ME, "ghosts.get", json!({ "ghost": "g1" }));
-    assert!(is["time_raw"].is_null());
+    assert!(is["finish_time_raw"].is_null());
     let ended = s.state().ended.clone().expect("a drive");
     assert_eq!((ended.time_raw, ended.won), (None, None));
     assert_eq!(s.state().focus().map(|f| f.0), ended.ghost);
@@ -601,7 +601,7 @@ fn a_finished_drive_is_never_lost() {
         // Who has left it on purpose is not warned.
         let names = if what == "leave" { 0 } else { 1 };
         assert_eq!(s.state().unsaved().len(), names, "{what}");
-        assert_eq!(get(&mut s)["last"]["time_raw"], time);
+        assert_eq!(get(&mut s)["last"]["finish_time_raw"], time);
         let kept = call(&mut s, ME, "drive.keep_last", json!({}));
         assert_eq!(kept["ghost"], "g1", "{what}");
         assert!(s.state().last.is_none());
@@ -820,7 +820,7 @@ fn a_programs_drive_waits_for_it() {
     );
     call(&mut s, SCRIPT, "drive.hold", json!({ "accelerate": true }));
     think(&mut s);
-    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 200 }));
+    call(&mut s, SCRIPT, "drive.step", json!({ "steps": 200 }));
     call(&mut s, SCRIPT, "drive.restart", json!({}));
     think(&mut s);
     assert_eq!(wheel(&s).step_now(), -181, "a restart starts no clock");
@@ -841,7 +841,7 @@ fn a_programs_drive_waits_for_it() {
     let is = call(&mut s, ME, "drive.start", json!({}));
     for (name, params) in [
         ("drive.pause", json!({})),
-        ("playback.step", json!({ "steps": 1 })),
+        ("drive.step", json!({ "steps": 1 })),
     ] {
         let e = refused(&mut s, ME, name, params);
         assert_eq!(
@@ -881,11 +881,11 @@ fn a_step_tells_how_far_it_got() {
         "drive.hold",
         json!({ "accelerate": true, "up": true }),
     );
-    let on = call(&mut s, SCRIPT, "playback.step", json!({ "steps": 10_000 }));
+    let on = call(&mut s, SCRIPT, "drive.step", json!({ "steps": 10_000 }));
     assert_eq!(on["state"], "over");
     let driven = on["driven"].as_i64().expect("a number");
     assert_eq!(on["step"], (driven - 181) as f64);
-    let back = call(&mut s, SCRIPT, "playback.step", json!({ "steps": -10_000 }));
+    let back = call(&mut s, SCRIPT, "drive.step", json!({ "steps": -10_000 }));
     assert_eq!(
         (&back["driven"], &back["state"]),
         (&json!(-driven), &json!("paused"))
@@ -894,7 +894,7 @@ fn a_step_tells_how_far_it_got() {
     s.open_race(Some(made_up::crowded_race()));
     call(&mut s, SCRIPT, "drive.start", json!({}));
     call(&mut s, SCRIPT, "drive.hold", json!({ "accelerate": true }));
-    let on = call(&mut s, SCRIPT, "playback.step", json!({ "steps": 10_000 }));
+    let on = call(&mut s, SCRIPT, "drive.step", json!({ "steps": 10_000 }));
     assert_eq!(on["state"], "refused");
     assert!(get(&mut s)["refused_piece"].is_u64());
 }
@@ -912,7 +912,7 @@ fn nothing_counts_after_the_finish() {
             if done(wheel(s)) {
                 return;
             }
-            call(s, SCRIPT, "playback.step", json!({ "steps": 1 }));
+            call(s, SCRIPT, "drive.step", json!({ "steps": 1 }));
         }
         panic!("never gets there: {}", get(s));
     };
@@ -930,11 +930,11 @@ fn nothing_counts_after_the_finish() {
     let events = now["events"].as_array().expect("a list");
     let told: Vec<&Json> = events.iter().filter(|e| e["event"] == "split").collect();
     assert_eq!(
-        (told.len(), &told[2]["at"]),
+        (told.len(), &told[2]["place"]),
         (3, &json!({ "kind": "finish" })),
         "{now}"
     );
-    assert_eq!(now["last_split"]["at"], json!({ "kind": "finish" }));
+    assert_eq!(now["last_split"]["place"], json!({ "kind": "finish" }));
 }
 
 /// Pictures between the updates: the car glides, one update later, and the drive is the same.
@@ -1145,7 +1145,7 @@ fn a_drive_tells_the_way_it_has_come() {
     call(&mut s, SCRIPT, "drive.start", json!({}));
     let hold = json!({ "accelerate": true, "left": true });
     call(&mut s, SCRIPT, "drive.hold", hold);
-    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 481 }));
+    call(&mut s, SCRIPT, "drive.step", json!({ "steps": 481 }));
     let all = |s: &Session, by| wheel(s).passed(0, by).collect::<Vec<Passed>>();
     let ways = LineBy::ALL.map(|by| all(&s, by));
     let last = wheel(&s).trail().last;

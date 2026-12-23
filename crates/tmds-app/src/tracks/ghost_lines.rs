@@ -24,7 +24,7 @@ use tmds_session::{
 };
 
 use super::TracksView;
-use super::ghost_ui::color;
+use super::ghosts::color_in;
 use super::held_lines::{LineDraw, LineId};
 
 /// What is left of a line behind something where it is to be seen faintly.
@@ -117,6 +117,7 @@ struct Source {
     driver: Weak<Driver>,
     start: i32,
     look: LineLook,
+    color: [u8; 3],
 }
 
 /// What the lines looked like in the last picture. It is worked out again only when something has changed.
@@ -404,7 +405,9 @@ impl TracksView {
         {
             self.lines.runs.insert(line_id(k), Arc::downgrade(d));
         }
-        let put = self.screen.put_line(line_id(k), &line(d, color(k)));
+        let put = self
+            .screen
+            .put_line(line_id(k), &line(d, self.playback.color(k)));
         self.stop_what_failed();
         put
     }
@@ -483,7 +486,9 @@ impl TracksView {
         // Most of what changes a session has nothing to do with lines, such as a pause.
         let fits = |((key, d, start), f): ((GhostKey, &Arc<Driver>, i32), &Source)| {
             let same = f.key == key && f.start == start;
-            same && std::ptr::eq(f.driver.as_ptr(), Arc::as_ptr(d)) && f.look == drawn_as(key)
+            same && std::ptr::eq(f.driver.as_ptr(), Arc::as_ptr(d))
+                && f.look == drawn_as(key)
+                && f.color == color_in(&s, key)
         };
         let driven = self.driven_trail(&s).filter(|_| held.holds(DRIVEN));
         let is_same = is_same && driven == *trail;
@@ -499,6 +504,7 @@ impl TracksView {
                 driver: Arc::downgrade(d),
                 start,
                 look: l.clone(),
+                color: color_in(&s, key),
             });
             if !l.shown.unwrap_or(self.lines.on) {
                 continue;
@@ -521,7 +527,10 @@ impl TracksView {
                     by.insert(id, g.by);
                 }
             }
-            held.dress(id, look(&l, color(key), range, start, pixels, through));
+            held.dress(
+                id,
+                look(&l, color_in(&s, key), range, start, pixels, through),
+            );
             all.push(LineDraw {
                 id,
                 through: l.through == Some(Through::Full),
@@ -548,6 +557,6 @@ impl TracksView {
 }
 
 #[cfg(all(test, feature = "review-renders", not(target_arch = "wasm32")))]
-mod renders;
+pub mod renders;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

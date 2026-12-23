@@ -971,3 +971,8 @@ mod tests {
         assert_eq!(hidden(Some(3)), ['a', 'b', 'c'], "the hex tab");
     }
 }
+
+/// The same, painted into pictures.
+#[cfg(all(test, feature = "review-renders", not(target_arch = "wasm32")))]
+#[path = "app_review_renders.rs"]
+mod review_renders;

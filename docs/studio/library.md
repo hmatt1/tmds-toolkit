@@ -354,6 +354,8 @@ The same JSON on both sides, as `library.json` or as one record in the database:
   tabs are needed.
 - **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, and the fingerprint of its track if it has one (`track`), so that the page need not read them all. It is read from the file again whenever that comes in.
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
+- **`look`** (only for ghosts, and only if somebody has chosen anything): paint, colour, how solid, name tag, start, tags, lock, and whether its line is shown and its one colour ([ghost-list.md](ghost-list.md) 5). Each field is checked by itself when it is
+  used, and what a newer version has written there stays. An exported library does not have it.
 - **Kinds** later: `project`. Kinds and fields that this version doesn't know are kept as they are and not shown.
 - **Settings** are a record of their own (`settings.json`, or the entry `settings` beside the list), so that a damaged setting never costs a file. In it:
   - **`keep`**, whether anything is kept, written when somebody changes the box. It says nothing of anybody, so it is stored even if nothing else is, and outlives *Forget everything*: on a shared computer the box stays unticked. As long as it is
@@ -420,12 +422,20 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Which medals' ghosts are shown | `medals.*` | yes |
 | The medal that is compared with | `tracks.against` | yes. A ghost of one's own is another one on every track |
 | The ghost that is followed | | no: it is one of this race. Which one it is to be at first comes with hunting a track |
+| The gaps in race time, or on the timeline | `tracks.gaps_on_timeline` | yes |
+| The page beside the picture: Track or Ghosts | `tracks.page` | yes, as the panel itself |
+| How the list of ghosts is sorted and grouped | `tracks.ghost_sort`, `tracks.ghost_groups` | yes. **Find and sort** is unfolded then, so that nobody wonders about the order |
+| What somebody has looked for in the list (a part of a name, a kind, a tag); Select several; who is selected; the parts of the card below the list; As a table | | no: a search that stays would hide ghosts, and the rest is what somebody is doing |
+| Paint, colour, strength, name and line of a ghost of one's own | | yes, but with the ghost: they are kept with it in the library, not here. Those of a medal are the project's |
 | Which of one's own ghosts are shown | | no: the newest five of a track are, or the one that is watched |
 | The speed of playback; Smoother picture; Begin with the countdown | `speed`, `smooth`, `countdown` | yes |
 | Playing, the moment that is shown, a drive, a stretch or tool of the editor, an open card or question | | no: that is what somebody is doing, not how they like it |
 | The keys for driving | `keys.*` | yes |
-| Sound, how loud, which sounds, signs and lamps, and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
-| How the lines of all ghosts look | `lines.*` | yes |
+| Sound, how loud, which sounds, signs and lamps, what is seen (the race display, fades, sky, smoke, lights, the wider view), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
+| Which side of the card Sound is open: Hear or See | | no: it goes with an open card |
+| How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
+| The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
+| Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |
 | **Blocks** | | |
 | All blocks or Folders; the environment; the language | `blocks.browse`, `blocks.environment`, `blocks.language` | yes |

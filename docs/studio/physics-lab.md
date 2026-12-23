@@ -157,7 +157,7 @@ Each is a switch. They are drawn into the picture, so they are in videos later, 
 
 Units are in the names: `speed_m_per_s`, `acceleration_m_per_s2`, `position_m`. In `physics.explain`, where values are listed, the unit is a field (`m_per_s`).
 
-**Choices of the person** that should be there next time (for the library's record): `physics_open`, `physics_overlays` (the seven switches), `physics_details` (whether the parts and the formulas are open).
+**Choices of the person** that are there the next time ([library.md](library.md) 7.6): `physics.open`, the seven switches as `physics.forces` and so on, and `tracks.physics_parts` and `tracks.physics_formulas`.
 
 ## 8. Room for later
 

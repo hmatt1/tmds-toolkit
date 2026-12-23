@@ -111,6 +111,8 @@ pub struct Held {
     pub name: String,
     /// The race it is on, as [`Item::on`] has it.
     pub on: Option<String>,
+    /// How it looked when it was here, as [`Item::look`] has it.
+    pub look: Option<serde_json::Value>,
 }
 
 /// A ghost that is only open now: not kept, or not yet.
@@ -546,6 +548,7 @@ fn item_of(name: &str, v: &Version) -> NewItem {
         source: v.source.clone(),
         ghost: None,
         on: None,
+        look: None,
     }
 }
 
@@ -663,12 +666,18 @@ impl TmdsApp {
                     source: None,
                     ghost: None,
                     on: None,
+                    look: None,
                 };
                 (new, bytes_to_keep(file.bytes()))
             }
             Thing::Ghost(id) => match self.desk.ghosts.iter().find(|g| g.id == *id) {
                 Some(g) => {
-                    let Held { file, name, on } = &g.held;
+                    let Held {
+                        file,
+                        name,
+                        on,
+                        look,
+                    } = &g.held;
                     let new = NewItem {
                         kind: GHOST,
                         name: name.clone(),
@@ -677,6 +686,7 @@ impl TmdsApp {
                         source: None,
                         ghost: Some(file.facts),
                         on: on.clone(),
+                        look: look.clone(),
                     };
                     (new, bytes_to_keep(&file.bytes))
                 }
@@ -943,8 +953,7 @@ impl TmdsApp {
             let id = self.push_ghost(held);
             keep.extend(was_kept.then_some(Thing::Ghost(id)));
         }
-        // The last one first, as with Ctrl+Z.
-        files.iter().rev().for_each(|f| self.back_on_track(f));
+        files.iter().for_each(|f| self.back_on_track(f));
         keep.iter().for_each(|thing| self.keep(thing));
     }
 
@@ -987,9 +996,10 @@ impl TmdsApp {
     /// Closes a ghost that is only open. There may be no other one, so it can come back.
     fn close_ghost(&mut self, id: u32) {
         let at = self.desk.ghosts.iter().position(|g| g.id == id);
-        let Some(held) = at.map(|at| self.desk.ghosts.remove(at).held) else {
+        let Some(mut held) = at.map(|at| self.desk.ghosts.remove(at).held) else {
             return;
         };
+        held.look = self.look_now(&held.file.sha1).or(held.look);
         self.take_off_track(&held.file.sha1);
         self.tell_of_gone_ghosts(vec![(held, false)]);
     }
@@ -1035,6 +1045,7 @@ impl TmdsApp {
                 file: Rc::new(file),
                 name,
                 on: here.map(|t| t.name()),
+                look: None,
             });
             // It may have been taken off its track before.
             self.back_on_track(&hash);
@@ -1243,6 +1254,7 @@ impl TmdsApp {
                     file: Rc::new(file),
                     name: new.name.clone(),
                     on: new.on.clone(),
+                    look: new.look.clone(),
                 });
                 true
             }
@@ -2041,6 +2053,9 @@ impl TmdsApp {
         self.take_bundles();
         self.save_exported(ctx);
         self.follow_ghosts(ctx);
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.keep_looks();
+        }
         self.take_waiting(ctx);
         if let Some(item) = self.next_read() {
             self.desk.reading = item.kind == GAME;
@@ -2254,6 +2269,8 @@ impl TmdsApp {
             }
             (Edit::Rename { .. }, Ok(())) => say("renamed something"),
             (Edit::Place { .. }, Ok(())) => say("remembered which track a ghost is on"),
+            (Edit::Look(looks), Ok(())) => self.has_kept_looks(&looks),
+            (Edit::Look(_), Err(_)) => self.has_not_kept_looks(),
             (Edit::Place { .. }, Err(_)) => {
                 self.stop_watching();
                 self.warn("Its track could not be remembered just now.".into(), None);
@@ -2316,6 +2333,7 @@ impl TmdsApp {
             file: Rc::new(file),
             name: item.name.clone(),
             on: item.on.clone(),
+            look: item.look.clone(),
         };
         match want {
             Want::Forget => self.part(item, Parting::Close(Some(Back::Ghosts(vec![(held, true)])))),
@@ -2323,7 +2341,7 @@ impl TmdsApp {
                 self.desk.refused.insert(item.file.clone());
                 self.part(item, Parting::StayGhost(held));
             }
-            Want::Track => self.put_on_track(&held.file, &held.name),
+            Want::Track => self.put_on_track(&held),
             Want::Show => {}
         }
     }
@@ -2831,7 +2849,7 @@ impl TmdsApp {
             is_ghost: true,
         };
         let open = desk.ghosts.iter().map(|g| {
-            let Held { file, name, on } = &g.held;
+            let Held { file, name, on, .. } = &g.held;
             let len = file.bytes.len() as u64;
             let what = self.ghost_text(&file.sha1, Some(file.facts), on.as_deref(), len);
             row(

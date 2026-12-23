@@ -230,7 +230,7 @@ impl SeenPreset {
 }
 
 /// How an effect is until somebody chooses otherwise: as in the game.
-fn usual(e: Effect) -> Switch {
+pub(crate) fn usual(e: Effect) -> Switch {
     if e.is_sound() {
         Preset::AsInTheGame.switch(e)
     } else {

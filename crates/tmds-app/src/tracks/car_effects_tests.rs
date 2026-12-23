@@ -85,7 +85,7 @@ fn at_each_picture(
     v.set_mode(Mode::Follow);
     let numbers = numbers(drive);
     let (first, buttons) = buttons_of(drive, trace);
-    call(&w, "playback.step", json!({ "steps": first }));
+    call(&w, "drive.step", json!({ "steps": first }));
     let mut held = Json::Null;
     // A picture shows the step of two updates before it.
     for (n, b) in (2i64..).zip(buttons) {
@@ -93,7 +93,7 @@ fn at_each_picture(
             call(&w, "drive.hold", b.clone());
             held = b;
         }
-        call(&w, "playback.step", json!({ "steps": 1 }));
+        call(&w, "drive.step", json!({ "steps": 1 }));
         let is_over = {
             let s = v.playback.state();
             s.drive.wheel().expect("drives").finish_raw().is_some()

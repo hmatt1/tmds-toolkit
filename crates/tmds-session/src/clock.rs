@@ -3,7 +3,7 @@
 //!
 //! Real time comes from outside, in [`Transport::advance`]. The same calls give the same state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use tmds_core::ghosts::{Interpolation, advance_ticks};
@@ -42,6 +42,7 @@ pub(crate) struct Sight<'a> {
     pub race: Option<&'a Race>,
     pub doc: &'a Document,
     pub followed: GhostKey,
+    pub selected: &'a BTreeSet<GhostKey>,
     /// The numbers of ghosts that are being imported, each with its job.
     pub coming: &'a BTreeMap<u32, JobId>,
 }

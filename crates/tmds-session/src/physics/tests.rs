@@ -22,11 +22,11 @@ fn driving(steps: i32) -> Session {
     call(&mut s, "drive.start", json!({}));
     finish_jobs(&mut s);
     call(&mut s, "drive.hold", json!({ "accelerate": true }));
-    call(&mut s, "playback.step", json!({ "steps": steps.min(260) }));
+    call(&mut s, "drive.step", json!({ "steps": steps.min(260) }));
     call(&mut s, "drive.hold", json!({ "left": true }));
     call(
         &mut s,
-        "playback.step",
+        "drive.step",
         json!({ "steps": (steps - 260).max(0) }),
     );
     s

@@ -24,6 +24,7 @@ use super::camera::Mode;
 use super::garage::Car;
 use super::over::{draw_label, project};
 use crate::model_view::camera::Pointer;
+use crate::stays::Stays;
 use draw::{Tip, What, force_color};
 use held::Layer;
 
@@ -55,6 +56,12 @@ impl LabView {
     /// Whether it can be opened here.
     pub fn has_room(&self) -> bool {
         self.has_room
+    }
+
+    /// How much of a step is unfolded. Whether the lab is open and what it draws is the session's.
+    pub fn choices(&mut self, s: &mut Stays<'_>) {
+        s.flag("tracks.physics_parts", &mut self.parts, false);
+        s.flag("tracks.physics_formulas", &mut self.details, false);
     }
 }
 

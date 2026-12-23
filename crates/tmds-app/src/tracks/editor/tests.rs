@@ -158,7 +158,7 @@ impl Desk {
             patience.check("the wheel");
         }
         self.call("drive.hold", json!({ "accelerate": true }));
-        self.call("playback.step", json!({ "steps": steps }));
+        self.call("drive.step", json!({ "steps": steps }));
         self.call("drive.stop", json!({ "keep": true, "name": "Mine" }));
         while self
             .v
@@ -274,7 +274,7 @@ fn the_line_is_about_what_was_kept_last() {
         d.frame(Vec::new());
         patience.check("the wheel");
     }
-    d.call("playback.step", json!({ "steps": 300 }));
+    d.call("drive.step", json!({ "steps": 300 }));
     d.call("drive.stop", json!({ "keep": true, "name": "Later" }));
     d.rest();
     d.says("Later is a ghost now");
@@ -885,7 +885,7 @@ fn a_medal_shows_its_steering() {
     }
     // A driving key: whoever presses one has read what they do.
     d.tap(Key::ArrowUp, Modifiers::NONE);
-    d.call("playback.step", json!({ "steps": 300 }));
+    d.call("drive.step", json!({ "steps": 300 }));
     d.frame(Vec::new());
     d.click("Stop");
     d.click("Keep it");

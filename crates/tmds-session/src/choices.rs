@@ -14,9 +14,10 @@ use crate::commands::{CameraSet, Command, EffectsSet, LinesSet, PlaybackSet, Sou
 use crate::document::{Document, Part, Value};
 use crate::history::Caller;
 use crate::keys::{Does, Keys};
-use crate::lines::{LineColour, LineField, LinePart, LineValue, WidthIn};
+use crate::lines::{LineColour, LineField, LinePart};
+use crate::physics::Lab;
 use crate::session::Session;
-use crate::sounds::{Effect, Loudness, Preset};
+use crate::sounds::{Effect, Loudness, usual};
 
 /// Choices by their names.
 pub type Choices = BTreeMap<String, Json>;
@@ -24,7 +25,7 @@ pub type Choices = BTreeMap<String, Json>;
 pub type Changes = BTreeMap<String, Option<Json>>;
 
 /// Where the names begin that are the session's. Everything else in a host's record is somebody else's.
-pub const GROUPS: [&str; 9] = [
+pub const GROUPS: [&str; 10] = [
     "keys",
     "smooth",
     "countdown",
@@ -34,21 +35,54 @@ pub const GROUPS: [&str; 9] = [
     "lines",
     "camera",
     "medals",
+    "physics",
 ];
 
 /// The parts of a line's look. Those of one row only make sense together.
-const LINES: [&[&str]; 7] = [
+///
+/// `lines.set` has one thickness and one strength, which are those of what is shown. Here lines and trails have their own, and so are both there again, whichever
+/// of them is shown the next time.
+const LINES: [&[&str]; 11] = [
     &["shown"],
     &["width", "width_in"],
     &["opacity"],
+    &["trail_width", "trail_width_in"],
+    &["trail_opacity"],
     &["through"],
-    &["part", "next_s"],
+    // After those that are told together with a part.
+    &["part"],
+    &["next_s"],
+    &["trail_s"],
     &["colour"],
     &["legend"],
 ];
 
+/// What a name in [`LINES`] is called by `lines.set`, and the part that has to be shown for it.
+fn line_field(name: &str) -> (&str, Option<LinePart>) {
+    match name.strip_prefix("trail_") {
+        Some(own @ ("width" | "width_in" | "opacity")) => (own, Some(LinePart::Trail)),
+        _ if matches!(name, "width" | "width_in" | "opacity") => (name, Some(LinePart::Whole)),
+        _ => (name, None),
+    }
+}
+
 /// How the camera behind the car is turned, as `camera.set` has it.
 const CAMERA: [&str; 3] = ["yaw_deg", "pitch_deg", "distance"];
+
+/// The physics lab: whether it is open, and its switches as `physics.set_overlays` has them.
+fn lab(l: &mut Lab) -> [(&'static str, &mut bool); 8] {
+    let o = &mut l.overlays;
+    [
+        ("open", &mut l.is_open),
+        ("forces", &mut o.forces),
+        ("speed", &mut o.speed),
+        ("contacts", &mut o.contacts),
+        ("grip", &mut o.grip),
+        ("collision", &mut o.collision),
+        ("surface", &mut o.surface),
+        ("checkpoints", &mut o.checkpoints),
+    ]
+}
 
 /// A name as it is written outside.
 fn word(of: impl serde::Serialize) -> String {
@@ -88,6 +122,7 @@ pub fn names() -> Vec<String> {
     all.extend(CAMERA.map(|f| format!("camera.{f}")));
     all.extend(Medal::ALL.map(|m| format!("medals.{}", m.name())));
     all.extend(Does::ALL.map(|d| format!("keys.{}", word(d))));
+    all.extend(lab(&mut Lab::default()).map(|(f, _)| format!("physics.{f}")));
     for e in Effect::ALL {
         let name = effect_name(e);
         all.push(format!("effects.{name}.on"));
@@ -129,31 +164,43 @@ impl Document {
     /// How the lines of all ghosts look, where that is not as usual.
     fn chosen_lines(&self, put: &mut impl FnMut(&str, Json)) {
         let look = self.line(None);
+        let usual = Self::default();
         if self.lines_shown() {
             put("shown", true.into());
         }
         if !self.legend_shown() {
             put("legend", false.into());
         }
-        if look.width != WidthIn::Screen.usual() {
-            put("width", look.width.value().into());
-            put("width_in", json!(look.width.of));
-        }
-        if let Some(Value::Number(n)) = self.get(Part::Line(None, LineField::Opacity))
-            && *n != 100
-        {
-            put("opacity", (f64::from(*n) / 100.0).into());
+        for (part, names) in [
+            (LinePart::Whole, ["width", "width_in", "opacity"]),
+            (
+                LinePart::Trail,
+                ["trail_width", "trail_width_in", "trail_opacity"],
+            ),
+        ] {
+            let [now, usual] = [self, &usual].map(|d| d.line_as(None, part));
+            let [width, width_in, opacity] = names;
+            if now.width != usual.width {
+                put(width, now.width.value().into());
+                put(width_in, json!(now.width.of));
+            }
+            if now.opacity != usual.opacity {
+                let hundredths = (f64::from(now.opacity) * 100.0).round();
+                put(opacity, (hundredths / 100.0).into());
+            }
         }
         if let Some(t) = look.through {
             put("through", json!(t));
         }
-        if let Some(Value::Line(LineValue::Part(..))) = self.get(Part::Line(None, LineField::Part))
-        {
-            let usual = Self::default().line(None);
-            if look.part != LinePart::Whole || look.next_s != usual.next_s {
-                put("part", json!(look.part));
-                put("next_s", look.next_s.into());
-            }
+        let usual = usual.line(None);
+        if look.part != usual.part {
+            put("part", json!(look.part));
+        }
+        if look.next_s != usual.next_s {
+            put("next_s", look.next_s.into());
+        }
+        if look.trail_s != usual.trail_s {
+            put("trail_s", look.trail_s.into());
         }
         if look.colour != LineColour::Own {
             put("colour", json!(look.colour));
@@ -191,21 +238,27 @@ impl Session {
                 all.insert(format!("camera.{field}"), now.into());
             }
         }
+        let (mut now, mut usual_lab) = (s.stage.lab, Lab::default());
+        for ((name, now), (_, usual)) in lab(&mut now).into_iter().zip(lab(&mut usual_lab)) {
+            if now != usual {
+                all.insert(format!("physics.{name}"), (*now).into());
+            }
+        }
         for m in Medal::ALL {
             let shown = s.doc.medal_shown(m);
             if shown != Document::default().medal_shown(m) {
                 all.insert(format!("medals.{}", m.name()), shown.into());
             }
         }
-        let (now, usual) = (s.stage.sound, Loudness::default());
-        if now.on != usual.on {
+        let (now, at_first) = (s.stage.sound, Loudness::default());
+        if now.on != at_first.on {
             all.insert("sound.on".into(), now.on.into());
         }
-        if now.volume != usual.volume {
+        if now.volume != at_first.volume {
             all.insert("sound.volume".into(), now.volume.into());
         }
         for e in Effect::ALL {
-            let (now, usual) = (s.doc.effect(e), Preset::AsInTheGame.switch(e));
+            let (now, usual) = (s.doc.effect(e), usual(e));
             let name = effect_name(e);
             if now.on != usual.on {
                 all.insert(format!("effects.{name}.on"), now.on.into());
@@ -248,12 +301,13 @@ impl Session {
                 }
             }
         }
+        self.set_lab(new);
         self.set_medals(new);
         for field in ["on", "volume"] {
             self.choose_fields::<SoundSet>("sound", &[field], new);
         }
         for e in Effect::ALL {
-            let (name, usual) = (effect_name(e), Preset::AsInTheGame.switch(e));
+            let (name, usual) = (effect_name(e), usual(e));
             let on = new.get(&format!("effects.{name}.on"));
             let on = on.map(|v| v.as_ref().and_then(Json::as_bool).unwrap_or(usual.on));
             let whose = new.get(&format!("effects.{name}.whose"));
@@ -266,14 +320,39 @@ impl Session {
                 self.choose::<EffectsSet>(Map::from_iter([(name.into(), to)]));
             }
         }
+        self.set_lines(new);
+    }
+
+    fn set_lines(&mut self, new: &Changes) {
+        // A thickness is taken for the part that is shown, so another one may be shown on the way.
+        let part = self.state().doc.line(None).part;
         for fields in LINES {
             self.choose_fields::<LinesSet>("lines", fields, new);
+            if fields == ["part"] && !new.contains_key("lines.part") {
+                self.choose::<LinesSet>(Map::from_iter([("part".into(), json!(part))]));
+            }
         }
     }
 
     /// Everything is as usual again.
     pub fn forget_choices(&mut self) {
         self.set_choices(&names().into_iter().map(|n| (n, None)).collect());
+    }
+
+    /// Not by its commands: they need an open track.
+    fn set_lab(&mut self, new: &Changes) {
+        let mut usual = Lab::default();
+        let mut is_new = false;
+        let now = &mut self.state_mut().stage.lab;
+        for ((name, now), (_, usual)) in lab(now).into_iter().zip(lab(&mut usual)) {
+            if let Some(on) = new.get(&format!("physics.{name}")) {
+                *now = on.as_ref().and_then(Json::as_bool).unwrap_or(*usual);
+                is_new = true;
+            }
+        }
+        if is_new {
+            self.turned();
+        }
     }
 
     /// They are shown on every track, so none has to be open.
@@ -319,7 +398,7 @@ impl Session {
     fn choose_fields<C: DeserializeOwned + Into<Command>>(
         &mut self,
         group: &str,
-        fields: &[&str],
+        fields: &[&'static str],
         new: &Changes,
     ) {
         let path = |f: &str| format!("{group}.{f}");
@@ -331,16 +410,32 @@ impl Session {
         } else {
             Choices::new()
         };
-        let value = |f: &str| {
+        let value = |f: &'static str| {
             let value = match new.get(&path(f)) {
                 Some(v) => v.as_ref(),
                 None => now.get(&path(f)),
             };
-            (f.to_owned(), value.cloned().unwrap_or(Json::Null))
+            (f, value.cloned().unwrap_or(Json::Null))
         };
-        let reset = fields.iter().map(|f| ((*f).to_owned(), Json::Null));
-        if !self.choose::<C>(fields.iter().map(|f| value(f)).collect()) {
-            self.choose::<C>(reset.collect());
+        let set = |s: &mut Self, all: &[(&str, Json)]| {
+            let mut params = Map::new();
+            for (f, v) in all {
+                let (name, part) = if group == "lines" {
+                    line_field(f)
+                } else {
+                    (*f, None)
+                };
+                params.insert(name.to_owned(), v.clone());
+                if let Some(p) = part {
+                    params.insert("part".into(), json!(p));
+                }
+            }
+            s.choose::<C>(params)
+        };
+        let all: Vec<_> = fields.iter().map(|f| value(f)).collect();
+        if !set(self, &all) {
+            let reset: Vec<_> = fields.iter().map(|f| (*f, Json::Null)).collect();
+            set(self, &reset);
         }
     }
 
@@ -386,12 +481,18 @@ mod tests {
             "camera.set",
             json!({ "of": "behind", "yaw_deg": -123.4, "pitch_deg": 21.7, "distance": 2.35 }),
         );
+        call(s, "physics.open", json!({}));
+        call(
+            s,
+            "physics.set_overlays",
+            json!({ "forces": false, "speed": false, "contacts": false, "grip": false, "collision": true, "surface": true, "checkpoints": true }),
+        );
         for (medal, on) in [("gold", false), ("silver", true), ("bronze", true)] {
             call(s, "ghosts.set", json!({ "ghosts": medal, "shown": on }));
         }
         call(s, "sound.set", json!({ "on": true, "volume": 0.31 }));
         for e in Effect::ALL {
-            let usual = Preset::AsInTheGame.switch(e);
+            let usual = usual(e);
             let mut to = json!({ "on": !usual.on });
             if e.has_whose() {
                 to["whose"] = match usual.whose {
@@ -403,8 +504,13 @@ mod tests {
         }
         let colours = json!({
             "by": "slide", "range": { "min": -5.0, "max": 60.5 },
-            "stops": [{ "at": 0.0, "colour": "#102030" }, { "at": 0.333, "colour": "#ffffff" }, { "at": 1.0, "colour": "#000000" }],
+            "stops": [{ "share": 0.0, "colour": "#102030" }, { "share": 0.333, "colour": "#ffffff" }, { "share": 1.0, "colour": "#000000" }],
         });
+        call(
+            s,
+            "lines.set",
+            json!({ "part": "trail", "width": 12.5, "width_in": "screen", "opacity": 0.35, "trail_s": 4.5 }),
+        );
         call(
             s,
             "lines.set",
@@ -522,7 +628,10 @@ mod tests {
         for bad in [
             "sound.volume",
             "lines.width",
+            "lines.trail_width",
+            "lines.trail_opacity",
             "lines.next_s",
+            "lines.trail_s",
             "lines.colour",
         ] {
             let mut s = session();
@@ -532,10 +641,54 @@ mod tests {
             assert!(!left.contains_key(bad), "{bad}");
             let mut wanted = before.clone();
             for of in [&mut left, &mut wanted] {
-                of.retain(|n, _| n != bad && n != "lines.width_in" && n != "lines.part");
+                of.retain(|n, _| n != bad && !n.ends_with("width_in"));
             }
             assert_eq!(left, wanted, "{bad}");
         }
+    }
+
+    /// Lines and trails have a thickness, a strength and a length of their own, and none is lost while the other is shown. Nor does it matter that a change
+    /// comes in from another window while a trail is shown here.
+    #[test]
+    fn lines_and_trails_are_both_kept() {
+        let mut s = session();
+        let trail = json!({ "part": "trail", "width": 1.5, "opacity": 0.4, "trail_s": 9.0 });
+        call(&mut s, "lines.set", trail);
+        call(
+            &mut s,
+            "lines.set",
+            json!({ "part": "driven", "width": 6.0, "next_s": 12.0 }),
+        );
+        let chosen = s.choices();
+        assert_eq!(chosen["lines.trail_width"], json!(1.5));
+        assert_eq!(chosen["lines.trail_width_in"], json!("world"));
+        assert_eq!(chosen["lines.width"], json!(6.0));
+        let mut other = session();
+        other.set_choices(&all_new(&chosen));
+        assert_eq!(other.choices(), chosen);
+        call(&mut other, "lines.set", json!({ "part": "trail" }));
+        let look = other.state().doc.line(None);
+        assert_eq!((look.width.value(), look.trail_s), (1.5, 9.0));
+        let one = Changes::from([("lines.width".to_owned(), Some(json!(2.0)))]);
+        other.set_choices(&one);
+        assert_eq!(
+            other.state().doc.line(None),
+            look,
+            "the trail is still shown, as it was"
+        );
+        assert_eq!(other.choices()["lines.width"], json!(2.0));
+        // As the release before the trails has stored it.
+        let old = json!({ "lines.part": "next", "lines.next_s": 7.5, "lines.width": 4.0, "lines.width_in": "screen",
+            "lines.colour": { "by": "speed", "stops": [{ "at": 0.0, "colour": "#102030" }, { "at": 1.0, "colour": "#ffffff" }] } });
+        let old: Choices = serde_json::from_value(old).expect("choices");
+        let mut s = session();
+        s.set_choices(&all_new(&old));
+        let look = s.state().doc.line(None);
+        assert_eq!(
+            (look.part, look.next_s, look.width.value()),
+            (LinePart::Next, 7.5, 4.0)
+        );
+        assert!(look.gradient().is_some_and(|g| g.stops.len() == 2));
     }
 
     /// The look of one ghost is not for all.

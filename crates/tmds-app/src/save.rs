@@ -17,6 +17,8 @@ pub enum Kind {
     Png,
     Wav,
     Zip,
+    /// A table for a spreadsheet.
+    Csv,
 }
 
 impl Kind {
@@ -26,6 +28,7 @@ impl Kind {
             Self::Png => "png",
             Self::Wav => "wav",
             Self::Zip => "zip",
+            Self::Csv => "csv",
         }
     }
 
@@ -36,6 +39,7 @@ impl Kind {
             Self::Png => "PNG picture",
             Self::Wav => "WAV sound",
             Self::Zip => "Library of the toolkit",
+            Self::Csv => "Table (CSV)",
         }
     }
 
@@ -46,6 +50,7 @@ impl Kind {
             Self::Png => "image/png",
             Self::Wav => "audio/wav",
             Self::Zip => "application/zip",
+            Self::Csv => "text/csv",
         }
     }
 }
@@ -83,7 +88,7 @@ impl Saver {
         let name = match kind {
             // No name of the game's or of a person: we have made it, with spaces.
             Kind::Zip => name.to_owned(),
-            Kind::Ghost | Kind::Png | Kind::Wav => safe_name(name),
+            Kind::Ghost | Kind::Png | Kind::Wav | Kind::Csv => safe_name(name),
         };
         let file = format!("{name}.{}", kind.extension());
         self.message = None;
@@ -157,7 +162,8 @@ impl Saver {
         !cfg!(target_arch = "wasm32") && matches!(self.message, Some(Ok(_)))
     }
 
-    fn poll(&mut self) {
+    /// Takes notice of what the worker thread reports. The button does it as well.
+    pub fn poll(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         while let Ok(outcome) = self.channel.1.try_recv() {
             self.busy = false;
