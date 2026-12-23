@@ -12,10 +12,12 @@ mod panel;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::{Arc, Weak};
 
 use tmds_render::{Along, LineOverlay, RibbonLook, RibbonWidth};
 use tmds_session::{
-    Driver, GhostKey, LINE_HEIGHT, LineBy, LineColour, LineLook, Spreads, Through, WidthIn,
+    Driver, GhostKey, Gradient, LINE_HEIGHT, Legend, LineBy, LineColour, LineLook, Rgb, Spreads,
+    Through, Whose, WidthIn,
 };
 
 use super::TracksView;
@@ -37,6 +39,10 @@ pub struct GhostLines {
     whose: Option<GhostKey>,
     /// The panel shows everything there is.
     is_open: bool,
+    /// What the panel has shown last of both kinds of colours, to go back to: for all, and for each ghost.
+    before: BTreeMap<Option<Whose>, Before>,
+    /// The scale that belongs to the panel's choice.
+    scale: RefCell<Kept<LinesScale>>,
     /// Pixels in a point, as the panel has seen it last.
     pixels: Cell<f32>,
     /// All that is wanted is there, as long as this is so.
@@ -51,6 +57,8 @@ impl Default for GhostLines {
             wanted: false,
             whose: None,
             is_open: false,
+            before: BTreeMap::new(),
+            scale: RefCell::default(),
             pixels: Cell::new(1.0),
             complete: None,
             drawn: RefCell::default(),
@@ -58,11 +66,41 @@ impl Default for GhostLines {
     }
 }
 
+/// The last colours by a value, and the last single one; `None` for the ghost's own.
+#[derive(Clone, Default)]
+struct Before {
+    gradient: Option<Arc<Gradient>>,
+    one: Option<Rgb>,
+}
+
+/// What is worked out once for each state of the session, whose line the panel changes, and whether lines are on.
+type Kept<T> = Option<((u64, Option<GhostKey>, bool), Option<T>)>;
+
+/// What the colours stand for.
+#[derive(Clone)]
+struct LinesScale {
+    legend: Legend,
+    /// Whose it is, unless it holds for all lines that are drawn.
+    whose: Option<GhostKey>,
+}
+
+/// What the look of a line is made of.
+struct Source {
+    key: GhostKey,
+    driver: Weak<Driver>,
+    start: i32,
+    look: LineLook,
+}
+
 /// What the lines looked like in the last picture. It is worked out again only when something has changed.
 #[derive(Default)]
 struct Drawn {
-    /// The session's state, the lines that are held, whether they are on, whether lines show through the track, pixels in a point.
-    of: Option<(u64, u64, bool, bool, u32)>,
+    /// The session's state.
+    revision: u64,
+    /// The lines that are held, whether they are on, whether lines show through the track, pixels in a point.
+    of: Option<(u64, bool, bool, u32)>,
+    /// All shown ghosts, also those without a line: what the colours stand for depends on them, too.
+    from: Vec<Source>,
     lines: Rc<[LineDraw]>,
     /// What the values on the GPU are, where it is not the speed.
     by: BTreeMap<LineId, LineBy>,
@@ -141,6 +179,53 @@ impl TracksView {
         }
     }
 
+    /// Whose line the panel changes, as long as there is such a ghost; `None` for all.
+    fn line_target(&self) -> Option<GhostKey> {
+        let s = self.playback.state();
+        let race = s.race.as_ref();
+        let is_there = |k: &GhostKey| race.is_some_and(|r| r.entry(*k).is_some());
+        self.lines.whose.filter(is_there)
+    }
+
+    /// The scale of the colours that the panel changes. If those are of all lines and there are none, that of a line which has some. `None`
+    /// if no such line is drawn, or if the scale is hidden.
+    fn lines_scale(&self) -> Option<LinesScale> {
+        let target = self.line_target();
+        let s = self.playback.state();
+        let of = (s.revision, target, self.lines.on);
+        if let Some((o, scale)) = &*self.lines.scale.borrow()
+            && *o == of
+        {
+            return scale.clone();
+        }
+        let spreads = &mut self.lines.drawn.borrow_mut().spreads;
+        let mut find = || {
+            let is_drawn = |k: &GhostKey| s.line(*k).shown.unwrap_or(self.lines.on);
+            let race = s.race.as_ref().filter(|_| s.doc.legend_shown())?;
+            let drawn = || race.shown(&s.doc).map(|(k, _)| k).filter(is_drawn);
+            let common = s.doc.line(None);
+            // The followed ghost before the others.
+            let mut all = s.focus().map(|f| f.0).into_iter().chain(drawn());
+            let key = all.find(|k| {
+                let look = s.line(*k);
+                let g = look.gradient();
+                let fits = match (target, common.gradient()) {
+                    (Some(t), _) => t == *k,
+                    (None, Some(c)) => g == Some(c),
+                    (None, None) => true,
+                };
+                fits && g.is_some() && is_drawn(k)
+            })?;
+            let legend = s.legend(key, spreads)?;
+            let is_common = drawn().all(|k| s.legend(k, spreads).as_ref() == Some(&legend));
+            let whose = (!is_common).then_some(key);
+            Some(LinesScale { legend, whose })
+        };
+        let scale = find();
+        self.lines.scale.replace(Some((of, scale.clone())));
+        scale
+    }
+
     /// Uploads a driven line that is shown and not there yet. Of ghosts that have been removed nothing is kept, whether lines are on or not.
     /// Before a drive begins it waits for all of them; once it has begun nothing is uploaded any more.
     pub(super) fn step_lines(&mut self) -> bool {
@@ -183,23 +268,21 @@ impl TracksView {
         let s = self.playback.state();
         let held = &self.screen.picture.lines;
         let pixels = self.lines.pixels.get();
-        let of = (
-            s.revision,
-            held.changes(),
-            self.lines.on,
-            self.on_top,
-            pixels.to_bits(),
-        );
+        let of = (held.changes(), self.lines.on, self.on_top, pixels.to_bits());
         // The same moment as the cars'.
         held.set_clock(s.stage.transport.moment() as f32);
         let mut drawn = self.lines.drawn.borrow_mut();
         let Drawn {
+            revision,
             of: last,
+            from,
             lines,
             by,
             spreads,
         } = &mut *drawn;
-        if last.replace(of) == Some(of) {
+        let was = std::mem::replace(revision, s.revision);
+        let is_same = last.replace(of) == Some(of);
+        if is_same && was == s.revision {
             return Rc::clone(lines);
         }
         // "Show lines through the track" is for all lines that have no choice of their own.
@@ -209,13 +292,30 @@ impl TracksView {
             Through::Hidden
         };
         let race = s.race.as_ref();
-        let shown = race.into_iter().flat_map(|r| {
-            let start = |k| r.entry(k).map_or(0, |e| e.offset);
-            r.shown(&s.doc).map(move |(k, d)| (k, d, start(k)))
-        });
+        let shown = || {
+            race.into_iter().flat_map(|r| {
+                let start = |k| r.entry(k).map_or(0, |e| e.offset);
+                r.shown(&s.doc).map(move |(k, d)| (k, d, start(k)))
+            })
+        };
+        // Most of what changes a session has nothing to do with lines, such as a pause.
+        let fits = |((key, d, start), f): ((GhostKey, &Arc<Driver>, i32), &Source)| {
+            let same = f.key == key && f.start == start;
+            same && std::ptr::eq(f.driver.as_ptr(), Arc::as_ptr(d)) && f.look == s.line(key)
+        };
+        if is_same && shown().count() == from.len() && shown().zip(&*from).all(fits) {
+            return Rc::clone(lines);
+        }
+        from.clear();
         let mut all = Vec::new();
-        for (key, d, start) in shown {
+        for (key, d, start) in shown() {
             let l = s.line(key);
+            from.push(Source {
+                key,
+                driver: Arc::downgrade(d),
+                start,
+                look: l.clone(),
+            });
             if !l.shown.unwrap_or(self.lines.on) {
                 continue;
             }

@@ -674,6 +674,118 @@ fn ribbons_go_where_other_overlays_go() {
     }
 }
 
+/// Lines that go past the camera, on every side of it, in one stretch from far in front to far behind or in several: as thick beside the
+/// camera as far away, in every row of the picture, or in every column for one that lies more across.
+#[test]
+fn a_line_past_the_camera_is_as_thick_everywhere() {
+    let Some(gpu) = gpu("a_line_past_the_camera_is_as_thick_everywhere") else {
+        return;
+    };
+    let mut s = Studio::new(&gpu, &RenderModel::default());
+    let mut wrong = Vec::new();
+    for (x, y) in [
+        (0.0, -0.3),
+        (0.5, -0.3),
+        (-1.2, -0.7),
+        (0.3, 2.0),
+        (2.0, 0.5),
+    ] {
+        // The camera is at z = 4 and sees from z = 3.9 on. All of these go through the middle of the picture, where they vanish.
+        let ends: [&[f32]; 4] = [
+            &[-60.0, 30.0],
+            &[30.0, -60.0],
+            &[-60.0, 3.0, 5.0, 30.0],
+            &[-60.0, 0.0, 3.89, 3.91, 30.0],
+        ];
+        for z in ends {
+            let points: Vec<P> = z.iter().map(|z| [x, y, *z]).collect();
+            let line = s.r.upload_overlay(&path(&points, UP)).expect("upload");
+            for px in [6.0, 20.0] {
+                let look = colored(RED, RibbonWidth::Screen(px));
+                let img = s.picture(front(), &[draw(&line, look)]);
+                let steep = y.abs() > x.abs();
+                let share = if steep { y } else { x }.abs() / x.hypot(y);
+                let middle = SIZE as f32 / 2.0;
+                let mut measured = 0;
+                for i in 0..SIZE {
+                    let painted = |j: u32| {
+                        let (px, py) = if steep { (j, i) } else { (i, j) };
+                        rgb(&img, px, py) != BLACK
+                    };
+                    let all: Vec<u32> = (0..SIZE).filter(|j| painted(*j)).collect();
+                    let cut = painted(0) || painted(SIZE - 1);
+                    // On the side to which it goes, and not at its round end in the middle.
+                    let way = if steep { -y } else { x }.signum();
+                    if cut || (i as f32 + 0.5 - middle) * way < px + 8.0 {
+                        continue;
+                    }
+                    measured += 1;
+                    let got = all.len() as f32 * share;
+                    if (got - px).abs() > 1.3 {
+                        wrong.push(format!("{x} {y}, {z:?}, {px} pixels: {got:.1} at {i}"));
+                    }
+                }
+                if measured < 40 {
+                    wrong.push(format!("{x} {y}, {z:?}, {px} pixels: only {measured} rows"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} places:\n{}",
+        wrong.len(),
+        wrong
+            .iter()
+            .step_by(1 + wrong.len() / 12)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// What is cut off beside the camera takes its colour and its step along.
+#[test]
+fn a_line_that_is_cut_beside_the_camera_keeps_its_colours() {
+    let Some(gpu) = gpu("a_line_that_is_cut_beside_the_camera_keeps_its_colours") else {
+        return;
+    };
+    let mut s = Studio::new(&gpu, &RenderModel::default());
+    let colors = std::array::from_fn(|i| [(i * 4) as u8, 0, 255]);
+    // Past the camera and towards it: one long stretch, and the same in short ones.
+    for ends in [[-6.0_f32, 14.0], [14.0, -6.0]] {
+        let place = |t: f32| [0.0, -0.3, ends[0] + (ends[1] - ends[0]) * t];
+        let short: Vec<P> = (0..=200).map(|i| place(i as f32 / 200.0)).collect();
+        let mut o = path(&short, UP);
+        for a in &mut o.along {
+            a.step = a.step.map(|v| v / 200.0);
+            a.value = a.step;
+        }
+        let long = path(&[place(0.0), place(1.0)], UP);
+        let long = s.r.upload_overlay(&long).expect("upload");
+        let short = s.r.upload_overlay(&o).expect("upload");
+        for part in [None, Some([0.0, 0.47]), Some([0.53, 1.0])] {
+            let look = RibbonLook {
+                width: RibbonWidth::Screen(8.0),
+                colors,
+                part,
+                ..RibbonLook::default()
+            };
+            let [a, b] = [&long, &short].map(|l| s.picture(front(), &[draw(l, look)]));
+            let (mut seen, x) = (0, SIZE / 2);
+            for y in SIZE / 2 + 10..SIZE {
+                let (a, b) = (rgb(&a, x, y), rgb(&b, x, y));
+                seen += usize::from(a != BLACK);
+                let near = (0..3).all(|k| a[k].abs_diff(b[k]) <= 5);
+                assert!(near, "{ends:?} {part:?} at {y}: {a:?} for {b:?}");
+            }
+            // The camera is halfway: a part is seen in one of the two directions, or not at all.
+            let behind = part.is_some_and(|p| (p[0] == 0.0) != (ends[0] < 0.0));
+            assert_eq!(seen > 40, !behind, "{ends:?} {part:?}: {seen}");
+        }
+    }
+}
+
 fn thickness_of_row(img: &RgbaImage, y: u32) -> usize {
     (0..SIZE).filter(|x| rgb(img, *x, y) != BLACK).count()
 }

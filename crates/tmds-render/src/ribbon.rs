@@ -218,6 +218,8 @@ struct FrameUniform {
     view_proj: Mat4,
     eye: [f32; 3],
     clock: f32,
+    forward: [f32; 3],
+    near: f32,
     pixel: f32,
     pad: [f32; 3],
 }
@@ -318,6 +320,9 @@ pub(crate) struct Over<'a> {
     /// The projection's scale: 1 / tan of half the field of view.
     pub zoom: f32,
     pub eye: [f32; 3],
+    /// Where the camera looks, one long, and from which distance on it sees.
+    pub forward: [f32; 3],
+    pub near: f32,
 }
 
 /// Pipelines and uniforms, created on first use.
@@ -467,6 +472,8 @@ impl RibbonGpu {
             view_proj: over.view_proj,
             eye: over.eye,
             clock,
+            forward: over.forward,
+            near: over.near,
             pixel: 2.0 / (over.zoom * over.height.max(1) as f32),
             pad: [0.0; 3],
         };

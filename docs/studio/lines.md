@@ -22,10 +22,17 @@ colours, the colours themselves to click on, and the scale in km/h. Everything e
 
 Lines are off at first, and each has the colour of its ghost, as before.
 
+- **The scale** is that of the colours in the panel, whoever is followed. Where it does not hold for all lines that are drawn, it says whose it is. If
+  all have one colour and some ghost has a scale, it is that one's.
+- **Off is off.** A line that is switched on again in the panel goes with all others. Only a program can have the line of one ghost alone; then the panel
+  says *1 line is still shown* while lines are off, and can hide it.
+- **One colour** and back brings the colours that were there before, also a single one that somebody has chosen. Only this window remembers them.
+- **A slider changes nothing by showing it**, also what a program has chosen beyond its ends or with more decimals.
+
 ## Commands
 
-`lines.set` (an edit), `lines.get` and `lines.get_legend` (queries). Their documentation is in `commands.rs`; what `lines.get` tells can be given to
-`lines.set`.
+`lines.set` (an edit), `lines.get` and `lines.get_legend` (queries). Their documentation is in `commands.rs`. All that `lines.get`
+tells can be given to `lines.set` as it is, and changes nothing then.
 
 ```json
 { "shown": true, "width": 1.5, "width_in": "world", "opacity": 0.8, "through": "faint", "part": "next", "next_s": 5,
@@ -33,6 +40,8 @@ Lines are off at first, and each has the colour of its ghost, as before.
 ```
 
 - With `ghosts` it is for these alone. A field that is `null` goes with all others again; so a ghost's own colour is the word `own`, not `null`.
+- `own` in the answer says whether a ghost has any choice of its own. Given to `lines.set`, `false` first lets the ghost go with all others. With either
+  value only what differs from the present look becomes a choice; else a look that was read and given back would tie the ghost to it for good.
 - What holds for all is the project's, on every track. A medal's own look is that of one track, as its paint is.
 - **Seven parts** of a look are changed and undone each by itself: shown, width, opacity, through, part, colour, legend. A person who drags the
   thickness and a program that changes the opacity do not get into each other's way.
@@ -48,7 +57,7 @@ Lines are off at first, and each has the colour of its ghost, as before.
   the cones for red or for green (after Viénot, Brettel and Mollon, 1999). *Green to red*, the default that was asked for, fails that test, so it does not
   claim to pass.
 - **A range that is found by itself** leaves out the lowest and the highest twentieth of the time, and is rounded outwards to tens of km/h. Else the
-  start from standing would take up half of the colours. What lies outside has the first or the last colour.
+  start from standing would take up half of the colours. What lies outside has the first or the last colour, so the scale says ≤ and ≥ at its ends.
 - Speed is what the speedometer shows, before it is cut to whole numbers. *Speed-up* is taken over 13 steps, since positions are rounded.
   *Slide* is the angle between where the car looks and where it goes along the ground under it. All are worked out from the motion, so medal ghosts have
   them.
@@ -70,13 +79,16 @@ about overlays has changed.
 - **On the screen** a line faces the camera. **In the world** it lies flat across the car's way up, so it follows a loop. A flat one is lifted 0.12 m
   above the road, is not hidden by what is less than 0.3 m in front of it (roads are made of flat pieces), and turns to the camera where it would be
   thinner than a pixel.
+- **Beside the camera.** A width on the screen means nothing behind it. So what lies behind the near plane is cut off first, with its step and its value,
+  and the width is worked out at the cut. A test measures it in every row of the picture.
 - **Order.** After everything else: what is hidden, faintly; the opaque ribbons, which write depth, so the nearer strand of a loop is seen; the
   translucent ones, depth first. A number in the stencil's lower 6 bits sees to it that a ribbon covers a pixel once, or every bend would be darker.
   Of two translucent ribbons that cross, the one drawn later does not shine through the earlier one where that is nearer.
 - **Not faintly on cars.** Their pixels have a bit in the stencil, for the shadows. A line that shone through its own car would look like paint.
 - **No fog and no lighting**, as other overlays.
 - **What a change costs.** Points are uploaded once. A look is 368 bytes per line, written when it changes. The clock is one number per frame, so a line
-  that grows behind the car writes nothing. Another value is 4 bytes per point.
+  that grows behind the car writes nothing. Another value is 4 bytes per point. The looks are worked out again only if a shown ghost, its start or its
+  look has changed, and not for every other change of the session; the range that all have together once for each value, however many lines there are.
 - **While somebody drives** nothing is uploaded: the race waits for the lines before it begins, and what is added later waits until it is over.
 
 ## Measured

@@ -7,6 +7,9 @@ struct Frame {
     eye: vec3<f32>,
     // The step that the picture shows.
     clock: f32,
+    // Where the camera looks, and from which distance on it sees.
+    forward: vec3<f32>,
+    near: f32,
     // What one pixel covers at a distance of 1 from the camera (u).
     pixel: f32,
     pad0: f32,
@@ -104,31 +107,34 @@ struct End {
 // nothing here depends on which of the two asks.
 fn end_at(p: vec3<f32>, up: vec4<f32>, along: vec3<f32>, other: vec3<f32>, meets: bool) -> End {
     let ray = direction(p - frame.eye, vec3<f32>(0.0, 0.0, 1.0));
-    let pixel = max((frame.view_proj * vec4<f32>(p, 1.0)).w, 0.0) * frame.pixel;
-    let least = look.least * pixel;
-    var out: End;
     var facing = ray;
-    if look.on_screen != 0.0 {
-        out.half_width = max(look.half_width * pixel, least);
-    } else {
-        out.half_width = max(look.half_width, least);
+    if look.on_screen == 0.0 {
         facing = direction((look.model * vec4<f32>(up.xyz, 0.0)).xyz, vec3<f32>(0.0, 1.0, 0.0));
     }
     let own = side(along, facing);
-    out.offset = own * out.half_width;
+    var out: End;
     out.is_round = true;
+    out.offset = own;
     var middle = along;
     if meets {
         let theirs = side(other, facing);
         let turn = dot(own, theirs);
         // Up to 45 degrees.
         if turn > 0.7 {
-            out.offset = (own + theirs) / (1.0 + turn) * out.half_width;
+            out.offset = (own + theirs) / (1.0 + turn);
             out.is_round = false;
             middle = direction(along + other, along);
         }
     }
     let across = side(middle, ray);
+    let pixel = max(dot(p - frame.eye, frame.forward), 0.0) * frame.pixel;
+    let least = look.least * pixel;
+    if look.on_screen != 0.0 {
+        out.half_width = max(look.half_width * pixel, least);
+    } else {
+        out.half_width = max(look.half_width, least);
+    }
+    out.offset *= out.half_width;
     let seen = dot(out.offset, across);
     out.way = select(1.0, -1.0, seen < 0.0);
     out.is_turned = abs(seen) < least;
@@ -141,21 +147,54 @@ fn end_at(p: vec3<f32>, up: vec4<f32>, along: vec3<f32>, other: vec3<f32>, meets
 @vertex
 fn vs_ribbon(v: Corner, @builtin(vertex_index) corner: u32) -> Ribbon {
     var out: Ribbon;
-    let a_step = v.a.w - frame.clock;
-    let b_step = v.b.w - frame.clock;
+    var a_step = v.a.w - frame.clock;
+    var b_step = v.b.w - frame.clock;
     if v.b_up.w < 0.5 || b_step < look.first_step || a_step > look.last_step {
         // Nothing is driven here, or it is not shown: outside of what is drawn, all four at one place.
         out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         return out;
     }
-    let a = world(v.a, v.a_up);
-    let b = world(v.b, v.b_up);
-    let long = length(b - a);
+    var a = world(v.a, v.a_up);
+    var b = world(v.b, v.b_up);
     let along = direction(b - a, vec3<f32>(0.0, 0.0, 1.0));
     let come = direction(a - world(v.before, v.before_up), along);
     let go = direction(world(v.after, v.after_up) - b, along);
-    let start = end_at(a, v.a_up, along, come, v.a_up.w > 0.5);
-    var stop = end_at(b, v.b_up, along, go, v.after_up.w > 0.5);
+    // A width on the screen has no meaning behind the camera. So what cannot be seen is cut off first, with its step and its value.
+    var a_up = v.a_up;
+    var b_up = v.b_up;
+    var a_value = v.a_value;
+    var b_value = v.b_value;
+    let a_far = dot(a - frame.eye, frame.forward) - frame.near;
+    let b_far = dot(b - frame.eye, frame.forward) - frame.near;
+    if a_far <= 0.0 && b_far <= 0.0 {
+        out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        return out;
+    }
+    let cut = a_far / (a_far - b_far);
+    let cut_a = a_far < 0.0;
+    let cut_b = b_far < 0.0;
+    if cut_a || cut_b {
+        let p = mix(a, b, cut);
+        let up = mix(a_up, b_up, cut);
+        let step = mix(a_step, b_step, cut);
+        let value = mix(a_value, b_value, cut);
+        if cut_a {
+            a = p;
+            a_up = up;
+            a_step = step;
+            a_value = value;
+        } else {
+            b = p;
+            b_up = up;
+            b_step = step;
+            b_value = value;
+        }
+    }
+    let long = length(b - a);
+    var start = end_at(a, a_up, along, come, v.a_up.w > 0.5 && !cut_a);
+    var stop = end_at(b, b_up, along, go, v.after_up.w > 0.5 && !cut_b);
+    start.is_round = start.is_round && !cut_a;
+    stop.is_round = stop.is_round && !cut_b;
     if (start.is_turned || stop.is_turned) && start.way != stop.way {
         // Or its two edges would cross in the middle.
         stop.offset = -stop.offset;
@@ -170,12 +209,12 @@ fn vs_ribbon(v: Corner, @builtin(vertex_index) corner: u32) -> Ribbon {
         p = a - along * a_cap + start.offset * across;
         out.outside = vec2<f32>(a_cap / a_unit, -(long + a_cap) / b_unit);
         out.at_step = a_step;
-        out.value = v.a_value;
+        out.value = a_value;
     } else {
         p = b + along * b_cap + stop.offset * across;
         out.outside = vec2<f32>(-(long + b_cap) / a_unit, b_cap / b_unit);
         out.at_step = b_step;
-        out.value = v.b_value;
+        out.value = b_value;
     }
     out.clip = frame.view_proj * vec4<f32>(p, 1.0);
     let ray = p - frame.eye;

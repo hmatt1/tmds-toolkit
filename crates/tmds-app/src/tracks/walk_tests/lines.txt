@@ -165,9 +165,9 @@
 +Dark to bright
 +Low
 +High
-+100
++≤ 100
 +Speed, km/h
-+110
++≥ 110
 # click Purple to yellow 0
 # click More 0
 -More
@@ -233,16 +233,16 @@
 +s
 # click Slide 0
 -By speed
+-≤ 100
 -Speed, km/h
--110
--100
+-≥ 110
 -105
 -km/h
 +By slide
-+0
++≤ 0
 +Slide, °
-+5
-+2
++≥ 5
++3
 +°
 # click Each one 0
 # click My own 0
@@ -262,25 +262,21 @@
 +4
 +°
 # click Silver 0
--Colour 3
--4
--°
+-≤ 0
+-Slide, °
+-≥ 5
 -Add a colour
 -Take one away
 +The line of silver
 +Show this line
 +Same as all
 # click One colour 0
--By slide
 -Green to red
 -Blue to yellow
 -Purple to yellow
 -Dark to bright
 -Low
 -High
--0
--Slide, °
--5
 -Colour by
 -Speed
 -Speed-up
@@ -297,9 +293,11 @@
 -5
 -°
 -Colour 2
--2
+-3
 -°
-+By speed
+-Colour 3
+-4
+-°
 +Colour
 +Each ghost has its own.
 +Detailed cars
@@ -323,7 +321,6 @@
 +-0:00.74
 # click Show this line 0
 # click Same as all 0
--By speed
 -Colour
 -Each ghost has its own.
 -Detailed cars
@@ -345,16 +342,12 @@
 -Names over the ghosts
 -Checkpoint 1
 --0:00.74
-+By slide
 +Green to red
 +Blue to yellow
 +Purple to yellow
 +Dark to bright
 +Low
 +High
-+0
-+Slide, °
-+5
 +Colour by
 +Speed
 +Speed-up
@@ -371,15 +364,18 @@
 +5
 +°
 +Colour 2
-+2
++3
++°
++Colour 3
++4
 +°
 # click All 0
 -The line of silver
 -Show this line
 -Same as all
-+Colour 3
-+4
-+°
++≤ 0
++Slide, °
++≥ 5
 +Add a colour
 +Take one away
 # click Less 0
@@ -419,7 +415,7 @@
 -5
 -°
 -Colour 2
--2
+-3
 -°
 -Colour 3
 -4
@@ -461,7 +457,7 @@
 -Dark to bright
 -Low
 -High
--0
+-≤ 0
 -Slide, °
--5
+-≥ 5
 -More

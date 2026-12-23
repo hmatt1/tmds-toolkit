@@ -230,11 +230,20 @@ fn a_range_is_found_or_given() {
     speeds.extend([1.0; 300]);
     speeds[150] = 3.0;
     p = race_of([&speeds, &[], &[]]);
+    let mut spreads = Spreads::default();
     assert_eq!(range(&p, GOLD, &shown, &mut spreads), [210.0, 220.0]);
     // It is another recording under the same name: nothing old is told of it.
-    p = race_of([&[0.5; 100], &[], &[]]);
+    let race = p.0.race_mut().expect("a race");
+    race.ghosts[0].recording = Recording::Ready(driven(&at_speeds(&[0.5; 100]), [0.0, 0.0, 1.0]));
     assert_eq!(range(&p, GOLD, &shown, &mut spreads), [100.0, 110.0]);
-    assert_eq!(spreads.0.len(), 1, "and nothing old is kept");
+    assert_eq!(spreads.own.len(), 1, "and nothing old is kept");
+    // However many lines ask, it is worked out once for each value.
+    let before = spreads.counted;
+    for _ in 0..100 {
+        range(&p, GOLD, &shown, &mut spreads);
+        range(&p, silver, &shown, &mut spreads);
+    }
+    assert_eq!(spreads.counted, before);
 }
 
 // --- colours ------------------------------------------------------------------------------------------------
@@ -439,12 +448,49 @@ fn what_is_told_can_be_set() {
             (&first["width"], &first["next_s"]),
             (&json!(0.75), &json!(2.5))
         );
-        let mut again = first.clone();
-        again.as_object_mut().expect("an object").remove("own");
+        let (again, before) = (first.clone(), p.state().doc.clone());
+        call(&mut p, SCRIPT, "lines.set", again.clone()).expect("sets what is");
+        assert!(p.state().doc == before, "nothing has changed");
         call(&mut p, SCRIPT, "lines.set", json!({ "colour": null })).expect("resets");
         assert_eq!(is(&mut p, None)["colour"], "own");
         call(&mut p, SCRIPT, "lines.set", again).expect("sets it again");
         assert_eq!(is(&mut p, None), first);
+    }
+    // For a ghost, too: whatever it has by itself, or nothing; and nothing is changed by giving it what it has.
+    for own in [
+        json!({}),
+        json!({ "colour": "own", "width": 2 }),
+        json!({ "part": "driven", "shown": true, "through": "full" }),
+    ] {
+        call(
+            &mut p,
+            SCRIPT,
+            "lines.set",
+            json!({ "ghosts": "gold", "own": false }),
+        )
+        .expect("joins");
+        let mut set = own.clone();
+        set["ghosts"] = json!("gold");
+        call(&mut p, SCRIPT, "lines.set", set).expect("sets");
+        let first = is(&mut p, Some("gold"));
+        assert_eq!(first["own"], own != json!({}));
+        let mut again = first.clone();
+        again["ghosts"] = json!("gold");
+        let before = p.state().doc.clone();
+        call(&mut p, SCRIPT, "lines.set", again.clone()).expect("takes what was told");
+        assert!(p.state().doc == before, "{own}");
+        // Onto another one, which then looks the same and has as much of its own.
+        again["ghosts"] = json!("silver");
+        call(&mut p, SCRIPT, "lines.set", again).expect("takes what was told");
+        assert_eq!(is(&mut p, Some("silver")), first);
+        call(
+            &mut p,
+            SCRIPT,
+            "lines.set",
+            json!({ "ghosts": "silver", "own": false }),
+        )
+        .expect("joins");
+        assert_eq!(is(&mut p, Some("silver"))["own"], false);
     }
     // The least that has to be said.
     let least = json!({ "colour": { "by": "speed" } });
@@ -481,6 +527,9 @@ fn a_width_and_a_part_go_with_their_kind() {
     assert_eq!(set(json!({ "part": "whole" })).2, "whole");
     assert_eq!(set(json!({ "part": "next" })), next(8.0), "as it was");
     assert_eq!(set(json!({ "next_s": null })), next(3.0));
+    // The seconds can be chosen before.
+    assert_eq!(set(json!({ "part": "driven", "next_s": 5 })).3, Some(5.0));
+    assert_eq!(set(json!({ "part": "next" })), next(5.0));
 }
 
 #[test]
@@ -496,8 +545,6 @@ fn what_makes_no_sense_changes_nothing() {
         (json!({ "width": 9, "width_in": "world" }), None),
         (json!({ "opacity": 0 }), None),
         (json!({ "opacity": 1.1 }), None),
-        (json!({ "next_s": 5 }), Some("next_s")),
-        (json!({ "part": "driven", "next_s": 5 }), Some("next_s")),
         (json!({ "part": "next", "next_s": 61 }), None),
         (json!({ "part": "some" }), Some("part")),
         (json!({ "through": "maybe" }), Some("through")),
@@ -518,7 +565,6 @@ fn what_makes_no_sense_changes_nothing() {
         (by(two(), json!({ "min": 100, "max": 100 })), Some("colour")),
         (by(two(), json!({ "min": 0, "max": 1e12 })), Some("colour")),
         (by(two(), json!("all")), Some("colour")),
-        (json!({ "ghosts": "gold", "legend": false }), Some("legend")),
         (json!({ "ghosts": "g7", "shown": true }), None),
     ] {
         let e = call(&mut p, SCRIPT, "lines.set", params.clone()).expect_err("refused");

@@ -248,7 +248,19 @@ fn write_line_review_renders() {
             a.v.set_mode(Mode::Follow);
             a.save(&format!("{name}_{name_of}"));
         }
-        a.call("lines.set", json!({ "opacity": null, "width": null }));
+        // Lines that go past the camera, on both sides and under it.
+        a.call("lines.set", json!({ "opacity": null, "width": 20 }));
+        for (side, yaw, pitch) in [
+            ("left", 0.5, 0.12),
+            ("right", -0.5, 0.12),
+            ("under", 0.0, 0.35),
+        ] {
+            a.v.playback
+                .turn_behind(|o| (o.yaw, o.pitch, o.distance) = (yaw, pitch, 1.5));
+            a.save(&format!("{name}_beside_{side}"));
+        }
+        a.v.playback.reset_behind();
+        a.call("lines.set", json!({ "width": null }));
     }
 
     // The first loop there is, close by.
@@ -307,6 +319,21 @@ fn write_line_review_renders() {
             a.v.lines.is_open = open;
             a.save_window(&format!("{name}_{}", if open { "more" } else { "simple" }));
         }
+        // Whose scale it is: silver is followed and has colours of its own.
+        a.v.lines.is_open = false;
+        a.call("ghosts.follow", json!({ "ghost": "silver" }));
+        let own = json!({ "by": "height", "range": "ghost" });
+        a.call("lines.set", json!({ "ghosts": "silver", "colour": own }));
+        a.save_window(&format!("{name}_scale_of_all"));
+        a.v.lines.whose = Some(Medal::Silver.into());
+        a.save_window(&format!("{name}_scale_of_silver"));
+        a.v.lines.whose = None;
+        a.call("lines.set", json!({ "shown": false }));
+        a.call("lines.set", json!({ "ghosts": "silver", "shown": true }));
+        a.save_window(&format!("{name}_one_still_shown"));
+        a.call("lines.set", json!({ "shown": true }));
+        a.call("lines.set", json!({ "ghosts": "silver", "own": false }));
+        a.call("ghosts.follow", json!({ "ghost": "gold" }));
         a.v.panels = Some(Panels {
             list: false,
             info: false,

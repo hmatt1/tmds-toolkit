@@ -271,15 +271,18 @@ commands! {
         through: Change<Through>,
         /// Which part is shown: `whole`, `driven` (up to where the ghost is) or `next` (where it will be soon).
         part: Change<LinePart>,
-        /// How many seconds `next` shows, from 0.5 to 60.
+        /// How many seconds `next` shows, from 0.5 to 60. Kept for later while another part is shown.
         next_s: Change<f64>,
         /// `own`, which tells each ghost from the others, one colour like `#ff8800`, or colours by a value: `{ "by": "speed", "stops": [{ "at": 0, "colour": "#28be46" }, ...],
         /// "range": "shown" }`. `by` is `speed` (km/h), `acceleration` (km/h per second), `slide` (degrees) or `height` (m). 2 to 8 stops,
         /// each at a place from 0 to 1 in the range; without them green, yellow and red. `range` is what the `shown` ghosts have
         /// together, what each `ghost` has by itself, or `{ "min": 80, "max": 250 }`.
         colour: Change<LineColour>,
-        /// Whether the scale of the colours is shown beside the picture. The same for all ghosts.
+        /// Whether the scale of the colours is shown. The same for all, also if `ghosts` are given.
         legend: Change<bool>,
+        /// `false` lets the ghosts go with all others again, before anything else that is given. With `true` or `false`, only what differs
+        /// from how the line looks now is changed.
+        own: Change<bool>,
     }
 
     /// Gets the caller to the wheel on the open track, at the countdown, with the track's own car. The shown ghosts drive along. The answer has
@@ -385,14 +388,15 @@ queries! {
         to: Target,
     } optional {}
 
-    /// Tells how lines look, as `lines.set` takes it.
+    /// Tells how lines look. All of the answer can be given to `lines.set`. `own`: whether the ghost has any choice of its own.
     Query LinesGet = "lines.get" {} optional {
         /// The line of this ghost, like `gold`. Without it, what holds for all that have no choice of their own.
         ghost: Option<GhostRef>,
     }
 
-    /// Tells what the colours of a line stand for: the values from the lowest to the highest colour, and their unit. All of it is `null` for a
-    /// line of one colour.
+    /// Tells what the colours of a line stand for: the values from the lowest to the highest colour, and their unit. What is beyond them has the
+    /// same colour as they. A range that is found by itself leaves out a twentieth of the drive at each end. All of it is `null` for a line
+    /// of one colour.
     Query LinesGetLegend = "lines.get_legend" {} optional {
         /// Whose line, like `gold`. The followed ghost's, if it is left out.
         ghost: Option<GhostRef>,

@@ -1729,6 +1729,9 @@ impl Renderer {
                 view_proj: mul4(&view, &proj),
                 zoom: proj[1][1],
                 eye: cam.eye,
+                // The camera looks down -z.
+                forward: [-view[0][2], -view[1][2], -view[2][2]],
+                near: cam.near,
             };
             self.ribbon.get_or_insert_with(make).encode(
                 (device, &self.queue),
