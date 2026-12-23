@@ -110,6 +110,10 @@ pub struct History {
     limit: usize,
     /// See [`crate::Session::past_locks`].
     pub(crate) past_locks: bool,
+    /// See [`crate::Session::revision`].
+    pub(crate) revision: u64,
+    /// An edit is only tried: nothing comes of it, and this says whether anything would have.
+    pub(crate) only_tried: Option<bool>,
 }
 
 impl History {
@@ -121,6 +125,8 @@ impl History {
             size: 0,
             limit,
             past_locks: false,
+            revision: 0,
+            only_tried: None,
         }
     }
 
@@ -194,7 +200,12 @@ impl History {
         if who != Caller::Start && !self.past_locks {
             crate::looks::check_locks(doc, &after, changes.keys().copied(), None)?;
         }
+        if let Some(would) = &mut self.only_tried {
+            *would = true;
+            return Ok((out, false));
+        }
         *doc = after;
+        self.revision += 1;
         if who == Caller::Start {
             return Ok((out, true));
         }
@@ -344,6 +355,7 @@ impl History {
         }
         back.check()?;
         *doc = back;
+        self.revision += 1;
         let step = &mut self.steps[at];
         let before = step.size();
         step.changes.retain(|p, _| !its(p));
@@ -386,6 +398,7 @@ impl History {
         crate::looks::check_locks(doc, &back, changed, Some(step.at))?;
         let words = step.words.clone();
         *doc = back;
+        self.revision += 1;
         if let Some(step) = self.take(at) {
             self.size += step.size();
             self.undone.entry(who).or_default().push(step);
@@ -431,6 +444,7 @@ impl History {
         let changed = step.changes.keys().copied();
         crate::looks::check_locks(doc, &again, changed, Some(step.at))?;
         *doc = again;
+        self.revision += 1;
         let at = self.number();
         let step = self.undone.get_mut(&who).and_then(Vec::pop);
         Ok(step.map(|s| {
@@ -467,6 +481,7 @@ impl History {
 
     /// Another project: nothing of the old one can come back.
     pub fn clear(&mut self) {
+        self.revision += 1;
         self.steps.clear();
         self.undone.clear();
         self.size = 0;

@@ -319,16 +319,17 @@ mod worker {
     }
 }
 
-/// Commands from other threads, answered between two frames. There is no server yet: only tests use it.
+/// Commands from other threads, answered between two frames, and when their job is done, if they start one. There is no server yet: only tests use it.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod door {
+    use std::cell::RefCell;
     use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, sync_channel};
     #[cfg(test)]
     use std::sync::mpsc::{TrySendError, channel};
     use std::time::{Duration, Instant};
 
     use eframe::egui;
-    use tmds_session::{Caller, Error, Shell};
+    use tmds_session::{Caller, Error, Options, Shell, Waiting};
 
     /// How long calls may take of a turn: little while somebody looks. A hidden window has only about ten turns per second, and
     /// nothing else to do: there it also waits that long for the next call of a program that thinks between two.
@@ -351,6 +352,8 @@ pub mod door {
 
     pub struct Door {
         calls: Receiver<Call>,
+        /// Calls that wait for their job. Only whoever sent them waits, and calls of others go on.
+        waiting: RefCell<Vec<(Waiting, Sender<Answer>)>>,
         #[cfg_attr(not(test), expect(dead_code))]
         way_in: SyncSender<Call>,
         #[cfg_attr(not(test), expect(dead_code))]
@@ -360,13 +363,23 @@ pub mod door {
     impl Door {
         pub fn new(ctx: egui::Context, waiting: usize) -> Self {
             let (way_in, calls) = sync_channel(waiting);
-            Self { calls, way_in, ctx }
+            Self {
+                calls,
+                waiting: RefCell::default(),
+                way_in,
+                ctx,
+            }
         }
 
         pub fn serve(&self, shell: &Shell, hidden: bool) {
             let start = Instant::now();
             let budget = if hidden { HIDDEN } else { SEEN };
             let mut any = false;
+            self.waiting.borrow_mut().retain(|(w, asks)| {
+                let answer = shell.session().answer_of(w);
+                // Whoever asked may be gone.
+                answer.map(|a| drop(asks.send(a))).is_none()
+            });
             while let Some(left) = budget.checked_sub(start.elapsed()) {
                 // Nobody waits before the first call.
                 let patience = if any && hidden { left } else { Duration::ZERO };
@@ -375,9 +388,14 @@ pub mod door {
                     Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
                 };
                 any = true;
-                let answer = shell.session().call(c.who, &c.name, c.params);
-                // Whoever asked may be gone.
-                let _ = c.answer.send(answer);
+                let options = Options::default();
+                let mut session = shell.session();
+                match session.call_from_outside(c.who, &c.name, c.params, &options) {
+                    tmds_session::Answer::Now(answer) => drop(c.answer.send(answer)),
+                    tmds_session::Answer::Later(w) => {
+                        self.waiting.borrow_mut().push((w, c.answer));
+                    }
+                }
             }
         }
 
@@ -496,7 +514,7 @@ mod tests {
         };
         host.shell.session().open_race(Some(race()));
         call(&host, "drive.start", serde_json::json!({}));
-        call(&host, "playback.step", serde_json::json!({ "steps": 400 }));
+        call(&host, "drive.step", serde_json::json!({ "steps": 400 }));
         call(&host, "drive.stop", serde_json::json!({ "keep": true }));
         call(&host, "drive.start", serde_json::json!({}));
         for _ in 0..50 {
@@ -536,6 +554,53 @@ mod tests {
         assert!(!hidden(Some(false), Some(false)));
         assert!(hidden(Some(true), None));
         assert!(hidden(Some(false), Some(true)));
+    }
+
+    /// A call that starts a job is answered when that is done, and holds up nobody else.
+    #[test]
+    fn a_job_is_waited_for() {
+        let ctx = egui::Context::default();
+        let shell = Shell::default();
+        shell.session().open_race(Some(race()));
+        let door = door::Door::new(ctx, 2);
+        let (to, answers) = channel();
+        std::thread::scope(|threads| {
+            let (outside, first) = (door.outside(), to.clone());
+            threads.spawn(move || {
+                let bytes = tmds_session::to_base64(&file(Drive::Straight, 200));
+                let from = serde_json::json!({ "from": { "bytes": bytes } });
+                let answer = outside.call(Caller::Connection(1), "ghosts.import", from);
+                first
+                    .send((1, answer.expect("the app is there")))
+                    .expect("sends");
+            });
+            let patience = crate::test_ui::Patience::new();
+            while !shell.session().is_busy() {
+                door.serve(&shell, false);
+                patience.check("the import");
+            }
+            let outside = door.outside();
+            threads.spawn(move || {
+                let list = serde_json::json!({});
+                let answer = outside.call(Caller::Connection(2), "ghosts.list", list);
+                to.send((2, answer.expect("the app is there")))
+                    .expect("sends");
+            });
+            let other = loop {
+                door.serve(&shell, false);
+                if let Ok(a) = answers.try_recv() {
+                    break a;
+                }
+                patience.check("the other's answer");
+            };
+            assert!(other.0 == 2 && other.1.is_ok(), "{other:?}");
+            tmds_session::made_up::finish_jobs(&mut shell.session());
+            door.serve(&shell, false);
+            let (who, answer) = answers.recv().expect("an answer");
+            let answer = answer.expect("it is a ghost");
+            assert_eq!((who, &answer["state"]), (1, &serde_json::json!("done")));
+            assert_eq!(answer["ghost"], "g1");
+        });
     }
 
     /// With more calls than may wait, the last one is told so at once; the others are answered.

@@ -230,6 +230,12 @@ impl TryFrom<WrittenMoment> for OwnMoment {
     }
 }
 
+/// The game's own units of time, written as `*_raw`, in seconds: a race time that the game shows as `0:54.12` is 221675, or 54.119873046875. No digit is
+/// lost, so equal times are equal.
+pub(crate) fn seconds(raw: impl Into<f64>) -> f64 {
+    raw.into() / 4096.0
+}
+
 /// The step nearest to a time in the game's seconds.
 pub(crate) fn steps_of(seconds: f64) -> f64 {
     (seconds * 4096.0 / f64::from(tmds_core::ghosts::TICK)).round()

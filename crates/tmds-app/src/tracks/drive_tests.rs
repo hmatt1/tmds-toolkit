@@ -351,7 +351,7 @@ fn the_rate_of_pictures_changes_nothing() {
                 h.w.host
                     .shell()
                     .session()
-                    .call(Caller::Person, "playback.step", steps);
+                    .call(Caller::Person, "drive.step", steps);
             r.expect("goes back");
         }
         h.click("Stop");
@@ -945,7 +945,7 @@ fn the_six_cases_by_commands() {
         h.call("drive.start", json!({ "skin": 0 }));
         h.frame(Vec::new());
         // Nothing is held until the file begins, in the middle of the countdown.
-        h.call("playback.step", json!({ "steps": count - 17 }));
+        h.call("drive.step", json!({ "steps": count - 17 }));
         let mut from = 0;
         while from < keys.len() {
             let now = &keys[from];
@@ -956,7 +956,7 @@ fn the_six_cases_by_commands() {
                 "right": on("right"), "respawn": on("x"), "restart": on("y"),
             });
             h.call("drive.hold", held);
-            h.call("playback.step", json!({ "steps": run }));
+            h.call("drive.step", json!({ "steps": run }));
             from += run;
         }
         let is = h.call("drive.get", json!({}));
@@ -1165,7 +1165,7 @@ fn a_drive_belongs_to_its_track() {
     let drive = |h: &mut Hall| {
         h.call("drive.start", json!({}));
         h.frame(Vec::new());
-        h.call("playback.step", json!({ "steps": 260 }));
+        h.call("drive.step", json!({ "steps": 260 }));
         h.call("drive.stop", json!({ "keep": true }));
     };
     h.select("sta/practice/0");

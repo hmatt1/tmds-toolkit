@@ -333,7 +333,10 @@ fn write_line_review_renders() {
         a.call("lines.set", json!({ "ghosts": "silver", "shown": true }));
         a.save_window(&format!("{name}_one_still_shown"));
         a.call("lines.set", json!({ "shown": true }));
-        a.call("lines.set", json!({ "ghosts": "silver", "own": false }));
+        a.call(
+            "lines.set",
+            json!({ "ghosts": "silver", "as_all_others": true }),
+        );
         a.call("ghosts.follow", json!({ "ghost": "gold" }));
         a.v.panels = Some(Panels {
             list: false,
@@ -400,7 +403,7 @@ fn write_bar_review_renders() {
             patience.check("the wheel");
         }
         a.call("drive.hold", json!({ "accelerate": true }));
-        a.call("playback.step", json!({ "steps": 400 + 20 * i }));
+        a.call("drive.step", json!({ "steps": 400 + 20 * i }));
         a.call("drive.stop", json!({ "keep": true, "name": name }));
         a.settle();
         let v = &mut a.v;
@@ -447,7 +450,7 @@ fn write_list_review_renders() {
             patience.check("the wheel");
         }
         a.call("drive.hold", json!({ "accelerate": true }));
-        a.call("playback.step", json!({ "steps": steps }));
+        a.call("drive.step", json!({ "steps": steps }));
         a.call("drive.stop", json!({ "keep": true, "name": name }));
         a.settle();
         click(a, "OK");

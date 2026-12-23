@@ -75,7 +75,7 @@ impl App {
             a.app.host.studio().read().drive.wheel().is_some()
         });
         self.call("drive.hold", json!({ "accelerate": true }));
-        self.call("playback.step", json!({ "steps": 181 + steps }));
+        self.call("drive.step", json!({ "steps": 181 + steps }));
         self.call("drive.stop", json!({ "keep": true }));
         self.rest();
     }

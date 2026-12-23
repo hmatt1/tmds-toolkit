@@ -20,7 +20,7 @@ use crate::drive::Check;
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::lines::{LineColour, LineField, LineValue, Rgb};
-use crate::names::{Change, GhostKey};
+use crate::names::{Change, GhostKey, seconds};
 use crate::own::{MAX_NAME, MAX_OFFSET, SKINS, clean_name};
 use crate::race::Recording;
 use crate::session::{Session, State};
@@ -74,7 +74,17 @@ pub struct GhostFilter {
     pub shown: Option<bool>,
     pub locked: Option<bool>,
     pub finished: Option<bool>,
+    /// Written in seconds.
+    #[serde(rename = "faster_than_s", deserialize_with = "raw_of_seconds")]
     pub faster_than_raw: Option<u32>,
+}
+
+/// The first whole number of the game's units that is not below so many seconds: whoever is faster than the one is faster than the other.
+fn raw_of_seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let raw = (f64::deserialize(d)? * 4096.0).ceil();
+    let fits = (0.0..=f64::from(u32::MAX)).contains(&raw);
+    let no = || serde::de::Error::custom("a time in seconds is 0 or more");
+    fits.then_some(Some(raw as u32)).ok_or_else(no)
 }
 
 impl GhostFilter {
@@ -361,7 +371,7 @@ impl Edit for GhostsSet {
         let looks = [skin, colour, opacity, name_tag, locked];
         let has_looks = moves_start || changes_tags || looks.iter().any(Option::is_some);
         let mut first = None;
-        let ghosts = keys.len();
+        let count = keys.len();
         for (i, key) in keys.into_iter().enumerate() {
             if let Some(v) = &shown {
                 let part = match key {
@@ -426,7 +436,7 @@ impl Edit for GhostsSet {
                 cx.set(Part::Tags(whose), tags_value(now.chain(add.clone()))?);
             }
         }
-        Ok(Meant { ghosts })
+        Ok(Meant { count })
     }
 }
 
@@ -503,7 +513,7 @@ impl Edit for GhostsMove {
         for key in meant(&self.ghosts, sight)? {
             moved.push(resolve(sight, key.into())?);
         }
-        let ghosts = moved.len();
+        let count = moved.len();
         let (anchor, is_after) = match (self.before, self.after) {
             (Some(b), None) => (b, false),
             (None, Some(a)) => (a, true),
@@ -529,14 +539,14 @@ impl Edit for GhostsMove {
             for (k, p) in moved.into_iter().zip(places) {
                 set(cx, k, p);
             }
-            return Ok(Meant { ghosts });
+            return Ok(Meant { count });
         }
         // Too often between the same two: everybody gets room again.
         all.splice(at..at, moved);
         for (i, k) in all.into_iter().enumerate() {
             set(cx, k, (i as i64 - 3) * APART);
         }
-        Ok(Meant { ghosts })
+        Ok(Meant { count })
     }
 }
 
@@ -682,9 +692,13 @@ pub enum GapsBy {
 
 #[derive(Serialize)]
 pub struct GapAt {
-    pub at: PointIs,
+    pub place: PointIs,
     /// Below 0 the ghost is ahead.
     pub gap_raw: i32,
+    pub gap_s: f64,
+    /// How much of it has come since the place before this one, or since the start: where the time was lost.
+    pub section_gap_raw: i32,
+    pub section_gap_s: f64,
 }
 
 #[derive(Serialize)]
@@ -705,11 +719,22 @@ impl GhostsGetGaps {
         let not_read = || Error::new(Kind::NotReady, "this ghost is still being read");
         let d = race.driver(key).ok_or_else(not_read)?;
         race.driver(against).ok_or_else(not_read)?;
+        // Whoever starts later on the timeline is behind before anything is driven.
+        let offset = |k| race.entry(k).map_or(0, |e| e.offset);
+        let mut before = match self.by {
+            GapsBy::Race => 0,
+            GapsBy::Timeline => (offset(key) - offset(against)).saturating_mul(TICK),
+        };
         let gap = |split: &Split| {
             let gap = s.gap(split, (key, against), self.by == GapsBy::Timeline)?;
+            let section = gap.raw.saturating_sub(before);
+            before = gap.raw;
             Some(GapAt {
-                at: split.point.into(),
+                place: split.point.into(),
                 gap_raw: gap.raw,
+                gap_s: seconds(gap.raw),
+                section_gap_raw: section,
+                section_gap_s: seconds(section),
             })
         };
         Ok(Gaps {

@@ -21,7 +21,9 @@ use crate::keys::Keys;
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
 use crate::race::{Driver, Ground, Origin, Race, Recording};
+use crate::registry::CommandKind;
 use crate::runs::{Driven, Run};
+use crate::shape::{Options, Visit};
 use crate::sounds::{Loudness, Motions, Working};
 use crate::studio::{Build, Report};
 
@@ -208,6 +210,23 @@ fn import_words(number: u32) -> String {
     format!("Import {}", GhostKey::Number(number))
 }
 
+/// What comes of a call from outside.
+pub enum Answer {
+    Now(Result<Json, Error>),
+    /// When its job is done.
+    Later(Waiting),
+}
+
+/// A call that waits for its job: [`Session::answer_of`].
+pub struct Waiting {
+    pub job: JobId,
+    answer: Json,
+}
+
+fn not_connected<T>() -> Result<T, Error> {
+    Err(Error::new(Kind::Internal, "the command is not connected"))
+}
+
 pub struct Session {
     state: State,
     history: History,
@@ -220,6 +239,10 @@ pub struct Session {
     fresh: Vec<u32>,
     /// What went wrong with a job of the person's, for the app to say.
     troubles: Vec<Error>,
+    /// The ghost or run that each caller has made last.
+    made_last: BTreeMap<Caller, u32>,
+    /// Nobody looks and no real time goes by ([`Session::without_window`]).
+    has_no_window: bool,
     pub(crate) drives: Drives,
 }
 
@@ -233,6 +256,8 @@ impl Default for Session {
             ghosts: 0,
             fresh: Vec::new(),
             troubles: Vec::new(),
+            made_last: BTreeMap::new(),
+            has_no_window: false,
             drives: Drives::default(),
         }
     }
@@ -260,15 +285,177 @@ impl Session {
     /// # Errors
     /// No such command, wrong parameters, or the command's own error.
     pub fn call(&mut self, by: impl Into<By>, name: &str, params: Json) -> Result<Json, Error> {
-        // Which of the two it is, the parameters are for one of them only.
-        if crate::commands::specs().all(|s| s.name != name) {
-            return Err(Error::new(Kind::NoSuchCommand, "there is no such command"));
+        self.call_with(by.into(), name, params, &Options::default())
+    }
+
+    /// The same with what any call can have besides. Whether it waits, and whether names are told, is for whoever passes the answer on.
+    fn call_with(
+        &mut self,
+        by: By,
+        name: &str,
+        mut params: Json,
+        options: &Options,
+    ) -> Result<Json, Error> {
+        let spec = crate::commands::spec(name);
+        let spec =
+            spec.ok_or_else(|| Error::new(Kind::NoSuchCommand, "there is no such command"))?;
+        if spec.of_the_host {
+            let text = "this command does not work here";
+            return Err(Error::unavailable("not_here", text));
         }
-        if let Some(r) = call_query(self, name, params.clone()) {
-            return r;
+        let last = self.made_last.get(&by.who);
+        let mut seen = Visit {
+            last: last.map(|n| GhostKey::Number(*n).to_string()),
+            ..Visit::default()
+        };
+        spec.visit(&mut params, &mut seen);
+        if seen.no_last {
+            let text = "you have not made a ghost or a run yet, so there is no last one";
+            return Err(Error::needs("ghost", text).with("why", "no_last"));
         }
-        call_command(self, by.into(), name, params)
-            .unwrap_or_else(|| Err(Error::new(Kind::Internal, "the command is not connected")))
+        if seen.needs.reads_file.is_some()
+            || seen.needs.reads_stored.is_some()
+            || seen.needs.writes_file.is_some()
+        {
+            let text = "there are no files here: send the bytes, or take them out of the answer";
+            return Err(Error::unavailable("no_files", text));
+        }
+        let now = self.revision();
+        if options.if_revision.is_some_and(|r| r != now) {
+            let text = "the project has been changed since then";
+            let e = Error::new(Kind::Conflict, text).with("why", "revision");
+            return Err(e.with("revision", now));
+        }
+        if self.has_no_window && matches!(name, "playback.play" | "drive.resume") {
+            let text =
+                "no time goes by without a window: playback.advance lets as much go by as you say";
+            let e = Error::unavailable("no_window", text);
+            return Err(e.with("instead", "playback.advance"));
+        }
+        if spec.kind == CommandKind::Query {
+            let answer = call_query(self, name, params);
+            return answer.unwrap_or_else(not_connected);
+        }
+        if options.dry_run {
+            if spec.kind != CommandKind::Edit {
+                let text = "only edits and what writes a file can say what they would do";
+                return Err(Error::unavailable("no_dry_run", text));
+            }
+            self.history.only_tried = Some(false);
+            let answer = call_command(self, by, name, params);
+            let would = self.history.only_tried.take().unwrap_or(false);
+            let mut answer = answer.unwrap_or_else(not_connected)?;
+            answer["dry_run"] = true.into();
+            answer["would_change"] = would.into();
+            return Ok(answer);
+        }
+        let before = self.ghosts;
+        let answer = call_command(self, by, name, params).unwrap_or_else(not_connected)?;
+        if let Some(n) = self.has_made(name, before, &answer) {
+            self.made_last.insert(by.who, n);
+        }
+        Ok(answer)
+    }
+
+    /// The ghost or run that a call has made, the last one of several.
+    fn has_made(&self, name: &str, before: u32, answer: &Json) -> Option<u32> {
+        if self.ghosts > before {
+            return Some(self.ghosts);
+        }
+        // Without a new number: a drive that was kept in the run it came from, and one that is back.
+        let keeps = matches!(
+            name,
+            "drive.stop" | "drive.restart" | "drive.bring_back" | "runs.keep"
+        );
+        let ghost = keeps.then(|| answer.get("ghost")?.as_str()).flatten()?;
+        ghost.strip_prefix('g')?.parse().ok()
+    }
+
+    /// A call from another program. A command that starts a job is answered when that is done, unless the options say otherwise: until then whoever asked
+    /// waits, and nobody else. Its answer has `job` and `state` then, `done` or `running`, whatever the command.
+    pub fn call_from_outside(
+        &mut self,
+        who: Caller,
+        name: &str,
+        params: Json,
+        options: &Options,
+    ) -> Answer {
+        let before = self.revision();
+        let mut answer = match self.call_with(who.into(), name, params, options) {
+            Ok(a) => a,
+            Err(e) => return Answer::Now(Err(e)),
+        };
+        let is_query = crate::commands::spec(name).is_some_and(|s| s.kind == CommandKind::Query);
+        if is_query {
+            return Answer::Now(Ok(answer));
+        }
+        let now = self.revision();
+        if now != before {
+            answer["revision"] = now.into();
+        }
+        let job = answer.get("job").and_then(Json::as_str);
+        let Some(job) = job.and_then(|j| j.strip_prefix('j')?.parse().ok()) else {
+            return Answer::Now(Ok(answer));
+        };
+        let waiting = Waiting {
+            job: JobId(job),
+            answer,
+        };
+        if !options.waits() {
+            let running = matches!(self.job(waiting.job), Some(JobState::Running));
+            let mut answer = waiting.answer;
+            answer["state"] = if running { "running" } else { "done" }.into();
+            return Answer::Now(Ok(answer));
+        }
+        match self.answer_of(&waiting) {
+            Some(answer) => Answer::Now(answer),
+            None => Answer::Later(waiting),
+        }
+    }
+
+    /// The answer to a call that waits for its job, once that is done.
+    pub fn answer_of(&self, w: &Waiting) -> Option<Result<Json, Error>> {
+        Some(match self.job(w.job) {
+            Some(JobState::Running) => return None,
+            Some(JobState::Failed(e)) => Err(e.clone().with("job", w.job.to_string())),
+            // Whoever waits asks every turn, and more jobs than are remembered never end in one.
+            Some(JobState::Done) | None => {
+                let mut answer = w.answer.clone();
+                answer["state"] = "done".into();
+                answer["revision"] = self.revision().into();
+                Ok(answer)
+            }
+        })
+    }
+
+    /// Nobody looks, and time goes by only when somebody says so. What would wait for time is refused.
+    pub fn without_window(&mut self) {
+        self.has_no_window = true;
+    }
+
+    /// About what the project's ghosts, its runs and the undo steps take in memory, in bytes.
+    pub fn memory(&self) -> usize {
+        let doc = &self.state.doc;
+        let ghosts: usize = doc.own_ghosts().map(|(_, f)| f.memory()).sum();
+        let runs: usize = doc.runs().map(|(_, r)| r.memory()).sum();
+        ghosts + runs + self.history.size()
+    }
+
+    /// Grows with every change of the project, whoever makes it, undo as well. What is only looked at does not count.
+    pub fn revision(&self) -> u64 {
+        self.history.revision
+    }
+
+    /// A job of the host's own, for whatever it opens. It ends with [`Session::end_job`].
+    pub fn begin_job(&mut self) -> JobId {
+        self.jobs.drive()
+    }
+
+    pub fn end_job(&mut self, job: JobId, result: Result<(), Error>) {
+        self.jobs.end(
+            job,
+            result.map_or_else(JobState::Failed, |()| JobState::Done),
+        );
     }
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
@@ -336,7 +523,10 @@ impl Session {
         if changed {
             self.settle();
         }
-        Ok(out)
+        if self.history.only_tried.is_some() {
+            return Ok(out);
+        }
+        Ok(E::after(out, self))
     }
 
     pub(crate) fn run_view<V: View>(&mut self, v: V, by: By) -> Result<V::Out, Error> {

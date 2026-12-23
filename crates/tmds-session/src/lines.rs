@@ -362,7 +362,12 @@ impl<'de> Deserialize<'de> for Rgb {
 #[serde(deny_unknown_fields)]
 pub struct Stop {
     /// Its place in the range, from 0 to 1. Kept in thousandths.
-    #[serde(serialize_with = "share", deserialize_with = "thousandths")]
+    #[serde(
+        rename = "share",
+        alias = "at",
+        serialize_with = "share",
+        deserialize_with = "thousandths"
+    )]
     pub at: u16,
     pub colour: Rgb,
 }
@@ -375,7 +380,7 @@ fn thousandths<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
     let at = f64::deserialize(d)?;
     let fits = (0.0..=1.0).contains(&at);
     fits.then_some((at * 1000.0).round() as u16)
-        .ok_or_else(|| serde::de::Error::custom("the place of a colour is from 0 to 1"))
+        .ok_or_else(|| serde::de::Error::custom("the share of a colour is from 0 to 1"))
 }
 
 /// Which values the first and the last colour stand for.
@@ -926,7 +931,7 @@ impl LinesSet {
 /// How many ghosts it was about; `null` for all that have no choice of their own.
 #[derive(Serialize)]
 pub struct LinesMeant {
-    pub ghosts: Option<usize>,
+    pub count: Option<usize>,
 }
 
 impl Edit for LinesSet {
@@ -956,7 +961,7 @@ impl Edit for LinesSet {
                 keys.into_iter().map(whose).collect::<Result<_, _>>()?
             }
         };
-        let ghosts = self.ghosts.as_ref().map(|_| targets.len());
+        let count = self.ghosts.as_ref().map(|_| targets.len());
         let shown = given(self.shown, |on| Ok(Value::Flag(on)))?;
         let legend = given(self.legend, |on| Ok(Value::Flag(on)))?;
         let opacity = given(self.opacity, |v| {
@@ -970,8 +975,8 @@ impl Edit for LinesSet {
             }
             Ok(Value::Line(LineValue::Colour(c)))
         })?;
-        // Whoever says `own` tells a whole look: what is so already is no choice then.
-        let is_told = self.own != Change::Keep;
+        // Whoever says `as_all_others` tells a whole look: what is so already is no choice then.
+        let is_told = self.as_all_others != Change::Keep;
         let set = |cx: &mut EditCx, whose, field, value: Option<Option<Value>>| {
             if let Some(v) = value
                 && !(is_told && v == Some(cx.doc().line_now(whose, field)))
@@ -981,7 +986,7 @@ impl Edit for LinesSet {
         };
         set(cx, None, LineField::Legend, legend);
         for whose in targets {
-            if whose.is_some() && self.own == Change::To(false) {
+            if whose.is_some() && self.as_all_others == Change::To(true) {
                 for field in LineField::OF_A_GHOST {
                     cx.set(Part::Line(whose, field), None);
                 }
@@ -999,7 +1004,7 @@ impl Edit for LinesSet {
                 set(cx, whose, field, value);
             }
         }
-        Ok(LinesMeant { ghosts })
+        Ok(LinesMeant { count })
     }
 }
 
@@ -1015,8 +1020,8 @@ pub struct LineIs {
     pub part: LinePart,
     pub next_s: f64,
     pub colour: LineColour,
-    /// Whether the ghost differs from what holds for all.
-    pub own: bool,
+    /// Whether the ghost has no choice of its own.
+    pub as_all_others: bool,
     pub legend: bool,
 }
 
@@ -1046,7 +1051,7 @@ impl LinesGet {
             part: look.part,
             next_s: look.next_s,
             colour: look.colour,
-            own: whose.is_some_and(|w| s.doc.has_own_line(w)),
+            as_all_others: !whose.is_some_and(|w| s.doc.has_own_line(w)),
             legend: s.doc.legend_shown(),
         })
     }

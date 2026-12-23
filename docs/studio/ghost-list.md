@@ -74,7 +74,7 @@ The thickness and everything else of a line is `lines.set`'s. Each part is chang
 | `ghosts.export_csv`, `ghosts.preview_csv`, `ghosts.import_csv` | see 4 |
 | `ghosts.get_gaps` | the differences at every place, `by` `race` or `timeline` |
 
-**A filter is a name.** Wherever ghosts are named, `{ "kind": "drive", "tag": "wet", "name": "ann", "finished": true, "faster_than_raw": 221184 }` names those for which all of it is so.
+**A filter is a name.** Wherever ghosts are named, `{ "kind": "drive", "tag": "wet", "name": "ann", "finished": true, "faster_than_s": 54 }` names those for which all of it is so.
 
 ## 4. The table
 

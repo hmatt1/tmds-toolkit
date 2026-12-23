@@ -36,11 +36,11 @@ tells can be given to `lines.set` as it is, and changes nothing then.
 
 ```json
 { "shown": true, "width": 1.5, "width_in": "world", "opacity": 0.8, "through": "faint", "part": "next", "next_s": 5,
-  "colour": { "by": "speed", "stops": [{ "at": 0, "colour": "#28be46" }, { "at": 1, "colour": "#e62828" }], "range": "shown" } }
+  "colour": { "by": "speed", "stops": [{ "share": 0, "colour": "#28be46" }, { "share": 1, "colour": "#e62828" }], "range": "shown" } }
 ```
 
 - With `ghosts` it is for these alone. A field that is `null` goes with all others again; so a ghost's own colour is the word `own`, not `null`.
-- `own` in the answer says whether a ghost has any choice of its own. Given to `lines.set`, `false` first lets the ghost go with all others. With either
+- `as_all_others` in the answer says whether a ghost has no choice of its own. Given to `lines.set`, `true` first lets the ghost go with all others. With either
   value only what differs from the present look becomes a choice; else a look that was read and given back would tie the ghost to it for good.
 - What holds for all is the project's, on every track. A medal's own look is that of one track, as its paint is.
 - **Seven parts** of a look are changed and undone each by itself: shown, width, opacity, through, part, colour, legend. A person who drags the

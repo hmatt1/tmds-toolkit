@@ -14,12 +14,15 @@ use crate::jobs::{Import, JobId, JobState, Jobs};
 use crate::keys::Does;
 use crate::lines::{LineColour, LinePart, Rgb, Through, WidthIn};
 use crate::looks::{GapsBy, GhostKind, SelectHow};
-use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, steps_of};
+use crate::names::{
+    Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, seconds, steps_of,
+};
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, clean_name};
 use crate::race::{Driver, Race, Recording};
-use crate::registry::{Spec, commands, queries};
+use crate::registry::{Spec, commands, of_the_host, queries};
 use crate::runs::{Press, RunButton, Variant};
-use crate::session::{Behind, Session, Stage};
+use crate::session::{Behind, Session, Stage, State};
+use crate::shape::{EventName, Overwrite};
 use crate::sounds::{EffectChange, Preset};
 
 /// What an edit is told besides the document.
@@ -33,6 +36,10 @@ pub trait Edit {
     /// # Errors
     /// Why it does not work. Nothing has changed then.
     fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Self::Out, Error>;
+    /// What more there is to say once it has taken effect, for whoever reads the answer.
+    fn after(out: Self::Out, _: &mut Session) -> Self::Out {
+        out
+    }
 }
 
 /// What a view command can change: everything but the document.
@@ -70,7 +77,11 @@ pub trait Start {
     fn run(self, cx: &mut JobCx<'_>) -> Result<Self::Out, Error>;
 }
 
-pub(crate) fn read<T: DeserializeOwned>(params: Json) -> Result<T, Error> {
+/// Reads the parameters of a command. Also for whoever holds the session, with the structs of what it does itself.
+///
+/// # Errors
+/// `invalid`, with the `field`.
+pub fn read<T: DeserializeOwned>(params: Json) -> Result<T, Error> {
     let mut params = match params {
         // No parameters at all are the same as none in it.
         Json::Null => serde_json::Map::new(),
@@ -148,7 +159,7 @@ pub struct Done {}
 /// How many ghosts it was about: a filter may find nobody, and that is no error.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Meant {
-    pub ghosts: usize,
+    pub count: usize,
 }
 
 /// The rule for every number: outside its limits it is an error that names them.
@@ -160,7 +171,7 @@ pub(crate) fn within(what: &str, v: f64, (min, max): (f64, f64)) -> Result<f64, 
 
 const SPEEDS: (f64, f64) = (0.25, 4.0);
 /// Steps that one command may drive: three minutes.
-const DRIVEN: (f64, f64) = (-10_800.0, 10_800.0);
+pub(crate) const DRIVEN: (f64, f64) = (-10_800.0, 10_800.0);
 /// Not over the top, nor quite under the car.
 const PITCH_DEG: (f64, f64) = (-89.0, 89.0);
 
@@ -194,10 +205,17 @@ commands! {
         at: Moment,
     } optional {}
 
-    /// Goes some steps on, or back, from the step that is shown, and pauses there. The start and the end stop it. While the caller drives,
-    /// these are updates of the drive, with the buttons that are held, or taken back from it: exactly so many, without any time.
+    /// Goes some steps on, or back, from the step that is shown, and pauses there. The start and the end stop it. Whoever drives has
+    /// `drive.step`.
     View PlaybackStep = "playback.step" {
-        /// How many; below zero is back.
+        /// How many; below zero is back. 60 are about a second.
+        steps: i32,
+    } optional {}
+
+    /// Lets so many steps go by, as if the race had played for so long: for whoever has no window, where no time goes by. The end stops it. While the caller
+    /// drives, the car drives on with the buttons that are held.
+    View PlaybackAdvance = "playback.advance" {
+        /// How many, from 1 to 10800. 60 are about a second.
         steps: i32,
     } optional {}
 
@@ -226,12 +244,12 @@ commands! {
         distance: Change<f64>,
     }
 
-    /// Changes ghosts. Fields that are left out stay, `null` puts one back to its default. The answer says how many `ghosts` were meant: a filter may
+    /// Changes ghosts. Fields that are left out stay, `null` puts one back to its default. The answer's `count` says how many were meant: a filter may
     /// find nobody.
     Edit GhostsSet = "ghosts.set" {
-        /// One or several of `gold`, `silver`, `bronze`, a ghost of the project like `g12`, `own` (all of those on the open track), `all`,
-        /// `shown`, `followed`, `selected`; or a filter, which names those for which all of it is so: `{ "kind": "drive", "tag": "wet", "name":
-        /// "ann", "shown": true, "locked": false, "finished": true, "faster_than_raw": 221184 }`. `kind` is `medal`, `drive`, `file` or `run`.
+        /// One or several of `gold`, `silver`, `bronze`, a ghost of the project like `g12`, `last` (the one you have made last), `own` (all of the
+        /// project's on the open track), `all`, `shown`, `followed`, `selected`; or a filter, which names those for which all of it is so: `{ "kind": "drive", "tag": "wet", "name":
+        /// "ann", "shown": true, "locked": false, "finished": true, "faster_than_s": 54 }`. `kind` is `medal`, `drive`, `file` or `run`.
         ghosts: Ghosts,
     } optional {
         /// Whether they are shown. For medals this holds for every track. Of the project's own, 500 can be shown on one track.
@@ -291,7 +309,7 @@ commands! {
     /// Changes ghosts as a table says, one row for each. Nothing is changed if one row is wrong, or if the table is of another track: `ghosts.preview_csv`
     /// tells which. A ghost is found by its `id`, which stays the same from visit to visit; its number does not.
     Edit GhostsImportCsv = "ghosts.import_csv" {
-        /// The table, as `{ "bytes": "..." }` in base64, at most 1 MiB. Its columns are those of `ghosts.export_csv`.
+        /// The table, at most 1 MiB. Its columns are those of `ghosts.export_csv`; `offset_steps` can also be the name of `start_steps`.
         from: FileFrom,
     } optional {}
 
@@ -300,7 +318,7 @@ commands! {
     /// project are shown on this track, it comes in hidden. If the file has our block, the ghost has its buttons and its paint, and a job of its
     /// own drives them again to see whether they give this drive: `ghosts.get` tells.
     Job GhostsImport = "ghosts.import" {
-        /// Where the file comes from. So far only `{ "bytes": "..." }`, in base64, at most 4 MiB.
+        /// Where the file comes from; at most 4 MiB.
         from: FileFrom,
     } optional {
         /// What it is called, in 1 to 64 letters. Its number, if it is left out.
@@ -309,7 +327,8 @@ commands! {
         track: Option<TrackName>,
     }
 
-    /// Takes ghosts out of the project, with everything they have. Undo brings them back. A medal cannot be removed, only hidden.
+    /// Takes ghosts off their track and out of this project, with everything they have here. `edit.undo` brings them back. No file is deleted, and nothing in
+    /// the person's library. A medal cannot be removed, only hidden.
     Edit GhostsRemove = "ghosts.remove" {
         /// One or several, like `g12`, or `own` for all of the open track.
         ghosts: Ghosts,
@@ -341,16 +360,16 @@ commands! {
         part: Change<LinePart>,
         /// How many seconds `next` shows, from 0.5 to 60. Kept for later while another part is shown.
         next_s: Change<f64>,
-        /// `own`, which tells each ghost from the others, one colour like `#ff8800`, or colours by a value: `{ "by": "speed", "stops": [{ "at": 0, "colour": "#28be46" }, ...],
+        /// `own`, which tells each ghost from the others, one colour like `#ff8800`, or colours by a value: `{ "by": "speed", "stops": [{ "share": 0, "colour": "#28be46" }, ...],
         /// "range": "shown" }`. `by` is `speed` (km/h), `acceleration` (km/h per second), `slide` (degrees) or `height` (m). 2 to 8 stops,
-        /// each at a place from 0 to 1 in the range; without them green, yellow and red. `range` is what the `shown` ghosts have
+        /// each with its `share` of the range, from 0 to 1; without them green, yellow and red. `range` is what the `shown` ghosts have
         /// together, what each `ghost` has by itself, or `{ "min": 80, "max": 250 }`.
         colour: Change<LineColour>,
         /// Whether the scale of the colours is shown. The same for all, also if `ghosts` are given.
         legend: Change<bool>,
-        /// `false` lets the ghosts go with all others again, before anything else that is given. With `true` or `false`, only what differs
+        /// `true` lets the ghosts go with all others again, before anything else that is given. With `true` or `false`, only what differs
         /// from how the line looks now is changed.
-        own: Change<bool>,
+        as_all_others: Change<bool>,
     }
 
     /// Changes which sounds of the race are heard, and whose. All of it belongs to the project; whether there is any sound is `sound.set`.
@@ -391,7 +410,7 @@ commands! {
 
     /// Gets the caller to the wheel on the open track, at the countdown, with the track's own car. The shown ghosts drive along. The answer has
     /// the job, which is done as soon as the car stands at the start. Whoever drives already begins anew. The person's race begins by itself when
-    /// they can see it; a program's waits, paused, for `drive.resume` or `playback.step`.
+    /// they can see it; a program's waits, paused, for `drive.resume` or `drive.step`.
     Drive DriveStart = "drive.start" {} optional {
         /// The car's paint, from 0 to 15. One that no ghost here wears, if it is left out.
         skin: Option<i32>,
@@ -429,6 +448,13 @@ commands! {
         /// The console's R, the horn.
         horn: Option<bool>,
     }
+
+    /// Drives exactly so many steps on with the buttons that are held, without any time, or takes so many back; then it waits. The end of the race, or a place
+    /// where the simulation cannot go on, may come first: the answer says how many it were, `driven`, and how the drive stands, as in `drive.get`.
+    Drive DriveStep = "drive.step" {
+        /// How many, up to 10800; below zero is back. 60 are about a second. The countdown has 181.
+        steps: i32,
+    } optional {}
 
     /// Holds the race while somebody drives.
     Drive DrivePause = "drive.pause" {} optional {}
@@ -500,7 +526,7 @@ commands! {
     }
 
     /// Replaces what some buttons of a run do in a stretch of time: drawing, stretching, deleting and pasting are all this. The run is driven again
-    /// at once. Left and right cannot be held together, nor up and down: of two presses in one step the later one of the list counts.
+    /// at once, and the answer says how it ends. Left and right cannot be held together, nor up and down: of two presses in one step the later one of the list counts.
     Edit RunsSetPresses = "runs.set_presses" {
         /// Which run, like `g13`.
         run: GhostRef,
@@ -589,20 +615,21 @@ queries! {
     /// place where a time was taken, and the gap to every other ghost there.
     Query PlaybackGet = "playback.get" {} optional {}
 
-    /// Lists the ghosts of the open track.
+    /// Lists the ghosts of the open track, the medals too.
     Query GhostsList = "ghosts.list" {} optional {
         /// The project's ghosts of all other tracks as well, after them. This works without an open track, too.
         all_tracks: bool,
     }
 
-    /// Tells about one ghost: its times and what is odd about it. While it is still being read, the error `not_ready` names the job. Of a
+    /// Tells about one ghost: all that `ghosts.list` does, its times, and what is odd about it. While it is still being read, the error `not_ready` names the job. Of a
     /// ghost of the project whose track is not open, what is odd is not known, and `notes` is `null`.
     Query GhostsGet = "ghosts.get" {
         /// Which one, like `gold`.
         ghost: GhostRef,
     } optional {}
 
-    /// Tells how far a ghost is behind another one at every place where a time is taken; below 0 it is ahead.
+    /// Tells how far a ghost is behind another one at every place where a time is taken, below 0 it is ahead; and how much of that it has lost in the section
+    /// before that place, `section_gap_s`.
     Query GhostsGetGaps = "ghosts.get_gaps" {
         /// Which one, like `g12`.
         ghost: GhostRef,
@@ -616,11 +643,29 @@ queries! {
     /// Gives ghosts of the open track as a table in CSV, one row for each, for a spreadsheet. A text that a spreadsheet would run as a formula has
     /// a `'` before it.
     Query GhostsExportCsv = "ghosts.export_csv" {
-        /// Where it goes. So far only `return`: the answer has the text.
+        /// Where it goes. With `return` the answer has the `text`.
         to: Target,
     } optional {
         /// Which ones, as in `ghosts.set`. All, if it is left out.
         ghosts: Option<Ghosts>,
+        /// The project's ghosts of all other tracks as well, after them. This works without an open track, too.
+        all_tracks: bool,
+        /// Whether a file that is there already is replaced.
+        overwrite: Overwrite,
+    }
+
+    /// Tells where a ghost drives, step by step: place, distance, speed, steering and lean. At most 5000 steps in one answer: say from which on, or take only
+    /// every tenth.
+    Query GhostsGetPath = "ghosts.get_path" {
+        /// Which one, like `gold`. Of the open track.
+        ghost: GhostRef,
+    } optional {
+        /// Only from this step of its own on. 0 is its start.
+        from_step: Option<i32>,
+        /// Only up to this one, which is not included.
+        to_step: Option<i32>,
+        /// Only every so many steps: 60 for about one in a second. Every one, if it is left out.
+        every_steps: Option<u32>,
     }
 
     /// Tells what `ghosts.import_csv` would change, and what is wrong with each bad row. Changes nothing.
@@ -637,9 +682,12 @@ queries! {
     Query GhostsExport = "ghosts.export" {
         /// Which one, like `g12`.
         ghost: GhostRef,
-        /// Where it goes. So far only `return`: the answer has the bytes, in base64.
+        /// Where it goes. With `return` the answer has the `bytes`, in base64.
         to: Target,
-    } optional {}
+    } optional {
+        /// Whether a file that is there already is replaced.
+        overwrite: Overwrite,
+    }
 
     /// Tells which buttons a ghost was driven with. Only for one that has them.
     Query GhostsGetButtons = "ghosts.get_buttons" {
@@ -657,12 +705,13 @@ queries! {
         /// Which run, like `g13`.
         run: GhostRef,
     } optional {
-        /// Tells where the car is before this step, how fast it is and which way it goes.
+        /// Tells where the car is before this step, how fast it is and which way it goes, as `car`.
         at_step: Option<i32>,
     }
 
     /// Drives variants of a run without changing anything, for programs that search for a better one. A call stops after `most_steps` and says how many
-    /// variants it has tried; the others are for the next call. Each variant is driven from its first other button on, so late changes cost little.
+    /// variants it has tried; the others are for the next call. Each variant is driven from its first other button on, so late changes cost little. The better of
+    /// two is the one with the smaller `finish_time_s`, or without one the one with the larger `progress_m`: how far along the track it has got.
     Query RunsTry = "runs.try" {
         /// The run they are variants of, like `g13`.
         run: GhostRef,
@@ -671,14 +720,17 @@ queries! {
     } optional {
         /// Where to stop. The end of the buttons, or the finish, if it is left out.
         until_step: Option<i32>,
-        /// Tells for each variant where the car is before this step, how fast it is and which way it goes.
+        /// Tells for each variant where the car is before this step, how fast it is and which way it goes, as `car`.
         at_step: Option<i32>,
+        /// The ghost along whose way `progress_m` is measured, like `gold`. The one that the run was copied from, if it is left out: then nobody gets farther
+        /// than that one did.
+        along: Option<GhostRef>,
         /// After how many steps the call stops, at most 100000. 10000, if it is left out: the window stands still for as long as a call takes, and that is
         /// about a hundredth of a second. More is for when nobody looks.
         most_steps: Option<u32>,
     }
 
-    /// Tells how lines look. All of the answer can be given to `lines.set`. `own`: whether the ghost has any choice of its own.
+    /// Tells how lines look. All of the answer can be given to `lines.set`. `as_all_others`: whether the ghost has no choice of its own.
     Query LinesGet = "lines.get" {} optional {
         /// The line of this ghost, like `gold`. Without it, what holds for all that have no choice of their own.
         ghost: Option<GhostRef>,
@@ -702,16 +754,110 @@ queries! {
     } optional {}
 }
 
-/// Where something is written to.
+of_the_host! {
+    /// Tells which studio this is: its version, what is open, whether it is a studio of your own or one that a person works in, and what you may do.
+    Query AppHello = "app.hello" {} optional {
+        /// The version of this interface that you are written for, like `0.1`. Another one is refused. Below 1.0 the second number counts, too.
+        api: Option<String>,
+    }
+
+    /// Lists the commands, with a sentence each.
+    Query CommandsList = "commands.list" {} optional {
+        /// Only those of this group, like `ghosts`.
+        group: Option<String>,
+        /// Only those that have these words in their name or their description.
+        find: Option<String>,
+    }
+
+    /// Tells all about a command: its parameters as JSON Schema, what comes back, and an example.
+    Query CommandsGet = "commands.get" {
+        /// Its name, like `ghosts.set`.
+        method: String,
+    } optional {}
+
+    /// Waits until a job is done, and tells what became of it. Without one it waits for everything that is still being worked on, also for the ghosts whose
+    /// buttons are tried. Nobody else waits meanwhile.
+    Query JobsWait = "jobs.wait" {} optional {
+        /// Which one, like `j7`.
+        job: Option<JobId>,
+    }
+
+    /// Calls off calls of yours that wait. It is answered at once, before them. What has been done stays done, and what a call has started goes on.
+    View CallsCancel = "calls.cancel" {
+        /// The `id` of the call.
+        id: CallId,
+    } optional {
+        /// The rest of the batch that the call is in as well.
+        batch: bool,
+    }
+
+    /// Chooses what you are told of without asking, instead of what you have chosen before. A notification says that something has changed, not what it is now.
+    View EventsSubscribe = "events.subscribe" {
+        /// Which ones. An empty list ends it.
+        events: Vec<EventName>,
+    } optional {}
+
+    /// Lists the game's tracks.
+    Query TracksList = "tracks.list" {} optional {
+        /// Only those of `stadium`, `desert` or `rally`.
+        environment: Option<String>,
+        /// Only those with medal ghosts, which can be driven here: the 90 races.
+        with_ghosts: bool,
+    }
+
+    /// Tells about a track: laps, checkpoints, medal times, where it starts.
+    Query TracksGet = "tracks.get" {} optional {
+        /// Which one, like `sta/easy/0`. The open one, if it is left out.
+        track: Option<TrackName>,
+    }
+
+    /// Opens a track, with its medal ghosts and the project's own. Whoever drives on the one before does not any more; the ghosts stay in the project.
+    Job TracksOpen = "tracks.open" {
+        /// Which one, like `sta/easy/0`.
+        track: TrackName,
+    } optional {
+        /// Which balloons it has, from 0 to 2: the game picks them at random, and on eight tracks cars can hit them. 0, if it is left out.
+        balloon: Option<u32>,
+    }
+
+    /// Lists the ghosts that the person keeps in their library, for `{ "stored": "f7" }` in `ghosts.import`. Nothing can be changed there.
+    Query LibraryList = "library.list" {} optional {}
+}
+
+/// The `id` of a call: a text or a number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallId(pub Json);
+
+impl<'de> Deserialize<'de> for CallId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let id = Json::deserialize(d)?;
+        let is_one = id.is_string() || id.is_number();
+        let no = || serde::de::Error::custom("an id is a text or a number");
+        is_one.then_some(Self(id)).ok_or_else(no)
+    }
+}
+
+impl crate::shape::Shape for CallId {
+    fn schema() -> Json {
+        serde_json::json!({ "type": ["string", "integer"] })
+    }
+}
+
+/// Where something is written to. The session knows only `return`: whoever has files writes what it gets that way ([`crate::Needs`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
     Return,
 }
 
-/// Every command and query.
+/// The command with this name.
+pub fn spec(name: &str) -> Option<&'static Spec> {
+    specs().find(|s| s.name == name)
+}
+
+/// Every command and query, also those that the host does itself.
 pub fn specs() -> impl Iterator<Item = &'static Spec> {
-    COMMANDS.iter().chain(QUERIES)
+    COMMANDS.iter().chain(QUERIES).chain(HOST)
 }
 
 // --- playback -----------------------------------------------------------------------------------------------
@@ -761,21 +907,6 @@ impl View for PlaybackPause {
 #[derive(Serialize)]
 pub struct AtStep {
     pub step: f64,
-    /// While the caller drives: how many steps it were, which can be fewer than asked for, and how the drive stands, as in `drive.get`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub driven: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub state: Option<&'static str>,
-}
-
-impl AtStep {
-    fn at(step: f64) -> Self {
-        Self {
-            step,
-            driven: None,
-            state: None,
-        }
-    }
 }
 
 /// The step of the timeline that is meant.
@@ -810,7 +941,7 @@ impl View for PlaybackSeek {
         }
         let t = &mut cx.stage.transport;
         t.seek(cx.sight, ticks);
-        Ok(AtStep::at(t.ticks()))
+        Ok(AtStep { step: t.ticks() })
     }
 }
 
@@ -820,25 +951,37 @@ impl View for PlaybackStep {
         if cx.sight.race.is_none() {
             return Err(Error::needs("track", "no track with ghosts is open"));
         }
+        let theirs = cx.drive.who() == Some(cx.by);
+        cx.nobody_drives().map_err(|e| match theirs {
+            true => e.with("instead", "drive.step"),
+            false => e,
+        })?;
+        let t = &mut cx.stage.transport;
+        t.playing = false;
+        t.seek(cx.sight, t.ticks().floor() + f64::from(self.steps));
+        Ok(AtStep { step: t.ticks() })
+    }
+}
+
+impl View for PlaybackAdvance {
+    type Out = AtStep;
+    fn run(self, cx: &mut ViewCx<'_>) -> Result<AtStep, Error> {
+        within("steps", f64::from(self.steps), (1.0, DRIVEN.1))?;
         if let Some(e) = cx.drive.not_there_yet(cx.by) {
             return Err(e);
         }
         if let Driving::At(w) = &mut *cx.drive
             && w.who == cx.by
         {
-            within("steps", f64::from(self.steps), DRIVEN)?;
-            let driven = Some(w.step(self.steps));
-            return Ok(AtStep {
-                step: w.step_now() as f64,
-                driven,
-                state: Some(w.state_name()),
-            });
+            w.step(self.steps);
+            let step = w.step_now() as f64;
+            return Ok(AtStep { step });
         }
         cx.nobody_drives()?;
+        cx.needs_ghosts()?;
         let t = &mut cx.stage.transport;
-        t.playing = false;
-        t.seek(cx.sight, t.ticks().floor() + f64::from(self.steps));
-        Ok(AtStep::at(t.ticks()))
+        t.seek(cx.sight, t.ticks() + f64::from(self.steps));
+        Ok(AtStep { step: t.ticks() })
     }
 }
 
@@ -1014,7 +1157,7 @@ impl Edit for GhostsRemove {
 
     fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Meant, Error> {
         let keys = meant(&self.ghosts, &around.0)?;
-        let ghosts = keys.len();
+        let count = keys.len();
         for key in keys {
             match key {
                 GhostKey::Number(n) => cx.remove(n),
@@ -1024,7 +1167,7 @@ impl Edit for GhostsRemove {
                 }
             }
         }
-        Ok(Meant { ghosts })
+        Ok(Meant { count })
     }
 }
 
@@ -1152,15 +1295,17 @@ impl From<SplitPoint> for PointIs {
 
 #[derive(Serialize)]
 pub struct SplitIs {
-    pub at: PointIs,
+    pub place: PointIs,
     pub time_raw: u32,
+    pub time_s: f64,
 }
 
 impl From<&Split> for SplitIs {
     fn from(s: &Split) -> Self {
         Self {
-            at: s.point.into(),
+            place: s.point.into(),
             time_raw: s.time_raw,
+            time_s: seconds(s.time_raw),
         }
     }
 }
@@ -1170,6 +1315,7 @@ impl From<&Split> for SplitIs {
 pub struct GapIs {
     pub to: String,
     pub gap_raw: i32,
+    pub gap_s: f64,
 }
 
 #[derive(Serialize)]
@@ -1184,9 +1330,11 @@ pub(crate) fn gaps(race: &Race, but: Option<GhostKey>, s: &Split) -> Vec<GapIs> 
     let others = race.ghosts.iter().filter(|e| Some(e.key) != but);
     let gap = |e: &crate::race::Entry| {
         let theirs = race.driver(e.key)?.ghost.time_at(s.point)?;
+        let gap = split_difference(s.time_raw, theirs).raw;
         Some(GapIs {
             to: e.key.to_string(),
-            gap_raw: split_difference(s.time_raw, theirs).raw,
+            gap_raw: gap,
+            gap_s: seconds(gap),
         })
     };
     others.filter_map(gap).collect()
@@ -1206,7 +1354,9 @@ pub struct PlaybackIs {
     pub followed: Option<String>,
     /// As the game's clock shows it: it stops at the finish.
     pub race_time_raw: Option<i32>,
+    pub race_time_s: Option<f64>,
     pub kmh: Option<i32>,
+    /// Laps count from 1.
     pub lap: Option<u32>,
     pub laps: Option<u32>,
     pub last_split: Option<LastSplitIs>,
@@ -1242,6 +1392,7 @@ impl PlaybackGet {
             speed: t.speed,
             followed: focus.map(|(k, _)| k.to_string()),
             race_time_raw: live.map(|l| l.raw),
+            race_time_s: live.map(|l| seconds(l.raw)),
             kmh: live.map(|l| l.kmh),
             lap: live.map(|l| l.lap.0),
             laps: live.map(|l| l.lap.1),
@@ -1258,7 +1409,8 @@ pub struct GhostIs {
     pub track: String,
     pub name: String,
     /// `null` until it has been read, and for one that has not finished.
-    pub time_raw: Option<u32>,
+    pub finish_time_raw: Option<u32>,
+    pub finish_time_s: Option<f64>,
     pub shown: bool,
     pub skin: u8,
     pub offset_steps: i32,
@@ -1269,7 +1421,7 @@ pub struct GhostIs {
     pub job: Option<String>,
     pub why: Option<String>,
     /// Whether it has buttons, and what is known of them: see [`ButtonsAre`].
-    pub buttons: &'static str,
+    pub buttons_state: &'static str,
 }
 
 /// The rest of how a ghost looks.
@@ -1306,8 +1458,8 @@ pub struct ButtonsAre {
     /// While it is checking.
     pub job: Option<String>,
     /// Where the difference arose: in one of these steps, both included.
-    pub from_step: Option<i64>,
-    pub to_step: Option<i64>,
+    pub first_step: Option<i64>,
+    pub last_step: Option<i64>,
     /// What has shown it: `state`, `place`, `times`, `header`, `respawns`, `stopped` or `back_to_start`.
     pub what: Option<&'static str>,
     /// The version of the physics that wrote them, and of these here. With another one a difference is no wonder.
@@ -1321,8 +1473,8 @@ fn buttons_of(s: &crate::session::State, key: GhostKey) -> ButtonsAre {
     let mut out = ButtonsAre {
         state: "not_yet",
         job: None,
-        from_step: None,
-        to_step: None,
+        first_step: None,
+        last_step: None,
         what: None,
         sim_version: None,
         sim_version_here: tmds_sim::SIM_VERSION,
@@ -1357,7 +1509,7 @@ fn buttons_of(s: &crate::session::State, key: GhostKey) -> ButtonsAre {
             ..
         }) => {
             out.state = "differs";
-            (out.from_step, out.to_step) = (Some(*from_step), Some(*to_step));
+            (out.first_step, out.last_step) = (Some(*from_step), Some(*to_step));
             (out.what, out.why) = (Some(*what), Some(Check::words(what).to_owned()));
         }
         Some(Check::NotChecked(why)) => (out.state, out.why) = ("not_checked", Some(why.clone())),
@@ -1372,7 +1524,7 @@ pub struct Exported {
     /// In base64.
     pub bytes: String,
     /// Whether the buttons are in it.
-    pub buttons: bool,
+    pub has_buttons: bool,
 }
 
 impl GhostsExport {
@@ -1396,7 +1548,7 @@ impl GhostsExport {
         let Some(bytes) = s.file_of(n) else {
             if s.doc.run(n).is_some() {
                 let text = "this run does not get past the countdown, so there is nothing in it";
-                return Err(Error::new(Kind::NotNow, text));
+                return Err(Error::not_now("not_started", text));
             }
             return Err(match s.coming.get(&n) {
                 Some(job) => still_read(*job),
@@ -1406,7 +1558,7 @@ impl GhostsExport {
         Ok(Exported {
             ghost: self.ghost.key.to_string(),
             bytes: crate::own::to_base64(&bytes),
-            buttons: s.buttons(self.ghost.key).is_some(),
+            has_buttons: s.buttons(self.ghost.key).is_some(),
         })
     }
 }
@@ -1504,103 +1656,82 @@ pub struct GhostList {
     pub ghosts: Vec<GhostIs>,
 }
 
+/// What the list says of a ghost, `None` if there is none with this name. One of the project's can be of a track that is not open.
+fn ghost_is(s: &State, key: GhostKey) -> Option<GhostIs> {
+    let race = s.race.as_ref();
+    let entry = race.and_then(|r| Some((r, r.entry(key)?)));
+    let track = match (entry, key) {
+        (Some((race, _)), _) => race.source,
+        (None, GhostKey::Number(n)) => s.doc.track_of(n)?,
+        (None, GhostKey::Medal(_)) => return None,
+    };
+    let whose = Whose::of(track, key);
+    let (state, job, why) = match entry.map(|(_, e)| &e.recording) {
+        None => ("elsewhere", None, None),
+        Some(Recording::Waiting) => ("waiting", None, None),
+        Some(Recording::Reading(j)) => ("reading", Some(j.to_string()), None),
+        Some(Recording::Ready(_)) => ("ready", None, None),
+        Some(Recording::Failed(why)) => ("failed", None, Some(why.clone())),
+    };
+    let time = match (entry, key) {
+        (Some((race, _)), _) => race.driver(key).and_then(|d| d.time_raw()),
+        (None, GhostKey::Number(n)) => match s.driven(n) {
+            Some(run) => run.result().and_then(|d| d.time_raw()),
+            None => s.doc.file(n).and_then(|f| f.time_raw()),
+        },
+        (None, GhostKey::Medal(_)) => None,
+    };
+    let name = s.doc.name(key);
+    Some(GhostIs {
+        ghost: key.to_string(),
+        track: track.name(),
+        name: name.map_or_else(|| key.to_string(), str::to_owned),
+        finish_time_raw: time,
+        finish_time_s: time.map(seconds),
+        shown: Race::is_on(&s.doc, key),
+        skin: entry.map_or_else(|| s.doc.skin(whose).unwrap_or(0), |(_, e)| e.skin),
+        offset_steps: s.doc.offset(whose),
+        look: LookIs::of(&s.doc, key, whose),
+        state,
+        job,
+        why,
+        buttons_state: buttons_of(s, key).state,
+    })
+}
+
+/// The ghosts of the open track in the list's order, and with `all_tracks` the project's of all others behind them.
+pub(crate) fn listed(s: &State, all_tracks: bool) -> Result<Vec<GhostKey>, Error> {
+    let mut keys = Vec::new();
+    match &s.race {
+        Some(race) => keys.extend(race.ghosts.iter().map(|e| e.key)),
+        None if all_tracks => {}
+        None => return Err(Error::needs("track", "no track with ghosts is open")),
+    }
+    if all_tracks {
+        let open = s.race.as_ref().map(|r| r.source);
+        let others = s.doc.numbers().into_iter();
+        let others = others.filter(|(_, track)| Some(*track) != open);
+        keys.extend(others.map(|(n, _)| GhostKey::Number(n)));
+    }
+    Ok(keys)
+}
+
 impl GhostsList {
     fn get(self, s: &Session) -> Result<GhostList, Error> {
         let s = s.state();
-        let name = |key: GhostKey| {
-            s.doc
-                .name(key)
-                .map_or_else(|| key.to_string(), str::to_owned)
-        };
-        let here = |race: &Race, e: &crate::race::Entry| {
-            let (state, job, why) = match &e.recording {
-                Recording::Waiting => ("waiting", None, None),
-                Recording::Reading(j) => ("reading", Some(j.to_string()), None),
-                Recording::Ready(_) => ("ready", None, None),
-                Recording::Failed(why) => ("failed", None, Some(why.clone())),
-            };
-            GhostIs {
-                ghost: e.key.to_string(),
-                track: race.source.name(),
-                name: name(e.key),
-                time_raw: race.driver(e.key).and_then(|d| d.time_raw()),
-                shown: Race::is_on(&s.doc, e.key),
-                skin: e.skin,
-                offset_steps: e.offset,
-                look: LookIs::of(&s.doc, e.key, Whose::of(race.source, e.key)),
-                state,
-                job,
-                why,
-                buttons: buttons_of(s, e.key).state,
-            }
-        };
-        let mut ghosts = Vec::new();
-        match &s.race {
-            Some(race) => ghosts.extend(race.ghosts.iter().map(|e| here(race, e))),
-            None if self.all_tracks => {}
-            None => return Err(Error::needs("track", "no track with ghosts is open")),
-        }
-        if self.all_tracks {
-            let open = s.race.as_ref().map(|r| r.source);
-            let runs = s.doc.runs().filter(|(_, r)| Some(r.track) != open);
-            ghosts.extend(runs.map(|(n, run)| {
-                let d = s.driven(n).and_then(|d| d.result());
-                GhostIs {
-                    ghost: GhostKey::Number(n).to_string(),
-                    track: run.track.name(),
-                    name: name(GhostKey::Number(n)),
-                    time_raw: d.and_then(|d| d.time_raw()),
-                    shown: s.doc.shown(n),
-                    skin: s.doc.skin(Whose::Own(n)).unwrap_or(0),
-                    offset_steps: s.doc.offset(Whose::Own(n)),
-                    look: LookIs::of(&s.doc, GhostKey::Number(n), Whose::Own(n)),
-                    state: "elsewhere",
-                    job: None,
-                    why: None,
-                    buttons: "run",
-                }
-            }));
-            let copies = s.doc.copies().filter(|(_, track)| Some(*track) != open);
-            ghosts.extend(copies.map(|(n, track)| GhostIs {
-                ghost: GhostKey::Number(n).to_string(),
-                track: track.name(),
-                name: name(GhostKey::Number(n)),
-                time_raw: None,
-                shown: s.doc.shown(n),
-                skin: s.doc.skin(Whose::Own(n)).unwrap_or(0),
-                offset_steps: s.doc.offset(Whose::Own(n)),
-                look: LookIs::of(&s.doc, GhostKey::Number(n), Whose::Own(n)),
-                state: "elsewhere",
-                job: None,
-                why: None,
-                buttons: "medal",
-            }));
-            let others = s.doc.own_ghosts().filter(|(_, f)| Some(f.track) != open);
-            ghosts.extend(others.map(|(n, file)| GhostIs {
-                ghost: GhostKey::Number(n).to_string(),
-                track: file.track.name(),
-                name: name(GhostKey::Number(n)),
-                time_raw: file.time_raw(),
-                shown: s.doc.shown(n),
-                skin: s.doc.skin(Whose::Own(n)).unwrap_or(0),
-                offset_steps: s.doc.offset(Whose::Own(n)),
-                look: LookIs::of(&s.doc, GhostKey::Number(n), Whose::Own(n)),
-                state: "elsewhere",
-                job: None,
-                why: None,
-                buttons: buttons_of(s, GhostKey::Number(n)).state,
-            }));
-        }
-        Ok(GhostList { ghosts })
+        let keys = listed(s, self.all_tracks)?.into_iter();
+        Ok(GhostList {
+            ghosts: keys.filter_map(|k| ghost_is(s, k)).collect(),
+        })
     }
 }
 
+/// All that the list says, and more.
 #[derive(Serialize)]
 pub struct GhostDetails {
-    pub ghost: String,
-    pub track: String,
-    /// `null` if it has not finished.
-    pub time_raw: Option<u32>,
+    #[serde(flatten)]
+    pub is: GhostIs,
+    /// Of its own drive; 0 is its start.
     pub last_step: f64,
     pub splits: Vec<SplitIs>,
     /// `null` if nobody knows, because its track is not open.
@@ -1612,14 +1743,13 @@ impl GhostsGet {
     fn get(self, s: &Session) -> Result<GhostDetails, Error> {
         let s = s.state();
         let race = s.race.as_ref();
+        let gone = || Error::new(Kind::NotFound, "there is no such ghost");
         if let GhostKey::Number(n) = self.ghost.key
             && let Some(file) = s.doc.file(n)
             && race.is_none_or(|r| r.source != file.track)
         {
             return Ok(GhostDetails {
-                ghost: self.ghost.key.to_string(),
-                track: file.track.name(),
-                time_raw: file.time_raw(),
+                is: ghost_is(s, self.ghost.key).ok_or_else(gone)?,
                 last_step: file.records.saturating_sub(1) as f64,
                 splits: file.splits.iter().map(SplitIs::from).collect(),
                 notes: None,
@@ -1627,25 +1757,93 @@ impl GhostsGet {
             });
         }
         let key = resolve(&s.sight(), self.ghost)?;
-        let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
-        let entry = race.entry(key);
-        let entry = entry.ok_or_else(|| Error::new(Kind::NotFound, "there is no such ghost"))?;
-        let d: &Driver = match &entry.recording {
-            Recording::Ready(d) => d,
-            Recording::Waiting => {
-                return Err(Error::new(Kind::NotReady, "this ghost is still being read"));
-            }
-            Recording::Reading(j) => return Err(still_read(*j)),
-            Recording::Failed(why) => return Err(Error::new(Kind::Failed, why.clone())),
-        };
+        let d = read_ghost(s, key)?;
         Ok(GhostDetails {
-            ghost: key.to_string(),
-            track: race.source.name(),
-            time_raw: d.time_raw(),
+            is: ghost_is(s, key).ok_or_else(gone)?,
             last_step: d.ghost.last_tick(),
             splits: d.splits.iter().map(SplitIs::from).collect(),
             notes: Some(d.notes.clone()),
             buttons: buttons_of(s, key),
+        })
+    }
+}
+
+/// The drive of a ghost of the open track, or why it is not there.
+pub(crate) fn read_ghost(s: &State, key: GhostKey) -> Result<&Driver, Error> {
+    let race = s.race.as_ref();
+    let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
+    let entry = race.entry(key);
+    let entry = entry.ok_or_else(|| Error::new(Kind::NotFound, "there is no such ghost"))?;
+    match &entry.recording {
+        Recording::Ready(d) => Ok(d),
+        Recording::Waiting => Err(Error::new(Kind::NotReady, "this ghost is still being read")),
+        Recording::Reading(j) => Err(still_read(*j)),
+        Recording::Failed(why) => Err(Error::new(Kind::Failed, why.clone())),
+    }
+}
+
+/// Steps in one answer: about 700 KB of JSON.
+const MAX_PATH: usize = 5000;
+
+#[derive(Serialize)]
+pub struct PathIs {
+    pub ghost: String,
+    /// Of its whole drive; both are there.
+    pub first_step: i64,
+    pub last_step: i64,
+    pub points: Vec<PathPoint>,
+}
+
+#[derive(Serialize)]
+pub struct PathPoint {
+    pub step: i64,
+    /// 1 m is 1 u of the game. The second number is up.
+    pub position_m: [f64; 3],
+    /// Driven up to here.
+    pub distance_m: f64,
+    pub kmh: i32,
+    /// From -1 to 1; above 0 is left.
+    pub steering: f64,
+    pub lean_rad: f64,
+}
+
+impl GhostsGetPath {
+    fn get(self, s: &Session) -> Result<PathIs, Error> {
+        use tmds_core::tracks::fx::to_f64;
+        let s = s.state();
+        let key = resolve(&s.sight(), self.ghost)?;
+        let d = read_ghost(s, key)?;
+        let all = d.ghost.records();
+        let index = |step: Option<i32>, else_: usize| {
+            step.map_or(else_, |v| usize::try_from(v).unwrap_or(0).min(all.len()))
+        };
+        let (from, to) = (index(self.from_step, 0), index(self.to_step, all.len()));
+        let every = self.every_steps.map_or(1, |n| n as usize);
+        if every == 0 {
+            return Err(Error::invalid("every_steps is 1 or more").with("field", "every_steps"));
+        }
+        let steps = (from..to.max(from)).step_by(every);
+        if steps.len() > MAX_PATH {
+            let e = Error::too_large("steps in one answer", MAX_PATH);
+            return Err(e.with("steps", steps.len()));
+        }
+        let point = |i: usize| {
+            let r = &all[i];
+            let state = r.state();
+            PathPoint {
+                step: i as i64,
+                position_m: r.position().map(to_f64),
+                distance_m: d.distance(i as f64),
+                kmh: d.ghost.speed_kmh(i).unwrap_or(0),
+                steering: to_f64(state.steering_raw()),
+                lean_rad: to_f64(state.lean_raw()),
+            }
+        };
+        Ok(PathIs {
+            ghost: key.to_string(),
+            first_step: 0,
+            last_step: all.len() as i64 - 1,
+            points: steps.map(point).collect(),
         })
     }
 }

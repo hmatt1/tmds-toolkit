@@ -3658,7 +3658,10 @@ name = "tmds-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "serde_json",
  "tmds-core",
+ "tmds-rpc",
+ "tmds-session",
  "tmds-sim",
 ]
 
@@ -3693,6 +3696,18 @@ dependencies = [
  "pollster",
  "thiserror 2.0.21",
  "wgpu",
+]
+
+[[package]]
+name = "tmds-rpc"
+version = "0.0.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+ "tmds-core",
+ "tmds-session",
+ "tmds-sim",
 ]
 
 [[package]]

@@ -612,7 +612,10 @@ fn the_scale_says_whose_it_is() {
     d.place("≤ 10");
     d.v.lines.whose = None;
     // Each one its own: another one's would be another. Here all have the same speeds, but not one that is somewhere else.
-    d.call("lines.set", json!({ "ghosts": "silver", "own": false }));
+    d.call(
+        "lines.set",
+        json!({ "ghosts": "silver", "as_all_others": true }),
+    );
     d.call(
         "lines.set",
         json!({ "colour": { "by": "speed", "range": "ghost" } }),

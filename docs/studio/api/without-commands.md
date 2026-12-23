@@ -1,0 +1,112 @@
+# What the app can do without a command
+
+The written list of R6.2. A test compares it with the catalogue ([commands.md](../commands.md) 2) and with the commands there are: whoever builds one takes it out here, and whoever finds something in the app that has none adds it to the catalogue.
+
+**56 commands of the catalogue are not built**, because their views have not moved onto the session yet (session.md 17, step 4). The words beside them are how the app does it today.
+
+## The studio itself
+
+| Planned command | In the app today |
+|---|---|
+| `app.state` | status bar |
+| `notices.list` | lines under the bar |
+| `notices.dismiss` | **OK**, **Dismiss** |
+| `jobs.list` |  |
+| `jobs.cancel` | **Cancel** |
+
+## Files
+
+| Planned command | In the app today |
+|---|---|
+| `files.open` | **Open file…**, dropping, **Open a save…**, command line |
+| `files.close` | **Close it**, **Back to your save** |
+| `files.list` |  |
+| `files.entries` | list in Files; `rom ls`, `vfs ls` |
+| `files.get_entry` | Files; `rom info` |
+| `files.read_entry` | Hex; `vfs cat` |
+| `files.export_entries` | `vfs extract` |
+
+## Views and pictures of them
+
+| Planned command | In the app today |
+|---|---|
+| `view.show` | top bar, `--view` |
+| `view.get` |  |
+| `view.export_picture` |  |
+
+## Files view, models and scripts
+
+| Planned command | In the app today |
+|---|---|
+| `browser.select` | click, `--open` |
+| `browser.set` | tabs, `--tab`, filter, **Go**, **< Prev**, **Next >** |
+| `browser.expand` | `[+]`, link to a shared table |
+| `models.get` | **Details**; `model info` |
+| `models.set` | menus above and beside the model |
+| `models.export_textures` | `model textures` |
+| `scripts.get_values` | `lua eval` |
+| `scripts.get_code` | Disassembly; `lua dis` |
+| `collision.get` | `hzc info` |
+
+## Tracks
+
+| Planned command | In the app today |
+|---|---|
+| `tracks.browse` | Stadium, Desert, Rally, **Your tracks**, **Names in** |
+| `tracks.set_options` | **Time of day**, **More options** |
+| `tracks.get_packed` | `saves packed` |
+| `saves.get` | **About this save** |
+
+## Camera
+
+| Planned command | In the app today |
+|---|---|
+| `camera.get` |  |
+| `camera.move` | W A S D, E, Q |
+| `camera.reset` | **Reset view**, double-click |
+
+## Ghosts
+
+| Planned command | In the app today |
+|---|---|
+| `ghosts.compare` | *Gold against* |
+| `ghosts.set_options` | **Driven lines**, **Names over the ghosts**, **Detailed cars**, **Hide ghosts that overlap** |
+
+## Blocks, cars, pictures, sounds, texts
+
+| Planned command | In the app today |
+|---|---|
+| `blocks.list` | list; `pieces list` |
+| `blocks.get` | details; `pieces show` |
+| `blocks.show` | click |
+| `blocks.set` | everything around the block |
+| `cars.list` | list; `cars list` |
+| `cars.get` | details; `cars show` |
+| `cars.show` | click, menu |
+| `cars.set` | controls |
+| `pictures.list` | list; `images list` |
+| `pictures.show` | click, **One by one** |
+| `pictures.set` | menus, **-**, **+**, **Fit**, dragging |
+| `pictures.write_text` | **Write a text** |
+| `pictures.export` | **Save as PNG**; `images export` |
+| `sounds.list` | list; `sounds list` |
+| `sounds.show` | click |
+| `sounds.play` | play button |
+| `sounds.stop` | **Stop** |
+| `sounds.set` | **Repeat** |
+| `sounds.export` | **Save as WAV**; `sounds export` |
+| `texts.find` | table; `strings get`, `strings list` |
+| `texts.show` | click |
+| `texts.set` | search, **Clear**, language buttons |
+| `texts.copy` | **Copy** buttons |
+
+## Only without a window
+
+`tracks.list`, `tracks.get`, `tracks.open` and `library.list` work in `tmds`, and are `unavailable` in the app until its views follow the session ([scripting.md](../scripting.md) 8).
+
+## Never commands
+
+**Window layout** (R6.2): **List** and **Details**, the width of panels, scrolling, opening *More options*, *Technical details* and other headers, menus, focus, tooltips, and typing before Enter. The same for *Find and sort* and *More* in the list of
+ghosts, which only choose what of it is seen.
+
+**Only the person** (R1.11): emptying the recycle bin, and everything else that deletes a stored ghost for good.

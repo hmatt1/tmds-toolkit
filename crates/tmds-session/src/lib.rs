@@ -31,6 +31,8 @@ mod looks_tests;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
 mod names;
+#[cfg(test)]
+mod outside_tests;
 mod over;
 mod own;
 mod race;
@@ -39,6 +41,7 @@ mod runs;
 #[cfg(test)]
 mod runs_tests;
 mod session;
+mod shape;
 #[cfg(test)]
 mod sound_tests;
 mod sounds;
@@ -50,7 +53,7 @@ mod vec3;
 pub use chase::{Chase, View, turn};
 pub use clock::{SPEEDS, Transport, WhenHidden};
 pub use commands::*;
-pub use csv::{CsvChange, CsvPreview, CsvRow};
+pub use csv::{CsvChange, CsvPreview, CsvRow, without_names};
 pub use document::{Document, EditCx, Part, Value, Whose};
 pub use drive::{COUNTDOWN, Check, Driving, Ended, Grade, Preparing, Wheel};
 pub use error::{Error, Kind};
@@ -67,14 +70,17 @@ pub use lines::{
 pub use looks::{GapsBy, GhostFilter, GhostKind, GhostLook, MAX_TAG, MAX_TAGS, SOLID, SelectHow};
 pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
 pub use over::{StartLamp, StartSign};
-pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};
+pub use own::{
+    FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS, from_base64, to_base64,
+};
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
 pub use registry::{CommandKind, FieldSpec, Spec};
 pub use runs::{
     CarAt, Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton,
     presses_of, to_make,
 };
-pub use session::{Behind, Session, Stage, State};
+pub use session::{Answer, Behind, Session, Stage, State, Waiting};
+pub use shape::{EventName, Needs, Options, Overwrite, Shape, Visit};
 pub use sounds::{
     Effect, EffectChange, Eyes, ForWhom, How, Listening, Loudness, Preset, Switch, Turn, die,
 };

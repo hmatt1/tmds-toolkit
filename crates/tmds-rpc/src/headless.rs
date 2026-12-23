@@ -1,0 +1,253 @@
+//! A studio without a window: a session, the game's tracks, and somebody who does its jobs at once.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{Value as Json, json};
+use tmds_core::cars::CarLibrary;
+use tmds_core::pieces::Environment;
+use tmds_core::rom::Rom;
+use tmds_core::tracks::{Medals, PlaceOptions, Track, TrackKind, TrackLibrary, TrackSource, fx};
+use tmds_core::vfs::Vfs;
+use tmds_session::{Error, Grounds, JobId, Kind, Race, Reader, Session, Shell};
+
+/// A track that has been read, for a session.
+pub struct Opened {
+    pub race: Race,
+    pub reader: Option<Reader>,
+    pub grounds: Option<Grounds>,
+}
+
+/// Where tracks come from: the game, or for tests something that is made up.
+pub trait Tracks: Send + Sync {
+    fn list(&self) -> Vec<TrackSource>;
+    /// # Errors
+    /// It cannot be read, or nobody can drive on it here.
+    fn open(&self, track: TrackSource, balloon: u8) -> Result<Opened, Error>;
+    /// What cars drive on.
+    ///
+    /// # Errors
+    /// It cannot be read.
+    fn world(&self, track: TrackSource, balloon: u8) -> Result<tmds_sim::World, Error>;
+    /// What `tracks.get` tells.
+    ///
+    /// # Errors
+    /// It cannot be read.
+    fn about(&self, track: TrackSource) -> Result<Json, Error>;
+    /// The game's file, which is never written.
+    fn file(&self) -> Option<&Path> {
+        None
+    }
+}
+
+/// The game, read once and only read. It stays until the program ends.
+pub struct Game {
+    file: PathBuf,
+    vfs: Vfs<'static>,
+    library: Arc<TrackLibrary>,
+    cars: CarLibrary,
+}
+
+impl Game {
+    /// # Errors
+    /// In words: it cannot be read, or it is no game of ours.
+    pub fn open(file: &Path) -> Result<&'static Self, String> {
+        let bytes = std::fs::read(file).map_err(|e| format!("reading {}: {e}", file.display()))?;
+        // One game for as long as the program runs, for all studios in it: so nobody has to own what others look into.
+        let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+        let rom = Rom::open(bytes).map_err(|e| e.to_string())?;
+        let vfs = Vfs::from_rom(&rom).map_err(|e| e.to_string())?;
+        let library = TrackLibrary::from_rom(&rom, &vfs).map_err(|e| e.to_string())?;
+        let cars = CarLibrary::from_vfs(&vfs).map_err(|e| e.to_string())?;
+        Ok(Box::leak(Box::new(Self {
+            file: std::fs::canonicalize(file).unwrap_or_else(|_| file.to_owned()),
+            vfs,
+            library: Arc::new(library),
+            cars,
+        })))
+    }
+
+    fn load(&self, track: TrackSource, balloon_variant: u8) -> Result<Track, String> {
+        let options = PlaceOptions { balloon_variant };
+        let track = self.library.load(&self.vfs, &track, options);
+        track.map_err(|e| e.to_string())
+    }
+}
+
+fn failed(why: String) -> Error {
+    Error::new(Kind::Failed, why).with("why", "cannot_read")
+}
+
+/// The game's units of time in seconds.
+fn seconds(raw: impl Into<f64>) -> f64 {
+    raw.into() / 4096.0
+}
+
+pub fn environment(e: Environment) -> &'static str {
+    match e {
+        Environment::Stadium => "stadium",
+        Environment::Desert => "desert",
+        Environment::Rally => "rally",
+    }
+}
+
+pub fn kind(k: TrackKind) -> &'static str {
+    match k {
+        TrackKind::Race => "race",
+        TrackKind::Platform => "platform",
+        TrackKind::Puzzle => "puzzle",
+        TrackKind::PuzzleLayout => "puzzle_layout",
+        TrackKind::Prebuild => "prebuild",
+    }
+}
+
+impl Tracks for &'static Game {
+    fn list(&self) -> Vec<TrackSource> {
+        TrackSource::with_track_table()
+    }
+
+    fn open(&self, source: TrackSource, balloon: u8) -> Result<Opened, Error> {
+        let game: &'static Game = self;
+        let track = Arc::new(game.load(source, balloon).map_err(failed)?);
+        let env = track.table.environment;
+        let chase = *game.library.chase1_params(env);
+        let race = Race::new(source, env, chase, Some(Arc::clone(&track)));
+        let race = race.ok_or_else(|| {
+            let text =
+                "only the 90 races can be opened here; tracks.list has them with with_ghosts";
+            Error::unavailable("no_race", text)
+        })?;
+        let reader: Reader = Box::new(move |g| {
+            let path = g.path().ok_or("this track has no ghosts")?;
+            let bytes = game.vfs.read_path(&path);
+            bytes
+                .map(|b| b.to_vec())
+                .map_err(|e| format!("{path}: {e}"))
+        });
+        let grounds: Grounds = Box::new(move |with| {
+            let placed;
+            let on = if with == balloon {
+                &*track
+            } else {
+                placed = game.load(source, with)?;
+                &placed
+            };
+            let world = tmds_sim::World::load(&game.vfs, &game.library, &game.cars, on);
+            let world = world.map_err(|e| e.to_string())?;
+            Ok(Box::new(move || Ok(world)))
+        });
+        Ok(Opened {
+            race,
+            reader: Some(reader),
+            grounds: Some(grounds),
+        })
+    }
+
+    fn world(&self, source: TrackSource, balloon: u8) -> Result<tmds_sim::World, Error> {
+        let track = self.load(source, balloon).map_err(failed)?;
+        let world = tmds_sim::World::load(&self.vfs, &self.library, &self.cars, &track);
+        world.map_err(|e| failed(e.to_string()))
+    }
+
+    fn about(&self, source: TrackSource) -> Result<Json, Error> {
+        let t = self.load(source, 0).map_err(failed)?;
+        let time = |raw: Option<u32>| json!({ "time_raw": raw, "time_s": raw.map(seconds) });
+        let medals = match t.medals {
+            Medals::Race {
+                author,
+                gold,
+                silver,
+                bronze,
+            } => json!({
+                "author": time(u32::try_from(author).ok().filter(|t| *t > 0)),
+                "gold": time(gold), "silver": time(silver), "bronze": time(bronze),
+            }),
+            _ => Json::Null,
+        };
+        // With laps the line itself is counted as one by the game.
+        let line = u8::from(t.table.lap_count > 1);
+        let checkpoints = t.placement.checkpoint_count.saturating_sub(line);
+        Ok(json!({
+            "track": source.name(),
+            "environment": environment(t.table.environment),
+            "kind": kind(source.kind),
+            "laps": t.table.lap_count,
+            "checkpoints": checkpoints,
+            "blocks": t.table.pieces.len(),
+            "medals": medals,
+            "start_m": t.start.as_ref().map(|s| s.matrix.m[3].map(fx::to_f64)),
+        }))
+    }
+
+    fn file(&self) -> Option<&Path> {
+        Some(&self.file)
+    }
+}
+
+/// The session, and who works for it.
+pub struct Headless {
+    shell: Shell,
+    pub tracks: Option<Arc<dyn Tracks>>,
+}
+
+impl Headless {
+    pub fn new(tracks: Option<Arc<dyn Tracks>>) -> Self {
+        let shell = Shell::default();
+        shell.session().without_window();
+        Self { shell, tracks }
+    }
+
+    pub fn session(&self) -> std::cell::RefMut<'_, Session> {
+        self.shell.session()
+    }
+
+    /// Does everything that is waiting. `false` if `cancelled` said so before.
+    pub fn finish(&self, cancelled: &dyn Fn() -> bool) -> bool {
+        // Turns in which nothing was done: more than a few, and something waits that nobody will do.
+        let mut idle = 0;
+        while self.session().is_busy() && idle < 8 {
+            if cancelled() {
+                return false;
+            }
+            self.session().start_jobs();
+            self.shell.answer_asks(|| !cancelled());
+            idle += 1;
+            loop {
+                // In a line of its own: the work must not run while the session is borrowed.
+                let slice = self.session().next_slice();
+                let Some(mut slice) = slice else { break };
+                let done = slice.go(|| !cancelled());
+                self.session().give_back(slice);
+                idle = 0;
+                if !done {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Opens a track. Its job is done at once.
+    ///
+    /// # Errors
+    /// No game, or the track's.
+    pub fn open(&mut self, track: TrackSource, balloon: u8) -> Result<JobId, Error> {
+        let opened = self.tracks()?.open(track, balloon)?;
+        let studio = self.shell.studio();
+        studio.bring_race(Some(opened.race), opened.reader);
+        studio.bring_grounds(balloon, opened.grounds);
+        let mut s = self.session();
+        let job = s.begin_job();
+        s.end_job(job, Ok(()));
+        Ok(job)
+    }
+
+    /// # Errors
+    /// Nobody has named a game.
+    pub fn tracks(&self) -> Result<&dyn Tracks, Error> {
+        let text = "there is no game: start with --game and the game's file";
+        self.tracks
+            .as_deref()
+            .ok_or_else(|| Error::needs("game", text))
+    }
+}

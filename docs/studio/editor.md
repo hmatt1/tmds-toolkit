@@ -135,7 +135,7 @@ For programs that search for a better run: a query, so it never touches the docu
 
 ```
 runs.try { run, until_step?, at_step?, most_steps?, variants: [ { changes: [ { from_step, to_step, presses, buttons? } ] }, ... ] }
-      -> { tried, results: [ { state, step, finish_time_raw, splits, at: { step, position, velocity, kmh, direction } }, ... ] }
+      -> { tried, results: [ { state, step, finish_time_s, progress_m, splits, car: { step, position_m, velocity_m_per_s, kmh, direction } }, ... ] }
 ```
 
 - Each variant is the run with these changes, one after the other, as `runs.set_presses` makes them. It is driven from its first other button on: the state before that comes from the run. It ends at the finish, at `until_step`, or where a run ends.

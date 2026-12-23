@@ -574,7 +574,7 @@ fn a_kept_drive_is_exact() {
     p.0.press(Buttons::ACCELERATE);
     p.0.call(
         Caller::Person,
-        "playback.step",
+        "drive.step",
         serde_json::json!({ "steps": 700 }),
     )
     .expect("drives");

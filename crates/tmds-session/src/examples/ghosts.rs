@@ -27,7 +27,9 @@ pub fn area() -> Area {
             (
                 "ghosts.export",
                 json!({ "ghost": "g1", "to": "return" }),
-                |r, _| r["buttons"] == false && r["bytes"].as_str().is_some_and(|b| b.len() > 1000),
+                |r, _| {
+                    r["has_buttons"] == false && r["bytes"].as_str().is_some_and(|b| b.len() > 1000)
+                },
             ),
             (
                 "ghosts.select",
@@ -52,9 +54,22 @@ pub fn area() -> Area {
                 },
             ),
             (
+                "ghosts.get_path",
+                json!({ "ghost": "gold", "every_steps": 60 }),
+                |r, _| {
+                    r["points"][1]["step"] == 60
+                        && r["points"][1]["distance_m"].as_f64()
+                            > r["points"][0]["distance_m"].as_f64()
+                },
+            ),
+            (
                 "ghosts.get_gaps",
                 json!({ "ghost": "silver", "against": "gold" }),
-                |r, _| r["by"] == "race" && r["gaps"][3]["gap_raw"].as_i64() > Some(0),
+                |r, _| {
+                    r["by"] == "race"
+                        && r["gaps"][3]["gap_raw"].as_i64() > Some(0)
+                        && r["gaps"][3]["section_gap_s"].as_f64() < r["gaps"][3]["gap_s"].as_f64()
+                },
             ),
             ("ghosts.export_csv", json!({ "to": "return" }), |r, _| {
                 let text = r["text"].as_str().unwrap_or_default();
@@ -90,9 +105,9 @@ pub fn area() -> Area {
                 r["ghosts"][0]["ghost"] == "gold" && r["ghosts"][1]["shown"] == true
             }),
             ("ghosts.get", json!({ "ghost": "gold" }), |r, _| {
-                r["splits"][2]["at"] == json!({ "kind": "checkpoint", "number": 1, "lap": 2 })
-                    && r["splits"][1]["at"] == json!({ "kind": "lap_end", "lap": 1 })
-                    && r["splits"][3]["at"] == json!({ "kind": "finish" })
+                r["splits"][2]["place"] == json!({ "kind": "checkpoint", "number": 1, "lap": 2 })
+                    && r["splits"][1]["place"] == json!({ "kind": "lap_end", "lap": 1 })
+                    && r["splits"][3]["place"] == json!({ "kind": "finish" })
             }),
         ],
     }

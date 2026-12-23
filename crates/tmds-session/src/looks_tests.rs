@@ -155,7 +155,7 @@ fn a_locked_ghost_takes_no_edit() {
     s.advance(0.001, made_up::SEEN);
     s.start_jobs();
     call(&mut s, "drive.hold", json!({ "accelerate": true }));
-    call(&mut s, "playback.step", json!({ "steps": 400 }));
+    call(&mut s, "drive.step", json!({ "steps": 400 }));
     call(&mut s, "drive.stop", json!({ "keep": true }));
     finish_jobs(&mut s);
     call(&mut s, "runs.add", json!({ "of": "g1", "open": true }));
@@ -495,7 +495,7 @@ fn a_table_of_another_day_finds_its_ghosts() {
     // Without that row it does what it says, and to nobody else.
     let rest: Vec<&str> = text.lines().filter(|l| !l.contains(",Anna,")).collect();
     let done = call(&mut s, "ghosts.import_csv", table(&rest.join("\n")));
-    assert_eq!(done["ghosts"], 2);
+    assert_eq!(done["count"], 2);
     assert_eq!(names_of(&s), ["New", "Carl", "7"]);
     let skins: Vec<Option<u8>> = (1..=3).map(|n| s.state().doc.skin(own(n))).collect();
     assert_eq!(skins, [None, Some(9), None]);
@@ -658,7 +658,7 @@ fn undo_does_not_get_past_a_lock() {
     assert!(s.state().doc.locked(own(1)));
     // What the host's storage does goes past it, and undo brings all of it back as it was, with the lock.
     let gone = s.past_locks(|s| s.call(ME, "ghosts.remove", json!({ "ghosts": "g1" })));
-    assert_eq!(gone.expect("goes")["ghosts"], 1);
+    assert_eq!(gone.expect("goes")["count"], 1);
     call(&mut s, "edit.undo", json!({}));
     assert!(s.state().doc.locked(own(1)));
     refused(&mut s, "ghosts.remove", json!({ "ghosts": "g1" }));
@@ -721,10 +721,10 @@ fn it_is_said_how_many_were_meant() {
         for (ghosts, n) in [(nobody.clone(), 0), (json!(["g1", "g1", "g2"]), 2)] {
             let mut params = more.clone();
             params["ghosts"] = ghosts;
-            assert_eq!(call(&mut s, name, params)["ghosts"], n, "{name}");
+            assert_eq!(call(&mut s, name, params)["count"], n, "{name}");
         }
     }
-    assert!(call(&mut s, "lines.set", json!({ "shown": true }))["ghosts"].is_null());
+    assert!(call(&mut s, "lines.set", json!({ "shown": true }))["count"].is_null());
 }
 
 /// People have names for their ghosts, programs have numbers.

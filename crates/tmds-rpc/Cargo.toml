@@ -1,0 +1,24 @@
+[package]
+name = "tmds-rpc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The studio for programs: a session without a window, what callers may do, and the JSON-RPC lines they talk in."
+
+[lints]
+workspace = true
+
+[dependencies]
+tmds-core = { path = "../tmds-core" }
+tmds-session = { path = "../tmds-session" }
+# Making what a car drives on.
+tmds-sim = { path = "../tmds-sim" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# The picture of a track as a PNG. `tmds-core` has it already.
+miniz_oxide = "0.9"
+
+[dev-dependencies]
+# Made-up ghosts and a made-up race, for tests without a game.
+tmds-session = { path = "../tmds-session", features = ["made-up"] }

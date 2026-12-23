@@ -19,6 +19,9 @@ pub fn area() -> Area {
                 s.drive.wheel().is_some_and(|w| !w.is_running())
             }),
             ("drive.resume", json!({}), |_, s| s.drive.is_on()),
+            ("drive.step", json!({ "steps": 60 }), |r, _| {
+                r["driven"] == 60 && r["step"] == -121 && r["state"] == "paused"
+            }),
             ("drive.back", json!({ "steps": 120 }), |_, s| {
                 s.drive.wheel().map(|w| w.step_now()) == Some(-181)
             }),
@@ -44,7 +47,7 @@ pub fn over_area() -> Area {
         before: vec![
             ("drive.start", json!({})),
             ("drive.hold", json!({ "accelerate": true })),
-            ("playback.step", json!({ "steps": 300 })),
+            ("drive.step", json!({ "steps": 300 })),
             ("drive.stop", json!({ "keep": true })),
         ],
         examples: vec![(
@@ -61,7 +64,7 @@ pub fn last_area() -> Area {
         before: vec![
             ("drive.start", json!({})),
             ("drive.hold", json!({ "accelerate": true })),
-            ("playback.step", json!({ "steps": 300 })),
+            ("drive.step", json!({ "steps": 300 })),
             ("drive.stop", json!({ "keep": true })),
         ],
         examples: vec![

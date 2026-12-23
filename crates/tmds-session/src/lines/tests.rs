@@ -388,18 +388,18 @@ fn a_ghost_goes_with_all_others_but_where_it_differs() {
         json!({ "ghosts": ["g1", "gold"], "colour": "#ff8800", "width": 9 }),
     );
     set(&mut p, json!({ "opacity": 0.5 }));
-    for (ghost, width, colour, own) in [
-        (None, 6.0, json!("own"), false),
-        (Some("silver"), 6.0, json!("own"), false),
-        (Some("gold"), 9.0, json!("#ff8800"), true),
-        (Some("g1"), 9.0, json!("#ff8800"), true),
+    for (ghost, width, colour, as_all_others) in [
+        (None, 6.0, json!("own"), true),
+        (Some("silver"), 6.0, json!("own"), true),
+        (Some("gold"), 9.0, json!("#ff8800"), false),
+        (Some("g1"), 9.0, json!("#ff8800"), false),
     ] {
         let l = is(&mut p, ghost);
         let got = (&l["shown"], &l["width"], &l["opacity"]);
         assert_eq!(got, (&json!(true), &json!(width), &json!(0.5)), "{ghost:?}");
         assert_eq!(
-            (&l["colour"], &l["own"]),
-            (&colour, &json!(own)),
+            (&l["colour"], &l["as_all_others"]),
+            (&colour, &json!(as_all_others)),
             "{ghost:?}"
         );
     }
@@ -409,7 +409,10 @@ fn a_ghost_goes_with_all_others_but_where_it_differs() {
         json!({ "ghosts": "gold", "colour": null, "width": null }),
     );
     let gold = is(&mut p, Some("gold"));
-    assert_eq!((&gold["own"], &gold["width"]), (&json!(false), &json!(6.0)));
+    assert_eq!(
+        (&gold["as_all_others"], &gold["width"]),
+        (&json!(true), &json!(6.0))
+    );
     // Its own colour again, though all others have a gradient.
     set(&mut p, json!({ "colour": { "by": "speed" } }));
     assert_eq!(is(&mut p, Some("gold"))["colour"]["by"], "speed");
@@ -433,7 +436,7 @@ fn a_ghost_goes_with_all_others_but_where_it_differs() {
 #[test]
 fn what_is_told_can_be_set() {
     let mut p = playback();
-    let stops = json!([{ "at": 0.0, "colour": "#0000ff" }, { "at": 0.25, "colour": "#00ff00" }, { "at": 1.0, "colour": "#ffffff" }]);
+    let stops = json!([{ "share": 0.0, "colour": "#0000ff" }, { "share": 0.25, "colour": "#00ff00" }, { "share": 1.0, "colour": "#ffffff" }]);
     for range in [
         json!("shown"),
         json!("ghost"),
@@ -466,14 +469,14 @@ fn what_is_told_can_be_set() {
             &mut p,
             SCRIPT,
             "lines.set",
-            json!({ "ghosts": "gold", "own": false }),
+            json!({ "ghosts": "gold", "as_all_others": true }),
         )
         .expect("joins");
         let mut set = own.clone();
         set["ghosts"] = json!("gold");
         call(&mut p, SCRIPT, "lines.set", set).expect("sets");
         let first = is(&mut p, Some("gold"));
-        assert_eq!(first["own"], own != json!({}));
+        assert_eq!(first["as_all_others"], own == json!({}));
         let mut again = first.clone();
         again["ghosts"] = json!("gold");
         let before = p.state().doc.clone();
@@ -487,10 +490,10 @@ fn what_is_told_can_be_set() {
             &mut p,
             SCRIPT,
             "lines.set",
-            json!({ "ghosts": "silver", "own": false }),
+            json!({ "ghosts": "silver", "as_all_others": true }),
         )
         .expect("joins");
-        assert_eq!(is(&mut p, Some("silver"))["own"], false);
+        assert_eq!(is(&mut p, Some("silver"))["as_all_others"], true);
     }
     // The least that has to be said.
     let least = json!({ "colour": { "by": "speed" } });

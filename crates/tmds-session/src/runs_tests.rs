@@ -33,7 +33,7 @@ fn editing_on(race: Race) -> Session {
     s.start_jobs();
     call(&mut s, ME, "drive.hold", json!({ "accelerate": true }));
     for _ in 0..40 {
-        call(&mut s, ME, "playback.step", json!({ "steps": 100 }));
+        call(&mut s, ME, "drive.step", json!({ "steps": 100 }));
     }
     call(
         &mut s,
@@ -219,7 +219,7 @@ fn a_copy_is_the_same_drive() {
     let of = call(&mut s, ME, "ghosts.get_buttons", json!({ "ghost": "g1" }));
     assert_eq!(buttons["presses"], of["presses"]);
     let list = call(&mut s, ME, "ghosts.list", json!({}));
-    assert_eq!(list["ghosts"][4]["buttons"], "run");
+    assert_eq!(list["ghosts"][4]["buttons_state"], "run");
     // Nothing was done with it: it leaves nothing behind, no step either.
     let steps = s.history().len();
     call(&mut s, ME, "timeline.close", json!({}));
@@ -333,7 +333,7 @@ fn a_sixth_near_piece_ends_a_run() {
     s.advance(0.001, SEEN);
     s.advance(0.001, SEEN);
     s.start_jobs();
-    call(&mut s, ME, "playback.step", json!({ "steps": 400 }));
+    call(&mut s, ME, "drive.step", json!({ "steps": 400 }));
     call(&mut s, ME, "drive.stop", json!({ "keep": true }));
     finish_jobs(&mut s);
     call(&mut s, ME, "runs.add", json!({ "of": "g1", "open": true }));
@@ -445,7 +445,7 @@ fn a_kept_run_is_a_ghost_with_its_number() {
     finish_jobs(&mut s);
     let is = call(&mut s, ME, "ghosts.get", json!({ "ghost": "g2" }));
     assert_eq!(
-        (&is["time_raw"], &is["buttons"]["state"]),
+        (&is["finish_time_raw"], &is["buttons"]["state"]),
         (&time, &json!("same"))
     );
     assert_eq!(s.state().stage.timeline, None);
@@ -462,7 +462,7 @@ fn a_kept_run_is_a_ghost_with_its_number() {
     finish_jobs(&mut s);
     let is = call(&mut s, ME, "ghosts.get", json!({ "ghost": "g2" }));
     assert_eq!(is["buttons"]["state"], "same");
-    assert_ne!(is["time_raw"], time);
+    assert_ne!(is["finish_time_raw"], time);
     // The one that was edited can be edited again.
     let again = call(&mut s, ME, "runs.add", json!({ "of": "g2" }));
     assert_eq!(again["run"], "g3");
@@ -536,7 +536,7 @@ fn driving_on_changes_the_run() {
     assert_eq!(e.kind, Kind::Busy);
     assert_eq!(s.state().drive.wheel().and_then(|w| w.run), Some(2));
     call(&mut s, SCRIPT, "drive.hold", json!({ "brake": true }));
-    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 50 }));
+    call(&mut s, SCRIPT, "drive.step", json!({ "steps": 50 }));
     let kept = call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
     assert_eq!(kept["ghost"], "g2");
     assert_eq!(s.history().len(), steps + 1);
@@ -560,7 +560,7 @@ fn driving_on_changes_the_run() {
     s.advance(0.001, SEEN);
     s.advance(0.001, SEEN);
     finish_jobs(&mut s);
-    call(&mut s, ME, "playback.step", json!({ "steps": 50 }));
+    call(&mut s, ME, "drive.step", json!({ "steps": 50 }));
     call(&mut s, ME, "drive.stop", json!({}));
     assert_eq!(get(&mut s), whole);
 }
@@ -667,7 +667,7 @@ fn steps_of_a_run_can_be_done_again() {
     let mut s = Session::default();
     s.open_race(Some(made_up::race()));
     call(&mut s, SCRIPT, "drive.start", json!({}));
-    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 300 }));
+    call(&mut s, SCRIPT, "drive.step", json!({ "steps": 300 }));
     call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
     call(&mut s, SCRIPT, "edit.undo", json!({}));
     assert_eq!(s.state().undone.len(), 1);
@@ -974,11 +974,11 @@ fn variants_come_to_what_the_edit_does() {
                 .as_array()
                 .expect("a list")
                 .iter()
-                .map(|s| (s["at"].clone(), s["time_raw"].clone()))
+                .map(|s| (s["place"].clone(), s["time_raw"].clone()))
                 .collect::<Vec<_>>()
         };
         assert_eq!(raw(tried), raw(&is), "{i}");
-        assert_eq!(tried["at"], is["at"], "{i}");
+        assert_eq!(tried["car"], is["car"], "{i}");
         if is["finish_time_raw"].is_null() {
             assert_eq!(
                 tried["step"].as_i64(),
@@ -1032,7 +1032,7 @@ fn a_variant_ends_at_the_finish() {
             gas && w.position()[2] > 8.0 * 32.0 || w.status() == Status::Over
         };
         while !there(&s) {
-            call(&mut s, SCRIPT, "playback.step", json!({ "steps": 1 }));
+            call(&mut s, SCRIPT, "drive.step", json!({ "steps": 1 }));
         }
     }
     call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
@@ -1067,7 +1067,7 @@ fn a_variant_ends_at_the_finish() {
             assert_eq!(times(tried), times(&is));
             let step = tried["step"].as_i64().expect("a step");
             assert!((step - behind).abs() <= 1, "{step} {behind}");
-            assert_eq!(tried["at"]["step"].as_i64(), at);
+            assert_eq!(tried["car"]["step"].as_i64(), at);
         }
     }
 }
@@ -1217,7 +1217,7 @@ fn it_is_known_what_a_drive_replaces() {
     finish_jobs(&mut s);
     let from = |s: &Session| s.state().drive.wheel().and_then(Wheel::driven_from);
     assert_eq!(from(&s), Some(120));
-    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 50 }));
+    call(&mut s, SCRIPT, "drive.step", json!({ "steps": 50 }));
     assert_eq!(from(&s), Some(120));
     call(&mut s, SCRIPT, "drive.back", json!({ "steps": 80 }));
     assert_eq!(from(&s), Some(90));

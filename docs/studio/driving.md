@@ -55,7 +55,7 @@ It happens about once in 600 hours of ordinary driving ([collision.md](../format
 | `drive.hold { left: true, ... }` | `press` for each true, `release` for each false |
 | `drive.pause`, `.resume`, `.restart`, `.back { steps }` | The calls of the same name |
 | `drive.stop { keep, name }` | with `keep` a ghost from `write_ghost`, an edit of its own. Later `include_track`: only for an own track, only when the person said yes, never for a layout that is one of the game's |
-| `playback.step { steps }` | While driving: `update()` so many times with the buttons held, or `back` |
+| `drive.step { steps }` | While driving: `update()` so many times with the buttons held, or `back` |
 | `drive.get` | `status`, and what happened in this attempt, from `Drive::marks` |
 
 **Every frame:** the keys, then `turn`, in pieces of at most 16 ms, so that each update can be looked at by itself: the camera behind the car depends on every one of them. `turn` adds
