@@ -11,6 +11,7 @@
 //!   number of threads can share it.
 //! - [`State`]: everything that does. Copy it to save it, assign it to restore it.
 //! - [`step`]: one update of 1/59.83 of a second, from the [`Buttons`] held in it.
+//! - [`Drive`]: a whole drive with its buttons, to change, go back in, and write as a ghost ([`ghost`]). [`Driver`]: driving one live.
 //! - [`Trace`]: a look into the step, stage by stage and value by value. `&mut ()` looks at nothing and costs nothing.
 //!
 //! The rules are `docs/formats/physics.md` and `docs/formats/collision.md`; how they were compared with the game's own code is
@@ -39,6 +40,7 @@
 mod buttons;
 mod car;
 mod drive;
+pub mod driver;
 pub mod ghost;
 mod map;
 pub mod math;
@@ -53,10 +55,11 @@ mod words;
 use std::sync::Arc;
 
 pub use buttons::Buttons;
-pub use car::{CarModel, NETWORK_BOUNCE, model_height};
+pub use car::{CarChanges, CarModel, NETWORK_BOUNCE, model_height};
 pub use drive::{Attempt, Drive, DriveError, MAX_UPDATES, Mark, Progress, SAVE_EVERY};
+pub use driver::{Driver, Status, Turn};
 pub use map::{
-    Body, GRID, MAX_TRIANGLES, MAX_TRIGGERS, Mesh, NO_PIECE, Piece, PieceParts, TrackMap,
+    Body, GRID, MAX_TRIANGLES, MAX_TRIGGERS, Mesh, NO_PIECE, Piece, PieceParts, TrackId, TrackMap,
     TrackParts, Triangle, Trigger,
 };
 pub use math::Frame;

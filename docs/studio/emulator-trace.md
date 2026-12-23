@@ -24,6 +24,8 @@ python tmds_trace.py run --state C:\scratch\StadiumA1.state --inputs "a:300 a+le
 python tmds_trace.py compare C:\scratch\one.jsonl C:\scratch\two.jsonl
 ```
 
+`--out` refuses a file that exists already: a trace or a state takes minutes to make, and others may depend on it. `drive.py` does the same.
+
 `--inputs` also takes a file. `--pictures FOLDER` saves both screens, taken through the API. A run makes 110 to 150
 steps a second on an idle computer, and about 65 beside a full-screen game and a build. Run one at a time while somebody uses the computer; several work with different `--port` values (each uses two
 ports).
@@ -55,7 +57,8 @@ file, knowledge store and API token there, and the folder is deleted afterwards.
 
 ## The six cases
 
-`cases/*.txt`; the first line names the race. Each was run twice, in two emulators, from two states made separately. The hash is
+`cases/*.txt`; the first line names the race, the second the update of the countdown in which the saved state is and the list begins (17 or 19).
+`tmds ghosts drive ROM ral/easy/1 rally-finish.txt -o ghost.bin` reads it and gives the drive of the real game. Each case was run twice, in two emulators, from two states made separately. The hash is
 over the step lines only (`run` prints it), so it does not depend on the state file.
 
 | File | Race | What happens (step) | Steps | SHA-1 of the steps |

@@ -329,7 +329,8 @@ static CarAudio* carAudioGetInstance() {
 }
 static void carAudioReset(CarAudio*) {}
 static void carAudioFadeIn(CarAudio*, int) {}
-static void carAudioPlayHorn(CarAudio*) {}
+static int g_horns;  // in the last update
+static void carAudioPlayHorn(CarAudio*) { g_horns++; }
 static void carAudioSetRpmFromSpeed(CarAudio*, int) {}
 static void carAudioUpdateSkids(CarAudio*, BOOL, BOOL, BOOL) {}
 static void carAudioPlayBoundsHit(CarAudio*) {}
@@ -1152,6 +1153,7 @@ int tmds_sim_update(int keys, int frames) {
         return 2;
     }
     g_pad = (u16)keys;
+    g_horns = 0;
     g_padTouch->update();
     g_state->update(frames);
     TMDS_ENTRY_END
@@ -1328,6 +1330,15 @@ int tmds_sim_set_race(const int* v, int count) {
 }
 
 // What writeFrame reads of the car besides its place: steering, lean, four drawn compressions; and the pad's cleaned buttons.
+// How often the horn was sounded in the last update.
+int tmds_sim_horns(int* count) {
+    TMDS_ENTRY_BEGIN
+    if (g_state == 0) {
+        return 2;
+    }
+    *count = g_horns;
+    TMDS_ENTRY_END
+}
 int tmds_sim_get_shown(int* steeringLeanCompressions6, int* keys2) {
     TMDS_ENTRY_BEGIN
     if (g_state == 0) {

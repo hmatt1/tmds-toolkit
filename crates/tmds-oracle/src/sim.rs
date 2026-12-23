@@ -145,6 +145,7 @@ mod stub {
         car_stage(usize, u16) -> ();
         race() -> Vec<i32>;
         set_race(&[i32]) -> ();
+        horns() -> i32;
         shown() -> ([i32; 6], [u16; 2]);
         set_shown(&[i32; 6], u16) -> ();
         near() -> GameNear;
@@ -327,6 +328,11 @@ mod session {
 
         /// What the recorder reads of the car: steering, lean, four drawn compressions; and the pad's cleaned buttons, now and
         /// before.
+        /// How often the horn was sounded in the last update.
+        pub fn horns(&mut self) -> Result<i32, OracleError> {
+            ffi::horns().map_err(fault)
+        }
+
         pub fn shown(&mut self) -> Result<([i32; 6], [u16; 2]), OracleError> {
             let (shown, keys) = ffi::get_shown().map_err(fault)?;
             Ok((shown, keys.map(|k| k as u16)))

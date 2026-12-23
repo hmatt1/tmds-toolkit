@@ -5,10 +5,11 @@
 use std::sync::Arc;
 
 use tmds_core::cars::{CarNumbers, CarParams, Gear, SurfaceNumbers};
+use tmds_core::ghosts::TrackLayout;
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::TriggerKind;
 use tmds_sim::{
-    Buttons, CarModel, Frame, Mesh, NearPieces, PieceParts, Shape, State, Trace, TrackMap,
+    Buttons, CarModel, Frame, Mesh, NearPieces, PieceParts, Shape, State, Trace, TrackId, TrackMap,
     TrackParts, Trigger, World, step,
 };
 
@@ -97,6 +98,22 @@ pub fn car(car: Environment) -> CarModel {
         ..own
     });
     CarModel::from_params(&params, on_surface, U).unwrap()
+}
+
+/// As if the pieces came from a file of an own track.
+pub fn track_id(environment: Environment, laps: u8, pieces: &[PieceParts]) -> TrackId {
+    let mut b = b"tmds-layout-1\0".to_vec();
+    b.extend([environment.index() as u8, laps, pieces.len() as u8, 0]);
+    for p in pieces {
+        let [x, y, z] = p.cell.map(|c| c as u8);
+        b.extend([p.id, x, y, z, 0]);
+    }
+    TrackId {
+        layout: TrackLayout::parse(&b).unwrap(),
+        name: None,
+        is_platform: false,
+        balloon: 0,
+    }
 }
 
 /// A square as large as a cell, with its middle at the origin, `rise` higher at its far end.
@@ -196,7 +213,9 @@ pub fn course(environment: Environment) -> World {
         Trigger::new(TriggerKind::Finish, 9, &gate(9)),
         Trigger::new(TriggerKind::Checkpoint { number: 0 }, 8, &gate(8)),
     ];
+    let id = Some(track_id(environment, 1, &pieces));
     let map = TrackMap::from_parts(TrackParts {
+        id,
         environment,
         laps: 1,
         multilap: false,

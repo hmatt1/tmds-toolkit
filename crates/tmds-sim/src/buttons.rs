@@ -16,7 +16,7 @@ impl Buttons {
     pub const UP: Buttons = Buttons(0x040);
     /// In the air, slows down like the brake.
     pub const DOWN: Buttons = Buttons(0x080);
-    /// R: the horn. Changes nothing.
+    /// R: the horn, when pressed ([`crate::Events::horn`]). It changes nothing in the drive.
     pub const HORN: Buttons = Buttons(0x100);
     /// X: back to the last checkpoint.
     pub const RESPAWN: Buttons = Buttons(0x400);

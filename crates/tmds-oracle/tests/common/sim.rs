@@ -705,7 +705,12 @@ pub fn step_both_frames(
     );
     let game = g.update(raw.0, frames.into()).map_err(|e| e.to_string())?;
     match (sim, game) {
-        (Ok(_), GameEnd::Done) => {}
+        (Ok(events), GameEnd::Done) => {
+            let horns = g.horns().unwrap();
+            if horns != i32::from(events.horn) {
+                return Err(format!("the horn: sim {} game {horns}", events.horn));
+            }
+        }
         (Err(Stop::SixthNearPiece { .. }), GameEnd::SixthPiece) => return Ok(false),
         other => return Err(format!("the ends differ: {other:?}")),
     }

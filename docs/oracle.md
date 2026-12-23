@@ -1706,7 +1706,8 @@ cargo test --release -p tmds-oracle --test sim_census -- --ignored --nocapture
 
 ## M15: ghosts made of buttons
 
-L2 for M15: [formats/studio-ghost.md](formats/studio-ghost.md), implemented in `tmds_core::ghosts` and `tmds_sim` (`Drive`, `ghost`).
+L2 for M15: [formats/studio-ghost.md](formats/studio-ghost.md), implemented in `tmds_core::ghosts` and `tmds_sim` (`Drive`, `ghost`,
+`Driver`).
 
 **No difference (2026-12-23).**
 
@@ -1716,7 +1717,11 @@ L2 for M15: [formats/studio-ghost.md](formats/studio-ghost.md), implemented in `
 | the same, second half | The game's own `loadFile` and `readFrame` on every file: header, table, the car of every record; nothing after the last one, so it never sees our block | 213 files, 877 026 records |
 | `the_six_drives_as_ghost_files` (`sim_vs_emulator.rs`) | The six button files: written, read, driven again; finish, checkpoints and respawns of the real game | 6 |
 | `emulator_traces_agree` | The buttons of every trace as a ghost file: driven again, and each record within 15 raw of the real car | 40 |
-| `medal_ghosts_have_no_block` | None of the ROM's ghosts is taken for one of ours | 270, 259 of them with leftover bytes |
+| `medal_ghosts_have_no_block` | None of the ROM's ghosts is taken for one of ours, not for a damaged one either | 270, 259 of them with leftover bytes |
+| `own_tracks_agree`, ghosts | A ghost that brings its layout is driven again on the track made of the file alone: same places, meshes, car and drive | 160 made-up layouts |
+| the same, fingerprints | Every built-in table, and the same one with its pieces in the order in which the game's editor saves them (M8), have one fingerprint; no two tables have the same | 131 tables, 9 of them with another order |
+| every comparison of a drive | The horn: how often the game's update calls `carAudioPlayHorn`, against `Events::horn` | every update |
+| `a_modified_car_is_changed_in_every_place` | `CarModel::modified` against a car read from a changed `config/vehicles` | 3 cars |
 | `tmds-sim`'s own tests, without a ROM | damaged, cut and hostile files; a changed button, record or time is found, and where | |
 | `tmds-cli`, `tests/ghosts.rs` | both commands as a visitor runs them | |
 

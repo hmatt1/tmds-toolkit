@@ -9,13 +9,13 @@ use made_up::{CELL, ROAD, Rng, SCENES, Scene, U, at, plate, wall};
 use tmds_core::ghosts::{CarSample, Ghost, StreamEnd};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::TriggerKind;
-use tmds_sim::ghost::{self, About, Extra, Kind, TrackId, Verdict, What};
+use tmds_sim::ghost::{self, About, Block, Extra, Kind, Verdict, What};
 use tmds_sim::math::{add, sub};
 use tmds_sim::trace::{SpinCause, VelocityCause};
 use tmds_sim::{
     Buttons, CarModel, Detail, Drive, DriveError, Events, Frame, Mesh, NearPieces, PieceParts,
-    PutBack, Ray, RayKind, RunStart, SAVE_EVERY, SetupError, Stage, State, Stop, Trace, TrackMap,
-    TrackParts, Trigger, World, cast_rays, step,
+    PutBack, Ray, RayKind, RunStart, SAVE_EVERY, SetupError, Stage, State, Stop, Trace, TrackId,
+    TrackMap, TrackParts, Trigger, World, cast_rays, step,
 };
 
 fn car() -> CarModel {
@@ -52,6 +52,7 @@ fn parts() -> TrackParts {
         Trigger::new(TriggerKind::Checkpoint { number: 0 }, 2, &gate(2)),
     ];
     TrackParts {
+        id: Some(made_up::track_id(Environment::Stadium, 1, &pieces)),
         environment: Environment::Stadium,
         laps: 1,
         multilap: false,
@@ -758,16 +759,26 @@ fn an_attempt_after_a_restart_stands_alone() {
 
 fn about() -> About {
     About {
-        track: TrackId {
-            layout: [7; 20],
-            name: Some("made/up/1".into()),
-        },
-        kind: Kind::Race,
-        balloon: 1,
         skin: Some(3),
         driver: Some("Jos\u{e9} \u{1F697}".into()),
-        date: Some(20_810),
+        date_utc: Some(20_810),
+        with_track: false,
     }
+}
+
+/// The block of a file that has a good one.
+fn block_of(file: &[u8]) -> Box<Block> {
+    match ghost::read_extra(file, &Ghost::decode(file).unwrap()) {
+        Extra::Good(b) => b,
+        other => panic!("no block: {other:?}"),
+    }
+}
+
+/// Drives a file's buttons and compares.
+fn verdict(b: &Block, w: &World, file: &[u8]) -> Verdict {
+    let mut again = b.drive(w.clone()).unwrap();
+    again.advance(usize::MAX);
+    b.compare(&again, &Ghost::decode(file).unwrap(), file)
 }
 
 /// Gas until the race is over, with X pressed once after the checkpoint.
@@ -819,8 +830,10 @@ fn a_ghost_file_is_two_things() {
         (b.about.clone(), b.respawns, b.car),
         (about(), 1, Environment::Stadium)
     );
+    assert_eq!((b.kind, b.balloon, &b.track.name), (Kind::Race, 0, &None));
+    assert_eq!((b.track.layout.is_none(), b.other_parts.len()), (true, 0));
     assert_eq!((b.start, &b.buttons[..]), (RunStart::default(), d.run()));
-    assert!(b.belongs_to(&w, &about().track));
+    assert_eq!(b.fits(&w), Ok(()));
     // Driven again.
     let mut again = b.drive(w.clone()).unwrap();
     while again.advance(500).left > 0 {}
@@ -868,9 +881,7 @@ fn a_difference_is_found_where_it_is() {
     let d = finished(&w);
     let file = ghost::write_ghost(&d, &about()).unwrap();
     let g = Ghost::decode(&file).unwrap();
-    let Extra::Good(b) = ghost::read_extra(&file, &g) else {
-        panic!("no block");
-    };
+    let b = block_of(&file);
     // Other physics: a car with a little less grip.
     let mut other = car();
     for s in &mut other.on_surface {
@@ -936,7 +947,7 @@ fn damaged_and_hostile_files() {
     for n in begin..file.len() {
         assert!(!matches!(
             read(&file[..n]),
-            Some(Extra::Good(_) | Extra::Newer(_))
+            Some(Extra::Good(_) | Extra::Newer { .. })
         ));
     }
     // Behind another recording.
@@ -949,7 +960,13 @@ fn damaged_and_hostile_files() {
     // A newer version keeps mark, length and check value.
     let mut f = file.clone();
     f[begin + 8] = 9;
-    assert_eq!(read(&signed(f)), Some(Extra::Newer(9)));
+    assert_eq!(
+        read(&signed(f)),
+        Some(Extra::Newer {
+            version: 9,
+            part: None
+        })
+    );
     // Right check values, wrong contents: every byte, and numbers of any size. It never panics and never takes much memory.
     let mut rng = Rng(11);
     let mut good = 0;
@@ -961,7 +978,7 @@ fn damaged_and_hostile_files() {
                 + rng.below(if round % 3 == 0 {
                     f.len() - begin - 28
                 } else {
-                    90
+                    110
                 });
             f[at] = if rng.below(2) == 0 {
                 rng.next() as u8
@@ -974,7 +991,11 @@ fn damaged_and_hostile_files() {
             good += 1;
             assert!(b.buttons.iter().all(|b| b.is_possible()));
             if round % 20 == 0 {
-                let mut again = b.drive(w.clone()).unwrap();
+                let Ok(mut again) = b.drive(w.clone()) else {
+                    // A piece ahead that the track does not have.
+                    assert!(b.start.piece_ahead < 127);
+                    continue;
+                };
                 again.advance(usize::MAX);
                 let g = Ghost::decode(&f).unwrap();
                 let _ = b.compare(&again, &g, &f);
@@ -983,7 +1004,7 @@ fn damaged_and_hostile_files() {
     }
     assert!(good > 100, "{good} files were still right");
     // Two ways to write the same buttons: only one is right.
-    let at = begin + 68 + 9 + about().driver.unwrap().len();
+    let at = begin + 88 + about().driver.unwrap().len();
     let mut f = file.clone();
     let n = u16::from_le_bytes([f[at + 2], f[at + 3]]);
     f[at + 2..at + 4].copy_from_slice(&(n - 1).to_le_bytes());
@@ -1006,23 +1027,551 @@ fn names_and_choices_are_checked() {
         change(&mut a);
         ghost::write_ghost(&d, &a).is_ok()
     };
-    assert!(with(&|_| ()) && with(&|a| (a.driver, a.skin, a.date) = (None, None, None)));
-    assert!(with(&|a| a.driver = Some("x".repeat(64))) && with(&|a| a.track.name = None));
+    assert!(with(&|_| ()) && with(&|a| *a = About::default()));
+    assert!(!with(&|a| a.skin = Some(16)) && !with(&|a| a.date_utc = Some(0)));
+    let name = |s: &str| {
+        let ok = with(&|a| a.driver = Some(s.into()));
+        assert_eq!(ok, ghost::is_name(s));
+        ok
+    };
+    // Both limits, and each kind of character that is not allowed; the last one before and the first one behind each range is.
+    assert!(name(&"x".repeat(64)) && !name(&"x".repeat(65)) && !name(""));
+    let wide = "\u{1F697}";
+    assert!(name(&wide.repeat(63)) && !name(&wide.repeat(64)));
     assert!(
-        !with(&|a| a.driver = Some("x".repeat(65))) && !with(&|a| a.driver = Some(String::new()))
+        name(&format!("{}abc", wide.repeat(61))) && name("a b") && name("\u{645}\u{200C}\u{627}")
     );
-    assert!(
-        !with(&|a| a.driver = Some("a\u{202E}b".into()))
-            && !with(&|a| a.driver = Some("a\nb".into()))
-    );
-    assert!(!with(&|a| a.track.name = Some("../x".into())) && !with(&|a| a.balloon = 3));
-    assert!(!with(&|a| a.kind = Kind::Puzzle) && !with(&|a| a.skin = Some(16)));
+    for range in [
+        0..=0x1Fu32,
+        0x7F..=0x9F,
+        0x61C..=0x61C,
+        0x200B..=0x200B,
+        0x200E..=0x200F,
+        0x2028..=0x202E,
+        0x2060..=0x206F,
+        0xFEFF..=0xFEFF,
+        0xFFF9..=0xFFFB,
+        0xE0000..=0xE007F,
+    ] {
+        let inside = |c: u32| ghost::is_name(&format!("a{}b", char::from_u32(c).unwrap()));
+        assert!(range.clone().all(|c| !inside(c)), "{range:x?}");
+        for beside in [range.start().wrapping_sub(1), range.end() + 1] {
+            assert!(
+                char::from_u32(beside).is_none() || inside(beside),
+                "{beside:x}"
+            );
+        }
+    }
+    for c in [
+        ' ', '\u{A0}', '\u{1680}', '\u{2000}', '\u{200D}', '\u{202F}', '\u{205F}', '\u{3000}',
+    ] {
+        assert!(name(&format!("a{c}b")) && !name(&format!("{c}b")) && !name(&format!("b{c}")));
+    }
     assert_eq!(SAVE_EVERY, 60);
 }
 
-/// Six pieces of road that all reach over the whole road, so none is ever far: the sixth is refused, and X and Y still help.
+/// Something of the block changed, with length and check value made right.
+fn changed(file: &[u8], change: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let g = Ghost::decode(file).unwrap();
+    let begin = g.stream_offset() + g.stream_len();
+    let mut block = file[begin..file.len() - 20].to_vec();
+    change(&mut block);
+    let length = (block.len() + 20) as u32;
+    block[12..16].copy_from_slice(&length.to_le_bytes());
+    let mut f = file[..begin].to_vec();
+    f.extend(block);
+    f.extend([0; 20]);
+    signed(f)
+}
+
+/// Adds a part at the end of the block.
+fn add_part(block: &mut Vec<u8>, tag: u16, data: &[u8]) {
+    let parts = u32::from_le_bytes(block[84..88].try_into().unwrap()) + 6 + data.len() as u32;
+    block[84..88].copy_from_slice(&parts.to_le_bytes());
+    block.extend(tag.to_le_bytes());
+    block.extend((data.len() as u32).to_le_bytes());
+    block.extend(data);
+}
+
 #[test]
-fn a_sixth_piece_does_not_end_a_live_drive() {
+fn a_bad_name_costs_only_the_name() {
+    let w = world();
+    let file = ghost::write_ghost(&finished(&w), &about()).unwrap();
+    let good = block_of(&file);
+    // "é" is two bytes at 91: one of them alone is no text, and a line end is no name.
+    for (at, byte) in [(91, b'\n'), (91, 0xFF)] {
+        let f = changed(&file, |b| b[at] = byte);
+        let b = block_of(&f);
+        assert_eq!((b.about.driver.as_deref(), b.name_refused), (None, true));
+        assert_eq!((&b.buttons, b.about.skin), (&good.buttons, Some(3)));
+        assert_eq!(verdict(&b, &w, &f), Verdict::Same);
+        // Written again, the name is gone for good.
+        let again = ghost::write_again(&f, &b.about).unwrap().unwrap();
+        assert!(!block_of(&again).name_refused && again.len() < f.len());
+    }
+    // The same for the hint of the track's name.
+    let f = changed(&file, |b| {
+        b[66] = 5;
+        b.splice(88..88, *b"../..");
+    });
+    assert_eq!(block_of(&f).track.name, None);
+}
+
+#[test]
+fn unknown_parts_are_skipped_and_kept() {
+    let w = world();
+    let file = ghost::write_ghost(&finished(&w), &about()).unwrap();
+    let f = changed(&file, |b| {
+        add_part(b, 7, b"a later idea");
+        add_part(b, 0x7FFF, b"");
+    });
+    let b = block_of(&f);
+    assert_eq!(b.buttons, block_of(&file).buttons);
+    assert_eq!(
+        (b.other_parts.len(), &b.other_parts[0].data[..]),
+        (2, &b"a later idea"[..])
+    );
+    assert_eq!(verdict(&b, &w, &f), Verdict::Same);
+    // Another name and no skin: the parts are still there, and the drive is the same.
+    let other = About {
+        driver: Some("Kim".into()),
+        ..About::default()
+    };
+    let again = ghost::write_again(&f, &other).unwrap().unwrap();
+    let c = block_of(&again);
+    assert_eq!((&c.other_parts, &c.about), (&b.other_parts, &other));
+    assert_eq!(verdict(&c, &w, &again), Verdict::Same);
+    // One that has to be understood.
+    let read = |f: &[u8]| ghost::read_extra(f, &Ghost::decode(f).unwrap());
+    let f = changed(&file, |b| {
+        add_part(b, 7, b"x");
+        add_part(b, 0x8009, b"y");
+        // Whatever it does to the rest: nothing else is looked at.
+        b[36] = 99;
+    });
+    let newer = Extra::Newer {
+        version: 1,
+        part: Some(9),
+    };
+    assert_eq!(read(&f), newer);
+    assert_eq!(ghost::write_again(&f, &other), None);
+    // Out of order, twice, number 0, too long, cut off.
+    for parts in [
+        &[(8, 0), (7, 0)][..],
+        &[(7, 0), (7, 0)],
+        &[(0, 0)],
+        &[(7, 1)],
+        &[(7, u32::MAX)],
+    ] {
+        let f = changed(&file, |b| {
+            for &(tag, more) in parts {
+                add_part(b, tag, b"x");
+                let n = b.len();
+                b[n - 5..n - 1].copy_from_slice(&1u32.wrapping_add(more).to_le_bytes());
+            }
+        });
+        assert!(matches!(read(&f), Extra::Damaged(_)), "{parts:?}");
+    }
+    for length in [3u32, 7, 1 << 20, u32::MAX] {
+        let f = changed(&file, |b| b[84..88].copy_from_slice(&length.to_le_bytes()));
+        assert!(matches!(read(&f), Extra::Damaged(_)), "{length}");
+    }
+}
+
+#[test]
+fn a_track_goes_with_its_ghost_only_when_asked() {
+    let w = world();
+    let d = finished(&w);
+    let layout = &w.track.id.as_ref().unwrap().layout;
+    let without = ghost::write_ghost(&d, &about()).unwrap();
+    assert!(!without.windows(13).any(|b| b == b"tmds-layout-1"));
+    let asked = About {
+        with_track: true,
+        ..about()
+    };
+    let file = ghost::write_ghost(&d, &asked).unwrap();
+    assert_eq!(file.len(), without.len() + 6 + layout.bytes().len());
+    let b = block_of(&file);
+    assert_eq!((&b.about, b.track.layout.as_ref()), (&asked, Some(layout)));
+    assert_eq!(verdict(&b, &w, &file), Verdict::Same);
+    // It can be taken out, but not made up.
+    let out = ghost::write_again(&file, &about()).unwrap().unwrap();
+    assert_eq!(out, without);
+    assert!(ghost::write_again(&out, &asked).unwrap().is_err());
+    // Another track's layout is of no use, and costs nothing else.
+    let n = file.len() - 20 - layout.bytes().len();
+    let g = Ghost::decode(&file).unwrap();
+    let begin = g.stream_offset() + g.stream_len();
+    let f = changed(&file, |b| b[n - begin + 19] ^= 1);
+    let b = block_of(&f);
+    assert_eq!((b.track.layout.is_none(), b.other_parts.len()), (true, 1));
+    assert_eq!(verdict(&b, &w, &f), Verdict::Same);
+    // The game's own tracks stay where they are.
+    let mut p = parts();
+    p.id.as_mut().unwrap().name = Some("sta/easy/0".into());
+    let own = World::new(Arc::new(TrackMap::from_parts(p).unwrap()), w.car.clone());
+    let d = finished(&own);
+    assert!(matches!(
+        ghost::write_ghost(&d, &asked),
+        Err(ghost::WriteError::About(_))
+    ));
+    let name = block_of(&ghost::write_ghost(&d, &about()).unwrap())
+        .track
+        .name;
+    assert_eq!(name.as_deref(), Some("sta/easy/0"));
+}
+
+#[test]
+fn a_ghost_knows_the_world_it_was_driven_in() {
+    use ghost::Misfit;
+    use tmds_sim::Rules;
+    let w = world();
+    let b = block_of(&ghost::write_ghost(&finished(&w), &about()).unwrap());
+    let with = |change: &dyn Fn(&mut TrackParts)| {
+        let mut p = parts();
+        change(&mut p);
+        World::new(Arc::new(TrackMap::from_parts(p).unwrap()), w.car.clone())
+    };
+    assert_eq!(b.fits(&with(&|_| ())), Ok(()));
+    let id = |p: &mut TrackParts| p.id.clone().unwrap();
+    let other =
+        |p: &mut TrackParts| p.id = Some(made_up::track_id(Environment::Stadium, 2, &p.pieces));
+    assert_eq!(b.fits(&with(&other)), Err(Misfit::Track));
+    assert_eq!(b.fits(&with(&|p| p.id = None)), Err(Misfit::Track));
+    let platform = |p: &mut TrackParts| {
+        p.id = Some(TrackId {
+            is_platform: true,
+            ..id(p)
+        })
+    };
+    assert_eq!(b.fits(&with(&platform)), Err(Misfit::Kind));
+    assert_eq!(
+        b.fits(&w.clone().with_rules(Rules::TestDrive)),
+        Err(Misfit::Kind)
+    );
+    let balloon = |p: &mut TrackParts| {
+        p.id = Some(TrackId {
+            balloon: 1,
+            ..id(p)
+        })
+    };
+    assert_eq!(b.fits(&with(&balloon)), Err(Misfit::Balloon));
+    assert_eq!(
+        b.fits(&with(&|p| p.meshes[1] = plate(3, 0))),
+        Err(Misfit::Meshes)
+    );
+    let car = |c: CarModel| World::new(w.track.clone(), Arc::new(c));
+    assert_eq!(
+        b.fits(&car(made_up::car(Environment::Rally))),
+        Err(Misfit::Car)
+    );
+    // Every field of the car a step can read.
+    let changes: [&dyn Fn(&mut CarModel); 8] = [
+        &|c| c.numbers.brake_friction += 1,
+        &|c| c.wheels[2][1] += 1,
+        &|c| c.corners[3][2] += 1,
+        &|c| c.gravity -= 1,
+        &|c| c.bounce += 1,
+        &|c| c.on_surface[12].normal_driving_friction += 1,
+        &|c| c.gearbox.gears[1].torque += 1,
+        &|c| c.spring_steering = true,
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let mut c = (*w.car).clone();
+        change(&mut c);
+        assert!(c.is_modified(), "{i}");
+        let other = car(c);
+        assert_eq!(b.fits(&other), Err(Misfit::CarNumbers), "{i}");
+        // Such a drive is never written, not even without our block.
+        let d = finished_or_not(&other);
+        assert_eq!(
+            ghost::write_ghost(&d, &about()),
+            Err(ghost::WriteError::ModifiedCar)
+        );
+        assert_eq!(ghost::write_plain(&d), Err(ghost::WriteError::ModifiedCar));
+    }
+    let d = finished(&with(&|p| p.id = None));
+    assert_eq!(
+        ghost::write_ghost(&d, &about()),
+        Err(ghost::WriteError::NoTrack)
+    );
+    // Pinned: other programs write the same numbers (studio-ghost.md 2.6).
+    assert_eq!(
+        (b.car_numbers, b.meshes),
+        (0x6F5F_1C0B_7309_CA4E, 0x34C7_85F1_02D5_845D)
+    );
+}
+
+fn finished_or_not(w: &World) -> Drive {
+    driven(w, &list(400))
+}
+
+/// A changed number is changed in every place it goes to.
+#[test]
+fn a_modified_car() {
+    let c = car();
+    let same = c.modified(|_| ()).unwrap();
+    assert!(!same.is_modified() && same == c);
+    let grip = c.modified(|m| m.params.numbers.side_friction /= 2).unwrap();
+    assert_eq!(grip.numbers.side_friction * 2, c.numbers.side_friction);
+    // The car's own, on no surface; the others are given by hand in this car.
+    assert_eq!(grip.on_surface[0].side_friction, grip.numbers.side_friction);
+    assert_eq!(grip.on_surface[1], c.on_surface[1]);
+    let all = c
+        .modified(|m| {
+            m.gravity /= 2;
+            m.params.numbers.collision_elasticity = 7;
+            m.params.numbers.front_radius += 5;
+            m.params.front_wheel[0] += 9;
+            m.params.chassis_right_rear[2] -= 9;
+            m.engine_power = 2 * U;
+        })
+        .unwrap();
+    assert_eq!((all.gravity, all.bounce), (c.gravity / 2, 7));
+    assert_eq!(
+        all.wheel_radius,
+        [
+            c.wheel_radius[0] + 5,
+            c.wheel_radius[1] + 5,
+            c.wheel_radius[2],
+            c.wheel_radius[3]
+        ]
+    );
+    assert_eq!(
+        (all.wheels[0][0], all.wheels[1][0]),
+        (c.wheels[0][0] + 9, c.wheels[1][0] - 9)
+    );
+    assert_eq!(all.corners[2][2], c.corners[2][2] - 9);
+    for (a, b) in all.gearbox.gears.iter().zip(&c.gearbox.gears) {
+        assert!((a.torque - 2 * b.torque).abs() <= 8, "{a:?} {b:?}");
+    }
+    assert!(grip.is_modified() && all.is_modified());
+    // Back again it is the game's car.
+    let back = grip
+        .modified(|m| m.params.numbers.side_friction *= 2)
+        .unwrap();
+    assert!(!back.is_modified() && back == c);
+    // It drives in another way, and half the gravity falls more slowly.
+    let w = world();
+    let light = World::new(
+        w.track.clone(),
+        Arc::new(c.modified(|m| m.gravity /= 2).unwrap()),
+    );
+    assert_ne!(finished_or_not(&light).state(), finished_or_not(&w).state());
+    // Numbers of any size do not panic.
+    let mut rng = Rng(77);
+    for _ in 0..300 {
+        let mut any = || match rng.below(4) {
+            0 => 0,
+            1 => i32::MIN,
+            2 => i32::MAX,
+            _ => rng.next() as i32,
+        };
+        let Ok(wild) = c.modified(|m| {
+            let n = &mut m.params.numbers;
+            for v in [
+                &mut n.front_radius,
+                &mut n.wheel_travel_phys,
+                &mut n.suspension_force_linear_y,
+                &mut n.rpm_max,
+                &mut n.steer_rate,
+                &mut n.steer_effect_speed_fraction_1,
+                &mut n.body_roll_max,
+                &mut n.angular_friction_y_air,
+                &mut n.rpm_auto_upshift,
+            ] {
+                *v = any();
+            }
+            (m.gravity, m.engine_power) = (any(), any());
+        }) else {
+            continue;
+        };
+        let _ = finished_or_not(&World::new(w.track.clone(), Arc::new(wild)));
+    }
+}
+
+/// The whole of the game's part is compared: 2 laps of 3 checkpoints have as many times as 3 laps of 2.
+#[test]
+fn every_byte_of_the_games_part_counts() {
+    let mut p = parts();
+    (p.laps, p.checkpoint_count) = (3, 2);
+    p.id = Some(made_up::track_id(Environment::Stadium, 3, &p.pieces));
+    let w = World::new(Arc::new(TrackMap::from_parts(p).unwrap()), Arc::new(car()));
+    let file = ghost::write_ghost(&finished_or_not(&w), &about()).unwrap();
+    let b = block_of(&file);
+    assert_eq!(verdict(&b, &w, &file), Verdict::Same);
+    let mut f = file.clone();
+    assert_eq!((f[12], f[16]), (3, 2));
+    (f[12], f[16]) = (2, 3);
+    let f = signed(f);
+    let Verdict::Differs(x) = verdict(&block_of(&f), &w, &f) else {
+        panic!("2 x 3 passes for 3 x 2");
+    };
+    assert_eq!(x.what, ghost::What::Header);
+}
+
+#[test]
+fn a_text_transfer_is_called_by_its_name() {
+    let w = world();
+    let file = ghost::write_ghost(&finished(&w), &about()).unwrap();
+    let begin = ghost::write_plain(&finished(&w)).unwrap().len();
+    let unix = |f: &[u8]| -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        for &b in f {
+            if b == b'\n' && out.last() == Some(&b'\r') {
+                out.pop();
+            }
+            out.push(b);
+        }
+        out
+    };
+    let dos = |f: &[u8]| {
+        f.iter()
+            .flat_map(|&b| {
+                if b == b'\n' {
+                    vec![b'\r', b'\n']
+                } else {
+                    vec![b]
+                }
+            })
+            .collect::<Vec<u8>>()
+    };
+    let latin = |f: &[u8]| {
+        f.iter()
+            .map(|&b| char::from(b))
+            .collect::<String>()
+            .into_bytes()
+    };
+    let lossy = |f: &[u8]| String::from_utf8_lossy(f).into_owned().into_bytes();
+    let seven = |f: &[u8]| f.iter().map(|b| b & 0x7F).collect::<Vec<u8>>();
+    for (name, f) in [
+        ("unix", unix(&file)),
+        ("dos", dos(&file)),
+        ("latin", latin(&file)),
+        ("lossy", lossy(&file)),
+        ("seven", seven(&file)),
+    ] {
+        assert!(ghost::is_text_transfer(&f), "{name}");
+        if let Ok(g) = Ghost::decode(&f) {
+            assert_eq!(
+                ghost::read_extra(&f, &g),
+                Extra::Damaged(ghost::TEXT_TRANSFER),
+                "{name}"
+            );
+        }
+    }
+    let read = |f: &[u8]| ghost::read_extra(f, &Ghost::decode(f).unwrap());
+    assert!(!ghost::is_text_transfer(&file) && !ghost::is_text_transfer(&file[..begin]));
+    // Other damage to the mark has other names.
+    let mut f = file.clone();
+    f[begin + 3] ^= 4;
+    assert_eq!(read(&f), Extra::Damaged("its mark"));
+    let mut f = file.clone();
+    f.insert(begin, 0);
+    assert_eq!(
+        read(&f),
+        Extra::Damaged("bytes are missing or too many in front of it")
+    );
+}
+
+#[test]
+fn a_piece_ahead_has_to_exist() {
+    let w = world();
+    let file = ghost::write_ghost(&finished(&w), &about()).unwrap();
+    let read = |f: &[u8]| ghost::read_extra(f, &Ghost::decode(f).unwrap());
+    let with = |piece: u8| changed(&file, |b| b[40] = piece);
+    assert!(
+        matches!(read(&with(7)), Extra::Good(_)) && matches!(read(&with(127)), Extra::Damaged(_))
+    );
+    // The track has 8 pieces, which only the track can tell.
+    let b = block_of(&with(8));
+    assert_eq!(
+        b.drive(w.clone()).err(),
+        Some(tmds_sim::DriveError::NoSuchPiece)
+    );
+    let asked = About {
+        with_track: true,
+        ..about()
+    };
+    let file = ghost::write_ghost(&finished(&w), &asked).unwrap();
+    assert!(matches!(
+        read(&changed(&file, |b| b[40] = 8)),
+        Extra::Damaged(_)
+    ));
+}
+
+#[test]
+fn the_horn_sounds_when_pressed() {
+    let w = world();
+    let mut d = Drive::new(w.clone(), RunStart::default());
+    let mut horns = Vec::new();
+    for i in 0..3000 {
+        let mut b = Buttons::ACCELERATE;
+        if (10..15).contains(&i) || i % 200 == 0 || d.state().race.finish_noted && i % 2 == 0 {
+            b = b | Buttons::HORN;
+        }
+        let allowed = d.state().race.restart_allowed;
+        let Ok(e) = d.live(b, &mut ()) else {
+            break;
+        };
+        if e.horn {
+            assert!(allowed);
+            horns.push(i);
+        }
+    }
+    assert!(horns.starts_with(&[0, 10, 200, 400]), "{horns:?}");
+    assert_eq!(d.progress().stop, Some(Stop::RaceOver));
+    // In the run-out it is silent.
+    let finish = d
+        .marks()
+        .iter()
+        .find(|m| m.events.finish.is_some())
+        .unwrap();
+    assert!(horns.iter().all(|&h| h <= finish.update + 1), "{horns:?}");
+}
+
+#[test]
+fn attempts_can_be_taken_apart() {
+    let w = world();
+    let mut all = list(900);
+    all[300] = Buttons::RESTART;
+    all[620] = Buttons::RESTART | Buttons::LEFT;
+    let d = driven(&w, &all);
+    assert_eq!(
+        d.attempts().iter().map(|a| a.first).collect::<Vec<_>>(),
+        [0, 300, 620]
+    );
+    let mut last = d.clone();
+    last.forget_earlier_attempts();
+    let mut alone = d.only(2).unwrap();
+    alone.advance(usize::MAX);
+    same_drive(&last, &alone);
+    assert_eq!((last.records(), last.state()), (d.records(), d.state()));
+    assert_eq!(
+        ghost::write_ghost(&last, &about()),
+        ghost::write_ghost(&d, &about())
+    );
+    // It goes on, and back, as any other.
+    for to in [0, 1, 59, 60, 61, 130, 279] {
+        let (mut a, mut b) = (last.clone(), alone.clone());
+        for d in [&mut a, &mut b] {
+            d.change_from(to, &list(100)).unwrap();
+            d.advance(usize::MAX);
+        }
+        same_drive(&a, &b);
+        assert_eq!(last.state_at(to), alone.state_at(to), "{to}");
+    }
+    let mut middle = d.only(1).unwrap();
+    middle.advance(usize::MAX);
+    assert_eq!(
+        (middle.buttons(), middle.attempts().len()),
+        (&all[300..620], 1)
+    );
+    assert!(d.only(3).is_none());
+}
+
+/// Six pieces of road that all reach over the whole road, so none is ever far.
+fn crowded() -> World {
     let mut p = parts();
     for (i, piece) in p.pieces.iter_mut().take(6).enumerate() {
         let (x, y) = (4 + i as i32 % 3, 1 + i as i32 / 3);
@@ -1030,7 +1579,63 @@ fn a_sixth_piece_does_not_end_a_live_drive() {
     }
     // The checkpoint is behind the car by then. No finish: in the run-out the game takes neither X nor Y.
     p.triggers.remove(0);
-    let w = World::new(Arc::new(TrackMap::from_parts(p).unwrap()), Arc::new(car()));
+    World::new(Arc::new(TrackMap::from_parts(p).unwrap()), Arc::new(car()))
+}
+
+/// What a view does with a refused update: it stands still until somebody answers.
+#[test]
+fn a_driver_can_answer_a_sixth_piece() {
+    use std::time::Duration;
+    use tmds_sim::{Driver, Status};
+    let ms = Duration::from_millis(17);
+    let mut d = Driver::new(crowded());
+    d.resume();
+    d.press(Buttons::ACCELERATE);
+    while d.status() == Status::Driving {
+        d.turn(ms);
+    }
+    assert_eq!(d.status(), Status::Refused { piece: 5 });
+    let (at, state) = (d.drive().progress().driven, *d.state());
+    for _ in 0..50 {
+        assert!(d.turn(ms).events().is_empty());
+    }
+    // Trying again changes nothing, and is refused again.
+    d.resume();
+    assert_eq!(d.status(), Status::Driving);
+    d.turn(ms * 2);
+    assert_eq!(d.status(), Status::Refused { piece: 5 });
+    assert!(d.drive().progress().driven == at && *d.state() == state);
+    // "Go back two seconds": it goes on at once.
+    let mut back = d.clone();
+    back.back(Driver::updates_in(Duration::from_secs(2)));
+    assert_eq!(
+        (back.status(), back.drive().progress().driven),
+        (Status::Driving, at - 120)
+    );
+    back.release_all();
+    back.press(Buttons::BRAKE);
+    for _ in 0..60 {
+        assert_eq!(back.turn(ms * 2).late, 0);
+    }
+    assert_eq!(back.status(), Status::Driving);
+    // X and Y, as in the game.
+    for (button, to) in [
+        (Buttons::RESPAWN, PutBack::Checkpoint),
+        (Buttons::RESTART, PutBack::Start),
+    ] {
+        let mut d = d.clone();
+        d.press(button);
+        d.release(button);
+        let turn = d.turn(ms);
+        assert_eq!(turn.events()[0].put_back, Some(to));
+        assert_eq!(d.status(), Status::Driving);
+    }
+}
+
+/// The sixth is refused, and X and Y still help.
+#[test]
+fn a_sixth_piece_does_not_end_a_live_drive() {
+    let w = crowded();
     let mut d = Drive::new(w.clone(), RunStart::default());
     let mut refused = None;
     for _ in 0..1500 {

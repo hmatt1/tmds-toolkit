@@ -302,7 +302,8 @@ touch screen do nothing in a race. START pauses, unless R is held; SELECT change
 
 **Steering is left, none or right.** There is nothing between, on any control.
 
-**Pressed** means held now and not in the last update. X, Y and START use it.
+**Pressed** means held now and not in the last update. X, Y, R and START use it. **The horn** sounds in the update in which R is pressed, and
+only while a restart is allowed (`canRestart()`, `src/race/update_race.cpp:120-157`): in the countdown and the race, not in the run-out.
 
 **Opposite directions.** `PadTouchInput::update` (`src/core/pad_touch_input.cpp`) cleans the buttons first: the direction held
 longer wins, and two pressed at the same moment cancel. So the race never sees Left and Right together. Up and Down get the same
@@ -973,10 +974,8 @@ seen flat ground.
 
 ## 15. Later
 
-Wanted, and not begun:
+Wanted, and not begun (changed cars are done: `CarModel::modified`):
 
 - **A trace that explains itself:** it gives every input of each value, and a test works the results out again from them.
-- **Changed cars:** one `CarModel::modified(changes)` that updates all copies of a number, and marks the car, so that no ghost can be written
-  with it.
 - **`step_batch`:** many cars in one call, for training.
 - **More traces from the emulator:** several laps, a speed trap, a half loop, a respawn at a ring, groups C to F, an own track.

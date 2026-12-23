@@ -1032,8 +1032,9 @@ fn begin_own(course: &Course, g: &mut tmds_oracle::sim::SimGame<'_>, n: &mut Cou
 #[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
 fn own_tracks_agree() {
     use tmds_core::custom::{CustomTrack, PackedTrack};
-    use tmds_core::ghosts::track_layout;
+    use tmds_core::ghosts::{Ghost, TrackLayout, track_layout};
     use tmds_core::tracks::{CustomSource, PlaceOptions, TrackKind};
+    use tmds_sim::ghost::{self, About, Extra, Verdict};
     let mut g = open_game();
     let mut rng = Rng(14);
     let mut n = Counts::default();
@@ -1076,6 +1077,21 @@ fn own_tracks_agree() {
                 c.name
             );
             n.add("built-in layouts as own tracks");
+            // As the game's editor saves it: in the order of the race (`custom_core_vs_game.rs`, "the editor's order").
+            let mut saved = packed_of(c);
+            let race = &c.track.placement.pieces;
+            let in_file = std::mem::take(&mut saved.pieces);
+            saved.pieces = race.iter().map(|p| in_file[p.file_index]).collect();
+            if saved.pieces != in_file {
+                n.add("in another order after opening and saving");
+            }
+            let again = load(&saved, 0).unwrap();
+            assert_eq!(
+                track_layout(&again.track),
+                track_layout(&c.track),
+                "{}",
+                c.name
+            );
         }
     }
     assert_eq!(
@@ -1144,6 +1160,47 @@ fn own_tracks_agree() {
         made += 1;
         let kind = own.track.source.kind;
         let course = Course::of(own.track, name);
+        // A ghost that brings its track: driven again on what the file holds, without the save.
+        {
+            let mut d = Drive::new(course.world.clone(), RunStart::default());
+            d.extend(&[Buttons::ACCELERATE; 700]).unwrap();
+            d.advance(usize::MAX);
+            let about = About {
+                with_track: true,
+                ..About::default()
+            };
+            let file = ghost::write_ghost(&d, &about).unwrap();
+            let g = Ghost::decode(&file).unwrap();
+            let Extra::Good(block) = ghost::read_extra(&file, &g) else {
+                panic!("{}: no block", course.name);
+            };
+            let layout: &TrackLayout = block.track.layout.as_ref().unwrap();
+            let packed = layout.to_track(kind == TrackKind::Platform).unwrap();
+            let options = PlaceOptions {
+                balloon_variant: block.balloon,
+            };
+            let from_file = CustomTrack::load(
+                tracks(),
+                vfs(),
+                CustomSource::PackedFile,
+                &packed,
+                None,
+                options,
+            )
+            .unwrap();
+            let world =
+                tmds_sim::World::load(vfs(), tracks(), car_library(), &from_file.track).unwrap();
+            assert_eq!(block.fits(&world), Ok(()), "{}", course.name);
+            let mut again = block.drive(world).unwrap();
+            again.advance(usize::MAX);
+            assert_eq!(
+                block.compare(&again, &g, &file),
+                Verdict::Same,
+                "{}",
+                course.name
+            );
+            n.add("ghosts with their track");
+        }
         n.add(if kind == TrackKind::Platform {
             "platform tracks"
         } else {
@@ -1427,7 +1484,7 @@ fn same_ghost(
         return Vec::new();
     }
     let balloon = u8::from(name.contains("(balloon 1)"));
-    let file = ghost::write_ghost(&d, &About::of(&course.track, balloon)).unwrap();
+    let file = ghost::write_ghost(&d, &About::default()).unwrap();
     let ours = Ghost::decode(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_eq!(ours.end(), &StreamEnd::Declared, "{name}");
     let game = g.recording().unwrap();
@@ -1472,6 +1529,11 @@ fn same_ghost(
     let mut again = block.drive(course.world.clone()).unwrap();
     again.advance(usize::MAX);
     assert_eq!(block.compare(&again, &ours, &file), Verdict::Same, "{name}");
+    assert_eq!(
+        (block.fits(&course.world), block.balloon),
+        (Ok(()), balloon),
+        "{name}"
+    );
     assert_eq!(again.state(), d.state(), "{name}");
     n.add("ghosts");
     if ours.header().finish_time != 0 {

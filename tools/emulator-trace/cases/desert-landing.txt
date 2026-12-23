@@ -1,4 +1,5 @@
 # DesertB1
+# begins at update 19
 a:163 a+right:14 a:5 a+left:17 a:4 a+right:15 a:3 a+left:17 a:3 a+right:20 a:3 a+left:18
 a:3 a+right:31 a:13 a+right:15 a:4 a+left:13 a:3 a+right:6 right:21 -:1 a:3 a+left:8
 left:2 a+left:4 left:3 a+left:1 a:2 -:1 a+right:10 right:1 a+right:8 right:4 a+right:1 right:2

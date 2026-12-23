@@ -3,10 +3,12 @@
 
 use std::collections::HashMap;
 
+use tmds_core::ghosts::TrackLayout;
 use tmds_core::hzc::Hzc;
 use tmds_core::pieces::{Catalog, Environment, Role, collision_file};
 use tmds_core::tracks::{
-    Mtx43, Placement, Track, TrackLibrary, TriggerKind, drop_start, start_matrix, start_point,
+    Mtx43, Placement, Track, TrackKind, TrackLibrary, TriggerKind, drop_start, start_matrix,
+    start_point,
 };
 use tmds_core::vfs::Vfs;
 
@@ -313,6 +315,42 @@ pub struct PieceParts {
     pub checkpoint_number: Option<u8>,
 }
 
+/// Which track a map was made of, for the ghosts driven on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackId {
+    pub layout: TrackLayout,
+    /// The name of a built-in track.
+    pub name: Option<String>,
+    /// A platform track: the respawns count, not the time.
+    pub is_platform: bool,
+    /// Which balloons it was placed with, 0 to 2; 0 when it has none.
+    pub balloon: u8,
+}
+
+impl TrackId {
+    pub fn of(track: &Track) -> Self {
+        // `model_name` of tmds-core: balloon, balloonF, balloonFB, and the same with zeppelins.
+        let variant = |model: &str| {
+            let name = model.rsplit('/').next()?.to_ascii_lowercase();
+            let rest = ["balloon", "zeppelin"]
+                .iter()
+                .find_map(|w| name.strip_prefix(w))?;
+            ["", "f", "fb"].iter().position(|v| *v == rest)
+        };
+        let pieces = track.placement.pieces.iter();
+        Self {
+            layout: TrackLayout::of(track),
+            name: track
+                .source
+                .as_custom()
+                .is_none()
+                .then(|| track.source.name()),
+            is_platform: track.source.kind == TrackKind::Platform,
+            balloon: pieces.filter_map(|p| variant(&p.model)).max().unwrap_or(0) as u8,
+        }
+    }
+}
+
 /// A track made of parts, by hand or from the game's files.
 #[derive(Debug, Clone)]
 pub struct TrackParts {
@@ -329,6 +367,8 @@ pub struct TrackParts {
     pub triggers: Vec<Trigger>,
     /// Index of the start piece.
     pub start: usize,
+    /// `None` for a track that no ghost can name.
+    pub id: Option<TrackId>,
 }
 
 /// A track to drive on. See the module's text.
@@ -345,6 +385,8 @@ pub struct TrackMap {
     pub pieces: Vec<Piece>,
     pub bodies: Vec<Body>,
     pub triggers: Vec<Trigger>,
+    /// Whoever changes something of a map by hand has to make this `None`.
+    pub id: Option<TrackId>,
     meshes: Vec<Mesh>,
     /// Piece by cell, `[y][x][z]`.
     grid: Vec<u8>,
@@ -441,6 +483,7 @@ impl TrackMap {
             pieces,
             bodies,
             triggers: parts.triggers,
+            id: parts.id,
             meshes: parts.meshes,
             grid,
         })
@@ -543,6 +586,7 @@ impl TrackMap {
             meshes,
             triggers,
             start,
+            id: Some(TrackId::of(track)),
         })
     }
 
@@ -553,6 +597,35 @@ impl TrackMap {
             let bytes = vfs.read_path(path).map_err(|e| fail(e.to_string()))?;
             Hzc::parse(&bytes).map_err(|e| fail(e.to_string()))
         })
+    }
+
+    /// The first 8 bytes of a SHA-1 over every collision mesh in use, and which body uses which (`docs/formats/studio-ghost.md` 2.6). The
+    /// places are not in it: they follow from the layout.
+    pub fn meshes_fingerprint(&self) -> u64 {
+        let mut v: Vec<i32> = vec![self.bodies.len() as i32];
+        v.extend(self.bodies.iter().map(|b| i32::from(b.mesh)));
+        for m in &self.meshes {
+            v.push(m.vertices.len() as i32);
+            v.extend(m.vertices.iter().flatten());
+            v.push(m.triangles.len() as i32);
+            v.extend(m.triangles.iter().flatten().map(|&c| i32::from(c)));
+            v.extend(&m.surfaces);
+            let Some(g) = &m.grid else {
+                v.push(0);
+                continue;
+            };
+            v.push(1);
+            v.extend(g.cells);
+            v.extend(g.origin);
+            v.extend(
+                g.per_unit
+                    .iter()
+                    .flat_map(|&p| [p as i32, (p >> 32) as i32]),
+            );
+            v.extend(g.first.iter().map(|&n| n as i32));
+            v.extend(g.triangles.iter().map(|&n| i32::from(n)));
+        }
+        crate::car::short_hash(b"tmds-meshes-1\0", v)
     }
 
     /// The piece in a cell of the grid, `None` for an empty cell or one outside.

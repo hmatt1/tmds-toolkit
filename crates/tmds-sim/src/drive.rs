@@ -21,6 +21,8 @@ pub enum DriveError {
     Impossible { update: usize },
     /// The drive has fewer updates than that.
     NoSuchUpdate,
+    /// The start names a piece ahead that the track does not have.
+    NoSuchPiece,
 }
 
 impl std::fmt::Display for DriveError {
@@ -31,6 +33,9 @@ impl std::fmt::Display for DriveError {
                 write!(f, "update {update}: these buttons cannot be held together")
             }
             DriveError::NoSuchUpdate => f.write_str("the drive is not that long"),
+            DriveError::NoSuchPiece => {
+                f.write_str("the start names a piece the track does not have")
+            }
         }
     }
 }
@@ -144,7 +149,7 @@ impl Drive {
         &self.state
     }
 
-    /// Every update in which something happened that [`Events`] name: put back, go, checkpoint, lap, finish.
+    /// Every update in which one of these happened: put back, go, checkpoint, lap, finish.
     pub fn marks(&self) -> &[Mark] {
         &self.marks
     }
@@ -327,6 +332,62 @@ impl Drive {
             step(&self.world, &mut state, b, &mut ()).ok()?;
         }
         Some(state)
+    }
+
+    // ---- one attempt of several ----
+
+    /// An earlier attempt as a drive of its own, to keep it. It is not driven yet: call [`Drive::advance`].
+    pub fn only(&self, attempt: usize) -> Option<Drive> {
+        let a = self.attempts.get(attempt)?;
+        let end = self
+            .attempts
+            .get(attempt + 1)
+            .map_or(self.buttons.len(), |next| next.first);
+        let mut d = Drive::new(self.world.clone(), a.start);
+        d.buttons.extend_from_slice(&self.buttons[a.first..end]);
+        Some(d)
+    }
+
+    /// Forgets all attempts but the last, which goes on as it is. Update 0 is then its first.
+    pub fn forget_earlier_attempts(&mut self) {
+        let a = *self.attempt();
+        if a.first == 0 {
+            return;
+        }
+        let marks = self.marks.partition_point(|m| m.update < a.first);
+        self.marks.drain(..marks);
+        for m in &mut self.marks {
+            m.update -= a.first;
+        }
+        self.buttons.drain(..a.first);
+        self.bytes.drain(..a.bytes_from);
+        self.driven -= a.first;
+        self.records -= a.records_from;
+        // The way to the first update of the attempt is gone. Its own start gives the same state after it.
+        self.saves.retain(|s| s.update > a.first);
+        for s in &mut self.saves {
+            s.update -= a.first;
+            s.records -= a.records_from;
+            s.bytes -= a.bytes_from;
+            s.attempts = 1;
+            s.marks -= marks;
+        }
+        let first = Save {
+            update: 0,
+            state: self.world.start_run(&a.start),
+            writer: RecordWriter::default(),
+            records: 0,
+            bytes: 0,
+            attempts: 1,
+            marks: 0,
+        };
+        self.saves.insert(0, first);
+        self.attempts = vec![Attempt {
+            first: 0,
+            records_from: 0,
+            bytes_from: 0,
+            ..a
+        }];
     }
 
     // ---- the last attempt, as a ghost has it ----

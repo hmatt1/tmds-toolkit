@@ -42,6 +42,7 @@ unsafe extern "C" {
     fn tmds_sim_car_stage(stage: c_int, keys: c_int) -> c_int;
     fn tmds_sim_get_race(out: *mut c_int, cap: c_int, count: *mut c_int) -> c_int;
     fn tmds_sim_set_race(words: *const c_int, count: c_int) -> c_int;
+    fn tmds_sim_horns(count: *mut c_int) -> c_int;
     fn tmds_sim_get_shown(shown6: *mut c_int, keys2: *mut c_int) -> c_int;
     fn tmds_sim_set_shown(shown6: *const c_int, keys: c_int) -> c_int;
     fn tmds_sim_get_near(
@@ -251,6 +252,14 @@ pub fn set_race(words: &[i32]) -> Result<(), Failure> {
         / 3;
     // SAFETY: the glue reads RACE_WORDS + 3 x count ints, and only when count is its own number; common precondition.
     check(unsafe { tmds_sim_set_race(words.as_ptr(), count as c_int) })
+}
+
+/// How often the horn was sounded in the last update.
+pub fn horns() -> Result<i32, Failure> {
+    let mut count = 0;
+    // SAFETY: one int; common precondition.
+    check(unsafe { tmds_sim_horns(&mut count) })?;
+    Ok(count)
 }
 
 /// What the recorder reads of the car (steering, lean, four compressions), and the pad's buttons now and before.
