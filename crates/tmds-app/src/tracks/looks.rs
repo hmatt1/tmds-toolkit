@@ -63,7 +63,9 @@ impl TracksView {
             car
         });
         let cars = cars.collect();
-        if let Some(rig) = self.rig()
+        // On board there is no smoke of the own car, as there is no car (`playerCarSetLod`). A ghost that the camera is on is not among `placed`.
+        if !self.on_board
+            && let Some(rig) = self.rig()
             && let Some(parts) = s.drive.wheel().and_then(|w| w.car(rig))
         {
             smoke.extend(puffs(&parts, &s.looks_of_the_driver().puffs, 100));
@@ -77,7 +79,8 @@ impl TracksView {
             let s = self.playback.state();
             let t = &s.stage.transport;
             let has_moved = t.playing || t.moment() > s.start();
-            if !has_moved {
+            // A camera that goes by what the wheels stand on has watched the car since before the start.
+            if !has_moved && !s.cameras().watching.need_the_ground() {
                 return;
             }
             s.looked_at()

@@ -287,8 +287,9 @@ without a `stage` is long (an assistant is told to ask for one). All that `drive
 | `playback.step` while driving | `drive.step` | |
 | **`own`: true** | **`as_all_others`: false** | **`lines.set`, `lines.get`: the other way round** |
 | **`stops[].at`** | **`stops[].share`** | **`lines.set`, `lines.get`.** `at` is still read, because choices of lines are stored |
+| **`boost_view`** | **`boosts` of `camera.choose`** | **`effects.set`, `effects.get`: there was a switch for the same thing twice** |
 
-**Nothing in `effects.*` and `sound.*` has another name.**
+**Nothing else in `effects.*` and nothing in `sound.*` has another name.** `camera.choose` came with the game's cameras (R2.11): what it does by itself is chosen for `driving` and for `watching`.
 
 ## 11. Parity
 

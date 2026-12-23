@@ -1,5 +1,5 @@
-//! What somebody has chosen for themselves, whatever game is open: the driving keys, how the picture moves, the sound, and how the lines of all
-//! ghosts look. For a host that remembers it (`docs/studio/library.md`).
+//! What somebody has chosen for themselves, whatever game is open: the driving keys, the cameras, how the picture moves, the sound, and how the
+//! lines of all ghosts look. For a host that remembers it (`docs/studio/library.md`).
 //!
 //! Each choice has a name of its own ([`names`]), such as `sound.volume`, and only what is not as usual is told. So a host can store them one by
 //! one, and need not touch what it does not know. They come back from outside: whatever a command would not take is as if nobody had chosen.
@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json, json};
 use tmds_core::ghosts::Medal;
 
+use crate::cameras::{CameraChoice, CarCamera, Habits};
 use crate::commands::{CameraSet, Command, EffectsSet, LinesSet, PlaybackSet, SoundSet};
 use crate::document::{Document, Part, Value};
 use crate::history::Caller;
@@ -69,6 +70,37 @@ fn line_field(name: &str) -> (&str, Option<LinePart>) {
 /// How the camera behind the car is turned, as `camera.set` has it.
 const CAMERA: [&str; 3] = ["yaw_deg", "pitch_deg", "distance"];
 
+/// Which camera goes with the car.
+const WHICH_CAMERA: &str = "camera.which";
+
+/// What the cameras do by themselves, for whoever drives and for whoever watches, as `camera.choose` has it.
+fn habits(c: &mut CameraChoice) -> [(&'static str, &mut bool); 10] {
+    let [d, w] = [&mut c.driving, &mut c.watching].map(|h: &mut Habits| {
+        let Habits {
+            loops,
+            jumps,
+            boosts,
+            finish,
+            reversing,
+        } = h;
+        [loops, jumps, boosts, finish, reversing]
+    });
+    let [a, b, c, d, e] = d;
+    let [f, g, h, i, j] = w;
+    [
+        ("camera.driving.loops", a),
+        ("camera.driving.jumps", b),
+        ("camera.driving.boosts", c),
+        ("camera.driving.finish", d),
+        ("camera.driving.reversing", e),
+        ("camera.watching.loops", f),
+        ("camera.watching.jumps", g),
+        ("camera.watching.boosts", h),
+        ("camera.watching.finish", i),
+        ("camera.watching.reversing", j),
+    ]
+}
+
 /// The physics lab: whether it is open, and its switches as `physics.set_overlays` has them.
 fn lab(l: &mut Lab) -> [(&'static str, &mut bool); 8] {
     let o = &mut l.overlays;
@@ -111,7 +143,6 @@ fn effect_name(e: Effect) -> &'static str {
         Effect::TyreSmoke => "tyre_smoke",
         Effect::CarLights => "car_lights",
         Effect::GuessedBraking => "guessed_braking",
-        Effect::BoostView => "boost_view",
     }
 }
 
@@ -120,6 +151,8 @@ pub fn names() -> Vec<String> {
     let own = ["smooth", "countdown", "speed", "sound.on", "sound.volume"];
     let mut all: Vec<String> = own.map(str::to_owned).into();
     all.extend(CAMERA.map(|f| format!("camera.{f}")));
+    all.push(WHICH_CAMERA.into());
+    all.extend(habits(&mut CameraChoice::default()).map(|(f, _)| f.to_owned()));
     all.extend(Medal::ALL.map(|m| format!("medals.{}", m.name())));
     all.extend(Does::ALL.map(|d| format!("keys.{}", word(d))));
     all.extend(lab(&mut Lab::default()).map(|(f, _)| format!("physics.{f}")));
@@ -238,6 +271,17 @@ impl Session {
                 all.insert(format!("camera.{field}"), now.into());
             }
         }
+        let (mut now, mut usual_cameras) = (s.stage.cameras, CameraChoice::default());
+        if now.camera != usual_cameras.camera {
+            all.insert(WHICH_CAMERA.into(), json!(now.camera));
+        }
+        for ((name, now), (_, usual)) in
+            habits(&mut now).into_iter().zip(habits(&mut usual_cameras))
+        {
+            if now != usual {
+                all.insert(name.into(), (*now).into());
+            }
+        }
         let (mut now, mut usual_lab) = (s.stage.lab, Lab::default());
         for ((name, now), (_, usual)) in lab(&mut now).into_iter().zip(lab(&mut usual_lab)) {
             if now != usual {
@@ -301,6 +345,7 @@ impl Session {
                 }
             }
         }
+        self.set_cameras(new);
         self.set_lab(new);
         self.set_medals(new);
         for field in ["on", "volume"] {
@@ -337,6 +382,26 @@ impl Session {
     /// Everything is as usual again.
     pub fn forget_choices(&mut self) {
         self.set_choices(&names().into_iter().map(|n| (n, None)).collect());
+    }
+
+    fn set_cameras(&mut self, new: &Changes) {
+        let mut usual = CameraChoice::default();
+        let mut is_new = false;
+        let now = &mut self.state_mut().stage.cameras;
+        if let Some(which) = new.get(WHICH_CAMERA) {
+            let which = which.clone().and_then(|v| serde_json::from_value(v).ok());
+            now.camera = which.unwrap_or(CarCamera::default());
+            is_new = true;
+        }
+        for ((name, now), (_, usual)) in habits(now).into_iter().zip(habits(&mut usual)) {
+            if let Some(on) = new.get(name) {
+                *now = on.as_ref().and_then(Json::as_bool).unwrap_or(*usual);
+                is_new = true;
+            }
+        }
+        if is_new {
+            self.turned();
+        }
     }
 
     /// Not by its commands: they need an open track.
@@ -481,6 +546,14 @@ mod tests {
             "camera.set",
             json!({ "of": "behind", "yaw_deg": -123.4, "pitch_deg": 21.7, "distance": 2.35 }),
         );
+        call(s, "camera.choose", json!({ "camera": "bumper" }));
+        for (when, on) in [("driving", false), ("watching", true)] {
+            call(
+                s,
+                "camera.choose",
+                json!({ "when": when, "loops": on, "jumps": on, "boosts": on, "finish": on, "reversing": false }),
+            );
+        }
         call(s, "physics.open", json!({}));
         call(
             s,

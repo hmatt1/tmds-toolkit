@@ -1,4 +1,4 @@
-//! Lamps, tyre smoke and the widening view against pictures of the running game (`docs/formats/car-effects.md` 5): the same buttons are driven here,
+//! Lamps and tyre smoke against pictures of the running game (`docs/formats/car-effects.md` 5): the same buttons are driven here,
 //! and our picture has to be nearer to the game's with the effect than without it. Ignored by default; they fail, never pass, without `TMDS_ROM`
 //! and `TMDS_EMULATOR_TRACES`.
 
@@ -52,8 +52,7 @@ fn compare(found: &mut Found, what: &str, theirs: &[[u8; 3]], with: &[u8], witho
     }
 }
 
-/// Drives a drive of the game again and stops at each of its pictures before the finish: after that the game's camera stays behind, which ours does
-/// not. `look`: is given the number of the picture.
+/// Drives a drive of the game again and stops at each of its pictures before the finish: after that the car is far away. `look`: is given the number of the picture.
 fn at_each_picture(
     shared: &Gpu,
     (drive, trace, track): (&str, &str, &str),
@@ -121,43 +120,38 @@ fn draw(w: &mut Window, v: &mut super::TracksView) -> Vec<u8> {
 
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_EMULATOR_TRACES"]
-fn smoke_and_view_are_the_games() {
-    let Some(shared) = gpu("smoke_and_view_are_the_games") else {
+fn the_smoke_is_the_games() {
+    let Some(shared) = gpu("the_smoke_is_the_games") else {
         return;
     };
-    let effects = ["tyre_smoke", "boost_view"];
-    let mut found = effects.map(|_| Found {
+    let mut found = Found {
         pictures: 0,
         nearer: 0,
         apart: [0.0; 2],
         not: Vec::new(),
-    });
+    };
     for drive in DRIVES {
         at_each_picture(&shared, drive, |w, v, n| {
             let theirs = shot(drive.0, n, "top");
             let whole = draw(w, v);
-            for (effect, found) in effects.iter().zip(&mut found) {
-                call(w, "effects.set", json!({ *effect: { "on": false } }));
-                let without = draw(w, v);
-                call(w, "effects.set", json!({ *effect: { "on": true } }));
-                let what = format!("{} {n}", drive.0);
-                compare(found, &what, &theirs, &whole, &without);
-            }
+            call(w, "effects.set", json!({ "tyre_smoke": { "on": false } }));
+            let without = draw(w, v);
+            call(w, "effects.set", json!({ "tyre_smoke": { "on": true } }));
+            let what = format!("{} {n}", drive.0);
+            compare(&mut found, &what, &theirs, &whole, &without);
         });
     }
-    for (effect, f) in effects.iter().zip(&found) {
-        let [with, without] = f.apart.map(|a| a / f.pictures as f64);
-        println!(
-            "\n>> {effect}: {} pictures, {} nearer with it; off by {with:.1} of 255 with it, {without:.1} without",
-            f.pictures, f.nearer
-        );
-        println!(">> not: {}", f.not.join(", "));
-        assert!(f.pictures > 10, "{effect} is hardly to be seen");
-        // Where a puff begins is random in the game.
-        let least = if *effect == "tyre_smoke" { 75 } else { 90 };
-        assert!(f.nearer * 100 >= f.pictures * least, "{effect}");
-        assert!(f.apart[0] < f.apart[1] * 0.8, "{effect}");
-    }
+    let f = &found;
+    let [with, without] = f.apart.map(|a| a / f.pictures as f64);
+    println!(
+        "\n>> smoke: {} pictures, {} nearer with it; off by {with:.1} of 255 with it, {without:.1} without",
+        f.pictures, f.nearer
+    );
+    println!(">> not: {}", f.not.join(", "));
+    assert!(f.pictures > 10, "it is hardly to be seen");
+    // Where a puff begins is random in the game.
+    assert!(f.nearer * 100 >= f.pictures * 75);
+    assert!(f.apart[0] < f.apart[1] * 0.8);
 }
 
 /// Brake and reverse lamps of all three cars, step by step. The game was driven twice with these buttons, once with its lamps taken out: the pixels

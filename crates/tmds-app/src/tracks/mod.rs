@@ -13,6 +13,9 @@
 //! how in [`picture`], and its place in the window in [`screen`].
 
 pub mod camera;
+mod camera_menu;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod camera_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod car_effects_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -80,7 +83,7 @@ use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
 use tmds_render::Camera;
-use tmds_session::{GhostKey, Picture, Placed, Studio};
+use tmds_session::{CarCamera, GhostKey, Picture, Placed, Studio, When};
 use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
@@ -237,6 +240,8 @@ struct TracksView {
     /// What of the session the last picture showed, and how often playing had begun by then.
     drawn: (u64, u64, u8),
     went_behind: u64,
+    /// The camera is on the bumper of its car, which is not drawn then.
+    on_board: bool,
     /// The picture's id, to know whether it has the keyboard.
     view_id: Option<egui::Id>,
 }
@@ -311,6 +316,7 @@ impl TracksView {
             above: camera::above(),
             drawn: (0, 0, 0),
             went_behind,
+            on_board: false,
             view_id: None,
         }
     }
@@ -477,6 +483,7 @@ impl TracksView {
                 self.open_error = None;
                 if keep.is_none() {
                     self.open_ghosts();
+                    self.bring_cameras();
                 } else {
                     // Perhaps with another balloon.
                     self.bring_grounds();
@@ -534,6 +541,7 @@ impl TracksView {
     }
 
     fn camera(&mut self) -> Camera {
+        self.on_board = false;
         let car = self.playback.focus_position();
         if let (Mode::Above, Some(car)) = (self.mode, car) {
             return Orbit {
@@ -542,16 +550,15 @@ impl TracksView {
             }
             .camera_for(self.aspect);
         }
-        if let (Mode::Follow, Some(car), Some((view, fov))) =
-            (self.mode, car, self.playback.chase())
-        {
+        if let (Mode::Follow, Some(seen)) = (self.mode, self.playback.chase()) {
+            self.on_board = seen.on_board;
             // While driving it is the game's camera, however somebody has turned it to look at a ghost.
             let turned = if self.is_driving() && !self.can_turn_beside_the_drive() {
                 camera::behind()
             } else {
                 self.playback.behind()
             };
-            return camera::follow(&view, fov, car, &turned, self.aspect);
+            return camera::follow(&seen, &turned, self.aspect);
         }
         let start = || {
             let s = self.opened.as_ref()?.track.start.as_ref()?;
@@ -748,7 +755,17 @@ impl TracksView {
                     Mode::Start => has_start,
                     Mode::Follow | Mode::Above => ghosts || self.mode == m,
                 };
-                let button = egui::Button::selectable(mode == m, m.label());
+                if m == Mode::Follow && self.mode == m {
+                    camera_menu::camera_menu(ui, &self.playback.studio, When::Watching);
+                    continue;
+                }
+                let label = match m {
+                    Mode::Follow => {
+                        camera_menu::words(self.playback.state().stage.cameras.camera).0
+                    }
+                    _ => m.label(),
+                };
+                let button = egui::Button::selectable(mode == m, label);
                 let r = ui.add_enabled(possible, button).on_hover_text(m.hover());
                 if r.clicked() {
                     mode = m;
@@ -794,7 +811,15 @@ impl TracksView {
             self.time_chosen = Some(tod).filter(|t| Some(*t) != own);
             self.set_time_of_day(tod);
         }
-        ui.weak(self.mode.help());
+        let (chosen, now) = {
+            let s = self.playback.state();
+            (s.stage.cameras.camera, s.cameras().camera)
+        };
+        ui.weak(match self.mode {
+            Mode::Follow if now == CarCamera::Bumper => camera_menu::ON_BOARD,
+            Mode::Follow if chosen != now => camera_menu::IN_THE_LAB,
+            mode => mode.help(),
+        });
     }
 
     /// Puts the current camera back to how it began, as the user asked.
@@ -895,6 +920,8 @@ impl TracksView {
                     ui.ctx().request_repaint();
                 }
             }
+            // On board there is nothing to turn, and nobody would see how far away it is.
+            Mode::Start | Mode::Follow if self.on_board => {}
             Mode::Start => {}
             Mode::Follow => {
                 let now = self.playback.behind();
@@ -962,7 +989,7 @@ impl TracksView {
         let rect = if self.mode == Mode::Start { rect } else { view };
         let camera = self.camera();
         self.look_into_the_step();
-        let mut cars = self.ghost_cars();
+        let mut cars = self.cars_in_view();
         self.stage_the_ghosts(&mut cars);
         self.draw_the_step(&camera);
         self.draw(ui, rect, camera, &cars);
@@ -1036,7 +1063,7 @@ impl TracksView {
     fn draw(&mut self, ui: &egui::Ui, rect: egui::Rect, camera: Camera, cars: &[Placed]) {
         // Of cars with the same rank the last of the list comes first, so that the best medal lies over the others.
         let (mut cars, smoke) = self.cars_and_smoke(cars);
-        cars.extend(self.stage_the_driver(self.drivers_car()));
+        cars.extend(self.stage_the_driver(self.drivers_car_in_view()));
         let lines = self.ghost_lines();
         let over = self.over();
         // Whoever drives sees what the game shows.

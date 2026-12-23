@@ -411,7 +411,9 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The language of the names | `tracks.language` | yes |
 | The time of day | `tracks.time_of_day` | yes, for every track, once it is another than the track's own. Choosing the track's own time again lets every track have its own |
 | The camera | `tracks.camera` | yes, one that somebody has picked. Without that, a track opens in the overview, and Play goes behind the car |
-| How the camera behind the car is turned | `camera.*` | yes |
+| Which of the game's cameras goes with the car: near, on board, far | `camera.which` | yes |
+| What it does by itself while one drives, and while one watches: loops, jumps, boost pads, the finish, reversing | `camera.driving.*`, `camera.watching.*` | yes |
+| How the camera behind the car is turned | `camera.yaw_deg`, `camera.pitch_deg`, `camera.distance` | yes |
 | How the camera above the car is turned | `tracks.above_*` | yes |
 | How the overview is turned, where somebody has flown to | | no: every track is framed anew when it is opened |
 | How fast one flies | `tracks.fly_speed` | yes |
@@ -431,7 +433,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The speed of playback; Smoother picture; Begin with the countdown | `speed`, `smooth`, `countdown` | yes |
 | Playing, the moment that is shown, a drive, a stretch or tool of the editor, an open card or question | | no: that is what somebody is doing, not how they like it |
 | The keys for driving | `keys.*` | yes |
-| Sound, how loud, which sounds, signs and lamps, what is seen (the race display, fades, sky, smoke, lights, the wider view), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
+| Sound, how loud, which sounds, signs and lamps, what is seen (the race display, fades, sky, smoke, lights), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
 | Which side of the card Sound is open: Hear or See | | no: it goes with an open card |
 | How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |

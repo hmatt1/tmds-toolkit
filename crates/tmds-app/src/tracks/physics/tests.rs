@@ -437,6 +437,98 @@ fn a_phone_has_no_lab() {
     d.says("This step");
 }
 
+/// Its arrows need a car: whoever has chosen the view on board sees it from behind while the lab is open, at each step they look back at, and after the
+/// finish, too. Closed, or where there is no room for it, everything is as it was.
+#[test]
+fn the_lab_always_has_a_car_in_its_picture() {
+    let mut d = Desk::new(None, [1360, 900]);
+    d.drives(300);
+    let apart = |d: &mut Desk| {
+        let eye = d.v.camera().eye;
+        let car = d.v.playback.focus_position().expect("a car");
+        let sum: f32 = (0..3).map(|k| (eye[k] - car[k]).powi(2)).sum();
+        (d.v.on_board, sum.sqrt())
+    };
+    // Not the picture's shape, which the panel changes.
+    let sees = |d: &Desk| d.v.playback.state().driver_sees().expect("a car");
+    let near = sees(&d);
+    d.call("camera.choose", json!({ "camera": "bumper" }));
+    let on_board = sees(&d);
+    assert!(d.v.on_board && on_board != near);
+    d.click("Physics");
+    assert_eq!((sees(&d), d.v.on_board), (near, false));
+    // The mouse turns it, and the choice is still the person's.
+    let eye = d.v.camera().eye;
+    d.call("camera.set", json!({ "of": "behind", "yaw_deg": 90.0 }));
+    assert_ne!(d.v.camera().eye, eye);
+    d.call("camera.set", json!({ "of": "behind", "yaw_deg": null }));
+    let chosen = d.v.playback.state().stage.cameras.camera;
+    assert_eq!(chosen, tmds_session::CarCamera::Bumper);
+    // It goes with the step that is shown, back and on again.
+    d.call("physics.step", json!({ "steps": -100 }));
+    let (is_on_board, far) = apart(&mut d);
+    assert!(!is_on_board && (1.0..12.0).contains(&far), "{far}");
+    assert_ne!(sees(&d), near);
+    d.click("To the end");
+    assert_eq!(sees(&d), near);
+    // On a phone it is not there.
+    d.w.size = [390, 780];
+    d.frames(3);
+    assert!(!d.v.has_lab());
+    assert_eq!((sees(&d), d.v.on_board), (on_board, true));
+    d.w.size = [1360, 900];
+    d.frames(3);
+    assert_eq!((sees(&d), d.v.on_board), (near, false));
+    d.click("Physics");
+    assert_eq!((sees(&d), d.v.on_board), (on_board, true));
+
+    // In the middle of a loop, where the game is on board or on the way there, whichever camera is chosen.
+    d.call("camera.choose", json!({ "camera": "near" }));
+    d.call("drive.step", json!({ "steps": 120 }));
+    let in_the_loop = sees(&d);
+    assert!(in_the_loop.share > 0.0);
+    assert!(!d.v.playback.state().can_change_camera());
+    d.click("Physics");
+    assert_eq!((sees(&d).share, d.v.on_board), (0.0, false));
+    assert!(d.v.playback.state().can_change_camera());
+    d.click("Physics");
+    assert_eq!(sees(&d), in_the_loop, "nothing has become of it");
+
+    // At the finish the game's camera stays, and the car drives away from it.
+    d.call("camera.choose", json!({ "camera": "far" }));
+    for _ in 0..200 {
+        d.call("drive.step", json!({ "steps": 50 }));
+        let s = d.v.playback.state();
+        if s.drive.wheel().expect("drives").status() == tmds_session::Status::Over {
+            break;
+        }
+    }
+    let (_, stays) = apart(&mut d);
+    assert!(stays > 20.0, "{stays}");
+    d.click("Physics");
+    let (_, with_it) = apart(&mut d);
+    assert!(with_it < 14.0, "{with_it}");
+    d.click("Physics");
+    assert_eq!(apart(&mut d).1, stays);
+}
+
+/// The same for a ghost, whose list of cameras says so.
+#[test]
+fn the_list_of_cameras_knows_of_the_lab() {
+    let mut d = Desk::new(None, [1360, 900]);
+    d.v.set_mode(Mode::Follow);
+    d.call("camera.choose", json!({ "camera": "bumper" }));
+    d.says(crate::tracks::camera_menu::ON_BOARD);
+    assert!(d.v.on_board && d.v.cars_in_view().len() < d.v.ghost_cars().len());
+    d.click("Physics");
+    d.says(crate::tracks::camera_menu::IN_THE_LAB);
+    d.says_not(crate::tracks::camera_menu::ON_BOARD);
+    assert!(!d.v.on_board && d.v.cars_in_view().len() == d.v.ghost_cars().len());
+    d.click("Physics");
+    d.says(crate::tracks::camera_menu::ON_BOARD);
+    assert!(d.v.on_board);
+}
+
 /// Every widget of the panel sends a command or is known to be the window's own.
 #[test]
 fn no_widget_acts_by_itself() {

@@ -141,6 +141,8 @@ Each is a switch. They are drawn into the picture, so they are in videos later, 
 - **Looking back never changes a drive.** The lab goes through the steps of this attempt that have been driven, and no further. The picture is that moment with all that belongs to it (clock, speed, laps, splits, camera, lamps, smoke, the ghosts), and
   says that the drive waits at its end. Resume, or a driving key, goes on from that end. After the finish it is the same: the result stays, and comes back with the end. Only *Drive on from here* cuts; it says how many steps go, and holds a finished drive first. *Back 2 s* looks two seconds further back meanwhile.
 - In a paused drive the mouse turns the camera round the car, as for a ghost; when the drive goes on, it is the game's camera again.
+- **The car is always in the picture.** While the lab is open the camera is behind it, near or far, also for whoever has chosen the view on board, in the middle of a loop and after the finish. Closed, everything is as it was
+  ([cameras.md](../formats/cameras.md) 8). Where there is no room for the lab, as on a phone, it changes nothing.
 - While the race runs there are no sentences: nobody could read them.
 
 ## 7. The commands

@@ -4,9 +4,9 @@
 
 use eframe::egui::{self, Key, Modifiers};
 use tmds_session::{
-    Buttons, Caller, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume, Driving,
-    EditRedo, EditUndo, PhysicsStep, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session,
-    Status, Studio, Wheel, WhenHidden,
+    Buttons, Caller, CameraChoose, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume,
+    Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause, PlaybackPlay, PlaybackStep, Report,
+    Session, Status, Studio, Wheel, WhenHidden, WhichCar,
 };
 
 use crate::host::pads::{Pad, Pads};
@@ -342,6 +342,7 @@ fn command(s: &mut Session, does: Does) {
     let Some((status, refused)) = status else {
         return;
     };
+    let can_change = s.state().can_change_camera();
     let looks_back = looks_back(s.state());
     let mut run = |c: Command| {
         if let Err(e) = s.run(Caller::Person, c) {
@@ -353,7 +354,17 @@ fn command(s: &mut Session, does: Does) {
         (Does::Pause, Status::Paused) if !refused => run(DriveResume {}.into()),
         (Does::Restart, _) => again().into_iter().for_each(run),
         (Does::Back, _) => back(looks_back).into_iter().for_each(run),
+        // As in the game, not in a loop, where the camera is on board anyway, nor when it stands still after the finish.
+        (Does::Camera, _) if can_change => run(next_camera().into()),
         _ => {}
+    }
+}
+
+/// What the game's SELECT does.
+fn next_camera() -> CameraChoose {
+    CameraChoose {
+        camera: Some(WhichCar::Next),
+        ..CameraChoose::of()
     }
 }
 

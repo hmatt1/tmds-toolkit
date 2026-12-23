@@ -957,6 +957,8 @@ fn calls_from_outside_are_checked() {
         ("camera.set", json!({ "of": "behind", "distance": 8.1 })),
         ("camera.set", json!({ "of": "behind", "pitch_deg": -90 })),
         ("camera.set", json!({ "mode": "behind" })),
+        ("camera.choose", json!({ "camera": "near", "loops": true })),
+        ("camera.choose", json!({ "jumps": null })),
         ("playback.play", json!({ "when_hidden": "PRIVATE" })),
         ("playback.play", json!([1])),
         ("jobs.get", json!({ "job": 7 })),

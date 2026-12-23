@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value as Json, json};
 
 use crate::clock::WhenHidden;
-use crate::commands::{Target, WhichCamera};
+use crate::commands::{Target, When, WhichCamera, WhichCar};
 use crate::error::{Error, Kind};
 use crate::ghost_looks::{GapsBy, SelectHow};
 use crate::jobs::JobId;
@@ -458,6 +458,8 @@ macro_rules! words {
 words! {
     WhenHidden: "run" "wait";
     WhichCamera: "behind";
+    WhichCar: "near" "bumper" "far" "next";
+    When: "driving" "watching";
     SelectHow: "set" "add" "remove";
     GapsBy: "race" "timeline";
     WidthIn: "screen" "world";
@@ -467,7 +469,7 @@ words! {
     SeenPreset: "as_in_the_game" "everything" "nothing";
     StageName: "input" "surface" "engine" "push" "grip" "move" "air" "contacts" "springs" "result";
     RunButton: "left" "right" "accelerate" "brake" "down" "up" "respawn" "horn";
-    Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause";
+    Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause" "camera";
     EventName: "document.changed" "track.opened" "playback.changed";
     EnvironmentName: "stadium" "desert" "rally";
 }

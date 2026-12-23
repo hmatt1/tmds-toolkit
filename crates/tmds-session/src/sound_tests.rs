@@ -6,7 +6,6 @@ use tmds_core::sound::{EngineRange, EngineSounds, SideTables};
 use std::sync::Arc;
 
 use crate::heard::{Heard, Moment, Motion, Rules, Sound, Worth};
-use crate::listener::CameraParams;
 use crate::made_up::{Playback, SEEN, finish_jobs, playback};
 use crate::*;
 
@@ -40,7 +39,7 @@ fn rules() -> Rules {
 
 fn listening(p: &Playback) -> Listening {
     let race = p.state().race.as_ref().expect("a race");
-    Listening::new(p.state(), race, rules(), CameraParams::default())
+    Listening::new(p.state(), race, rules())
 }
 
 /// Lets about so many steps go by.
@@ -857,4 +856,123 @@ fn the_ground_is_made_by_a_job() {
         }
     }
     assert_eq!((asked, p.state().drive.is_on()), (1, false));
+}
+
+/// The physics lab has its camera behind the car, and so the ears are there: on board it sounds as with the near camera.
+#[test]
+fn the_ears_go_with_the_labs_camera() {
+    let heard = |camera: CarCamera, has_lab: bool, room: bool| {
+        let mut p = playback();
+        finish_jobs(&mut p.0);
+        on(&mut p);
+        p.run(CameraChoose {
+            camera: Some(camera.into()),
+            ..CameraChoose::of()
+        });
+        if has_lab {
+            p.0.call(Caller::Person, "physics.open", serde_json::json!({}))
+                .expect("opens");
+        }
+        p.play().expect("plays");
+        let seen = Report {
+            no_room_for_the_lab: !room,
+            ..SEEN
+        };
+        let mut l = listening(&p);
+        let mut all = Vec::new();
+        for _ in 0..200 {
+            p.0.advance(512.0 / 30_631.0, seen);
+            if let Turn::On(steps) | Turn::Anew(steps) = l.turn(p.state(), None) {
+                all.extend(steps);
+            }
+        }
+        assert!(all.len() > 100);
+        all
+    };
+    let (near, bumper) = (CarCamera::Near, CarCamera::Bumper);
+    let plain = heard(bumper, false, true);
+    assert!(plain != heard(near, false, true));
+    assert!(heard(bumper, true, true) == heard(near, false, true));
+    assert!(heard(bumper, true, false) == plain, "a phone has no lab");
+}
+
+/// The same for whoever drives.
+#[test]
+fn a_drivers_ears_go_with_the_labs_camera() {
+    let heard = |camera: CarCamera, has_lab: bool| {
+        let mut p = playback();
+        on(&mut p);
+        p.run(CameraChoose {
+            camera: Some(camera.into()),
+            ..CameraChoose::of()
+        });
+        if has_lab {
+            p.0.call(Caller::Person, "physics.open", serde_json::json!({}))
+                .expect("opens");
+        }
+        p.run(DriveStart::of());
+        let mut l = listening(&p);
+        let mut all = Vec::new();
+        for i in 0..1500 {
+            p.0.advance(1.0 / 144.0, SEEN);
+            host(&mut p);
+            if i == 20 {
+                p.0.press(Buttons::ACCELERATE);
+            }
+            if let Turn::On(steps) | Turn::Anew(steps) = l.turn(p.state(), None) {
+                all.extend(steps);
+            }
+        }
+        assert!(all.len() > 300, "{}", all.len());
+        all
+    };
+    let (near, bumper) = (CarCamera::Near, CarCamera::Bumper);
+    let in_the_lab = heard(bumper, true);
+    assert!(in_the_lab == heard(near, true), "it is behind the car");
+    // The near camera goes on board in the loop of this drive, and the lab's does not.
+    assert!(in_the_lab != heard(near, false));
+    assert!(in_the_lab != heard(bumper, false));
+}
+
+/// The ears are where the chosen camera of the game is, for whoever watches and for whoever drives. As it is seen, so it is heard.
+#[test]
+fn the_ears_are_at_the_chosen_camera() {
+    use crate::{CarCamera, Chase};
+    let mut heard = Vec::new();
+    for camera in CarCamera::ALL {
+        let mut p = playback();
+        finish_jobs(&mut p.0);
+        // Without the game's files it is as near as the near one.
+        p.0.race_mut().expect("a race").cameras.far.distance *= 4;
+        on(&mut p);
+        p.run(CameraChoose {
+            camera: Some(camera.into()),
+            ..CameraChoose::of()
+        });
+        p.play().expect("plays");
+        let (mut own, mut told) = (listening(&p), listening(&p));
+        let mut chase = Chase::new(p.state().race.as_ref().expect("a race").cameras);
+        let mut all = Vec::new();
+        for _ in 0..200 {
+            p.0.advance(512.0 / 30_631.0, SEEN);
+            let s = p.state();
+            let (key, _) = s.focus().expect("somebody");
+            let watched = s.watched(key).expect("there");
+            let step = s.own_ticks(key).floor() as i64;
+            let shot = chase.shot(&watched, &s.cameras(), step);
+            let eyes = Eyes {
+                camera: shot.expect("records").matrix,
+                follows: true,
+            };
+            let (a, b) = (own.turn(s, None), told.turn(s, Some(&eyes)));
+            // One step at a time, so that both ears are there in each.
+            if let (Turn::On(a), Turn::On(b)) = (a, b) {
+                assert_eq!(a, b, "{camera:?} {step}");
+                all.extend(a);
+            }
+        }
+        assert!(all.len() > 100);
+        heard.push(all);
+    }
+    assert!(heard[0] != heard[1] && heard[1] != heard[2] && heard[0] != heard[2]);
 }

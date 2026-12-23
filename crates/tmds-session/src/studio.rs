@@ -3,6 +3,7 @@
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
+use crate::cameras::Cameras;
 use crate::commands::Command;
 use crate::error::Error;
 use crate::history::{By, Caller};
@@ -28,6 +29,8 @@ pub struct Report {
     pub held: bool,
     /// All there is for somebody to drive: the car, its paint, and nobody reading what the keys are.
     pub ready_to_drive: bool,
+    /// The physics lab cannot be shown, however open it is: on a phone.
+    pub no_room_for_the_lab: bool,
 }
 
 /// Makes what a car drives on, with one of the three balloons.
@@ -163,6 +166,13 @@ impl Studio {
         self.0.report.set(r);
     }
 
+    /// The window is too small for the physics lab.
+    pub fn tell_no_room_for_the_lab(&self) {
+        let mut r = self.0.report.get();
+        r.no_room_for_the_lab = true;
+        self.0.report.set(r);
+    }
+
     /// For the app, which has the storage.
     pub fn wish(&self, w: Wish) {
         self.0.wishes.borrow_mut().push(w);
@@ -195,6 +205,13 @@ impl Studio {
         }
         if grounds.is_some() {
             *self.0.grounds.borrow_mut() = grounds;
+        }
+    }
+
+    /// What `config/cameras` says about the car of the open race.
+    pub fn bring_cameras(&self, cameras: Cameras) {
+        if let Some(race) = self.0.session.borrow_mut().race_to_change() {
+            race.cameras = cameras;
         }
     }
 

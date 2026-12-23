@@ -1875,3 +1875,14 @@ ROM code under Unicorn (leaf functions only):
 2. Add a constant and a typed wrapper to `src/rom_arm.rs` that writes arguments to scratch memory and calls it.
 3. Test it against a small Rust reference on boundary values and random inputs, and check the ROM's SHA-1 first
    (the addresses are pinned to the supported ROM). Overlay code also needs that overlay loaded at its address.
+
+## The cameras of a race
+
+L2 for R2.11: [formats/cameras.md](formats/cameras.md), implemented in `tmds-session` (`cameras.rs`). `tmds_oracle::cameras` runs the game's camera classes and
+the parts of `CameraManager` a race needs (`cpp/cameras_harness.cpp`, `cameras_game.h`, `cameras_math.cpp`): each class is a unit of its own, as in the game, included whole from the checkout;
+the manager's code, constructor and all, is cut out at build time. Made here: the script's numbers (Rust hands over the entry of `config/cameras`), the scene's camera and the step's time.
+SELECT and the loop's beginning and end are the test's. What is compared: section 9 there.
+
+```
+cargo test --release -p tmds-oracle --test cameras_vs_game -- --include-ignored --nocapture
+```

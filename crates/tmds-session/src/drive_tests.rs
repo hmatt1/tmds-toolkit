@@ -308,7 +308,13 @@ fn pausing_going_back_and_beginning_anew() {
     let look = |s: &Session| {
         let w = wheel(s);
         let car = w.car(&made_up::rig()).expect("a car");
-        (w.step_now(), w.view(), w.kmh(), w.position(), car)
+        (
+            w.step_now(),
+            w.seen(CarCamera::Near, false),
+            w.kmh(),
+            w.position(),
+            car,
+        )
     };
     let mut seen = std::collections::BTreeMap::new();
     while wheel(&s).step_now() < 260 {
@@ -952,7 +958,7 @@ fn a_smooth_picture_changes_no_drive() {
             let w = wheel(&s);
             seen.push((
                 w.position()[2],
-                w.view().eye[2],
+                w.seen(CarCamera::Near, false).view.eye[2],
                 s.state().stage.transport.moment(),
             ));
             assert!(w.car(&made_up::rig()).is_some());
@@ -992,6 +998,165 @@ fn a_smooth_picture_changes_no_drive() {
     // At most one update behind.
     for ((_, _, now), (_, _, late)) in steps.iter().zip(&glides) {
         assert!((0.0..=1.0).contains(&(now - late)), "{now} {late}");
+    }
+}
+
+/// Seen from each camera the car never trembles: where the camera is, seen from the car, hardly changes from picture to picture while both move.
+#[test]
+fn every_camera_glides_with_the_car_that_is_driven() {
+    let mut s = session();
+    call(&mut s, ME, "playback.set", json!({ "smooth": true }));
+    start(&mut s, json!({}));
+    s.press(A | Buttons::LEFT);
+    until(&mut s, 60);
+    for camera in CarCamera::ALL {
+        let mut before: Option<([f32; 3], [f32; 3])> = None;
+        for _ in 0..60 {
+            s.advance(FRAME, SEEN);
+            let w = wheel(&s);
+            let (car, eye) = (w.position(), w.seen(camera, false).view.eye);
+            let from: [f32; 3] = std::array::from_fn(|k| eye[k] - car[k]);
+            if let Some((c, f)) = before.replace((car, from)) {
+                let far = |a: [f32; 3], b: [f32; 3]| {
+                    let sum: f32 = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum();
+                    sum.sqrt()
+                };
+                let (moved, trembled) = (far(car, c), far(from, f));
+                assert!(moved > 0.01, "it drives: {moved}");
+                assert!(trembled < moved * 0.6, "{camera:?}: {trembled} of {moved}");
+            }
+        }
+    }
+}
+
+/// Another camera is there at once, also while the car waits, and it is where it would have been all along. The drive does not notice.
+#[test]
+fn a_camera_can_be_changed_at_any_time() {
+    let drive = |changes: bool| {
+        let mut s = driving();
+        for step in [40, 80, 120, 150] {
+            until(&mut s, step);
+            if changes {
+                call(&mut s, ME, "camera.choose", json!({ "camera": "next" }));
+            }
+        }
+        call(&mut s, ME, "drive.pause", json!({}));
+        let over = wheel(&s).step_now() - 150;
+        if over > 0 {
+            call(&mut s, ME, "drive.back", json!({ "steps": over }));
+        }
+        s
+    };
+    let (mut a, b) = (drive(true), drive(false));
+    assert_eq!(a.state().stage.cameras.camera, CarCamera::Bumper);
+    assert_eq!(b.state().stage.cameras.camera, CarCamera::Near);
+    let all = |s: &Session| CarCamera::ALL.map(|c| wheel(s).seen(c, false));
+    assert_eq!(all(&a), all(&b));
+    let [near, bumper, far] = all(&a);
+    assert!(near != bumper && bumper != far && bumper.on_board && !far.on_board);
+    // Going back needs no step either.
+    call(&mut a, ME, "drive.back", json!({ "steps": 60 }));
+    assert_ne!(all(&a), all(&b));
+    // What it does by itself is for whoever drives, unless somebody says else.
+    let is = call(
+        &mut a,
+        ME,
+        "camera.choose",
+        json!({ "when": "driving", "finish": false, "jumps": false }),
+    );
+    assert_eq!(
+        (&is["driving"]["finish"], &is["watching"]["reversing"]),
+        (&json!(false), &json!(true))
+    );
+    let is = call(
+        &mut a,
+        ME,
+        "camera.choose",
+        json!({ "when": "driving", "finish": null }),
+    );
+    assert_eq!(
+        (&is["driving"]["finish"], &is["driving"]["jumps"]),
+        (&json!(true), &json!(false))
+    );
+}
+
+/// What was chosen holds from the first step on, also for the steps that a ghost was driven before somebody took it over.
+#[test]
+fn the_choice_holds_from_the_first_step_on() {
+    let mut s = session();
+    call(
+        &mut s,
+        ME,
+        "camera.choose",
+        json!({ "when": "driving", "jumps": false }),
+    );
+    call(&mut s, ME, "drive.start", json!({}));
+    while s.state().drive.wheel().is_none() {
+        s.advance(FRAME, SEEN);
+        s.start_jobs();
+    }
+    let habits = wheel(&s).following.habits;
+    assert_eq!(habits, s.state().stage.cameras.driving);
+    assert!(!habits.jumps && habits.loops);
+    // A program without a window goes step by step, and no time goes by between its calls.
+    let set = json!({ "when": "driving", "jumps": true, "boosts": false });
+    call(&mut s, ME, "camera.choose", set);
+    call(&mut s, ME, "drive.step", json!({ "steps": 1 }));
+    let habits = wheel(&s).following.habits;
+    assert_eq!(habits, s.state().stage.cameras.driving);
+    assert!(habits.jumps && !habits.boosts);
+}
+
+/// What is heard of a step comes with the cameras of that step.
+#[test]
+fn the_cameras_go_with_what_is_heard() {
+    let mut s = driving();
+    until(&mut s, 60);
+    let mut after = None;
+    let mut all = 0;
+    for _ in 0..60 {
+        s.advance(1.0 / 20.0, SEEN);
+        let w = wheel(&s);
+        let (now, _, new) = w.heard(after);
+        let new: Vec<_> = new.collect();
+        for (m, rig) in &new {
+            let near = w.following.cameras.near;
+            let far = rig
+                .of(false)
+                .shot(&w.following.cameras, CarCamera::Near)
+                .matrix
+                .position;
+            let apart = tmds_sim::math::length(tmds_sim::math::sub(far, m.frame.position));
+            assert!(apart < near.distance * 2, "{apart}");
+        }
+        let (m, rig) = new.last().expect("some");
+        assert_eq!(rig.of(false), w.rig(false));
+        // The last one is of the car as it stands there now.
+        assert_eq!(m.frame.position, w.place(0).expect("here").at);
+        all += new.len();
+        after = Some(now);
+    }
+    assert!(all > 150, "{all}");
+}
+
+/// At the finish the camera stays, unless it is told not to.
+#[test]
+fn the_camera_stays_at_the_finish() {
+    for stays in [true, false] {
+        let mut s = session();
+        call(
+            &mut s,
+            ME,
+            "camera.choose",
+            json!({ "when": "driving", "finish": stays }),
+        );
+        start(&mut s, json!({}));
+        to_the_finish(&mut s);
+        // The car has rolled out since.
+        let w = wheel(&s);
+        let (car, eye) = (w.position(), w.seen(CarCamera::Near, false).view.eye);
+        let far = (0..3).map(|k| (car[k] - eye[k]).powi(2)).sum::<f32>();
+        assert_eq!(far.sqrt() > 20.0, stays, "{}", far.sqrt());
     }
 }
 

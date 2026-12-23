@@ -8,19 +8,19 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tmds_core::cars::{CarParts, CarPose, CarRig, PoseSource};
-use tmds_core::ghosts::{Medal, Split, SplitPoint, roll_wheels, speed_between};
-use tmds_core::tracks::{Chase1Params, HudTime, Medals, TriggerKind, fx};
+use tmds_core::ghosts::{Medal, REFRESH_RATE, Split, SplitPoint, roll_wheels, speed_between};
+use tmds_core::tracks::{HudTime, Medals, TriggerKind, fx};
 use tmds_sim::ghost::{About, Block, Difference, Extra, Misfit, What, WriteError};
 use tmds_sim::{Buttons, Driver as Sim, Events, PutBack, Status, Stop, World};
 
-use crate::chase::{LiveChase, View};
+use crate::cameras::{CarCamera, Following, Met, Rig, Rigs, Seen};
 use crate::commands::{
     DRIVEN, Done, DriveBack, DriveBringBack, DriveFromHere, DriveGet, DriveHold, DriveKeepLast,
     DrivePause, DriveRestart, DriveResume, DriveSetKeys, DriveStart, DriveStep, DriveStop,
     DriveTakeOver, LastSplitIs, PointIs, gaps, resolve, step_of, still_read, within,
 };
 use crate::error::{Error, Kind};
-use crate::heard::{Doing, Moment as HeardMoment, seen};
+use crate::heard::{Doing, Moment as HeardMoment, seen, start_of};
 use crate::history::{By, Caller};
 use crate::jobs::JobId;
 use crate::looks::Looks;
@@ -131,7 +131,10 @@ pub(crate) struct Hearing {
 /// What cannot be worked out from the car alone, for each update: going back has to give the same picture.
 #[derive(Clone, Copy)]
 struct Past {
-    chase: LiveChase,
+    rigs: Rigs,
+    /// What the wheels stand on now is what the next step is about: a loop, and a boost pad that does not push yet.
+    on_loop: bool,
+    on_boost: bool,
     /// Driven so far, in u, for wheels that roll.
     distance: f64,
     at: [i32; 3],
@@ -160,7 +163,7 @@ pub struct Wheel {
     /// The ghost whose times are compared.
     pub against: Option<GhostKey>,
     sim: Sim,
-    chase: Chase1Params,
+    pub(crate) following: Following,
     /// Before the first update, and after each one.
     past: Vec<Past>,
     /// The job that has brought it here: every drive has its own.
@@ -190,7 +193,7 @@ pub struct Wheel {
     /// It has just gone on: the time until then is nobody's.
     just_resumed: bool,
     noise: Noise,
-    /// Its lamps, smoke and view after each update.
+    /// Its lamps and smoke after each update.
     looks: Looks,
     /// The physics lab looks at an earlier moment. The drive itself waits at its end and does not change.
     look: Option<Box<Look>>,
@@ -246,13 +249,13 @@ fn doing(sim: &Sim) -> Doing {
 }
 
 impl Wheel {
-    pub(crate) fn new(p: &Preparing, sim: Sim, chase: Chase1Params) -> Self {
+    pub(crate) fn new(p: &Preparing, sim: Sim, following: Following) -> Self {
         let mut past = Vec::with_capacity(ROOM);
-        past.push(first(&sim, &chase));
-        Self::with(p, sim, chase, past)
+        past.push(first(sim.drive(), &following));
+        Self::with(p, sim, following, past)
     }
 
-    fn with(p: &Preparing, sim: Sim, chase: Chase1Params, past: Vec<Past>) -> Self {
+    fn with(p: &Preparing, sim: Sim, following: Following, past: Vec<Past>) -> Self {
         let noise = Noise::new(&sim);
         let updates = past.len() as u64;
         let looks = Looks::new(sim.drive().world().car.car);
@@ -261,7 +264,7 @@ impl Wheel {
             skin: p.skin,
             against: p.against,
             sim,
-            chase,
+            following,
             past,
             job: p.job,
             updates,
@@ -329,12 +332,12 @@ impl Wheel {
         }
     }
 
-    /// What can be heard of the car since the update `after`, and the number of the last one. `after`: as this gave it the last time. `None` if
+    /// What can be heard of the car since the update `after`, with where the cameras were, and the number of the last one. `after`: as this gave it the last time. `None` if
     /// something came between, so that it begins anew: then it is only the last update.
     pub(crate) fn heard(
         &self,
         after: Option<Hearing>,
-    ) -> (Hearing, bool, impl Iterator<Item = &HeardMoment>) {
+    ) -> (Hearing, bool, impl Iterator<Item = (&HeardMoment, &Rigs)>) {
         let n = &self.noise;
         let now = Hearing {
             begun: n.begun,
@@ -351,7 +354,10 @@ impl Wheel {
             .min(usize::try_from(self.step_now() + COUNTDOWN).unwrap_or(0));
         let is_start = self.step_now() + COUNTDOWN <= HEARD as i64 && all == n.last.len();
         let count = new.unwrap_or(if is_start { all } else { all.min(1) });
-        (now, new.is_some(), n.last.iter().skip(n.last.len() - count))
+        // Each update has left a place behind, too.
+        let rigs = self.past[self.past.len().saturating_sub(count)..].iter();
+        let moments = n.last.iter().skip(n.last.len() - count);
+        (now, new.is_some(), moments.zip(rigs.map(|p| &p.rigs)))
     }
 
     /// After each update.
@@ -362,7 +368,7 @@ impl Wheel {
         let now = seen(drive.world(), before, self.sim.state(), e, held);
         self.looks.push(&now);
         self.was = e.put_back.is_none().then_some(was);
-        let next = after(&self.sim, &self.chase, self.here(), e);
+        let next = next(self.sim.drive(), &self.following, self.here(), e);
         self.past.push(next);
         self.updates += 1;
         // The simulation forgets earlier attempts when there is no more room.
@@ -475,7 +481,7 @@ impl Wheel {
         self.ended = 0.0;
         self.sim.restart();
         self.noise.doing = doing(&self.sim);
-        let start = first(&self.sim, &self.chase);
+        let start = first(self.sim.drive(), &self.following);
         self.past.clear();
         self.past.push(start);
         self.looks = Looks::new(self.world().car.car);
@@ -734,15 +740,21 @@ impl Wheel {
         self.shown().matrix.m[3].map(|v| fx::to_f64(v) as f32)
     }
 
-    /// The game's camera behind the car.
-    pub fn view(&self) -> View {
-        let here = self.here().chase.view(&self.chase);
+    /// The cameras after the update that the picture shows. `in_the_lab`: those of the physics lab, which stay behind the car.
+    pub(crate) fn rig(&self, in_the_lab: bool) -> &Rig {
+        self.here().rigs.of(in_the_lab)
+    }
+
+    /// What this camera of the game shows: [`State::driver_sees`] has the chosen one.
+    pub fn seen(&self, camera: CarCamera, in_the_lab: bool) -> Seen {
+        let seen = |p: &Past| {
+            let rig = p.rigs.of(in_the_lab);
+            rig.seen(&self.following.cameras, camera)
+        };
+        let here = seen(self.here());
         let to_go = self.to_go() as f32;
         match self.past.len().checked_sub(2) {
-            Some(before) if to_go > 0.0 => {
-                let was = self.past[before].chase.view(&self.chase);
-                here.towards(&was, to_go)
-            }
+            Some(before) if to_go > 0.0 => here.towards(&seen(&self.past[before]), to_go),
             _ => here,
         }
     }
@@ -873,23 +885,24 @@ fn between(a: &CarPose, b: &CarPose, t: f64) -> CarPose {
 }
 
 /// Where a car stands before its first update.
-fn first(sim: &Sim, chase: &Chase1Params) -> Past {
-    at_rest(sim.drive(), chase)
+fn first(drive: &tmds_sim::Drive, f: &Following) -> Past {
+    // The game's camera looks at the car once before it has settled on its wheels.
+    standing(drive, Rigs::behind(f, start_of(drive.world())))
 }
 
-fn after(sim: &Sim, chase: &Chase1Params, before: &Past, e: &Events) -> Past {
-    next(sim.state(), chase, before, e)
-}
+/// Surfaces of the road (`hzc.md` 5).
+const SPEED_BOOST: i32 = 7;
+const LOOP: i32 = 9;
 
-fn at_rest(drive: &tmds_sim::Drive, chase: &Chase1Params) -> Past {
-    standing(drive.state(), chase)
-}
-
-fn standing(state: &tmds_sim::State, chase: &Chase1Params) -> Past {
+fn standing(drive: &tmds_sim::Drive, rigs: Rigs) -> Past {
+    let state = drive.state();
+    let (on_loop, on_boost) = under(drive);
     let shown = state.race.shown;
     let matrix: fx::Mtx43 = shown.into();
     Past {
-        chase: LiveChase::behind(chase, shown.into()),
+        rigs,
+        on_loop,
+        on_boost,
         distance: 0.0,
         at: shown.position,
         kmh: 0,
@@ -899,14 +912,39 @@ fn standing(state: &tmds_sim::State, chase: &Chase1Params) -> Past {
     }
 }
 
-fn next(state: &tmds_sim::State, chase: &Chase1Params, before: &Past, e: &Events) -> Past {
+/// Whether a wheel is on a loop, and whether one is on a boost pad that does not push yet.
+fn under(drive: &tmds_sim::Drive) -> (bool, bool) {
+    let car = &drive.state().car;
+    let on = |surface: i32| car.wheels.iter().any(|w| w.surface == surface);
+    let pushes = car.pull_factor == drive.world().car.numbers.speed_boost_torque;
+    (on(LOOP), on(SPEED_BOOST) && !pushes)
+}
+
+fn next(drive: &tmds_sim::Drive, f: &Following, before: &Past, e: &Events) -> Past {
+    let state = drive.state();
     let shown = state.race.shown;
+    let met = |from: [i32; 3], on_loop, boost| Met {
+        car: shown,
+        velocity: fx::scale3(fx::sub3(shown.position, from), REFRESH_RATE),
+        in_air: state.car.steps_in_air != 0,
+        on_loop,
+        boost,
+    };
     if e.put_back.is_some() {
+        let piece = &drive.world().track.pieces[usize::from(state.race.respawn_piece)];
+        let from = piece.respawn.map_or(shown.position, |r| r.position);
+        let met = met(from, false, false);
         return Past {
             distance: before.distance,
-            ..standing(state, chase)
+            ..standing(drive, Rigs::new(&f.cameras).led(f, &met))
         };
     }
+    let met = met(before.at, before.on_loop, before.on_boost);
+    let mut rigs = before.rigs.led(f, &met);
+    if e.finish.is_some() && f.habits.finish {
+        rigs.finish();
+    }
+    let (on_loop, on_boost) = under(drive);
     // Before the start it only settles on its wheels, which is no speed.
     let raw = if state.race.started {
         speed_between(before.at, shown.position)
@@ -916,7 +954,9 @@ fn next(state: &tmds_sim::State, chase: &Chase1Params, before: &Past, e: &Events
     let apart = |k: usize| (fx::to_f64(shown.position[k]) - fx::to_f64(before.at[k])).powi(2);
     let matrix: fx::Mtx43 = shown.into();
     Past {
-        chase: before.chase.led(chase, shown.into()),
+        rigs,
+        on_loop,
+        on_boost,
         distance: before.distance + (apart(0) + apart(1) + apart(2)).sqrt(),
         at: shown.position,
         kmh: kmh_of(raw),
@@ -937,7 +977,7 @@ pub(crate) struct UpTo {
     until: usize,
     past: Vec<Past>,
     looks: Looks,
-    chase: Chase1Params,
+    following: Following,
 }
 
 impl UpTo {
@@ -945,21 +985,21 @@ impl UpTo {
         block: &Block,
         world: World,
         until: usize,
-        chase: Chase1Params,
+        following: Following,
     ) -> Result<Self, Error> {
         let drive = block.drive(world);
         let drive = drive.map_err(|e| Error::new(Kind::Failed, format!("{e}.")))?;
-        Ok(Self::of(drive, until, chase))
+        Ok(Self::of(drive, until, following))
     }
 
     /// Of a drive that has its buttons and is not driven yet.
-    pub fn of(drive: tmds_sim::Drive, until: usize, chase: Chase1Params) -> Self {
+    pub fn of(drive: tmds_sim::Drive, until: usize, following: Following) -> Self {
         Self {
             looks: Looks::new(drive.world().car.car),
             drive,
             until,
             past: Vec::with_capacity(until + ROOM),
-            chase,
+            following,
         }
     }
 
@@ -969,7 +1009,7 @@ impl UpTo {
         while self.drive.progress().driven < self.until {
             let before = self.drive.progress().driven;
             if self.past.is_empty() {
-                self.past.push(at_rest(&self.drive, &self.chase));
+                self.past.push(first(&self.drive, &self.following));
             }
             let state = *self.drive.state();
             if self.drive.advance(1).driven == before {
@@ -987,13 +1027,13 @@ impl UpTo {
             let events = events.map(|m| m.events).unwrap_or_default();
             let last = self.past[self.past.len() - 1];
             self.past
-                .push(next(self.drive.state(), &self.chase, &last, &events));
+                .push(next(&self.drive, &self.following, &last, &events));
             if before % 64 == 63 && !more() {
                 return Err(Box::new(self));
             }
         }
         if self.past.is_empty() {
-            self.past.push(at_rest(&self.drive, &self.chase));
+            self.past.push(first(&self.drive, &self.following));
         }
         let driven = self.drive.progress().driven;
         Ok(match Sim::take_over(self.drive, driven) {
@@ -1001,7 +1041,7 @@ impl UpTo {
                 sim: Box::new(sim),
                 past: self.past,
                 looks: self.looks,
-                chase: self.chase,
+                following: self.following,
             }),
             Err(e) => Err(Error::new(Kind::Failed, format!("{e}."))),
         })
@@ -1013,12 +1053,12 @@ pub(crate) struct Rest {
     sim: Box<Sim>,
     past: Vec<Past>,
     looks: Looks,
-    chase: Chase1Params,
+    following: Following,
 }
 
 impl Rest {
     pub fn wheel(self, p: &Preparing) -> Wheel {
-        let mut w = Wheel::with(p, *self.sim, self.chase, self.past);
+        let mut w = Wheel::with(p, *self.sim, self.following, self.past);
         w.looks = self.looks;
         // It waits until somebody presses something: nobody's fingers are ready in the middle of a race.
         w.began = true;

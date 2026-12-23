@@ -349,6 +349,27 @@ fn a_loop() {
     };
     s.find(|r| r.surface.on_loop.then_some(-r.after.car.body.up[1]));
     assert!(s.said().contains("loop"), "{}", s.said());
+    // Whoever drives is on board there. With the lab open the camera is behind the car, whichever one is chosen.
+    for camera in ["bumper", "near"] {
+        s.call("camera.choose", json!({ "camera": camera }));
+        s.call("physics.close", json!({}));
+        s.settle();
+        // The closed lab shows the end of the drive again, and so the loop has to be looked at anew.
+        assert!(!s.v.has_lab());
+        s.find(|r| r.surface.on_loop.then_some(-r.after.car.body.up[1]));
+        let on_board = {
+            let state = s.v.playback.state();
+            let w = state.drive.wheel().expect("drives");
+            w.seen(state.stage.cameras.camera, false).on_board
+        };
+        assert!(on_board, "the game's camera is on board there: {camera}");
+        s.call("physics.open", json!({}));
+        s.settle();
+        assert!(s.v.has_lab() && !s.v.on_board, "{camera}");
+        let v = s.v.playback.state().driver_sees().expect("drives");
+        assert_eq!(v.share, 0.0);
+    }
+    s.save("4-loop-from-behind");
     s.turn(75.0, 5.0, 1.6);
     s.save("4-loop");
     s.call(

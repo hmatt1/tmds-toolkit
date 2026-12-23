@@ -16,7 +16,7 @@ use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_session::Looks;
 use tmds_session::heard::{CarNow, Ears, Heard, Moment, Motion, Rules, Scene, Sound, Wanted};
-use tmds_session::listener::{CameraParams, GameCamera};
+use tmds_session::{Cameras, CarCamera, Habits, Rig};
 use tmds_sim::{Buttons, Drive, RunStart, World};
 
 fn variable(name: &str) -> PathBuf {
@@ -196,9 +196,9 @@ fn the_real_games_sounds() {
         }
         let mut ears = Ears::new(rules, env);
         let chase = *game.tracks.chase1_params(env);
-        let params = CameraParams::from_vfs(&game.vfs, chase, env).unwrap();
-        let mut camera = GameCamera::new(params);
-        camera.start(&own.start);
+        let cameras = Cameras::from_vfs(&game.vfs, chase, env).unwrap();
+        let habits = Habits::DRIVING;
+        let mut rig = Rig::behind(&cameras, &habits, own.start);
         let log = Log::read(&all);
         // Which of the four crash sounds it was: the game's die.
         let dice: HashMap<i64, u8> = log
@@ -213,7 +213,8 @@ fn the_real_games_sounds() {
         let mut ours: Vec<Vec<Heard>> = Vec::new();
         for (i, m) in own.moments.iter().enumerate() {
             let step = i as i64 - first as i64;
-            camera.follow(m);
+            rig = rig.after(&cameras, &habits, m);
+            let camera = rig.shot(&cameras, CarCamera::Near).matrix;
             // A ghost shows record 0 in the update after the "go".
             let record = i as i64 - 181;
             let shown: Vec<Moment> = ghosts
@@ -261,7 +262,7 @@ fn the_real_games_sounds() {
                 _ => None,
             };
             ours.push(ears.step(&Scene {
-                camera: camera.matrix(),
+                camera: &camera,
                 camera_speed: m.speed,
                 cars: &scene,
                 countdown,

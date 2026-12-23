@@ -11,6 +11,8 @@ use tmds_core::pieces::Environment;
 use tmds_sim::math::sub;
 use tmds_sim::{Buttons, Frame, RunStart, World};
 
+use crate::cameras::Rig;
+use crate::chase::{Chase, Watched};
 use crate::commands::{
     Around, Done, Edit, EffectsGet, EffectsSet, SoundHorn, SoundSet, View, ViewCx, within,
 };
@@ -21,7 +23,6 @@ use crate::heard::{
     CarNow, Doing, Ears, Guess, Heard, Moment, Motion, Rules, Scene, Sound, Wanted, Worth, start_of,
 };
 use crate::jobs::JobId;
-use crate::listener::{CameraParams, GameCamera};
 use crate::names::{Change, GhostKey};
 use crate::race::{Driver, Race};
 use crate::runs::Driven;
@@ -56,8 +57,6 @@ pub enum Effect {
     CarLights,
     /// Lamps and smoke of front tyres also for ghosts whose braking can only be guessed.
     GuessedBraking,
-    /// After a boost pad ([`State::wider_view`]).
-    BoostView,
 }
 
 impl Effect {
@@ -71,7 +70,7 @@ impl Effect {
         Self::ALL.into_iter().filter(|e| !e.is_sound())
     }
 
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 16] = [
         Self::Engine,
         Self::NearestEngine,
         Self::Checkpoint,
@@ -88,7 +87,6 @@ impl Effect {
         Self::TyreSmoke,
         Self::CarLights,
         Self::GuessedBraking,
-        Self::BoostView,
     ];
 
     /// For people.
@@ -110,7 +108,6 @@ impl Effect {
             Self::TyreSmoke => "Tyre smoke",
             Self::CarLights => "Brake and reverse lights",
             Self::GuessedBraking => "Guessed braking, too",
-            Self::BoostView => "Wider view after boost pads",
         }
     }
 
@@ -126,7 +123,6 @@ impl Effect {
                 | Self::TyreSmoke
                 | Self::CarLights
                 | Self::GuessedBraking
-                | Self::BoostView
         )
     }
 
@@ -299,7 +295,7 @@ pub struct EffectChange {
 const NOBODYS: &str = "the countdown belongs to nobody, so it has no whose";
 
 impl EffectsSet {
-    fn fields(&self) -> [(Effect, Change<EffectChange>); 17] {
+    fn fields(&self) -> [(Effect, Change<EffectChange>); 16] {
         [
             (Effect::Engine, self.engine),
             (Effect::NearestEngine, self.nearest_engine),
@@ -317,7 +313,6 @@ impl EffectsSet {
             (Effect::TyreSmoke, self.tyre_smoke),
             (Effect::CarLights, self.car_lights),
             (Effect::GuessedBraking, self.guessed_braking),
-            (Effect::BoostView, self.boost_view),
         ]
     }
 
@@ -341,7 +336,6 @@ impl EffectsSet {
             Effect::TyreSmoke => &mut c.tyre_smoke,
             Effect::CarLights => &mut c.car_lights,
             Effect::GuessedBraking => &mut c.guessed_braking,
-            Effect::BoostView => &mut c.boost_view,
         };
         *field = Change::To(to);
         c
@@ -396,9 +390,6 @@ impl Edit for EffectsSet {
                                 "whose it is, `car_lights` and `tyre_smoke` say, so it has no whose",
                                 "guessed_braking",
                             ),
-                            Effect::BoostView => {
-                                ("there is only one view, so it has no whose", "boost_view")
-                            }
                             Effect::CountdownPictures => (NOBODYS, "countdown_pictures"),
                             Effect::StartLamps => (NOBODYS, "start_lamps"),
                             _ => (NOBODYS, "countdown_beeps"),
@@ -566,7 +557,6 @@ pub struct EffectsAre {
     pub tyre_smoke: EffectIs,
     pub car_lights: EffectIs,
     pub guessed_braking: EffectIs,
-    pub boost_view: EffectIs,
 }
 
 impl EffectsGet {
@@ -600,7 +590,6 @@ impl EffectsGet {
             tyre_smoke: is(Effect::TyreSmoke),
             car_lights: is(Effect::CarLights),
             guessed_braking: is(Effect::GuessedBraking),
-            boost_view: is(Effect::BoostView),
         })
     }
 }
@@ -877,7 +866,8 @@ pub struct Eyes {
 pub struct Listening {
     race: u64,
     ears: Ears,
-    camera: GameCamera,
+    /// The camera of the followed ghost.
+    chase: Chase,
     /// The last step that was heard, or that was jumped to.
     at: Option<i64>,
     /// Where the clock stood when nothing was heard.
@@ -907,7 +897,11 @@ pub enum Turn {
 #[derive(Clone, Copy)]
 enum Lead<'a> {
     Ghost(GhostKey),
-    Driven { moment: &'a Moment, horn: u8 },
+    Driven {
+        moment: &'a Moment,
+        rig: &'a Rig,
+        horn: u8,
+    },
 }
 
 /// A car of a step.
@@ -921,11 +915,11 @@ struct Car {
 }
 
 impl Listening {
-    pub fn new(s: &State, race: &Race, rules: Rules, camera: CameraParams) -> Self {
+    pub fn new(s: &State, race: &Race, rules: Rules) -> Self {
         Self {
             race: race.serial,
             ears: Ears::new(rules, race.env),
-            camera: GameCamera::new(camera),
+            chase: Chase::new(race.cameras),
             at: None,
             rest: None,
             followed: None,
@@ -946,7 +940,7 @@ impl Listening {
         &self.wanted
     }
 
-    /// To be called once after the session's clock has moved. `eyes`: without them the ears are where the game's own camera would be. So they are
+    /// To be called once after the session's clock has moved. `eyes`: without them the ears are where the chosen camera of the game is. So they are
     /// for whoever drives, always.
     pub fn turn(&mut self, s: &State, eyes: Option<&Eyes>) -> Turn {
         self.wanted.clear();
@@ -997,7 +991,6 @@ impl Listening {
         };
         self.is_led = true;
         self.ears.silence();
-        self.camera.reset();
         self.run_up(s, race, lead, from, eyes);
         self.ears.forget_what_ends();
         let all =
@@ -1028,20 +1021,18 @@ impl Listening {
         };
         (self.at, self.rest) = (None, None);
         let (now, goes_on, new) = w.heard(self.drive);
-        let new: Vec<Moment> = new.copied().collect();
+        let in_the_lab = s.is_in_the_lab();
+        let new: Vec<(Moment, Rig)> = new.map(|(m, r)| (*m, *r.of(in_the_lab))).collect();
         // The ghosts are heard where they are seen: at the step that the clock shows.
         let first = w.step_now() + 1 - new.len() as i64;
         let horn = w.skin % 8;
         if !goes_on {
-            let Some(m) = new.first() else {
+            let Some((m, rig)) = new.first() else {
                 // It has only just gone on.
                 return Turn::On(Vec::new());
             };
             self.ears.silence();
-            if first <= 1 - COUNTDOWN {
-                self.camera.start(&crate::heard::start_of(w.world()));
-            } else {
-                self.camera.reset();
+            if first > 1 - COUNTDOWN {
                 // Its own past is not known here, and nobody hears it either. The others were on their way.
                 let moment = &Moment {
                     velocity: m.velocity,
@@ -1050,13 +1041,13 @@ impl Listening {
                     gear: m.gear,
                     ..Moment::standing(m.frame)
                 };
-                self.run_up(s, race, Lead::Driven { moment, horn }, first, None);
+                self.run_up(s, race, Lead::Driven { moment, rig, horn }, first, None);
                 self.ears.forget_what_ends();
             }
         }
         self.drive = Some(now);
-        let steps = new.iter().enumerate().map(|(i, moment)| {
-            let lead = Lead::Driven { moment, horn };
+        let steps = new.iter().enumerate().map(|(i, (moment, rig))| {
+            let lead = Lead::Driven { moment, rig, horn };
             self.step(s, race, lead, first + i as i64, None, false)
         });
         let steps = steps.collect();
@@ -1109,13 +1100,27 @@ impl Listening {
             }
         };
         let all = everybody(s, race, lead, step, eyes, among);
+        // As it is seen: from the chosen camera of the game.
+        let choice = &s.cameras();
+        let seen_from = match (lead, all.first()) {
+            _ if eyes.is_some() => None,
+            (Lead::Driven { rig, .. }, _) => Some(rig.shot(&race.cameras, choice.camera)),
+            (Lead::Ghost(_), Some(a)) => {
+                let watched = Watched {
+                    driver: Arc::clone(a.driver),
+                    motion: s.motions.get(a.key, a.driver).cloned(),
+                };
+                self.chase.shot(&watched, choice, a.own)
+            }
+            (Lead::Ghost(_), None) => None,
+        };
         if let Lead::Ghost(key) = lead
             && all.first().is_none_or(|a| a.key != key)
         {
             return Vec::new();
         }
         let mut cars: Vec<Car> = Vec::with_capacity(all.len() + 1);
-        if let Lead::Driven { moment, horn } = lead {
+        if let Lead::Driven { moment, horn, .. } = lead {
             cars.push(Car {
                 id: DRIVEN,
                 horn,
@@ -1173,12 +1178,10 @@ impl Listening {
         let Some(first) = cars.first().map(|c| c.moment) else {
             return Vec::new();
         };
-        let (camera, camera_speed) = match eyes {
-            Some(e) => (&e.camera, if e.follows { first.speed } else { 0 }),
-            None => {
-                self.camera.follow(&first);
-                (self.camera.matrix(), first.speed)
-            }
+        let (camera, camera_speed) = match (eyes, seen_from) {
+            (Some(e), _) => (e.camera, if e.follows { first.speed } else { 0 }),
+            (None, Some(shot)) => (shot.matrix, first.speed),
+            (None, None) => return Vec::new(),
         };
         let countdown = match lead {
             Lead::Driven { .. } if first.go => Some(Sound::Go),
@@ -1204,7 +1207,7 @@ impl Listening {
             })
             .collect();
         self.ears.step(&Scene {
-            camera,
+            camera: &camera,
             camera_speed,
             cars: &now,
             countdown: countdown.filter(|_| on(Effect::CountdownBeeps, true)),

@@ -144,10 +144,10 @@ fn a_ghost_without_buttons_has_no_lamps_by_itself() {
     assert!(p.state().looks_of(silver).lamps.is_some());
     set(&mut p, Effect::CarLights, false, None);
     assert_eq!(p.state().looks_of(gold).lamps, None);
-    // A command that asks whose view it is makes no sense.
-    let whose = json!({ "boost_view": { "whose": "all" } });
+    // A command that asks whose sky it is makes no sense.
+    let whose = json!({ "turning_sky": { "whose": "all" } });
     let e = p.0.call(ME, "effects.set", whose).expect_err("refused");
-    assert_eq!(e.data, [("field", json!("boost_view"))]);
+    assert_eq!(e.data, [("field", json!("turning_sky"))]);
     // Undo brings the choice back.
     p.0.call(ME, "edit.undo", json!({})).expect("undone");
     assert!(p.state().looks_of(gold).lamps.is_some());
@@ -247,6 +247,15 @@ fn a_film_waits_for_what_the_ghosts_show() {
     assert!(!p.0.prepare_looks(), "somebody is at it");
     p.0.job_broke(slice.job);
     assert!(p.0.prepare_looks());
+    // The camera waits for the same: what the wheels stood on. In the game's replay it needs nothing.
+    let mut q = made_up::playback();
+    let nothing = json!({ "seen": "nothing" });
+    q.0.call(ME, "effects.set", nothing).expect("nothing");
+    q.seek(120.0);
+    assert!(q.0.prepare_looks());
+    let boosts = json!({ "when": "watching", "boosts": true });
+    q.0.call(ME, "camera.choose", boosts).expect("chosen");
+    assert!(!q.0.prepare_looks());
     // Without any of it there is nothing to wait for.
     p.run(EffectsSet {
         seen: Some(SeenPreset::Nothing),

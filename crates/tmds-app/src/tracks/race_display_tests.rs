@@ -780,7 +780,7 @@ fn the_display_takes() {
             let on = i % 2 == 0;
             let whose = json!({ "on": on, "whose": "all" });
             let effects = json!({
-                "race_display": { "on": on }, "turning_sky": { "on": on }, "boost_view": { "on": on },
+                "race_display": { "on": on }, "turning_sky": { "on": on },
                 "tyre_smoke": whose, "car_lights": whose, "guessed_braking": { "on": true },
             });
             call(&mut w, "effects.set", effects);

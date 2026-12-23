@@ -225,12 +225,12 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `effects.get` | Q | | each effect: on, whose, how sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours`, `ours`), and whether the game itself has it there (`in_the_game`); the presets `preset` and `seen` |
-| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset` for what is heard, `seen` for what is seen; `effects_on` | so far the sounds: `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`; and what is seen: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking`, `boost_view` |
+| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset` for what is heard, `seen` for what is seen; `effects_on` | so far the sounds: `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`; and what is seen: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` |
 | `sound.set` | V ⌂ | `on`?, `volume`? | a preference; a project never switches sound on |
 | `sound.horn` | V ⌂ | | the followed ghost's horn, now and once |
 | `playback.set` | V | `countdown`? | the timeline begins with it, at step -181. A preference |
 | `ghosts.add_horn`, `ghosts.remove_horn` | E | `ghost`, `from_step`, `to_step` | for ghosts without buttons; else it is a press |
-| `camera.set` | V | more modes: `bumper`, `near`, `far`, `finish`, `on_board` | `behaviours`? for each part of R2.11 |
+| `camera.choose` | V | `camera`? (`near`, `bumper`, `far`, `next`), `when`? (`driving`, `watching`), and for that one `loops`?, `jumps`?, `boosts`?, `finish`?, `reversing`? | which of the game's cameras goes with the car, and what it does by itself (R2.11). A preference. It does not switch the view to it. The answer is how all of it stands. The widening on boost pads is `boosts` here, and nothing of `effects.set` |
 
 ### R3 Driving and recording (M15)
 

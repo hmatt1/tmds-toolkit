@@ -10,7 +10,7 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 | Part | What it does |
 |---|---|
 | `tmds-session/src/heard.rs` | `Doing`: what can be heard of a car that is driven by its buttons, exact. `Guess`: the same of a plain recording, worked out. `Ears`: the game's rules, step by step |
-| `tmds-session/src/listener.rs` | `GameCamera`: the game's own driving camera in whole numbers, also for R2.11. `seen_from`: a camera of ours as the ears |
+| `tmds-session/src/listener.rs` | How far and on which side a sound is. `seen_from`: a camera of ours as the ears. Else the ears are at the chosen camera of the game (`cameras.rs`) |
 | `tmds-session/src/sounds.rs` | the switches, the presets, `Listening`, and the commands `effects.set`, `effects.get`, `sound.set`, `sound.horn` |
 | `sounds/mixer.rs` | `Mixer`: one step in, that step's samples out, the same every time |
 | `sounds/feed.rs` | `Feed`: the delay and the fades, for a device that asks for samples itself |
@@ -51,7 +51,7 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 | Everything | all, of all ghosts |
 | Signals only (`quiet`) | checkpoints and countdown |
 
-The switches also have effects that are not heard: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` and `boost_view`. They have presets of their own
+The switches also have effects that are not heard: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights` and `guessed_braking`. That the view widens on boost pads is the camera's (`camera.choose`, `boosts`). They have presets of their own
 (`effects.set { seen }`), and neither kind changes the other. The card has a side for each, **Hear** and **See**.
 
 | Preset of what is seen | Effects |

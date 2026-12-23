@@ -3683,6 +3683,7 @@ dependencies = [
  "cc",
  "sha1_smol",
  "tmds-core",
+ "tmds-session",
  "tmds-sim",
  "unicorn-engine",
 ]

@@ -10,9 +10,7 @@ use eframe::egui;
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Environment;
 use tmds_core::sound::{EngineSounds, SOUND_DATA_PATH, SideTables, SoundLibrary};
-use tmds_core::tracks::Chase1Params;
 use tmds_session::heard::{Heard, Rules, Sound};
-use tmds_session::listener::CameraParams;
 use tmds_session::{Eyes, Listening, Studio, Turn};
 use web_time::{Duration, Instant};
 
@@ -34,16 +32,11 @@ const TRIAL: usize = 24;
 pub(super) struct Kit {
     env: Environment,
     rules: Rules,
-    camera: CameraParams,
     pub(super) bank: Arc<Bank>,
 }
 
 impl Kit {
-    pub(super) fn read(
-        rom: &RomSource,
-        env: Environment,
-        chase: Chase1Params,
-    ) -> Result<Self, String> {
+    pub(super) fn read(rom: &RomSource, env: Environment) -> Result<Self, String> {
         rom.with_views(|rom, vfs| -> Result<Self, String> {
             let archive = rom
                 .file(SOUND_DATA_PATH)
@@ -62,7 +55,6 @@ impl Kit {
             Ok(Self {
                 env,
                 rules,
-                camera: CameraParams::from_vfs(vfs, chase, env)?,
                 bank: Arc::new(bank),
             })
         })?
@@ -146,7 +138,7 @@ impl RaceSound {
         self.rest();
     }
 
-    /// Once in every pass, after the clock has moved. `eyes`: the picture's camera; without it the ears are where the game's camera is. The
+    /// Once in every pass, after the clock has moved. `eyes`: the picture's camera; without it the ears are where the chosen camera of the game is. The
     /// answer: how long from now there has to be another turn, even if nothing else moves.
     pub fn turn(
         &mut self,
@@ -259,7 +251,7 @@ impl RaceSound {
             // Another kind of car has other recordings: the old ones fade first.
             self.rest();
             let rom = rom.ok_or("no game is open")?;
-            self.kit = Some(Kit::read(rom, race.env, race.chase)?);
+            self.kit = Some(Kit::read(rom, race.env)?);
         }
         // It is heard about as loud as the slider stands high.
         let volume = s.stage.sound.volume.powi(2);
@@ -281,7 +273,7 @@ impl RaceSound {
             return Ok(None);
         };
         if self.listening.as_ref().is_none_or(|l| !l.is_of(race)) {
-            self.listening = Some(Listening::new(&s, race, kit.rules.clone(), kit.camera));
+            self.listening = Some(Listening::new(&s, race, kit.rules.clone()));
         }
         let Some(listening) = &mut self.listening else {
             return Ok(None);
@@ -405,7 +397,6 @@ impl RaceSound {
                 gear_speeds: [10, 20, 30, 40, 50, 60].map(|v| v << 12),
                 lengths: Vec::new(),
             },
-            camera: CameraParams::default(),
             bank: Arc::new(Bank::waves(Environment::Stadium)),
         };
         let mut sound = Self::on(output);

@@ -1,6 +1,6 @@
-//! What a car shows besides itself: its lamps, the smoke of its tyres, and how far a boost pad widens the view behind it
-//! (`docs/formats/car-effects.md`). All of it hangs on the last steps, so it is worked out step by step, from the same moments as the sounds, and
-//! can be looked up for any of them. How it is drawn is the business of whoever draws.
+//! What a car shows besides itself: its lamps and the smoke of its tyres (`docs/formats/car-effects.md`). All of it hangs on the last steps, so it is
+//! worked out step by step, from the same moments as the sounds, and can be looked up for any of them. How it is drawn is the business of whoever draws.
+//! That a boost pad widens the view is the camera's ([`crate::cameras`]).
 
 use tmds_core::ghosts::Interpolation;
 use tmds_core::pieces::Environment;
@@ -87,9 +87,6 @@ fn towards(level: u8, on: bool, (least, most): (u8, u8)) -> u8 {
 #[derive(Clone, Copy, Debug)]
 struct Step {
     lamps: CarLamps,
-    /// Degrees x 4096, and whether they still grow.
-    kick: i32,
-    grows: bool,
     /// Updates of each emitter since its last puff.
     calls: [u8; 4],
     /// How far all puffs that began before the first step would be behind by now.
@@ -156,8 +153,6 @@ impl Looks {
                 brake: n.brake.0,
                 reverse: 0,
             },
-            kick: 0,
-            grows: false,
             calls: [0; 4],
             behind: [0; 3],
             cleared: 0,
@@ -173,20 +168,13 @@ impl Looks {
                 reverse: towards(last.lamps.reverse, m.reverses, (0, 24)),
             },
             behind: add(last.behind, moved.map(|v| mul(v, BEHIND))),
-            grows: last.grows || m.boost,
             ..last
         };
         let step = self.steps.len() as u32;
         // `raceTrackRestart` and `playerCarResetParticles`. The emitters count on, and the lamps stay as they are.
         if m.put_back.is_some() {
-            (next.kick, next.grows, next.cleared) = (0, false, step);
+            next.cleared = step;
         }
-        // `cameraManagerUpdateFov`.
-        if next.grows {
-            next.kick += 0xA66;
-            next.grows = next.kick <= 0x9000;
-        }
-        next.kick = (next.kick - 0x10A).max(0);
         // `playerCarUpdate`.
         let front = m.brakes && m.forward_speed > n.front;
         let rear = m.side_speed > n.rear || m.side_speed < -n.rear;
@@ -248,18 +236,6 @@ impl Looks {
             reverse: 0,
         };
         self.at(step).map_or(rest, |(_, s)| s.lamps)
-    }
-
-    /// How much wider the view is, in degrees x 4096.
-    pub fn kick(&self, step: i64) -> i32 {
-        self.at(step).map_or(0, |(_, s)| s.kick)
-    }
-
-    /// The same between two steps, for a car that glides there: else the view would jump beside it.
-    fn kick_between(&self, at: f64) -> f64 {
-        let step = at.floor() as i64;
-        let (a, b) = (self.kick(step), self.kick(step + 1));
-        f64::from(a) + f64::from(b - a) * at.fract()
     }
 
     /// Puffs glide with their wheel, and grow meanwhile. How opaque they are changes step by step.
@@ -328,8 +304,8 @@ pub struct Seen {
 }
 
 impl crate::Session {
-    /// For a film: has worked out what the ghosts show in this moment, and tells whether all of it is there. Until then [`State::looks_of`] and
-    /// [`State::wider_view`] have nothing for some of them. To be called again after some turns of the jobs, and for every picture: with the lamps
+    /// For a film: has worked out what the ghosts show in this moment, and what their camera goes by, and tells whether all of it is there. Until then
+    /// [`State::looks_of`] has nothing for some of them. To be called again after some turns of the jobs, and for every picture: with the lamps
     /// and the smoke of all cars it depends on the moment whose they are. What has failed is not waited for.
     pub fn prepare_looks(&mut self) -> bool {
         let keys = self.state().looked_at();
@@ -346,15 +322,15 @@ impl crate::Session {
 const MOST_CARS: usize = 16;
 
 impl State {
-    /// The ghosts whose lamps, smoke or view are to be seen: the followed one first, then, if somebody wants those of all, the nearest ones. For
-    /// [`crate::Session::want_sounds`], which works them out together with the sounds.
+    /// The ghosts of which it has to be known what they do: the followed one first, for its lamps, its smoke or its camera, then, if somebody wants
+    /// lamps or smoke of all, the nearest ones. For [`crate::Session::want_sounds`], which works them out together with the sounds.
     pub fn looked_at(&self) -> Vec<GhostKey> {
         let on = |e: Effect| self.doc.effect(e).on;
         let kinds = [Effect::TyreSmoke, Effect::CarLights];
         if self.drive.is_on() && !kinds.into_iter().any(|e| self.is_of_all(e)) {
             return Vec::new();
         }
-        let any = kinds.into_iter().any(on) || on(Effect::BoostView);
+        let any = kinds.into_iter().any(on) || self.cameras().watching.need_the_ground();
         let Some((followed, d)) = self.focus().filter(|_| any) else {
             return Vec::new();
         };
@@ -425,25 +401,6 @@ impl State {
         }
     }
 
-    /// How much wider the view behind the car is after a boost pad, in radians: of the car that is driven, or of the followed ghost.
-    pub fn wider_view(&self) -> f32 {
-        if !self.doc.effect(Effect::BoostView).on {
-            return 0.0;
-        }
-        let kick = if self.drive.is_on() {
-            let wheel = self.drive.wheel();
-            wheel.map_or(0.0, |w| w.looks().kick_between(place_of_driver(w)))
-        } else {
-            let ghost = self.focus().and_then(|(key, d)| {
-                let m = self.motions.get(key, d)?;
-                let at = self.place_of(key) - m.first as f64;
-                Some(m.looks.kick_between(at))
-            });
-            ghost.unwrap_or(0.0)
-        };
-        (kick as f32 / 4096.0).to_radians()
-    }
-
     /// The step in which the picture shows a ghost, by its own count: between two of them where the cars glide.
     fn place_of(&self, key: GhostKey) -> f64 {
         let own = self.own_ticks(key);
@@ -508,18 +465,6 @@ mod tests {
     }
 
     #[test]
-    fn the_view_grows_for_sixteen_steps() {
-        let l = looks(Environment::Rally, 400, |i, m| m.boost = i == 5);
-        assert_eq!((l.kick(4), l.kick(5)), (0, 0xA66 - 0x10A));
-        let most = (0..400).max_by_key(|i| l.kick(*i)).expect("one");
-        assert_eq!(most, 5 + 15);
-        let degrees = f64::from(l.kick(most)) / 4096.0;
-        assert!((9.0..9.7).contains(&degrees), "{degrees}");
-        let gone = (most..400).find(|i| l.kick(*i) == 0).expect("over");
-        assert!((140..160).contains(&(gone - most)), "{gone}");
-    }
-
-    #[test]
     fn a_tyre_lets_go_a_puff_every_tenth_step() {
         // It slides from step 5 to 24 and from 30 on.
         let l = looks(Environment::Stadium, 200, |i, m| {
@@ -571,7 +516,7 @@ mod tests {
         assert!(at(0x40000, false).is_empty());
     }
 
-    /// With X the view is as usual and all smoke gone at once. The lamps go on, and so do the emitters: each has its next puff when it would have
+    /// With X all smoke is gone at once. The lamps go on, and so do the emitters: each has its next puff when it would have
     /// had it, in the next place.
     #[test]
     fn a_car_that_is_put_back_has_left_its_smoke() {
@@ -579,14 +524,11 @@ mod tests {
             looks(Environment::Stadium, 120, move |i, m| {
                 m.side_speed = 0x20000;
                 m.brakes = true;
-                m.boost = i == 40;
                 m.put_back = (Some(i) == back).then_some(tmds_sim::PutBack::Checkpoint);
             })
         };
         let (l, plain) = (drive(Some(45)), drive(None));
-        assert!(l.kick(44) > 0 && l.puffs(44).len() == 8);
-        assert_eq!((l.kick(45), l.puffs(45)), (0, Vec::new()));
-        assert_eq!(l.kick(60), 0, "it does not go on growing");
+        assert_eq!((l.puffs(44).len(), l.puffs(45).len()), (8, 0));
         assert_eq!(l.lamps(45), plain.lamps(45));
         let first = |l: &Looks, i| {
             l.puffs(i)
@@ -601,22 +543,14 @@ mod tests {
         assert_eq!(l.puffs(100).len(), plain.puffs(100).len());
     }
 
-    /// With a picture between the steps nothing beside the car jumps: neither the view nor the smoke at its wheels.
+    /// With a picture between the steps the smoke at the wheels does not jump.
     #[test]
     fn what_glides_glides_all_the_way() {
-        let l = looks(Environment::Stadium, 120, |i, m| {
-            m.side_speed = 0x20000;
-            m.boost = i == 40;
-        });
+        let l = looks(Environment::Stadium, 120, |_, m| m.side_speed = 0x20000);
         // In whole steps it is what it is in the steps.
-        assert_eq!(l.kick_between(45.0), f64::from(l.kick(45)));
         assert_eq!(l.puffs_between(45.0), l.puffs(45));
-        let most = (0..120).map(|i| (l.kick(i + 1) - l.kick(i)).abs()).max();
-        let most = f64::from(most.expect("steps"));
         for i in 300..800 {
             let [a, b] = [i, i + 1].map(|i| f64::from(i) / 10.0);
-            let jump = (l.kick_between(b) - l.kick_between(a)).abs();
-            assert!(jump <= most / 10.0 + 1.0, "{a}: {jump}");
             for p in l.puffs_between(a) {
                 let q = l.puffs_between(b);
                 let q = q.iter().find(|q| (q.wheel, q.place) == (p.wheel, p.place));
@@ -628,9 +562,7 @@ mod tests {
                 assert!((q.at[2] - p.at[2]).abs() <= 7, "{a}");
             }
         }
-        // Before the first step and after the last one it stands.
-        assert_eq!(l.kick_between(-0.5), f64::from(l.kick(0)) / 2.0);
-        assert_eq!(l.kick_between(500.5), f64::from(l.kick(119)));
+        // After the last one it stands.
         assert_eq!(l.puffs_between(500.5), l.puffs(119));
     }
 
@@ -639,7 +571,6 @@ mod tests {
         let change = |i: i32, m: &mut Moment| {
             m.side_speed = 0x20000;
             m.brakes = i % 7 < 4;
-            m.boost = i == 50;
         };
         let whole = looks(Environment::Rally, 120, change);
         let mut l = looks(Environment::Rally, 90, change);
@@ -652,7 +583,6 @@ mod tests {
         }
         for i in 0..120 {
             assert_eq!(l.lamps(i), whole.lamps(i), "{i}");
-            assert_eq!(l.kick(i), whole.kick(i), "{i}");
             assert_eq!(l.puffs(i), whole.puffs(i), "{i}");
         }
     }

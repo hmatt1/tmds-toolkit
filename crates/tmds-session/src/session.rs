@@ -7,6 +7,7 @@ use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, MedalGhost};
 use tmds_core::tracks::fx;
 
+use crate::cameras::{CameraChoice, Following};
 use crate::clock::{Sight, Transport};
 use crate::commands::{
     Around, Command, Edit, JobCx, Redone, Start, Undone, View, ViewCx, call_command, call_query,
@@ -69,6 +70,8 @@ pub struct Stage {
     pub behind: Behind,
     /// The ghosts that `ghosts.select` has chosen, for whatever is to be done with all of them.
     pub selected: BTreeSet<GhostKey>,
+    /// Which camera goes with the car, and what it does by itself. The person's own, whatever is open.
+    pub cameras: CameraChoice,
     /// The ghost whose timeline is open, with its buttons or its steering.
     pub timeline: Option<GhostKey>,
     /// The person's own, whatever is open.
@@ -86,6 +89,7 @@ impl Default for Stage {
             followed: GhostKey::Medal(Medal::Gold),
             behind: Behind::default(),
             selected: BTreeSet::new(),
+            cameras: CameraChoice::default(),
             timeline: None,
             sound: Loudness::default(),
             lab: Lab::default(),
@@ -509,7 +513,8 @@ impl Session {
             drive,
             ..
         } = &mut self.state;
-        if let Some(w) = drive.wheel() {
+        if let Driving::At(w) = drive {
+            w.following.habits = stage.cameras.driving;
             stage.transport.follow(w.step_shown(), w.to_go());
             self.state.revision += 1;
             return;
@@ -699,6 +704,7 @@ impl Session {
         let old = std::mem::take(&mut self.state.stage);
         self.state.stage.sound = old.sound;
         self.state.stage.lab = old.lab;
+        self.state.stage.cameras = old.cameras;
         let (behind, old) = (old.behind, old.transport);
         self.state.stage.behind = behind;
         self.state.stage.transport.speed = old.speed;
@@ -849,8 +855,12 @@ impl Session {
         let Some(ground) = self.ground(balloon) else {
             return;
         };
-        let Some(chase) = self.state.race.as_ref().map(|r| r.chase) else {
+        let Some(cameras) = self.state.race.as_ref().map(|r| r.cameras) else {
             return;
+        };
+        let following = Following {
+            cameras,
+            habits: self.state.stage.cameras.driving,
         };
         let start = ground
             .map_err(|e| Error::new(Kind::Failed, format!("This track cannot be driven: {e}.")));
@@ -860,15 +870,15 @@ impl Session {
             (Some((_, until)), _) if driven.is_some() => {
                 let drive = driven.map(Driven::again);
                 let drive = drive.ok_or_else(|| gone("the run has been removed"))?;
-                Ok(Err(UpTo::of(drive, until, chase)))
+                Ok(Err(UpTo::of(drive, until, following)))
             }
-            (Some((_, until)), Some(b)) => UpTo::new(b, world, until, chase).map(Err),
+            (Some((_, until)), Some(b)) => UpTo::new(b, world, until, following).map(Err),
             (Some(_), None) => Err(crate::jobs::gone("the ghost has been removed")),
         });
         match start {
             Ok(Ok(world)) => {
                 self.jobs.end(p.job, JobState::Done);
-                let wheel = Wheel::new(&p, tmds_sim::Driver::new(world), chase);
+                let wheel = Wheel::new(&p, tmds_sim::Driver::new(world), following);
                 self.sit_down(wheel);
             }
             Ok(Err(up_to)) => {

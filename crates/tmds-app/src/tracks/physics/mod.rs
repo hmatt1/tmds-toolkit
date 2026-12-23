@@ -82,6 +82,10 @@ impl TracksView {
     /// To be called in every frame, before the panels.
     pub(super) fn begin_lab(&mut self, ui: &egui::Ui) {
         self.lab.has_room = !crate::viewers::on_a_phone(ui) && self.playback.has_race();
+        if !self.lab.has_room {
+            // The camera then goes its own way.
+            self.playback.studio.tell_no_room_for_the_lab();
+        }
         let is_open = self.has_lab();
         if is_open && !self.lab.was_open {
             self.screen.render_needed = true;

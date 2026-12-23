@@ -218,6 +218,7 @@ pub const SEEN: Report = Report {
     picture: Some(Picture::Shown),
     held: false,
     ready_to_drive: true,
+    no_room_for_the_lab: false,
 };
 
 /// A session and a person at it, who does everything with commands.

@@ -220,7 +220,7 @@ pub const HELP: &[Help] = &[
     row(
         "effects.get",
         "{}",
-        "`preset` for what is heard and `seen` for what is seen (`null` if it is none of them), and for `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`, `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking`, `boost_view` each whether it is `on`, `whose`, `how` sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours` or `ours`), and whether it is `in_the_game` here.",
+        "`preset` for what is heard and `seen` for what is seen (`null` if it is none of them), and for `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`, `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` each whether it is `on`, `whose`, `how` sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours` or `ours`), and whether it is `in_the_game` here.",
     ),
     row(
         "sound.set",
@@ -232,6 +232,11 @@ pub const HELP: &[Help] = &[
         "camera.set",
         r#"{ "of": "behind", "yaw_deg": 90 }"#,
         "`yaw_deg`, `pitch_deg`, `distance`: how it stands now.",
+    ),
+    row(
+        "camera.choose",
+        r#"{ "camera": "bumper", "when": "watching", "boosts": true }"#,
+        "`camera`, and for `driving` and for `watching` whether it does each by itself: `loops`, `jumps`, `boosts`, `finish`, `reversing`. How all of it stands now.",
     ),
     only(Place::Window, row("playback.play", "{}", NOTHING)),
     row("playback.pause", "{}", NOTHING),

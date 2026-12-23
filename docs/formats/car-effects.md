@@ -1,4 +1,4 @@
-# What a car shows besides itself: lamps, tyre smoke, the widening view
+# What a car shows besides itself: lamps and tyre smoke
 
 From the decompilation (`src/overlay2/ov002_player_car.cpp`, `ov002_fine_smoke_emitter.cpp`, `ov002_camera_manager.cpp`, `src/car/local_player_update.cpp`), compared with pictures of the running game (5).
 All of it hangs on what the car has done in the last steps. The game has it for the car that is driven (and in part for those of a network race), **never for a ghost** ([ghosts.md](ghosts.md) 5).
@@ -53,12 +53,7 @@ is 716 (0.175 rad). So it is not in our app.
 
 ## 3. The widening view
 
-When a wheel gets onto a boost pad that the car has not been on in the update before (`CarPhysics::updateSurface`, `src/car/car_physics.cpp:1563`), the view's angle begins to grow (`cameraManagerUpdateFov`), in the same update:
-
-- by `0xA66` (0.65 degrees) in every update until it is more than `0x9000` (9 degrees), which takes 16 updates;
-- meanwhile and afterwards it goes down by `0x10A` (0.065 degrees) in every update, to 0. That takes 2.3 seconds.
-
-That is added to the angle of whatever camera there is. Another pad begins it anew from where it stands. Going back with X or Y ends it at once (`raceTrackRestart`).
+That the picture gets wider for a moment on a boost pad is the camera's doing: [cameras.md](cameras.md) 6.2, where it is the same as the real game's in every step.
 
 ## 4. In our app
 
@@ -69,22 +64,20 @@ That is added to the angle of whatever camera there is. Another pad begins it an
   - **braking** by the physics: from each record the car is moved on by one step without a pedal and by one with the brake, and which of the two is nearer to the next record counts, if two of three steps say so.
     **That is a guess, and not a good one** (5), so the lamps of these ghosts and the smoke of their front tyres are off until somebody switches on "Guessed braking, too".
 - Lamps and smoke are the followed car's, or all cars'. Of all, at most 16 have them, those nearest to the followed one: the same limit as for sounds.
-- **The widening view has no choice of whose:** there is only one picture, and it is the followed car's.
-- **Where the cars glide between two steps** (slow motion, "Smoother picture") the view and the puffs do so, too, or the car would tremble in front of them. The lamps change step by step, as nothing moves with them.
+- **On board there is no smoke of the own car**, as there is no car: `playerCarSetLod` hides both and takes its puffs away. Other cars keep theirs.
+- **Where the cars glide between two steps** (slow motion, "Smoother picture") the puffs do so, too. The lamps change step by step, as nothing moves with them.
 - `effects.get` tells two things apart: how sure an effect is (`how`), and whether the game has it there at all (`in_the_game`): for a ghost it has none of this.
 - The cars in a simple look have neither lamps nor wheels in the game's files where the game draws them ([cars.md](cars.md) 2.8); smoke is shown for them as well.
 
 ## 5. How sure this is
 
-**Against the game's pictures** (`tracks/car_effects_tests.rs`): fifteen drives are driven here with the same buttons, and every picture before the finish is compared twice, with an effect and without it, in the
+**Against the game's pictures** (`tracks/car_effects_tests.rs`): fifteen drives are driven here with the same buttons, and every picture before the finish is compared twice, with smoke and without it, in the
 pixels that it changes.
 
 | | Pictures in which it is to be seen | Nearer to the game's with it | Off, of 255: with it, without |
 |---|---|---|---|
-| Widening view | 275 | 261 | 21, 39 |
-| Tyre smoke | 159 | 125 | 21, 28 |
+| Tyre smoke | 158 | 134 | 18, 28 |
 
-- **The view** is right in every phase; most of the others are at its very beginning and end.
 - **Smoke** begins at a random place in the game, so it can never be the same pixels. The limits in 2 are those of the code; with those of Stadium and Rally exchanged only 64 % of the pictures were nearer.
 
 **The lamps** are compared by themselves (`the_lamps_are_the_games`). Three drives were made for it, with braking, reversing and braking in reverse, and the game was run twice for each: once as it is, and once with its lamps
@@ -92,8 +85,8 @@ taken out. The pixels that differ are the lamps'. There ours is compared with th
 
 | | Pictures | Nearer to the game's than without lamps | Off, of 255: ours, without lamps |
 |---|---|---|---|
-| Desert, brake | 63 | 63 | 11, 23 |
-| Desert, reverse gear | 68 | 67 | 13, 39 |
+| Desert, brake | 63 | 63 | 8, 23 |
+| Desert, reverse gear | 68 | 67 | 14, 39 |
 | Rally, brake | 47 | 47 | 11, 28 |
 | Rally, reverse gear | 53 | 53 | 13, 36 |
 | Stadium, brake | 27 | 18 | 11, 13 |
@@ -102,7 +95,7 @@ taken out. The pixels that differ are the lamps'. There ours is compared with th
   colours. The same rule makes ours match with Rally's car, too; without it the lamps there are twice as bright as the game's.
   (An earlier version of this document went by the pictures and gave the lamp a made-up emission of 16 of 31. That is gone.)
 - **Stadium's brake lamp** is small and red on red paint, so its pictures say little.
-- **Not to be seen in any picture:** lamps before "go" and after the finish, and smoke and view after going back with X. These are from the code.
+- **Not to be seen in any picture:** lamps before "go" and after the finish, and smoke after going back with X. These are from the code.
 
 **Without buttons, against 90 drives of which we know them** (`guesses_against_the_truth`, `tmds-session/tests/heard_vs_game.rs`), found and wrongly shown, in parts of a hundred of what is there:
 

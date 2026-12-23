@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cameras;
 mod chase;
 pub mod choices;
 mod clock;
@@ -58,7 +59,10 @@ mod studio;
 mod tests;
 mod vec3;
 
-pub use chase::{Chase, View, turn};
+pub use cameras::{
+    Bumper, CameraChoice, Cameras, CarCamera, Far, Habits, Met, Rig, Seen as SeenView, Shot,
+};
+pub use chase::{Chase, View, Watched, turn};
 pub use clock::{SPEEDS, Transport, WhenHidden};
 pub use commands::*;
 pub use csv::{CsvChange, CsvPreview, CsvRow, without_names};
