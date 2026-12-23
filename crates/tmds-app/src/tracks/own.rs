@@ -719,4 +719,4 @@ pub fn technical_rows(own: &OwnTrack, slot: u8, row: &mut dyn FnMut(&str, String
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "own_tests.rs"]
-mod tests;
+pub mod tests;

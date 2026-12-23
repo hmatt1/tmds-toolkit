@@ -7,7 +7,7 @@ use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 
 use crate::clock::{Sight, WhenHidden};
 use crate::document::{Document, EditCx, Part, StepId, Value, Whose};
-use crate::drive::{Driving, why_no_buttons};
+use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::jobs::{Import, JobId, JobState, Jobs};
@@ -191,11 +191,14 @@ commands! {
         steps: i32,
     } optional {}
 
-    /// Changes how fast it plays.
-    View PlaybackSet = "playback.set" {
+    /// Changes how it plays. Fields that are left out stay.
+    View PlaybackSet = "playback.set" {} optional {
         /// From 0.25 to 4; 1 is the game's speed. Below 1 the cars glide from step to step.
-        speed: f64,
-    } optional {}
+        speed: Option<f64>,
+        /// Whether they glide at every speed, for screens that show more pictures than there are steps. Whoever drives then sees each step
+        /// one later. The steps themselves stay as they are.
+        smooth: Option<bool>,
+    }
 
     /// Turns a camera. Fields that are left out stay, `null` puts one back.
     View CameraSet = "camera.set" {
@@ -253,7 +256,8 @@ commands! {
     } optional {}
 
     /// Gets the caller to the wheel on the open track, at the countdown, with the track's own car. The shown ghosts drive along. The answer has
-    /// the job, which is done as soon as the car stands at the start. Whoever drives already begins anew.
+    /// the job, which is done as soon as the car stands at the start. Whoever drives already begins anew. The person's race begins by itself when
+    /// they can see it; a program's waits, paused, for `drive.resume` or `playback.step`.
     Drive DriveStart = "drive.start" {} optional {
         /// The car's paint, from 0 to 15. One that no ghost here wears, if it is left out.
         skin: Option<i32>,
@@ -282,6 +286,8 @@ commands! {
         brake: Option<bool>,
         /// The console's Down: slows the car in the air, and does nothing on the ground.
         down: Option<bool>,
+        /// The console's Up, which does nothing in a race. A ghost's buttons can have it.
+        up: Option<bool>,
         /// The console's X: back to the last checkpoint, when it is pressed. Before the first one, back to the start.
         respawn: Option<bool>,
         /// The console's Y: back to the start, when it is pressed. After the finish only `drive.restart` works.
@@ -303,7 +309,8 @@ commands! {
         steps: i32,
     } optional {}
 
-    /// Begins at the countdown again, also after the finish. What was driven is gone, unless it is kept.
+    /// Begins at the countdown again, also after the finish. What was driven is gone, unless it is kept; only the person's last finished drive is
+    /// held (`drive.keep_last`). The clock runs on if it was running, else it stands still.
     Drive DriveRestart = "drive.restart" {} optional {
         /// Keeps what was driven until now as a ghost first.
         keep: bool,
@@ -317,11 +324,21 @@ commands! {
         name: Option<String>,
     }
 
-    /// Sets the keys for one thing that the person can do while driving.
+    /// Makes a ghost of the person's last finished drive that they have not kept: after a restart, on another track, whenever.
+    Drive DriveKeepLast = "drive.keep_last" {} optional {
+        /// What that ghost is called, in 1 to 64 letters.
+        name: Option<String>,
+    }
+
+    /// Brings back the kept drive that was undone last, with its number and its name.
+    Drive DriveBringBack = "drive.bring_back" {} optional {}
+
+    /// Sets the keys for one thing that the person can do while driving. Only the person can.
     Drive DriveSetKeys = "drive.set_keys" {
         /// What they do: `left`, `right`, `accelerate`, `brake`, `air_brake`, `respawn`, `horn`, `restart`, `back` (two seconds) or `pause`.
         does: Does,
-        /// Up to 4 keys, like `["Up", "X"]`. They do nothing else from now on. `null` puts the usual ones back.
+        /// Up to 4 keys, like `["Up", "X"]`, each named by its place, as on an American keyboard. They do nothing else from now on. `null` puts the
+        /// usual ones back.
         keys: Change<Vec<String>>,
     } optional {}
 
@@ -354,6 +371,17 @@ queries! {
         /// Where it goes. So far only `return`: the answer has the bytes, in base64.
         to: Target,
     } optional {}
+
+    /// Tells which buttons a ghost was driven with. Only for one that has them.
+    Query GhostsGetButtons = "ghosts.get_buttons" {
+        /// Which one, like `g12`.
+        ghost: GhostRef,
+    } optional {
+        /// Only from this step of its own on. The countdown is below 0.
+        from_step: Option<i32>,
+        /// Only up to this one, which is not included.
+        to_step: Option<i32>,
+    }
 
     /// Tells who drives, how, and what has happened; and after a drive what it came to.
     Query DriveGet = "drive.get" {} optional {}
@@ -424,6 +452,21 @@ impl View for PlaybackPause {
 #[derive(Serialize)]
 pub struct AtStep {
     pub step: f64,
+    /// While the caller drives: how many steps it were, which can be fewer than asked for, and how the drive stands, as in `drive.get`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driven: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<&'static str>,
+}
+
+impl AtStep {
+    fn at(step: f64) -> Self {
+        Self {
+            step,
+            driven: None,
+            state: None,
+        }
+    }
 }
 
 /// The step of the timeline that is meant.
@@ -458,7 +501,7 @@ impl View for PlaybackSeek {
         }
         let t = &mut cx.stage.transport;
         t.seek(cx.sight, ticks);
-        Ok(AtStep { step: t.ticks() })
+        Ok(AtStep::at(t.ticks()))
     }
 }
 
@@ -468,26 +511,35 @@ impl View for PlaybackStep {
         if cx.sight.race.is_none() {
             return Err(Error::needs("track", "no track with ghosts is open"));
         }
+        if let Some(e) = cx.drive.not_there_yet(cx.by) {
+            return Err(e);
+        }
         if let Driving::At(w) = &mut *cx.drive
             && w.who == cx.by
         {
             within("steps", f64::from(self.steps), DRIVEN)?;
-            w.step(self.steps);
-            let step = w.step_now() as f64;
-            return Ok(AtStep { step });
+            let driven = Some(w.step(self.steps));
+            return Ok(AtStep {
+                step: w.step_now() as f64,
+                driven,
+                state: Some(w.state_name()),
+            });
         }
         cx.nobody_drives()?;
         let t = &mut cx.stage.transport;
         t.playing = false;
         t.seek(cx.sight, t.ticks().floor() + f64::from(self.steps));
-        Ok(AtStep { step: t.ticks() })
+        Ok(AtStep::at(t.ticks()))
     }
 }
 
 impl View for PlaybackSet {
     type Out = Done;
     fn run(self, cx: &mut ViewCx<'_>) -> Result<Done, Error> {
-        cx.stage.transport.speed = within("speed", self.speed, SPEEDS)?;
+        let speed = self.speed.map(|v| within("speed", v, SPEEDS));
+        let t = &mut cx.stage.transport;
+        t.speed = speed.transpose()?.unwrap_or(t.speed);
+        t.smooth = self.smooth.unwrap_or(t.smooth);
         Ok(Done {})
     }
 }
@@ -945,8 +997,14 @@ pub struct ButtonsAre {
     pub state: &'static str,
     /// While it is checking.
     pub job: Option<String>,
-    /// From about which step on they give another drive.
-    pub differs_from_step: Option<i64>,
+    /// Where the difference arose: in one of these steps, both included.
+    pub from_step: Option<i64>,
+    pub to_step: Option<i64>,
+    /// What has shown it: `state`, `place`, `times`, `header`, `respawns`, `stopped` or `back_to_start`.
+    pub what: Option<&'static str>,
+    /// The version of the physics that wrote them, and of these here. With another one a difference is no wonder.
+    pub sim_version: Option<u16>,
+    pub sim_version_here: u16,
     pub why: Option<String>,
 }
 
@@ -955,7 +1013,11 @@ fn buttons_of(s: &crate::session::State, key: GhostKey) -> ButtonsAre {
     let mut out = ButtonsAre {
         state: "not_yet",
         job: None,
-        differs_from_step: None,
+        from_step: None,
+        to_step: None,
+        what: None,
+        sim_version: None,
+        sim_version_here: tmds_sim::SIM_VERSION,
         why: None,
     };
     let GhostKey::Number(n) = key else {
@@ -966,13 +1028,21 @@ fn buttons_of(s: &crate::session::State, key: GhostKey) -> ButtonsAre {
         out.state = none;
         return out;
     }
+    let block = s.doc.file(n).and_then(|f| f.block());
+    out.sim_version = block.map(|b| b.sim_version);
     match s.checks.get(&n) {
         None => {}
         Some(Check::Checking(job)) => (out.state, out.job) = ("checking", Some(job.to_string())),
         Some(Check::Same) => out.state = "same",
-        Some(Check::Differs { step, why }) => {
+        Some(Check::Differs {
+            from_step,
+            to_step,
+            what,
+            ..
+        }) => {
             out.state = "differs";
-            (out.differs_from_step, out.why) = (Some(*step), Some(why.clone()));
+            (out.from_step, out.to_step) = (Some(*from_step), Some(*to_step));
+            (out.what, out.why) = (Some(*what), Some(Check::words(what).to_owned()));
         }
         Some(Check::NotChecked(why)) => (out.state, out.why) = ("not_checked", Some(why.clone())),
     }
@@ -1007,6 +1077,94 @@ impl GhostsExport {
             ghost: self.ghost.key.to_string(),
             bytes: crate::own::to_base64(&bytes),
             buttons: s.doc.file(n).is_some_and(|f| f.block().is_some()),
+        })
+    }
+}
+
+/// The buttons of a ghost, from when to when each was held.
+#[derive(Serialize)]
+pub struct GhostButtons {
+    pub ghost: String,
+    /// Its first and its last step with buttons.
+    pub first_step: i64,
+    pub last_step: i64,
+    /// By their beginning.
+    pub presses: Vec<PressIs>,
+}
+
+#[derive(Serialize)]
+pub struct PressIs {
+    /// As in `drive.hold`.
+    pub button: &'static str,
+    pub from_step: i64,
+    /// Not included.
+    pub to_step: i64,
+}
+
+impl GhostsGetButtons {
+    fn get(self, s: &Session) -> Result<GhostButtons, Error> {
+        use tmds_sim::Buttons;
+        const ALL: [(Buttons, &str); 9] = [
+            (Buttons::LEFT, "left"),
+            (Buttons::RIGHT, "right"),
+            (Buttons::ACCELERATE, "accelerate"),
+            (Buttons::BRAKE, "brake"),
+            (Buttons::DOWN, "down"),
+            (Buttons::UP, "up"),
+            (Buttons::RESPAWN, "respawn"),
+            (Buttons::RESTART, "restart"),
+            (Buttons::HORN, "horn"),
+        ];
+        let s = s.state();
+        let key = self.ghost.key;
+        let file = match key {
+            GhostKey::Number(n) => match (s.doc.file(n), s.coming.get(&n)) {
+                (Some(f), _) => Some(f),
+                (None, Some(job)) => return Err(still_read(*job)),
+                (None, None) => return Err(Error::new(Kind::NotFound, "there is no such ghost")),
+            },
+            GhostKey::Medal(_) => None,
+        };
+        let Some(block) = file.and_then(|f| f.block()) else {
+            let why = why_no_buttons(file.map(|f| &f.extra)).unwrap_or("medal");
+            let e = Error::new(Kind::NeedsButtons, "this ghost has no buttons");
+            return Err(e.with("ghost", key.to_string()).with("why", why));
+        };
+        let held = &block.buttons;
+        let index = |step: Option<i32>, else_: usize| {
+            step.map_or(else_, |v| {
+                usize::try_from(i64::from(v) + COUNTDOWN)
+                    .unwrap_or(0)
+                    .min(held.len())
+            })
+        };
+        let (from, to) = (index(self.from_step, 0), index(self.to_step, held.len()));
+        let mut presses = Vec::new();
+        for (button, name) in ALL {
+            let mut since = None;
+            // One more than there are, in which everything is up.
+            for at in from..=to.max(from) {
+                let down = at < to && held.get(at).is_some_and(|b| b.has(button));
+                match (since, down) {
+                    (None, true) => since = Some(at),
+                    (Some(first), false) => {
+                        presses.push(PressIs {
+                            button: name,
+                            from_step: first as i64 - COUNTDOWN,
+                            to_step: at as i64 - COUNTDOWN,
+                        });
+                        since = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        presses.sort_by_key(|p| p.from_step);
+        Ok(GhostButtons {
+            ghost: key.to_string(),
+            first_step: -COUNTDOWN,
+            last_step: held.len() as i64 - 1 - COUNTDOWN,
+            presses,
         })
     }
 }

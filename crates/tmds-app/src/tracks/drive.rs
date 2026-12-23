@@ -6,16 +6,16 @@
 use eframe::egui::{self, Align2, Color32, FontId};
 use tmds_core::tracks::HudTime;
 use tmds_session::{
-    Change, Check, Does, DrivePause, DriveRestart, DriveResume, DriveSetKeys, DriveStart,
-    DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, Grade, Moment, PlaybackSeek, Status,
-    Wheel, gap, point_name,
+    Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
+    DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, Grade, Moment,
+    PlaybackSeek, PlaybackSet, Status, Wheel, gap, point_name,
 };
 
 use super::camera::Mode;
 use super::garage::Car;
 use super::ghost_ui::{gap_color, raw_time};
 use super::{Opened, TracksView};
-use crate::keys::{Chosen, back};
+use crate::keys::{Chosen, GOES_ON, again, back};
 use crate::save::{Kind, Saver};
 use crate::viewers::on_a_phone;
 use crate::widgets::Widgets;
@@ -46,6 +46,13 @@ pub struct DriveView {
     was_on: bool,
     /// The drive that was kept last, until somebody has read that.
     kept: Option<GhostKey>,
+    newest: Option<u32>,
+    /// Drives that nobody has kept, or that were undone, and that the person does not want to be told of any more.
+    dismissed: [Option<usize>; 2],
+    /// The kept drive that is being saved as a file.
+    saving: Option<u32>,
+    /// Ctrl or the like was pressed for this.
+    refused_key: bool,
     pub saver: Saver,
 }
 
@@ -69,10 +76,44 @@ fn result(time: i32, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Opt
 
 /// Where a drive is kept, said plainly: nobody should lose one by surprise.
 const KEPT_UNTIL: &str = if cfg!(target_arch = "wasm32") {
-    "It stays until you close this page. Save it as a file to have it longer."
+    "It stays until you close this page. Save it as a file: \"Add file\" opens it again."
 } else {
-    "It stays until you close the program. Save it as a file to have it longer."
+    "It stays until you close the program. Save it as a file: \"Add file\" opens it again."
 };
+
+/// How long chosen keys last.
+const KEYS_LAST: &str = if cfg!(target_arch = "wasm32") {
+    "Keys you choose last until you close this page."
+} else {
+    "Keys you choose last until you close the program."
+};
+
+/// What a gamepad does, where there can be one.
+const PAD: &str = if cfg!(any(windows, target_os = "macos", target_arch = "wasm32")) {
+    "Gamepad: the stick or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, Y goes back to the \
+     checkpoint, Start pauses."
+} else {
+    "Gamepads don't work in this program on Linux yet. They do in the browser version."
+};
+/// Browsers know the buttons of some pads only by their numbers.
+const PAD_LIMIT: &str = if cfg!(target_arch = "wasm32") {
+    " If nothing happens, your browser doesn't know this pad's buttons, and it can't be used here."
+} else {
+    ""
+};
+
+/// "2026-12-23", from days since 1970-01-01 ([the rule](https://howardhinnant.github.io/date_algorithms.html#civil_from_days)).
+fn date(days: u32) -> String {
+    let z = u64::from(days) + 719_468;
+    let (era, of_era) = (z / 146_097, z % 146_097);
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year + era * 400 + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
 
 /// What is done, in the words of the list of keys, and what there is to know about it.
 fn words(d: Does) -> (&'static str, &'static str) {
@@ -101,7 +142,7 @@ fn words(d: Does) -> (&'static str, &'static str) {
             "Back 2 seconds",
             "Undoes a mistake. What was driven since is gone.",
         ),
-        Does::Pause => ("Pause", "Any driving key goes on"),
+        Does::Pause => ("Pause", GOES_ON),
     }
 }
 
@@ -130,6 +171,21 @@ fn card(ui: &egui::Ui, rect: egui::Rect, name: &str, add: impl FnOnce(&mut egui:
         });
 }
 
+/// A line above the bar with what can be done, and OK. Whether that was pressed.
+fn line(ui: &mut egui::Ui, id: &'static str, text: &str, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    let mut close = false;
+    egui::Panel::bottom(id).show(ui, |ui| {
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(text);
+            add(ui);
+            close = crate::widgets::button_here(ui, "OK", "Hides this line");
+        });
+        ui.add_space(2.0);
+    });
+    close
+}
+
 impl TracksView {
     pub(super) fn is_driving(&self) -> bool {
         self.playback.state().drive.is_on()
@@ -143,12 +199,30 @@ impl TracksView {
         w.button(button, hover, DriveStart::of);
     }
 
+    /// Pictures between the steps: for whoever watches, and for whoever drives.
+    pub(super) fn smooth_option(&self, ui: &mut egui::Ui, text: &str, hover: &str) {
+        let smooth = self.playback.state().stage.transport.smooth;
+        let w = &mut Widgets::new(ui, &self.playback.studio);
+        w.checkbox_with(smooth, text.into(), hover, |on| PlaybackSet {
+            smooth: Some(on),
+            ..PlaybackSet::of()
+        });
+    }
+
     /// Somebody has got to the wheel, or left it, since the last frame.
     fn follow_the_drive(&mut self, ctx: &egui::Context) {
-        let (is_on, is_persons, ended) = {
+        crate::keys::learn_all(ctx);
+        let newest = self.playback.state().newest_drive();
+        if !self.is_driving() {
+            if newest > self.driving.newest {
+                self.driving.kept = newest.map(GhostKey::Number);
+            }
+            self.driving.newest = newest;
+        }
+        let (is_on, is_persons) = {
             let s = self.playback.state();
             let is_persons = s.drive.who() == Some(tmds_session::Caller::Person);
-            (s.drive.is_on(), is_persons, s.ended.clone())
+            (s.drive.is_on(), is_persons)
         };
         if is_on == self.driving.was_on {
             return;
@@ -167,7 +241,6 @@ impl TracksView {
         if let Some(id) = self.view_id {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
-        self.driving.kept = ended.and_then(|e| e.ghost);
         let before = self.driving.before.take();
         // A kept drive is followed from where it ended.
         if let Some(mode) = before.filter(|_| self.driving.kept.is_none()) {
@@ -233,11 +306,12 @@ impl TracksView {
 
     fn drive_bar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
+        let ctx = ui.ctx().clone();
         let keys = self.playback.state().keys.clone();
         let hint = |d: Does| {
             let (_, more) = words(d);
             let key = keys.of(d).first().map_or("", String::as_str);
-            format!("{more}. Key: {}", crate::keys::label(key))
+            format!("{more}. Key: {}", crate::keys::label(&ctx, key))
         };
         let (paused, over, began) = {
             let s = self.playback.state();
@@ -261,12 +335,18 @@ impl TracksView {
                 w.button(button("Pause"), &hint(Does::Pause), || DrivePause {});
             }
             w.enabled = began;
-            w.button(button("Restart"), &hint(Does::Restart), DriveRestart::of);
+            w.button_for_all(button("Restart"), &hint(Does::Restart), again());
             w.button_for_all(button("Back 2 s"), &hint(Does::Back), back());
             w.enabled = true;
             let hover = "Stop driving, and choose what becomes of this drive";
             stop = w.button_here(button("Stop"), hover);
             open_keys = w.button_here(button("Keys"), "Which keys do what, and choosing others");
+            // A finished drive that a restart has taken away.
+            if let Some(last) = self.last_here() {
+                let text = format!("Keep the last drive ({last})");
+                let hover = "You have finished it and not kept it";
+                w.button(button(&text), hover, DriveKeepLast::of);
+            }
         });
         if stop {
             if began {
@@ -284,6 +364,14 @@ impl TracksView {
             }
         }
         ui.add_space(4.0);
+    }
+
+    /// The time of the last finished drive on this track that is not kept.
+    fn last_here(&self) -> Option<HudTime> {
+        let s = self.playback.state();
+        let last = s.last.as_ref()?;
+        let here = s.race.as_ref()?.source == last.track;
+        here.then(|| last.time_raw.map(HudTime::from_raw)).flatten()
     }
 
     // --- over the picture -----------------------------------------------------------------------------------
@@ -427,8 +515,7 @@ impl TracksView {
                 Color32::WHITE,
             );
             let at = center + egui::vec2(0.0, big);
-            let how = "Any driving key goes on.";
-            say(&p, at, Align2::CENTER_CENTER, how, mid, Color32::WHITE);
+            say(&p, at, Align2::CENTER_CENTER, GOES_ON, mid, Color32::WHITE);
         }
         if w.late() > TOO_LATE {
             let at = egui::pos2(rect.center().x, below);
@@ -446,11 +533,7 @@ impl TracksView {
             ui.add_space(6.0);
             let w = &mut Widgets::new(ui, &self.playback.studio);
             let text = egui::RichText::new("Go back 2 seconds").strong();
-            w.button_for_all(
-                egui::Button::new(text),
-                "Then any driving key goes on",
-                back(),
-            );
+            w.button_for_all(egui::Button::new(text), GOES_ON, back());
         });
     }
 
@@ -476,6 +559,7 @@ impl TracksView {
         };
         let can_keep = w.drive().record_count() > 0;
         let can_go_on = w.status() == Status::Paused;
+        let finished = w.finish_raw().is_some();
         drop(s);
         let mut go_on = false;
         card(ui, rect, "tracks_drive_end", |ui| {
@@ -503,9 +587,12 @@ impl TracksView {
                     ..DriveStop::of()
                 });
                 w.enabled = true;
-                let hover =
-                    "From the countdown. This drive is gone then, unless you keep it first.";
-                w.button(button("Drive again"), hover, DriveRestart::of);
+                let hover = if finished {
+                    "From the countdown. You can still keep this drive then: \"Keep the last drive\"."
+                } else {
+                    "From the countdown. This drive is gone then, unless you keep it first."
+                };
+                w.button_for_all(button("Drive again"), hover, again());
                 w.enabled = can_keep;
                 let hover = "Keeps it, too, so that there is something to watch";
                 let watch = [
@@ -533,17 +620,23 @@ impl TracksView {
     /// Which keys do what. It comes up with the first drive, and the race waits for it.
     fn keys_card(&mut self, ui: &egui::Ui, rect: egui::Rect) {
         let keys = self.playback.state().keys.clone();
+        let smooth = self.playback.state().stage.transport.smooth;
         let changing = &mut self.driving.changing;
+        let refused_key = &mut self.driving.refused_key;
         let studio = &self.playback.studio;
         if let Some(d) = *changing {
             match crate::keys::chosen(ui.ctx()) {
                 Chosen::NotYet => {}
+                Chosen::System => *refused_key = true,
                 Chosen::Never => *changing = None,
                 Chosen::Key(key) => {
                     studio.send(DriveSetKeys::of(d, vec![key]));
                     *changing = None;
                 }
             }
+        }
+        if changing.is_none() {
+            *refused_key = false;
         }
         let begins = {
             let s = self.playback.state();
@@ -570,9 +663,13 @@ impl TracksView {
                                 if !more.is_empty() {
                                     label.on_hover_text(more);
                                 }
-                                let of: Vec<String> =
-                                    keys.of(d).iter().map(|k| crate::keys::label(k)).collect();
+                                let of: Vec<String> = keys
+                                    .of(d)
+                                    .iter()
+                                    .map(|k| crate::keys::label(ui.ctx(), k))
+                                    .collect();
                                 let text = match *changing == Some(d) {
+                                    true if *refused_key => "not that one, press another".into(),
                                     true => "press a key".to_owned(),
                                     false if of.is_empty() => "none".to_owned(),
                                     false => of.join("  or  "),
@@ -587,15 +684,24 @@ impl TracksView {
                             }
                         });
                 });
-            ui.weak("Gamepad: the stick or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, Y goes back to the \
-                     checkpoint, Start pauses.");
+            ui.weak(format!(
+                "Letters go by their place on the keyboard. {KEYS_LAST}"
+            ));
+            ui.weak(format!("{PAD}{PAD_LIMIT}"));
+            let w = &mut Widgets::new(ui, studio);
+            let hover = "The car glides from step to step on screens that show more than 60 pictures a second. You see it a sixtieth of a second later \
+                         then. The drive itself stays the same.";
+            w.checkbox_with(smooth, "Smoother picture".into(), hover, |on| PlaybackSet {
+                smooth: Some(on),
+                ..PlaybackSet::of()
+            });
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, studio);
                 let text = if begins { "Start" } else { "Close" };
                 let text = egui::RichText::new(text).size(16.0).strong();
                 let button = egui::Button::new(text).min_size(egui::vec2(96.0, 32.0));
-                close = w.button_here(button, "Or press any driving key");
+                close = w.button_here(button, "Or steer, accelerate or brake");
                 if keys != tmds_session::Keys::default() {
                     let usual = Does::ALL.map(|d| DriveSetKeys::of(d, Change::Reset).into());
                     let hover = "Every key as it was in the beginning";
@@ -618,17 +724,25 @@ impl TracksView {
 
     // --- afterwards -----------------------------------------------------------------------------------------
 
-    /// Above the bar, after a drive was kept: what became of it, and what now.
+    /// Above the bar: what became of a drive, and what now.
     pub(super) fn kept_line(&mut self, ui: &mut egui::Ui) {
+        self.has_been_saved();
+        self.undone_line(ui);
+        self.last_line(ui);
         let Some(key) = self.driving.kept else { return };
-        let name = self.playback.name(key);
         let GhostKey::Number(n) = key else { return };
-        let is_there = self.playback.state().doc.has(n);
-        if !is_there {
-            // Ctrl+Z.
-            self.driving.kept = None;
+        let is_here = {
+            let s = self.playback.state();
+            s.race.as_ref().is_some_and(|r| r.entry(key).is_some())
+        };
+        if !is_here {
+            // Ctrl+Z, or another track.
+            if !self.playback.state().doc.has(n) {
+                self.driving.kept = None;
+            }
             return;
         }
+        let name = self.playback.name(key);
         let mut close = false;
         egui::Panel::bottom("tracks_kept").show(ui, |ui| {
             ui.add_space(2.0);
@@ -660,11 +774,71 @@ impl TracksView {
         }
     }
 
+    /// A finished drive that nobody has kept.
+    fn last_line(&mut self, ui: &mut egui::Ui) {
+        let id = self.playback.state().last.as_ref().map(|l| l.id());
+        let Some(time) = self.last_here().filter(|_| id != self.driving.dismissed[0]) else {
+            return;
+        };
+        let text = format!("Your last drive, {time}, is not kept.");
+        let studio = &self.playback.studio;
+        let close = line(ui, "tracks_last", &text, |ui| {
+            let w = &mut Widgets::new(ui, studio);
+            let hover = "Makes a ghost of it, with its buttons";
+            w.button(
+                egui::Button::new("Keep the last drive"),
+                hover,
+                DriveKeepLast::of,
+            );
+        });
+        if close {
+            self.driving.dismissed[0] = id;
+        }
+    }
+
+    /// A kept drive that Ctrl+Z has taken away.
+    fn undone_line(&mut self, ui: &mut egui::Ui) {
+        let undone = {
+            let s = self.playback.state();
+            let here = s.race.as_ref().map(|r| r.source);
+            let u = s.undone.as_ref().filter(|u| Some(u.track) == here);
+            u.and_then(|u| Some((u.id(), u.was.as_ref()?.1.to_string())))
+        };
+        let Some((id, name)) = undone.filter(|(id, _)| Some(*id) != self.driving.dismissed[1])
+        else {
+            return;
+        };
+        let text = format!("{name} was undone.");
+        let studio = &self.playback.studio;
+        let close = line(ui, "tracks_undone", &text, |ui| {
+            let w = &mut Widgets::new(ui, studio);
+            let hover = "It is a ghost again, with its buttons and its name";
+            w.button(egui::Button::new("Bring it back"), hover, || {
+                DriveBringBack {}
+            });
+        });
+        if close {
+            self.driving.dismissed[1] = Some(id);
+        }
+    }
+
+    /// The file that was asked for is there.
+    fn has_been_saved(&mut self) {
+        if self.driving.saver.is_saved()
+            && let Some(n) = self.driving.saving.take()
+        {
+            self.playback.studio.tell_saved(n);
+        }
+    }
+
     fn save_button(&mut self, ui: &mut egui::Ui, number: u32, name: &str) {
         if self.driving.saver.button(ui, "Save as a file", true) {
             let file = self.playback.state().file_of(number);
             match file {
-                Some(bytes) => self.driving.saver.start(ui.ctx(), name, Kind::Ghost, bytes),
+                Some(bytes) => {
+                    self.driving.saving = Some(number);
+                    self.driving.saver.start(ui.ctx(), name, Kind::Ghost, bytes);
+                }
                 None => self.driving.saver.fail("This ghost is gone.".into()),
             }
         }
@@ -674,6 +848,17 @@ impl TracksView {
     pub(super) fn own_ghost(&mut self, ui: &mut egui::Ui) {
         let Some((key @ GhostKey::Number(n), _)) = self.playback.focus() else {
             return;
+        };
+        self.has_been_saved();
+        let (day, has_driver, has_finished) = {
+            let s = self.playback.state();
+            let block = s.doc.file(n).and_then(|f| f.block());
+            let finish = s.finish_step(key);
+            (
+                s.day_of(n),
+                block.is_some_and(|b| b.about.driver.is_some()),
+                finish.is_some_and(|f| s.own_ticks(key) >= f),
+            )
         };
         let (check, has_buttons, can, step) = {
             let s = self.playback.state();
@@ -694,19 +879,37 @@ impl TracksView {
             Some(Check::Same) => {
                 "Its buttons are in it, and they give exactly this drive.".to_owned()
             }
-            Some(Check::Differs { step, why }) => {
-                let at = f64::from(tmds_core::ghosts::TICK) * *step as f64 / 4096.0;
+            Some(Check::Differs { to_step, what, .. }) => {
+                let at = f64::from(tmds_core::ghosts::TICK) * *to_step as f64 / 4096.0;
+                let why = Check::words(what);
                 format!("Its buttons give another drive from about {at:.1} s on: {why}.")
             }
             Some(Check::NotChecked(why)) => format!("Its buttons could not be tried: {why}."),
         };
         ui.add_space(4.0);
         ui.label(said);
+        if has_buttons {
+            // What goes along with it when somebody passes the file on.
+            let day = day.map_or("no day".into(), |d| {
+                format!("the day of the drive ({}, UTC)", date(d))
+            });
+            let name = if has_driver {
+                "a driver's name"
+            } else {
+                "no name"
+            };
+            ui.weak(format!(
+                "Besides the drive, its file holds its buttons, its paint, {day}, and {name}."
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             let w = &mut Widgets::new(ui, &self.playback.studio);
-            w.enabled = can;
-            let hover =
-                "Takes the wheel at this moment. Everything before it stays as it was driven.";
+            w.enabled = can && !has_finished;
+            let hover = if can && has_finished {
+                "It has finished by then. Go back to a moment before the finish first."
+            } else {
+                "Takes the wheel at this moment. Everything before it stays as it was driven."
+            };
             w.button(egui::Button::new("Drive from here"), hover, || {
                 DriveTakeOver::of(GhostKey::Number(n), Moment::Step(step))
             });
@@ -765,5 +968,21 @@ mod tests {
         assert_eq!(title, "No medal this time");
         // As fast as bronze is not bronze.
         assert_eq!(more.as_deref(), Some("0:00.00 slower than bronze"));
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    #[test]
+    fn days_have_dates() {
+        for (days, date) in [
+            (0, "1970-01-01"),
+            (59, "1970-03-01"),
+            (19_782, "2024-02-29"),
+            (20_454, "2026-01-01"),
+            (20_810, "2026-12-23"),
+        ] {
+            assert_eq!(super::date(days), date);
+        }
     }
 }

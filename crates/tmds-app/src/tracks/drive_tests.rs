@@ -385,7 +385,7 @@ fn the_window_loses_the_keyboard() {
     h.frame(vec![Event::WindowFocused(false)]);
     h.frames(30);
     assert_eq!((h.step(), h.status()), (at, Status::Paused));
-    h.says("Any driving key goes on.");
+    h.says("Steer, accelerate or brake to go on.");
     // The key went up somewhere else, so nobody told.
     h.w.unfocused = false;
     h.frame(vec![Event::WindowFocused(true)]);
@@ -483,6 +483,7 @@ fn the_small_bar() {
     h.frames(2);
     assert!(!h.v.is_driving());
     assert!(h.w.text.contains("Follow") && !h.w.text.contains("Kept"));
+    assert!(!h.w.text.contains("last drive"), "it had no finish");
     h.no_problems();
 }
 
@@ -494,9 +495,20 @@ fn a_key_can_be_chosen() {
     h.frames(5);
     h.click("Change");
     h.says("press a key");
-    h.tap(Key::Q);
+    // Ctrl would be part of every shortcut.
+    h.tap(Key::ControlLeft);
     h.frames(2);
+    h.says("not that one");
+    // A finger stays on a key for some frames.
+    h.down(Key::Q);
+    h.frames(5);
     h.says("Q");
+    assert!(
+        !h.wheel(|w| w.touched || w.has_begun()),
+        "that was no driving"
+    );
+    h.up(Key::Q);
+    h.frames(2);
     let does = |h: &Hall, k: &str| h.v.playback.state().keys.does(k);
     assert_eq!((does(&h, "Q"), does(&h, "Left")), (Some(Does::Left), None));
     assert!(!h.wheel(|w| w.touched), "that was no driving");
@@ -547,14 +559,162 @@ fn a_gamepad_drives() {
     h.w.host.pads.made_up = Some(start);
     h.frames(5);
     assert_eq!(h.status(), Status::Paused, "held is one press");
-    // Pulled out while something is held.
+    // Unplugged while something is held: nobody can drive now.
     h.w.host.pads.made_up = Some(gas);
     h.frames(5);
-    assert_eq!(h.last(), Buttons::ACCELERATE);
+    assert_eq!(
+        (h.last(), h.status()),
+        (Buttons::ACCELERATE, Status::Driving)
+    );
     h.w.host.pads.made_up = None;
     h.frames(3);
-    assert_eq!(h.last(), Buttons::NONE);
+    assert_eq!(h.status(), Status::Paused);
+    h.down(Key::ArrowLeft);
+    h.frames(3);
+    assert_eq!(h.last(), Buttons::LEFT);
+    // One that only lies there does not matter.
+    h.w.host.pads.made_up = Some(Pad::default());
+    h.frames(3);
+    h.w.host.pads.made_up = None;
+    h.frames(3);
+    assert_eq!(h.status(), Status::Driving);
     h.no_problems();
+}
+
+/// The window was elsewhere, and the finger is still on the trigger: that alone does not go on, but it counts as soon as the race does.
+#[test]
+fn a_trigger_that_is_still_held_counts_again() {
+    let mut h = Hall::made_up();
+    h.w.host.pads.made_up = Some(Pad::default());
+    h.click("Drive");
+    h.frames(5);
+    let gas = Pad {
+        right_trigger: true,
+        ..Pad::default()
+    };
+    h.w.host.pads.made_up = Some(gas);
+    h.wait("the start", Hall::has_begun);
+    h.until(30);
+    h.w.unfocused = true;
+    h.frame(vec![Event::WindowFocused(false)]);
+    h.frames(10);
+    h.w.unfocused = false;
+    h.frame(vec![Event::WindowFocused(true)]);
+    h.frames(30);
+    assert_eq!(h.status(), Status::Paused);
+    h.down(Key::ArrowLeft);
+    h.frames(3);
+    assert_eq!(h.last(), Buttons::LEFT | Buttons::ACCELERATE);
+    h.no_problems();
+}
+
+/// A finished drive, taken away by the key, is offered in the bar; one that was left, over the bar for watchers.
+#[test]
+fn the_last_drive_can_still_be_kept() {
+    let mut h = Hall::made_up();
+    let finish = |h: &mut Hall| {
+        h.wait("the finish", |h| h.status() == Status::Over);
+        h.wheel(|w| w.finish_raw()).expect("a time")
+    };
+    h.drive();
+    let time = finish(&mut h);
+    h.tap(Key::R);
+    h.frames(3);
+    assert_eq!(h.status(), Status::Driving, "it begins at once");
+    let time = tmds_core::tracks::HudTime::from_raw(time).to_string();
+    h.click(&format!("Keep the last drive ({time})"));
+    h.frames(3);
+    assert!(h.v.is_driving() && h.v.playback.state().doc.has(1));
+    assert!(!h.w.text.contains("Keep the last drive"));
+    // The next one is left on purpose, and still there.
+    finish(&mut h);
+    h.click("Leave");
+    h.frames(2);
+    h.says("is not kept.");
+    h.says("Kept as Drive 1.");
+    h.click("Keep the last drive");
+    h.frames(3);
+    h.says("Kept as Drive 2.");
+    assert!(!h.w.text.contains("is not kept."));
+    h.wait("the check", |h| {
+        h.v.playback.state().checks.get(&2) == Some(&Check::Same)
+    });
+
+    // Ctrl+Z, held for a while, is one step back.
+    let undo = |repeat| Event::Key {
+        key: Key::Z,
+        physical_key: Some(Key::Z),
+        pressed: true,
+        repeat,
+        modifiers: Modifiers::COMMAND,
+    };
+    h.frame(vec![undo(false)]);
+    for _ in 0..10 {
+        h.frame(vec![undo(true)]);
+    }
+    let there = |h: &Hall| [1, 2].map(|n| h.v.playback.state().doc.has(n));
+    assert_eq!(there(&h), [true, false]);
+    h.says("Drive 2 was undone.");
+    h.click("Bring it back");
+    h.frames(3);
+    assert_eq!(there(&h), [true, true]);
+    h.says("Kept as Drive 2.");
+    assert!(!h.w.text.contains("was undone"));
+    // Saved as a file, it need not be named any more.
+    assert_eq!(h.v.playback.state().unsaved(), ["Drive 1", "Drive 2"]);
+    h.click("Save as a file");
+    h.frames(2);
+    assert_eq!(h.v.playback.state().unsaved(), ["Drive 1"]);
+    h.no_problems();
+}
+
+/// Keys go by their place: on a French keyboard, W is where Z is printed.
+#[test]
+fn letters_go_by_their_place() {
+    let mut h = Hall::made_up();
+    let at = |key, place, pressed| Event::Key {
+        key,
+        physical_key: Some(place),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    h.click("Drive");
+    h.frames(5);
+    h.says("Up arrow  or  W  or  X");
+    h.frame(vec![at(Key::Z, Key::W, true)]);
+    h.wait("the start", Hall::has_begun);
+    h.until(20);
+    assert_eq!(h.last(), Buttons::ACCELERATE);
+    h.frame(vec![at(Key::Q, Key::A, true)]);
+    h.frames(2);
+    assert_eq!(h.last(), Buttons::ACCELERATE | Buttons::LEFT);
+    h.frame(vec![at(Key::Q, Key::A, false), at(Key::Z, Key::W, false)]);
+    h.frames(2);
+    assert_eq!(h.last(), Buttons::NONE);
+    // What it means elsewhere does nothing: their A is where Q is.
+    h.frame(vec![at(Key::A, Key::Q, true)]);
+    h.frames(2);
+    assert_eq!(h.last(), Buttons::NONE);
+    h.click("Keys");
+    h.frames(2);
+    h.says("Up arrow  or  Z  or  X");
+    h.says("Left arrow  or  Q");
+    h.no_problems();
+}
+
+/// What is being prepared is said before the work begins, which can take longer than a frame.
+#[test]
+fn it_says_that_it_prepares() {
+    let mut h = Hall::made_up();
+    h.click("Drive");
+    let mut said = h.w.text.contains("Getting the car ready.");
+    for _ in 0..3 {
+        said |= h.w.text.contains("Getting the car ready.");
+        assert!(said || h.v.playback.state().drive.wheel().is_none());
+        h.frame(Vec::new());
+    }
+    assert!(said);
 }
 
 /// Where the simulation cannot go on, it says so in one sentence, and there is a way out.
@@ -578,7 +738,7 @@ fn a_place_it_cannot_drive_past() {
     h.click("Go back 2 seconds");
     h.frames(30);
     assert_eq!((h.step(), h.status()), (at - 120, Status::Paused));
-    h.says("Any driving key goes on.");
+    h.says("Steer, accelerate or brake to go on.");
     h.up(Key::ArrowUp);
     h.down(Key::ArrowDown);
     h.frames(60);
@@ -837,8 +997,10 @@ fn the_six_cases_by_commands() {
         d.advance(usize::MAX);
         let about = About {
             skin: Some(0),
+            date_utc: h.v.playback.state().day_of(n as u32 + 1),
             ..About::default()
         };
+        assert!(about.date_utc > Some(20_000), "the day is in it");
         assert!(file == write_ghost(&d, &about).expect("a file"), "{name}");
         println!("{name} on {track}: {is}");
     }
@@ -945,6 +1107,7 @@ fn a_real_race_through_the_ui() {
         let path = std::path::Path::new(&dir).join("driven.ghost");
         std::fs::write(path, &file).expect("writes");
     }
+    h.says("Besides the drive, its file holds its buttons, its paint, the day of the drive (2");
     // From here on somebody else.
     h.v.playback.seek(200.0);
     h.frames(2);
@@ -962,6 +1125,61 @@ fn a_real_race_through_the_ui() {
     h.frames(3);
     assert!(!h.w.text.contains("Drive from here"));
     h.no_problems();
+}
+
+/// A save that is dropped on the window while somebody drives waits until they are done.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_dropped_save_waits() {
+    let mut h = rom_hall(None);
+    h.select("sta/practice/0");
+    h.drive();
+    h.until(100);
+    let saves = [super::own::tests::made_up_save()];
+    assert!(h.v.set_saves(&saves, Some(saves[0].id)));
+    h.frames(20);
+    assert!(h.v.is_driving() && h.step() > 100);
+    h.up(Key::ArrowUp);
+    h.click("Stop");
+    h.click("Keep it");
+    h.frames(5);
+    assert!(h.v.playback.state().doc.has(1));
+    let shown = h.v.selected.expect("a track");
+    assert!(shown.as_custom().is_some(), "now it is its turn: {shown:?}");
+    h.no_problems();
+}
+
+/// A ghost of ours says where it was driven, and is refused elsewhere, with the track's name.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_belongs_to_its_track() {
+    let mut h = rom_hall(None);
+    let drive = |h: &mut Hall| {
+        h.call("drive.start", json!({}));
+        h.frame(Vec::new());
+        h.call("playback.step", json!({ "steps": 260 }));
+        h.call("drive.stop", json!({ "keep": true }));
+    };
+    h.select("sta/practice/0");
+    drive(&mut h);
+    let to = json!({ "ghost": "g1", "to": "return" });
+    let file = h.call("ghosts.export", to);
+    let mut import = |track: &str| {
+        h.select(track);
+        let from = json!({ "from": { "bytes": file["bytes"] } });
+        let is = h.call("ghosts.import", from);
+        h.wait("the import", |h| !h.w.host.shell().session().is_busy());
+        h.call("jobs.get", json!({ "job": is["job"] }))
+    };
+    // As many laps and checkpoints: only the layout tells them apart.
+    let job = import("sta/practice/1");
+    let error = &job["error"]["data"];
+    assert_eq!(
+        (&error["why"], &error["track"]),
+        (&json!("another_track"), &json!("sta/practice/0")),
+        "{job}"
+    );
+    assert_eq!(import("sta/practice/0")["state"], "done");
 }
 
 /// Only races can be driven in this round.

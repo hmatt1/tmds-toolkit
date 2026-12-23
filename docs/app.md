@@ -127,6 +127,9 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `rom_source.rs`  | `RomSource`: the supported ROM through tmds-core (NitroFS files and the game's VFS files). |
 | `loader.rs`      | Reading picked or dropped files off the UI thread, one at a time, and the SHA-1 computed in time slices. |
 | `host.rs`        | The session's link to the world: real time, a thread for its jobs, calls from other threads.   |
+| `host/pace.rs`   | Even time out of the trembling moments at which pictures are asked for.                      |
+| `host/leave.rs`  | Web: the browser's question before a page with unsaved drives is left.                      |
+| `drives.rs`      | A part of `app.rs`: kept drives are named before a game is closed or forgotten.              |
 | `host/pads.rs`   | Gamepads: the browser's interface, `gilrs` on Windows and macOS, none on Linux.             |
 | `widgets.rs`, `keys.rs` | The widgets and keys of views that have moved to the session: each sends a command. The keys for driving go to the session directly. |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
@@ -525,14 +528,22 @@ trigger positions are in a collapsed **Technical details** section.
   - **Keys:** arrows or A and D steer; Up, W or X accelerates; Down, S or C is the console's B: it brakes and reverses, and in the air it slows the car. V is the console's Down, which slows
     the car in the air only, for landing without braking; nothing the console can do is missing. Backspace goes back to the last checkpoint, R restarts, B goes back 2 seconds, Esc or P
     pauses, H or Space is the horn (no sound yet). They are shown with every drive until a driving key has been used, and each can be changed; the choice lasts as long as the page or program.
-    Steering is left, none or right, as in the game. Keys go by their letter, not their place. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
+    Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
+    key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, Back restarts,
-    the left shoulder button goes back 2 seconds, Start pauses. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
+    the left shoulder button goes back 2 seconds, Start pauses. Unplugging the one that is driven with pauses, too. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
     0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
   - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
-    plays it. A kept drive lasts until the page or program is closed, which the line above the bar says, with **Save as a file** (`.ghost`: the game's format with the buttons behind it).
-  - **In the details** of such a ghost: whether its buttons give exactly this drive, and **Drive from here**, which takes the wheel at the moment shown.
+    plays it. A kept drive lasts until the page or program is closed, which the line above the bar says, with **Save as a file** (`.ghost`: the game's format with the buttons behind it, the paint and the
+    day in UTC, but no name; the details say so).
+  - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars. Ctrl+Z takes a kept drive away, once however long it
+    is held, and **Bring it back** undoes that. Before the game is closed or forgotten, unsaved drives are named; they are back when it is opened again. In a browser the page asks before it is left (on
+    the desktop nothing asks yet when the window is closed). A save that is dropped on the window waits until nobody drives.
+  - **In the details** of such a ghost: whether its buttons give exactly this drive, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
   - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
+  - **Smoother picture** (on the card with the keys; for watching it is *Glide between the recorded moments* under **More options**): pictures between the steps, off at first. Measured with Chrome's own moments over a
+    minute: at 60 pictures a second 33 did not have exactly one step, now 11, of which 10 cannot be avoided; at 120 and 240 there were 15 and 38 uneven ones, now none. At 144 each step is shown
+    for two or three pictures, which only this option evens out.
   - **Differences from the game:** the camera is the one of the replays, without the extras for one's own car (see above). No sounds. On a phone it says that a keyboard or a gamepad is needed.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
   included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that no recording holds

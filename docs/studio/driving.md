@@ -16,7 +16,7 @@ Real time and held buttons in, updates of the race out. It has no clock, no keyb
 | `release_all()` | The window lost the focus, or the keyboard goes elsewhere. What no update has read yet is forgotten, too |
 | `turn(elapsed) -> Turn` | Once per frame, with the real time since the last one. Drives what is due, **at most 3 updates**. `turn.events()`: what happened in each; `turn.late`: how many updates there was no time for |
 | `update()` | Exactly one update, without time, also while paused: for scripts and tests |
-| `pause()`, `resume()` | After a pause the steering, gas and brake that are held count; X, Y and R have to be pressed anew |
+| `pause()`, `resume()` | After a pause the steering, gas and brake that are held count; X, Y and R have to be pressed anew. A new press of them counts also where the update before had them held: after going back, or after taking over a ghost |
 | `back(updates)` | Back in time. `Driver::updates_in(Duration)` turns seconds into updates. It goes back over a restart, too, so it undoes a Y pressed by mistake |
 | `restart() -> Drive` | From the start, whatever the state. Gives back what was driven until now, to keep it |
 | `status()` | `Paused`, `Driving`, `Refused { piece }`, `Over`, `Full` |
@@ -75,8 +75,8 @@ The fingerprint does **not** hold the kind (race or platform), and counts the pi
 
 ## 5. Not there yet
 
-- Slow motion on purpose, and pictures between two updates on a fast screen. Both need only the last two states; the drive would not change. The second would show
-  the car one update later than now, so it stays off.
+- Slow motion on purpose, and pictures between two updates on a fast screen. Both need only the last two states; the drive would not change. The second is
+  built in the session (`playback.set { smooth }`) and off at first, since it shows the car one update later.
 - Touch controls: the app's.
 - Several attempts of one session as ghosts: `Drive::attempts()` and `Drive::only(i)` give each of them. An attempt can have 30 minutes; when a session gets longer
   than that, the earlier attempts are forgotten to make room.

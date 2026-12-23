@@ -24,6 +24,8 @@ pub enum Kind {
     Busy,
     /// The ghost has no buttons, or none that can be used.
     NeedsButtons,
+    /// This caller may not.
+    NotAllowed,
     /// Somebody has called it off.
     Cancelled,
     /// A file that is not one of ours, or damaged.
@@ -47,6 +49,7 @@ impl Kind {
             Self::Conflict => "conflict",
             Self::Busy => "busy",
             Self::NeedsButtons => "needs_buttons",
+            Self::NotAllowed => "not_allowed",
             Self::Cancelled => "cancelled",
             Self::RefusedFile => "refused_file",
             Self::TooLarge => "too_large",
@@ -67,6 +70,7 @@ impl Kind {
             Self::RefusedFile => 1005,
             Self::TooLarge => 1006,
             Self::Conflict => 1008,
+            Self::NotAllowed => 1011,
             Self::Cancelled => 1013,
             Self::Busy => 1014,
             Self::Failed => 1015,

@@ -273,6 +273,12 @@ impl TracksView {
         if !self.playback.has_race() {
             return;
         }
+        self.smooth_option(
+            ui,
+            "Glide between the recorded moments",
+            "For screens that show more than 60 pictures a second. The game shows each recorded moment as it is; the pictures between them \
+             are this viewer's addition.",
+        );
         let p = &mut self.playback;
         let before = (p.hide_overlaps, p.names);
         ui.checkbox(&mut p.hide_overlaps, "Hide ghosts that overlap")

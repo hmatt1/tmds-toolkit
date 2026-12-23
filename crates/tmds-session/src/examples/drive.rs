@@ -54,3 +54,26 @@ pub fn over_area() -> Area {
         )],
     }
 }
+
+/// With a finished drive of the person's that they have not kept, and a kept one that they have undone.
+pub fn last_area() -> Area {
+    Area {
+        before: vec![
+            ("drive.start", json!({})),
+            ("drive.hold", json!({ "accelerate": true })),
+            ("playback.step", json!({ "steps": 300 })),
+            ("drive.stop", json!({ "keep": true })),
+        ],
+        examples: vec![
+            ("ghosts.get_buttons", json!({ "ghost": "g1" }), |r, _| {
+                r["presses"][0]["button"] == "accelerate" && r["first_step"] == -181
+            }),
+            ("drive.keep_last", json!({ "name": "Nearly" }), |r, s| {
+                r["ghost"] == "g2" && s.last.is_none()
+            }),
+            ("drive.bring_back", json!({}), |r, s| {
+                r["ghost"] == "g3" && s.undone.is_none()
+            }),
+        ],
+    }
+}

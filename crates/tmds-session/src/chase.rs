@@ -43,6 +43,17 @@ pub struct View {
     pub up: V,
 }
 
+impl View {
+    /// `t` of the way to another view.
+    pub(crate) fn towards(&self, to: &Self, t: f32) -> Self {
+        Self {
+            eye: lerp(self.eye, to.eye, t),
+            look: lerp(self.look, to.look, t),
+            up: lerp(self.up, to.up, t),
+        }
+    }
+}
+
 fn fx(v: i32) -> f32 {
     v as f32 / 4096.0
 }
@@ -265,11 +276,7 @@ impl Chase {
             return Some(a);
         }
         let b = led.next.view(&self.params);
-        Some(View {
-            eye: lerp(a.eye, b.eye, t),
-            look: lerp(a.look, b.look, t),
-            up: lerp(a.up, b.up, t),
-        })
+        Some(a.towards(&b, t))
     }
 }
 

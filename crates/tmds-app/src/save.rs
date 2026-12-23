@@ -121,6 +121,11 @@ impl Saver {
         self.message = None;
     }
 
+    /// Whether the last file has arrived where it was to go.
+    pub fn is_saved(&self) -> bool {
+        matches!(self.message, Some(Ok(_)))
+    }
+
     /// The button. Returns whether it was clicked.
     pub fn button(&mut self, ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
         #[cfg(not(target_arch = "wasm32"))]

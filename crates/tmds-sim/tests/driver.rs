@@ -142,6 +142,45 @@ fn lost_focus_lets_everything_go() {
     assert_eq!(last(&d, 1), [A]);
 }
 
+/// After a jump in time the update before is not what the fingers did last: a new press of X or Y is one all the same.
+#[test]
+fn a_press_after_a_jump_in_time_counts() {
+    let mut d = going();
+    d.press(A);
+    updates(&mut d, 250);
+    d.press(X);
+    updates(&mut d, 3);
+    d.release(X);
+    updates(&mut d, 5);
+    let put_back = |mut d: Driver| {
+        d.press(X);
+        d.release(X);
+        let mut events = (0..2).map(|_| d.update().unwrap().put_back);
+        events.any(|p| p.is_some())
+    };
+    // Back into the middle of the old press, and just behind it.
+    for n in [6, 7, 5, 1] {
+        let mut back = d.clone();
+        back.back(n);
+        assert!(put_back(back.clone()), "back by {n}");
+        back.pause();
+        back.resume();
+        assert!(put_back(back), "back by {n}, after a pause");
+    }
+    let driven = d.drive().progress().driven;
+    for n in [5, 6, 7] {
+        let over = Driver::take_over(d.drive().clone(), driven - n).unwrap();
+        let mut over = over;
+        over.resume();
+        assert!(put_back(over), "taken over {n} before the end");
+    }
+    // Held all the time, it is no press.
+    d.press(X);
+    updates(&mut d, 1);
+    d.back(1);
+    assert_eq!(d.update().unwrap().put_back, None);
+}
+
 #[test]
 fn a_pause_holds_the_race() {
     let ms = Duration::from_millis(17);

@@ -117,12 +117,13 @@ impl Held {
         out
     }
 
-    /// Time stood still or jumped: what was pressed meanwhile is not a press any more.
-    fn settle(&mut self) {
+    /// Time stood still or jumped: what was pressed meanwhile is not a press any more. `before`: the buttons of the update before the next
+    /// one. X, Y and R among them have to be up once, or pressing them would be no press for the race.
+    fn settle(&mut self, before: Buttons) {
         self.fresh = Buttons::NONE;
         self.gap = Buttons::NONE;
         self.muted = Buttons(self.now.0 & ON_PRESS.0);
-        self.read = self.now.without(self.muted);
+        self.read = self.now.without(self.muted) | Buttons(before.0 & ON_PRESS.0);
     }
 }
 
@@ -157,9 +158,11 @@ impl Driver {
     }
 
     fn with(drive: Drive) -> Self {
+        let mut held = Held::default();
+        held.settle(drive.state().buttons_before);
         Self {
             drive,
-            held: Held::default(),
+            held,
             owed: 0,
             paused: true,
             refused: None,
@@ -251,7 +254,7 @@ impl Driver {
     /// After [`Status::Refused`] the same update is tried again.
     pub fn resume(&mut self) {
         if self.paused || self.refused.is_some() {
-            self.held.settle();
+            self.held.settle(self.drive.state().buttons_before);
             self.owed = 0;
         }
         self.paused = false;
@@ -266,7 +269,7 @@ impl Driver {
         let _ = self.drive.change_from(to, &[]);
         // From the last saved state up to there: fewer than 60 updates.
         self.drive.advance(usize::MAX);
-        self.held.settle();
+        self.held.settle(self.drive.state().buttons_before);
         self.owed = 0;
         self.refused = None;
     }
@@ -275,7 +278,7 @@ impl Driver {
     /// driver that was paused still is.
     pub fn restart(&mut self) -> Drive {
         let new = Drive::new(self.drive.world().clone(), RunStart::default());
-        self.held.settle();
+        self.held.settle(new.state().buttons_before);
         self.owed = 0;
         self.refused = None;
         std::mem::replace(&mut self.drive, new)

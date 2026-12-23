@@ -87,7 +87,7 @@ impl<'a> Widgets<'a> {
     fn add(&mut self, button: egui::Button<'_>, hover: &str) -> egui::Response {
         let mut r = self.ui.add_enabled(self.enabled, button);
         if !hover.is_empty() {
-            r = r.on_hover_text(hover);
+            r = r.on_hover_text(hover).on_disabled_hover_text(hover);
         }
         note(&r);
         r
@@ -119,8 +119,22 @@ impl<'a> Widgets<'a> {
         text: String,
         make: impl Fn(bool) -> C,
     ) {
+        self.checkbox_with(now, text, "", make);
+    }
+
+    /// The same with an explanation.
+    pub fn checkbox_with<C: Into<Command>>(
+        &mut self,
+        now: bool,
+        text: String,
+        hover: &str,
+        make: impl Fn(bool) -> C,
+    ) {
         let mut on = now;
-        let r = self.ui.checkbox(&mut on, text);
+        let mut r = self.ui.checkbox(&mut on, text);
+        if !hover.is_empty() {
+            r = r.on_hover_text(hover);
+        }
         note(&r);
         if on != now {
             self.studio.send(make(on));
@@ -218,6 +232,13 @@ impl<'a> Widgets<'a> {
             self.studio.send_drag(make(o));
         }
     }
+}
+
+/// [`Widgets::button_here`] where there is nothing to send.
+pub fn button_here(ui: &mut egui::Ui, text: &str, hover: &str) -> bool {
+    let r = ui.button(text).on_hover_text(hover);
+    note(&r);
+    r.clicked()
 }
 
 /// The picture has the keyboard while somebody drives, unless they have gone to a button with Tab: else the arrow keys would look for one.

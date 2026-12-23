@@ -30,6 +30,7 @@ fn areas() -> Vec<Area> {
         camera::area(),
         drive::area(),
         drive::over_area(),
+        drive::last_area(),
         ghosts::area(),
         edit::area(),
     ]
@@ -49,8 +50,15 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
     if s.state().doc.has(1) {
         // Its buttons are tried first.
         made_up::finish_jobs(&mut s);
+        made_up::hold_drives(&mut s);
     }
     for (name, params, holds) in area.examples {
+        // Theirs alone.
+        let who = if name == "drive.set_keys" {
+            Caller::Person
+        } else {
+            who
+        };
         let at = left.iter().position(|s| s.name == name);
         let spec = left.remove(at.unwrap_or_else(|| panic!("{name}: twice, or not there")));
         let before = (s.state().doc.clone(), s.state().revision);

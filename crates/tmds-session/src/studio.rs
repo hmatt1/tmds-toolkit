@@ -134,6 +134,11 @@ impl Studio {
         self.0.report.set(r);
     }
 
+    /// The person has this kept drive as a file now.
+    pub fn tell_saved(&self, number: u32) {
+        self.0.session.borrow_mut().mark_saved(number);
+    }
+
     /// The open track can be driven on. `balloon`: the ones it is shown with. To be called again when that changes.
     pub fn bring_grounds(&self, balloon: u8, grounds: Option<Grounds>) {
         if let Some(race) = self.0.session.borrow_mut().race_to_change() {

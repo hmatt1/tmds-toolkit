@@ -47,14 +47,39 @@ fn until(s: &mut Session, step: i64) {
     panic!("never gets to {step}: {}", get(s));
 }
 
+/// The person gets to the wheel, and the race begins.
+fn start(s: &mut Session, params: Json) {
+    call(s, ME, "drive.start", params);
+    for _ in 0..10 {
+        // The host's turn: time, then work.
+        s.advance(FRAME, SEEN);
+        s.start_jobs();
+        if s.state().drive.wheel().is_some_and(Wheel::has_begun) {
+            return;
+        }
+    }
+    panic!("it never begins: {}", get(s));
+}
+
 /// The person at the wheel, some steps after the start.
 fn driving() -> Session {
     let mut s = session();
-    call(&mut s, ME, "drive.start", json!({}));
-    s.advance(FRAME, SEEN);
+    start(&mut s, json!({}));
     s.press(A);
     until(&mut s, 20);
     s
+}
+
+/// With the gas held to the end.
+fn to_the_finish(s: &mut Session) -> i32 {
+    s.press(A);
+    for _ in 0..20_000 {
+        if wheel(s).status() == Status::Over {
+            return wheel(s).finish_raw().expect("a time");
+        }
+        s.advance(FRAME, SEEN);
+    }
+    panic!("never over: {}", get(s));
 }
 
 /// The verdict on a file's own buttons, as `tmds ghosts check` comes to it.
@@ -80,7 +105,7 @@ fn a_script_drives_to_the_finish() {
     let now = get(&mut s);
     assert_eq!(
         (&now["state"], &now["step"], &now["who"]),
-        (&json!("waiting"), &json!(-181), &json!("c1"))
+        (&json!("paused"), &json!(-181), &json!("c1"))
     );
     call(&mut s, SCRIPT, "drive.hold", json!({ "accelerate": true }));
     // Its clock is everybody's: the ghosts are at the same step.
@@ -172,8 +197,7 @@ fn the_rate_of_pictures_changes_nothing() {
     ];
     let drive = |rate: f64| {
         let mut s = session();
-        call(&mut s, ME, "drive.start", json!({ "skin": 1 }));
-        s.advance(1.0 / rate, SEEN);
+        start(&mut s, json!({ "skin": 1 }));
         s.advance(1.0 / rate, SEEN);
         let mut next = steps.iter().peekable();
         let mut pictures = 0;
@@ -265,6 +289,7 @@ fn it_waits_while_nobody_can_drive() {
     // Whoever drives by commands needs no picture.
     let mut s = session();
     call(&mut s, SCRIPT, "drive.start", json!({}));
+    call(&mut s, SCRIPT, "drive.resume", json!({}));
     for _ in 0..200 {
         s.advance(FRAME, hidden);
     }
@@ -378,7 +403,7 @@ fn a_drive_ends_with_its_track() {
     let clock = s.state().stage.transport.ticks();
     assert!(!s.state().drive.is_on() && clock == 0.0);
     s.press(A);
-    call(&mut s, ME, "drive.start", json!({}));
+    start(&mut s, json!({}));
     s.close_game();
     assert!(!s.state().drive.is_on());
     let e = refused(&mut s, ME, "drive.start", json!({}));
@@ -389,7 +414,11 @@ fn a_drive_ends_with_its_track() {
     race.grounds = Default::default();
     studio.studio().bring_race(Some(race), None);
     let is = call(&mut studio.session(), ME, "drive.start", json!({}));
-    studio.answer_asks(|| true);
+    for _ in 0..3 {
+        studio.session().advance(FRAME, SEEN);
+        studio.session().start_jobs();
+        studio.answer_asks(|| true);
+    }
     let job = call(
         &mut studio.session(),
         ME,
@@ -408,8 +437,7 @@ fn a_drive_ends_with_its_track() {
 #[test]
 fn what_cannot_be_kept_is_not_lost() {
     let mut s = session();
-    call(&mut s, ME, "drive.start", json!({}));
-    s.advance(FRAME, SEEN);
+    start(&mut s, json!({}));
     until(&mut s, -100);
     let e = refused(&mut s, ME, "drive.stop", json!({ "keep": true }));
     assert_eq!(e.kind, Kind::NotNow, "{e}");
@@ -461,6 +489,9 @@ fn a_ghost_can_be_taken_over() {
     let there = s.state().focus_position().expect("the ghost");
     let is = call(&mut s, ME, "drive.take_over", at(160.0));
     assert_eq!(get(&mut s)["state"], "preparing");
+    for _ in 0..2 {
+        s.advance(FRAME, SEEN);
+    }
     finish_jobs(&mut s);
     let job = call(&mut s, ME, "jobs.get", json!({ "job": is["job"] }));
     assert_eq!(job["state"], "done");
@@ -535,4 +566,475 @@ fn a_medal_has_to_be_beaten() {
         (race.grade(bronze - 1), race.grade(bronze)),
         (Some(Grade::Bronze), None)
     );
+}
+
+/// Whatever takes a finished drive away, it can still be kept.
+#[test]
+fn a_finished_drive_is_never_lost() {
+    type Take = fn(&mut Session);
+    let take_away: [(&str, Take); 5] = [
+        ("restart", |s| drop(call(s, ME, "drive.restart", json!({})))),
+        ("back", |s| {
+            drop(call(s, ME, "drive.back", json!({ "steps": 400 })))
+        }),
+        ("start", |s| drop(call(s, ME, "drive.start", json!({})))),
+        ("track", |s| s.open_race(Some(made_up::race()))),
+        ("leave", |s| drop(call(s, ME, "drive.stop", json!({})))),
+    ];
+    for (what, take_away) in take_away {
+        let mut s = session();
+        s.set_today(Some(20_000));
+        start(&mut s, json!({}));
+        let time = to_the_finish(&mut s);
+        assert_eq!(s.state().unsaved(), ["your last drive"], "{what}");
+        let file = crate::drive::file_of(wheel(&s), Some(20_000)).expect("a file");
+        take_away(&mut s);
+        let last = s
+            .state()
+            .last
+            .clone()
+            .unwrap_or_else(|| panic!("{what}: lost"));
+        assert_eq!(
+            (last.time_raw, last.declined),
+            (Some(time), what == "leave")
+        );
+        // Who has left it on purpose is not warned.
+        let names = if what == "leave" { 0 } else { 1 };
+        assert_eq!(s.state().unsaved().len(), names, "{what}");
+        assert_eq!(get(&mut s)["last"]["time_raw"], time);
+        let kept = call(&mut s, ME, "drive.keep_last", json!({}));
+        assert_eq!(kept["ghost"], "g1", "{what}");
+        assert!(s.state().last.is_none());
+        let again = s.state().file_of(1).expect("kept");
+        assert!(again == file, "{what}: the same file");
+        assert_eq!(
+            (verdict(&again), s.state().day_of(1)),
+            (Verdict::Same, Some(20_000))
+        );
+        assert_eq!(s.state().unsaved(), ["Drive 1"]);
+        let e = refused(&mut s, ME, "drive.keep_last", json!({}));
+        assert_eq!(e.kind, Kind::NotNow);
+    }
+    // One that is kept already is not offered again, and neither is one without a finish.
+    let mut s = driving();
+    call(&mut s, ME, "drive.restart", json!({}));
+    assert!(s.state().last.is_none());
+    to_the_finish(&mut s);
+    call(&mut s, ME, "drive.restart", json!({ "keep": true }));
+    assert!(s.state().last.is_none() && s.state().doc.has(1));
+}
+
+/// The last undo of a kept drive can be taken back.
+#[test]
+fn an_undone_drive_comes_back() {
+    let mut s = driving();
+    call(
+        &mut s,
+        ME,
+        "drive.stop",
+        json!({ "keep": true, "name": "Mine" }),
+    );
+    finish_jobs(&mut s);
+    let file = s.state().file_of(1);
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert!(!s.state().doc.has(1) && s.state().unsaved().is_empty());
+    call(&mut s, ME, "drive.bring_back", json!({}));
+    assert_eq!(s.state().doc.name(GhostKey::Number(1)), Some("Mine"));
+    assert_eq!(s.state().file_of(1), file);
+    assert_eq!(
+        s.state().checks.get(&1),
+        Some(&Check::Same),
+        "known already"
+    );
+    let e = refused(&mut s, ME, "drive.bring_back", json!({}));
+    assert_eq!(e.kind, Kind::NotNow);
+    // And once more.
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert!(s.state().undone.is_some());
+}
+
+/// Closing the game takes the ghosts, but not the drives for good.
+#[test]
+fn kept_drives_outlive_their_game() {
+    let mut s = driving();
+    call(&mut s, ME, "drive.stop", json!({ "keep": true }));
+    call(
+        &mut s,
+        ME,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "name": "Mine", "skin": 7 }),
+    );
+    let file = s.state().file_of(1);
+    // Closed twice, as when another one is shown.
+    s.close_game();
+    s.close_game();
+    assert!(!s.state().doc.has(1));
+    assert_eq!(s.drive_names(), ["Mine"]);
+    s.bring_drives_back();
+    s.open_race(Some(made_up::race()));
+    assert_eq!(
+        (s.drive_names(), s.state().file_of(1)),
+        (vec!["Mine".to_owned()], file)
+    );
+    assert_eq!(s.state().unsaved(), ["Mine"]);
+    let undone = call(&mut s, ME, "edit.undo", json!({}));
+    assert!(undone["undone"].is_null(), "it is how things begin");
+    // As a file it is nobody's worry any more.
+    s.mark_saved(1);
+    assert!(s.state().unsaved().is_empty());
+    s.close_game();
+    s.forget_drives();
+    s.bring_drives_back();
+    assert!(s.drive_names().is_empty() && !s.state().doc.has(1));
+}
+
+/// More than a few would fill the track.
+#[test]
+fn only_the_newest_kept_drives_stay_shown() {
+    let mut s = driving();
+    for n in 0..7 {
+        until(&mut s, 25 + n);
+        call(&mut s, ME, "drive.restart", json!({ "keep": true }));
+        until(&mut s, 5);
+    }
+    let shown: Vec<u32> = (1..=7).filter(|n| s.state().doc.shown(*n)).collect();
+    assert_eq!(shown, [3, 4, 5, 6, 7]);
+    // One step for both.
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert!(s.state().doc.shown(2) && !s.state().doc.has(7));
+}
+
+/// Somebody who thinks between two calls loses nothing: the clock runs when it is told to.
+#[test]
+fn a_programs_drive_waits_for_it() {
+    let think = |s: &mut Session| {
+        for _ in 0..300 {
+            s.advance(FRAME, Report::default());
+        }
+    };
+    let mut s = session();
+    call(&mut s, SCRIPT, "drive.start", json!({}));
+    think(&mut s);
+    assert_eq!(
+        (wheel(&s).step_now(), &get(&mut s)["state"]),
+        (-181, &json!("paused"))
+    );
+    call(&mut s, SCRIPT, "drive.hold", json!({ "accelerate": true }));
+    think(&mut s);
+    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 200 }));
+    call(&mut s, SCRIPT, "drive.restart", json!({}));
+    think(&mut s);
+    assert_eq!(wheel(&s).step_now(), -181, "a restart starts no clock");
+    call(&mut s, SCRIPT, "drive.resume", json!({}));
+    think(&mut s);
+    let there = wheel(&s).step_now();
+    assert!(there > -100);
+    call(&mut s, SCRIPT, "drive.restart", json!({}));
+    think(&mut s);
+    assert!(wheel(&s).step_now() > -100, "nor does it stop one");
+    // Its program goes, and so does it.
+    s.caller_left(Caller::Connection(2));
+    assert!(s.state().drive.is_on());
+    s.caller_left(SCRIPT);
+    assert!(!s.state().drive.is_on());
+
+    // The person has paused before the picture was there.
+    let is = call(&mut s, ME, "drive.start", json!({}));
+    for (name, params) in [
+        ("drive.pause", json!({})),
+        ("playback.step", json!({ "steps": 1 })),
+    ] {
+        let e = refused(&mut s, ME, name, params);
+        assert_eq!(
+            (e.kind, &e.data[0].1),
+            (Kind::NotReady, &is["job"]),
+            "{name}"
+        );
+    }
+    let unready = Report {
+        ready_to_drive: false,
+        ..SEEN
+    };
+    for _ in 0..3 {
+        s.advance(FRAME, unready);
+        s.start_jobs();
+    }
+    call(&mut s, ME, "drive.pause", json!({}));
+    for _ in 0..50 {
+        s.advance(FRAME, SEEN);
+    }
+    assert_eq!(
+        (wheel(&s).step_now(), wheel(&s).status()),
+        (-181, Status::Paused)
+    );
+    s.press(A);
+    until(&mut s, -170);
+}
+
+/// A step that ends early says how far it got, and why.
+#[test]
+fn a_step_tells_how_far_it_got() {
+    let mut s = session();
+    call(&mut s, SCRIPT, "drive.start", json!({}));
+    call(
+        &mut s,
+        SCRIPT,
+        "drive.hold",
+        json!({ "accelerate": true, "up": true }),
+    );
+    let on = call(&mut s, SCRIPT, "playback.step", json!({ "steps": 10_000 }));
+    assert_eq!(on["state"], "over");
+    let driven = on["driven"].as_i64().expect("a number");
+    assert_eq!(on["step"], (driven - 181) as f64);
+    let back = call(&mut s, SCRIPT, "playback.step", json!({ "steps": -10_000 }));
+    assert_eq!(
+        (&back["driven"], &back["state"]),
+        (&json!(-driven), &json!("paused"))
+    );
+    let mut s = Session::default();
+    s.open_race(Some(made_up::crowded_race()));
+    call(&mut s, SCRIPT, "drive.start", json!({}));
+    call(&mut s, SCRIPT, "drive.hold", json!({ "accelerate": true }));
+    let on = call(&mut s, SCRIPT, "playback.step", json!({ "steps": 10_000 }));
+    assert_eq!(on["state"], "refused");
+    assert!(get(&mut s)["refused_piece"].is_u64());
+}
+
+/// After the last lap the game arms its checkpoints again. A car that rolls through one after the finish has no split for it.
+#[test]
+fn nothing_counts_after_the_finish() {
+    let mut s = Session::default();
+    s.open_race(Some(made_up::laps_race()));
+    call(&mut s, SCRIPT, "drive.start", json!({}));
+    let drive = |s: &mut Session, gas: bool, done: &dyn Fn(&Wheel) -> bool| {
+        let held = json!({ "accelerate": gas, "brake": !gas });
+        call(s, SCRIPT, "drive.hold", held);
+        for _ in 0..5000 {
+            if done(wheel(s)) {
+                return;
+            }
+            call(s, SCRIPT, "playback.step", json!({ "steps": 1 }));
+        }
+        panic!("never gets there: {}", get(s));
+    };
+    // Through all of it, and backwards again.
+    drive(&mut s, true, &|w| w.position()[2] > 8.0 * 32.0);
+    drive(&mut s, false, &|w| w.status() == Status::Over);
+    let marks = wheel(&s).drive().marks();
+    let finish = marks.iter().position(|m| m.events.finish.is_some());
+    let after = &marks[finish.expect("finished") + 1..];
+    assert!(
+        after.iter().any(|m| m.events.checkpoints != 0),
+        "it rolls through one"
+    );
+    let now = get(&mut s);
+    let events = now["events"].as_array().expect("a list");
+    let told: Vec<&Json> = events.iter().filter(|e| e["event"] == "split").collect();
+    assert_eq!(
+        (told.len(), &told[2]["at"]),
+        (3, &json!({ "kind": "finish" })),
+        "{now}"
+    );
+    assert_eq!(now["last_split"]["at"], json!({ "kind": "finish" }));
+}
+
+/// Pictures between the updates: the car glides, one update later, and the drive is the same.
+#[test]
+fn a_smooth_picture_changes_no_drive() {
+    let drive = |smooth: bool| {
+        let mut s = session();
+        call(&mut s, ME, "playback.set", json!({ "smooth": smooth }));
+        start(&mut s, json!({ "skin": 1 }));
+        s.press(A);
+        until(&mut s, 60);
+        let mut seen = Vec::new();
+        for _ in 0..48 {
+            s.advance(FRAME, SEEN);
+            let w = wheel(&s);
+            seen.push((
+                w.position()[2],
+                w.view().eye[2],
+                s.state().stage.transport.moment(),
+            ));
+            assert!(w.car(&made_up::rig()).is_some());
+        }
+        until(&mut s, 100);
+        call(&mut s, ME, "drive.pause", json!({}));
+        let over = wheel(&s).step_now() - 100;
+        if over > 0 {
+            call(&mut s, ME, "drive.back", json!({ "steps": over }));
+        }
+        assert_eq!(
+            s.state().stage.transport.ticks(),
+            100.0,
+            "a pause shows the last one"
+        );
+        call(&mut s, ME, "drive.stop", json!({ "keep": true }));
+        (seen, s.state().file_of(1))
+    };
+    let ((steps, a), (glides, b)) = (drive(false), drive(true));
+    assert!(a == b);
+    let standing = |all: &[(f32, f32, f64)]| all.windows(2).filter(|w| w[0].0 == w[1].0).count();
+    assert!(standing(&steps) > 20, "2.4 pictures for each update");
+    assert_eq!(standing(&glides), 0);
+    // How far it goes from picture to picture is nearly the same each time, for the car, the camera and the clock.
+    let ways = |k: fn(&(f32, f32, f64)) -> f64| {
+        let all = glides.windows(2).map(|w| (k(&w[1]) - k(&w[0])).abs());
+        all.fold((f64::MAX, 0.0f64), |(lo, hi), d| (lo.min(d), hi.max(d)))
+    };
+    for (what, k) in [
+        ("car", (|p| f64::from(p.0)) as fn(&(f32, f32, f64)) -> f64),
+        ("camera", |p| f64::from(p.1)),
+        ("clock", |p| p.2),
+    ] {
+        let (lo, hi) = ways(k);
+        assert!(lo > 0.0 && hi < lo * 2.0, "{what}: {lo} to {hi}");
+    }
+    // At most one update behind.
+    for ((_, _, now), (_, _, late)) in steps.iter().zip(&glides) {
+        assert!((0.0..=1.0).contains(&(now - late)), "{now} {late}");
+    }
+}
+
+/// What can be taken over, and what became of a ghost that is gone.
+#[test]
+fn not_everything_can_be_taken_over() {
+    let mut s = session();
+    start(&mut s, json!({}));
+    to_the_finish(&mut s);
+    call(&mut s, ME, "drive.stop", json!({ "keep": true }));
+    finish_jobs(&mut s);
+    let finish = s
+        .state()
+        .finish_step(GhostKey::Number(1))
+        .expect("it finishes");
+    let at = |step: f64| json!({ "ghost": "g1", "at": { "step": step } });
+    for late in [finish, finish + 50.0] {
+        let e = refused(&mut s, ME, "drive.take_over", at(late));
+        assert_eq!(
+            (e.kind, &e.data[1].1),
+            (Kind::Invalid, &json!(finish - 1.0))
+        );
+    }
+    let wait = |s: &mut Session| {
+        for _ in 0..2 {
+            s.advance(FRAME, SEEN);
+        }
+        finish_jobs(s);
+    };
+    call(&mut s, ME, "drive.take_over", at(finish - 1.0));
+    wait(&mut s);
+    assert_eq!(
+        (wheel(&s).finish_raw(), wheel(&s).status()),
+        (None, Status::Paused)
+    );
+    call(&mut s, ME, "drive.stop", json!({}));
+    // Removed while it is being prepared.
+    let is = call(&mut s, ME, "drive.take_over", at(100.0));
+    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" }));
+    wait(&mut s);
+    let job = call(&mut s, ME, "jobs.get", json!({ "job": is["job"] }));
+    assert_eq!(
+        (&job["state"], &job["error"]["data"]["kind"]),
+        (&json!("failed"), &json!("conflict"))
+    );
+    assert!(!s.state().drive.is_on(), "no other drive instead");
+}
+
+/// Trying buttons can wait; somebody at the wheel cannot.
+#[test]
+fn checks_stand_back_while_somebody_drives() {
+    let mut s = driving();
+    until(&mut s, 200);
+    call(&mut s, ME, "drive.stop", json!({ "keep": true }));
+    s.start_jobs();
+    let mut check = s.next_slice().expect("the check");
+    assert!(check.can_wait() && !check.go(|| false));
+    start(&mut s, json!({}));
+    s.give_back(check);
+    s.start_jobs();
+    assert!(s.next_slice().is_none() && !s.has_work() && s.is_busy());
+    call(&mut s, ME, "drive.stop", json!({}));
+    assert!(s.has_work());
+    finish_jobs(&mut s);
+    assert_eq!(s.state().checks.get(&1), Some(&Check::Same));
+}
+
+#[test]
+fn what_is_told_of_buttons_and_paint() {
+    let mut s = driving();
+    s.press(Buttons::LEFT);
+    until(&mut s, 60);
+    s.release(Buttons::LEFT);
+    until(&mut s, 100);
+    call(&mut s, ME, "drive.stop", json!({ "keep": true }));
+    let all = call(
+        &mut s,
+        SCRIPT,
+        "ghosts.get_buttons",
+        json!({ "ghost": "g1" }),
+    );
+    assert_eq!(all["first_step"], -181);
+    let presses = all["presses"].as_array().expect("a list");
+    let named = |n: &str| presses.iter().filter(|p| p["button"] == n).count();
+    assert_eq!(
+        (presses.len(), named("accelerate"), named("left")),
+        (2, 1, 1)
+    );
+    let left = presses
+        .iter()
+        .find(|p| p["button"] == "left")
+        .expect("held");
+    let (from, to) = (&left["from_step"], &left["to_step"]);
+    assert!(
+        from.as_i64() >= Some(19) && to.as_i64() >= Some(59),
+        "{left}"
+    );
+    let part = json!({ "ghost": "g1", "from_step": 30, "to_step": 40 });
+    let part = call(&mut s, SCRIPT, "ghosts.get_buttons", part);
+    assert_eq!(part["presses"][0]["from_step"], 30);
+    assert_eq!(part["presses"][0]["to_step"], 40);
+    let e = refused(
+        &mut s,
+        SCRIPT,
+        "ghosts.get_buttons",
+        json!({ "ghost": "gold" }),
+    );
+    assert_eq!(e.kind, Kind::NeedsButtons);
+    let e = refused(
+        &mut s,
+        SCRIPT,
+        "drive.set_keys",
+        json!({ "does": "horn", "keys": ["Q"] }),
+    );
+    assert_eq!(e.kind, Kind::NotAllowed);
+    // The paint in the file is the one it wears, also after it was put back.
+    let paint = |s: &Session| {
+        let file = s.state().file_of(1).expect("kept");
+        match read_extra(&file, &Ghost::decode(&file).expect("a ghost")) {
+            Extra::Good(b) => b.about.skin,
+            _ => panic!("no block"),
+        }
+    };
+    let worn = |s: &Session| {
+        let race = s.state().race.as_ref().expect("a race");
+        race.entry(GhostKey::Number(1)).expect("there").skin
+    };
+    for skin in [json!(9), json!(null), json!(4)] {
+        call(
+            &mut s,
+            ME,
+            "ghosts.set",
+            json!({ "ghosts": "g1", "skin": skin }),
+        );
+        assert_eq!(paint(&s), Some(worn(&s)), "{skin}");
+    }
+}
+
+/// The longest ghost fits into a call.
+#[test]
+fn a_call_has_room_for_the_largest_ghost() {
+    let largest = to_base64(&vec![0; crate::own::MAX_FILE]);
+    let call = json!({ "from": { "bytes": largest }, "name": "x".repeat(64) });
+    assert!(call.to_string().len() + 1000 < MAX_CALL);
 }

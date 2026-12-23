@@ -1378,14 +1378,15 @@ impl SourceView for TracksView {
             ui.colored_label(ui.visuals().error_fg_color, e);
             return;
         }
+        // First: what else has come, like a save that was dropped here, waits until nobody drives.
+        if self.drive_ui(ui) {
+            return;
+        }
         self.prepare_own(ui.available_width());
         if self.selected.is_none()
             && let Some(first) = TrackSource::parse(FIRST_TRACK)
         {
             self.open(first);
-        }
-        if self.drive_ui(ui) {
-            return;
         }
         let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
         let covers = panels.covers(self.width);

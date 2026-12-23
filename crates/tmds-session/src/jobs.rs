@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer};
 use tmds_core::ghosts::{Ghost, GhostError, MedalGhost};
 use tmds_core::tracks::{Track, TrackSource};
-use tmds_sim::ghost::Verdict;
+use tmds_sim::ghost::{Extra, Verdict, read_extra};
 use tmds_sim::{Drive, World};
 
 use crate::document::StepId;
@@ -156,10 +156,47 @@ pub struct Slice {
     /// `None`: a file that somebody has brought.
     medal: Option<MedalGhost>,
     track: Option<Arc<Track>>,
+    /// Somebody has just brought it: nobody knows yet whether it belongs to this track.
+    is_new: bool,
     stage: Stage,
 }
 
+/// Which work comes first: what somebody waits for at the wheel, and last what only confirms something.
+fn rank(s: &Slice) -> u8 {
+    match s.stage {
+        Stage::UpTo(_) => 0,
+        Stage::Check(..) => 2,
+        _ => 1,
+    }
+}
+
 impl Slice {
+    /// Whether it has to stand back while somebody drives, or wants to: a check. Whoever works on it stops then and gives it back.
+    pub fn can_wait(&self) -> bool {
+        rank(self) == 2
+    }
+
+    /// Our block names the track by its layout, which is more exact than laps, checkpoints and lines.
+    fn other_track(&self, bytes: &[u8], ghost: &Ghost) -> Option<Error> {
+        let track = self.track.as_ref().filter(|_| self.is_new)?;
+        let Extra::Good(block) = read_extra(bytes, ghost) else {
+            return None;
+        };
+        let here = tmds_core::ghosts::TrackLayout::of(track).fingerprint();
+        if block.track.fingerprint == here {
+            return None;
+        }
+        // Only a name that is one of the game's: any other text is somebody else's.
+        let name = block.track.name.as_deref().and_then(TrackSource::parse);
+        let name = name.map(|t| t.name());
+        let text = "This ghost was driven on another track.";
+        let e = Error::new(Kind::RefusedFile, text).with("why", "another_track");
+        Some(match name {
+            Some(name) => e.with("track", name),
+            None => e,
+        })
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Ghost, Error> {
         let Some(medal) = &self.medal else {
             return own::decode(bytes);
@@ -195,7 +232,10 @@ impl Slice {
             let stage = std::mem::replace(&mut self.stage, Stage::Bytes(Arc::new([])));
             self.stage = match stage {
                 Stage::Bytes(bytes) => match self.decode(&bytes) {
-                    Ok(g) => Stage::Ghost(Box::new(g)),
+                    Ok(g) => match self.other_track(&bytes, &g) {
+                        None => Stage::Ghost(Box::new(g)),
+                        Some(e) => Stage::Done(Box::new(Err(e))),
+                    },
                     Err(e) => Stage::Done(Box::new(Err(e))),
                 },
                 Stage::Ghost(g) => {
@@ -217,7 +257,9 @@ impl Slice {
                             .map(|b| b.compare(&drive, &ghost.ghost, &file.bytes));
                         Stage::Done(Box::new(Ok(Outcome::Check(match same {
                             Some(Verdict::Same) => Check::Same,
-                            Some(Verdict::Differs(d)) => Check::differs(&d),
+                            Some(Verdict::Differs(d)) => {
+                                Check::differs(&d, file.block().map_or(0, |b| b.sim_version))
+                            }
                             None => Check::NotChecked("it has no buttons".into()),
                         }))))
                     }
@@ -295,6 +337,7 @@ impl Jobs {
             job: id,
             medal: None,
             track,
+            is_new: false,
             stage: Stage::Bytes(Arc::clone(&file.bytes)),
         });
         id
@@ -314,6 +357,7 @@ impl Jobs {
             job: id,
             medal: None,
             track: None,
+            is_new: false,
             stage: Stage::Check(Box::new(drive), Arc::clone(file), Arc::clone(ghost)),
         });
         Some(id)
@@ -330,6 +374,7 @@ impl Jobs {
             job,
             medal: None,
             track: None,
+            is_new: false,
             stage: Stage::UpTo(Box::new(up_to)),
         });
     }
@@ -347,6 +392,7 @@ impl Jobs {
             job: id,
             medal: None,
             track,
+            is_new: true,
             stage: Stage::Bytes(bytes),
         });
         id
@@ -397,9 +443,10 @@ impl Jobs {
         !self.open.is_empty()
     }
 
-    /// Whether the host has something to do for them now. Not while it only waits for a thread.
-    pub fn wants_host(&self) -> bool {
-        !self.asks.is_empty() || !self.slices.is_empty()
+    /// Whether the host has something to do for them now. Not while it only waits for a thread, nor for what waits until nobody drives.
+    pub fn wants_host(&self, driving: bool) -> bool {
+        let now = |s: &Slice| !(driving && s.can_wait());
+        !self.asks.is_empty() || self.slices.iter().any(now)
     }
 
     #[cfg(any(test, feature = "made-up"))]
@@ -417,14 +464,19 @@ impl Jobs {
                 job: a.job,
                 medal: Some(a.ghost),
                 track,
+                is_new: false,
                 stage: Stage::Bytes(bytes.into()),
             }),
             Err(e) => self.finish(a.job, Err(Error::new(Kind::Failed, e))),
         }
     }
 
-    pub fn next_slice(&mut self) -> Option<Slice> {
-        self.slices.pop_front()
+    /// `driving`: somebody is at the wheel, or on the way to it.
+    pub fn next_slice(&mut self, driving: bool) -> Option<Slice> {
+        let all = self.slices.iter().enumerate();
+        let now = all.filter(|(_, s)| !(driving && s.can_wait()));
+        let (at, _) = now.min_by_key(|(at, s)| (rank(s), *at))?;
+        self.slices.remove(at)
     }
 
     pub fn give_back(&mut self, s: Slice) {

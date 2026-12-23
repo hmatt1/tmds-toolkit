@@ -74,6 +74,8 @@ impl Sight<'_> {
 pub struct Transport {
     pub playing: bool,
     pub speed: f64,
+    /// Pictures between the steps at every speed. Whoever drives then sees each step one later.
+    pub smooth: bool,
     ticks: f64,
     pub when_hidden: WhenHidden,
     /// How often playing has begun with the wish to go behind the car. The camera's part of the view compares it.
@@ -85,6 +87,7 @@ impl Default for Transport {
         Self {
             playing: false,
             speed: 1.0,
+            smooth: false,
             ticks: 0.0,
             when_hidden: WhenHidden::Run,
             went_behind: 0,
@@ -99,19 +102,19 @@ impl Transport {
         self.ticks = start;
     }
 
-    /// Somebody drives: the clock is where they are.
-    pub(crate) fn follow(&mut self, step: i64) {
+    /// Somebody drives: the clock is where they are, or as much before it as is still to be shown of the last step.
+    pub(crate) fn follow(&mut self, step: i64, to_go: f64) {
         self.playing = false;
-        self.ticks = step as f64;
+        self.ticks = step as f64 - to_go;
     }
 
     pub fn ticks(&self) -> f64 {
         self.ticks
     }
 
-    /// Between the records in slow motion, an addition of this viewer; else as the game.
+    /// Between the records in slow motion or if somebody has asked for it, an addition of this viewer; else as the game.
     pub fn interpolation(&self) -> Interpolation {
-        if self.speed < 1.0 {
+        if self.speed < 1.0 || self.smooth {
             Interpolation::Linear
         } else {
             Interpolation::Off

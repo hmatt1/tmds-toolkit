@@ -168,7 +168,10 @@ impl TracksView {
                 disabled: None,
                 hover: (each < 1.0).then_some(slow),
             };
-            w.choice(choice, || PlaybackSet { speed: each });
+            w.choice(choice, || PlaybackSet {
+                speed: Some(each),
+                ..PlaybackSet::of()
+            });
         }
     }
 

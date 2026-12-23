@@ -1,6 +1,6 @@
 //! The state, and the one place where it changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::Value as Json;
@@ -16,6 +16,7 @@ use crate::drive::{Check, Driving, Ended, Preparing, UpTo, Wheel};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller, History};
 use crate::jobs::{Ask, Import, JobId, JobState, Jobs, Outcome, Over, Slice, Target, What, gone};
+use crate::kept::{Drives, LastDrive};
 use crate::keys::Keys;
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
@@ -90,6 +91,15 @@ pub struct State {
     pub ended: Option<Ended>,
     /// The keys for driving. They are the person's, whatever game is open.
     pub keys: Keys,
+    /// The person's last finished drive that they have not kept.
+    pub last: Option<LastDrive>,
+    /// The kept drive that undo has taken away last.
+    pub undone: Option<LastDrive>,
+    /// The numbers of kept drives, and which of them are nowhere but here.
+    pub(crate) drives: BTreeSet<u32>,
+    pub(crate) unsaved: BTreeSet<u32>,
+    /// See [`Session::set_today`].
+    pub(crate) today: Option<u32>,
     /// Grows with every change but the running clock.
     pub revision: u64,
     /// What could be seen in the last turn.
@@ -180,6 +190,7 @@ pub struct Session {
     fresh: Vec<u32>,
     /// What went wrong with a job of the person's, for the app to say.
     troubles: Vec<Error>,
+    pub(crate) drives: Drives,
 }
 
 impl Default for Session {
@@ -192,6 +203,7 @@ impl Default for Session {
             ghosts: 0,
             fresh: Vec::new(),
             troubles: Vec::new(),
+            drives: Drives::default(),
         }
     }
 }
@@ -243,7 +255,7 @@ impl Session {
             race.sync(doc);
         }
         if let Some(w) = drive.wheel() {
-            stage.transport.follow(w.step_now());
+            stage.transport.follow(w.step_now(), w.to_go());
             self.state.revision += 1;
             return;
         }
@@ -328,8 +340,10 @@ impl Session {
             let undone = Some(import_words(number));
             return Ok(Undone { undone });
         }
+        let was = self.state.doc.clone();
         let undone = self.history.undo(&mut self.state.doc, by.who)?;
         if undone.is_some() {
+            self.look_for_undone(&was);
             self.settle();
         }
         Ok(Undone { undone })
@@ -353,7 +367,10 @@ impl Session {
     pub fn open_race(&mut self, race: Option<Race>) {
         self.races += 1;
         self.jobs.give_up(Over::Track);
-        self.leave_the_wheel();
+        self.leave_the_wheel(false);
+        // Those jobs are gone. Another day.
+        let checks = &mut self.state.checks;
+        checks.retain(|_, c| !matches!(c, Check::Checking(_)));
         self.state.race = race.map(|r| Race {
             serial: self.races,
             ..r
@@ -367,17 +384,22 @@ impl Session {
     }
 
     /// The game is closed, or another one takes its place, be it the same file again: nothing of the old one stays, and everything is
-    /// as at the start. Its undo steps were about ghosts that are gone.
+    /// as at the start, but for the drives that the person has kept ([`Session::bring_drives_back`]). Its undo steps were about ghosts that are
+    /// gone.
     pub fn close_game(&mut self) {
+        // The race is still there for a drive that is going on.
+        self.leave_the_wheel(false);
+        self.park();
         self.jobs.give_up(Over::Game);
         self.state.coming.clear();
         self.state.checks.clear();
         self.fresh.clear();
         self.open_race(None);
         // A view tells a new wish by this number, so it never goes back.
-        let went_behind = self.state.stage.transport.went_behind;
-        self.state.stage = Stage::default();
-        self.state.stage.transport.went_behind = went_behind;
+        let old = std::mem::take(&mut self.state.stage).transport;
+        self.state.stage.transport.went_behind = old.went_behind;
+        // How somebody likes to look at things is not the game's.
+        self.state.stage.transport.smooth = old.smooth;
         self.state.doc = Document::default();
         self.history.clear();
     }
@@ -385,10 +407,16 @@ impl Session {
     /// Lets real time go by. Whether the picture has changed.
     pub fn advance(&mut self, seconds: f64, seen: Report) -> bool {
         self.state.seen = seen;
+        if let Driving::Preparing(p) = &mut self.state.drive {
+            // One pass has shown that something is being prepared: the work can begin.
+            p.turns = p.turns.saturating_add(1);
+        }
         if let Driving::At(w) = &mut self.state.drive {
             let moved = w.advance(seconds, seen);
-            self.state.stage.transport.follow(w.step_now());
-            return moved;
+            w.smooth = self.state.stage.transport.smooth;
+            let (step, to_go) = (w.step_now(), w.to_go());
+            self.state.stage.transport.follow(step, to_go);
+            return moved || w.smooth && w.is_running();
         }
         let State {
             doc,
@@ -484,7 +512,8 @@ impl Session {
         let Driving::Preparing(p) = self.state.drive else {
             return;
         };
-        if p.begun {
+        // The person is told first: making the ground can take longer than a frame.
+        if p.begun || p.who == Caller::Person && p.turns < 2 {
             return;
         }
         let file = p.over.and_then(|(n, _)| self.state.doc.file(n).cloned());
@@ -500,8 +529,9 @@ impl Session {
         let start = ground
             .map_err(|e| Error::new(Kind::Failed, format!("This track cannot be driven: {e}.")));
         let start = start.and_then(|world| match (p.over, block) {
+            (None, _) => Ok(Ok(world)),
             (Some((_, until)), Some(b)) => UpTo::new(b, world, until, chase).map(Err),
-            _ => Ok(Ok(world)),
+            (Some(_), None) => Err(crate::jobs::gone("the ghost has been removed")),
         });
         match start {
             Ok(Ok(world)) => {
@@ -532,17 +562,15 @@ impl Session {
         self.settle();
     }
 
-    /// Nobody drives any more, and nothing is kept.
-    pub(crate) fn leave_the_wheel(&mut self) {
+    /// Nobody drives any more, and nothing is kept; but a finished drive is held. `declined`: its driver did not want it.
+    pub(crate) fn leave_the_wheel(&mut self, declined: bool) {
+        self.hold_finished(declined);
         if let Driving::Preparing(p) = self.state.drive {
             let why = "This drive was called off before it began.";
             self.jobs.cancel(p.job, Error::new(Kind::Cancelled, why));
         }
         self.state.drive = Driving::No;
         self.state.ended = None;
-        self.state
-            .checks
-            .retain(|_, c| !matches!(c, Check::Checking(_)));
     }
 
     /// The project's ghosts of this track whose buttons nobody has tried yet.
@@ -634,7 +662,7 @@ impl Session {
         skin: u8,
         against: Option<GhostKey>,
     ) -> JobId {
-        self.leave_the_wheel();
+        self.leave_the_wheel(false);
         let job = self.jobs.drive();
         self.state.drive = Driving::Preparing(Preparing {
             job,
@@ -643,40 +671,41 @@ impl Session {
             against,
             over,
             begun: false,
+            turns: 0,
         });
         self.settle();
         self.get_to_the_wheel();
         job
     }
 
-    /// Makes a ghost of the project out of what is driven, as an edit of its own.
-    pub(crate) fn keep(&mut self, by: By, name: Option<Arc<str>>) -> Result<GhostKey, Error> {
-        let Driving::At(w) = &self.state.drive else {
-            return Err(Error::new(Kind::NotNow, "nobody drives"));
-        };
-        let race = self.state.race.as_ref();
-        let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
-        let bytes = crate::drive::file_of(w)?;
-        let ghost = tmds_core::ghosts::Ghost::decode(&bytes);
-        let ghost = ghost.map_err(|e| Error::new(Kind::Internal, e.to_string()))?;
-        let driver = match &race.track {
-            Some(t) => Driver::on_track(ghost, t, crate::race::Origin::Brought)
-                .map_err(|e| Error::new(Kind::Internal, e))?,
-            None => Driver::from(ghost, None, crate::race::Origin::Brought),
-        };
-        let (track, skin) = (race.source, w.skin);
-        let number = self.ghosts + 1;
-        let words = format!("Keep {}", GhostKey::Number(number));
-        let name = name.unwrap_or_else(|| format!("Drive {number}").into());
-        let key = self.add_ghost(by, &words, number, name, &bytes, track, driver, Some(skin))?;
-        self.ghosts = number;
-        self.fresh.push(number);
-        Ok(key)
+    /// The number of the next ghost. It is only taken when there is one: see [`Session::has_ghost`].
+    pub(crate) fn next_ghost(&self) -> u32 {
+        self.ghosts + 1
     }
 
-    /// Drives that were kept since the last call, for a host that can store them for longer than the project lives.
+    /// A drive has become the ghost with this number.
+    pub(crate) fn has_ghost(&mut self, number: u32) {
+        self.ghosts = self.ghosts.max(number);
+        self.fresh.push(number);
+    }
+
+    /// An edit that belongs to how things begin.
+    pub(crate) fn edit_at_start(
+        &mut self,
+        words: &str,
+        run: impl FnOnce(&mut EditCx) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.history
+            .edit(&mut self.state.doc, Caller::Start, words, run)?;
+        self.settle();
+        Ok(())
+    }
+
+    /// Drives that were kept since the last call, for a host that can store them for longer than the project lives. From then on they are the
+    /// host's to look after: [`State::unsaved`] does not name them any more.
     pub fn take_kept(&mut self) -> Vec<(GhostKey, Arc<GhostFile>)> {
         let all = std::mem::take(&mut self.fresh);
+        self.state.unsaved.retain(|n| !all.contains(n));
         let there = all
             .into_iter()
             .filter_map(|n| Some((GhostKey::Number(n), self.state.doc.file(n)?.clone())));
@@ -708,7 +737,7 @@ impl Session {
 
     /// Whether the host should come again soon to go on with the jobs. Not while a thread works on them, which tells when it is done.
     pub fn has_work(&self) -> bool {
-        self.jobs.wants_host() || self.has_waiting()
+        self.jobs.wants_host(self.state.drive.is_on()) || self.has_waiting()
     }
 
     fn has_waiting(&self) -> bool {
@@ -730,7 +759,7 @@ impl Session {
     }
 
     pub fn next_slice(&mut self) -> Option<Slice> {
-        self.jobs.next_slice()
+        self.jobs.next_slice(self.state.drive.is_on())
     }
 
     pub fn give_back(&mut self, slice: Slice) {
@@ -824,14 +853,22 @@ impl Session {
             .unwrap_or_else(|| GhostKey::Number(i.number).to_string().into());
         let words = import_words(i.number);
         self.add_ghost(
-            i.by, &words, i.number, name, &i.file.0, i.track, driver, None,
+            i.by,
+            &words,
+            i.number,
+            name,
+            &i.file.0,
+            i.track,
+            driver,
+            None,
+            &[],
         )
     }
 
     /// A ghost of the project, as one edit. `words` name it by its number: a name can be somebody else's text, and words of steps end up in
-    /// sentences of ours.
+    /// sentences of ours. `hide`: others that are switched off with it.
     #[allow(clippy::too_many_arguments)]
-    fn add_ghost(
+    pub(crate) fn add_ghost(
         &mut self,
         by: By,
         words: &str,
@@ -841,11 +878,12 @@ impl Session {
         track: tmds_core::tracks::TrackSource,
         driver: Driver,
         skin: Option<u8>,
+        hide: &[u32],
     ) -> Result<GhostKey, Error> {
         let key = GhostKey::Number(number);
         let file = GhostFile::new(track, file, &driver.ghost);
         let skin = skin.or(file.block().and_then(|b| b.about.skin));
-        let is_full = self.state.doc.shown_on(track) >= MAX_SHOWN;
+        let is_full = self.state.doc.shown_on(track) - hide.len() >= MAX_SHOWN;
         // Whether there is room is checked with the edit: others may have come in since it began.
         let add = |cx: &mut EditCx| {
             cx.set(Part::Name(number), Some(Value::Text(name)));
@@ -856,8 +894,8 @@ impl Session {
                     Some(Value::Number(s.into())),
                 );
             }
-            if is_full {
-                cx.set(Part::Shown(number), Some(Value::Flag(false)));
+            for n in is_full.then_some(&number).into_iter().chain(hide) {
+                cx.set(Part::Shown(*n), Some(Value::Flag(false)));
             }
             Ok(())
         };

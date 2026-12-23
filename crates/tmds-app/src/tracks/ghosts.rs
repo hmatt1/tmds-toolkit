@@ -287,7 +287,10 @@ mod hands {
         }
 
         pub fn set_speed(&self, speed: f64) {
-            self.run(PlaybackSet { speed });
+            self.run(PlaybackSet {
+                speed: Some(speed),
+                ..PlaybackSet::of()
+            });
         }
 
         pub fn set_focus(&self, m: Medal) {

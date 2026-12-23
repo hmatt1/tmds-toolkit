@@ -14,9 +14,9 @@ use tmds_sim::{Buttons, Driver as Sim, Events, PutBack, Status, Stop, World};
 
 use crate::chase::{LiveChase, View};
 use crate::commands::{
-    Done, DriveBack, DriveGet, DriveHold, DrivePause, DriveRestart, DriveResume, DriveSetKeys,
-    DriveStart, DriveStop, DriveTakeOver, LastSplitIs, PointIs, gaps, resolve, step_of, still_read,
-    within,
+    Done, DriveBack, DriveBringBack, DriveGet, DriveHold, DriveKeepLast, DrivePause, DriveRestart,
+    DriveResume, DriveSetKeys, DriveStart, DriveStop, DriveTakeOver, LastSplitIs, PointIs, gaps,
+    resolve, step_of, still_read, within,
 };
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
@@ -31,6 +31,8 @@ use crate::studio::{Picture, Report};
 pub const COUNTDOWN: i64 = tmds_sim::driver::COUNTDOWN as i64;
 /// The speedometer's u/s to km/h, as in tmds-core.
 const KMH: i32 = 14746;
+const UPDATES_PER_SECOND: f64 =
+    tmds_sim::driver::UPDATES as f64 / tmds_sim::driver::IN_SECONDS as f64;
 /// After a gap this long nobody has looked: a tab that was hidden, a computer that slept.
 const AWAY: f64 = 1.0;
 /// Room for two minutes, so that nothing has to grow in an ordinary drive.
@@ -62,6 +64,8 @@ pub struct Preparing {
     pub(crate) over: Option<(u32, usize)>,
     /// Somebody works on it already.
     pub(crate) begun: bool,
+    /// Turns since it was asked for.
+    pub(crate) turns: u8,
 }
 
 impl Driving {
@@ -91,6 +95,15 @@ impl Driving {
             Self::Preparing(p) => Some(p.skin),
             Self::At(w) => Some(w.skin),
         }
+    }
+
+    /// For whoever has asked for the wheel and is not at it yet.
+    pub(crate) fn not_there_yet(&self, who: Caller) -> Option<Error> {
+        let Self::Preparing(p) = self else {
+            return None;
+        };
+        let e = Error::new(Kind::NotReady, "the car is not ready yet");
+        (p.who == who).then(|| e.with("job", p.job.to_string()))
     }
 
     /// For what cannot be done meanwhile.
@@ -125,8 +138,20 @@ pub struct Wheel {
     chase: Chase1Params,
     /// Before the first update, and after each one.
     past: Vec<Past>,
-    /// The race has begun: before that it waits until the picture is there.
+    /// The race has begun: before that it waits until the picture is there. Only for a person; a program begins when it says so.
     began: bool,
+    /// It is to wait once it has begun: somebody has paused it already.
+    waits: bool,
+    /// What it has come to so far is a ghost already.
+    pub is_kept: bool,
+    /// Pictures between the last two updates are asked for; see [`Wheel::to_go`].
+    pub(crate) smooth: bool,
+    /// How much of the next update's time has gone by, from 0 to 1.
+    owed: f64,
+    /// How the car was one update before, if nothing has come between.
+    was: Option<CarPose>,
+    /// The buttons that the person holds, as far as the drive knows.
+    held: Buttons,
     /// The person has pressed something: whoever reads the keys knows them.
     pub touched: bool,
     /// It has just gone on: the time until then is nobody's.
@@ -151,7 +176,13 @@ impl Wheel {
             sim,
             chase,
             past,
-            began: false,
+            began: p.who != Caller::Person,
+            waits: false,
+            is_kept: false,
+            smooth: false,
+            owed: 0.0,
+            was: None,
+            held: Buttons::NONE,
             touched: false,
             just_resumed: false,
             late: [0; 2],
@@ -163,16 +194,29 @@ impl Wheel {
 
     fn begin(&mut self) {
         self.began = true;
-        self.resume();
+        if !self.waits {
+            self.resume();
+        }
     }
 
     fn resume(&mut self) {
-        self.sim.resume();
-        self.just_resumed = true;
+        self.waits = false;
+        if self.began {
+            self.sim.resume();
+            self.jumped();
+            self.just_resumed = true;
+        }
+    }
+
+    /// Time stood still, or went back.
+    fn jumped(&mut self) {
+        self.owed = 0.0;
+        self.was = None;
     }
 
     /// After each update.
-    fn remember(&mut self, e: &Events) {
+    fn remember(&mut self, was: CarPose, e: &Events) {
+        self.was = e.put_back.is_none().then_some(was);
         let next = after(&self.sim, &self.chase, self.here(), e);
         self.past.push(next);
         // The simulation forgets earlier attempts when there is no more room.
@@ -190,8 +234,7 @@ impl Wheel {
     pub(crate) fn advance(&mut self, seconds: f64, seen: Report) -> bool {
         let is_person = self.who == Caller::Person;
         if !self.began {
-            // Whoever drives without looking need not wait for a picture.
-            if !is_person || seen.ready_to_drive && seen.picture == Some(Picture::Shown) {
+            if seen.ready_to_drive && seen.picture == Some(Picture::Shown) {
                 self.begin();
             }
             return false;
@@ -211,15 +254,18 @@ impl Wheel {
             let piece = left.min(PIECE);
             left -= piece;
             let before = self.sim.drive().progress().driven;
+            let was = self.pose();
             let turn = self.sim.turn(piece);
             if let Some(e) = turn.events().first() {
-                self.remember(e);
+                self.remember(was, e);
                 driven += 1;
             } else if self.sim.status() != Status::Driving {
                 debug_assert_eq!(before, self.sim.drive().progress().driven);
                 break;
             }
         }
+        let updates = (seconds - left.as_secs_f64()) * UPDATES_PER_SECOND;
+        self.owed = (self.owed + updates - driven as f64).clamp(0.0, 1.0);
         self.since += seconds;
         let late = u32::try_from(Sim::updates_in(left)).unwrap_or(u32::MAX);
         if self.is_running() {
@@ -235,45 +281,94 @@ impl Wheel {
     /// The person's keys and pad: these went down.
     pub(crate) fn press(&mut self, buttons: Buttons) {
         self.touched = true;
+        self.held = self.held | buttons;
         self.sim.press(buttons);
-        let goes_on = matches!(self.sim.status(), Status::Paused | Status::Refused { .. });
-        if self.began && goes_on && buttons.has(PEDALS_AND_WHEEL) {
-            self.resume();
+        if buttons.has(PEDALS_AND_WHEEL) {
+            let stands = matches!(self.sim.status(), Status::Paused | Status::Refused { .. });
+            if !self.began {
+                self.waits = false;
+            } else if stands {
+                self.resume();
+            }
         }
     }
 
     pub(crate) fn release(&mut self, buttons: Buttons) {
+        self.held = self.held.without(buttons);
         self.sim.release(buttons);
     }
 
     /// The keyboard goes elsewhere.
     pub(crate) fn let_go(&mut self) {
+        self.held = Buttons::NONE;
         self.sim.release_all();
     }
 
-    pub(crate) fn pause(&mut self) {
-        self.sim.pause();
+    /// The buttons that the person holds, as far as the drive knows.
+    pub fn held(&self) -> Buttons {
+        self.held
     }
 
-    /// Exactly so many updates on, without any time, or back; then it waits.
-    pub(crate) fn step(&mut self, steps: i32) {
+    pub(crate) fn pause(&mut self) {
+        self.waits |= !self.began;
+        self.sim.pause();
+        self.jumped();
+    }
+
+    /// From the countdown. The clock runs on if it was running, else it stands.
+    fn restart(&mut self) {
+        let ran = !self.began || self.is_running();
+        self.sim.restart();
+        let start = first(&self.sim, &self.chase);
+        self.past.clear();
+        self.past.push(start);
+        self.late = [0; 2];
+        self.is_kept = false;
+        self.jumped();
+        if !ran {
+            self.sim.pause();
+        } else if self.began {
+            self.resume();
+        }
+    }
+
+    /// Exactly so many updates on, without any time, or back; then it waits. How many it were: the end of the race, or a place where the
+    /// simulation cannot go on, may come first.
+    pub(crate) fn step(&mut self, steps: i32) -> i32 {
         self.began = true;
         self.sim.pause();
         if steps < 0 {
-            return self.back(steps.unsigned_abs() as usize);
+            return -self.back(steps.unsigned_abs() as usize);
         }
-        for _ in 0..steps {
+        let mut driven = 0;
+        while driven < steps {
+            let was = self.pose();
             let Ok(e) = self.sim.update() else { break };
-            self.remember(&e);
+            self.remember(was, &e);
+            driven += 1;
         }
+        self.jumped();
+        driven
     }
 
-    fn back(&mut self, updates: usize) {
+    fn back(&mut self, updates: usize) -> i32 {
+        let before = self.sim.drive().progress().driven;
         self.sim.back(updates);
-        self.past.truncate(self.sim.drive().progress().driven + 1);
+        let driven = self.sim.drive().progress().driven;
+        self.past.truncate(driven + 1);
+        self.is_kept = false;
+        self.jumped();
+        i32::try_from(before - driven).unwrap_or(i32::MAX)
     }
 
     // --- what there is to see -------------------------------------------------------------------------------
+
+    /// How much of the last update is still to be shown, in updates: with [`crate::Transport::smooth`] the picture goes from the update before it to
+    /// this one while the time for the next one goes by. 0: the picture shows the last update.
+    pub fn to_go(&self) -> f64 {
+        let glides = self.smooth && self.is_running() && self.was.is_some();
+        if glides { 1.0 - self.owed } else { 0.0 }
+    }
 
     /// Whether the clock runs.
     pub fn is_running(&self) -> bool {
@@ -350,24 +445,50 @@ impl Wheel {
 
     /// Where the car is, in u.
     pub fn position(&self) -> [f32; 3] {
-        self.here().at.map(|v| fx::to_f64(v) as f32)
+        self.shown().matrix.m[3].map(|v| fx::to_f64(v) as f32)
     }
 
     /// The game's camera behind the car.
     pub fn view(&self) -> View {
-        self.here().chase.view(&self.chase)
+        let here = self.here().chase.view(&self.chase);
+        let to_go = self.to_go() as f32;
+        match self.past.len().checked_sub(2) {
+            Some(before) if to_go > 0.0 => {
+                let was = self.past[before].chase.view(&self.chase);
+                here.towards(&was, to_go)
+            }
+            _ => here,
+        }
+    }
+
+    /// The car after the last update. Its wheels have not turned yet.
+    fn pose(&self) -> CarPose {
+        let s = self.state();
+        CarPose {
+            matrix: s.race.shown.into(),
+            body_roll: s.car.lean,
+            steering: s.car.steering,
+            spin: [0; 4],
+            compression: s.car.wheels.map(|w| w.compression),
+        }
+    }
+
+    /// The car as the picture shows it.
+    fn shown(&self) -> CarPose {
+        let here = self.pose();
+        match &self.was {
+            Some(was) if self.to_go() > 0.0 => between(&here, was, self.to_go()),
+            _ => here,
+        }
     }
 
     /// The car's parts, for drawing.
     pub fn car(&self, rig: &CarRig) -> Option<CarParts> {
-        let s = self.state();
-        let pose = CarPose {
-            matrix: s.race.shown.into(),
-            body_roll: s.car.lean,
-            steering: s.car.steering,
-            spin: roll_wheels(self.here().distance, rig.radius),
-            compression: s.car.wheels.map(|w| w.compression),
-        };
+        let mut pose = self.shown();
+        let before = self.past.len().checked_sub(2).map_or(0.0, |i| {
+            (self.here().distance - self.past[i].distance) * self.to_go()
+        });
+        pose.spin = roll_wheels(self.here().distance - before, rig.radius);
         rig.assemble(&pose, PoseSource::Physics).ok()
     }
 
@@ -378,13 +499,22 @@ impl Wheel {
 
     /// Every place where the time was taken in this attempt, in driving order.
     fn splits(&self) -> impl DoubleEndedIterator<Item = (Split, i64)> + '_ {
-        let drive = self.sim.drive();
-        let first = drive.attempt().first;
-        let marks = drive.marks().iter().filter(move |m| m.update >= first);
-        marks.flat_map(move |m| {
+        let first = self.sim.drive().attempt().first;
+        self.marks().flat_map(move |m| {
             let step = (m.update - first) as i64 + 1 - COUNTDOWN;
             self.points(&m.events).map(move |s| (s, step))
         })
+    }
+
+    /// What has happened in this attempt, up to the finish: the car rolls on, and what it crosses then counts for nothing.
+    fn marks(&self) -> impl DoubleEndedIterator<Item = &tmds_sim::Mark> + '_ {
+        let drive = self.sim.drive();
+        let from = drive
+            .marks()
+            .partition_point(|m| m.update < drive.attempt().first);
+        let all = &drive.marks()[from..];
+        let finish = all.iter().position(|m| m.events.finish.is_some());
+        all[..finish.map_or(all.len(), |i| i + 1)].iter()
     }
 
     /// The places of one update. The ends of laps come first, as in the game. More than four in one update cannot be told apart anyway.
@@ -422,6 +552,32 @@ impl Wheel {
         }
         out.into_iter().flatten()
     }
+}
+
+/// `t` of the way from one pose to another that is one update away: the directions are made square again afterwards.
+fn between(a: &CarPose, b: &CarPose, t: f64) -> CarPose {
+    let mix = |a: i32, b: i32| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as i32;
+    let row =
+        |r: usize| std::array::from_fn(|k| fx::to_f64(mix(a.matrix.m[r][k], b.matrix.m[r][k])));
+    let long = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-9);
+    let unit = |v: [f64; 3]| v.map(|x| x / long(v));
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let (up, ahead) = (unit(row(1)), row(2));
+    let side = unit(cross(up, ahead));
+    let ahead = cross(side, up);
+    let raw = |v: [f64; 3]| v.map(|x| (x * 4096.0).round() as i32);
+    let mut out = *a;
+    out.matrix.m = [raw(side), raw(up), raw(ahead), raw(row(3))];
+    out.body_roll = mix(a.body_roll, b.body_roll);
+    out.steering = mix(a.steering, b.steering);
+    out.compression = std::array::from_fn(|w| mix(a.compression[w], b.compression[w]));
+    out
 }
 
 /// Where a car stands before its first update.
@@ -542,6 +698,7 @@ impl Rest {
         let mut w = Wheel::with(p, *self.sim, self.chase, self.past);
         // It waits until somebody presses something: nobody's fingers are ready in the middle of a race.
         w.began = true;
+        w.sim.pause();
         w
     }
 }
@@ -611,27 +768,46 @@ pub enum Check {
     Checking(JobId),
     /// To the last bit.
     Same,
-    /// From about this step on.
+    /// The difference arose in one of these steps, both included, or before in something that `what` does not show.
     Differs {
-        step: i64,
-        why: String,
+        from_step: i64,
+        to_step: i64,
+        /// Which part has shown it, always one of the same words; see [`Check::words`].
+        what: &'static str,
+        /// The physics that the file was driven with.
+        sim_version: u16,
     },
     /// Why nobody can say.
     NotChecked(String),
 }
 
 impl Check {
-    pub(crate) fn differs(d: &Difference) -> Self {
-        let why = match d.what {
-            What::Stopped(_) => "the drive cannot go on there",
-            What::Times => "finish or checkpoint times are others",
-            What::Respawns => "the car was put back another number of times",
-            What::BackToStart => "the car goes back to the start",
-            What::State | What::Record(_) | What::Header => "the car is somewhere else",
+    pub(crate) fn differs(d: &Difference, sim_version: u16) -> Self {
+        let what = match d.what {
+            What::State => "state",
+            What::Record(_) => "place",
+            What::Times => "times",
+            What::Header => "header",
+            What::Respawns => "respawns",
+            What::Stopped(_) => "stopped",
+            What::BackToStart => "back_to_start",
         };
         Self::Differs {
-            step: d.to as i64 - COUNTDOWN,
-            why: why.to_owned(),
+            from_step: d.from as i64 - COUNTDOWN,
+            to_step: d.to as i64 - COUNTDOWN,
+            what,
+            sim_version,
+        }
+    }
+
+    /// One of `what`'s words in a sentence.
+    pub fn words(what: &str) -> &'static str {
+        match what {
+            "stopped" => "the drive cannot go on there",
+            "times" => "finish or checkpoint times are others",
+            "respawns" => "the car was put back another number of times",
+            "back_to_start" => "the car goes back to the start",
+            _ => "the car is somewhere else",
         }
     }
 }
@@ -658,10 +834,11 @@ pub(crate) fn misfit(m: Misfit) -> &'static str {
     }
 }
 
-/// The ghost file of what is driven, with its buttons.
-pub(crate) fn file_of(w: &Wheel) -> Result<Vec<u8>, Error> {
+/// The ghost file of what is driven, with its buttons, and the day if it is known.
+pub(crate) fn file_of(w: &Wheel, today: Option<u32>) -> Result<Vec<u8>, Error> {
     let about = About {
         skin: Some(w.skin),
+        date_utc: today,
         ..About::default()
     };
     tmds_sim::ghost::write_ghost(w.drive(), &about).map_err(|e| match e {
@@ -679,14 +856,31 @@ impl State {
         let Some(block) = file.block() else {
             return Some(file.bytes.to_vec());
         };
+        // What it wears, also if somebody has put that back to the first paint.
         let skin = self.doc.skin(crate::document::Whose::Own(number));
+        let skin = skin.unwrap_or(0);
+        if block.about.skin.unwrap_or(0) == skin {
+            return Some(file.bytes.to_vec());
+        }
         let about = About {
-            skin: skin.or(block.about.skin),
+            skin: Some(skin),
             ..block.about.clone()
         };
         let again = tmds_sim::ghost::write_again(&file.bytes, &about);
         let again = again.and_then(Result::ok);
         Some(again.unwrap_or_else(|| file.bytes.to_vec()))
+    }
+
+    /// The day that is written in a ghost's file, as days since 1970-01-01.
+    pub fn day_of(&self, number: u32) -> Option<u32> {
+        self.doc.file(number)?.block()?.about.date_utc
+    }
+
+    /// From this step of its own on a ghost cannot be taken over any more: it has finished. `None`: it never does.
+    pub fn finish_step(&self, key: GhostKey) -> Option<f64> {
+        let d = self.race.as_ref()?.driver(key)?;
+        let finish = d.splits.iter().find(|s| s.point == SplitPoint::Finish)?;
+        Some(d.tick_of(finish).floor())
     }
 
     /// Whether a ghost can be taken over, or why not.
@@ -738,6 +932,9 @@ fn may(s: &State, by: By) -> Result<(), Error> {
 /// The wheel that the caller is at.
 fn at_the_wheel(s: &mut Session, by: By) -> Result<&mut Wheel, Error> {
     may(s.state(), by)?;
+    if let Some(e) = s.state().drive.not_there_yet(by.who) {
+        return Err(e);
+    }
     match &mut s.state_mut().drive {
         Driving::At(w) => Ok(w),
         _ => Err(Error::needs("drive", "nobody is driving")),
@@ -780,7 +977,16 @@ impl DriveTakeOver {
         let block = state.doc.file(n).and_then(|f| f.block());
         let updates = block.map_or(0, |b| b.buttons.len()) as f64;
         let from = -(COUNTDOWN as f64);
-        let step = within("the step of this ghost", step, (from, updates + from))?;
+        let mut last = updates + from;
+        if let Some(finish) = state.finish_step(key) {
+            if step >= finish {
+                let text = "it has finished by then: nothing is left to drive";
+                let e = Error::invalid(text).with("min", from);
+                return Err(e.with("max", finish - 1.0));
+            }
+            last = finish - 1.0;
+        }
+        let step = within("the step of this ghost", step, (from, last))?;
         let (until, skin) = ((step - from) as usize, entry.skin);
         let job = s.wants_to_drive(by, Some((n, until)), skin, Some(key));
         let job = job.to_string();
@@ -797,6 +1003,7 @@ impl DriveHold {
             (self.accelerate, Buttons::ACCELERATE),
             (self.brake, Buttons::BRAKE),
             (self.down, Buttons::DOWN),
+            (self.up, Buttons::UP),
             (self.respawn, Buttons::RESPAWN),
             (self.restart, Buttons::RESTART),
             (self.horn, Buttons::HORN),
@@ -821,10 +1028,7 @@ impl DrivePause {
 
 impl DriveResume {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
-        let w = at_the_wheel(s, by)?;
-        if w.began {
-            w.resume();
-        }
+        at_the_wheel(s, by)?.resume();
         s.turned();
         Ok(Done {})
     }
@@ -834,9 +1038,15 @@ impl DriveBack {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
         let most = f64::from(i32::MAX);
         let steps = within("steps", f64::from(self.steps), (1.0, most))? as usize;
+        at_the_wheel(s, by)?;
+        let finished = s.finished(false);
         let w = at_the_wheel(s, by)?;
         w.back(steps);
         w.just_resumed = true;
+        let still = w.finish_raw().is_some();
+        if let Some(last) = finished.filter(|_| !still) {
+            s.state_mut().last = Some(last);
+        }
         s.turned();
         Ok(Done {})
     }
@@ -852,15 +1062,8 @@ impl DriveRestart {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
         at_the_wheel(s, by)?;
         let ghost = self.keep.then(|| s.keep(by, None)).transpose()?;
-        let w = at_the_wheel(s, by)?;
-        w.sim.restart();
-        let start = first(&w.sim, &w.chase);
-        w.past.clear();
-        w.past.push(start);
-        w.late = [0; 2];
-        if w.began {
-            w.resume();
-        }
+        s.hold_finished(false);
+        at_the_wheel(s, by)?.restart();
         s.turned();
         let ghost = ghost.map(|g| g.to_string());
         Ok(Kept { ghost })
@@ -886,7 +1089,7 @@ impl DriveStop {
                 ghost,
             }
         });
-        s.leave_the_wheel();
+        s.leave_the_wheel(true);
         let state = s.state_mut();
         state.ended = ended;
         if let Some(key) = ghost {
@@ -899,8 +1102,29 @@ impl DriveStop {
     }
 }
 
+impl DriveKeepLast {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
+        let name = self.name.map(|n| clean_name(&n)).transpose()?;
+        let ghost = Some(s.keep_last(by, name)?.to_string());
+        s.turned();
+        Ok(Kept { ghost })
+    }
+}
+
+impl DriveBringBack {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
+        let ghost = Some(s.bring_back(by)?.to_string());
+        s.turned();
+        Ok(Kept { ghost })
+    }
+}
+
 impl DriveSetKeys {
-    pub(crate) fn run(self, s: &mut Session, _: By) -> Result<Done, Error> {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
+        if by.who != Caller::Person {
+            let text = "the keys are the person's: only they can change them";
+            return Err(Error::new(Kind::NotAllowed, text));
+        }
         let keys = match self.keys {
             Change::Keep => return Ok(Done {}),
             Change::Reset => None,
@@ -937,13 +1161,17 @@ pub enum Happening {
 
 #[derive(Serialize)]
 pub struct DriveIs {
-    /// `nobody`, `preparing`, `waiting` (for the picture), `driving`, `paused`, `refused`, `over`, or `full` after half an hour.
+    /// `nobody`, `preparing`, `waiting` (for the person's picture), `driving`, `paused`, `refused`, `over`, or `full` after half an hour.
     pub state: &'static str,
     /// While it is prepared.
     pub job: Option<String>,
     /// `person`, or a connection like `c3`.
     pub who: Option<String>,
+    /// The ghost whose times are compared.
+    pub against: Option<String>,
     pub step: Option<i64>,
+    /// Where the car is, in u.
+    pub position: Option<[f32; 3]>,
     pub race_time_raw: Option<i32>,
     pub kmh: Option<i32>,
     pub lap: Option<i32>,
@@ -961,6 +1189,15 @@ pub struct DriveIs {
     pub events: Vec<Happened>,
     /// The ghost that the last drive was kept as.
     pub kept: Option<String>,
+    /// The person's last finished drive, if they have not kept it: `drive.keep_last`.
+    pub last: Option<LastIs>,
+}
+
+#[derive(Serialize)]
+pub struct LastIs {
+    pub track: String,
+    pub time_raw: Option<i32>,
+    pub won: Option<&'static str>,
 }
 
 impl DriveGet {
@@ -974,14 +1211,7 @@ impl DriveGet {
         let state = match (w, &preparing) {
             (None, None) => "nobody",
             (None, Some(_)) => "preparing",
-            (Some(w), _) if !w.began => "waiting",
-            (Some(w), _) => match w.status() {
-                Status::Driving => "driving",
-                Status::Paused => "paused",
-                Status::Refused { .. } => "refused",
-                Status::Over => "over",
-                Status::Full => "full",
-            },
+            (Some(w), _) => w.state_name(),
         };
         let race = s.race.as_ref();
         let ended = s.ended.as_ref();
@@ -998,7 +1228,9 @@ impl DriveGet {
             state,
             job: preparing,
             who: s.drive.who().map(|w| w.to_string()),
+            against: w.and_then(|w| w.against).map(|k| k.to_string()),
             step: w.map(Wheel::step_now),
+            position: w.map(Wheel::position),
             race_time_raw: w.map(Wheel::time_raw),
             kmh: w.map(Wheel::kmh),
             lap: w.map(|w| w.lap().0),
@@ -1011,11 +1243,32 @@ impl DriveGet {
             late_steps: w.map(Wheel::late),
             events: w.map(Wheel::events).unwrap_or_default(),
             kept: ended.and_then(|e| e.ghost).map(|g| g.to_string()),
+            last: s.last.as_ref().map(|l| LastIs {
+                track: l.track.name(),
+                time_raw: l.time_raw,
+                won: l.won.map(Grade::name),
+            }),
         })
     }
 }
 
 impl Wheel {
+    /// As `drive.get` says it.
+    pub(crate) fn state_name(&self) -> &'static str {
+        if !self.began {
+            return "waiting";
+        }
+        match self.status() {
+            // Refused in a step by a command, which pauses.
+            Status::Paused if self.refused().is_some() => "refused",
+            Status::Driving => "driving",
+            Status::Paused => "paused",
+            Status::Refused { .. } => "refused",
+            Status::Over => "over",
+            Status::Full => "full",
+        }
+    }
+
     /// The piece for which there is no room, if that is why it does not go on.
     pub fn refused(&self) -> Option<u8> {
         match (self.sim.status(), self.sim.drive().progress().stop) {
@@ -1026,10 +1279,9 @@ impl Wheel {
     }
 
     fn events(&self) -> Vec<Happened> {
-        let drive = self.sim.drive();
-        let first = drive.attempt().first;
+        let first = self.sim.drive().attempt().first;
         let mut out = Vec::new();
-        for m in drive.marks().iter().filter(|m| m.update >= first) {
+        for m in self.marks() {
             let step = (m.update - first) as i64 + 1 - COUNTDOWN;
             let mut add = |what| out.push(Happened { step, what });
             if let Some(to) = m.events.put_back {

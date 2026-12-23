@@ -13,6 +13,8 @@ use crate::error::{Error, Kind};
 
 /// The largest file, in bytes. The longest medal ghost has 10 399 records in 88 KB; half an hour of driving has up to 2 MB.
 pub const MAX_FILE: usize = 4 << 20;
+/// The longest call from outside, in bytes of JSON: the largest file in base64 fits into it, with room for the rest. For whoever reads calls.
+pub const MAX_CALL: usize = MAX_FILE / 3 * 4 + (64 << 10);
 /// Half an hour of driving.
 pub const MAX_RECORDS: usize = 108_000;
 /// Ghosts of the project, of all tracks together.

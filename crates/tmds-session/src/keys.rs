@@ -1,4 +1,5 @@
-//! Which keys do what while the person drives. A key is named as its app names it; whoever reads the keyboard knows those names.
+//! Which keys do what while the person drives. A key is named by **its place**, with the name of what is there on an American keyboard: `W` is the
+//! key above `A` and `S` on every keyboard, whatever is printed on it. Whoever reads the keyboard knows those names.
 
 use serde::{Deserialize, Serialize};
 use tmds_sim::Buttons;
@@ -49,7 +50,6 @@ impl Does {
         })
     }
 
-    /// X and C lie side by side on every keyboard, whatever the letters around them.
     fn usual(self) -> &'static [&'static str] {
         match self {
             Self::Left => &["Left", "A"],
@@ -72,6 +72,13 @@ impl Does {
 
 /// Keys for one thing, at most.
 const MOST: usize = 4;
+
+/// Held with another key it makes a shortcut, so nobody could drive with it.
+pub fn is_modifier(key: &str) -> bool {
+    ["Control", "Alt", "Super"]
+        .iter()
+        .any(|m| key.starts_with(m))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keys([Vec<String>; 10]);
@@ -103,6 +110,9 @@ impl Keys {
         if keys.len() > MOST || !keys.iter().all(is_name) {
             return Err("name up to 4 keys, like Up or X");
         }
+        if keys.iter().any(|k| is_modifier(k)) {
+            return Err("Ctrl, Alt and the Windows or Command key are the system's");
+        }
         for all in &mut self.0 {
             all.retain(|k| !keys.contains(k));
         }
@@ -130,7 +140,14 @@ mod tests {
         k.set(Does::Accelerate, None).expect("resets");
         assert_eq!(k.does("Up"), Some(Does::Accelerate));
         assert_eq!(k.of(Does::Horn), ["Q"]);
-        for bad in ["", "a b", "\u{202e}", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"] {
+        for bad in [
+            "",
+            "a b",
+            "\u{202e}",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            "ControlLeft",
+            "AltRight",
+        ] {
             let set = k.set(Does::Horn, Some(vec![bad.into()]));
             assert!(set.is_err(), "{bad:?}");
         }
