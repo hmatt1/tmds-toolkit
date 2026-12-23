@@ -20,6 +20,11 @@ const until = async (what, seconds = 40) => {
   }
   return null;
 };
+// How long after `t` it was said. Null: never.
+const since = async (what, t) => {
+  const at = await until(what);
+  return at === null ? null : Math.round(at - t);
+};
 const canvas = () => document.getElementById('tmds_canvas');
 const drop = (file) => {
   const data = new DataTransfer();
@@ -42,10 +47,17 @@ window.tmdsRun = (async () => {
     const game = await (await fetch('/rom')).blob();
     const t = performance.now();
     drop(new File([game], 'PERSONAL NAME.nds'));
-    out.open_ms = Math.round((await until('opened the ROM')) - t);
-    out.kept_ms = Math.round((await until('It is kept in this browser')) - t);
+    out.open_ms = await since('opened the ROM', t);
+    out.kept_ms = await since('It is kept in this browser', t);
+    const save = await fetch('/save');
+    if (save.ok) {
+      const t = performance.now();
+      drop(new File([await save.blob()], 'PERSONAL NAME.sav'));
+      out.save_ms = await since('It is kept on this device for next time', t);
+    }
   } else if (run === 'next') {
     out.game_ms = await until('opened the game out of the library');
+    if ((await fetch('/save')).ok) out.save_ms = await until('opened a save out of the library');
   } else if (run === 'without') {
     await wait(500);
   }

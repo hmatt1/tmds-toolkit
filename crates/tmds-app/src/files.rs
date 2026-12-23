@@ -1,5 +1,5 @@
 //! The file browser: the files of one source as a tree, and the chosen one with its information, its viewers and its bytes. The game's
-//! files have one (the view "Files"), and a single file that is opened beside the game has one of its own.
+//! files have one (the view "Game files"), and a single file that is opened beside the game has one of its own.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;

@@ -10,7 +10,8 @@ started again in between, and a private window. With the published form of the s
     trunk build --release --locked --public-url /app/
     python tests/browser/run.py ../../target/browser-tests --app dist --rom path/to/rom.nds
 
-it also adds the game to the real app, starts the browser again, and measures how long the game takes to come back.
+it also adds the game to the real app, starts the browser again, and measures how long the game takes to come back. `--save` does the
+same with a made-up save.
 
 Only Python's own library is needed. Nothing leaves this computer.
 """
@@ -32,7 +33,7 @@ PORT = 8791
 results = []
 
 
-def server(store, app, rom):
+def server(store, app, rom, save=None):
     def names(dist):
         files = os.listdir(dist)
         js = next(f for f in files if re.fullmatch(r"tmds-app-[0-9a-f]+\.js", f))
@@ -44,13 +45,14 @@ def server(store, app, rom):
         def log_message(self, *_):
             pass
 
-        def send(self, body, kind="application/octet-stream"):
+        def send(self, body, kind="application/octet-stream", to_all=False):
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            # For the page without an address of its own, which has to load the code as well.
-            self.send_header("Access-Control-Allow-Origin", "*")
+            # The page without an address of its own has to load the code as well. Nothing else is for other pages, least of all the game.
+            if to_all:
+                self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             self.wfile.write(body)
 
@@ -60,9 +62,10 @@ def server(store, app, rom):
                 js, wasm = names(store)
                 with open(os.path.join(HERE, "store.html"), encoding="utf-8") as f:
                     return self.send(f.read().replace("{JS}", js).replace("{WASM}", wasm).encode(), "text/html; charset=utf-8")
-            if path == "/rom" and rom:
-                with open(rom, "rb") as f:
-                    return self.send(f.read())
+            for name, file in (("/rom", rom), ("/save", save)):
+                if path == name and file:
+                    with open(file, "rb") as f:
+                        return self.send(f.read())
             if path == "/app/" and app:
                 with open(os.path.join(app, "index.html"), encoding="utf-8") as f, open(os.path.join(HERE, "app.js"), encoding="utf-8") as s:
                     page = f.read().replace("<head>", "<head><script>(() => {" + s.read() + "})()</script>", 1)
@@ -72,7 +75,7 @@ def server(store, app, rom):
                 if dist and path.startswith(prefix) and name in os.listdir(dist):
                     kind = "text/javascript" if name.endswith(".js") else "application/wasm" if name.endswith(".wasm") else "text/html"
                     with open(os.path.join(dist, name), "rb") as f:
-                        return self.send(f.read(), kind)
+                        return self.send(f.read(), kind, to_all=prefix == "/store/")
             self.send_error(404)
 
         def do_POST(self):
@@ -145,9 +148,10 @@ def main():
     p.add_argument("store")
     p.add_argument("--app")
     p.add_argument("--rom")
+    p.add_argument("--save", help="a made-up save, never a real one")
     p.add_argument("--only", help="one browser")
     a = p.parse_args()
-    server(a.store, a.app, a.rom)
+    server(a.store, a.app, a.rom, a.save)
     failed = 0
     for name, program in browsers():
         if a.only and a.only != name:
@@ -173,8 +177,16 @@ def main():
                 for run in ["without"] + (["add", "next", "next"] if a.rom else []):
                     got = visit(name, program, profile, f"/app/?run={run}", seconds=70)
                     print(f"{name}, the app, {run}:", json.dumps(got, indent=1, ensure_ascii=False) if got else "NO ANSWER")
-                    failed += not got or got.get("personal", False)
-                    if got and "home" in got:
+                    # What did not come in time is null.
+                    wanted = {"add": ["open_ms", "kept_ms"], "next": ["game_ms"]}.get(run, [])
+                    if a.save:
+                        wanted += ["save_ms"] if wanted else []
+                    home = got and "home" in got
+                    missing = [] if home else [w for w in wanted if not got or got.get(w) is None]
+                    if missing:
+                        print("  FAILED, it never came:", ", ".join(missing))
+                    failed += not got or bool(missing) or got.get("personal", False)
+                    if home:
                         print(f"{name} cannot show the app here, so it was not tried")
                         break
         finally:

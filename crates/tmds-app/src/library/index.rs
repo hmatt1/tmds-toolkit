@@ -9,6 +9,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::store::Trouble;
+
 pub const FORMAT: &str = "tmds-library";
 /// Newer ones are left alone.
 const VERSION: u64 = 1;
@@ -17,6 +19,11 @@ pub const MAX_INDEX_LEN: u64 = 4 << 20;
 
 /// [`Item::kind`] of the game. The kinds of a newer version are kept as they are, and only counted.
 pub const GAME: &str = "game";
+pub const SAVE: &str = "save";
+pub const MODEL: &str = "model";
+pub const SCRIPT: &str = "script";
+/// Something that was in the storage when the list was lost, and is none of these.
+pub const OTHER: &str = "other";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -29,6 +36,12 @@ pub struct Item {
     pub len: u64,
     /// In seconds since 1970.
     pub added: u64,
+    /// When its bytes were last replaced by newer ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<u64>,
+    /// By what a save's file is known again when it comes once more: [`super::rules::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// What a newer version has written there.
     #[serde(flatten)]
     more: Map<String, Value>,
@@ -42,6 +55,47 @@ pub struct NewItem {
     /// As [`Item::file`].
     pub file: String,
     pub len: u64,
+    /// As [`Item::source`].
+    pub source: Option<String>,
+}
+
+/// One change to the library. Things that are there are meant by their id **and** their bytes, so that a window that has not noticed
+/// a change never changes something else.
+#[derive(Clone)]
+pub enum Edit {
+    Keep(NewItem),
+    /// Newer bytes. It stays the same thing, with its id, its name and its date.
+    Replace {
+        id: String,
+        file: String,
+        new: NewItem,
+    },
+    Rename {
+        id: String,
+        file: String,
+        name: String,
+    },
+    Forget {
+        id: String,
+        file: String,
+    },
+}
+
+impl Edit {
+    pub fn forget(item: &Item) -> Self {
+        Self::Forget {
+            id: item.id.clone(),
+            file: item.file.clone(),
+        }
+    }
+
+    /// What comes with bytes.
+    pub fn new_item(&self) -> Option<&NewItem> {
+        match self {
+            Self::Keep(new) | Self::Replace { new, .. } => Some(new),
+            Self::Rename { .. } | Self::Forget { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -125,6 +179,15 @@ impl Index {
         self.items.iter().find(|i| i.kind == GAME)
     }
 
+    pub fn item(&self, id: &str) -> Option<&Item> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    /// The item with these bytes. There is one at most.
+    pub fn with_file(&self, file: &str) -> Option<&Item> {
+        self.items.iter().find(|i| i.file == file)
+    }
+
     /// How many bytes all items have together.
     pub fn len(&self) -> u64 {
         self.items
@@ -137,19 +200,65 @@ impl Index {
         self.generation = (self.generation + 1).max(now.saturating_mul(1000));
     }
 
-    /// Adds an item. `now`: in seconds since 1970. What is there already, by its bytes, stays as it is.
-    pub fn keep(&mut self, new: &NewItem, now: u64) {
+    /// Makes a change. `now`: in seconds since 1970.
+    ///
+    /// # Errors
+    /// [`Trouble::Changed`]: the thing that was meant is not as it was. Nothing has happened then.
+    pub fn apply(&mut self, edit: &Edit, now: u64) -> Result<(), Trouble> {
+        match edit {
+            Edit::Keep(new) => self.keep(new, now),
+            Edit::Replace { id, file, new } => {
+                // Two things never have the same bytes.
+                if self.with_file(&new.file).is_some() {
+                    return Err(Trouble::Changed);
+                }
+                let item = self.meant(id, file)?;
+                item.file.clone_from(&new.file);
+                item.len = new.len;
+                item.source.clone_from(&new.source);
+                item.updated = Some(now);
+                self.gone.retain(|g| *g != new.file);
+                self.gone.push(file.clone());
+                self.changed(now);
+            }
+            Edit::Rename { id, file, name } => {
+                self.meant(id, file)?.name.clone_from(name);
+                self.changed(now);
+            }
+            Edit::Forget { id, file } => {
+                let before = self.items.len();
+                self.items.retain(|i| !(i.id == *id && i.file == *file));
+                if self.items.len() < before {
+                    self.gone.push(file.clone());
+                    self.changed(now);
+                } else if self.item(id).is_some() || self.with_file(file).is_some() {
+                    // It has newer bytes, or another window has added the same ones again: they are not forgotten.
+                    return Err(Trouble::Changed);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn meant(&mut self, id: &str, file: &str) -> Result<&mut Item, Trouble> {
+        let mut items = self.items.iter_mut();
+        let item = items.find(|i| i.id == id && i.file == file);
+        item.ok_or(Trouble::Changed)
+    }
+
+    /// What is there already, by its bytes, stays as it is.
+    fn keep(&mut self, new: &NewItem, now: u64) {
         self.changed(now);
         self.gone.retain(|g| *g != new.file);
-        if self.items.iter().any(|i| i.file == new.file) {
+        if self.with_file(&new.file).is_some() {
             return;
         }
         let number = self.next;
         self.next += 1;
-        // As in docs/studio/session.md §2. There is one game, and no letter for it.
+        // As in docs/studio/session.md 2. There is one game, and no letter for it.
         let id = match new.kind {
             GAME => format!("{GAME}{number}"),
-            "save" => format!("s{number}"),
+            SAVE => format!("s{number}"),
             _ => format!("f{number}"),
         };
         self.items.push(Item {
@@ -159,20 +268,27 @@ impl Index {
             file: new.file.clone(),
             len: new.len,
             added: now,
+            updated: None,
+            source: new.source.clone(),
             more: Map::new(),
         });
     }
 
-    /// Takes an item out; its file is in [`Index::gone`] from then on. Both have to fit, so that a window that has not noticed a change never forgets another thing.
-    pub fn forget(&mut self, id: &str, file: &str, now: u64) -> bool {
-        let before = self.items.len();
-        self.items.retain(|i| !(i.id == id && i.file == file));
-        let gone = self.items.len() < before;
-        if gone {
-            self.changed(now);
-            self.gone.push(file.into());
+    /// A list of these things, whose own is lost.
+    pub fn of(things: impl IntoIterator<Item = NewItem>, now: u64) -> Self {
+        let mut index = Self::default();
+        for new in things {
+            index.keep(&new, now);
         }
-        gone
+        index
+    }
+
+    /// Takes everything out. A browser empties its storage instead.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn forget_all(&mut self, now: u64) {
+        let files = self.items.drain(..).map(|i| i.file);
+        self.gone.extend(files);
+        self.changed(now);
     }
 }
 
@@ -186,7 +302,13 @@ mod tests {
             name: format!("a {kind}"),
             file: digit.to_string().repeat(40),
             len: 5,
+            source: None,
         }
+    }
+
+    fn forget(i: &mut Index, id: &str, file: &str) -> Result<(), Trouble> {
+        let (id, file) = (id.into(), file.into());
+        i.apply(&Edit::Forget { id, file }, 3)
     }
 
     fn unusable(json: &str) -> Unusable {
@@ -201,7 +323,7 @@ mod tests {
         let mut i = Index::default();
         i.keep(&new(GAME, 'a'), 100);
         i.keep(&new("save", 'b'), 101);
-        i.keep(&new("model", 'c'), 102);
+        i.keep(&new(MODEL, 'c'), 102);
         let ids: Vec<&str> = i.items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["game1", "s2", "f3"]);
         assert_eq!((i.generation, i.len()), (102_000, 15));
@@ -218,9 +340,11 @@ mod tests {
         i.keep(&new("save", 'a'), 2);
         assert_eq!(i.items.len(), 1);
         let hash = "a".repeat(40);
-        // Another thing with the same id, or the same bytes under another id, is not what was meant.
-        assert!(!i.forget("s1", &"b".repeat(40), 3) && !i.forget("s2", &hash, 3));
-        assert!(i.forget("s1", &hash, 3) && i.items.is_empty());
+        // Another thing with the same id, or the same bytes under another id, is not what was meant, and that is said.
+        assert_eq!(forget(&mut i, "s1", &"b".repeat(40)), Err(Trouble::Changed));
+        assert_eq!(forget(&mut i, "s2", &hash), Err(Trouble::Changed));
+        assert_eq!(forget(&mut i, "s1", &hash), Ok(()));
+        assert!(i.items.is_empty());
         assert_eq!(i.gone, [hash]);
         i.keep(&new("save", 'a'), 4);
         assert_eq!(i.items[0].id, "s2");
@@ -231,6 +355,50 @@ mod tests {
         let mut i = Index::parse(json.as_bytes()).unwrap_or_else(|e| panic!("{e:?}"));
         i.keep(&new("save", 'b'), 5);
         assert_eq!(i.items[1].id, "s3");
+    }
+
+    #[test]
+    fn a_newer_version_is_the_same_thing() {
+        let hash = |c: char| c.to_string().repeat(40);
+        let mut i = Index::of([new(SAVE, 'a'), new(SAVE, 'b')], 1);
+        let mut newer = new(SAVE, 'c');
+        newer.source = Some("0123".into());
+        let replace = |id: &str, file: char, new: &NewItem| Edit::Replace {
+            id: id.into(),
+            file: hash(file),
+            new: new.clone(),
+        };
+        // Not of what it is not any more, nor with the bytes of another.
+        assert_eq!(
+            i.apply(&replace("s1", 'b', &newer), 5),
+            Err(Trouble::Changed)
+        );
+        assert_eq!(
+            i.apply(&replace("s1", 'a', &new(SAVE, 'b')), 5),
+            Err(Trouble::Changed)
+        );
+        assert_eq!(i.apply(&replace("s1", 'a', &newer), 5), Ok(()));
+        let s = &i.items[0];
+        assert_eq!((s.id.as_str(), s.name.as_str()), ("s1", "a save"));
+        assert_eq!((s.added, s.updated), (1, Some(5)));
+        assert_eq!(
+            (s.source.as_deref(), &i.gone),
+            (Some("0123"), &vec![hash('a')])
+        );
+        // Renamed, it keeps the rest.
+        let rename = Edit::Rename {
+            id: "s1".into(),
+            file: hash('c'),
+            name: "Summer".into(),
+        };
+        assert_eq!(i.apply(&rename, 6), Ok(()));
+        assert_eq!((i.items[0].name.as_str(), i.items.len()), ("Summer", 2));
+        // The old one again: it is wanted, and no longer to be removed.
+        assert_eq!(i.apply(&replace("s1", 'c', &new(SAVE, 'a')), 7), Ok(()));
+        assert_eq!(i.gone, [hash('c')]);
+        assert_eq!(i.apply(&rename, 8), Err(Trouble::Changed));
+        let back = Index::parse(&i.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(back == i);
     }
 
     #[test]

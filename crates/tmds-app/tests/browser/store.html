@@ -87,11 +87,28 @@ async function first() {
   const small = made(1000, 2), hash = await sha1(small);
   const both = list(await b.library_keep(small));
   same('a second thing', both.map((i) => [i.id, i.file]), [['s1', bigHash], ['s2', hash]]);
-  same('with another id it is not meant', files(await a.library_forget('s1', hash)), [bigHash, hash]);
-  same('it is forgotten', files(await a.library_forget('s2', hash)), [bigHash]);
+  same('with another id it is not meant', await a.library_forget('s1', hash), 'Changed');
+  same('and nothing has happened', files(await a.library_load()), [bigHash, hash]);
+  // Another tab has forgotten it and added it again: it is not gone, so nobody says it is.
+  await b.library_forget('s2', hash);
+  await b.library_keep(small);
+  same('added again, it is another thing', await a.library_forget('s2', hash), 'Changed');
+  same('and still there', await a.library_read(hash, 1000), hash);
+  // A newer version, and another name.
+  const newer1 = made(1200, 3), newerHash = await sha1(newer1);
+  same('a newer version', files(await a.library_replace('s3', hash, newer1)), [bigHash, newerHash]);
+  same('it is the same thing', list(await b.library_load())[1].id, 's3');
+  same('the old bytes are gone', await b.library_read(hash, 1000), 'Damaged');
+  same('the new ones are there', await b.library_read(newerHash, 1200), newerHash);
+  same('not of what it is not any more', await b.library_replace('s3', hash, small), 'Changed');
+  same('and nothing is left of that', (await ours('files', (s) => s.getAllKeys())).sort(), [bigHash, newerHash].sort());
+  same('another name', list(await b.library_rename('s3', newerHash, 'Summer'))[1].name, 'Summer');
+  await a.library_replace('s3', newerHash, small);
+  same('it is forgotten', files(await a.library_forget('s3', hash)), [bigHash]);
   same('its bytes are gone', await b.library_read(hash, 1000), 'Damaged');
   same('and its key', await ours('files', (s) => s.getAllKeys()), [bigHash]);
-  same('and its hash', (await ours('lists', (s) => s.get('library'))).includes(hash), false);
+  const left = JSON.stringify([await ours('lists', (s) => s.getAll()), await ours('lists', (s) => s.getAllKeys())]);
+  same('and its hash and name', [hash, newerHash, 'Summer'].some((x) => left.includes(x)), false);
 
   // Two tabs at the same time.
   const jobs = [];
@@ -108,13 +125,50 @@ async function first() {
   same('damaged bytes are noticed', await a.library_read(bigHash, GAME), 'Damaged');
   await ours('files', (s) => s.put('no blob', bigHash));
   same('something else, too', await a.library_read(bigHash, GAME), 'Damaged');
+  // Its size tells before anything of it is read.
+  const read = Blob.prototype.arrayBuffer;
+  let reads = 0;
+  Blob.prototype.arrayBuffer = function () { reads++; return read.call(this); };
+  await ours('files', (s) => s.put(new Blob([made(GAME + 1, 9)]), bigHash));
+  same('one that is too long', await a.library_read(bigHash, GAME), 'Damaged');
+  same('is not even read', reads, 0);
   await a.library_keep(big);
   same('and repaired', await a.library_read(bigHash, GAME), bigHash);
+  // What the browser cannot do just now is no damage. What it has lost is.
+  for (const [name, want] of [['NotReadableError', 'Refused'], ['NotFoundError', 'Damaged']]) {
+    Blob.prototype.arrayBuffer = () => Promise.reject(new DOMException('made up', name));
+    same(`reading fails: ${name}`, await a.library_read(bigHash, GAME), want);
+  }
+  Blob.prototype.arrayBuffer = read;
+  const digest = SubtleCrypto.prototype.digest;
+  SubtleCrypto.prototype.digest = () => Promise.reject(new DOMException('made up', 'OperationError'));
+  same('without its SHA-1 we compute our own', await a.library_read(bigHash, GAME), bigHash);
+  SubtleCrypto.prototype.digest = digest;
+  // Nothing holds a request, and with it the bytes, when it is over.
+  const get = IDBObjectStore.prototype.get, asked = [];
+  IDBObjectStore.prototype.get = function (...a) { const r = get.apply(this, a); asked.push(r); return r; };
+  await a.library_read(bigHash, GAME);
+  await a.library_load();
+  IDBObjectStore.prototype.get = get;
+  same('requests are let go', asked.every((r) => r.onsuccess === null && r.onerror === null), true);
+  same('and there were some', asked.length > 1, true);
   for (const bad of ['{', '', '{"format":"other"}', 5]) {
     await ours('lists', (s) => s.put(bad, 'library'));
     same(`a damaged list is made again (${JSON.stringify(bad)})`, await b.library_load_remade(), 'true');
     same('from the files', files(await b.library_load()), [bigHash]);
   }
+
+  // Two tabs find it at the same time: one makes it again, and what the other adds then is not lost.
+  await ours('lists', (s) => s.put('{', 'library'));
+  const found = await Promise.all([a.library_load_remade(), b.library_load_remade(), a.library_load_remade()]);
+  same('it is made again once', found.filter((f) => f === 'true').length, 1);
+  await ours('lists', (s) => s.put('{', 'library'));
+  const late = a.library_load();
+  await b.library_load();
+  await b.library_keep(small);
+  await late;
+  same('nothing that was added meanwhile is lost', files(await a.library_load()).sort(), [bigHash, hash].sort());
+  await a.library_forget(list(await a.library_load()).find((i) => i.file === hash).id, hash);
 
   // No room: nothing changes.
   const put = IDBObjectStore.prototype.put;
@@ -183,6 +237,17 @@ async function first() {
   same('everything is forgotten', await b.library_clear(), 'cleared');
   same('nothing is there', list(await a.library_load()), []);
   same('no file either', await ours('files', (s) => s.getAllKeys()), []);
+  same('and no list', await ours('lists', (s) => s.getAllKeys()), []);
+  // What another tab keeps right after that stays.
+  for (let i = 0; i < 5; i++) {
+    await a.library_keep(big);
+    const cleared = a.library_clear();
+    await cleared;
+    await b.library_keep(small);
+    await new Promise((r) => setTimeout(r, 60));
+    same(`kept right after "Forget everything" (${i})`, files(await a.library_load()), [hash]);
+  }
+  await a.library_clear();
   await othersAreThere('after forgetting everything');
 
   // Storage that is refused: a page without an address of its own.
@@ -208,8 +273,9 @@ async function second() {
   await new Promise((r) => setTimeout(r, 300));
   if (indexedDB.databases) {
     const names = (await indexedDB.databases()).map((d) => d.name).sort();
-    same('only the databases of others are left', names, [...OTHERS].sort());
+    same('the databases of others are left, and an empty one', names, [...OTHERS, NAME].sort());
   }
+  for (const store of ['lists', 'files']) same(`nothing in ${store}`, await ours(store, (s) => s.getAllKeys()), []);
   await othersAreThere('next visit');
 }
 

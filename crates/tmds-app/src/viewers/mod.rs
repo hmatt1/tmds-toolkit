@@ -73,7 +73,7 @@ pub const REGISTRY: &[Registration] = &[
 ];
 
 /// A view over the whole loaded ROM rather than one file (the block catalog, ...). The app shows each as a
-/// top-level mode next to "Files" once the supported ROM is loaded; it is built when the ROM loads (cheaply: heavy
+/// top-level mode next to "Game files" once the supported ROM is loaded; it is built when the ROM loads (cheaply: heavy
 /// work waits until it is first shown) and dropped with the ROM.
 pub trait SourceView {
     /// The mode's label in the menu bar.
@@ -110,12 +110,19 @@ pub trait SourceView {
 /// A save that is open. No `Debug`: names are personal.
 #[derive(Clone)]
 pub struct OpenSave {
-    /// Never used again in this run. In commands it is `s1` (`docs/studio/session.md` §2).
+    /// Never used again in this run, and the same as long as the save is open.
     pub id: u32,
+    /// What commands call it (`docs/studio/session.md` §2): `s2`, as the library does, or `s1x` for one that is only open now.
+    pub call: String,
     pub name: String,
-    /// Of the whole file.
-    pub sha1: String,
     pub save: Rc<SaveFile>,
+    /// The whole file, for the library, and to take back a change; with its hash.
+    pub bytes: Rc<Vec<u8>>,
+    pub sha1: String,
+    /// By what the file is known again when it comes once more ([`crate::library::rules::source`]).
+    pub source: Option<String>,
+    /// Its place in the library, if it is kept: the id, and since when, as ids begin anew after "Forget everything".
+    pub kept: Option<(String, u64)>,
 }
 
 /// What a view asks the app to do about saves.

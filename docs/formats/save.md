@@ -278,8 +278,9 @@ a viewer can do here.
   A command line parser repeats what it did not expect, so its messages need the same care.
 - **A save can be given in the ROM's place.** The message about an unsupported ROM must not quote its header or its SHA-1 then.
 - JSON holds names only with an explicit option (custom-tracks.md §4).
-- Forget the file when it is closed. Do not reopen it at the next start without asking. The game may be remembered by default; a save may
-  not, because of what it holds. The toolkit keeps no saves so far; how it will ask is in [library.md](../studio/library.md) 4 and 6.
+- A save may be kept for the next visit, as a copy on the visitor's own device. Then say so at once, say that it holds player names, and offer beside it
+  not to keep it; whoever forgets it later is rid of all of it ([library.md](../studio/library.md) §4 and §6). Otherwise forget the file when it is
+  closed.
 - A name for it (the file's own name, if nothing better is known) may be shown to the person who opened it, where they choose between their saves.
   It stays out of logs, messages and titles.
 

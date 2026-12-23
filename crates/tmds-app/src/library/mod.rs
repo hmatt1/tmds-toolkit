@@ -1,4 +1,4 @@
-//! The library: what the toolkit keeps between visits, and the pages that show it (`docs/studio/library.md`). So far that is the game.
+//! The library: what the toolkit keeps between visits, and the pages that show it (`docs/studio/library.md`).
 //!
 //! - [`index`] and [`rules`] are pure.
 //! - [`folder`] (desktop) and [`web`] (browsers) store the list and the files.
@@ -22,11 +22,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
-use web_time::Duration;
-#[cfg(not(target_arch = "wasm32"))]
-use web_time::Instant;
+use web_time::{Duration, Instant};
 
-use index::{Index, Item, NewItem};
+use index::{Edit, Index, Item};
 use store::{Answer, Found, Trouble};
 
 /// Bytes on their way into the store. In a browser they are out of our memory at once.
@@ -45,8 +43,8 @@ pub use web::blob as bytes_to_keep;
 enum Job {
     Load,
     Read(Item),
-    Keep(NewItem, Bytes),
-    Forget(Item),
+    /// The bytes are there when it has some to store.
+    Change(Edit, Option<Bytes>),
     Clear,
 }
 
@@ -56,9 +54,10 @@ pub enum Done {
     Loaded(Answer<bool>),
     /// The bytes of an item, whole, and how long that took.
     Read(Item, Answer<Vec<u8>>, Duration),
-    Kept(Answer<()>),
-    Forgotten(Answer<()>),
+    Changed(Edit, Answer<()>),
     Cleared(Answer<()>),
+    /// The storage has not answered for so long that it is not waited for any more. If it does answer after all, that counts.
+    Silent,
 }
 
 /// A job's answer, with the list as the store has it now.
@@ -71,11 +70,21 @@ struct Reply {
 #[cfg(not(target_arch = "wasm32"))]
 const LAST_WRITE: Duration = Duration::from_secs(5);
 
+/// How long an answer may take. The slowest that is all right is another window that holds the library, which is given up after 5 s.
+const PATIENCE: Duration = Duration::from_secs(10);
+
 pub struct Library {
     jobs: Option<Sender<Job>>,
     rx: Receiver<Reply>,
     /// How many jobs have no answer yet.
     open: usize,
+    /// How many of them change something.
+    changing: usize,
+    /// Since when the next answer is waited for.
+    since: Instant,
+    /// It has not come in time.
+    silent: bool,
+    pub patience: Duration,
     index: Option<Index>,
     trouble: Option<Trouble>,
     /// Whom to wake when an answer comes. Not known yet while the window is being made.
@@ -124,6 +133,10 @@ impl Library {
             jobs: Some(jobs),
             rx,
             open: 0,
+            changing: 0,
+            since: Instant::now(),
+            silent: false,
+            patience: PATIENCE,
             index: None,
             trouble: None,
             ctx,
@@ -139,8 +152,13 @@ impl Library {
     }
 
     fn ask(&mut self, job: Job) {
+        let changes = matches!(job, Job::Change(..) | Job::Clear);
         if self.jobs.as_ref().is_some_and(|j| j.send(job).is_ok()) {
+            if self.open == 0 {
+                self.since = Instant::now();
+            }
             self.open += 1;
+            self.changing += usize::from(changes);
             #[cfg(target_arch = "wasm32")]
             web::wake();
         }
@@ -148,19 +166,19 @@ impl Library {
 
     /// Reads the list again: another window may have changed it.
     pub fn load(&mut self) {
-        self.ask(Job::Load);
+        // One that does not answer is not asked again and again.
+        if !self.silent {
+            self.ask(Job::Load);
+        }
     }
 
     pub fn read(&mut self, item: &Item) {
         self.ask(Job::Read(item.clone()));
     }
 
-    pub fn keep(&mut self, new: NewItem, bytes: Bytes) {
-        self.ask(Job::Keep(new, bytes));
-    }
-
-    pub fn forget(&mut self, item: &Item) {
-        self.ask(Job::Forget(item.clone()));
+    /// `bytes`: when the change has some to store.
+    pub fn change(&mut self, edit: Edit, bytes: Option<Bytes>) {
+        self.ask(Job::Change(edit, bytes));
     }
 
     pub fn clear(&mut self) {
@@ -169,7 +187,17 @@ impl Library {
 
     /// Whether answers are still to come.
     pub fn is_busy(&self) -> bool {
-        self.open > 0
+        self.open > 0 && !self.silent
+    }
+
+    /// Whether something is being changed: until that is done, nothing else is to be.
+    pub fn is_changing(&self) -> bool {
+        self.changing > 0 && !self.silent
+    }
+
+    /// The list could not be read, though there is one: another window is holding it.
+    pub fn is_unread(&self) -> bool {
+        self.index.is_none() && self.trouble().is_none() && !self.is_busy()
     }
 
     /// The list as it was last seen. `None`: it has not been read, or cannot be.
@@ -179,18 +207,29 @@ impl Library {
 
     /// Why nothing can be kept, if that is so.
     pub fn trouble(&self) -> Option<Trouble> {
-        self.trouble
+        if self.silent {
+            Some(Trouble::Refused)
+        } else {
+            self.trouble
+        }
     }
 
     /// The next answer, in the order of the jobs.
     pub fn poll(&mut self) -> Option<Done> {
-        let Reply { done, index } = self.rx.try_recv().ok()?;
+        let Ok(Reply { done, index }) = self.rx.try_recv() else {
+            return self.is_out_of_patience().then_some(Done::Silent);
+        };
         self.open = self.open.saturating_sub(1);
+        self.since = Instant::now();
+        self.silent = false;
         let failed = match &done {
             Done::Loaded(a) => a.as_ref().err(),
-            Done::Kept(a) | Done::Forgotten(a) | Done::Cleared(a) => a.as_ref().err(),
+            Done::Changed(_, a) | Done::Cleared(a) => {
+                self.changing = self.changing.saturating_sub(1);
+                a.as_ref().err()
+            }
             // Of one file, not of the library.
-            Done::Read(..) => return Some(done),
+            Done::Read(..) | Done::Silent => return Some(done),
         };
         // For all the rest there is no room only now, or somebody else is busy: the next time it may work.
         self.trouble = failed
@@ -203,6 +242,23 @@ impl Library {
         }
         Some(done)
     }
+
+    /// Whether the time for an answer has just run out.
+    fn is_out_of_patience(&mut self) -> bool {
+        if !self.is_busy() {
+            return false;
+        }
+        let left = self.patience.saturating_sub(self.since.elapsed());
+        self.silent = left.is_zero();
+        // Nothing else may happen until then.
+        if !self.silent
+            && let Ok(ctx) = self.ctx.lock()
+            && let Some(ctx) = &*ctx
+        {
+            ctx.request_repaint_after(left);
+        }
+        self.silent
+    }
 }
 
 /// On the desktop a file may still be on its way to the disk when the window is closed.
@@ -211,7 +267,7 @@ impl Drop for Library {
     fn drop(&mut self) {
         self.jobs = None;
         let end = Instant::now() + LAST_WRITE;
-        while self.open > 0 {
+        while self.open > 0 && !self.silent {
             let left = end.saturating_duration_since(Instant::now());
             if self.rx.recv_timeout(left).is_err() {
                 break;
@@ -243,8 +299,10 @@ fn work(store: &mut dyn store::Store, job: Job) -> Reply {
                 index: None,
             }
         }
-        Job::Keep(new, bytes) => changed(store.keep(&new, &bytes), Done::Kept),
-        Job::Forget(item) => changed(store.forget(&item.id, &item.file), Done::Forgotten),
+        Job::Change(edit, bytes) => {
+            let answer = store.change(&edit, bytes.as_deref().unwrap_or(&[]));
+            changed(answer, |a| Done::Changed(edit, a))
+        }
         Job::Clear => changed(store.clear().map(|()| Index::default()), Done::Cleared),
     }
 }
@@ -257,7 +315,7 @@ fn loaded(found: Answer<Found>) -> Reply {
     }
 }
 
-fn changed(index: Answer<Index>, done: fn(Answer<()>) -> Done) -> Reply {
+fn changed(index: Answer<Index>, done: impl FnOnce(Answer<()>) -> Done) -> Reply {
     Reply {
         done: done(index.as_ref().map(|_| ()).map_err(|e| *e)),
         index: index.ok(),

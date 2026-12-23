@@ -1,9 +1,9 @@
 //! Where the library keeps things: the calls that every store answers, one after the other and off the UI's way, and the stores for
 //! tests. `folder.rs` is the desktop's, `web.rs` the web's.
 
-use super::index::Index;
 #[cfg(not(target_arch = "wasm32"))]
-use super::index::NewItem;
+use super::index::Edit;
+use super::index::Index;
 
 /// Why something did not work. No text in it: what is said is in `flow.rs`, and nothing of the system's own words, which could name a
 /// folder.
@@ -13,8 +13,14 @@ pub enum Trouble {
     Refused,
     /// No room.
     Full,
-    /// The stored file is not what it was, or is not there.
+    /// The stored file is not what it was, or is not there. Only what has been read whole is called so.
     Damaged,
+    /// What was meant is not there any more as it was: another window has changed it. Nothing has happened.
+    Changed,
+    /// It is off the list, but its bytes could not be removed yet: another program uses them. The next [`Store::load`] tries again. A
+    /// browser removes both or nothing.
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
+    Left,
     /// The library was written by a newer version, and is left alone.
     Newer,
     /// Another window holds it and does not let go. In a browser, transactions wait for each other.
@@ -40,10 +46,9 @@ pub trait Store: Send {
     fn load(&mut self) -> Answer<Found>;
     /// The bytes of an item, checked against its hash.
     fn read(&mut self, file: &str, len: u64) -> Answer<Vec<u8>>;
-    /// Keeps bytes, whose hash and length `new` has. Writes them again if they are there: that repairs them.
-    fn keep(&mut self, new: &NewItem, bytes: &[u8]) -> Answer<Index>;
-    /// Forgets the item with this id, if it still has these bytes.
-    fn forget(&mut self, id: &str, file: &str) -> Answer<Index>;
+    /// Makes one change. `bytes` are those of [`Edit::new_item`], which has their hash and length. They are written again if they are
+    /// there: that repairs them.
+    fn change(&mut self, edit: &Edit, bytes: &[u8]) -> Answer<Index>;
     /// Forgets everything that is ours, and nothing else.
     fn clear(&mut self) -> Answer<()>;
 }
@@ -66,10 +71,7 @@ impl Store for Nowhere {
     fn read(&mut self, _: &str, _: u64) -> Answer<Vec<u8>> {
         Err(Trouble::Refused)
     }
-    fn keep(&mut self, _: &NewItem, _: &[u8]) -> Answer<Index> {
-        Err(Trouble::Refused)
-    }
-    fn forget(&mut self, _: &str, _: &str) -> Answer<Index> {
+    fn change(&mut self, _: &Edit, _: &[u8]) -> Answer<Index> {
         Err(Trouble::Refused)
     }
     fn clear(&mut self) -> Answer<()> {
@@ -89,8 +91,11 @@ pub struct Kept {
     pub files: std::collections::BTreeMap<String, Vec<u8>>,
     /// Every call fails like this.
     pub always: Option<Trouble>,
-    /// Keeping does.
+    /// Loading the list does, or reading bytes, or a change that brings bytes, or one that brings none.
+    pub on_load: Option<Trouble>,
+    pub on_read: Option<Trouble>,
     pub on_keep: Option<Trouble>,
+    pub on_forget: Option<Trouble>,
     /// How long every call takes.
     pub takes: std::time::Duration,
 }
@@ -109,13 +114,16 @@ impl Memory {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 impl Store for Memory {
     fn load(&mut self) -> Answer<Found> {
+        let kept = self.kept()?;
+        kept.on_load.map_or(Ok(()), Err)?;
         Ok(Found {
-            index: self.kept()?.index.clone().unwrap_or_default(),
+            index: kept.index.clone().unwrap_or_default(),
             remade: false,
         })
     }
     fn read(&mut self, file: &str, len: u64) -> Answer<Vec<u8>> {
         let kept = self.kept()?;
+        kept.on_read.map_or(Ok(()), Err)?;
         let bytes = kept.files.get(file).ok_or(Trouble::Damaged)?;
         let hash = sha1_smol::Sha1::from(bytes).digest().to_string();
         if bytes.len() as u64 != len || hash != file {
@@ -123,27 +131,29 @@ impl Store for Memory {
         }
         Ok(bytes.clone())
     }
-    fn keep(&mut self, new: &NewItem, bytes: &[u8]) -> Answer<Index> {
+    fn change(&mut self, edit: &Edit, bytes: &[u8]) -> Answer<Index> {
         let mut kept = self.kept()?;
-        kept.on_keep.map_or(Ok(()), Err)?;
-        kept.files.insert(new.file.clone(), bytes.to_vec());
-        let mut index = kept.index.take().unwrap_or_default();
-        index.keep(new, now());
-        kept.index = Some(index.clone());
-        Ok(index)
-    }
-    fn forget(&mut self, id: &str, file: &str) -> Answer<Index> {
-        let mut kept = self.kept()?;
-        let mut index = kept.index.take().unwrap_or_default();
-        if index.forget(id, file, now()) {
-            index.gone.clear();
-            kept.files.remove(file);
+        let new = edit.new_item();
+        let fails = if new.is_some() {
+            kept.on_keep
+        } else {
+            kept.on_forget
+        };
+        fails.map_or(Ok(()), Err)?;
+        let mut index = kept.index.clone().unwrap_or_default();
+        index.apply(edit, now())?;
+        if let Some(new) = new {
+            kept.files.insert(new.file.clone(), bytes.to_vec());
+        }
+        for gone in index.gone.drain(..) {
+            kept.files.remove(&gone);
         }
         kept.index = Some(index.clone());
         Ok(index)
     }
     fn clear(&mut self) -> Answer<()> {
         let mut kept = self.kept()?;
+        kept.on_forget.map_or(Ok(()), Err)?;
         kept.index = None;
         kept.files.clear();
         Ok(())

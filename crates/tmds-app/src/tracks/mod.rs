@@ -1837,7 +1837,7 @@ impl SourceView for TracksView {
         }
         if let Some(slot) = own::selected_slot(name) {
             let (save, slot) = slot?;
-            return self.select_slot(save, slot);
+            return self.select_slot(save.as_deref(), slot);
         }
         let source = TrackSource::parse(name).ok_or_else(|| {
             format!("no such track (e.g. {FIRST_TRACK}, or save/3 for one of your own)")

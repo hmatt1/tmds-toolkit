@@ -23,10 +23,11 @@ pub enum Intake {
     WrongGame(String),
 }
 
-/// A save, and what its file is called, which is where its first name comes from. The bytes are gone.
+/// A save, and what its file is called, which is where its first name comes from.
 pub struct Save {
     pub save: SaveFile,
     pub name: String,
+    pub bytes: Vec<u8>,
     pub sha1: String,
 }
 
@@ -66,17 +67,19 @@ pub fn sort(file: LoadedFile) -> Intake {
         Ok(rom) => return Intake::Rom(Box::new(rom)),
         Err((file, _)) => file,
     };
-    let (name, bytes) = (file.label(), file.bytes());
-    let no_save = match SaveFile::parse(bytes) {
+    let no_save = match SaveFile::parse(file.bytes()) {
         Ok(save) => {
+            let (name, bytes, sha1) = file.into_parts();
             return Intake::Save(Box::new(Save {
                 save,
-                name: name.to_owned(),
-                sha1: file.sha1_hex().to_owned(),
+                name,
+                bytes,
+                sha1,
             }));
         }
         Err(e) => e,
     };
+    let (name, bytes) = (file.label(), file.bytes());
     // Neither an ending nor the first few bytes prove anything: other programs' Lua scripts begin like the game's, and hold the
     // path of their source. The game's have a header of their own (numbers are 4-byte integers), which `Chunk` insists on.
     if Nsbmd::parse(bytes).is_ok() || Chunk::parse(bytes).is_ok() {

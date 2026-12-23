@@ -70,10 +70,10 @@ pub fn backend_name(backend: wgpu::Backend) -> String {
 pub struct Startup {
     /// A second file, the save.
     pub save: Option<std::path::PathBuf>,
-    /// A whole-ROM view by its title (`Blocks`, case-insensitive), or `Files` for the file browser. Without it a
+    /// A whole-ROM view by its title (`Blocks`, case-insensitive), or `Files` for the game's files. Without it a
     /// ROM opens on its tracks, or on the files when `open` or `tab` ask for one.
     pub view: Option<String>,
-    /// What to show in that view: a track (`sta/easy/0`), a track of the save by its slot (`save/3`), a block
+    /// What to show in that view: a track (`sta/easy/0`), a track of a save by its slot (`save/3`, `s2/3`), a block
     /// (`sta/0x07`), a car's skin (`desert/3`), a picture (`Main menu`), a sound (`Horn 3`) or a text (by name, or a word
     /// in it).
     pub select: Option<String>,
@@ -95,7 +95,8 @@ impl Startup {
     /// when the options are applied, repeats what was typed: it can be a path in the wrong place.
     ///
     /// # Errors
-    /// A message for an unknown option, a missing or malformed value, a third file, or options without a file.
+    /// A message for an unknown option, a missing or malformed value, or a third file. Without a file the options are for the game
+    /// that is kept.
     pub fn from_args(
         mut args: impl Iterator<Item = std::ffi::OsString>,
     ) -> Result<(Option<std::path::PathBuf>, Self), String> {
@@ -138,9 +139,6 @@ impl Startup {
                 _ => return Err("more than a ROM and a save given".to_owned()),
             }
         }
-        if file.is_none() && startup != Self::default() {
-            return Err("the options need a file to open".to_owned());
-        }
         if startup.select.is_some() && startup.view.is_none() {
             return Err("--select needs --view".to_owned());
         }
@@ -174,7 +172,14 @@ fn startup_mode(
     startup: &Startup,
 ) -> Result<Option<usize>, String> {
     match &startup.view {
-        Some(v) if v.eq_ignore_ascii_case("files") => Ok(None),
+        // Its button used to be called "Files".
+        Some(v)
+            if ["Files", flow::FILES_VIEW]
+                .iter()
+                .any(|t| v.eq_ignore_ascii_case(t)) =>
+        {
+            Ok(None)
+        }
         // The ROM could not be read or is another one, which has been said.
         Some(_) if titles.is_empty() => Err("--view: no ROM is open".to_owned()),
         Some(v) => view_named(titles, v)
@@ -193,7 +198,7 @@ pub struct TmdsApp {
     /// Startup options, applied once the command-line file has loaded.
     #[cfg(not(target_arch = "wasm32"))]
     startup: Option<Startup>,
-    /// The game's files, for the view "Files".
+    /// The game's files, for the view "Game files".
     files: Option<Files>,
     last_load: Option<LoadTimings>,
     error: Option<String>,
@@ -274,6 +279,7 @@ impl TmdsApp {
         path: Option<std::path::PathBuf>,
         startup: Startup,
     ) -> Self {
+        let is_given = path.is_some();
         if let Some(path) = path {
             self.loader.load_path(ctx, path);
             if let Some(save) = &startup.save {
@@ -281,6 +287,9 @@ impl TmdsApp {
             }
             // They are opened for this run, and never kept.
             self.desk.by_hand_from = self.loader.next_number();
+        }
+        // Without a file they are for the game that is kept.
+        if is_given || startup != Startup::default() {
             self.startup = Some(startup);
         }
         self
@@ -432,7 +441,7 @@ fn mode_buttons<'a>(
 ) -> bool {
     let titles = titles.enumerate().map(|(i, t)| (Some(i), t));
     let mut clicked = false;
-    for (mode, title) in titles.chain([(None, "Files")]) {
+    for (mode, title) in titles.chain([(None, flow::FILES_VIEW)]) {
         clicked |= ui.selectable_value(shown, Some(mode), title).clicked();
     }
     clicked
@@ -554,6 +563,9 @@ mod tests {
         assert_eq!(file, Some(std::path::PathBuf::from("rom.nds")));
         assert_eq!(s.save, Some(std::path::PathBuf::from("my.sav")));
         assert_eq!(s.select.as_deref(), Some("save/3"));
+        // Without a file they are for the game that is kept.
+        let (file, s) = parse(&["--view", "Blocks"]).unwrap();
+        assert_eq!((file, s.view.as_deref()), (None, Some("Blocks")));
         // Options may come before the file.
         assert_eq!(parse(&["--tab", "0", "rom.nds"]).unwrap().1.tab, Some(0));
         for bad in [
@@ -562,7 +574,8 @@ mod tests {
             &["rom.nds", "--tab", "-1"],
             &["rom.nds", "--zoom", "2"],
             &["a.nds", "b.sav", "c.sav"],
-            &["--view", "Blocks"],
+            &["--view"],
+            &["--select", "sta/easy/0"],
             &["rom.nds", "--select", "sta/easy/0"],
             &["rom.nds", "--view", "Tracks", "--select"],
             &["rom.nds", "--view", "Tracks", "--ghosts", "gold"],
@@ -602,7 +615,9 @@ mod tests {
         };
         assert_eq!(mode(&[]), Ok(Some(0)));
         assert_eq!(mode(&["--view", "blocks"]), Ok(Some(1)));
-        assert_eq!(mode(&["--view", "Files"]), Ok(None));
+        for files in ["Files", "files", "Game files"] {
+            assert_eq!(mode(&["--view", files]), Ok(None));
+        }
         // A file or a tab is in the file browser...
         assert_eq!(mode(&["--open", "vfs/a.nsbmd"]), Ok(None));
         assert_eq!(mode(&["--tab", "1"]), Ok(None));
@@ -701,7 +716,7 @@ mod tests {
                 w.click(title, |u| ui(u, &mut mode));
                 assert_eq!(mode, Some(Some(i)), "{title} at {width}");
             }
-            w.click("Files", |u| ui(u, &mut mode));
+            w.click("Game files", |u| ui(u, &mut mode));
             assert_eq!(mode, Some(None));
         }
     }

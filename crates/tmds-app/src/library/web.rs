@@ -7,7 +7,7 @@
 //! closed in the middle, and lets the changes of several tabs wait for each other. The database is opened for each job and closed
 //! again, so that a tab with an older version of the site is never in the way of a newer one that wants to change its form.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::mpsc::Receiver;
 
 use wasm_bindgen::prelude::*;
@@ -19,7 +19,7 @@ use web_sys::{
 };
 use web_time::Instant;
 
-use super::index::{Index, MAX_INDEX_LEN, NewItem, Unusable, is_hash};
+use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash};
 use super::store::{Answer, Found, Trouble, now};
 use super::{Done, Job, Reply, changed, loaded};
 
@@ -73,8 +73,10 @@ async fn work(job: Job) -> Reply {
                 index: None,
             }
         }
-        Job::Keep(new, bytes) => changed(keep(&new, &bytes).await, Done::Kept),
-        Job::Forget(item) => changed(forget(&item.id, &item.file).await, Done::Forgotten),
+        Job::Change(edit, bytes) => {
+            let answer = change(&edit, bytes.as_ref()).await;
+            changed(answer, |a| Done::Changed(edit, a))
+        }
         Job::Clear => changed(clear().await.map(|()| Index::default()), Done::Cleared),
     }
 }
@@ -98,15 +100,19 @@ fn refused(e: JsValue) -> Trouble {
     trouble(&e)
 }
 
+type Hook = Closure<dyn FnMut()>;
+
 /// The result of a request. What is done with it in the same turn is still part of its transaction.
 async fn answer(request: &IdbRequest) -> Answer<JsValue> {
+    // Both are freed at the end. One of them is never called, and would hold the request for ever, with the bytes it has brought.
+    let mut hooks: Option<[Hook; 2]> = None;
     let promise = Promise::new(&mut |resolve, reject| {
         let r = request.clone();
-        let ok = Closure::once_into_js(move || {
+        let ok = Closure::once(move || {
             let _ = resolve.call1(&JsValue::NULL, &r.result().unwrap_or(JsValue::UNDEFINED));
         });
         let r = request.clone();
-        let no = Closure::once_into_js(move || {
+        let no = Closure::once(move || {
             let e = r
                 .error()
                 .ok()
@@ -114,16 +120,34 @@ async fn answer(request: &IdbRequest) -> Answer<JsValue> {
                 .map_or(JsValue::UNDEFINED, Into::into);
             let _ = reject.call1(&JsValue::NULL, &e);
         });
-        request.set_onsuccess(Some(ok.unchecked_ref()));
-        request.set_onerror(Some(no.unchecked_ref()));
+        request.set_onsuccess(Some(ok.as_ref().unchecked_ref()));
+        request.set_onerror(Some(no.as_ref().unchecked_ref()));
+        hooks = Some([ok, no]);
     });
-    JsFuture::from(promise).await.map_err(refused)
+    let answer = JsFuture::from(promise).await.map_err(refused);
+    request.set_onsuccess(None);
+    request.set_onerror(None);
+    drop(hooks);
+    answer
 }
 
-/// A transaction and how it ends: only then has anything happened.
+/// A transaction. Only when [`Change::done`] has said so has anything happened: one that is left before that is taken back whole.
 struct Change {
     transaction: IdbTransaction,
     end: Promise,
+    _no: Option<Hook>,
+    is_done: Cell<bool>,
+}
+
+impl Drop for Change {
+    fn drop(&mut self) {
+        self.transaction.set_oncomplete(None);
+        self.transaction.set_onabort(None);
+        if !self.is_done.get() {
+            // One that has only read may be over already.
+            let _ = self.transaction.abort();
+        }
+    }
 }
 
 impl Change {
@@ -137,16 +161,23 @@ impl Change {
         let mode: JsValue = mode.into();
         let transaction = begin.call3(db, &stores, &mode, &options).map_err(refused)?;
         let transaction: IdbTransaction = transaction.dyn_into().map_err(refused)?;
+        let mut hook = None;
         let end = Promise::new(&mut |resolve, reject| {
             transaction.set_oncomplete(Some(&resolve));
             let t = transaction.clone();
-            let no = Closure::once_into_js(move || {
+            let no = Closure::once(move || {
                 let e = t.error().map_or(JsValue::UNDEFINED, Into::into);
                 let _ = reject.call1(&JsValue::NULL, &e);
             });
-            transaction.set_onabort(Some(no.unchecked_ref()));
+            transaction.set_onabort(Some(no.as_ref().unchecked_ref()));
+            hook = Some(no);
         });
-        Ok(Self { transaction, end })
+        Ok(Self {
+            transaction,
+            end,
+            _no: hook,
+            is_done: Cell::new(false),
+        })
     }
 
     fn store(&self, name: &str) -> Answer<IdbObjectStore> {
@@ -176,19 +207,18 @@ impl Change {
         put.map(drop).map_err(refused)
     }
 
-    /// Waits until all of it is on the disk.
-    async fn done(self) -> Answer<()> {
-        JsFuture::from(self.end).await.map(drop).map_err(refused)
+    /// The names of all stored files.
+    async fn files(&self) -> Answer<Vec<String>> {
+        let keys = self.store(FILES)?.get_all_keys().map_err(refused)?;
+        let keys: Array = answer(&keys).await?.dyn_into().map_err(refused)?;
+        Ok(keys.iter().filter_map(|k| k.as_string()).collect())
     }
 
-    /// Nothing of it happens.
-    fn give_up<T>(self, why: Trouble) -> Answer<T> {
-        let _ = self.transaction.abort();
-        // Its end is known; nobody has to hear of it.
-        spawn_local(async move {
-            let _ = JsFuture::from(self.end).await;
-        });
-        Err(why)
+    /// Waits until all of it is on the disk.
+    async fn done(self) -> Answer<()> {
+        let end = JsFuture::from(self.end.clone()).await;
+        self.is_done.set(true);
+        end.map(drop).map_err(refused)
     }
 }
 
@@ -211,7 +241,7 @@ async fn open() -> Answer<Open> {
         .open_with_u32(DATABASE, VERSION)
         .map_err(refused)?;
     let r = request.clone();
-    let make = Closure::once_into_js(move || {
+    let make = Closure::once(move || {
         // It is new: older forms don't exist yet.
         let db = r
             .result()
@@ -221,9 +251,11 @@ async fn open() -> Answer<Open> {
             let _ = db.as_ref().map(|db| db.create_object_store(store));
         }
     });
-    request.set_onupgradeneeded(Some(make.unchecked_ref()));
-    let db = answer(&request).await?;
-    db.dyn_into().map(Open).map_err(refused)
+    request.set_onupgradeneeded(Some(make.as_ref().unchecked_ref()));
+    let db = answer(&request).await;
+    request.set_onupgradeneeded(None);
+    drop(make);
+    db?.dyn_into().map(Open).map_err(refused)
 }
 
 // --- the calls ----------------------------------------------------------------------------------------------
@@ -242,139 +274,134 @@ pub async fn load() -> Answer<Found> {
     }
 }
 
-/// The list is damaged: a new one, made of the files.
+/// The list is damaged: a new one, made of the files. Reading them ends a transaction, so what they are is found out first. It is
+/// written only if the list is still damaged then and the files are the same: another tab may have been faster.
 async fn remake(db: &IdbDatabase) -> Answer<Found> {
-    let change = Change::begin(db, IdbTransactionMode::Readonly)?;
-    let keys = change.store(FILES)?.get_all_keys().map_err(refused)?;
-    let keys: Array = answer(&keys).await?.dyn_into().map_err(refused)?;
-    let mut index = Index::default();
-    for key in keys
-        .iter()
-        .filter_map(|k| k.as_string())
-        .filter(|k| is_hash(k))
-    {
-        if let Ok(bytes) = stored(db, &key).await {
-            index.keep(&super::rules::recognise(&key, &bytes), now());
+    for _ in 0..3 {
+        let names = Change::begin(db, IdbTransactionMode::Readonly)?
+            .files()
+            .await?;
+        let mut things = Vec::new();
+        for name in names.iter().filter(|n| is_hash(n)) {
+            if let Ok(bytes) = stored(db, name, None).await {
+                things.push(super::rules::recognise(name, &bytes));
+            }
         }
+        let change = Change::begin(db, IdbTransactionMode::Readwrite)?;
+        match change.list().await {
+            Err(Trouble::Damaged) => {}
+            Ok(index) => {
+                return Ok(Found {
+                    index,
+                    remade: false,
+                });
+            }
+            Err(e) => return Err(e),
+        }
+        if change.files().await? != names {
+            continue;
+        }
+        let index = Index::of(things, now());
+        change.put_list(&index)?;
+        change.done().await?;
+        return Ok(Found {
+            index,
+            remade: true,
+        });
     }
-    let change = Change::begin(db, IdbTransactionMode::Readwrite)?;
-    change.put_list(&index)?;
-    change.done().await?;
-    Ok(Found {
-        index,
-        remade: true,
-    })
+    // Another tab goes on adding things without a list, which none does.
+    Err(Trouble::Refused)
 }
 
-/// The bytes that are stored under a hash, if it is theirs.
-async fn stored(db: &IdbDatabase, hash: &str) -> Answer<Vec<u8>> {
+/// The bytes that are stored under a hash, if it is theirs. `len`: how many there have to be, if that is known.
+async fn stored(db: &IdbDatabase, hash: &str, len: Option<u64>) -> Answer<Vec<u8>> {
     let change = Change::begin(db, IdbTransactionMode::Readonly)?;
     let request = change.store(FILES)?.get(&hash.into()).map_err(refused)?;
     let blob: Blob = answer(&request)
         .await?
         .dyn_into()
         .map_err(|_| Trouble::Damaged)?;
-    // A browser that has lost the file behind it says so only here.
-    let buffer = JsFuture::from(blob.array_buffer()).await;
-    let buffer = buffer.map_err(|_| Trouble::Damaged)?;
-    if sha1(&buffer).await != hash {
+    // Before anything of it is in our memory.
+    let size = blob.size();
+    if size > crate::loader::MAX_FILE_LEN as f64 || len.is_some_and(|len| size != len as f64) {
         return Err(Trouble::Damaged);
     }
-    Ok(Uint8Array::new(&buffer).to_vec())
+    let buffer = JsFuture::from(blob.array_buffer()).await;
+    let buffer = buffer.map_err(|e| {
+        let name = Reflect::get(&e, &"name".into()).ok();
+        // The browser has lost the file behind it. Anything else may be better the next time.
+        if name.and_then(|n| n.as_string()).as_deref() == Some("NotFoundError") {
+            Trouble::Damaged
+        } else {
+            Trouble::Refused
+        }
+    })?;
+    let bytes = Uint8Array::new(&buffer).to_vec();
+    let digest = match sha1(&buffer).await {
+        Some(digest) => digest,
+        // No fault of the file's.
+        None => sha1_smol::Sha1::from(&bytes).digest().to_string(),
+    };
+    if digest != hash {
+        return Err(Trouble::Damaged);
+    }
+    Ok(bytes)
 }
 
 /// By the browser, which does it off the page's thread. It offers that only where it also offers WebGPU.
-async fn sha1(buffer: &JsValue) -> String {
-    let digest = web_sys::window()
-        .and_then(|w| w.crypto().ok())
-        .and_then(|c| {
-            c.subtle()
-                .digest_with_str_and_buffer_source("SHA-1", buffer.unchecked_ref::<Object>())
-                .ok()
-        });
-    let bytes = match digest {
-        Some(promise) => match JsFuture::from(promise).await {
-            Ok(hash) => Uint8Array::new(&hash).to_vec(),
-            Err(_) => Vec::new(),
-        },
-        None => Vec::new(),
-    };
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+async fn sha1(buffer: &JsValue) -> Option<String> {
+    let crypto = web_sys::window()?.crypto().ok()?;
+    let digest = crypto
+        .subtle()
+        .digest_with_str_and_buffer_source("SHA-1", buffer.unchecked_ref::<Object>())
+        .ok()?;
+    let hash = Uint8Array::new(&JsFuture::from(digest).await.ok()?).to_vec();
+    Some(hash.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub async fn read(file: &str, len: u64) -> Answer<Vec<u8>> {
     let db = open().await?;
-    let bytes = stored(&db.0, file).await?;
-    if bytes.len() as u64 == len {
-        Ok(bytes)
-    } else {
-        Err(Trouble::Damaged)
-    }
+    stored(&db.0, file, Some(len)).await
 }
 
-/// `new` has the hash of these bytes: the loader has just computed it.
-pub async fn keep(new: &NewItem, bytes: &Blob) -> Answer<Index> {
-    if !is_hash(&new.file) || bytes.size() != new.len as f64 {
-        return Err(Trouble::Damaged);
-    }
+/// Makes one change, list and bytes at once. The new item has the hash of these bytes: the loader has just computed it.
+pub async fn change(edit: &Edit, bytes: Option<&Blob>) -> Answer<Index> {
+    let new = match (edit.new_item(), bytes) {
+        (Some(new), Some(bytes)) if is_hash(&new.file) && bytes.size() == new.len as f64 => {
+            Some((new, bytes))
+        }
+        (None, _) => None,
+        _ => return Err(Trouble::Damaged),
+    };
     let db = open().await?;
     let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
-    let mut index = match change.list().await {
-        Ok(index) => index,
-        Err(e) => return change.give_up(e),
-    };
-    let put = change
-        .store(FILES)?
-        .put_with_key(bytes, &new.file.as_str().into());
-    if let Err(e) = put {
-        return change.give_up(trouble(&e));
+    let mut index = change.list().await?;
+    index.apply(edit, now())?;
+    let files = change.store(FILES)?;
+    if let Some((new, bytes)) = new {
+        let put = files.put_with_key(bytes, &new.file.as_str().into());
+        put.map_err(refused)?;
     }
-    index.keep(new, now());
-    if let Err(e) = change.put_list(&index) {
-        return change.give_up(e);
+    // Both at once: nothing is left to be removed later.
+    for gone in index.gone.drain(..) {
+        files.delete(&gone.into()).map_err(refused)?;
     }
+    change.put_list(&index)?;
     change.done().await?;
     Ok(index)
 }
 
-pub async fn forget(id: &str, file: &str) -> Answer<Index> {
-    let db = open().await?;
-    let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
-    let mut index = match change.list().await {
-        Ok(index) => index,
-        Err(e) => return change.give_up(e),
-    };
-    if index.forget(id, file, now()) {
-        // Both at once: nothing is left to be removed later.
-        index.gone.clear();
-        let deleted = change.store(FILES)?.delete(&file.into());
-        if let Err(e) = deleted {
-            return change.give_up(trouble(&e));
-        }
-        if let Err(e) = change.put_list(&index) {
-            return change.give_up(e);
-        }
-    }
-    change.done().await?;
-    Ok(index)
-}
-
-/// Empties our database, which is what counts, and then removes it.
+/// Empties our database. The empty one stays: to delete it could take along what another tab has just put there.
 pub async fn clear() -> Answer<()> {
-    {
-        let db = open().await?;
-        let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
-        if let Err(Trouble::Newer) = change.list().await {
-            return change.give_up(Trouble::Newer);
-        }
-        for store in [LISTS, FILES] {
-            change.store(store)?.clear().map_err(refused)?;
-        }
-        change.done().await?;
+    let db = open().await?;
+    let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
+    if let Err(Trouble::Newer) = change.list().await {
+        return Err(Trouble::Newer);
     }
-    // If another tab is reading, the browser does it afterwards.
-    let _ = factory()?.delete_database(DATABASE);
-    Ok(())
+    for store in [LISTS, FILES] {
+        change.store(store)?.clear().map_err(refused)?;
+    }
+    change.done().await
 }
 
 /// Bytes as the browser stores them best: measured in `docs/studio/library.md` §7.1.

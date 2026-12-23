@@ -3,9 +3,11 @@
 //! shown like a built-in one. Here are the list, what is said about a track, and what is said when there is none.
 //!
 //! **Privacy.** A track's and its author's name are shown here, where the game shows them, and go nowhere else: no error, no log,
-//! and no type with `Debug` holds them. A save is forgotten when it is closed.
+//! and no type with `Debug` holds them.
 //!
 //! Several saves can be open. There is none that is "the" open one: the list has the tracks of all, each save under its name.
+
+use std::rc::Rc;
 
 use eframe::egui;
 use tmds_core::custom::{CustomTrack, Missing, Note, PackedTrack, Problem, TrackHeader, missing};
@@ -64,6 +66,8 @@ pub struct Own {
     pub listed: bool,
     /// This save has just been opened: its list is shown, and its first track.
     arrived: Option<u32>,
+    /// The slot whose track is open holds another one now: a newer version of its save has come.
+    changed: Option<u8>,
     pub request: Option<SaveRequest>,
 }
 
@@ -201,7 +205,8 @@ impl Own {
         self.saves = saves
             .iter()
             .map(|open| {
-                let known = old.iter().position(|l| l.open.id == open.id);
+                let same = |l: &Listed| l.open.id == open.id && l.open.sha1 == open.sha1;
+                let known = old.iter().position(same);
                 Listed {
                     rows: known.and_then(|k| old[k].rows.take()),
                     open: open.clone(),
@@ -209,7 +214,8 @@ impl Own {
             })
             .collect();
         self.listed |= arrived.is_some();
-        self.arrived = arrived;
+        // One that has not been looked at yet still has its turn, unless it is gone.
+        self.arrived = arrived.or(self.arrived.filter(|id| self.save(*id).is_some()));
     }
 
     fn save(&self, id: u32) -> Option<&Listed> {
@@ -275,16 +281,20 @@ impl Own {
     }
 }
 
-/// The save, by its number in this run, and the slot that `--select s2/3` asks for. `save/3` means the first one. `None` when it asks
-/// for something else.
+/// The save, by its id in commands, and the slot that `--select s2/3` asks for. `save/3` means the first one. `None` when it asks for
+/// something else.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn selected_slot(name: &str) -> Option<Result<(Option<u32>, u8), String>> {
+pub fn selected_slot(name: &str) -> Option<Result<(Option<String>, u8), String>> {
     let (head, slot) = name.split_once('/')?;
     let save = if head.eq_ignore_ascii_case("save") {
         None
     } else {
         // `sta/easy/0` is none of them.
-        Some(head.strip_prefix(['s', 'S'])?.parse().ok()?)
+        let id = head.to_ascii_lowercase();
+        let number = id.strip_prefix('s')?;
+        let number = number.strip_suffix('x').unwrap_or(number);
+        number.parse::<u64>().ok()?;
+        Some(id)
     };
     let slot = slot.parse().map(|slot| (save, slot));
     Some(slot.map_err(|_| "no such slot: they are numbered 0 to 59, as in save/3".to_owned()))
@@ -293,14 +303,32 @@ pub fn selected_slot(name: &str) -> Option<Result<(Option<u32>, u8), String>> {
 impl TracksView {
     /// Takes the saves that are open now.
     pub(super) fn replace_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) {
+        let before = self.own.save(self.own.current);
+        let before = before.map(|l| Rc::clone(&l.open.save));
         self.own.set(saves, arrived);
-        // A track goes with its save.
-        if self.own.save(self.own.current).is_none() {
-            self.close_own();
+        let now = self.own.save(self.own.current);
+        let slot = self.selected.and_then(|s| s.as_custom());
+        let (Some(before), Some(now)) = (before, now) else {
+            // A track goes with its save.
+            return if now.is_none() {
+                self.close_own()
+            };
+        };
+        if let Some(CustomSource::Slot(n)) = slot
+            && !Rc::ptr_eq(&before, &now.open.save)
+            && before.track(n).ok() != now.open.save.track(n).ok()
+        {
+            // Another track in its slot is shown in its place; with none there, it is closed.
+            if now.open.save.used_slots().any(|s| s.number == n) {
+                self.own.changed = Some(n);
+            } else {
+                self.close_own();
+            }
         }
     }
 
     fn close_own(&mut self) {
+        self.own.changed = None;
         if self.selected.is_some_and(|s| s.as_custom().is_some()) {
             self.selected = None;
             self.opened = None;
@@ -315,6 +343,14 @@ impl TracksView {
     /// Once the ROM's catalog is there: the list of the save, and, when it has just been opened, its first track.
     pub(super) fn prepare_own(&mut self, width: f32) {
         self.make_rows();
+        if let Some(n) = self.own.changed.take() {
+            let mut rows = self.own.rows_beside();
+            let source = rows.find(|r| r.source.number == n).map(|r| r.source);
+            drop(rows);
+            if let Some(source) = source {
+                self.open(source);
+            }
+        }
         let Some(id) = self.own.arrived.take() else {
             return;
         };
@@ -324,6 +360,11 @@ impl TracksView {
         panels.info &= Panels::for_width(width).info;
         self.panels = Some(panels);
         self.reveal = true;
+        // A track of it that is open stays open: this was only a newer version, or the same file again.
+        let is_own = self.selected.is_some_and(|s| s.as_custom().is_some());
+        if self.own.current == id && is_own && self.opened.is_some() {
+            return;
+        }
         self.own.current = id;
         let rows = self.own.rows_beside();
         let all: Vec<TrackSource> = rows
@@ -351,14 +392,17 @@ impl TracksView {
 
     /// Shows the track in a slot, as `--select` asks. Without an `id` it is one of the first save.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn select_slot(&mut self, id: Option<u32>, slot: u8) -> Result<(), String> {
-        let first = self
-            .own
-            .saves
-            .first()
-            .ok_or("no save is open: give one after the ROM")?;
-        let id = id.unwrap_or(first.open.id);
-        let save = &self.own.save(id).ok_or("no such save is open")?.open.save;
+    pub(super) fn select_slot(&mut self, call: Option<&str>, slot: u8) -> Result<(), String> {
+        let mut saves = self.own.saves.iter().map(|l| &l.open);
+        let save = match call {
+            None => saves
+                .next()
+                .ok_or("no save is open: give one after the ROM")?,
+            Some(call) => saves
+                .find(|s| s.call == call)
+                .ok_or("no such save is open")?,
+        };
+        let (id, save) = (save.id, &save.save);
         // What is wrong with the slot is said here; that it is empty, too.
         if let Err(e) = save.track(slot)
             && !save.used_slots().any(|s| s.number == slot)

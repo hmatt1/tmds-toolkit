@@ -4,11 +4,12 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::data_source::LoadedFile;
+use crate::library::pages;
 use crate::library::store::{Memory, Store};
 use crate::model_view::synth;
 use crate::rom_source::RomSource;
@@ -65,6 +66,12 @@ struct App {
 }
 
 impl App {
+    /// Removes a save from the library and the window, as its button does.
+    fn forget_save(&mut self, id: u32) {
+        self.app.forget(&pages::Thing::Save(id));
+        self.load();
+    }
+
     /// With an empty library of its own.
     fn new(size: [u32; 2]) -> Self {
         Self::with(size, Box::new(Memory::default()))
@@ -97,7 +104,7 @@ impl App {
     }
 
     fn is_idle(&self) -> bool {
-        !self.app.loader.is_busy() && !self.app.desk.library.is_busy()
+        !self.app.loader.is_busy() && self.app.desk.waiting.is_empty() && self.app.is_settled()
     }
 
     fn frames(&mut self, n: usize) {
@@ -164,7 +171,7 @@ impl App {
     fn view(&self) -> &str {
         assert_eq!(self.app.desk.page, Page::Views);
         let v = self.app.mode.and_then(|i| self.app.source_views.get(i));
-        v.map_or("Files", |v| v.title())
+        v.map_or(flow::FILES_VIEW, |v| v.title())
     }
 }
 
@@ -186,7 +193,10 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(label: &str) -> Self {
-        let name = format!("{FOLDER}_{label}_{}", std::process::id());
+        // Never another test's, which would remove it.
+        static ALL: AtomicUsize = AtomicUsize::new(0);
+        let n = ALL.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{FOLDER}_{label}_{}_{n}", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&path).expect("a folder");
         Self(path)
@@ -277,11 +287,12 @@ fn a_save_without_a_rom_asks_for_the_rom() {
         a.click("Back to your save");
         a.frames(1);
         assert!(a.w.find("Now add your game").is_some());
-        // Both are in the library, where they are closed.
+        // Both are in the library. The save is kept, the file is only open.
+        a.app.desk.notices.clear();
         a.click("Library");
-        for _ in 0..2 {
-            a.click("Close");
-            a.frames(2);
+        for button in ["Close", "Forget"] {
+            a.click(button);
+            a.load();
         }
         assert!(a.save().is_none() && a.app.desk.single.is_none());
         a.says("TrackMania DS toolkit");
@@ -330,7 +341,7 @@ fn a_file_that_cannot_be_read_is_said_and_printed() {
     a.app = a.app.with_initial_file(&a.w.ctx, first, startup);
     a.load();
     a.says("The file cannot be read: ");
-    a.says("Your save is open");
+    a.says("Your save is here");
     a.says("--view: no ROM is open");
     assert!(!a.w.text.contains("typo"));
     assert!(logged().contains("The file cannot be read: ") && !logged().contains("typo"));
@@ -341,12 +352,16 @@ fn a_file_that_cannot_be_read_is_said_and_printed() {
 #[test]
 fn outdated_saves_are_left_out() {
     let dir = Folder::new("outdated");
-    let saves = [("a.sav", 1), ("b.sav", 2)].map(|(name, tracks)| {
+    let saves = [("a.sav", 1), ("b.sav", 2)].map(|(file, tracks)| {
         let mut i = Image::default();
         for slot in 0..tracks {
-            i.save(slot, &Packed::race().pack());
+            let p = Packed {
+                track_name: name(&format!("{tracks} {slot}")),
+                ..Packed::race()
+            };
+            i.save(slot, &p.pack());
         }
-        dir.file(name, &i.build())
+        dir.file(file, &i.build())
     });
     let open = |a: &App| -> Vec<String> {
         let saves = a.app.desk.saves.iter();
@@ -365,8 +380,7 @@ fn outdated_saves_are_left_out() {
     for s in &saves {
         a.app.loader.load_path(&a.w.ctx, s.clone());
     }
-    a.app.close_save(1);
-    a.load();
+    a.forget_save(1);
     assert_eq!(open(&a), ["b 2"]);
     // Asked for after that, it opens.
     a.open(&saves[0]);
@@ -390,7 +404,7 @@ fn there_is_a_limit_to_open_saves() {
     for n in 0..21 {
         let mut i = Image::default();
         i.save(n, &Packed::race().pack());
-        a.open(&dir.file("TrackMania DS (U).sav", &i.build()));
+        a.open(&dir.file(&format!("TrackMania {n}.sav"), &i.build()));
         assert_eq!(a.app.desk.saves.len(), (n + 1).min(20));
     }
     a.says("20 saves are open, and there can't be more.");
@@ -427,7 +441,7 @@ fn a_read_that_never_ends_can_be_cancelled() {
             a.app.desk.single.is_none(),
             "{width}: the one given up opens"
         );
-        a.app.close_save(1);
+        a.forget_save(1);
         a.pick(&save);
         assert!(a.save().is_some(), "{width}: opened again");
     }
@@ -445,7 +459,7 @@ fn startup_options_are_applied_after_a_cancel() {
     a.frames(3);
     assert!(a.app.startup.is_some());
     a.click("Cancel");
-    a.frames(1);
+    a.load();
     assert!(a.app.startup.is_none());
     a.says("--view: no ROM is open");
 }
@@ -460,7 +474,11 @@ fn files_beyond_the_fourth_are_counted() {
     let mut a = App::new([1280, 800]);
     a.drop_files(&files);
     a.says("Only the first 4 of the 6 files were looked at.");
-    assert_eq!(a.app.desk.notices.len(), 5, "and why the four were not");
+    assert_eq!(
+        a.app.desk.notices.len(),
+        2,
+        "and why the four were not, once"
+    );
     assert!(a.save().is_none());
     a.drop_files(&files[3..]);
     assert!(a.save().is_some() && !a.w.text.contains("Only the first"));
@@ -912,7 +930,7 @@ fn mixed_up_arguments(path: &Path) -> Vec<String> {
             "rom.nds", "--time", path, "--view", "Tracks", "--select", "x",
         ],
         &["rom.nds", "--select", path],
-        &["--view", path],
+        &["--tab", path],
         &["rom.nds", &joined],
     ] {
         let parsed = Startup::from_args(args.iter().map(std::ffi::OsString::from));
@@ -982,7 +1000,7 @@ fn nothing_personal_is_shown_or_logged_with_the_rom() {
     for (n, (file, bytes)) in conditions(&base).into_iter().enumerate() {
         let path = dir.file(&format!("{FILE} {file}"), &bytes);
         for id in 1..=a.app.desk.saves.last().map_or(0, |s| s.id) {
-            a.app.close_save(id);
+            a.forget_save(id);
         }
         a.app.desk.notices.clear();
         a.open_somehow(n, &path);
@@ -1129,15 +1147,19 @@ fn a_rom_and_a_save_open_together_in_any_order() {
         a.open(&rom_path());
         a.says("You already have this file.");
         a.says("SECOND");
-        for name in ["SECOND", "FIRST"] {
+        // The one from the command line is not kept, the other one is.
+        for (name, button) in [("SECOND", "Forget"), ("FIRST", "Close")] {
             a.says(name);
+            a.app.desk.notices.clear();
             a.click("Library");
-            let last = a.w.places.iter().rfind(|(t, _)| t == "Close");
+            a.frames(1);
+            let last = a.w.places.iter().rfind(|(t, _)| t == button);
             let at = last.expect("a button").1.center();
             let app = &mut a.app;
             a.w.click_at(at, |ui| {
                 eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
             });
+            a.load();
             a.click("Tracks");
             a.frames(2);
             assert!(!a.w.text.contains(name));

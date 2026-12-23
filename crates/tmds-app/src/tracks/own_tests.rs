@@ -32,9 +32,13 @@ fn open(saves: &[&Rc<SaveFile>]) -> Vec<OpenSave> {
     numbered
         .map(|(id, save)| OpenSave {
             id,
+            call: format!("s{id}"),
             name: format!("save {id}"),
-            sha1: format!("{:p}", Rc::as_ptr(save)),
             save: Rc::clone(save),
+            bytes: Rc::default(),
+            sha1: format!("{:p}", Rc::as_ptr(save)),
+            source: None,
+            kept: None,
         })
         .collect()
 }
@@ -233,9 +237,19 @@ fn goals_are_shown_as_stored() {
 fn slots_are_asked_for_by_number() {
     assert_eq!(selected_slot("save/3"), Some(Ok((None, 3))));
     assert_eq!(selected_slot("SAVE/59"), Some(Ok((None, 59))));
-    assert_eq!(selected_slot("s2/3"), Some(Ok((Some(2), 3))));
-    assert_eq!(selected_slot("S12/0"), Some(Ok((Some(12), 0))));
-    for other in ["sta/easy/0", "säve", "s/3", "sx/3", "save", "s2", ""] {
+    for (typed, id, slot) in [("s2/3", "s2", 3), ("S12/0", "s12", 0), ("s1X/5", "s1x", 5)] {
+        assert_eq!(selected_slot(typed), Some(Ok((Some(id.into()), slot))));
+    }
+    for other in [
+        "sta/easy/0",
+        "säve",
+        "s/3",
+        "sx/3",
+        "s1xx/3",
+        "save",
+        "s2",
+        "",
+    ] {
         assert_eq!(selected_slot(other), None, "{other}");
     }
     for bad in ["save/", "save/x", "save/-1", "save/300", "s1/x", "s1/2/3"] {
