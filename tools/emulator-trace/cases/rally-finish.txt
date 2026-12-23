@@ -1,0 +1,20 @@
+# RallyB2
+a:220 a+left:5 a:8 a+right:4 a:4 -:8 left:9 b+left:2 b:4 right:5 b:3 b+left:1
+left:3 b+left:2 left:11 a+left:2 left:4 a+left:2 left:4 a+left:7 a:2 a+right:12 right:23 a+right:2
+right:2 a:2 a+left:1 left:4 a+left:2 left:4 a+left:2 left:11 -:1 right:3 b+right:2 right:31
+a+right:2 right:5 a+right:2 right:4 a+right:2 right:4 a+right:9 right:3 a+right:3 -:1 left:2 a+left:12
+left:6 a+left:4 left:12 a+left:4 left:4 a+left:109 a:4 a+right:2 a:2 a+right:57 a:2 a+left:7
+left:1 a+left:6 left:10 -:1 right:1 b+right:2 right:10 b+right:1 right:22 a+right:2 right:5 a+right:2
+right:5 a+right:2 right:7 a+right:2 right:7 a+right:1 right:7 a+right:1 a:1 left:25 -:2 right:22
+b+right:2 right:6 -:2 left:4 a+left:2 left:18 a+left:2 left:2 a+left:3 left:6 a+left:2 left:8
+a+left:2 left:3 a+left:7 a:1 -:1 right:4 a+right:2 right:6 a+right:2 right:9 a+right:3 right:2
+a+right:22 a:1 a+left:5 left:2 a+left:3 left:8 a+left:4 left:3 a+left:2 a:1 a+right:9 right:2
+a+right:11 right:2 a+right:18 a:1 a+left:3 left:2 a+left:4 left:3 a+left:2 left:4 a+left:21 a:3
+a+right:28 a:2 a+left:25 a:1 a+right:47 a:3 a+left:47 a:1 a+right:22 right:11 a+right:9 a:2
+a+left:8 left:4 a+left:2 left:4 a+left:2 left:6 a+left:2 -:1 right:2 a+right:3 right:3 a+right:3
+right:5 a+right:5 right:3 a+right:12 a:1 a+left:11 left:5 a+left:2 left:7 a+left:2 left:3 a+left:3
+left:2 a+left:4 -:1 a+right:35 a:2 a+left:45 a:1 a+right:42 a:1 a+left:33 a:1 a+right:53
+a:2 a+left:12 left:1 a+left:8 left:8 -:1 right:12 a+right:2 right:16 a+right:2 right:4 a+right:2
+right:3 a+right:3 -:1 left:3 a+left:9 left:5 a+left:2 left:6 a+left:6 a:1 a+right:45 a:2
+a+left:7 left:3 a+left:3 left:2 a+left:14 left:1 a+left:9 a:2 a+right:32 a:2 a+left:37 a:2
+a+right:25 a:1 a+left:33 a:3 a+right:23 a:2 a+left:30 a:2 a+right:26 a:3 a+left:29 a+right:582
