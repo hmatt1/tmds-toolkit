@@ -17,6 +17,9 @@ mod tracks_cmd;
 mod cars_cmd;
 // G-core (M6).
 mod ghosts_cmd;
+// A-core (M7).
+mod images_cmd;
+mod sounds_cmd;
 
 use clap::{Parser, Subcommand};
 use tmds_core::lua;
@@ -87,6 +90,69 @@ enum Command {
     Ghosts {
         #[command(subcommand)]
         command: GhostsCommand,
+    },
+    /// 2D pictures: menu backgrounds, sprites, block icons, fonts, the Download Play icon.
+    Images {
+        #[command(subcommand)]
+        command: ImagesCommand,
+    },
+    /// Sound effects: the recordings in `audio/sound_data.sdat`.
+    Sounds {
+        #[command(subcommand)]
+        command: SoundsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImagesCommand {
+    /// List the 161 pictures by group: name, title, size, how sure it is that tiles, arrangement and colours belong
+    /// together, and whether the game uses it.
+    List {
+        rom: PathBuf,
+        /// Print JSON instead of a table: also every file with the reason for each match, all palettes the game shows
+        /// it in, and the menus with this background. Sizes are in pixels (`_px`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write pictures to OUTDIR as PNG, with transparent pixels where the DS shows what is behind. A file of sprites
+    /// becomes one sheet with all its cells.
+    Export {
+        rom: PathBuf,
+        outdir: PathBuf,
+        /// Names from `images list`, in any case (`FE/Cell/AB`). Default: all.
+        names: Vec<String>,
+        /// Use this palette instead of the best known one, e.g. `HUD/Cell/HUD_UI_palette`, or `grey`.
+        #[arg(long)]
+        palette: Option<String>,
+        /// One file per cell instead of a sheet. Cells with nothing to see are left out.
+        #[arg(long)]
+        cells: bool,
+        /// Write into OUTDIR even if it is not empty (existing files are overwritten).
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SoundsCommand {
+    /// List the 47 effects: id, title, length, rate, loop, and what the game does with each. The music is listed by
+    /// name.
+    List {
+        rom: PathBuf,
+        /// Print JSON instead of a table. Units are in the keys: `_s` seconds, `_hz` samples per second, `_samples`.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write effects to OUTDIR as WAV: the recording as stored, 16-bit, at its own rate (rounded to whole Hz). A loop is
+    /// noted in the file, where samplers find it.
+    Export {
+        rom: PathBuf,
+        outdir: PathBuf,
+        /// Ids from `sounds list`, in any case (`horn_00/horn`). Default: all.
+        ids: Vec<String>,
+        /// Write into OUTDIR even if it is not empty (existing files are overwritten).
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -405,6 +471,32 @@ fn main() -> ExitCode {
                     path,
                 },
         } => ghosts_show(&rom, &track, &medal, json, path),
+        Command::Images {
+            command: ImagesCommand::List { rom, json },
+        } => images_list(&rom, json),
+        Command::Images {
+            command:
+                ImagesCommand::Export {
+                    rom,
+                    outdir,
+                    names,
+                    palette,
+                    cells,
+                    force,
+                },
+        } => images_export(&rom, &outdir, &names, palette.as_deref(), cells, force),
+        Command::Sounds {
+            command: SoundsCommand::List { rom, json },
+        } => sounds_list(&rom, json),
+        Command::Sounds {
+            command:
+                SoundsCommand::Export {
+                    rom,
+                    outdir,
+                    ids,
+                    force,
+                },
+        } => sounds_export(&rom, &outdir, &ids, force),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -537,6 +629,70 @@ fn ghosts_show(rom_path: &Path, track: &str, medal: &str, json: bool, path: bool
         ghosts_cmd::show_text(&medals, medal)?
     };
     write_stdout(text.as_bytes())
+}
+
+fn images_list(rom_path: &Path, json: bool) -> Result<()> {
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let all = images_cmd::load_all(&rom, &vfs)?;
+    let text = if json {
+        images_cmd::list_json(&all)
+    } else {
+        images_cmd::list_text(&all)
+    };
+    write_stdout(text.as_bytes())
+}
+
+fn images_export(
+    rom_path: &Path,
+    outdir: &Path,
+    names: &[String],
+    palette: Option<&str>,
+    cells: bool,
+    force: bool,
+) -> Result<()> {
+    let entries = images_cmd::select(names)?;
+    let options = images_cmd::ExportOptions {
+        palette: palette.map(images_cmd::palette).transpose()?,
+        cells,
+    };
+    check_outdir(outdir, force)?;
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    std::fs::create_dir_all(outdir)?;
+    let done = images_cmd::export(&rom, &vfs, &entries, &options, outdir)?;
+    print!("wrote {} images to {}", done.files, outdir.display());
+    if done.blank_cells > 0 {
+        print!(" ({} blank cells left out)", done.blank_cells);
+    }
+    println!();
+    Ok(())
+}
+
+fn sounds_list(rom_path: &Path, json: bool) -> Result<()> {
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let (_, library) = sounds_cmd::load(&rom)?;
+    let text = if json {
+        sounds_cmd::list_json(&library)
+    } else {
+        sounds_cmd::list_text(&library)
+    };
+    write_stdout(text.as_bytes())
+}
+
+fn sounds_export(rom_path: &Path, outdir: &Path, ids: &[String], force: bool) -> Result<()> {
+    check_outdir(outdir, force)?;
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let (archive, library) = sounds_cmd::load(&rom)?;
+    let effects = sounds_cmd::select(&library, ids)?;
+    std::fs::create_dir_all(outdir)?;
+    let count = sounds_cmd::export(archive, &effects, outdir)?;
+    println!("wrote {count} sounds to {}", outdir.display());
+    Ok(())
 }
 
 fn write_stdout(bytes: &[u8]) -> Result<()> {
@@ -927,6 +1083,73 @@ mod tests {
     fn cli_definition_is_valid() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    /// Nothing is written into a folder with files unless `--force` says so, and never over a file.
+    #[test]
+    fn exports_do_not_overwrite_without_force() {
+        let dir = std::env::temp_dir().join(format!("tmds-export-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = check_outdir(&dir, false).is_ok();
+        let mine = dir.join("download.png");
+        std::fs::write(&mine, b"mine").unwrap();
+        let no_rom = dir.join("no.nds");
+        let images = |out: &Path, force| {
+            let names = ["download".to_owned()];
+            let e = images_export(&no_rom, out, &names, None, false, force);
+            e.unwrap_err().to_string()
+        };
+        let sounds = |out: &Path, force| {
+            let e = sounds_export(&no_rom, out, &[], force);
+            e.unwrap_err().to_string()
+        };
+        let refused = [images(&dir, false), sounds(&dir, false)];
+        // With --force it goes on, to the ROM that is not there.
+        let forced = [images(&dir, true), sounds(&dir, true)];
+        // A file in place of the folder: also with --force.
+        let file = [images(&mine, true), sounds(&mine, true)];
+        let new = check_outdir(&dir.join("new"), false).is_ok();
+        let kept = std::fs::read(&mine).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(empty && new);
+        for e in refused {
+            assert!(e.contains("is not empty (use --force"), "{e}");
+        }
+        for e in forced {
+            assert!(e.starts_with("reading "), "{e}");
+        }
+        for e in file {
+            assert!(e.contains("is not a directory"), "{e}");
+        }
+        assert_eq!(kept, b"mine");
+    }
+
+    /// `--force` replaces the files of the export and leaves the others.
+    #[test]
+    #[ignore = "needs TMDS_ROM"]
+    fn force_overwrites_only_its_own_files() {
+        let rom = std::env::var_os("TMDS_ROM")
+            .filter(|v| !v.is_empty())
+            .expect("TMDS_ROM is not set: this test needs the ROM; see docs/development.md");
+        let dir = std::env::temp_dir().join(format!("tmds-force-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["download.png", "horn_00_horn.wav", "other.txt"] {
+            std::fs::write(dir.join(f), b"mine").unwrap();
+        }
+        let rom = Path::new(&rom);
+        let image = ["download".to_owned()];
+        let sound = ["horn_00/horn".to_owned()];
+        let done = images_export(rom, &dir, &image, None, false, true)
+            .and_then(|()| sounds_export(rom, &dir, &sound, true))
+            .map_err(|e| e.to_string());
+        let read = |f: &str| std::fs::read(dir.join(f)).unwrap();
+        let (png, wav) = (read("download.png"), read("horn_00_horn.wav"));
+        let other = read("other.txt");
+        let count = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(done, Ok(()));
+        assert!(png.starts_with(b"\x89PNG") && wav.starts_with(b"RIFF"));
+        assert_eq!((other.as_slice(), count), (&b"mine"[..], 3));
     }
 
     #[test]

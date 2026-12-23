@@ -1,8 +1,8 @@
 # Sound: `sound_data.sdat`
 
 Status: spec for M7, written 2026-12-22 from the decompilation and checked on the supported ROM with a scratch decoder;
-spec gate passed with fixes (applied 2026-12-22). Not implemented. **Decision: M7 includes the sound effects, not the
-music.**
+spec gate passed with fixes (applied 2026-12-22). **Decision: M7 includes the sound effects, not the music.** The
+effects are implemented in `tmds-core` (`sound`) and `tmds sounds`.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the
 anchor; line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -109,7 +109,7 @@ game".
 | Nearest other car: `CAR_IDLE`, `CAR_MED` | the world | every frame: volume by driving or idling, pitch by speed and Doppler (`carAudioUpdateCar`, `:728-789`) |
 | `SKID_TARMAC`, `SKID_DIRT` | the world | volume fades in and out in steps of 18; dirt reaches only a quarter (`carAudioUpdateSkids`, `:556-606`) |
 | `COLLISION_*` | the world | volume by speed and angle, at least 32 of 127 (`carAudioPlayCollision`, `:820-856`). A pitch is requested too, but before the sound has started, so by the code it has no effect (`WorldSounds::setPitch`, `src/sound/world_sounds.cpp:548-557`; `startAudible`, `:322-337`) |
-| `HORN` | the world | nothing of its own (`carAudioPlayHorn`, `:881-892`) |
+| `HORN` | the world, at the player's own car only | nothing of its own (`carAudioPlayHorn`, `:881-892`) |
 
 "The world" (`WorldSounds::updateVolumes` and `startAudible`, `world_sounds.cpp:230-362`) sets **volume and pan of
 every such sound each frame** from its position relative to the camera: it gets quieter between 5 and 100 u, where it
@@ -158,7 +158,8 @@ faithful. If music is added, call it "re-created from the game's note data".
 
 Header (0x40 bytes): `SDAT`, byte order mark u16, version u16 (0x0100), file size u32, header size u16, block count
 u16 (4), then offset and size (u32 each) of `SYMB`, `INFO`, `FAT ` and `FILE`; the rest is 0. Each block starts with
-its name and size (4 + 4).
+its name and size (4 + 4). **(ROM)** The `SYMB` block's own size counts its padding to 4 bytes, the one in the header
+does not (2392 and 2391 in the game's archive); the other three agree.
 
 | Block | After the first 8 bytes |
 |---|---|
@@ -226,8 +227,8 @@ the end; the hardware restores the decoder's state at the loop start, so decodin
 - **Every byte of both archives belongs to a field or is padding.** Padding is zero, except that each sequence archive
   and each sequence has one extra `0xFF` after its last command.
 - 146 waves decode to 3 011 568 samples; 45 to 671 560 in the network archive. No starting index is above 88. Every
-  looping wave has a loop start above 0.
-- 14 of the 47 effects loop: 2 skids, 9 engine sounds, 3 ambiences.
+  looping wave has a loop start above 0 (in words; the first word of a wave is the decoder's starting state).
+- 14 of the 47 effects loop: 2 skids, 9 engine sounds, 3 ambiences. All 14 repeat from their first sample.
 - True rates of the effects: about 11 kHz (countdown, skids, crashes, one menu click), 16 kHz (Stadium ambience), 44
   kHz (horn 0), 22 kHz (all others). `STADIUM`, `DESERT` and `RALLY` have their own checkpoint, lap and boost samples.
 - The code names every archive and all four pieces of music; the unused effects are in 1.3.

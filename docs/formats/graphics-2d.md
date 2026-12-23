@@ -1,7 +1,7 @@
 # 2D graphics: characters, palettes, screens, cells, animations, fonts
 
 Status: spec for M7, written 2026-12-22 from the decompilation and checked on the supported ROM with a scratch decoder;
-spec gate passed with fixes (applied 2026-12-22). Not implemented.
+spec gate passed with fixes (applied 2026-12-22). Implemented in `tmds-core` (`graphics2d`) and `tmds images`.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the
 anchor; line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -125,7 +125,7 @@ format (it records the tool's grid and a relative path), and the game walks the 
 | `CLRF` | width, height, one bit per tile | no |
 | `CLRC` | u32, 0 | no |
 | `GRID` | 16 bytes, the same in every file | no |
-| `LINK` | path of the character file it was drawn with, zero-padded | no; useful for checking (3.2) |
+| `LINK` | path of the character file it was drawn with, ending in a zero byte and zero-padded to 4 bytes | no; useful for checking (3.2) |
 | `CMNT` | u32, 0 | no |
 
 **(ROM)** Every screen is 32 x 24 tiles, 256 x 192 pixels: exactly one DS screen. The first extra `SCRN` word is
@@ -299,14 +299,43 @@ track check and track settings.
 | `Editor/EditorSprites`, `EditorLeftRightButtons` | `Editor<Env>` | certain: only on the main screen (`:692-800`) |
 | `Editor/A` | `FE/FrontEnd` | certain: only the result of an editor test drive shows it (`src/menus/race_result_screens.cpp:1035`; `MenuScreen::makeABButtons`, `menu_screen.cpp:574-583`), and coming from the editor loads that palette (`:148-150`) |
 | other `HUD/*` | `HUD_UI_palette` | by folder; the colours look right for all |
-| other `FE/*` | `FE/FrontEnd` | by folder; the colours look right for all used ones. `arrows_cursor`, `Wireless` and `WifiConnectionFrames` are identical with `HUD_UI_palette` **(ROM)**. `UpDownMenuButtons_1bit` (the list arrows of the menus in a race and in the editor, `menu_screen.cpp:546-557`) takes the palette of the screen it is on, so it has two sets of colours |
-| `Editor/Coppers`, `Editor/Divider` (unused) | none | not determined; wrong with `FE/FrontEnd` |
+| other `FE/*` | `FE/FrontEnd` | by folder; the colours look right for all used ones. `arrows_cursor`, `Wireless` and `WifiConnectionFrames` are identical with `HUD_UI_palette` **(ROM)**. `UpDownMenuButtons_1bit` (the list arrows of the menus in a race and in the editor, `menu_screen.cpp:546-557`) takes the palette of the screen with the items: `HUD_UI_palette` in a race, `FE/FrontEnd` in the menus opened from the editor, never `EditorTop`, which only their other screen has (`MenuScreen::enter`, `:149-166`) |
+| `Editor/Coppers` (unused) | `EditorTop` | a guess by eye: medals in bronze, silver and gold; wrong with every other palette |
+| `Editor/Divider` (unused) | `EditorStadium` or `EditorRally` | a guess by eye: the others give the line a coloured edge |
+| `FE/LargeCopperSprites` (unused) | `FE/FrontEnd` | a guess by eye: medals and cars look right, but the background is magenta |
+| `Fonts/Font24` (unused) | as the other fonts | a guess: nothing shows it |
 | `Fonts/*` | any of them | certain: **row 0 is the same in every palette above except `Loading`** **(ROM)** |
 
 `HUD_UI_palette` and `EditorTop` repeat some of `FrontEnd`'s 16 rows (0, 1, 3-6 and 0, 1, 3-5) **(ROM)**, so text looks
 the same in the race. Most 8-bit sprites need all rows and come out garbled with another palette. Unused palettes:
 `Editor/FrontEnd` (identical to `FE/FrontEnd`), and `EditorDesert4bit` and `EditorRally4bit` (the same colours as the
 ones without `4bit`).
+
+**The table of interface sprites** (`UiSpriteTable`, 162 entries: file, size, cells). A name in it does not mean that the
+sprite is seen: some code must ask for the entry by its number (`makeEntryNode`, `makeButton`, `makeSilentButton`,
+`getSpriteEntry`, the button functions of `ui_sprite_table.cpp:320-363`, or a menu item's `sprite`; a menu item's
+`sprite2` is always 0). A test looks for all of them.
+
+| File | Entries asked for | Never asked for |
+|---|---|---|
+| `FE/Wireless` | 1; 3, 7, 11, 15, from which the link level counts up (`FrontEndScreen::update`, `front_end_screen.cpp:148-160`) | - |
+| `FE/arrows_cursor` | 19-22, 130, 131 | - |
+| `FE/AB`, `Editor/A`, `FE/LR` | 23, 25; 24; 26, 27 | - |
+| `FE/BottomBarSprite`, `FE/TopBarSprite` | 28, 29: the credits only (`ScrollingTextScreen::enter`, `src/overlay3/scrolling_text_base.cpp:63-74`) | - |
+| **`FE/ShopButtons`** | - | **30-33** |
+| `FE/UpDownMenuButtons`, `_1bit` | 34-37; 38-41 | - |
+| `FE/MenuIcons` (does not exist) | - | 42-96 |
+| **`FE/ShopSprites`** | - | **97-99** |
+| `Editor/EditorSprites`, `EditorLeftRightButtons`, `ContextSensitiveSprites`, `MemoryUsage` | 100-116, 120-124; 118, 119; 125; 117 | - |
+| `FE/NameEntryBGSprites`, `FE/LanguageSelectHighlight` | 126-129; 132 | - |
+| `FE/Coppers`: **medals**, not coins | 133-138 (`drawMedalCounts`, `front_end_screen.cpp:319-339`; `ChallengeSelectScreen::makeMedalNodes`, `challenge_select.cpp:738-768`) | - |
+| `HUD/Coppers`: medals and a stopwatch | 139 (stopwatch), 142-146 (`RaceResultScreen::addMedalIcon`, `race_result_screens.cpp:488-505`; the ghost choice) | - |
+| `HUD/AB`, `HUD/PauseDividers` | 140, 141; 148 | 147 |
+| `FE/DataFilters_1Bit` | 149-152, 156-159 | 153-155 |
+| `FE/PlayerIcon`, `FE/WifiConnectionFrames` | 160; 161 | - |
+
+The game's money, the Coppers, has no picture: it is always text (`RaceResultScreen::addCoppersText`). The medal with a
+green ring is the author's, which the texts call the Firebrand medal.
 
 **Colour offset.** Code can add 0-15 to an OBJ's colour row (`paletteOffset`, `drawCell`, `:1139`). For 4-bit sprites
 this recolours them; for 8-bit ones it does nothing. Text uses it (5.3), and so does the selected row's bar in hot
@@ -317,7 +346,8 @@ seat (offset 2, `src/hud/hot_seat_panel.cpp:497,508`).
 The cell number in `Editor/<Env>Blocks` **is the piece id** ([track-pieces.md](track-pieces.md) 1.7;
 `ov002_editor_ui.cpp:1295`), and a folder's icon is a cell of `Editor/<Env>Folders` (`:1292`). **(ROM)** Every Stadium
 and Desert piece has a visible icon. 88 Rally pieces have a blank or empty cell: they are all pillar parts
-(`PillarList`), which the game places by itself. This gives the block catalogue real pictures.
+(`PillarList`), which the game places by itself. So 314 of the 402 pieces have an icon **(ROM)**. The number 255 stands
+for a folder in the folders' lists (`editorUiShowFolder`, `:1290-1296`).
 
 ### 3.6 Whole menu screens
 
@@ -337,14 +367,32 @@ No file describes that layout. The backgrounds in pairs, top and bottom (names f
 | Editor menu, time of day | `EditorTopBG`, `SunsetTopBG` | Six |
 | Load a track | `SaveLoadChallengeTopBG` | `ShopFourButtonBottomBG` |
 | Options; sound, display, controls | `OptionsTopScreenBG`; `SoundTopBG`, `DisplayTopBG`, `ControlsTopBG` | Six; Blank |
-| Delete data | `DeleteGameDataTopBG` | Six, then `GenericBlankBottom_1Bit` |
+| Delete data | `DeleteGameDataTopBG` | `GenericBlankBottom_1Bit` |
 | Statistics; its pages | `ResultsTopBG`; `GenericBlankTopBG_B` | Six; `GenericBlankBottomBG_B` |
-| Shop | `ShopTopScreenBG` | Six |
+| Shop; confirm a track; not enough Coppers for one | `ShopTopScreenBG` | Six; `GenericBlankBottom_1Bit`; Blank |
 | Shop with a 3D view | `BlankTopBG_1Bit` behind the model | `GenericSixButtonBottomBG_1Bit`; `BlankConfirmScreen_1Bit`; `GenericBlankButtonBG_1Bit` |
 | Vehicle select | `VehicleSelectTopBG` | `VehicleSelectBackground` over the 3D view |
 | Multiplayer; hot seat | `MultiplayerTopBG`; `HotSeatTopBG` | Six or Blank; Blank |
-| Sharing: host; send or receive; data | `NetworkTopBG`; `SendTrackTopBG`; `DataShareTopBG` | `ShopFourButtonBottomBG`; Blank; `GenericBlankTopBG` |
+| Sharing: choose a track; send or receive | `NetworkTopBG`; `SendTrackTopBG` | `ShopFourButtonBottomBG`; Blank |
 | Credits | `CreditsTopBG` under `TileMapOverlayBG` | `CreditsBottomBG` |
+
+"Multiplayer" with Blank is a network game being joined or set up (`NetworkLobbyScreen` and four more). A message changes
+only the bottom screen, to Blank (`MessageScreen`).
+
+**Screens nothing opens**, so their pictures are never seen:
+
+- `DataShareConfirmScreen` (0x49) with `DataShareTopBG` and `GenericBlankTopBG`. Only the items of `ShareHostScreen` could
+  lead there, when it was not opened by `SendTrackScreen` (`ShareHostScreen::itemScreen`,
+  `src/overlay3/share_host_menu.cpp:92-94`), but nothing else opens it (`SendTrackScreen::enter`,
+  `src/overlay3/send_track_send.cpp:94-99`). `GenericBlankTopBG` has one more user, `QuickRaceDoneScreen`, behind the flag
+  `frontEndBackgrounds`, which is only ever set to 0 (`src/overlay2/ov002_quick_race_done_screen.cpp:62,101`).
+- `DeleteDataMenuScreen` (0xc): the options go straight to the question (`src/overlay3/options_menu.cpp:95`).
+- `MultiplayerRecordsScreen` (0x4b), whose pictures do not exist (7).
+
+**Only for a European version:** `EnglishUKTopBG`, `GermanTopBG`, `ItalianTopBG` and `LanguageSelectBottomBG`. The code
+picks them when the region is not 1 (`LanguageSelectScreen::topScreenBackground` and `bottomScreenBackground`,
+`src/overlay3/language_select.cpp:159-191`; in region 1 the only flags are English, French and Spanish, `:116-121`), and
+this ROM's region is always 1 ([strings.md](strings.md) 5). So they are named by code and never seen.
 
 "Six" is `GenericSixButtonBottomBG` and "Blank" is `GenericBlankButtonBG`. Each pair comes from the class's
 `topScreenBackground` and `bottomScreenBackground` in `src/overlay3/`. Start-up shows, in the US, `LBNintendo`;
@@ -425,13 +473,17 @@ characters are unknown**.
    alignment 0: not at all, so y is the first baseline; 1: down by line height - height / 2; 2: up by height - line
    height, so y is the **last** baseline.
 
-Two quirks, both because a character without a glyph has a listed width of 0 and so an advance of 1. No text in the
-`.str` files is affected.
+Three quirks, all because a character without a glyph has a listed width of 0 and so an advance of 1. No text in the
+`.str` files has a character without a glyph (the second quirk) **(ROM)**; the others depend on line feeds and widths.
 
 - After a line feed the next line starts 1 pixel to the right.
 - When a line breaks, the word carried to the next line is laid out again with each character's own advance (`:168-174`).
   A character without a glyph then advances by 1 instead of by the width of the `1` drawn for it, so the next one
   overlaps it.
+- **A word wider than the line, straight after a line feed**, leaves an empty line. On the next one its second letter is
+  drawn 1 pixel from the first, and the others a letter too far left. The search for the last space also stops at the
+  line feed (`:120-124`), so the word is carried over with the line feed in front, and laying it out again gives the
+  line feed a letter's place (`:168-174`).
 
 ### 5.3 Colours
 
@@ -440,14 +492,14 @@ The glyphs are 4-bit in row 0. The offset picks another row of the **screen's** 
 (`src/hud/hud_messages.cpp:68`).
 
 **There are no icons inside texts.** `layoutText` has no escape codes, and `[%uc]` in the profile screen is ordinary
-text. Coins, medals and buttons are separate sprites. The race clock draws its digits with cells of `Font40` or
+text. Medals and buttons are separate sprites. The race clock draws its digits with cells of `Font40` or
 `Font28` directly (`src/overlay2/ov002_hud_timer.cpp:33-35`).
 
-**(ROM) Glyph defects**, to be shown as they are: `&` in Font48 is only a thin line below the baseline, and `]` in
-Font40 sits about a third of a line too low. In Font48, `~` has a second OBJ at tile number 2, but a screen
-with 128 KiB of sprite memory can address only multiples of 4 (`:1140`; `graphics_manager.cpp:1625-1626`). By the code,
-its right end is drawn from the wrong tile on both screens of the front end and on the sub screen in the race, editor
-and 3D shop modes.
+**(ROM) Glyph defects**, to be shown as they are: `&` is only a line one pixel high at the baseline **in all five
+fonts**, and `]` in Font40 sits about a third of a line too low. In Font48, `~` has a second OBJ at tile number 2, but a
+screen with 128 KiB of sprite memory can address only multiples of 4 (`:1140`; `graphics_manager.cpp:1625-1626`). By the
+code, its right end is drawn from the wrong tile on both screens of the front end and on the sub screen in the race,
+editor and 3D shop modes.
 
 ### 5.4 Built-in debug font
 
@@ -493,7 +545,10 @@ No screen prints with it. Leave it out.
 - **In Download Play:** each of the two programs carries its own packed file system with 156 and 162 of these 2D files.
   All are identical to the ones here, except `LicenceAtlusBG` (tiles and palette) in the US one. 13 and 14 of the 50
   unused names are packed there too, still unused.
-- **Named but never seen:** `MainMenuTop2BG` and `MainMenuTop3BG` (4); `HUD/TimerIcon` (loaded, never drawn).
+- **Named but never seen:** `MainMenuTop2BG` and `MainMenuTop3BG` (4); the four pictures of a European version (3.6);
+  `DataShareTopBG` and `GenericBlankTopBG` (3.6); `HUD/TimerIcon` (loaded, never drawn); `FE/ShopSprites` and
+  `FE/ShopButtons` (in the table of sprites, never asked for, 3.4). So 104 of the 161 pictures are seen, 11 are named but
+  never seen, and 46 are named by no code.
 - **Named but absent:** `FE/Cell/MenuIcons` (55 entries of the UI table), `FE/Screen/ReputationRecordsTopBG` and
   `GenericBottomBG` (the multiplayer records screen), `HUD/Screen/Background`.
 
@@ -518,8 +573,8 @@ enjoy them.
 
 1. **Palettes of 15 unused screens** (3.3). *Default: the suggestion, marked as a guess, with a palette chooser; grey
    levels for the last five.*
-2. **Sprites assigned by folder** (3.4), and the two unused ones without a palette. *Default: by folder, `FE/FrontEnd` for
-   the two, with a chooser listing the seven loaded palettes.*
+2. **Sprites assigned by folder or by eye** (3.4). *Default: as listed there, with a chooser listing the seven loaded
+   palettes.*
 3. **Colour behind transparent pixels** (3.6), and what the main screen shows there in the front end, was read from
    code and not compared with the running game. *Default: checkerboard, switchable to white.*
 4. **Colour widening.** The DS's screen and emulators differ slightly. *Default: `(c << 3) | (c >> 2)`, as in the rest

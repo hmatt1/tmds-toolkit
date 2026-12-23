@@ -11,6 +11,8 @@
 //! - [`tracks`]: built-in tracks: sources, `Track` tables, placement, scene, start, checkpoints, medals.
 //! - [`cars`]: cars and skins: models, vehicle parameters, assembly, rest pose, skin shop, viewer screens.
 //! - [`ghosts`]: recorded drives (`Ghosts/**/*.bin`): decoding with a validity check, poses, splits, speed, skins.
+//! - [`graphics2d`]: menu backgrounds, sprites, icons and fonts: decoding, composing, a catalogue, text layout.
+//! - [`sound`]: the sound effects of `sound_data.sdat` as PCM, with names and what the game does with them.
 //!
 //! ```no_run
 //! # fn demo(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
@@ -37,3 +39,6 @@ pub mod tracks;
 pub mod cars;
 // G-core (M6): ghosts.
 pub mod ghosts;
+// A-core (M7): 2D graphics and sound effects.
+pub mod graphics2d;
+pub mod sound;

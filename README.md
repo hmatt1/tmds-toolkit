@@ -146,6 +146,8 @@ cargo run -p tmds-cli --release -- vfs ls        "path/to/rom.nds" Scripts/confi
 cargo run -p tmds-cli --release -- tracks list   "path/to/rom.nds"        # every built-in track
 cargo run -p tmds-cli --release -- cars list     "path/to/rom.nds"        # the three cars and their figures
 cargo run -p tmds-cli --release -- ghosts list   "path/to/rom.nds"        # the 270 medal ghosts
+cargo run -p tmds-cli --release -- images export "path/to/rom.nds" out/images   # menu screens, icons, sprites
+cargo run -p tmds-cli --release -- sounds export "path/to/rom.nds" out/sounds   # the sound effects
 cargo run -p tmds-cli --release -- pieces list   "path/to/rom.nds"        # every block, by environment
 cargo run -p tmds-cli --release -- strings get   "path/to/rom.nds" us netracecomplete   # "Race Complete"
 cargo run -p tmds-cli --release -- vfs extract   "path/to/rom.nds" out/vfs  # copy every game file out
