@@ -424,7 +424,11 @@ impl TracksView {
             (LinePart::Whole, "All", "From the start to the end"),
             (LinePart::Driven, "So far", "It grows behind the car"),
             (LinePart::Next, "Ahead", "It runs ahead of the car"),
-            (LinePart::Trail, "Trail", "It ends a little behind the car"),
+            (
+                LinePart::Trail,
+                "Trail",
+                "Only the last seconds behind the car",
+            ),
         ];
         choices(ui, studio, "Show", t.look.part, &parts, |v| LinesSet {
             part: v.into(),
@@ -492,15 +496,7 @@ impl TracksView {
             w.enabled = whose.is_some_and(|w| s.doc.has_own_line(w));
             let hover = "Forgets what was chosen for this ghost alone";
             w.button(egui::Button::new("Same as all"), hover, || LinesSet {
-                shown: Change::Reset,
-                width: Change::Reset,
-                width_in: Change::Reset,
-                opacity: Change::Reset,
-                through: Change::Reset,
-                part: Change::Reset,
-                next_s: Change::Reset,
-                trail_s: Change::Reset,
-                colour: Change::Reset,
+                own: false.into(),
                 ..t.set()
             });
         });

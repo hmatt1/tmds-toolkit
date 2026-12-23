@@ -942,13 +942,20 @@ fn a_faint_end_hides_nothing() {
     }
     let n = crossing.len() as f32 - 1.0;
     let line = s.r.upload_overlay(&path(&crossing, UP)).expect("upload");
-    let img = s.picture(front(), &[draw_at(&line, trail(12.0, n), n)]);
-    let [here, before, old] =
-        [[-0.6, -0.3], [-0.6, 0.0], [-0.9, -0.3]].map(|[x, y]| at(&img, &front(), [x, y, 0.0])[0]);
+    let mut light = |clock: f32| {
+        let img = s.picture(front(), &[draw_at(&line, trail(12.0, n), clock)]);
+        [[-0.6, -0.3], [-0.6, 0.0], [-0.9, -0.3]].map(|[x, y]| at(&img, &front(), [x, y, 0.0])[0])
+    };
+    let [here, before, old] = light(n);
     assert!(
         here >= before && before > 200 && old < 80,
         "{here} {before} {old}"
     );
+    // And at every other moment while it goes on: it never flickers there.
+    for i in 0..60 {
+        let [here, before, _] = light(n + i as f32 * 0.7);
+        assert!(here >= before && before > 100, "{i}: {here} {before}");
+    }
 }
 
 /// One that grows is, at every length, the picture of one that is uploaded whole; and growing uploads no overlay and writes no look.

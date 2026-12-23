@@ -828,12 +828,22 @@ impl LinePart {
     fn usual_opacity(self) -> f32 {
         if self == Self::Trail { 0.65 } else { 1.0 }
     }
+
+    /// Where its thickness and its strength are kept: a trail has its own, so that neither is carried over from a line or to one.
+    fn fields(self) -> [LineField; 2] {
+        if self == Self::Trail {
+            [LineField::TrailWidth, LineField::TrailOpacity]
+        } else {
+            [LineField::Width, LineField::Opacity]
+        }
+    }
 }
 
 /// A part of a line's look, which is changed and undone by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LineField {
     Shown,
+    /// Of every part but a trail.
     Width,
     Opacity,
     Through,
@@ -841,43 +851,54 @@ pub enum LineField {
     Colour,
     /// Whether the scale of the colours is shown. Only for all.
     Legend,
+    /// The milliseconds of [`LinePart::Next`] and of [`LinePart::Trail`].
+    NextMs,
+    TrailMs,
+    TrailWidth,
+    TrailOpacity,
 }
 
 impl LineField {
     /// All that a ghost can have by itself.
-    const OF_A_GHOST: [Self; 6] = [
+    const OF_A_GHOST: [Self; 10] = [
         Self::Shown,
         Self::Width,
         Self::Opacity,
         Self::Through,
         Self::Part,
         Self::Colour,
+        Self::NextMs,
+        Self::TrailMs,
+        Self::TrailWidth,
+        Self::TrailOpacity,
     ];
 
     pub(crate) fn words(self) -> &'static str {
         match self {
             Self::Shown => "whether it is shown",
-            Self::Width => "the thickness",
-            Self::Opacity => "how strong it is",
+            Self::Width | Self::TrailWidth => "the thickness",
+            Self::Opacity | Self::TrailOpacity => "how strong it is",
             Self::Through => "what is seen of it behind the track",
             Self::Part => "the part that is shown",
             Self::Colour => "the colour",
             Self::Legend => "whether the scale is shown",
+            Self::NextMs => "how far ahead it goes",
+            Self::TrailMs => "the length",
         }
+    }
+
+    /// Whether only trails have it.
+    pub(crate) fn is_of_a_trail(self) -> bool {
+        matches!(self, Self::TrailMs | Self::TrailWidth | Self::TrailOpacity)
     }
 }
 
-/// What the document holds of a look. Shown and legend are flags, the opacity a number of hundredths.
+/// What the document holds of a look. Shown and legend are flags, the opacities numbers of hundredths, and the lengths of milliseconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LineValue {
     Width(LineWidth),
     Through(Through),
-    /// With the milliseconds of [`LinePart::Next`] and of [`LinePart::Trail`].
-    Part {
-        part: LinePart,
-        next_ms: u32,
-        trail_ms: u32,
-    },
+    Part(LinePart),
     Colour(LineColour),
 }
 
@@ -911,15 +932,6 @@ pub struct LineLook {
 }
 
 impl LineLook {
-    fn part_value(&self) -> LineValue {
-        let ms = |s: f64| (s * 1000.0).round() as u32;
-        LineValue::Part {
-            part: self.part,
-            next_ms: ms(self.next_s),
-            trail_ms: ms(self.trail_s),
-        }
-    }
-
     pub fn gradient(&self) -> Option<&Arc<Gradient>> {
         match &self.colour {
             LineColour::By(g) => Some(g),
@@ -948,24 +960,33 @@ impl Document {
 
     /// The look of a ghost's line, or without one that of all who have none of their own.
     pub fn line(&self, whose: Option<Whose>) -> LineLook {
+        let part = match self.line_value(whose, LineField::Part) {
+            Some(Value::Line(LineValue::Part(p))) => *p,
+            _ => LinePart::Whole,
+        };
+        self.line_as(whose, part)
+    }
+
+    /// The same if this part of it were shown, with the thickness and the strength that go with that.
+    fn line_as(&self, whose: Option<Whose>, part: LinePart) -> LineLook {
         let get = |field| self.line_value(whose, field);
         let shown = match self.get(Part::Line(whose, LineField::Shown)) {
             Some(Value::Flag(on)) => Some(*on),
             _ => None,
         };
-        let (part, next_ms, trail_ms) = match get(LineField::Part) {
-            Some(Value::Line(LineValue::Part {
-                part,
-                next_ms,
-                trail_ms,
-            })) => (*part, *next_ms, *trail_ms),
-            _ => (LinePart::Whole, USUAL_NEXT_MS, USUAL_TRAIL_MS),
+        let seconds = |field, usual: u32| {
+            let ms = match get(field) {
+                Some(Value::Number(ms)) => *ms,
+                _ => usual as i32,
+            };
+            f64::from(ms) / 1000.0
         };
-        let width = match get(LineField::Width) {
+        let [width, opacity] = part.fields();
+        let width = match get(width) {
             Some(Value::Line(LineValue::Width(w))) => *w,
             _ => part.usual_width(part.usual_kind()),
         };
-        let opacity = match get(LineField::Opacity) {
+        let opacity = match get(opacity) {
             Some(Value::Number(n)) => *n as f32 / 100.0,
             _ => part.usual_opacity(),
         };
@@ -983,8 +1004,8 @@ impl Document {
             opacity,
             through,
             part,
-            next_s: f64::from(next_ms) / 1000.0,
-            trail_s: f64::from(trail_ms) / 1000.0,
+            next_s: seconds(LineField::NextMs, USUAL_NEXT_MS),
+            trail_s: seconds(LineField::TrailMs, USUAL_TRAIL_MS),
             colour,
         }
     }
@@ -1003,13 +1024,19 @@ impl Document {
     /// One part of a look as it is now, also where nobody has chosen.
     fn line_now(&self, whose: Option<Whose>, field: LineField) -> Value {
         let l = self.line(whose);
+        let ms = |s: f64| Value::Number((s * 1000.0).round() as i32);
         Value::Line(match field {
             LineField::Shown => return Value::Flag(l.shown.unwrap_or(self.lines_shown())),
             LineField::Legend => return Value::Flag(self.legend_shown()),
-            LineField::Opacity => return Value::Number((l.opacity * 100.0).round() as i32),
-            LineField::Width => LineValue::Width(l.width),
+            LineField::NextMs => return ms(l.next_s),
+            LineField::TrailMs => return ms(l.trail_s),
+            // Asked for with the part that is shown, so it is the one of that.
+            LineField::Opacity | LineField::TrailOpacity => {
+                return Value::Number((l.opacity * 100.0).round() as i32);
+            }
+            LineField::Width | LineField::TrailWidth => LineValue::Width(l.width),
             LineField::Through => LineValue::Through(l.through.unwrap_or_default()),
-            LineField::Part => l.part_value(),
+            LineField::Part => LineValue::Part(l.part),
             LineField::Colour => LineValue::Colour(l.colour),
         })
     }
@@ -1034,6 +1061,13 @@ impl State {
     pub fn line(&self, key: GhostKey) -> LineLook {
         let source = self.race.as_ref().map(|r| r.source);
         self.doc.line(source.map(|s| Whose::of(s, key)))
+    }
+
+    /// The same if all of the line were shown, whatever part somebody has chosen.
+    pub fn whole_line(&self, key: GhostKey) -> LineLook {
+        let source = self.race.as_ref().map(|r| r.source);
+        let whose = source.map(|s| Whose::of(s, key));
+        self.doc.line_as(whose, LinePart::Whole)
     }
 
     /// The values that the first and the last colour of a ghost's line stand for.
@@ -1089,39 +1123,26 @@ impl LinesSet {
         Ok(Some(Some(Value::Line(LineValue::Width(width)))))
     }
 
-    fn part(&self, now: &LineLook) -> Result<Option<Option<Value>>, Error> {
-        let seconds = [self.next_s, self.trail_s];
-        if self.part == Change::Keep && seconds == [Change::Keep; 2] {
-            return Ok(None);
-        }
-        let is_told = |c: &Change<f64>| matches!(c, Change::To(_));
-        if self.part == Change::Reset && !seconds.iter().any(is_told) {
-            return Ok(Some(None));
-        }
-        let part = match self.part {
-            Change::Keep => now.part,
-            Change::Reset => LinePart::Whole,
-            Change::To(p) => p,
-        };
-        // The seconds are kept for later while another part is shown.
-        let ms = |field, change, limits, usual, now: f64| {
-            Ok(match change {
-                Change::To(s) => (within(field, s, limits)? * 1000.0).round() as u32,
-                Change::Reset => usual,
-                Change::Keep => (now * 1000.0).round() as u32,
-            })
-        };
-        Ok::<_, Error>(Some(Some(Value::Line(LineValue::Part {
-            part,
-            next_ms: ms("next_s", self.next_s, NEXT_S, USUAL_NEXT_MS, now.next_s)?,
-            trail_ms: ms(
-                "trail_s",
-                self.trail_s,
-                TRAIL_S,
-                USUAL_TRAIL_MS,
-                now.trail_s,
-            )?,
-        }))))
+    /// Whether it says how long a trail is, and nothing else.
+    fn is_length(&self) -> bool {
+        use Change::Keep;
+        matches!(
+            self,
+            Self {
+                ghosts: _,
+                shown: Keep,
+                width: Keep,
+                width_in: Keep,
+                opacity: Keep,
+                through: Keep,
+                part: Keep,
+                next_s: Keep,
+                trail_s: Change::To(_) | Change::Reset,
+                colour: Keep,
+                legend: Keep,
+                own: Keep,
+            }
+        )
     }
 }
 
@@ -1135,10 +1156,16 @@ impl Edit for LinesSet {
         } else {
             ("the lines", "the line")
         };
-        let what = whose.map_or(all.to_owned(), |w| format!("{one} of {w}"));
+        let what = whose
+            .as_ref()
+            .map_or(all.to_owned(), |w| format!("{one} of {w}"));
         match self.shown {
             Change::To(true) => format!("Show {what}"),
             Change::To(false) => format!("Hide {what}"),
+            _ if self.is_length() => {
+                let whose = whose.map_or("the trails".to_owned(), |w| format!("the trail of {w}"));
+                format!("Change the length of {whose}")
+            }
             _ => format!("Change {what}"),
         }
     }
@@ -1164,6 +1191,15 @@ impl Edit for LinesSet {
             Ok(Value::Number((v * 100.0).round() as i32))
         })?;
         let through = given(self.through, |t| Ok(Value::Line(LineValue::Through(t))))?;
+        let part = given(self.part, |p| Ok(Value::Line(LineValue::Part(p))))?;
+        let ms = |field, limits| {
+            move |s| {
+                let s = within(field, s, limits)?;
+                Ok(Value::Number((s * 1000.0).round() as i32))
+            }
+        };
+        let next = given(self.next_s, ms("next_s", NEXT_S))?;
+        let trail = given(self.trail_s, ms("trail_s", TRAIL_S))?;
         let colour = given(self.colour.clone(), |c| {
             if let LineColour::By(g) = &c {
                 g.check()?;
@@ -1186,13 +1222,16 @@ impl Edit for LinesSet {
                     cx.set(Part::Line(whose, field), None);
                 }
             }
-            // The part first: how thick and strong it usually is depends on that.
-            let part = self.part(&cx.doc().line(whose))?;
-            set(cx, whose, LineField::Part, part);
+            // The part first: the thickness and the strength are those of what is shown then.
+            set(cx, whose, LineField::Part, part.clone());
+            let now = cx.doc().line(whose);
+            let [width, strength] = now.part.fields();
             let fields = [
                 (LineField::Shown, shown.clone()),
-                (LineField::Width, self.width(&cx.doc().line(whose))?),
-                (LineField::Opacity, opacity.clone()),
+                (LineField::NextMs, next.clone()),
+                (LineField::TrailMs, trail.clone()),
+                (width, self.width(&now)?),
+                (strength, opacity.clone()),
                 (LineField::Through, through.clone()),
                 (LineField::Colour, colour.clone()),
             ];

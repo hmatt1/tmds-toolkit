@@ -12,7 +12,7 @@
 //! 3. the translucent ones, each in two steps: first only its depth, then the colours of what is nearest. The stencil sees to it that a
 //!    ribbon covers a pixel once, however many of its stretches overlap there: else every bend would be darker. One that fades
 //!    ([`RibbonLook::fades`]) leaves no depth, or its end that is nearly gone would hide what is behind it; where it crosses itself its later
-//!    part is seen.
+//!    part is seen: it is drawn in pieces that cannot cross themselves, the last one first ([`Piece`]).
 //!
 //! **A ribbon that grows** ([`crate::Renderer::growing_ribbon`]) has room for so many points from the beginning, and gets a few at a time.
 
@@ -32,11 +32,8 @@ pub const FLAT_NEAR_BY: f32 = 0.3;
 const OPAQUE: f32 = 0.998;
 /// Points of a growing ribbon that are nearer to each other than this are one (u).
 const NEARER: f32 = 0.2;
-/// One that fades and may cross itself is drawn in so many pieces at most, the last one first, each of so many stretches at least.
-const PIECES: u32 = 8;
-const LEAST_IN_A_PIECE: u32 = 16;
-/// A line that has turned less than half round cannot cross itself. A little less, for what the camera makes of it (radians).
-const CAN_CROSS: f32 = 2.5;
+/// A piece ends where the line goes on more than about 84 degrees away from how the piece began (the cosine of that). See [`Piece`].
+const ACROSS: f32 = 0.1;
 
 /// What a line of a ribbon knows besides its ends: each a pair, for its start and its end.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,8 +155,8 @@ pub(crate) struct GpuRibbon {
     values: wgpu::Buffer,
     /// Of each point, for finding the stretches of a part. Between two points is a stretch, also where nobody has driven.
     steps: Vec<f32>,
-    /// How much it has turned on the way to each point, in radians ([`turned`]).
-    turns: Vec<f32>,
+    /// The piece that the stretch before each point belongs to.
+    pieces: Vec<Piece>,
     /// The steps only grow.
     is_ordered: bool,
     lines: Vec<Became>,
@@ -209,19 +206,65 @@ fn points_of(o: &LineOverlay) -> (Vec<Point>, Vec<Became>) {
     (points, became)
 }
 
-/// How much the line has turned when it comes to the last of these points, if it was `before` when it came to the one before that. Where it begins
-/// elsewhere it may cross anything.
-fn turned(before: f32, points: &[Point]) -> f32 {
-    let [.., a, b, c] = points else { return before };
-    if b.joined == 0 || c.joined == 0 {
-        return before + if c.joined == 0 { CAN_CROSS } else { 0.0 };
+/// A piece of a ribbon that goes the same way all along, but for less than a quarter turn: so it always gets on, and cannot cross itself. Which
+/// stretches it has is the line's alone, and does not depend on what part of it is shown: else what is seen of a crossing would change
+/// while the part moves on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Piece {
+    number: u32,
+    /// How it began, one long; 0 if it has not yet.
+    way: [f32; 3],
+}
+
+impl Piece {
+    /// The piece of the stretch between the last two of these points. `before`: that of the stretch before it.
+    fn after(before: Option<Self>, points: &[Point]) -> Self {
+        const NO_WAY: [f32; 3] = [0.0; 3];
+        let Some(before) = before else {
+            return Self {
+                number: 0,
+                way: NO_WAY,
+            };
+        };
+        let [.., a, b] = points else { return before };
+        let next = before.number + 1;
+        if b.joined == 0 {
+            // Nobody has driven here, and it may begin anywhere.
+            return Self {
+                number: next,
+                way: NO_WAY,
+            };
+        }
+        let way: [f32; 3] = std::array::from_fn(|k| b.pos[k] - a.pos[k]);
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let long = dot(way, way).sqrt();
+        if long < 1.0e-6 {
+            return before;
+        }
+        let way = way.map(|v| v / long);
+        if before.way == NO_WAY {
+            return Self { way, ..before };
+        }
+        if dot(way, before.way) < ACROSS {
+            return Self { number: next, way };
+        }
+        before
     }
-    let way = |a: &Point, b: &Point| -> [f32; 3] { std::array::from_fn(|k| b.pos[k] - a.pos[k]) };
-    let (u, v) = (way(a, b), way(b, c));
-    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let long = (dot(u, u) * dot(v, v)).sqrt();
-    let cos = if long > 0.0 { dot(u, v) / long } else { 1.0 };
-    before + cos.clamp(-1.0, 1.0).acos()
+}
+
+/// Stretches by the pieces they belong to, the last piece first. `pieces`: that of the stretch before each point.
+fn pieces_of(pieces: &[Piece], stretches: Range<u32>) -> impl Iterator<Item = Range<u32>> + '_ {
+    let mut end = stretches.end;
+    std::iter::from_fn(move || {
+        if end <= stretches.start {
+            return None;
+        }
+        // A stretch ends at the point after it.
+        let number = pieces.get(end as usize)?.number;
+        let first = pieces.partition_point(|p| p.number < number) as u32;
+        let from = first.saturating_sub(1).max(stretches.start);
+        Some(from..std::mem::replace(&mut end, from))
+    })
 }
 
 /// The values at the points, without the two at the ends.
@@ -247,11 +290,10 @@ pub(crate) fn upload(
     // Two points and the two at the ends.
     let steps = points.get(1..points.len().checked_sub(1)?)?;
     let steps: Vec<f32> = steps.iter().map(|p| p.step).collect();
-    let mut turns = Vec::with_capacity(steps.len());
+    let mut pieces = Vec::with_capacity(steps.len());
     for i in 0..steps.len() {
-        let before = turns.last().copied().unwrap_or(0.0);
         // Without the one at the beginning.
-        turns.push(turned(before, &points[1..i + 2]));
+        pieces.push(Piece::after(pieces.last().copied(), &points[1..i + 2]));
     }
     let values = values_of(&lines, overlay.along.iter().map(|a| a.value));
     let buffer = |label, bytes: &[u8]| {
@@ -262,7 +304,7 @@ pub(crate) fn upload(
         values: buffer("tmds-render ribbon values", bytemuck::cast_slice(&values)),
         is_ordered: steps.is_sorted(),
         steps,
-        turns,
+        pieces,
         lines,
         growing: None,
     })
@@ -289,7 +331,7 @@ pub(crate) fn growing(device: &wgpu::Device, most: usize) -> GpuRibbon {
         points: buffer("tmds-render growing ribbon points", points),
         values: buffer("tmds-render growing ribbon values", values),
         steps: Vec::with_capacity(2 * most),
-        turns: Vec::with_capacity(2 * most),
+        pieces: Vec::with_capacity(2 * most),
         is_ordered: true,
         lines: Vec::new(),
         growing: Some(Growing {
@@ -302,7 +344,7 @@ pub(crate) fn growing(device: &wgpu::Device, most: usize) -> GpuRibbon {
 
 impl Growing {
     /// Adds a point. The first one that is another now, counted without the one at the end.
-    fn push(&mut self, steps: &mut Vec<f32>, turns: &mut Vec<f32>, p: &RibbonPoint) -> usize {
+    fn push(&mut self, steps: &mut Vec<f32>, pieces: &mut Vec<Piece>, p: &RibbonPoint) -> usize {
         let point = Point {
             pos: p.at,
             step: p.step,
@@ -329,14 +371,14 @@ impl Growing {
             self.points.pop();
             self.values.pop();
             steps.pop();
-            turns.pop();
+            pieces.pop();
             changed -= 1;
         } else if steps.len() == 2 * self.most {
             let old = steps.len() - self.most;
             self.points.drain(1..=old);
             self.values.drain(..old);
             steps.drain(..old);
-            turns.drain(..old);
+            pieces.drain(..old);
             self.points[1].joined = 0;
             self.points[0] = self.points[1];
             changed = 0;
@@ -345,10 +387,7 @@ impl Growing {
             self.points.push(Point { joined: 0, ..point });
         }
         self.points.push(point);
-        turns.push(turned(
-            turns.last().copied().unwrap_or(0.0),
-            &self.points[1..],
-        ));
+        pieces.push(Piece::after(pieces.last().copied(), &self.points[1..]));
         self.points.push(Point { joined: 0, ..point });
         self.values.push(p.value);
         steps.push(p.step);
@@ -369,11 +408,11 @@ impl GpuRibbon {
             g.points.clear();
             g.values.clear();
             self.steps.clear();
-            self.turns.clear();
+            self.pieces.clear();
         }
         let mut changed = usize::MAX;
         for p in points {
-            changed = changed.min(g.push(&mut self.steps, &mut self.turns, &p));
+            changed = changed.min(g.push(&mut self.steps, &mut self.pieces, &p));
         }
         if changed == usize::MAX {
             return;
@@ -385,12 +424,6 @@ impl GpuRibbon {
         write(&self.points, from as u64 * POINT_SIZE, bytes);
         let bytes = bytemuck::cast_slice(&g.values[changed..]);
         write(&self.values, changed as u64 * VALUE_SIZE, bytes);
-    }
-
-    /// Whether these stretches may cross each other.
-    fn can_cross(&self, stretches: &Range<u32>) -> bool {
-        let at = |i: u32| self.turns.get(i as usize).copied().unwrap_or(0.0);
-        at(stretches.end) - at(stretches.start) > CAN_CROSS
     }
 
     /// The stretches that have something of the steps from `first` to `last`.
@@ -718,15 +751,13 @@ impl RibbonGpu {
                 }
                 pass.set_vertex_buffer(4, r.values.slice(..));
                 pass.set_vertex_buffer(5, r.values.slice(VALUE_SIZE..));
-                if !l.fades || !r.can_cross(&stretches) {
+                // What shines through faintly need not be in pieces.
+                if !l.fades || step == Step::Hidden {
                     pass.draw(0..4, stretches);
                     return;
                 }
-                let count = stretches.len() as u32;
-                let in_one = count.div_ceil(PIECES).max(LEAST_IN_A_PIECE);
-                for piece in (0..count.div_ceil(in_one)).rev() {
-                    let from = stretches.start + piece * in_one;
-                    pass.draw(0..4, from..(from + in_one).min(stretches.end));
+                for piece in pieces_of(&r.pieces, stretches) {
+                    pass.draw(0..4, piece);
                 }
             };
         let is_seen = |d: &RibbonDraw| d.look.opacity > 0.0;
@@ -1031,7 +1062,7 @@ mod tests {
             points: Vec::new(),
             values: Vec::new(),
         };
-        let (mut steps, mut turns) = (Vec::new(), Vec::new());
+        let (mut steps, mut pieces) = (Vec::new(), Vec::new());
         let point = |i: usize, x: f32| RibbonPoint {
             at: [x, 0.0, 0.0],
             up: UP,
@@ -1041,13 +1072,13 @@ mod tests {
             joined: i != 7,
         };
         for i in 0..40 {
-            let changed = g.push(&mut steps, &mut turns, &point(i, i as f32));
+            let changed = g.push(&mut steps, &mut pieces, &point(i, i as f32));
             let n = steps.len();
             assert!(n <= 2 * MOST && n > i.min(MOST - 1), "{i}: {n}");
             assert!(changed == n - 1 || (changed == 0 && n == MOST + 1), "{i}");
             let last: Vec<f32> = (i + 1 - n..=i).map(|k| k as f32).collect();
             assert_eq!(steps, last);
-            assert_eq!(turns.len(), n);
+            assert_eq!(pieces.len(), n);
             assert_eq!(g.values, last.iter().map(|s| s * 10.0).collect::<Vec<_>>());
             let x: Vec<f32> = g.points.iter().map(|p| p.pos[0]).collect();
             let around = [&last[..1], &last[..], &last[n - 1..]].concat();
@@ -1059,69 +1090,104 @@ mod tests {
             }
         }
         // A car that stands is one place, from when it came to when it goes; and not across a gap.
-        g.push(&mut steps, &mut turns, &point(40, 39.01));
+        g.push(&mut steps, &mut pieces, &point(40, 39.01));
         let n = steps.len();
         for i in 41..50 {
             let changed = g.push(
                 &mut steps,
-                &mut turns,
+                &mut pieces,
                 &point(i, 39.0 + (i - 39) as f32 * 0.01),
             );
             assert_eq!((changed, steps.len()), (n - 1, n));
         }
         assert_eq!(steps[n - 2..], [39.0, 49.0]);
-        g.push(&mut steps, &mut turns, &point(50, 41.0));
+        g.push(&mut steps, &mut pieces, &point(50, 41.0));
         let put = RibbonPoint {
             joined: false,
             ..point(51, 41.0)
         };
-        g.push(&mut steps, &mut turns, &put);
+        g.push(&mut steps, &mut pieces, &put);
         assert_eq!(steps.last(), Some(&51.0));
         assert_eq!(g.points[g.points.len() - 2].joined, 0);
     }
 
-    /// How much a line has turned says whether it can cross itself, however it got its points.
+    /// No piece crosses itself, however the line goes, and where the pieces end does not depend on the part that is shown, on how the line got its
+    /// points or on what it has forgotten.
     #[test]
-    fn only_a_line_that_turns_can_cross_itself() {
-        let circle = |i: usize| -> [f32; 3] {
-            // Straight on for ten points, then round in 24.
-            let a = i.saturating_sub(10) as f32 / 24.0 * std::f32::consts::TAU;
-            let ahead = i.min(10) as f32;
-            [ahead + 4.0 * a.sin(), 0.0, 4.0 - 4.0 * a.cos()]
+    fn a_ribbon_is_cut_where_it_turns() {
+        // Straight on, round in circles that get larger, trembling a little, and a gap.
+        let place = |i: usize| -> [f32; 3] {
+            let a = i.saturating_sub(10) as f32 * 0.13;
+            let r = 4.0 + 0.2 * a;
+            let shake = if i.is_multiple_of(2) { 0.02 } else { 0.0 };
+            let aside = if i >= 120 { 3.0 } else { 0.0 };
+            [
+                i.min(10) as f32 + r * a.sin() + shake,
+                0.0,
+                r - r * a.cos() + aside,
+            ]
         };
+        let is_gap = |i: usize| i == 120;
+        const N: usize = 200;
         let mut o = LineOverlay::new();
         let mut g = Growing {
-            most: 100,
+            most: 60,
             points: Vec::new(),
             values: Vec::new(),
         };
-        let (mut steps, mut turns) = (Vec::new(), Vec::new());
-        for i in 0..40 {
-            let along = Along {
-                up: [UP; 2],
-                step: [i as f32, i as f32 + 1.0],
-                value: [0.0; 2],
-            };
-            o.push_along(circle(i), circle(i + 1), [255; 4], along);
+        let (mut steps, mut grown) = (Vec::new(), Vec::new());
+        for i in 0..N {
+            if i > 0 && !is_gap(i) {
+                let along = Along {
+                    up: [UP; 2],
+                    step: [i as f32 - 1.0, i as f32],
+                    value: [0.0; 2],
+                };
+                o.push_along(place(i - 1), place(i), [255; 4], along);
+            }
             let point = RibbonPoint {
-                at: circle(i),
+                at: place(i),
                 up: UP,
                 step: i as f32,
                 value: 0.0,
-                joined: true,
+                joined: !is_gap(i),
             };
-            g.push(&mut steps, &mut turns, &point);
+            g.push(&mut steps, &mut grown, &point);
         }
         let (points, _) = points_of(&o);
         let mut whole = Vec::new();
-        for i in 0..40 {
-            let before = whole.last().copied().unwrap_or(0.0);
-            whole.push(turned(before, &points[1..i + 2]));
+        for i in 0..N {
+            whole.push(Piece::after(whole.last().copied(), &points[1..i + 2]));
         }
-        assert_eq!(whole, turns);
-        assert!(turns[10] < 0.01);
-        let half = turns[22] - turns[10];
-        assert!((half - std::f32::consts::PI).abs() < 0.2, "{half}");
+        assert!(steps.len() < N, "it has forgotten some");
+        assert_eq!(whole[N - steps.len()..], grown);
+
+        let of = |stretches| pieces_of(&whole, stretches).collect::<Vec<Range<u32>>>();
+        let all = of(0..N as u32 - 1);
+        assert_eq!(all.first().map(|r| r.end), Some(N as u32 - 1));
+        assert_eq!(all.last().map(|r| r.start), Some(0));
+        assert!(all.windows(2).all(|w| w[0].start == w[1].end), "{all:?}");
+        // 190 steps of 0.13 are nearly four times round. Trembling is no turning.
+        assert!((14..=20).contains(&all.len()), "{}", all.len());
+        // In every piece, but where nobody has driven, it gets on in one direction all the time.
+        for r in &all {
+            let way = whole[r.end as usize].way;
+            for i in r.clone().filter(|i| !is_gap(*i as usize + 1)) {
+                let (a, b) = (place(i as usize), place(i as usize + 1));
+                let on: f32 = (0..3).map(|k| (b[k] - a[k]) * way[k]).sum();
+                assert!(on > 0.0, "{r:?} at {i}");
+            }
+        }
+        // Behind a gap it may go anywhere.
+        assert!(whole[120].number > whole[119].number);
+        // Whatever part is shown, it is cut at the same places.
+        for from in (0..100).step_by(7) {
+            for r in of(from..from + 90) {
+                let is_end =
+                    |at: u32| at == from || at == from + 90 || all.iter().any(|a| a.end == at);
+                assert!(is_end(r.start) && is_end(r.end), "{r:?} of {from}");
+            }
+        }
     }
 
     /// While the clock runs nothing of a look changes, so nothing is written: the clock is the frame's.

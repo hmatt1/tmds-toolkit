@@ -223,17 +223,20 @@ impl TracksView {
         }
     }
 
-    /// The look that a line is drawn with: the run that is edited is always seen, and what it was made of faintly beside it. `edited`: those two.
+    /// The look that a line is drawn with: the run that is edited is always seen, and what it was made of faintly beside it. Both of them
+    /// whole, or nobody would see where a change leads. `edited`: those two.
     fn drawn_as(s: &State, edited: Option<(GhostKey, GhostKey)>, key: GhostKey) -> LineLook {
-        let mut l = s.line(key);
-        match edited {
-            Some((run, _)) if key == run => l.shown = Some(true),
-            Some((_, of)) if key == of => {
-                (l.shown, l.opacity) = (Some(true), l.opacity * ORIGINAL);
-            }
-            _ => {}
+        let strength = match edited {
+            Some((run, _)) if key == run => 1.0,
+            Some((_, of)) if key == of => ORIGINAL,
+            _ => return s.line(key),
+        };
+        let l = s.whole_line(key);
+        LineLook {
+            shown: Some(true),
+            opacity: l.opacity * strength,
+            ..l
         }
-        l
     }
 
     /// Whose line the panel changes, as long as there is such a ghost; `None` for all.
@@ -433,7 +436,7 @@ impl TracksView {
         }
     }
 
-    /// The driven lines of this frame, the first of the list over the others.
+    /// The driven lines of this frame, in the order in which they are painted.
     pub(super) fn ghost_lines(&self) -> Rc<[LineDraw]> {
         let s = self.playback.state();
         let held = &self.screen.picture.lines;
@@ -524,6 +527,8 @@ impl TracksView {
                 through: l.through == Some(Through::Full),
             });
         }
+        // The first of the list over the others, and one's own over all.
+        all.reverse();
         if let Some((l, start)) = &driven {
             let range = l.gradient().map(|g| s.driven_range(g, spreads));
             let range = range.unwrap_or([0.0, 1.0]);
@@ -537,7 +542,6 @@ impl TracksView {
             });
         }
         *trail = driven;
-        all.reverse();
         *lines = all.into();
         Rc::clone(lines)
     }

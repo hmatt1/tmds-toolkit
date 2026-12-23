@@ -268,7 +268,9 @@ commands! {
         ghosts: Option<Ghosts>,
         /// Whether lines are drawn. Of a hidden ghost there is none in any case.
         shown: Change<bool>,
-        /// How thick: from 0.5 to 40 points on the screen, or from 0.05 to 8 u in the world.
+        /// How thick: from 0.5 to 40 points on the screen, or from 0.05 to 8 u in the world. **A trail has a thickness and a strength of its own**:
+        /// `width`, `width_in` and `opacity` are for a trail if `part` is `trail`, by this command or already, and else for the other parts. What
+        /// was chosen for the one is there again when it comes back.
         width: Change<f64>,
         /// What the width means: `screen`, the same everywhere, or `world`, a ribbon that lies on the track. Changed without a width, it
         /// begins with the usual one.
@@ -279,7 +281,7 @@ commands! {
         through: Change<Through>,
         /// Which part is shown: `whole`, `driven` (up to where the ghost is), `next` (where it will be soon) or `trail` (where it was just now,
         /// thinner and fainter the longer ago). With `trail` for all, the car that somebody drives has one, too. If nobody says, a trail is a ribbon in
-        /// the world, 0.7 u broad and 0.65 strong; other lines are 3 points on the screen and 1.
+        /// the world, 0.7 u broad and 0.65 strong; other lines are 3 points on the screen and 1. Another part changes neither length.
         part: Change<LinePart>,
         /// How many seconds `next` shows, from 0.5 to 60. Kept for later while another part is shown.
         next_s: Change<f64>,
