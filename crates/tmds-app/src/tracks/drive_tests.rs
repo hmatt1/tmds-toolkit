@@ -1087,6 +1087,7 @@ fn a_real_race_through_the_ui() {
     };
     let mut h = rom_hall(Some(&shared));
     h.select("sta/practice/0");
+    h.v.turn_to_ghosts();
     h.frames(30);
     h.drive();
     h.until(150);

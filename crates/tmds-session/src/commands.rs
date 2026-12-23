@@ -6,15 +6,16 @@ use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 
 use crate::clock::{Sight, WhenHidden};
-use crate::document::{Document, EditCx, Part, StepId, Value, Whose};
+use crate::document::{Document, EditCx, StepId, Whose};
 use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::jobs::{Import, JobId, JobState, Jobs};
 use crate::keys::Does;
-use crate::lines::{LineColour, LinePart, Through, WidthIn};
+use crate::lines::{LineColour, LinePart, Rgb, Through, WidthIn};
+use crate::looks::{GapsBy, GhostKind, SelectHow};
 use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, steps_of};
-use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, MAX_OFFSET, SKINS, clean_name};
+use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, clean_name};
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
 use crate::runs::{Press, RunButton, Variant};
@@ -222,7 +223,8 @@ commands! {
     /// Changes ghosts. Fields that are left out stay, `null` puts one back to its default.
     Edit GhostsSet = "ghosts.set" {
         /// One or several of `gold`, `silver`, `bronze`, a ghost of the project like `g12`, `own` (all of those on the open track), `all`,
-        /// `shown`, `followed`.
+        /// `shown`, `followed`, `selected`; or a filter, which names those for which all of it is so: `{ "kind": "drive", "tag": "wet", "name":
+        /// "ann", "shown": true, "locked": false, "finished": true, "faster_than_raw": 221184 }`. `kind` is `medal`, `drive`, `file` or `run`.
         ghosts: Ghosts,
     } optional {
         /// Whether they are shown. For medals this holds for every track. Of the project's own, 500 can be shown on one track.
@@ -233,7 +235,57 @@ commands! {
         skin: Change<i32>,
         /// How many steps after the race clock it starts, from -108000 to 108000; below 0 is earlier.
         offset_steps: Change<i32>,
+        /// So many steps later than it starts now, or earlier.
+        offset_by_steps: Option<i32>,
+        /// Starts them in a row: each so many steps later than the one before it, in the order in which they are named. The first one stays.
+        offset_each_steps: Option<i32>,
+        /// The colour that tells it from the others, like `#ff8800`: that of its name, its marks and its line, if that has no other.
+        colour: Change<Rgb>,
+        /// How solid its car is, from 0.05 to 1. Below 1 it can be seen through, and has no shadow.
+        opacity: Change<f64>,
+        /// Whether its name is over its car.
+        name_tag: Change<bool>,
+        /// Its tags: up to 8, each one word of 1 to 24 letters.
+        tags: Change<Vec<String>>,
+        /// Tags that it gets besides those it has.
+        add_tags: Option<Vec<String>>,
+        /// Tags that it loses.
+        remove_tags: Option<Vec<String>>,
+        /// Whether it takes no edit but this one, showing it and moving it in the list. If one of several is locked, none of them is changed.
+        locked: Change<bool>,
     }
+
+    /// Selects ghosts of the open track, which are then named by `selected`. Without `ghosts` nobody is selected.
+    View GhostsSelect = "ghosts.select" {} optional {
+        /// Which ones, as in `ghosts.set`.
+        ghosts: Option<Ghosts>,
+        /// `set` (the default) selects these alone; `add` and `remove` leave the others as they are.
+        how: SelectHow,
+    }
+
+    /// Makes a copy of each ghost, with its looks and its start, behind the others in the list. It shares the recording; that of a medal is a
+    /// reference to the game's. The answer has their numbers.
+    Run GhostsDuplicate = "ghosts.duplicate" {
+        /// Which ones, as in `ghosts.set`. Of the open track.
+        ghosts: Ghosts,
+    } optional {}
+
+    /// Puts ghosts elsewhere in the list, one behind the other in the order in which they are named. Say either `before` or `after`.
+    Edit GhostsMove = "ghosts.move" {
+        /// Which ones, as in `ghosts.set`. Of the open track.
+        ghosts: Ghosts,
+    } optional {
+        /// The ghost that is to come right after them.
+        before: Option<GhostRef>,
+        /// The ghost that is to come right before them.
+        after: Option<GhostRef>,
+    }
+
+    /// Changes ghosts as a table says, one row for each. Nothing is changed if one row is wrong: `ghosts.preview_csv` tells which.
+    Edit GhostsImportCsv = "ghosts.import_csv" {
+        /// The table, as `{ "bytes": "..." }` in base64, at most 1 MiB. Its columns are those of `ghosts.export_csv`.
+        from: FileFrom,
+    } optional {}
 
     /// Adds a ghost from a file in the game's own format to the open track, as a ghost of the project. The answer has the job that reads the
     /// file, and the number the ghost will have. Undo takes it away again, or calls it off if it is not done yet. If 500 ghosts of the
@@ -542,6 +594,33 @@ queries! {
         ghost: GhostRef,
     } optional {}
 
+    /// Tells how far a ghost is behind another one at every place where a time is taken; below 0 it is ahead.
+    Query GhostsGetGaps = "ghosts.get_gaps" {
+        /// Which one, like `g12`.
+        ghost: GhostRef,
+        /// The one it is compared with, like `gold`.
+        against: GhostRef,
+    } optional {
+        /// `race` (the default): each from its own start, whenever that was. `timeline`: who is there first when both are seen together.
+        by: GapsBy,
+    }
+
+    /// Gives ghosts of the open track as a table in CSV, one row for each, for a spreadsheet. A text that a spreadsheet would run as a formula has
+    /// a `'` before it.
+    Query GhostsExportCsv = "ghosts.export_csv" {
+        /// Where it goes. So far only `return`: the answer has the text.
+        to: Target,
+    } optional {
+        /// Which ones, as in `ghosts.set`. All, if it is left out.
+        ghosts: Option<Ghosts>,
+    }
+
+    /// Tells what `ghosts.import_csv` would change, and what is wrong with each bad row. Changes nothing.
+    Query GhostsPreviewCsv = "ghosts.preview_csv" {
+        /// The table, as in `ghosts.import_csv`.
+        from: FileFrom,
+    } optional {}
+
     /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where
     /// its car was, or `ours`, which the game does not play for a ghost.
     Query EffectsGet = "effects.get" {} optional {}
@@ -848,6 +927,8 @@ pub(crate) fn names(ghosts: &Ghosts) -> String {
         Which::Own => "all of the project's".to_owned(),
         Which::Shown => "the shown".to_owned(),
         Which::Followed => "the followed".to_owned(),
+        Which::Selected => "the selected".to_owned(),
+        Which::Where(_) => "those of a filter".to_owned(),
         Which::One(g) => g.key.to_string(),
     };
     let names: Vec<String> = ghosts.0.iter().take(3).map(name).collect();
@@ -855,7 +936,7 @@ pub(crate) fn names(ghosts: &Ghosts) -> String {
     format!("{}{more}", names.join(", "))
 }
 
-/// The ghosts an edit is about. The project's own can be of a track that is not open.
+/// The ghosts an edit is about, each once. The project's own can be of a track that is not open.
 pub(crate) fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>, Error> {
     // Of the open track; without one the medals, which are the same for all.
     let all = || match sight.race {
@@ -881,12 +962,26 @@ pub(crate) fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>,
                 let nobody = || Error::needs("ghost", "no ghost is followed");
                 keys.push(focus.ok_or_else(nobody)?.0);
             }
+            Which::Selected => {
+                if sight.selected.is_empty() {
+                    return Err(Error::needs("ghost", "no ghost is selected"));
+                }
+                keys.extend(all().into_iter().filter(|k| sight.selected.contains(k)));
+            }
+            Which::Where(filter) => {
+                if sight.race.is_none() {
+                    return Err(Error::needs("track", "no track with ghosts is open"));
+                }
+                keys.extend(filter.find(sight));
+            }
             Which::One(g) => match g.key {
                 GhostKey::Number(n) if sight.doc.has(n) => keys.push(g.key),
                 _ => keys.push(resolve(sight, *g)?),
             },
         }
     }
+    let mut known = std::collections::BTreeSet::new();
+    keys.retain(|k| known.insert(*k));
     Ok(keys)
 }
 
@@ -900,73 +995,6 @@ pub(crate) fn given<T, V>(
         Change::Reset => Some(None),
         Change::To(v) => Some(Some(value(v)?)),
     })
-}
-
-fn whole(what: &str, v: i32, (min, max): (i32, i32)) -> Result<Value, Error> {
-    within(what, f64::from(v), (f64::from(min), f64::from(max)))?;
-    Ok(Value::Number(v))
-}
-
-impl Edit for GhostsSet {
-    type Out = Done;
-
-    fn words(&self) -> String {
-        let fields = [
-            (self.name != Change::Keep, "Rename"),
-            (self.skin != Change::Keep, "Repaint"),
-            (self.offset_steps != Change::Keep, "Move the start of"),
-        ];
-        let mut given = fields.iter().filter(|(given, _)| *given);
-        let what = match (self.shown, given.next(), given.next()) {
-            (Change::To(true), None, _) => "Show",
-            (Change::To(false), None, _) => "Hide",
-            (Change::Keep, Some((_, what)), None) => what,
-            _ => "Change",
-        };
-        format!("{what} {}", names(&self.ghosts))
-    }
-
-    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
-        let sight = &around.0;
-        let keys = meant(&self.ghosts, sight)?;
-        let shown = given(self.shown, |on| Ok(Value::Flag(on)))?;
-        let name = given(self.name, |n| Ok(Value::Text(clean_name(&n)?)))?;
-        let skin = given(self.skin, |v| whole("skin", v, (0, i32::from(SKINS) - 1)))?;
-        let limits = (-MAX_OFFSET, MAX_OFFSET);
-        let offset = given(self.offset_steps, |v| whole("offset_steps", v, limits))?;
-        for key in keys {
-            if let Some(v) = &shown {
-                let part = match key {
-                    GhostKey::Medal(m) => Part::MedalShown(m),
-                    GhostKey::Number(n) => Part::Shown(n),
-                };
-                cx.set(part, v.clone());
-            }
-            if let Some(v) = &name {
-                let GhostKey::Number(n) = key else {
-                    return Err(Error::invalid("a medal keeps its name"));
-                };
-                // Without a name it would be gone.
-                let number = || Value::Text(key.to_string().into());
-                cx.set(Part::Name(n), Some(v.clone().unwrap_or_else(number)));
-            }
-            if skin.is_none() && offset.is_none() {
-                continue;
-            }
-            let whose = match (key, sight.race) {
-                (GhostKey::Number(n), _) => Whose::Own(n),
-                (_, Some(r)) => Whose::of(r.source, key),
-                (_, None) => return Err(Error::needs("track", "no track with ghosts is open")),
-            };
-            if let Some(v) = &skin {
-                cx.set(Part::Skin(whose), v.clone());
-            }
-            if let Some(v) = &offset {
-                cx.set(Part::Offset(whose), v.clone());
-            }
-        }
-        Ok(Done {})
-    }
 }
 
 impl Edit for GhostsRemove {
@@ -1224,12 +1252,39 @@ pub struct GhostIs {
     pub shown: bool,
     pub skin: u8,
     pub offset_steps: i32,
+    #[serde(flatten)]
+    pub look: LookIs,
     /// `waiting`, `reading`, `ready`, `failed`, or `elsewhere` while its track is not open.
     pub state: &'static str,
     pub job: Option<String>,
     pub why: Option<String>,
     /// Whether it has buttons, and what is known of them: see [`ButtonsAre`].
     pub buttons: &'static str,
+}
+
+/// The rest of how a ghost looks.
+#[derive(Serialize)]
+pub struct LookIs {
+    pub kind: GhostKind,
+    /// `null` until somebody has chosen one.
+    pub colour: Option<Rgb>,
+    pub opacity: f64,
+    pub name_tag: bool,
+    pub tags: Vec<String>,
+    pub locked: bool,
+}
+
+impl LookIs {
+    fn of(doc: &Document, key: GhostKey, whose: Whose) -> Self {
+        Self {
+            kind: doc.kind(key),
+            colour: doc.colour(whose),
+            opacity: f64::from(doc.solid(whose)) / 100.0,
+            name_tag: doc.name_tag(whose),
+            tags: doc.tags(whose).iter().map(|t| t.to_string()).collect(),
+            locked: doc.locked(whose),
+        }
+    }
 }
 
 /// What is known of a ghost's buttons.
@@ -1269,6 +1324,10 @@ fn buttons_of(s: &crate::session::State, key: GhostKey) -> ButtonsAre {
     };
     if s.doc.run(n).is_some() {
         (out.state, out.sim_version) = ("run", Some(tmds_sim::SIM_VERSION));
+        return out;
+    }
+    if s.doc.copy_of(n).is_some() {
+        out.state = "medal";
         return out;
     }
     if let Some(none) = why_no_buttons(s.doc.file(n).map(|f| &f.extra)) {
@@ -1319,6 +1378,10 @@ impl GhostsExport {
                 Kind::NotReady,
                 "this run is not driven to its end yet",
             ));
+        }
+        if s.doc.copy_of(n).is_some() {
+            let text = "a copy of a medal ghost belongs to the game, as the medal does";
+            return Err(Error::invalid(text));
         }
         let Some(bytes) = s.file_of(n) else {
             if s.doc.run(n).is_some() {
@@ -1378,7 +1441,7 @@ impl GhostsGetButtons {
             GhostKey::Number(n) => match (s.doc.file(n), s.coming.get(&n)) {
                 (Some(f), _) => Some(f),
                 (None, Some(job)) => return Err(still_read(*job)),
-                (None, None) if s.doc.run(n).is_some() => None,
+                (None, None) if s.doc.has(n) => None,
                 (None, None) => return Err(Error::new(Kind::NotFound, "there is no such ghost")),
             },
             GhostKey::Medal(_) => None,
@@ -1454,6 +1517,7 @@ impl GhostsList {
                 shown: Race::is_on(&s.doc, e.key),
                 skin: e.skin,
                 offset_steps: e.offset,
+                look: LookIs::of(&s.doc, e.key, Whose::of(race.source, e.key)),
                 state,
                 job,
                 why,
@@ -1479,11 +1543,27 @@ impl GhostsList {
                     shown: s.doc.shown(n),
                     skin: s.doc.skin(Whose::Own(n)).unwrap_or(0),
                     offset_steps: s.doc.offset(Whose::Own(n)),
+                    look: LookIs::of(&s.doc, GhostKey::Number(n), Whose::Own(n)),
                     state: "elsewhere",
                     job: None,
                     why: None,
                     buttons: "run",
                 }
+            }));
+            let copies = s.doc.copies().filter(|(_, track)| Some(*track) != open);
+            ghosts.extend(copies.map(|(n, track)| GhostIs {
+                ghost: GhostKey::Number(n).to_string(),
+                track: track.name(),
+                name: name(GhostKey::Number(n)),
+                time_raw: None,
+                shown: s.doc.shown(n),
+                skin: s.doc.skin(Whose::Own(n)).unwrap_or(0),
+                offset_steps: s.doc.offset(Whose::Own(n)),
+                look: LookIs::of(&s.doc, GhostKey::Number(n), Whose::Own(n)),
+                state: "elsewhere",
+                job: None,
+                why: None,
+                buttons: "medal",
             }));
             let others = s.doc.own_ghosts().filter(|(_, f)| Some(f.track) != open);
             ghosts.extend(others.map(|(n, file)| GhostIs {
@@ -1494,6 +1574,7 @@ impl GhostsList {
                 shown: s.doc.shown(n),
                 skin: s.doc.skin(Whose::Own(n)).unwrap_or(0),
                 offset_steps: s.doc.offset(Whose::Own(n)),
+                look: LookIs::of(&s.doc, GhostKey::Number(n), Whose::Own(n)),
                 state: "elsewhere",
                 job: None,
                 why: None,

@@ -352,6 +352,8 @@ The same JSON on both sides, as `library.json` or as one record in the database:
   tabs are needed.
 - **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, and the fingerprint of its track if it has one (`track`), so that the page need not read them all. It is read from the file again whenever that comes in.
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
+- **`look`** (only for ghosts, and only if somebody has chosen anything): paint, colour, how solid, name tag, start, tags, lock, and whether its line is shown and its one colour ([ghost-list.md](ghost-list.md) 5). It is checked when it is
+  used. An exported library does not have it.
 - **Kinds** later: `project`. Kinds and fields that this version doesn't know are kept as they are and not shown.
 - **Settings** are a record of their own (`settings.json`, or the entry `settings` beside the list), so that a damaged setting never costs a file. So far: whether
   the game, saves and drives are kept (`keep`), written when somebody changes the box; the keys for driving that are not the usual ones (`keys`); and **Smoother picture** (`smooth`). It says nothing of anybody, so it is stored even if nothing else is, and outlives

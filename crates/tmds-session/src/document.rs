@@ -7,7 +7,7 @@ use tmds_core::ghosts::Medal;
 use tmds_core::tracks::TrackSource;
 
 use crate::error::{Error, Kind};
-use crate::lines::{LineField, LineValue};
+use crate::lines::{LineField, LineValue, Rgb};
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_GHOSTS, MAX_MEMORY, MAX_SHOWN};
 use crate::runs::{MAX_RUNS, Run};
@@ -53,10 +53,21 @@ pub enum Part {
     File(u32),
     /// Its buttons, if it is a run. It has these or a recording.
     Run(u32),
+    /// Or it is a copy of a medal, whose recording is the game's.
+    Copy(u32),
     Shown(u32),
     Skin(Whose),
     /// How many steps after the race clock it starts; below 0 before it.
     Offset(Whose),
+    /// The colour that tells it from the others.
+    Colour(Whose),
+    /// How solid its car is, in percent.
+    Opacity(Whose),
+    NameTag(Whose),
+    Tags(Whose),
+    Locked(Whose),
+    /// Where it is in the list.
+    Place(Whose),
     /// How the line of a ghost looks where it differs, or without one that of all others, on every track.
     Line(Option<Whose>, LineField),
     EffectOn(Effect),
@@ -68,14 +79,32 @@ impl Part {
     /// The thing it belongs to, if that can come and go.
     pub fn thing(self) -> Option<u32> {
         match self {
-            Self::Name(n) | Self::File(n) | Self::Run(n) | Self::Shown(n) => Some(n),
-            Self::Skin(Whose::Own(n)) | Self::Offset(Whose::Own(n)) => Some(n),
-            Self::Line(Some(Whose::Own(n)), _) => Some(n),
-            Self::MedalShown(_) | Self::Skin(Whose::Medal(..)) | Self::Offset(Whose::Medal(..)) => {
-                None
-            }
-            Self::Line(Some(Whose::Medal(..)) | None, _) => None,
-            Self::EffectOn(_) | Self::EffectOfAll(_) => None,
+            Self::Shown(n) => Some(n),
+            Self::Name(n) | Self::File(n) | Self::Run(n) | Self::Copy(n) => Some(n),
+            _ => match self.whose() {
+                Some(Whose::Own(n)) => Some(n),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whose looks it is one of.
+    fn whose(self) -> Option<Whose> {
+        match self {
+            Self::Skin(w) | Self::Offset(w) | Self::Colour(w) | Self::Opacity(w) => Some(w),
+            Self::NameTag(w) | Self::Tags(w) | Self::Locked(w) | Self::Place(w) => Some(w),
+            Self::Line(w, _) => w,
+            Self::MedalShown(_) | Self::EffectOn(_) | Self::EffectOfAll(_) => None,
+            Self::Name(_) | Self::File(_) | Self::Run(_) | Self::Copy(_) | Self::Shown(_) => None,
+        }
+    }
+
+    /// The ghost whose lock keeps this from being changed. Whether it is shown and where it is in the list are no part of the ghost itself.
+    pub(crate) fn locked_with(self) -> Option<Whose> {
+        match self {
+            Self::Name(n) | Self::File(n) | Self::Run(n) | Self::Copy(n) => Some(Whose::Own(n)),
+            Self::Locked(_) | Self::Place(_) => None,
+            _ => self.whose(),
         }
     }
 
@@ -86,7 +115,14 @@ impl Part {
             Self::Name(n) => format!("the name of ghost g{n}"),
             Self::File(n) => format!("the recording of ghost g{n}"),
             Self::Run(n) => format!("the buttons of g{n}"),
+            Self::Copy(n) => format!("what g{n} is a copy of"),
             Self::Shown(n) => format!("whether ghost g{n} is shown"),
+            Self::Colour(w) => format!("the colour of {}", w.words()),
+            Self::Opacity(w) => format!("how solid the car of {} is", w.words()),
+            Self::NameTag(w) => format!("the name tag of {}", w.words()),
+            Self::Tags(w) => format!("the tags of {}", w.words()),
+            Self::Locked(w) => format!("whether {} is locked", w.words()),
+            Self::Place(w) => format!("the place of {} in the list", w.words()),
             Self::Skin(w) => format!("the skin of {}", w.words()),
             Self::Offset(w) => format!("the start of {}", w.words()),
             Self::Line(Some(w), f) => format!("{} of the line of {}", f.words(), w.words()),
@@ -106,6 +142,11 @@ pub enum Value {
     Ghost(Arc<GhostFile>),
     Run(Arc<Run>),
     Line(LineValue),
+    Colour(Rgb),
+    Tags(Arc<[Arc<str>]>),
+    /// See [`Document::place`].
+    Place(i64),
+    Medal(TrackSource, Medal),
 }
 
 impl Value {
@@ -117,6 +158,8 @@ impl Value {
             // The original is somebody else's.
             Self::Run(r) => size_of_val(&*r.buttons),
             Self::Line(l) => l.size(),
+            Self::Tags(t) => t.iter().map(|t| t.len() + size_of::<Arc<str>>()).sum(),
+            Self::Colour(_) | Self::Place(_) | Self::Medal(..) => 0,
         }
     }
 }
@@ -145,6 +188,15 @@ pub struct Document {
 impl Document {
     pub fn get(&self, part: Part) -> Option<&Value> {
         self.slots.get(&part)?.value.as_ref()
+    }
+
+    /// The parts between two that have a value.
+    pub(crate) fn range(
+        &self,
+        parts: std::ops::RangeInclusive<Part>,
+    ) -> impl Iterator<Item = (Part, &Value)> {
+        let all = self.slots.range(parts);
+        all.filter_map(|(p, s)| Some((*p, s.value.as_ref()?)))
     }
 
     fn flag(&self, part: Part) -> Option<bool> {
@@ -201,6 +253,7 @@ impl Document {
         let files = self.own_ghosts().map(|(n, f)| (n, f.track));
         files
             .chain(self.runs().map(|(n, r)| (n, r.track)))
+            .chain(self.copies())
             .collect()
     }
 
@@ -279,6 +332,7 @@ impl Document {
         if self.runs().count() > MAX_RUNS {
             return Err(Error::too_large("runs in a project", MAX_RUNS));
         }
+        count += self.copies().count();
         if count > MAX_GHOSTS {
             return Err(Error::too_large("ghosts in a project", MAX_GHOSTS));
         }

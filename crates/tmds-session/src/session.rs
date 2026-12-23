@@ -64,6 +64,8 @@ pub struct Stage {
     /// The ghost the clock, the details and the camera are about; see [`State::focus`].
     pub followed: GhostKey,
     pub behind: Behind,
+    /// The ghosts that `ghosts.select` has chosen, for whatever is to be done with all of them.
+    pub selected: BTreeSet<GhostKey>,
     /// The ghost whose timeline is open, with its buttons or its steering.
     pub timeline: Option<GhostKey>,
     /// The person's own, whatever is open.
@@ -78,6 +80,7 @@ impl Default for Stage {
             transport: Transport::default(),
             followed: GhostKey::Medal(Medal::Gold),
             behind: Behind::default(),
+            selected: BTreeSet::new(),
             timeline: None,
             sound: Loudness::default(),
             horns: 0,
@@ -143,6 +146,7 @@ impl State {
             race: self.race.as_ref(),
             doc: &self.doc,
             followed: self.stage.followed,
+            selected: &self.stage.selected,
             coming: &self.coming,
         }
     }
@@ -277,6 +281,13 @@ impl Session {
             race.countdown = clock.countdown;
             clock.begins_at(was, race.start(doc));
         }
+        if !self.state.stage.selected.is_empty() {
+            // Whoever is gone, or of another track, is not selected.
+            let race = self.state.race.as_ref();
+            let there: BTreeSet<GhostKey> =
+                race.map_or_else(BTreeSet::new, |r| r.ghosts.iter().map(|e| e.key).collect());
+            self.state.stage.selected.retain(|k| there.contains(k));
+        }
         self.state.sync_runs();
         self.state.sync_timeline();
         let State {
@@ -296,6 +307,7 @@ impl Session {
             race: race.as_ref(),
             doc,
             followed: stage.followed,
+            selected: &stage.selected,
             coming,
         };
         stage.transport.settle(sight);
@@ -315,6 +327,7 @@ impl Session {
             race: race.as_ref(),
             doc: &was,
             followed: stage.followed,
+            selected: &stage.selected,
             coming,
         });
         let words = e.words();
@@ -341,6 +354,7 @@ impl Session {
                 race: race.as_ref(),
                 doc,
                 followed: stage.followed,
+                selected: &was.selected,
                 coming,
             },
             stage,
@@ -446,6 +460,7 @@ impl Session {
             race.countdown = self.state.stage.transport.countdown;
         }
         self.state.stage.timeline = None;
+        self.state.stage.selected.clear();
         self.state.sync_runs();
         let start = self.state.start();
         self.state.stage.transport.rewind(start);
@@ -505,6 +520,7 @@ impl Session {
             race: race.as_ref(),
             doc,
             followed: stage.followed,
+            selected: &stage.selected,
             coming,
         };
         stage.transport.advance(sight, seen, seconds)
@@ -534,12 +550,13 @@ impl Session {
                     let source = race.source;
                     self.jobs.read_medal(target, MedalGhost { source, medal })
                 }
-                GhostKey::Number(n) => {
-                    let Some(file) = self.state.doc.file(n) else {
-                        continue;
-                    };
-                    self.jobs.read_own(target, file, race.track.clone())
-                }
+                GhostKey::Number(n) => match (self.state.doc.file(n), self.state.doc.copy_of(n)) {
+                    (Some(file), _) => self.jobs.read_own(target, file, race.track.clone()),
+                    (None, Some((source, medal))) => {
+                        self.jobs.read_medal(target, MedalGhost { source, medal })
+                    }
+                    (None, None) => continue,
+                },
             };
             if let Some(e) = race.entry_mut(key) {
                 e.recording = Recording::Reading(id);

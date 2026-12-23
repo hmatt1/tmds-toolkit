@@ -170,6 +170,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/drive_tests.rs` | Whole drives through the real UI with made-up clocks, keys and pads; with a ROM the emulator's six drives by commands, and one of them by keys. |
 | `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
 | `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details, `--ghosts`.   |
+| `tracks/ghost_list.rs` | The page **Ghosts** beside the picture: the list, what can be done with those that are selected, the table ([design](studio/ghost-list.md)). Its tests are in `ghost_list_tests.rs`. |
 | `tracks/ghost_lines.rs` | The driven lines: whether they are shown, their look, which ones the picture holds, their scale; `ghost_lines/panel.rs` has the choices ([design](studio/lines.md)). |
 | `tracks/over.rs` | What lies over the picture: the game's signs of the start, the track's labels and the ghosts' names. |
 | `tracks/held_over.rs` | The pictures over the frame that a picture holds on the GPU, by their names.          |
@@ -535,6 +536,8 @@ trigger positions are in a collapsed **Technical details** section.
   another medal, written and coloured as the HUD does (− and cyan ahead, + and red behind). Play goes behind the car from the
   overview a track opens in, unless a camera was picked or the picture was turned or reset. Two recordings stop up to 16 records
   before their own time with the car across the line: they count as finished, in the official time.
+- **Many ghosts** ([studio/ghost-list.md](studio/ghost-list.md)). With more than the medals the bar has one row for all of them, and the page **Ghosts** of the details has the list: show, follow, select one or several, looks, tags,
+  lock, start, order, copies, and all of it as a CSV table. A car that is not wholly solid is drawn after the others, without a shadow.
 - **Keys.** Ctrl+Z brings back a ghost that was hidden or shown by mistake, Ctrl+Y or Ctrl+Shift+Z does that again; what `--ghosts` has set at the start stays. Space plays and pauses (once, however long it is held), comma and full stop step one record, everywhere in the view. The arrow keys step too (with
   Shift by a second) while nothing or the timeline has the keyboard; once the picture has been clicked they move the camera.
 - **Behind the car** is the camera of the game's replay of your last race: its default camera (`Chase1Camera`) with the

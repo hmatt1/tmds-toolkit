@@ -202,7 +202,7 @@ fn looks_change_at_once_and_upload_nothing() {
     let mut d = Desk::new(Some(&gpu));
     d.click("Driven lines");
     let uploads = d.cost().0;
-    let gold = color(Medal::Gold.into());
+    let gold = crate::tracks::ghost_ui::usual_color(Medal::Gold.into());
     assert!(d.has_colour(gold), "each its own");
     // All of them go at one speed here: the highest colour, or nearly.
     d.call(

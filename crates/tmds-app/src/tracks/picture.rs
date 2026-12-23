@@ -25,7 +25,7 @@ use tmds_render::{
 use web_time::Duration;
 
 use super::fit::{Fit, fit};
-use super::garage::{Car, Garage};
+use super::garage::{Car, Garage, far_first};
 use super::held_lines::{HeldLines, LineDraw};
 use super::held_over::{HeldOver, PictureDraw};
 use super::scene::{self, Converter, Lamp};
@@ -281,9 +281,14 @@ impl TrackPicture {
         });
         let draws: Vec<_> = overlays.chain(self.lines.draws(f.lines)).collect();
         let c = f.cars;
-        let cars = self
-            .garage
-            .draws(c.env, stage.plan.config, c.detailed, c.cars);
+        let sorted = far_first(c.cars, f.camera.eye);
+        self.garage.prepare(stage.plan.config, c.detailed, &sorted);
+        let cars = self.garage.draws(
+            c.env,
+            stage.plan.config,
+            c.detailed,
+            (&sorted, f.camera.eye),
+        );
         let instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         super::draw_log::note(target, &instances, &s, &draws, f.over);

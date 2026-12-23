@@ -55,9 +55,60 @@ pub struct CarModel {
     files: Vec<File>,
     /// In the game's draw order.
     parts: Vec<PartDraw>,
+    /// The materials of cars that can be seen through, by how solid they are and their number among those that can be told apart.
+    glass: HashMap<Glass, CarMaterials>,
+}
+
+/// How a car that can be seen through is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Glass {
+    /// 1 to 30, as the console has it.
+    alpha: u8,
+    /// Two cars with the same one do not shine through each other.
+    id: u8,
+}
+
+/// The polygon IDs of cars that can be seen through: none that the game uses for a car, a shadow or a lamp.
+const GLASS_IDS: std::ops::Range<u8> = 8..40;
+/// Sets of materials that are kept. More are only there while somebody pulls a slider.
+const MOST_GLASS: usize = 128;
+
+impl Glass {
+    /// `percent`: how solid it is; `None` if that is all of it. `number`: a car's among the others of the frame.
+    pub fn new(percent: u8, number: usize) -> Option<Self> {
+        let alpha = (u32::from(percent) * 31 + 50) / 100;
+        let ids = usize::from(GLASS_IDS.end - GLASS_IDS.start);
+        (alpha < 31).then(|| Self {
+            alpha: alpha.max(1) as u8,
+            id: GLASS_IDS.start + (number % ids) as u8,
+        })
+    }
 }
 
 impl CarModel {
+    /// Makes the materials for these cars that are not there yet.
+    pub fn need(&mut self, all: &[Glass]) {
+        if self.glass.len() > MOST_GLASS {
+            self.glass.retain(|g, _| all.contains(g));
+        }
+        for g in all {
+            if self.glass.contains_key(g) {
+                continue;
+            }
+            let files = self.files.iter().map(|f| {
+                let own = f.gpu.as_ref().map_or(&[][..], |g| g.materials());
+                let thin = |m: &tr::Material| tr::Material {
+                    alpha: (u32::from(m.alpha) * u32::from(g.alpha) / 31).max(1) as u8,
+                    polygon_id: g.id,
+                    translucent_depth_update: false,
+                    ..m.clone()
+                };
+                own.iter().map(thin).collect()
+            });
+            self.glass.insert(*g, CarMaterials(files.collect()));
+        }
+    }
+
     /// Reads, converts and (with a renderer) uploads a look's models with the materials of `preset`. `stand`: with the
     /// display stand that is part of [`Look::SkinSelect`]'s model, and the reflection in it. What cannot be shown is
     /// left out and said by [`CarModel::problems`].
@@ -72,6 +123,7 @@ impl CarModel {
         let mut out = Self {
             files: Vec::new(),
             parts: Vec::new(),
+            glass: HashMap::new(),
         };
         // Any skin has the same geometry and materials; 0 always exists, so there is no error.
         for p in cars::look_parts(car, 0, look).unwrap_or_default() {
@@ -109,6 +161,9 @@ impl CarModel {
                 f.problems.push(format!("{}: {e}", f.path));
                 any = true;
             }
+        }
+        if any {
+            self.glass.clear();
         }
         any
     }
@@ -460,7 +515,13 @@ pub struct CarDraw<'a, 'p> {
     pub materials: Option<&'a CarMaterials>,
     /// With its shadow (if the look has one), which needs something to fall on.
     pub shadow: bool,
+    /// It can be seen through ([`CarModel::need`]), and from where it is seen. Such a car is drawn whole, after everything else, and not part by part with
+    /// the others.
+    pub glass: Option<(Glass, [f32; 3])>,
 }
+
+/// The order of what is drawn last.
+const LAST: u8 = u8::MAX;
 
 /// The draws of any number of cars in the game's order (cars.md §2.7), each with its `drawOrder`, by which a caller can put
 /// them among other draws of the same layer. Cars at the same value keep the order they are given in.
@@ -469,14 +530,24 @@ pub fn draws<'a, 'p>(
 ) -> Vec<(u8, DrawInstance<'a>)> {
     let mut out = Vec::new();
     for c in cars {
-        for p in &c.model.parts {
+        let glass = c.glass.and_then(|(g, _)| c.model.glass.get(&g));
+        let mut parts: Vec<&PartDraw> = c.model.parts.iter().collect();
+        if let Some((_, eye)) = c.glass {
+            // Of such a car the first part at a place is the one that is seen, so the nearest comes first.
+            parts.sort_by_cached_key(|p| {
+                let at = c.parts.matrix(p.part).m[3].map(|v| v as f32 / 4096.0);
+                let far: f32 = (0..3).map(|k| (at[k] - eye[k]).powi(2)).sum();
+                (far * 1024.0) as i64
+            });
+        }
+        for p in parts {
             let f = &c.model.files[p.file];
             let shadow = p.part == Part::Shadow;
             let Some(gpu) = f.gpu.as_ref().filter(|_| c.shadow || !shadow) else {
                 continue;
             };
             // Those of another model, or from before this one was loaded, are not for it.
-            let own = c.materials.and_then(|m| m.0.get(p.file));
+            let own = c.materials.or(glass).and_then(|m| m.0.get(p.file));
             let materials = own.filter(|m| m.len() == gpu.materials().len());
             let instance = DrawInstance {
                 materials: materials.map(Vec::as_slice),
@@ -484,7 +555,7 @@ pub fn draws<'a, 'p>(
                 shadow,
                 ..DrawInstance::new(gpu, transform(c.parts.matrix(p.part)))
             };
-            out.push((p.order, instance));
+            out.push((if glass.is_some() { LAST } else { p.order }, instance));
         }
     }
     // Stable, as the game's.

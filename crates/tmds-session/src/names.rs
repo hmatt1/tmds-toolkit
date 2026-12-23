@@ -3,8 +3,11 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer};
+use serde_json::Value as Json;
 use tmds_core::ghosts::Medal;
 use tmds_core::tracks::TrackSource;
+
+use crate::looks::GhostFilter;
 
 /// A ghost of a track: one of its medals, or one of the project's own by its number, which is never used again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -55,7 +58,7 @@ pub struct GhostRef {
 }
 
 impl GhostRef {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         let (track, key) = match s.rsplit_once(':') {
             Some((track, key)) => (Some(TrackSource::parse(track)?), key),
             None => (None, s),
@@ -80,8 +83,7 @@ impl From<Medal> for GhostRef {
 }
 
 const NO_GHOST_NAME: &str = "a ghost is named gold, silver, bronze, g12, or sta/easy/0:gold";
-const NO_GHOSTS_NAME: &str =
-    "ghosts are named gold, silver, bronze, g12, sta/easy/0:gold, own, all, shown or followed";
+const NO_GHOSTS_NAME: &str = "ghosts are named gold, silver, bronze, g12, sta/easy/0:gold, own, all, shown, selected, followed, or by a filter";
 
 impl<'de> Deserialize<'de> for GhostRef {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -103,14 +105,18 @@ impl<'de> Deserialize<'de> for TrackName {
 }
 
 /// One entry of a parameter that takes several ghosts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Which {
     All,
     /// The project's own of the open track, so without the medals.
     Own,
     Shown,
     Followed,
+    /// See `ghosts.select`.
+    Selected,
     One(GhostRef),
+    /// Those of the open track for which all of it is so.
+    Where(GhostFilter),
 }
 
 /// One or several ghosts.
@@ -120,6 +126,18 @@ pub struct Ghosts(pub Vec<Which>);
 impl From<GhostKey> for Ghosts {
     fn from(key: GhostKey) -> Self {
         Self(vec![Which::One(key.into())])
+    }
+}
+
+impl From<Which> for Ghosts {
+    fn from(which: Which) -> Self {
+        Self(vec![which])
+    }
+}
+
+impl FromIterator<GhostKey> for Ghosts {
+    fn from_iter<I: IntoIterator<Item = GhostKey>>(keys: I) -> Self {
+        Self(keys.into_iter().map(|k| Which::One(k.into())).collect())
     }
 }
 
@@ -134,29 +152,37 @@ const MAX_NAMES: usize = 2000;
 
 impl<'de> Deserialize<'de> for Ghosts {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Names {
-            One(String),
-            Several(Vec<String>),
-        }
-        let names = match Names::deserialize(d)? {
-            Names::One(n) => vec![n],
-            Names::Several(all) => all,
+        use serde::de::Error as _;
+        let names = match Json::deserialize(d)? {
+            Json::Array(all) => all,
+            one => vec![one],
         };
         if names.is_empty() || names.len() > MAX_NAMES {
             return Err(serde::de::Error::custom("name 1 to 2000 ghosts"));
         }
-        let one = |n: &String| match n.as_str() {
-            "all" => Some(Which::All),
-            "own" => Some(Which::Own),
-            "shown" => Some(Which::Shown),
-            "followed" => Some(Which::Followed),
-            name => GhostRef::parse(name).map(Which::One),
+        let one = |n: Json| match &n {
+            Json::Object(_) => {
+                let filter = GhostFilter::deserialize(&n).map_err(D::Error::custom)?;
+                if filter == GhostFilter::default() {
+                    return Err(D::Error::custom("a filter says at least one thing"));
+                }
+                Ok(Which::Where(filter))
+            }
+            Json::String(s) => Ok(match s.as_str() {
+                "all" => Which::All,
+                "own" => Which::Own,
+                "shown" => Which::Shown,
+                "followed" => Which::Followed,
+                "selected" => Which::Selected,
+                name => {
+                    let one = GhostRef::parse(name).map(Which::One);
+                    one.ok_or_else(|| D::Error::custom(NO_GHOSTS_NAME))?
+                }
+            }),
+            _ => Err(D::Error::custom("invalid type")),
         };
-        let all: Option<Vec<Which>> = names.iter().map(one).collect();
+        let all: Result<Vec<Which>, D::Error> = names.into_iter().map(one).collect();
         all.map(Self)
-            .ok_or_else(|| serde::de::Error::custom(NO_GHOSTS_NAME))
     }
 }
 

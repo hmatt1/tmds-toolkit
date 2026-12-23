@@ -23,6 +23,9 @@ mod fit;
 mod garage;
 mod ghost_bar;
 mod ghost_lines;
+mod ghost_list;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod ghost_list_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod ghost_tests;
 mod ghost_ui;
@@ -199,6 +202,7 @@ struct TracksView {
     /// The card with the volume and the switches is open.
     sound_open: Cell<bool>,
     lines: GhostLines,
+    list: ghost_list::GhostList,
     editor: editor::Editor,
     /// The game's signs for the countdown.
     signs: over::Signs,
@@ -270,6 +274,7 @@ impl TracksView {
             sound: RaceSound::default(),
             sound_open: Cell::new(false),
             lines: GhostLines::default(),
+            list: ghost_list::GhostList::default(),
             editor: editor::Editor::default(),
             signs: over::Signs::default(),
             rigs: None,
@@ -994,14 +999,14 @@ impl TracksView {
     }
 
     fn info(&mut self, ui: &mut egui::Ui) {
+        if self.ghost_page(ui) {
+            return;
+        }
         egui::ScrollArea::vertical()
             .id_salt("tracks_info")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                // First, or its buttons would be out of sight below the track's own facts.
-                self.own_ghost(ui);
                 self.about(ui);
-                self.ghost_info(ui);
                 ui.add_space(8.0);
                 self.more_options(ui);
                 if let (Some(o), Some(stage)) = (&self.opened, self.screen.picture.stage()) {
@@ -1425,6 +1430,7 @@ impl SourceView for TracksView {
         {
             self.open(first);
         }
+        self.open_list_if_asked();
         let panels = Panels::begin(&mut self.panels, &mut self.width, ui, PANELS);
         let covers = panels.covers(self.width);
         if panels.list && covers {

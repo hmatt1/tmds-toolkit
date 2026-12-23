@@ -350,6 +350,7 @@ impl TracksView {
             skin: w.skin,
             parts: w.car(self.rig()?)?,
             shadow: true,
+            solid: 100,
         })
     }
 
@@ -984,9 +985,9 @@ impl TracksView {
         }
     }
 
-    /// Above the details: what can be done with the followed ghost if it is one of the project's.
+    /// Below the list: what can be done with the ghost that is selected, or else followed, if it is one of the project's.
     pub(super) fn own_ghost(&mut self, ui: &mut egui::Ui) {
-        let Some((key @ GhostKey::Number(n), _)) = self.playback.focus() else {
+        let Some(key @ GhostKey::Number(n)) = self.chosen_ghost() else {
             return;
         };
         self.has_been_saved();
@@ -1011,9 +1012,18 @@ impl TracksView {
                 step,
             )
         };
-        let is_run = self.playback.state().doc.run(n).is_some();
+        let (is_run, copy, is_locked) = {
+            let s = self.playback.state();
+            let whose = tmds_session::Whose::Own(n);
+            (
+                s.doc.run(n).is_some(),
+                s.doc.copy_of(n),
+                s.doc.locked(whose),
+            )
+        };
         let said = match &check {
             _ if is_run => "Its buttons can be changed.".to_owned(),
+            _ if let Some((_, medal)) = copy => format!("A copy of the game's {} ghost.", medal.name()),
             _ if !has_buttons => {
                 "This ghost has no buttons in it. You can watch it and race against it, but not take the wheel.".to_owned()
             }
@@ -1056,10 +1066,16 @@ impl TracksView {
                 DriveTakeOver::of(GhostKey::Number(n), Moment::Step(step))
             });
             let name = self.playback.name(key);
-            self.save_button(ui, n, &name);
+            if copy.is_none() {
+                self.save_button(ui, n, &name);
+            }
         });
         let stored = self.playback.state().stored(n);
         ui.horizontal_wrapped(|ui| {
+            if is_locked {
+                ui.weak("It is locked: unlock it to change it.");
+                return self.keep_button(ui, n, stored);
+            }
             // Of this ghost only.
             let (of, typed) = self.driving.renaming.get_or_insert((key, None));
             if *of != key {

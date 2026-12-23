@@ -9,6 +9,7 @@
 mod chase;
 mod clock;
 mod commands;
+mod csv;
 mod document;
 mod drive;
 #[cfg(test)]
@@ -24,6 +25,9 @@ mod kept;
 mod keys;
 mod lines;
 pub mod listener;
+mod looks;
+#[cfg(test)]
+mod looks_tests;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
 mod names;
@@ -46,6 +50,7 @@ mod vec3;
 pub use chase::{Chase, View, turn};
 pub use clock::{SPEEDS, Transport, WhenHidden};
 pub use commands::*;
+pub use csv::{CsvPreview, CsvRow};
 pub use document::{Document, EditCx, Part, Value, Whose};
 pub use drive::{COUNTDOWN, Check, Driving, Ended, Grade, Preparing, Wheel};
 pub use error::{Error, Kind};
@@ -59,6 +64,7 @@ pub use lines::{
     LineRange, LineWidth, NEXT_S, OPACITIES, PRESETS, RAMP, RANGES, Rgb, STOPS, Segment, Spreads,
     Stop, Through, WidthIn,
 };
+pub use looks::{GapsBy, GhostFilter, GhostKind, GhostLook, MAX_TAG, MAX_TAGS, SOLID, SelectHow};
 pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
 pub use over::{StartLamp, StartSign};
 pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};

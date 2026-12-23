@@ -3,8 +3,8 @@
 What today's app and `tmds` do, as commands (§2), and the planned groups for R1 to R11 (§3). How commands work is in
 [session.md](session.md). **This page is a map, not a list of work:** a command is built with the milestone that needs it, and not before.
 
-Built so far: `playback.play`, `.pause`, `.seek`, `.step`, `.set`, `.get`; `camera.set` for the camera behind the car; `ghosts.set` with `shown`, `name`, `skin` and
-`offset_steps`; `ghosts.import`, `.export`, `.remove`, `.follow`, `.list`, `.get`; all of `drive.*` below; `edit.undo`; `jobs.get`; `effects.set`, `effects.get` for the sounds, `sound.set` and `sound.horn`.
+Built so far: `playback.play`, `.pause`, `.seek`, `.step`, `.set`, `.get`; `camera.set` for the camera behind the car; all of `ghosts.set`; `ghosts.import`, `.export`,
+`.remove`, `.follow`, `.list`, `.get`, `.select`, `.duplicate`, `.move`, `.get_gaps` and the three for CSV ([ghost-list.md](ghost-list.md)); all of `drive.*` below; `edit.undo`; `jobs.get`; `effects.set`, `effects.get` for the sounds, `sound.set` and `sound.horn`.
 
 ## 1. Style
 
@@ -252,16 +252,18 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `ghosts.set` | E | also `name`?, `skin`?, `car_opacity`?, `name_tag`?, `offset_steps`? or `offset_by_steps`?, `tags`?, `add_tags`?, `locked`? | for any number at once. A locked one takes no edit but `shown` and `locked`. Built: `name` (1 to 64 letters; `null` is its number; not for medals), `skin` 0 to 15, `offset_steps` -108000 to 108000. A medal's skin and offset are those of the open track. At most 500 of the project's can be shown on one track, else `too_large` |
-| `ghosts.select` | V | `ghosts` | what `"selected"` means |
-| `ghosts.duplicate`, `ghosts.remove` | E | `ghosts` | a medal cannot be removed, only hidden: a list with one in it fails as a whole, `"own"` does not. Its duplicate is saved as a reference |
-| `ghosts.move` | E | `ghosts`, `before` or `after` | order in the list |
+| `ghosts.set` | E | also `name`?, `skin`?, `colour`?, `opacity`?, `name_tag`?, `offset_steps`? or `offset_by_steps`?, `offset_each_steps`?, `tags`? or `add_tags`? and `remove_tags`?, `locked`? | **Built**, for any number at once; `null` puts a part back. A locked one takes no edit but `shown`, `locked` and `ghosts.move`. `name`: 1 to 64 letters, not for medals; `skin`: 0 to 15; `colour`: `#ff8800`; `opacity`: 0.05 to 1; offsets: -108000 to 108000; at most 8 tags of 24 letters. What a medal has is for the open track. At most 500 of the project's can be shown on one track, else `too_large` |
+| `ghosts.select` | V | `ghosts`?, `how`? (`set`, `add`, `remove`) | **Built.** What `"selected"` means; without `ghosts` nobody |
+| `ghosts.duplicate`, `ghosts.remove` | E | `ghosts` | **Built.** A medal cannot be removed, only hidden: a list with one in it fails as a whole, `"own"` does not. Its duplicate is a reference |
+| `ghosts.move` | E | `ghosts`, `before` or `after` | **Built.** The order in the list. Several come in the order in which they are named |
 | `ghosts.import` | J | `from`, `name`?, `track`?, `tags`? | one edit. Answers at once with `job` and `ghost`, the number it will have; until it is there, asking for that is `not_ready`. `edit.undo` right after it calls it off. Built for `from: { "bytes" }` in base64, up to 4 MiB, and the open track; with our block it has its buttons and its paint, and is refused on another track by the track's layout (`another_track`, with `track` if it is one of the game's). Later `needs_track` with fitting tracks if the file does not say |
 | `ghosts.export` | J ⚠ | `ghosts`, `to`, `overwrite`? | the game's format. `not_the_games_physics` for changed physics. Built as a query for one `ghost` and `to: "return"`: the file in base64, with its buttons and the paint it wears now |
-| `ghosts.export_csv` | J ⚠ | `ghosts`?, `to`, `overwrite`? | |
-| `ghosts.preview_csv` | J | `from` | messages per row; changes nothing |
-| `ghosts.import_csv` | J | `from` | one edit; none if a row is wrong |
-| `ghosts.get_gaps` | Q | `ghost`, `against`, `by` (`race`, `timeline`) | at every checkpoint |
+| `ghosts.export_csv` | Q | `to`, `ghosts`? | **Built** for `to: "return"`: the text of the table ([ghost-list.md](ghost-list.md) 4). Later a file, `overwrite`? |
+| `ghosts.preview_csv` | Q | `from` | **Built**: what would change, and messages per row; changes nothing |
+| `ghosts.import_csv` | E | `from` | **Built**: one edit; none if a row is wrong |
+| `ghosts.get_gaps` | Q | `ghost`, `against`, `by` (`race`, `timeline`) | **Built**: at every checkpoint |
+
+**Ghosts by a filter:** wherever `ghosts` are named, `{ "kind"?, "tag"?, "name"?, "finished"?, "faster_than_raw"? }` is possible instead of a list.
 
 ### R5 Input editor (M16)
 

@@ -98,6 +98,17 @@ pub enum Phase {
     Up,
 }
 
+/// How something in a list was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// It alone.
+    Only,
+    /// With Ctrl: it as well, or not any more.
+    Also,
+    /// With Shift: all up to it.
+    UpTo,
+}
+
 /// The mouse or a finger on a surface.
 #[derive(Clone, Copy, Debug)]
 pub struct Touch {
@@ -406,6 +417,101 @@ impl<'a> Widgets<'a> {
             Some(c) => self.studio.send(c),
             None => {}
         }
+    }
+
+    /// A place of a list that is clicked on to select what it shows. `make` is told how. Whether the pointer is on it.
+    pub fn pick<C: Into<Command>>(
+        &mut self,
+        (id, rect): (egui::Id, egui::Rect),
+        name: &str,
+        selected: bool,
+        make: impl Fn(Pick) -> C,
+    ) -> bool {
+        let r = self.ui.interact(rect, id, egui::Sense::click());
+        note(&r);
+        if r.clicked() {
+            let m = self.ui.input(|i| i.modifiers);
+            self.studio.send(make(match (m.shift, m.command || m.ctrl) {
+                (true, _) => Pick::UpTo,
+                (_, true) => Pick::Also,
+                _ => Pick::Only,
+            }));
+        }
+        r.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, name)
+        });
+        r.hovered()
+    }
+
+    /// A box without a text in the middle of a place of its own. `name`: for whoever does not see where it is.
+    pub fn switch<C: Into<Command>>(
+        &mut self,
+        (id, rect): (egui::Id, egui::Rect),
+        now: bool,
+        name: &str,
+        make: impl Fn(bool) -> C,
+    ) {
+        let r = self.ui.interact(rect, id, egui::Sense::click());
+        note(&r);
+        if r.clicked() {
+            self.studio.send(make(!now));
+        }
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, name));
+        let look = *self.ui.style().interact(&r);
+        let at = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(15.0));
+        let p = self.ui.painter();
+        p.rect(
+            at,
+            3.0,
+            look.bg_fill,
+            look.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        if now {
+            let point = |x: f32, y: f32| at.min + egui::vec2(x, y);
+            let way = vec![point(3.5, 7.5), point(6.5, 11.0), point(11.5, 4.0)];
+            p.add(egui::Shape::line(
+                way,
+                egui::Stroke::new(1.8, look.fg_stroke.color),
+            ));
+        }
+    }
+
+    /// One of several of which one is chosen, as a circle.
+    pub fn circle<C: Into<Command>>(
+        &mut self,
+        (id, rect): (egui::Id, egui::Rect),
+        now: bool,
+        (name, hover): (&str, &str),
+        make: impl Fn() -> C,
+    ) {
+        let r = self
+            .ui
+            .interact(rect, id, egui::Sense::click())
+            .on_hover_text(hover);
+        note(&r);
+        if r.clicked() && !now {
+            self.studio.send(make());
+        }
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, now, name));
+        let look = *self.ui.style().interact(&r);
+        let p = self.ui.painter();
+        let edge = egui::Stroke::new(1.0, self.ui.visuals().weak_text_color());
+        p.circle(rect.center(), 7.0, look.bg_fill, edge);
+        if now {
+            let fill = self.ui.visuals().selection.stroke.color;
+            p.circle_filled(rect.center(), 4.0, fill);
+        }
+    }
+
+    /// A field for a text that only this window has, like what to look for.
+    pub fn field_here(&mut self, id: egui::Id, width: f32, hint: &str, text: &mut String) {
+        let field = egui::TextEdit::singleline(text)
+            .id(id)
+            .desired_width(width)
+            .char_limit(64)
+            .hint_text(hint);
+        note(&self.ui.add(field));
     }
 
     /// The name of something, to be typed over. It is sent when somebody is done with it: with Enter, or by going elsewhere. Escape leaves it as it

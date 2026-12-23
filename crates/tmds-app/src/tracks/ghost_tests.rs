@@ -259,11 +259,12 @@ fn cars_come_after_the_backdrop() {
     let count = |v: &TracksView| {
         let s = v.screen.picture.shown.as_ref().expect("complete");
         let cars = drawn_cars(v);
-        let draws =
-            v.screen
-                .picture
-                .garage
-                .draws(Some(Environment::Stadium), s.plan.config, false, &cars);
+        let draws = v.screen.picture.garage.draws(
+            Some(Environment::Stadium),
+            s.plan.config,
+            false,
+            (&cars, [0.0; 3]),
+        );
         let orders: Vec<u8> = draws.iter().map(|d| d.0).collect();
         let c = v.orbit.camera();
         let all = s.instances(&c, None, 1.0, draws);
@@ -322,7 +323,11 @@ fn cars_come_after_the_backdrop() {
         .expect("complete")
         .plan
         .config;
-    let draws = v.screen.picture.garage.draws(env, config, false, &cars);
+    let draws = v
+        .screen
+        .picture
+        .garage
+        .draws(env, config, false, (&cars, [0.0; 3]));
     assert!(draws.is_empty());
 }
 
@@ -771,7 +776,7 @@ fn nothing_of_the_bar_is_out_of_reach() {
             };
             for text in [
                 "Play", "Drive", "Sound", "Volume", "Restart", "\u{2039}", "\u{203a}", "1/4x",
-                "1/2x", "1x", "2x", "4x", "Follow",
+                "1/2x", "1x", "2x", "4x",
             ] {
                 assert_eq!(count(&w, text), 1, "{what}: {text} in\n{}", w.text);
             }
@@ -781,21 +786,26 @@ fn nothing_of_the_bar_is_out_of_reach() {
                 "{what}:\n{}",
                 w.text
             );
-            for name in ["Gold", "Silver", "Bronze"]
-                .iter()
-                .chain(names.iter().take(own as usize))
-            {
-                let said = w.places.iter().filter(|(t, _)| t.trim().starts_with(name));
-                assert!(said.count() >= 2, "{what}: {name} in\n{}", w.text);
+            if own == 0 {
+                assert_eq!(count(&w, "Follow"), 1, "{what}");
+                for name in ["Gold", "Silver", "Bronze"] {
+                    let said = w.places.iter().filter(|(t, _)| t.trim().starts_with(name));
+                    assert!(said.count() >= 2, "{what}: {name} in\n{}", w.text);
+                }
+            } else {
+                // One row, however many there are, and the way to all of them.
+                let text = format!("Ghosts: {} of {} shown", own + 1, own + 3);
+                assert_eq!(count(&w, &text), 1, "{what}: {text} in\n{}", w.text);
+                assert_eq!((count(&w, "Following"), count(&w, "Silver")), (1, 0));
             }
             let id = v.view_id.expect("shown");
             let picture = w.ctx.read_response(id).expect("shown").rect;
-            assert!(picture.height() > 300.0, "{what}: {picture:?}");
+            assert!(picture.height() > 480.0, "{what}: {picture:?}");
         }
     }
 }
 
-/// The view is not made for three: whoever is in the session's list is in the bar, the details, the names, the cars and the lines, each
+/// The view is not made for three: whoever is in the session's list is in the list, the details, the names, the cars and the lines, each
 /// under its own name.
 #[test]
 fn every_ghost_of_the_list_is_there() {
@@ -807,7 +817,7 @@ fn every_ghost_of_the_list_is_there() {
     v.lines.on = true;
     settle(&mut w, &mut v);
     let ui = |v: &mut TracksView, ui: &mut egui::Ui| {
-        egui::Panel::right("details").show(ui, |ui| v.ghost_info(ui));
+        egui::Panel::right("details").show(ui, |ui| v.ghosts_page(ui));
         v.ghost_frame(ui);
         v.viewport(ui);
     };
@@ -816,7 +826,7 @@ fn every_ghost_of_the_list_is_there() {
         w.frame(Vec::new(), |u| ui(&mut v, u));
     }
     for n in ["g1", "g2", "g3"] {
-        // Its box with its time, the choice to follow it, the one to compare with it, and its name in the picture.
+        // In the list, the choice to compare with it, and its name in the picture.
         let found = w.places.iter().filter(|(t, _)| t.trim().starts_with(n));
         assert!(found.count() >= 3, "{n}:\n{}", w.text);
     }
@@ -829,16 +839,16 @@ fn every_ghost_of_the_list_is_there() {
         assert_eq!(own.count(), 3);
     }
     // Followed by a click, and compared with a medal.
-    let named = w.places.iter().filter(|(t, _)| t.trim() == "g2");
-    // The lowest in the window: the others are in the details and in the picture.
-    let choice = named.max_by(|a, b| a.1.top().total_cmp(&b.1.top()));
-    let at = choice.expect("the choice").1.center();
+    let place = |w: &Window, what: &str, n: u32| {
+        let id = super::ghost_list::id(what, GhostKey::Number(n));
+        w.ctx.read_response(id).expect("in the list").rect.center()
+    };
+    let at = place(&w, "followed", 2);
     w.click_at(at, |u| ui(&mut v, u));
     assert_eq!(v.playback.focus().map(|f| f.0), Some(GhostKey::Number(2)));
     assert!(w.text.contains("g2 against"), "{}", w.text);
     // Switched off by its box.
-    let time = w.places.iter().find(|(t, _)| t.trim().starts_with("g3 0:"));
-    let time = time.expect("its box").1.center();
+    let time = place(&w, "shown", 3);
     w.click_at(time, |u| ui(&mut v, u));
     assert!(!v.playback.is_on(GhostKey::Number(3)));
     assert_eq!(v.playback.on(), [true; 3]);
@@ -887,11 +897,11 @@ fn nothing_flashes_while_it_loads() {
             let placed = drawn_cars(v);
             let env = Some(Environment::Stadium);
             let detailed = v.playback.detailed;
-            let draws = v
-                .screen
-                .picture
-                .garage
-                .draws(env, s.plan.config, detailed, &placed);
+            let draws =
+                v.screen
+                    .picture
+                    .garage
+                    .draws(env, s.plan.config, detailed, (&placed, [0.0; 3]));
             let shadows = draws.iter().filter(|d| d.1.shadow).count();
             let painted = draws.iter().filter(|d| d.1.texture.is_some()).count();
             assert_eq!(shadows, cars, "frame {i}: cars");
@@ -1144,6 +1154,7 @@ fn a_file_of_the_game_can_be_imported() {
     use serde_json::json;
     let mut w = Window::new(None, [1500, 1200]);
     let mut v = rom_view(&w);
+    v.turn_to_ghosts();
     let who = tmds_session::Caller::Connection(1);
     let rom = rom_source();
     let bytes = |name: &str, m| {
@@ -1296,6 +1307,7 @@ fn ghosts_drive_in_the_whole_view() {
     };
     let mut w = Window::new(Some(&shared), [1280, 800]);
     let mut v = rom_view(&w);
+    v.turn_to_ghosts();
     let mut pictures = 0;
     for name in [
         "sta/easy/0",
@@ -1426,7 +1438,11 @@ fn ghosts_drive_in_the_whole_view() {
     v.playback.show([false, false, true]);
     full_settle(&mut w, &mut v);
     put(&w, Medal::Gold, Err("gold.bin: made up".into()));
+    full_frame(&mut w, &mut v);
+    full_frame(&mut w, &mut v);
+    assert!(w.text.contains("medal \u{b7} cannot be read"), "{}", w.text);
     // High enough for all of the details.
+    v.turn_to_track();
     w.size[1] = 3000;
     w.ctx.memory_mut(|m| m.set_everything_is_visible(true));
     full_frame(&mut w, &mut v);

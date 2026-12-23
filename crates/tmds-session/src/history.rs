@@ -188,6 +188,9 @@ impl History {
             return Ok((out, false));
         }
         after.check()?;
+        if who != Caller::Start {
+            crate::looks::check_locks(doc, &after, changes.keys().copied())?;
+        }
         *doc = after;
         if who == Caller::Start {
             return Ok((out, true));

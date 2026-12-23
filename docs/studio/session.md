@@ -112,8 +112,8 @@ shown, so they are commands.
 - **`Shown` has one home each.** Whether a medal ghost is shown holds for the whole project, whatever track is open, as in the app before;
   it is a part per medal, so two people can change two medals. A ghost of the project's own has its own.
 - Who is followed and compared outlives a track, too. If the chosen ghost is not there, the best one shown takes its place.
-- **`locked`** keeps a ghost from being changed or removed by any edit until it is unlocked: name, look, offset, tags, place, presses. It can
-  still be shown, hidden, followed and exported. `ghosts.set` with only `locked` is the one edit a locked ghost takes. A list with a locked ghost
+- **`locked`** keeps a ghost from being changed or removed by any edit until it is unlocked: name, look, offset, tags, presses. It can
+  still be shown, hidden, followed and exported. `ghosts.set` with only `locked`, and its place in the list (`ghosts.move`), are the edits a locked ghost takes. A list with a locked ghost
   in it fails as a whole and names it.
 - **Closing or replacing the game** goes through one function, `Host::close_game`, also when the same file is opened again. The race, whoever reads the
   game's files, the clock, the speed, who is followed and shown, and the history all go; else the whole game would stay in memory, and the next one
@@ -726,7 +726,7 @@ parts that each go live. These are estimates from the code's size, not measureme
 | 1 | **`TrackPicture`.** Stages, uploads, garage, lines and drawing leave `TracksView`, **without the session**: it gets what to draw and draws it | nothing | *done*. Medium: 900 lines in three new files, 580 fewer in `tracks/mod.rs` |
 | 2a | **Ghosts by their ids** in the bar, the details, the names, the cars, the lines and the chase camera, instead of arrays of three medals. The overlap rule stays with the medals | nothing | *done*. Small |
 | 2b | **The project's own ghosts**: `ghosts.import` and `ghosts.remove`, name, skin and offset in the document, a signed timeline | nothing: there is no button yet | *done*. Medium. Put right after its review: limits, undo of an import, words, moments of a ghost's own |
-| 2c | Looks, tags, lock, order, duplicates; ghosts on own and platform tracks | many ghosts (M13) | medium, with M13 |
+| 2c | Looks, tags, lock, order, duplicates, CSV and the list ([ghost-list.md](ghost-list.md)) | many ghosts (M13) | *done*. Ghosts on own and platform tracks are still missing |
 | 3 | **Options** of the picture and the ghosts, and the cameras that are left | nothing | medium |
 | 4 | **The open track**: `RomSource`, list, placing as a job, time of day | nothing; `tracks.open` works in a hidden window | **large**: 2 parts |
 | 5 | **Own tracks** | nothing | medium |

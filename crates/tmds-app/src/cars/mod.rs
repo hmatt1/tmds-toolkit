@@ -615,6 +615,7 @@ impl CarsView {
                 parts: &parts,
                 materials: None,
                 shadow: false,
+                glass: None,
             };
             instances.extend(draw::draws([car]).into_iter().map(|(_, mut i)| {
                 let t = &mut i.transform.translation;
@@ -1077,6 +1078,7 @@ impl CarsView {
                 parts: &parts,
                 materials: None,
                 shadow: ground,
+                glass: None,
             });
             instances.extend(draw::draws(car).into_iter().map(|(_, i)| i));
             let scene = self.scene(rect.aspect_ratio());

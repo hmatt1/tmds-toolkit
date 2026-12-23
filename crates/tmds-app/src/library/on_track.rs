@@ -12,8 +12,9 @@ use std::cell::OnceCell;
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
 use tmds_session::{
-    Caller, Check, Command, EditUndo, GhostKey, GhostsFollow, GhostsRemove, GhostsSet, Keys,
-    Moment, PlaybackSeek, PlaybackSet, Stored, Wish, drive_number,
+    Caller, Change, Check, Command, EditUndo, GhostKey, GhostLook, GhostsFollow, GhostsRemove,
+    GhostsSet, Keys, MAX_SHOWN, Moment, PlaybackSeek, PlaybackSet, Stored, Whose, Wish,
+    drive_number,
 };
 
 use super::*;
@@ -35,6 +36,8 @@ pub struct Link {
     names: [String; 2],
     /// It is not on the track any more, and does not come back by itself.
     gone: bool,
+    /// How it looks, as the library has it.
+    look: GhostLook,
 }
 
 /// A ghost that somebody wants to see on its track. It may still have to be read.
@@ -58,6 +61,10 @@ pub struct Links {
     have_files: HashSet<String>,
     /// What happens to these is said under the picture, and not above it as well.
     quiet: HashSet<String>,
+    /// The race of which all ghosts are wanted, and not only the newest.
+    all_of: Option<TrackSource>,
+    /// The session's state and the library's in which every look was the same in both.
+    looks_at: (u64, u64),
     /// How somebody drives, as it was read or stored last, and the state it was compared with.
     driving: Option<(Driving, u64)>,
 }
@@ -247,6 +254,7 @@ impl TmdsApp {
             file: hash.clone(),
             names: [name, in_library.clone()],
             gone: false,
+            look: GhostLook::default(),
         });
         let places = &mut self.desk.links.places;
         places.entry(hash.clone()).or_insert_with(|| vec![on]);
@@ -283,6 +291,10 @@ impl TmdsApp {
         let (number, keep) = match w {
             Wish::Keep(n) => (n, true),
             Wish::DontKeep(n) => (n, false),
+            Wish::Older => {
+                self.desk.links.all_of = self.open_race();
+                return;
+            }
         };
         let link = self.desk.links.all.iter().find(|l| l.number == number);
         let Some(file) = link.map(|l| l.file.clone()) else {
@@ -436,11 +448,43 @@ impl TmdsApp {
             }
         } else if there != link.names[1] {
             link.names = [there.clone(), there.clone()];
-            let key = GhostKey::Number(link.number);
-            self.do_it(GhostsSet {
+            let number = link.number;
+            let set = GhostsSet {
                 name: there.into(),
-                ..GhostsSet::of(key)
-            });
+                ..GhostsSet::of(GhostKey::Number(number))
+            };
+            self.do_to(number, set);
+        }
+    }
+
+    /// How ghosts look goes into the library when somebody has changed it: all of them at once, and not while a slider is being pulled.
+    pub(super) fn keep_looks(&mut self) {
+        let index = self.desk.library.index();
+        let revision = self.host.shell().session().state().revision;
+        let at = (revision, index.map_or(0, |i| i.generation));
+        if self.desk.links.looks_at == at || self.desk.library.is_changing() {
+            return;
+        }
+        let mut looks = Vec::new();
+        for l in self.desk.links.all.iter_mut().filter(|l| !l.gone) {
+            let session = self.host.shell().session();
+            if session.state().doc.file(l.number).is_none() {
+                continue;
+            }
+            let now = session.state().look_of(l.number);
+            if !index.is_some_and(|i| i.with_file(&l.file).is_some()) {
+                // When it is kept, the library knows nothing of it.
+                l.look = GhostLook::default();
+            } else if now != l.look {
+                let is_usual = now == GhostLook::default();
+                let value = serde_json::to_value(&now).ok().filter(|_| !is_usual);
+                looks.push((l.file.clone(), value));
+                l.look = now;
+            }
+        }
+        self.desk.links.looks_at = at;
+        if !looks.is_empty() {
+            self.desk.library.change(Edit::Look(looks), None);
         }
     }
 
@@ -452,19 +496,44 @@ impl TmdsApp {
         }
     }
 
+    /// The same to one ghost. A lock is against what is done by mistake on the track, not against the library; afterwards it is there again.
+    fn do_to(&self, number: u32, c: impl Into<Command>) {
+        let key = GhostKey::Number(number);
+        let is_locked = {
+            let session = self.host.shell().session();
+            session.state().doc.locked(Whose::Own(number))
+        };
+        let lock = |to: Change<bool>| {
+            let set = GhostsSet {
+                locked: to,
+                ..GhostsSet::of(key)
+            };
+            // Whoever has just been removed cannot be locked again.
+            let mut session = self.host.shell().session();
+            let _ = session.run(Caller::Start, set.into());
+        };
+        if is_locked {
+            lock(Change::Reset);
+        }
+        self.do_it(c);
+        if is_locked {
+            lock(true.into());
+        }
+    }
+
     /// It has been forgotten or closed in the library: then it is not on its track either.
     pub(super) fn take_off_track(&mut self, file: &str) {
         let links = &mut self.desk.links.all;
         let link = links.iter_mut().find(|l| l.file == file && !l.gone);
         let Some(link) = link else { return };
         link.gone = true;
-        let key = GhostKey::Number(link.number);
+        let number = link.number;
         let is_there = {
             let session = self.host.shell().session();
-            session.state().doc.file(link.number).is_some()
+            session.state().doc.file(number).is_some()
         };
         if is_there {
-            self.do_it(GhostsRemove::of(key));
+            self.do_to(number, GhostsRemove::of(GhostKey::Number(number)));
         }
     }
 
@@ -536,13 +605,17 @@ impl TmdsApp {
         let is_wanted = |k: &Known| links.watch.as_ref().is_some_and(|w| w.file == k.file);
         let is_left_out = |k: &Known| links.misfits.contains(&k.file);
         let from_end = |i: usize| all.len() - i;
+        let most = match links.all_of == Some(track) {
+            true => MAX_SHOWN,
+            false => HERE_AT_MOST,
+        };
         let mut next = None;
         let mut older = 0;
         for (i, k) in all.iter().enumerate() {
             if links.of(&k.file).is_some() || is_left_out(k) {
                 continue;
             }
-            if from_end(i) > HERE_AT_MOST && !is_wanted(k) {
+            if from_end(i) > most && !is_wanted(k) {
                 older += 1;
             } else {
                 next = next.or(Some(i));
@@ -581,12 +654,20 @@ impl TmdsApp {
             session.bring_ghost(name, &file.bytes)
         };
         match brought {
-            Ok(number) => self.desk.links.all.push(Link {
-                number,
-                file: file.sha1.clone(),
-                names: [name.to_owned(), name.to_owned()],
-                gone: false,
-            }),
+            Ok(number) => {
+                let index = self.desk.library.index();
+                let look = index.and_then(|i| i.with_file(&file.sha1)?.look.clone());
+                let look = look.and_then(|l| serde_json::from_value(l).ok());
+                let look: GhostLook = look.unwrap_or_default();
+                self.host.shell().session().bring_look(number, &look);
+                self.desk.links.all.push(Link {
+                    number,
+                    file: file.sha1.clone(),
+                    names: [name.to_owned(), name.to_owned()],
+                    gone: false,
+                    look,
+                });
+            }
             Err(e) => {
                 self.desk.links.misfits.insert(file.sha1.clone());
                 let links = &mut self.desk.links;

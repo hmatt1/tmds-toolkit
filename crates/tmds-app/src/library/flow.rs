@@ -2022,6 +2022,9 @@ impl TmdsApp {
         self.take_bundles();
         self.save_exported(ctx);
         self.follow_ghosts();
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.keep_looks();
+        }
         self.take_waiting(ctx);
         if let Some(item) = self.next_read() {
             self.desk.reading = item.kind == GAME;
@@ -2230,6 +2233,13 @@ impl TmdsApp {
             }
             (Edit::Rename { .. }, Ok(())) => say("renamed something"),
             (Edit::Place { .. }, Ok(())) => say("remembered which track a ghost is on"),
+            (Edit::Look(_), Ok(())) => say("remembered how ghosts look"),
+            (Edit::Look(_), Err(_)) => {
+                self.warn(
+                    "How your ghosts look could not be kept just now.".into(),
+                    None,
+                );
+            }
             (Edit::Place { .. }, Err(_)) => {
                 self.stop_watching();
                 self.warn("Its track could not be remembered just now.".into(), None);

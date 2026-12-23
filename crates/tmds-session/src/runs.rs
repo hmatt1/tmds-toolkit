@@ -789,7 +789,8 @@ impl Document {
     /// Where a ghost of the project was driven, whether it is a recording or a run.
     pub fn track_of(&self, number: u32) -> Option<TrackSource> {
         let file = self.file(number).map(|f| f.track);
-        file.or_else(|| self.run(number).map(|r| r.track))
+        let run = || self.run(number).map(|r| r.track);
+        file.or_else(run).or_else(|| Some(self.copy_of(number)?.0))
     }
 }
 

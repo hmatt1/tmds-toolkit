@@ -287,7 +287,7 @@ impl Spreads {
 pub struct Rgb(pub [u8; 3]);
 
 impl Rgb {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         let digits = s.strip_prefix('#')?;
         let is_hex = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
         let all = u32::from_str_radix(digits, 16).ok().filter(|_| is_hex)?;
@@ -688,7 +688,7 @@ pub enum LineField {
 
 impl LineField {
     /// All that a ghost can have by itself.
-    const OF_A_GHOST: [Self; 6] = [
+    pub(crate) const OF_A_GHOST: [Self; 6] = [
         Self::Shown,
         Self::Width,
         Self::Opacity,

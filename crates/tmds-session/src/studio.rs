@@ -46,6 +46,8 @@ pub enum Wish {
     Keep(u32),
     /// Do not, or not any more. It stays on its track.
     DontKeep(u32),
+    /// Bring all ghosts of the open track that the host has in its storage.
+    Older,
 }
 
 #[derive(Default)]
@@ -113,6 +115,20 @@ impl Studio {
             drag: Some(self.0.drags.get()),
         };
         self.0.send(by, command.into());
+    }
+
+    /// For tests: a command by its name, at once.
+    ///
+    /// # Panics
+    /// If it does not work.
+    #[cfg(any(test, feature = "made-up"))]
+    pub fn call_for_tests(&self, name: &str, params: serde_json::Value) {
+        let r = self
+            .0
+            .session
+            .borrow_mut()
+            .call(Caller::Person, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 
     /// For the options the app was started with: Ctrl+Z does not take them back.

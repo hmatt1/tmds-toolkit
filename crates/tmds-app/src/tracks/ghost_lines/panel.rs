@@ -12,7 +12,6 @@ use tmds_session::{
 };
 
 use super::super::TracksView;
-use super::super::ghost_ui::color;
 use super::{Before, LinesScale};
 use crate::widgets::{Choice, Scale, Widgets};
 
@@ -424,7 +423,12 @@ impl TracksView {
     fn whose_line(&mut self, ui: &mut egui::Ui, studio: &Studio, t: &Target, list: &[GhostKey]) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Change");
-            let names = list.iter().map(|k| (Some(*k), self.playback.name(*k)));
+            // Of many, the one that is changed and the one that is followed; every other one from the list.
+            let followed = self.playback.focus().map(|f| f.0);
+            let is_long = list.len() > super::super::ghost_list::FEW;
+            let near = |k: &&GhostKey| !is_long || Some(**k) == t.whose || Some(**k) == followed;
+            let names = list.iter().filter(near);
+            let names = names.map(|k| (Some(*k), self.playback.name(*k)));
             let all = std::iter::once((None, "All".to_owned())).chain(names);
             for (key, name) in all {
                 let button = egui::Button::selectable(t.whose == key, name);
@@ -470,7 +474,10 @@ impl TracksView {
                 _ => None,
             };
             let followed = self.playback.focus().map(|f| f.0);
-            let own = t.whose.or(followed).map_or([255; 3], color);
+            let own = t
+                .whose
+                .or(followed)
+                .map_or([255; 3], |k| self.playback.color(k));
             let hover = "Click to choose a colour";
             Widgets::new(ui, studio).colour(hover, chosen.unwrap_or(own), |c| LinesSet {
                 colour: LineColour::One(Rgb(c)).into(),

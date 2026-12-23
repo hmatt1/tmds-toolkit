@@ -413,3 +413,116 @@ fn write_bar_review_renders() {
     a.call("runs.add", json!({ "of": "g1", "open": true }));
     all(&mut a, "editor");
 }
+
+/// The list of ghosts on a desktop and on a phone: as it opens, with one ghost selected, with several, looked through, and what a table would change;
+/// and cars that can be seen through.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_list_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_list_review_renders") else {
+        return;
+    };
+    let w = Window::new(Some(&shared), [1280, 800]);
+    let v = rom_view(&w);
+    let mut a = Show {
+        w,
+        v,
+        gpu: &shared,
+        dir,
+    };
+    a.v.select("sta/easy/0").expect("selects");
+    a.settle();
+    let click = |a: &mut Show<'_>, text: &str| {
+        let v = &mut a.v;
+        a.w.click(text, |ui| v.ui(ui));
+        a.settle();
+    };
+    let drive = |a: &mut Show<'_>, name: &str, steps: usize| {
+        a.call("drive.start", json!({}));
+        let patience = Patience::new();
+        while a.v.playback.state().drive.wheel().is_none() {
+            let v = &mut a.v;
+            a.w.frame(Vec::new(), |ui| v.ui(ui));
+            patience.check("the wheel");
+        }
+        a.call("drive.hold", json!({ "accelerate": true }));
+        a.call("playback.step", json!({ "steps": steps }));
+        a.call("drive.stop", json!({ "keep": true, "name": name }));
+        a.settle();
+        click(a, "OK");
+    };
+    let both = |a: &mut Show<'_>, name: &str| {
+        for size in [[1280, 800], [390, 844]] {
+            a.w.size = size;
+            a.settle();
+            a.v.panels = Some(Panels {
+                list: false,
+                info: true,
+            });
+            a.save_window(&format!("list_{name}_{}", size[0]));
+        }
+        a.w.size = [1280, 800];
+        a.settle();
+        a.v.panels = Some(Panels {
+            list: false,
+            info: true,
+        });
+        a.settle();
+    };
+    click(&mut a, "Ghosts (3)");
+    both(&mut a, "medals");
+    drive(&mut a, "Mine", 420);
+    drive(&mut a, "Later brake", 440);
+    drive(&mut a, "A name of just about forty letters, really", 460);
+    a.call("ghosts.duplicate", json!({ "ghosts": ["gold", "silver"] }));
+    a.call(
+        "ghosts.set",
+        json!({ "ghosts": "g4", "offset_steps": 30, "opacity": 0.4, "add_tags": ["late"] }),
+    );
+    a.call(
+        "ghosts.set",
+        json!({ "ghosts": "g2", "add_tags": ["wet", "late"], "locked": true }),
+    );
+    a.settle();
+    both(&mut a, "own");
+    click(&mut a, "Later brake");
+    both(&mut a, "locked");
+    click(&mut a, "Gold, copy");
+    click(&mut a, "Looks");
+    click(&mut a, "Tags");
+    both(&mut a, "one");
+    a.call("ghosts.select", json!({ "ghosts": { "kind": "drive" } }));
+    a.call("ghosts.set", json!({ "ghosts": "g2", "locked": false }));
+    a.settle();
+    both(&mut a, "several");
+    click(&mut a, "Find and sort");
+    both(&mut a, "find");
+    click(&mut a, "Find and sort");
+    a.call("ghosts.select", json!({}));
+    // Cars that can be seen through, one behind the other.
+    a.call("ghosts.set", json!({ "ghosts": "own", "shown": false }));
+    a.call(
+        "ghosts.duplicate",
+        json!({ "ghosts": ["gold", "gold", "g4"] }),
+    );
+    let copies: Vec<String> = (1..=6)
+        .map(|i| {
+            let r = a.w.host.shell().session().call(
+                Caller::Person,
+                "ghosts.duplicate",
+                json!({ "ghosts": "gold" }),
+            );
+            let n = r.expect("copies")["ghosts"][0].as_str().expect("one").to_owned();
+            let set = json!({ "ghosts": n, "offset_steps": 6 * i, "opacity": 0.15 * f64::from(i), "skin": i, "shown": true });
+            a.call("ghosts.set", set);
+            n
+        })
+        .collect();
+    a.call("ghosts.follow", json!({ "ghost": copies[5] }));
+    a.v.playback.seek(900.0);
+    a.v.set_mode(Mode::Follow);
+    a.v.playback
+        .turn_behind(|o| (o.yaw, o.pitch, o.distance) = (0.9, 0.15, 1.6));
+    a.save_window("list_glass_1280");
+}

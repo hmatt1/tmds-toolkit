@@ -358,6 +358,8 @@ impl Race {
             e.skin = doc.skin(whose).unwrap_or(e.usual_skin);
             e.offset = doc.offset(whose);
         }
+        let place = |e: &Entry| doc.place(Whose::of(self.source, e.key));
+        self.ghosts.sort_by_cached_key(place);
     }
 
     pub fn entry(&self, key: GhostKey) -> Option<&Entry> {
