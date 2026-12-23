@@ -179,6 +179,7 @@ choice between **the followed ghost** and **all ghosts**.
 - R10.2 Fast: thousands of cars in parallel on the processor, each in its own world, no graphics. Python is called once per batch and step, never per car.
   The target per processor core is set when the simulation's speed is measured. Published benchmarks, with the
   command to repeat them.
+- R10.12 Physics runs on all processor cores first. Whether a GPU version is worth it is decided by a measurement: [gpu-training.md](gpu-training.md).
 - R10.10 A plain `Sim` below the environments, for research beyond them: step, read and set the whole state, copy, run a batch.
 - R10.11 The supported Gymnasium versions are named and tested. A made-up track lets tests and first steps run without the game.
 - R10.3 Reproducible: seeds, exact states, saved and restored; the environment has a version in its name.
