@@ -23,6 +23,7 @@ use crate::math::{
     transform_dir, upper3,
 };
 use crate::model::{Material, PolygonMode, RenderModel, RgbaTexture, TexGen, limits};
+use crate::over::{OverDraw, OverGpu};
 use crate::overlay::{
     GpuOverlay, LINE_VERTEX_SIZE, LineOverlay, OverlayDraw, OverlayGpu, OverlayUniform,
     line_vertices, overlay_slots, upload_vertices, validate_overlay,
@@ -251,6 +252,12 @@ impl GpuImage {
     #[must_use]
     pub fn work(&self) -> &GpuWork {
         &self.work
+    }
+
+    /// Width and height in pixels.
+    #[must_use]
+    pub fn size(&self) -> [u32; 2] {
+        [self.texture.width, self.texture.height]
     }
 }
 
@@ -573,6 +580,8 @@ pub struct Renderer {
     overlay: Option<OverlayGpu>,
     /// The same for ribbons.
     ribbon: Option<RibbonGpu>,
+    /// The same for the pictures over the frame.
+    over: Option<OverGpu>,
 }
 
 type PendingError = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
@@ -595,6 +604,14 @@ impl ErrorScopes {
     /// Pops both (innermost first); what they catch goes to the returned [`GpuWork`].
     fn pop(self, errors: &mut PendingErrors) -> GpuWork {
         errors.watch([Box::pin(self.validation.pop()), Box::pin(self.oom.pop())])
+    }
+
+    /// The same for something that is a part of other work.
+    fn pop_for(self, errors: &mut PendingErrors, work: &GpuWork) {
+        errors.watch_for(
+            [Box::pin(self.validation.pop()), Box::pin(self.oom.pop())],
+            work,
+        );
     }
 }
 
@@ -654,6 +671,11 @@ struct Waiting {
 impl PendingErrors {
     fn watch<const N: usize>(&mut self, scopes: [PendingError; N]) -> GpuWork {
         let work = GpuWork::default();
+        self.watch_for(scopes, &work);
+        work
+    }
+
+    fn watch_for<const N: usize>(&mut self, scopes: [PendingError; N], work: &GpuWork) {
         for scope in scopes {
             work.0.waiting.set(work.0.waiting.get() + 1);
             self.waiting.push(Waiting {
@@ -672,7 +694,6 @@ impl PendingErrors {
             w.work.fail(e.into());
             self.first.get_or_insert_with(|| e.into());
         }
-        work
     }
 
     /// Takes the resolved scopes out and tells their works. `waker` is woken when a waiting one resolves.
@@ -874,6 +895,7 @@ impl Renderer {
             uploads_made: 0,
             overlay: None,
             ribbon: None,
+            over: None,
         }
     }
 
@@ -1870,6 +1892,55 @@ impl Renderer {
             }
             pass.draw(range.clone(), 0..1);
         }
+    }
+
+    /// Draws pictures over the frame that is in `target`, in the DS's pixels ([`OverDraw`]), the last one on top. To be called after
+    /// [`Renderer::render_scene`]; what goes wrong on the GPU is the frame's ([`OffscreenTarget::frame`]).
+    ///
+    /// # Errors
+    /// [`RenderError::TooLarge`] past [`crate::over::limits::MAX_OVER_DRAWS`].
+    pub fn draw_over(
+        &mut self,
+        target: &OffscreenTarget,
+        draws: &[OverDraw<'_>],
+    ) -> Result<(), RenderError> {
+        if draws.is_empty() {
+            return Ok(());
+        }
+        let corners = crate::over::vertices([target.width, target.height], draws)?;
+        let scopes = ErrorScopes::push(&self.device);
+        let (device, layout) = (&self.device, &self.texture_layout);
+        let over = self
+            .over
+            .get_or_insert_with(|| OverGpu::new(device, layout, COLOR_FORMAT));
+        over.ensure_capacity(device, corners.len());
+        self.queue
+            .write_buffer(&over.buffer, 0, bytemuck::cast_slice(&corners));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("tmds-render over"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tmds-render pass D (over)"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            over.draw(&mut pass, draws.iter().map(|d| &d.image.texture.bind_group));
+        }
+        self.queue.submit([encoder.finish()]);
+        scopes.pop_for(&mut self.errors, &target.frame.borrow());
+        Ok(())
     }
 
     /// Reads the target's colour back as RGBA8.

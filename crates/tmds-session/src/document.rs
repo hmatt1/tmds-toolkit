@@ -11,6 +11,7 @@ use crate::lines::{LineField, LineValue};
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_GHOSTS, MAX_MEMORY, MAX_SHOWN};
 use crate::runs::{MAX_RUNS, Run};
+use crate::sounds::Effect;
 
 /// The number of an undo step. It is kept with every value the step has put into the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,6 +59,9 @@ pub enum Part {
     Offset(Whose),
     /// How the line of a ghost looks where it differs, or without one that of all others, on every track.
     Line(Option<Whose>, LineField),
+    EffectOn(Effect),
+    /// Whether it is heard of all ghosts, and not only of the followed one.
+    EffectOfAll(Effect),
 }
 
 impl Part {
@@ -71,6 +75,7 @@ impl Part {
                 None
             }
             Self::Line(Some(Whose::Medal(..)) | None, _) => None,
+            Self::EffectOn(_) | Self::EffectOfAll(_) => None,
         }
     }
 
@@ -86,6 +91,9 @@ impl Part {
             Self::Offset(w) => format!("the start of {}", w.words()),
             Self::Line(Some(w), f) => format!("{} of the line of {}", f.words(), w.words()),
             Self::Line(None, f) => format!("{} of the lines", f.words()),
+            Self::EffectOn(e) if !e.is_sound() => format!("\"{}\"", e.title()),
+            Self::EffectOn(e) => format!("the sound \"{}\"", e.title()),
+            Self::EffectOfAll(e) => format!("whose sound \"{}\" is", e.title()),
         }
     }
 }

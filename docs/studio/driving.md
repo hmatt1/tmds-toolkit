@@ -61,7 +61,7 @@ It happens about once in 600 hours of ordinary driving ([collision.md](../format
 **Every frame:** the keys, then `turn`, in pieces of at most 16 ms, so that each update can be looked at by itself: the camera behind the car depends on every one of them. `turn` adds
 the pieces up exactly, so the drive is the same. The app's keys go straight to `press` and `release` through the session, not as commands: 60 a second would drown the log.
 
-**Not there yet:** events to listen to (`drive.checkpoint`, `drive.finished`, `drive.refused`, `drive.put_back`; M18), sounds from `Events::horn` and `Events::step`.
+**Not there yet:** events to listen to (`drive.checkpoint`, `drive.finished`, `drive.refused`, `drive.put_back`; M18). Sounds are there: [sound.md](sound.md).
 
 **Wishes for `Driver`:** a way to look at the state after each update within one `turn`, and room for some minutes in the lists of a new `Drive`, which now grow while somebody drives.
 

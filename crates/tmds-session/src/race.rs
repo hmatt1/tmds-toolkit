@@ -286,6 +286,7 @@ pub enum Ground {
     #[default]
     Unknown,
     Wanted,
+    /// The host reads its files, or a job makes it of them.
     Asked,
     Ready(World),
     Failed(String),
@@ -302,6 +303,8 @@ pub struct Race {
     pub(crate) track: Option<Arc<Track>>,
     /// Which of the three balloons the picture shows. On eight tracks they decide a collision shape.
     pub balloon: u8,
+    /// The timeline begins with the countdown.
+    pub(crate) countdown: bool,
     /// By balloon.
     pub(crate) grounds: [Ground; 3],
     /// The ghost whose timeline is open, if it has buttons: they begin with the countdown, and so does the race then.
@@ -326,6 +329,7 @@ impl Race {
             serial: 0,
             track,
             balloon: 0,
+            countdown: false,
             grounds: Default::default(),
             countdown_of: None,
         })
@@ -379,6 +383,14 @@ impl Race {
         }
     }
 
+    /// What the picture's track is driven on, if somebody has asked for it already.
+    pub fn world(&self) -> Option<&World> {
+        match self.grounds.get(usize::from(self.balloon))? {
+            Ground::Ready(w) => Some(w),
+            _ => None,
+        }
+    }
+
     /// The ghosts that are switched on, whether they can be shown or not.
     pub fn on<'a>(&'a self, doc: &'a Document) -> impl Iterator<Item = &'a Entry> {
         self.ghosts.iter().filter(|e| Self::is_on(doc, e.key))
@@ -409,7 +421,7 @@ impl Race {
     }
 
     /// The ghosts that are on and can be shown, with where each stands in time.
-    fn shown_entries<'a>(
+    pub(crate) fn shown_entries<'a>(
         &'a self,
         doc: &'a Document,
     ) -> impl Iterator<Item = (&'a Entry, &'a Arc<Driver>)> {
@@ -419,14 +431,19 @@ impl Race {
         })
     }
 
-    /// Where the timeline begins: with the first ghost that starts, or at 0 if none starts before that. So step 0, where the race clock
-    /// starts, is always on it.
+    /// Where the timeline begins: with the first ghost that starts, or with the countdown if it is wanted, or at 0 if none of that is before
+    /// it. So step 0, where the race clock starts, is always on it.
     pub fn start(&self, doc: &Document) -> f64 {
         let start = |e: &Entry| {
             let counted = self.countdown_of == Some(e.key);
             f64::from(e.offset) - if counted { COUNTDOWN as f64 } else { 0.0 }
         };
-        self.on(doc).map(start).fold(0.0, f64::min)
+        let first = if self.countdown {
+            -(COUNTDOWN as f64)
+        } else {
+            0.0
+        };
+        self.on(doc).map(start).fold(first, f64::min)
     }
 
     /// Where the last recording shown ends.

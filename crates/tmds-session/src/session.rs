@@ -22,7 +22,8 @@ use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
 use crate::race::{Driver, Ground, Race, Recording};
 use crate::runs::{Driven, Run};
-use crate::studio::Report;
+use crate::sounds::{Loudness, Motions, Working};
+use crate::studio::{Build, Report};
 
 /// What the undo steps may take, in bytes; less on the web, where all memory is that of one page.
 const HISTORY_LIMIT: usize = if cfg!(target_arch = "wasm32") {
@@ -65,6 +66,10 @@ pub struct Stage {
     pub behind: Behind,
     /// The ghost whose timeline is open, with its buttons or its steering.
     pub timeline: Option<GhostKey>,
+    /// The person's own, whatever is open.
+    pub sound: Loudness,
+    /// How often the horn's button has been pressed: whoever listens sounds it when this has grown.
+    pub(crate) horns: u64,
 }
 
 impl Default for Stage {
@@ -74,6 +79,8 @@ impl Default for Stage {
             followed: GhostKey::Medal(Medal::Gold),
             behind: Behind::default(),
             timeline: None,
+            sound: Loudness::default(),
+            horns: 0,
         }
     }
 }
@@ -95,6 +102,8 @@ pub struct State {
     pub(crate) saved_runs: BTreeMap<u32, Arc<Run>>,
     /// What the runs of the document come to, by their numbers.
     pub(crate) runs: BTreeMap<u32, Driven>,
+    /// What can be heard of the ghosts.
+    pub(crate) motions: Motions,
     /// Who drives, if somebody does.
     pub drive: Driving,
     /// What the last drive has come to, until the next one or until somebody has seen it.
@@ -159,11 +168,6 @@ impl State {
     /// Where the last recording shown ends.
     pub fn end(&self) -> f64 {
         self.sight().end()
-    }
-
-    /// Whether the picture shows a moment after the start.
-    pub fn has_started(&self) -> bool {
-        self.stage.transport.moment() > 0.0
     }
 
     /// Where the followed car is, in u, or the one that is driven.
@@ -255,7 +259,11 @@ impl Session {
     fn settle(&mut self) {
         self.tell_history();
         if let Some(race) = &mut self.state.race {
-            race.sync(&self.state.doc);
+            let (doc, clock) = (&self.state.doc, &mut self.state.stage.transport);
+            race.sync(doc);
+            let was = race.start(doc);
+            race.countdown = clock.countdown;
+            clock.begins_at(was, race.start(doc));
         }
         self.state.sync_runs();
         self.state.sync_timeline();
@@ -420,8 +428,10 @@ impl Session {
             serial: self.races,
             ..r
         });
+        self.state.motions.clear();
         if let Some(race) = &mut self.state.race {
             race.sync(&self.state.doc);
+            race.countdown = self.state.stage.transport.countdown;
         }
         self.state.stage.timeline = None;
         self.state.sync_runs();
@@ -443,12 +453,15 @@ impl Session {
         self.fresh.clear();
         self.open_race(None);
         // A view tells a new wish by this number, so it never goes back.
-        let old = std::mem::take(&mut self.state.stage).transport;
+        let old = std::mem::take(&mut self.state.stage);
+        self.state.stage.sound = old.sound;
+        let old = old.transport;
         self.state.stage.transport.went_behind = old.went_behind;
         // How somebody likes to look at things is not the game's.
         self.state.stage.transport.smooth = old.smooth;
-        self.state.doc = Document::default();
         self.state.runs.clear();
+        self.state.stage.transport.countdown = old.countdown;
+        self.state.doc = self.state.doc.sounds_only();
         self.history.clear();
     }
 
@@ -523,7 +536,7 @@ impl Session {
     }
 
     /// What a car drives on with these balloons, if it is known. Else it is asked for.
-    fn ground(&mut self, balloon: u8) -> Option<Result<tmds_sim::World, String>> {
+    pub(crate) fn ground(&mut self, balloon: u8) -> Option<Result<tmds_sim::World, String>> {
         let race = self.state.race.as_mut()?;
         let ground = race.grounds.get_mut(usize::from(balloon))?;
         match ground {
@@ -542,6 +555,13 @@ impl Session {
         let at = race.grounds.iter().position(wanted)?;
         race.grounds[at] = Ground::Asked;
         u8::try_from(at).ok()
+    }
+
+    /// The files are read: a job makes the world of them, and [`Session::answer_ground`] gets it.
+    pub fn build_ground(&mut self, balloon: u8, build: Build) {
+        if self.state.race.is_some() {
+            self.jobs.ground(balloon, build);
+        }
     }
 
     pub fn answer_ground(&mut self, balloon: u8, world: Result<tmds_sim::World, String>) {
@@ -744,6 +764,11 @@ impl Session {
         job
     }
 
+    /// See [`Session::want_sounds`].
+    pub(crate) fn start_sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) {
+        self.jobs.sounds(key, of, work);
+    }
+
     /// The number of the next ghost. It is only taken when there is one: see [`Session::has_ghost`].
     pub(crate) fn next_ghost(&self) -> u32 {
         self.ghosts + 1
@@ -882,6 +907,22 @@ impl Session {
                 (What::Check(n), Err(e)) => {
                     let why = Check::NotChecked(e.message.clone());
                     self.state.checks.insert(n, why);
+                    (JobState::Failed(e), None)
+                }
+                (What::Sounds(key, of), Ok(Outcome::Sounds(m))) => {
+                    self.state.motions.take(key, &of, m);
+                    (JobState::Done, None)
+                }
+                (What::Ground(balloon), Ok(Outcome::Ground(world))) => {
+                    let failed = world
+                        .as_ref()
+                        .err()
+                        .map(|e| Error::new(Kind::Failed, e.clone()));
+                    self.answer_ground(balloon, world);
+                    (failed.map_or(JobState::Done, JobState::Failed), None)
+                }
+                (What::Ground(balloon), Err(e)) => {
+                    self.answer_ground(balloon, Err(e.message.clone()));
                     (JobState::Failed(e), None)
                 }
                 (What::Drive, Ok(Outcome::Wheel(rest))) => {

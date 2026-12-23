@@ -24,6 +24,9 @@
 +Play
 +Drive
 +Steering
++Sound
++Volume
++Horn
 +Restart
 +‹
 +›

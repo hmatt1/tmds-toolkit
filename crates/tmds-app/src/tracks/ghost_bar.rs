@@ -11,6 +11,7 @@ use tmds_session::{
 };
 
 use super::ghost_ui::{color, gap_text, goal, raw_time};
+use super::sound::VOLUME;
 use super::{TracksView, scene};
 use crate::viewers::swatch;
 use crate::widgets::{Choice, Widgets};
@@ -22,7 +23,7 @@ pub fn timeline_id() -> egui::Id {
 
 /// The bar's width from which everything but the timeline fits one row, and from which the ghosts' buttons and the live line
 /// need one row each.
-const ONE_ROW: f32 = 1330.0;
+const ONE_ROW: f32 = 1580.0;
 const TWO_ROWS: f32 = 640.0;
 /// Room for a ghost's colour, name and time.
 const GHOST_WIDTH: f32 = 135.0;
@@ -88,14 +89,15 @@ impl TracksView {
         // In one row where there is room for all of it, else each in its own, which may wrap.
         if ui.available_width() >= ONE_ROW {
             ui.horizontal(|ui| {
-                self.transport(ui);
+                self.transport(ui, true);
                 ui.separator();
                 self.medals(ui);
                 self.follow(ui);
             });
         } else {
-            ui.horizontal_wrapped(|ui| self.transport(ui));
-            if ui.available_width() >= TWO_ROWS {
+            let has_room = ui.available_width() >= TWO_ROWS;
+            ui.horizontal_wrapped(|ui| self.transport(ui, has_room));
+            if has_room {
                 ui.horizontal(|ui| {
                     self.medals(ui);
                     self.follow(ui);
@@ -126,7 +128,7 @@ impl TracksView {
         ui.add_space(2.0);
     }
 
-    fn transport(&self, ui: &mut egui::Ui) {
+    fn transport(&self, ui: &mut egui::Ui, has_room: bool) {
         let w = &mut Widgets::new(ui, &self.playback.studio);
         // Without a ghost there is nothing to play, but there is a track to drive on.
         let anyone = self.playback.focus().is_some();
@@ -149,6 +151,14 @@ impl TracksView {
         w.enabled = true;
         self.drive_button(w);
         self.editor_button(w);
+        crate::sounds::panel::button(w, &self.playback.studio);
+        if w.button_here(egui::Button::new("Volume"), VOLUME) {
+            self.sound_open.set(!self.sound_open.get());
+        }
+        // Elsewhere it is in the card.
+        if has_room {
+            crate::sounds::panel::horn(w, &self.playback.studio);
+        }
         w.enabled = anyone;
         let restart = egui::Button::new("Restart");
         w.button(restart, "Back to the start", || {

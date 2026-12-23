@@ -7,6 +7,7 @@ use tmds_render::Renderer;
 use web_time::Duration;
 
 use super::held_lines::LineId;
+use super::held_over::PictureId;
 use super::picture::{Frame, TrackPicture};
 use super::stage::Stage;
 use crate::model_view::{GpuView, Library, repaint_waker, target_size};
@@ -120,6 +121,15 @@ impl Screen {
         };
         self.picture.lines.put(&mut renderer, id, line);
         true
+    }
+
+    /// See [`super::held_over::HeldOver::put`]. Whether there is a device for it.
+    pub fn put_picture(&mut self, id: PictureId, image: &tmds_render::RgbaTexture) -> bool {
+        let Some(mut renderer) = Self::renderer(&self.gpu) else {
+            return false;
+        };
+        self.picture.over.put(&mut renderer, id, image);
+        self.picture.over.error.is_none()
     }
 
     /// The clouds move on while there is a picture of them.

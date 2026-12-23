@@ -314,6 +314,7 @@ impl Playback {
         self.run(PlaybackSet {
             speed: Some(speed),
             smooth: None,
+            countdown: None,
         });
     }
 

@@ -8,7 +8,7 @@ use tmds_render::{self as tr, Camera, DrawInstance, ModelTransform, Renderer};
 use web_time::{Duration, Instant};
 
 use super::order::{DrawOrder, Order};
-use super::scene::{self, Bounds, Converter, Motion, Plan};
+use super::scene::{self, Bounds, Converter, Lamp, Motion, Plan};
 use crate::cars::draw::Read;
 
 /// A converted and (with a GPU) uploaded model.
@@ -16,8 +16,8 @@ pub struct Loaded {
     /// Not shown at all: it could not be read, converted or uploaded (`problems` says why).
     pub failed: bool,
     pub gpu: Option<tr::GpuModel>,
-    /// The start piece's materials once the race has started ([`scene::Converted::started`]).
-    pub started: Option<Vec<tr::Material>>,
+    /// The start piece's materials with the other lamps ([`scene::Converted::lit`]).
+    pub lit: Option<[Vec<tr::Material>; 2]>,
     pub bounds: Option<Bounds>,
     pub problems: Vec<String>,
     pub stats: tr::ModelStats,
@@ -36,8 +36,8 @@ pub struct Stage {
     /// The box around everything but the sky, and the sky's horizontal radius, of what has loaded.
     pub world: Option<Bounds>,
     pub sky_radius: f32,
-    /// The race has started: the start's lamp is green.
-    pub started: bool,
+    /// Which lamp of the start is lit.
+    pub lamp: Lamp,
 }
 
 impl Stage {
@@ -48,7 +48,7 @@ impl Stage {
             next: 0,
             world: None,
             sky_radius: 0.0,
-            started: false,
+            lamp: Lamp::Red,
             order: DrawOrder::default(),
             plan,
         }
@@ -90,7 +90,7 @@ impl Stage {
             *slot = Some(Rc::new(Loaded {
                 failed: true,
                 gpu: None,
-                started: None,
+                lit: None,
                 bounds: m.bounds,
                 problems,
                 stats: m.stats,
@@ -127,7 +127,7 @@ impl Stage {
             let mut loaded = Loaded {
                 failed: false,
                 gpu: None,
-                started: None,
+                lit: None,
                 bounds: None,
                 problems: Vec::new(),
                 stats: tr::ModelStats::default(),
@@ -135,7 +135,7 @@ impl Stage {
             match converter.convert(&self.plan, spec, read) {
                 Ok(c) => {
                     loaded.bounds = c.bounds;
-                    loaded.started = c.started;
+                    loaded.lit = c.lit;
                     loaded.problems = c.problems;
                     // Natively the GPU's own errors are known at once: a model whose buffers could not be made is left
                     // out, or it would spoil every frame. On the web [`Stage::drop_failed`] does that when they arrive.
@@ -253,8 +253,13 @@ impl Stage {
                 && let Some(gpu) = &m.gpu
             {
                 let place = self.transform(&d.motion, camera, sky_angle, sky_scale);
+                let lit = m.lit.as_ref();
                 out.push(DrawInstance {
-                    materials: m.started.as_deref().filter(|_| self.started),
+                    materials: match self.lamp {
+                        Lamp::Red => None,
+                        Lamp::Amber => lit.map(|[amber, _]| amber.as_slice()),
+                        Lamp::Green => lit.map(|[_, green]| green.as_slice()),
+                    },
                     ..DrawInstance::new(gpu, place)
                 });
             }
@@ -313,7 +318,7 @@ mod tests {
             Some(Rc::new(Loaded {
                 failed,
                 gpu: None,
-                started: None,
+                lit: None,
                 bounds: None,
                 problems: Vec::new(),
                 stats: tr::ModelStats::default(),

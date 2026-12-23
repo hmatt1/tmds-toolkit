@@ -257,7 +257,8 @@ checkpoint number `0xFF`, position and rotation, then calls `trackPieceSetPositi
 - **Raised** = y > 1.0 and the catalog piece has a `name2` (`:330`), i.e. gy ≥ 1 with `name2`.
 - **Model path** `Tracks/<env>/<name>`: `name1` (or `name2` without `name1`) when not raised; `name2` when raised,
   except `balloon`/`zeppelin` (case-insensitive), which become `<word>`, `<word>F` or `<word>FB` by
-  `TrackScene::balloonVariant` 0/1/2 (`:316-360`). `balloonVariant` is 0, or `random() % 3` in modes 1 and 8
+  `TrackScene::balloonVariant` 0/1/2 (`:316-360`). `balloonVariant` is 0, or `random() % 3` in modes 1 and 8, which depends only on
+  how long the DS has been on ([physics.md](physics.md) §5.4)
   (`trackSceneLoadConfig`, `src/overlay2/ov002_track_scene.cpp:501-503`); a viewer offers the three variants, default 0.
 - **Low model** `<modelPath>_low` when it exists (`:362-368`; `trackPieceLoadModel`, `:573-585`). The race switches
   between full and low models by distance and polygon budget (§3.7). A viewer draws the full model and may offer the

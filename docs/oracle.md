@@ -1489,10 +1489,10 @@ cargo test -p tmds-oracle --test custom_core_vs_game --test saves_core_vs_game -
 ## M10: driving
 
 **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:
-with the game's own code, rebuilt for the PC from a decompilation, on all 90 races and the 33 other built-in tracks; with the original
-game in an emulator: 40 recorded runs on 27 races, 45,267 steps, 34,318 of them different. The emulator runs did not include a speed trap, a
-half loop, a race of several laps or your own tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a
-sixth nearby piece), the simulation stops.
+with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks and 160 made-up layouts;
+with the original game in an emulator: 162 recorded runs, all 90 races to the finish, 367,834 steps, about 320,000 of them different, with
+loops, half loops, a speed trap, several laps, crashes and respawns. The emulator runs did not include platform tracks, puzzles or your own
+tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
 
 L2 for M10: `tmds-sim`, a race update computed exactly, against the game's own `RaceModeRace::update`, host-built, and in it
 `updateRace` with everything that can influence the drive. Module `tmds_oracle::sim` (`SimGame`); tests
@@ -1610,12 +1610,13 @@ round both to 0, for every number but the most negative one.
 The second witness is the real game in an emulator ([emulator-trace.md](studio/emulator-trace.md)). `tests/sim_vs_emulator.rs`
 reads the tool's files as they are (`tmds-emulator-trace`, version 1).
 
-**Result (2026-12-23): 40 traces, 45 267 steps, no difference.** In each step 139 numbers that the simulation works out, 129 of which change somewhere
-in the traces; the car's 127 constants; and the 5 numbers of the input. All three cars, 27 races of groups A and
-B, 34 318 different steps. In them: 3177 steps in the air, 1792 with air control, 608 with a crash (90 with several corners), 728 on a boost, 568 on
-a loop, 1281 at the world's edge, 2831 with lost grip, 10 in reverse, 6 that put the car back, 6 for more than one picture, one finish
-with its run-out. In the 583 steps of the
-replay after that finish the game's physics does not run. They are compared too: the game has put the car to the start while the pieces'
+**Result (2026-12-23): 162 traces, 367 834 steps, no difference.** In each step 139 numbers that the simulation works out, 136 of which change somewhere
+in the traces; the car's 127 constants; and the 5 numbers of the input. All three cars, all 90 races, each to the finish at least once; about
+320 000 different steps. In them: 46 492 steps in the air, 30 172 with air control, 2102 with a crash (781 with several corners), 6596 on a boost, 2599 on
+a loop, 3153 on a half loop, 561 under a speed trap, 970 upside down, 2229 at the world's edge, 45 813 with lost grip, 1588 in reverse, 15 that put the car
+back, 65 for more than one picture, 9798 of the run-out after a finish. The balloon comes from the trace's header; the 40 older traces do not
+have it, and both meshes are tried. In the 1584 steps of the
+replay after a finish the game's physics does not run. They are compared too: the game has put the car to the start while the pieces'
 collision was off, so it lies on the bare ground, and that is, number for number, 16 settling steps without a piece.
 
 **Which traces.** `tests/emulator_traces.txt` lists every trace with its steps and its SHA-1. The test fails when one is missing, changed or cut
@@ -1628,7 +1629,7 @@ pieces are those after W1. In the simulation that is the car after `Stage::Updat
 
 *The mistake in the first version of this test:* it compared the car at the **end** of the update. Until the countdown ended the
 two are equal, because the pedals are 0. In the update after the one that sets `started` (`race_state.cpp:464`, from W9) W5
-hands over the gas, so the test saw it one step early: "accelerator: sim 4096 game 0" at step 162 to 164, in all 40 traces. Simulation, spec and glue
+hands over the gas, so the test saw it one step early: "accelerator: sim 4096 game 0" at step 162 to 164, in all 40 traces there were then. Simulation, spec and glue
 were right. The reader's own test did not notice, because its made-up traces had the same mistake.
 
 *What would have caught it, and now does:* the host build writes down car and race at just that place, in a player of ours that then
@@ -1670,8 +1671,7 @@ misses a few pictures of the button file; how many is pinned too.
 | `desert-landing` | 2600 | 1 checkpoint |
 | `rally-finish` | 1997 | 1 checkpoint, finish in step 1897 at 28.797 s, end 99 steps later |
 
-**Not reached by any trace:** a half loop, a speed trap, a car on its roof, more than one lap, a ring as the last checkpoint, the
-other balloon mesh, groups C to F.
+**Not reached by any trace:** platform tracks, puzzles, the editor's test drive, your own tracks.
 
 ### Not run, and why
 
@@ -1704,6 +1704,48 @@ $env:TMDS_SIM_DRIVES = 3000
 cargo test --release -p tmds-oracle --test sim_census -- --ignored --nocapture
 ```
 
+## M14: the sounds of a race
+
+L2 for M14: [formats/race-sound.md](formats/race-sound.md), implemented in `tmds-session` (`heard`, `listener`). The reference is the real game in an
+emulator: `sound_log.py` ([emulator-trace.md](studio/emulator-trace.md)) writes down every call the game makes to its sound library.
+
+**Result (2026-12-23): five drives, 268 sounds, 125 268 numbers, no difference.** For each sound of each drive: the step in which it begins and in which it ends, and after every step its volume, pan and pitch. The
+drive itself is driven again by `tmds-sim` from the buttons, the medal ghosts beside it come from the ROM, and the ears are at our copy of the game's camera, so that is compared too, through distance and side.
+
+| Drive | Steps | Sounds | Numbers |
+|---|---|---|---|
+| DesertC3 | 2091 | 62 | 24 087 |
+| DesertD4 | 1926 | 50 | 23 871 |
+| RallyB5 | 2596 | 81 | 29 118 |
+| StadiumA1 | 1272 | 21 | 13 530 |
+| StadiumC2 | 3096 | 54 | 34 662 |
+
+**What the comparison allows**
+
+- Which of the four crash sounds it is comes from the log: the game rolls a die.
+- The boost sound begins in the car's physics, where the log still counts the step before.
+- The first beep is not in the logs. They learn of a sound that began before them only when it is changed, and a beep never is.
+- The last step, in which the race is left and everything stops, is not compared.
+
+**The end of a sound** is compared from both sides. The game's calls are walked through as well as ours: one that repeats has to go on until the game stops it, any other at least until the game's last call for it. The first version
+looked only at our sounds, and did not see that crashes ended 1 to 4 steps early. If they went on too long, their numbers would differ from the last ones in the log.
+
+**What it found:** a fifth car at the start (the ghost of the race before, without a recording), which is the nearest one in the first second; the camera's extra move in the
+reset; that a ghost has speed in its first record; and that the sound library counts a recording as playing 3 to 4 steps longer than it is. Each showed as a few numbers that were off by 1 or 2.
+
+**Not in the logs:** the horn, respawn and restart, loops on surface 9, driving backwards for more than a second, a car on its roof in the air. And nothing about how
+the DS mixes ([race-sound.md](formats/race-sound.md) 7).
+
+`guesses_against_the_truth` measures what can be worked out of a recording without buttons, on drives of all 90 races, and fails when it gets worse.
+
+```powershell
+$env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
+$env:TMDS_EMULATOR_TRACES = "C:\path\to\folder"   # the traces, and in it the folder `sounds`
+cargo test --release -p tmds-session --test heard_vs_game -- --ignored --nocapture
+# Whole races from the session to the samples; with TMDS_LISTEN, a folder outside the repository, also as WAV files:
+cargo test --release -p tmds-app sounds::race_tests -- --include-ignored --nocapture
+```
+
 ## M15: ghosts made of buttons
 
 L2 for M15: [formats/studio-ghost.md](formats/studio-ghost.md), implemented in `tmds_core::ghosts` and `tmds_sim` (`Drive`, `ghost`,
@@ -1716,7 +1758,7 @@ L2 for M15: [formats/studio-ghost.md](formats/studio-ghost.md), implemented in `
 | `ghost_files_are_the_games_own` (`sim_vs_game.rs`) | Both sides drive the same buttons. Our file against the game's `RecordingManager`: every byte of the records, finish time, table. Then each file is read back, driven again from its buttons, and compared with the first drive | 213 drives on all 131 tables: 12.5 MB of records, 60 finishes, 18 with respawns, 81 after a restart, 15 with several laps, 36 longer than the game's buffer |
 | the same, second half | The game's own `loadFile` and `readFrame` on every file: header, table, the car of every record; nothing after the last one, so it never sees our block | 213 files, 877 026 records |
 | `the_six_drives_as_ghost_files` (`sim_vs_emulator.rs`) | The six button files: written, read, driven again; finish, checkpoints and respawns of the real game | 6 |
-| `emulator_traces_agree` | The buttons of every trace as a ghost file: driven again, and each record within 15 raw of the real car | 40 |
+| `emulator_traces_agree` | The buttons of every trace as a ghost file: driven again, and each record within 15 raw of the real car | 162 |
 | `medal_ghosts_have_no_block` | None of the ROM's ghosts is taken for one of ours, not for a damaged one either | 270, 259 of them with leftover bytes |
 | `own_tracks_agree`, ghosts | A ghost that brings its layout is driven again on the track made of the file alone: same places, meshes, car and drive | 160 made-up layouts |
 | the same, fingerprints | Every built-in table, and the same one with its pieces in the order in which the game's editor saves them (M8), have one fingerprint; no two tables have the same | 131 tables, 9 of them with another order |

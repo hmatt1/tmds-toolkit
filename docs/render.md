@@ -129,6 +129,10 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   `MAX_OVERLAY_MATRICES` (256) different matrices per frame (overlays with the same one share its uniform slot, so any number of lines in world space fits), and the GPU calls run inside the renderer's error scopes. An empty model
   (`upload(&RenderModel::default())`) draws overlays alone.
 
+- **Pictures over the frame** (`over.rs`, M14): `draw_over(&target, &[OverDraw { image, part, at, room }])` draws uploaded pictures (`upload_texture`), or parts of them, over a finished frame, at places given in pixels of a
+  DS screen. `OverFit` lays that screen into a frame of any size; `room` says where, if the shape differs. A text is one draw for each letter, out of one picture. A DS pixel keeps sharp sides at any scale
+  ([formats/race-display.md](formats/race-display.md) 4). At most `over::limits::MAX_OVER_DRAWS` (4096) a call. What the GPU says about it belongs to the target's frame, like the frame itself.
+
 ## Frame structure
 
 1. Pass A: clear colour, depth (1.0), stencil (0) and a W target; draw the opaque pixels (final alpha 31) of every
@@ -139,6 +143,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
    in the same order as pass A, alpha-blended; then the wireframe.
 4. Pass C (only with overlays): the line overlays in the order given, colour and depth loaded, depth tested or not
    per overlay, never written. Overlay lines are not DS geometry: no lighting, fog, polygon ID or W.
+5. Pass D (`draw_over`, a call of its own): the pictures over the frame, in the order given, without depth.
 
 Not drawn: meshes whose material alpha is 0 (NitroSystem never draws them, §6), shadow polygons (mode 3) of a file, meshes
 with both face bits clear, pixels whose final alpha is 0 (texel alpha 0 included).
@@ -177,6 +182,8 @@ drop, the sky transform and angle wrap. `tests/scene.rs` also checks that the gr
 camera (a tile at y = −1 is hidden by the plane at its low-camera height and shows above the sunk one) and that a
 scene's overlays are in world space whatever `Scene::model` holds. They skip with a loud `SKIPPED` message when no GPU adapter exists (e.g. CI
 without a GPU); with `TMDS_REQUIRE_GPU=1` a missing adapter fails them instead.
+
+`tests/over.rs` draws a made-up picture over an empty frame in five sizes: every DS pixel has its colour, nothing is seen of what is transparent, and at whole numbers there is no colour in between.
 
 `tests/shadow.rs` renders shadow volumes over a floor: 17/32 inside, nothing outside or for a volume wholly above or below,
 once for two that overlap, never on polygon ID 2 whatever the list order, but on what covers it, and on fogged ground at three

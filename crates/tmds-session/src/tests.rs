@@ -863,7 +863,7 @@ fn offsets_move_a_ghost_in_time() {
     assert_eq!(now["race_time_raw"], 75 * TICK, "its own time");
     // Before 0 the others stand at their start, and nobody has started for the lamp.
     p.seek(-60.0);
-    assert!(!p.state().has_started());
+    assert_eq!(p.state().start_lamp(), StartLamp::Red);
     let e = p.try_run(PlaybackSeek::of(Moment::Step(-61.0)));
     assert_eq!(
         e.map_err(|e| e.message),
@@ -898,6 +898,7 @@ fn another_game_starts_afresh() {
     studio.send(PlaybackSet {
         speed: Some(0.5),
         smooth: None,
+        countdown: None,
     });
     studio.send(GhostsFollow::of(Medal::Bronze));
     studio.send(PlaybackPlay {
@@ -996,6 +997,7 @@ fn a_view_sends_and_the_shell_applies() {
     studio.send(PlaybackSet {
         speed: Some(100.0),
         smooth: None,
+        countdown: None,
     });
     studio.send(PlaybackStep { steps: 1 });
     assert_eq!((studio.apply_before_the_picture(), ticks()), (true, 31.0));
@@ -1051,6 +1053,7 @@ fn applying_while_somebody_reads_is_put_off() {
     studio.send(PlaybackSet {
         speed: Some(2.0),
         smooth: None,
+        countdown: None,
     });
     let reads = studio.read();
     assert!(shell.apply(), "another frame");

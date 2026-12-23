@@ -760,7 +760,7 @@ fn whole_races_agree() {
 }
 
 /// Drives of 20 000 updates with drivers of every kind, on races chosen at random, for as long as wanted: 20 seconds, or
-/// `TMDS_SIM_SECONDS`. `TMDS_SIM_SEED` begins elsewhere.
+/// `TMDS_SIM_SECONDS`; on a busy computer longer, until enough has been compared. `TMDS_SIM_SEED` begins elsewhere.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
 fn long_random_runs_agree() {
@@ -781,7 +781,8 @@ fn long_random_runs_agree() {
     let mut n = Counts::default();
     let all = races();
     let lines: Vec<_> = all.iter().map(medal_line).collect();
-    while begin.elapsed() < time {
+    let least = 40_000 * time.as_secs().min(20);
+    while begin.elapsed() < time || n.0.get("updates").is_none_or(|&u| u < least) {
         seed += 1;
         let mut rng = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
         let i = rng.below(all.len() as u64) as usize;
@@ -799,11 +800,7 @@ fn long_random_runs_agree() {
         n.add("drives");
     }
     n.print("long random runs:");
-    n.at_least(&[
-        ("updates", 40_000 * time.as_secs().min(20)),
-        ("finishes", 5),
-        ("respawns", 20),
-    ]);
+    n.at_least(&[("updates", least), ("finishes", 5), ("respawns", 20)]);
 }
 
 /// The same on the platform, puzzle and prebuilt tables, with random buttons.

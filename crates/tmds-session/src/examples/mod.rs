@@ -8,6 +8,7 @@ mod ghosts;
 mod lines;
 mod playback;
 mod runs;
+mod sound;
 
 use serde_json::{Value as Json, json};
 use tmds_core::ghosts::Medal;
@@ -38,6 +39,7 @@ fn areas() -> Vec<Area> {
         runs::area(),
         lines::area(),
         edit::area(),
+        sound::area(),
     ]
 }
 

@@ -152,6 +152,20 @@ impl<'a> Widgets<'a> {
         r.rect
     }
 
+    /// The same. Whether the next click or key is likely to be meant for it: it is held, or has the keyboard.
+    pub fn button_near<C: Into<Command>>(
+        &mut self,
+        button: egui::Button<'_>,
+        hover: &str,
+        make: impl Fn() -> C,
+    ) -> bool {
+        let r = self.add(button, hover);
+        if r.clicked() {
+            self.studio.send(make());
+        }
+        r.hovered() || r.is_pointer_button_down_on() || r.has_focus()
+    }
+
     fn add(&mut self, button: egui::Button<'_>, hover: &str) -> egui::Response {
         let mut r = self.ui.add_enabled(self.enabled, button);
         if !hover.is_empty() {

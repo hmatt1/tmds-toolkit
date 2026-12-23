@@ -4,7 +4,21 @@
 //! shown. Only the chosen effect is decoded, and its waveform is worked out again only for another width. A sound plays
 //! after a click, never by itself ([`player`]), and stops when another view is shown; then the decoded one is freed.
 
+// In a browser only the length of its fades is used, and without a device nothing at all.
+#[cfg_attr(not(any(test, windows, target_os = "macos")), allow(dead_code))]
+mod feed;
+// Without a device there is nothing to mix for, until there is video.
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_arch = "wasm32")),
+    allow(dead_code)
+)]
+mod mixer;
+pub mod output;
+pub mod panel;
 mod player;
+pub mod race;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod race_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

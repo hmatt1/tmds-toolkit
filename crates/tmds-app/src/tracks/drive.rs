@@ -3,26 +3,31 @@
 
 #![forbid(clippy::disallowed_methods)]
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use eframe::egui::{self, Align2, Color32, FontId};
+use tmds_core::hzc::Hzc;
 use tmds_core::tracks::HudTime;
 use tmds_session::{
     Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
     DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, Grade, Moment,
-    PlaybackSeek, PlaybackSet, Status, Wheel, gap, point_name,
+    PlaybackSeek, PlaybackSet, StartSign, Status, Wheel, World, gap, point_name,
 };
+use tmds_sim::{CarModel, SetupError, TrackMap};
 
 use super::camera::Mode;
 use super::garage::Car;
 use super::ghost_ui::{gap_color, raw_time};
+use super::sound::VOLUME;
 use super::{Opened, TracksView};
 use crate::keys::{Chosen, GOES_ON, again, back};
 use crate::save::{Kind, Saver};
 use crate::viewers::on_a_phone;
 use crate::widgets::Widgets;
 
-/// Steps for which the last checkpoint stays on the screen, and the "Go!".
+/// Steps for which the last checkpoint stays on the screen.
 const SPLIT_SHOWN: i64 = 200;
-const GO_SHOWN: i64 = 50;
 /// Late updates in a second from which on it is said that the race is too slow.
 const TOO_LATE: u32 = 6;
 /// Squared distances from the driver's car (u): nearer than the first, another car is not drawn, nearer than the second it has no
@@ -151,8 +156,8 @@ fn words(d: Does) -> (&'static str, &'static str) {
             "X on the console. The clock runs on. Before the first checkpoint it is a restart.",
         ),
         Does::Horn => (
-            "Horn (no sound yet)",
-            "R on the console. A kept drive has it all the same.",
+            "Horn",
+            "R on the console. A kept drive has it, too, whether the sound is on or not.",
         ),
         Does::Restart => ("Restart", "From the countdown, also after the finish"),
         Does::Back => (
@@ -164,7 +169,14 @@ fn words(d: Does) -> (&'static str, &'static str) {
 }
 
 /// Text that can be read on any ground.
-fn say(p: &egui::Painter, at: egui::Pos2, anchor: Align2, text: &str, size: f32, color: Color32) {
+pub(super) fn say(
+    p: &egui::Painter,
+    at: egui::Pos2,
+    anchor: Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+) {
     let font = FontId::proportional(size);
     let shadow = Color32::from_black_alpha(200);
     let by = (size / 16.0).max(1.0);
@@ -172,8 +184,19 @@ fn say(p: &egui::Painter, at: egui::Pos2, anchor: Align2, text: &str, size: f32,
     p.text(at, anchor, text, font, color);
 }
 
+/// The signs of the start in plain numbers, where the game's own pictures cannot be shown.
+pub(super) fn plain_start_sign(p: &egui::Painter, rect: egui::Rect, sign: StartSign) {
+    let big = if rect.width() < 520.0 { 24.0 } else { 34.0 };
+    let middle = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.28);
+    let (size, color) = match sign {
+        StartSign::Go => (big * 2.0, Color32::from_rgb(120, 230, 120)),
+        _ => (big * 2.6, Color32::WHITE),
+    };
+    say(p, middle, Align2::CENTER_CENTER, sign.text(), size, color);
+}
+
 /// A card in the middle of the picture.
-fn card(ui: &egui::Ui, rect: egui::Rect, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn card(ui: &egui::Ui, rect: egui::Rect, name: &str, add: impl FnOnce(&mut egui::Ui)) {
     let width = (rect.width() - 24.0).clamp(200.0, 460.0);
     egui::Area::new(egui::Id::unique(name))
         .order(egui::Order::Foreground)
@@ -247,6 +270,7 @@ impl TracksView {
         self.driving.was_on = is_on;
         self.driving.stopping = false;
         self.driving.changing = None;
+        self.sound_open.set(false);
         self.driving.saver.clear();
         if is_on {
             self.driving.kept = None;
@@ -281,7 +305,8 @@ impl TracksView {
         let waits = {
             let s = self.playback.state();
             let begun = s.drive.wheel().is_some_and(Wheel::has_begun);
-            if !loads_track && !loads_cars && s.is_ready() && !self.driving.keys_open {
+            let is_covered = self.driving.keys_open || self.sound_open.get();
+            if !loads_track && !loads_cars && s.is_ready() && !is_covered {
                 self.playback.studio.tell_ready_to_drive();
             }
             !begun && !self.driving.keys_open
@@ -341,6 +366,7 @@ impl TracksView {
             )
         };
         let mut open_keys = false;
+        let mut open_sound = false;
         let mut stop = false;
         ui.horizontal_wrapped(|ui| {
             let w = &mut Widgets::new(ui, &self.playback.studio);
@@ -358,6 +384,8 @@ impl TracksView {
             let hover = "Stop driving, and choose what becomes of this drive";
             stop = w.button_here(button("Stop"), hover);
             open_keys = w.button_here(button("Keys"), "Which keys do what, and choosing others");
+            crate::sounds::panel::button(w, &self.playback.studio);
+            open_sound = w.button_here(button("Volume"), VOLUME);
             // A finished drive that a restart has taken away.
             if let Some(last) = self.last_here() {
                 let text = format!("Keep the last drive ({last})");
@@ -376,9 +404,15 @@ impl TracksView {
         if open_keys {
             self.driving.keys_open = !self.driving.keys_open;
             self.driving.changing = None;
-            if self.driving.keys_open && began && !over {
-                self.playback.studio.send(DrivePause {});
-            }
+            self.sound_open.set(false);
+        }
+        if open_sound {
+            self.sound_open.set(!self.sound_open.get());
+            self.driving.keys_open = false;
+        }
+        let opened = open_keys && self.driving.keys_open || open_sound && self.sound_open.get();
+        if opened && began && !over {
+            self.playback.studio.send(DrivePause {});
         }
         ui.add_space(4.0);
     }
@@ -408,11 +442,18 @@ impl TracksView {
         if (touched || runs) && self.driving.changing.is_none() {
             self.driving.keys_open = false;
         }
+        if touched || runs {
+            self.sound_open.set(false);
+        }
         self.driving.stopping &= !runs;
         self.race_display(ui, rect);
         if self.driving.keys_open {
             return self.keys_card(ui, rect);
         }
+        if self.sound_open.get() {
+            return self.sound_card(ui, rect);
+        }
+        self.sound_trouble(ui, rect);
         let status = self.playback.state().drive.wheel().map(Wheel::status);
         let refused = self
             .playback
@@ -428,7 +469,7 @@ impl TracksView {
         }
     }
 
-    /// Time, speed, lap, the last checkpoint and the countdown. Plain numbers; the game's own pictures come later.
+    /// Time, speed, lap and the last checkpoint. Plain numbers; the game's own pictures come later.
     fn race_display(&self, ui: &egui::Ui, rect: egui::Rect) {
         let p = ui.painter().with_clip_rect(rect);
         let s = self.playback.state();
@@ -466,19 +507,8 @@ impl TracksView {
         }
         let step = w.step_now();
         let middle = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.28);
-        if let Some(n) = w.countdown() {
-            let n = n.to_string();
-            say(
-                &p,
-                middle,
-                Align2::CENTER_CENTER,
-                &n,
-                big * 2.6,
-                Color32::WHITE,
-            );
-        } else if step < GO_SHOWN {
-            let go = Color32::from_rgb(120, 230, 120);
-            say(&p, middle, Align2::CENTER_CENTER, "Go!", big * 2.0, go);
+        if let Some(sign) = self.plain_sign() {
+            plain_start_sign(&p, rect, sign);
         }
         // The last checkpoint, against the ghost that is raced.
         let top = egui::pos2(rect.center().x, rect.top() + 12.0);
@@ -520,7 +550,11 @@ impl TracksView {
             );
         }
         let is_waiting = crate::keys::is_waiting(w);
-        if is_waiting && !self.driving.stopping && !self.driving.keys_open && w.refused().is_none()
+        if is_waiting
+            && !self.driving.stopping
+            && !self.driving.keys_open
+            && !self.sound_open.get()
+            && w.refused().is_none()
         {
             let center = rect.center();
             say(
@@ -574,6 +608,8 @@ impl TracksView {
                 vec![format!("At {}", w.clock())],
             ),
         };
+        // With the countdown, if that is wanted.
+        let start = s.start();
         let can_keep = w.drive().record_count() > 0;
         let can_go_on = w.status() == Status::Paused;
         let finished = w.finish_raw().is_some();
@@ -624,7 +660,7 @@ impl TracksView {
                         ..DriveStop::of()
                     }
                     .into(),
-                    PlaybackSeek::of(Moment::Step(0.0)).into(),
+                    PlaybackSeek::of(Moment::Step(start)).into(),
                     crate::keys::play().into(),
                 ];
                 w.button_for_all(button("Watch it"), hover, watch);
@@ -766,6 +802,7 @@ impl TracksView {
             return;
         }
         let name = self.playback.name(key);
+        let (start, _) = self.playback.ends();
         let mut close = false;
         egui::Panel::bottom("tracks_kept").show(ui, |ui| {
             ui.add_space(2.0);
@@ -777,7 +814,7 @@ impl TracksView {
                 let w = &mut Widgets::new(ui, &self.playback.studio);
                 let watch = [
                     GhostsFollow::of(key).into(),
-                    PlaybackSeek::of(Moment::Step(0.0)).into(),
+                    PlaybackSeek::of(Moment::Step(start)).into(),
                     crate::keys::play().into(),
                 ];
                 w.button_for_all(egui::Button::new("Watch it"), "From the start", watch);
@@ -969,16 +1006,40 @@ impl TracksView {
         else {
             return None;
         };
-        let (library, source) = (std::rc::Rc::clone(&data.library), track.source);
+        let (library, shown) = (Arc::clone(&data.library), Arc::clone(track));
+        let shown_with = self.options.balloon_variant;
         Some(Box::new(move |balloon_variant| {
-            let made = rom.with_views(|_, vfs| {
-                let options = tmds_core::tracks::PlaceOptions { balloon_variant };
-                let track = library.load(vfs, &source, options);
-                let track = track.map_err(|e| e.to_string())?;
+            let read = rom.with_views(|_, vfs| {
+                let track = if balloon_variant == shown_with {
+                    Arc::clone(&shown)
+                } else {
+                    let options = tmds_core::tracks::PlaceOptions { balloon_variant };
+                    let track = library.load(vfs, &shown.source, options);
+                    Arc::new(track.map_err(|e| e.to_string())?)
+                };
                 let cars = tmds_core::cars::CarLibrary::from_vfs(vfs).map_err(|e| e.to_string())?;
-                tmds_session::World::load(vfs, &library, &cars, &track).map_err(|e| e.to_string())
+                let env = track.placement.environment;
+                let car = CarModel::load(vfs, &cars, env).map_err(|e| e.to_string())?;
+                let mut files = HashMap::new();
+                for path in track.collision_files() {
+                    let bytes = vfs.read_path(&path).map_err(|e| format!("{path}: {e}"))?;
+                    files.insert(path.to_ascii_lowercase(), bytes.to_vec());
+                }
+                Ok::<_, String>((track, car, files))
             });
-            made.and_then(|w| w)
+            let (track, car, files) = read.and_then(|r| r)?;
+            let library = Arc::clone(&library);
+            // The shapes are made of the files where nobody waits for them.
+            Ok(Box::new(move || {
+                let map = TrackMap::new(&track, &library.catalog, &mut |path| {
+                    let fail = |e: String| SetupError::File(path.to_owned(), e);
+                    let bytes = files.get(&path.to_ascii_lowercase());
+                    let bytes = bytes.ok_or_else(|| fail("not in the game's files".into()))?;
+                    Hzc::parse(bytes).map_err(|e| fail(e.to_string()))
+                });
+                let map = map.map_err(|e| e.to_string())?;
+                Ok(World::new(Arc::new(map), Arc::new(car)))
+            }))
         }))
     }
 }

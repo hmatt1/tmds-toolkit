@@ -1,14 +1,71 @@
-//! What is written over the picture: the track's labels and the ghosts' names. It is egui's text on top of the drawn picture, so it is not
-//! in a picture without a window.
+//! What lies over the picture. The game's own signs of the start are drawn into it (`docs/formats/race-display.md`). The track's labels and the
+//! ghosts' names are still egui's text on top of it, so they are not in a picture without a window.
 
 use eframe::egui;
-use tmds_render::{Camera, math};
-use tmds_session::Placed;
+use tmds_core::graphics2d::{CellBank, Characters, Palette, compose_cell};
+use tmds_render::{Camera, RgbaTexture, math};
+use tmds_session::{Placed, StartLamp, StartSign};
 
 use super::TracksView;
 use super::camera::Mode;
 use super::ghost_ui::color;
-use super::scene::Label;
+use super::held_over::{PictureDraw, PictureId};
+use super::scene::{Label, Lamp};
+
+/// The countdown's cells and their colours (`CountdownDisplay::create`).
+const SIGNS: &str = "graphics/2dsprites/common/hud/cell/hud_small";
+const SIGNS_PALETTE: &str = "graphics/2dsprites/common/hud/cell/hud_ui_palette.nclr";
+/// Where the game puts them on its screen.
+const SIGN_AT: [i32; 2] = [128, 75];
+/// In a frame of another shape they stay in the middle, and as high above it as on the DS.
+const SIGN_ROOM: [f32; 2] = [0.5, 75.0 / 192.0];
+
+/// The game's signs for the countdown.
+#[derive(Default)]
+pub enum Signs {
+    /// Nobody has needed them yet.
+    #[default]
+    NotRead,
+    /// Where the upper left corner of each lies, by [`StartSign::ALL`].
+    Ready([[i32; 2]; 4]),
+    /// They cannot be shown: plain numbers do it as well.
+    Failed,
+}
+
+/// The number of a sign's cell (`CountdownDisplay::update`).
+fn cell(sign: StartSign) -> usize {
+    match sign {
+        StartSign::One => 10,
+        StartSign::Two => 11,
+        StartSign::Three => 12,
+        StartSign::Go => 13,
+    }
+}
+
+/// The four signs, each with the place of its upper left corner.
+///
+/// # Errors
+/// A file is missing or damaged.
+pub fn read_signs(
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Vec<(RgbaTexture, [i32; 2])>, String> {
+    let file = |path: &str| read(path).ok_or_else(|| format!("{path} is not there"));
+    let say = |e: tmds_core::graphics2d::Graphics2dError| e.to_string();
+    let chars = Characters::parse(&file(&format!("{SIGNS}.ncgr"))?).map_err(say)?;
+    let bank = CellBank::parse(&file(&format!("{SIGNS}.ncer"))?).map_err(say)?;
+    let palette = Palette::parse(&file(SIGNS_PALETTE)?).map_err(say)?;
+    let one = |sign: StartSign| {
+        let c = compose_cell(&bank, cell(sign), &chars, &palette, 0).map_err(say)?;
+        let texture = RgbaTexture {
+            name: sign.text().into(),
+            width: c.image.width(),
+            height: c.image.height(),
+            rgba: c.image.into_rgba(),
+        };
+        Ok((texture, [SIGN_AT[0] + c.left, SIGN_AT[1] + c.top]))
+    };
+    StartSign::ALL.into_iter().map(one).collect()
+}
 
 /// How high above a car its name is (u).
 const NAME_HEIGHT: f32 = 2.4;
@@ -91,6 +148,54 @@ pub fn draw_labels(
 }
 
 impl TracksView {
+    /// The game's sign for this moment, for the frame.
+    pub(super) fn start_over(&mut self) -> Vec<PictureDraw> {
+        let sign = self.playback.state().start_sign();
+        let Some(sign) = sign else { return Vec::new() };
+        if matches!(self.signs, Signs::NotRead) {
+            self.signs = self.load_signs().map_or(Signs::Failed, Signs::Ready);
+        }
+        if self.screen.picture.over.error.is_some() {
+            self.signs = Signs::Failed;
+        }
+        let Signs::Ready(places) = &self.signs else {
+            return Vec::new();
+        };
+        vec![PictureDraw {
+            id: PictureId(sign as u32),
+            at: places[sign as usize],
+            room: SIGN_ROOM,
+        }]
+    }
+
+    fn load_signs(&mut self) -> Option<[[i32; 2]; 4]> {
+        let library = &self.library;
+        let signs = read_signs(&|path| library.read(path)).ok()?;
+        let mut places = [[0; 2]; 4];
+        for ((i, (image, at)), place) in (0u32..).zip(signs).zip(&mut places) {
+            if !self.screen.put_picture(PictureId(i), &image) {
+                return None;
+            }
+            *place = at;
+        }
+        Some(places)
+    }
+
+    /// The same in plain numbers, if the game's own pictures cannot be shown: whoever drives has to know when to go.
+    pub(super) fn plain_sign(&self) -> Option<StartSign> {
+        let sign = self.playback.state().start_sign();
+        sign.filter(|_| matches!(self.signs, Signs::Failed))
+    }
+
+    /// The lamp at the start, for the frame.
+    pub(super) fn start_lamp(&self) -> Lamp {
+        match self.playback.state().start_lamp() {
+            StartLamp::Red => Lamp::Red,
+            StartLamp::Amber => Lamp::Amber,
+            StartLamp::Green => Lamp::Green,
+        }
+    }
+
     /// The names over the cars, but for the one the camera is behind. They make room for the labels at `taken` and for each
     /// other, the first of the list first; one that finds no room is left out.
     pub(super) fn ghost_names(

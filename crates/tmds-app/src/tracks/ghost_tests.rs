@@ -10,7 +10,7 @@ use tmds_core::ghosts::{Medal, SplitPoint, TICK};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{TimeOfDay, TrackSource, fx};
 use tmds_render::RgbaImage;
-use tmds_session::{Driver, GhostKey, Race, Recording, SPEEDS, made_up};
+use tmds_session::{Driver, GhostKey, PlaybackSet, Race, Recording, SPEEDS, made_up};
 
 use super::camera::{self, Mode};
 use super::garage::Car;
@@ -923,6 +923,17 @@ fn the_start_light_turns_green() {
     assert_eq!(lit, [0, 0, 13]);
     assert!(red > 20_000 && green < -20_000, "{red} {green}");
     assert_eq!(look(&mut w, &mut v, 0.0), ([13, 0, 0], red), "red again");
+    // With the countdown the amber one is lit in its last second, and the green one at the start itself.
+    v.playback.run(PlaybackSet {
+        countdown: Some(true),
+        ..PlaybackSet::of()
+    });
+    assert_eq!(look(&mut w, &mut v, -61.0).0, [13, 0, 0]);
+    let (lit, between) = look(&mut w, &mut v, -60.0);
+    assert_eq!(lit, [0, 13, 0]);
+    assert!(green < between && between < red, "{green} {between} {red}");
+    assert_eq!(look(&mut w, &mut v, -1.0).0, [0, 13, 0]);
+    assert_eq!(look(&mut w, &mut v, 0.0).0, [0, 0, 13]);
     assert_eq!(gpu.renderer.borrow().uploads_made(), uploads);
     assert_no_gpu_errors(&v);
 }
@@ -1441,9 +1452,10 @@ fn every_start_with_lamps_turns_green() {
             continue;
         }
         with += 1;
-        let after = lit(m.started.as_ref().expect("lamps"));
+        let [amber, green] = m.lit.as_ref().expect("lamps");
         let on = |k| [0, 1, 2].map(|i| Some(if i == k { 13 } else { 0 }));
-        assert_eq!((before, after), (on(0), on(2)), "{path}");
+        let all = [before, lit(amber), lit(green)];
+        assert_eq!(all, [on(0), on(1), on(2)], "{path}");
         v.set_mode(Mode::Start);
         let look = |w: &mut Window, v: &mut TracksView, started: bool| {
             v.playback.open(started.then(made_up::race));

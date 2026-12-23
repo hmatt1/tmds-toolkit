@@ -19,6 +19,7 @@ use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
 use crate::runs::{Press, RunButton, Variant};
 use crate::session::{Behind, Session, Stage};
+use crate::sounds::{EffectChange, Preset};
 
 /// What an edit is told besides the document.
 pub struct Around<'a>(pub(crate) Sight<'a>);
@@ -200,6 +201,9 @@ commands! {
         /// Whether they glide at every speed, for screens that show more pictures than there are steps. Whoever drives then sees each step
         /// one later. The steps themselves stay as they are.
         smooth: Option<bool>,
+        /// Whether the timeline begins with the countdown, 181 steps before the race clock, as a race does. A preference: it stays when
+        /// another track is opened.
+        countdown: Option<bool>,
     }
 
     /// Turns a camera. Fields that are left out stay, `null` puts one back.
@@ -287,6 +291,42 @@ commands! {
         /// `false` lets the ghosts go with all others again, before anything else that is given. With `true` or `false`, only what differs
         /// from how the line looks now is changed.
         own: Change<bool>,
+    }
+
+    /// Changes which sounds of the race are heard, and whose. All of it belongs to the project; whether there is any sound is `sound.set`.
+    /// Fields that are left out stay, `null` puts one back to how it is in the game.
+    Edit EffectsSet = "effects.set" {} optional {
+        /// All of them at once, before the others here: `as_in_the_game`, `everything`, `quiet`.
+        preset: Option<Preset>,
+        /// The full engine, by revolutions and gear: `{ "on": true, "whose": "all" }`. `whose` is `followed` or `all`; either can be left out.
+        engine: Change<EffectChange>,
+        /// The simple engine the game gives to the nearest other car. A car with the full one does not have this one, too.
+        nearest_engine: Change<EffectChange>,
+        /// The sound at a checkpoint and at the end of a lap. In the game only the player's own car has it.
+        checkpoint: Change<EffectChange>,
+        /// Tyres that slide.
+        skid: Change<EffectChange>,
+        /// Crashes.
+        crash: Change<EffectChange>,
+        /// The horn, for ghosts whose buttons are known.
+        horn: Change<EffectChange>,
+        /// The sound of a boost pad.
+        boost_sound: Change<EffectChange>,
+        /// The beeps of the countdown. It has no `whose`.
+        countdown_beeps: Change<EffectChange>,
+        /// 3, 2, 1, go over the picture. It has no `whose`.
+        countdown_pictures: Change<EffectChange>,
+        /// The lamps at the start: red, amber, green. Without them they stay red. It has no `whose`.
+        start_lamps: Change<EffectChange>,
+    }
+
+    /// Switches the sound on or off, and sets how loud it is. It is off at first, and no project switches it on. There is no sound while the
+    /// race stands, is moved by hand, or plays at another speed than 1.
+    View SoundSet = "sound.set" {} optional {
+        /// Whether there is any.
+        on: Change<bool>,
+        /// From 0 to 1.
+        volume: Change<f64>,
     }
 
     /// Gets the caller to the wheel on the open track, at the countdown, with the track's own car. The shown ghosts drive along. The answer has
@@ -472,6 +512,10 @@ commands! {
         run: GhostRef,
     } optional {}
 
+    /// Sounds the horn of the followed ghost, now and once. It is heard while the race plays and the sound is on. Whoever drives has it on a
+    /// key of theirs: `drive.hold`.
+    View SoundHorn = "sound.horn" {} optional {}
+
     /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens.
     Undo EditUndo = "edit.undo" {} optional {}
 
@@ -497,6 +541,10 @@ queries! {
         /// Which one, like `gold`.
         ghost: GhostRef,
     } optional {}
+
+    /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where
+    /// its car was, or `ours`, which the game does not play for a ghost.
+    Query EffectsGet = "effects.get" {} optional {}
 
     /// Gives a ghost of the project as a file: the game's own format, with the buttons behind it if it has them, and the paint it wears now.
     Query GhostsExport = "ghosts.export" {
@@ -711,6 +759,7 @@ impl View for PlaybackSet {
         let t = &mut cx.stage.transport;
         t.speed = speed.transpose()?.unwrap_or(t.speed);
         t.smooth = self.smooth.unwrap_or(t.smooth);
+        t.countdown = self.countdown.unwrap_or(t.countdown);
         Ok(Done {})
     }
 }

@@ -924,7 +924,13 @@ fn an_own_track_opens_while_a_ghost_drives() {
         assert_eq!((v.mode, v.playback.ticks()), (Mode::Overview, 0.0));
         idle(&mut w, &mut v);
         assert!(w.text.contains("by NOBODY") && w.find("Restart").is_none());
-        assert!(v.screen.picture.shown.as_ref().is_some_and(|s| !s.started));
+        assert!(
+            v.screen
+                .picture
+                .shown
+                .as_ref()
+                .is_some_and(|s| s.lamp == super::scene::Lamp::Red)
+        );
     }
 }
 

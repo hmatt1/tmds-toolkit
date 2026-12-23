@@ -31,7 +31,10 @@ pub struct Report {
 }
 
 /// Makes what a car drives on, with one of the three balloons.
-pub type Grounds = Box<dyn Fn(u8) -> Result<tmds_sim::World, String>>;
+pub type Grounds = Box<dyn Fn(u8) -> Result<Build, String>>;
+
+/// Makes the world of what [`Grounds`] has read. That is a job, on a thread where there are any.
+pub type Build = Box<dyn FnOnce() -> Result<tmds_sim::World, String> + Send>;
 
 /// Reads a medal's file.
 pub type Reader = Box<dyn Fn(&tmds_core::ghosts::MedalGhost) -> Result<Vec<u8>, String>>;
@@ -144,6 +147,11 @@ impl Studio {
         self.0.session.borrow_mut().mark_run_saved(number, run);
     }
 
+    /// Somebody listens to these ghosts: see [`Session::want_sounds`].
+    pub fn want_sounds(&self, keys: &[crate::names::GhostKey]) {
+        self.0.session.borrow_mut().want_sounds(keys);
+    }
+
     /// The open track can be driven on. `balloon`: the ones it is shown with. To be called again when that changes.
     pub fn bring_grounds(&self, balloon: u8, grounds: Option<Grounds>) {
         if let Some(race) = self.0.session.borrow_mut().race_to_change() {
@@ -225,7 +233,10 @@ impl Shell {
                 Some(make) => make(balloon),
                 None => Err("this track cannot be driven here".into()),
             };
-            self.session().answer_ground(balloon, ground);
+            match ground {
+                Ok(build) => self.session().build_ground(balloon, build),
+                Err(e) => self.session().answer_ground(balloon, Err(e)),
+            }
         }
         let reader = self.0.reader.borrow();
         loop {

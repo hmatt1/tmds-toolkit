@@ -22,6 +22,8 @@ tmds-core = { path = "../tmds-core" }
 tmds-render = { path = "../tmds-render" }
 # The open project: state, commands, undo, clock and jobs.
 tmds-session = { path = "../tmds-session" }
+# To look into the ghosts that were driven.
+tmds-sim = { path = "../tmds-sim" }
 # App framework, wgpu renderer (no glow). eframe's default `wgpu` feature would also turn on
 # wgpu's WebGL backend (via egui-wgpu/default), so it is replaced by `wgpu_no_default_features`
 # and the backends are chosen below. The rest is eframe's default set minus system fonts and the
@@ -92,6 +94,7 @@ web-sys = { version = "0.3.103", features = [
     "AudioContextState",
     "AudioDestinationNode",
     "AudioNode",
+    "AudioParam",
     "AudioScheduledSourceNode",
     "BaseAudioContext",
     "BeforeUnloadEvent",
@@ -105,6 +108,7 @@ web-sys = { version = "0.3.103", features = [
     "Gamepad",
     "GamepadButton",
     "GamepadMappingType",
+    "GainNode",
     "HtmlAnchorElement",
     "IdbDatabase",
     "IdbFactory",

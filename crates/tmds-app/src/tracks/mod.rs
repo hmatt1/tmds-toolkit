@@ -28,8 +28,11 @@ mod ghost_tests;
 mod ghost_ui;
 mod ghosts;
 mod held_lines;
+mod held_over;
 pub mod order;
 mod over;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod over_rom_tests;
 mod own;
 mod picture;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -38,6 +41,9 @@ mod picture_tests;
 mod rom_tests;
 pub mod scene;
 mod screen;
+mod sound;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sound_tests;
 mod stage;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod trial_tests;
@@ -46,6 +52,7 @@ mod view_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod walk_tests;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -65,6 +72,7 @@ use crate::data_source::DataSource;
 use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library};
 use crate::rom_source::RomSource;
+use crate::sounds::race::RaceSound;
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
@@ -99,7 +107,7 @@ struct Entry {
 /// What is read once per ROM.
 struct Data {
     /// Shared with what makes the ground that somebody drives on.
-    library: Rc<TrackLibrary>,
+    library: Arc<TrackLibrary>,
     no_cull: NoCull,
     texts: Result<Texts, String>,
     /// Every source with a track, in the game's order.
@@ -187,8 +195,13 @@ struct TracksView {
     width: f32,
     playback: Playback,
     driving: drive::DriveView,
+    sound: RaceSound,
+    /// The card with the volume and the switches is open.
+    sound_open: Cell<bool>,
     lines: GhostLines,
     editor: editor::Editor,
+    /// The game's signs for the countdown.
+    signs: over::Signs,
     /// The cars' measures by environment, read with the first ghost.
     rigs: Option<Result<[CarRig; 3], String>>,
     /// How the camera of [`Mode::Above`] has been turned by hand. That of [`Mode::Follow`] is in the session.
@@ -254,8 +267,11 @@ impl TracksView {
             width: 0.0,
             playback: Playback::new(studio),
             driving: drive::DriveView::default(),
+            sound: RaceSound::default(),
+            sound_open: Cell::new(false),
             lines: GhostLines::default(),
             editor: editor::Editor::default(),
+            signs: over::Signs::default(),
             rigs: None,
             above: camera::above(),
             drawn: (0, 0),
@@ -296,7 +312,7 @@ impl TracksView {
             .and_then(|r| r);
         self.state = match data {
             Ok((library, no_cull, entries)) => DataState::Ready(Box::new(Data {
-                library: Rc::new(library),
+                library: Arc::new(library),
                 no_cull,
                 texts: Texts::load(&|p: &str| self.library.read(p)),
                 entries,
@@ -875,6 +891,7 @@ impl TracksView {
         let cars = self.ghost_cars();
         self.draw(ui, rect, camera, &cars);
         self.tell_picture();
+        self.sound_turn(ui.ctx(), &camera);
         let mut taken = Vec::new();
         if self.show[MARKERS]
             && !self.is_driving()
@@ -934,6 +951,7 @@ impl TracksView {
         let mut cars: Vec<Car> = cars.iter().rev().map(Car::from).collect();
         cars.extend(self.drivers_car());
         let lines = self.ghost_lines();
+        let over = self.start_over();
         // Whoever drives sees what the game shows.
         let mut overlays = self.show;
         overlays[MARKERS] &= !self.is_driving();
@@ -944,7 +962,7 @@ impl TracksView {
             origin: self.order_origin(&camera),
             close: matches!(self.mode, Mode::Start | Mode::Follow),
             clears_black: self.mode == Mode::Start,
-            started: self.playback.has_started(),
+            lamp: self.start_lamp(),
             haze: self.haze[self.mode as usize],
             sky_angle: self.screen.sky_angle(),
             wireframe: self.wireframe,
@@ -956,6 +974,7 @@ impl TracksView {
                 detailed: self.playback.detailed,
                 cars: &cars,
             },
+            over: &over,
             ..Frame::default()
         };
         let (rigs, playback) = (&self.rigs, &self.playback);
@@ -1361,6 +1380,7 @@ impl SourceView for TracksView {
     }
 
     fn hide(&mut self) {
+        self.sound.rest();
         self.screen.hide();
     }
 
@@ -1417,6 +1437,7 @@ impl SourceView for TracksView {
         }
         if covers {
             // The race waits meanwhile, as it does behind another view.
+            self.sound.rest();
             self.step_ghosts(ui.ctx());
             if panels.info {
                 self.info(ui);
@@ -1444,7 +1465,9 @@ impl SourceView for TracksView {
         if failed > 0 {
             ui.colored_label(ui.visuals().warn_fg_color, missing_models(failed));
         }
+        let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
+        self.sound_over(ui, rect);
     }
 }
 

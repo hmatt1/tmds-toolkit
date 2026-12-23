@@ -10,6 +10,7 @@
 //! - Scenes: many uploaded models in one frame with one depth buffer ([`Renderer::render_scene`],
 //!   [`DrawInstance`]), each with its own transform and materials; [`track`] has what a whole track adds
 //!   (draw orders, the sky's placement, the code-drawn ground plane).
+//! - Over the frame: the game's 2D pictures and texts in the DS's pixels ([`Renderer::draw_over`], [`over`]).
 //! - Output: an [`OffscreenTarget`] (colour + depth) the app can show as a texture, or an
 //!   [`RgbaImage`] through [`render_to_rgba`] (headless).
 //!
@@ -28,6 +29,7 @@ mod test_gpu;
 pub mod formula;
 pub mod math;
 pub mod model;
+pub mod over;
 pub mod overlay;
 pub mod presets;
 pub mod ribbon;
@@ -47,6 +49,7 @@ pub use model::{
     Material, MaterialTexture, Mesh, PolygonMode, Primitive, PrimitiveKind, RenderModel, Rgb5,
     RgbaTexture, TexGen, Vertex,
 };
+pub use over::{DS_SCREEN, OverDraw, OverFit};
 pub use overlay::{GpuOverlay, Line, LineOverlay, OverlayDraw, surface_color, validate_overlay};
 pub use presets::Preset;
 pub use ribbon::{Along, RibbonLook, RibbonWidth};
