@@ -16,7 +16,7 @@ bytes); **medium** = inferred.
 | 1 | VFS: `vfs.zip` + `vfs.bin` + `vfs.dat` | ROM FS root | 1 set, 3457 files | index custom, zip standard | `src/io/file_system.cpp`, `src/io/packed_file_index.cpp` (none) | high, bytes checked |
 | 2 | Track script `.dcsc` | `Scenes/<env>/<difficulty>/<n>.dcsc` | 135 | Lua 5.0 bytecode, fx32 numbers | `src/overlay2/ov002_track_loader.cpp:122` (none) | high, header checked |
 | 3 | Config/screen scripts `.luac` | `Scripts/{config,screens,tracks}/` | 28 | same | `src/resources/script_file.cpp:60` (none) | high |
-| 4 | **Packed track** (bitstream) | save slots, wireless share, network race | 60 save slots | yes | `trackLoaderUnpack` (`trackLoaderPack`), `src/overlay2/ov002_track_loader.cpp:218-336` | high |
+| 4 | **Packed track** (bitstream) | save slots, wireless share, network race | 60 save slots | yes | `trackLoaderUnpack` (`trackLoaderPack`), `src/overlay2/ov002_track_loader.cpp:196-314` | high |
 | 5 | **Ghost** `.bin` | `Ghosts/<Env>/<difficulty>/<n>/{bronze,silver,gold}.bin` | 270 | yes | `CarRecording::loadFile`, `src/race/car_recording.cpp:421` (frames: `writeFrame` :145, no file writer) | high, all 270 decoded |
 | 6 | **Save image** `.sav` | card EEPROM, 64 KiB | 1 | yes | `src/io/save_tables_load.cpp`, `saved_tracks.cpp` (both) | high, markers checked |
 | 7 | **Collision mesh** `.hzc` | `Graphics/Tracks/<env>/` | 771 | yes | `CollisionMesh::load`, `src/collision/collision_mesh.cpp:313` (none) | high, header checked |
@@ -95,19 +95,22 @@ bytes); **medium** = inferred.
 
 ## 4. Packed track (custom tracks: save, share, network race)
 
+- Spec: [custom-tracks.md](custom-tracks.md) (supersedes this section).
+
 One format, three uses:
-- **Editor save:** `src/editor/track_editor.cpp:2314-2364`, 0x250-byte buffer.
+- **Editor save:** `TrackEditor::saveTrack`, `src/editor/track_editor.cpp:2035-2059`, 0x250-byte buffer.
 - **Send/Receive Track** over local wireless: `src/overlay3/send_track_send.cpp`, `send_track_recv.cpp:263`.
 - **Network race track:** `src/network/saved_track_transfer.cpp:82-118`, unpacked at
-  `src/overlay2/ov002_race_track.cpp:665-678`.
+  `src/overlay2/ov002_race_track.cpp:473-490`.
 
-In every case the bytes on the wire are the save-slot payload, without the save's markers and CRC.
+In every case the bytes on the wire are the save-slot payload, without the save's markers and check value. Bytes of a piece
+beyond the track's size are not track data.
 
-LSB-first bitstream (`ov002_track_loader.cpp:85-103`). Bit offsets:
+LSB-first bitstream (`ov002_track_loader.cpp:65-83`). Bit offsets:
 
 | bit | width | field |
 |---|---|---|
-| 0 | 12×(8+8) | `trackName[12]` and `authorName[12]`, **interleaved** byte by byte; 11 usable characters (`parseInfo` forces `[11] = 0`) |
+| 0 | 12×(8+8) | `trackName[12]` and `authorName[12]`, **interleaved** byte by byte; 11 usable characters (`parseInfo` forces `[11] = 0`; `trackLoaderUnpackInfo` does not) |
 | 192 | 8 | lapCount |
 | 200 | 1 | isPlatform |
 | 201 | 8 | authorRetries |
@@ -115,15 +118,15 @@ LSB-first bitstream (`ov002_track_loader.cpp:85-103`). Bit offsets:
 | 211 | 2 | timeOfDay (rise/day/set) |
 | 213 | 4 | difficulty |
 | 217 | 7+4+5+5+6 | year, month, day, hour, minute |
-| 244 | 6 | "second": **`trackLoaderPack` writes `hour` again** (`:240`), unpack reads it as second (`:325`) |
-| 250 | 4×32 | authorTime, goldTime, silverTime, bronzeTime: u32 written in big-endian byte order (`:372-377`) |
+| 244 | 6 | "second": **`trackLoaderPack` writes `hour` again** (`:218`), unpack reads it as second (`:303`) |
+| 250 | 4×32 | authorTime, goldTime, silverTime, bronzeTime: u32 written in big-endian byte order (`:350-364`) |
 | 378 | 3×8 | gold, silver, bronze retries (platform tracks) |
-| 402 | 7 | pieceCount (≤127) |
+| 402 | 7 | pieceCount (≤127; the editor stops at 126) |
 | 409 | 28 each | piece: **id 8, rotation 2 (quarter-turns), gx 6, gy 6, gz 6** |
 
 There is no variant field: the raised/balloon model and the collision dup index are worked out again on load.
 Grid 20×20×20, cell 32×8×32 (`ov002_race_track.h:22-24`, `trackPieceGetGridPos`, `ov002_track_piece.cpp:962-967`). Checkpoints are
-not stored: each checkpoint-type piece gets a `cp<n>` trigger in piece order (`ov002_race_track.cpp:1473-1576`).
+not stored: each checkpoint-type piece gets a `cp<n>` trigger in piece order (`ov002_race_track.cpp:1285-1352`).
 In-memory struct: `TrackInfo`, `src/io/save_tables.h:229-270`.
 
 ## 5. Ghost `.bin`
@@ -176,6 +179,8 @@ written to the card. `src/menus/save_ghost_screen.cpp` exists, but no card write
 
 ## 6. Save image (`.sav`, 64 KiB EEPROM)
 
+- Spec: [save.md](save.md) (supersedes this section where they differ).
+
 `CARD_IdentifyBackup` type EEPROM 512 kbit (`src/io/game_card_backup.cpp:162`). There is no magic and no
 version: the layout is fixed and read in order (`src/io/save_tables_load.cpp:32-44,169-198`).
 
@@ -188,7 +193,7 @@ version: the layout is fixed and read in order (`src/io/save_tables_load.cpp:32-
     bit 31 is dropped), the new bit goes in at bit 0, and only then is bit 31 tested: if it is set, the register
     is XORed with the polynomial. Initial value and polynomial come from `SaveReader`/`SaveWriter`'s setup; take
     them from the code, not from this doc.
-  - A bad check value resets **every** table to defaults (`save_tables_load.cpp:199-237`).
+  - A bad check value in one table resets **every** table to defaults (`save_tables_load.cpp:199-237`). A bad track copy does not.
 
 | offset | length | table |
 |---|---|---|
@@ -200,8 +205,8 @@ version: the layout is fixed and read in order (`src/io/save_tables_load.cpp:32-
 | 0x8500 + s×0x1FC | ≤0x1FC | saved track s, copy 2 (read only when copy 1 fails its CRC, then repaired) |
 
 - **Slot size:** a slot is 0x1FC bytes, and that has to hold the payload + 4-byte check + a 2-byte marker for
-  every 0x100 boundary the slot crosses. The largest packed track (127 pieces) is 0x1F0 bytes, so a writer
-  must check the framed size, not just the payload size.
+  every 0x100 boundary the slot crosses. The largest packed track (127 pieces) is 0x1F0 bytes, 0x1F8 framed, so it always
+  fits (computed for all 120 places).
 - **Game bug, `SavedTracks::repairCopy`** (`saved_tracks.cpp:113,200`): when copy 1 fails its check and copy 2
   is good, the game rewrites copy 1 at `repairSlot * 0x1FC + 0xD00`. `repairSlot` is the *logical* index, while
   `readCopy` maps logical to physical (`:128`). With a gap from a deleted track before it, the game overwrites
@@ -212,10 +217,8 @@ version: the layout is fixed and read in order (`src/io/save_tables_load.cpp:32-
 - **ProfileProgress** (6861 bits): coppers ×5 (20 bits each), medal counts, play time; then per race ×90
   (`index = difficulty*15 + env*5 + n`): bestTime 32, medals 4 (1 author, 2 gold, 4 silver, 8 bronze),
   finishes 11, `unk3A8` 11; platform ×15 and puzzle ×15; network counters.
-- The sample `.sav` has **no saved tracks** (0xD00 is all `FF`). Testing the track codec on the save needs one
-  made in an emulator.
 - Offsets come from simulating the writer; the code records them at load rather than using constants.
-  Confirm them when the first parser runs.
+  Confirmed on the sample by an independent reader: all ten check values and all 13 markers are right.
 
 ## 7. Collision mesh `.hzc`
 

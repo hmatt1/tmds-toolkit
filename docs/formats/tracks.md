@@ -65,7 +65,7 @@ constructor and `raceSetupReset` set `timeOfDay = 2` (`race_setup.cpp:62-77,93-9
 | 7 puzzle | `raceSetupSetRace(7, n, d, 3, 3)` (`race_starter.cpp:76-79`) | `TrackEditor::enter`: `puz/<difficulty>/<n>`, pieces locked (`src/editor/track_editor.cpp:725-752`); `raceTrackLoad` does nothing in modes 6 and 7 (`ov002_race_track.cpp:462`) | the file's | the profile's `nextTimeOfDay` |
 | 3 Quick Race | `raceSetupNextShuffledTrack` (`race_setup.cpp:228-290`, from `InGameMode::enter`, `src/core/in_game_mode.cpp:162-166`) | `raceTrackLoad`: `<env>/<difficulty>/<n>` | from the shuffled index (`order / 15` = difficulty, `(order mod 15) / 5` = environment, `order mod 5` = n), **not** the file's | **the file's `TimeOfDay`** (default 1 when absent, `:264-267`) |
 | 6 editor | `raceSetupSetRace(6, slot, 6, env, menu tod)` (`race_starter.cpp:121-123`) | a saved track, or `tracks/prebuild<env>` when the slot is negative (`track_editor.cpp:753-760`) | the menu's | the menu's |
-| 4, 5 Hot Seat | `raceSetupSetRace(mode, first listed track, d, env, k)` with k = the profile's `nextTimeOfDay`, then advanced (`race_starter.cpp:102-116`); k is never 3, so `raceSetupReadTrackInfo` is not called | `raceTrackLoad`: `<env>/<difficulty>/<n>` | the menu's | the profile's `nextTimeOfDay` |
+| 4, 5 Hot Seat | `raceSetupSetRace(mode, first listed track, d, env, k)` with k = the profile's `nextTimeOfDay`, then advanced (`race_starter.cpp:102-116`); k is never 3, so `raceSetupReadTrackInfo` is not called. `NetworkGame::setupPlayerCars` then replaces both for a saved track (`network_game.cpp:505-516`) | `raceTrackLoad`: `<env>/<difficulty>/<n>`, or a saved track (difficulty 6) | built-in: the menu's; custom: the saved track's | built-in: the profile's `nextTimeOfDay`; custom: the saved track's |
 | 2 network race | `NetworkGame::setupRace` (`src/network/network_game.cpp:455-503`) | `raceTrackLoad`: `<env>/<difficulty>/<n>`, or the received track (difficulty 6) | built-in: the session's `settings.environment` (`:477`) | built-in: **always 0 (`rise`)** (`:478`; `setupPlayerCars` only clamps values ≥ 3 to 0, `:517-521`); custom: the saved track's (`:465-475`, `:507-515`) |
 
 `raceSetupReadTrackInfo(path, &env, &tod, &lap, &time)` (`race_setup.cpp:341-361`) is how modes 1, 7, 8 and 3 learn the
@@ -196,13 +196,15 @@ dereferences NULL). Reject rotations > 3 ([track-pieces.md](track-pieces.md) 2.4
   gives gold = silver = bronze = 0; otherwise gold = t + 0x2000 (2.0 s), silver = gold + 0x3000 (3.0 s), bronze =
   silver + 0x5000 (5.0 s), i.e. author + 2, + 5, + 10 seconds, with s32 wrap-around. `getRaceMedal` uses these stored
   times for difficulty 6 (`race_result_screens.cpp:584-589`); the mode 6 result screen shows them
-  (`:470-483`) and the mode 6 HUD targets author + 0x2000 (`ov002_race_hud.cpp:1057-1068`).
+  (`:470-483`) and the mode 6 HUD targets author + 0x2000 (`ov002_race_hud.cpp:1057-1068`). These are only the
+  defaults: the author can change the three goals (`TrackSettingsScreen::update`,
+  `src/menus/track_settings_screen.cpp:143-244`), and the saved track stores the result ([custom-tracks.md](custom-tracks.md) §3).
 - **(ROM)** For every one of the 90 races, author < gold < silver < bronze (gold is 0.02 to 14.29 s above the author
   time), so they are not author + 2/5/10 s.
-- **Platform** (mode 8): medals are graded by retries, from `PlatformProgression` `[6..8]` (`getPlatformMedalTargets`,
-  `progression.cpp:141-156`), kept as `u8` (`PlatformProgressionEntry::medals`, `src/io/save_tables.h:40`: a number
-  above 255 loses its high bits). The `AuthorTime` row is still read but no medal uses it. **(ROM)** 12 of 15 platform tables
-  have `AuthorTime` 0.
+- **Platform** (mode 8): medals are graded by retries, for a custom track from the retries stored in it
+  (`getPlatformMedalTargets`, `progression.cpp:148-154`), else from `PlatformProgression` `[6..8]` (`:141-147`),
+  kept as `u8` (`PlatformProgressionEntry::medals`, `src/io/save_tables.h:40`: a number above 255 loses its high bits).
+  The `AuthorTime` row is still read but no medal uses it. **(ROM)** 12 of 15 platform tables have `AuthorTime` 0.
 - **Puzzle** (mode 7): gold/silver/bronze times from `PuzzleProgression` `[6..8]` (`getPuzzleMedalTargets`,
   `:159-170`). **(ROM)** Puzzle `AuthorTime` rows are 0 or absent.
 - Medal ghosts exist for the 90 races only ([inventory.md](inventory.md) §5); their frame data is M6's concern, but a
@@ -215,7 +217,8 @@ dereferences NULL). Reject rotations > 3 ([track-pieces.md](track-pieces.md) 2.4
 the finish line counts laps depends on the **start piece** being a multilap piece, not on the lap count
 (`RaceState::onFinishLine`, `race_state.cpp:315-367`, §5.6). **(ROM)** Lap counts are 1, 2 or 3; every table with more
 than one lap starts on a multilap piece; one (`ral/hard/1`) starts on a multilap piece with 1 lap (a one-lap circuit).
-A `LapCount` of 0 would make `lapsLeft` 0 and never finish: reject 0.
+With a multilap start, a `LapCount` of 0 would make `lapsLeft` 0 and the race never finish; other tracks do not use the
+count to finish (`:317-323`). No built-in table has 0: reject it.
 
 ## 3. Placement
 
