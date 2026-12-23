@@ -882,7 +882,11 @@ fn button_file(name: &str) -> (String, String, Vec<Buttons>) {
     );
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let (first, rest) = text.split_once('\n').expect("a race's name, then buttons");
-    let inputs: Vec<&str> = rest.split_whitespace().collect();
+    let inputs: Vec<&str> = rest
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .collect();
     let mut keys = Vec::new();
     for part in &inputs {
         let (names, n) = part.split_once(':').expect("buttons:pictures");
@@ -1059,7 +1063,7 @@ fn the_six_drives_as_ghost_files() {
         d.extend(&all).unwrap();
         d.advance(usize::MAX);
         assert_eq!(d.progress().driven, all.len(), "{}", case.file);
-        let file = ghost::write_ghost(&d, &About::of(&course.track, 0)).unwrap();
+        let file = ghost::write_ghost(&d, &About::default()).unwrap();
         let g = Ghost::decode(&file).unwrap();
         let Extra::Good(block) = ghost::read_extra(&file, &g) else {
             panic!("{}: no block", case.file);
@@ -1093,6 +1097,37 @@ fn the_six_drives_as_ghost_files() {
             g.records().len(),
             block.buttons.len()
         );
+    }
+}
+
+/// The game's cars with changed numbers: the same as if `config/vehicles` had them, surfaces and gears too.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_modified_car_is_changed_in_every_place() {
+    use tmds_core::pieces::Environment;
+    for e in Environment::ALL {
+        let car = car_model(e);
+        assert!(!car.is_modified());
+        let change = |p: &mut tmds_core::cars::CarParams| {
+            p.numbers.side_friction /= 2;
+            p.numbers.normal_driving_friction *= 3;
+            p.numbers.collision_elasticity += 100;
+            p.numbers.rear_radius += 50;
+            p.numbers.rpm_max += 0x10_0000;
+        };
+        let changed = car.modified(|c| change(&mut c.params)).unwrap();
+        let mut vehicles = car_library().vehicles.clone();
+        change(&mut vehicles.cars[e.index()]);
+        let height = tmds_sim::model_height(vfs(), e).unwrap();
+        let expected = CarModel::new(&vehicles, e, height).unwrap();
+        assert_eq!(changed.fingerprint(), expected.fingerprint(), "{e:?}");
+        // Grass has numbers of its own, as factors.
+        let (grip, old) = (changed.numbers_on(1), car.numbers_on(1));
+        assert!(
+            (grip.side_friction * 2 - old.side_friction).abs() <= 2,
+            "{e:?}"
+        );
+        assert!(changed.is_modified() && !expected.is_modified());
     }
 }
 
@@ -1152,7 +1187,7 @@ fn ghost_of(a: &Agreed) {
     all.extend(&a.keys);
     d.extend(&all).unwrap();
     d.advance(usize::MAX);
-    let file = ghost::write_ghost(&d, &About::of(&course.track, 0)).unwrap();
+    let file = ghost::write_ghost(&d, &About::default()).unwrap();
     let g = Ghost::decode(&file).unwrap();
     let Extra::Good(block) = ghost::read_extra(&file, &g) else {
         panic!("{name}: no block");

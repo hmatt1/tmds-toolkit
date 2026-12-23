@@ -22,6 +22,8 @@ const SETTLING_STEPS: u8 = 16;
 pub struct Events {
     /// X or Y put the car back.
     pub put_back: Option<PutBack>,
+    /// The horn sounds: R was pressed, not only held, and X and Y are taken at this moment (not in the run-out).
+    pub horn: bool,
     /// "Go": the pedals work from the next update on, and the clock is at 0.
     pub started: bool,
     /// The checkpoints that counted, as bits: bit `i` for [`TrackMap::triggers`]`[i]`. Almost always one at most.
@@ -176,6 +178,7 @@ fn update_race<T: Trace>(
     let before = std::mem::replace(&mut state.buttons_before, buttons);
     // W1.
     if state.race.restart_allowed {
+        events.horn = buttons.pressed(before, Buttons::HORN);
         events.put_back = restart_keys(world, state, buttons, before, trace)?;
     }
     trace.stage(Stage::RestartKeys, state);

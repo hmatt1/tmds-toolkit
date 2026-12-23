@@ -3,16 +3,17 @@
 use std::fmt::Write as _;
 
 use tmds_core::cars::CarLibrary;
+use tmds_core::custom::{CustomTrack, PackedTrack};
 use tmds_core::ghosts::{Ghost, TICK, track_layout};
-use tmds_core::tracks::{HudTime, PlaceOptions, Track, TrackLibrary, TrackSource};
+use tmds_core::tracks::{
+    CustomSource, HudTime, PlaceOptions, TimeOfDay, Track, TrackLibrary, TrackSource,
+};
 use tmds_core::vfs::Vfs;
-use tmds_sim::ghost::{self, About, Block, Extra, Kind, TrackId, Verdict, What};
+use tmds_sim::driver::COUNTDOWN;
+use tmds_sim::ghost::{self, About, Block, Extra, Kind, Misfit, TrackRef, Verdict, What};
 use tmds_sim::{Buttons, Drive, MAX_UPDATES, RunStart, SIM_VERSION, Stop, World};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-/// The updates of the countdown. The next one has the first record.
-const COUNTDOWN: usize = 181;
 
 // ---- buttons as text ----
 
@@ -74,6 +75,46 @@ pub fn parse_buttons(text: &str) -> Result<Vec<Buttons>> {
     Ok(out)
 }
 
+/// What the remarks of a list say about it. The files of `tools/emulator-trace` name the race in the first line, and begin where the
+/// emulator's saved state is, inside the countdown.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Remarks {
+    /// `# RallyB2`: `ral/easy/1`.
+    race: Option<String>,
+    /// `# begins at update 19`.
+    begins_at: Option<usize>,
+}
+
+impl Remarks {
+    fn of(text: &str) -> Self {
+        let mut out = Self::default();
+        for line in text.lines() {
+            let Some((_, remark)) = line.split_once('#') else {
+                continue;
+            };
+            let remark = remark.trim();
+            if let Some(n) = remark.strip_prefix("begins at update ") {
+                out.begins_at = out.begins_at.or(n.trim().parse().ok());
+            }
+            out.race = out.race.or_else(|| race_of(remark));
+        }
+        out
+    }
+}
+
+/// The game's name of a race, such as RallyB2, as `ral/easy/1`.
+fn race_of(name: &str) -> Option<String> {
+    let (folder, rest) = [("Stadium", "sta"), ("Desert", "des"), ("Rally", "ral")]
+        .iter()
+        .find_map(|(n, folder)| Some((folder, name.strip_prefix(n)?)))?;
+    let &[group @ b'A'..=b'F', number @ b'1'..=b'5'] = rest.as_bytes() else {
+        return None;
+    };
+    let group =
+        ["practice", "easy", "medium", "hard", "extreme", "bonus"][usize::from(group - b'A')];
+    Some(format!("{folder}/{group}/{}", number - b'1'))
+}
+
 /// Days since 1970-01-01 of a date like 2026-12-23.
 pub fn parse_date(s: &str) -> Result<u32> {
     let wrong = || format!("{s:?} is not a date like 2026-12-23");
@@ -131,31 +172,93 @@ pub struct Game<'a> {
     pub cars: CarLibrary,
 }
 
+/// An own track as it comes from a save, a packed file or a ghost.
+pub struct OwnTrack {
+    pub from: CustomSource,
+    pub track: PackedTrack,
+}
+
+/// A track to drive on.
+pub enum Which {
+    BuiltIn(TrackSource),
+    Own(Box<OwnTrack>),
+}
+
+/// A track that was found for a ghost, and what to call it. Never by the name its author gave it.
+struct Found {
+    which: Which,
+    name: String,
+}
+
 impl Game<'_> {
-    fn load(&self, source: &TrackSource, balloon: u8) -> Result<(Track, World)> {
+    fn load(&self, which: &Which, balloon: u8) -> Result<(Track, World)> {
         let options = PlaceOptions {
             balloon_variant: balloon,
         };
-        let track = self
-            .tracks
-            .load(&self.vfs, source, options)
-            .map_err(|e| format!("{}: {e}", source.name()))?;
+        let (track, name) = match which {
+            Which::BuiltIn(source) => (
+                self.tracks
+                    .load(&self.vfs, source, options)
+                    .map_err(|e| format!("{}: {e}", source.name()))?,
+                source.name(),
+            ),
+            Which::Own(own) => {
+                let name = own.from.name();
+                // The time of day changes nothing for a car.
+                let day = Some(TimeOfDay::Day);
+                let track =
+                    CustomTrack::load(&self.tracks, &self.vfs, own.from, &own.track, day, options)?;
+                (track.track, name)
+            }
+        };
         let world = World::load(&self.vfs, &self.tracks, &self.cars, &track)
-            .map_err(|e| format!("{}: {e}", source.name()))?;
+            .map_err(|e| format!("{name}: {e}"))?;
         Ok((track, world))
     }
 
-    /// The built-in track with this layout. The name in the file is tried first; it is only a hint.
-    fn find(&self, id: &TrackId) -> Option<TrackSource> {
-        let hint = id.name.as_deref().and_then(TrackSource::parse);
-        let all = TrackSource::with_track_table();
+    /// The built-in track with this fingerprint. `hint` is tried first.
+    fn built_in(&self, fingerprint: &[u8; 20], hint: Option<&str>) -> Option<TrackSource> {
+        let hint = hint.and_then(TrackSource::parse);
         hint.into_iter()
             .filter(|s| s.has_track_table())
-            .chain(all)
+            .chain(TrackSource::with_track_table())
             .find(|s| {
                 self.tracks
                     .load(&self.vfs, s, PlaceOptions::default())
-                    .is_ok_and(|t| track_layout(&t) == id.layout)
+                    .is_ok_and(|t| track_layout(&t) == *fingerprint)
+            })
+    }
+
+    /// The track of a ghost: one of the game's, one of `own`, or the one in the file.
+    fn find(&self, t: &TrackRef, is_platform: bool, own: Vec<OwnTrack>) -> Option<Found> {
+        if let Some(source) = self.built_in(&t.fingerprint, t.name.as_deref()) {
+            return Some(Found {
+                name: source.name(),
+                which: Which::BuiltIn(source),
+            });
+        }
+        let in_file = t
+            .layout
+            .as_ref()
+            .and_then(|l| l.to_track(is_platform).ok())
+            .map(|track| OwnTrack {
+                from: CustomSource::PackedFile,
+                track,
+            });
+        let has_it = |o: &OwnTrack| {
+            let day = Some(TimeOfDay::Day);
+            let options = PlaceOptions::default();
+            // Race or platform is not in the fingerprint, but it is what was driven.
+            o.track.header.is_platform == is_platform
+                && CustomTrack::load(&self.tracks, &self.vfs, o.from, &o.track, day, options)
+                    .is_ok_and(|c| track_layout(&c.track) == t.fingerprint)
+        };
+        let own = own.into_iter().map(|o| (o.from.name(), o));
+        own.chain(in_file.map(|o| ("own track, in the file".to_owned(), o)))
+            .find(|(_, o)| has_it(o))
+            .map(|(name, o)| Found {
+                name,
+                which: Which::Own(Box::new(o)),
             })
     }
 }
@@ -271,11 +374,9 @@ fn ghost_json(g: &Ghost, file: usize) -> Vec<(&'static str, String)> {
 
 pub struct DriveOptions {
     pub balloon: u8,
-    pub skin: Option<u8>,
-    pub driver: Option<String>,
-    pub date: Option<u32>,
-    /// The list begins at the "go" instead of the countdown.
-    pub from_go: bool,
+    pub about: About,
+    /// The update of the countdown the list begins at.
+    pub from: Option<usize>,
 }
 
 pub struct Driven {
@@ -285,22 +386,62 @@ pub struct Driven {
 }
 
 /// Drives a list of buttons and makes the ghost of it.
-pub fn drive(game: &Game<'_>, name: &str, list: &str, options: DriveOptions) -> Result<Driven> {
-    let source = crate::tracks_cmd::table_source(name)?;
-    let mut buttons = parse_buttons(list)?;
-    if options.from_go {
-        // Held in the last update of the countdown already, so the car starts with the "go".
-        let first = buttons[0];
-        let mut all = vec![Buttons::NONE; COUNTDOWN - 1];
-        all.push(first.without(Buttons::RESPAWN | Buttons::RESTART));
-        all.append(&mut buttons);
-        buttons = all;
+pub fn drive(game: &Game<'_>, which: &Which, list: &str, options: DriveOptions) -> Result<Driven> {
+    let mut notes: Vec<String> = Vec::new();
+    let given = parse_buttons(list)?;
+    let remarks = Remarks::of(list);
+    let name = match which {
+        Which::BuiltIn(s) => s.name(),
+        Which::Own(o) => o.from.name(),
+    };
+    let from = options.from.or(remarks.begins_at).unwrap_or(0);
+    if from > COUNTDOWN {
+        return Err(format!(
+            "a list can begin at update 0 to {COUNTDOWN}, the \"go\", not at {from}"
+        )
+        .into());
     }
-    let (track, world) = game.load(&source, options.balloon)?;
+    if options.from.is_none() && remarks.begins_at.is_some() {
+        notes.push(format!("the list says that it begins at update {from}, inside the countdown; nothing is pressed before"));
+    }
+    if let Some(race) = &remarks.race {
+        if *race != name {
+            notes.push(format!("the list says that it is made for {race}"));
+        }
+        if options.from.is_none() && remarks.begins_at.is_none() {
+            notes.push(
+                "the list names its race as those of the emulator tool do. They begin inside the countdown, at update 17 or 19: if the \
+                 drive is not the expected one, try --from 19 or --from 17"
+                    .into(),
+            );
+        }
+    }
+    // Nothing is pressed before the list begins. So with the "go" as its beginning the car starts one update later than one whose
+    // driver held the accelerator before.
+    let mut buttons = vec![Buttons::NONE; from];
+    buttons.extend(given);
+    let (track, world) = game.load(which, options.balloon)?;
+    let mut about = options.about;
+    if about.with_track {
+        let own = matches!(which, Which::Own(_));
+        if !own {
+            return Err(
+                "--include-track is for your own tracks; everybody with the game has this one"
+                    .into(),
+            );
+        }
+        if let Some(s) = game.built_in(&track_layout(&track), None) {
+            about.with_track = false;
+            notes.push(format!(
+                "this layout is the game's own {}, so it was not put into the file",
+                s.name()
+            ));
+        }
+    }
+    let with_track = about.with_track;
     let mut d = Drive::new(world, RunStart::default());
     d.extend(&buttons)?;
     d.advance(usize::MAX);
-    let mut notes: Vec<String> = Vec::new();
     // The race goes on after the finish; without buttons for it the car rolls out.
     let mut rolled = 0;
     while d.state().race.finish_noted && d.live(Buttons::NONE, &mut ()).is_ok() {
@@ -341,12 +482,10 @@ pub fn drive(game: &Game<'_>, name: &str, list: &str, options: DriveOptions) -> 
         };
         return Err(format!("the drive ends before the start. {why}").into());
     }
-    let about = About {
-        skin: options.skin,
-        driver: options.driver,
-        date: options.date,
-        ..About::of(&track, options.balloon)
-    };
+    let kind = Kind::of(
+        d.world().rules,
+        d.world().track.id.as_ref().is_some_and(|i| i.is_platform),
+    );
     let file = ghost::write_ghost(&d, &about)?;
     let g = Ghost::decode(&file)?;
     let respawns = d.state().race.respawn_count;
@@ -355,19 +494,22 @@ pub fn drive(game: &Game<'_>, name: &str, list: &str, options: DriveOptions) -> 
         .max()
         .unwrap_or(0);
 
-    let mut text = format!("{}, {} car\n", source.name(), d.world().car.car.name());
+    let mut text = format!("{name}, {} car\n", d.world().car.car.name());
     ghost_text(&mut text, &g);
     let _ = writeln!(text, "Top speed:  {top} km/h on the game's speedometer");
     if respawns > 0 {
         let _ = writeln!(text, "Respawns:   {respawns}");
     }
+    if with_track {
+        let _ = writeln!(
+            text,
+            "Track:      its layout is in the file, for everybody who gets it"
+        );
+    }
     for n in &notes {
         let _ = writeln!(text, "Note:       {n}");
     }
-    let mut fields = vec![
-        ("track", quoted(&source.name())),
-        ("kind", quoted(kind_name(about.kind))),
-    ];
+    let mut fields = vec![("track", quoted(&name)), ("kind", quoted(kind_name(kind)))];
     fields.extend(ghost_json(&g, file.len()));
     let quoted_notes: Vec<String> = notes.iter().map(|n| quoted(n)).collect();
     fields.extend([
@@ -376,6 +518,7 @@ pub fn drive(game: &Game<'_>, name: &str, list: &str, options: DriveOptions) -> 
         ("respawns", respawns.to_string()),
         ("restarts", (d.attempts().len() - 1).to_string()),
         ("top_speed_kmh", top.to_string()),
+        ("includes_track", with_track.to_string()),
         ("notes", format!("[{}]", quoted_notes.join(", "))),
     ]);
     Ok(Driven {
@@ -387,176 +530,327 @@ pub fn drive(game: &Game<'_>, name: &str, list: &str, options: DriveOptions) -> 
 
 // ---- check ----
 
+/// What a check comes to, and the command's exit code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The buttons give exactly this ghost.
+    Same,
+    /// They give another one.
+    Differs,
+    /// The file is not as it was written.
+    Damaged,
+    /// There is nothing to check, or no way to.
+    NotChecked,
+}
+
+impl Outcome {
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Outcome::Same => 0,
+            Outcome::Differs | Outcome::Damaged => 1,
+            Outcome::NotChecked => 3,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Outcome::Same => "same",
+            Outcome::Differs => "differs",
+            Outcome::Damaged => "damaged",
+            Outcome::NotChecked => "not_checked",
+        }
+    }
+}
+
 pub struct Checked {
     pub text: String,
     pub json: String,
-    /// False when the file is damaged, or its buttons give another drive.
-    pub fine: bool,
+    pub outcome: Outcome,
 }
 
-/// What a ghost file holds, and whether its buttons still give its drive.
-pub fn check(game: &Game<'_>, file: &[u8], names: bool) -> Result<Checked> {
-    let g = Ghost::decode(file)?;
-    let mut text = String::new();
-    let mut fields = ghost_json(&g, file.len());
-    ghost_text(&mut text, &g);
-    let extra = ghost::read_extra(file, &g);
-    let (state, fine, sentence) = match &extra {
-        Extra::None if g.end().is_damaged() => (
-            "none",
-            false,
-            "the recording itself is damaged, and there are no buttons".to_owned(),
-        ),
-        Extra::None => (
-            "none",
-            true,
-            "none in it: a medal ghost, or one that another program made. It can be watched, not checked".to_owned(),
-        ),
-        Extra::Damaged(why) => (
-            "damaged",
-            false,
-            format!("damaged ({why}). The ghost can still be watched, without its buttons"),
-        ),
-        Extra::Newer(v) => (
-            "newer",
-            true,
-            format!("written by a newer toolkit (version {v}). The ghost can be watched, not checked"),
-        ),
-        Extra::Good(b) => ("good", true, format!("{} updates", b.buttons.len())),
-    };
-    fields.push(("buttons", quoted(state)));
-    let mut fine = fine;
-    if let Extra::Good(b) = &extra {
-        fine = check_block(game, file, &g, b, names, &mut text, &mut fields)?;
-    } else {
-        let _ = writeln!(text, "Buttons:    {sentence}");
+/// The answer in both languages: a word that never changes and a sentence.
+struct Answer {
+    outcome: Outcome,
+    reason: Option<&'static str>,
+    sentence: String,
+    /// First and last update in which the difference arose.
+    place: Option<(usize, usize)>,
+}
+
+impl Answer {
+    fn new(outcome: Outcome, reason: &'static str, sentence: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            reason: Some(reason),
+            sentence: sentence.into(),
+            place: None,
+        }
     }
-    Ok(Checked {
+}
+
+/// What a ghost file holds, and whether its buttons still give its drive. `own`: own tracks to look for the ghost's among.
+pub fn check(game: &Game<'_>, file: &[u8], names: bool, own: Vec<OwnTrack>) -> Checked {
+    let mut text = String::new();
+    let mut fields = Vec::new();
+    let answer = look(game, file, names, own, &mut text, &mut fields);
+    let _ = writeln!(text, "Check:      {}", answer.sentence);
+    fields.extend([
+        ("check", quoted(answer.outcome.name())),
+        ("reason", or_null(answer.reason.map(quoted))),
+        (
+            "message",
+            quoted(&answer.sentence.replace("\n            ", " ")),
+        ),
+    ]);
+    if let Some((from, to)) = answer.place {
+        fields.extend([
+            ("differs_from_update", from.to_string()),
+            ("differs_to_update", to.to_string()),
+        ]);
+    }
+    Checked {
         text,
         json: object(&fields),
-        fine,
-    })
+        outcome: answer.outcome,
+    }
 }
 
+fn look(
+    game: &Game<'_>,
+    file: &[u8],
+    names: bool,
+    own: Vec<OwnTrack>,
+    text: &mut String,
+    fields: &mut Vec<(&'static str, String)>,
+) -> Answer {
+    use Outcome::{Damaged, NotChecked};
+    const TRANSFER: &str = "damaged by a text transfer: something changed its line ends or took it for text. Send it again as a binary file, for \
+                            example in a zip";
+    let g = match Ghost::decode(file) {
+        Ok(g) => g,
+        Err(_) if ghost::is_text_transfer(file) => {
+            fields.push(("file_bytes", file.len().to_string()));
+            return Answer::new(Damaged, "text_transfer", TRANSFER);
+        }
+        Err(e) => {
+            fields.push(("file_bytes", file.len().to_string()));
+            return Answer::new(
+                Damaged,
+                "not_a_ghost",
+                format!("this is not a ghost file, or a damaged one: {e}"),
+            );
+        }
+    };
+    fields.extend(ghost_json(&g, file.len()));
+    ghost_text(text, &g);
+    let extra = ghost::read_extra(file, &g);
+    fields.push((
+        "buttons",
+        quoted(match &extra {
+            Extra::None => "none",
+            Extra::Damaged(_) => "damaged",
+            Extra::Newer { .. } => "newer",
+            Extra::Good(_) => "good",
+        }),
+    ));
+    match &extra {
+        Extra::None if g.end().is_damaged() => Answer::new(
+            Damaged,
+            "recording",
+            "the recording itself is damaged, and there are no buttons",
+        ),
+        Extra::None => Answer::new(
+            NotChecked,
+            "no_buttons",
+            "not possible: there are no buttons in it. It is a medal ghost, or one that another program made. It can be watched, not checked",
+        ),
+        Extra::Damaged(why) if *why == ghost::TEXT_TRANSFER => {
+            Answer::new(Damaged, "text_transfer", TRANSFER)
+        }
+        Extra::Damaged(why) => Answer::new(
+            Damaged,
+            "block",
+            format!("damaged ({why}). The ghost can still be watched, without its buttons"),
+        ),
+        Extra::Newer { version, part } => {
+            let what = match part {
+                Some(n) => format!("part {n}"),
+                None => format!("version {version}"),
+            };
+            Answer::new(
+                NotChecked,
+                "newer",
+                format!(
+                    "not possible: a newer toolkit wrote it ({what}). It can be watched, not checked"
+                ),
+            )
+        }
+        Extra::Good(b) => check_block(game, file, &g, b, names, own, text, fields),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn check_block(
     game: &Game<'_>,
     file: &[u8],
     g: &Ghost,
     b: &Block,
     names: bool,
+    own: Vec<OwnTrack>,
     text: &mut String,
     fields: &mut Vec<(&'static str, String)>,
-) -> Result<bool> {
+) -> Answer {
+    use Outcome::{Differs, NotChecked, Same};
     let a = &b.about;
-    let source = game.find(&a.track);
-    let track = source.map(|s| s.name());
+    let found = game.find(&b.track, b.kind == Kind::Platform, own);
     let presses = 1 + b.buttons.windows(2).filter(|w| w[0] != w[1]).count();
-    let _ = match (&track, &a.track.name) {
-        (Some(t), _) => writeln!(text, "Track:      {t}, {}", kind_name(a.kind)),
-        (None, _) => writeln!(
+    let kind = match b.kind {
+        Kind::TestDrive => "test drive in the track editor, where the game itself records nothing",
+        k => kind_name(k),
+    };
+    let _ = match &found {
+        Some(f) => writeln!(text, "Track:      {}, {kind}", f.name),
+        None => writeln!(
             text,
-            "Track:      not one of the game's (fingerprint {}), {}",
-            hex(&a.track.layout[..6]),
-            kind_name(a.kind)
+            "Track:      not known here (fingerprint {}), {kind}",
+            hex(&b.track.fingerprint[..6])
         ),
     };
-    let mut who = vec![format!("{} car", b.car.name())];
-    who.extend(a.skin.map(|s| format!("skin {s}")));
-    who.extend(a.driver.clone().map(|d| format!("driven by {d}")));
-    who.extend(a.date.map(|d| format!("on {}", date_text(d))));
-    let _ = writeln!(text, "Car:        {}", who.join(", "));
+    let mut car = vec![format!("{} car", b.car.name())];
+    car.extend(a.skin.map(|s| format!("skin {s}")));
+    car.extend(
+        a.date_utc
+            .map(|d| format!("driven on {} (UTC)", date_text(d))),
+    );
+    let _ = writeln!(text, "Car:        {}", car.join(", "));
+    let _ = match (&a.driver, names) {
+        (Some(d), true) => writeln!(text, "Driver:     {d}"),
+        (Some(_), false) => writeln!(
+            text,
+            "Driver:     there is a name in the file; --names shows it"
+        ),
+        (None, _) if b.name_refused => {
+            writeln!(
+                text,
+                "Driver:     the name in the file has characters that are not allowed, so it is left out"
+            )
+        }
+        (None, _) => Ok(()),
+    };
     let _ = writeln!(
         text,
         "Buttons:    {} updates, countdown included, in {presses} presses; {} respawn(s)",
         b.buttons.len(),
         b.respawns
     );
-    let mut result = |word: &str, more: Vec<(&'static str, String)>| {
-        fields.extend([
-            ("track", or_null(track.as_deref().map(quoted))),
-            ("layout", quoted(&hex(&a.track.layout))),
-            ("kind", quoted(kind_name(a.kind))),
-            ("car", quoted(b.car.name())),
-            ("balloon_variant", a.balloon.to_string()),
-            ("skin", or_null(a.skin)),
-            ("has_driver_name", a.driver.is_some().to_string()),
-        ]);
-        if names {
-            fields.push(("driver_name", or_null(a.driver.as_deref().map(quoted))));
-        }
-        fields.extend([
-            ("date", or_null(a.date.map(|d| quoted(&date_text(d))))),
-            ("updates", b.buttons.len().to_string()),
-            ("presses", presses.to_string()),
-            ("respawns", b.respawns.to_string()),
-            ("sim_version", b.sim_version.to_string()),
-            ("check", quoted(word)),
-        ]);
-        fields.extend(more);
-    };
-    let Some(source) = source else {
-        let _ = writeln!(
-            text,
-            "Check:      not possible without the track. It can still be watched on it"
-        );
-        result("no_track", Vec::new());
-        return Ok(true);
-    };
-    let (loaded, world) = game.load(&source, a.balloon)?;
-    let world = world.with_rules(a.kind.rules());
-    if !b.belongs_to(&world, &TrackId::of(&loaded)) {
-        let _ = writeln!(
-            text,
-            "Check:      WRONG. The car in the file is not the one of this track"
-        );
-        result("differs", vec![("proof", quoted("the car"))]);
-        return Ok(false);
+    fields.extend([
+        ("track", or_null(found.as_ref().map(|f| quoted(&f.name)))),
+        ("fingerprint", quoted(&hex(&b.track.fingerprint))),
+        ("includes_track", b.track.layout.is_some().to_string()),
+        ("kind", quoted(kind_name(b.kind))),
+        ("car", quoted(b.car.name())),
+        ("balloon_variant", b.balloon.to_string()),
+        ("skin", or_null(a.skin)),
+        ("has_driver_name", a.driver.is_some().to_string()),
+    ]);
+    if names {
+        fields.push(("driver_name", or_null(a.driver.as_deref().map(quoted))));
     }
-    let mut d = b.drive(world)?;
+    fields.extend([
+        (
+            "date_utc",
+            or_null(a.date_utc.map(|d| quoted(&date_text(d)))),
+        ),
+        ("updates", b.buttons.len().to_string()),
+        ("presses", presses.to_string()),
+        ("respawns", b.respawns.to_string()),
+        ("sim_version", b.sim_version.to_string()),
+        ("unknown_parts", b.other_parts.len().to_string()),
+    ]);
+    let Some(found) = found else {
+        return Answer::new(
+            NotChecked,
+            "no_track",
+            "not possible without the track. If it is one of yours, name the save with --save or its packed file with --packed",
+        );
+    };
+    let world = match game.load(&found.which, b.balloon) {
+        Ok((_, world)) => world.with_rules(b.kind.rules()),
+        Err(e) => {
+            return Answer::new(
+                NotChecked,
+                "no_track",
+                format!("not possible: the track cannot be driven: {e}"),
+            );
+        }
+    };
+    if let Err(misfit) = b.fits(&world) {
+        let (reason, what) = match misfit {
+            Misfit::Track => ("other_track", "the track is another one"),
+            Misfit::Kind => (
+                "other_kind",
+                "this kind of drive is not possible on this track",
+            ),
+            Misfit::Balloon => ("other_balloon", "the track has no such balloons"),
+            Misfit::Car => ("other_car", "the car is not the one of this track"),
+            Misfit::CarNumbers => (
+                "other_car_numbers",
+                "the car had other numbers than the one of this game",
+            ),
+            Misfit::Meshes => (
+                "other_meshes",
+                "the track's blocks had other shapes than those of this game",
+            ),
+        };
+        return Answer::new(NotChecked, reason, format!("not possible: {what}"));
+    }
+    let mut d = match b.drive(world) {
+        Ok(d) => d,
+        Err(e) => return Answer::new(NotChecked, "start", format!("not possible: {e}")),
+    };
     d.advance(usize::MAX);
     match b.compare(&d, g, file) {
-        Verdict::Same => {
-            let _ = writeln!(
-                text,
-                "Check:      the same. Driven again, these buttons give exactly this ghost"
-            );
-            result("same", Vec::new());
-            Ok(true)
-        }
+        Verdict::Same => Answer {
+            outcome: Same,
+            reason: None,
+            sentence: "the same. Driven again, these buttons give exactly this ghost".into(),
+            place: None,
+        },
         Verdict::Differs(x) => {
-            let what = match x.what {
-                What::State => "the state of car or race".to_owned(),
-                What::Record(r) => format!("record {r}: the car is elsewhere, or turned"),
-                What::Times => "the finish or a checkpoint time".to_owned(),
-                What::Respawns => "the number of respawns".to_owned(),
-                What::Stopped(stop) => format!("the drive cannot go on: {stop}"),
-                What::BackToStart => "the car goes back to the start in the middle".to_owned(),
+            let (reason, what) = match x.what {
+                What::State => ("state", "the state of car or race".to_owned()),
+                What::Record(r) => (
+                    "record",
+                    format!("record {r}: the car is elsewhere, or turned"),
+                ),
+                What::Times => ("times", "the finish or a checkpoint time".to_owned()),
+                What::Header => ("header", "the numbers of laps and checkpoints".to_owned()),
+                What::Respawns => ("respawns", "the number of respawns".to_owned()),
+                What::Stopped(stop) => ("stopped", format!("the drive cannot go on: {stop}")),
+                What::BackToStart => (
+                    "back_to_start",
+                    "the car goes back to the start in the middle".to_owned(),
+                ),
             };
             let place = if x.from == x.to {
                 format!("at {}", moment(x.to))
             } else {
                 format!("between {} and {}", moment(x.from), moment(x.to))
             };
-            let _ = writeln!(
-                text,
-                "Check:      IT DIFFERS {place}\n            Proof: {what}"
-            );
+            let mut sentence = format!("IT DIFFERS {place}\n            Proof: {what}");
             if b.sim_version != SIM_VERSION {
-                let _ = writeln!(
-                    text,
-                    "            The file is from version {} of the physics, this is {SIM_VERSION}: probably that is why",
+                let _ = write!(
+                    sentence,
+                    "\n            The file is from version {} of the physics, this is {SIM_VERSION}: probably that is why",
                     b.sim_version
                 );
             }
-            result(
-                "differs",
-                vec![
-                    ("differs_from_update", x.from.to_string()),
-                    ("differs_to_update", x.to.to_string()),
-                    ("proof", quoted(&what)),
-                ],
-            );
-            Ok(false)
+            Answer {
+                outcome: Differs,
+                reason: Some(reason),
+                sentence,
+                place: Some((x.from, x.to)),
+            }
         }
     }
 }
@@ -591,6 +885,21 @@ mod tests {
             let e = parse_buttons(text).unwrap_err().to_string();
             assert!(e.contains(why), "{text:?}: {e}");
         }
+    }
+
+    #[test]
+    fn remarks_are_read() {
+        let r = Remarks::of("# RallyB2\n# begins at update 19\na:3 # RallyC1\n");
+        assert_eq!(
+            (r.race.as_deref(), r.begins_at),
+            (Some("ral/easy/1"), Some(19))
+        );
+        assert_eq!(
+            Remarks::of("a:3 # a turn\n# StadiumG1 StadiumA6 begins at update"),
+            Remarks::default()
+        );
+        assert_eq!(race_of("StadiumA1").as_deref(), Some("sta/practice/0"));
+        assert_eq!(race_of("DesertF5").as_deref(), Some("des/bonus/4"));
     }
 
     #[test]

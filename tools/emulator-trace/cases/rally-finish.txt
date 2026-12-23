@@ -1,4 +1,5 @@
 # RallyB2
+# begins at update 19
 a:220 a+left:5 a:8 a+right:4 a:4 -:8 left:9 b+left:2 b:4 right:5 b:3 b+left:1
 left:3 b+left:2 left:11 a+left:2 left:4 a+left:2 left:4 a+left:7 a:2 a+right:12 right:23 a+right:2
 right:2 a:2 a+left:1 left:4 a+left:2 left:4 a+left:2 left:11 -:1 right:3 b+right:2 right:31

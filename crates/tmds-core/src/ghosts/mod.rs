@@ -11,7 +11,7 @@
 //!   of its records ([`TrackRun::clock_ahead_ticks`], 7.3).
 //! - [`Medal`], [`MedalGhost`], [`load_medals`], [`ghost_skins`]: the 270 medal ghosts.
 //! - [`RawRecord`], [`GhostState`], [`RecordWriter`]: `readFrame` and `writeFrame` step by step.
-//! - [`RecordingHeader`]: the rest of a file, written as the game's recorder fills it; [`track_layout`]: which track it is for
+//! - [`RecordingHeader`]: the rest of a file, written as the game's recorder fills it; [`TrackLayout`]: which track it is for
 //!   (`docs/formats/studio-ghost.md`).
 //!
 //! # Units
@@ -64,7 +64,7 @@ pub use splits::{
     Split, SplitComparison, SplitDifference, SplitPoint, compare_splits, split_difference,
 };
 
-pub use write::{GAME_BUFFER, GAME_BUFFER_REST, RecordingHeader, track_layout};
+pub use write::{GAME_BUFFER, GAME_BUFFER_REST, RecordingHeader, TrackLayout, track_layout};
 
 use crate::vfs::VfsError;
 
