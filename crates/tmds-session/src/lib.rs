@@ -1,0 +1,40 @@
+//! The open project of TMDS Studio, without a UI, a GPU, files, threads or a clock of its own (`docs/studio/session.md`).
+//!
+//! So far this is the design's first trial: the playback of the medal ghosts. Views hold a [`Studio`], with which they can read
+//! the [`State`] and send [`Command`]s. The app's shell holds the [`Shell`] of the same session, which applies them, moves the
+//! clock and runs the jobs.
+
+#![forbid(unsafe_code)]
+
+mod chase;
+mod clock;
+mod commands;
+mod document;
+mod error;
+mod frame;
+mod history;
+mod jobs;
+#[cfg(any(test, feature = "made-up"))]
+pub mod made_up;
+mod names;
+mod race;
+mod registry;
+mod session;
+mod studio;
+#[cfg(test)]
+mod tests;
+mod vec3;
+
+pub use chase::{Chase, View, turn};
+pub use clock::{SPEEDS, Transport, WhenHidden};
+pub use commands::*;
+pub use document::{Document, EditCx, Part, Value};
+pub use error::{Error, Kind};
+pub use frame::{CarOptions, Placed, cars};
+pub use history::{By, Caller, History};
+pub use jobs::{Ask, JobId, JobState, Slice};
+pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, Which};
+pub use race::{Driver, Entry, Live, Race, Recording, Segment, gap, point_name};
+pub use registry::{CommandKind, FieldSpec, Spec};
+pub use session::{Behind, Session, Stage, State};
+pub use studio::{Picture, Reader, Report, Shell, Studio};

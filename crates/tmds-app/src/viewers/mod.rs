@@ -124,6 +124,8 @@ pub struct SourceContext {
     pub source: Rc<dyn DataSource>,
     /// The app's wgpu state, if it runs on wgpu.
     pub render_state: Option<egui_wgpu::RenderState>,
+    /// The session, for the views that have moved to it.
+    pub studio: tmds_session::Studio,
 }
 
 /// A whole-ROM view and how to build it.

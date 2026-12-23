@@ -1,6 +1,5 @@
 //! Ghost playback in the Tracks view: with made-up ghosts, cars and a made-up scene, without a ROM; and against the user's own
-//! ROM (ignored by default; those fail, never pass, without `TMDS_ROM`). The rules alone are tested in [`super::ghosts`]
-//! and [`super::chase`].
+//! ROM (ignored by default; those fail, never pass, without `TMDS_ROM`). The rules alone are tested in `tmds-session`.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -11,10 +10,10 @@ use tmds_core::ghosts::{Medal, SplitPoint, TICK};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{TimeOfDay, TrackSource, fx};
 use tmds_render::RgbaImage;
+use tmds_session::{Driver, GhostKey, Race, Recording, SPEEDS, made_up};
 
 use super::camera::{self, Mode};
 use super::ghost_ui::title;
-use super::ghosts::{SPEEDS, tests as made_up};
 use super::rom_tests::rom_source;
 use super::view_tests::{A, assert_no_gpu_errors, picture, stage, view_with};
 use super::{DataState, TracksView};
@@ -26,7 +25,7 @@ use crate::viewers::{SourceContext, SourceView};
 // --- made up ------------------------------------------------------------------------------------------------
 
 /// The part of the view's UI that has to do with ghosts, around the picture.
-fn frame(w: &mut Window, v: &mut TracksView, events: Vec<egui::Event>) -> Duration {
+pub fn frame(w: &mut Window, v: &mut TracksView, events: Vec<egui::Event>) -> Duration {
     w.frame(events, |ui| {
         v.step_loading(super::LOAD_BUDGET);
         v.ghost_frame(ui);
@@ -35,7 +34,7 @@ fn frame(w: &mut Window, v: &mut TracksView, events: Vec<egui::Event>) -> Durati
 }
 
 /// Runs until nothing is loading any more.
-fn settle(w: &mut Window, v: &mut TracksView) {
+pub fn settle(w: &mut Window, v: &mut TracksView) {
     let mut calm = 0;
     for i in 0.. {
         let delay = frame(w, v, Vec::new());
@@ -52,7 +51,7 @@ fn settle(w: &mut Window, v: &mut TracksView) {
 }
 
 /// A view with one square and three made-up ghosts circling it.
-fn view(w: &Window) -> TracksView {
+pub fn view(w: &Window) -> TracksView {
     let mut v = view_with(w, crate::cars::view_tests::files(&[Environment::Stadium]));
     v.start(stage(&[A], 10, TimeOfDay::Day), false);
     v.playback.open(Some(made_up::race()));
@@ -60,6 +59,30 @@ fn view(w: &Window) -> TracksView {
     let around = ([240.0, 0.0, 240.0], [400.0, 10.0, 400.0]);
     v.orbit = super::Orbit::fitted(Some(around));
     v
+}
+
+/// Puts something else in the place of a ghost, as if its file had held that.
+fn put(w: &Window, m: Medal, what: Result<Driver, String>) {
+    let shell = w.host.shell();
+    let mut s = shell.session();
+    let race: Option<&mut Race> = s.race_mut();
+    let mut entries = race.into_iter().flat_map(|r| &mut r.ghosts);
+    let entry = entries.find(|e| e.key == GhostKey::Medal(m));
+    entry.expect("a race").recording = match what {
+        Ok(d) => Recording::Ready(d.into()),
+        Err(why) => Recording::Failed(why),
+    };
+}
+
+/// Lets the session read the ghosts of the track that has just been opened, without drawing anything.
+fn read_ghosts(w: &mut Window, v: &TracksView) {
+    for i in 0.. {
+        if v.playback.unread() == 0 {
+            break;
+        }
+        w.host.turn_by(&w.ctx, 0.0);
+        assert!(i < 100, "never reads them");
+    }
 }
 
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
@@ -133,7 +156,7 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
     // Whatever the bar says, the picture keeps its size.
     let made = gpu.renderer.borrow().targets_made();
     for (speed, _) in SPEEDS {
-        v.playback.speed = speed;
+        v.playback.set_speed(speed);
         let before = v.playback.ticks();
         for _ in 0..30 {
             frame(&mut w, &mut v, Vec::new());
@@ -143,12 +166,12 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
     }
 
     // It comes to rest at the end, and says that it has finished.
-    v.playback.speed = 4.0;
+    v.playback.set_speed(4.0);
     for _ in 0..200 {
         frame(&mut w, &mut v, Vec::new());
     }
     assert!(
-        !v.playback.playing && w.text.contains("Finished"),
+        !v.playback.playing() && w.text.contains("Finished"),
         "{}",
         w.text
     );
@@ -156,7 +179,7 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
     assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::MAX);
 
     // A moment looks the same however it is reached: played to, or scrubbed back to.
-    v.playback.speed = 1.0;
+    v.playback.set_speed(1.0);
     v.playback.restart();
     v.playback.toggle();
     while v.playback.ticks() < 150.0 {
@@ -182,7 +205,7 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
     assert!(apart.count() < back.rgba.len() / 1000, "another picture");
 
     // Every ghost, line and detail; the shared cars stay few.
-    v.playback.on = [true; 3];
+    v.playback.show([true; 3]);
     v.playback.lines = true;
     v.set_mode(Mode::Overview);
     settle(&mut w, &mut v);
@@ -200,7 +223,7 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
     for _ in 0..60 {
         frame(&mut w, &mut v, Vec::new());
     }
-    assert!(v.playback.playing && v.playback.ticks() > 50.0);
+    assert!(v.playback.playing() && v.playback.ticks() > 50.0);
     assert_eq!(gpu.renderer.borrow().uploads_made(), uploads);
     assert_no_gpu_errors(&v);
     assert_eq!((v.ghost_problem(), &v.errors.lines), (None, &None));
@@ -253,10 +276,10 @@ fn cars_come_after_the_backdrop() {
     frame(&mut w, &mut v, Vec::new());
     // The square's order value is 21, as the car's, so it comes first; then the car, then its shadow.
     assert_eq!(count(&v), (vec![21, 24], 3, vec![false, false, true]));
-    v.playback.on = [false; 3];
+    v.playback.show([false; 3]);
     assert_eq!(count(&v), (vec![], 1, vec![false]));
     // Another light: the car stays as it is until the one for this light is there.
-    v.playback.on = [false, false, true];
+    v.playback.show([false, false, true]);
     if let Some(s) = &mut v.shown {
         s.plan.config.fog_color = tmds_render::Rgb5::WHITE;
     }
@@ -267,10 +290,10 @@ fn cars_come_after_the_backdrop() {
     assert_eq!(count(&v).1, 3, "loaded for the new light");
     assert_eq!(v.garage.held(), (1, 1), "the old one is gone");
     // Not another environment's car, though.
-    if let Some(r) = &mut v.playback.race {
+    if let Some(r) = w.host.shell().session().race_mut() {
         r.env = Environment::Rally;
     }
-    let env = v.playback.race.as_ref().map(|r| r.env);
+    let env = v.playback.env();
     let cars = v.ghost_cars();
     let config = v.shown.as_ref().expect("complete").plan.config;
     let draws = v.garage.draws(env, config, false, cars.iter().flatten());
@@ -332,12 +355,12 @@ fn what_does_not_fit_is_left_out_and_said() {
     // Without a picture the race does not run on in secret, nor ask for frames.
     v.playback.toggle();
     let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
-    v.playback.speed = 0.25;
+    v.playback.set_speed(0.25);
     w.check_late_target_failure(&gpu, |ui| {
         v.ghost_frame(ui);
         v.viewport(ui);
     });
-    assert!(v.playback.playing);
+    assert!(v.playback.playing());
     let before = v.playback.ticks();
     frame(&mut w, &mut v, Vec::new());
     assert!(v.playback.ticks() > before, "it goes on with the picture");
@@ -366,9 +389,9 @@ fn keys_play_and_step_without_moving_the_camera() {
     let none = Modifiers::NONE;
     v.orbit_untouched = false;
     tap(&mut w, &mut v, Key::Space, none);
-    assert!(v.playback.playing);
+    assert!(v.playback.playing());
     tap(&mut w, &mut v, Key::Space, none);
-    assert!(!v.playback.playing);
+    assert!(!v.playback.playing());
     v.playback.seek(100.0);
     let camera = v.orbit;
     for (k, m, to) in [
@@ -397,7 +420,7 @@ fn keys_play_and_step_without_moving_the_camera() {
     tap(&mut w, &mut v, Key::Period, none);
     assert_eq!(v.playback.ticks(), 101.0);
     tap(&mut w, &mut v, Key::Space, none);
-    assert!(v.playback.playing, "once, not twice");
+    assert!(v.playback.playing(), "once, not twice");
     tap(&mut w, &mut v, Key::Space, none);
 
     // The timeline is just above the row of medals: pressing it goes there, dragging back goes back, and then it has the
@@ -432,7 +455,7 @@ fn keys_play_and_step_without_moving_the_camera() {
     );
     frame(&mut w, &mut v, vec![press(at(0.25), false)]);
     frame(&mut w, &mut v, Vec::new());
-    assert!(v.playback.playing && v.playback.ticks() > end * 0.25);
+    assert!(v.playback.playing() && v.playback.ticks() > end * 0.25);
     v.playback.step(0);
     let before = (v.playback.ticks(), v.orbit);
     tap(&mut w, &mut v, Key::ArrowRight, none);
@@ -454,7 +477,7 @@ fn ghost_cameras_follow_and_turn() {
     v.set_mode(Mode::Follow);
     v.playback.seek(100.0);
     let behind = from_car(&mut v);
-    v.behind.rotate(120.0, 40.0);
+    v.playback.turn_behind(|o| o.rotate(120.0, 40.0));
     let turned = from_car(&mut v);
     assert_ne!(turned, behind);
     // It goes along, seen from the same side of a car that goes round.
@@ -462,6 +485,7 @@ fn ghost_cameras_follow_and_turn() {
     let l = tmds_render::math::length;
     assert!((l(from_car(&mut v)) - l(turned)).abs() < 0.3);
     v.reset_view();
+    w.host.after_ui(&w.ctx);
     v.playback.seek(100.0);
     assert_eq!(from_car(&mut v), behind);
     // From above the car is in the middle.
@@ -470,7 +494,7 @@ fn ghost_cameras_follow_and_turn() {
     assert_eq!(Some(c.target), v.playback.focus_position());
     assert!(c.eye[1] > 100.0);
     // Without a ghost there is still a camera.
-    v.playback.on = [false; 3];
+    v.playback.show([false; 3]);
     assert!(v.camera().eye.iter().all(|x| x.is_finite()));
     assert_eq!(camera::behind().distance, 1.0);
 }
@@ -541,11 +565,48 @@ fn the_first_play_goes_behind_the_car() {
             w.frame(Vec::new(), |ui| step(&mut v, ui));
         }
         before(&mut w, &mut v);
-        assert!(!v.playback.playing, "{what}");
+        assert!(!v.playback.playing(), "{what}");
         w.click("Play", |ui| step(&mut v, ui));
-        assert!(v.playback.playing, "{what}");
+        assert!(v.playback.playing(), "{what}");
         assert_eq!(v.mode, mode, "{what}");
     }
+}
+
+/// The game is opened a second time: the new view begins like the first one, whatever was done in the old one.
+#[test]
+fn a_game_that_is_opened_again_starts_afresh() {
+    let mut w = Window::new(None, [900, 600]);
+    let ui = |v: &mut TracksView, ui: &mut egui::Ui| {
+        v.ghost_frame(ui);
+        v.viewport(ui);
+    };
+    for time in ["first", "second"] {
+        let mut v = view(&w);
+        for _ in 0..10 {
+            frame(&mut w, &mut v, Vec::new());
+        }
+        assert_eq!(v.mode, Mode::Overview, "{time}");
+        let speed = v.playback.state().stage.transport.speed;
+        assert_eq!((v.playback.ticks(), speed), (0.0, 1.0), "{time}");
+        assert_eq!(v.playback.on(), [false, false, true], "{time}");
+        assert_eq!(v.playback.focus().map(|f| f.0), Some(Medal::Gold), "{time}");
+        w.click("Play", |u| ui(&mut v, u));
+        assert_eq!(v.mode, Mode::Follow, "{time}");
+        v.playback.set_speed(0.5);
+        v.playback.set_focus(Medal::Bronze);
+        drop(v);
+        w.host.close_game();
+        assert!(w.host.studio().read().race.is_none());
+    }
+    // A view that comes later without that does not take an old wish for its own either.
+    let v = view(&w);
+    v.playback.run(crate::keys::play());
+    drop(v);
+    let mut v = view(&w);
+    for _ in 0..10 {
+        frame(&mut w, &mut v, Vec::new());
+    }
+    assert_eq!(v.mode, Mode::Overview);
 }
 
 /// A held Space is one press.
@@ -561,11 +622,11 @@ fn a_held_space_plays_once() {
         .expect("two events");
     for _ in 0..15 {
         frame(&mut w, &mut v, vec![down.clone()]);
-        assert!(v.playback.playing);
+        assert!(v.playback.playing());
     }
     frame(&mut w, &mut v, vec![up.clone()]);
     frame(&mut w, &mut v, vec![down, up]);
-    assert!(!v.playback.playing, "pressed again");
+    assert!(!v.playback.playing(), "pressed again");
     // The keys for single moments do repeat.
     v.playback.seek(50.0);
     let next = key(egui::Key::Period, egui::Modifiers::NONE);
@@ -590,7 +651,7 @@ fn the_race_waits_while_no_ghost_is_on() {
         v.viewport(ui);
     };
     w.click("Gold", |u| ui(&mut v, u));
-    assert_eq!((v.playback.on, v.playback.playing), ([false; 3], false));
+    assert_eq!((v.playback.on(), v.playback.playing()), ([false; 3], false));
     let at = v.playback.ticks();
     assert!(at >= 120.0 && w.text.contains("No ghost is shown."));
     for _ in 0..10 {
@@ -612,13 +673,13 @@ fn the_bar_never_moves() {
         }
         let mut first = None;
         for i in 0..32 {
-            v.playback.on = [0, 1, 2].map(|k| i >> k & 1 != 0);
-            v.playback.playing = i & 8 != 0 && v.playback.on != [false; 3];
+            v.playback.show([0, 1, 2].map(|k| i >> k & 1 != 0));
+            if i & 8 != 0 && v.playback.focus().is_some() {
+                v.playback.play();
+            }
             v.playback.seek(if i & 1 != 0 { 349.0 } else { 160.0 });
-            if i & 16 != 0
-                && let Some(r) = &mut v.playback.race
-            {
-                r.drivers[0] = Some(Err("broken".into()));
+            if i & 16 != 0 {
+                put(&w, Medal::Bronze, Err("broken".into()));
             }
             v.playback.names = false;
             frame(&mut w, &mut v, Vec::new());
@@ -684,7 +745,7 @@ fn nothing_flashes_while_it_loads() {
     v.playback.detailed = true;
     watch(&mut w, &mut v, 1, (2, 1));
     // The others are in the same place: bronze hides gold, once it can be seen itself.
-    v.playback.on = [true, false, true];
+    v.playback.show([true, false, true]);
     watch(&mut w, &mut v, 1, (2, 2));
     assert!(v.ghost_cars()[0].is_some());
     // From above, as from behind, the followed ghost is the one that is seen.
@@ -726,10 +787,10 @@ fn the_start_light_turns_green() {
     let uploads = gpu.renderer.borrow().uploads_made();
     // Which lamps are lit, and how much more red than green there is in the picture.
     let look = |w: &mut Window, v: &mut TracksView, at: f64| {
-        v.playback.on = [false, false, true];
+        v.playback.show([false, false, true]);
         v.playback.seek(at);
         // Only the gate.
-        v.playback.on = [false; 3];
+        v.playback.show([false; 3]);
         v.render_needed = true;
         frame(w, v, Vec::new());
         let s = v.shown.as_ref().expect("complete");
@@ -765,6 +826,7 @@ fn rom_view(w: &Window) -> TracksView {
         rom,
         source,
         render_state: w.render_state.clone(),
+        studio: w.host.studio(),
     });
     v.read_data();
     if let DataState::Failed(e) = &v.state {
@@ -786,7 +848,7 @@ fn races() -> Vec<TrackSource> {
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn every_ghost_is_ready_to_drive() {
-    let w = Window::new(None, [400, 300]);
+    let mut w = Window::new(None, [400, 300]);
     let mut v = rom_view(&w);
     let sources = races();
     assert_eq!(sources.len(), 90);
@@ -796,24 +858,16 @@ fn every_ghost_is_ready_to_drive() {
     let (mut odd, mut most_lines) = (HashSet::new(), 0);
     for s in &sources {
         v.open(*s);
-        let race = v.playback.race.as_ref().expect("a race");
-        assert!(
-            race.drivers.iter().all(Option::is_none),
-            "opening decodes nothing"
-        );
+        assert_eq!(v.playback.unread(), 3, "opening decodes nothing");
         assert_eq!(v.playback.next_to_decode(), Some(Medal::Gold));
-        while let Some(m) = v.playback.next_to_decode() {
-            let start = std::time::Instant::now();
-            v.decode(m);
-            slowest = slowest.max(start.elapsed());
-            total += start.elapsed();
-        }
-        let race = v.playback.race.as_ref().expect("a race");
+        let start = std::time::Instant::now();
+        read_ghosts(&mut w, &v);
+        slowest = slowest.max(start.elapsed() / 3);
+        total += start.elapsed();
         for m in Medal::ALL {
             let what = format!("{} {}", s.name(), m.name());
-            let d = race
-                .driver(m)
-                .unwrap_or_else(|| panic!("{what}: not there"));
+            let d = v.playback.driver(m);
+            let d = d.unwrap_or_else(|| panic!("{what}: not there"));
             ghosts += 1;
             let g = &d.ghost;
             // The clock stops at the medal's time, when the car has finished.
@@ -845,7 +899,7 @@ fn every_ghost_is_ready_to_drive() {
                     moved += 1;
                 }
             }
-            most_lines = most_lines.max(d.line([0; 3]).lines.len());
+            most_lines = most_lines.max(super::ghosts::line(&d, [0; 3]).lines.len());
             // The car faces where it goes.
             for i in (1..g.records().len()).step_by(7) {
                 let (a, b) = (g.records()[i - 1].position(), g.records()[i].matrix().m);
@@ -882,16 +936,14 @@ fn every_ghost_is_ready_to_drive() {
     let mut short = Vec::new();
     for s in &sources {
         v.open(*s);
-        while let Some(m) = v.playback.next_to_decode() {
-            v.decode(m);
-        }
+        read_ghosts(&mut w, &v);
         for m in Medal::ALL {
             let what = format!("{} {}", s.name(), m.name());
-            v.playback.on = [false; 3];
+            v.playback.show([false; 3]);
             v.playback.set_focus(m);
             v.playback.seek(1e9);
             let d = v.playback.focus().expect("there").1;
-            let live = v.playback.live(d);
+            let live = d.live(v.playback.ticks());
             let whole = !d.ghost.end().is_damaged();
             assert_eq!((live.ended, live.finished), (true, whole), "{what}");
             let official = i32::try_from(d.ghost.header().finish_time).expect("a time");
@@ -905,7 +957,7 @@ fn every_ghost_is_ready_to_drive() {
     assert_eq!(short, ["ral/medium/2 bronze", "des/extreme/4 bronze"]);
     // Other tracks have no ghosts, and say so.
     v.open(TrackSource::parse("pla/easy/0").expect("a track"));
-    assert!(v.playback.race.is_none());
+    assert!(!v.playback.has_race());
     assert!(v.ghosts(Some("gold"), None).is_err());
 }
 
@@ -919,7 +971,7 @@ fn full_settle(w: &mut Window, v: &mut TracksView) {
     for i in 0.. {
         let delay = full_frame(w, v);
         let there = v.shown.is_some() && v.loading.is_none();
-        let there = there && v.playback.next_to_decode().is_none();
+        let there = there && v.playback.unread() == 0;
         calm = if there && delay == Duration::MAX {
             calm + 1
         } else {
@@ -969,12 +1021,11 @@ fn ghosts_drive_in_the_whole_view() {
         "ral/medium/2",
     ] {
         v.select(name).expect("selects");
-        v.playback.on = [true; 3];
+        v.playback.show([true; 3]);
         // The track comes first.
         while v.loading.is_some() {
             full_frame(&mut w, &mut v);
-            let race = v.playback.race.as_ref().expect("a race");
-            let decoded = race.drivers.iter().flatten().count();
+            let decoded = 3 - v.playback.unread();
             assert!(decoded == 0 || v.loading.is_none(), "{name}");
         }
         full_settle(&mut w, &mut v);
@@ -991,16 +1042,16 @@ fn ghosts_drive_in_the_whole_view() {
                 let with = picture(&v);
                 assert!(v.ghost_cars()[m.index()].is_some(), "{what}: hidden");
                 // The followed car is in the middle of the lower half: without it that is another picture.
-                let cars = v.playback.on;
+                let cars = v.playback.on();
                 let camera = v.camera();
-                v.playback.on = [false; 3];
+                v.playback.show([false; 3]);
                 v.mode = Mode::Fly;
                 v.fly = super::Fly::from_camera(&camera, 60.0);
                 v.fly.fov_y = camera.fov_y;
                 v.render_needed = true;
                 full_frame(&mut w, &mut v);
                 let without = picture(&v);
-                v.playback.on = cars;
+                v.playback.show(cars);
                 v.mode = Mode::Follow;
                 let n = differ(&with, &without);
                 assert!(n > 2000, "{what}: only {n} pixels of a car");
@@ -1009,7 +1060,7 @@ fn ghosts_drive_in_the_whole_view() {
         }
         full_frame(&mut w, &mut v);
         let text = |w: &mut Window, v: &mut TracksView, m| {
-            v.playback.on = [false; 3];
+            v.playback.show([false; 3]);
             v.playback.set_focus(m);
             full_frame(w, v);
             full_frame(w, v);
@@ -1058,15 +1109,15 @@ fn ghosts_drive_in_the_whole_view() {
 
     // Everything on, playing at every speed with the whole UI; then the command line's request, twice the same picture.
     v.select("des/practice/1").expect("selects");
-    v.playback.on = [true; 3];
+    v.playback.show([true; 3]);
     v.playback.lines = true;
     v.playback.detailed = true;
     full_settle(&mut w, &mut v);
     for mode in Mode::FREE.into_iter().chain(Mode::GHOST) {
         v.set_mode(mode);
         for (speed, _) in SPEEDS {
-            v.playback.speed = speed;
-            v.playback.playing = true;
+            v.playback.set_speed(speed);
+            v.playback.play();
             let before = v.playback.ticks();
             for _ in 0..10 {
                 full_frame(&mut w, &mut v);
@@ -1081,11 +1132,9 @@ fn ghosts_drive_in_the_whole_view() {
     }
     // A ghost that cannot be read is said in the bar, and why in the details.
     v.select("sta/easy/0").expect("selects");
-    v.playback.on = [false, false, true];
+    v.playback.show([false, false, true]);
     full_settle(&mut w, &mut v);
-    if let Some(r) = &mut v.playback.race {
-        r.drivers[2] = Some(Err("gold.bin: made up".into()));
-    }
+    put(&w, Medal::Gold, Err("gold.bin: made up".into()));
     // High enough for all of the details.
     w.size[1] = 3000;
     w.ctx.memory_mut(|m| m.set_everything_is_visible(true));
@@ -1097,7 +1146,7 @@ fn ghosts_drive_in_the_whole_view() {
         assert!(w.text.contains(said), "{said}: {}", w.text);
     }
     v.playback.toggle();
-    assert!(!v.playback.playing);
+    assert!(!v.playback.playing());
 
     let mut asked = Vec::new();
     for _ in 0..2 {
@@ -1109,7 +1158,10 @@ fn ghosts_drive_in_the_whole_view() {
             "{}",
             w.text
         );
-        assert_eq!((v.mode, v.playback.on), (Mode::Follow, [false, true, true]));
+        assert_eq!(
+            (v.mode, v.playback.on()),
+            (Mode::Follow, [false, true, true])
+        );
         asked.push(picture(&v).rgba);
         v.playback.seek(5000.0);
         full_frame(&mut w, &mut v);
@@ -1171,9 +1223,9 @@ fn every_start_with_lamps_turns_green() {
         v.set_mode(Mode::Start);
         let look = |w: &mut Window, v: &mut TracksView, started: bool| {
             v.playback.open(started.then(made_up::race));
-            v.playback.on = [false, false, true];
+            v.playback.show([false, false, true]);
             v.playback.seek(if started { 100.0 } else { 0.0 });
-            v.playback.on = [false; 3];
+            v.playback.show([false; 3]);
             v.render_needed = true;
             full_frame(w, v);
             full_frame(w, v);
@@ -1202,7 +1254,7 @@ fn names_make_room_for_each_other() {
     let (mut names, mut nudged) = (0, 0);
     for name in ["sta/easy/0", "des/easy/0", "ral/easy/1"] {
         v.select(name).expect("selects");
-        v.playback.on = [true; 3];
+        v.playback.show([true; 3]);
         full_settle_without_gpu(w, &mut v);
         v.playback.hide_overlaps = false;
         for t in (0..1500).step_by(50) {
@@ -1235,7 +1287,7 @@ fn names_make_room_for_each_other() {
 fn full_settle_without_gpu(w: &mut Window, v: &mut TracksView) {
     for i in 0.. {
         let delay = full_frame(w, v);
-        if v.shown.is_some() && v.playback.next_to_decode().is_none() && delay == Duration::MAX {
+        if v.shown.is_some() && v.playback.unread() == 0 && delay == Duration::MAX {
             break;
         }
         assert!(i < 2000, "never comes to rest");
@@ -1319,10 +1371,9 @@ fn write_ghost_review_renders() {
             v.ghosts(Some("gold"), Some(t)).expect("ghosts");
             v.playback.detailed = i == 2;
             // The second from the side.
-            v.behind = camera::behind();
+            v.playback.reset_behind();
             if i == 1 {
-                v.behind.yaw = 1.4;
-                v.behind.distance = 0.9;
+                v.playback.turn_behind(|o| (o.yaw, o.distance) = (1.4, 0.9));
             }
             full_settle(&mut w, &mut v);
             save(&v, &format!("{}_{t}", track.replace('/', "-")));
@@ -1335,9 +1386,9 @@ fn write_ghost_review_renders() {
         v.playback.lines = true;
         v.ghosts(Some("bronze,silver,gold"), Some(3.0))
             .expect("ghosts");
-        v.behind = camera::behind();
-        v.behind.pitch = 0.35;
-        v.behind.distance = 2.0;
+        v.playback.reset_behind();
+        v.playback
+            .turn_behind(|o| (o.pitch, o.distance) = (0.35, 2.0));
         full_settle(&mut w, &mut v);
         let name = track.replace('/', "-");
         save(&v, &format!("{name}_three"));
@@ -1355,7 +1406,7 @@ fn write_ghost_review_renders() {
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_ghost_takes_its_medals_time() {
-    let w = Window::new(None, [400, 300]);
+    let mut w = Window::new(None, [400, 300]);
     let mut v = rom_view(&w);
     let mut checked = 0;
     for s in races() {
@@ -1370,16 +1421,9 @@ fn a_ghost_takes_its_medals_time() {
         else {
             panic!("{}: not a race", s.name());
         };
-        while let Some(m) = v.playback.next_to_decode() {
-            v.decode(m);
-        }
+        read_ghosts(&mut w, &v);
         for (m, time) in Medal::ALL.into_iter().zip([bronze, silver, gold]) {
-            let d = v
-                .playback
-                .race
-                .as_ref()
-                .and_then(|r| r.driver(m))
-                .expect("a ghost");
+            let d = v.playback.driver(m).expect("a ghost");
             assert_eq!(Some(d.ghost.header().finish_time), time);
             assert_eq!(d.splits.last().map(|s| s.time_raw), time);
             assert_eq!(d.ghost.header().finish_time % TICK as u32, 0);

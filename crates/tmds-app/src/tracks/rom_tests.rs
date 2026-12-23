@@ -55,6 +55,7 @@ fn view() -> TracksView {
         rom,
         source,
         render_state: None,
+        studio: tmds_session::Shell::default().studio(),
     });
     let start = std::time::Instant::now();
     v.read_data();
@@ -495,6 +496,7 @@ fn ui_runs_over_every_track_in_two_languages() {
         rom,
         source,
         render_state: None,
+        studio: tmds_session::Shell::default().studio(),
     });
     let ctx = egui::Context::default();
     // Collapsed sections run their code too.
@@ -668,6 +670,7 @@ fn the_whole_view_works_on_the_gpu() {
         rom,
         source,
         render_state: w.render_state.clone(),
+        studio: w.host.studio(),
     });
     let colours = |img: &RgbaImage| {
         let px = img.rgba.as_chunks::<4>().0;
@@ -801,6 +804,7 @@ fn a_picture_without_room_says_so_and_stays_calm() {
         rom,
         source,
         render_state: w.render_state.clone(),
+        studio: w.host.studio(),
     });
     // With clouds that move, which must not keep an empty view busy.
     v.select("sta/easy/0").expect("selects");

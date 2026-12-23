@@ -213,7 +213,12 @@ fn slots_are_asked_for_by_number() {
 
 /// The view with an invented catalog and no ROM: everything but placing works.
 fn view_without_rom() -> TracksView {
-    let mut v = TracksView::with_source(None, Rc::new(Files::new(Vec::new())), None);
+    let mut v = TracksView::with_source(
+        None,
+        Rc::new(Files::new(Vec::new())),
+        None,
+        tmds_session::Shell::default().studio(),
+    );
     v.state = DataState::Ready(Box::new(Data {
         library: library(),
         no_cull: NoCull([[0; _]; 3]),
@@ -342,6 +347,7 @@ fn rom_view(w: &Window) -> TracksView {
         rom,
         source,
         render_state: w.render_state.clone(),
+        studio: w.host.studio(),
     });
     v.read_data();
     assert!(matches!(v.state, DataState::Ready(_)));
@@ -459,7 +465,7 @@ fn every_table_is_shown_as_a_custom_track() {
             for said in says {
                 assert!(w.text.contains(&said), "{what}: {said}\n{}", w.text);
             }
-            assert!(v.playback.race.is_none(), "{what}: ghosts");
+            assert!(!v.playback.has_race(), "{what}: ghosts");
             assert!(!w.text.contains("cannot be shown") && !w.text.contains("Driven lines"));
             shown += 1;
         }
@@ -479,7 +485,7 @@ fn settle(w: &mut Window, v: &mut TracksView) -> RgbaImage {
         }
         assert!(i < 2000, "never finishes loading");
     }
-    v.playback.on = [false; 3];
+    v.playback.show([false; 3]);
     v.render_needed = true;
     frames(w, v, 2);
     assert_no_gpu_errors(v);
@@ -777,15 +783,15 @@ fn an_own_track_opens_while_a_ghost_drives() {
         v.playback.toggle();
         v.set_mode(Mode::Follow);
         frames(&mut w, &mut v, 30);
-        assert!(v.playback.playing && v.playback.ticks() > 20.0);
+        assert!(v.playback.playing() && v.playback.ticks() > 20.0);
         if by_click {
             w.click("Your tracks", |ui| v.ui(ui));
-            assert!(v.playback.playing, "looking at the list stops nothing");
+            assert!(v.playback.playing(), "looking at the list stops nothing");
             w.click("MINE", |ui| v.ui(ui));
         } else {
             v.select("save/0").expect("selects");
         }
-        assert!(!v.playback.playing && v.playback.race.is_none());
+        assert!(!v.playback.playing() && !v.playback.has_race());
         assert_eq!((v.mode, v.playback.ticks()), (Mode::Overview, 0.0));
         idle(&mut w, &mut v);
         assert!(w.text.contains("by NOBODY") && w.find("Restart").is_none());

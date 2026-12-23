@@ -1,0 +1,252 @@
+//! The widgets of views that have moved to the session. Each shows a value of the state and sends a command; none tells the view
+//! what was clicked, so a view cannot act on it in another way (`docs/studio/session.md` §4).
+//!
+//! Only this file, `keys.rs` and the views that have not moved yet may use egui's own widgets and input: `clippy.toml` forbids it
+//! elsewhere. In tests each widget notes the command it sends, and [`check`] looks for widgets that did not.
+
+#![allow(clippy::disallowed_methods)]
+
+use eframe::egui;
+use tmds_session::{Command, Studio};
+
+use crate::model_view::camera::{Orbit, Pointer};
+
+/// Where a view puts its widgets: a place in the window, and the session their commands go to.
+pub struct Widgets<'a> {
+    pub ui: &'a mut egui::Ui,
+    studio: &'a Studio,
+}
+
+/// One of several choices.
+pub struct Choice<'a> {
+    pub text: &'a str,
+    pub chosen: bool,
+    /// Why it cannot be chosen, if so.
+    pub disabled: Option<&'a str>,
+    pub hover: Option<&'a str>,
+}
+
+/// What there is to paint of a timeline.
+pub struct Rail {
+    /// Where the moments are: the first at the left, the last at the right.
+    pub rect: egui::Rect,
+    /// The moment to show: the one that is just being chosen, or the clock's.
+    pub at: f64,
+    pub focused: bool,
+    pub look: egui::style::WidgetVisuals,
+    response: egui::Response,
+}
+
+impl Rail {
+    /// Where the pointer is.
+    pub fn pointer(&self) -> Option<egui::Pos2> {
+        self.response.hover_pos()
+    }
+
+    pub fn tooltip(self, text: String) {
+        self.response.on_hover_text_at_pointer(text);
+    }
+}
+
+/// The room at both ends of a timeline, for its knob.
+const KNOB: f32 = 9.0;
+
+impl<'a> Widgets<'a> {
+    pub fn new(ui: &'a mut egui::Ui, studio: &'a Studio) -> Self {
+        Self { ui, studio }
+    }
+
+    /// Everything that can be dragged calls this in every frame it is held, whether it sends something or not: what it sends with
+    /// [`Studio::send_drag`] until it is let go is one undo step.
+    fn held(&self) {
+        if self.ui.input(|i| i.pointer.any_pressed()) {
+            self.studio.begin_drag();
+        }
+    }
+
+    /// A button.
+    pub fn button<C: Into<Command>>(
+        &mut self,
+        button: egui::Button<'_>,
+        hover: &str,
+        make: impl Fn() -> C,
+    ) -> egui::Rect {
+        let r = self.ui.add(button).on_hover_text(hover);
+        note(&r);
+        if r.clicked() {
+            self.studio.send(make());
+        }
+        r.rect
+    }
+
+    /// A checkbox that shows `now`.
+    pub fn checkbox<C: Into<Command>>(
+        &mut self,
+        now: bool,
+        text: String,
+        make: impl Fn(bool) -> C,
+    ) {
+        let mut on = now;
+        let r = self.ui.checkbox(&mut on, text);
+        note(&r);
+        if on != now {
+            self.studio.send(make(on));
+        }
+    }
+
+    pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {
+        let button = egui::Button::selectable(c.chosen, c.text);
+        let mut r = self.ui.add_enabled(c.disabled.is_none(), button);
+        if let Some(why) = c.disabled {
+            r = r.on_disabled_hover_text(why);
+        }
+        if let Some(hover) = c.hover {
+            r = r.on_hover_text(hover);
+        }
+        note(&r);
+        if r.clicked() {
+            self.studio.send(make());
+        }
+    }
+
+    /// A timeline from 0 to `end` in the place `rect`. Pressing it goes there and holds the clock. While it has the keyboard, the
+    /// arrow keys are its own (`keys.rs`).
+    pub fn timeline<C: Into<Command>>(
+        &mut self,
+        (id, rect): (egui::Id, egui::Rect),
+        (now, end): (f64, f64),
+        make: impl Fn(f64) -> C,
+    ) -> Rail {
+        let sense = if end > 0.0 {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::hover()
+        };
+        let r = self.ui.interact(rect, id, sense);
+        note(&r);
+        let rail = rect.shrink2(egui::vec2(KNOB, 0.0));
+        let mut at = now;
+        if r.is_pointer_button_down_on() {
+            self.held();
+            self.studio.tell_held();
+            r.request_focus();
+            if let Some(p) = r.interact_pointer_pos() {
+                let share = f64::from((p.x - rail.left()) / rail.width().max(1.0));
+                at = (share * end).round().clamp(0.0, end);
+                // Held still, it says nothing: the clock is there already.
+                if at != now {
+                    self.studio.send_drag(make(at));
+                }
+            }
+        }
+        if r.has_focus() {
+            let filter = egui::EventFilter {
+                horizontal_arrows: true,
+                ..Default::default()
+            };
+            self.ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+        }
+        r.widget_info(|| {
+            let seconds = at * f64::from(tmds_core::ghosts::TICK) / 4096.0;
+            egui::WidgetInfo::slider(end > 0.0, seconds, "Time")
+        });
+        Rail {
+            rect: rail,
+            at,
+            focused: r.has_focus(),
+            look: *self.ui.style().interact(&r),
+            response: r,
+        }
+    }
+
+    /// Turns a camera that goes round something, by dragging `response`, the wheel and the arrow keys. It starts from how the camera is
+    /// now, and sends how it should be.
+    pub fn turn<C: Into<Command>>(
+        &mut self,
+        response: &egui::Response,
+        now: Orbit,
+        make: impl Fn(Orbit) -> C,
+    ) {
+        if response.is_pointer_button_down_on() {
+            self.held();
+        }
+        let pointer = Pointer::read(self.ui, response);
+        let mut o = now;
+        let keys = o.apply_keys(self.ui, response);
+        // Any button turns: the camera stays with its car.
+        let round = Pointer {
+            turning: pointer.turning || pointer.panning,
+            panning: false,
+            ..pointer
+        };
+        if o.apply(&round, 0.7, 1.0) || keys.turned || keys.zoomed {
+            self.studio.send_drag(make(o));
+        }
+    }
+}
+
+/// Runs what was sent in this pass, for the picture that is about to be drawn: a drag is seen in the same frame. **The one place
+/// where that is allowed.** The panels that were painted before show it in the next frame.
+pub fn before_the_picture(ui: &egui::Ui, studio: &Studio) {
+    if studio.apply_before_the_picture() {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Whether nobody can see the window: it is minimised, or something covers all of it. Not every system tells.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn window_is_hidden(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().visible()) == Some(false)
+}
+
+#[cfg(test)]
+pub use check::note;
+
+#[cfg(not(test))]
+fn note(_: &egui::Response) {}
+
+/// Tests only: which widgets of a pass send commands.
+#[cfg(test)]
+pub mod check {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+
+    use super::egui;
+
+    thread_local! {
+        static NOTED: RefCell<HashSet<egui::Id>> = RefCell::new(HashSet::new());
+    }
+
+    /// This widget sends a command.
+    pub fn note(r: &egui::Response) {
+        NOTED.with(|n| n.borrow_mut().insert(r.id));
+    }
+
+    /// The widgets of the last pass that react to clicks or drags inside `place` and have not been noted. Not only those with a
+    /// name: a piece of the window that reacts can also have none.
+    ///
+    /// Labels react, too, so that their text can be selected. They are the ones that the Tab key leaves out and that lie exactly on a
+    /// text, of which `texts` are all that were painted. Either alone would not do: windows and scrolled areas are left out by the Tab
+    /// key as well, and so is a widget that somebody has made that way.
+    pub fn strangers(ctx: &egui::Context, place: egui::Rect, texts: &[egui::Rect]) -> Vec<String> {
+        let noted = NOTED.with(|n| n.borrow().clone());
+        let on = |a: egui::Rect, b: egui::Rect| {
+            (a.min - b.min).length() < 1.5 && (a.max - b.max).length() < 1.5
+        };
+        let is_label =
+            |w: &egui::WidgetRect| !w.sense.is_focusable() && texts.iter().any(|t| on(*t, w.rect));
+        ctx.viewport(|v| {
+            let all = v.prev_pass.widgets.layers().flat_map(|(_, w)| w);
+            // What is scrolled out of sight cannot be clicked.
+            all.filter(|w| w.sense.interactive() && w.interact_rect.is_positive())
+                .filter(|w| place.contains(w.rect.center()))
+                .filter(|w| !noted.contains(&w.id) && !is_label(w))
+                .map(|w| format!("{:?} at {:?}", w.sense, w.rect))
+                .collect()
+        })
+    }
+
+    pub fn forget() {
+        NOTED.with(|n| n.borrow_mut().clear());
+    }
+}

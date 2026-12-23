@@ -111,6 +111,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `data_source.rs` | The `DataSource` seam, and `LoadedFile` (a single file of the game, shown as one entry).    |
 | `rom_source.rs`  | `RomSource`: the supported ROM through tmds-core (NitroFS files and the game's VFS files). |
 | `loader.rs`      | Reading picked or dropped files off the UI thread, one at a time, and the SHA-1 computed in time slices. |
+| `host.rs`        | The session's link to the world: real time, a thread for its jobs, calls from other threads.   |
+| `widgets.rs`, `keys.rs` | The widgets and keys of views that have moved to the session: each sends a command.     |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
 | `viewers/mod.rs` | The viewer registries: per file (`Viewer`, `REGISTRY`, `viewers_for`) and whole-ROM (`SourceView`, `SOURCE_VIEWS`). |
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
@@ -128,11 +130,13 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/scene.rs` | Its view model without a GPU: models and draws, overlays, labels, texts, puzzle stock.     |
 | `tracks/order.rs` | The order the pieces are drawn in, which shows where see-through surfaces overlap.          |
 | `tracks/camera.rs` | Overview framing, free flight, the start camera, and fitting the sky to a free camera.    |
-| `tracks/ghosts.rs` | The medal ghosts' playback, without a GPU or UI: clock, poses, overlapping cars, live values, notes. |
-| `tracks/chase.rs` | The game's race camera behind a ghost.                                                       |
+| `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
+| `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
 | `tracks/garage.rs` | The ghosts' car models and paints on the GPU, shared and bounded.                          |
-| `tracks/ghost_ui.rs` | Loading the ghosts, the bar with the timeline, their details, keys, `--ghosts`.           |
+| `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details and names, `--ghosts`. |
 | `tracks/ghost_tests.rs` | Ghosts with made-up files without a ROM; all 270 and the whole UI on the GPU with one; PNGs. |
+| `tracks/walk_tests.rs`, `walk.txt` | A recorded walk through the ghosts' UI: what is painted after each of 110 steps. |
+| `tracks/trial_tests.rs` | What the session's trial had to show: the same frame, hidden windows, two callers, no widget without a command. |
 | `tracks/rom_tests.rs` | ROM tests: every track built and validated, the UI in two languages and on the GPU, renders, PNGs. |
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
 | `tracks/own.rs`  | "Your tracks": the list of a save, what is said about one of its tracks, damage in plain words. |
@@ -152,6 +156,21 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `texts/mod.rs`   | The Texts view (whole-ROM): the table of all languages, search, copying.                   |
 | `{pictures,sounds,texts}/{rom,view}_tests.rs` | Their UI over everything in the ROM, and on made-up files.       |
 | `save.rs`        | Saving a file: a dialog on the desktop, a download in the browser.                          |
+
+## The session
+
+The playback of the ghosts, whom to follow, the camera behind the car and undo are in `crates/tmds-session`, which knows no UI, GPU or files
+([studio/session.md](studio/session.md)). `TmdsApp` owns a `Host`. It runs in `App::logic`, before every pass of the UI and, in a hidden or minimised
+window, without one: there it moves the clock by real time (egui's stands still), answers calls from other threads and runs the jobs that read
+ghosts. A view has a `Studio`: `read()` gives the state, `send(command)` queues a command. The Tracks view's picture applies them just before it
+draws, everything else happens at the end of the pass.
+
+Views that have moved use only `widgets.rs` and `keys.rs`. `clippy.toml` forbids egui's own widgets and input there; the views that have not moved
+yet are listed in `main.rs`. A new file that uses the session says `#![forbid(clippy::disallowed_methods)]` and is added to the list in `tracks/trial_tests.rs`. After an
+update of egui, Clippy may warn that something "does not refer to a reachable function": that part of the fence is gone then, and CI fails.
+
+**Whoever drops the views of a game calls `Host::close_game`**, also when the same file is opened again. Else the old game stays in memory, and the next one starts with
+the settings of the last. The jobs run on one thread (on the web between frames). A panic there ends its job, not the app.
 
 ## The `DataSource` seam
 
@@ -367,8 +386,8 @@ trigger positions are in a collapsed **Technical details** section.
   size or the loaded models changed (while flying or with moving clouds: every frame).
 - **Not shown.** The low-detail models and the pieces' editor arrows.
 
-**Ghosts** (the 90 races; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tracks/ghosts.rs`, `chase.rs`,
-`garage.rs`, `ghost_ui.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
+**Ghosts** (the 90 races; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
+`tracks/ghost_bar.rs`, `ghost_ui.rs`, `garage.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
 
 - **Clock.** One clock in ticks for all ghosts, 59.83 per second at 1x (1/4x to 4x). Each car stands exactly where its record
   says, as in the game; only in slow motion does it glide between records, which the speed buttons say is an addition. The race
@@ -381,7 +400,7 @@ trigger positions are in a collapsed **Technical details** section.
   another medal, written and coloured as the HUD does (− and cyan ahead, + and red behind). Play goes behind the car from the
   overview a track opens in, unless a camera was picked or the picture was turned or reset. Two recordings stop up to 16 records
   before their own time with the car across the line: they count as finished, in the official time.
-- **Keys.** Space plays and pauses (once, however long it is held), comma and full stop step one record, everywhere in the view. The arrow keys step too (with
+- **Keys.** Ctrl+Z brings back a ghost that was hidden or shown by mistake; what `--ghosts` has set at the start stays. Space plays and pauses (once, however long it is held), comma and full stop step one record, everywhere in the view. The arrow keys step too (with
   Shift by a second) while nothing or the timeline has the keyboard; once the picture has been clicked they move the camera.
 - **Behind the car** is the camera of the game's replay of your last race: its default camera (`Chase1Camera`) with the
   parameters of `config/cameras`, led along the recording; after a jump on the timeline it is led anew from 300 records earlier,
@@ -403,8 +422,9 @@ trigger positions are in a collapsed **Technical details** section.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
   included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that no recording holds
   the buttons.
-- **Loading.** Opening a track reads no ghost. When its models are complete, one thing per frame follows: the shown ghosts, the car's
-  model, the paints, then the other ghosts for their times, and the lines. At most two looks of one environment's car in one light and
+- **Loading.** Opening a track reads no ghost. When its models are complete, or nobody looks, the session reads them, the shown ones first: a job
+  each, on a thread or, on the web, between frames. Once the shown ones are there, one thing per frame follows: the car's model, the paints, and
+  the lines. At most two looks of one environment's car in one light and
   its 13 paints are kept, across tracks; another environment frees them.
 
 #### Your tracks (a save)
@@ -642,6 +662,10 @@ Checked in Chrome (headless, WebGPU, muted): no audio context before the first c
 closed when the view is left; a PNG and a WAV downloaded; the page requested nothing but its own files.
 
 M8 (your tracks), with M7's views and Files on a phone: wasm 6,175,524 B raw, 2,542,074 B gzip.
+
+M11, trial of the session: wasm 6,275,302 B raw, 2,580,846 B gzip.
+
+M11, the trial put right after its reviews: wasm 6,302,024 B raw, 2,592,676 B gzip.
 
 ## Known limits
 

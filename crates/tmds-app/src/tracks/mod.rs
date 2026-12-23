@@ -12,8 +12,8 @@
 //! frame is rendered only when something changed. The view model (no GPU) is in [`scene`], the cameras in [`camera`].
 
 pub mod camera;
-mod chase;
 mod garage;
+mod ghost_bar;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod ghost_tests;
 mod ghost_ui;
@@ -24,10 +24,15 @@ mod own;
 mod rom_tests;
 pub mod scene;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod trial_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod view_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod walk_tests;
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::cars::CarRig;
@@ -39,6 +44,7 @@ use tmds_core::tracks::{
 };
 use tmds_render::presets::Preset;
 use tmds_render::{self as tr, Camera, DrawInstance, ModelTransform, OverlayDraw, Wireframe, math};
+use tmds_session::{Picture, Placed, Studio};
 use web_time::{Duration, Instant};
 
 use crate::blocks::scene::{self as blocks, Texts};
@@ -47,8 +53,9 @@ use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library, repaint_waker, target_size};
 use crate::rom_source::RomSource;
 use crate::viewers::{Panels, SaveRequest, SourceContext, SourceView};
+use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
-use garage::{Garage, Placed};
+use garage::Garage;
 use ghosts::Playback;
 use order::{DrawOrder, NoCull, Order};
 use own::{Own, OwnTrack};
@@ -94,7 +101,8 @@ enum DataState {
 
 /// The open track (whatever the time of day).
 struct Opened {
-    track: Track,
+    /// Shared with the job that checks its ghosts.
+    track: Arc<Track>,
     bounds: Bounds,
     /// The corners of the cells the blocks fill, for framing.
     points: Vec<[f32; 3]>,
@@ -419,9 +427,11 @@ struct TracksView {
     rigs: Option<Result<[CarRig; 3], String>>,
     garage: Garage,
     ghost_lines: [Option<tr::GpuOverlay>; 3],
-    /// How the cameras of [`Mode::Follow`] and [`Mode::Above`] have been turned by hand.
-    behind: Orbit,
+    /// How the camera of [`Mode::Above`] has been turned by hand. That of [`Mode::Follow`] is in the session.
     above: Orbit,
+    /// What of the session the last picture showed, and how often playing had begun by then.
+    drawn: (u64, u64),
+    went_behind: u64,
     /// The picture's id, to know whether it has the keyboard.
     view_id: Option<egui::Id>,
 }
@@ -432,6 +442,7 @@ impl TracksView {
             Some(Rc::clone(&cx.rom)),
             Rc::clone(&cx.source),
             cx.render_state.as_ref().map(GpuView::new),
+            cx.studio.clone(),
         )
     }
 
@@ -439,7 +450,10 @@ impl TracksView {
         rom: Option<Rc<RomSource>>,
         source: Rc<dyn DataSource>,
         gpu: Option<GpuView>,
+        studio: Studio,
     ) -> Self {
+        // Playing may have begun before this view was there.
+        let went_behind = studio.read().stage.transport.went_behind;
         Self {
             rom,
             library: Library::new(Some(source)),
@@ -479,12 +493,13 @@ impl TracksView {
             errors: Errors::default(),
             panels: None,
             width: 0.0,
-            playback: Playback::default(),
+            playback: Playback::new(studio),
             rigs: None,
             garage: Garage::default(),
             ghost_lines: [None, None, None],
-            behind: camera::behind(),
             above: camera::above(),
+            drawn: (0, 0),
+            went_behind,
             view_id: None,
         }
     }
@@ -650,7 +665,7 @@ impl TracksView {
                     }
                 }
                 self.opened = Some(Opened {
-                    track,
+                    track: Arc::new(track),
                     bounds,
                     points,
                     labels,
@@ -815,7 +830,7 @@ impl TracksView {
         if let (Mode::Follow, Some(car), Some((view, fov))) =
             (self.mode, car, self.playback.chase())
         {
-            return camera::follow(&view, fov, car, &self.behind, self.aspect);
+            return camera::follow(&view, fov, car, &self.playback.behind(), self.aspect);
         }
         let start = || {
             let s = self.opened.as_ref()?.track.start.as_ref()?;
@@ -972,9 +987,7 @@ impl TracksView {
             }
             ui.label("Camera");
             let ghosts = self.playback.focus().is_some();
-            let with_ghost = Mode::GHOST
-                .into_iter()
-                .filter(|_| self.playback.race.is_some());
+            let with_ghost = Mode::GHOST.into_iter().filter(|_| self.playback.has_race());
             for m in Mode::FREE.into_iter().chain(with_ghost) {
                 let possible = match m {
                     Mode::Overview | Mode::Fly => true,
@@ -1027,7 +1040,10 @@ impl TracksView {
     fn reset_view(&mut self) {
         self.camera_chosen = true;
         match self.mode {
-            Mode::Follow => self.behind = camera::behind(),
+            Mode::Follow => self
+                .playback
+                .studio
+                .send(ghosts::set_behind(camera::behind())),
             Mode::Above => self.above = camera::above(),
             Mode::Overview | Mode::Fly | Mode::Start => self.reset_overview(),
         }
@@ -1100,7 +1116,7 @@ impl TracksView {
     }
 
     /// Mouse and keyboard for the current camera.
-    fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response) {
+    fn handle_input(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
         let pointer = Pointer::read(ui, response);
         let Pointer {
             drag,
@@ -1176,12 +1192,15 @@ impl TracksView {
                 }
             }
             Mode::Start => {}
-            Mode::Follow | Mode::Above => {
-                let o = if self.mode == Mode::Follow {
-                    &mut self.behind
-                } else {
-                    &mut self.above
-                };
+            Mode::Follow => {
+                let now = self.playback.behind();
+                Widgets::new(ui, &self.playback.studio).turn(response, now, ghosts::set_behind);
+                if response.double_clicked() {
+                    self.reset_view();
+                }
+            }
+            Mode::Above => {
+                let o = &mut self.above;
                 let keys = o.apply_keys(ui, response);
                 // Any button turns: the camera stays with its car.
                 let round = Pointer {
@@ -1192,7 +1211,7 @@ impl TracksView {
                 if o.apply(&round, 0.7, 1.0) || keys.turned || keys.zoomed {
                     self.render_needed = true;
                 }
-                camera::limit_ghost_orbits(&mut self.behind, &mut self.above);
+                camera::limit_above(&mut self.above);
                 if response.double_clicked() {
                     self.reset_view();
                 }
@@ -1224,6 +1243,8 @@ impl TracksView {
             }
         }
         self.handle_input(ui, &response);
+        widgets::before_the_picture(ui, &self.playback.studio);
+        self.follow_the_session();
         if self.moving_sky && !self.gpu.as_ref().is_some_and(GpuView::is_stuck) {
             let dt = ui.input(|i| i.stable_dt);
             let stage = self.shown.as_mut().or(self.loading.as_mut());
@@ -1237,6 +1258,7 @@ impl TracksView {
         let camera = self.camera();
         let cars = self.ghost_cars();
         self.draw(ui, rect, &camera, &cars);
+        self.tell_picture();
         let mut taken = Vec::new();
         if self.show[MARKERS]
             && let Some(o) = &self.opened
@@ -1256,6 +1278,36 @@ impl TracksView {
                 egui::Color32::WHITE,
             );
         }
+    }
+
+    /// What the session has come to since the last picture. The first Play from the view of the whole track, in which a track opens,
+    /// goes behind the car: from up there it is a dot. Not once the user has chosen a camera or turned this one.
+    fn follow_the_session(&mut self) {
+        let (key, went_behind) = {
+            let s = self.playback.state();
+            (s.picture_key(), s.stage.transport.went_behind)
+        };
+        let chosen = self.camera_chosen || !self.orbit_untouched;
+        if went_behind != self.went_behind && self.mode == Mode::Overview && !chosen {
+            self.set_mode(Mode::Follow);
+        }
+        self.went_behind = went_behind;
+        self.render_needed |= key != self.drawn;
+        self.drawn = key;
+    }
+
+    /// Whether the race can be seen, for its clock.
+    fn tell_picture(&self) {
+        let stuck = self.gpu.as_ref().is_some_and(GpuView::is_stuck);
+        // First what does not get better by waiting: nothing is loaded on a lost device.
+        let picture = if stuck || self.device_lost() {
+            Picture::Unable
+        } else if self.loading.is_some() {
+            Picture::Loading
+        } else {
+            Picture::Shown
+        };
+        self.playback.studio.tell_picture(picture);
     }
 
     /// Renders when needed and shows the picture.
@@ -1323,6 +1375,7 @@ impl TracksView {
                 .chain(
                     self.playback
                         .shown()
+                        .iter()
                         .filter(|_| self.playback.lines)
                         .filter_map(|(m, _)| self.ghost_lines[m.index()].as_ref())
                         // Close by, a line that shows through everything would only confuse.
@@ -1333,7 +1386,7 @@ impl TracksView {
                 )
                 .collect();
             let ghosts = self.garage.draws(
-                self.playback.race.as_ref().map(|r| r.env),
+                self.playback.env(),
                 stage.plan.config,
                 self.playback.detailed,
                 cars.iter().flatten(),

@@ -6,8 +6,8 @@ use eframe::egui;
 use tmds_core::tracks::CameraPose;
 use tmds_render::track::{RACE_ASPECT, RACE_FAR_CLIP, RACE_NEAR_CLIP};
 use tmds_render::{Camera, math};
+use tmds_session::{View, turn};
 
-use super::chase::{View, turn};
 use super::scene::{Bounds, corners};
 use crate::model_view::camera::Orbit;
 
@@ -35,7 +35,7 @@ pub enum Mode {
     Fly,
     /// The game's default camera, waiting at the start line.
     Start,
-    /// The camera of the game's replay of the last race behind a ghost ([`super::chase`]), which can be turned round it.
+    /// The camera of the game's replay of the last race behind a ghost ([`tmds_session::Chase`]), which can be turned round it.
     Follow,
     /// Above a ghost.
     Above,
@@ -271,9 +271,8 @@ pub fn above() -> Orbit {
     }
 }
 
-/// Keeps the distances of [`behind`] and [`above`] useful.
-pub fn limit_ghost_orbits(behind: &mut Orbit, above: &mut Orbit) {
-    behind.distance = behind.distance.clamp(0.5, 8.0);
+/// Keeps the distance of [`above`] useful.
+pub fn limit_above(above: &mut Orbit) {
     above.distance = above.distance.clamp(15.0, 700.0);
     above.pitch = above.pitch.max(0.1);
 }

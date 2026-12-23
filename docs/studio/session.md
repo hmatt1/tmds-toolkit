@@ -2,8 +2,8 @@
 
 Design for M11, written 2026-12-22 against the [requirements](requirements.md) as revised that day. It says how the state, the clock, undo, jobs,
 project files and the outside interfaces work, and how today's app gets there. The commands themselves are listed in
-[commands.md](commands.md). No code exists yet. Numbers marked *measured* were measured for this design; limits marked *proposed* are
-starting values.
+[commands.md](commands.md). Revised after its review and the first trial, whose results are in §16: `crates/tmds-session` exists for the
+playback of the medal ghosts. *Measured* means measured; limits marked *proposed* are starting values.
 
 ## 0. The design in short
 
@@ -13,8 +13,8 @@ starting values.
    apart: only an edit is handed the document to change.
 4. The compiler stops a view from changing the session. It cannot see a new checkbox that changes a field of the view itself, so a lint
    and a check of the painted widgets close that gap (§4).
-5. An undo step is a list of changed parts with their value before and after. **You undo your own last step**; what somebody else has
-   changed since is never overwritten silently (§5).
+5. An undo step is a list of changed parts with their value before and after, and every value knows the step it is from. **You undo your
+   own last step**; what somebody else has changed since is never overwritten silently (§5).
 6. Time is counted in the game's steps. The session owns the clock, and it runs from eframe's `logic`, so also in a hidden window (§6).
 7. Long work is cut into slices that the host runs on a thread or between frames. The result does not depend on which (§7).
 8. A frame, with everything drawn over the picture, is worked out from the state by a function that knows no window. The screen, a
@@ -57,16 +57,21 @@ reason ("This browser cannot encode video"). So one mechanism serves the desktop
 
 | Where | What |
 |---|---|
-| `App::logic` | 1. Answers from the host. 2. Calls from outside, one at a time, for at most 4 ms. 3. `advance(real seconds)`. 4. Slices of jobs |
-| `App::ui` | Views read and send. Waiting commands are applied at two fixed places: after keys, gestures and the timeline but before the picture is drawn, and at the end |
+| `App::logic` | 1. `advance(real seconds)`. 2. Calls from outside, one at a time: for at most 4 ms, in a hidden window 50 ms. 3. Answers from the host and slices of jobs |
+| `App::ui` | Views read and send. What they sent is applied at two places: by the picture, between its gestures and its drawing, and at the end of the pass |
 
-Applying before the picture keeps today's behaviour: a drag moves the camera in the same frame, not one later.
+**The picture may apply, nobody else.** A view's `ui` is one call that paints the bar, the panels and the picture, so there is no moment
+outside it at which a drag could be applied in time. The picture widget therefore has the one permitted "apply now"
+(`widgets::before_the_picture`); Clippy keeps everything else from it. So a drag moves the camera in the same frame, as before. Panels that
+were painted earlier in the pass show the change in the next frame, and **every applied command asks for one**.
 
 `logic` runs before every `ui`, and **alone while the window is hidden**
 ([eframe 0.38](https://docs.rs/eframe/0.38.1/eframe/trait.App.html)). egui's own time and input then stand still at the last shown frame.
-So the host measures real time itself and never uses `stable_dt` for the clock. A call from another thread wakes a hidden window with
-`request_repaint`. Today the loader is polled, ghosts are decoded and the clock is moved from `ui` (`app.rs` `handle_input`,
-`ghost_ui.rs` `ghost_frame`), which is why all of that stops in a minimised window.
+So the host measures real time itself and never uses `stable_dt` for the clock. Whether the window is hidden is what the window says
+(`ViewportInfo::visible`). A view without a race is something else: treating the two alike would hold up the Blocks view by 50 ms per turn. A call from another thread wakes a hidden window with
+`request_repaint`. eframe gives a hidden window a turn about every 100 ms (`INVISIBLE_WINDOW_REPAINT_INTERVAL`). A program that waits for each
+answer would get ten per second, so once a call has come, a hidden window waits the rest of its 50 ms for the next one: it has nothing
+else to do. The loader is still polled from `ui` and stops in a minimised window until step 6.
 
 **The handle**
 
@@ -76,12 +81,14 @@ pub struct Studio(/* Rc of the state and of the queue, private */);
 impl Studio {
     pub fn read(&self) -> Ref<'_, State>;               // shared, never mutable
     pub fn send(&self, command: impl Into<Command>);    // queued; whoever holds a `read` is not disturbed
+    pub fn send_drag(&self, command: impl Into<Command>);      // the same, as part of the drag that is going on (§5)
+    pub fn send_at_start(&self, command: impl Into<Command>);  // the options of the command line: no undo step
 }
 ```
 
 A view keeps a clone, as it keeps an `Rc<RomSource>` today. So `SourceView::ui(&mut self, ui)` keeps its signature, and the tests that call it
-keep working. Only the app's shell owns the other end, which can apply commands. If somebody still reads at that moment, the queue waits
-for the next place instead of panicking.
+keep working. Only the app's shell owns the other end, which can apply commands. Applying while somebody still reads is a bug: debug builds
+stop there, so that tests find it. A visitor's build runs the commands at the next place instead of crashing, and asks for another frame, so that there is one.
 
 ## 2. State
 
@@ -102,8 +109,15 @@ shown, so they are commands.
 
 **Rules**
 
-- A choice that outlives a track today keeps doing so: which medals are shown, who is followed, who is compared. If the chosen ghost is
-  not there, the best one shown takes its place, as `Playback::focus` does now.
+- **`Shown` has one home each.** Whether a medal ghost is shown holds for the whole project, whatever track is open, as in the app before;
+  it is a part per medal, so two people can change two medals. A ghost of the project's own has its own.
+- Who is followed and compared outlives a track, too. If the chosen ghost is not there, the best one shown takes its place.
+- **`locked`** keeps a ghost from being changed or removed by any edit until it is unlocked: name, look, offset, tags, place, presses. It can
+  still be shown, hidden, followed and exported. `ghosts.set` with only `locked` is the one edit a locked ghost takes. A list with a locked ghost
+  in it fails as a whole and names it.
+- **Closing or replacing the game** goes through one function, `Host::close_game`, also when the same file is opened again. The race, whoever reads the
+  game's files, the clock, the speed, who is followed and shown, and the history all go; else the whole game would stay in memory, and the next one
+  would begin with the last one's settings. It belongs wherever the views of a game are dropped.
 - A track that was only looked at leaves nothing in the project. Its entry appears with the first edit.
 - Every part has a revision number that grows when it changes. Drawing, events and `if_revision` (§15) use it.
 - The state holds no text made for the screen, except names that somebody gave.
@@ -112,10 +126,12 @@ shown, so they are commands.
 
 | Thing | Written as | Rule |
 |---|---|---|
-| Ghost | `g12`; a medal of the open track `gold`, `silver`, `bronze` | Counted up per project, saved with it, **never used again**, not even after undo |
+| Ghost of the project | `g12` | Counted up per project, saved with it, **never used again**, not even after undo. Reserved when a job starts (§7) |
+| Medal ghost | `gold`, `silver`, `bronze` of the open track; `sta/easy/0:gold` anywhere | fixed |
 | Run, branch | `r4`, `b9` | the same |
-| Save, single file | `s1`, `f2` | per visit; the library gives lasting ones (M12) |
+| Save, single file | `s1`, `f2` | given by the library (M12), and lasting for what is kept |
 | Job | `j7` | per run of the program |
+| Connection | `c3` | Given by us, per run. The name a program gives itself is only shown, as text from a stranger |
 | Built-in track | `sta/easy/0` | the game's name, as today |
 | Track of a save | `s1/3` (save, slot); `save/3` means the open save, as today | only for opening |
 | Track of your own, for good | `own:` and its fingerprint | the same on every computer |
@@ -131,29 +147,37 @@ Each command is a small struct. Its fields are the parameters, its doc comment i
 
 ```rust
 /// Changes ghosts: whether they are shown, their name, look, tags and start offset. Fields left out stay as they are.
-#[derive(Deserialize, Serialize)] #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(JsonSchema))]
-pub struct GhostsSet { pub ghosts: Ghosts, pub shown: Option<bool>, pub offset_steps: Option<i32>, /* ... */ }
+#[derive(Deserialize)] #[serde(deny_unknown_fields)]
+pub struct GhostsSet { pub ghosts: Ghosts, #[serde(default)] pub shown: Change<bool>, /* ... */ }
 
-pub trait Edit   { const NAME: &str; type Out; fn run(self, cx: &mut EditCx)  -> Result<Self::Out, Error>; }
-pub trait Act    { const NAME: &str; type Out; fn run(self, cx: &mut ActCx)   -> Result<Self::Out, Error>; }
-pub trait Start  { const NAME: &str; type Out; fn run(self, cx: &mut JobCx)   -> Result<JobId, Error>; }
-pub trait Query  { const NAME: &str; type Out; fn get(&self, s: &State)       -> Result<Self::Out, Error>; }
+pub enum Change<T> { Keep, Reset, To(T) }     // left out, null, a value
+
+pub trait Edit  { type Out; fn run(self, cx: &mut EditCx, around: &Around) -> Result<Self::Out, Error>; }
+pub trait View  { type Out; fn run(self, cx: &mut ViewCx)                  -> Result<Self::Out, Error>; }
+pub trait Start { type Out; fn run(self, cx: &mut JobCx)                   -> Result<JobId, Error>; }
+pub trait Query { type Out; fn get(self, s: &Session)                      -> Result<Self::Out, Error>; }
 ```
+
+- `EditCx::set(part, value)` is the only way to change the document. It notes the old value itself, so an edit cannot forget to.
+- **A query never starts work.** What is still being worked out is the error `not_ready`, with the job to wait for.
 
 - Only `EditCx` gives access to the document, so a view command that changes it does not compile, nor does an edit that seeks.
 - A view command can *ask for* an edit to run right after it, which then is a step of its own in the history. Following a hidden ghost shows it that way, and
   `drive.stop` keeps the run.
 - Undo, redo, and starting or opening a project put whole values into the document. They are part of the session itself and the only exceptions.
-- One list, `commands! { GhostsSet, PlaybackPlay, ... }` (a `macro_rules!`, no proc macro), makes the enum `Command`, the table of names with
-  kind, marks and documentation, and the lookup by name. A command that is missing there cannot be sent.
+- One description of each command (a `macro_rules!`, no proc macro) makes the struct, the enum `Command`, the table of names with kind and
+  documentation, and the lookup by name. Nothing about a command is written twice. It also makes `of`, which takes what the command cannot do
+  without, so that a view writes only what it means: `GhostsSet { shown: on.into(), ..GhostsSet::of(Medal::Gold) }`.
+- **A number outside its limits is an error that names them** (`data` has `min` and `max`). Nothing is cut to fit in silence, or a script would believe it
+  got what it asked for. The app's own widgets stay inside the limits themselves. Two things are not outside: an angle all round goes on after 360, and
+  `playback.step`, which moves *by* something, stops at the start and the end. A command that is missing there cannot be sent.
 - `Command` is closed: a `match` over it must be complete. Views use the typed structs, so they never touch JSON.
 - After every command the session **settles**: the clock is kept inside the race, a follower without a ghost gets another. That is how
   hiding the last ghost pauses the race today (`ghosts_changed`). Settling is not part of the undo step.
 - There is no `toggle` command. The space key looks at the state and sends `play` or `pause`; a script that asks twice gets the same result.
 - An error has a stable kind, one plain sentence, and data. It never repeats a path, nor text from a file ([app.md](../app.md), intake).
 
-**Trying it first.** Every edit can run with `dry_run`: it runs on a copy, which costs little (§5), and only the summary comes back. An `Act` or
+**Trying it first.** Every edit can run with `dry_run`: it runs on a copy, which costs little (§5), and only the summary comes back. A `View` or
 `Start` that deletes or overwrites for good has to implement a second function that says what it would do; the registry does not accept it
 without one (R11.5).
 
@@ -163,7 +187,8 @@ In egui a widget changes a value in place: `ui.checkbox(&mut self.playback.lines
 
 ```rust
 // `w` is the app's own small set of widgets: button, checkbox, choice, slider, text, picture gestures.
-w.checkbox(studio.read().ghosts.lines, "Driven lines", |on| GhostsOptions { lines: Some(on), ..Default::default() });
+let w = &mut Widgets::new(ui, &studio);     // a place in the window, and where its commands go
+w.checkbox(studio.read().ghosts.lines, "Driven lines", |on| GhostsSetOptions { lines: on.into(), ..GhostsSetOptions::of() });
 ```
 
 The widget copies the value, lets egui change the copy, and sends the command if it differs. Four fences, each for what the one before
@@ -172,52 +197,81 @@ cannot see:
 | Fence | Catches | How |
 |---|---|---|
 | 1. Compiler | A view that changes the session's state directly | `read()` gives `&State`; there is no `&mut` to give to egui |
-| 2. Clippy | A plain egui widget, key or click used in a view, **including one that only changes the view's own field** | `disallowed-methods` in `crates/tmds-app/clippy.toml` ([docs](https://doc.rust-lang.org/clippy/lint_configuration.html#disallowed-methods)): `Ui::button`, `checkbox`, `selectable_value`, `interact`, `Slider::new`, `TextEdit::singleline`, `Response::clicked`, `InputState::key_pressed` and their relatives. Allowed only in `widgets.rs`, `keys.rs` and `screen.rs`. CI already runs Clippy with `-D warnings` |
-| 3. Widget check | A widget that reached the screen without a name of a command, for instance through a helper | Our widgets note "this egui id sends `ghosts.set`" or "this id is `screen:panel`". A test shows each view at desktop and phone size and compares the notes with the widgets egui registered (`Context::viewport`, `PassState::widgets`), of those with a `WidgetInfo` |
-| 4. Registry tests | A command without documentation, schema, or a working test | below |
+| 2. Clippy | A plain egui widget, click or key used in a view, **including one that only changes the view's own field** | `disallowed-methods` in `crates/tmds-app/clippy.toml`: egui's widgets, `Response::clicked` and all its relatives, and all input (`Context::input`, `input_mut`, `viewport` and their `_for` forms). Allowed only in `widgets.rs` and `keys.rs`. A file that has moved says `#![forbid(...)]`, which no `allow` or `expect` inside it can take back |
+| 3. Widget check | A widget that reached the screen without a command, for instance through a helper | Our widgets note the ids that send commands. The recorded walk (§17) compares after **every frame** with everything egui registered that senses clicks or drags, named or not |
+| 4. Registry tests | A command without documentation, or a working test | below |
+
+- **A widget tells the view nothing.** It takes a closure that makes the command, only `Fn`, and gives back at most a place to paint. So a view
+  cannot act on a click in another way.
+- **Text is no widget.** egui's labels sense clicks and drags as well, so that their text can be selected. The check takes for a label what the Tab key
+  leaves out *and* what lies exactly on a painted text. Leaving either out would open a hole. Scroll bars, scrolled areas and the edges of panels
+  do count as widgets: `screen.rs` will wrap and note them, when the first view with some moves. There are few kinds.
+- A path in `clippy.toml` that egui no longer has is only a *warning*, even with `-D warnings`, and forbids nothing. So **CI fails when Clippy's output has "does
+  not refer to a reachable function"**.
+- **Everything that is shown can be queried** is a matter for reviews, not tests: no fence sees a number that is painted but in no query. Each
+  view's design lists what it shows and which query has it.
 
 Fence 1 alone is not enough, and this matters: today's buttons change fields *of the view*, and the compiler would go on allowing that.
 
 - `screen.rs` has the exempt things, each with a key from one table (`panel`, `scroll`, `header`, `menu`, `typing`) and a reason. The
   table is printed into the documentation. A new kind of exemption is a visible change to that file.
-- `keys.rs` is one table: view, key, words for the help page, command. No other file reads keys.
-- While views move, a file that has not moved starts with `#![allow(clippy::disallowed_methods)]`. A test holds the list of these files.
-  It may only become shorter.
+- `keys.rs` says which key sends which command. No other file of a moved view reads keys.
+- The views that have not moved yet are listed in `main.rs`, each with an `allow`. A test holds that list, and the list of files that have moved and must
+  have their `forbid`. It finds every way around the lint: `allow`, `expect` and `warn`, with a reason or without, in a `cfg_attr`, for a group of lints. The
+  first list only becomes shorter, except when another milestone brings a new view on the old structure, such as M12's library.
+- `Studio::bring_race`, the one way past the commands that is left until step 4, may only be called in `ghost_ui.rs`. Clippy does not look into the files
+  that have not moved, so a test does.
 
 **Registry tests**, over every entry of the list, without a ROM:
 
 1. The documentation is a sentence; so is that of every parameter. Every name follows the style of commands.md.
-2. The schema exists and accepts the command's example. The generated files (§13) equal the ones in the repository.
-3. **The example runs.** A command cannot be registered without one: a made-up project, parameters, and what must be true after it. The
-   test runs all of them. For edits it also checks that undo gives back the same document, redo the changed one, that `dry_run` changes
-   nothing, and that the result survives saving and loading.
-4. Each declared error kind is produced by at least one example.
+2. **The example runs.** The test has an example for each command, on a made-up project, with what must be true after it, and fails for a command
+   without one. For edits it also checks that undo gives back the same document; with projects, that the result survives saving and loading.
+3. The common errors are tested once for all commands: unknown names and fields, wrong types, `null`, something that is not there. No message
+   repeats what was sent. (serde's own messages do, so they are not passed on.)
+4. With M18: the schema accepts the example, and the generated files equal the ones in the repository.
 5. MCP names and command-line names made from the names do not collide.
 
 A command without a button is allowed. A button without a command is not.
 
 ## 5. Undo
 
-**Parts.** The document is a map from a small key to an `Arc` of a value: `Name(g12)`, `Look(g12)`, `Offset(g12)`, `Shown(g12)`, `Run(r4)`,
-`Lines(track)`, `Effects`, `Shots(track)` and so on. An edit gets the map; afterwards the session compares the pointers and
-notes, for each key that changed, the value before and after. That is the undo step. Nobody writes an inverse by hand, so none can be
-wrong. Values are shared, so a step costs what changed. Copying the whole document copies pointers.
+**Parts.** The document is a map from a small key to a value: `Name(g12)`, `Look(g12)`, `Offset(g12)`, `Shown(g12)`, `Run(r4)`, `Lines(track)`, `Effects`,
+`Shots(track)` and so on. **Each value keeps the number of the step that put it there.** An undo step holds, for each part it changed, the value
+before and after. Nobody writes an inverse by hand, so none can be wrong. An edit runs on a copy, which copies pointers, and the result is
+checked before it becomes the document: nothing may be left of a ghost that is gone. The same check comes before every undo.
 
 A ghost's place in the list is a number of its own, not a list of all: two people adding a ghost do not collide.
 
-**One gesture, one step.** A drag sends the command in every frame. The app gives all of them the same gesture number, from press to
-release, and steps with the same sender and gesture become one. Text is sent when it is finished (Enter or leaving the field). An
-outside program groups with `edit.apply`, a list of edits that all happen or none does, as one step.
+**One gesture, one step.** A drag sends the command in every frame, with the same number from press to release (`Studio::send_drag`; the widgets do it).
+They become one step **as long as nobody else has changed any of it in between**. If somebody has, the drag goes on in a new step, or undoing it
+would take the other's change along; the values tell, even when the other's step has been forgotten. A drag that ends where it began is no step. Text is sent when it is finished (Enter or leaving the field). An outside program groups with `edit.apply`, a list of edits that
+all happen or none does, as one step.
 
-**With two hands.** The person and a script can both edit. Every step knows who made it: the person, or a connection by its name.
+**With two hands.** The person and a script can both edit. Every step knows who made it: the person, or connection `c3`.
 
-- `edit.undo` undoes **the caller's own** newest step. Ctrl+Z never undoes something the person did not do, and a script never undoes
-  the person's work.
-- Before a value is put back, the session checks that it is still the one this step left behind. If somebody has changed it since,
-  nothing happens and the error `conflict` says what and who. The app then asks: *"Night run" has moved Anna since. Undo that too?*
-- `edit.undo { whose: "anyone" }` undoes the newest step of all, which can always be done. `edit.undo { whose: "Night run", all: true }`
-  takes back everything of one program, as far as nobody has built on it. The history shows every step with its words and who made it.
-- Redo works the same way, and a caller's redo ends with that caller's next edit.
+- `edit.undo` undoes **the caller's own** newest step. Ctrl+Z never undoes something the person did not do.
+- It works only if every value the step has put there is still *that* one, which its number tells. An equal value that somebody else has put there
+  since does not count. Otherwise nothing changes, and the error `conflict` says what it was and who.
+- **Things that come and go.** Removing a ghost takes away every part it has, whoever made them, and undoing that brings all of them back.
+  Undoing the *adding* of a ghost is a conflict if the ghost has got anything since, even a part the step knows nothing of, and **even one that is empty
+  again**: whoever set and emptied it may undo that, and would bring back a part of a ghost that is gone.
+- So **nobody is stuck for good**: the newest step of all can always be undone. A random test does that down to the empty document.
+- **What the app was started with** (`--ghosts`) is how things begin, and no step.
+- **Redo does not exist yet.** Ctrl+Shift+Z is taken and does nothing; before, it undid. Ctrl+Z works whatever has the keyboard, but for a text field.
+
+**With M18: redo, and undoing in spite of others.** Both come together, because each needs a list of what has been undone. The trial had a forced undo
+that kept its own work as a step in the same list. That was wrong: a second one could bring back what had been undone before. It has been taken out. When it
+comes back, these cases are to be tested:
+
+1. The person names Anna, the script hides her. Undoing the name takes back the hiding, too, and nothing else. Then the script has nothing to undo.
+2. What builds on what builds on it goes as well: the person adds Anna, the script colours her, a second script changes that colour.
+3. Changes of other parts and other ghosts stay, whoever made them, before or after.
+4. Two forced undos one after the other never bring back what the first one took away. Nor does a normal undo after a forced one.
+5. Redo after it brings back all of it in one go, and only until the caller's next edit.
+
+- At a conflict the app then asks: *"c3 has moved Anna since. Undo that too?"*, with a second choice, **Skip this one**: the step leaves the person's list, and
+  Ctrl+Z goes on with the one before. Without it, somebody else's change that stays would block everything the person did earlier.
 
 Example: the person moves Anna's offset, then the script colours Anna red. Ctrl+Z moves the offset back and Anna stays red, because
 offset and look are different parts. With one shared list, Ctrl+Z would have removed the colour.
@@ -225,8 +279,11 @@ offset and look are different parts. With one shared list, Ctrl+Z would have rem
 **Never undone:** playback, camera, view, selection, options of the picture, opening and closing files, preferences, exports, jobs. If an
 undone step belongs to another track, that track is opened first, so that one sees what happens.
 
+**Opening or starting a project clears the history.** Its steps are about ghosts that are not there any more.
+
 **Without limit (R5.2)** means no limit on the number. An edit of a run keeps its list of presses (§9), a few kilobytes for a one-minute run, and no
-simulated result. The history has a memory limit (*proposed* 256 MB, on the web 64 MB). Beyond it the oldest steps go, and the history says so.
+simulated result. The history has a limit in bytes (§11). Beyond it the oldest steps go, and the history says so. **Half of it is kept for the person**: a script that works all night
+pushes out its own steps, not theirs.
 
 ## 6. Time
 
@@ -238,24 +295,30 @@ simulated result. The history has a memory limit (*proposed* 256 MB, on the web 
 | Race time of step *n* | *n* × 0x44 raw, stopped at the finish |
 | Step 0 | record 0: the race clock starts |
 | Countdown | steps before 0, 181 of them (ghosts.md §5.1) |
-| Buttons of step *n* | those that take the car from record *n* to record *n* + 1 (to be confirmed by M10) |
+| Buttons of update *n* | those **held when update *n* reads the pad** (`physics.md` §5, coming with M10). On the ground they act in the car's step of update *n* + 1, in the air already in *n* |
 
 - **Timeline and ghost.** A ghost with `offset_steps` *o* is, at timeline step *t*, at its own step *t* − *o*. Positive starts later. The timeline
   is signed: it begins at the earliest start, or at −181 with the countdown, and ends with the last ghost shown. Before its start a
   ghost stands at its first record.
 - **Comparisons** (R4.6) say which they mean: `race` compares own steps, `timeline` includes offsets.
 - **Position** is an `f64` in steps. Only slow motion shows places between steps, as today; the simulation never sees them.
-- **Real time comes from outside:** `advance(seconds)`, at most 0.25 s at once, as today. The same commands and the same
-  `advance` calls always give the same state.
+- **Real time comes from outside:** `advance(seconds)`, at most 0.25 s at once, as before; at most 1 s for a race that was told to go on while hidden,
+  whose turns are rare. The same commands and the same `advance` calls always give the same state.
 
 **Who moves the clock**
 
 | Mode | Moves by | |
 |---|---|---|
 | Replay | real time × speed | §8 draws the step it is at |
-| Driving | whole steps of `tmds-sim`, as real time allows | Each step takes the buttons held then. A slow computer drives in slow motion; **no step is left out** (R3.6). Ghosts are shown at the same step |
-| Stepping | commands only: `playback.step`, by steps or by stages within a step (R9.2) | Back is a saved state plus the steps after it |
+| Driving | whole updates of `tmds-sim`, as real time allows, **at most three per turn**, as in the game (`Application::runFrames`) | A slow computer drives in slow motion; **no update is left out** (R3.6). Ghosts are shown at the same step |
+| Stepping | commands only: `playback.step`, by `steps` or by `stages` within a step (R9.2) | Back is a saved state plus the steps after it |
 | Export | the picture's number | below |
+
+**While somebody drives**
+
+- A press shorter than an update still lasts one: it is held until an update has read it.
+- When the window loses the focus, or the keyboard goes elsewhere, all buttons are let go.
+- `tracks.open` and `playback.seek` from anybody else get the error `busy`. The driver's own ask first.
 
 An export has its own copy of the document (cheap, §5) and its own clock, so one can go on working. Picture *k* shows step
 *start + k × speed × 30631 / (512 × rate)*, worked out from *k* each time and never added up. Sound samples use the same formula, so
@@ -263,12 +326,13 @@ picture and sound cannot drift apart.
 
 **When the clock waits.** Today the race waits while nobody can see it: another view, a hidden tab, a picture that cannot be shown, a panel
 that covers it. A script would then wait for ever. So `playback.play` has `when_hidden`: `run` (the default) or `wait`, and the
-app's Play button sends `wait`. While something that takes part is still loading, or the timeline is held, the clock always waits.
+app's Play button sends `wait`. `playback.get` says what it waits for right after `play`, not only after the next turn. While something that takes part is still loading, or the timeline is held, the clock always waits.
 
 For tests and scripts, `playback.advance { steps }` moves an exact amount without any real time.
 
 **In a hidden browser tab** the browser draws no frames, so eframe calls nothing. Calls from the page's JavaScript run at once and do not
-wait for a frame. Playback goes on when the tab is seen again.
+wait for a frame. Jobs go on in slices from a timer, which browsers slow down. Playback waits, whatever `when_hidden` says, and reports
+`waiting: "hidden"`. (Planned for step 4; on the web the trial does nothing in a hidden tab, as before.)
 
 ## 7. Jobs
 
@@ -285,8 +349,15 @@ pub trait Work: Send { fn go(&mut self, more: &mut dyn FnMut() -> bool) -> Progr
   page. A web worker with its own copy of the program can be added behind the same trait if slices prove too slow for M16.
 - **Same result everywhere.** A slice never changes a result, only when it arrives. Results that are worked out go into a store by their
   content (these buttons on this track with this car), so an old result is never wrong, only unused, and undo finds it again.
-- Results that change the document (an import, a finished drive) are applied as **one edit** when the job ends. The command line finishes each
-  job before the next command, so scripts run the same every time.
+- **Numbers are given at the start.** A job gets its id, and the ids of the ghosts it will make, when it starts, so they do not depend on which
+  job is done first.
+- Results that change the document (an import, a finished drive) are applied as **one edit** when the job ends, **in the order the jobs were
+  started in**. That order holds within a lane, such as "the document" or "the open track": an hour's video must not hold up an import.
+- **What a job was for can be gone** by then: another track, a removed ghost. The job ends in `conflict`, and nothing else happens.
+- **A panic in a job** is a mistake of ours. It ends that job with `internal`; the thread goes on with the next one. If the thread itself is gone, every job
+  it had ends the same way, so nothing waits for ever.
+- While a thread works, the host asks for no frames. The thread does, when it is done.
+- The command line finishes each job before the next command, so scripts run the same every time.
 - **Cancel** takes effect at the end of a slice. What was there before stays. A newer edit of the same run cancels the older simulation
   (R5.3) and keeps what is equal up to the first change.
 - Long results come in **pieces**: a line is a list of `Arc<[Point]>`, and the picture uploads only new pieces. So the first second after an edit
@@ -358,9 +429,14 @@ pub enum Extra { None, Damaged, Newer(u16), Good(Arc<Additions>) }   // Addition
 - **A run with changed physics (R9.6) is never written as a ghost.** The game's format cannot say that a time is not real, and a file can be
   passed on without our block. It is kept as buttons and changed values only, and `ghosts.export` refuses it.
 
-**Buttons** are held or not, per step, from the reset on: left, right, accelerate, brake, down, respawn, horn. The session keeps them as **presses**: a
-button, the step it goes down and the step it comes up. Steps in the countdown are negative. There are no values in between. The
-steering a medal ghost recorded is the car's smoothed steering, not a button, and is shown read-only.
+**Buttons** are held or not when an update reads the pad: left, right, accelerate, brake, down, respawn, restart, horn. A run holds them for every
+update from the reset on, the 181 of the countdown included, **and those held in the update before the reset**: respawn and restart count when
+pressed, which means held now and not before. Left and right are never held together; the direction held longer wins, as the game cleans it.
+
+- The session keeps them as **presses**: `button`, `from_step`, `to_step`, the end excluded. Steps in the countdown are negative.
+- There are no values in between. The steering a medal ghost recorded is the car's smoothed steering, not a button, and is shown read-only.
+- A run that was given up has the finish time **0** in the game's header, the game's own value after a reset. So our reader takes 0 for *unfinished*,
+  never for a time. The game's recording buffer (0x1E000 bytes) is no limit for us; §11 is.
 
 **Drives made in the studio** become ghosts when `drive.stop` keeps them, finished or not. That is an edit, so it can be undone.
 
@@ -379,7 +455,7 @@ steering a medal ghost recorded is the car's smoothed steering, not a button, an
 
 **What is never in it**
 
-- Medal ghosts and built-in tracks: only their names. An imported file whose records equal a medal ghost of the open game is turned into a
+- Medal ghosts and built-in tracks: only their names. A **duplicate** of a medal ghost is saved as a reference with its own look, too. An imported file whose records equal a medal ghost of the open game is turned into a
   reference as well, or it would carry game data into the project.
 - Tracks of your own: only the fingerprint. `include_own_tracks` puts the track itself in; the question says that its name and the author's
   name go with it.
@@ -409,12 +485,13 @@ Checked **before** memory is taken, in the session, for every source. All *propo
 | Zip entry names | exactly those `project.json` lists; no folders but `ghosts/`; nothing is unpacked to the disk |
 | Ghosts per project / shown at once | 2000 / 1000 |
 | Longest run | 108 000 steps (30 minutes; the longest medal ghost has 10 399) |
-| Records of all open ghosts | 8 million |
+| Memory of all decoded ghosts and worked-out results | 1 GiB; on the web 256 MiB |
+| Memory of the history | 128 MiB; on the web 32 MiB (built). Half of it for the person |
 | Presses per run, versions per run | 50 000, 200 |
 | Name of anything / tag / tags per ghost | 64 characters / 32 / 16 |
 | CSV | 2 MiB, 2000 rows, 64 columns |
 | Script | 1 MiB, 10 000 commands |
-| One call / calls in a batch / waiting calls per connection | 1 MiB / 100 / 1000 |
+| One call / calls in a batch / calls that wait, of all connections together | 1 MiB / 100 / 100, then `busy` |
 | Events waiting per connection | 1024, then `events.missed` |
 
 - JSON is limited by its length before it is read; `serde_json` limits its depth. Numbers must be finite and in range.
@@ -434,10 +511,15 @@ opening a stranger's project does not change yours; sound, for one, stays off.
 
 ## 13. Schemas and documentation
 
-**Choice:** [`serde`](https://serde.rs) and `serde_json` everywhere; [`schemars`](https://docs.rs/schemars) 1.2 only behind the feature `schema`, which the command line, the
-tests and the documentation use, and the website does not. It writes [JSON Schema 2020-12](https://json-schema.org/draft/2020-12), which is also MCP's default.
+**Choice:** [`serde`](https://serde.rs) and `serde_json` everywhere. Schemas come with M18: [`schemars`](https://docs.rs/schemars) 1.2 behind a feature that the command line and the
+tests use, and the website does not. It writes [JSON Schema 2020-12](https://json-schema.org/draft/2020-12), which is also MCP's default. Until then the registry has the name and the
+documentation of every command and parameter.
 
-*Measured* with 150 made-up commands of 1 to 6 fields, Rust 1.99.1, `wasm-opt -O2`, gzip; an empty crate has 7 KB:
+**The site, measured in the trial** (`trunk build --release`, gzip): 2542 KB before, **2581 KB** with the session (+39 KB), 2593 KB after what the reviews asked for (+51 KB). Nothing on the web calls it with JSON
+yet, so the linker leaves that out. With it reachable it is 2648 KB (+105 KB), at `opt-level = "s"` 2630 KB. Most of that is there with the first
+command. So the estimate below was too low: expect about **150 to 200 KB** for the whole catalogue.
+
+*Measured before the trial* with 150 made-up commands of 1 to 6 fields, Rust 1.99.1, `wasm-opt -O2`, gzip; an empty crate has 7 KB:
 
 | Build | wasm | gzip |
 |---|---:|---:|
@@ -446,11 +528,10 @@ tests and the documentation use, and the website does not. It writes [JSON Schem
 | The same with `opt-level = "s"` | 345 KB | 93 KB |
 | The big enum with `schemars` | 909 KB | 201 KB |
 
-So: look up by name, and compile the JSON part for size. Expect about **90 to 120 KB** more for the site (2.54 MB gzip today), and none for
-schemas. `serde` is not in the web build yet. The catalogue has about 170 commands, and real ones differ from made-up ones, so the trial measures again.
+So: look up by name, and read only what comes in.
 
-- `docs/studio/api/commands.json` ([OpenRPC](https://spec.open-rpc.org/)) and `commands.md` beside it are **generated** from the Rust types and committed. A test fails when they are out of date, so
-  every change of the interface is seen in review. The website serves the JSON as a file.
+- With M18, `docs/studio/api/commands.json` and a `commands.md` beside it are **generated** and committed. A test fails when they are out of date, so
+  every change of the interface is seen in review. The website serves the JSON as a file. Its form is ours; [OpenRPC](https://spec.open-rpc.org/) can be made from it if somebody asks.
 - `tmds-core` stays free of serde. The names used in JSON (`sta`, `gold`, `day`) are the session's.
 
 ## 14. Promises to scripts
@@ -458,9 +539,9 @@ schemas. `serde` is not in the web build yet. The catalogue has about 170 comman
 - The interface has a version, `1.4`. Until M18 is released everything is `preview` and may change; then 1.0.
 - **Within 1.x** nothing is removed or renamed, and nothing changes its meaning, unit or default. New are only: commands, optional parameters whose
   absence means what it meant before, fields in results, events, error kinds.
-- So a script must ignore result fields it does not know. The session, on the other hand, **refuses parameters it does not know**: a typo should not
+- So a script must ignore result fields it does not know, and be ready for a value it does not know in a result, such as a new kind of ghost. The session, on the other hand, **refuses parameters it does not know**: a typo should not
   be silently ignored.
-- Each command is `stable`, `preview` or `deprecated` (with what replaces it, for at least a year). A test compares
+- Each command is `stable`, `preview` or `deprecated` (with what replaces it). A test compares
   `commands.json` with the last released one and fails on a change that is not allowed.
 - **Units are in the names:** `_steps`, `_s`, `_ms`, `_deg`, `_m` (one game unit), `_kmh`, `_px`, and `_raw` for the game's integers. Whole numbers stay
   below 2^53, so JavaScript reads them exactly.
@@ -477,11 +558,11 @@ Every layer builds a **caller** (its name, and what it may do) and calls `call(c
 | Error | code and `data.kind` | `isError: true` with the kind | text or `--json`, exit code | rejected promise with `kind` |
 | Several | batch, in order | `edit_apply` | script file | `edit.apply` |
 | Events | notifications | see below | `--follow` | `tmds.on(...)` |
-| Long work | job id | task or progress | waits, shows progress | promise and events |
+| Long work | job id | progress, then job id | waits, shows progress | promise and events |
 
 **JSON-RPC 2.0** ([specification](https://www.jsonrpc.org/specification))
 
-- Our method names never begin with `rpc.`, which is reserved; `rpc.discover` returns the OpenRPC document.
+- Our method names never begin with `rpc.`, which is reserved.
 - `-32700` to `-32603` mean what the standard says. Our own codes are positive, from 1001 ([commands.md](commands.md#errors)): `-32000` to `-32099` is
   divided up by MCP. Scripts should go by `data.kind`.
 - The standard lets a server run a batch in any order. We promise the given order, one after the other. A batch is not one step and
@@ -496,7 +577,8 @@ Every layer builds a **caller** (its name, and what it may do) and calls `call(c
 - Standard input and output only. Names use `_` because not every client takes dots, though the specification does.
 - Not 150 tools at once: about 25 common ones, and `find_commands`, `run_command` for the rest. The list is always in the same order, as the
   specification asks. `readOnlyHint` and `destructiveHint` come from the registry.
-- A job becomes a task if the client knows tasks. Otherwise the call waits, reports progress, and after 20 s returns the job's id.
+- A call that starts a job waits, reports progress, and after 20 s returns the job's id. (MCP's tasks can come later.)
+- `tmds mcp` starts **without access to any file**. `--allow-read <folder>` and `--allow-write <folder>` give it some.
 - MCP has no events of our kind. Assistants ask with `jobs_get` and `app_state`.
 - Older clients still use the handshake of 2025-11-25, so both must work. *Default:* the official [`rmcp`](https://docs.rs/rmcp) crate, in `tmds-cli` only, decided in M18.
 
@@ -508,7 +590,9 @@ author names of a **save** are personal: a result leaves them out, and says so, 
 
 - One session, one queue. Commands run one at a time, between two frames, each whole or not at all.
 - A person who drags wins while dragging, because the drag sends again in the next frame.
-- A program that must not overwrite sends `if_revision`, and gets `conflict` if the document has changed since.
+- A program that must not overwrite sends `if_revision: { session, revision }`. It gets `conflict` if a part **that this edit touches** has changed since,
+  or if the session is another one, whose numbers mean nothing here. `app.hello` and every event name the session.
+- **Only the person discards the person's unsaved work.** `project.open` and `project.new` from a program fail with `unsaved_changes`; it cannot insist.
 - The app shows who is connected, what they did last, and **Stop**. What a program did is in the history, and can be taken back as a whole (§5).
 - Events say *that* something changed, with revision and ids. They do not carry the state. A slow reader gets `events.missed` and asks again.
 
@@ -529,44 +613,63 @@ author names of a **save** are personal: a result leaves them out, and says so, 
   Windows it refuses network paths (`\\server\...`), device names and `name:stream` **before touching them**: merely asking for a network path can
   send the user's credentials there. Files named on the command line itself are allowed.
 - A caller has rights: read files, write files, overwrite or delete, see personal names. The person has all, a connection what was
-  allowed when it was switched on. Dialogs belong to the person: a program that asks for one gets `not_allowed`.
+  allowed when it was switched on, and at first nothing. Dialogs belong to the person: a program that asks for one gets `not_allowed`.
 
 ## 16. The first trial: playback as commands
 
-Small enough to throw away, and in today's app rather than beside it. It is step 0 of the requirements.
+Built in today's app and kept. The playback of the medal ghosts, following one, the camera behind the car and undo run through `tmds-session`.
 
-**Commands:** `playback.play`, `playback.pause`, `playback.seek`, `playback.step`, `playback.set` (speed), `ghosts.set` (only `shown`), `ghosts.follow`, `edit.undo`, `edit.redo`; the queries
-`playback.get` and `ghosts.list`. Ghosts are named `gold`, `silver`, `bronze` from the start, so the interface does not change when the list comes.
+**Commands:** `playback.play`, `pause`, `seek`, `step`, `set`, `camera.set` (behind the car), `ghosts.set` (`shown`), `ghosts.follow`, `edit.undo`. **Queries:** `playback.get`,
+`ghosts.list`, `ghosts.get`, `jobs.get`. Speed was to be left out, but its buttons are in the bar and its value in the clock: leaving it out would have meant
+a second way to change the session.
 
-**What moves**
+**The code**
 
-- New crate `tmds-session`: state, handle, queue, registry, undo, errors, and `Playback` from `tracks/ghosts.rs` nearly as it is, still with its three
-  medals. Its two ties to `tmds-render` are cut: `Driver::line` returns points, and `Placed` (only core types) comes along. `chase.rs` too, with a
-  few lines of vector arithmetic.
-- `TmdsApp` gets `logic`, which measures time and calls `advance`.
-- `TracksView` holds a `Studio` instead of `playback`. The bar in `ghost_ui.rs` and its keys use the new widgets. Fence 2 is switched on for that file.
+| Where | What |
+|---|---|
+| `tmds-session` | `document`, `history` (undo), `clock`, `race` (ghosts as a list by name, from the start), `jobs`, `commands`, `registry`, `studio` (the two ends), `chase`, `frame` (cars) |
+| `tmds-app/src/host.rs` | Real time, a thread for the jobs (none on the web and in tests), calls from other threads |
+| `widgets.rs`, `keys.rs`, `clippy.toml` | The fences |
+| `tracks/ghost_bar.rs` | The bar, inside the fences |
+| `tracks/ghosts.rs` | What the view reads of the session, and the options that are still its own |
+| `tracks/walk_tests.rs`, `trial_tests.rs` | The recorded walk; what the trial had to show |
 
-**What does not:** loading, camera, options, everything else. The view still decodes ghosts and hands them in. So a ghost that has not been loaded when the
-window is minimised stays unloaded; that is step 1's job. Pressing Play still turns the view's own camera.
+**What it had to show**
 
-**It holds if**
+| # | Condition | Outcome |
+|---|---|---|
+| 1 | Old tests pass with their assertions unchanged | Yes. And the recorded walk, 110 steps through the real UI recorded with the code from before, is the same **byte by byte**: every text and its place, and 107 pictures on the GPU |
+| 2 | A click on the timeline and a drag of the camera show in the same frame | Yes, compared as pictures |
+| 3 | A minimised window plays, seeks, pauses, and answers 100 calls that each wait, within 2 s | Yes, in the real window on Windows: 0.25 ms for a program that asks at once, 1.5 s for one that thinks 5 ms between two calls. The clock ran at 59.86 to 61.2 steps per second over 5 s |
+| 4 | The person hides silver, a program bronze, Ctrl+Z | Silver is back, bronze stays hidden. For the same ghost: `conflict`, in words above the view |
+| 5 | A widget without a command fails | Clippy finds a plain checkbox in the bar. The widget check finds one that a helper adds, one without a name, and one hidden from the Tab key |
+| 6 | The site grows by less than 60 KB, frames take no longer | +39 KB. The app's own work for a frame: 227 µs, with the old code 231 µs (medians of 600 frames, middle of four runs each, release build) |
+| 7 | The bar reads no harder than before | For a reviewer |
 
-1. All ghost and view tests pass, and no assertion was changed, only the way a test reaches the state.
-2. A click on the timeline shows the new moment in the same frame.
-3. With the window minimised, a call from another thread plays, seeks and pauses, and the clock runs. On Windows, tried by hand as well.
-4. Hide silver by hand, hide bronze by a second caller, Ctrl+Z: silver is back, bronze stays hidden. A change of the same ghost gives `conflict`.
-5. A plain `ui.checkbox` added to the bar fails CI, by the lint; one that is hidden in a helper fails by the widget check. The check does not stumble
-   over egui's own scroll bars and panel edges.
-6. The site grows by less than 60 KB gzip, and a frame takes no measurably longer.
-7. The code of the bar is not harder to read than before. This one is a judgement, by somebody who did not write it.
+**What it changed in this design**
 
-If 1, 2 or 7 fails, the handle or the widgets are wrong, and we change them before anything else moves. If 5 fails, the lint alone has to do, and the
-requirement should say so.
+- The clock moves *before* calls and keys. So Space starts the race one frame, 1/60 s, later than it used to; the button does not.
+- Labels sense clicks (§4). Neither the design nor its review had thought of that.
+- An old test found that a view on a lost graphics device said "loading" for ever and kept the session waiting. *Unable* now comes before *loading*.
+- The order of results needs lanes (§7).
+- A dependency can break tests far away: with `serde_json` in the tree, `== []` was ambiguous in two of them.
+
+The desktop part was measured with a small program inside the app that minimised the real window and called the session from another thread. It is gone; commit
+d61f989 has it as `probe.rs`.
+
+**After its reviews** ("build the rest on this") the trial was put right in 15 places. What they say about the design is in the sections above. The ones that would
+have cost most later:
+
+- Opening a game a second time jumped behind the car, because the new view counted from 0 and the session did not, and kept the old game in memory.
+- An undo could get stuck for good on a part that somebody had set and emptied again, and a forced undo could bring back work that had been undone.
+- Nothing carried the number of a drag, so the first slider would have made 60 undo steps per second.
+- The API changed while nobody uses it yet: `of` for *which camera*, a split's place as `kind`, `number` and `lap`, one form for errors everywhere, limits that are
+  named, and `go_behind` only if asked for.
 
 ## 17. Moving the app, step by step
 
 **Honestly: Tracks is close to a rebuild.** `TracksView` has 45 fields that mix document, clock, loaded data and GPU objects (`tracks/mod.rs`), and its
-code is spread over three files. Outside the tests, about 95 lines in `tracks/` are written for three medals, 75 of them in `ghosts.rs` and
+code is spread over three files. Before the trial, about 95 lines in `tracks/` outside the tests were written for three medals, 75 of them in `ghosts.rs` and
 `ghost_ui.rs`. The tests reach into the view's fields in about 350 places, 155 of them into `playback`. What can be kept is the arithmetic: cameras,
 chase camera, draw order, scene and placing. It is already free of UI, or nearly so.
 
@@ -575,21 +678,21 @@ parts that each go live. These are estimates from the code's size, not measureme
 
 | # | Step | What a visitor notices | Size |
 |---|---|---|---|
-| 0 | **Trial** (§16) | nothing | medium |
-| 1 | **Game and jobs.** `RomSource`, `DataSource`, `intake`, hashing and decoding of ghosts move; `Rc` becomes `Arc` where work leaves the thread; the loader is polled in `logic` | nothing; loading goes on in a minimised window | medium |
-| 2 | **Tracks, the document.** List, open track, own tracks, time of day, options. What remains of `TracksView` splits into UI and `TrackPicture` (stages, garage, uploads, target) | nothing | **large**: 3 to 4 parts |
-| 3 | **Cameras** as state, pointer and keys as commands | nothing | medium |
-| 4 | **Ghost list.** Medals become the first entries of a list; signed timeline, offsets, looks | many ghosts (M13) | **large**: 2 to 3 parts |
-| 5 | **Frame and overlay.** `frame()`, `Over` drawn by `tmds-render`, pictures without a window | labels look slightly different; `tmds` can make pictures | medium |
-| 6 | **Projects and undo** in the UI | save, open, undo | medium |
-| 7 | **Library**: several saves, a single file beside the game | M12 | medium |
-| 8 | **Sounds**, then **Texts** | nothing | small each |
-| 9 | **Cars**, **Pictures**, **Blocks** | nothing | medium each |
-| 10 | **Files** with the model and script viewers | nothing | medium |
+| 0 | **Trial** (§16) | nothing; Ctrl+Z brings back a hidden ghost | *done*. By the sizes above it was **large**: about 6300 new lines with all tests and comments, of which some 1300 are old ones that moved, and 1800 fewer in the old files |
+| 1 | **`TrackPicture`.** Stages, uploads, garage, lines, target and drawing leave `TracksView`, **without the session**: it gets what to draw and draws it | nothing | medium |
+| 2 | **Ghost list.** The entries have names since the trial. Now the project's own ghosts, looks, offsets, a signed timeline, and the app's arrays of three (skins, lines, cars) by name | many ghosts (M13) | **large**: 2 to 3 parts |
+| 3 | **Options** of the picture and the ghosts, and the cameras that are left | nothing | medium |
+| 4 | **The open track**: `RomSource`, list, placing as a job, time of day | nothing; `tracks.open` works in a hidden window | **large**: 2 parts |
+| 5 | **Own tracks** | nothing | medium |
+| 6 | **Library**: M12's files, saves and pages as commands; the loader and the library's jobs leave `ui`, so they work in a hidden window | nothing | medium |
+| 7 | **Frame and overlay.** `frame()`, `Over` drawn by `tmds-render`, pictures without a window | labels look slightly different; `tmds` can make pictures | medium |
+| 8 | **Projects**, redo and history in the UI | save, open, undo | medium |
+| 9 | **Sounds**, then **Texts** | nothing | small each |
+| 10 | **Cars**, **Pictures**, **Blocks**; **Files** with the model and script viewers | nothing | medium each |
 | 11 | The list of exempted files is empty | nothing | small |
 
-Step 5 can overlap with 4; 8 to 10 can be done in any order after 2, and by different people. M13 needs steps 2 and 4, and M14 steps 2 and 5: neither should start on
-the old structure.
+Each step is a release of its own, and so is each part of 2 and 4. Step 1 first, because everything after it is easier in a file without GPU
+objects. 9 and 10 can be done in any order after 4, and by different people. M13 needs steps 1 to 3, and M14 step 7: neither should start on the old structure.
 
 **Old and new together**
 
@@ -603,14 +706,15 @@ the old structure.
 
 - **Before** a move, a *walk* is recorded on the old code: about a hundred clicks, keys and drags through the made-up scene, with the painted texts and the
   list of drawn things after each. After the move it must be the same. It is a test, and it is committed first, on its own.
-- With a ROM, the review pictures (`write_track_review_renders`, `write_ghost_review_renders`) are made before and after and compared byte by byte.
+- With a graphics card, its pictures are compared as well, on one computer (`TMDS_WALK_DIR`). With a ROM, so are the review pictures.
 - Each step notes the size of the site.
 - A step can be taken back as a whole. No step changes behaviour and structure at once.
 
-**The app's 281 tests** stay useful because most work through the real UI (`test_ui::Window` clicks on texts). Their views keep `with_source(...)`, which makes a
-session of its own. Where a test reads a field, a function of the same name takes its place in the test; where it sets one, it sends a
-command. The rule for reviews: *in a moving step the assertions do not change*. The 11 tests of `ghosts.rs` move with the code and then run without
-a window. The privacy tests of `app_save_tests.rs` learn new places to look: query results, events, errors and project files.
+**The app's tests** stay useful because most work through the real UI (`test_ui::Window` clicks on texts). The test window has a session of its own and does what
+eframe does: `logic` before every pass, and what was sent is applied. Where a test reads a field, a function of the same name takes its place; where it
+sets one, it sends a command. The rule for reviews: *in a moving step the assertions do not change*. In the trial that took 155 places in three
+files, most of them by search and replace. All but one passed at once, and that one had found a mistake (§16). The privacy tests of `app_save_tests.rs` learn new places to look: query
+results, events, errors and project files.
 
 ## 18. What was considered and left out
 
@@ -618,7 +722,9 @@ a window. The privacy tests of `app_save_tests.rs` learn new places to look: que
 |---|---|
 | Undo by writing an inverse for each command | Twice the code, and a wrong inverse is found late. Comparing parts is done once |
 | Undo as a snapshot of everything | Simplest, but it cannot undo the person's step and leave the script's alone |
+| Forced undo as a step in the same list | Undoing it again brings back what had been undone (§5) |
 | One shared undo list | A script that works steadily would make Ctrl+Z useless for the person |
+| Comparing values instead of step numbers | Somebody else's change there and back again would look like none |
 | Merging two people's edits automatically (CRDT) | For documents edited apart from each other. Here one queue decides the order |
 | One `set(path, value)` command | Few commands, but no documentation, no checks and no words for the undo list. It would pass a parity test without meaning anything |
 | A command per checkbox | Five hundred commands. One `set` per thing, with optional fields, is easier to learn |
@@ -634,28 +740,32 @@ a window. The privacy tests of `app_save_tests.rs` learn new places to look: que
 
 ## 19. Risks
 
-1. **Steps 2 and 4 grow.** They are where the design meets most code. Guard: the trial first, parts that go live, the recorded walk.
+1. **Steps 2 and 4 grow**, as the trial did. They are where the design meets most code. Guard: parts that go live, the recorded walk.
 2. **Milestones are built on the old structure meanwhile.** Guard: the order in §17, even if it feels slow.
 3. **The lint is worked around** with an `allow`. Guard: the list that only gets shorter, and the widget check. A determined author can still
    cheat; a review must look at `widgets.rs` and `screen.rs`.
 4. **The exact replay fails for old ghosts** after a fix in `tmds-sim`. The recording stays the truth and the ghost says `differs`. The block
    holds the simulation's version.
 5. **Undo surprises** with two editors. The rule is new to most people. Guard: words in the history, the question at a conflict, and trying it with people.
-6. **Size of the site.** Only measured with made-up commands. Guard: measured in the trial and in every step.
+6. **Size of the site.** The first commands cost more than expected (§13). Guard: measured in every step.
 7. **MCP changes again.** It is one thin layer in the command line.
 8. **Slices are too slow on the web** for M16. Then a worker, behind the same trait. Not needed before.
-9. **Text drawn by `tmds-render`** looks worse than egui's at small sizes. Guard: step 5 is tried early on a phone.
+9. **Text drawn by `tmds-render`** looks worse than egui's at small sizes. Guard: step 7 is tried early on a phone.
+10. **The fence has a hole after an update of egui** that nobody sees (§4). Guard: CI fails on Clippy's warning. A *new* function of egui that senses clicks
+    is not in the list; the widget check finds what it paints.
 
-## 20. Open questions
+## 20. Questions that were open
 
-| # | Question | Default |
+All settled in the review.
+
+| # | Question | Answer |
 |---|---|---|
 | 1 | Are options of the picture (haze, markers, wireframe) undone? | No: view commands, but kept in the project |
-| 2 | Is following a ghost undone? | No |
-| 3 | Does an unsaved project survive a crash? | Yes: a copy in the app's storage every 30 s while something has changed, offered at the next start (with M12) |
-| 4 | What does the ending of project files look like? | `.tmdsproj` |
+| 2 | Is following a ghost undone? | No. That it is shown for it is an edit, and is |
+| 3 | Does an unsaved project survive a crash? | Yes: a copy in the app's storage every 30 s while something has changed. The library lists it with **Forget**, and it leaves out tracks from saves unless that was allowed (M12) |
+| 4 | The ending of project files | `.tmdsproj` |
 | 5 | May a project hold plain ghosts that came from elsewhere? | Yes, without leftover bytes; medal ghosts are always references |
-| 6 | What finish time does a run that was given up have in the game's header, and what of runs longer than the game's recording buffer (0x1E000 bytes)? | For the block's spec and M15. The session only needs `finished: false` |
-| 7 | Are block names and script names of a stranger's own track shown to assistants? | Only with `names: true` |
+| 6 | A run that was given up; runs longer than the game's buffer | Finish time 0, read as unfinished; no limit from the game's buffer (§9) |
+| 7 | Are names in a stranger's own track shown to assistants? | Only with `names: true` |
 | 8 | A port at all? | Not in M18's first version |
-| 9 | Which free font for names in the picture? | The one egui brings, decided in step 5 |
+| 9 | Which free font for names in the picture? | The one egui brings, if its licence and its letters do; checked in step 7 |

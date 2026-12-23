@@ -10,6 +10,7 @@ use tmds_core::save::SaveFile;
 
 use crate::data_source::{DataSource, LoadedFile, human_size};
 use crate::hex_view::HexView;
+use crate::host::Host;
 use crate::intake::{self, Intake};
 use crate::loader::{LoadEvent, LoadTimings, Loader};
 use crate::rom_source::RomSource;
@@ -246,6 +247,8 @@ fn startup_mode(
 }
 
 pub struct TmdsApp {
+    /// The session, and what it needs of the world.
+    host: Host,
     loader: Loader,
     /// Startup options, applied once the command-line file has loaded.
     #[cfg(not(target_arch = "wasm32"))]
@@ -315,7 +318,13 @@ impl TmdsApp {
             .map(|rs| crate::model_view::install_gpu(rs, &cc.egui_ctx));
         say(&format!("wgpu backend {backend} ({adapter})"));
 
+        #[cfg(not(test))]
+        let host = Host::new(&cc.egui_ctx);
+        #[cfg(test)]
+        let host = Host::here(&cc.egui_ctx);
+
         Self {
+            host,
             loader: Loader::default(),
             #[cfg(not(target_arch = "wasm32"))]
             startup: None,
@@ -434,6 +443,7 @@ impl TmdsApp {
             rom,
             source,
             render_state: self.render_state.clone(),
+            studio: self.host.studio(),
         });
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
         self.mode = view_named(&titles, FIRST_VIEW);
@@ -482,6 +492,7 @@ impl TmdsApp {
         // Drop the old viewers (and their GPU resources) before the source they may share.
         self.selected = None;
         self.source_views.clear();
+        self.host.close_game();
         self.mode = None;
         // On a phone the file comes first, also when the list of the last source was open.
         self.panels = None;
@@ -969,6 +980,11 @@ impl Drop for TmdsApp {
 }
 
 impl eframe::App for TmdsApp {
+    /// Before every pass of the UI, and without one while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.host.turn(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let full = ui.max_rect();
@@ -1011,6 +1027,9 @@ impl eframe::App for TmdsApp {
         }
 
         self.answer_requests(&ctx);
+        for problem in self.host.after_ui(&ctx) {
+            self.notice(problem);
+        }
 
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let painter = ctx.layer_painter(egui::LayerId::new(

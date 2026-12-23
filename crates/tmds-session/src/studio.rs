@@ -1,0 +1,198 @@
+//! The two ends of a session: [`Studio`] for the views, [`Shell`] for the app around them.
+
+use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::rc::Rc;
+
+use crate::commands::Command;
+use crate::error::Error;
+use crate::history::{By, Caller};
+use crate::race::Race;
+use crate::session::{Session, State};
+
+/// How a view got on with the picture of the race.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    Shown,
+    /// The track is still being made, which comes before its ghosts.
+    Loading,
+    /// It cannot be shown.
+    Unable,
+}
+
+/// What the views have told in one pass of the UI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// `None`: no view has shown the race.
+    pub picture: Option<Picture>,
+    /// The timeline is held.
+    pub held: bool,
+}
+
+/// Reads a medal's file.
+pub type Reader = Box<dyn Fn(&tmds_core::ghosts::MedalGhost) -> Result<Vec<u8>, String>>;
+
+#[derive(Default)]
+struct Inner {
+    session: RefCell<Session>,
+    sent: RefCell<Vec<(By, Command)>>,
+    /// Drags of the person so far. The last one's number is its own.
+    drags: Cell<u64>,
+    problems: RefCell<Vec<Error>>,
+    report: Cell<Report>,
+    reader: RefCell<Option<Reader>>,
+}
+
+impl Inner {
+    /// Runs what was sent. Whether there was anything, so that another frame is needed.
+    fn apply(&self) -> bool {
+        let sent = std::mem::take(&mut *self.sent.borrow_mut());
+        if sent.is_empty() {
+            return false;
+        }
+        let Ok(mut s) = self.session.try_borrow_mut() else {
+            // A bug, but not worth a crash for a visitor: they run the next time, which must come.
+            debug_assert!(false, "commands are applied while somebody reads the state");
+            self.sent.borrow_mut().splice(0..0, sent);
+            return true;
+        };
+        for (by, c) in sent {
+            if let Err(e) = s.run(by, c) {
+                self.problems.borrow_mut().push(e);
+            }
+        }
+        true
+    }
+
+    fn send(&self, by: impl Into<By>, command: Command) {
+        self.sent.borrow_mut().push((by.into(), command));
+    }
+}
+
+/// What a view has: it can read the state and send commands. Everything else here only tells the clock what can be seen.
+#[derive(Clone)]
+pub struct Studio(Rc<Inner>);
+
+impl Studio {
+    pub fn read(&self) -> Ref<'_, State> {
+        Ref::map(self.0.session.borrow(), Session::state)
+    }
+
+    /// Runs a command for the person at the app, before the picture is drawn or at the end of this pass of the UI.
+    pub fn send(&self, command: impl Into<Command>) {
+        self.0.send(Caller::Person, command.into());
+    }
+
+    /// The person has pressed something that can be dragged: what [`Studio::send_drag`] sends from now on belongs together.
+    pub fn begin_drag(&self) {
+        self.0.drags.set(self.0.drags.get() + 1);
+    }
+
+    /// The same as [`Studio::send`] for what a drag sends in every frame. All of it is one undo step.
+    pub fn send_drag(&self, command: impl Into<Command>) {
+        let by = By {
+            who: Caller::Person,
+            drag: Some(self.0.drags.get()),
+        };
+        self.0.send(by, command.into());
+    }
+
+    /// For the options the app was started with: Ctrl+Z does not take them back.
+    pub fn send_at_start(&self, command: impl Into<Command>) {
+        self.0.send(Caller::Start, command.into());
+    }
+
+    /// Runs what was sent now. **Only the picture may do this**, between its gestures and its drawing, so that a drag is seen in the
+    /// same frame; Clippy keeps everything else from it. Whether anything was sent, so that another frame is needed.
+    pub fn apply_before_the_picture(&self) -> bool {
+        self.0.apply()
+    }
+
+    /// The race was shown in this pass, or could not be.
+    pub fn tell_picture(&self, p: Picture) {
+        let mut r = self.0.report.get();
+        r.picture = Some(p);
+        self.0.report.set(r);
+    }
+
+    /// The timeline is held in this pass: the clock waits.
+    pub fn tell_held(&self) {
+        let mut r = self.0.report.get();
+        r.held = true;
+        self.0.report.set(r);
+    }
+
+    /// Another track is open. Until tracks are opened by a command, the view that opens them says so here, and nobody else.
+    pub fn bring_race(&self, race: Option<Race>, reader: Option<Reader>) {
+        *self.0.reader.borrow_mut() = reader;
+        self.0.session.borrow_mut().open_race(race);
+        // The track comes first.
+        self.tell_picture(Picture::Loading);
+    }
+}
+
+/// What the app's shell has.
+pub struct Shell(Rc<Inner>);
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self(Rc::new(Inner::default()))
+    }
+}
+
+impl Shell {
+    /// The end for the views.
+    pub fn studio(&self) -> Studio {
+        Studio(Rc::clone(&self.0))
+    }
+
+    pub fn session(&self) -> RefMut<'_, Session> {
+        self.0.session.borrow_mut()
+    }
+
+    /// Runs what the views have sent. Whether there was anything, so that another frame is needed.
+    pub fn apply(&self) -> bool {
+        self.0.apply()
+    }
+
+    /// The game is closed or replaced: see [`Session::close_game`]. With it goes whoever reads its files, and what was still to be done
+    /// for its views.
+    pub fn close_game(&self) {
+        *self.0.reader.borrow_mut() = None;
+        self.0.sent.borrow_mut().clear();
+        self.0.report.take();
+        self.session().close_game();
+    }
+
+    /// What the last pass of the UI has told, once.
+    pub fn take_report(&self) -> Report {
+        self.0.report.take()
+    }
+
+    /// The same without taking it.
+    pub fn report(&self) -> Report {
+        self.0.report.get()
+    }
+
+    /// Commands of the person that did not work.
+    pub fn take_problems(&self) -> Vec<Error> {
+        std::mem::take(&mut *self.0.problems.borrow_mut())
+    }
+
+    /// Reads the files the jobs have asked for, for as long as `more` says yes, at least one.
+    pub fn answer_asks(&self, mut more: impl FnMut() -> bool) {
+        let reader = self.0.reader.borrow();
+        loop {
+            // In a line of its own: the reader must not run while the session is borrowed.
+            let ask = self.session().next_ask();
+            let Some(ask) = ask else { return };
+            let file = match &*reader {
+                Some(read) => read(&ask.ghost),
+                None => Err("no ROM is open".into()),
+            };
+            self.session().answer(ask, file);
+            if !more() {
+                return;
+            }
+        }
+    }
+}

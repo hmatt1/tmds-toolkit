@@ -1114,3 +1114,46 @@ fn your_tracks_work_on_a_phone() {
         assert!(a.w.find("Overview").is_some(), "{}", a.w.text);
     }
 }
+
+/// The same game opened twice: the first one is let go whole, its race with it, and the second starts as the first did.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_game_opened_twice_is_there_once() {
+    use tmds_core::ghosts::Medal;
+    use tmds_session::{GhostsFollow, PlaybackSet};
+
+    let mut a = App::new([1280, 800]);
+    let mut old: Option<std::rc::Weak<dyn DataSource>> = None;
+    for _ in 0..2 {
+        a.app.set_rom(rom());
+        if let Some(old) = old.take() {
+            assert!(old.upgrade().is_none(), "the old game is still in memory");
+        }
+        old = a.app.source.as_ref().map(Rc::downgrade);
+        let studio = a.app.host.studio();
+        assert!(studio.read().race.is_none(), "the old race");
+        for i in 0.. {
+            a.frames(1);
+            a.app.host.turn_by(&a.w.ctx, 0.0);
+            let s = studio.read();
+            if s.race.is_some() && s.is_ready() {
+                break;
+            }
+            assert!(i < 20_000, "never reads the ghosts");
+        }
+        {
+            let s = studio.read();
+            let t = &s.stage.transport;
+            assert_eq!((t.speed, t.playing, t.ticks()), (1.0, false, 0.0));
+            assert_eq!(s.focus().map(|f| f.0.to_string()).as_deref(), Some("gold"));
+            assert!(!s.doc.medal_shown(Medal::Bronze));
+        }
+        studio.send(PlaybackSet { speed: 0.5 });
+        studio.send(GhostsFollow::of(Medal::Bronze));
+        studio.send(crate::keys::play());
+        a.frames(2);
+        assert!(studio.read().doc.medal_shown(Medal::Bronze));
+        assert!(studio.read().stage.transport.playing);
+    }
+    assert!(a.app.notices.is_empty());
+}

@@ -18,6 +18,8 @@ review-renders = []
 tmds-core = { path = "../tmds-core" }
 # The DS-style model renderer (its own input types; the adapter is in src/model_view/).
 tmds-render = { path = "../tmds-render" }
+# The open project: state, commands, undo, clock and jobs.
+tmds-session = { path = "../tmds-session" }
 # App framework, wgpu renderer (no glow). eframe's default `wgpu` feature would also turn on
 # wgpu's WebGL backend (via egui-wgpu/default), so it is replaced by `wgpu_no_default_features`
 # and the backends are chosen below. The rest is eframe's default set minus system fonts and the
@@ -42,6 +44,10 @@ log = "0.4"
 # `Instant` that works in browsers (std's panics on wasm32). Already in the tree via eframe.
 web-time = "1.1"
 
+# Parameters and answers of commands from outside. Already in the tree via tmds-session. Not used on the web yet.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.serde_json]
+version = "1.0"
+
 # wgpu, same major as eframe 0.38's egui-wgpu. Native: the platform backends wgpu enables by
 # default. Web: WebGPU only, no WebGL2 fallback (see docs/app.md).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -50,6 +56,8 @@ wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", 
 # Blocks on the GPU in the model viewer's ROM tests (headless renders). Already in the tree.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 pollster = "1.0"
+# With its made-up ghosts and races.
+tmds-session = { path = "../tmds-session", features = ["made-up"] }
 
 # The sound device, for the Sounds view (Apache-2.0). On Windows it brings itself and `dasp_sample`; the `windows` crates
 # are there for wgpu anyway. Not on Linux: there it needs the ALSA development files for every build, and Linux builds of

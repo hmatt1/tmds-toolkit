@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 
-use tmds_core::cars::{CarParts, Look};
+use tmds_core::cars::Look;
 use tmds_core::pieces::Environment;
 use tmds_render::presets::{Preset, RaceConfig};
 use tmds_render::{DrawInstance, Renderer};
+use tmds_session::Placed;
 
 use crate::cars::draw::{self, CarDraw, CarModel, Paint, Read};
 
@@ -17,14 +18,6 @@ pub fn look(detailed: bool) -> Look {
     } else {
         Look::RaceFar
     }
-}
-
-/// A ghost's car in a frame.
-#[derive(Clone, Copy)]
-pub struct Placed {
-    pub skin: u8,
-    pub parts: CarParts,
-    pub shadow: bool,
 }
 
 #[derive(Default)]

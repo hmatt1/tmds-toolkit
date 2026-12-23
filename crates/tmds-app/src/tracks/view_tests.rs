@@ -95,6 +95,7 @@ pub fn view_with(w: &Window, more: Vec<(String, Vec<u8>)>) -> TracksView {
         None,
         Rc::new(files),
         w.render_state.as_ref().map(GpuView::new),
+        w.host.studio(),
     );
     v.orbit = Orbit::fitted(Some(([0.0; 3], [90.0, 40.0, 10.0])));
     v

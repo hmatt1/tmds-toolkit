@@ -1,7 +1,10 @@
 # The command catalogue
 
-Every command of the studio: what today's app and `tmds` do (§2), and the planned groups for R1 to R11 (§3). How commands work is in
-[session.md](session.md). This page is the design. Once the code exists, the exact parameters are generated from it into `docs/studio/api/`.
+What today's app and `tmds` do, as commands (§2), and the planned groups for R1 to R11 (§3). How commands work is in
+[session.md](session.md). **This page is a map, not a list of work:** a command is built with the milestone that needs it, and not before.
+
+Built so far (the trial, session.md §16): `playback.play`, `.pause`, `.seek`, `.step`, `.set`, `.get`; `camera.set` for the camera behind the car;
+`ghosts.set` with `shown`, `ghosts.follow`, `.list`, `.get`; `edit.undo`; `jobs.get`.
 
 ## 1. Style
 
@@ -9,13 +12,22 @@ Every command of the studio: what today's app and `tmds` do (§2), and the plann
   name begins with `rpc.`, which JSON-RPC reserves.
 - **The same verbs everywhere:** `list` and `get` read, `set` changes fields, `open` and `close`, `add` and `remove`, `import` and `export` (files), `start` (long
   work). No `toggle`.
-- **`set` takes only what changes.** A field that is left out stays. `null` puts a field back to its default. An unknown field is an error.
+- **`set` takes only what changes.** Three states: a field that is left out stays, `null` puts it back to its default, a value sets it. An unknown field
+  is an error.
+- **A stretch** is `from_step` and `to_step`, the end excluded: `0` and `60` are 60 steps.
+- **A query never starts work.** If something is still being worked out, the answer is the error `not_ready` with the job.
+- **A number outside its limits** is the error `invalid`, which names them (`min`, `max`). It is not cut to fit. Moving *by* something (`playback.step`, `camera.move`)
+  stops at the ends.
+- **Defaults are quiet.** What only the person at the app would expect, such as a camera that jumps or a file that is kept, happens if it is asked for. The app's own
+  buttons ask.
 - **Parameters** are always an object, by name. Units are in the names: `_steps`, `_s`, `_deg`, `_m`, `_kmh`, `_px`, `_raw`.
-- **A moment** is one of `step`, `race_s` or `mark` (`"start"`, `"finish"`, `"checkpoint 2"`). Two at once are an error.
-- **`ghosts`** takes one or several of: an id (`"g12"`), a medal (`"gold"`), a tag (`"tag:night"`), or `"all"`, `"shown"`, `"selected"`, `"followed"`.
+- **A moment** is an object with one field: `at: { "step": 753 }`, `{ "race_s": 12.5 }` or `{ "mark": { "kind": "checkpoint", "number": 2, "lap": 1 } }`.
+- **A place where a time is taken** is written the same way everywhere: `kind` is `checkpoint` (with `number` and `lap`), `lap_end` (with `lap`) or `finish`. Both count
+  from 1; the number is the one on the track's markers. Never a text to be taken apart.
+- **`ghosts`** takes one or several of: an id (`"g12"`), a medal (`"gold"`, or `"sta/easy/0:gold"` for one of another track), a tag (`"tag:night"`), or `"all"`, `"shown"`, `"selected"`, `"followed"`.
 - **`from`** says where a file comes from: `{ "path": ... }` in an allowed folder, `{ "stored": ... }` in the library, `{ "bytes": ... }` as base64, or `"ask"`, which opens
   the person's file dialog. **`to`** is the same for writing, and `"return"` gives the bytes back in the result (up to 1 MiB).
-- **Results** are objects, so that fields can be added.
+- **Results** are objects, so that fields can be added. A value a script does not know can appear in them later.
 
 **Kinds and marks**
 
@@ -52,8 +64,8 @@ The last column says where it is now: a button of the app, or a command of `tmds
 
 | Command | Kind | Parameters | Result, notes | Today |
 |---|---|---|---|---|
-| `files.open` | J | `from` | `file`, `kind` (`game`, `save`, `model`, `script`), what was done with it. Recognised by its contents | **Open file…**, dropping, **Open a save…**, command line |
-| `files.close` | V | `file` | forgets it; the file itself stays | **Close it**, **Back to your save** |
+| `files.open` | J ⚠ | `from`; `keep`?: `no`, `yes`, `ask`; `replaces`?: an id | `file`, `kind` (`game`, `save`, `model`, `script`), and `did`: `opened`, `kept`, `updated`, `already_here`, or `question` with the possible ids, which only `ask` can bring. Recognised by its contents. ⚠ only with `replaces` | **Open file…**, dropping, **Open a save…**, command line |
+| `files.close` | V | `file` | what is kept stays kept | **Close it**, **Back to your save** |
 | `files.list` | Q | | open files with kind, size, SHA-1; no paths | |
 | `files.entries` | Q | `file`?, `under`?, `filter`? | the files inside the game | list in Files; `rom ls`, `vfs ls` |
 | `files.get_entry` | Q | `entry` | the information lines | Files; `rom info` |
@@ -96,12 +108,13 @@ The last column says where it is now: a button of the app, or a command of `tmds
 
 ### Camera
 
-One camera for Tracks, one each for Blocks, Cars and models. `of` says which; without it, that of the shown view.
+`of` says **which camera**: `overview`, `fly`, `start`, `behind` or `above` in Tracks, or `block`, `car`, `model`. Without it, the one in use. Setting a camera does not switch to it;
+`mode` does that.
 
 | Command | Kind | Parameters | Result, notes | Today |
 |---|---|---|---|---|
 | `camera.get` | Q | `of`? | mode, place, direction | |
-| `camera.set` | V | `of`?, `mode`? (`overview`, `fly`, `start`, `behind`, `above`), `yaw_deg`?, `pitch_deg`?, `distance`?, `target_m`?, `position_m`?, `speed_m_per_s`? | kept above the ground and in range, as now; the result is what it became | buttons, dragging, wheel, pinch, arrow keys |
+| `camera.set` | V | `of`?, `yaw_deg`?, `pitch_deg`?, `distance`?, `target_m`?, `position_m`?, `speed_m_per_s`?, `mode`? (the one Tracks looks through from now on) | the result is how it stands now. Built for `of: "behind"`, which has to be given until there are others: pitch -89 to 89, distance 0.5 to 8 | buttons, dragging, wheel, pinch, arrow keys |
 | `camera.move` | V | `right_m`?, `up_m`?, `forward_m`? | along the view; for `fly` | W A S D, E, Q |
 | `camera.reset` | V | `of`? | | **Reset view**, double-click |
 
@@ -109,13 +122,13 @@ One camera for Tracks, one each for Blocks, Cars and models. `of` says which; wi
 
 | Command | Kind | Parameters | Result, notes | Today |
 |---|---|---|---|---|
-| `playback.play` | V | `when_hidden`? (`run`, `wait`), `go_behind`? | from the start if it was at the end. `go_behind`: from an untouched overview the camera goes behind the car (default `true`) | **Play**, Space |
+| `playback.play` | V | `when_hidden`? (`run`, `wait`), `go_behind`? | from the start if it was at the end. `go_behind`: from an untouched overview the camera goes behind the car. `false` if left out; the button sends `true` | **Play**, Space |
 | `playback.pause` | V | | | **Pause**, Space |
-| `playback.seek` | V | a moment, `play`? | **Restart** is `step: 0` | timeline, **Restart**, `--time` |
-| `playback.step` | V | `steps` | whole steps, then pauses | **‹ ›**, comma, full stop, arrow keys |
+| `playback.seek` | V | `at`: a moment | **Restart** is `step: 0`. Outside the race: `invalid`. While its ghosts are being read, a moment after the end becomes the end | timeline, **Restart**, `--time` |
+| `playback.step` | V | `steps`, or `stages` within a step (M17) | then pauses | **‹ ›**, comma, full stop, arrow keys |
 | `playback.advance` | V | `steps` | as if that time had passed; for scripts and tests | |
 | `playback.set` | V | `speed`? | 0.25 to 4 | **1/4x** to **4x** |
-| `playback.get` | Q | | step, race time, length, playing, what it waits for; the followed ghost's speed, lap, last checkpoint, gap | bar |
+| `playback.get` | Q | | `step`, `last_step`, `speed`, `playing`, `waiting`; of the followed ghost `race_time_raw`, `kmh`, `lap`, `laps`, `finished`, `ended`, and `last_split` with the `gaps` to all others | bar |
 
 ### Ghosts
 
@@ -123,7 +136,7 @@ One camera for Tracks, one each for Blocks, Cars and models. `of` says which; wi
 |---|---|---|---|---|
 | `ghosts.list` | Q | `track`?, `filter`?, `sort`? | id, source, name, time, shown, offset, look, notes, `buttons` (yes, or why not) | bar; `ghosts list` |
 | `ghosts.get` | Q | `ghost`, `against`? | splits, gaps, notes, file details | details; `ghosts show` |
-| `ghosts.get_path` | Q | `ghost`, `from`?, `to`? | place, speed, steering, lean per step | `ghosts show --path` |
+| `ghosts.get_path` | Q | `ghost`, `from_step`?, `to_step`? | place, speed, steering, lean per step | `ghosts show --path` |
 | `ghosts.set` | E | `ghosts`, `shown`? | more fields in §3 | **Gold**, **Silver**, **Bronze**, `--ghosts` |
 | `ghosts.follow` | V | `ghost` | shows it if it is hidden; that part is an edit of its own | **Follow** |
 | `ghosts.compare` | V | `ghost` | | *Gold against* |
@@ -168,25 +181,41 @@ Parameters here are the plan, not yet the promise. Each milestone's own design s
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `edit.undo`, `edit.redo` | V | `whose`? (`mine`, `anyone`, a name), `all`? | not steps themselves. Return what was undone; `conflict` if somebody built on it |
+| `edit.undo`, `edit.redo` | V | with M18: `with_later`?, `skip`? | the caller's own. Not steps themselves. Return what was undone; `conflict` if somebody built on it. `with_later` takes that back, too; `skip` leaves the step out of the caller's list. Redo comes with M18 as well |
 | `edit.history` | Q | `last`? | steps with words, who, and track |
 | `edit.apply` | E | `edits`: list of `{ name, params }`, `label`? | all or none, one step. Edits only |
-| `project.new` | V ⚠ | | `unsaved_changes` unless `discard: true` |
-| `project.open` | J ⚠ | `from`, `discard`? | says what is missing; opens nothing else |
+| `project.new` | V ⚠ | | `unsaved_changes` if there are any. Only the person can discard them |
+| `project.open` | J ⚠ | `from` | the same; says what is missing; opens nothing else; clears the history |
 | `project.save` | J ⚠ | `to`?, `overwrite`?, `include_own_tracks`? | waits for runs that are still being simulated |
 | `project.get` | Q | | name, unsaved changes, what is missing |
 | `prefs.get`, `prefs.set`, `prefs.reset` | Q, V, V | the preferences | |
 
 ### R1 Library (M12)
 
+Designed in M12's `library.md` §9. It and this page agree on names and kinds.
+
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `library.list` | Q | | game, saves, ghosts, projects, files: size, when, and where it is stored |
-| `library.keep` | J ⌂ | `file` | a save only when asked (R1.8) |
-| `library.rename` | V | `item`, `name` | |
-| `library.replace` | J ⚠ | `item`, `from` | |
-| `library.forget` | V ⚠ | `items` or `"everything"` | only what is ours |
-| `library.export`, `library.import` | J ⚠ | `to` / `from` | R1.9 |
+| `library.list` | Q | | the items: id, kind, name, size, dates, damaged or not; and `storage`: works, refused, full or newer, how much, never the path. `not_ready` until the list has been read |
+| `library.keep` | J ⌂ | `file` | the lasting id. A save only when asked (R1.8) |
+| `library.rename` | J ⌂ | `item`, `name` | the name as it was accepted |
+| `library.replace` | J ⚠ ⌂ | `item`, `from` | the same as `files.open` with `replaces`, without showing it |
+| `library.forget` | J ⚠ ⌂ | `items` or `"everything"` | only what is ours |
+| `library.undo` | J ⌂ | | the caller's own last replacing or forgetting of this visit |
+| `library.export`, `library.import` | J ⚠ | `to`, `saves`?, `game`? / `from` | R1.9 |
+
+**How the two fit together**
+
+- **Renaming and forgetting are jobs.** Right, and this page was wrong. A view command has taken effect when it answers. These wait for a disk or a database, which can say no.
+- **`keep` and `replaces`** are needed, or a script could meet a question that only a person can answer. `keep` is `no` when it is left out, as for files on the command line: keeping
+  somebody's save is never a side effect. The app's button sends `ask` or `yes`. A `question` is a result, not an error.
+- **`replaces` overwrites**, so with it `files.open` needs that right and has `dry_run`, as `library.replace` has.
+- **`library.undo` stays apart from `edit.undo`.** Ctrl+Z never touches the library: undoing a camera shot must not bring back a forgotten save. It follows the same rule, though:
+  everybody takes back their own. The page's **Undo** is for what the person did there.
+- **`failed` gets a `why`** (§5). When another window holds the library, the kind is `busy`, as its meaning is *try again later*, and not `failed`.
+- **Two numbers must not meet.** Things that are only open and things that are kept share the letters `s` and `f`. Taking both from the library's counter is not enough: two windows open at once have
+  each their own idea of it until one of them keeps something. *Proposed:* what is only open is `s1x`, `f2x`; `library.keep` answers with the lasting id anyway.
+- **Events** carry the session's id, like all others; `library.changed` adds the library's generation.
 
 ### R2 Sound and effects (M14)
 
@@ -194,30 +223,28 @@ Parameters here are the plan, not yet the promise. Each milestone's own design s
 |---|---|---|---|
 | `effects.get` | Q | | each effect: on, whose, and `exact`, `worked_out` or `ours` for the followed ghost |
 | `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `effects_on` | |
-| `effects.use_preset` | E | `preset`: `as_in_the_game`, `everything`, `quiet` | |
 | `sound.set` | V ⌂ | `on`?, `volume`? | a preference; a project never switches sound on |
-| `ghosts.add_horn`, `ghosts.remove_horn` | E | `ghost`, `from`, `to` | for ghosts without buttons; else it is a press |
+| `ghosts.add_horn`, `ghosts.remove_horn` | E | `ghost`, `from_step`, `to_step` | for ghosts without buttons; else it is a press |
 | `camera.set` | V | more modes: `bumper`, `near`, `far`, `finish`, `on_board` | `behaviours`? for each part of R2.11 |
 
 ### R3 Driving and recording (M15)
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `drive.start` | V | `car`?, `skin`?, `against`?: ghosts, `countdown`? | the clock now follows the simulation |
-| `drive.hold` | V | any of `left`, `right`, `accelerate`, `brake`, `down`, `respawn`, `horn`: true or false | held until changed |
-| `drive.step` | V | `steps`, `buttons`? | without real time, for scripts |
+| `drive.start` | V | `car`?, `skin`?, `against`?: ghosts, `countdown`? | the clock now follows the simulation. Meanwhile others' `tracks.open` and `playback.seek` are `busy` |
+| `drive.hold` | V | any of `left`, `right`, `accelerate`, `brake`, `down`, `respawn`, `horn`: true or false | held until changed, for one step at least. Without real time: with `playback.step` |
 | `drive.restart`, `drive.pause`, `drive.resume` | V | | |
 | `drive.stop` | V | `keep`?, `name`? | keeps the run as a ghost, finished or not; that part is an edit of its own |
-| `drive.take_over` | V | `ghost`, a moment | `needs_buttons` |
+| `drive.take_over` | V | `ghost`, `at` | `needs_buttons` |
 | `ghosts.check` | J | `ghosts` | drives the buttons again: `same`, `differs` from a step on, `not_checked` |
 
 ### R4 Many ghosts (M13)
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `ghosts.set` | E | also `name`?, `skin`?, `car_opacity`?, `name_tag`?, `offset_steps`? or `offset_by_steps`?, `tags`?, `add_tags`?, `locked`? | for any number at once |
+| `ghosts.set` | E | also `name`?, `skin`?, `car_opacity`?, `name_tag`?, `offset_steps`? or `offset_by_steps`?, `tags`?, `add_tags`?, `locked`? | for any number at once. A locked one takes no edit but `shown` and `locked` |
 | `ghosts.select` | V | `ghosts` | what `"selected"` means |
-| `ghosts.duplicate`, `ghosts.remove` | E | `ghosts` | a medal cannot be removed, only hidden |
+| `ghosts.duplicate`, `ghosts.remove` | E | `ghosts` | a medal cannot be removed, only hidden. Its duplicate is saved as a reference |
 | `ghosts.move` | E | `ghosts`, `before` or `after` | order in the list |
 | `ghosts.import` | J | `from`, `track`?, `tags`? | one edit. `needs_track` with fitting tracks if the file does not say |
 | `ghosts.export` | J ⚠ | `ghosts`, `to`, `overwrite`? | the game's format. `not_the_games_physics` for changed physics |
@@ -233,12 +260,9 @@ All need buttons, else `needs_buttons`. `run` is the version being edited.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `runs.new` | E | `ghost`? or `beside`?, `name`? | `beside` a medal ghost starts an empty run |
-| `runs.get_presses` | Q | `run`, `from`?, `to`? | button, step down, step up |
-| `runs.set_presses` | E | `run`, `from`, `to`, `presses` | replaces this stretch |
-| `runs.press`, `runs.release` | E | `run`, `button`, `from`, `to` | |
-| `runs.shift` | E | `run`, `presses`, `by_steps`, `stretch_to`? | move and stretch |
-| `runs.insert_steps`, `runs.delete_steps` | E | `run`, `at`, `steps` | everything behind it moves |
-| `runs.copy` | Q | `run`, `from`, `to`, `buttons`? | the presses as data; pasting is `set_presses` or `press` |
+| `runs.get_presses` | Q | `run`, `from_step`?, `to_step`? | each with `button`, `from_step`, `to_step`; and the buttons held before the reset |
+| `runs.set_presses` | E | `run`, `from_step`, `to_step`, `buttons`?, `presses` | replaces what these buttons do in this stretch. Drawing, moving, stretching, copying and pasting are all this |
+| `runs.insert_steps`, `runs.delete_steps` | E | `run`, `at_step`, `steps` | everything behind it moves |
 | `runs.branch` | E | `run`, `name`? | |
 | `runs.use_branch`, `runs.remove_branch`, `runs.rename_branch` | E | `run`, `branch` | |
 | `runs.get_result` | Q | `run`, `against`? | time, splits, differences, how far it is simulated |
@@ -257,14 +281,13 @@ All need buttons, else `needs_buttons`. `run` is the version being edited.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `video.get_plan` | Q ⌂ | as `video.export` | length, size in bytes about, whether sound is included, which encoder |
-| `video.export` | J ⚠ ⌂ | `to`, `size_px`, `rate`, `quality`?, `from`?, `until`?, `speed`?, `over`?, `sound`?, `as`? (`mp4`, `pictures`), `overwrite`? | works on a copy of the project |
+| `video.export` | J ⚠ ⌂ | `to`, `size_px`, `rate`, `quality`?, `from_step`?, `to_step`?, `speed`?, `over`?, `sound`?, `as`? (`mp4`, `pictures`), `overwrite`? | works on a copy of the project |
 
 ### R8 Lines (M13)
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `lines.set` | E | `ghosts`? (without: the default for all), `shown`?, `width`?, `width_in`? (`world`, `screen`), `opacity`?, `part`? (`behind`, `ahead`, `both`), `colour`? | a colour, or `{ by, stops, range }` |
-| `lines.use_preset` | E | `preset`, `ghosts`? | among them those for colour-blind people |
 | `lines.get_legend` | Q | `ghost`? | colours and values |
 
 `by` is `speed`, `acceleration`, `slide`, `height` or `gap`.
@@ -273,28 +296,24 @@ All need buttons, else `needs_buttons`. `run` is the version being edited.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `physics.step` | V | `steps`? or `stages`? | forwards or backwards. `needs_buttons` |
-| `physics.get_step` | Q | `ghost`, a moment, `stage`? | the car's whole state; `exact` or `worked_out` |
-| `physics.explain` | Q | `ghost`, a moment, `value`? | equations, numbers, units, sentences, and what each value was made from |
+| `physics.get_step` | Q | `ghost`, `at`, `stage`? | the car's whole state; `exact` or `worked_out` |
+| `physics.explain` | Q | `ghost`, `at`, `value`? | equations, numbers, units, sentences, and what each value was made from |
 | `physics.set_overlays` | V | `forces`?, `speed`?, `contact`?, `collision`?, `surface`?, `grip`?, `checkpoints`? | |
-| `physics.get_graph` | Q | `ghosts`, `values`, `from`?, `to`? | |
+| `physics.get_graph` | Q | `ghosts`, `values`, `from_step`?, `to_step`? | |
 | `physics.try` | E | `run`, `grip`?, `gravity`?, `engine`? | a run of its own, marked *not the game's physics* for good |
-| `lessons.list`, `lessons.start` | Q, V | `lesson` | |
+
+Stepping is `playback.step`. Lessons (R9.7) are scripts of commands and need none of their own until one is written.
 
 ### R10 Training (M20)
 
-Training itself runs in Python with `tmds-py`, straight on `tmds-sim`. The studio watches.
+Training itself runs in Python with `tmds-py`, straight on `tmds-sim`. The studio watches. Its commands are designed with M20.
 
-| Command | Kind | Parameters | Notes |
-|---|---|---|---|
-| `training.open` | J | `from`: a log, or `"live"` | |
-| `training.set` | V | `at`?, `colour_by`?, `highlight`? | the slider over the training |
-| `training.get` | Q | | progress, rewards |
-| `training.add_ghosts` | E | `episodes` | from here on ordinary ghosts |
+**Left out until somebody needs them:** presets of effects and lines as commands (the app's buttons can send `effects.set` and `lines.set` with the
+values), undoing for others.
 
 ## 4. Events
 
-An event says that something changed, not what everything is now. Each has the revision.
+An event says that something changed, not what everything is now. Each has the session's id and the revision.
 
 | Event | When | Data |
 |---|---|---|
@@ -311,26 +330,35 @@ An event says that something changed, not what everything is now. Each has the r
 
 ## 5. Errors
 
-`data.kind` is what a script goes by. The number is for clients that want one, and the exit code for the command line.
+`data.kind` is what a script goes by. The number is for clients that want one, and the exit code for the command line. **An error looks the same wherever it is told**, as the answer to a
+call or inside `jobs.get`:
+
+```json
+{ "code": 1008, "message": "\"Hide silver\" cannot be undone: ...", "data": { "kind": "conflict", "by": "c3" } }
+```
 
 | `kind` | Code | Exit | Meaning, and what is in `data` |
 |---|---:|---:|---|
-| (JSON-RPC's own) | -32700, -32600 to -32603 | 2 | broken JSON, no such method, wrong parameters (`field`, `why`), our own mistake |
+| (JSON-RPC's own) | -32700, -32600 | 2 | broken JSON |
+| `no_such_command` | -32601 | 2 | |
+| `invalid` | -32602 | 2 | wrong parameters; `min` and `max` for a number outside its limits |
+| `internal` | -32603 | 2 | our own mistake |
 | `not_found` | 1001 | 3 | no such ghost, track, file, job |
 | `not_now` | 1002 | 4 | something is missing first: `needs` is `game`, `track`, `save`, `ghost` |
+| `not_ready` | 1016 | 4 | still being worked out: `job` |
 | `needs_buttons` | 1003 | 5 | `ghost`, `why`: `medal`, `plain_file`, `damaged`, `newer`; `instead` |
 | `needs_track` | 1004 | 5 | `fitting`: tracks to choose from |
 | `refused_file` | 1005 | 6 | not one of ours, damaged, packed, or too new; `why` |
 | `too_large` | 1006 | 6 | `limit`, `what` |
 | `not_the_games_physics` | 1007 | 5 | such a run cannot be a ghost file |
-| `conflict` | 1008 | 7 | `parts`, `by`, `revision` |
+| `conflict` | 1008 | 7 | somebody has changed it since (`by`: `person`, `c3`), or what a job was for is gone |
 | `unsaved_changes` | 1009 | 7 | |
 | `exists` | 1010 | 7 | the target is there and `overwrite` was not given |
 | `not_allowed` | 1011 | 8 | this caller, folder or address may not |
-| `unavailable` | 1012 | 9 | this computer or browser cannot; `why` |
+| `unavailable` | 1012 | 9 | this computer or browser cannot; `why`, such as `storage_refused`, `newer_version`, `no_gpu`, `no_encoder` |
 | `cancelled` | 1013 | 10 | |
-| `busy` | 1014 | 11 | too many waiting calls |
-| `failed` | 1015 | 1 | the system said no: disk full, GPU lost |
+| `busy` | 1014 | 11 | try again later: too many waiting calls, somebody is driving, or another window holds the library (`why`: `library_in_use`) |
+| `failed` | 1015 | 1 | the system said no; `why`: `storage_full`, `cannot_read`, `cannot_write`, `gpu_lost` |
 
 Exit code 0 is success. Codes and kinds are never used again for something else.
 

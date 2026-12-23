@@ -316,6 +316,7 @@ fn open_view(render_state: Option<eframe::egui_wgpu::RenderState>) -> super::Blo
         rom,
         source,
         render_state,
+        studio: tmds_session::Shell::default().studio(),
     })
 }
 
