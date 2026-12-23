@@ -153,7 +153,7 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 </tr>
 </table>
 
-**Not here yet:** sound while you drive, driving on a phone, driving on platform tracks, puzzles and your own tracks, and the game's four pieces of
+**Not here yet:** driving on a phone, driving on platform tracks, puzzles and your own tracks, and the game's four pieces of
 music, which are stored as notes instead of recordings. See the
 [roadmap](ROADMAP.md) for what was planned and what may come later.
 

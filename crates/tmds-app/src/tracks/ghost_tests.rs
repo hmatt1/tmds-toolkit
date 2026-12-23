@@ -10,7 +10,7 @@ use tmds_core::ghosts::{Medal, SplitPoint, TICK};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{TimeOfDay, TrackSource, fx};
 use tmds_render::RgbaImage;
-use tmds_session::{Driver, GhostKey, Race, Recording, SPEEDS, made_up};
+use tmds_session::{Driver, GhostKey, PlaybackSet, Race, Recording, SPEEDS, made_up};
 
 use super::camera::{self, Mode};
 use super::garage::Car;
@@ -740,6 +740,61 @@ fn the_bar_never_moves() {
     }
 }
 
+/// However wide the window is, and whoever is on the track: all of the bar can be seen whole, and there is a picture left.
+#[test]
+fn nothing_of_the_bar_is_out_of_reach() {
+    let names = [
+        "Mine",
+        "Drive 2",
+        "Drive 3 with a later brake",
+        "A name of just about forty letters, really",
+        "Drive 5",
+    ];
+    for width in [340, 390, 560, 640, 788, 1000, 1280, 1579, 1600, 1920] {
+        for own in [0, 1, 5] {
+            let mut w = Window::new(None, [width, 800]);
+            let mut v = view(&w);
+            if own > 0 {
+                made_up::open_crowd(&mut w.host.shell().session(), own);
+            }
+            for (i, name) in names.iter().take(own as usize).enumerate() {
+                let set = serde_json::json!({ "ghosts": [format!("g{}", i + 1)], "name": name });
+                let mut session = w.host.shell().session();
+                let done = session.call(tmds_session::Caller::Person, "ghosts.set", set);
+                done.expect("a name");
+            }
+            settle(&mut w, &mut v);
+            let what = format!("{width}, {own} of one's own");
+            let count = |w: &Window, text: &str| {
+                let all = w.places.iter().filter(|(t, _)| t.trim() == text);
+                all.count()
+            };
+            for text in [
+                "Play", "Drive", "Sound", "Volume", "Restart", "\u{2039}", "\u{203a}", "1/4x",
+                "1/2x", "1x", "2x", "4x", "Follow",
+            ] {
+                assert_eq!(count(&w, text), 1, "{what}: {text} in\n{}", w.text);
+            }
+            let horns = usize::from(width >= 700);
+            assert!(
+                width == 640 || count(&w, "Horn") == horns,
+                "{what}:\n{}",
+                w.text
+            );
+            for name in ["Gold", "Silver", "Bronze"]
+                .iter()
+                .chain(names.iter().take(own as usize))
+            {
+                let said = w.places.iter().filter(|(t, _)| t.trim().starts_with(name));
+                assert!(said.count() >= 2, "{what}: {name} in\n{}", w.text);
+            }
+            let id = v.view_id.expect("shown");
+            let picture = w.ctx.read_response(id).expect("shown").rect;
+            assert!(picture.height() > 300.0, "{what}: {picture:?}");
+        }
+    }
+}
+
 /// The view is not made for three: whoever is in the session's list is in the bar, the details, the names, the cars and the lines, each
 /// under its own name.
 #[test]
@@ -923,6 +978,17 @@ fn the_start_light_turns_green() {
     assert_eq!(lit, [0, 0, 13]);
     assert!(red > 20_000 && green < -20_000, "{red} {green}");
     assert_eq!(look(&mut w, &mut v, 0.0), ([13, 0, 0], red), "red again");
+    // With the countdown the amber one is lit in its last second, and the green one at the start itself.
+    v.playback.run(PlaybackSet {
+        countdown: Some(true),
+        ..PlaybackSet::of()
+    });
+    assert_eq!(look(&mut w, &mut v, -61.0).0, [13, 0, 0]);
+    let (lit, between) = look(&mut w, &mut v, -60.0);
+    assert_eq!(lit, [0, 13, 0]);
+    assert!(green < between && between < red, "{green} {between} {red}");
+    assert_eq!(look(&mut w, &mut v, -1.0).0, [0, 13, 0]);
+    assert_eq!(look(&mut w, &mut v, 0.0).0, [0, 0, 13]);
     assert_eq!(gpu.renderer.borrow().uploads_made(), uploads);
     assert_no_gpu_errors(&v);
 }
@@ -1441,9 +1507,10 @@ fn every_start_with_lamps_turns_green() {
             continue;
         }
         with += 1;
-        let after = lit(m.started.as_ref().expect("lamps"));
+        let [amber, green] = m.lit.as_ref().expect("lamps");
         let on = |k| [0, 1, 2].map(|i| Some(if i == k { 13 } else { 0 }));
-        assert_eq!((before, after), (on(0), on(2)), "{path}");
+        let all = [before, lit(amber), lit(green)];
+        assert_eq!(all, [on(0), on(1), on(2)], "{path}");
         v.set_mode(Mode::Start);
         let look = |w: &mut Window, v: &mut TracksView, started: bool| {
             v.playback.open(started.then(made_up::race));

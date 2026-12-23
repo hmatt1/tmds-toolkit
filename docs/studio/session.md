@@ -96,7 +96,7 @@ stop there, so that tests find it. A visitor's build runs the commands at the ne
 |---|---|---|---|
 | **Document** | Per track: ghosts (name, tags, lock, shown, look, offset, place in the list), lines, camera shots; runs and their branches; effects | project | yes |
 | **Stage** | Open view and item, open track, picture options, camera, followed and compared ghost, selection | project, as "where you were" | no |
-| **Transport** | Position, playing, speed, who drives, stage within a step | position only | no |
+| **Transport** | Position, playing, speed, who drives, stage within a step, whether the countdown is shown | position only | no |
 | **Library** | The game, saves, single files, stored projects | the host's storage (M12) | no |
 | **Preferences** | Language, volume, sound on, effect preset, key choices, colour-blind palette | the host's storage | no |
 | **Jobs**, **notices**, **history** | §7, §5 | no | no |
@@ -347,6 +347,8 @@ pushes out its own steps, not theirs.
   puts them into the next game that is opened, as part of how it begins; `Session::forget_drives` is for "forget everything".
 - Of the kept drives of one track the newest five stay shown; older ones are switched off in the same step.
 - Checks stand back while somebody drives or wants to, also in the middle of one, and a take-over goes before them.
+- **Runs** (`runs.rs`, [editor.md](editor.md)): the document has a run's buttons, and `State::driven` what they come to. After every command the session drives those again whose buttons are others, from the first that is not the same, at most 12 000
+  steps at once; the rest goes on in the next turns, without a job and without a thread. A minute takes 2.5 ms, so slices proved needless. A changed run is among `State::unsaved` until it is in a file, and a closed game sets it aside as it is.
 - **It waits, paused, with nothing held,** when no view shows the race, when the picture cannot be shown (a lost device), after a gap of more than a second (a sleeping
   computer, a hidden tab), and without the focus. Only for a person: whoever drives by commands needs no picture. Any key for gas, brake or steering goes on.
 - **A drive's ground** (`tmds_sim::World`) is asked of the host once per track and balloon, by `Studio::bring_grounds`, and kept with the race.
@@ -426,12 +428,13 @@ the picture. Sizes are parts of the picture's height, not egui's points.
 
 - `tmds-render` lays them out and draws them **into the picture**. Which label gives way needs the width of the text, so it belongs there:
   `project`, `free_place` and `draw_label` (`tracks/over.rs`) move over nearly as they are.
+- **Built so far:** the signs of the countdown ([race-display.md](../formats/race-display.md)), in the frame, by `Renderer::draw_over`. `State::start_sign` and `State::start_lamp` tell which. Labels and names are still egui's.
 - egui draws none of them any more. It draws buttons, panels, the timeline and tooltips.
 - The race display uses the game's own fonts and pictures from the user's ROM. Names can have letters those fonts lack, so
   `tmds-render` needs a free font with a rasteriser. Which one is a question for that design.
 
 **Sound** works the same way: a function gives what is heard between two steps, and one mixer (R2.17) makes the samples for the loudspeaker
-and for the file.
+and for the file. Built: [sound.md](sound.md).
 
 ## 9. Ghosts and buttons, as far as the session needs them
 

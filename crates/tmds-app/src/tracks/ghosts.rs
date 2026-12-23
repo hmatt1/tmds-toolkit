@@ -159,11 +159,6 @@ impl Playback {
         (s.start(), s.end())
     }
 
-    /// Whether the picture shows a moment after the start.
-    pub fn has_started(&self) -> bool {
-        self.studio.read().has_started()
-    }
-
     /// Where the followed car is, in u.
     pub fn focus_position(&self) -> Option<[f32; 3]> {
         self.studio.read().focus_position()
@@ -275,7 +270,8 @@ mod hands {
         pub fn seek(&self, step: f64) {
             let is_known = self.studio.read().is_ready() && self.focus().is_some();
             let end = if is_known { self.end() } else { f64::MAX };
-            self.run(PlaybackSeek::of(Moment::Step(step.clamp(0.0, end))));
+            let start = self.studio.read().start();
+            self.run(PlaybackSeek::of(Moment::Step(step.clamp(start, end))));
         }
 
         pub fn step(&self, steps: i32) {

@@ -23,10 +23,12 @@ use crate::math::{
     transform_dir, upper3,
 };
 use crate::model::{Material, PolygonMode, RenderModel, RgbaTexture, TexGen, limits};
+use crate::over::{OverDraw, OverGpu};
 use crate::overlay::{
     GpuOverlay, LINE_VERTEX_SIZE, LineOverlay, OverlayDraw, OverlayGpu, OverlayUniform,
     line_vertices, overlay_slots, upload_vertices, validate_overlay,
 };
+use crate::ribbon::{self, RibbonGpu};
 use crate::scene::{ModelTransform, Scene, ViewMode, Wireframe};
 
 /// Colour target format: the DS's 6-bit values scaled to 0-255, not sRGB-encoded (shown as is).
@@ -250,6 +252,12 @@ impl GpuImage {
     #[must_use]
     pub fn work(&self) -> &GpuWork {
         &self.work
+    }
+
+    /// Width and height in pixels.
+    #[must_use]
+    pub fn size(&self) -> [u32; 2] {
+        [self.texture.width, self.texture.height]
     }
 }
 
@@ -570,6 +578,10 @@ pub struct Renderer {
     uploads_made: usize,
     /// Line-overlay pipelines and uniforms, created on first use.
     overlay: Option<OverlayGpu>,
+    /// The same for ribbons.
+    ribbon: Option<RibbonGpu>,
+    /// The same for the pictures over the frame.
+    over: Option<OverGpu>,
 }
 
 type PendingError = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
@@ -592,6 +604,14 @@ impl ErrorScopes {
     /// Pops both (innermost first); what they catch goes to the returned [`GpuWork`].
     fn pop(self, errors: &mut PendingErrors) -> GpuWork {
         errors.watch([Box::pin(self.validation.pop()), Box::pin(self.oom.pop())])
+    }
+
+    /// The same for something that is a part of other work.
+    fn pop_for(self, errors: &mut PendingErrors, work: &GpuWork) {
+        errors.watch_for(
+            [Box::pin(self.validation.pop()), Box::pin(self.oom.pop())],
+            work,
+        );
     }
 }
 
@@ -651,6 +671,11 @@ struct Waiting {
 impl PendingErrors {
     fn watch<const N: usize>(&mut self, scopes: [PendingError; N]) -> GpuWork {
         let work = GpuWork::default();
+        self.watch_for(scopes, &work);
+        work
+    }
+
+    fn watch_for<const N: usize>(&mut self, scopes: [PendingError; N], work: &GpuWork) {
         for scope in scopes {
             work.0.waiting.set(work.0.waiting.get() + 1);
             self.waiting.push(Waiting {
@@ -669,7 +694,6 @@ impl PendingErrors {
             w.work.fail(e.into());
             self.first.get_or_insert_with(|| e.into());
         }
-        work
     }
 
     /// Takes the resolved scopes out and tells their works. `waker` is woken when a waiting one resolves.
@@ -870,6 +894,8 @@ impl Renderer {
             targets_made: 0,
             uploads_made: 0,
             overlay: None,
+            ribbon: None,
+            over: None,
         }
     }
 
@@ -1137,16 +1163,54 @@ impl Renderer {
             2 * LINE_VERTEX_SIZE,
             self.device.limits().max_buffer_size,
         )?;
+        let is_ribbon = !overlay.along.is_empty();
+        if is_ribbon {
+            buffer_bytes(
+                "ribbon buffer",
+                // The two points at its ends.
+                lines + 1,
+                ribbon::MOST_BYTES_PER_LINE,
+                self.device.limits().max_buffer_size,
+            )?;
+        }
         let scopes = ErrorScopes::push(&self.device);
-        let vertices = line_vertices(overlay);
+        let vertices = if is_ribbon {
+            Vec::new()
+        } else {
+            line_vertices(overlay)
+        };
+        let ribbon = is_ribbon.then(|| ribbon::upload(&self.device, &self.queue, overlay));
         let mut out = GpuOverlay {
             buffer: upload_vertices(&self.device, &self.queue, &vertices),
             // ≤ 2 · MAX_OVERLAY_LINES, far below u32::MAX.
-            vertices: vertices.len() as u32,
+            vertices: 2 * lines as u32,
+            ribbon: ribbon.flatten(),
+            draw: Cell::new(crate::overlay::plain(overlay)),
             work: GpuWork::default(),
         };
         out.work = scopes.pop(&mut self.errors);
         Ok(out)
+    }
+
+    /// Gives a ribbon other values: a pair for each line that was uploaded, for its start and its end. Its places stay on the GPU. Another
+    /// number of values changes nothing, nor do values for hair lines.
+    pub fn set_values(
+        &mut self,
+        overlay: &GpuOverlay,
+        values: impl ExactSizeIterator<Item = [f32; 2]>,
+    ) {
+        if let Some(r) = &overlay.ribbon
+            && values.len() == overlay.line_count() as usize
+        {
+            r.set_values(&self.queue, values);
+        }
+    }
+
+    /// For tests: how many bytes of ribbons' looks have been written to the GPU so far.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn look_bytes_written(&self) -> usize {
+        self.ribbon.as_ref().map_or(0, |r| r.look_bytes)
     }
 
     /// Looks for newly resolved error scopes without blocking and passes what they caught to the models, overlays and
@@ -1671,9 +1735,32 @@ impl Renderer {
             });
             self.encode_draws(&mut pass, target, instances, &plan.pass_b);
         }
-        if !overlays.is_empty() {
+        if overlays.iter().any(|d| d.overlay.ribbon.is_none()) {
             let base_view_proj = mul4(&mul4(overlay_base, &view), &proj);
             self.encode_overlays(&mut encoder, target, overlays, &base_view_proj);
+        }
+        // Pass D: the ribbons, over the hair lines.
+        if overlays.iter().any(|d| d.overlay.ribbon.is_some()) {
+            let device = &self.device;
+            let make = || RibbonGpu::new(device, DEPTH_FORMAT, COLOR_FORMAT);
+            let over = ribbon::Over {
+                color: &target.color_view,
+                depth: &target.depth_view,
+                height: target.height,
+                base: overlay_base,
+                view_proj: mul4(&view, &proj),
+                zoom: proj[1][1],
+                eye: cam.eye,
+                // The camera looks down -z.
+                forward: [-view[0][2], -view[1][2], -view[2][2]],
+                near: cam.near,
+            };
+            self.ribbon.get_or_insert_with(make).encode(
+                (device, &self.queue),
+                &mut encoder,
+                &over,
+                overlays,
+            );
         }
         Ok(self.queue.submit([encoder.finish()]))
     }
@@ -1805,6 +1892,55 @@ impl Renderer {
             }
             pass.draw(range.clone(), 0..1);
         }
+    }
+
+    /// Draws pictures over the frame that is in `target`, in the DS's pixels ([`OverDraw`]), the last one on top. To be called after
+    /// [`Renderer::render_scene`]; what goes wrong on the GPU is the frame's ([`OffscreenTarget::frame`]).
+    ///
+    /// # Errors
+    /// [`RenderError::TooLarge`] past [`crate::over::limits::MAX_OVER_DRAWS`].
+    pub fn draw_over(
+        &mut self,
+        target: &OffscreenTarget,
+        draws: &[OverDraw<'_>],
+    ) -> Result<(), RenderError> {
+        if draws.is_empty() {
+            return Ok(());
+        }
+        let corners = crate::over::vertices([target.width, target.height], draws)?;
+        let scopes = ErrorScopes::push(&self.device);
+        let (device, layout) = (&self.device, &self.texture_layout);
+        let over = self
+            .over
+            .get_or_insert_with(|| OverGpu::new(device, layout, COLOR_FORMAT));
+        over.ensure_capacity(device, corners.len());
+        self.queue
+            .write_buffer(&over.buffer, 0, bytemuck::cast_slice(&corners));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("tmds-render over"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("tmds-render pass D (over)"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            over.draw(&mut pass, draws.iter().map(|d| &d.image.texture.bind_group));
+        }
+        self.queue.submit([encoder.finish()]);
+        scopes.pop_for(&mut self.errors, &target.frame.borrow());
+        Ok(())
     }
 
     /// Reads the target's colour back as RGBA8.

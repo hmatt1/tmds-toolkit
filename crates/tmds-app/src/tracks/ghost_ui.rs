@@ -116,11 +116,19 @@ impl TracksView {
     /// The ghosts' part of a frame, before the picture: keys, loading, and the bar under the picture.
     pub(super) fn ghost_frame(&mut self, ui: &mut egui::Ui) {
         if self.playback.has_race() {
-            let timeline = super::ghost_bar::timeline_id();
+            let timeline = if self.is_editing() {
+                super::editor::surface_id()
+            } else {
+                super::ghost_bar::timeline_id()
+            };
             crate::keys::race(ui.ctx(), &self.playback.studio, timeline, self.view_id);
         }
         self.step_ghosts(ui.ctx());
         if self.playback.has_race() {
+            if self.is_editing() {
+                self.editor_panel(ui);
+                return;
+            }
             egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.ghost_bar(ui));
             self.kept_line(ui);
         }

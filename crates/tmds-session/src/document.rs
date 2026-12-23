@@ -7,8 +7,11 @@ use tmds_core::ghosts::Medal;
 use tmds_core::tracks::TrackSource;
 
 use crate::error::{Error, Kind};
+use crate::lines::{LineField, LineValue};
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_GHOSTS, MAX_MEMORY, MAX_SHOWN};
+use crate::runs::{MAX_RUNS, Run};
+use crate::sounds::Effect;
 
 /// The number of an undo step. It is kept with every value the step has put into the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -48,21 +51,31 @@ pub enum Part {
     Name(u32),
     /// Its recording, which never changes.
     File(u32),
+    /// Its buttons, if it is a run. It has these or a recording.
+    Run(u32),
     Shown(u32),
     Skin(Whose),
     /// How many steps after the race clock it starts; below 0 before it.
     Offset(Whose),
+    /// How the line of a ghost looks where it differs, or without one that of all others, on every track.
+    Line(Option<Whose>, LineField),
+    EffectOn(Effect),
+    /// Whether it is heard of all ghosts, and not only of the followed one.
+    EffectOfAll(Effect),
 }
 
 impl Part {
     /// The thing it belongs to, if that can come and go.
     pub fn thing(self) -> Option<u32> {
         match self {
-            Self::Name(n) | Self::File(n) | Self::Shown(n) => Some(n),
+            Self::Name(n) | Self::File(n) | Self::Run(n) | Self::Shown(n) => Some(n),
             Self::Skin(Whose::Own(n)) | Self::Offset(Whose::Own(n)) => Some(n),
+            Self::Line(Some(Whose::Own(n)), _) => Some(n),
             Self::MedalShown(_) | Self::Skin(Whose::Medal(..)) | Self::Offset(Whose::Medal(..)) => {
                 None
             }
+            Self::Line(Some(Whose::Medal(..)) | None, _) => None,
+            Self::EffectOn(_) | Self::EffectOfAll(_) => None,
         }
     }
 
@@ -72,9 +85,15 @@ impl Part {
             Self::MedalShown(m) => format!("whether the {} ghost is shown", m.name()),
             Self::Name(n) => format!("the name of ghost g{n}"),
             Self::File(n) => format!("the recording of ghost g{n}"),
+            Self::Run(n) => format!("the buttons of g{n}"),
             Self::Shown(n) => format!("whether ghost g{n} is shown"),
             Self::Skin(w) => format!("the skin of {}", w.words()),
             Self::Offset(w) => format!("the start of {}", w.words()),
+            Self::Line(Some(w), f) => format!("{} of the line of {}", f.words(), w.words()),
+            Self::Line(None, f) => format!("{} of the lines", f.words()),
+            Self::EffectOn(e) if !e.is_sound() => format!("\"{}\"", e.title()),
+            Self::EffectOn(e) => format!("the sound \"{}\"", e.title()),
+            Self::EffectOfAll(e) => format!("whose sound \"{}\" is", e.title()),
         }
     }
 }
@@ -85,6 +104,8 @@ pub enum Value {
     Text(Arc<str>),
     Number(i32),
     Ghost(Arc<GhostFile>),
+    Run(Arc<Run>),
+    Line(LineValue),
 }
 
 impl Value {
@@ -93,6 +114,9 @@ impl Value {
             Self::Flag(_) | Self::Number(_) => 0,
             Self::Text(t) => t.len(),
             Self::Ghost(g) => g.size(),
+            // The original is somebody else's.
+            Self::Run(r) => size_of_val(&*r.buttons),
+            Self::Line(l) => l.size(),
         }
     }
 }
@@ -163,6 +187,23 @@ impl Document {
         })
     }
 
+    /// The project's runs, by their numbers.
+    pub fn runs(&self) -> impl Iterator<Item = (u32, &Arc<Run>)> {
+        let runs = self.slots.range(Part::Run(0)..=Part::Run(u32::MAX));
+        runs.filter_map(|(p, s)| match (p, &s.value) {
+            (Part::Run(n), Some(Value::Run(r))) => Some((*n, r)),
+            _ => None,
+        })
+    }
+
+    /// The numbers of all recordings and runs, each with its track, in order.
+    pub(crate) fn numbers(&self) -> BTreeMap<u32, TrackSource> {
+        let files = self.own_ghosts().map(|(n, f)| (n, f.track));
+        files
+            .chain(self.runs().map(|(n, r)| (n, r.track)))
+            .collect()
+    }
+
     /// Whether one of the project's own ghosts is there, on whatever track.
     pub fn has(&self, number: u32) -> bool {
         self.get(Part::Name(number)).is_some()
@@ -207,8 +248,8 @@ impl Document {
 
     /// How many of the project's own ghosts are switched on, on one track.
     pub(crate) fn shown_on(&self, track: TrackSource) -> usize {
-        let on = |(n, file): &(u32, &Arc<GhostFile>)| file.track == track && self.shown(*n);
-        self.own_ghosts().filter(on).count()
+        let on = |(n, on): &(u32, TrackSource)| *on == track && self.shown(*n);
+        self.numbers().into_iter().filter(on).count()
     }
 
     /// The limits, and that nothing is left of a thing that is not there. Checked before every change, an undo too, takes effect.
@@ -227,10 +268,16 @@ impl Document {
         }
         let (mut count, mut memory) = (0, 0);
         let mut shown: BTreeMap<TrackSource, usize> = BTreeMap::new();
-        for (n, file) in self.own_ghosts() {
+        for (_, file) in self.own_ghosts() {
             count += 1;
             memory += file.memory();
-            *shown.entry(file.track).or_default() += usize::from(self.shown(n));
+        }
+        for (n, track) in self.numbers() {
+            *shown.entry(track).or_default() += usize::from(self.shown(n));
+        }
+        memory += self.runs().map(|(_, r)| r.memory()).sum::<usize>();
+        if self.runs().count() > MAX_RUNS {
+            return Err(Error::too_large("runs in a project", MAX_RUNS));
         }
         if count > MAX_GHOSTS {
             return Err(Error::too_large("ghosts in a project", MAX_GHOSTS));

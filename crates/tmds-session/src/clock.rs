@@ -76,6 +76,8 @@ pub struct Transport {
     pub speed: f64,
     /// Pictures between the steps at every speed. Whoever drives then sees each step one later.
     pub smooth: bool,
+    /// The timeline begins with the countdown, [`crate::COUNTDOWN`] steps before the race clock.
+    pub countdown: bool,
     ticks: f64,
     pub when_hidden: WhenHidden,
     /// How often playing has begun with the wish to go behind the car. The camera's part of the view compares it.
@@ -88,6 +90,7 @@ impl Default for Transport {
             playing: false,
             speed: 1.0,
             smooth: false,
+            countdown: false,
             ticks: 0.0,
             when_hidden: WhenHidden::Run,
             went_behind: 0,
@@ -145,6 +148,13 @@ impl Transport {
         self.playing = true;
         if see.is_ready() && self.ticks >= see.end() {
             self.ticks = see.start();
+        }
+    }
+
+    /// The timeline begins elsewhere now, at `start` and no longer at `was`. Whoever waits at its beginning still does.
+    pub(crate) fn begins_at(&mut self, was: f64, start: f64) {
+        if !self.playing && self.ticks == was {
+            self.ticks = start;
         }
     }
 

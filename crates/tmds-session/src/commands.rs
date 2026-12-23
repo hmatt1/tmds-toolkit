@@ -12,11 +12,14 @@ use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::jobs::{Import, JobId, JobState, Jobs};
 use crate::keys::Does;
+use crate::lines::{LineColour, LinePart, Through, WidthIn};
 use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, steps_of};
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, MAX_OFFSET, SKINS, clean_name};
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
+use crate::runs::{Press, RunButton, Variant};
 use crate::session::{Behind, Session, Stage};
+use crate::sounds::{EffectChange, Preset};
 
 /// What an edit is told besides the document.
 pub struct Around<'a>(pub(crate) Sight<'a>);
@@ -198,6 +201,9 @@ commands! {
         /// Whether they glide at every speed, for screens that show more pictures than there are steps. Whoever drives then sees each step
         /// one later. The steps themselves stay as they are.
         smooth: Option<bool>,
+        /// Whether the timeline begins with the countdown, 181 steps before the race clock, as a race does. A preference: it stays when
+        /// another track is opened.
+        countdown: Option<bool>,
     }
 
     /// Turns a camera. Fields that are left out stay, `null` puts one back.
@@ -254,6 +260,74 @@ commands! {
         /// Which one, like `gold`.
         ghost: GhostRef,
     } optional {}
+
+    /// Changes how the lines look that ghosts drive: for all ghosts, or for some of them where they differ. Fields that are left out stay,
+    /// `null` puts one back to its default, or for a ghost to what holds for all.
+    Edit LinesSet = "lines.set" {} optional {
+        /// The ghosts this is for, as in `ghosts.set`. Without them it is for all that have no choice of their own.
+        ghosts: Option<Ghosts>,
+        /// Whether lines are drawn. Of a hidden ghost there is none in any case.
+        shown: Change<bool>,
+        /// How thick: from 0.5 to 40 points on the screen, or from 0.05 to 8 u in the world.
+        width: Change<f64>,
+        /// What the width means: `screen`, the same everywhere, or `world`, a ribbon that lies on the track. Changed without a width, it
+        /// begins with the usual one.
+        width_in: Change<WidthIn>,
+        /// How strong it is, from 0.05 to 1.
+        opacity: Change<f64>,
+        /// What is seen of it behind the track and the cars: `hidden`, `faint` or `full`, which puts it in front of everything.
+        through: Change<Through>,
+        /// Which part is shown: `whole`, `driven` (up to where the ghost is) or `next` (where it will be soon).
+        part: Change<LinePart>,
+        /// How many seconds `next` shows, from 0.5 to 60. Kept for later while another part is shown.
+        next_s: Change<f64>,
+        /// `own`, which tells each ghost from the others, one colour like `#ff8800`, or colours by a value: `{ "by": "speed", "stops": [{ "at": 0, "colour": "#28be46" }, ...],
+        /// "range": "shown" }`. `by` is `speed` (km/h), `acceleration` (km/h per second), `slide` (degrees) or `height` (m). 2 to 8 stops,
+        /// each at a place from 0 to 1 in the range; without them green, yellow and red. `range` is what the `shown` ghosts have
+        /// together, what each `ghost` has by itself, or `{ "min": 80, "max": 250 }`.
+        colour: Change<LineColour>,
+        /// Whether the scale of the colours is shown. The same for all, also if `ghosts` are given.
+        legend: Change<bool>,
+        /// `false` lets the ghosts go with all others again, before anything else that is given. With `true` or `false`, only what differs
+        /// from how the line looks now is changed.
+        own: Change<bool>,
+    }
+
+    /// Changes which sounds of the race are heard, and whose. All of it belongs to the project; whether there is any sound is `sound.set`.
+    /// Fields that are left out stay, `null` puts one back to how it is in the game.
+    Edit EffectsSet = "effects.set" {} optional {
+        /// All sounds at once, before the others here: `as_in_the_game`, `everything`, `quiet`. What is seen stays as it is.
+        preset: Option<Preset>,
+        /// The full engine, by revolutions and gear: `{ "on": true, "whose": "all" }`. `whose` is `followed` or `all`; either can be left out.
+        engine: Change<EffectChange>,
+        /// The simple engine the game gives to the nearest other car. A car with the full one does not have this one, too.
+        nearest_engine: Change<EffectChange>,
+        /// The sound at a checkpoint and at the end of a lap. In the game only the player's own car has it.
+        checkpoint: Change<EffectChange>,
+        /// Tyres that slide.
+        skid: Change<EffectChange>,
+        /// Crashes.
+        crash: Change<EffectChange>,
+        /// The horn, for ghosts whose buttons are known.
+        horn: Change<EffectChange>,
+        /// The sound of a boost pad.
+        boost_sound: Change<EffectChange>,
+        /// The beeps of the countdown. It has no `whose`.
+        countdown_beeps: Change<EffectChange>,
+        /// 3, 2, 1, go over the picture. It has no `whose`.
+        countdown_pictures: Change<EffectChange>,
+        /// The lamps at the start: red, amber, green. Without them they stay red. It has no `whose`.
+        start_lamps: Change<EffectChange>,
+    }
+
+    /// Switches the sound on or off, and sets how loud it is. It is off at first, and no project switches it on. There is no sound while the
+    /// race stands, is moved by hand, or plays at another speed than 1.
+    View SoundSet = "sound.set" {} optional {
+        /// Whether there is any.
+        on: Change<bool>,
+        /// From 0 to 1.
+        volume: Change<f64>,
+    }
 
     /// Gets the caller to the wheel on the open track, at the countdown, with the track's own car. The shown ghosts drive along. The answer has
     /// the job, which is done as soon as the car stands at the start. Whoever drives already begins anew. The person's race begins by itself when
@@ -342,8 +416,112 @@ commands! {
         keys: Change<Vec<String>>,
     } optional {}
 
+    /// Opens the timeline of a ghost: its buttons, or the steering of one that has none. The clock, the camera and the details follow it, and with
+    /// buttons the race begins with its countdown.
+    View TimelineOpen = "timeline.open" {
+        /// Whose, like `g12` or `gold`.
+        ghost: GhostRef,
+    } optional {}
+
+    /// Closes the timeline. A run in which nothing was changed goes with it; every other one stays in the list of ghosts.
+    Run TimelineClose = "timeline.close" {} optional {}
+
+    /// Makes a run: a copy whose buttons can be changed, beside what it is a copy of, which stays as it is. Of a ghost only if its buttons give exactly
+    /// its drive; Y that was pressed after its finish is left out, since it would begin the race again if the run finishes later. Of a run it is a variant
+    /// beside it, compared with the same ghost. At most 20 runs.
+    Run RunsAdd = "runs.add" {
+        /// The ghost or the run it is a copy of, like `g12`.
+        of: GhostRef,
+    } optional {
+        /// What the run is called, in 1 to 64 letters.
+        name: Option<String>,
+        /// Whether its timeline opens and the view follows it. That is the person's window: not if it is left out.
+        open: bool,
+    }
+
+    /// Replaces what some buttons of a run do in a stretch of time: drawing, stretching, deleting and pasting are all this. The run is driven again
+    /// at once. Left and right cannot be held together, nor up and down: of two presses in one step the later one of the list counts.
+    Edit RunsSetPresses = "runs.set_presses" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+        /// The first step of the stretch. The countdown is -181 to -1.
+        from_step: i32,
+        /// The end of the stretch, which is not included. Behind the end of the run it makes the run longer.
+        to_step: i32,
+        /// What is held then: `{ "button": "left", "from_step": 12, "to_step": 45 }`, each within the stretch.
+        presses: Vec<Press>,
+    } optional {
+        /// The buttons that this is about: `left`, `right`, `accelerate`, `brake`, `down`, `up`, `respawn`, `horn`. All of them, if it is left out.
+        buttons: Option<Vec<RunButton>>,
+    }
+
+    /// Moves what some buttons of a run do in a stretch of time to a later or an earlier one. It replaces what they did there.
+    Edit RunsMovePresses = "runs.move_presses" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+        /// The first step of the stretch.
+        from_step: i32,
+        /// The end of the stretch, which is not included.
+        to_step: i32,
+        /// How many steps later; below 0 is earlier.
+        by_steps: i32,
+    } optional {
+        /// The buttons that this is about, as in `runs.set_presses`.
+        buttons: Option<Vec<RunButton>>,
+    }
+
+    /// Puts more time into a run. What is behind it happens later; a button that is held on both sides of the place stays held.
+    Edit RunsInsertSteps = "runs.insert_steps" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+        /// The new steps come before this one.
+        at_step: i32,
+        /// How many.
+        steps: i32,
+    } optional {}
+
+    /// Takes time out of a run, with everything that is pressed in it. What is behind it happens earlier.
+    Edit RunsDeleteSteps = "runs.delete_steps" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+        /// The first step that goes.
+        from_step: i32,
+        /// The first one that stays again.
+        to_step: i32,
+    } optional {}
+
+    /// Makes an ordinary ghost of a run, with the same number. Undo makes it a run again.
+    Run RunsKeep = "runs.keep" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+    } optional {
+        /// What the ghost is called, in 1 to 64 letters. As the run, if it is left out.
+        name: Option<String>,
+    }
+
+    /// Makes a run longer that ends before the finish because its buttons do: those of its last step stay held until the car has finished. If it does
+    /// not within ten seconds, nothing happens, and that is an error.
+    Run RunsHoldLast = "runs.hold_last" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+    } optional {}
+
+    /// Takes a run away. Undo brings it back.
+    Run RunsDiscard = "runs.discard" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+    } optional {}
+
+    /// Sounds the horn of the followed ghost, now and once. It is heard while the race plays and the sound is on. Whoever drives has it on a
+    /// key of theirs: `drive.hold`.
+    View SoundHorn = "sound.horn" {} optional {}
+
     /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens.
     Undo EditUndo = "edit.undo" {} optional {}
+
+    /// Does again what the caller has undone last, step by step, until their next edit. If somebody else has changed the same thing since, nothing
+    /// happens.
+    Undo EditRedo = "edit.redo" {} optional {}
 }
 
 queries! {
@@ -364,6 +542,10 @@ queries! {
         ghost: GhostRef,
     } optional {}
 
+    /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where
+    /// its car was, or `ours`, which the game does not play for a ghost.
+    Query EffectsGet = "effects.get" {} optional {}
+
     /// Gives a ghost of the project as a file: the game's own format, with the buttons behind it if it has them, and the paint it wears now.
     Query GhostsExport = "ghosts.export" {
         /// Which one, like `g12`.
@@ -381,6 +563,46 @@ queries! {
         from_step: Option<i32>,
         /// Only up to this one, which is not included.
         to_step: Option<i32>,
+    }
+
+    /// Tells what a run comes to: how it ends, its times against those of the ghost it was copied from, and from which step on it is another drive.
+    Query RunsGet = "runs.get" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+    } optional {
+        /// Tells where the car is before this step, how fast it is and which way it goes.
+        at_step: Option<i32>,
+    }
+
+    /// Drives variants of a run without changing anything, for programs that search for a better one. A call stops after `most_steps` and says how many
+    /// variants it has tried; the others are for the next call. Each variant is driven from its first other button on, so late changes cost little.
+    Query RunsTry = "runs.try" {
+        /// The run they are variants of, like `g13`.
+        run: GhostRef,
+        /// `{ "changes": [{ "from_step": 60, "to_step": 90, "presses": [...], "buttons": [...] }] }`, each change as in `runs.set_presses`.
+        variants: Vec<Variant>,
+    } optional {
+        /// Where to stop. The end of the buttons, or the finish, if it is left out.
+        until_step: Option<i32>,
+        /// Tells for each variant where the car is before this step, how fast it is and which way it goes.
+        at_step: Option<i32>,
+        /// After how many steps the call stops, at most 100000. 10000, if it is left out: the window stands still for as long as a call takes, and that is
+        /// about a hundredth of a second. More is for when nobody looks.
+        most_steps: Option<u32>,
+    }
+
+    /// Tells how lines look. All of the answer can be given to `lines.set`. `own`: whether the ghost has any choice of its own.
+    Query LinesGet = "lines.get" {} optional {
+        /// The line of this ghost, like `gold`. Without it, what holds for all that have no choice of their own.
+        ghost: Option<GhostRef>,
+    }
+
+    /// Tells what the colours of a line stand for: the values from the lowest to the highest colour, and their unit. What is beyond them has the
+    /// same colour as they. A range that is found by itself leaves out a twentieth of the drive at each end. All of it is `null` for a line
+    /// of one colour.
+    Query LinesGetLegend = "lines.get_legend" {} optional {
+        /// Whose line, like `gold`. The followed ghost's, if it is left out.
+        ghost: Option<GhostRef>,
     }
 
     /// Tells who drives, how, and what has happened; and after a drive what it came to.
@@ -540,6 +762,7 @@ impl View for PlaybackSet {
         let t = &mut cx.stage.transport;
         t.speed = speed.transpose()?.unwrap_or(t.speed);
         t.smooth = self.smooth.unwrap_or(t.smooth);
+        t.countdown = self.countdown.unwrap_or(t.countdown);
         Ok(Done {})
     }
 }
@@ -610,16 +833,16 @@ pub(crate) fn resolve(sight: &Sight<'_>, g: GhostRef) -> Result<GhostKey, Error>
         // Whether medals are shown can be chosen before there is a race.
         GhostKey::Medal(_) => Ok(g.key),
         GhostKey::Number(_) if is_here => Ok(g.key),
-        GhostKey::Number(n) => Err(match (sight.coming.get(&n), sight.doc.file(n)) {
+        GhostKey::Number(n) => Err(match (sight.coming.get(&n), sight.doc.track_of(n)) {
             (Some(job), _) => still_read(*job),
-            (_, Some(file)) => elsewhere().with("track", file.track.name()),
+            (_, Some(track)) => elsewhere().with("track", track.name()),
             (None, None) => Error::new(Kind::NotFound, "there is no such ghost"),
         }),
     }
 }
 
 /// For the list of steps: `gold, silver, g3, ...`.
-fn names(ghosts: &Ghosts) -> String {
+pub(crate) fn names(ghosts: &Ghosts) -> String {
     let name = |w: &Which| match w {
         Which::All => "all".to_owned(),
         Which::Own => "all of the project's".to_owned(),
@@ -633,7 +856,7 @@ fn names(ghosts: &Ghosts) -> String {
 }
 
 /// The ghosts an edit is about. The project's own can be of a track that is not open.
-fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>, Error> {
+pub(crate) fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>, Error> {
     // Of the open track; without one the medals, which are the same for all.
     let all = || match sight.race {
         Some(r) => r.ghosts.iter().map(|e| e.key).collect(),
@@ -668,7 +891,7 @@ fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>, Error> {
 }
 
 /// A field that was given as the value of a part; `None` if it was left out.
-fn given<T, V>(
+pub(crate) fn given<T, V>(
     field: Change<T>,
     value: impl FnOnce(T) -> Result<V, Error>,
 ) -> Result<Option<Option<V>>, Error> {
@@ -846,6 +1069,25 @@ pub struct Undone {
     pub undone: Option<String>,
 }
 
+/// What was done again.
+#[derive(Serialize)]
+pub struct Redone {
+    /// In words; `null` when there was nothing.
+    pub redone: Option<String>,
+}
+
+impl EditUndo {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Undone, Error> {
+        s.run_undo(by)
+    }
+}
+
+impl EditRedo {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Redone, Error> {
+        s.run_redo(by)
+    }
+}
+
 // --- queries ------------------------------------------------------------------------------------------------
 
 /// Where a time is taken. Numbers and laps count from 1, and a checkpoint's number is the one on the track's markers.
@@ -993,7 +1235,8 @@ pub struct GhostIs {
 /// What is known of a ghost's buttons.
 #[derive(Serialize)]
 pub struct ButtonsAre {
-    /// Without any: `medal`, `plain_file`, `damaged`, `newer`. With: `not_yet`, `checking`, `same`, `differs`, `not_checked`.
+    /// Without any: `medal`, `plain_file`, `damaged`, `newer`. With: `not_yet`, `checking`, `same`, `differs`, `not_checked`; and
+    /// `run`, whose buttons can be changed.
     pub state: &'static str,
     /// While it is checking.
     pub job: Option<String>,
@@ -1024,6 +1267,10 @@ fn buttons_of(s: &crate::session::State, key: GhostKey) -> ButtonsAre {
         out.state = "medal";
         return out;
     };
+    if s.doc.run(n).is_some() {
+        (out.state, out.sim_version) = ("run", Some(tmds_sim::SIM_VERSION));
+        return out;
+    }
     if let Some(none) = why_no_buttons(s.doc.file(n).map(|f| &f.extra)) {
         out.state = none;
         return out;
@@ -1067,7 +1314,17 @@ impl GhostsExport {
             let text = "a medal ghost belongs to the game; only ghosts of the project are exported";
             return Err(Error::invalid(text));
         };
+        if s.doc.run(n).is_some() && s.driven(n).is_none_or(|d| !d.is_done()) {
+            return Err(Error::new(
+                Kind::NotReady,
+                "this run is not driven to its end yet",
+            ));
+        }
         let Some(bytes) = s.file_of(n) else {
+            if s.doc.run(n).is_some() {
+                let text = "this run does not get past the countdown, so there is nothing in it";
+                return Err(Error::new(Kind::NotNow, text));
+            }
             return Err(match s.coming.get(&n) {
                 Some(job) => still_read(*job),
                 None => Error::new(Kind::NotFound, "there is no such ghost"),
@@ -1076,7 +1333,7 @@ impl GhostsExport {
         Ok(Exported {
             ghost: self.ghost.key.to_string(),
             bytes: crate::own::to_base64(&bytes),
-            buttons: s.doc.file(n).is_some_and(|f| f.block().is_some()),
+            buttons: s.buttons(self.ghost.key).is_some(),
         })
     }
 }
@@ -1121,16 +1378,16 @@ impl GhostsGetButtons {
             GhostKey::Number(n) => match (s.doc.file(n), s.coming.get(&n)) {
                 (Some(f), _) => Some(f),
                 (None, Some(job)) => return Err(still_read(*job)),
+                (None, None) if s.doc.run(n).is_some() => None,
                 (None, None) => return Err(Error::new(Kind::NotFound, "there is no such ghost")),
             },
             GhostKey::Medal(_) => None,
         };
-        let Some(block) = file.and_then(|f| f.block()) else {
+        let Some(held) = s.buttons(key) else {
             let why = why_no_buttons(file.map(|f| &f.extra)).unwrap_or("medal");
             let e = Error::new(Kind::NeedsButtons, "this ghost has no buttons");
             return Err(e.with("ghost", key.to_string()).with("why", why));
         };
-        let held = &block.buttons;
         let index = |step: Option<i32>, else_: usize| {
             step.map_or(else_, |v| {
                 usize::try_from(i64::from(v) + COUNTDOWN)
@@ -1211,6 +1468,23 @@ impl GhostsList {
         }
         if self.all_tracks {
             let open = s.race.as_ref().map(|r| r.source);
+            let runs = s.doc.runs().filter(|(_, r)| Some(r.track) != open);
+            ghosts.extend(runs.map(|(n, run)| {
+                let d = s.driven(n).and_then(|d| d.result());
+                GhostIs {
+                    ghost: GhostKey::Number(n).to_string(),
+                    track: run.track.name(),
+                    name: name(GhostKey::Number(n)),
+                    time_raw: d.and_then(|d| d.time_raw()),
+                    shown: s.doc.shown(n),
+                    skin: s.doc.skin(Whose::Own(n)).unwrap_or(0),
+                    offset_steps: s.doc.offset(Whose::Own(n)),
+                    state: "elsewhere",
+                    job: None,
+                    why: None,
+                    buttons: "run",
+                }
+            }));
             let others = s.doc.own_ghosts().filter(|(_, f)| Some(f.track) != open);
             ghosts.extend(others.map(|(n, file)| GhostIs {
                 ghost: GhostKey::Number(n).to_string(),

@@ -18,6 +18,7 @@ use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::names::GhostKey;
 use crate::race::{Driver, Origin};
+use crate::runs::Run;
 use crate::session::{Session, State};
 
 /// Kept drives of one track that stay shown. Of more, the oldest are switched off: they would fill the track, and the list still has them.
@@ -100,16 +101,18 @@ pub(crate) struct Drives {
 }
 
 impl State {
-    /// What would be gone with this window, in words: kept drives that are in no file and in no library, undone ones, and a finished one that
-    /// nobody has decided about.
+    /// What would be gone with this window, in words: kept drives that are in no file and in no library, runs that were changed, undone drives,
+    /// and a finished one that nobody has decided about.
     pub fn unsaved(&self) -> Vec<String> {
-        let kept = self.unsaved.iter().filter(|n| self.doc.has(**n));
-        let name = |n: &u32| {
-            let key = GhostKey::Number(*n);
+        let kept = self.unsaved.iter().filter(|n| self.doc.file(**n).is_some());
+        let changed = self.unsaved_runs();
+        let kept: BTreeSet<u32> = kept.copied().chain(changed).collect();
+        let name = |n: u32| {
+            let key = GhostKey::Number(n);
             let name = self.doc.name(key).map(str::to_owned);
             name.unwrap_or_else(|| key.to_string())
         };
-        let mut all: Vec<String> = kept.map(name).collect();
+        let mut all: Vec<String> = kept.into_iter().map(name).collect();
         all.extend(self.undone_only_here().map(str::to_owned));
         let waits = self.last.as_ref().is_some_and(|l| !l.declined);
         let is_over = self.persons_finish().is_some();
@@ -122,7 +125,8 @@ impl State {
     /// Whether [`State::unsaved`] has anything.
     pub fn has_unsaved(&self) -> bool {
         let last = self.last.as_ref();
-        self.unsaved.iter().any(|n| self.doc.has(*n))
+        self.unsaved.iter().any(|n| self.doc.file(*n).is_some())
+            || self.unsaved_runs().next().is_some()
             || last.is_some_and(|l| !l.declined)
             || self.persons_finish().is_some()
             || self.undone_only_here().next().is_some()
@@ -143,7 +147,7 @@ impl State {
     /// The newest kept drive that is there.
     pub fn newest_drive(&self) -> Option<u32> {
         let mut all = self.drives.iter().rev();
-        all.find(|n| self.doc.has(**n)).copied()
+        all.find(|n| self.doc.file(**n).is_some()).copied()
     }
 
     /// The person is at the wheel, has finished, and has not kept it.
@@ -191,6 +195,13 @@ impl Session {
         let Driving::At(w) = &self.state().drive else {
             return Err(Error::needs("drive", "nobody is driving"));
         };
+        if let Some(n) = w.run.filter(|n| self.state().doc.run(*n).is_some()) {
+            let key = self.keep_in_run(by, n, name)?;
+            if let Driving::At(w) = &mut self.state_mut().drive {
+                w.is_kept = true;
+            }
+            return Ok(key);
+        }
         let race = self.state().race.as_ref();
         let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
         let drive = LastDrive {
@@ -270,13 +281,18 @@ impl Session {
             Some(drive.skin),
             &hide,
         )?;
+        self.has_drive(number);
+        Ok(key)
+    }
+
+    /// A drive or a run has become the ghost with this number.
+    pub(crate) fn has_drive(&mut self, number: u32) {
         self.has_ghost(number);
         let s = self.state_mut();
         s.drives.insert(number);
         if !s.saved.contains(&number) {
             s.unsaved.insert(number);
         }
-        Ok(key)
     }
 
     /// One more than the highest number that a drive has in its name, here or in the host's storage.
@@ -295,7 +311,7 @@ impl Session {
     }
 
     /// The kept drives of this track that are switched off when one more comes: the oldest.
-    fn too_many(&self, track: TrackSource) -> Vec<u32> {
+    pub(crate) fn too_many(&self, track: TrackSource) -> Vec<u32> {
         let s = self.state();
         let shown = |n: &&u32| {
             let here = s.doc.file(**n).is_some_and(|f| f.track == track);
@@ -332,6 +348,15 @@ impl Session {
         let s = self.state_mut();
         s.saved.insert(number);
         s.unsaved.remove(&number);
+    }
+
+    /// The person has a run as a file now, as it was when they asked for that. What the file does not hold, the buttons behind an early end, is still
+    /// nowhere but here.
+    pub fn mark_run_saved(&mut self, number: u32, run: &Arc<Run>) {
+        let s = self.state_mut();
+        if s.driven(number).is_some_and(|d| d.is_whole()) {
+            s.saved_runs.insert(number, Arc::clone(run));
+        }
     }
 
     /// The host tells where it has a ghost. `is_only_one`: if it is not kept, there is no other copy of it that anybody knows of.
@@ -373,9 +398,11 @@ impl Session {
                 parts: parts.collect(),
             }
         };
-        let there = s.drives.iter().filter(|n| s.doc.has(**n));
+        let there = s.drives.iter().filter(|n| s.doc.file(**n).is_some());
         let there = there.filter(|n| s.stored(**n) != Some(Stored::Kept));
         let mut all: Vec<Parked> = there.map(parked).collect();
+        // A run as it is, with buttons that are not driven, too: it may end early now, and that is just what somebody is about to change.
+        all.extend(s.changed_runs().map(|n| parked(&n)));
         self.drives.parked.append(&mut all);
     }
 
@@ -429,9 +456,10 @@ impl Session {
         });
         let mut all: Vec<String> = parked.collect();
         let s = self.state();
-        let there = s.drives.iter().filter(|n| s.doc.has(**n));
-        let names = there.map(|n| {
-            let key = GhostKey::Number(*n);
+        let there = s.drives.iter().filter(|n| s.doc.has(**n)).copied();
+        let there: BTreeSet<u32> = there.chain(s.changed_runs()).collect();
+        let names = there.into_iter().map(|n| {
+            let key = GhostKey::Number(n);
             s.doc
                 .name(key)
                 .map_or_else(|| key.to_string(), str::to_owned)
@@ -462,7 +490,15 @@ impl Session {
     }
 
     fn is_only_here(&self, p: &Parked) -> bool {
-        self.state().unsaved.contains(&p.number)
+        let s = self.state();
+        let run = p.parts.iter().find_map(|(_, value)| match value {
+            Value::Run(run) => Some(run),
+            _ => None,
+        });
+        match run {
+            Some(run) => !s.is_run_saved(p.number, run),
+            None => s.unsaved.contains(&p.number),
+        }
     }
 
     /// A program is gone: whatever it was driving is, too, and the wheel is free.

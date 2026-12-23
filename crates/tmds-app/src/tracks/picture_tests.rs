@@ -13,6 +13,7 @@ use super::draw_log;
 use super::garage::Car;
 use super::held_lines::{LineDraw, LineId};
 use super::picture::{Cars, Frame, TrackPicture};
+use super::scene::Lamp;
 use super::view_tests::{A, stage};
 use crate::model_view::camera::Orbit;
 use crate::model_view::{Library, synth};
@@ -82,7 +83,7 @@ fn a_hundred_cars_are_drawn_into_any_target_without_a_window() {
     let frame = Frame {
         camera: Orbit::fitted(Some(around)).camera(),
         origin: [320.0, 5.0, 320.0],
-        started: true,
+        lamp: Lamp::Green,
         lines: &[LineDraw { id, through: true }],
         cars: Cars {
             env: Some(env),
@@ -255,6 +256,7 @@ fn the_picture_knows_no_ghosts_and_no_window() {
     for name in [
         "picture.rs",
         "held_lines.rs",
+        "held_over.rs",
         "fit.rs",
         "stage.rs",
         "garage.rs",

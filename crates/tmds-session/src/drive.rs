@@ -3,6 +3,7 @@
 //!
 //! While somebody drives, the race's clock follows the car: every ghost is shown at the same step.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -19,6 +20,7 @@ use crate::commands::{
     resolve, step_of, still_read, within,
 };
 use crate::error::{Error, Kind};
+use crate::heard::{Doing, Moment as HeardMoment};
 use crate::history::{By, Caller};
 use crate::jobs::JobId;
 use crate::names::{Change, GhostKey};
@@ -117,6 +119,13 @@ impl Driving {
     }
 }
 
+/// How far somebody has listened to a drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Hearing {
+    begun: u32,
+    count: u64,
+}
+
 /// What cannot be worked out from the car alone, for each update: going back has to give the same picture.
 #[derive(Clone, Copy)]
 struct Past {
@@ -144,6 +153,10 @@ pub struct Wheel {
     waits: bool,
     /// What it has come to so far is a ghost already.
     pub is_kept: bool,
+    /// The run it was taken over from: kept, it becomes that one.
+    pub run: Option<u32>,
+    /// How many updates of the ghost that was taken over are still in it.
+    of_the_ghost: usize,
     /// Pictures between the last two updates are asked for; see [`Wheel::to_go`].
     pub(crate) smooth: bool,
     /// How much of the next update's time has gone by, from 0 to 1.
@@ -156,9 +169,44 @@ pub struct Wheel {
     pub touched: bool,
     /// It has just gone on: the time until then is nobody's.
     just_resumed: bool,
+    noise: Noise,
     /// Updates that came too late, in the last second and in the one before.
     late: [u32; 2],
     since: f64,
+}
+
+/// Updates that whoever listens may be behind.
+const HEARD: usize = 16;
+
+/// What can be heard of the car that is driven.
+#[derive(Clone)]
+struct Noise {
+    doing: Doing,
+    /// The last updates, the newest at the end.
+    last: VecDeque<HeardMoment>,
+    /// All updates so far.
+    count: u64,
+    /// Grows with every jump and pause: what is heard after it does not go on from what was heard before.
+    begun: u32,
+}
+
+impl Noise {
+    fn new(sim: &Sim) -> Self {
+        Self {
+            doing: doing(sim),
+            last: VecDeque::with_capacity(HEARD),
+            count: 0,
+            begun: 0,
+        }
+    }
+}
+
+fn doing(sim: &Sim) -> Doing {
+    if sim.step() <= -COUNTDOWN {
+        Doing::default()
+    } else {
+        Doing::from_here(sim.state())
+    }
 }
 
 impl Wheel {
@@ -169,6 +217,7 @@ impl Wheel {
     }
 
     fn with(p: &Preparing, sim: Sim, chase: Chase1Params, past: Vec<Past>) -> Self {
+        let noise = Noise::new(&sim);
         Self {
             who: p.who,
             skin: p.skin,
@@ -179,12 +228,15 @@ impl Wheel {
             began: p.who != Caller::Person,
             waits: false,
             is_kept: false,
+            run: None,
+            of_the_ghost: 0,
             smooth: false,
             owed: 0.0,
             was: None,
             held: Buttons::NONE,
             touched: false,
             just_resumed: false,
+            noise,
             late: [0; 2],
             since: 0.0,
         }
@@ -212,6 +264,49 @@ impl Wheel {
     fn jumped(&mut self) {
         self.owed = 0.0;
         self.was = None;
+        self.noise.begun = self.noise.begun.wrapping_add(1);
+        self.noise.last.clear();
+    }
+
+    /// Works out what could be heard of the last update, by driving it once more from the state before it.
+    fn listen(&mut self, mut before: tmds_sim::State) {
+        let drive = self.sim.drive();
+        let button = drive.buttons().get(drive.progress().driven.wrapping_sub(1));
+        let Some(&button) = button else { return };
+        let n = &mut self.noise;
+        n.count += 1;
+        if let Ok(m) = n.doing.step(drive.world(), &mut before, button) {
+            debug_assert!(before.car == self.sim.state().car, "the same update");
+            if n.last.len() == HEARD {
+                n.last.pop_front();
+            }
+            n.last.push_back(m);
+        }
+    }
+
+    /// What can be heard of the car since the update `after`, and the number of the last one. `after`: as this gave it the last time. `None` if
+    /// something came between, so that it begins anew: then it is only the last update.
+    pub(crate) fn heard(
+        &self,
+        after: Option<Hearing>,
+    ) -> (Hearing, bool, impl Iterator<Item = &HeardMoment>) {
+        let n = &self.noise;
+        let now = Hearing {
+            begun: n.begun,
+            count: n.count,
+        };
+        let new = after
+            .filter(|a| a.begun == now.begun)
+            .and_then(|a| usize::try_from(now.count - a.count).ok())
+            .filter(|new| *new <= n.last.len());
+        // From the very start on nothing is left out.
+        let all = n
+            .last
+            .len()
+            .min(usize::try_from(self.step_now() + COUNTDOWN).unwrap_or(0));
+        let is_start = self.step_now() + COUNTDOWN <= HEARD as i64 && all == n.last.len();
+        let count = new.unwrap_or(if is_start { all } else { all.min(1) });
+        (now, new.is_some(), n.last.iter().skip(n.last.len() - count))
     }
 
     /// After each update.
@@ -255,9 +350,11 @@ impl Wheel {
             left -= piece;
             let before = self.sim.drive().progress().driven;
             let was = self.pose();
+            let state = *self.state();
             let turn = self.sim.turn(piece);
             if let Some(e) = turn.events().first() {
                 self.remember(was, e);
+                self.listen(state);
                 driven += 1;
             } else if self.sim.status() != Status::Driving {
                 debug_assert_eq!(before, self.sim.drive().progress().driven);
@@ -319,11 +416,13 @@ impl Wheel {
     fn restart(&mut self) {
         let ran = !self.began || self.is_running();
         self.sim.restart();
+        self.noise.doing = doing(&self.sim);
         let start = first(&self.sim, &self.chase);
         self.past.clear();
         self.past.push(start);
         self.late = [0; 2];
         self.is_kept = false;
+        self.of_the_ghost = 0;
         self.jumped();
         if !ran {
             self.sim.pause();
@@ -347,6 +446,7 @@ impl Wheel {
             self.remember(was, &e);
             driven += 1;
         }
+        self.noise.doing = doing(&self.sim);
         self.jumped();
         driven
     }
@@ -354,9 +454,11 @@ impl Wheel {
     fn back(&mut self, updates: usize) -> i32 {
         let before = self.sim.drive().progress().driven;
         self.sim.back(updates);
+        self.noise.doing = doing(&self.sim);
         let driven = self.sim.drive().progress().driven;
         self.past.truncate(driven + 1);
         self.is_kept = false;
+        self.of_the_ghost = self.of_the_ghost.min(driven);
         self.jumped();
         i32::try_from(before - driven).unwrap_or(i32::MAX)
     }
@@ -368,6 +470,12 @@ impl Wheel {
     pub fn to_go(&self) -> f64 {
         let glides = self.smooth && self.is_running() && self.was.is_some();
         if glides { 1.0 - self.owed } else { 0.0 }
+    }
+
+    /// From this step on it was driven here; before that it is the ghost's that was taken over. `None`: nothing is, since it began anew.
+    pub fn driven_from(&self) -> Option<i64> {
+        let began_anew = self.of_the_ghost == 0 || self.sim.drive().attempt().first > 0;
+        (!began_anew).then(|| self.of_the_ghost as i64 - COUNTDOWN)
     }
 
     /// Whether the clock runs.
@@ -502,7 +610,7 @@ impl Wheel {
         let first = self.sim.drive().attempt().first;
         self.marks().flat_map(move |m| {
             let step = (m.update - first) as i64 + 1 - COUNTDOWN;
-            self.points(&m.events).map(move |s| (s, step))
+            points(self.world(), &m.events).map(move |s| (s, step))
         })
     }
 
@@ -516,42 +624,42 @@ impl Wheel {
         let finish = all.iter().position(|m| m.events.finish.is_some());
         all[..finish.map_or(all.len(), |i| i + 1)].iter()
     }
+}
 
-    /// The places of one update. The ends of laps come first, as in the game. More than four in one update cannot be told apart anyway.
-    fn points(&self, e: &Events) -> impl DoubleEndedIterator<Item = Split> + use<> {
-        let mut out = [None; 4];
-        let mut n = 0;
-        let mut add = |point, time: i32| {
-            if let Some(free) = out.get_mut(n) {
-                *free = Some(Split {
-                    point,
-                    time_raw: time.unsigned_abs(),
-                });
-                n += 1;
-            }
-        };
-        for lap in (e.lap - i32::from(e.laps_ended))..e.lap {
-            let lap = lap.unsigned_abs();
-            add(SplitPoint::LapEnd { lap }, e.time);
+/// The places of one update. The ends of laps come first, as in the game. More than four in one update cannot be told apart anyway.
+pub(crate) fn points(world: &World, e: &Events) -> impl DoubleEndedIterator<Item = Split> + use<> {
+    let mut out = [None; 4];
+    let mut n = 0;
+    let mut add = |point, time: i32| {
+        if let Some(free) = out.get_mut(n) {
+            *free = Some(Split {
+                point,
+                time_raw: time.unsigned_abs(),
+            });
+            n += 1;
         }
-        if e.checkpoints != 0 {
-            for (i, t) in self.world().track.triggers.iter().enumerate() {
-                if e.checkpoints & (1 << i) != 0
-                    && let TriggerKind::Checkpoint { number } = t.kind
-                {
-                    let point = SplitPoint::Checkpoint {
-                        lap: e.lap.unsigned_abs(),
-                        checkpoint: number.into(),
-                    };
-                    add(point, e.time);
-                }
-            }
-        }
-        if let Some(time) = e.finish {
-            add(SplitPoint::Finish, time);
-        }
-        out.into_iter().flatten()
+    };
+    for lap in (e.lap - i32::from(e.laps_ended))..e.lap {
+        let lap = lap.unsigned_abs();
+        add(SplitPoint::LapEnd { lap }, e.time);
     }
+    if e.checkpoints != 0 {
+        for (i, t) in world.track.triggers.iter().enumerate() {
+            if e.checkpoints & (1 << i) != 0
+                && let TriggerKind::Checkpoint { number } = t.kind
+            {
+                let point = SplitPoint::Checkpoint {
+                    lap: e.lap.unsigned_abs(),
+                    checkpoint: number.into(),
+                };
+                add(point, e.time);
+            }
+        }
+    }
+    if let Some(time) = e.finish {
+        add(SplitPoint::Finish, time);
+    }
+    out.into_iter().flatten()
 }
 
 /// `t` of the way from one pose to another that is one update away: the directions are made square again afterwards.
@@ -622,8 +730,13 @@ fn next(state: &tmds_sim::State, chase: &Chase1Params, before: &Past, e: &Events
         chase: before.chase.led(chase, shown.into()),
         distance: before.distance + (apart(0) + apart(1) + apart(2)).sqrt(),
         at: shown.position,
-        kmh: fx::mul(raw, KMH) >> 12,
+        kmh: kmh_of(raw),
     }
+}
+
+/// What the speedometer shows for a speed.
+pub(crate) fn kmh_of(raw: i32) -> i32 {
+    fx::mul(raw, KMH) >> 12
 }
 
 /// A ghost that is driven again up to the update from which on somebody takes over.
@@ -643,12 +756,17 @@ impl UpTo {
     ) -> Result<Self, Error> {
         let drive = block.drive(world);
         let drive = drive.map_err(|e| Error::new(Kind::Failed, format!("{e}.")))?;
-        Ok(Self {
+        Ok(Self::of(drive, until, chase))
+    }
+
+    /// Of a drive that has its buttons and is not driven yet.
+    pub fn of(drive: tmds_sim::Drive, until: usize, chase: Chase1Params) -> Self {
+        Self {
             drive,
             until,
             past: Vec::with_capacity(until + ROOM),
             chase,
-        })
+        }
     }
 
     /// Goes on for as long as `more` says yes. The simulation at the wheel's place, when it is there.
@@ -699,6 +817,7 @@ impl Rest {
         // It waits until somebody presses something: nobody's fingers are ready in the middle of a race.
         w.began = true;
         w.sim.pause();
+        w.of_the_ghost = w.sim.drive().progress().driven;
         w
     }
 }
@@ -852,6 +971,9 @@ pub(crate) fn file_of(w: &Wheel, today: Option<u32>) -> Result<Vec<u8>, Error> {
 impl State {
     /// A ghost of the project as a file, with the paint it wears now.
     pub fn file_of(&self, number: u32) -> Option<Vec<u8>> {
+        if self.doc.run(number).is_some() {
+            return self.run_file(number);
+        }
         let file = self.doc.file(number)?;
         let Some(block) = file.block() else {
             return Some(file.bytes.to_vec());
@@ -896,6 +1018,12 @@ impl State {
         let GhostKey::Number(n) = key else {
             return Err(needs("medal"));
         };
+        if self.doc.run(n).is_some() {
+            // It is made of its buttons.
+            let there = self.driven(n).is_some_and(crate::Driven::is_done);
+            let e = || Error::new(Kind::NotReady, "this run is still being driven");
+            return there.then_some(n).ok_or_else(e);
+        }
         let file = self.doc.file(n);
         if let Some(why) = why_no_buttons(file.map(|f| &f.extra)) {
             return Err(needs(why));
@@ -974,8 +1102,10 @@ impl DriveTakeOver {
         let entry = entry.ok_or_else(|| Error::new(Kind::NotFound, "there is no such ghost"))?;
         // Its own steps, with its countdown.
         let step = entry.own_ticks(step_of(&state.sight(), self.at)?).floor();
-        let block = state.doc.file(n).and_then(|f| f.block());
-        let updates = block.map_or(0, |b| b.buttons.len()) as f64;
+        let updates = match state.driven(n) {
+            Some(d) => (d.last_step() + 1 + COUNTDOWN) as f64,
+            None => state.buttons(key).map_or(0, <[_]>::len) as f64,
+        };
         let from = -(COUNTDOWN as f64);
         let mut last = updates + from;
         if let Some(finish) = state.finish_step(key) {
@@ -1095,6 +1225,8 @@ impl DriveStop {
         if let Some(key) = ghost {
             // The camera stays where it is.
             state.stage.followed = key;
+            // It is about this drive now, not about the ghost that was looked at before.
+            state.stage.timeline = state.stage.timeline.filter(|open| *open == key);
         }
         s.turned();
         let ghost = ghost.map(|g| g.to_string());
@@ -1295,7 +1427,7 @@ impl Wheel {
             if m.events.started {
                 add(Happening::Started);
             }
-            for s in self.points(&m.events) {
+            for s in points(self.world(), &m.events) {
                 add(Happening::Split {
                     at: s.point.into(),
                     time_raw: s.time_raw,

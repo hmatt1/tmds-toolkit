@@ -5,6 +5,7 @@
 //! - [`SoundEffect::decode`]: an effect as 16-bit samples at its own rate, with its loop point ([`Pcm`]).
 //! - [`SoundArchive`], [`Wave`]: the archive below it: names, files, every wave, and which bytes belong to what.
 //! - [`horn_for_skin`], [`engine_sounds`]: the effects that belong to a car.
+//! - [`EngineSounds`], [`SideTables`]: what the game mixes them with in a race (`docs/formats/race-sound.md`).
 //!
 //! Every effect is one stored recording with nothing else to apply; an effect that would need a synthesiser is an error
 //! (4.2). The music does need one, so it is only listed.
@@ -26,6 +27,7 @@
 
 mod archive;
 mod effects;
+mod race;
 mod wave;
 
 pub use archive::{
@@ -35,6 +37,7 @@ pub use archive::{
 pub use effects::{
     Music, Playback, SoundEffect, SoundGroup, SoundLibrary, engine_sounds, horn_for_skin,
 };
+pub use race::{CAR_AUDIO_PATH, ENGINE_GEARS, EngineRange, EngineSounds, SideTables};
 pub use wave::{BASE_CLOCK_HZ, MAX_SAMPLES, Pcm, Wave, WaveFormat};
 
 /// The game's sounds, in the ROM's NitroFS.
@@ -79,4 +82,6 @@ pub enum SoundError {
         effect: String,
         reason: &'static str,
     },
+    #[error("{path}: {reason}")]
+    Config { path: &'static str, reason: String },
 }

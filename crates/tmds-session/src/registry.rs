@@ -11,6 +11,8 @@ pub enum CommandKind {
     Job,
     /// For whoever is at the wheel. Not undone; what is kept of a drive is an edit of its own.
     Drive,
+    /// Makes a run, keeps it or ends it: a step like an edit, that needs more than the document.
+    Run,
     /// Undo itself.
     Undo,
     /// Changes nothing.
@@ -126,7 +128,8 @@ macro_rules! commands {
     (@run View $s:ident $c:ident $by:ident) => { $s.run_view($c, $by) };
     (@run Job $s:ident $c:ident $by:ident) => { $s.run_start($c, $by) };
     (@run Drive $s:ident $c:ident $by:ident) => { $c.run($s, $by) };
-    (@run Undo $s:ident $c:ident $by:ident) => { $s.run_undo($c, $by) };
+    (@run Run $s:ident $c:ident $by:ident) => { $c.run($s, $by) };
+    (@run Undo $s:ident $c:ident $by:ident) => { $c.run($s, $by) };
 }
 
 /// The queries: besides their structs and table, the lookup by name.

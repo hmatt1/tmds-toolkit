@@ -135,6 +135,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `rom_source.rs`  | `RomSource`: the supported ROM through tmds-core (NitroFS files and the game's VFS files). |
 | `loader.rs`      | Reading picked or dropped files off the UI thread, one at a time, and the SHA-1 computed in time slices. |
 | `host.rs`        | The session's link to the world: real time, a thread for its jobs, calls from other threads.   |
+| `tracks/editor/`  | The input editor under the picture: a ghost's buttons on a timeline ([design](studio/editor.md)). |
 | `host/pace.rs`   | Even time out of the trembling moments at which pictures are asked for.                      |
 | `host/leave.rs`  | Web: the browser's question before a page is left with drives that are kept nowhere, or while something is being kept. |
 | `drives.rs`      | A part of `app.rs`: drives that are kept nowhere are named before a game is closed or forgotten, and before the desktop's window closes. |
@@ -156,7 +157,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `blocks/rom_tests.rs` | ROM tests: every piece view built and validated, headless renders, review PNGs.      |
 | `tracks/mod.rs`  | The Tracks view (whole-ROM): list, options, cameras and their input, info panel.           |
 | `tracks/picture.rs` | Draws a track from a description (cars, lines, overlays, camera) into any target. No egui, no ghosts, no clock, nor in any file it needs. |
-| `tracks/held_lines.rs` | The lines a picture holds on the GPU, by their names.                                 |
+| `tracks/held_lines.rs` | The lines a picture holds on the GPU, by their names ([design](studio/lines.md)).      |
 | `tracks/fit.rs`  | Sky and clip planes for a free camera, which sees farther than the game's.                 |
 | `tracks/stage.rs` | A track's models at one time of day: loading, sharing and their places.                    |
 | `tracks/screen.rs` | The picture's place in the window: a target of its size, drawn again only when something changed; how far the clouds have moved. |
@@ -169,8 +170,9 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/drive_tests.rs` | Whole drives through the real UI with made-up clocks, keys and pads; with a ROM the emulator's six drives by commands, and one of them by keys. |
 | `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
 | `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details, `--ghosts`.   |
-| `tracks/ghost_lines.rs` | The driven lines: whether they are shown, their colours, which ones the picture holds. |
-| `tracks/over.rs` | What is written over the picture: the track's labels and the ghosts' names.                |
+| `tracks/ghost_lines.rs` | The driven lines: whether they are shown, their look, which ones the picture holds, their scale; `ghost_lines/panel.rs` has the choices ([design](studio/lines.md)). |
+| `tracks/over.rs` | What lies over the picture: the game's signs of the start, the track's labels and the ghosts' names. |
+| `tracks/held_over.rs` | The pictures over the frame that a picture holds on the GPU, by their names.          |
 | `tracks/ghost_tests.rs` | Ghosts with made-up files without a ROM; all 270 and the whole UI on the GPU with one; PNGs. |
 | `tracks/walk_tests/` | Recorded walks through the ghosts' UI, one file and one text for each area (playback, ghosts, lines, cameras); with a ROM through the whole view, area by area; frame times. |
 | `tracks/draw_log.rs` | Tests: every frame that is handed to the renderer, as text.                            |
@@ -192,6 +194,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `sounds/mod.rs`  | The Sounds view (whole-ROM): list, waveform, when the game plays each sound.                |
 | `sounds/player.rs` | Playing a recording: Web Audio, `cpal`, or a sentence why not.                            |
 | `sounds/wav.rs`  | A recording as a WAV file.                                                                 |
+| `sounds/mixer.rs`, `feed.rs`, `output.rs`, `race.rs`, `panel.rs`, `tracks/sound.rs` | The sound of a race: [studio/sound.md](studio/sound.md). |
 | `texts/mod.rs`   | The Texts view (whole-ROM): the table of all languages, search, copying.                   |
 | `{pictures,sounds,texts}/{rom,view}_tests.rs` | Their UI over everything in the ROM, and on made-up files.       |
 | `save.rs`        | Saving a file: a dialog on the desktop, a download in the browser.                          |
@@ -469,7 +472,7 @@ trigger positions are in a collapsed **Technical details** section.
 - **What is drawn (centre).** Ground, sky, the four surroundings, every block and pillar part with its full model, in
   an order made from the game's (below), with the lights, colours and haze of `config/tracks` for the chosen time of day (default: the
   one set in the track's file, tracks.md §1.2; of the built-in tracks the game uses it only for races in Quick Race, and
-  the info panel says so). Only the start block has its lamps lit (§5.4): red, as before the countdown, and green once
+  the info panel says so). Only the start block has its lamps lit (§5.4): red, amber in the countdown's last second, and green once
   the ghosts drive (`RaceState::updateCountdown`), which only changes materials. Of the 15 start models 4 have these lamps, one
   has an amber one alone and 10 have none. Other blocks' lamp materials are ordinary, unlike in the model viewer and Blocks, which show any gate as if it were the start.
 - **Panels** (the same in Blocks and Cars; `viewers::Panels`). **List** and **Details** open and close them. Where not both fit
@@ -532,7 +535,7 @@ trigger positions are in a collapsed **Technical details** section.
   another medal, written and coloured as the HUD does (− and cyan ahead, + and red behind). Play goes behind the car from the
   overview a track opens in, unless a camera was picked or the picture was turned or reset. Two recordings stop up to 16 records
   before their own time with the car across the line: they count as finished, in the official time.
-- **Keys.** Ctrl+Z brings back a ghost that was hidden or shown by mistake; what `--ghosts` has set at the start stays. Space plays and pauses (once, however long it is held), comma and full stop step one record, everywhere in the view. The arrow keys step too (with
+- **Keys.** Ctrl+Z brings back a ghost that was hidden or shown by mistake, Ctrl+Y or Ctrl+Shift+Z does that again; what `--ghosts` has set at the start stays. Space plays and pauses (once, however long it is held), comma and full stop step one record, everywhere in the view. The arrow keys step too (with
   Shift by a second) while nothing or the timeline has the keyboard; once the picture has been clicked they move the camera.
 - **Behind the car** is the camera of the game's replay of your last race: its default camera (`Chase1Camera`) with the
   parameters of `config/cameras`, led along the recording; after a jump on the timeline it is led anew from 300 records earlier,
@@ -551,13 +554,18 @@ trigger positions are in a collapsed **Technical details** section.
   the followed one or the lower medal, and shadows near the followed car are left out (ghosts.md §5.5); **More options** switches
   that off.
 - **Driven lines**: each shown ghost's path through the middle of the car, in its medal's colour.
+- **Sound** (beside Play, and in the bar while driving; [studio/sound.md](studio/sound.md)). Off until somebody clicks it. The followed ghost then sounds like the player's car in the
+  game: engine, skids, crashes, boost pads, checkpoints; the nearest other car has its engine. There is sound only while the race plays at 1x. **Volume** opens a card over the picture with the
+  volume, the presets **As in the game** (without its music), **Everything** and **Signals only**, a switch for each sound, for the countdown's pictures and for the start's lamps, and the countdown before the start. The card says which sounds of this
+  ghost are exact and which are estimated from its recording. **Horn** sounds the followed ghost's horn; in a narrow window it is in the card. If the sound is on and nothing can be heard,
+  the reason is over the picture.
 - **Drive** (beside Play, on the 90 races only; [studio/driving.md](studio/driving.md)). While somebody drives, the picture has all the room: no list, no details, no lines of the
-  track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop** and **Keys**. Over the picture are the countdown in plain numbers, race time, speed, lap, and
+  track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys**, **Sound** and **Volume**. Over the picture are the game's own signs of the countdown ([formats/race-display.md](formats/race-display.md)), race time, speed, lap, and
   for three seconds each checkpoint with the gap to the ghost that was followed. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
   The race waits until everything is loaded, so nothing is loaded on the way, except lines that grow.
   - **Keys:** arrows or A and D steer; Up, W or X accelerates; Down, S or C is the console's B: it brakes and reverses, and in the air it slows the car. V is the console's Down, which slows
     the car in the air only, for landing without braking; nothing the console can do is missing. Backspace goes back to the last checkpoint, R restarts, B goes back 2 seconds, Esc or P
-    pauses, H or Space is the horn (no sound yet). They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored, lasts as long as the page or program, and the card says which.
+    pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored, lasts as long as the page or program, and the card says which.
     Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
     key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, Back restarts,
@@ -571,10 +579,13 @@ trigger positions are in a collapsed **Technical details** section.
     the desktop the window stays open and asks, but only for such a drive). A save that is dropped on the window waits until nobody drives.
   - **Above the details**, when such a ghost is followed: whether its buttons give exactly this drive, **Save as a file**, **Rename**, **Don't keep it**, **Forget it**, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
   - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
+  - **Edit** (in the bar and beside a kept drive) opens the buttons of a ghost on a timeline, as a copy that can be changed: draw a press by dragging, pull its ends, move it, type its steps, press it for one step with a click, select a stretch, copy, paste, delete, put time in or
+    take it out. **New variant** makes another try beside it, each with a name and its finish. The car drives it again at once: the new line is drawn in full, the old one faintly, with a ring where they part, and the time won or lost at every checkpoint and at the finish. **Drive from here** goes on by hand from the
+    white line, in the same run. **Keep as a ghost** makes an ordinary ghost of it. Ctrl+Z undoes every change, and Ctrl+Y does it again. A medal shows its **Steering** instead, since the game does not record buttons. The copy itself is in no library: it is named before the game is closed, and comes back with it. As a ghost it is stored like a kept drive, until that is undone. **Volume** is in the editor, too.
   - **Smoother picture** (on the card with the keys; for watching it is *Glide between the recorded moments* under **More options**): pictures between the steps, off at first. Measured with Chrome's own moments over a
     minute: at 60 pictures a second 33 did not have exactly one step, now 11, of which 10 cannot be avoided; at 120 and 240 there were 15 and 38 uneven ones, now none. At 144 each step is shown
     for two or three pictures, which only this option evens out.
-  - **Differences from the game:** the camera is the one of the replays, without the extras for one's own car (see above). No sounds. On a phone it says that a keyboard or a gamepad is needed.
+  - **Differences from the game:** the camera is the one of the replays, without the extras for one's own car (see above). No music. On a phone it says that a keyboard or a gamepad is needed.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
   included) whose clock runs ahead of the car by a sixth of a second or more at the last point they pass, the checkpoint whose time does not fit; and that no recording holds
   the buttons.

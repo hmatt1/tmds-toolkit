@@ -41,6 +41,11 @@ SDL_SETTINGS = {
 }
 
 
+# Seconds to wait for the emulator to start and to answer. Long, because Windows lets every program that draws wait while another
+# one keeps the graphics card busy: up to 110 seconds were measured. An emulator that ended is noticed at once
+PATIENCE = 300
+
+
 class WorkbenchError(Exception):
     pass
 
@@ -111,9 +116,11 @@ class _Process:
         if not self._desktop:
             raise ctypes.WinError(ctypes.get_last_error())
         start.lpDesktop = "winsta0\\" + name
-        # a copy of the program must not find the owner's settings, wherever it looks for them
-        own = {name: cwd for name in ("APPDATA", "LOCALAPPDATA", "USERPROFILE")}
-        environment = {**{k: v for k, v in os.environ.items() if k.upper() not in own}, **SDL_SETTINGS, **own}
+        # whatever looks for the user's own settings finds an empty folder that goes away with the emulator
+        home = os.path.join(cwd, "home")
+        os.makedirs(home)
+        environment = {k: v for k, v in os.environ.items() if k.upper() not in ("APPDATA", "LOCALAPPDATA", "USERPROFILE")}
+        environment.update(SDL_SETTINGS, APPDATA=home, LOCALAPPDATA=home, USERPROFILE=home)
         block = ctypes.create_unicode_buffer("".join("%s=%s\0" % i for i in sorted(environment.items(), key=lambda i: i[0].upper())))
         info = _ProcessInfo()
         try:
@@ -161,7 +168,7 @@ class _Process:
 class Connection:
     """The control endpoint, which answers read calls too."""
 
-    def __init__(self, port, token, timeout=120):
+    def __init__(self, port, token, timeout=PATIENCE):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.buffer = b""
@@ -267,7 +274,7 @@ class Workbench:
             raise
 
     def _read_info(self, path):
-        end = time.monotonic() + 30
+        end = time.monotonic() + PATIENCE
         while time.monotonic() < end:
             if not self.process.running():
                 raise WorkbenchError("the emulator ended while starting")
@@ -279,7 +286,7 @@ class Workbench:
                 return info
             except (FileNotFoundError, json.JSONDecodeError):
                 time.sleep(0.05)
-        raise WorkbenchError("the emulator did not open its API within 30 seconds")
+        raise WorkbenchError("the emulator did not open its API within %d seconds" % PATIENCE)
 
     def __enter__(self):
         return self
@@ -306,7 +313,7 @@ class Workbench:
 
     def wait_paused(self):
         """Pauses if needed and returns the status once the emulation thread itself says it is paused."""
-        end = time.monotonic() + 10
+        end = time.monotonic() + PATIENCE
         while time.monotonic() < end:
             status = self.call("status.get")
             if status["state"] == "paused":

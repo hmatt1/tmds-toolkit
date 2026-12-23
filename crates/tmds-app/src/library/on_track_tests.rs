@@ -1140,3 +1140,89 @@ fn no_ghosts_name_is_logged() {
         assert!(!log.contains(word), "{word}: {log}");
     }
 }
+
+/// A run that is kept is stored like a drive, and undoing that takes the copy away again; with other buttons it is another file.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_kept_run_is_stored_like_a_drive() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(300);
+    a.call("runs.add", json!({ "of": "g1", "open": true }));
+    a.rest();
+    let press = |from: i32| {
+        json!({ "run": "g2", "from_step": 0, "to_step": 200, "buttons": ["left"],
+            "presses": [{ "button": "left", "from_step": from, "to_step": from + 20 }] })
+    };
+    a.call("runs.set_presses", press(60));
+    a.rest();
+    let edited = "Drive 1, edited";
+    // Changed, it is nowhere but here, and closing the game asks.
+    assert_eq!(
+        (a.names_kept(), a.unsaved()),
+        (vec!["Drive 1".into()], vec![edited.into()])
+    );
+    a.call("runs.keep", json!({ "run": "g2" }));
+    a.rest();
+    a.says(&format!("{edited} {DRIVEN}"));
+    assert_eq!(a.names_kept(), ["Drive 1", edited]);
+    assert_eq!(a.unsaved(), Vec::<String>::new());
+    let first = a.items()[1].file.clone();
+    // A run again: no copy, nothing that says there is one, and nothing is taken off the track.
+    a.undo_key();
+    assert_eq!(
+        (a.names_kept(), a.unsaved()),
+        (vec!["Drive 1".into()], vec![edited.into()])
+    );
+    assert!(a.app.desk.notices.is_empty() && !a.sees(DRIVEN) && !a.sees("Don't keep it"));
+    assert_eq!(a.names_there(), ["Drive 1", edited]);
+    // And a ghost again.
+    a.call("edit.redo", json!({}));
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), a.unsaved()),
+        (vec!["Drive 1".into(), edited.into()], vec![])
+    );
+    assert_eq!(a.items()[1].file, first);
+    // Undone, changed and kept again, all before the library has a turn: only the new one is there.
+    a.call("edit.undo", json!({}));
+    a.call("runs.set_presses", press(100));
+    a.call("runs.keep", json!({ "run": "g2" }));
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), a.unsaved()),
+        (vec!["Drive 1".into(), edited.into()], vec![])
+    );
+    assert_ne!(a.items()[1].file, first);
+    assert_eq!(a.names_there(), ["Drive 1", edited]);
+    assert!(a.app.desk.notices.is_empty());
+    drop(a);
+    let a = with_game(&memory);
+    assert_eq!(a.names_there(), ["Drive 1", edited]);
+}
+
+/// A changed run is asked about before the game is closed, and is there again with it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_changed_run_is_asked_about() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(200);
+    a.call("runs.add", json!({ "of": "g1" }));
+    let close = pages::Act::Close(pages::Thing::Game);
+    let set = json!({ "run": "g2", "from_step": 0, "to_step": 50, "presses": [] });
+    a.call("runs.set_presses", set);
+    a.rest();
+    a.app.act(&close, &a.w.ctx);
+    a.turns(3);
+    a.says("Drive 1, edited is not kept on this device.");
+    assert!(a.app.desk.game.is_some());
+    // As a file, it is asked no more.
+    let studio = a.app.host.studio();
+    let run = studio.read().doc.run(2).cloned().expect("a run");
+    studio.tell_run_saved(2, &run);
+    a.app.desk.notices.clear();
+    a.app.act(&close, &a.w.ctx);
+    a.turns(3);
+    assert!(a.app.desk.game.is_none());
+}

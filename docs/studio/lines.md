@@ -1,0 +1,108 @@
+# The lines that ghosts drive
+
+R8 of the [requirements](requirements.md): lines with a thickness, coloured by speed or another value, for all ghosts or for one. How sessions,
+commands and undo work is in [session.md](session.md); this page says what is special about lines.
+
+## What it does
+
+**Driven lines** in the details beside the picture switches them on. Then there are the thickness, **One colour** or **By speed** with ready-made
+colours, the colours themselves to click on, and the scale in km/h. Everything else is under **More**:
+
+| Choice | Values | Default |
+|---|---|---|
+| Change | all lines, or those of one ghost | all |
+| Strength | 5 to 100 % | 100 % |
+| Behind things | hidden, faint, full (in front of everything) | faint |
+| Show | all, so far (behind the car), ahead (the next 0.5 to 60 s) | all |
+| Kind | a line, 0.5 to 40 points everywhere; or a ribbon that lies on the road, 0.05 to 8 m | a line of 3 points |
+| Colour by | speed, speed-up, slide, height | speed |
+| Numbers from | all shown ghosts, each one, my own | all shown ghosts |
+| Colours | 2 to 8, each at its place on the scale | green, yellow, red |
+| Show the scale | yes, no | yes |
+
+Lines are off at first, and each has the colour of its ghost, as before.
+
+- **The scale** is that of the colours in the panel, whoever is followed. Where it does not hold for all lines that are drawn, it says whose it is. If
+  all have one colour and some ghost has a scale, it is that one's.
+- **Off is off.** A line that is switched on again in the panel goes with all others. Only a program can have the line of one ghost alone; then the panel
+  says *1 line is still shown* while lines are off, and can hide it.
+- **One colour** and back brings the colours that were there before, also a single one that somebody has chosen. Only this window remembers them.
+- **A slider changes nothing by showing it**, also what a program has chosen beyond its ends or with more decimals.
+
+## Commands
+
+`lines.set` (an edit), `lines.get` and `lines.get_legend` (queries). Their documentation is in `commands.rs`. All that `lines.get`
+tells can be given to `lines.set` as it is, and changes nothing then.
+
+```json
+{ "shown": true, "width": 1.5, "width_in": "world", "opacity": 0.8, "through": "faint", "part": "next", "next_s": 5,
+  "colour": { "by": "speed", "stops": [{ "at": 0, "colour": "#28be46" }, { "at": 1, "colour": "#e62828" }], "range": "shown" } }
+```
+
+- With `ghosts` it is for these alone. A field that is `null` goes with all others again; so a ghost's own colour is the word `own`, not `null`.
+- `own` in the answer says whether a ghost has any choice of its own. Given to `lines.set`, `false` first lets the ghost go with all others. With either
+  value only what differs from the present look becomes a choice; else a look that was read and given back would tie the ghost to it for good.
+- What holds for all is the project's, on every track. A medal's own look is that of one track, as its paint is.
+- **Seven parts** of a look are changed and undone each by itself: shown, width, opacity, through, part, colour, legend. A person who drags the
+  thickness and a program that changes the opacity do not get into each other's way.
+- `width_in` without a width begins with the usual width of that kind: 20 points are not 20 m.
+- **Project files** (session.md §10) will need these seven for all and for each ghost. Everything is kept in whole numbers, so it is the same after
+  saving. The forms above are the ones to write.
+
+## Colours
+
+- Between two colours the way is a straight one in [Oklab](https://bottosson.github.io/posts/oklab/), a colour space in which equal steps look
+  equal. A test checks that they are.
+- **For all eyes:** *Blue to yellow*, *Purple to yellow* and *Dark to bright* get brighter all the way. A test looks at them as people do who lack
+  the cones for red or for green (after Viénot, Brettel and Mollon, 1999). *Green to red*, the default that was asked for, fails that test, so it does not
+  claim to pass.
+- **A range that is found by itself** leaves out the lowest and the highest twentieth of the time, and is rounded outwards to tens of km/h. Else the
+  start from standing would take up half of the colours. What lies outside has the first or the last colour, so the scale says ≤ and ≥ at its ends.
+- Speed is what the speedometer shows, before it is cut to whole numbers. *Speed-up* is taken over 13 steps, since positions are rounded.
+  *Slide* is the angle between where the car looks and where it goes along the ground under it. All are worked out from the motion, so medal ghosts have
+  them.
+- **Not built:** time won or lost against another ghost. It would be one more `LineBy`, with a value for each record.
+
+## Where a line runs
+
+Through the middle of the car, one point per step, but where the drive is straight and even one stretch stands for up to 24 steps. It is never more
+than 0.02 m beside the car's way, 0.15 m from where the car was at that moment, and 2 km/h from its speed. Gold's drive on Stadium B1 is 897 stretches
+instead of 3842. A return to a checkpoint is a gap.
+
+## How it is drawn
+
+`tmds-render`'s `ribbon.rs`. A `LineOverlay` whose lines know their way up, their step and their value (`push_along`) is uploaded as a ribbon. Nothing else
+about overlays has changed.
+
+- **Shape.** Each stretch is one instance of four corners. Where the next one goes on within 45 degrees both end on the same edge; else, and at the
+  ends, there are round caps. So there are no gaps and no spikes, which tests check pixel by pixel. Edges are hard, as everything in this picture.
+- **On the screen** a line faces the camera. **In the world** it lies flat across the car's way up, so it follows a loop. A flat one is lifted 0.12 m
+  above the road, is not hidden by what is less than 0.3 m in front of it (roads are made of flat pieces), and turns to the camera where it would be
+  thinner than a pixel.
+- **Beside the camera.** A width on the screen means nothing behind it. So what lies behind the near plane is cut off first, with its step and its value,
+  and the width is worked out at the cut. A test measures it in every row of the picture.
+- **Order.** After everything else: what is hidden, faintly; the opaque ribbons, which write depth, so the nearer strand of a loop is seen; the
+  translucent ones, depth first. A number in the stencil's lower 6 bits sees to it that a ribbon covers a pixel once, or every bend would be darker.
+  Of two translucent ribbons that cross, the one drawn later does not shine through the earlier one where that is nearer.
+- **Not faintly on cars.** Their pixels have a bit in the stencil, for the shadows. A line that shone through its own car would look like paint.
+- **No fog and no lighting**, as other overlays.
+- **What a change costs.** Points are uploaded once. A look is 368 bytes per line, written when it changes. The clock is one number per frame, so a line
+  that grows behind the car writes nothing. Another value is 4 bytes per point. The looks are worked out again only if a shown ghost, its start or its
+  look has changed, and not for every other change of the session; the range that all have together once for each value, however many lines there are.
+- **While somebody drives** nothing is uploaded: the race waits for the lines before it begins, and what is added later waits until it is over.
+
+## Measured
+
+2026-12-23, Ryzen 9 9950X, RTX 5070 Ti (Vulkan), release build, 1920 x 1080, Stadium B1, a drive of 62 s for each line, 24 to 32 % other load. Whole
+frames until the graphics card is done, median (95 % under), behind the car:
+
+| Lines | none shown | usual | 14 points, half strong | ribbons of 2 m | dragging the slider |
+|---:|---|---|---|---|---|
+| 1 | 0.40 ms (0.69) | 0.43 (0.72) | 0.43 (0.70) | 0.47 (0.76) | 0.48 (0.77) |
+| 10 | 0.53 ms (0.81) | 0.58 (0.84) | 0.61 (0.89) | 0.56 (0.89) | 0.63 (0.89) |
+| 100 | 1.15 ms (1.59) | 1.44 (2.01) | 1.65 (2.13) | 1.74 (2.28) | 2.56 (2.99) |
+
+The most expensive picture was 100 half-strong lines in the overview: 2.16 ms (2.61). 60 pictures per second leave 16.7 ms. To repeat:
+`cargo test -p tmds-app --release -- --ignored --nocapture how_long_lines_take`. Not measured in a browser or on a weak graphics card.
+
+The site grows by 129 KB, 44 KB with gzip (2805 to 2849).

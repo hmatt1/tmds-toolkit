@@ -92,7 +92,7 @@ choice between **the followed ghost** and **all ghosts**.
 - R2.16 Rows with several effects have a switch for each: the pictures, beeps and lights of the countdown; boost sound and widening view; each camera
   behaviour; sky and fades.
 - R2.17 One software mixer makes all sound, for listening and for video.
-- R2.15 Presets: **As in the game**, **Everything**, **Quiet**. Your choice is remembered.
+- R2.15 Presets: **As in the game**, **Everything**, **Signals only**. Your choice is remembered.
 
 ### R3 Driving and recording
 - R3.1 Drive any track, with keyboard or gamepad. First the 90 races, then platform, puzzle and your own tracks as each is proven, then touch

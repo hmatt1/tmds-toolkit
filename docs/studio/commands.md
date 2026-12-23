@@ -4,7 +4,7 @@ What today's app and `tmds` do, as commands (§2), and the planned groups for R1
 [session.md](session.md). **This page is a map, not a list of work:** a command is built with the milestone that needs it, and not before.
 
 Built so far: `playback.play`, `.pause`, `.seek`, `.step`, `.set`, `.get`; `camera.set` for the camera behind the car; `ghosts.set` with `shown`, `name`, `skin` and
-`offset_steps`; `ghosts.import`, `.export`, `.remove`, `.follow`, `.list`, `.get`; all of `drive.*` below; `edit.undo`; `jobs.get`.
+`offset_steps`; `ghosts.import`, `.export`, `.remove`, `.follow`, `.list`, `.get`; all of `drive.*` below; `edit.undo`; `jobs.get`; `effects.set`, `effects.get` for the sounds, `sound.set` and `sound.horn`.
 
 ## 1. Style
 
@@ -182,7 +182,7 @@ Parameters here are the plan, not yet the promise. Each milestone's own design s
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `edit.undo`, `edit.redo` | V | with M18: `with_later`?, `skip`? | the caller's own. Not steps themselves. Return what was undone; `conflict` if somebody built on it. `with_later` takes that back, too; `skip` leaves the step out of the caller's list. Redo comes with M18 as well |
+| `edit.undo`, `edit.redo` | V | with M18: `with_later`?, `skip`? | the caller's own. Not steps themselves. **Both are built**; `edit.redo` does again what was undone last, until the caller's next edit. Return what was undone; `conflict` if somebody built on it. `with_later` takes that back, too; `skip` leaves the step out of the caller's list. |
 | `edit.history` | Q | `last`? | steps with words, who, and track |
 | `edit.apply` | E | `edits`: list of `{ name, params }`, `label`? | all or none, one step. Edits only |
 | `project.new` | V ⚠ | | `unsaved_changes` if there are any. Only the person can discard them |
@@ -223,8 +223,10 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `effects.get` | Q | | each effect: on, whose, and `exact`, `worked_out` or `ours` for the followed ghost |
-| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `effects_on` | |
+| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset`; `effects_on` | so far the sounds: `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`; and what is seen of the start: `countdown_pictures`, `start_lamps` |
 | `sound.set` | V ⌂ | `on`?, `volume`? | a preference; a project never switches sound on |
+| `sound.horn` | V ⌂ | | the followed ghost's horn, now and once |
+| `playback.set` | V | `countdown`? | the timeline begins with it, at step -181. A preference |
 | `ghosts.add_horn`, `ghosts.remove_horn` | E | `ghost`, `from_step`, `to_step` | for ghosts without buttons; else it is a press |
 | `camera.set` | V | more modes: `bumper`, `near`, `far`, `finish`, `on_board` | `behaviours`? for each part of R2.11 |
 
@@ -263,17 +265,25 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 
 ### R5 Input editor (M16)
 
-All need buttons, else `needs_buttons`. `run` is the version being edited.
+Designed in [editor.md](editor.md). A run is a ghost whose buttons can change, with a number like `g13`: `ghosts.*`, `lines.*` and `drive.take_over` work for it, and `ghosts.get_buttons` tells its presses. **All of this group is
+built.** Steps are the run's own, with the countdown from -181 on.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `runs.new` | E | `ghost`? or `beside`?, `name`? | `beside` a medal ghost starts an empty run |
-| `runs.get_presses` | Q | `run`, `from_step`?, `to_step`? | each with `button`, `from_step`, `to_step`; and the buttons held before the reset |
-| `runs.set_presses` | E | `run`, `from_step`, `to_step`, `buttons`?, `presses` | replaces what these buttons do in this stretch. Drawing, moving, stretching, copying and pasting are all this |
-| `runs.insert_steps`, `runs.delete_steps` | E | `run`, `at_step`, `steps` | everything behind it moves |
-| `runs.branch` | E | `run`, `name`? | |
-| `runs.use_branch`, `runs.remove_branch`, `runs.rename_branch` | E | `run`, `branch` | |
-| `runs.get_result` | Q | `run`, `against`? | time, splits, differences, how far it is simulated |
+| `timeline.open` | V | `ghost` | its buttons, or the steering of one without. The clock, the camera and the details follow it; with buttons the race begins with its countdown |
+| `timeline.close` | R | | a run in which nothing was changed goes with it, without a step, unless somebody can still do something again with it |
+| `runs.add` | R | `of`, `name`?, `open`? | makes a run beside a ghost, or a variant beside a run, and answers with `run`. Without `open` the window stays as it is. Y behind the beginning is left out. `needs_buttons` unless they are `same`, `not_ready` while they are tried. At most 20 |
+| `runs.set_presses` | E | `run`, `from_step`, `to_step`, `presses`, `buttons`? | replaces what these buttons do in this stretch. Drawing, stretching, deleting and pasting are all this. A press is `{ button, from_step, to_step }`. No `restart`: a run begins once. `too_large` if the presses are together longer than all buttons held for the whole stretch |
+| `runs.move_presses` | E | `run`, `from_step`, `to_step`, `by_steps`, `buttons`? | to a later or an earlier time, in place of what they did there |
+| `runs.insert_steps` | E | `run`, `at_step`, `steps` | what is behind it happens later |
+| `runs.delete_steps` | E | `run`, `from_step`, `to_step` | what is behind it happens earlier |
+| `runs.hold_last` | R | `run` | the buttons of the last step stay held until the finish; `not_now` if it is not reached within 10 s |
+| `runs.keep` | R | `run`, `name`? | an ordinary ghost with the same number, with the buttons up to where the drive ends. Undo makes it a run again |
+| `runs.discard` | R | `run` | undo brings it back |
+| `runs.get` | Q | `run`, `at_step`? | `state` (`driving`, `finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`, `waiting`), `changed_from_step` (the buttons), `differs_from_step` (the car), finish and splits with gaps to the original, `missed`, `driven_to_step`; with `at_step` also `at`: `position` in u, `velocity` in u per second, `kmh` and `direction` before that step |
+| `runs.try` | Q | `run`, `variants`, `until_step`?, `at_step`?, `most_steps`? | drives variants without touching the document: `tried` and, for each, state, finish, splits and the car at `at_step`. 10 000 steps in a call, or `most_steps`, at most 100 000 (editor.md 6) |
+
+`R`: a step that is undone like an edit, but needs more than the document to be made. `drive.stop { keep }` after taking over a run puts the drive into that run.
 
 ### R6 and R11 Scripting (M18)
 
@@ -293,12 +303,15 @@ All need buttons, else `needs_buttons`. `run` is the version being edited.
 
 ### R8 Lines (M13)
 
+Built and described in [lines.md](lines.md): what a look is made of, what the colours stand for, where a line runs.
+
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `lines.set` | E | `ghosts`? (without: the default for all), `shown`?, `width`?, `width_in`? (`world`, `screen`), `opacity`?, `part`? (`behind`, `ahead`, `both`), `colour`? | a colour, or `{ by, stops, range }` |
-| `lines.get_legend` | Q | `ghost`? | colours and values |
+| `lines.set` | E | `ghosts`? (without: for all that have no choice of their own), `shown`?, `width`?, `width_in`? (`screen`, `world`), `opacity`?, `through`? (`hidden`, `faint`, `full`), `part`? (`whole`, `driven`, `next`), `next_s`?, `colour`?, `legend`? | `colour`: `own`, one like `#ff8800`, or `{ by, stops, range }` |
+| `lines.get` | Q | `ghost`? | as `lines.set` takes it |
+| `lines.get_legend` | Q | `ghost`? | what the colours stand for, and their unit |
 
-`by` is `speed`, `acceleration`, `slide`, `height` or `gap`.
+`by` is `speed`, `acceleration`, `slide` or `height`; `gap` comes later.
 
 ### R9 Physics lab (M17)
 

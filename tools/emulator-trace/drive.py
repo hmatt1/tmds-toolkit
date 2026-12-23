@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from tmds_trace import (Tracer, check_image, format_inputs, parse_inputs, refuse_existing, sha1_file, summary,  # noqa: E402
+from tmds_trace import (Tracer, boot, create, format_inputs, parse_inputs, refuse_existing, sha1_file, summary,  # noqa: E402
                         write_trace, ADDRESSES, ROM_SHA1)
 from workbench import Workbench, WorkbenchError  # noqa: E402
 
@@ -34,9 +34,10 @@ def read_path(path):
 
 
 class Driver:
-    def __init__(self, path):
+    def __init__(self, path, look=1.0, pace=1.0):
         self.path = path
         self.at = 0
+        self.look, self.pace = look, pace
 
     def buttons(self, step):
         """What to press in the next frame, from the car's state after this step."""
@@ -55,14 +56,14 @@ class Driver:
         window = range(self.at, min(self.at + 90, len(self.path)))
         self.at = min(window, key=distance)
         ahead = self.at
-        while ahead < len(self.path) - 1 and distance(ahead) < 5 + 0.28 * speed:
+        while ahead < len(self.path) - 1 and distance(ahead) < self.look * (5 + 0.28 * speed):
             ahead += 1
         px, py, pz, _ = self.path[ahead]
         to = (px - x, py - y, pz - z)
         left = sum(a * b for a, b in zip(to, side))         # matrix row 0 points to the car's left
         front = sum(a * b for a, b in zip(to, forward))
         angle = math.atan2(left, front)
-        wanted = min(p[3] for p in self.path[self.at:ahead + 1])
+        wanted = self.pace * min(p[3] for p in self.path[self.at:ahead + 1])
         out = ["b"] if speed > wanted * 1.12 + 1 else ["a"] if speed < wanted * 1.04 + 1 else []
         if angle > 0.035:
             out.append("left")
@@ -71,9 +72,9 @@ class Driver:
         return tuple(out)
 
 
-def drive(bench, state, path, frames):
+def drive(bench, state, driver, frames):
     """The trace and the buttons of a drive, one input a frame."""
-    tracer, driver, inputs = Tracer(bench), Driver(path), []
+    tracer, inputs = Tracer(bench), []
     c = bench.connection
     bench.call("state.load", path=os.path.abspath(state))
     tracer.base_frame = bench.wait_paused()["frame"]
@@ -95,7 +96,8 @@ def drive(bench, state, path, frames):
             inputs.append((list(buttons), 1))
         if tracer.steps:
             buttons = driver.buttons(tracer.steps[-1])
-            if driver.at >= len(path) - 2:
+            # a ghost's recording goes on for some 99 steps after the finish
+            if driver.at >= len(driver.path) - 2 or tracer.steps[-1]["finish_time"]:
                 break
     bench.call("breakpoint.clear", id=-1)
     tracer.check()
@@ -107,6 +109,8 @@ def main():
     p.add_argument("--state", required=True)
     p.add_argument("--path", required=True, help="CSV from `tmds ghosts show ROM TRACK MEDAL --path`")
     p.add_argument("--frames", type=int, default=2400, help="stop after this many frames")
+    p.add_argument("--look", type=float, default=1.0, help="how far ahead it steers: less follows the path closer, more is calmer")
+    p.add_argument("--pace", type=float, default=1.0, help="speed compared with the ghost's")
     p.add_argument("--then", help="inputs to add to the end of the file, such as 'a+x:3 a:300'")
     p.add_argument("--trace", help="also write the drive's own trace: it must equal the one `run` makes from the buttons")
     p.add_argument("--out", required=True, help="the input file to write")
@@ -121,14 +125,13 @@ def main():
     folder = tempfile.mkdtemp(prefix="tmds-drive-")
     try:
         with Workbench(a.melonds, a.rom, os.path.join(folder, "emulator"), a.port) as bench:
-            bench.call("game.boot", path=bench.rom)
-            check_image(bench.wait_paused())
-            tracer, inputs = drive(bench, a.state, path, a.frames)
+            boot(bench)
+            tracer, inputs = drive(bench, a.state, Driver(path, a.look, a.pace), a.frames)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if a.trace:
         write_trace(a.trace, tracer, a.state, inputs)
-    with open(a.out, "w", encoding="ascii", newline="\n") as f:
+    with create(a.out, "w") as f:
         items = format_inputs(inputs + (parse_inputs(a.then) if a.then else [])).split()
         f.writelines(" ".join(items[i:i + 12]) + "\n" for i in range(0, len(items), 12))
     for name, value in summary(tracer.steps).items():

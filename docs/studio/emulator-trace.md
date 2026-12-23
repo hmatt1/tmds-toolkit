@@ -24,13 +24,16 @@ python tmds_trace.py run --state C:\scratch\StadiumA1.state --inputs "a:300 a+le
 python tmds_trace.py compare C:\scratch\one.jsonl C:\scratch\two.jsonl
 ```
 
-`--out` refuses a file that exists already: a trace or a state takes minutes to make, and others may depend on it. `drive.py` does the same.
-
-`--inputs` also takes a file. `--pictures FOLDER` saves both screens, taken through the API. A run makes 110 to 150
+`--inputs` also takes a file. `--pictures FOLDER` saves both screens, taken through the API: at the end, or after the frames in
+`--picture-frames "60,200-260/10"`. No command replaces a file that exists. A run makes 110 to 150
 steps a second on an idle computer, and about 65 beside a full-screen game and a build. Run one at a time while somebody uses the computer; several work with different `--port` values (each uses two
 ports).
 
-**States, traces, pictures and ROM copies hold game data: keep them out of the repository.** Button files are fine.
+`state --alone` races without the medal ghosts, for clear pictures. They are only not drawn: their engines are heard all the same, and
+in two drives compared every sound call was equal with and without. The same buttons give the same steps, as long as the game drops no frame. With less to draw it can drop another one than before, and from there on the buttons
+arrive at other steps. So compare such a run with the trace it is meant to show.
+
+**States, traces, pictures, sound logs and ROM copies hold game data: keep them out of the repository.** Button files are fine.
 
 `drive.py` makes button files for longer drives: it steers along a medal ghost's path (`tmds ghosts show ROM TRACK MEDAL
 --path`). It is only a way to find buttons. The trace always comes from `run`.
@@ -45,6 +48,7 @@ This is the only way the tool starts it, there is no switch for another:
   a game running at the same time keeps its own.
 - **Below-normal priority**, and it is closed as soon as a command is done.
 - It belongs to a job object: Windows ends it when the script ends for any reason.
+- `APPDATA`, `LOCALAPPDATA` and `USERPROFILE` point to an empty folder that is deleted with it.
 - The tool sends no keystrokes or mouse events. Buttons go to the emulated console through the API.
 
 Measured while a full-screen game was running: 0 windows on the owner's desktop, 3 visible ones on the hidden one, the foreground
@@ -79,7 +83,7 @@ frame (`drive.py`) or in long stretches (`run`).
 ## Trace format
 
 One JSON object per line, ASCII. The first is the header: `format` (`tmds-emulator-trace`), `version` (1), `rom_sha1`, `state`,
-`state_sha1`, `inputs`, `addresses_version`, `addresses`, `found` (where this race's objects are), `steps` (their number), and
+`state_sha1`, `inputs`, `balloon_variant` (since `addresses_version` 2), `addresses_version`, `addresses`, `found` (where this race's objects are), `steps` (their number), and
 `pieces`, the track's pieces in the game's order with `id`, `cell` (x, y, z) and `rotation`.
 
 Then one line per step. Numbers are the game's own integers: positions, speeds and times are fx32 (4096 is 1.0).
@@ -136,6 +140,71 @@ The plan for this tool came from reading code. What was different when measured:
 
 The other addresses, offsets and rules of the plan were right as far as these runs use them.
 
+## Sound: `sound_log.py`
+
+```powershell
+python sound_log.py --state C:\scratch\RallyB5.state --inputs drive.txt --out C:\scratch\sounds.jsonl
+```
+
+It writes down **every sound call of the race**: which sound, volume, pitch and pan, with the step. The emulator stops at the entries
+of 14 functions of the DS sound library (NITRO-System's `NNS_Snd...`), and the log takes their arguments. That is the last place where
+the game's own code decides anything; what follows is the library's driver. So the numbers are what a copy of the game's sound must
+hand to its own mixer. Nothing is recorded as audio. Two logs of one drive are identical, byte for byte.
+
+After a header, one JSON object per call:
+
+| Field | Meaning |
+|---|---|
+| `step` | the race step. The calls come after the physics of that step, from `LocalPlayer::update` and `audioManagerUpdate` |
+| `play` | counts the sounds from 0. All calls with one number belong to one playing sound |
+| `call` | `start` (with `sound`, such as `DRIVING/SKID_TARMAC`), `stop`, `volume`, `pitch`, `pan`, `pause`, `fade`, `tempo`, and `stream ...` for streamed ones. `was playing`: it began before the state; `volume` and `pan` are its last ones |
+| `volume` | 0 to 127, the game's own volume for this sound times the volume for effects |
+| `pitch` | 64 is one semitone; 0 is as recorded |
+| `pan` | 0 middle, -64 and less fully left, 63 and more fully right (see below) |
+
+Two things to know: a new sound always gets volume 126 or 127 first and its real volume later in the same step, so only the last value
+of a step counts. And a call is made only when the value changes, except for pitch.
+
+### What the driver makes of it: `--registers`
+
+`--registers FILE` also writes one line per step with the sound channels the driver has in use. The emulator stops at every write of the
+ARM7 to the sound registers, so the log knows their contents from the savestate on; at the end it compares them with those in a new
+savestate, and fails if one write was missed. The sound calls are the same with and without.
+
+| Field | Meaning |
+|---|---|
+| `register` | `SOUNDxCNT`: volume in bits 0 to 6, divider in bits 8 and 9 (1, 2, 4, 16), pan in bits 16 to 22 |
+| `play` | as in the sound calls; `null` for what the log has not seen a call for, mostly music |
+| `fader`, `velocity`, `sequence`, `envelope`, `user_pan`, `init_pan`, `pan_range` | what the driver works the register out from, in tenths of a decibel but for `velocity` (0 to 127) and the pans |
+| `master`, `captures`, `output` | `SOUNDCNT`, the two capture units, and channels 1 and 3. The library's stereo effect records the sum of all channels and plays it through these two |
+
+The driver runs beside the game: a call is in the register one to two steps later, rarely three. So compare the registers of step N with the
+calls up to step N - 2.
+
+## Pictures and steps
+
+A picture is taken between two frames and named after the last step before it. **Picture N shows step N - 2**, on both screens. Measured
+with two drives that part in one step: brake lights switched on in step 250 are the first difference, in picture 252; and the clock on
+the lower screen is that of step N - 2 in every picture looked at.
+
+Tyre smoke is easily missed. Each wheel lets go one small, half transparent puff every tenth step, while the car slides sideways faster
+than 20 m/s (Stadium), 12 (Desert) or 10 (Rally) at the rear, or brakes above 38, 44 or 36 m/s at the front (`playerCarUpdate`).
+
+## The balloon
+
+Raised pieces hang on one of three balloons, drawn "at random" when a race is loaded. **The draw depends only on how long the DS has been
+on:** 1 for the first 178 seconds, 2 for the next 210, 0 for the next 210, then 1 again. The seed is the tick counter; the generator
+multiplies it by 39, adds a constant and rotates the word, and neither the factor 39 nor the rotation changes a remainder by 3, only the
+overflow does. Predicted from that and then found in 4 of 4 states made at chosen moments.
+
+So `state` always gets balloon 1, `state --wait 9500` balloon 2 and `state --wait 22200` balloon 0. The trace's header has it as
+`balloon_variant`.
+
+In collisions, balloon 1 (`balloonF`) differs from the other two in one thing: the flat square on its top is cut into two triangles along
+the other diagonal. A car must stand on that top to notice. Among the eight Rally tracks with such a balloon, only RallyD3's hangs under
+the usual line, below the jump after the start; the others are 32 to 135 m away from the gold ghost's. Of 12 782 simulated landings
+on it, 3 went differently with the two meshes. One of them is among the traces.
+
 ## The same trace from inside: `run.trace`
 
 A changed workbench has the method `run.trace`, and the menu item *Debug > Run trace...* for a person. It plays a list of inputs
@@ -150,9 +219,25 @@ per step (`advance: "hit"`), gives the same run again, including the respawn, th
 frame there (measured: a button sent for 4 frames was read in 3; the changed workbench holds it for 4). The tool never sends during
 a break, and stops if the frames don't add up.
 
+## What was traced
+
+Besides the six cases, on 2026-12-23, each drive twice and identical in every step: all 90 races driven to the finish, the eight Rally tracks of the balloon
+also with another balloon; ten drives with a half loop (3153 steps on one); two over DesertF2's speed trap, the only one on the 90 races,
+with a checkpoint after it; one of each car resting on its roof; respawns at a ring, on the ground and in the air, in the second lap, and
+at a ring that is the first checkpoint; five crashes at full speed; five drives whose buttons change every 1 to 4 frames, opposite directions
+held together too; and RallyD3's balloon, landed on.
+
+All agree with `tmds-sim` in every compared field of every step ([oracle.md](../oracle.md), M10): 162 traces, 367 834 steps.
+
+The drives were found with `tmds-sim` itself, by trying many short continuations from a state and keeping the best, and then played in the
+real game. That finds places quickly, but says nothing about the simulation being right: the comparison does, and it takes only
+the buttons the game read.
+
+**The game drops frames** on tracks with much to draw (StadiumC5: 366 times in one race). Then a frame has no step or two, and
+buttons planned per step arrive at other steps than planned. The trace shows it in `frame`. It doesn't disturb a comparison that uses
+`keys`.
+
 ## Not checked
 
-- 36 of the 90 races were opened: groups A and B of all three environments, and two of each environment from the groups C to F.
-  The tool checks in the game's memory that the right race was chosen, so a wrong one cannot go unnoticed.
-- No run reached a half loop, a speed trap or a car on its roof for long.
+- Platform and puzzle tracks, quick races and hot seat: `state` only knows the menus of the 90 races.
 - Whether a real DS computes the same as the emulator: no console was compared.

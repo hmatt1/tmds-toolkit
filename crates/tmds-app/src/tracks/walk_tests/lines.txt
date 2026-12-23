@@ -23,6 +23,10 @@
 +Names over the ghosts
 +Play
 +Drive
++Steering
++Sound
++Volume
++Horn
 +Restart
 +‹
 +›
@@ -58,6 +62,12 @@
 +No graphics device: the track cannot be drawn.
 +Gold
 # click Driven lines 0
++Thickness
++3.0
++pt
++One colour
++By speed
++More
 # click Silver 0
 -Gold
 +Silver
@@ -126,8 +136,20 @@
 +-0:00.74
 # timeline: let go
 # click Driven lines 0
+-Thickness
+-3.0
+-pt
+-One colour
+-By speed
+-More
 # click Silver 0
 # click Driven lines 0
++Thickness
++3.0
++pt
++One colour
++By speed
++More
 # click Play 0
 -Play
 -0:04.46
@@ -136,3 +158,333 @@
 # 10 frames
 -0:04.51
 +0:04.68
+# click Pause 0
+-Pause
+-0:04.68
++Play
++0:04.73
+# click By speed 0
++Green to red
++Blue to yellow
++Purple to yellow
++Dark to bright
++Low
++High
++≤ 100
++Speed, km/h
++≥ 110
++≤ 100
++Speed, km/h
++≥ 110
+# click Purple to yellow 0
+# click More 0
+-More
+-End of lap 1
+-0:02.49
+--0:00.49
+-0:03.73
+-Finish
+-0:04.98
+--0:00.99
+-A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
+-Glide between the recorded moments
+-Hide ghosts that overlap
+-Names over the ghosts
+-Checkpoint 1
+--0:00.74
++Less
++Change
++All
++Strength
++100
++%
++Behind things
++Hidden
++Faint
++Full
++Show
++All
++So far
++Ahead
++Kind
++Line
++Ribbon on the road
++Colour by
++Speed
++Speed-up
++Slide
++Height
++Numbers from
++All ghosts
++Each one
++My own
++Colour 2
++105
++km/h
++Add a colour
++Take one away
++Show the scale
++Gold
++Silver
++Bronze
+# click Ribbon on the road 0
+-3.0
+-pt
++0.50
++m
+# click Full 0
+# click Ahead 0
+-0:01.24
+--0:00.24
+-Checkpoint 1
++Seconds
++3.0
++s
+# click Slide 0
+-By speed
+-≤ 100
+-Speed, km/h
+-≥ 110
+-105
+-km/h
+-≤ 100
+-Speed, km/h
+-≥ 110
++By slide
++≤ 0
++Slide, °
++≥ 5
++3
++°
++≤ 0
++Slide, °
++≥ 5
+# click Each one 0
+# click My own 0
+-Gold against
+-silver
+-bronze
++Lowest
++0
++Highest
++5
++°
++°
+# click Add a colour 0
+-Show the scale
+-Detailed cars
++Colour 3
++4
++°
+# click Silver 0
+-≤ 0
+-Slide, °
+-≥ 5
+-Add a colour
+-Take one away
+-≤ 0
+-Slide, °
+-≥ 5
++The line of silver
++Show this line
++Same as all
+# click One colour 0
+-Green to red
+-Blue to yellow
+-Purple to yellow
+-Dark to bright
+-Low
+-High
+-Colour by
+-Speed
+-Speed-up
+-Slide
+-Height
+-Numbers from
+-All ghosts
+-Each one
+-My own
+-Lowest
+-0
+-°
+-Highest
+-5
+-°
+-Colour 2
+-3
+-°
+-Colour 3
+-4
+-°
++Colour
++Each ghost has its own.
++Detailed cars
++Gold against
++silver
++bronze
++0:01.24
++-0:00.24
++End of lap 1
++0:02.49
++-0:00.49
++Checkpoint 1
++0:03.73
++Finish
++0:04.98
++-0:00.99
++A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
++Glide between the recorded moments
++Hide ghosts that overlap
++Names over the ghosts
++Checkpoint 1
++-0:00.74
+# click Show this line 0
+# click Same as all 0
+-Colour
+-Each ghost has its own.
+-Detailed cars
+-Gold against
+-silver
+-bronze
+-0:01.24
+--0:00.24
+-End of lap 1
+-0:02.49
+--0:00.49
+-Checkpoint 1
+-0:03.73
+-Finish
+-0:04.98
+--0:00.99
+-A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
+-Glide between the recorded moments
+-Hide ghosts that overlap
+-Names over the ghosts
+-Checkpoint 1
+--0:00.74
++Green to red
++Blue to yellow
++Purple to yellow
++Dark to bright
++Low
++High
++Colour by
++Speed
++Speed-up
++Slide
++Height
++Numbers from
++All ghosts
++Each one
++My own
++Lowest
++0
++°
++Highest
++5
++°
++Colour 2
++3
++°
++Colour 3
++4
++°
+# click All 0
+-The line of silver
+-Show this line
+-Same as all
++≤ 0
++Slide, °
++≥ 5
++Add a colour
++Take one away
++≤ 0
++Slide, °
++≥ 5
+# click Less 0
+-Less
+-Change
+-All
+-Strength
+-100
+-%
+-Behind things
+-Hidden
+-Faint
+-Full
+-Show
+-All
+-So far
+-Ahead
+-Seconds
+-3.0
+-s
+-Kind
+-Line
+-Ribbon on the road
+-Colour by
+-Speed
+-Speed-up
+-Slide
+-Height
+-Numbers from
+-All ghosts
+-Each one
+-My own
+-Lowest
+-0
+-°
+-Highest
+-5
+-°
+-Colour 2
+-3
+-°
+-Colour 3
+-4
+-°
+-Add a colour
+-Take one away
+-Gold
+-Silver
+-Bronze
++More
++Detailed cars
++Gold against
++silver
++bronze
++0:01.24
++-0:00.24
++End of lap 1
++0:02.49
++-0:00.49
++Checkpoint 1
++0:03.73
++Finish
++0:04.98
++-0:00.99
++A ghost holds where the car was, how it leaned and how it was steered. It doesn't hold which buttons were pressed.
++Glide between the recorded moments
++Hide ghosts that overlap
++Names over the ghosts
++Checkpoint 1
++-0:00.74
+# click Driven lines 0
+-Thickness
+-0.50
+-m
+-One colour
+-By slide
+-Green to red
+-Blue to yellow
+-Purple to yellow
+-Dark to bright
+-Low
+-High
+-≤ 0
+-Slide, °
+-≥ 5
+-More
+-≤ 0
+-Slide, °
+-≥ 5

@@ -23,6 +23,10 @@
 +Names over the ghosts
 +Play
 +Drive
++Steering
++Sound
++Volume
++Horn
 +Restart
 +‹
 +›
