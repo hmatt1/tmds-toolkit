@@ -51,6 +51,8 @@ pub struct DriveView {
     dismissed: [Option<usize>; 2],
     /// The kept drive that is being saved as a file.
     saving: Option<u32>,
+    /// If that is a run: what of it is being saved. It may be changed before the file is there.
+    saving_run: Option<std::sync::Arc<tmds_session::Run>>,
     /// Ctrl or the like was pressed for this.
     refused_key: bool,
     pub saver: Saver,
@@ -72,6 +74,21 @@ fn result(time: i32, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Opt
         format!("{by} slower than {}", g.name())
     });
     (title.to_owned(), more)
+}
+
+/// What becomes of a run if a drive goes into it that is one's own from this step on, or all of it.
+fn into_the_run(driven_from: Option<i64>) -> String {
+    let what = match driven_from {
+        Some(step) => {
+            let raw = step
+                .max(0)
+                .saturating_mul(i64::from(tmds_core::ghosts::TICK));
+            let at = HudTime::from_raw(i32::try_from(raw).unwrap_or(i32::MAX));
+            format!("From {at} on the run is what you have driven; what it had there is gone.")
+        }
+        None => "You have begun again, so this drive replaces the whole run.".to_owned(),
+    };
+    format!("{what} Ctrl+Z brings the old one back.")
 }
 
 /// Where a drive is kept, said plainly: nobody should lose one by surprise.
@@ -560,7 +577,8 @@ impl TracksView {
         let can_keep = w.drive().record_count() > 0;
         let can_go_on = w.status() == Status::Paused;
         let finished = w.finish_raw().is_some();
-        let is_run = w.run.is_some();
+        // What it replaces if it goes into the run it was taken over from.
+        let into_run = w.run.map(|_| into_the_run(w.driven_from()));
         drop(s);
         let mut go_on = false;
         card(ui, rect, "tracks_drive_end", |ui| {
@@ -581,15 +599,18 @@ impl TracksView {
                         .min_size(egui::vec2(96.0, 32.0))
                 };
                 w.enabled = can_keep;
-                let hover =
-                    "Makes a ghost of this drive, with its buttons. Ctrl+Z takes it away again.";
-                let keep = if is_run { "Put it into the run" } else { "Keep it" };
+                let (keep, hover) = match &into_run {
+                    Some(hover) => ("Put it into the run", hover.as_str()),
+                    None => ("Keep it", "Makes a ghost of this drive, with its buttons. Ctrl+Z takes it away again."),
+                };
                 w.button(button(keep), hover, || DriveStop {
                     keep: true,
                     ..DriveStop::of()
                 });
                 w.enabled = true;
-                let hover = if finished {
+                let hover = if into_run.is_some() {
+                    "From the countdown. If you put that drive into the run, it replaces all of it."
+                } else if finished {
                     "From the countdown. You can still keep this drive then: \"Keep the last drive\"."
                 } else {
                     "From the countdown. This drive is gone then, unless you keep it first."
@@ -830,17 +851,26 @@ impl TracksView {
         if self.driving.saver.is_saved()
             && let Some(n) = self.driving.saving.take()
         {
-            self.playback.studio.tell_saved(n);
+            match self.driving.saving_run.take() {
+                Some(run) => self.playback.studio.tell_run_saved(n, &run),
+                None => self.playback.studio.tell_saved(n),
+            }
         }
     }
 
     fn save_button(&mut self, ui: &mut egui::Ui, number: u32, name: &str) {
         if self.driving.saver.button(ui, "Save as a file", true) {
             let file = self.playback.state().file_of(number);
+            let run = self.playback.state().doc.run(number).cloned();
             match file {
                 Some(bytes) => {
                     self.driving.saving = Some(number);
+                    self.driving.saving_run = run;
                     self.driving.saver.start(ui.ctx(), name, Kind::Ghost, bytes);
+                }
+                None if run.is_some() => {
+                    let why = "There is no whole drive to save: this run is still being driven, or it ends in the countdown.";
+                    self.driving.saver.fail(why.into());
                 }
                 None => self.driving.saver.fail("This ghost is gone.".into()),
             }
@@ -956,6 +986,14 @@ impl TracksView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_is_said_what_of_a_run_is_replaced() {
+        let from = into_the_run(Some(120));
+        assert!(from.starts_with("From 0:01.99 on"), "{from}");
+        assert!(into_the_run(Some(-40)).starts_with("From 0:00.00 on"));
+        assert!(into_the_run(None).contains("replaces the whole run"));
+    }
 
     #[test]
     fn a_result_says_what_was_missing() {

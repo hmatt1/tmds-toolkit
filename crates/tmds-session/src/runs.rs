@@ -4,30 +4,35 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use tmds_core::ghosts::{Ghost, Split, split_difference};
-use tmds_core::tracks::{Track, TrackSource};
+use tmds_core::ghosts::{Ghost, GhostRecord, Split, speed_between, split_difference};
+use tmds_core::tracks::{Track, TrackSource, fx};
 use tmds_sim::ghost::{About, write_ghost, write_plain};
-use tmds_sim::{Buttons, Drive, MAX_UPDATES, RunStart, SAVE_EVERY, Stop, World};
+use tmds_sim::{Buttons, Drive, MAX_UPDATES, PutBack, RunStart, SAVE_EVERY, Stop, World};
 
 use crate::commands::{
-    Around, Done, Edit, EditUndo, PointIs, RunsDeleteSteps, RunsDiscard, RunsEdit, RunsGet,
-    RunsInsertSteps, RunsKeep, RunsMovePresses, RunsSetPresses, SplitIs, TimelineClose,
+    Around, Done, Edit, PointIs, RunsAdd, RunsDeleteSteps, RunsDiscard, RunsGet, RunsHoldLast,
+    RunsInsertSteps, RunsKeep, RunsMovePresses, RunsSetPresses, RunsTry, SplitIs, TimelineClose,
     TimelineOpen, View, ViewCx, resolve,
 };
 use crate::document::{Document, EditCx, Part, Value, Whose};
-use crate::drive::{COUNTDOWN, file_of};
+use crate::drive::{COUNTDOWN, file_of, kmh_of, points};
 use crate::error::{Error, Kind};
 use crate::history::By;
 use crate::names::{GhostKey, GhostRef};
-use crate::own::{GhostFile, MAX_NAME, MAX_SHOWN, SKINS, clean_name};
+use crate::own::{GhostFile, MAX_NAME, SKINS, clean_name};
 use crate::race::{Driver, Ground, Origin, Recording};
 use crate::session::{Session, State};
 
-/// Steps that are driven at once after a change. More go on in the next turns, as many in each.
-const PORTION: usize = 100 * SAVE_EVERY;
+/// Steps that are driven at once after a change: more than three minutes, which is longer than any medal's drive. More go on in the next turns, as
+/// many in each.
+const PORTION: usize = 200 * SAVE_EVERY;
+/// How long the last buttons are held at most until the car is at the finish: ten seconds.
+const HOLD_ON: usize = 598;
+/// Steps that one `runs.try` drives at most. The window stands still for so long: less than a tenth of a second.
+const TRIED: usize = 100_000;
 /// The longest run, countdown included: 30 minutes.
 pub const MAX_STEPS: usize = MAX_UPDATES;
 /// Each holds a whole drive in memory.
@@ -89,6 +94,21 @@ pub struct Press {
     pub to_step: i32,
 }
 
+/// How many steps at its beginning hold the Y with which a drive has begun.
+fn begins(held: &[Buttons]) -> usize {
+    held.iter().take_while(|b| b.has(Buttons::RESTART)).count()
+}
+
+/// The buttons of a drive as a run has them. Y that is pressed later did nothing there, because the car had finished; in a run that comes to the
+/// finish later it would begin the race again.
+fn for_a_run(held: &[Buttons]) -> Vec<Buttons> {
+    let mut out = held.to_vec();
+    for b in &mut out[begins(held)..] {
+        *b = b.without(Buttons::RESTART);
+    }
+    out
+}
+
 /// What a run is in the document.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Run {
@@ -119,7 +139,31 @@ impl Run {
 
     /// The first step whose buttons are not those of the original.
     pub fn changed_from(&self) -> Option<i64> {
-        first_difference(&self.buttons, self.original_buttons()).map(step_of)
+        let (own, original) = (&self.buttons, self.original_buttons());
+        let begins = begins(original);
+        let taken = original.iter().enumerate().map(|(i, b)| match i < begins {
+            true => *b,
+            false => b.without(Buttons::RESTART),
+        });
+        let first = own.iter().zip(taken).position(|(a, b)| *a != b);
+        let shorter = own.len().min(original.len());
+        let first = first.or_else(|| (own.len() != original.len()).then_some(shorter));
+        first.map(step_of)
+    }
+
+    /// Whether the original has a Y behind its beginning, which the run does not have.
+    pub fn leaves_out_restarts(&self) -> bool {
+        let original = self.original_buttons();
+        let later = &original[begins(original)..];
+        later.iter().any(|b| b.has(Buttons::RESTART))
+    }
+
+    /// About what it takes in memory while it is driven, with what it was made of.
+    pub(crate) fn memory(&self) -> usize {
+        const EACH: usize = 2 * size_of::<Buttons>()
+            + 2 * (size_of::<GhostRecord>() + size_of::<f64>())
+            + size_of::<tmds_sim::State>() / SAVE_EVERY;
+        self.buttons.len() * EACH + self.original.memory()
     }
 
     fn with(&self, buttons: Vec<Buttons>) -> Value {
@@ -191,7 +235,7 @@ impl Rewrite {
     pub fn apply(&self, before: &[Buttons]) -> Vec<Buttons> {
         let mut out = before.to_vec();
         // The Y that a run may have begun with stays where it is: later it would be another beginning.
-        let begins = out.iter().take_while(|b| b.has(Buttons::RESTART)).count();
+        let begins = begins(&out);
         match self {
             Self::Set {
                 from,
@@ -364,6 +408,39 @@ pub struct Driven {
     result: Option<Arc<Driver>>,
     parted: Option<i64>,
     back_to_start: bool,
+    /// See [`Driven::to_the_finish`].
+    to_the_finish: OnceLock<Option<usize>>,
+}
+
+/// Where a car is before a step, how fast it is, and which way it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct CarAt {
+    pub step: i64,
+    /// In u.
+    pub position: [f64; 3],
+    pub kmh: i32,
+    /// The way it goes, of length 1; not always the way it looks. `null` while it stands.
+    pub direction: Option<[f64; 3]>,
+}
+
+impl CarAt {
+    /// `from`: where it was one step before.
+    fn new(step: i64, from: [i32; 3], to: [i32; 3]) -> Self {
+        let way = [0, 1, 2].map(|k| fx::to_f64(to[k]) - fx::to_f64(from[k]));
+        let long = way.iter().map(|v| v * v).sum::<f64>().sqrt();
+        // Before the start it only settles on its wheels.
+        let moves = step > 0 && long > 0.0;
+        Self {
+            step,
+            position: to.map(fx::to_f64),
+            kmh: if moves {
+                kmh_of(speed_between(from, to))
+            } else {
+                0
+            },
+            direction: moves.then(|| way.map(|v| v / long)),
+        }
+    }
 }
 
 impl Driven {
@@ -377,6 +454,7 @@ impl Driven {
             result: None,
             parted: None,
             back_to_start: false,
+            to_the_finish: OnceLock::new(),
         };
         d.change_from(0);
         Ok(d)
@@ -405,11 +483,19 @@ impl Driven {
         let changed = self.drive.change_from(from, &self.run.buttons[from..]);
         debug_assert_eq!(changed, Ok(()), "the commands see to it");
         self.back_to_start = false;
-        self.go();
+        self.drive_on();
+        self.read();
     }
 
-    /// Drives on, one portion.
+    /// Drives one more portion. What comes of it is read when all is driven: reading takes as long as the whole drive is.
     fn go(&mut self) {
+        self.drive_on();
+        if self.is_done() {
+            self.read();
+        }
+    }
+
+    fn drive_on(&mut self) {
         self.drive.advance(PORTION);
         if let Some(second) = self.drive.attempts().get(1).map(|a| a.first) {
             // The update that goes back is not part of the run.
@@ -417,6 +503,10 @@ impl Driven {
             self.drive.advance(usize::MAX);
             self.back_to_start = true;
         }
+    }
+
+    fn read(&mut self) {
+        self.to_the_finish = OnceLock::new();
         let plain = write_plain(&self.drive).ok();
         let result = plain.and_then(|file| read(&file, self.track.as_deref()).ok());
         self.result = result.map(Arc::new);
@@ -431,8 +521,125 @@ impl Driven {
         p.left == 0 || p.stop.is_some()
     }
 
+    /// Whether its drive, and so a file of it, has all of its buttons, or at least all that were left to press before the race was over.
+    pub(crate) fn is_whole(&self) -> bool {
+        let p = self.drive.progress();
+        p.driven == self.run.buttons.len() || p.stop == Some(Stop::RaceOver)
+    }
+
     pub fn run(&self) -> &Arc<Run> {
         &self.run
+    }
+
+    /// The buttons of its last step, if they are to stay held: without those that act when they are pressed.
+    fn last_held(&self) -> Buttons {
+        let last = self.run.buttons.last().copied();
+        last.unwrap_or_default()
+            .without(ON_PRESS | Buttons::RESTART)
+    }
+
+    /// How many steps more the buttons of the last one have to stay held for the car to finish. `None` if it does not within ten seconds, or if the
+    /// run does not end for want of buttons.
+    pub fn to_the_finish(&self) -> Option<usize> {
+        *self.to_the_finish.get_or_init(|| {
+            if !matches!(self.ending(), Ending::NoMoreButtons { .. }) {
+                return None;
+            }
+            let (world, held) = (self.drive.world(), self.last_held());
+            let mut state = *self.drive.state();
+            let most = HOLD_ON.min(MAX_UPDATES - self.run.buttons.len());
+            for n in 1..=most {
+                match tmds_sim::step(world, &mut state, held, &mut ()) {
+                    Ok(e) if e.finish.is_some() => return Some(n),
+                    Ok(_) => {}
+                    Err(_) => return None,
+                }
+            }
+            None
+        })
+    }
+
+    /// The car before a step, if that is driven.
+    pub fn car_at(&self, step: i64) -> Option<CarAt> {
+        let updates = usize::try_from(step + COUNTDOWN).ok()?;
+        let at = |u: usize| Some(self.drive.state_at(u)?.race.shown.position);
+        let now = at(updates)?;
+        Some(CarAt::new(step, at(updates.saturating_sub(1))?, now))
+    }
+
+    /// Drives a variant: these changes, one after the other, up to the update `until`. `report`: the update before which the car is told. And how many
+    /// steps that has taken.
+    fn try_out(
+        &self,
+        changes: &[Rewrite],
+        until: Option<usize>,
+        report: Option<usize>,
+    ) -> Result<(Tried, usize), Error> {
+        let mut want = self.run.buttons.to_vec();
+        for c in changes {
+            want = c.apply(&want);
+        }
+        let end = until.map_or(want.len(), |u| u.min(want.len()));
+        let known = self.drive.progress().driven;
+        let first = first_difference(&want, &self.run.buttons).unwrap_or(want.len());
+        let from = first.min(known).min(end);
+        let lost = || Error::new(Kind::Internal, "a step of this run is gone");
+        let mut state = self.drive.state_at(from).ok_or_else(lost)?;
+        let world = self.drive.world();
+        let mut splits = Vec::new();
+        for m in self.drive.marks().iter().take_while(|m| m.update < from) {
+            splits.extend(points(world, &m.events));
+        }
+        let before = self.drive.marks().iter().filter(|m| m.update < from);
+        let mut finish = before.filter_map(|m| m.events.finish).next_back();
+        let mut car = report
+            .filter(|u| *u <= from)
+            .and_then(|u| self.car_at(step_of(u)));
+        let waits = |at: usize| report.is_some_and(|u| u > at);
+        let mut how = None;
+        let mut at = from;
+        while at < end && (finish.is_none() || waits(at)) {
+            // On a copy: a step that cannot be finished leaves nothing behind.
+            let mut next = state;
+            match tmds_sim::step(world, &mut next, want[at], &mut ()) {
+                Ok(e) if e.put_back == Some(PutBack::Start) && at > 0 => {
+                    how = Some("back_to_start");
+                    break;
+                }
+                Ok(e) => {
+                    if finish.is_none() {
+                        splits.extend(points(world, &e));
+                        finish = e.finish;
+                    }
+                }
+                Err(Stop::SixthNearPiece { .. }) => {
+                    how = Some("too_many_pieces");
+                    break;
+                }
+                Err(_) => break,
+            }
+            at += 1;
+            if report == Some(at) {
+                let (was, is) = (state.race.shown.position, next.race.shown.position);
+                car = Some(CarAt::new(step_of(at), was, is));
+            }
+            state = next;
+        }
+        let state = match (finish, how) {
+            (Some(_), _) => "finished",
+            (None, Some(how)) => how,
+            (None, None) if at < want.len() => "until_step",
+            (None, None) => "no_more_buttons",
+        };
+        let tried = Tried {
+            state,
+            step: step_of(at),
+            finish_time_raw: finish,
+            splits: splits.iter().map(SplitIs::from).collect(),
+            at: car,
+        };
+        // Up to a state that is kept it is less than that many.
+        Ok((tried, at - from + SAVE_EVERY))
     }
 
     /// The run as a ghost, as far as it is driven. `None` if it does not get past the countdown.
@@ -548,7 +755,17 @@ impl State {
     /// A run as a file, with its buttons and the paint it wears.
     pub(crate) fn run_file(&self, number: u32) -> Option<Vec<u8>> {
         let skin = self.doc.skin(Whose::Own(number));
-        self.driven(number)?.file(skin, self.today).ok()
+        let driven = self.driven(number).filter(|d| d.is_done());
+        driven?.file(skin, self.today).ok()
+    }
+
+    /// Changed runs that are not in a file either.
+    pub(crate) fn unsaved_runs(&self) -> impl Iterator<Item = u32> + '_ {
+        let is_saved = |n: &u32| match (self.doc.run(*n), self.saved_runs.get(n)) {
+            (Some(run), Some(saved)) => run.buttons == saved.buttons && run.start == saved.start,
+            _ => false,
+        };
+        self.changed_runs().filter(move |n| !is_saved(n))
     }
 
     /// The runs that are not what they were copied from.
@@ -641,7 +858,7 @@ impl Session {
         file_of(w, None)?;
         let new = Run {
             start: w.drive().attempt().start,
-            buttons: w.drive().run().into(),
+            buttons: for_a_run(w.drive().run()).into(),
             ..(**run).clone()
         };
         let words = format!("Drive on in g{number}");
@@ -653,19 +870,6 @@ impl Session {
             Ok(())
         })?;
         Ok(GhostKey::Number(number))
-    }
-
-    /// Takes back the making of a run, if that is the last thing that its maker did.
-    fn undo_making_of(&mut self, by: By, number: u32) -> bool {
-        self.history().has_just_made(by.who, number) && self.run_undo(EditUndo {}, by).is_ok()
-    }
-
-    /// A run as the file of a ghost, for when its game is closed.
-    pub(crate) fn run_as_ghost(&self, number: u32) -> Option<GhostFile> {
-        let d = self.state().driven(number)?;
-        let file = self.state().run_file(number)?;
-        let ghost = Ghost::decode(&file).ok()?;
-        Some(GhostFile::new(d.run.track, &file, &ghost))
     }
 
     fn open_timeline(&mut self, key: GhostKey) {
@@ -683,13 +887,13 @@ impl Session {
 fn run_of(doc: &Document, run: GhostRef) -> Result<(u32, &Arc<Run>), Error> {
     let GhostKey::Number(n) = run.key else {
         return Err(Error::invalid(
-            "a medal is no run: runs.edit makes one of a ghost with buttons",
+            "a medal is no run: runs.add makes one of a ghost with buttons",
         ));
     };
     match doc.run(n) {
         Some(r) => Ok((n, r)),
         None if doc.has(n) => {
-            let text = "this ghost is no run: runs.edit makes one of it";
+            let text = "this ghost is no run: runs.add makes one of it";
             Err(Error::needs("run", text).with("ghost", run.key.to_string()))
         }
         None => Err(Error::new(Kind::NotFound, "there is no such run")),
@@ -708,6 +912,40 @@ fn stretch(from: i32, to: i32, most: usize) -> Result<(usize, usize), Error> {
         return Err(Error::invalid("to_step has to be after from_step"));
     }
     Ok((from, to))
+}
+
+/// What the presses of a call do. Together they are no longer than all buttons held all the time: more could only say the same again.
+fn set_of(
+    (from_step, to_step): (i32, i32),
+    buttons: Option<&[RunButton]>,
+    all: &[Press],
+) -> Result<Rewrite, Error> {
+    let (from, to) = stretch(from_step, to_step, MAX_UPDATES)?;
+    let buttons = all_of(buttons);
+    let refuse = |text: &str| Err(Error::invalid(text).with("field", "presses"));
+    let mut presses = Vec::with_capacity(all.len().min((to - from) * BUTTONS.len()));
+    let mut room = (to - from) * BUTTONS.len();
+    for p in all {
+        let (first, end) = stretch(p.from_step, p.to_step, MAX_UPDATES)?;
+        if first < from || end > to {
+            return refuse("every press has to be between from_step and to_step");
+        }
+        let button = p.button.button();
+        if !buttons.has(button) {
+            return refuse("every press has to be of one of the buttons that are changed");
+        }
+        room = room.checked_sub(end - first).ok_or_else(|| {
+            let most = (to - from) * BUTTONS.len();
+            Error::too_large("steps of all presses together", most)
+        })?;
+        presses.push((button, first, end));
+    }
+    Ok(Rewrite::Set {
+        from,
+        to,
+        buttons,
+        presses,
+    })
 }
 
 /// Puts what comes out of a change into the document.
@@ -739,28 +977,8 @@ impl Edit for RunsSetPresses {
 
     fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<Done, Error> {
         let found = found(cx, self.run)?;
-        let (from, to) = stretch(self.from_step, self.to_step, MAX_UPDATES)?;
-        let buttons = all_of(self.buttons.as_deref());
-        let mut presses = Vec::with_capacity(self.presses.len());
-        for p in &self.presses {
-            let (first, end) = stretch(p.from_step, p.to_step, MAX_UPDATES)?;
-            if first < from || end > to {
-                let text = "every press has to be between from_step and to_step";
-                return Err(Error::invalid(text).with("field", "presses"));
-            }
-            let button = p.button.button();
-            if !buttons.has(button) {
-                let text = "every press has to be of one of the buttons that are changed";
-                return Err(Error::invalid(text).with("field", "presses"));
-            }
-            presses.push((button, first, end));
-        }
-        let change = Rewrite::Set {
-            from,
-            to,
-            buttons,
-            presses,
-        };
+        let steps = (self.from_step, self.to_step);
+        let change = set_of(steps, self.buttons.as_deref(), &self.presses)?;
         rewrite(cx, found, &change)
     }
 }
@@ -832,53 +1050,82 @@ pub struct RunNumber {
     pub run: String,
 }
 
-impl RunsEdit {
+/// What a run is called that is made of one with this name: another one for each.
+fn name_for(doc: &Document, of: &str, is_run: bool) -> Result<Arc<str>, Error> {
+    const EDITED: &str = ", edited";
+    // Behind it comes a number of up to four digits.
+    let short = |s: &str| {
+        s.chars()
+            .take(MAX_NAME - EDITED.len() - 5)
+            .collect::<String>()
+    };
+    let base = if is_run {
+        let number = of.rsplit_once(' ');
+        let number = number.filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        short(number.map_or(of, |(name, _)| name))
+    } else {
+        format!("{}{EDITED}", short(of).trim_end())
+    };
+    let taken: BTreeSet<&str> = doc
+        .numbers()
+        .keys()
+        .filter_map(|n| doc.name(GhostKey::Number(*n)))
+        .collect();
+    let numbered = (2..).map(|n| format!("{base} {n}"));
+    let mut all = std::iter::once(base.clone()).chain(numbered);
+    let free = all.find(|name| !taken.contains(name.as_str()));
+    clean_name(&free.unwrap_or(base))
+}
+
+impl RunsAdd {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<RunNumber, Error> {
         let state = s.state();
-        if let Some(e) = state.drive.in_the_way_of(by.who) {
+        if self.open
+            && let Some(e) = state.drive.in_the_way_of(by.who)
+        {
             return Err(e);
         }
-        let key = resolve(&state.sight(), self.ghost)?;
-        let answer = |key: GhostKey| RunNumber {
-            run: key.to_string(),
-        };
-        if let GhostKey::Number(n) = key
-            && state.doc.run(n).is_some()
-        {
-            s.open_timeline(key);
-            return Ok(answer(key));
-        }
-        let old = state.can_take_over(key)?;
+        let key = resolve(&state.sight(), self.of)?;
         let race = state.race.as_ref();
         let race = race.ok_or_else(|| Error::needs("track", "no race is open"))?;
-        let file = state.doc.file(old).cloned();
-        let file = file.ok_or_else(|| Error::new(Kind::NotFound, "there is no such ghost"))?;
-        let block = file.block();
-        let block = block.ok_or_else(|| Error::new(Kind::Internal, "its buttons are gone"))?;
+        let of_a_run = match key {
+            GhostKey::Number(n) => state.doc.run(n),
+            GhostKey::Medal(_) => None,
+        };
+        let run = if let Some(run) = of_a_run {
+            // Beside it, and compared with the same ghost.
+            (**run).clone()
+        } else {
+            let of = state.can_take_over(key)?;
+            let file = state.doc.file(of).cloned();
+            let file = file.ok_or_else(|| Error::new(Kind::NotFound, "there is no such ghost"))?;
+            let block = file.block();
+            let block = block.ok_or_else(|| Error::new(Kind::Internal, "its buttons are gone"))?;
+            Run {
+                track: file.track,
+                balloon: block.balloon,
+                start: block.start,
+                buttons: for_a_run(&block.buttons).into(),
+                of,
+                original: Arc::clone(&file),
+            }
+        };
         let name = match self.name {
             Some(n) => clean_name(&n)?,
-            None => {
-                const MORE: &str = ", edited";
-                let name = state.doc.name(key).unwrap_or_default().chars();
-                let name: String = name.take(MAX_NAME - MORE.len()).collect();
-                clean_name(&format!("{}{MORE}", name.trim_end()))?
-            }
+            None => name_for(
+                &state.doc,
+                state.doc.name(key).unwrap_or_default(),
+                of_a_run.is_some(),
+            )?,
         };
         let worn: BTreeSet<u8> = race.ghosts.iter().map(|e| e.skin).collect();
         let skin = (0..SKINS).find(|s| !worn.contains(s)).unwrap_or(0);
-        let offset = state.doc.offset(Whose::Own(old));
-        let is_full = state.doc.shown_on(file.track) >= MAX_SHOWN;
-        let run = Run {
-            track: file.track,
-            balloon: block.balloon,
-            start: block.start,
-            buttons: block.buttons.as_slice().into(),
-            of: old,
-            original: Arc::clone(&file),
-        };
+        let offset = race.entry(key).map_or(0, |e| e.offset);
+        // The two are to be seen beside each other, if somebody looks.
+        let original = Some(run.of).filter(|n| self.open && state.doc.file(*n).is_some());
         let number = s.next_ghost();
         let new = GhostKey::Number(number);
-        s.edit_as(by, &format!("Edit {key}"), |cx| {
+        s.edit_as(by, &format!("Make {new} of {key}"), |cx| {
             cx.set(Part::Name(number), Some(Value::Text(name)));
             cx.set(Part::Run(number), Some(Value::Run(run.into())));
             let whose = Whose::Own(number);
@@ -886,17 +1133,58 @@ impl RunsEdit {
             if offset != 0 {
                 cx.set(Part::Offset(whose), Some(Value::Number(offset)));
             }
-            if is_full {
-                // The two have to be seen beside each other.
-                return Err(Error::too_large("ghosts shown on one track", MAX_SHOWN));
+            if let Some(n) = original.filter(|n| !cx.doc().shown(*n)) {
+                cx.set(Part::Shown(n), Some(Value::Flag(true)));
             }
-            cx.set(Part::Shown(old), Some(Value::Flag(true)));
             Ok(())
         })?;
         s.took_number(number);
-        s.open_timeline(new);
-        Ok(answer(new))
+        if self.open {
+            s.open_timeline(new);
+        }
+        Ok(RunNumber {
+            run: new.to_string(),
+        })
     }
+}
+
+#[derive(Serialize)]
+pub struct Longer {
+    /// How many steps it is longer now.
+    pub steps: usize,
+}
+
+impl RunsHoldLast {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Longer, Error> {
+        let (n, run) = run_of(&s.state().doc, self.run)?;
+        let run = Arc::clone(run);
+        let d = driven_to_the_end(s, n)?;
+        let steps = d.to_the_finish().ok_or_else(|| {
+            let why = match d.ending() {
+                Ending::NoMoreButtons { .. } => {
+                    "with these buttons the car does not get to the finish within 10 seconds"
+                }
+                _ => "this run does not end because its buttons do",
+            };
+            Error::new(Kind::NotNow, why)
+        })?;
+        let mut buttons = run.buttons.to_vec();
+        buttons.resize(buttons.len() + steps, d.last_held());
+        s.edit_as(by, &format!("Hold the last buttons of g{n}"), |cx| {
+            cx.set(Part::Run(n), Some(run.with(buttons)));
+            Ok(())
+        })?;
+        Ok(Longer { steps })
+    }
+}
+
+/// What a run comes to, once nothing of it is left to drive.
+fn driven_to_the_end(s: &mut Session, number: u32) -> Result<&Driven, Error> {
+    while s.state().driven(number).is_some_and(|d| !d.is_done()) {
+        s.drive_runs();
+    }
+    let d = s.state().driven(number);
+    d.ok_or_else(|| Error::needs("track", "that run's track is not open"))
 }
 
 /// What a run has become.
@@ -909,9 +1197,7 @@ impl RunsKeep {
     pub(crate) fn run(self, s: &mut Session, by: By) -> Result<KeptRun, Error> {
         let name = self.name.map(|n| clean_name(&n)).transpose()?;
         let (n, _) = run_of(&s.state().doc, self.run)?;
-        while s.state().driven(n).is_some_and(|d| !d.is_done()) {
-            s.drive_runs();
-        }
+        driven_to_the_end(s, n)?;
         let state = s.state();
         let d = state.driven(n);
         let d = d.ok_or_else(|| Error::needs("track", "that run's track is not open"))?;
@@ -921,6 +1207,8 @@ impl RunsKeep {
         let ghost = ghost.map_err(|e| Error::new(Kind::Internal, e.to_string()))?;
         let file = GhostFile::new(track, &bytes, &ghost);
         let hide = s.too_many(track);
+        let is_saved = d.is_whole() && !state.unsaved_runs().any(|other| other == n);
+        let is_saved = is_saved && state.saved_runs.contains_key(&n);
         s.edit_as(by, &format!("Keep g{n}"), |cx| {
             cx.set(Part::Run(n), None);
             cx.set(Part::File(n), Some(Value::Ghost(file.into())));
@@ -933,6 +1221,9 @@ impl RunsKeep {
             Ok(())
         })?;
         s.has_drive(n);
+        if is_saved {
+            s.mark_saved(n);
+        }
         let stage = &mut s.state_mut().stage;
         if stage.timeline == Some(GhostKey::Number(n)) {
             stage.timeline = None;
@@ -988,7 +1279,7 @@ impl TimelineClose {
         {
             let of = GhostKey::Number(run.of);
             // Nothing was done with it: it leaves no trace, if nothing has come since.
-            if !s.undo_making_of(by, n) {
+            if !s.take_back_making(by, n) {
                 s.edit_as(by, &format!("Discard g{n}"), |cx| {
                     cx.remove(n);
                     Ok(())
@@ -1025,6 +1316,8 @@ pub struct RunIs {
     pub splits: Vec<RunSplit>,
     /// Where the original's time was taken and this one's is not.
     pub missed: Vec<PointIs>,
+    /// The car before the step that was asked for; `null` without one, and where nothing is driven.
+    pub at: Option<CarAt>,
 }
 
 #[derive(Serialize)]
@@ -1073,6 +1366,84 @@ impl RunsGet {
             finish_gap_raw: finish.and(splits.last()).and_then(|s| s.gap_raw),
             splits,
             missed: missed.iter().map(|s| s.point.into()).collect(),
+            at: self.at_step.and_then(|step| d?.car_at(step.into())),
+        })
+    }
+}
+
+// --- variants -----------------------------------------------------------------------------------------------
+
+/// A run with a few changes, as `runs.set_presses` makes them, one after the other.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variant {
+    pub changes: Vec<VariantChange>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VariantChange {
+    pub from_step: i32,
+    pub to_step: i32,
+    pub presses: Vec<Press>,
+    #[serde(default)]
+    pub buttons: Option<Vec<RunButton>>,
+}
+
+/// What a variant comes to.
+#[derive(Serialize)]
+pub struct Tried {
+    /// `finished`, `until_step`, `no_more_buttons`, `too_many_pieces` or `back_to_start`.
+    pub state: &'static str,
+    /// The step before which that was so. Behind the finish nothing is driven but what is needed for `at`.
+    pub step: i64,
+    pub finish_time_raw: Option<i32>,
+    pub splits: Vec<SplitIs>,
+    /// The car before `at_step`; `null` if it never gets that far.
+    pub at: Option<CarAt>,
+}
+
+#[derive(Serialize)]
+pub struct AllTried {
+    /// How many of the variants have been driven, from the first on. The others are for the next call.
+    pub tried: usize,
+    pub results: Vec<Tried>,
+}
+
+impl RunsTry {
+    pub(crate) fn get(self, s: &Session) -> Result<AllTried, Error> {
+        let s = s.state();
+        let (n, _) = run_of(&s.doc, self.run)?;
+        let d = s.driven(n).filter(|d| d.is_done());
+        let d = d.ok_or_else(|| Error::new(Kind::NotReady, "this run is still being driven"))?;
+        let update = |what: &str, step: Option<i32>| {
+            let at = step.map(|step| {
+                let update = usize::try_from(i64::from(step) + COUNTDOWN).ok();
+                let update = update.filter(|u| *u <= MAX_UPDATES);
+                let (least, most) = (-COUNTDOWN as f64, step_of(MAX_UPDATES) as f64);
+                update.ok_or_else(|| Error::out_of_range(what, least, most))
+            });
+            at.transpose()
+        };
+        let until = update("until_step", self.until_step)?;
+        let report = update("at_step", self.at_step)?;
+        let (mut results, mut driven) = (Vec::new(), 0);
+        for v in &self.variants {
+            if driven >= TRIED {
+                break;
+            }
+            let set = |c: &VariantChange| {
+                set_of((c.from_step, c.to_step), c.buttons.as_deref(), &c.presses)
+            };
+            let changes: Result<Vec<Rewrite>, Error> = v.changes.iter().map(set).collect();
+            let changes = changes.map_err(|e| e.with("variant", results.len()))?;
+            let (tried, steps) = d.try_out(&changes, until, report)?;
+            results.push(tried);
+            driven += steps;
+        }
+        Ok(AllTried {
+            tried: results.len(),
+            results,
         })
     }
 }

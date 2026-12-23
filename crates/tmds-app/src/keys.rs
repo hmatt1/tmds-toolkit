@@ -5,8 +5,8 @@
 use eframe::egui::{self, Key, Modifiers};
 use tmds_session::{
     Buttons, Caller, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume, Driving,
-    EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session, Status, Studio, Wheel,
-    WhenHidden,
+    EditRedo, EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session, Status, Studio,
+    Wheel, WhenHidden,
 };
 
 use crate::host::pads::{Pad, Pads};
@@ -16,13 +16,17 @@ const LONG_STEP: i32 = 60;
 
 /// A race's: Space plays and pauses, comma and full stop go one moment back and on. So do the arrow keys, unless the picture has the
 /// keyboard, where they move the camera. Not while a text field, a button or a list has the keyboard: Space and the arrows are theirs.
-/// Ctrl+Z (Cmd+Z) undoes; only a text field has that for itself.
+/// Ctrl+Z (Cmd+Z) undoes, and Ctrl+Y or Ctrl+Shift+Z does it again; only a text field has those for itself.
 pub fn race(ctx: &egui::Context, studio: &Studio, timeline: egui::Id, picture: Option<egui::Id>) {
     if ctx.text_edit_focused() {
         return;
     }
-    for _ in 0..undo_presses(ctx) {
-        studio.send(EditUndo {});
+    for undo in undo_presses(ctx) {
+        if undo {
+            studio.send(EditUndo {});
+        } else {
+            studio.send(EditRedo {});
+        }
     }
     let focused = ctx.memory(|m| m.focused());
     if focused.is_some_and(|f| f != timeline && Some(f) != picture) {
@@ -93,7 +97,15 @@ pub fn editor(
 ) -> Vec<EditorKey> {
     let focused = ctx.memory(|m| m.focused());
     let elsewhere = focused.is_some_and(|f| f != timeline && Some(f) != picture);
-    if ctx.text_edit_focused() || elsewhere {
+    let is_free = !ctx.text_edit_focused() && !elsewhere;
+    // A field that gives up the keyboard in this frame does so for a key that is still its own: Escape leaves what was there.
+    let of_last_frame = egui::Id::unique("editor_keys_were_free");
+    let was_free = ctx.data_mut(|d| {
+        let was = d.get_temp::<bool>(of_last_frame).unwrap_or(true);
+        d.insert_temp(of_last_frame, is_free);
+        was
+    });
+    if !is_free || !was_free {
         return Vec::new();
     }
     let mut keys = Vec::new();
@@ -123,26 +135,33 @@ pub fn editor(
     keys
 }
 
-/// How often Ctrl+Z was pressed, and nothing else with it: AltGr is Ctrl+Alt, and Ctrl+Shift+Z is redo. That does not exist yet, but it
-/// must not undo, and nobody else gets it either.
-fn undo_presses(ctx: &egui::Context) -> usize {
-    let redo = Modifiers::COMMAND | Modifiers::SHIFT;
-    let mut presses = 0;
+/// Undo (`true`) and doing again, in the order they were pressed: Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z. AltGr is Ctrl+Alt, and writes a letter.
+fn undo_presses(ctx: &egui::Context) -> Vec<bool> {
+    let with_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let mut presses = Vec::new();
     ctx.input_mut(|i| {
-        i.events.retain(|e| match e {
-            egui::Event::Key {
-                key: Key::Z,
+        i.events.retain(|e| {
+            let egui::Event::Key {
+                key,
                 pressed: true,
                 repeat,
-                modifiers,
+                modifiers: m,
                 ..
-            } => {
-                let undo = modifiers.matches_exact(Modifiers::COMMAND);
-                // Held down, it takes back one step, not all of them.
-                presses += usize::from(undo && !repeat);
-                !undo && !modifiers.matches_exact(redo)
+            } = e
+            else {
+                return true;
+            };
+            let undo = match key {
+                Key::Z if m.matches_exact(Modifiers::COMMAND) => true,
+                Key::Z if m.matches_exact(with_shift) => false,
+                Key::Y if m.matches_exact(Modifiers::COMMAND) => false,
+                _ => return true,
+            };
+            // Held down, it is one step, not all of them.
+            if !repeat {
+                presses.push(undo);
             }
-            _ => true,
+            false
         });
     });
     presses

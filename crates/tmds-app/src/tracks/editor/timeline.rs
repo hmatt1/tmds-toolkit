@@ -13,9 +13,21 @@ use crate::widgets::{Phase, Touch};
 
 /// The rows, from the top: a button, its name, and what it does.
 pub const ROWS: [(Buttons, &str, &str); 7] = [
-    (Buttons::LEFT, "Left", "Steers left"),
-    (Buttons::RIGHT, "Right", "Steers right"),
-    (Buttons::ACCELERATE, "Accelerate", "A on the console"),
+    (
+        Buttons::LEFT,
+        "Left",
+        "Steers left. Left and right cannot be held together.",
+    ),
+    (
+        Buttons::RIGHT,
+        "Right",
+        "Steers right. Left and right cannot be held together.",
+    ),
+    (
+        Buttons::ACCELERATE,
+        "Accelerate",
+        "A on the console: drives forwards",
+    ),
     (
         Buttons::BRAKE,
         "Brake",
@@ -28,7 +40,7 @@ pub const ROWS: [(Buttons, &str, &str); 7] = [
     ),
     (
         Buttons::RESPAWN,
-        "Checkpoint",
+        "Back to checkpoint",
         "X on the console: back to the last checkpoint. Before the first one it goes back to the start, which ends the run.",
     ),
     (
@@ -45,15 +57,18 @@ pub fn name_of(button: Buttons) -> &'static str {
 }
 
 /// Room for the names of the rows.
-const NAMES: f32 = 88.0;
+const NAMES: [f32; 2] = [126.0, 106.0];
+const NAME_SIZE: [f32; 2] = [13.0, 11.0];
 /// The ruler: times above, checkpoints below.
 const RULER: f32 = 31.0;
-const ROW: [f32; 2] = [19.0, 26.0];
+const ROW: [f32; 2] = [19.0, 24.0];
 /// The strip with the whole run.
 const STRIP: [f32; 2] = [10.0, 18.0];
 const GAP: f32 = 5.0;
 /// Points for a step, at most: more shows nothing more.
 const WIDEST: f32 = 12.0;
+/// How far a press has to move before it does anything (points): a hand is never quite still, and a click is not to change what it is on.
+const SLACK: f32 = 4.0;
 /// How near to the end of a bar it is taken by that (points).
 const EDGE: f32 = 5.0;
 /// Updates behind the end that can be seen, to draw there.
@@ -95,15 +110,26 @@ impl Chosen {
     }
 }
 
-/// What is held with the mouse or a finger. The changes start from the buttons as they were when it began.
+/// What is held with the mouse or a finger. The changes start from the buttons as they are when it begins to move, not when it is pressed: with the
+/// press a number may come in that somebody has just typed.
 #[derive(Clone, Debug)]
 enum Grip {
     Seek,
-    /// Pressed where nothing is: it is drawn as soon as it moves.
-    Row(Buttons, usize),
+    /// Pressed on the rows, and not moved yet.
+    Waits {
+        at: egui::Pos2,
+        shift: bool,
+    },
     Draw(Buttons, usize, Vec<Buttons>),
     /// One end of a press; the other stays.
-    Edge(Buttons, usize, Range<usize>, Vec<Buttons>),
+    Edge {
+        button: Buttons,
+        fixed: usize,
+        was: Range<usize>,
+        /// How far beside the end it was taken (points).
+        beside: f32,
+        before: Vec<Buttons>,
+    },
     /// A whole press, and where in it it was taken.
     Bar(Buttons, Range<usize>, usize, Vec<Buttons>),
     Stretch(usize),
@@ -114,6 +140,8 @@ enum Grip {
 /// What a gesture asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wish {
+    /// What comes now is an undo step of its own.
+    Begin,
     Seek(usize),
     /// The run is to have these buttons.
     Make(Vec<Buttons>),
@@ -146,6 +174,8 @@ pub struct Places {
     ruler: egui::Rect,
     strip: egui::Rect,
     row: f32,
+    /// How large the names are written.
+    size: f32,
 }
 
 impl Places {
@@ -156,7 +186,7 @@ impl Places {
 
     pub fn new(all: egui::Rect, small: bool) -> Self {
         let i = usize::from(small);
-        let left = all.left() + NAMES;
+        let left = all.left() + NAMES[i];
         let part = |top: f32, height: f32| {
             egui::Rect::from_min_max(pos2(left, top), pos2(all.right(), top + height))
         };
@@ -168,7 +198,15 @@ impl Places {
             ruler,
             strip: part(rows.bottom() + GAP, STRIP[i]),
             row: ROW[i],
+            size: NAME_SIZE[i],
         }
+    }
+
+    /// What the name of a row stands for, if that is pointed at.
+    pub fn tip(&self, at: egui::Pos2) -> Option<&'static str> {
+        let is_name = self.rows.y_range().contains(at.y) && at.x < self.rows.left();
+        let row = is_name.then(|| self.row_at(at.y))?;
+        ROWS.iter().find(|r| r.0 == row).map(|r| r.2)
     }
 
     fn row_at(&self, y: f32) -> Buttons {
@@ -357,31 +395,43 @@ impl Timeline {
         }
     }
 
-    /// `held`: the buttons as they are now, if they can be changed. `simple`: a finger only chooses and goes along.
+    /// `can_change`: the buttons are those of a run. `simple`: a finger only chooses and goes along.
     pub fn touch(
         &mut self,
         p: &Places,
         s: &Scene<'_>,
-        held: Option<&[Buttons]>,
+        can_change: bool,
         simple: bool,
         t: Touch,
     ) -> Vec<Wish> {
-        let mut wishes = Vec::new();
         if t.phase == Phase::Down || self.grip.is_none() {
+            let held = s.held.filter(|_| can_change);
             self.grip = Some(self.take(p, s, held, simple, t));
         }
-        if t.phase != Phase::Up || !t.clicked {
-            wishes.extend(self.pull(p, s, t.at.x));
+        let mut wishes = self.pull(p, s, t.at);
+        if t.phase != Phase::Up {
+            return wishes;
         }
-        if t.phase == Phase::Up {
-            let grip = self.grip.take();
-            if let Some(Grip::Row(..) | Grip::Seek) = grip.filter(|_| t.clicked) {
-                self.chosen = self
-                    .chosen
-                    .take()
-                    .filter(|_| simple && p.rows.contains(t.at));
-                wishes.push(Wish::Seek(self.update(p, t.at.x)));
+        match self.grip.take() {
+            // It has not moved: a click. On a bar it has chosen that already.
+            Some(Grip::Waits { at, shift }) => {
+                let held = s.held.unwrap_or_default();
+                let (button, update) = (p.row_at(at.y), self.update(p, at.x));
+                if self.choosing || shift {
+                    self.chosen = None;
+                    wishes.push(Wish::Seek(update));
+                } else if self.press_at(p, held, button, at.x).is_none() {
+                    let one = update..update + 1;
+                    wishes.push(Wish::Begin);
+                    wishes.push(self.set(button, one.clone(), one, held));
+                    wishes.push(Wish::Seek(update));
+                }
             }
+            Some(Grip::Seek) if t.clicked => {
+                let chosen = self.chosen.take();
+                self.chosen = chosen.filter(|_| simple && p.rows.contains(t.at));
+            }
+            _ => {}
         }
         wishes
     }
@@ -407,33 +457,65 @@ impl Timeline {
         let Some(held) = held.filter(|_| on_rows) else {
             return Grip::Seek;
         };
-        let (button, at) = (p.row_at(t.at.y), self.update(p, t.at.x));
+        let button = p.row_at(t.at.y);
         self.row = Some(button);
         let press = self.press_at(p, held, button, t.at.x);
         if simple {
             self.chosen = press.map(|r| Chosen::Press(button, r));
             return Grip::Seek;
         }
-        if self.choosing || t.shift {
-            return Grip::Stretch(self.edge(p, t.at.x));
+        if !self.choosing && !t.shift {
+            self.chosen = press.map(|r| Chosen::Press(button, r));
         }
-        let Some(r) = press else {
-            return Grip::Row(button, at);
+        Grip::Waits {
+            at: t.at,
+            shift: t.shift,
+        }
+    }
+
+    /// What a press on the rows becomes now that it moves.
+    fn begin(&self, p: &Places, held: &[Buttons], at: egui::Pos2, shift: bool) -> Grip {
+        if self.choosing || shift {
+            return Grip::Stretch(self.edge(p, at.x));
+        }
+        let (button, update, before) = (p.row_at(at.y), self.update(p, at.x), held.to_vec());
+        let Some(was) = self.press_at(p, held, button, at.x) else {
+            return Grip::Draw(button, update, before);
         };
-        self.chosen = Some(Chosen::Press(button, r.clone()));
-        match self.end_at(p, &r, t.at.x) {
-            Some(true) => Grip::Edge(button, r.start, r, held.to_vec()),
-            Some(false) => Grip::Edge(button, r.end, r, held.to_vec()),
-            None => Grip::Bar(button, r, at, held.to_vec()),
+        let (fixed, end) = match self.end_at(p, &was, at.x) {
+            Some(true) => (was.start, was.end),
+            Some(false) => (was.end, was.start),
+            None => return Grip::Bar(button, was, update, before),
+        };
+        Grip::Edge {
+            button,
+            fixed,
+            was,
+            beside: at.x - self.x(p, end as f32),
+            before,
         }
     }
 
     /// The pointer is here now.
-    fn pull(&mut self, p: &Places, s: &Scene<'_>, x: f32) -> Option<Wish> {
+    fn pull(&mut self, p: &Places, s: &Scene<'_>, to: egui::Pos2) -> Vec<Wish> {
+        let mut wishes = Vec::new();
+        if let Some(Grip::Waits { at, shift }) = self.grip {
+            if at.distance(to) < SLACK {
+                return wishes;
+            }
+            self.grip = Some(self.begin(p, s.held.unwrap_or_default(), at, shift));
+            wishes.push(Wish::Begin);
+        }
+        wishes.extend(self.pull_on(p, s, to.x));
+        wishes
+    }
+
+    fn pull_on(&mut self, p: &Places, s: &Scene<'_>, x: f32) -> Option<Wish> {
         // The last one there can be, for whoever pulls far out of the window.
         let most = Self::long(s) as usize;
-        let (update, edge) = (self.update(p, x).min(most), self.edge(p, x).min(most));
+        let update = self.update(p, x).min(most);
         match self.grip.clone()? {
+            Grip::Waits { .. } => None,
             Grip::Seek => Some(Wish::Seek(update)),
             Grip::Strip(off) => {
                 let share = p.strip.width() / Self::long(s);
@@ -443,21 +525,23 @@ impl Timeline {
                 None
             }
             Grip::Stretch(from) => {
+                let edge = self.edge(p, x).min(most);
                 let r = from.min(edge)..from.max(edge);
                 self.chosen = Some(Chosen::Time(r)).filter(|c| !c.updates().is_empty());
                 None
             }
-            Grip::Row(button, from) if from != update => {
-                let held = s.held?.to_vec();
-                self.grip = Some(Grip::Draw(button, from, held));
-                self.pull(p, s, x)
-            }
-            Grip::Row(..) => None,
             Grip::Draw(button, from, before) => {
                 let r = from.min(update)..from.max(update) + 1;
                 Some(self.set(button, r.clone(), r, &before))
             }
-            Grip::Edge(button, fixed, was, before) => {
+            Grip::Edge {
+                button,
+                fixed,
+                was,
+                beside,
+                before,
+            } => {
+                let edge = self.edge(p, x - beside).min(most);
                 // A press is at least one update long.
                 let r = if edge > fixed || (edge == fixed && fixed == was.start) {
                     fixed..edge.max(fixed + 1)
@@ -510,7 +594,7 @@ impl Timeline {
         inside.rect_filled(seen, 0.0, v.extreme_bg_color);
         self.paint_speed(&inside, p, s, v);
         let line = egui::Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color);
-        let font = FontId::proportional(13.0);
+        let font = FontId::proportional(p.size);
         if let Some(held) = s.held {
             for (i, (_, name, _)) in ROWS.iter().enumerate() {
                 let row = p.row_of(i);
@@ -545,8 +629,8 @@ impl Timeline {
             );
             inside.extend(dash);
         }
-        // The middle of the step: the car is where that has brought it.
-        let x = self.x(p, s.cursor as f32 + 0.5);
+        // The beginning of the step: the car is as it was before the buttons of that act.
+        let x = self.x(p, s.cursor as f32);
         inside.vline(x, seen.y_range(), egui::Stroke::new(2.0, CURSOR));
         let head = [vec2(-5.0, 0.0), vec2(5.0, 0.0), vec2(0.0, 7.0)];
         let head = head.map(|by| pos2(x, seen.top()) + by).to_vec();
@@ -661,7 +745,7 @@ impl Timeline {
                 at,
                 Align2::LEFT_CENTER,
                 text,
-                FontId::proportional(13.0),
+                FontId::proportional(p.size),
                 v.text_color(),
             );
         }

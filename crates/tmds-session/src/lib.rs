@@ -58,8 +58,8 @@ pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, 
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
 pub use registry::{CommandKind, FieldSpec, Spec};
 pub use runs::{
-    Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton, presses_of,
-    to_make,
+    CarAt, Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton,
+    presses_of, to_make,
 };
 pub use session::{Behind, Session, Stage, State};
 pub use studio::{Grounds, Picture, Reader, Report, Shell, Studio};

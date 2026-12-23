@@ -883,6 +883,7 @@ impl TracksView {
             taken = draw_labels(ui, rect, &camera, &o.labels);
         }
         self.ghost_names(ui, rect, &camera, &cars, &mut taken);
+        self.lines_legend(ui, rect.shrink(8.0));
         self.editor_marks(ui, rect, &camera);
         if (self.mode == Mode::Overview || self.mode.needs_ghost()) && !self.is_driving() {
             focus_ring(ui, rect, &response);
@@ -1429,7 +1430,10 @@ impl SourceView for TracksView {
                 .default_size(300.0)
                 .show(ui, |ui| self.info(ui));
         }
-        egui::Panel::top("tracks_controls").show(ui, |ui| self.controls(ui));
+        // On a phone the editor and the picture need all the room there is.
+        if !(self.is_editing() && crate::viewers::on_a_phone(ui)) {
+            egui::Panel::top("tracks_controls").show(ui, |ui| self.controls(ui));
+        }
         if let Some(e) = &self.open_error {
             ui.colored_label(
                 ui.visuals().error_fg_color,

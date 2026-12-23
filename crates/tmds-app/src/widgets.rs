@@ -6,6 +6,8 @@
 
 #![allow(clippy::disallowed_methods)]
 
+use std::ops::RangeInclusive;
+
 use eframe::egui;
 use tmds_session::{Command, Studio};
 
@@ -48,6 +50,44 @@ impl Rail {
     pub fn tooltip(self, text: String) {
         self.response.on_hover_text_at_pointer(text);
     }
+}
+
+/// What a slider goes through, whatever it is for.
+pub struct Scale {
+    pub limits: (f64, f64),
+    /// Small values get as much room as large ones.
+    pub logarithmic: bool,
+    pub decimals: usize,
+    pub unit: &'static str,
+}
+
+/// How many decimals show `now` as it is: a program can choose what the slider itself would not.
+fn decimals_of(now: f64, usual: usize) -> usize {
+    let is_shown = |d: &usize| (egui::emath::round_to_decimals(now, *d) - now).abs() < 1.0e-6;
+    (usual..=3).find(is_shown).unwrap_or(usual)
+}
+
+/// What the box with the number takes at most, with the space before it.
+fn number_width(ui: &egui::Ui, now: f64, scale: &Scale) -> f32 {
+    let (least, most) = scale.limits;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let usual = scale.decimals;
+    let all = [
+        (least, usual),
+        (most, usual),
+        (now, decimals_of(now, usual)),
+    ];
+    let widest = all.map(|(v, decimals)| {
+        let text = format!("{v:.decimals$}{}", scale.unit);
+        let text = ui
+            .painter()
+            .layout_no_wrap(text, font.clone(), egui::Color32::WHITE);
+        text.size().x
+    });
+    let space = ui.spacing();
+    let least = space.interact_size.x;
+    let text = widest.into_iter().fold(0.0, f32::max) + 2.0 * space.button_padding.x;
+    text.max(least) + 2.0 * space.item_spacing.x
 }
 
 /// How far a press on a surface is.
@@ -236,16 +276,127 @@ impl<'a> Widgets<'a> {
         }
     }
 
+    /// A slider that shows `now`, with its name before it if it has one, and the number behind it, which can be typed as well. All of a drag is one undo
+    /// step, and a key is one by itself. What it shows it leaves as it is, also outside `scale` or with more decimals: only a person changes it,
+    /// and only that keeps to the scale. (egui's own slider rounds in every frame what it is given, which would be a change that nobody has made.)
+    pub fn slider<C: Into<Command>>(
+        &mut self,
+        (name, hover): (&str, &str),
+        now: f64,
+        scale: &Scale,
+        make: impl Fn(f64) -> C,
+    ) {
+        let (studio, enabled) = (self.studio, self.enabled);
+        self.ui.horizontal(|ui| {
+            let label = (!name.is_empty()).then(|| ui.label(name).id);
+            let mut v = now;
+            let (least, most) = scale.limits;
+            let limits: RangeInclusive<f64> = least..=most;
+            let slider = egui::Slider::new(&mut v, limits.clone())
+                .logarithmic(scale.logarithmic)
+                .max_decimals(scale.decimals)
+                .clamping(egui::SliderClamping::Edits)
+                .show_value(false);
+            let room = ui.available_width() - number_width(ui, now, scale);
+            ui.spacing_mut().slider_width = room.clamp(40.0, 180.0);
+            let mut rail = ui.add_enabled(enabled, slider).on_hover_text(hover);
+            // The number is a widget by itself, which can be dragged and typed.
+            let number = egui::DragValue::new(&mut v)
+                .range(limits)
+                .clamp_existing_to_range(false)
+                .speed((most - least) / 300.0)
+                .max_decimals(decimals_of(now, scale.decimals))
+                .suffix(scale.unit)
+                .update_while_editing(false);
+            let mut number = ui.add_enabled(enabled, number).on_hover_text(hover);
+            if let Some(label) = label {
+                (rail, number) = (rail.labelled_by(label), number.labelled_by(label));
+            }
+            let mut is_held = false;
+            for r in [&rail, &number] {
+                note(r);
+                is_held |= r.is_pointer_button_down_on() || r.drag_stopped();
+            }
+            let w = Widgets::new(ui, studio);
+            w.send_held(is_held, (v != now).then(|| make(v).into()));
+        });
+    }
+
+    /// A colour that shows `now`, and opens a card to choose another one.
+    pub fn colour<C: Into<Command>>(
+        &mut self,
+        hover: &str,
+        now: [u8; 3],
+        make: impl Fn([u8; 3]) -> C,
+    ) {
+        let mut c = now;
+        let r = egui::color_picker::color_edit_button_srgb(self.ui, &mut c).on_hover_text(hover);
+        note(&r);
+        // It goes through another kind of colour and back in every frame, which alone is no choice.
+        let is_chosen = r.changed() && c != now;
+        // The card is a place of its own: what is dragged there does not belong to the button.
+        let input = |i: &egui::InputState| i.pointer.any_down() || i.pointer.any_released();
+        let is_held = self.ui.input(input) && egui::Popup::is_any_open(self.ui.ctx());
+        self.send_held(is_held, is_chosen.then(|| make(c).into()));
+    }
+
+    /// Sends what a gesture makes: all of it is one undo step, from the press until it is let go. A key is a step by itself.
+    fn send_held(&self, is_held: bool, command: Option<Command>) {
+        if is_held {
+            self.held();
+        }
+        match command {
+            Some(c) if is_held => self.studio.send_drag(c),
+            Some(c) => self.studio.send(c),
+            None => {}
+        }
+    }
+
+    /// The name of something, to be typed over. It is sent when somebody is done with it: with Enter, or by going elsewhere. Escape leaves it as it
+    /// was, and so does an empty one. `id`: another one for each thing that has a name.
+    pub fn name_field<C: Into<Command>>(
+        &mut self,
+        (id, width): (egui::Id, f32),
+        now: &str,
+        hover: &str,
+        make: impl Fn(String) -> C,
+    ) {
+        let typed = self.ui.data(|d| d.get_temp::<String>(id));
+        let mut text = typed.unwrap_or_else(|| now.to_owned());
+        let field = egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .desired_width(width)
+            .char_limit(64);
+        let r = self.ui.add(field).on_hover_text(hover);
+        note(&r);
+        if r.has_focus() {
+            self.ui.data_mut(|d| d.insert_temp(id, text));
+            return;
+        }
+        if r.lost_focus() {
+            let is_left = self.ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let name = text.trim();
+            if !is_left && !name.is_empty() && name != now {
+                self.studio.send(make(name.to_owned()));
+            }
+        }
+        self.ui.data_mut(|d| d.remove::<String>(id));
+    }
+
     /// A place that somebody draws on with the mouse or a finger. `touch` is told what they do, and what comes of that is to be sent with
     /// [`Studio::send_drag`]: all of it from the press until it is let go is one undo step. The clock is held meanwhile. While it has the
-    /// keyboard, the arrow keys are its own (`keys.rs`).
-    pub fn surface(
+    /// keyboard, the arrow keys are its own (`keys.rs`). `tip`: what is said about a place on it, if anything.
+    pub fn surface<'t>(
         &mut self,
         (id, rect): (egui::Id, egui::Rect),
         name: &str,
+        tip: impl Fn(egui::Pos2) -> Option<&'t str>,
         mut touch: impl FnMut(Touch),
     ) -> On {
-        let r = self.ui.interact(rect, id, egui::Sense::click_and_drag());
+        let mut r = self.ui.interact(rect, id, egui::Sense::click_and_drag());
+        if let Some(tip) = r.hover_pos().and_then(tip) {
+            r = r.on_hover_text_at_pointer(tip);
+        }
         note(&r);
         let is_down = r.is_pointer_button_down_on();
         let is_up = r.drag_stopped() || r.clicked();
@@ -359,6 +510,26 @@ pub fn button_here(ui: &mut egui::Ui, text: &str, hover: &str) -> bool {
     let r = ui.button(text).on_hover_text(hover);
     note(&r);
     r.clicked()
+}
+
+/// Whoever presses the mouse somewhere else is done with the field they were typing in, with the press and not only when they let go: what they have typed
+/// comes before what the button does that they press. To be called before all of them are there.
+pub fn end_typing_elsewhere(ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    let Some(field) = ctx
+        .memory(|m| m.focused())
+        .filter(|_| ctx.text_edit_focused())
+    else {
+        return;
+    };
+    let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
+    let Some(at) = pressed.flatten() else { return };
+    let is_there = ctx
+        .read_response(field)
+        .is_some_and(|r| r.rect.contains(at));
+    if !is_there {
+        ctx.memory_mut(|m| m.surrender_focus(field));
+    }
 }
 
 /// The picture has the keyboard while somebody drives, unless they have gone to a button with Tab: else the arrow keys would look for one.

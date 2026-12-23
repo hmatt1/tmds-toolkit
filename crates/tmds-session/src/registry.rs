@@ -129,7 +129,7 @@ macro_rules! commands {
     (@run Job $s:ident $c:ident $by:ident) => { $s.run_start($c, $by) };
     (@run Drive $s:ident $c:ident $by:ident) => { $c.run($s, $by) };
     (@run Run $s:ident $c:ident $by:ident) => { $c.run($s, $by) };
-    (@run Undo $s:ident $c:ident $by:ident) => { $s.run_undo($c, $by) };
+    (@run Undo $s:ident $c:ident $by:ident) => { $c.run($s, $by) };
 }
 
 /// The queries: besides their structs and table, the lookup by name.

@@ -182,7 +182,7 @@ Parameters here are the plan, not yet the promise. Each milestone's own design s
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `edit.undo`, `edit.redo` | V | with M18: `with_later`?, `skip`? | the caller's own. Not steps themselves. Return what was undone; `conflict` if somebody built on it. `with_later` takes that back, too; `skip` leaves the step out of the caller's list. Redo comes with M18 as well |
+| `edit.undo`, `edit.redo` | V | with M18: `with_later`?, `skip`? | the caller's own. Not steps themselves. **Both are built**; `edit.redo` does again what was undone last, until the caller's next edit. Return what was undone; `conflict` if somebody built on it. `with_later` takes that back, too; `skip` leaves the step out of the caller's list. |
 | `edit.history` | Q | `last`? | steps with words, who, and track |
 | `edit.apply` | E | `edits`: list of `{ name, params }`, `label`? | all or none, one step. Edits only |
 | `project.new` | V ⚠ | | `unsaved_changes` if there are any. Only the person can discard them |
@@ -263,23 +263,23 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 
 ### R5 Input editor (M16)
 
-Designed in [editor.md](editor.md). A run is a ghost whose buttons can change, with a number like `g13`: `ghosts.*`, `lines.*` and `drive.take_over` work for it, and `ghosts.get_buttons` tells its presses. **All of this group but the
-last two rows is built.** Steps are the run's own, with the countdown from -181 on.
+Designed in [editor.md](editor.md). A run is a ghost whose buttons can change, with a number like `g13`: `ghosts.*`, `lines.*` and `drive.take_over` work for it, and `ghosts.get_buttons` tells its presses. **All of this group is
+built.** Steps are the run's own, with the countdown from -181 on.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `timeline.open` | V | `ghost` | its buttons, or the steering of one without. The clock, the camera and the details follow it; with buttons the race begins with its countdown |
 | `timeline.close` | R | | a run in which nothing was changed goes with it, without a step |
-| `runs.edit` | R | `ghost`, `name`? | makes a run beside the ghost, answers with `run`, and opens its timeline. Of a run it only opens it. `needs_buttons` unless they are `same`, `not_ready` while they are tried. At most 20 |
-| `runs.set_presses` | E | `run`, `from_step`, `to_step`, `presses`, `buttons`? | replaces what these buttons do in this stretch. Drawing, stretching, deleting and pasting are all this. A press is `{ button, from_step, to_step }`. No `restart`: a run begins once |
+| `runs.add` | R | `of`, `name`?, `open`? | makes a run beside a ghost, or a variant beside a run, and answers with `run`. Without `open` the window stays as it is. Y behind the beginning is left out. `needs_buttons` unless they are `same`, `not_ready` while they are tried. At most 20 |
+| `runs.set_presses` | E | `run`, `from_step`, `to_step`, `presses`, `buttons`? | replaces what these buttons do in this stretch. Drawing, stretching, deleting and pasting are all this. A press is `{ button, from_step, to_step }`. No `restart`: a run begins once. `too_large` if the presses are together longer than all buttons held for the whole stretch |
 | `runs.move_presses` | E | `run`, `from_step`, `to_step`, `by_steps`, `buttons`? | to a later or an earlier time, in place of what they did there |
 | `runs.insert_steps` | E | `run`, `at_step`, `steps` | what is behind it happens later |
 | `runs.delete_steps` | E | `run`, `from_step`, `to_step` | what is behind it happens earlier |
-| `runs.keep` | R | `run`, `name`? | an ordinary ghost with the same number. Undo makes it a run again |
+| `runs.hold_last` | R | `run` | the buttons of the last step stay held until the finish; `not_now` if it is not reached within 10 s |
+| `runs.keep` | R | `run`, `name`? | an ordinary ghost with the same number, with the buttons up to where the drive ends. Undo makes it a run again |
 | `runs.discard` | R | `run` | undo brings it back |
-| `runs.get` | Q | `run` | `state` (`driving`, `finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`, `waiting`), `changed_from_step` (the buttons), `differs_from_step` (the car), finish and splits with gaps to the original, `missed`, `driven_to_step` |
-| `runs.try` | Q | `run`, `variants`, `until_step`? | later: thousands of variants for a script, without touching the document (editor.md 6) |
-| `runs.duplicate` | E | `run`, `name`? | later: a branch is a run beside another one |
+| `runs.get` | Q | `run`, `at_step`? | `state` (`driving`, `finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`, `waiting`), `changed_from_step` (the buttons), `differs_from_step` (the car), finish and splits with gaps to the original, `missed`, `driven_to_step`; with `at_step` also `at`: `position` in u, `kmh` and `direction` before that step |
+| `runs.try` | Q | `run`, `variants`, `until_step`?, `at_step`? | drives variants without touching the document: `tried` and, for each, state, finish, splits and the car at `at_step`. At most 100 000 steps in a call (editor.md 6) |
 
 `R`: a step that is undone like an edit, but needs more than the document to be made. `drive.stop { keep }` after taking over a run puts the drive into that run.
 
@@ -301,12 +301,15 @@ last two rows is built.** Steps are the run's own, with the countdown from -181 
 
 ### R8 Lines (M13)
 
+Built and described in [lines.md](lines.md): what a look is made of, what the colours stand for, where a line runs.
+
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `lines.set` | E | `ghosts`? (without: the default for all), `shown`?, `width`?, `width_in`? (`world`, `screen`), `opacity`?, `part`? (`behind`, `ahead`, `both`), `colour`? | a colour, or `{ by, stops, range }` |
-| `lines.get_legend` | Q | `ghost`? | colours and values |
+| `lines.set` | E | `ghosts`? (without: for all that have no choice of their own), `shown`?, `width`?, `width_in`? (`screen`, `world`), `opacity`?, `through`? (`hidden`, `faint`, `full`), `part`? (`whole`, `driven`, `next`), `next_s`?, `colour`?, `legend`? | `colour`: `own`, one like `#ff8800`, or `{ by, stops, range }` |
+| `lines.get` | Q | `ghost`? | as `lines.set` takes it |
+| `lines.get_legend` | Q | `ghost`? | what the colours stand for, and their unit |
 
-`by` is `speed`, `acceleration`, `slide`, `height` or `gap`.
+`by` is `speed`, `acceleration`, `slide` or `height`; `gap` comes later.
 
 ### R9 Physics lab (M17)
 

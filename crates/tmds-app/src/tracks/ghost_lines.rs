@@ -6,7 +6,6 @@
 //! that is seen are a few numbers for each line, written when they change; what the colours stand for is a number for each point. While
 //! nothing changes, playing and driving neither upload anything nor ask for memory here.
 
-mod controls;
 mod panel;
 
 use std::cell::{Cell, RefCell};
@@ -17,7 +16,7 @@ use std::sync::{Arc, Weak};
 use tmds_render::{Along, LineOverlay, RibbonLook, RibbonWidth};
 use tmds_session::{
     Driver, GhostKey, Gradient, LINE_HEIGHT, Legend, LineBy, LineColour, LineLook, Rgb, Spreads,
-    Through, Whose, WidthIn,
+    State, Through, Whose, WidthIn,
 };
 
 use super::TracksView;
@@ -184,6 +183,19 @@ impl TracksView {
         }
     }
 
+    /// The look that a line is drawn with: the run that is edited is always seen, and what it was made of faintly beside it. `edited`: those two.
+    fn drawn_as(s: &State, edited: Option<(GhostKey, GhostKey)>, key: GhostKey) -> LineLook {
+        let mut l = s.line(key);
+        match edited {
+            Some((run, _)) if key == run => l.shown = Some(true),
+            Some((_, of)) if key == of => {
+                (l.shown, l.opacity) = (Some(true), l.opacity * ORIGINAL);
+            }
+            _ => {}
+        }
+        l
+    }
+
     /// Whose line the panel changes, as long as there is such a ghost; `None` for all.
     fn line_target(&self) -> Option<GhostKey> {
         let s = self.playback.state();
@@ -195,7 +207,7 @@ impl TracksView {
     /// The scale of the colours that the panel changes. If those are of all lines and there are none, that of a line which has some. `None`
     /// if no such line is drawn, or if the scale is hidden.
     fn lines_scale(&self) -> Option<LinesScale> {
-        let target = self.line_target();
+        let (target, edited) = (self.line_target(), self.edited());
         let s = self.playback.state();
         let of = (s.revision, target, self.lines.on);
         if let Some((o, scale)) = &*self.lines.scale.borrow()
@@ -205,7 +217,11 @@ impl TracksView {
         }
         let spreads = &mut self.lines.drawn.borrow_mut().spreads;
         let mut find = || {
-            let is_drawn = |k: &GhostKey| s.line(*k).shown.unwrap_or(self.lines.on);
+            let is_drawn = |k: &GhostKey| {
+                Self::drawn_as(&s, edited, *k)
+                    .shown
+                    .unwrap_or(self.lines.on)
+            };
             let race = s.race.as_ref().filter(|_| s.doc.legend_shown())?;
             let drawn = || race.shown(&s.doc).map(|(k, _)| k).filter(is_drawn);
             let common = s.doc.line(None);
@@ -249,8 +265,11 @@ impl TracksView {
                 let ghosts = || race.into_iter().flat_map(|r| &r.ghosts);
                 held.keep(|id| ghosts().any(|e| line_id(e.key) == id));
             }
-            let compared = |key| edited.is_some_and(|(run, of)| key == run || key == of);
-            let wanted = |key| compared(key) || s.line(key).shown.unwrap_or(self.lines.on);
+            let wanted = |key| {
+                Self::drawn_as(&s, edited, key)
+                    .shown
+                    .unwrap_or(self.lines.on)
+            };
             let mut shown = race.into_iter().flat_map(|r| r.shown(&s.doc));
             let next = shown.find(|(k, _)| !held.holds(line_id(*k)) && wanted(*k));
             // What does not fit is not tried again and again.
@@ -333,18 +352,7 @@ impl TracksView {
         };
         let race = s.race.as_ref();
         let edited = self.edited();
-        // The look a line is drawn with: the run that is edited is always seen, and what it was made of faintly beside it.
-        let drawn_as = |key: GhostKey| {
-            let mut l = s.line(key);
-            match edited {
-                Some((run, _)) if key == run => l.shown = Some(true),
-                Some((_, of)) if key == of => {
-                    (l.shown, l.opacity) = (Some(true), l.opacity * ORIGINAL);
-                }
-                _ => {}
-            }
-            l
-        };
+        let drawn_as = |key| Self::drawn_as(&s, edited, key);
         let shown = || {
             race.into_iter().flat_map(|r| {
                 let start = |k| r.entry(k).map_or(0, |e| e.offset);

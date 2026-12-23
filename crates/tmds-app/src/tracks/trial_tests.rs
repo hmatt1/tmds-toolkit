@@ -183,8 +183,7 @@ fn tap(w: &mut Window, v: &mut TracksView, key: Key, modifiers: Modifiers) {
     }
 }
 
-/// Ctrl+Z whatever has the keyboard, but for a text field. Its neighbours do nothing: Ctrl+Shift+Z is redo, which is not there yet,
-/// and AltGr+Z writes a letter on some keyboards.
+/// Ctrl+Z whatever has the keyboard, but for a text field, and Ctrl+Y or Ctrl+Shift+Z does it again. AltGr+Z writes a letter on some keyboards.
 #[test]
 fn only_ctrl_z_undoes() {
     let mut w = Window::new(None, [900, 600]);
@@ -201,9 +200,21 @@ fn only_ctrl_z_undoes() {
     };
     show_silver(&mut w, &mut v);
     let command = Modifiers::COMMAND;
-    for more in [Modifiers::SHIFT, Modifiers::ALT] {
-        tap(&mut w, &mut v, Key::Z, command | more);
+    // Nothing was undone yet, so there is nothing to do again.
+    for (key, more) in [
+        (Key::Z, Modifiers::SHIFT),
+        (Key::Y, Modifiers::NONE),
+        (Key::Z, Modifiers::ALT),
+        (Key::Y, Modifiers::ALT),
+    ] {
+        tap(&mut w, &mut v, key, command | more);
         assert_eq!(v.playback.on(), [false, true, true], "{more:?}");
+    }
+    for (key, more) in [(Key::Z, Modifiers::SHIFT), (Key::Y, Modifiers::NONE)] {
+        tap(&mut w, &mut v, Key::Z, command);
+        assert_eq!(v.playback.on(), [false, false, true]);
+        tap(&mut w, &mut v, key, command | more);
+        assert_eq!(v.playback.on(), [false, true, true], "{key:?}");
     }
     // A button has the keyboard: Space is its own, Ctrl+Z is not.
     tap(&mut w, &mut v, Key::Tab, Modifiers::NONE);
@@ -478,7 +489,14 @@ fn the_fence_stands_where_it_should() {
     assert_eq!(holes(&main), open.len(), "one that is not before a `mod`");
 
     // Files that have moved, though what is around them has not. `forbid` cannot be taken back inside.
-    let moved = ["tracks/ghost_bar.rs", "tracks/drive.rs"];
+    let moved = [
+        "tracks/ghost_bar.rs",
+        "tracks/drive.rs",
+        "tracks/ghost_lines/panel.rs",
+        "tracks/editor/mod.rs",
+        "tracks/editor/timeline.rs",
+        "tracks/editor/clip.rs",
+    ];
     for name in moved {
         let text = read(&src.join(name));
         let line = "#![forbid(clippy::disallowed_methods)]";

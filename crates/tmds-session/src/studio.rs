@@ -139,6 +139,11 @@ impl Studio {
         self.0.session.borrow_mut().mark_saved(number);
     }
 
+    /// The person has this run as a file now, as it was when that began.
+    pub fn tell_run_saved(&self, number: u32, run: &std::sync::Arc<crate::Run>) {
+        self.0.session.borrow_mut().mark_run_saved(number, run);
+    }
+
     /// The open track can be driven on. `balloon`: the ones it is shown with. To be called again when that changes.
     pub fn bring_grounds(&self, balloon: u8, grounds: Option<Grounds>) {
         if let Some(race) = self.0.session.borrow_mut().race_to_change() {

@@ -267,6 +267,7 @@ impl Document {
         for (n, track) in self.numbers() {
             *shown.entry(track).or_default() += usize::from(self.shown(n));
         }
+        memory += self.runs().map(|(_, r)| r.memory()).sum::<usize>();
         if self.runs().count() > MAX_RUNS {
             return Err(Error::too_large("runs in a project", MAX_RUNS));
         }

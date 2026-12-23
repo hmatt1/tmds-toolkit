@@ -17,7 +17,7 @@ use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which,
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, MAX_OFFSET, SKINS, clean_name};
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
-use crate::runs::{Press, RunButton};
+use crate::runs::{Press, RunButton, Variant};
 use crate::session::{Behind, Session, Stage};
 
 /// What an edit is told besides the document.
@@ -386,14 +386,17 @@ commands! {
     /// Closes the timeline. A run in which nothing was changed goes with it; every other one stays in the list of ghosts.
     Run TimelineClose = "timeline.close" {} optional {}
 
-    /// Makes a run of a ghost: a copy whose buttons can be changed, beside the ghost, which stays as it is. Only for one whose buttons give exactly
-    /// its drive. Its timeline opens. Of a run it only opens the timeline. At most 20 runs.
-    Run RunsEdit = "runs.edit" {
-        /// Which one, like `g12`.
-        ghost: GhostRef,
+    /// Makes a run: a copy whose buttons can be changed, beside what it is a copy of, which stays as it is. Of a ghost only if its buttons give exactly
+    /// its drive; Y that was pressed after its finish is left out, since it would begin the race again if the run finishes later. Of a run it is a variant
+    /// beside it, compared with the same ghost. At most 20 runs.
+    Run RunsAdd = "runs.add" {
+        /// The ghost or the run it is a copy of, like `g12`.
+        of: GhostRef,
     } optional {
         /// What the run is called, in 1 to 64 letters.
         name: Option<String>,
+        /// Whether its timeline opens and the view follows it. That is the person's window: not if it is left out.
+        open: bool,
     }
 
     /// Replaces what some buttons of a run do in a stretch of time: drawing, stretching, deleting and pasting are all this. The run is driven again
@@ -456,6 +459,13 @@ commands! {
         name: Option<String>,
     }
 
+    /// Makes a run longer that ends before the finish because its buttons do: those of its last step stay held until the car has finished. If it does
+    /// not within ten seconds, nothing happens, and that is an error.
+    Run RunsHoldLast = "runs.hold_last" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+    } optional {}
+
     /// Takes a run away. Undo brings it back.
     Run RunsDiscard = "runs.discard" {
         /// Which run, like `g13`.
@@ -464,6 +474,10 @@ commands! {
 
     /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens.
     Undo EditUndo = "edit.undo" {} optional {}
+
+    /// Does again what the caller has undone last, step by step, until their next edit. If somebody else has changed the same thing since, nothing
+    /// happens.
+    Undo EditRedo = "edit.redo" {} optional {}
 }
 
 queries! {
@@ -507,7 +521,24 @@ queries! {
     Query RunsGet = "runs.get" {
         /// Which run, like `g13`.
         run: GhostRef,
-    } optional {}
+    } optional {
+        /// Tells where the car is before this step, how fast it is and which way it goes.
+        at_step: Option<i32>,
+    }
+
+    /// Drives variants of a run without changing anything, for programs that search for a better one. A call stops after 100000 steps and says how many
+    /// variants it has tried; the others are for the next call. Each variant is driven from its first other button on, so late changes cost little.
+    Query RunsTry = "runs.try" {
+        /// The run they are variants of, like `g13`.
+        run: GhostRef,
+        /// `{ "changes": [{ "from_step": 60, "to_step": 90, "presses": [...], "buttons": [...] }] }`, each change as in `runs.set_presses`.
+        variants: Vec<Variant>,
+    } optional {
+        /// Where to stop. The end of the buttons, or the finish, if it is left out.
+        until_step: Option<i32>,
+        /// Tells for each variant where the car is before this step, how fast it is and which way it goes.
+        at_step: Option<i32>,
+    }
 
     /// Tells how lines look. All of the answer can be given to `lines.set`. `own`: whether the ghost has any choice of its own.
     Query LinesGet = "lines.get" {} optional {
@@ -986,6 +1017,25 @@ pub struct Undone {
     pub undone: Option<String>,
 }
 
+/// What was done again.
+#[derive(Serialize)]
+pub struct Redone {
+    /// In words; `null` when there was nothing.
+    pub redone: Option<String>,
+}
+
+impl EditUndo {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Undone, Error> {
+        s.run_undo(by)
+    }
+}
+
+impl EditRedo {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Redone, Error> {
+        s.run_redo(by)
+    }
+}
+
 // --- queries ------------------------------------------------------------------------------------------------
 
 /// Where a time is taken. Numbers and laps count from 1, and a checkpoint's number is the one on the track's markers.
@@ -1212,7 +1262,17 @@ impl GhostsExport {
             let text = "a medal ghost belongs to the game; only ghosts of the project are exported";
             return Err(Error::invalid(text));
         };
+        if s.doc.run(n).is_some() && s.driven(n).is_none_or(|d| !d.is_done()) {
+            return Err(Error::new(
+                Kind::NotReady,
+                "this run is not driven to its end yet",
+            ));
+        }
         let Some(bytes) = s.file_of(n) else {
+            if s.doc.run(n).is_some() {
+                let text = "this run does not get past the countdown, so there is nothing in it";
+                return Err(Error::new(Kind::NotNow, text));
+            }
             return Err(match s.coming.get(&n) {
                 Some(job) => still_read(*job),
                 None => Error::new(Kind::NotFound, "there is no such ghost"),

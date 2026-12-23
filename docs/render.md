@@ -112,6 +112,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
   raw registers.
 - **Views**: `ViewMode::{Shaded, Normals, VertexColors, Uvs, Texture}`; `Wireframe::{Off, Overlay, Only}` draws the
   outlines of the DS polygons (quads as quads, not the split triangles).
+- **Lines with a thickness** (`ribbon.rs`, M13): an overlay whose pieces know their way up and their steps is drawn as a ribbon, with a width on the screen or in the world and colours by a value ([studio/lines.md](studio/lines.md)).
 - **Line overlays** (`overlay.rs`, M3): `LineOverlay { lines: Vec<Line { a, b, color } > }` with helpers `add_box`
   (axis-aligned box: footprint grid cells), `add_box_corners` (any 8 corners: a rotated trigger box) and
   `add_triangle`; `surface_color(value)` colours a collision triangle's surface value (the car's `SurfaceType`

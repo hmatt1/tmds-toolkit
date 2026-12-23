@@ -15,7 +15,7 @@ pub fn area() -> Area {
             ("drive.stop", json!({ "keep": true })),
         ],
         examples: vec![
-            ("runs.edit", json!({ "ghost": "g1" }), |r, s| {
+            ("runs.add", json!({ "of": "g1", "open": true }), |r, s| {
                 r["run"] == "g2" && s.stage.timeline == Some(RUN) && s.start() == -181.0
             }),
             (
@@ -39,8 +39,29 @@ pub fn area() -> Area {
                 json!({ "run": "g2", "from_step": 0, "to_step": 30 }),
                 |_, s| s.buttons(RUN).map(<[_]>::len) == Some(300),
             ),
-            ("runs.get", json!({ "run": "g2" }), |r, _| {
-                r["state"] == "no_more_buttons" && r["of"] == "g1" && r["last_step"] == 118
+            (
+                "runs.get",
+                json!({ "run": "g2", "at_step": 100 }),
+                |r, _| {
+                    r["state"] == "no_more_buttons"
+                        && r["of"] == "g1"
+                        && r["last_step"] == 118
+                        && r["at"]["kmh"].as_i64() > Some(10)
+                },
+            ),
+            (
+                "runs.try",
+                json!({ "run": "g2", "at_step": 110, "variants": [{ "changes": [] },
+                    { "changes": [{ "from_step": 80, "to_step": 119, "buttons": ["accelerate"], "presses": [] }] }] }),
+                |r, _| {
+                    let kmh = |i: usize| r["results"][i]["at"]["kmh"].as_i64();
+                    r["tried"] == 2 && kmh(1) < kmh(0)
+                },
+            ),
+            ("runs.hold_last", json!({ "run": "g2" }), |r, s| {
+                r["steps"].as_u64() > Some(50)
+                    && s.driven(2)
+                        .is_some_and(|d| d.result().and_then(|r| r.time_raw()).is_some())
             }),
             (
                 "runs.keep",

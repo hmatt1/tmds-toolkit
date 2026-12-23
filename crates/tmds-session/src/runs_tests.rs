@@ -42,7 +42,7 @@ fn editing_on(race: Race) -> Session {
         json!({ "keep": true, "name": "Mine" }),
     );
     finish_jobs(&mut s);
-    let run = call(&mut s, ME, "runs.edit", json!({ "ghost": "g1" }));
+    let run = call(&mut s, ME, "runs.add", json!({ "of": "g1", "open": true }));
     assert_eq!(run["run"], "g2");
     s
 }
@@ -336,7 +336,7 @@ fn a_sixth_near_piece_ends_a_run() {
     call(&mut s, ME, "playback.step", json!({ "steps": 400 }));
     call(&mut s, ME, "drive.stop", json!({ "keep": true }));
     finish_jobs(&mut s);
-    call(&mut s, ME, "runs.edit", json!({ "ghost": "g1" }));
+    call(&mut s, ME, "runs.add", json!({ "of": "g1", "open": true }));
     assert_eq!(get(&mut s)["state"], "no_more_buttons");
     hold(&mut s, "accelerate", 0, 1500);
     let is = get(&mut s);
@@ -464,10 +464,8 @@ fn a_kept_run_is_a_ghost_with_its_number() {
     assert_eq!(is["buttons"]["state"], "same");
     assert_ne!(is["time_raw"], time);
     // The one that was edited can be edited again.
-    assert_eq!(
-        call(&mut s, ME, "runs.edit", json!({ "ghost": "g2" }))["run"],
-        "g3"
-    );
+    let again = call(&mut s, ME, "runs.add", json!({ "of": "g2" }));
+    assert_eq!(again["run"], "g3");
 }
 
 #[test]
@@ -484,10 +482,7 @@ fn a_discarded_run_comes_back() {
     call(&mut s, ME, "timeline.open", json!({ "ghost": "g2" }));
     call(&mut s, ME, "timeline.close", json!({}));
     assert!(s.state().doc.has(2));
-    assert_eq!(
-        call(&mut s, ME, "runs.edit", json!({ "ghost": "g2" }))["run"],
-        "g2"
-    );
+    call(&mut s, ME, "timeline.open", json!({ "ghost": "g2" }));
     assert_eq!(s.state().stage.timeline, Some(GhostKey::Number(2)));
 }
 
@@ -523,11 +518,8 @@ fn a_run_outlives_its_track_and_its_game() {
     s.bring_drives_back();
     s.open_race(Some(made_up::race()));
     finish_jobs(&mut s);
-    let back = call(&mut s, ME, "ghosts.get", json!({ "ghost": "g2" }));
-    assert_eq!(
-        (&back["time_raw"], &back["buttons"]["state"]),
-        (&is["finish_time_raw"], &json!("same"))
-    );
+    assert_eq!(get(&mut s), is, "it is the same run");
+    is_as_from_the_start(&s);
     assert_eq!(s.state().unsaved(), ["Mine", "Mine, edited"]);
 }
 
@@ -540,7 +532,7 @@ fn driving_on_changes_the_run() {
     let over = json!({ "ghost": "g2", "at": { "step": 120 } });
     call(&mut s, SCRIPT, "drive.take_over", over.clone());
     finish_jobs(&mut s);
-    let e = refused(&mut s, "runs.edit", json!({ "ghost": "g1" }));
+    let e = refused(&mut s, "runs.add", json!({ "of": "g1", "open": true }));
     assert_eq!(e.kind, Kind::Busy);
     assert_eq!(s.state().drive.wheel().and_then(|w| w.run), Some(2));
     call(&mut s, SCRIPT, "drive.hold", json!({ "brake": true }));
@@ -577,7 +569,7 @@ fn driving_on_changes_the_run() {
 fn what_does_not_work_says_why() {
     let mut s = editing();
     let kind = |s: &mut Session, name: &str, params: Json| refused(s, name, params).kind;
-    let medal = refused(&mut s, "runs.edit", json!({ "ghost": "gold" }));
+    let medal = refused(&mut s, "runs.add", json!({ "of": "gold", "open": true }));
     assert_eq!(
         (
             medal.kind,
@@ -614,10 +606,453 @@ fn what_does_not_work_says_why() {
     assert_eq!(kind(&mut s, "runs.move_presses", far), Kind::Invalid);
     // No more than there is room for.
     for _ in 0..MAX_RUNS - 1 {
-        call(&mut s, ME, "runs.edit", json!({ "ghost": "g1" }));
+        call(&mut s, ME, "runs.add", json!({ "of": "g1", "open": true }));
     }
     assert_eq!(
-        kind(&mut s, "runs.edit", json!({ "ghost": "g1" })),
+        kind(&mut s, "runs.add", json!({ "of": "g1", "open": true })),
         Kind::TooLarge
     );
+}
+
+/// A closed game sets a run aside as it is: with the buttons behind an early end, and also if it does not even get past the countdown.
+#[test]
+fn a_closed_game_keeps_every_button() {
+    for (from, to) in [(80, 82), (-100, -90)] {
+        let mut s = editing();
+        hold(&mut s, "respawn", from, to);
+        let before = s.state().doc.run(2).cloned().expect("a run");
+        assert!(get(&mut s)["driven_to_step"].as_i64() < Some(80));
+        s.close_game();
+        assert_eq!(s.drive_names(), ["Mine", "Mine, edited"]);
+        s.bring_drives_back();
+        s.open_race(Some(made_up::race()));
+        finish_jobs(&mut s);
+        assert_eq!(s.state().doc.run(2), Some(&before), "{from}");
+        // Without that press it is the whole drive again.
+        let away = json!({ "run": "g2", "from_step": from, "to_step": to, "buttons": ["respawn"], "presses": [] });
+        call(&mut s, ME, "runs.set_presses", away);
+        let is = get(&mut s);
+        assert!(
+            is["state"] == "finished" && is["changed_from_step"].is_null(),
+            "{is}"
+        );
+    }
+}
+
+#[test]
+fn steps_of_a_run_can_be_done_again() {
+    let mut s = editing();
+    hold(&mut s, "left", 30, 40);
+    hold(&mut s, "brake", 60, 70);
+    let is = get(&mut s);
+    for _ in 0..3 {
+        call(&mut s, ME, "edit.undo", json!({}));
+    }
+    assert!(!s.state().doc.has(2), "not even made");
+    assert!(s.state().can_redo);
+    for _ in 0..3 {
+        call(&mut s, ME, "edit.redo", json!({}));
+    }
+    assert!(!s.state().can_redo);
+    assert_eq!(get(&mut s), is);
+    is_as_from_the_start(&s);
+    assert!(call(&mut s, ME, "edit.redo", json!({}))["redone"].is_null());
+    // Another edit, and what was undone is forgotten.
+    call(&mut s, ME, "edit.undo", json!({}));
+    hold(&mut s, "right", 10, 12);
+    assert!(!s.state().can_redo);
+    // A kept drive that undo has taken away comes back in either way, not twice.
+    let mut s = Session::default();
+    s.open_race(Some(made_up::race()));
+    call(&mut s, SCRIPT, "drive.start", json!({}));
+    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 300 }));
+    call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
+    call(&mut s, SCRIPT, "edit.undo", json!({}));
+    assert!(s.state().undone.is_some());
+    call(&mut s, SCRIPT, "edit.redo", json!({}));
+    assert!(s.state().doc.has(1) && s.state().undone.is_none());
+    assert!(!s.state().can_redo, "that is the person's");
+}
+
+/// As long as a run is still driven there is no file of it, rather than one that ends too early.
+#[test]
+fn half_a_run_is_not_exported() {
+    let mut s = editing();
+    // It stands still for long.
+    let still = json!({ "run": "g2", "from_step": 0, "to_step": 30_000, "presses": [] });
+    call(&mut s, ME, "runs.set_presses", still);
+    let to = json!({ "ghost": "g2", "to": "return" });
+    assert_eq!(
+        refused(&mut s, "ghosts.export", to.clone()).kind,
+        Kind::NotReady
+    );
+    assert_eq!(s.state().file_of(2), None);
+    finish_jobs(&mut s);
+    call(&mut s, ME, "ghosts.export", to.clone());
+    is_as_from_the_start(&s);
+    hold(&mut s, "respawn", -100, -90);
+    assert_eq!(refused(&mut s, "ghosts.export", to).kind, Kind::NotNow);
+}
+
+/// A program makes a run beside whatever the person looks at.
+#[test]
+fn a_program_does_not_take_the_window() {
+    let mut s = editing();
+    call(&mut s, ME, "timeline.open", json!({ "ghost": "gold" }));
+    call(&mut s, ME, "playback.play", json!({}));
+    call(
+        &mut s,
+        ME,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "shown": false }),
+    );
+    let run = call(&mut s, SCRIPT, "runs.add", json!({ "of": "g1" }));
+    assert_eq!(run["run"], "g3");
+    let stage = &s.state().stage;
+    assert_eq!(
+        stage.timeline,
+        Some(GhostKey::Medal(tmds_core::ghosts::Medal::Gold))
+    );
+    assert_eq!(
+        stage.followed,
+        GhostKey::Medal(tmds_core::ghosts::Medal::Gold)
+    );
+    assert!(stage.transport.playing && !s.state().doc.shown(1));
+}
+
+/// A drive with a Y behind its finish, where that did nothing: as a run that finishes later it must not begin again.
+#[test]
+fn a_late_restart_is_left_out() {
+    let mut s = editing();
+    let run = s.state().doc.run(2).cloned().expect("a run");
+    let finish = get(&mut s)["finish_time_raw"].clone();
+    // The same drive, and Y pressed soon after the finish.
+    let mut d = Drive::new(made_up::ground(), run.start);
+    let over = s
+        .state()
+        .driven(2)
+        .and_then(|d| d.result()?.ghost.finish_record())
+        .expect("finishes")
+        + 181;
+    let mut held = run.buttons.to_vec();
+    for b in &mut held[over + 10..over + 20] {
+        *b = b.with(Buttons::RESTART);
+    }
+    d.extend(&held).expect("possible");
+    d.advance(usize::MAX);
+    assert_eq!(d.attempts().len(), 1, "it does nothing there");
+    let file =
+        tmds_sim::ghost::write_ghost(&d, &tmds_sim::ghost::About::default()).expect("a file");
+    let from = json!({ "from": { "bytes": made_up::to_base64(&file) } });
+    call(&mut s, ME, "ghosts.import", from);
+    finish_jobs(&mut s);
+    assert_eq!(
+        call(&mut s, ME, "runs.add", json!({ "of": "g3" }))["run"],
+        "g4"
+    );
+    let get = |s: &mut Session| call(s, ME, "runs.get", json!({ "run": "g4" }));
+    let is = get(&mut s);
+    assert_eq!(is["finish_time_raw"], finish);
+    assert!(
+        is["changed_from_step"].is_null() && is["differs_from_step"].is_null(),
+        "{is}"
+    );
+    let run = s.state().doc.run(4).expect("a run");
+    assert!(run.leaves_out_restarts() && !run.buttons.iter().any(|b| b.has(Buttons::RESTART)));
+    let slower = json!({ "run": "g4", "from_step": 60, "to_step": 100, "buttons": ["brake"],
+        "presses": [{ "button": "brake", "from_step": 60, "to_step": 100 }] });
+    call(&mut s, ME, "runs.set_presses", slower);
+    let is = get(&mut s);
+    assert_eq!(is["state"], "finished", "{is}");
+    assert!(is["finish_time_raw"].as_i64() > finish.as_i64());
+}
+
+/// Closing a run in which nothing was done takes back its making, not an import that began since.
+#[test]
+fn closing_a_run_leaves_an_import_alone() {
+    let mut s = editing();
+    let import = call(&mut s, ME, "ghosts.import", crate::tests::import("Anna"));
+    call(&mut s, ME, "timeline.close", json!({}));
+    assert!(!s.state().doc.has(2));
+    assert!(!s.state().can_redo, "no trace");
+    finish_jobs(&mut s);
+    let job = call(&mut s, ME, "jobs.get", json!({ "job": import["job"] }));
+    assert_eq!(job["state"], "done");
+    assert!(s.state().doc.has(3));
+}
+
+#[test]
+fn a_saved_run_is_not_named_as_unsaved() {
+    let mut s = editing();
+    s.mark_saved(1);
+    assert!(!s.state().has_unsaved());
+    hold(&mut s, "brake", 60, 70);
+    let as_saved = s.state().doc.run(2).cloned().expect("a run");
+    assert_eq!(s.state().unsaved(), ["Mine, edited"]);
+    s.mark_run_saved(2, &as_saved);
+    assert!(!s.state().has_unsaved());
+    // Changed since: that is in no file. Undone, it is again as in the file.
+    hold(&mut s, "left", 30, 33);
+    assert_eq!(s.state().unsaved(), ["Mine, edited"]);
+    s.mark_run_saved(2, &as_saved);
+    assert_eq!(
+        s.state().unsaved(),
+        ["Mine, edited"],
+        "saving had begun before"
+    );
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert!(!s.state().has_unsaved());
+    // With a closed game it is set aside all the same.
+    s.close_game();
+    assert_eq!(s.drive_names(), ["Mine", "Mine, edited"]);
+    s.bring_drives_back();
+    s.open_race(Some(made_up::race()));
+    finish_jobs(&mut s);
+    call(&mut s, ME, "runs.keep", json!({ "run": "g2" }));
+    assert!(!s.state().has_unsaved());
+    // A file of a run that ends early does not hold all of its buttons.
+    let mut s = editing();
+    s.mark_saved(1);
+    hold(&mut s, "respawn", 80, 82);
+    let cut = s.state().doc.run(2).cloned().expect("a run");
+    s.mark_run_saved(2, &cut);
+    assert_eq!(s.state().unsaved(), ["Mine, edited"]);
+}
+
+/// Presses that lie over each other say nothing new, and would take for ever.
+#[test]
+fn presses_have_a_limit() {
+    let mut s = editing();
+    let many = |n: usize| {
+        let press = json!({ "button": "left", "from_step": 0, "to_step": 100_000 });
+        json!({ "run": "g2", "from_step": 0, "to_step": 100_000, "presses": vec![press; n] })
+    };
+    assert_eq!(
+        refused(&mut s, "runs.set_presses", many(9)).kind,
+        Kind::TooLarge
+    );
+    let all: Vec<Json> = ["left", "accelerate", "brake", "down", "respawn", "horn"]
+        .iter()
+        .map(|b| json!({ "button": b, "from_step": 0, "to_step": 50 }))
+        .collect();
+    let set = json!({ "run": "g2", "from_step": 0, "to_step": 50, "presses": all });
+    call(&mut s, ME, "runs.set_presses", set);
+}
+
+/// Another try beside a run: with its buttons, compared with the same ghost, and a name of its own.
+#[test]
+fn a_run_has_variants() {
+    let mut s = editing();
+    hold(&mut s, "brake", 60, 70);
+    let is = get(&mut s);
+    let next = |s: &mut Session, of: &str| {
+        let run = call(s, ME, "runs.add", json!({ "of": of, "open": true }))["run"].clone();
+        let of = call(s, ME, "runs.get", json!({ "run": run }));
+        (run, of)
+    };
+    let (g3, first) = next(&mut s, "g2");
+    assert_eq!(
+        (&g3, &first["name"]),
+        (&json!("g3"), &json!("Mine, edited 2"))
+    );
+    assert_eq!(
+        (&first["of"], &first["finish_time_raw"]),
+        (&json!("g1"), &is["finish_time_raw"])
+    );
+    assert_eq!(s.state().stage.timeline, Some(GhostKey::Number(3)));
+    assert_eq!(next(&mut s, "g3").1["name"], "Mine, edited 3");
+    assert_eq!(
+        next(&mut s, "g1").1["name"],
+        "Mine, edited 4",
+        "never the same"
+    );
+    // Each goes its own way.
+    let other =
+        json!({ "run": "g3", "from_step": 60, "to_step": 70, "buttons": ["brake"], "presses": [] });
+    call(&mut s, ME, "runs.set_presses", other);
+    assert_eq!(get(&mut s), is);
+    call(&mut s, ME, "runs.keep", json!({ "run": "g3" }));
+    assert_eq!(get(&mut s), is);
+}
+
+/// The buttons end just before the finish: with the last ones held on it gets there, and not one step more is added.
+#[test]
+fn the_last_buttons_can_stay_held() {
+    let mut s = editing();
+    let first = get(&mut s);
+    let e = refused(&mut s, "runs.hold_last", json!({ "run": "g2" }));
+    assert_eq!(e.kind, Kind::NotNow);
+    let record = s
+        .state()
+        .driven(2)
+        .and_then(|d| d.result()?.ghost.finish_record())
+        .expect("finishes");
+    let end = first["last_step"].as_i64().expect("a step") + 1;
+    let cut = json!({ "run": "g2", "from_step": record - 40, "to_step": end });
+    call(&mut s, ME, "runs.delete_steps", cut);
+    hold(&mut s, "horn", record as i32 - 42, record as i32 - 40);
+    assert_eq!(get(&mut s)["state"], "no_more_buttons");
+    let steps = s.history().len();
+    let more = call(&mut s, ME, "runs.hold_last", json!({ "run": "g2" }))["steps"]
+        .as_u64()
+        .expect("a number");
+    assert!((40..43).contains(&more), "{more}");
+    let is = get(&mut s);
+    assert_eq!(is["finish_time_raw"], first["finish_time_raw"], "{is}");
+    assert_eq!(s.history().len(), steps + 1);
+    let last = s
+        .state()
+        .buttons(GhostKey::Number(2))
+        .and_then(|b| b.last().copied());
+    assert_eq!(last, Some(A), "the horn is not a thing to hold");
+    is_as_from_the_start(&s);
+    call(&mut s, ME, "edit.undo", json!({}));
+    // Too far away, or without gas: nothing happens.
+    let gas = json!({ "run": "g2", "from_step": 20, "to_step": record - 40, "presses": [] });
+    call(&mut s, ME, "runs.set_presses", gas);
+    let before = s.state().doc.clone();
+    assert_eq!(
+        refused(&mut s, "runs.hold_last", json!({ "run": "g2" })).kind,
+        Kind::NotNow
+    );
+    assert!(s.state().doc == before);
+}
+
+/// A variant comes to what the same change makes of the run, wherever it is, and nothing has changed.
+#[test]
+fn variants_come_to_what_the_edit_does() {
+    let mut s = editing();
+    hold(&mut s, "left", 30, 33);
+    let one = |button: &str, from: i32, to: i32| {
+        json!({ "from_step": from, "to_step": to, "buttons": [button],
+            "presses": [{ "button": button, "from_step": from, "to_step": to }] })
+    };
+    let end = get(&mut s)["last_step"].as_i64().expect("a step") as i32;
+    let nothing = json!({ "from_step": 200, "to_step": end, "presses": [] });
+    let changes = [
+        vec![],
+        vec![one("brake", 60, 90)],
+        vec![one("brake", -100, -40), one("right", 100, 120)],
+        vec![one("respawn", 80, 82)],
+        vec![one("respawn", -100, -90)],
+        vec![one("accelerate", end - 5, end + 300)],
+        vec![nothing],
+    ];
+    let variants: Vec<Json> = changes.iter().map(|c| json!({ "changes": c })).collect();
+    let before = (s.state().doc.clone(), s.state().revision, s.history().len());
+    let all = call(
+        &mut s,
+        SCRIPT,
+        "runs.try",
+        json!({ "run": "g2", "variants": variants, "at_step": 110 }),
+    );
+    assert_eq!(
+        (s.state().doc.clone(), s.state().revision, s.history().len()),
+        before
+    );
+    assert_eq!(all["tried"], changes.len());
+    for (i, change) in changes.iter().enumerate() {
+        for c in change {
+            let mut set = c.clone();
+            set["run"] = json!("g2");
+            call(&mut s, ME, "runs.set_presses", set);
+        }
+        let is = call(
+            &mut s,
+            ME,
+            "runs.get",
+            json!({ "run": "g2", "at_step": 110 }),
+        );
+        let tried = &all["results"][i];
+        assert_eq!(tried["state"], is["state"], "{i}: {tried}");
+        assert_eq!(tried["finish_time_raw"], is["finish_time_raw"], "{i}");
+        let raw = |s: &Json| {
+            s["splits"]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|s| (s["at"].clone(), s["time_raw"].clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(raw(tried), raw(&is), "{i}");
+        assert_eq!(tried["at"], is["at"], "{i}");
+        if is["finish_time_raw"].is_null() {
+            assert_eq!(
+                tried["step"].as_i64(),
+                is["driven_to_step"].as_i64().map(|s| s + 1),
+                "{i}"
+            );
+        }
+        while s.history().len() > before.2 {
+            call(&mut s, ME, "edit.undo", json!({}));
+        }
+    }
+    // Up to a step, and only so many in one call.
+    let until = json!({ "run": "g2", "variants": [{ "changes": [] }], "until_step": 100 });
+    let r = call(&mut s, SCRIPT, "runs.try", until);
+    assert_eq!(
+        (&r["results"][0]["state"], &r["results"][0]["step"]),
+        (&json!("until_step"), &json!(100))
+    );
+    let many = vec![json!({ "changes": [one("brake", 0, 5)] }); 2000];
+    let r = call(
+        &mut s,
+        SCRIPT,
+        "runs.try",
+        json!({ "run": "g2", "variants": many }),
+    );
+    let tried = r["tried"].as_u64().expect("a number");
+    assert!((100..1000).contains(&tried), "{tried}");
+    let bad = json!({ "run": "g2", "variants": [{ "changes": [] }, { "changes": [one("restart", 0, 5)] }] });
+    assert_eq!(refused(&mut s, "runs.try", bad).kind, Kind::Invalid);
+}
+
+/// Record n is the car before the buttons of step n act, and place and speed are told for just that.
+#[test]
+fn the_car_at_a_step_is_the_one_of_the_recording() {
+    let mut s = editing();
+    let d = s.state().driven(2).expect("a run");
+    let ghost = &d.result().expect("a drive").ghost;
+    for step in [0, 1, 60, 100, 200] {
+        let at = d.car_at(step).expect("driven");
+        let recorded = ghost.records()[step as usize].position();
+        for (k, raw) in recorded.iter().enumerate() {
+            let recorded = f64::from(*raw) / 4096.0;
+            // The recording is up to 15 raw off.
+            assert!(
+                (at.position[k] - recorded).abs() < 16.0 / 4096.0,
+                "{step}: {at:?}"
+            );
+        }
+        assert_eq!(at.kmh > 0, step > 20, "{at:?}");
+    }
+    let way = d.car_at(200).and_then(|c| c.direction).expect("it moves");
+    let long = way.iter().map(|v| v * v).sum::<f64>();
+    assert!((long - 1.0).abs() < 1.0e-9);
+    assert_eq!(d.car_at(100_000), None);
+    // So a button of step 60 changes nothing before record 61.
+    hold(&mut s, "brake", 60, 90);
+    let parted = get(&mut s)["differs_from_step"].as_i64();
+    assert!(parted >= Some(61), "{parted:?}");
+}
+
+/// After a restart nothing of the run is left in what is driven.
+#[test]
+fn it_is_known_what_a_drive_replaces() {
+    let mut s = editing();
+    call(
+        &mut s,
+        SCRIPT,
+        "drive.take_over",
+        json!({ "ghost": "g2", "at": { "step": 120 } }),
+    );
+    finish_jobs(&mut s);
+    let from = |s: &Session| s.state().drive.wheel().and_then(Wheel::driven_from);
+    assert_eq!(from(&s), Some(120));
+    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 50 }));
+    assert_eq!(from(&s), Some(120));
+    call(&mut s, SCRIPT, "drive.back", json!({ "steps": 80 }));
+    assert_eq!(from(&s), Some(90));
+    call(&mut s, SCRIPT, "drive.restart", json!({}));
+    assert_eq!(from(&s), None);
 }

@@ -16,10 +16,10 @@ use eframe::egui;
 use tmds_core::ghosts::{Split, SplitPoint, TICK};
 use tmds_render::Camera;
 use tmds_session::{
-    Buttons, Command, DriveStart, DriveTakeOver, Driven, Driver, EditUndo, Ending, GhostKey,
-    LineBy, MAX_STEPS, Moment, OwnMoment, PlaybackPause, PlaybackSeek, PlaybackSet, PlaybackStep,
-    Rewrite, RunsDeleteSteps, RunsDiscard, RunsEdit, RunsInsertSteps, RunsKeep, SPEEDS,
-    TimelineClose, TimelineOpen, gap, point_name, to_make,
+    Buttons, Command, DriveStart, DriveTakeOver, Driven, Driver, EditRedo, EditUndo, Ending,
+    GhostKey, GhostsSet, LineBy, MAX_STEPS, Moment, OwnMoment, PlaybackPause, PlaybackSeek,
+    PlaybackSet, PlaybackStep, Rewrite, RunsAdd, RunsDeleteSteps, RunsDiscard, RunsHoldLast,
+    RunsInsertSteps, RunsKeep, SPEEDS, TimelineClose, TimelineOpen, gap, point_name, to_make,
 };
 
 use self::clip::Clip;
@@ -32,7 +32,13 @@ use crate::widgets::{Choice, Widgets};
 /// Narrower than this there are buttons instead of drawing.
 const SIMPLE: f32 = 860.0;
 /// From here on all that is said about a run fits one line.
-const ONE_LINE: f32 = 1180.0;
+const ONE_LINE: f32 = 1300.0;
+/// Room for the numbers at the white line.
+const NUMBERS: f32 = 330.0;
+/// How wide the name of a run can be typed, and the button of a variant.
+const NAME: f32 = 170.0;
+const VARIANT: f32 = 176.0;
+const NEW: f32 = 96.0;
 /// Steps that go in, or that a press has, if nothing says how many: a sixth of a second.
 const SOME: usize = 10;
 
@@ -86,11 +92,25 @@ fn say(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
     ui.add(egui::Label::new(text).selectable(false))
 }
 
+/// How many rows things of these widths take beside each other.
+fn rows_of(widths: impl IntoIterator<Item = f32>, room: f32, space: f32) -> f32 {
+    let (mut rows, mut used) = (1.0, 0.0);
+    for w in widths {
+        if used > 0.0 && used + w > room {
+            (rows, used) = (rows + 1.0, 0.0);
+        }
+        used += w + space;
+    }
+    rows
+}
+
 /// What of the editor is this window's.
 #[derive(Default)]
 pub struct Editor {
     /// Whose timeline this is about.
     of: Option<GhostKey>,
+    /// What that is compared with. Between variants of one ghost the view stays where it is.
+    original: Option<GhostKey>,
     line: Timeline,
     own: Curves,
     other: Curves,
@@ -102,9 +122,13 @@ pub struct Editor {
 /// What a run has come to, in words.
 struct Outcome {
     title: String,
+    /// The same for a phone, if it is long.
+    short: Option<String>,
     /// What was won or lost at the finish.
     gap: Option<String>,
     more: String,
+    /// It ends because its buttons do, and whether holding the last ones brings it to the finish.
+    hold: Option<bool>,
 }
 
 /// The race time at a step.
@@ -151,8 +175,33 @@ fn outcome_of(d: &Driven, original: &str) -> Outcome {
         (None, Some(_)) => format!("Other buttons, but the same drive as {original}."),
         (None, None) => format!("Still the same as {original}."),
     };
-    let more = missed.unwrap_or_default() + &same;
-    Outcome { title, gap, more }
+    let mut more = missed.unwrap_or_default() + &same;
+    if d.run().leaves_out_restarts() && d.run().changed_from().is_none() {
+        more += " Y was pressed later in it, after the finish. That is left out: it would begin the race again.";
+    }
+    let ends_early = matches!(d.ending(), Ending::NoMoreButtons { .. });
+    let short = match d.ending() {
+        Ending::NoMoreButtons { step } => {
+            format!("No finish: the buttons end at {}.", at_step(step))
+        }
+        Ending::TooManyPieces { step } => {
+            format!(
+                "It ends at {}: too many blocks are close there.",
+                at_step(step)
+            )
+        }
+        Ending::BackToStart { step } => {
+            format!("It ends at {}: X goes to the start.", at_step(step))
+        }
+        Ending::Driving | Ending::Finished { .. } => String::new(),
+    };
+    Outcome {
+        title,
+        short: (!short.is_empty()).then_some(short),
+        gap,
+        more,
+        hold: ends_early.then(|| d.to_the_finish().is_some()),
+    }
 }
 
 /// What is won or lost at a place against another drive; nothing where there is nothing to tell.
@@ -169,8 +218,38 @@ fn short_name(p: SplitPoint) -> String {
     }
 }
 
+/// A run beside others of the same ghost.
+struct Variant {
+    key: GhostKey,
+    name: String,
+    /// Its finish.
+    time: Option<String>,
+}
+
+impl Variant {
+    /// Its name and its time, as far as there is room for them.
+    fn short(&self) -> String {
+        const LETTERS: usize = 17;
+        let time = self.time.as_deref().unwrap_or("no finish");
+        let name: Vec<char> = self.name.chars().collect();
+        // The end, which can be a number, tells variants apart.
+        let name = if name.len() > LETTERS {
+            let (begin, end) = (&name[..LETTERS - 5], &name[name.len() - 3..]);
+            let text = |part: &[char]| part.iter().collect::<String>();
+            format!("{}..{}", text(begin).trim_end(), text(end).trim_start())
+        } else {
+            self.name.clone()
+        };
+        format!("{name}  {time}")
+    }
+}
+
 /// What is known of the ghost for one frame.
 struct Now {
+    /// All runs of the same ghost, this one too.
+    variants: Vec<Variant>,
+    /// Where the clock is, how fast the car is there, and what that is against the original.
+    numbers: String,
     key: GhostKey,
     held: Option<Arc<[Buttons]>>,
     /// Its buttons can be changed.
@@ -201,6 +280,27 @@ impl Now {
     fn len(&self) -> usize {
         self.held.as_ref().map_or(0, |h| h.len())
     }
+}
+
+/// Between groups of buttons, where there is room for it.
+fn line_between(w: &mut Widgets<'_>, simple: bool) {
+    if !simple {
+        w.ui.separator();
+    }
+}
+
+fn new_variant(w: &mut Widgets<'_>, of: GhostKey) {
+    let new = egui::Button::new("New variant").min_size(egui::vec2(NEW, 0.0));
+    let hover = "Another run beside this one, with its buttons, to try something else";
+    w.button(new, hover, || RunsAdd {
+        open: true,
+        ..RunsAdd::of(of)
+    });
+}
+
+fn steps(n: usize) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} step{s}")
 }
 
 /// An update as a step of the ghost, and back.
@@ -234,9 +334,18 @@ impl TracksView {
             (s.can_take_over(key).is_ok(), s.buttons(key).is_some())
         };
         let button = |text| egui::Button::new(text).min_size(egui::vec2(66.0, 0.0));
-        if can_edit {
-            let hover = "See which buttons were pressed, and change them. You see at once how the drive changes. The ghost itself stays as it is.";
-            w.button(button("Edit"), hover, || RunsEdit::of(key));
+        let is_run =
+            matches!(key, GhostKey::Number(n) if self.playback.state().doc.run(n).is_some());
+        if is_run {
+            w.button(button("Edit"), "Go on changing its buttons", || {
+                TimelineOpen::of(key)
+            });
+        } else if can_edit {
+            let hover = "See which buttons were pressed, and change them in a copy. You see at once how the drive changes. The ghost itself stays as it is.";
+            w.button(button("Edit"), hover, || RunsAdd {
+                open: true,
+                ..RunsAdd::of(key)
+            });
         } else {
             let (text, hover) = if has_buttons {
                 ("Buttons", "See which buttons were pressed")
@@ -294,8 +403,27 @@ impl TracksView {
         });
         let parted = driven.and_then(|d| d.parted().filter(|p| *p <= d.last_step()));
         let ticks = s.own_ticks(key);
+        let variants = run.map_or(Vec::new(), |run| {
+            let same = s
+                .doc
+                .runs()
+                .filter(|(_, r)| r.of == run.of && r.track == run.track);
+            let variant = |(n, _)| {
+                let key = GhostKey::Number(n);
+                let time = s.driven(n).and_then(|d| d.result()?.time_raw());
+                Variant {
+                    key,
+                    name: s.doc.name(key).unwrap_or_default().to_owned(),
+                    time: time.map(raw_time),
+                }
+            };
+            same.map(variant).collect()
+        });
+        let numbers = self.editor.numbers(ticks.floor() as i64);
         let is_before_the_finish = s.finish_step(key).is_none_or(|f| ticks < f);
         Some(Now {
+            variants,
+            numbers,
             key,
             held,
             is_run: run.is_some(),
@@ -314,12 +442,18 @@ impl TracksView {
         let Some(now) = self.now() else { return };
         if self.editor.of != Some(now.key) {
             self.editor.of = Some(now.key);
-            self.editor.line = Timeline::default();
-            if let Some((_, of)) = self.edited() {
+            let original = self.edited().map(|(_, of)| of);
+            if original.is_none() || original != self.editor.original {
+                self.editor.line = Timeline::default();
+            }
+            self.editor.line.chosen = None;
+            self.editor.original = original;
+            if let Some(of) = original {
                 self.playback.versus = of;
             }
         }
         self.editor.line.check(now.held.as_deref());
+        crate::widgets::end_typing_elsewhere(ui);
         if now.is_run {
             for k in crate::keys::editor(ui.ctx(), surface_id(), self.view_id) {
                 self.editor_key(ui.ctx(), &now, k);
@@ -329,16 +463,28 @@ impl TracksView {
             ui.add_space(4.0);
             let simple = ui.available_width() < SIMPLE;
             self.tools(ui, &now, simple);
+            if now.is_run {
+                self.variants(ui, &now, simple);
+            }
             let lines = match ui.available_width() {
                 w if w < SIMPLE => 66.0,
-                w if w < ONE_LINE => 44.0,
+                w if w < ONE_LINE => 46.0,
                 _ => 24.0,
             };
-            room(ui, lines, |ui| self.outcome(ui, &now));
+            room(ui, lines, |ui| self.outcome(ui, &now, simple));
+            // The numbers below are still those of what was chosen before: what has been typed there comes in with the press of the mouse elsewhere.
+            let shown = self.editor.line.chosen.clone();
             self.surface(ui, &now, simple);
-            if now.is_run {
-                let height = if simple { 34.0 } else { 24.0 };
-                room(ui, height, |ui| self.chosen_line(ui, &now, simple));
+            if simple {
+                room(ui, 18.0, |ui| numbers(ui, &now.numbers));
+                if now.is_run {
+                    room(ui, 34.0, |ui| self.chosen_line(ui, &now, simple, shown));
+                }
+            } else {
+                room(ui, 24.0, |ui| {
+                    numbers(ui, &now.numbers);
+                    self.chosen_line(ui, &now, simple, shown);
+                });
             }
             ui.add_space(3.0);
         });
@@ -452,7 +598,9 @@ impl TracksView {
                 w.button(egui::Button::new(text), hover, || PlaybackStep { steps });
             }
             let speed = studio.read().stage.transport.speed;
-            for (each, text) in SPEEDS.into_iter().filter(|(s, _)| *s <= 1.0) {
+            // A phone has no room for them.
+            let speeds = SPEEDS.into_iter().filter(|(s, _)| *s <= 1.0 && !simple);
+            for (each, text) in speeds {
                 let choice = Choice {
                     text,
                     chosen: each == speed,
@@ -464,7 +612,7 @@ impl TracksView {
                     ..PlaybackSet::of()
                 });
             }
-            w.ui.separator();
+            line_between(w, simple);
             for (text, by, hover) in [
                 ("-", 0.5, "See more of the run"),
                 ("+", 2.0, "See single steps. The mouse wheel does it, too."),
@@ -477,12 +625,12 @@ impl TracksView {
             if w.button_here(egui::Button::new("All"), "See the whole run") {
                 self.editor.line.show_all();
             }
-            w.ui.separator();
+            line_between(w, simple);
             if now.is_run {
                 self.run_tools(w, now, simple);
-                w.ui.separator();
+                line_between(w, simple);
             }
-            self.last_tools(w, now);
+            self.last_tools(w, now, simple);
         });
     }
 
@@ -503,10 +651,17 @@ impl TracksView {
         });
         w.enabled = true;
         w.button(egui::Button::new("Undo"), "Ctrl+Z", || EditUndo {});
+        w.enabled = self.playback.state().can_redo;
+        w.button(
+            egui::Button::new("Redo"),
+            "Does again what you have undone last (Ctrl+Y)",
+            || EditRedo {},
+        );
+        w.enabled = true;
         let line = &mut self.editor.line;
         if !simple {
             let draw = egui::Button::selectable(!line.choosing, "Draw");
-            let hover = "Drag in a row to press its button, or pull the end of a bar";
+            let hover = "Drag in a row to press its button, or click for one step. Pull the end of a bar to change it.";
             if w.button_here(draw, hover) {
                 line.choosing = false;
             }
@@ -551,18 +706,24 @@ impl TracksView {
         w.enabled = cut.is_some();
         let hover = "Takes the selected stretch out, with what is pressed in it. What is behind it happens earlier.";
         let r = cut.unwrap_or(0..1);
-        w.button(egui::Button::new("Take time out"), hover, || {
-            RunsDeleteSteps::of(ghost, step(r.start), step(r.end))
-        });
+        if w.button_here(egui::Button::new("Take time out"), hover) {
+            let cut = RunsDeleteSteps::of(ghost, step(r.start), step(r.end));
+            self.playback.studio.send(cut);
+            // It is about something else that is there now.
+            self.editor.line.chosen = None;
+        }
         w.enabled = true;
     }
 
-    fn last_tools(&self, w: &mut Widgets<'_>, now: &Now) {
+    fn last_tools(&self, w: &mut Widgets<'_>, now: &Now, simple: bool) {
         let key = now.key;
         if now.is_run {
+            if simple {
+                new_variant(w, key);
+            }
             let keep = egui::RichText::new("Keep as a ghost").strong();
-            let hover =
-                "Makes an ordinary ghost of it, with these buttons. You can edit that again.";
+            let hover = "Makes an ordinary ghost of it, which you can edit again. It has the buttons up to where its drive ends: what is behind that is not \
+                         in it. Ctrl+Z makes it a run again.";
             w.button(egui::Button::new(keep), hover, || RunsKeep::of(key));
             let discard = egui::Button::new("Discard");
             w.button(discard, "Ctrl+Z brings it back", || RunsDiscard::of(key));
@@ -572,16 +733,70 @@ impl TracksView {
     }
 
     /// What it has come to, always there and in one place.
-    fn outcome(&self, ui: &mut egui::Ui, now: &Now) {
+    fn outcome(&self, ui: &mut egui::Ui, now: &Now, simple: bool) {
         let Some(o) = &now.outcome else {
             return self.why_not(ui, now);
         };
-        say(ui, egui::RichText::new(&o.title).size(17.0).strong());
+        let title = o.short.as_ref().filter(|_| simple).unwrap_or(&o.title);
+        let size = if simple { 15.0 } else { 17.0 };
+        say(ui, egui::RichText::new(title).size(size).strong());
         if let Some(gap) = &o.gap {
-            let text = egui::RichText::new(gap).size(17.0).monospace();
+            let text = egui::RichText::new(gap).size(size).monospace();
             say(ui, text.color(gap_color(gap))).on_hover_text("- is faster, + is slower");
         }
+        if let Some(can) = o.hold {
+            let w = &mut Widgets::new(ui, &self.playback.studio);
+            w.enabled = can;
+            let hover = if can {
+                "Makes the run longer, with what is held in its last step. It stops at the finish. Ctrl+Z undoes it."
+            } else {
+                "With what is held in its last step the car does not get there within 10 seconds."
+            };
+            let button = egui::Button::new("Hold the last buttons until the finish");
+            w.button(button, hover, || RunsHoldLast::of(now.key));
+        }
         say(ui, &o.more);
+    }
+
+    /// The runs of the same ghost, to go from one to another, the name of this one, and one more.
+    fn variants(&self, ui: &mut egui::Ui, now: &Now, simple: bool) {
+        let all: &[Variant] = if now.variants.len() > 1 {
+            &now.variants
+        } else {
+            &[]
+        };
+        if simple && all.is_empty() {
+            return;
+        }
+        let height = if simple { 26.0 } else { 23.0 };
+        let space = ui.spacing().item_spacing;
+        // On a phone two beside each other.
+        let half = (ui.available_width() - space.x) / 2.0 - 1.0;
+        let wide = if simple { half.floor() } else { VARIANT };
+        let first: &[f32] = if simple { &[] } else { &[NAME + 12.0, NEW] };
+        let widths = first.iter().copied().chain(all.iter().map(|_| wide));
+        let rows = rows_of(widths, ui.available_width(), space.x);
+        room(ui, rows * height + (rows - 1.0) * space.y, |ui| {
+            let w = &mut Widgets::new(ui, &self.playback.studio);
+            let own = now.variants.iter().find(|v| v.key == now.key);
+            if let Some(own) = own.filter(|_| !simple) {
+                let id = egui::Id::unique(("tracks_run_name", own.key.to_string()));
+                let hover = "What this run is called. Type another name.";
+                w.name_field((id, NAME), &own.name, hover, |name| GhostsSet {
+                    name: name.into(),
+                    ..GhostsSet::of(own.key)
+                });
+            }
+            if !simple {
+                new_variant(w, now.key);
+            }
+            for v in all {
+                let text = egui::RichText::new(v.short()).size(12.5);
+                let button = egui::Button::selectable(v.key == now.key, text);
+                let button = button.min_size(egui::vec2(wide, 0.0));
+                w.button(button, &v.name, || TimelineOpen::of(v.key));
+            }
+        });
     }
 
     /// Of a ghost that cannot be edited.
@@ -625,10 +840,12 @@ impl TracksView {
         }
         let held = now.held.as_deref().filter(|_| now.is_run);
         let mut wishes = Vec::new();
+        let tip = |at| places.tip(at).filter(|_| now.held.is_some());
         let studio = self.playback.studio.clone();
         let w = &mut Widgets::new(ui, &studio);
-        let on = w.surface((surface_id(), rect), "The buttons of this ghost", |t| {
-            wishes = line.touch(&places, &scene, held, simple, t);
+        let name = "The buttons of this ghost";
+        let on = w.surface((surface_id(), rect), name, tip, |t| {
+            wishes = line.touch(&places, &scene, held.is_some(), simple, t);
         });
         if let Some(at) = on.pointer {
             if on.zoom != 1.0 {
@@ -648,6 +865,7 @@ impl TracksView {
         }
         for wish in wishes {
             match wish {
+                Wish::Begin => studio.begin_drag(),
                 Wish::Seek(update) if update != now.cursor => {
                     studio.send_drag(self.seek_to(now.key, update));
                 }
@@ -658,13 +876,13 @@ impl TracksView {
     }
 
     /// The chosen press in numbers, and how it is done.
-    fn chosen_line(&mut self, ui: &mut egui::Ui, now: &Now, simple: bool) {
+    fn chosen_line(&mut self, ui: &mut egui::Ui, now: &Now, simple: bool, shown: Option<Chosen>) {
         let Some(held) = now.held.as_deref().filter(|_| now.is_run) else {
             return;
         };
         let studio = self.playback.studio.clone();
         let w = &mut Widgets::new(ui, &studio);
-        match self.editor.line.chosen.clone() {
+        match shown.clone() {
             Some(Chosen::Press(button, r)) => {
                 say(w.ui, egui::RichText::new(name_of(button)).strong());
                 let new = if simple {
@@ -672,23 +890,25 @@ impl TracksView {
                 } else {
                     number_fields(w, &r)
                 };
-                say(
-                    w.ui,
-                    egui::RichText::new(format!("{} steps", r.len())).weak(),
-                );
+                say(w.ui, egui::RichText::new(steps(r.len())).weak());
                 let Some(new) = new else { return };
                 let all = r.start.min(new.start)..r.end.max(new.end);
+                let chosen = self.editor.line.chosen.clone();
                 if let Wish::Make(want) = self.editor.line.set(button, all, new, held) {
                     self.make(now, &want, true);
                 }
+                // Something else has been chosen with the same press of the mouse.
+                if chosen != shown {
+                    self.editor.line.chosen = chosen;
+                }
             }
             Some(Chosen::Time(r)) => {
-                let (from, to, n) = (step(r.start), step(r.end), r.len());
-                say(w.ui, format!("Selected: step {from} to {to}, {n} steps"));
+                let (from, to, n) = (step(r.start), step(r.end), steps(r.len()));
+                say(w.ui, format!("Selected: step {from} to {to}, {n}"));
             }
             None if simple => self.press_here(w, now, held),
             None => {
-                let how = "Each bar is a button that is held down. Drag in a row to draw one, or pull its end: the car drives it again at once.";
+                let how = "Drag in a row to press a button, click for one step, pull the end of a bar to change it.";
                 say(w.ui, egui::RichText::new(how).weak());
             }
         }
@@ -761,9 +981,58 @@ impl TracksView {
         ui.painter()
             .with_clip_rect(rect)
             .circle(p, 6.0, inside, ring);
+        if rect.width() < 520.0 {
+            // The words would cover what they are about.
+            return;
+        }
         let beside = p + egui::vec2(0.0, 20.0);
         super::over::draw_label(ui, rect, beside, "Not the same from here", [255; 3], &[]);
     }
+}
+
+impl Editor {
+    /// "Step 114 - 87 km/h (-12) - 2.3 m from the original". The two cars are compared at the same moment.
+    fn numbers(&self, step: i64) -> String {
+        let mut said = vec![format!("Step {step}")];
+        let speed = |c: &Curves| {
+            let at = usize::try_from(step.max(0)).ok()?;
+            c.speeds.get(at).map(|v| v.round() as i32)
+        };
+        let place = |c: &Curves| {
+            let at = usize::try_from(step.max(0)).ok()?;
+            Some(c.of.as_ref()?.ghost.records().get(at)?.position())
+        };
+        if let Some(own) = speed(&self.own) {
+            let versus = speed(&self.other).map(|other| own - other);
+            said.push(match versus {
+                Some(by) if by != 0 => format!("{own} km/h ({by:+})"),
+                _ => format!("{own} km/h"),
+            });
+        }
+        if let (Some(a), Some(b)) = (place(&self.own), place(&self.other)) {
+            let apart = (0..3).map(|k| ((f64::from(a[k]) - f64::from(b[k])) / 4096.0).powi(2));
+            let apart = apart.sum::<f64>().sqrt();
+            said.push(if apart < 0.05 {
+                "with the original".into()
+            } else {
+                format!("{apart:.1} m from the original")
+            });
+        }
+        said.join(" \u{b7} ")
+    }
+}
+
+/// The numbers at the white line, always in the same room.
+fn numbers(ui: &mut egui::Ui, text: &str) {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(NUMBERS, 18.0), egui::Sense::hover());
+    let at = rect.left_center();
+    let font = egui::FontId::proportional(13.0);
+    let color = ui.visuals().text_color();
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.text(at, egui::Align2::LEFT_CENTER, text, font, color);
+    r.on_hover_text(
+        "The car at the white line, before the buttons of that step act. In brackets and behind it: against the original at the same moment.",
+    );
 }
 
 /// The steps of a press, to be typed: the new ones, if somebody has.

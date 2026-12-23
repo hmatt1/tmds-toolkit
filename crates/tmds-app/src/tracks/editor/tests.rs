@@ -196,7 +196,7 @@ fn editing(gpu: Option<&crate::test_gpu::Gpu>) -> Desk {
 fn a_press_is_drawn_and_changed() {
     let mut d = editing(None);
     let steps = d.steps();
-    d.says("Each bar is a button that is held down.");
+    d.says("Drag in a row to press a button");
     for (_, name, _) in ROWS {
         d.says(name);
     }
@@ -274,7 +274,14 @@ fn keys_and_the_clock() {
     let at = d.at(L, 100);
     d.drag(&[at], Modifiers::NONE);
     assert_eq!(ticks(&d), 100.0);
-    assert_eq!(d.presses(L), [], "a click draws nothing");
+    assert_eq!(d.presses(L), [(100, 101)], "a click is one step");
+    d.says("Step 100 \u{b7} ");
+    d.tap(Key::Z, Modifiers::COMMAND);
+    // With Select it only goes there.
+    d.click("Select");
+    d.drag(&[d.at(L, 90)], Modifiers::NONE);
+    assert_eq!((ticks(&d), d.presses(L)), (90.0, Vec::new()));
+    d.click("Draw");
     let ruler = |d: &Desk, step| pos2(d.at(L, step).x, d.places().all.top() + 5.0);
     d.drag(&[ruler(&d, 50), ruler(&d, -60)], Modifiers::NONE);
     assert_eq!(ticks(&d), -60.0);
@@ -313,8 +320,10 @@ fn keys_and_the_clock() {
             .map_or(0, |c| c.updates().len());
     d.click("Take time out");
     assert_eq!(d.held().len(), long - n);
+    assert_eq!(d.v.editor.line.chosen, None);
     assert_eq!(d.presses(L), [(80 - n as i32, 90 - n as i32)]);
     d.tap(Key::Z, Modifiers::COMMAND);
+    d.drag(&[d.at(A, 10), d.at(A, 60)], Modifiers::SHIFT);
     d.click("Insert time");
     assert_eq!(d.held().len(), long + n);
     d.tap(Key::A, Modifiers::COMMAND);
@@ -324,6 +333,323 @@ fn keys_and_the_clock() {
     d.tap(Key::Escape, Modifiers::NONE);
     assert_eq!(d.v.editor.line.chosen, None);
     d.no_problems();
+}
+
+/// A click chooses a bar and leaves it as it is, wherever on it, also with a hand that is not quite still.
+#[test]
+fn a_click_on_a_bar_changes_nothing() {
+    let mut d = editing(None);
+    d.drag(&[d.at(L, 20), d.at(L, 59)], Modifiers::NONE);
+    for zoom in 0..4 {
+        let (held, steps) = (d.held(), d.steps());
+        let p = d.places();
+        let row = p.row_of(0).center().y;
+        let ends = [20.0, 60.0].map(|step| d.v.editor.line.x(&p, step + START as f32));
+        for x in [
+            ends[0] - 3.0,
+            ends[0],
+            ends[0] + 2.0,
+            ends[0] + 9.0,
+            ends[1] - 3.0,
+            ends[1],
+            ends[1] + 4.0,
+        ] {
+            d.v.editor.line.chosen = None;
+            let at = pos2(x, row);
+            d.drag(
+                &[at, at + egui::vec2(2.0, 1.0), at + egui::vec2(-2.0, 0.0)],
+                Modifiers::NONE,
+            );
+            assert!(
+                d.held() == held && d.steps() == steps,
+                "zoom {zoom}, {x} of {ends:?}"
+            );
+            assert_eq!(
+                d.v.editor.line.chosen,
+                Some(Chosen::Press(L, START + 20..START + 60))
+            );
+        }
+        // Taken beside its end it does not jump there: it moves by as much as the mouse does.
+        let from = pos2(ends[1] - 3.0, row);
+        let wide = d.v.editor.line.x(&p, 1.0) - d.v.editor.line.x(&p, 0.0);
+        d.drag(&[from, from + egui::vec2(8.0 * wide, 0.0)], Modifiers::NONE);
+        assert_eq!(d.presses(L), [(20, 68)], "zoom {zoom}");
+        d.tap(Key::Z, Modifiers::COMMAND);
+        d.click("+");
+        d.rest();
+    }
+}
+
+/// A number that is still being typed when the mouse goes elsewhere: it counts, for the press it was typed for.
+#[test]
+fn a_typed_number_is_not_lost() {
+    let two = |d: &mut Desk| {
+        d.drag(&[d.at(L, 120), d.at(L, 139)], Modifiers::NONE);
+        d.drag(&[d.at(L, 20), d.at(L, 49)], Modifiers::NONE);
+        d.click("50");
+        d.tap(Key::A, Modifiers::COMMAND);
+        d.frame(vec![Event::Text("61".into())]);
+    };
+    // Another bar is clicked.
+    let mut d = editing(None);
+    two(&mut d);
+    let steps = d.steps();
+    d.drag(&[d.at(L, 130)], Modifiers::NONE);
+    assert_eq!(d.presses(L), [(20, 61), (120, 140)]);
+    assert_eq!(
+        d.v.editor.line.chosen,
+        Some(Chosen::Press(L, START + 120..START + 140))
+    );
+    assert_eq!(d.steps(), steps + 1);
+    // Another bar is pulled at once: two steps, one after the other.
+    let mut d = editing(None);
+    two(&mut d);
+    let steps = d.steps();
+    let (from, to) = (d.at(L, 130), d.at(L, 140));
+    d.frame(vec![Event::PointerMoved(from)]);
+    d.frame(vec![button(from, true, Modifiers::NONE)]);
+    d.frame(vec![Event::PointerMoved(to)]);
+    d.frame(vec![button(to, false, Modifiers::NONE)]);
+    d.frame(Vec::new());
+    assert_eq!(d.presses(L), [(20, 61), (130, 150)]);
+    assert_eq!(d.steps(), steps + 2);
+    d.tap(Key::Z, Modifiers::COMMAND);
+    assert_eq!(d.presses(L), [(20, 61), (120, 140)]);
+    // The bar itself is pulled.
+    let mut d = editing(None);
+    two(&mut d);
+    let (from, to) = (d.at(L, 30), d.at(L, 40));
+    d.frame(vec![Event::PointerMoved(from)]);
+    d.frame(vec![button(from, true, Modifiers::NONE)]);
+    d.frame(vec![Event::PointerMoved(to)]);
+    d.frame(vec![button(to, false, Modifiers::NONE)]);
+    d.frame(Vec::new());
+    assert_eq!(d.presses(L), [(30, 71), (120, 140)]);
+    // With Escape it is nothing.
+    let mut d = editing(None);
+    two(&mut d);
+    let steps = d.steps();
+    d.tap(Key::Escape, Modifiers::NONE);
+    d.rest();
+    assert_eq!(
+        (d.presses(L), d.steps()),
+        (vec![(20, 50), (120, 140)], steps)
+    );
+    assert!(d.v.editor.line.chosen.is_some(), "that was the field's key");
+    // And a button is pressed.
+    let mut d = editing(None);
+    two(&mut d);
+    d.click("New variant");
+    d.rest();
+    let three = GhostKey::Number(3);
+    let held =
+        d.v.playback
+            .state()
+            .buttons(three)
+            .expect("a variant")
+            .to_vec();
+    let left = tmds_session::presses_of(&held, 0, held.len())
+        .into_iter()
+        .filter(|p| p.0 == L);
+    let ends: Vec<usize> = left.map(|p| p.2 - START).collect();
+    assert_eq!(ends, [61, 140]);
+    d.no_problems();
+    // The same with one after which there is no run to change any more.
+    let mut d = editing(None);
+    two(&mut d);
+    d.click("Keep as a ghost");
+    d.rest();
+    let kept = d.held();
+    let left = tmds_session::presses_of(&kept, 0, kept.len())
+        .into_iter()
+        .filter(|p| p.0 == L);
+    assert_eq!(left.map(|p| p.2 - START).collect::<Vec<_>>(), [61, 140]);
+    d.no_problems();
+}
+
+#[test]
+fn undone_steps_come_back_by_key_and_button() {
+    let mut d = editing(None);
+    d.drag(&[d.at(L, 20), d.at(L, 49)], Modifiers::NONE);
+    d.drag(&[d.at(L, 120), d.at(L, 139)], Modifiers::NONE);
+    let both = d.presses(L);
+    d.tap(Key::Z, Modifiers::COMMAND);
+    d.tap(Key::Z, Modifiers::COMMAND);
+    assert_eq!(d.presses(L), []);
+    d.tap(Key::Y, Modifiers::COMMAND);
+    d.click("Redo");
+    assert_eq!(d.presses(L), both);
+    let steps = d.steps();
+    d.click("Redo");
+    d.tap(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!((d.presses(L), d.steps()), (both, steps), "nothing is left");
+    d.no_problems();
+}
+
+/// Tries beside each other: made, named, and gone between, with the view where it was.
+#[test]
+fn variants_beside_each_other() {
+    let mut d = editing(None);
+    d.click("+");
+    d.rest();
+    assert!(!d.w.text.contains("no finish"), "alone it needs no list");
+    d.drag(&[d.at(L, 20), d.at(L, 49)], Modifiers::NONE);
+    let seen = d.at(L, 20);
+    d.click("New variant");
+    d.rest();
+    assert_eq!(
+        d.v.playback.state().stage.timeline,
+        Some(GhostKey::Number(3))
+    );
+    for name in ["Mine, edited  no finish", "Mine, edited 2  no finish"] {
+        assert_eq!(
+            d.w.places.iter().filter(|(t, _)| t == name).count(),
+            1,
+            "{name}:\n{}",
+            d.w.text
+        );
+    }
+    // Its name is typed over, and going to the other one is enough to be done with that.
+    d.click("Mine, edited 2");
+    d.tap(Key::A, Modifiers::COMMAND);
+    d.frame(vec![Event::Text("Later brake".into())]);
+    d.click("Mine, edited  no finish");
+    d.rest();
+    assert_eq!(d.v.playback.state().stage.timeline, Some(RUN));
+    assert_eq!(d.at(L, 20), seen, "the view stays");
+    let name = |d: &Desk, n| {
+        d.v.playback
+            .state()
+            .doc
+            .name(GhostKey::Number(n))
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        (name(&d, 2), name(&d, 3)),
+        (Some("Mine, edited".into()), Some("Later brake".into()))
+    );
+    d.says("Later brake  no finish");
+    // Escape leaves a name as it was.
+    d.click("Mine, edited");
+    d.frame(vec![Event::Text("x".into())]);
+    d.tap(Key::Escape, Modifiers::NONE);
+    d.rest();
+    assert_eq!(name(&d, 2), Some("Mine, edited".into()));
+    assert!(d.v.is_editing());
+    d.no_problems();
+}
+
+/// The buttons end just before the finish, and one press brings the car there.
+#[test]
+fn the_last_buttons_are_held_when_asked() {
+    let mut d = Desk {
+        w: Window::new(None, [1400, 800]),
+        v: view(&Window::new(None, [1, 1])),
+        whole: false,
+    };
+    d.v = view(&d.w);
+    d.rest();
+    d.keep_a_drive(5000);
+    d.click("Edit");
+    d.v.playback.seek(0.0);
+    d.rest();
+    let finish = {
+        let s = d.v.playback.state();
+        let driven = s.driven(2).and_then(|r| r.result()?.ghost.finish_record());
+        driven.expect("finishes") as i32
+    };
+    assert!(!d.w.text.contains("Hold the last buttons"));
+    let end = d.held().len() as i32 - START as i32;
+    let cut = json!({ "run": "g2", "from_step": finish - 30, "to_step": end });
+    d.call("runs.delete_steps", cut);
+    d.rest();
+    let before = (d.steps(), d.held().len());
+    d.says("the buttons end at");
+    d.click("Hold the last buttons until the finish");
+    d.rest();
+    d.says("Finish 0:");
+    assert_eq!(d.steps(), before.0 + 1);
+    assert!((29..33).contains(&(d.held().len() - before.1)));
+    // Without gas it does not get there: the button says so and does nothing.
+    d.tap(Key::Z, Modifiers::COMMAND);
+    let none = json!({ "run": "g2", "from_step": 20, "to_step": finish - 30, "presses": [] });
+    d.call("runs.set_presses", none);
+    d.rest();
+    let steps = d.steps();
+    d.click("Hold the last buttons until the finish");
+    assert_eq!(d.steps(), steps);
+    d.no_problems();
+}
+
+/// Where the clock is, how fast the car is there and how far from the original, and what a row stands for.
+#[test]
+fn it_says_what_is_at_the_white_line() {
+    let mut d = editing(None);
+    d.v.playback.seek(150.0);
+    d.rest();
+    d.says("Step 150 \u{b7} ");
+    d.says("with the original");
+    d.drag(
+        &[d.at(Buttons::BRAKE, 60), d.at(Buttons::BRAKE, 100)],
+        Modifiers::NONE,
+    );
+    d.v.playback.seek(150.0);
+    d.rest();
+    d.says(" m from the original");
+    d.says("km/h (-");
+    let p = d.places();
+    let name = pos2(p.all.left() + 30.0, p.row_of(5).center().y);
+    d.says("Back to checkpoint");
+    d.frame(vec![Event::PointerMoved(name)]);
+    let patience = Patience::new();
+    while !d.w.text.contains("back to the last checkpoint") {
+        d.frame(Vec::new());
+        patience.check("the explanation");
+    }
+}
+
+/// The lines of the run and of its original are drawn as such for as long as it is edited, and not a moment longer.
+#[test]
+fn editing_changes_the_lines_and_leaves_them() {
+    let Some(shared) = gpu("editing_changes_the_lines_and_leaves_them") else {
+        return;
+    };
+    let mut d = desk(Some(&shared), [1280, 800]);
+    d.call("lines.set", json!({ "shown": true, "opacity": 0.8 }));
+    d.rest();
+    let seen = |d: &Desk| {
+        (
+            d.v.ghost_lines().iter().map(|l| l.id).collect::<Vec<_>>(),
+            crate::tracks::view_tests::picture(&d.v).rgba,
+        )
+    };
+    let (ids, before) = seen(&d);
+    assert_eq!(ids.len(), 2, "gold and the drive");
+    d.click("Edit");
+    d.rest();
+    let (ids, editing) = seen(&d);
+    assert!(ids.len() == 3 && editing != before);
+    // Closed without a change, everything is as it was, to the last pixel.
+    d.click("Close");
+    d.rest();
+    let (ids, after) = seen(&d);
+    assert_eq!(ids.len(), 2);
+    assert!(after == before);
+    // The same with lines switched off: then there are none before and after.
+    d.call("lines.set", json!({ "shown": false }));
+    d.rest();
+    assert_eq!(seen(&d).0.len(), 0);
+    d.click("Edit");
+    d.rest();
+    assert_eq!(seen(&d).0.len(), 2);
+    // And their colours have a scale as long as they are seen.
+    d.call("lines.set", json!({ "colour": { "by": "speed" } }));
+    d.rest();
+    d.says("Speed, km/h");
+    d.click("Close");
+    d.rest();
+    assert_eq!(seen(&d).0.len(), 0);
+    assert!(!d.w.text.contains("Speed, km/h"));
 }
 
 /// What a drag changes is driven, and its line is on the graphics card, in the frame in which the mouse moves.
@@ -476,8 +802,13 @@ fn left_is_left() {
 #[test]
 fn on_a_phone_buttons_do_it() {
     let mut d = desk(None, [390, 780]);
+    let height = |d: &Desk| {
+        let picture = d.w.ctx.read_response(d.v.view_id.expect("shown"));
+        picture.expect("shown").rect.height()
+    };
     d.click("Edit");
     d.rest();
+    assert!(height(&d) > 200.0, "{}", height(&d));
     d.says("Tap a bar to change it");
     d.drag(&[d.at(L, 60), d.at(L, 100)], Modifiers::NONE);
     assert_eq!(d.presses(L), [], "it goes along the timeline");
@@ -500,7 +831,15 @@ fn on_a_phone_buttons_do_it() {
     d.click("Delete");
     assert_eq!(d.presses(L), []);
     // Everything can be reached.
-    for text in ["Play", "Paste", "Keep as a ghost", "Discard", "Close"] {
+    for text in [
+        "Redo",
+        "New variant",
+        "Play",
+        "Paste",
+        "Keep as a ghost",
+        "Discard",
+        "Close",
+    ] {
         assert!(d.w.find(text).is_some(), "no {text}:\n{}", d.w.text);
     }
     d.no_problems();
@@ -616,7 +955,7 @@ fn what_a_change_costs() {
     }
     // A minute, wherever it goes.
     d.keep_a_drive(3600 + START as i32);
-    d.call("runs.edit", json!({ "ghost": "g1" }));
+    d.call("runs.add", json!({ "of": "g1", "open": true }));
     d.rest();
     let median = |mut all: Vec<Duration>| {
         all.sort();
@@ -660,5 +999,52 @@ fn what_a_change_costs() {
         frames.push(start.elapsed());
     }
     println!("a frame without a change: {:?}", median(frames).0);
+    // Longer ones, changed at the start: up to 200 seconds in one go, then in portions.
+    for seconds in [180, 600] {
+        let end = seconds * 60;
+        let hold = json!({ "run": "g2", "from_step": 0, "to_step": end, "buttons": ["horn"],
+            "presses": [{ "button": "horn", "from_step": end - 5, "to_step": end }] });
+        d.call("runs.set_presses", hold);
+        d.rest();
+        let (mut first, mut whole) = (Vec::new(), Vec::new());
+        for i in 0..20 {
+            let set = json!({ "run": "g2", "from_step": 0, "to_step": 60, "buttons": ["left"],
+                "presses": [{ "button": "left", "from_step": 0, "to_step": 10 + i }] });
+            let start = Instant::now();
+            d.call("runs.set_presses", set);
+            first.push(start.elapsed());
+            while !d.v.playback.state().driven(2).expect("a run").is_done() {
+                d.frame(Vec::new());
+            }
+            whole.push(start.elapsed());
+        }
+        println!(
+            "a run of {seconds} s, changed at the start: {:?}, all of it after {:?}",
+            median(first).0,
+            median(whole).0
+        );
+    }
+    // What a program can try, with a minute again.
+    let cut = json!({ "run": "g2", "from_step": 3600, "to_step": 36_000 });
+    d.call("runs.delete_steps", cut);
+    d.rest();
+    for from in [0, 1800, 3500] {
+        let variants: Vec<Json> = (0..2000)
+            .map(|i| {
+                json!({ "changes": [{ "from_step": from, "to_step": from + 60, "buttons": ["left"],
+                    "presses": [{ "button": "left", "from_step": from + i % 50, "to_step": from + i % 50 + 8 }] }] })
+            })
+            .collect();
+        for until in [None, Some(from + 120)] {
+            let ask = json!({ "run": "g2", "variants": variants, "until_step": until, "at_step": from + 100 });
+            let start = Instant::now();
+            let r = d.call("runs.try", ask);
+            let (took, n) = (start.elapsed(), r["tried"].as_u64().expect("a number"));
+            println!(
+                "variants from step {from}, until {until:?}: {n} in {took:?}, {:.0} a second",
+                n as f64 / took.as_secs_f64()
+            );
+        }
+    }
     d.no_problems();
 }

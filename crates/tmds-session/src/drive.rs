@@ -146,6 +146,8 @@ pub struct Wheel {
     pub is_kept: bool,
     /// The run it was taken over from: kept, it becomes that one.
     pub run: Option<u32>,
+    /// How many updates of the ghost that was taken over are still in it.
+    of_the_ghost: usize,
     /// Pictures between the last two updates are asked for; see [`Wheel::to_go`].
     pub(crate) smooth: bool,
     /// How much of the next update's time has gone by, from 0 to 1.
@@ -182,6 +184,7 @@ impl Wheel {
             waits: false,
             is_kept: false,
             run: None,
+            of_the_ghost: 0,
             smooth: false,
             owed: 0.0,
             was: None,
@@ -327,6 +330,7 @@ impl Wheel {
         self.past.push(start);
         self.late = [0; 2];
         self.is_kept = false;
+        self.of_the_ghost = 0;
         self.jumped();
         if !ran {
             self.sim.pause();
@@ -360,6 +364,7 @@ impl Wheel {
         let driven = self.sim.drive().progress().driven;
         self.past.truncate(driven + 1);
         self.is_kept = false;
+        self.of_the_ghost = self.of_the_ghost.min(driven);
         self.jumped();
         i32::try_from(before - driven).unwrap_or(i32::MAX)
     }
@@ -371,6 +376,12 @@ impl Wheel {
     pub fn to_go(&self) -> f64 {
         let glides = self.smooth && self.is_running() && self.was.is_some();
         if glides { 1.0 - self.owed } else { 0.0 }
+    }
+
+    /// From this step on it was driven here; before that it is the ghost's that was taken over. `None`: nothing is, since it began anew.
+    pub fn driven_from(&self) -> Option<i64> {
+        let began_anew = self.of_the_ghost == 0 || self.sim.drive().attempt().first > 0;
+        (!began_anew).then(|| self.of_the_ghost as i64 - COUNTDOWN)
     }
 
     /// Whether the clock runs.
@@ -505,7 +516,7 @@ impl Wheel {
         let first = self.sim.drive().attempt().first;
         self.marks().flat_map(move |m| {
             let step = (m.update - first) as i64 + 1 - COUNTDOWN;
-            self.points(&m.events).map(move |s| (s, step))
+            points(self.world(), &m.events).map(move |s| (s, step))
         })
     }
 
@@ -519,42 +530,42 @@ impl Wheel {
         let finish = all.iter().position(|m| m.events.finish.is_some());
         all[..finish.map_or(all.len(), |i| i + 1)].iter()
     }
+}
 
-    /// The places of one update. The ends of laps come first, as in the game. More than four in one update cannot be told apart anyway.
-    fn points(&self, e: &Events) -> impl DoubleEndedIterator<Item = Split> + use<> {
-        let mut out = [None; 4];
-        let mut n = 0;
-        let mut add = |point, time: i32| {
-            if let Some(free) = out.get_mut(n) {
-                *free = Some(Split {
-                    point,
-                    time_raw: time.unsigned_abs(),
-                });
-                n += 1;
-            }
-        };
-        for lap in (e.lap - i32::from(e.laps_ended))..e.lap {
-            let lap = lap.unsigned_abs();
-            add(SplitPoint::LapEnd { lap }, e.time);
+/// The places of one update. The ends of laps come first, as in the game. More than four in one update cannot be told apart anyway.
+pub(crate) fn points(world: &World, e: &Events) -> impl DoubleEndedIterator<Item = Split> + use<> {
+    let mut out = [None; 4];
+    let mut n = 0;
+    let mut add = |point, time: i32| {
+        if let Some(free) = out.get_mut(n) {
+            *free = Some(Split {
+                point,
+                time_raw: time.unsigned_abs(),
+            });
+            n += 1;
         }
-        if e.checkpoints != 0 {
-            for (i, t) in self.world().track.triggers.iter().enumerate() {
-                if e.checkpoints & (1 << i) != 0
-                    && let TriggerKind::Checkpoint { number } = t.kind
-                {
-                    let point = SplitPoint::Checkpoint {
-                        lap: e.lap.unsigned_abs(),
-                        checkpoint: number.into(),
-                    };
-                    add(point, e.time);
-                }
-            }
-        }
-        if let Some(time) = e.finish {
-            add(SplitPoint::Finish, time);
-        }
-        out.into_iter().flatten()
+    };
+    for lap in (e.lap - i32::from(e.laps_ended))..e.lap {
+        let lap = lap.unsigned_abs();
+        add(SplitPoint::LapEnd { lap }, e.time);
     }
+    if e.checkpoints != 0 {
+        for (i, t) in world.track.triggers.iter().enumerate() {
+            if e.checkpoints & (1 << i) != 0
+                && let TriggerKind::Checkpoint { number } = t.kind
+            {
+                let point = SplitPoint::Checkpoint {
+                    lap: e.lap.unsigned_abs(),
+                    checkpoint: number.into(),
+                };
+                add(point, e.time);
+            }
+        }
+    }
+    if let Some(time) = e.finish {
+        add(SplitPoint::Finish, time);
+    }
+    out.into_iter().flatten()
 }
 
 /// `t` of the way from one pose to another that is one update away: the directions are made square again afterwards.
@@ -625,8 +636,13 @@ fn next(state: &tmds_sim::State, chase: &Chase1Params, before: &Past, e: &Events
         chase: before.chase.led(chase, shown.into()),
         distance: before.distance + (apart(0) + apart(1) + apart(2)).sqrt(),
         at: shown.position,
-        kmh: fx::mul(raw, KMH) >> 12,
+        kmh: kmh_of(raw),
     }
+}
+
+/// What the speedometer shows for a speed.
+pub(crate) fn kmh_of(raw: i32) -> i32 {
+    fx::mul(raw, KMH) >> 12
 }
 
 /// A ghost that is driven again up to the update from which on somebody takes over.
@@ -707,6 +723,7 @@ impl Rest {
         // It waits until somebody presses something: nobody's fingers are ready in the middle of a race.
         w.began = true;
         w.sim.pause();
+        w.of_the_ghost = w.sim.drive().progress().driven;
         w
     }
 }
@@ -1316,7 +1333,7 @@ impl Wheel {
             if m.events.started {
                 add(Happening::Started);
             }
-            for s in self.points(&m.events) {
+            for s in points(self.world(), &m.events) {
                 add(Happening::Split {
                     at: s.point.into(),
                     time_raw: s.time_raw,

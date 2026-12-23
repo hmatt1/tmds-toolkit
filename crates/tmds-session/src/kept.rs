@@ -18,6 +18,7 @@ use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
 use crate::names::GhostKey;
 use crate::race::{Driver, Origin};
+use crate::runs::Run;
 use crate::session::{Session, State};
 
 /// Kept drives of one track that stay shown. Of more, the oldest are switched off: they would fill the track, and the list still has them.
@@ -83,7 +84,7 @@ impl State {
     /// decided about.
     pub fn unsaved(&self) -> Vec<String> {
         let kept = self.unsaved.iter().filter(|n| self.doc.has(**n));
-        let changed = self.changed_runs();
+        let changed = self.unsaved_runs();
         let kept: BTreeSet<u32> = kept.copied().chain(changed).collect();
         let name = |n: u32| {
             let key = GhostKey::Number(n);
@@ -103,7 +104,7 @@ impl State {
     pub fn has_unsaved(&self) -> bool {
         let last = self.last.as_ref();
         self.unsaved.iter().any(|n| self.doc.has(*n))
-            || self.changed_runs().next().is_some()
+            || self.unsaved_runs().next().is_some()
             || last.is_some_and(|l| !l.declined)
             || self.persons_finish().is_some()
     }
@@ -284,6 +285,15 @@ impl Session {
         self.state_mut().unsaved.remove(&number);
     }
 
+    /// The person has a run as a file now, as it was when they asked for that. What the file does not hold, the buttons behind an early end, is still
+    /// nowhere but here.
+    pub fn mark_run_saved(&mut self, number: u32, run: &Arc<Run>) {
+        let s = self.state_mut();
+        if s.driven(number).is_some_and(|d| d.is_whole()) {
+            s.saved_runs.insert(number, Arc::clone(run));
+        }
+    }
+
     /// The game is closed: its kept drives are set aside.
     pub(crate) fn park(&mut self) {
         let s = self.state();
@@ -297,32 +307,9 @@ impl Session {
         };
         let there = s.drives.iter().filter(|n| s.doc.file(**n).is_some());
         let mut all: Vec<Parked> = there.map(parked).collect();
-        // Of a run what it comes to: a ghost with these buttons, from which it can be edited again.
-        let runs: Vec<Parked> = s
-            .changed_runs()
-            .filter_map(|n| self.parked_run(n))
-            .collect();
-        let numbers: Vec<u32> = runs.iter().map(|r| r.number).collect();
-        all.extend(runs);
+        // A run as it is, with buttons that are not driven, too: it may end early now, and that is just what somebody is about to change.
+        all.extend(s.changed_runs().map(|n| parked(&n)));
         self.drives.parked.append(&mut all);
-        let s = self.state_mut();
-        s.drives.extend(&numbers);
-        s.unsaved.extend(&numbers);
-    }
-
-    fn parked_run(&self, number: u32) -> Option<Parked> {
-        let file = self.run_as_ghost(number)?;
-        let doc = &self.state().doc;
-        let parts = doc.parts_of(number).filter_map(|p| {
-            let value = match p {
-                Part::Run(_) => return None,
-                _ => doc.get(p)?.clone(),
-            };
-            Some((p, value))
-        });
-        let mut parts: Vec<(Part, Value)> = parts.collect();
-        parts.push((Part::File(number), Value::Ghost(file.into())));
-        Some(Parked { number, parts })
     }
 
     /// A game is open again: the drives that were set aside are back. No step of anybody: Ctrl+Z does not take them away.

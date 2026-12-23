@@ -492,6 +492,47 @@ fn showing_a_value_does_not_change_it() {
     assert_eq!((d.steps(), d.look().width.value()), (steps, 2.25));
 }
 
+/// Lines that a program switches on have the right thickness on a screen with more pixels in a point, before the panel was ever there.
+#[test]
+fn lines_are_as_thick_on_a_dense_screen() {
+    let Some(gpu) = gpu("lines_are_as_thick_on_a_dense_screen") else {
+        return;
+    };
+    let width = |dense: f32| {
+        let mut w = Window::new(Some(&gpu), [900, 600]);
+        w.ctx.set_pixels_per_point(dense);
+        let mut v = view(&w);
+        let set = json!({ "shown": true, "width": 5, "colour": "#ff0000", "through": "full" });
+        let done = w
+            .host
+            .shell()
+            .session()
+            .call(Caller::Connection(1), "lines.set", set);
+        done.expect("sets");
+        let patience = Patience::new();
+        let mut calm = 0;
+        while calm < 3 {
+            // Without the details, where the panel is.
+            let next = w.frame(Vec::new(), |ui| {
+                v.screen.load(crate::tracks::LOAD_BUDGET);
+                v.ghost_frame(ui);
+                v.viewport(ui);
+            });
+            calm = if next == Duration::MAX { calm + 1 } else { 0 };
+            patience.check("rest");
+        }
+        assert_no_gpu_errors(&v);
+        assert_eq!(v.lines.pixels.get(), dense);
+        let img = picture(&v);
+        let px = img.rgba.as_chunks::<4>().0;
+        let red = px.iter().filter(|p| p[..3] == [255, 0, 0]).count();
+        red as f32 / px.len() as f32
+    };
+    // The same share of the picture is red: twice the pixels each way, and lines twice as thick.
+    let (one, two) = (width(1.0), width(2.0));
+    assert!(one > 0.0 && (two / one - 1.0).abs() < 0.12, "{one} {two}");
+}
+
 /// The scale is that of the colours in the panel, whoever is followed; and where it does not hold for all lines, it says whose it is.
 #[test]
 fn the_scale_says_whose_it_is() {
@@ -507,11 +548,11 @@ fn the_scale_says_whose_it_is() {
                 .lines()
                 .filter(|l| l.contains("The line of"))
                 .collect();
-        // The panel has a title, too, for a ghost alone.
+        // The panel has a title, too, for a ghost alone; and the scale is there and over the picture.
         let titles = usize::from(d.v.lines.whose.is_some());
         assert_eq!(
             named.len(),
-            titles + usize::from(whose.is_some()),
+            titles + 2 * usize::from(whose.is_some()),
             "{named:?}"
         );
         let whose = whose.map(|w| format!("The line of {w}"));
@@ -540,6 +581,19 @@ fn the_scale_says_whose_it_is() {
     assert!(!d.w.text.contains("≤"), "{}", d.w.text);
     d.v.lines.whose = None;
     has(&mut d, None, "≤ 10", "≥ 50");
+    // Over the picture it is, too, in its upper right corner.
+    let picture =
+        d.w.ctx
+            .read_response(d.v.view_id.expect("shown"))
+            .expect("shown")
+            .rect;
+    let over =
+        d.w.places
+            .iter()
+            .filter(|(t, r)| t == "≥ 50" && picture.contains_rect(*r));
+    let over: Vec<egui::Rect> = over.map(|(_, r)| *r).collect();
+    assert_eq!(over.len(), 1, "{:?}", d.w.places);
+    assert!(over[0].right() > picture.right() - 24.0 && over[0].top() < picture.top() + 48.0);
     // The ghost of the panel belongs to another track.
     d.v.lines.whose = Some(GhostKey::Number(9));
     d.settle();
@@ -809,7 +863,7 @@ fn how_long_lines_take() {
     }
 }
 
-/// Only one file of the lines may use egui's own widgets, and none takes the fence down.
+/// The panel is behind the fence, and there is no file beside it that is not.
 #[test]
 fn the_fence_stands_round_the_lines() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tracks/ghost_lines");
@@ -822,5 +876,5 @@ fn the_fence_stands_round_the_lines() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
-    assert_eq!(files, ["controls.rs", "panel.rs", "renders.rs", "tests.rs"]);
+    assert_eq!(files, ["panel.rs", "renders.rs", "tests.rs"]);
 }

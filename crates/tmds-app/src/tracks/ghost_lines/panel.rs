@@ -13,9 +13,8 @@ use tmds_session::{
 
 use super::super::TracksView;
 use super::super::ghost_ui::color;
-use super::controls::{Scale, colour, slider};
 use super::{Before, LinesScale};
-use crate::widgets::{Choice, Widgets};
+use crate::widgets::{Choice, Scale, Widgets};
 
 /// A button with ready-made colours: two beside each other in the panel, and three on a phone.
 const PRESET: egui::Vec2 = egui::vec2(116.0, 34.0);
@@ -317,7 +316,7 @@ impl TracksView {
             word(ui, "Low");
             for i in 0..g.stops.len() {
                 let hover = "Click to choose another colour";
-                colour(ui, studio, hover, g.stops[i].colour.0, |c| {
+                Widgets::new(ui, studio).colour(hover, g.stops[i].colour.0, |c| {
                     let mut g = (**g).clone();
                     g.stops[i].colour = Rgb(c);
                     t.colours(g)
@@ -355,11 +354,9 @@ impl TracksView {
         };
         let hover = "Less than 100 % lets what is behind the line shine through";
         let now = (f64::from(t.look.opacity) * 100.0).round();
-        slider(ui, studio, ("Strength", hover), now, &strength, |v| {
-            LinesSet {
-                opacity: (v / 100.0).into(),
-                ..t.set()
-            }
+        Widgets::new(ui, studio).slider(("Strength", hover), now, &strength, |v| LinesSet {
+            opacity: (v / 100.0).into(),
+            ..t.set()
         });
         // As it is drawn while nobody has chosen.
         let usual = if self.on_top {
@@ -398,17 +395,12 @@ impl TracksView {
                 unit: " s",
             };
             let hover = "How far ahead of the car the line is shown";
-            slider(
-                ui,
-                studio,
-                ("Seconds", hover),
-                t.look.next_s,
-                &seconds,
-                |v| LinesSet {
+            Widgets::new(ui, studio).slider(("Seconds", hover), t.look.next_s, &seconds, |v| {
+                LinesSet {
                     next_s: v.into(),
                     ..t.set()
-                },
-            );
+                }
+            });
         }
         let kinds = [
             (WidthIn::Screen, "Line", "As thick far away as close by"),
@@ -480,7 +472,7 @@ impl TracksView {
             let followed = self.playback.focus().map(|f| f.0);
             let own = t.whose.or(followed).map_or([255; 3], color);
             let hover = "Click to choose a colour";
-            colour(ui, studio, hover, chosen.unwrap_or(own), |c| LinesSet {
+            Widgets::new(ui, studio).colour(hover, chosen.unwrap_or(own), |c| LinesSet {
                 colour: LineColour::One(Rgb(c)).into(),
                 ..t.set()
             });
@@ -571,7 +563,7 @@ impl TracksView {
             let at = |v: f64| (v * 100.0).round() as i32;
             let hover = "Everything below has the first colour";
             let min = f64::from(f.min) / 100.0;
-            slider(ui, studio, ("Lowest", hover), min, &scale, |v| {
+            Widgets::new(ui, studio).slider(("Lowest", hover), min, &scale, |v| {
                 let min = at(v);
                 with(LineRange::Fixed(Fixed {
                     min,
@@ -580,7 +572,7 @@ impl TracksView {
             });
             let hover = "Everything above has the last colour";
             let max = f64::from(f.max) / 100.0;
-            slider(ui, studio, ("Highest", hover), max, &scale, |v| {
+            Widgets::new(ui, studio).slider(("Highest", hover), max, &scale, |v| {
                 let max = at(v);
                 with(LineRange::Fixed(Fixed {
                     min: f.min.min(max - APART),
@@ -619,7 +611,7 @@ impl TracksView {
             let now = (low + (high - low) * f64::from(g.stops[i].at) / 1000.0).round();
             let name = format!("Colour {}", i + 1);
             let hover = "Where this colour is on the scale";
-            slider(ui, studio, (&name, hover), now, &scale, |v| {
+            Widgets::new(ui, studio).slider((&name, hover), now, &scale, |v| {
                 let mut g = g.clone();
                 // It stays between its neighbours.
                 let at = ((v - low) / (high - low).max(1.0e-6) * 1000.0).round() as u16;
@@ -669,17 +661,12 @@ fn thickness(ui: &mut egui::Ui, studio: &Studio, t: &Target) {
         },
     };
     let hover = "From a hair line to a broad ribbon";
-    slider(
-        ui,
-        studio,
-        ("Thickness", hover),
-        t.look.width.value(),
-        &scale,
-        |v| LinesSet {
+    Widgets::new(ui, studio).slider(("Thickness", hover), t.look.width.value(), &scale, |v| {
+        LinesSet {
             width: v.into(),
             ..t.set()
-        },
-    );
+        }
+    });
 }
 
 /// How much room a scale takes.

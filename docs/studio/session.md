@@ -347,8 +347,8 @@ pushes out its own steps, not theirs.
   puts them into the next game that is opened, as part of how it begins; `Session::forget_drives` is for "forget everything".
 - Of the kept drives of one track the newest five stay shown; older ones are switched off in the same step.
 - Checks stand back while somebody drives or wants to, also in the middle of one, and a take-over goes before them.
-- **Runs** (`runs.rs`, [editor.md](editor.md)): the document has a run's buttons, and `State::driven` what they come to. After every command the session drives those again whose buttons are others, from the first that is not the same, at most 6000
-  steps at once; the rest goes on in the next turns, without a job and without a thread. A minute takes 2.5 ms, so slices proved needless. A changed run is among `State::unsaved`, and a closed game sets it aside as a ghost.
+- **Runs** (`runs.rs`, [editor.md](editor.md)): the document has a run's buttons, and `State::driven` what they come to. After every command the session drives those again whose buttons are others, from the first that is not the same, at most 12 000
+  steps at once; the rest goes on in the next turns, without a job and without a thread. A minute takes 2.5 ms, so slices proved needless. A changed run is among `State::unsaved` until it is in a file, and a closed game sets it aside as it is.
 - **It waits, paused, with nothing held,** when no view shows the race, when the picture cannot be shown (a lost device), after a gap of more than a second (a sleeping
   computer, a hidden tab), and without the focus. Only for a person: whoever drives by commands needs no picture. Any key for gas, brake or steering goes on.
 - **A drive's ground** (`tmds_sim::World`) is asked of the host once per track and balloon, by `Studio::bring_grounds`, and kept with the race.
