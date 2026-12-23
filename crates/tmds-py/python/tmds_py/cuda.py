@@ -11,6 +11,8 @@ import threading
 
 import numpy as np
 
+from .arrays import Numpy
+
 try:
     import torch
 except ImportError as e:
@@ -20,12 +22,12 @@ try:
     from . import _cuda, _native
 except ImportError as e:
     raise ValueError(
-        'backend="cuda" needs the kernels, which are built separately (experiments/gpu-sim, docs/studio/gpu-experiment.md): '
+        'backend="cuda" needs the kernels, which are built separately (cuda/, docs/studio/gpu-experiment.md): '
         f"{e}. Without them the cars drive on the processor"
     ) from e
 
 DEVICE = torch.device("cuda:0")
-KINDS = {"f": torch.float32, "b": torch.bool, "u": torch.uint8, "i": torch.int32}
+KINDS = {"f": torch.float32, "b": torch.bool, "u": torch.uint8, "i": torch.int32, "l": torch.int64}
 
 
 def available() -> bool:
@@ -58,16 +60,19 @@ class Torch:
         return x.dtype == torch.bool
 
     @staticmethod
-    def actions(x):
-        return torch.as_tensor(x, device=DEVICE).to(torch.int64).contiguous()
+    def index(x, count: int):
+        if not isinstance(x, torch.Tensor):
+            return torch.from_numpy(Numpy.index(x, count)).to(DEVICE)
+        # On the card nobody looks whether they exist: that would mean waiting for it.
+        x = x.to(DEVICE)
+        return (x.nonzero()[:, 0] if x.dtype == torch.bool else x.to(torch.int64)).reshape(-1)
 
     @staticmethod
-    def own(x, kind, what: str):
+    def own(x, kind: str, what: str):
         if not isinstance(x, torch.Tensor) or x.device != DEVICE:
             is_ = f"a tensor on {x.device}" if isinstance(x, torch.Tensor) else type(x).__name__
             raise TypeError(f'with backend="cuda" {what} must give torch tensors on {DEVICE}, not {is_}')
-        dtype = KINDS[kind] if isinstance(kind, str) else torch.from_numpy(np.empty(0, kind)).dtype
-        return x.to(dtype, copy=True)
+        return x.to(KINDS[kind], copy=True)
 
     @staticmethod
     def where(mask, yes, no):
@@ -75,18 +80,9 @@ class Torch:
         return torch.where(mask, yes, no).to(kind)
 
     @staticmethod
-    def rows(x) -> tuple:
-        return (-1,) + (1,) * (x.ndim - 1)
-
-    @staticmethod
     def some(mask) -> bool:
         # To know it, the processor would have to wait for the card in every step.
         return True
-
-    @staticmethod
-    def final(seen, over):
-        # A copy, because with copy=False the cars that begin anew are seen in the same memory.
-        return seen.clone()
 
 
 def _end_in_order():
@@ -113,7 +109,6 @@ class CudaCars:
         self._native = native = _cuda.CudaCars(cars=cars, **task)
         self._n = cars
         self._stream = torch.cuda.current_stream(DEVICE)
-        self.time_limit_s = native.time_limit_s
 
         def place(size):
             self._placed = torch.zeros(size, dtype=torch.uint8, device=DEVICE)
@@ -124,7 +119,7 @@ class CudaCars:
         self._check_layout()
         # Whole numbers of 8 bytes: a car begins at a multiple of 8.
         self._cars = self._bytes(native.first_car()).to(DEVICE).repeat(cars, 1)
-        self._held = torch.zeros((cars, _cuda.ROWS, native.row), dtype=torch.int16, device=DEVICE)
+        self._held = torch.zeros((cars, _cuda.ROWS, native.row), dtype=torch.int32, device=DEVICE)
         # Set by a kernel; brought here without waiting, and looked at in the next steps.
         self._trouble = torch.zeros(1, dtype=torch.int32, device=DEVICE)
         self._noticed = torch.zeros(1, dtype=torch.int32, pin_memory=True)
@@ -134,13 +129,19 @@ class CudaCars:
     def _bytes(x: bytes) -> torch.Tensor:
         return torch.from_numpy(np.frombuffer(x, np.uint8).copy())
 
-    def _on(self) -> int:
-        """Torch's current stream. When it is another one than last time, it waits for what we have put on that."""
+    def check(self) -> None:
+        """What the processor has to do between decisions, and what a recorded graph cannot: see whether an action did not exist, and when
+        torch's current stream is another one than last time, let it wait for what we have put on that."""
+        if self._noticed.item():
+            raise ValueError("an action of an earlier step does not exist; the cars have stood still since")
         now = torch.cuda.current_stream(DEVICE)
         if now != self._stream:
             now.wait_stream(self._stream)
             self._stream = now
-        return now.cuda_stream
+
+    @staticmethod
+    def _on() -> int:
+        return torch.cuda.current_stream(DEVICE).cuda_stream
 
     def _check_layout(self):
         there = torch.zeros(_cuda.LAYOUT, dtype=torch.int64, device=DEVICE)
@@ -153,42 +154,29 @@ class CudaCars:
     def seed(self, seed: int) -> None:
         self._native.seed(self._on(), self._cars.data_ptr(), seed)
 
-    def decide(self, actions, skip, seen, rewards, ends) -> None:
-        if self._noticed.item():
-            raise ValueError("an action of an earlier step does not exist; the cars have stood still since")
-        if tuple(actions.shape) != (self._n,):
-            raise ValueError(f"one of everything is needed for each of {self._n} cars, not {tuple(actions.shape)}")
-        stream = self._on()
-        self._native.decide(
-            stream,
-            self._placed.data_ptr(),
-            self._cars.data_ptr(),
-            self._held.data_ptr(),
-            actions.data_ptr(),
-            skip.data_ptr(),
-            seen.data_ptr(),
-            rewards.data_ptr(),
-            ends.data_ptr(),
-            self._trouble.data_ptr(),
-        )
-        self._used(actions)
+    def parts(self, critic: bool):
+        return self._native.parts(critic)
+
+    def decide(self, actions, begin, seen, critic, paid, ends) -> None:
+        tensors = [self._placed, self._cars, self._held, actions, begin, seen, critic, paid, ends, self._trouble]
+        self._native.decide(self._on(), *(t.data_ptr() for t in tensors))
         self._noticed.copy_(self._trouble, non_blocking=True)
 
-    def reset(self, which, seen) -> None:
-        which = which.contiguous()
-        self._native.reset(
-            self._on(),
-            self._placed.data_ptr(),
-            self._cars.data_ptr(),
-            self._held.data_ptr(),
-            which.data_ptr(),
-            seen.data_ptr(),
-        )
-        self._used(which)
+    def reset(self, which, seen, critic) -> None:
+        tensors = [self._placed, self._cars, self._held, which, seen, critic]
+        self._native.reset(self._on(), *(t.data_ptr() for t in tensors))
 
-    def _used(self, tensor):
-        """A user's tensor may belong to another stream: its memory is not to be used again before our kernel has read it."""
-        tensor.record_stream(self._stream)
+    def moments(self, cars):
+        return self._cars[cars], self._held[cars]
+
+    def put(self, moments, rows, cars) -> None:
+        for to, kept in zip((self._cars, self._held), moments, strict=True):
+            to[cars] = kept if rows is None else kept[rows]
+
+    def stir(self, cars) -> None:
+        chance = self._cars.view(torch.int64)[:, _cuda.CHANCE_AT // 8]
+        # As `Car::stir`, and wrapping as there.
+        chance[cars] += (cars + 1) * (0xD1B54A32D192ED03 - 2**64)
 
     def get(self, name: str):
         kind, width = self._native.field(name)
@@ -196,16 +184,12 @@ class CudaCars:
         self._native.get(self._on(), self._placed.data_ptr(), self._cars.data_ptr(), name, to.data_ptr())
         return to
 
-    def line(self):
-        points, counts = self._native.line()
-        return np.frombuffer(points, np.float32).reshape(-1, 3).copy(), counts
-
     def ghost(self, car: int, *, which: str, **about) -> bytes:
         if not 0 <= car < self._n:
             raise ValueError("there is no such car")
         told = self._cars[car].cpu().numpy().tobytes()
-        row, decisions = self._native.told(told, which)
-        held = self._held[car, row, :decisions].cpu().numpy().astype(np.uint16)
+        row, entries = self._native.told(told, which)
+        held = self._held[car, row, :entries].cpu().numpy().astype(np.uint32)
         return self._native.ghost(told, held.tolist(), which=which, **about)
 
     def fingerprints(self):
@@ -216,4 +200,7 @@ class CudaCars:
         return self._native.text(self._cars[car].cpu().numpy().tobytes())
 
 
-assert _cuda.OBSERVATION == _native.OBSERVATION and _cuda.SIM_VERSION == _native.SIM_VERSION
+if (_cuda.KIT_VERSION, _cuda.SIM_VERSION) != (_native.KIT_VERSION, _native.SIM_VERSION):
+    raise ValueError(
+        "the kernels are of another version than this module: build them anew (cuda/build.ps1, build-python.ps1)"
+    )

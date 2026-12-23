@@ -1,28 +1,71 @@
 # Teach a computer to drive
 
 You can let a program learn to drive TrackMania DS by itself. It starts by pressing buttons at random, and after a while it finishes the
-track. Then you watch its best drive in the toolkit, like any other ghost.
+track. Nobody shows it how: no ghost, no line to follow. Then you watch its best drive in the toolkit, like any other ghost.
 
 **To watch it you need your own copy of the game,** in the toolkit too. Without the game you can still train, on a small made-up track, and see the numbers get better. But a drive on that track
 can't be shown: the toolkit doesn't have it.
 
+## Pick what it sees, what it is paid for, and when a try ends
+
+You put a driving school together. That is all there is to it:
+
+```python
+from tmds_py import make, sees, pays, ends
+
+envs = make(
+    sees=[sees.car(), sees.lidar(), sees.compass()],     # its speed and wheels, distances around it, where the next checkpoint is
+    pays=[pays.closer(), pays.finish(10)],               # points for every metre closer to the finish, and 10 for the finish
+    ends=[ends.stuck(seconds=5), ends.time_limit(120)],  # a try ends when it gets no closer, or takes too long
+    tracks="Stadium B1",
+)
+```
+
+| It sees | | |
+|---|---|---|
+| `car` | its speed, spin, tilt, wheels, steering, gear | |
+| `lidar` | how far it is to things all around, like a robot vacuum: road, edges, walls | |
+| `compass` | in which direction the next checkpoint is, and how far | |
+| `pressed` | which buttons it held last | |
+| `left` | how far it still is to drive to the finish | *no player knows that* |
+| `everything` | the car, its place on the map, the clock, the checkpoints | *no player knows all that* |
+
+| It is paid for | |
+|---|---|
+| `closer` | each metre closer to the finish, along the track. Driving back costs as much |
+| `finish`, `checkpoint` | reaching them |
+| `time` | costs a little every second |
+| `speed` | driving fast, wherever to. Alone it teaches to drive in circles |
+| `crash` | costs something for each hit |
+
+| A try ends | |
+|---|---|
+| at the finish | always |
+| `stuck` | when it hasn't come closer for some seconds |
+| `time_limit` | when the time is up |
+| `off_track`, `upside_down` | after some seconds beside the track, or on the roof |
+
+`print(sees)`, `print(pays)` and `print(ends)` list everything that can be set, such as `sees.lidar(rays=32, far_m=120)`. A wrong name gives an error that says what you may have meant.
+
+**Three sets are ready to use:**
+
+| Name | It sees | |
+|---|---|---|
+| `tmds/Beginner-v1` | car, lidar, compass | the usual one |
+| `tmds/SensorsOnly-v1` | car, lidar, its last buttons, and what was a moment ago | no hint where to go: it needs walls or edges to follow |
+| `tmds/KnowsEverything-v1` | everything, lidar | more than a player could know |
+
 ## The words
 
-- **Agent:** the driver that learns. It is a small neural network: numbers about the car go in (how fast, where the road goes), and out comes which
-  buttons to hold.
+- **Agent:** the driver that learns. It is a small neural network: what it sees goes in as numbers, and out comes which buttons to hold.
 - **Decision:** 15 times a second the agent picks one of nine things to do: gas, nothing or brake, each with left, straight or right.
-- **Episode:** one try, from the start until the car finishes, gets lost, gets stuck, or runs out of time. Then the next one begins. Finished, lost and stuck are real ends.
-  Running out of time isn't: the car could have gone on, and the training takes that into account.
-- **Reward:** points for what it did. Here it is one point for every 10 metres made good along the track, and 10 more at the finish. Driving back costs
-  what driving there gave. Skipping a checkpoint earns nothing until the car goes back for it.
+- **Try** (also called episode): from the start until one of the ends. Then the next one begins, a little differently each time.
+- **Reward:** the points above.
 - **Training:** the agent drives, sees which decisions led to more points, and does those a little more often. Again and again, with 256 cars at once.
-
-On the game's tracks the way comes from the gold ghost of your game. The agent sees the path the gold ghost drove, but not its speed or buttons. So beating gold's time is not the same as finding the way alone. "Best" is the fastest of all
-tries on the track it trained on.
 
 ## Set it up
 
-You need [Rust](https://rustup.rs/) and [uv](https://docs.astral.sh/uv/) (or Python 3.10 or newer with pip), and this repository. In its folder:
+You need [Rust](https://rustup.rs/) and [uv](https://docs.astral.sh/uv/) (or Python 3.11 or newer with pip), and this repository. In its folder:
 
 ```sh
 uv venv
@@ -53,41 +96,41 @@ The program says in its first line what runs where. Without a card, or with PyTo
 uv run --no-project crates/tmds-py/examples/ppo.py
 ```
 
-On a fast desktop computer (Ryzen 9 9950X, 16 cores) this takes about half a minute, and the first cars finish after about ten seconds. A smaller computer takes longer.
+On a fast desktop computer (Ryzen 9 9950X, 16 cores) this takes about half a minute. A smaller computer takes longer. Every line is a round of 32 768 decisions. Watch **finished** go up, and the metres that were left and the time go down.
 
-Every line is a round of 32 768 decisions. Watch **finished** go up and the time go down:
-
-```text
-step   229,376     4 s   124 episodes,   0% finished,    89 m on average
-step   819,200    11 s   119 episodes,  24% finished,   433 m on average, half of the finished within 19.76 s
-step 1,179,648    14 s   122 episodes,  99% finished,   504 m on average, half of the finished within 17.63 s
-```
-
-For a track of the game, say where your ROM is and which track you want:
+For a track of the game, say where your ROM is and which track you want, by its name in the toolkit:
 
 ```powershell
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"        # Windows; elsewhere: export TMDS_ROM="/path/to/..."
-uv run --no-project crates/tmds-py/examples/ppo.py --env-id tmds/Race-v1 --track sta/easy/0 --total-timesteps 4000000
+uv run --no-project crates/tmds-py/examples/ppo.py --track "Stadium B1"
 ```
 
-Tracks are called by environment (`sta`, `des`, `ral`), group (`practice`, `easy`, `medium`, `hard`, `extreme`, `bonus`) and number from 0. `sta/easy/0` is the
-first of the easy Stadium tracks. Start with that one: harder tracks may need more decisions, or not work at all yet. On the computer above it takes about a minute.
+Another set, or your own from a file: `--env tmds/SensorsOnly-v1`, `--env my-school.toml`. With `envs.save("my-school.toml")` you write one.
 
-At the end the finished agent drives 256 tries as a test, without learning from them. Once there is chance in its actions, as in the training. Once it always takes the likeliest action.
-This is what to expect on `sta/easy/0`, from five trainings with different seeds. The gold medal's time is 62.18 s:
+**Start with Stadium B1.** Many other tracks don't work yet. The toolkit works out by itself how far it is to the finish, over the track's own roads. Where that needs a long jump it may believe in a shortcut that no car can take, and then the agent tries that forever.
+You get a warning for such a track.
 
-| | Finish | The middle one of those that finish | The best |
-|---|---|---|---|
-| All tries of the training | 83 to 93 % at its end | 59.9 to 61.8 s at its end | 56.5 to 57.2 s |
-| Test, with chance | 84 to 96 % | 60.3 to 61.5 s | 57.0 to 58.5 s |
-| Test, the likeliest action | 52 to 77 % | 57.5 to 59.2 s | 55.9 to 56.7 s |
+At the end the finished agent drives 256 tries as a test, without learning from them. Once there is chance in its actions, as in the training. Once it always takes the likeliest action. This is what to expect after 2 million decisions:
 
-So a usual try is about a second faster than gold, not five. And without chance the agent is quicker but fails more often. Probably chance got it out of some mistakes in the training, so it didn't learn to do that itself.
+| | Tries that finish, with chance | The likeliest action | Best in the test | Gold |
+|---|---|---|---|---|
+| **Stadium B1,** `Beginner`, ten trainings | **57 to 75 %** | 39 to 75 % | 60.9 to 63.9 s | 62.2 s |
+| Stadium B1, `SensorsOnly`, two trainings | 82, 84 % | 67, 86 % | 65.2 and 65.5 s | |
+| Stadium B1, `KnowsEverything`, two trainings | 77, 77 % | 73, 82 % | 65.6 and 64.5 s | |
+| Rally B2, `Beginner`, three trainings | 73, 83, 66 % | 71, 90, 88 % | 14.5 to 15.0 s | 19.9 s |
+| Desert B1, `Beginner`, three trainings | 0, 1, 0 % | 2, 1, 0 % | 29.1 s | 24.6 s |
+| Desert B1, one with 4 million decisions | 13 % | 23 % | 26.3 s | |
+| Stadium B3, with a loop, and Stadium D1 | 0 % | 0 % | | |
+| The made-up track | 100 % | 100 % | 14.9 s | |
+
+So one try in three still fails on Stadium B1: the car gets stuck somewhere. And without chance the agent is quicker but usually fails more often.
 
 ## Watch
 
 When it is done, the program names a folder in `runs`. In it is **`best.ghost`**: the fastest drive of the whole training. If it was on a track of the game, open the
 [toolkit](https://hmatt1.github.io/tmds-toolkit/) with your game, add the file, and click **Watch it**. You can race against it, too. The file says that a program drove.
+
+Beside it are `environment.toml`, what you picked, and `test.toml`, the table of the test with everything that decides such a result: what the agent saw, how long it learned, on which track.
 
 To see the curves:
 
@@ -95,27 +138,41 @@ To see the curves:
 uv run --no-project tensorboard --logdir runs
 ```
 
+Under **earned** is what each kind of point gave, so you see what the agent really lives on.
+
 ## Make it your own
 
-The reward is the most interesting thing to change. Give a function that gets all cars at once and gives back one number for each:
+Write a function that gets all cars at once, and put one line above it. Then it is a part like the others.
+
+**A reward of your own:** one number for each car.
 
 ```python
-def reward(cars):
-    # As before, but it costs a little to be in the air for more than half a second.
-    return cars.reward - 0.05 * (cars.steps_in_air > 30)
+@pays.part
+def flying(cars):
+    # It costs a little to be in the air for more than half a second.
+    return -0.05 * (cars.steps_in_air > 30)
 ```
 
-To train with it, make a copy of `crates/tmds-py/examples/ppo.py`. Put the function above the line `if __name__ == "__main__":`, and give it to the environment further down:
+**A sense of your own:** as many numbers for each car as `shape` says.
 
 ```python
-    env_kwargs = {"random_start": args.random_start, "threads": args.env_threads, "reward": reward}
+@sees.part(shape=(1,))
+def slip(cars):
+    # How fast the car slides sideways.
+    return (cars.velocity_m_per_s * cars.left).sum(1) / 20
 ```
 
-Then run your copy as before.
+Then pick them:
 
-The same goes for what the agent sees (`observation=`), when an episode ends (`end=`) and which buttons there are (`actions=`; an agent that may press **Respawn** can learn to go back again and again for the same points). `help(tmds_py.RaceVectorEnv)` lists
-everything. Without any task, `tmds_py.Sim` is just cars that you can drive, save, copy and put back.
+```python
+envs = make(sees=[sees.car(), sees.lidar(), sees.compass(), slip], pays=[pays.closer(), pays.finish(), flying])
+```
 
-The environments follow [Gymnasium](https://gymnasium.farama.org/) 1.1 or newer, so other training programs can use them as well. CleanRL's own files need the older 0.29.1, so they can't run in the same
-Python environment. How all of it works, and how fast it is:
-[studio/training.md](studio/training.md).
+To train with it, make a copy of `crates/tmds-py/examples/ppo.py`, put the functions above the line `if __name__ == "__main__":`, and add `sees=` and `pays=` where it says `tmds_py.make(`. The network fits itself to what you picked. An end of your own works in the same way, with `@ends.part` and a yes or no for each car.
+
+`tmds_py.Batch.FIELDS` lists what there is to know about the cars. `help(tmds_py.make)` and `help(tmds_py.RaceVectorEnv)` say the rest: other buttons, longer or shorter decisions, a start in the middle of one of your own drives. Without any task, `tmds_py.Sim` is just cars that you can drive, save, copy and put back.
+
+**Any agent can take the same test:** `print(envs.test(policy))`, where `policy` is a function from what the cars see to an action for each.
+
+The environments follow [Gymnasium](https://gymnasium.farama.org/) 1.1 or newer, so other training programs can use them as well: `gym.make_vec("tmds/Beginner-v1", num_envs=256, tracks="Stadium B1", flat=True)`. CleanRL's own files need the older 0.29.1, so they can't run in the same
+Python environment. How all of it works: [studio/training.md](studio/training.md).

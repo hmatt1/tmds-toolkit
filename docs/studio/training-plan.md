@@ -1,7 +1,6 @@
 # AI training: what comes next
 
-Written on 2026-12-23. **Built so far:** the exact simulation for thousands of cars at once, a Gymnasium environment, a PPO example. Everything else here is a plan. How the environment is put together from parts (what an agent sees, what it is
-paid for, when a try ends) is a design of its own; this page says **what you can aim for, which methods can be used, and in which order it is built**.
+Written on 2026-12-23. **Built so far:** the exact simulation for thousands of cars at once, on processor and graphics card; **A1**, the environment that is put together from parts, without a ghost, with a lidar and one test for all agents ([training.md](training.md) 4, its design in [training-environment.md](training-environment.md)); a PPO example. Everything else here is a plan. This page says **what you can aim for, which methods can be used, and in which order it is built**.
 
 ## 1. Aims
 
@@ -47,21 +46,21 @@ In the app the stretch is marked in the input editor.
 | **PPG** | As PPO; from time to time its network also learns the value, so that it needs fewer steps | There; try | CleanRL `ppg_procgen.py`. An experiment, no milestone rests on it |
 | **Curiosity** (RND, added to PPO) | A reward of its own beside ours, each logged by itself | There with the kit (A1) | CleanRL `ppo_rnd_envpool.py`. For rewards that come seldom, and for finding ways nobody thought of |
 | **From one agent to another** (QDagger) | A finished agent that says what it would do for what the pupil sees | There with the kit | CleanRL `qdagger_dqn_atari_impalacnn.py`. When what the agent sees has changed, or a smaller network is wanted |
-| **IMPALA, APPO** | Environments in several programs at once | Try | [Sample Factory](https://github.com/alex-petrenko/sample-factory) (APPO, MIT). Not urgent: the physics takes about a tenth of the time here |
-| **AlphaZero-style search with a network** | Copying single cars in a batch, on the card; the value of a state | Missing on the card | Ours to write, in PyTorch. [mctx](https://github.com/google-deepmind/mctx) is for JAX, which would need our physics as a JAX program. MuZero learns a model of the game; ours is exact |
-| **Go-Explore** | Saving exact states, an archive, a rule for "have I been here" | Saving is there; the rest is missing | Its paper; the original code is no longer looked after |
+| **IMPALA, APPO** | Environments in several programs at once | Tried: three programs gave the numbers of one, each with an environment made inside it | [Sample Factory](https://github.com/alex-petrenko/sample-factory) (APPO, MIT). Not urgent: the physics takes about a tenth of the time here |
+| **AlphaZero-style search with a network** | Copying single cars in a batch, on the card; the value of a state | Copying is there (`envs.clone`, A1); the value of a state is the user's | Ours to write, in PyTorch. [mctx](https://github.com/google-deepmind/mctx) is for JAX, which would need our physics as a JAX program. MuZero learns a model of the game; ours is exact |
+| **Go-Explore** | Saving exact states, an archive, a rule for "have I been here" | Saving is there (`envs.moments`); the rest is missing | Its paper only: the original code is no longer looked after **and may not be used commercially**, so nothing of it is copied |
 | **Shifting presses** | One press a step earlier or later, kept if it is faster, again and again | There (`runs.try` in the app and on the command line); missing in Python | Ours. The simplest of all, and it suits an exact simulator best |
-| **Beam search** | Copying single cars; a rule for which to keep, and for leaving out near-twins | On the processor one can (`state`, `set_state`); missing on the card | Ours to write; no network at all |
+| **Beam search** | Copying single cars; a rule for which to keep, and for leaving out near-twins | Copying is there on both (`envs.clone`, A1) | Ours to write; no network at all |
 | **CMA-ES, genetic algorithms** | Many lists of buttons, or many small networks, driven to the end in one call. CMA-ES wants numbers: the moments of the presses | Processor: by a loop; missing on the card | [pycma](https://github.com/CMA-ES/pycma), [evosax](https://github.com/RobertTLange/evosax) |
 | **NEAT** | Nothing special; each network has another shape, so it runs on the processor | Try | Libraries of others |
 | **World models** (DreamerV3 and others) | Only the usual interface | Try | [dreamerv3](https://github.com/danijar/dreamerv3) (MIT). Of little use while we have the exact simulator; perhaps for learning from pictures |
 
 **So five pieces open the way for nearly everything:**
 1. A **store for past moments** on the card (DQN's family, SAC, recorded drives).
-2. **Copying and saving single cars** in a batch, on the card too, and inside the environment: with the buttons that led there, or the result can never become a ghost (all searches).
+2. **Copying and saving single cars** in a batch, on the card too, and inside the environment: with the buttons that led there, or the result can never become a ghost (all searches). *There since A1.*
 3. **Lists of buttons**, thousands at once, from any saved moment to the end (evolution, beam search, polishing).
-4. **How long a decision lasts** as a free choice, down to one step; with it everything that is about time is given in **seconds**, the discount too: 0.99 looks about 7 seconds ahead at 15 decisions a second, but only 1.7 at one for each step.
-5. **One test for every finished agent**, whatever it has learned with.
+4. **How long a decision lasts** as a free choice, down to one step; with it everything that is about time is given in **seconds**, the discount too: 0.99 looks about 7 seconds ahead at 15 decisions a second, but only 1.7 at one for each step. *There since A1.*
+5. **One test for every finished agent**, whatever it has learned with. *There since A1.*
 
 ## 3. Networks and memory
 
@@ -108,10 +107,10 @@ has all of it.
 1. **`torch.compile`** for the update and for `get_action_and_value`. `mode="reduce-overhead"` records CUDA graphs **by itself**; so a function gets either that mode, or the usual mode and a graph of our own around it (`tensordict`'s `CudaGraphModule`
    does the latter). Not one inside the other. PyTorch promises no gain, and leaves out graphs that change their inputs.
 2. **`capturable=True` in Adam**, since its step is recorded too; the learning rate then has to be a tensor that is written into, or the falling rate would stay as it was when recorded.
-3. **The whole inner loop** (network, buttons, physics, what it sees, reward) as one CUDA graph. Our kernels run on PyTorch's own stream, so they can be recorded like PyTorch's, but **nobody has tried it**. It needs from us:
-   - memory that is always the same: today each step hands out new tensors (`copy=False` is the beginning of it);
-   - nothing that asks the card for an answer, and nothing that the processor counts along: work on the processor is left out when a graph is played again, without a word. Our late check for a forbidden button and our waiting between streams have to
-     move outside;
+3. **The whole inner loop** (network, buttons, physics, what it sees, reward) as one CUDA graph. Our kernels run on PyTorch's own stream, so they can be recorded like PyTorch's. **Tried, and it works:** a decision with network and random choice, recorded once and played again, gives what an ordinary environment gives, and a test keeps it so (`envs.core.decide()`, A1). It needed from us:
+   - memory that is always the same;
+   - nothing that asks the card for an answer, and nothing that the processor counts along: work on the processor is left out when a graph is played again, without a word. Our late check for a forbidden button and our waiting between streams are
+     outside (`envs.check()`);
    - the same shapes always. Ours are.
 4. **Proof:** the same drives, number for number, with and without the graph. PyTorch warns that breaking some of these rules gives wrong numbers in silence.
 
@@ -121,11 +120,11 @@ LeanRL reported up to 6.8 times for PPO on Atari and 5.7 for SAC, on a data cent
 
 | | Milestone | What it brings | Done when |
 |---|---|---|---|
-| **A1** | **The kit and one fair test** | Pick what it sees, is paid for, when a try ends; compass; the distance to the finish without a ghost; one test and one table for all agents | At least 60 % of 256 tries finish `sta/easy/0` (Stadium B1) in 4 of 5 trainings, without a ghost anywhere |
-| **A2** | **Improve this part** | Copying cars with their buttons; shifting presses, beam search; the stretch marked in the input editor | Five drives get faster within a fixed computing time, proven by driving them again; compared with PPO in the same time |
+| **A1**, built | **The kit and one fair test** | Pick what it sees, is paid for, when a try ends; compass, **lidar** on processor and card; the distance to the finish without a ghost; copying cars with their buttons; one test and one table for all agents | At least 60 % of 256 tries finish `sta/easy/0` (Stadium B1) in 4 of 5 trainings, without a ghost anywhere |
+| **A2** | **Improve this part** | Places with their lap, and ends and pay there; shifting presses, beam search; the stretch marked in the input editor | Five drives get faster within a fixed computing time, proven by driving them again; compared with PPO in the same time |
 | **A3** | **Watch them learn** | In the app: many agents at once, the best one marked, a slider over the training; their drives as ghosts, marked as a program's | Somebody without Python can follow a training that runs |
 | **A4** | **Distances one can trust** | False shortcuts found by letting cars try them; a page that shows each track's distances | Right within 10 % on a number of tracks that is fixed beforehand; the kit names the others |
-| **A5** | **Lidar** | On processor and card | The same on both; measured with and without |
+| **A5** | **What the lidar is worth** | The lidar itself came with A1, since without it no agent reached A1's bar. Left are its proof and its costs: how many rays, heights and metres, on several tracks. Depth pictures are in A9. If A7 answers it on the way, this one falls away | A table of sizes against share finished and time, several seeds each |
 | **A6** | **More ways to learn** | PQN; then the store on the card and IQN; pages for the others; `torch.compile` for the update | Each better than PPO at something that is named, or left out |
 | **A7** | **Any track** | Many tracks at once, starts anywhere, a plain network first; then `pieces_near`, cross-attention, memory | Share finished on tracks never driven, over several splits; attention and memory only stay if they beat the plain network |
 | **A8** | **Learning from drives and from other agents** | Collections of our agents' drives, imitation, Decision Transformer, QDagger | Told "60 s" and "58 s", it lands within a stated margin |
@@ -142,7 +141,7 @@ A1 kit, test -+-> A2 improve a part ---------------------------> A10 deeper sear
 ```
 
 **Order, and why.** Without a kit and one fair test nobody can tell which method is better. **A2 comes early** because it needs no training and polishes drives that exist; whether it also finds a fast drive from nothing quicker than PPO is open: PPO needed half a minute for 0:58.5 on a race whose gold
-is 1:02.2. A5 to A7 build on each other. A9 to A11 are the largest and can wait.
+is 1:02.2. A4 and A7 build on each other; A5 is small. A9 to A11 are the largest and can wait.
 
 **Recorded drives need no large files:** track, start, buttons and version are enough, since everything an agent would have seen can be worked out again, for any choice of senses.
 

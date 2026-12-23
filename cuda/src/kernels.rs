@@ -4,7 +4,8 @@
 use cuda_core::DeviceCopy;
 use cuda_device::{DisjointSlice, cuda_module, kernel, thread};
 use tmds_py::episode::{Car, ROWS, Rows};
-use tmds_py::observe::{Field, OBSERVATION, Seen, observe};
+use tmds_py::kit::Kit;
+use tmds_py::observe::{Field, Seen, observe};
 use tmds_sim_gpu::{
     Buttons, CarState, FirstHits, MAX_RAYS, NearPieces, Ray, State, World, cast_rays, step,
     step_car,
@@ -37,16 +38,16 @@ pub const ANSWERS: usize = 80;
 
 /// The rows of buttons of one car, for `tmds_py::episode`.
 struct Strip {
-    first: *mut Buttons,
+    first: *mut u32,
     length: usize,
 }
 
 impl Rows for Strip {
-    fn write(&mut self, row: usize, at: usize, held: Buttons) {
-        // An episode that goes on longer than its time limit is not kept to its end; `ghost` says so.
+    fn write(&mut self, row: usize, at: usize, entry: u32) {
+        // A try that goes on longer than its time limit is not kept to its end; `ghost` says so.
         if at < self.length {
             // SAFETY: `turns` and `begins` were given `ROWS` rows of this length for each car.
-            unsafe { *self.first.add(row * self.length + at) = held };
+            unsafe { *self.first.add(row * self.length + at) = entry };
         }
     }
 }
@@ -202,21 +203,35 @@ pub mod kernels {
 
     // ---- learning: `backend="cuda"` of tmds-py. One thread for each car, all tensors torch's; what they hold is in python/src/lib.rs. ----
 
-    /// `Cars::decide`: a decision of every car, or the beginning of a new episode, and what it sees then.
+    /// The row of car `i` in a table with so many numbers for each. An empty table has no address.
     ///
     /// # Safety
-    /// Every address is that of as many values as there are cars, `n`: `OBSERVATION` for each in `seen`, `ROWS * row` in `held`.
+    /// `first` is the address of the table, and nobody else has this row.
+    unsafe fn row_of<'a>(first: *mut f32, i: usize, width: usize) -> &'a mut [f32] {
+        if width == 0 {
+            return &mut [];
+        }
+        // SAFETY: as above.
+        unsafe { core::slice::from_raw_parts_mut(first.add(i * width), width) }
+    }
+
+    /// `Cars::decide`: a decision of every car, or the beginning of a new try, and what it sees then.
+    ///
+    /// # Safety
+    /// Every address is that of as many values as there are cars, `n`: in `seen`, `critic` and `paid` as many for each as the kit says,
+    /// `ROWS * row` in `held`.
     #[kernel]
     pub unsafe fn turns(
         placed: *const Placed,
         cars: *mut Car,
-        held: *mut Buttons,
+        held: *mut u32,
         row: u64,
         n: u64,
         actions: *const i64,
         begin: *const u8,
         seen: *mut f32,
-        rewards: *mut f32,
+        critic: *mut f32,
+        paid: *mut f32,
         ends: *mut u8,
         trouble: *mut u32,
     ) {
@@ -233,23 +248,27 @@ pub mod kernels {
                 first: held.add(i * ROWS * length),
                 length,
             };
+            let paid = row_of(paid, i, given.kit.pays.len());
             let (action, begin) = (*actions.add(i), *begin.add(i) != 0);
-            if !begin && (action < 0 || action as usize >= given.task.actions.len()) {
+            if !begin && (action < 0 || action as usize >= given.kit.actions.len()) {
                 // The car stands still in time. Python raises it.
                 *trouble = 1;
-                *rewards.add(i) = 0.0;
+                let mut k = 0;
+                while k < paid.len() {
+                    paid[k] = 0.0;
+                    k += 1;
+                }
                 *ends.add(i) = 0;
             } else {
-                let (reward, end) = car.turn(given, &mut rows, begin, action as usize);
-                *rewards.add(i) = reward;
-                *ends.add(i) = end as u8;
+                *ends.add(i) = car.turn(given, &mut rows, begin, action as usize, paid) as u8;
             }
-            let seen = core::slice::from_raw_parts_mut(seen.add(i * OBSERVATION), OBSERVATION);
-            observe(given.line, car, seen);
+            let (sees, more) = (&given.kit.sees, &given.kit.critic);
+            observe(given, car, sees, row_of(seen, i, Kit::width(sees)));
+            observe(given, car, more, row_of(critic, i, Kit::width(more)));
         }
     }
 
-    /// `Cars::reset`: a new episode for some cars, and what all see.
+    /// `Cars::reset`: a new try for some cars, and what they see.
     ///
     /// # Safety
     /// As in `turns`.
@@ -257,30 +276,30 @@ pub mod kernels {
     pub unsafe fn begins(
         placed: *const Placed,
         cars: *mut Car,
-        held: *mut Buttons,
+        held: *mut u32,
         row: u64,
         n: u64,
         which: *const u8,
         seen: *mut f32,
+        critic: *mut f32,
     ) {
         let i = thread::index_1d().get();
-        if i >= n as usize {
-            return;
-        }
         // SAFETY: as in `turns`.
         unsafe {
+            if i >= n as usize || *which.add(i) == 0 {
+                return;
+            }
             let given = (*placed).given();
             let car = &mut *cars.add(i);
-            if *which.add(i) != 0 {
-                let length = row as usize;
-                let mut rows = Strip {
-                    first: held.add(i * ROWS * length),
-                    length,
-                };
-                car.begin(given, &mut rows);
-            }
-            let seen = core::slice::from_raw_parts_mut(seen.add(i * OBSERVATION), OBSERVATION);
-            observe(given.line, car, seen);
+            let length = row as usize;
+            let mut rows = Strip {
+                first: held.add(i * ROWS * length),
+                length,
+            };
+            car.begin(given, &mut rows);
+            let (sees, more) = (&given.kit.sees, &given.kit.critic);
+            observe(given, car, sees, row_of(seen, i, Kit::width(sees)));
+            observe(given, car, more, row_of(critic, i, Kit::width(more)));
         }
     }
 
@@ -318,7 +337,7 @@ pub mod kernels {
         // SAFETY: as above.
         unsafe {
             let field: Field = core::mem::transmute(field as u32);
-            let read = field.read(Seen::car(&(*placed).line, &*cars.add(i)));
+            let read = field.read(Seen::car((*placed).given(), &*cars.add(i)));
             let width = width as usize;
             let mut k = 0;
             while k < width {

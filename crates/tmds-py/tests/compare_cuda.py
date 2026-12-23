@@ -1,5 +1,5 @@
 """The environment on the graphics card against the one on the processor: same seeds, same actions, and after every step everything equal, bit
-for bit: observations, rewards, ends, infos, last observations, and all that is in each car.
+for bit: what is seen, each reward, the ends, infos, the last things seen, and all that is in each car.
 
     python tests/compare_cuda.py [--modes NextStep SameStep Disabled] [--tracks sta/easy/0 ...] [--cars 48] [--steps 800] [--seed 1]
 
@@ -10,11 +10,12 @@ import argparse
 import collections
 import sys
 import time
+import warnings
 
 import numpy as np
 from gymnasium.vector import AutoresetMode
 
-from tmds_py import ACTIONS, END, Batch, Buttons, RaceVectorEnv
+from tmds_py import ACTIONS, ENDS, Batch, Buttons, ends, make, pays, sees, starts
 
 #: The usual ones, and what puts a car back, turns it in the air, or slides.
 MORE_ACTIONS = (
@@ -33,7 +34,7 @@ def races():
         for group in ["practice", "easy", "medium", "hard", "extreme", "bonus"]:
             for i in range(20):
                 try:
-                    RaceVectorEnv(1, track=f"{environment}/{group}/{i}", threads=1)
+                    make(num_envs=1, tracks=f"{environment}/{group}/{i}", threads=1)
                 except ValueError as e:
                     if "no track" in str(e):
                         break
@@ -42,24 +43,33 @@ def races():
     return out
 
 
+def follow(cars, pace):
+    """The action of a driver who goes by the distances alone: towards the place ahead with the least left, slower where it bends."""
+    place, ahead, left = (cars.get(n) for n in ["position_m", "forward", "left"])
+    sides = np.array([0, -2, 2, -5, 5, -9, 9, -14, 14], np.float32)
+    there = (place + 14 * ahead)[:, None] + sides[:, None] * left[:, None]
+    there[..., 1] = np.maximum(there[..., 1], 0.2)
+    best = sides[cars.left_from(there.astype(np.float32)).argmin(1)]
+    steer = np.where(best > 1, 0, np.where(best < -1, 2, 1))
+    speed = (cars.get("velocity_m_per_s") * ahead).sum(1)
+    wanted = np.where(steer == 1, pace, 0.6 * pace)
+    return steer + np.where(speed > wanted + 3, 6, np.where(speed > wanted, 3, 0))
+
+
 class Drivers:
-    """Actions for all cars from what they see: some follow the line, some of those now and then do anything, some always do."""
+    """Actions for all cars: some go by the distances, some of those now and then do anything, some always do."""
 
     def __init__(self, n, seed):
         self.rng = np.random.default_rng(seed)
         self.wild = np.resize([0.0, 0.0, 0.01, 0.05, 0.3, 1.0], n)
-        self.pace = self.rng.uniform(0.8, 2.0, n)
+        self.pace = self.rng.uniform(15, 45, n)
         self.until = np.zeros(n, int)
         self.held = np.zeros(n, int)
         self.step = 0
 
-    def __call__(self, seen):
+    def __call__(self, cars):
         n = len(self.wild)
-        forward, left = seen[:, 35], seen[:, 36]
-        steer = np.where((left > 0.08 * abs(forward)) | (forward < 0), 0, np.where(left < -0.08 * abs(forward), 2, 1))
-        wanted = (38.0 - 45.0 * abs(seen[:, 42])) * self.pace
-        speed = seen[:, 0] * 50
-        sensible = steer + np.where(speed > wanted + 4, 6, np.where(speed > wanted, 3, 0))
+        sensible = follow(cars, self.pace)
         # Something wild is held for a while.
         begins = (self.step >= self.until) & (self.rng.random(n) < self.wild)
         self.until[begins] = self.step + self.rng.integers(1, 20, begins.sum())
@@ -71,6 +81,15 @@ class Drivers:
         )[begins]
         self.step += 1
         return np.where(self.step <= self.until, self.held, sensible).astype(np.int64)
+
+
+#: Everything there is, and what is only there when asked for.
+EVERYTHING = {
+    "sees": [sees.lidar(rays=9, heights=3, slope=1, surface=1), *(p for p in sees if p.name != "lidar")],
+    "critic_sees": [sees.lidar(rays=5, level=1, angle_deg=360, last=2), sees.left(last=3)],
+    "pays": list(pays),
+    "ends": [ends.stuck(4), ends.time_limit(60), ends.off_track(6), ends.upside_down(3)],
+}
 
 
 def bits(x):
@@ -85,17 +104,34 @@ class Different(Exception):
     pass
 
 
-def compare(track="made-up", mode="SameStep", cars=48, steps=800, seed=1, counts=None, fields=True, hooks=None, **task):
-    """Raises `Different` at the first difference. `hooks`: one's own functions for the processor, and the same for the card."""
+def compare(
+    track="made-up",
+    mode="SameStep",
+    cars=48,
+    steps=800,
+    seed=1,
+    counts=None,
+    fields=True,
+    own=None,
+    what="tmds/Beginner-v1",
+    **task,
+):
+    """Raises `Different` at the first difference. `own`: what is otherwise for the processor, and the same for the card."""
     counts = collections.Counter() if counts is None else counts
     mode = AutoresetMode(mode)
-    kwargs = {"track": track, "random_start": 10, "actions": MORE_ACTIONS, "autoreset_mode": mode, "threads": 8, **task}
-    ours, theirs = hooks or ({}, {})
-    cpu = RaceVectorEnv(cars, **kwargs, **ours)
-    gpu = RaceVectorEnv(cars, backend="cuda", **kwargs, **theirs)
-    plain = "observation" not in ours
+    kwargs = {**EVERYTHING, "tracks": track, "actions": MORE_ACTIONS, "num_envs": cars, "flat": True, **task}
+    kwargs |= {"autoreset_mode": mode, "threads": 8}
+    ours, theirs = own or ({}, {})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        cpu = make(what, **{**kwargs, **ours})
+        gpu = make(what, **{**kwargs, **theirs}, backend="cuda")
 
     def check(what, a, b, only=None):
+        if isinstance(a, dict):
+            for name in a:
+                check(f"{what}, {name}", a[name], b[name], only)
+            return
         a, b = np.asarray(a), here(b)
         if only is not None:
             a, b = a[only], b[only]
@@ -115,40 +151,42 @@ def compare(track="made-up", mode="SameStep", cars=48, steps=800, seed=1, counts
             lines = [f"{x.strip()} / {y.strip()}" for x, y in pairs if x != y]
             raise Different(f"{track}, {mode.value}, step {k}: car {i} (processor / card): {'; '.join(lines[:4])}")
 
+    def check_infos(a, b, where=""):
+        for name, x in a.items():
+            if name not in b:
+                raise Different(f"{track}, {mode.value}, step {k}: the card's infos have no {where}{name}")
+            if isinstance(x, dict):
+                check_infos(x, b[name], f"{name}.")
+            else:
+                check(where + name, x, b[name])
+
     k = -1
-    seen, other = cpu.reset(seed=seed)[0], gpu.reset(seed=seed)[0]
-    check("the first observation", seen, other)
+    a, b = cpu.reset(seed=seed), gpu.reset(seed=seed)
+    check("the first thing seen", a[0], b[0])
+    check_infos(a[1], b[1])
     check_cars()
     drivers = Drivers(cars, seed)
     before = {name: cpu.get(name).astype(int) for name in ["respawns", "step", "checkpoints", "laps_left"]}
     try:
         for k in range(steps):
-            actions = drivers(seen if plain else np.zeros((cars, 57)))
-            a, b = cpu.step(actions), gpu.step(gpu._arrays.actions(actions))
-            for what, x, y in zip(["observation", "reward", "terminated", "truncated"], a, b, strict=False):
+            actions = drivers(cpu._cars)
+            a, b = cpu.step(actions), gpu.step(gpu._xp.given(actions))
+            for what, x, y in zip(["seen", "reward", "terminated", "truncated"], a, b, strict=False):
                 check(what, x, y)
             check_cars()
             over = a[2] | a[3]
-            for name in ["end", "progress_m", "finish_time_s"]:
-                for x, y in [(a[4], b[4]), (a[4].get("final_info", {}), b[4].get("final_info", {}))]:
-                    if name in y:
-                        check("_" + name, x.get("_" + name, np.zeros(cars, bool)), y["_" + name])
-                    if name in x:
-                        check(name, x[name], y[name])
-            if "final_obs" in b[4]:
-                check("_final_obs", a[4].get("_final_obs", np.zeros(cars, bool)), b[4]["_final_obs"])
-            if over.any():
-                if mode is AutoresetMode.SAME_STEP:
-                    check("final_obs", np.stack(a[4]["final_obs"][over]), b[4]["final_obs"][gpu._arrays.given(over)])
-                for e in a[4]["end"][over]:
-                    counts[END[e]] += 1
+            # The card has all entries in every step, and says for whom they count.
+            check("_end", a[4].get("_end", np.zeros(cars, bool)), b[4]["_end"])
+            check_infos(a[4], b[4])
+            for e in a[4]["end"][over] if over.any() else []:
+                counts[ENDS[e]] += 1
             if fields and k % 40 == 0:
                 for name in Batch.FIELDS:
                     check(name, cpu.get(name), gpu.get(name))
-            seen = a[0]
             if mode is AutoresetMode.DISABLED and over.any():
-                seen, other = (env.reset(options={"reset_mask": over})[0] for env in (cpu, gpu))
-                check("the observation after a reset", seen, other)
+                a, b = (env.reset(options={"reset_mask": over}) for env in (cpu, gpu))
+                check("what is seen after a reset", a[0], b[0])
+                check_infos(a[1], b[1])
                 check_cars()
             counts["steps"] += cars
             # What was reached: put back to a checkpoint and to the start, checkpoints, laps.
@@ -171,6 +209,20 @@ def compare(track="made-up", mode="SameStep", cars=48, steps=800, seed=1, counts
                 if files[0] != files[1]:
                     raise Different(f"{track}, {mode.value}: the ghost of car {car}, {which}, is different")
                 counts["ghosts"] += isinstance(files[0], bytes)
+        # Copies, and what they do next: with their own chance and with another.
+        rows = np.arange(cars // 2)
+        for env in (cpu, gpu):
+            env.clone(rows, rows + cars // 2)
+            env.put(env.moments(rows), rows[::-1].copy(), new_chance=True)
+        check("what is seen after copying", cpu.seen(), gpu.seen())
+        check_cars()
+        if mode is AutoresetMode.DISABLED:
+            check("over", cpu.core.over, gpu.core.over)
+        else:
+            for _ in range(5):
+                a, b = cpu.step(actions), gpu.step(gpu._xp.given(actions))
+                check("what is seen after copying", a[0], b[0])
+            check_cars()
     finally:
         cpu.close()
         gpu.close()
@@ -193,9 +245,10 @@ def main():
     for mode in args.modes:
         for i, track in enumerate(tracks):
             try:
-                # Every third track with little time, so that this end is reached as well.
-                short = {"time_limit_s": 20.0} if i % 3 == 1 else {}
-                compare(track, mode, args.cars, args.steps, args.seed + i, counts, **short)
+                # Every third track with little time, so that this end is reached as well; and decisions of different lengths.
+                more = {"ends": [ends.time_limit(20), ends.off_track(2)]} if i % 3 == 1 else {}
+                more |= {"decision_steps": [4, 7, 1][i // 3 % 3], "starts": starts.countdown([0.7, 3][i % 2])}
+                compare(track, mode, args.cars, args.steps, args.seed + i, counts, **more)
             except Different as e:
                 wrong += 1
                 print("DIFFERENT:", e, flush=True)

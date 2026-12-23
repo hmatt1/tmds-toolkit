@@ -17,4 +17,4 @@ tmds-core = { path = "../same/tmds-core" }
 tmds-sim-gpu = { path = "../same/tmds-sim-gpu" }
 tmds-py-gpu = { path = "../same/tmds-py-gpu" }
 cuda-core = { path = "../tools/cuda-rust/cuda-core" }
-pyo3 = { version = "0.30.1", features = ["abi3-py310"] }
+pyo3 = { version = "0.30.1", features = ["abi3-py311"] }

@@ -1,12 +1,13 @@
 //! How fast many cars are, without Python:
 //! `cargo run --release -p tmds-py --example training_speed -- [track]`, with `TMDS_ROM` for a track of the game.
 
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use tmds_py::cars::{ACTIONS, Cars, Out, Task, pool, spread};
-use tmds_py::course::{Course, LineFrom, MADE_UP};
-use tmds_py::observe::OBSERVATION;
+use tmds_py::cars::{ACTIONS, Asked, Cars, Out, Picked, pool, spread};
+use tmds_py::course::MADE_UP;
+use tmds_py::kit::{Group, Kit, entry};
+use tmds_py::setup::{Setup, Start};
 use tmds_sim::{Buttons, CARS_A_THREAD, Events, Worlds, step_batch};
 
 const UPDATES: u32 = 4;
@@ -28,14 +29,39 @@ fn rate(cars: usize, updates: u32, mut once: impl FnMut()) -> f64 {
     tries.into_iter().fold(0.0, f64::max) / 1e6
 }
 
+/// Parts with their usual settings.
+fn parts(group: Group, names: &[&'static str]) -> Vec<Picked> {
+    let usual = |name| {
+        let settings = entry(group, name).map_or(&[][..], |e| e.settings);
+        settings.iter().map(|s| s.1).collect()
+    };
+    let part = |name: &&'static str| Picked {
+        name: (*name).into(),
+        settings: usual(name),
+    };
+    names.iter().map(part).collect()
+}
+
 fn main() -> Result<(), String> {
     let track = std::env::args().nth(1).unwrap_or_else(|| MADE_UP.into());
-    let rom = std::env::var_os("TMDS_ROM").and_then(|p| std::fs::read(p).ok());
-    let course = Arc::new(Course::load(&track, rom.as_deref(), &LineFrom::Medal(2))?);
+    let rom = std::env::var_os("TMDS_ROM").map(PathBuf::from);
+    // As `tmds/Beginner-v1`.
+    let asked = Asked {
+        actions: ACTIONS.to_vec(),
+        steps: UPDATES,
+        vary_s: 3.0,
+        look_ahead_s: 7.0,
+        sees: parts(Group::Sees, &["car", "compass", "lidar"]),
+        critic: vec![],
+        pays: parts(Group::Pays, &["closer", "finish"]),
+        ends: parts(Group::Ends, &["stuck", "time_limit"]),
+    };
+    let setup = || Setup::new(&track, rom.clone(), &asked, &Start::Countdown);
+    let world = setup()?.course.world.clone();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     println!("{track}; millions of updates a second; {cores} threads there are");
     println!(
-        "  cars  threads  step_batch  with observation and reward, {UPDATES} updates in a decision"
+        "  cars  threads  step_batch  with what is seen and paid, {UPDATES} updates in a decision"
     );
     for cars in [1, 256, 4096] {
         for threads in [1, 8, 16, cores] {
@@ -44,7 +70,7 @@ fn main() -> Result<(), String> {
             }
             // Gas, and a little steering.
             let action = |i: usize, k: usize| ((i * 7 + k / 8) % 3) as i64;
-            let mut states = vec![course.world.start(Buttons::NONE); cars];
+            let mut states = vec![world.start(Buttons::NONE); cars];
             let mut results = vec![Ok(Events::default()); cars];
             let pool = pool(threads)?;
             let mut k = 0;
@@ -55,7 +81,7 @@ fn main() -> Result<(), String> {
                     *h = ACTIONS[action(i, k / 4) as usize];
                 }
                 spread(&pool, cars, CARS_A_THREAD, || {
-                    step_batch(Worlds::one(&course.world), &mut states, &held, &mut results);
+                    step_batch(Worlds::one(&world), &mut states, &held, &mut results);
                 });
             };
             for _ in 0..200 {
@@ -63,20 +89,12 @@ fn main() -> Result<(), String> {
             }
             let steps = rate(cars, 1, plain);
 
-            let task = Task {
-                actions: ACTIONS.to_vec(),
-                updates: UPDATES,
-                time_limit_s: course.seconds * 2.5 + 10.0,
-                stuck_s: 5.0,
-                lost_m: 40.0,
-                reward_per_m: 0.1,
-                reward_finish: 10.0,
-                random_start: 50,
-            };
-            let mut all = Cars::new(Arc::clone(&course), cars, task, threads)?;
-            let mut observations = vec![0.0; cars * OBSERVATION];
-            let (mut rewards, mut ends) = (vec![0.0; cars], vec![0; cars]);
-            all.reset(&vec![true; cars], &mut observations);
+            let mut all = Cars::new(setup()?, cars, threads)?;
+            let kit = &all.setup.kit;
+            let mut seen = vec![0.0; cars * Kit::width(&kit.sees)];
+            let mut paid = vec![0.0; cars * kit.pays.len()];
+            let mut ends = vec![0; cars];
+            all.reset(&vec![true; cars], &mut seen, &mut [])?;
             let mut actions = vec![0; cars];
             let mut skip = vec![false; cars];
             let mut k = 0;
@@ -86,11 +104,13 @@ fn main() -> Result<(), String> {
                     *a = action(i, k);
                 }
                 let out = Out {
-                    observations: &mut observations,
-                    rewards: &mut rewards,
+                    seen: &mut seen,
+                    critic: &mut [],
+                    paid: &mut paid,
                     ends: &mut ends,
                 };
-                all.decide(&actions, &skip, out);
+                // Nothing in it can fail once the track is there.
+                let _ = all.decide(&actions, &skip, out);
                 for (s, e) in skip.iter_mut().zip(&ends) {
                     *s = *e != 0;
                 }

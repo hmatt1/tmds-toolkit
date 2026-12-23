@@ -6,8 +6,11 @@
 pub mod cars;
 pub mod course;
 pub mod episode;
-pub mod line;
+pub mod kit;
 pub mod made_up;
 pub mod observe;
 #[cfg(feature = "python")]
 mod python;
+pub mod setup;
+pub mod tree;
+pub mod way;

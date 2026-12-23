@@ -64,5 +64,5 @@ jobs:
         run: |
           python examples/ppo.py --torch-threads 4 --env-threads 4
           test -s runs/*/best.ghost
-          cat runs/*/test.csv
-          awk -F, '$1 == "with chance" { good = $3 >= 0.8 * $2 } END { exit !good }' runs/*/test.csv
+          cat runs/*/test.toml
+          python -c "import glob, tomllib; r = tomllib.load(open(glob.glob('runs/*/test.toml')[0], 'rb'))['results'][0]; assert r['actions'] == 'with chance' and r['finished'] >= 0.8 * r['tries'], r"

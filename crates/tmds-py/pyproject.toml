@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "tmds-py"
 description = "Train agents to drive TrackMania DS: many cars at once, for Gymnasium. Needs your own copy of the game, but for a made-up track."
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dynamic = ["version"]
 # The versions that the tests run with are in tests/test_envs.py.
 dependencies = ["gymnasium>=1.1,<2", "numpy>=1.26"]

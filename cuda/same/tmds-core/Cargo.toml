@@ -7,7 +7,7 @@ edition = "2024"
 publish = false
 
 [lib]
-path = "../../../../crates/tmds-core/src/lib.rs"
+path = "../../../crates/tmds-core/src/lib.rs"
 doctest = false
 test = false
 

@@ -1,15 +1,15 @@
 # Training agents: `tmds-py`
 
 Design for M20 (R10), written 2026-12-23 against Gymnasium 1.4.0, CleanRL's `ppo.py` of that day (which pins Gymnasium 0.29.1), PyO3 0.30 and
-maturin 1.17. For users there is [training.md](../training.md). What was measured, and what differs from the plan, is in 9.
+maturin 1.17. For users there is [training.md](../training.md). **Since milestone A1** the environment is put together from parts and no ghost is in it any more: 3 to 5. Why it is as it is: [training-environment.md](training-environment.md). What was measured is in 9.
 
 ## 0. In short
 
 - `tmds-sim` gets `step_batch`: many cars, all cores, the same result for any number of threads.
-- `crates/tmds-py` is one crate with two faces. **Its Rust** has the line along the track, progress, observations, rewards and episodes, and is tested
+- `crates/tmds-py` is one crate with two faces. **Its Rust** has the parts, the distances over the track, the lidar and the tries, and is tested
   without Python. **Its Python** (package `tmds_py`, cargo feature `python`) is a thin layer on it. So CI needs no Python.
 - Two ways in: `Sim`, plain cars without any idea of a task; and Gymnasium environments, single and vector.
-- Python is called once per batch and step. What the task is (observation, reward, end) can be replaced by functions over the whole batch.
+- Python is called once per batch and step. What an agent sees, is paid for, and when a try ends is picked from a list, or added as functions over the whole batch.
 - It rests on `tmds-sim` and `tmds-core` only.
 
 ## 1. The batch
@@ -36,105 +36,115 @@ functions run on one thread. Starting threads anew for each call would cost more
 
 As in the commands ([commands.md](commands.md)): `position_m`, `velocity_m_per_s`, `forward`, `up`, `left`, `spin_rad_per_s`, `speed_m_per_s`, `kmh` (the
 speedometer's whole number, which the game takes from how far the car was moved in the last update, not from `speed_m_per_s`), `steering` (1 is full left), `gear`, `wheels_touch`, `race_time_s`, `step` (the countdown from -181), `checkpoints`, `laps_left`, `respawns`,
-`finish_time_s` (NaN before), and of the task `progress_m`, `gained_m`, `line_distance_m`, `next_checkpoint_m`. `Batch.FIELDS` has them all. Nothing here takes a range of steps yet; when it does, it is `first_step` and `last_step`, both included. 1 m is 1 u of the game, y is up. Numbers are `float32`, which holds the
+`finish_time_s` (NaN before), and of the task `left_m`, `gained_m`, `to_checkpoint_m`, `on_track`, `crashed`, `try_s`, `took_s`, `began` and others. `Batch.FIELDS` has them all. Nothing here takes a range of steps yet; when it does, it is `first_step` and `last_step`, both included. 1 m is 1 u of the game, y is up. Numbers are `float32`, which holds the
 game's positions and speeds exactly.
 
-## 4. The task
+## 4. The kit
 
-**This will be replaced.** The owner has decided on 2026-12-23 that no ghost belongs in the task: the agent is to find the way by itself, with a lidar. The design is
-[training-environment.md](training-environment.md); until it is built, what follows holds.
+`make(name or file, sees=, critic_sees=, pays=, ends=, starts=, tracks=, actions=, decision_steps=, look_ahead_s=, flat=, seed=)`. What is not given is as in the ready-made set. `make`, `gym.make_vec` and `RaceVectorEnv` are the same thing.
 
-**The line.** Progress needs a way to follow: a list of points. For the 90 races it is a medal ghost's path (`line="gold"`), read from the visitor's ROM; for the made-up
-track its middle; or the user's own points. It is taken anew at every metre. It goes through all laps, loops and jumps, because somebody drove it.
+**The one list of our parts** is `CATALOGUE` in `crates/tmds-py/src/kit.rs`: name, settings with their usual values, words, and for senses whether a player could know it. Python makes `sees`, `pays` and `ends` from it, and the tests go through it. A new part of ours is an entry there and its lines in `observe.rs` or `episode.rs`;
+both processors then have it.
 
-**Where a car is on the line** is searched only near the place where it was: from 10 m behind to 25 m ahead. So a loop, a crossing or the next lap, where
-other parts of the line are close by, cannot confuse it. In a jump it is the nearest point as well.
+**What it sees.** `float32`, from -5 to 5, as a dictionary in the list's order, or with `flat=True` one row; `envs.layout` says which numbers are what, and `layout.split(row)` takes a row apart. `last=4` on any part puts its last four moments in front, the newest first; a new try fills all with its first.
 
-**Progress** is that place in metres from the start, but **never beyond the next checkpoint that the race has not counted**. The race's own rules decide what counts
-(`tmds_sim::Events`), so a shortcut past a checkpoint earns nothing until the car comes back. Where the line passes the checkpoints, lap by lap, is worked out once with
-the race's own test; a line that misses one is refused. A checkpoint that counts puts the car at least at its place.
+| Part | Shape | Honest | |
+|---|---|---|---|
+| `car` | 20 | yes | velocity forward, left, up / 50 m/s; spin / 5 rad/s; how high each axis of the car points; wheels that touch; time in the air / 1 s; steering, slowed steering, lost grip, pull factor, gear / 5, on a trap |
+| `pressed` | last x actions | yes | a 1 at what was done, the newest first; all 0 before the first decision |
+| `compass` | 4 | yes | direction to the middle of the next checkpoint as seen from the car, and how far / 200 m, at most 3. As the crow flies |
+| `lidar` | heights x rays x 1 to 3 | yes | `1 / (1 + metres / 20)`, 0 for nothing within `far_m`; with `slope` how the thing hit lies to the car, with `surface` its kind / 10 |
+| `left` | 1 | no | metres to the finish over the track, all laps, / 1000 |
+| `everything` | 44 and one for each checkpoint and finish | no | `car`; place, axes, velocity in the world; clock; `left`; laps; **the clocks of the ends**, 0 to 1; respawns; which checkpoints still count |
 
-**Reward** of a decision: `0.1 x (progress now - progress before) + 10 at the finish`. So an episode's reward is the distance made good, wherever and however it was driven: going round in
-circles or back and forth earns nothing. Discounting makes fast better than slow.
+- **The lidar's rays** meet all collision triangles of the track and the ground, through a tree of boxes (`tree.rs`): not only the up to five pieces that the physics knows. They begin 0.8 m above the car and turn with it, because in a loop "level" means nothing. The formula has no `exp`, since that is not rounded alike everywhere.
+- **`critic_sees`** is a second set of senses in `infos["critic"]` and `infos["final_critic"]`.
 
-**That holds for the plain sum, not for the discounted one** that agents learn from: there, metres gained now count more than the same metres taken away later. With **Respawn** among the actions this can be
-farmed: drive 100 m from a checkpoint in 5 s, press X, and again. With a discount of 0.99 each round is worth +2.35, and going on like this 4.4. Driving on is worth 13.3, so it only pays for an agent
-that does not get past the next place; but that one it can keep there. `RESPAWN` is therefore not among the usual actions. Whoever adds it can give a reward that only counts progress beyond the farthest
-place so far.
+**What it is paid for.** Each term by itself is in `infos["paid"]`, its sum over a try in `infos["earned"]`.
 
-| | |
+| Part | |
 |---|---|
-| Loops, jumps | nothing special |
-| Laps | the line has them all, one after the other; the end of a lap is a checkpoint like others |
-| Respawn (X), not among the usual actions | the car is put back and its progress with it: the reward is negative by that much. See above |
-| Driving back | negative, the same metres forward again positive |
+| `closer(per_m=0.1)` | metres made good, negative when lost. At once never more than a car can drive in a decision (150 m/s); **the rest is settled in the next ones,** so the sum is always the way made good. Were it dropped, falling 400 m and driving them again would pay |
+| `finish(points=10)`, `checkpoint(points=1)` | once each; laps count like checkpoints |
+| `time(per_s=-0.1)`, `speed(per_m=0.01)` | |
+| `crash(points=-0.5, over_m_per_s=5)` | for a decision in which the body hit something harder than that |
 
-**The end.** `terminated`: finished; **lost**, more than 40 m from the line; or **stuck**, less than 2 m of new progress in 5 s. `truncated`: the time limit; or a
-sixth near piece, where the simulation stops. `infos["end"]` says which.
+`closer(shaped=1)` is the form `before - gamma x now`, which no loop can cheat; but with 1700 m left it pays 1.7 for every decision spent standing. `RESPAWN` is not among the usual actions, because with a discount an agent can earn the same metres again and again; whoever adds it gets a warning. So does `speed` without `closer`, and
+`time` without either where a try can fail.
 
-The difference matters to whoever learns. After `terminated` comes nothing more: being stuck is a failure of the task, like being lost. `truncated` only cuts off: the car could have driven on, so what its last
-observation (`final_obs`) is still worth belongs to the last reward. `examples/ppo.py` adds it, `gamma x value(final_obs)`; CleanRL's `ppo.py` treats both alike. The agent does not see how long it has been stuck, only
-that it stands.
+**When a try ends.** `finished` always; `stuck(seconds=5, metres=2)`, `off_track(seconds=2)` and `upside_down(seconds=2)` are failures of the task, `terminated`. `time_limit(seconds=120)` and `refused`, a sixth near piece, where the simulation stops, only cut it off, `truncated`: the car could have driven on, so what its last moment is still worth belongs to the
+last reward. `infos["end"]` says which (`ENDS`). **`final_obs`** is there in every mode.
 
-**An episode that has ended is over.** With `DISABLED`, and in the single environment, a step without a reset is an error (`ResetNeeded`), or a finished car would earn the 10 again and again.
+**Time is in seconds,** the discount too: `look_ahead_s=7`, and `envs.gamma` follows from it and from how long a decision lasts, `decision_steps`, from 1 step of the game on. `infos["took_s"]` says how long it was.
 
-**A decision** holds its buttons for 4 updates, 15 decisions a second. Episodes begin at the "go"; the countdown has been driven once and is copied.
+**How a try begins** is kept with it (`infos["began"]`), since it decides what may become of it:
+- `starts.countdown(vary_s=0.7)`: at the "go"; then up to so long at random, by the seed.
+- `starts.run(file, at_s, vary_s)`: at a moment of a drive that has its buttons. The last `vary_s` before it are driven each time, with two stretches of other buttons in them. Its tries can become ghosts: the drive's buttons belong to them.
+- *Placed* on the road comes with A7. The mark for it exists, and such a car is refused as a ghost.
 
-**Actions:** `Discrete(9)`: gas, nothing or brake, each with left, straight or right. Any other list of buttons can be given, with `respawn`, `down` for the air or gas and brake together.
+### How far it is to the finish
 
-**Observation:** 57 `float32`, about -1 to 1, all as seen from the car, so that it does not matter where on the map it is.
+`way.rs`, without anybody's drive. Points lie on every metre of every surface, neighbours are joined where a car could go from one to the other, also up a loop, and flights lead from edges to where a car would land. Then the distances are flooded backwards from every checkpoint and the finish. Flights are taken only where no road leads
+on. It takes up to 0.4 s for a track, once in a program.
 
-| | Numbers |
-|---|---|
-| Velocity forward, left, up / 50 m/s; spin / 5 rad/s | 6 |
-| Which way is up; | 3 |
-| Wheels that touch; time in the air | 5 |
-| Steering, slowed steering, lost grip, gear / 5, pull factor, on a trap | 6 |
-| The line at 0 m: where it is, / 10 m, and its direction | 6 |
-| The line 5, 10, 15, 20, 30, 40, 55, 70, 90, 110 m ahead, each / its distance | 30 |
-| Way to the next checkpoint / 100 m | 1 |
+- **Nothing of it is stored in a file.** It is worked out from the visitor's own game when it is needed, so it neither goes stale nor gets into the repository.
+- **The next goal** is the first checkpoint, in the order found, that the race still counts. The list's own order is taken if it is at most 15 % longer than the best one; else the best, beginning the way the car looks.
 
-An agent therefore knows the way, like a person who has driven the track. **Rays to the road's edge** are not in it: see 9.
+**Against the way that gold drove,** which only this test knows (`tests/way.rs`): all 90 races have a way. Of 423 legs between checkpoints 283 are within 10 % of gold's, 60 are up to 30 % shorter, **37 are shorter still,** 43 longer. Gold's order on 52 of 90.
 
-**Replacing it.** `observation=`, `reward=` and `end=` take functions over the whole batch. They get a `Batch` with every field of 3 for the moment after the decision, before any reset, plus
-`gained_m`, `reward`, `terminated`, `truncated`, and give back an array. An observation of another shape than `observation_space` says is an error.
+**When it is doubtful:** 31 races have a leg that is much too short, mostly because the way takes a jump that no car can. The kit can't know that yet; it warns when the way rests on a flight of more than 80 m. That names 61 races, 27 of those 31 among them (also `sta/easy/2`, the one with the loop), but 34 without need: `ral/easy/1` is one, and learns well.
+**Not named, though wrong:** `ral/easy/0`, `sta/medium/2`, `des/medium/4`, `des/extreme/2`. Letting cars prove the flights is A4.
+
+### As a file
+
+`envs.save("my-school.toml")`, `make("my-school.toml")`. It has every setting, also those left alone, the versions of kit and simulation, the seed, and the track with its fingerprint: another track of that name is an error, another version a warning. How many cars and what drives them is not in it. Functions of one's own can't be, and it says so.
+
+**Tracks kept back:** `Tracks("Stadium B1", test=0.2)` is an error if this track is one of the fifth that is for tests. The rule looks at the track alone, a number made from its fingerprint, so no choice of tracks can ever train on what another one tests. Several tracks at once come with A7.
+
+### Parts of one's own
+
+`@sees.part(shape=...)`, `@pays.part`, `@ends.part` over a function that gets all cars at once (`Batch`) with every field of 3, `paid`, `end`, `just_begun` and `just_driven`.
 
 - **A batch is of one moment.** What was read from it stays as it was. What was not read until the end of the step cannot be read later: an error, not the numbers of another moment.
-- **In `SAME_STEP` the observation function is called twice** in a step in which episodes end: for the last observations, and again when those cars have begun anew. The second time only their rows are used.
-- **A function that remembers** something of each car, such as its last observations, starts afresh for the cars in `batch.just_begun` and goes on for those in `batch.just_driven`. That is right in every mode; a test
-  does it in all three.
+- **In `SAME_STEP` senses are called twice** in a step in which tries end: for the last moment, and again when those cars have begun anew. The second time only their rows are used.
+- **A function that remembers** something of each car starts afresh for `just_begun` and goes on for `just_driven`. But `clone` and `put` know nothing of its memory; for the last moments `last=` is better, which they copy.
+
+### Copying cars
+
+`envs.clone(source, to)`, `kept = envs.moments(cars)`, `envs.put(kept[rows], cars)`. A moment has everything that belongs to a try: the exact state, clocks, sums, last moments, its chance, how it began, **and the buttons that led there,** so it can still become a ghost. A copy goes on like its original, bit for bit, on both backends. Its next try would begin alike,
+too; `new_chance=True` changes that.
+
+### The same test for every agent
+
+`envs.test(policy, tries=256)`. A policy is any function from what the cars see to an action for each. If it has a second parameter `chance`, it is tested with and without. Every car drives one try from a start of its own; those starts are never a training's. The table says how many finished, the middle time, the best run with its ghost, why the others ended; and what
+decides such a result: senses, those that no player could have, whether the distances were used and by whom, track with fingerprint, versions, and what the caller says of the method, steps, seeds and what it learned from. What isn't said is there as "not said".
 
 ## 5. Gymnasium
 
-| Name | |
-|---|---|
-| `tmds/MadeUp-v1` | needs no game |
-| `tmds/Race-v1` | `track="sta/easy/0"`, `rom=` or the variable `TMDS_ROM` |
+| Name | Sees | |
+|---|---|---|
+| `tmds/Beginner-v1` | `car`, `compass`, `lidar` | |
+| `tmds/SensorsOnly-v1` | `car`, `pressed`, `lidar`, the last 4 moments of each | no compass |
+| `tmds/KnowsEverything-v1` | `lidar`, `everything` | privileged |
 
-Both with `gym.make` (one car) and `gym.make_vec` (`RaceVectorEnv`, through `vector_entry_point`). **The number behind v** goes up when the same seed and actions give
-other numbers: physics (`SIM_VERSION`), observation, reward or end. A test pins a drive's checksum, so it cannot be forgotten.
+All are paid with `closer` and `finish`, end with `stuck` and `time_limit`, and drive on the made-up track unless told otherwise. With `gym.make` (one car) and `gym.make_vec`. **The number behind v** goes up when the same seed and actions give other numbers. A test pins a drive's checksum with all parts, so it cannot be forgotten.
 
-**Autoreset:** all three modes of Gymnasium, named in `metadata["autoreset_mode"]`. `NEXT_STEP` is the default, as in Gymnasium, because all its wrappers know it. **`SAME_STEP`** is what
-CleanRL's loop was written for: every step is a real one. `DISABLED` takes `reset(options={"reset_mask": mask})`, booleans, one for each car. In `SAME_STEP` the last observation is in `infos["final_obs"]`.
+**Autoreset:** all three modes of Gymnasium. `NEXT_STEP` is the default, as in Gymnasium, because all its wrappers know it. **`SAME_STEP`** is what CleanRL's loop was written for: every step is a real one. `DISABLED` takes `reset(options={"reset_mask": mask})`, booleans, one for each car. `final_obs` is made like what is seen, one table or dictionary for all cars, not Gymnasium's list of objects.
 
-**Seeds.** The simulation has no chance in it, so without more every episode begins alike. With `random_start=n` the seed drives the first 0 to n decisions at random before the agent takes over; car `i` has
-its own numbers, whatever the number of threads or cars.
-
-Car `i` begins with the seed + `i`, as in Gymnasium's own vectors. So with 256 cars the seeds 1 and 2 share 255 of their 256 cars' chance. **Runs to be compared need seeds as far apart as there are cars;** `ppo.py --seed n` takes
-`n x` the number of cars.
+**Seeds.** Car `i` begins with the seed + `i`, as in Gymnasium's own vectors, whatever the number of threads or cars. So with 256 cars the seeds 1 and 2 share 255 of their 256 cars' chance. **Runs to be compared need seeds as far apart as there are cars;** `ppo.py --seed n` takes `n x` the number of cars.
 
 **Processes.** An environment has threads, and they do not survive a `fork`, the usual way of `multiprocessing` on Linux before Python 3.14. Make the environment inside the process that uses it, not before. There is little reason for it:
 one `RaceVectorEnv` uses all cores by itself.
 
-**Arrays.** They are allocated once and filled in Rust with the GIL released. `copy=True`, the default, gives a copy of the observations, as Gymnasium's own do and its checker
-demands; `copy=False` gives the buffer itself, which the next step overwrites.
+**Arrays.** They are allocated once and filled in Rust with the GIL released. `copy=True`, the default, gives a copy of what is seen, as Gymnasium's own do and its checker demands; `copy=False` gives the buffer itself, which the next step overwrites.
 
-**CleanRL needs an environment of its own first:** it pins Gymnasium 0.29.1, `tmds-py` needs 1.1 or newer, and one Python environment cannot have both. So its files do not run beside `tmds_py` as they are. `ppo.py` there also reads
-`infos["final_info"]` as 0.29 made it. The example is that file for Gymnasium 1, with the changes named at its top. It is under CleanRL's MIT licence, whose text is beside it in `LICENSE-CleanRL`.
+**CleanRL needs an environment of its own first:** it pins Gymnasium 0.29.1, `tmds-py` needs 1.1 or newer, and one Python environment cannot have both. The example is its `ppo.py` for Gymnasium 1, with the changes named at its top. It is under CleanRL's MIT licence, whose text is beside it in `LICENSE-CleanRL`.
+
+**`step` has a core,** `envs.core.decide()`: it works in memory that stays where it is (`core.actions`, `.seen`, `.final_obs`, `.reward`, `.terminated`, `.truncated`, `.paid` and others), and only what is around it checks and copies. What that is for: 12.
 
 ## 6. Ghosts
 
-Every car keeps its episode's buttons. `envs.save_ghost(path, i)` writes the last one that ended, also after a reset, as a `.ghost` file. The code is **`tmds-sim`'s**: `Drive`
+Every car keeps its try's buttons, as pairs of what was held and for how many updates. `envs.save_ghost(path, i)` writes the last one that ended, also after a reset, as a `.ghost` file. The code is **`tmds-sim`'s**: `Drive`
 drives the buttons again from the countdown on, `ghost::write_ghost_of_program` writes them. So the file is one like the app's own, with its check values, and opens there with **Add file**.
 It is written only if driving again gives exactly the state that the agent's car was in, also for a try that did not finish. The file says that **a program drove**
 ([studio-ghost.md](../formats/studio-ghost.md) 2.3, part 2), always: `tmds_sim::ghost::Block::driven_by_program`. Ghosts of the made-up track can be written and checked, but the app cannot show them: it has no such track.
@@ -146,15 +156,44 @@ is no end. It takes about 17 s.
 
 ## 8. Room for a GPU, without building for it
 
-The environments talk to a backend with few functions (`seed`, `reset`, `decide`, `get`, `ghost`, `line`) and take `backend="cpu"`. Another one is an entry in `tmds_py.BACKENDS`. Nobody
+The environments talk to a backend with few functions (`seed`, `reset`, `decide`, `get`, `ghost`, `moments`, `put`, `stir`) and take `backend="cpu"`. Another one is an entry in `tmds_py.BACKENDS`. Nobody
 sees the state's layout, only named fields. What decides whether one is worth it: [gpu-training.md](gpu-training.md).
 
 ## 9. Measured
 
+### With the kit, without any ghost
+
+`examples/ppo.py` on the processor, 256 cars, 2 million decisions, the network with two layers of 64, `Beginner` unless said otherwise. Settings were not tuned. Each cell is one training; the test is 256 tries, and the best is that of both ways to choose.
+
+| Track | Finish, with chance | Finish, the likeliest | Best of the test | Gold |
+|---|---|---|---|---|
+| **`sta/easy/0`, seeds 1 to 5** | **75, 64, 70, 57, 68 %** | 39, 42, 54, 51, 49 % | 62.62, 62.27, 62.52, 63.30, 60.94 s | 62.19 s |
+| the same, seeds 6 to 10 | 69, 64, 62, 67, 68 % | 52, 46, 57, 55, 75 % | 61.39, 61.33, 61.36, 62.94, 63.87 s | |
+| the same, `SensorsOnly`, seeds 1, 2 | 82, 84 % | 67, 86 % | 65.18, 65.48 s | |
+| the same, `KnowsEverything`, seeds 1, 2 | 77, 77 % | 73, 82 % | 65.59, 64.53 s | |
+| `ral/easy/1`, seeds 1 to 3 | 73, 83, 66 % | 71, 90, 88 % | 14.97, 14.78, 14.53 s | 19.90 s |
+| `des/easy/0`, seeds 1 to 3 | **0, 1, 0 %** | 2, 1, 0 % | 29.12, 29.05 s | 24.60 s |
+| the same, 4 million, seed 1 | 13 % | 23 % | 26.25 s | |
+| `sta/hard/0`, seed 1 | **0 %** | 0 % | | 64.43 s |
+| `sta/easy/2`, with a loop, seed 1 | **0 %** | 0 % | | 38.99 s |
+| made-up, seed 1 | 100 % | 100 % | 14.88 s | |
+| `sta/easy/0`, **all of it on the card,** seed 1 | 59 % | 46 % | 61.49 s | |
+
+- **The aim of A1 is reached, but narrowly:** at least 60 % in 4 of the 5 trainings on `sta/easy/0`, with chance in the actions as in the training. Five more seeds, run to see how firm that is, all did it: 9 of 10. **Without chance only 1 of 10 does.**
+- **On the card** the cars do the same as on the processor, but the network rounds otherwise, so it is another training, not the same one again. One was run.
+- All tries that failed were *stuck*.
+- **`Beginner` is not the best of the three here:** those that see more, or more moments, finish more often and drive a little slower. That is two seeds each, so no more than a hint.
+- `des/easy/0`, `sta/hard/0` and `sta/easy/2` are among the tracks that the kit doubts (4).
+- `tmds ghosts check` drove the best runs of all these trainings and tests on the game's tracks again, and those of trial runs before them, 69 files: "these buttons give exactly this ghost".
+
+### Before: with the gold ghost's line
+
+**History.** Until A1 the agent saw the line that the gold ghost drove and was paid for metres along it. That environment (`tmds/Race-v1`, `tmds/MadeUp-v1`) is gone, so these numbers can't be repeated with today's files.
+
 Ryzen 9 9950X (16 cores, 32 threads), Windows 11, Python 3.12.9, Gymnasium 1.4.0, NumPy 2.5.5, PyTorch 2.16.0 on the processor, 2026-12-23. **The computer was busy:** other
 programs took 40 to 50 % of it, so these are lower bounds.
 
-**Speed,** millions of updates a second on `sta/easy/0`, the best of ten tries. To repeat: `cargo run --release -p tmds-py --example training_speed -- sta/easy/0` and
+**Speed,** millions of updates a second on `sta/easy/0`, the best of ten tries. Today's numbers: `cargo run --release -p tmds-py --example training_speed -- sta/easy/0` and
 `python examples/speed.py sta/easy/0`.
 
 | Cars | Threads | Rust: `step_batch` | Rust: with reward and observation | Python: environment | Python: own reward |
@@ -208,14 +247,12 @@ programs took 40 to 50 % of it, so these are lower bounds.
 - **`stuck` as an end of the task** changed little: the shares and times are about those of before. The seeds are now also far enough apart (5).
 - `tmds ghosts check` drove the best of all five trainings on `sta/easy/0` again: "these buttons give exactly this ghost".
 - The same seed gives the same run: every number of table and test was equal in two runs, on both tracks.
-- To repeat: `python examples/ppo.py --seed 1`, and `python examples/ppo.py --env-id tmds/Race-v1 --track sta/easy/0 --total-timesteps 4000000 --seed 1`; the picture:
-  `examples/curve.py`.
 
 **A GPU version is not worth it now.** The environment took 10 to 12 % of the training's time (12.6 of 108.6 s with 256 cars, 2.5 of 24.0 s with 1024). With a simulation that takes no time at all, training would be 1.1
 times faster; [gpu-training.md](gpu-training.md) asks for 1.5. This holds for a small network on the processor.
 
 **Rays:** ten more cost as much as one update, 1.3 microseconds, a quarter of a decision. They see only the up to five pieces near the car, which is not the road's edge ahead. So the
-observation has none, and the agent learns without.
+lidar of the kit has a way of its own (4).
 
 **What changed on the way**
 
@@ -226,7 +263,7 @@ observation has none, and the agent learns without.
 ## 10. Later
 
 Watching agents learn in the app (11); a second algorithm (R10.5); several tracks in one batch and starts in the middle of a track (R10.4); tracks of
-your own from a save; rays; pixels; wheels for people without Rust.
+your own from a save; pixels; wheels for people without Rust.
 
 ## 11. Watching agents learn (R10.6): a design, nothing of it is built
 
@@ -270,9 +307,9 @@ stream counts: the one of the library that takes the data. Gymnasium's statistic
 
 **Design**
 
-- **One source.** `crates/tmds-py/src` splits a car's episode into `episode.rs`: plain numbers without a pointer, with everything that happens in a decision (physics, progress, reward, ends, random starts, beginning anew) and `observe`. The processor's
+- **One source.** `crates/tmds-py/src` has a car's try in `episode.rs`: plain numbers without a pointer, with everything that happens in a decision (physics, distances, reward, ends, random starts, beginning anew), and what it sees in `observe.rs`. The processor's
   `Cars` and the kernels call the same functions. What differs is where the buttons of an episode are written: a list there, a row of fixed length here.
-- **Torch owns all memory.** Cars, buttons, observations, rewards and masks are torch tensors. A kernel gets their addresses and writes into them, so there is nothing to copy, to hand over or to free. The track is copied there once, as one block whose
+- **Torch owns all memory.** Cars, buttons, what is seen, rewards and masks are torch tensors. A kernel gets their addresses and writes into them, so there is nothing to copy, to hand over or to free. The track with its distances and its tree of boxes is copied there once, as one block whose
   inner addresses are made right beforehand. **No managed memory:** what once froze program starts for up to 110 s does not exist any more.
 - **Order.** Every kernel is started on torch's *current* stream of that moment, so it runs after what torch has put there and before what comes next. If the stream is another one than last time, it waits for the last one first.
 - **Nothing is asked in between.** An `if any car has ended` would bring a number to the processor in every step. So in `SAME_STEP` the cars that begin anew are chosen by a mask on the card, in every step, and `infos` always has all its entries, with their masks.
@@ -289,41 +326,41 @@ stream counts: the one of the library that takes the data. Gymnasium's statistic
 | The network, the learning, the rollout's storage | card | card | processor |
 | The log (once in an iteration), writing ghosts, the files | processor | processor | processor |
 
-`examples/ppo.py` says at its start which one it is. Within an iteration it never waits for the card: with PyTorch's `set_sync_debug_mode("error")` it runs through, and an `if over.any()` put in on purpose is caught. PyTorch says itself that this mode does not
-see every wait yet.
+`examples/ppo.py` says at its start which one it is. Within an iteration it never waits for the card: with PyTorch's `set_sync_debug_mode("error")` all parts of the kit run through. PyTorch says itself that this mode does not see every wait yet.
 
-**Compared with the processor,** same seeds and actions, after every step (`tests/compare_cuda.py`): observations, rewards, both kinds of end, `infos`, last observations, and all that is in each car.
+**Compared with the processor,** same seeds and actions, after every step (`tests/compare_cuda.py`): what is seen with every sense of the kit switched on, each term of the reward, both kinds of end, `infos`, the last things seen, what a critic sees, and all that is in each car; at the end also copies of cars.
 
-| Mode | Tracks | Whole cars | Finished | Lost | Stuck | Out of time | Refused | Different |
-|---|---|---|---|---|---|---|---|---|
-| `SameStep` | made-up and the 90 races | 3 498 768 | 320 | 4079 | 4179 | 1825 | 3 | **0** |
-| `NextStep` | the same | 3 498 768 | 318 | 4167 | 4167 | 1789 | 0 | **0** |
-| `Disabled` | the same | 3 934 752 | 342 | 4221 | 4152 | 1814 | 0 | **0** |
+| Mode | Tracks | Whole cars | Finished | Stuck | Off the track | Out of time | On the roof | Refused | Different |
+|---|---|---|---|---|---|---|---|---|---|
+| `SameStep` | made-up and the 90 races | 827 190 | 5 | 2692 | 614 | 392 | 4 | 3 | **0** |
+| `NextStep` | the same | 827 190 | 4 | 2661 | 675 | 373 | 2 | 0 | **0** |
+| `Disabled` | the same | 905 220 | 3 | 2696 | 672 | 366 | 1 | 2 | **0** |
+| all three, longer drives | made-up and 4 races | 1 577 520 | 419 | 3825 | 3169 | 1059 | 0 | 0 | **0** |
 
-- Also reached: 472 times put back to a checkpoint, 33 225 to the start, 21 795 checkpoints, 532 laps; and 5870 ghosts, byte for byte the same.
-- **Observations and rewards are 32-bit floats and equal to the last bit.** The physics is whole numbers. For the floats the kernels are built without fused products and sums (`CUDA_OXIDE_NO_FMA`), and every operation in them rounds as on the processor.
-- One bit changed in one car's memory on the card is found in the same step. Kernels built *with* fused products and sums are found at the first observation.
-- With `--no-cuda` a training gave the same numbers as before all this, in every column.
-- **Not done:** a full training on the card with this task, because the task will be replaced. A short one runs.
+- Also reached: 78 times put back to a checkpoint, 14 711 to the start, 2838 checkpoints, 6 laps; and 4491 ghosts, byte for byte the same. With the environment before the kit it had been 10.9 million whole cars.
+- **All that is seen and paid is 32-bit floats and equal to the last bit,** the lidar too. The physics is whole numbers. For the floats the kernels are built without fused products and sums (`CUDA_OXIDE_NO_FMA`), and every operation in them rounds as on the processor.
+- One bit changed in one car's memory on the card is found in the same step.
+
+**A decision in a recorded graph.** `envs.core.decide()` only starts kernels and writes into tensors that stay, so PyTorch can record it (`torch.cuda.graph`), with a network and a random choice in front, and play it again without the processor. A test does so 400 times in `NextStep` and `SameStep`, with last moments, a critic and a sense in Python, against an ordinary environment
+with the same actions: nothing differs. Three rules: PyTorch's libraries must have been used once before the recording; `envs.check()` stays outside, now and then, for actions that don't exist and for changed streams; and what one's own functions count in Python is not played again. `DISABLED` asks the card in every step and can't be recorded with `step`. Nothing uses it yet: that is A11.
 
 **One's own functions** get tensors on the card. One that uses only operators and methods that both have works on both sides:
 
 ```python
-def reward(cars):                              # numpy and torch
-    return cars.reward - (cars.steps_in_air > 30) * cars.speed_m_per_s * 0.001
+@pays.part
+def flying(cars):                              # numpy and torch
+    return -(cars.steps_in_air > 30) * cars.speed_m_per_s * 0.001
 ```
 
 Others need their library's own calls, and what comes back must be a tensor on the card, else it is an error:
 
 ```python
-def reward(cars):                              # numpy: np.where, np.linalg.norm, ...
-    return np.where(cars.finish_time_s < 60, 20, cars.reward)
+    return np.where(cars.finish_time_s < 60, 20, 0)         # numpy: np.where, np.linalg.norm, ...
 
-def reward(cars):                              # torch
-    return torch.where(cars.finish_time_s < 60, 20.0, cars.reward)
+    return torch.where(cars.finish_time_s < 60, 20.0, 0.0)  # torch
 ```
 
-The results can differ in the last bit: numpy makes 64 bits of `0.5 * (x > 3)`, torch 32.
+The results can differ in the last bit: numpy makes 64 bits of `0.5 * (x > 3)`, torch 32, and the two round sums differently.
 
 **When a program ends:** after its end, an error, `os._exit`, Ctrl+C, Ctrl+Break and a kill it is gone within a second or so, and new programs start as always. Ctrl+Break is handed on as Ctrl+C: left to Windows, about one in five programs stayed until it was killed.
 
@@ -334,9 +371,9 @@ The results can differ in the last bit: numpy makes 64 bits of `0.5 * (x > 3)`, 
 - **A young compiler,** tied to one version of Rust. So this is an option: the workspace, CI, the app and the usual installation know nothing of it. CI could build the kernels but has no card to run them.
 - **`RaceEnv`,** the single car, stays on the processor.
 
-**Where it should live** (recommended): stay outside the workspace, but in a folder of its own such as `cuda/`, no longer under `experiments/`, once the new task is on the card. Inside `crates/` cargo would mix up its workspace and cuda-oxide's.
+**Where it lives:** in `cuda/`, outside the workspace. Inside `crates/` cargo would mix up its workspace and cuda-oxide's.
 
 **Licences** of what one would hand out, `_cuda.pyd`: our code, cuda-oxide's host library (Apache-2.0, its notice has to go with it), PyO3 (MIT or Apache-2.0). Nothing of the CUDA toolkit is in it: the kernels call no foreign function, and the driver's `nvcuda.dll` belongs to the driver. PyTorch
 brings its own CUDA parts, under NVIDIA's terms.
 
-**When the task changes,** kernels, streams, memory, modes and comparison stay as they are: they call `episode.rs` and `observe`, whatever is in them.
+**The new task needed no new idea here:** kernels, streams, memory, modes and comparison stayed as they were, since they call `episode.rs` and `observe.rs`, whatever is in them.

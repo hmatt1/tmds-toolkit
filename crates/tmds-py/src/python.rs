@@ -1,16 +1,16 @@
 //! The module `tmds_py._native`: thin, and private to the package `tmds_py`, whose Python files say what everything means.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use numpy::{
-    IntoPyArray, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadwriteArray1,
-    PyReadwriteArray2,
+    IntoPyArray, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3,
+    PyReadwriteArray1, PyReadwriteArray2, PyUntypedArrayMethods,
 };
 use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
+use rayon::prelude::*;
 use tmds_sim::ghost::About;
 use tmds_sim::math::to_f64;
 use tmds_sim::{
@@ -18,41 +18,17 @@ use tmds_sim::{
     Stop, World, Worlds, step_batch,
 };
 
-use rayon::prelude::*;
-
-use crate::cars::{Cars, Out, Task, Which, fingerprint, pool, spread};
-use crate::course::{self, Course, LineFrom};
-use crate::episode::shown_before;
-use crate::line::Counts;
-use crate::observe::{FIELDS, Field, Kind, LIMIT, OBSERVATION, Seen, TASK_FIELDS_FROM};
+use crate::cars::{Cars, Moment, Out, Which, fingerprint, pool, spread};
+use crate::course::{Course, track_name};
+use crate::episode::{next, shown_before};
+use crate::kit::{
+    Asked, CATALOGUE, ENDS, End, Group, KIT_VERSION, Kit, LIMIT, Picked, UPDATES_PER_S,
+};
+use crate::observe::{FIELDS, Field, Kind, Seen, TASK_FIELDS_FROM};
+use crate::setup::{Setup, Start};
 
 fn bad(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(e.to_string())
-}
-
-fn read_rom(path: Option<PathBuf>) -> PyResult<Option<Vec<u8>>> {
-    path.map(|p| std::fs::read(&p).map_err(|e| bad(format!("{}: {e}", p.display()))))
-        .transpose()
-}
-
-/// Metres from the start, lap, and what is counted there.
-type Gate = (f32, i32, &'static str);
-
-/// Loading a race takes a tenth of a second, and a vector of single environments asks for the same one again and again.
-type Key = (String, Option<PathBuf>, String);
-static LOADED: Mutex<Option<HashMap<Key, Arc<Course>>>> = Mutex::new(None);
-
-fn load(track: String, rom: Option<PathBuf>, line: &LineFrom) -> PyResult<Arc<Course>> {
-    let key = (track, rom, format!("{line:?}"));
-    let mut loaded = LOADED.lock().map_err(bad)?;
-    let loaded = loaded.get_or_insert_default();
-    if let Some(course) = loaded.get(&key) {
-        return Ok(Arc::clone(course));
-    }
-    let bytes = read_rom(key.1.clone())?;
-    let course = Arc::new(Course::load(&key.0, bytes.as_deref(), line).map_err(bad)?);
-    loaded.insert(key, Arc::clone(&course));
-    Ok(course)
 }
 
 /// One field of all cars: a list, or a table when it has several numbers for each car.
@@ -103,72 +79,112 @@ fn read<'a>(
     }
 }
 
+/// A part's name, and its settings in the order of the catalogue.
+pub type Part = (String, Vec<f64>);
+
+pub fn picked(parts: Vec<Part>) -> Vec<Picked> {
+    parts
+        .into_iter()
+        .map(|(name, settings)| Picked { name, settings })
+        .collect()
+}
+
 /// [`Cars`].
 #[pyclass(module = "tmds_py._native")]
 struct NativeCars(Cars);
 
+/// Some cars as they were.
+#[pyclass(module = "tmds_py._native", frozen)]
+struct NativeMoments(Vec<Moment>);
+
 #[pymethods]
 impl NativeCars {
     #[new]
-    #[pyo3(signature = (*, track, rom, medal, points, cars, actions, updates, time_limit_s, stuck_s, lost_m, reward_per_m,
-                        reward_finish, random_start, threads))]
+    #[pyo3(signature = (*, track, rom, run, cars, actions, steps, vary_s, look_ahead_s, sees, critic, pays, ends, threads))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         track: String,
         rom: Option<PathBuf>,
-        medal: usize,
-        points: Option<Vec<[f64; 3]>>,
+        run: Option<(Vec<u8>, f64, f64)>,
         cars: usize,
         actions: Vec<u16>,
-        updates: u32,
-        time_limit_s: Option<f32>,
-        stuck_s: f32,
-        lost_m: f32,
-        reward_per_m: f32,
-        reward_finish: f32,
-        random_start: u32,
+        steps: u32,
+        vary_s: f64,
+        look_ahead_s: f64,
+        sees: Vec<Part>,
+        critic: Vec<Part>,
+        pays: Vec<Part>,
+        ends: Vec<Part>,
         threads: usize,
     ) -> PyResult<Self> {
-        let line = points.map_or(LineFrom::Medal(medal.min(2)), LineFrom::Points);
-        let course = load(track, rom, &line)?;
-        let task = Task {
+        let asked = Asked {
             actions: actions.into_iter().map(Buttons).collect(),
-            updates,
-            time_limit_s: time_limit_s.unwrap_or(course.time_limit_s()),
-            stuck_s,
-            lost_m,
-            reward_per_m,
-            reward_finish,
-            random_start,
+            steps,
+            vary_s,
+            look_ahead_s,
+            sees: picked(sees),
+            critic: picked(critic),
+            pays: picked(pays),
+            ends: picked(ends),
         };
-        Cars::new(course, cars, task, threads)
+        let start = run.map_or(Start::Countdown, |(file, at_s, vary_s)| Start::Run {
+            file,
+            at_s,
+            vary_s,
+        });
+        py.detach(|| Cars::new(Setup::new(&track, rom, &asked, &start)?, cars, threads))
             .map(Self)
             .map_err(bad)
+    }
+
+    /// What an agent sees, or the critic: each part's name, where its numbers begin, and its shape.
+    fn parts(&self, critic: bool) -> Vec<(String, u32, Vec<u32>)> {
+        let kit = &self.0.setup.kit;
+        Kit::parts(if critic { &kit.critic } else { &kit.sees })
     }
 
     fn seed(&mut self, seed: u64) {
         self.0.seed(seed);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn decide(
         &mut self,
         py: Python<'_>,
         actions: PyReadonlyArray1<'_, i64>,
-        skip: PyReadonlyArray1<'_, bool>,
-        mut observations: PyReadwriteArray2<'_, f32>,
-        mut rewards: PyReadwriteArray1<'_, f32>,
+        begin: PyReadonlyArray1<'_, bool>,
+        mut seen: PyReadwriteArray2<'_, f32>,
+        mut critic: PyReadwriteArray2<'_, f32>,
+        mut paid: PyReadwriteArray2<'_, f32>,
         mut ends: PyReadwriteArray1<'_, u8>,
     ) -> PyResult<()> {
-        let (n, kinds) = (self.0.list.len(), self.0.task.actions.len() as i64);
-        let (actions, skip) = (actions.as_slice()?, skip.as_slice()?);
+        let kit = &self.0.setup.kit;
+        let (n, kinds) = (self.0.list.len(), kit.actions.len() as i64);
+        let (actions, begin) = (actions.as_slice()?, begin.as_slice()?);
         let out = Out {
-            observations: observations.as_slice_mut()?,
-            rewards: rewards.as_slice_mut()?,
+            seen: seen.as_slice_mut()?,
+            critic: critic.as_slice_mut()?,
+            paid: paid.as_slice_mut()?,
             ends: ends.as_slice_mut()?,
         };
-        if [actions.len(), skip.len(), out.rewards.len(), out.ends.len()] != [n; 4]
-            || out.observations.len() != n * OBSERVATION
-        {
+        let wanted = [
+            n,
+            n,
+            n * Kit::width(&kit.sees),
+            n * Kit::width(&kit.critic),
+            n * kit.pays.len(),
+            n,
+        ];
+        let got = [
+            actions.len(),
+            begin.len(),
+            out.seen.len(),
+            out.critic.len(),
+            out.paid.len(),
+            out.ends.len(),
+        ];
+        if got != wanted {
             return Err(bad(format!(
                 "one of everything is needed for each of {n} cars"
             )));
@@ -179,30 +195,62 @@ impl NativeCars {
                 kinds - 1
             )));
         }
-        py.detach(|| self.0.decide(actions, skip, out));
-        Ok(())
+        py.detach(|| self.0.decide(actions, begin, out))
+            .map_err(bad)
     }
 
     fn reset(
         &mut self,
         py: Python<'_>,
         which: PyReadonlyArray1<'_, bool>,
-        mut observations: PyReadwriteArray2<'_, f32>,
+        mut seen: PyReadwriteArray2<'_, f32>,
+        mut critic: PyReadwriteArray2<'_, f32>,
     ) -> PyResult<()> {
+        let kit = &self.0.setup.kit;
         let n = self.0.list.len();
-        let (which, observations) = (which.as_slice()?, observations.as_slice_mut()?);
-        if which.len() != n || observations.len() != n * OBSERVATION {
+        let (which, seen, critic) = (
+            which.as_slice()?,
+            seen.as_slice_mut()?,
+            critic.as_slice_mut()?,
+        );
+        if [which.len(), seen.len(), critic.len()]
+            != [n, n * Kit::width(&kit.sees), n * Kit::width(&kit.critic)]
+        {
             return Err(bad(format!(
                 "one of everything is needed for each of {n} cars"
             )));
         }
-        py.detach(|| self.0.reset(which, observations));
-        Ok(())
+        py.detach(|| self.0.reset(which, seen, critic)).map_err(bad)
     }
 
     fn get(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
-        let (list, line) = (&self.0.list, &self.0.course.line);
-        read(py, name, &FIELDS, list.len(), |i| Seen::car(line, &list[i]))
+        let given = self.0.setup.given().map_err(bad)?;
+        let list = &self.0.list;
+        read(py, name, &FIELDS, list.len(), |i| {
+            Seen::car(given, &list[i])
+        })
+    }
+
+    /// Metres to each car's next goal from other places: `(cars, places, 3)` gives `(cars, places)`, infinite where nobody knows. For
+    /// drivers in tests that go by the distances.
+    fn left_from<'py>(
+        &self,
+        py: Python<'py>,
+        places: PyReadonlyArray3<'_, f32>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let given = self.0.setup.given().map_err(bad)?;
+        let (cars, each) = (places.shape()[0], places.shape()[1]);
+        if cars != self.0.list.len() || places.shape()[2] != 3 {
+            return Err(bad("places are (cars, any number, 3)"));
+        }
+        let places = places.as_slice()?;
+        let mut out = vec![f32::INFINITY; cars * each];
+        for (i, out) in out.iter_mut().enumerate() {
+            let (goal, _) = next(given.world, given.way, &self.0.list[i / each].state);
+            let place = [0, 1, 2].map(|c| places[i * 3 + c]);
+            *out = given.way.to(goal, place).unwrap_or(f32::INFINITY);
+        }
+        Ok(out.into_pyarray(py).reshape([cars, each])?.into_any())
     }
 
     /// A number for all that is in each car, for the comparison with other backends.
@@ -214,6 +262,44 @@ impl NativeCars {
     /// The same as a text.
     fn text(&self, car: usize) -> String {
         format!("{:#?}", self.0.list[car])
+    }
+
+    fn moments(&self, cars: Vec<usize>) -> PyResult<NativeMoments> {
+        let all = cars.into_iter().map(|i| self.0.moment(i));
+        Ok(NativeMoments(all.collect::<Result<_, _>>().map_err(bad)?))
+    }
+
+    /// Another chance for these cars.
+    fn stir(&mut self, cars: Vec<usize>) -> PyResult<()> {
+        for i in cars {
+            let car = self.0.list.get_mut(i);
+            car.ok_or_else(|| bad(format!("there is no car {i}")))?
+                .stir(i);
+        }
+        Ok(())
+    }
+
+    /// `moments[rows[k]]` into car `cars[k]`; without `rows` all of them in their order.
+    fn put(
+        &mut self,
+        moments: &NativeMoments,
+        rows: Option<Vec<usize>>,
+        cars: Vec<usize>,
+    ) -> PyResult<()> {
+        let rows = rows.unwrap_or_else(|| (0..moments.0.len()).collect());
+        if rows.len() != cars.len() {
+            return Err(bad("a moment is needed for each car"));
+        }
+        if let Some(r) = rows.iter().find(|r| **r >= moments.0.len()) {
+            return Err(bad(format!("there is no moment {r}")));
+        }
+        if let Some(c) = cars.iter().find(|c| **c >= self.0.list.len()) {
+            return Err(bad(format!("there is no car {c}")));
+        }
+        for (r, c) in rows.into_iter().zip(cars) {
+            self.0.put(c, &moments.0[r]).map_err(bad)?;
+        }
+        Ok(())
     }
 
     #[pyo3(signature = (car, *, which, name, skin, date_utc))]
@@ -236,29 +322,65 @@ impl NativeCars {
         let file = py.detach(|| self.0.ghost(car, which, &about));
         Ok(PyBytes::new(py, &file.map_err(bad)?))
     }
+}
 
-    /// The line's points, and where the race counts something: metres, lap, and what.
-    fn line<'py>(&self, py: Python<'py>) -> PyResult<(Py<PyAny>, Vec<Gate>)> {
-        let line = &self.0.course.line;
-        let points = line.points();
-        let table = table(py, points.len(), 3, |i, row| {
-            row.copy_from_slice(&points[i])
-        })?;
-        let gates = line.gates.iter().map(|g| {
-            let what = match g.what {
-                Counts::Checkpoint(_) => "checkpoint",
-                Counts::Lap => "lap",
-                Counts::Finish => "finish",
+/// Of a track: its name, its fingerprint, the medals' seconds, how the way to the finish was found, and what is doubtful about it.
+#[pyfunction]
+fn track_report<'py>(
+    py: Python<'py>,
+    track: &str,
+    rom: Option<PathBuf>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let course = py
+        .detach(|| Course::load(track, rom.as_deref()))
+        .map_err(bad)?;
+    let way = py.detach(|| course.way()).map_err(bad)?;
+    let out = PyDict::new(py);
+    out.set_item("name", &course.name)?;
+    let fingerprint = course.fingerprint().unwrap_or_default();
+    let hex: String = fingerprint.iter().map(|b| format!("{b:02x}")).collect();
+    out.set_item("fingerprint", hex)?;
+    out.set_item("medals_s", course.medals_s.map(|m| m.to_vec()))?;
+    out.set_item("laps", course.world.laps())?;
+    out.set_item("lap_m", way.report.metres)?;
+    out.set_item("flights", way.report.flights)?;
+    out.set_item("flown_m", way.report.flown_m)?;
+    out.set_item("checkpoint_order", way.report.order.clone())?;
+    out.set_item("doubts", course.doubts().map_err(bad)?)?;
+    Ok(out)
+}
+
+/// Whether the rule keeps this track back for tests, with this share.
+#[pyfunction]
+fn is_kept_back(track: &str, rom: Option<PathBuf>, share: f64) -> PyResult<bool> {
+    Ok(Course::load(track, rom.as_deref())
+        .map_err(bad)?
+        .is_kept_back(share))
+}
+
+#[pyfunction(name = "track_name")]
+fn track_name_of(name: &str) -> String {
+    track_name(name)
+}
+
+/// Name, value, what it is.
+type SettingRow = (&'static str, f64, &'static str);
+
+/// All parts: "sees", "pays" or "ends", name, what it is, honest or not, settings.
+#[pyfunction]
+fn catalogue() -> Vec<(&'static str, &'static str, String, bool, Vec<SettingRow>)> {
+    CATALOGUE
+        .iter()
+        .map(|e| {
+            let group = match e.group {
+                Group::Sees => "sees",
+                Group::Pays => "pays",
+                Group::Ends => "ends",
             };
-            (g.at_m, g.lap, what)
-        });
-        Ok((table, gates.collect()))
-    }
-
-    #[getter]
-    fn time_limit_s(&self) -> f32 {
-        self.0.task.time_limit_s
-    }
+            let what = e.what.split_whitespace().collect::<Vec<_>>().join(" ");
+            (group, e.name, what, e.honest, e.settings.to_vec())
+        })
+        .collect()
 }
 
 /// States of all cars at one moment.
@@ -289,7 +411,10 @@ impl NativeSim {
 impl NativeSim {
     #[new]
     fn new(track: &str, rom: Option<PathBuf>, cars: usize, threads: usize) -> PyResult<Self> {
-        let world = course::world(track, read_rom(rom)?.as_deref()).map_err(bad)?;
+        let world = Course::load(track, rom.as_deref())
+            .map_err(bad)?
+            .world
+            .clone();
         let start = world.start(Buttons::NONE);
         Ok(Self {
             world: Arc::new(world),
@@ -463,11 +588,39 @@ impl NativeSim {
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<NativeCars>()?;
+    m.add_class::<NativeMoments>()?;
     m.add_class::<NativeSim>()?;
     m.add_class::<NativeSaved>()?;
-    m.add("OBSERVATION", OBSERVATION)?;
+    m.add_function(wrap_pyfunction!(track_report, m)?)?;
+    m.add_function(wrap_pyfunction!(is_kept_back, m)?)?;
+    m.add_function(wrap_pyfunction!(track_name_of, m)?)?;
+    m.add_function(wrap_pyfunction!(catalogue, m)?)?;
     m.add("LIMIT", LIMIT)?;
+    m.add("KIT_VERSION", KIT_VERSION)?;
     m.add("SIM_VERSION", SIM_VERSION)?;
+    m.add("UPDATES_PER_S", UPDATES_PER_S)?;
+    m.add("ENDS", ENDS.to_vec())?;
+    let those = |f: fn(End) -> bool| -> Vec<u8> {
+        End::ALL
+            .into_iter()
+            .filter(|e| f(*e))
+            .map(|e| e as u8)
+            .collect()
+    };
+    m.add(
+        "ENDED",
+        those(End::is_ended)
+            .into_iter()
+            .map(u32::from)
+            .collect::<Vec<_>>(),
+    )?;
+    m.add(
+        "CUT",
+        those(End::is_cut)
+            .into_iter()
+            .map(u32::from)
+            .collect::<Vec<_>>(),
+    )?;
     let names = FIELDS.map(|f| f.0);
     m.add("FIELDS", names[..TASK_FIELDS_FROM].to_vec())?;
     m.add("TASK_FIELDS", names[TASK_FIELDS_FROM..].to_vec())?;

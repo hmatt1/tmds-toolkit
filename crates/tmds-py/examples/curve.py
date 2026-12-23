@@ -1,6 +1,6 @@
 # Draws learning curves, one line for each run, from what ppo.py writes, and prints them as a table:
 #
-#   python examples/curve.py curve.svg "Made-up track=runs/tmds-MadeUp-v1__ppo__*" "sta/easy/0=runs/tmds-Race-v1__ppo__*"
+#   python examples/curve.py curve.svg "Made-up track=runs/Beginner-v1__ppo__*" "Stadium B1=runs/Beginner-v1-StadiumB1__ppo__*"
 import csv
 import glob
 import math

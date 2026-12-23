@@ -7,7 +7,7 @@ publish = false
 
 [lib]
 name = "tmds_py"
-path = "../../../../crates/tmds-py/src/lib.rs"
+path = "../../../crates/tmds-py/src/lib.rs"
 doctest = false
 test = false
 

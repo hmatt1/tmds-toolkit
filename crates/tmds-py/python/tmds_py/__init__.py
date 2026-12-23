@@ -1,31 +1,57 @@
 """Many TrackMania DS cars at once, for training agents.
 
-`Sim` is plain cars. `RaceEnv` and `RaceVectorEnv` are Gymnasium environments, also by name: `tmds/MadeUp-v1`, which needs no game, and
-`tmds/Race-v1` with `track="sta/easy/0"` and your own ROM (`rom=`, or the variable TMDS_ROM).
+`make` puts an environment for Gymnasium together from parts: what an agent sees, what it is paid for, when a try ends, where it drives.
+Ready-made ones are also there by name, for `gym.make` and `gym.make_vec`: `tmds/Beginner-v1` and the others in `PRESETS`. They drive on a
+made-up track, which needs no game, or on yours: `tracks="Stadium B1"`, and your own ROM (`rom=`, or the variable TMDS_ROM). `Sim` is plain
+cars without a task.
 
 How to begin: docs/training.md. What everything means: docs/studio/training.md.
 """
 
 import gymnasium
 
-from ._native import SIM_VERSION
-from .envs import ACTIONS, BACKENDS, END, Batch, RaceEnv, RaceVectorEnv
+from ._native import KIT_VERSION, SIM_VERSION, is_kept_back, track_name, track_report
+from .core import ENDS, Batch, Layout
+from .envs import BACKENDS, BEGAN, Moments, RaceEnv, RaceVectorEnv, make
+from .fairtest import Table, fair_test
+from .parts import Tracks, ends, pays, sees, starts
 from .sim import Buttons, Sim
+from .task import ACTIONS, PRESETS, Task
 
 __all__ = [
     "ACTIONS",
     "BACKENDS",
-    "END",
+    "BEGAN",
+    "ENDS",
+    "KIT_VERSION",
+    "PRESETS",
     "SIM_VERSION",
     "Batch",
     "Buttons",
+    "Layout",
+    "Moments",
     "RaceEnv",
     "RaceVectorEnv",
     "Sim",
+    "Table",
+    "Task",
+    "Tracks",
+    "ends",
+    "fair_test",
+    "is_kept_back",
+    "make",
+    "pays",
+    "sees",
+    "starts",
+    "track_name",
+    "track_report",
 ]
 
-for _name, _kwargs in {"tmds/MadeUp-v1": {"track": "made-up"}, "tmds/Race-v1": {"track": "sta/easy/0"}}.items():
+for _name in PRESETS:
     if _name not in gymnasium.registry:
         gymnasium.register(
-            _name, entry_point="tmds_py:RaceEnv", vector_entry_point="tmds_py:RaceVectorEnv", kwargs=_kwargs
+            _name,
+            entry_point="tmds_py:RaceEnv",
+            vector_entry_point="tmds_py:RaceVectorEnv",
+            kwargs={"preset": _name},
         )

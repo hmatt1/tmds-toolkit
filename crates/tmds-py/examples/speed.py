@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 
-from tmds_py import RaceVectorEnv, Sim
+from tmds_py import Sim, make, pays, starts
 
 UPDATES = 4
 
@@ -24,6 +24,11 @@ def rate(cars, once, seconds=1.5):
     return max(tries)
 
 
+@pays.part
+def own(cars):
+    return cars.speed_m_per_s
+
+
 def main():
     track = sys.argv[1] if len(sys.argv) > 1 else "made-up"
     print(f"{track}; millions of updates a second, {UPDATES} in a decision")
@@ -35,8 +40,9 @@ def main():
             rng = np.random.default_rng(1)
             actions = rng.integers(0, 3, (64, cars))
             row = []
-            for reward in [None, lambda batch: batch.speed_m_per_s]:
-                envs = RaceVectorEnv(cars, track=track, threads=threads, reward=reward, random_start=50)
+            for more in [[], [own]]:
+                paid = [pays.closer(), pays.finish(), *more]
+                envs = make(num_envs=cars, tracks=track, threads=threads, pays=paid, starts=starts.countdown(3))
                 envs.reset(seed=1)
                 k = [0]
 
@@ -47,14 +53,14 @@ def main():
 
                 rate(cars, once, 0.5)
                 row.append(rate(cars, once))
-                if reward is None:
+                if not more:
                     # The same step without the call into Rust.
-                    native, envs._cars = envs._cars, Nothing(envs._cars)
+                    native, envs.core.cars = envs.core.cars, Nothing(envs.core.cars)
                     begin = time.perf_counter()
                     for _ in range(2000):
                         envs.step(actions[0])
                     python = (time.perf_counter() - begin) / 2000
-                    envs._cars = native
+                    envs.core.cars = native
             sim = Sim(track, cars, threads=threads)
             sim.step(0, 181)
             held = np.where(actions[0] == 0, 0x21, np.where(actions[0] == 1, 1, 0x11)).astype(np.uint16)
@@ -74,6 +80,8 @@ class Nothing:
 
     def decide(self, *_):
         pass
+
+    reset = decide
 
     def __getattr__(self, name):
         return getattr(self._cars, name)

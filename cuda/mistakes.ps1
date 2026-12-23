@@ -3,7 +3,7 @@
 # Needs TMDS_ROM. About 20 s each. Usage: mistakes.ps1 [first] [last]
 param([int]$First = 1, [int]$Last = 99)
 . "$PSScriptRoot\env.ps1" 2>$null
-$repo = (Resolve-Path "$PSScriptRoot\..\..").Path.Replace("\", "/")
+$repo = (Resolve-Path "$PSScriptRoot\..").Path.Replace("\", "/")
 $here = $PSScriptRoot.Replace("\", "/")
 $copy = "$tools\mutant"
 $sim = "$copy\same\tmds-sim-gpu"
@@ -12,8 +12,8 @@ foreach ($d in "src", "same") { if (Test-Path "$copy\$d") { Remove-Item -Recurse
 Copy-Item -Recurse "$PSScriptRoot\src", "$PSScriptRoot\same", "$PSScriptRoot\Cargo.toml", "$PSScriptRoot\Cargo.lock", "$PSScriptRoot\rust-toolchain.toml" $copy
 foreach ($f in Get-ChildItem $copy -Recurse -Filter Cargo.toml | Where-Object FullName -NotMatch "\\target\\") {
     $t = [IO.File]::ReadAllText($f.FullName)
-    if ($f.DirectoryName -eq $sim) { $t = $t.Replace("../../../../crates/tmds-sim/src/lib.rs", "src/lib.rs") }
-    [IO.File]::WriteAllText($f.FullName, $t.Replace(", `"python`"", "").Replace("../../../../crates", "$repo/crates").Replace('"tools/', "`"$here/tools/"))
+    if ($f.DirectoryName -eq $sim) { $t = $t.Replace("../../../crates/tmds-sim/src/lib.rs", "src/lib.rs") }
+    [IO.File]::WriteAllText($f.FullName, $t.Replace(", `"python`"", "").Replace("../../../crates", "$repo/crates").Replace('"tools/', "`"$here/tools/"))
 }
 
 # File, the right text (its first place counts), the mistake.

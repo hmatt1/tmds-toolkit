@@ -19,19 +19,19 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use tmds_py::cars::{Which, fingerprint};
-use tmds_py::course::{Course, LineFrom};
-use tmds_py::episode::{Car, LAYOUT, ROWS, Task, at_the_go};
-use tmds_py::line::Counts;
-use tmds_py::observe::{FIELDS, Kind, OBSERVATION};
+use tmds_py::episode::{Car, LAYOUT, ROWS, updates};
+use tmds_py::kit::{Asked, KIT_VERSION, Kit, Picked};
+use tmds_py::observe::{FIELDS, Kind};
+use tmds_py::setup::{Setup, Start};
+use tmds_sim_gpu::Buttons;
 use tmds_sim_gpu::ghost::About;
-use tmds_sim_gpu::{Buttons, State};
 
 #[global_allocator]
 static MEMORY: image::Placing = image::Placing;
 
 const KERNELS: &str = include_str!("../../gpu_sim.ptx");
-/// Room for a track while it is made; the largest takes less than 1 MB.
-const MOST: usize = 16 << 20;
+/// Room for a track while it is made. The distances of the largest take a few MB.
+const MOST: usize = 128 << 20;
 /// Threads in a block.
 const BLOCK: u32 = 256;
 
@@ -43,16 +43,21 @@ fn failed(e: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(e.to_string())
 }
 
-/// Metres from the start, lap, and what is counted there.
-type Gate = (f32, i32, &'static str);
+/// A part's name, and its settings in the order of the catalogue.
+type Part = (String, Vec<f64>);
+
+fn picked(parts: Vec<Part>) -> Vec<Picked> {
+    parts
+        .into_iter()
+        .map(|(name, settings)| Picked { name, settings })
+        .collect()
+}
 
 #[pyclass(module = "tmds_py._cuda", frozen)]
 struct CudaCars {
-    course: Course,
-    task: Task,
-    start: State,
+    setup: Setup,
     cars: u32,
-    /// Decisions that a row of buttons has room for.
+    /// Entries that a row of buttons has room for.
     #[pyo3(get)]
     row: u32,
     context: Arc<CudaContext>,
@@ -103,46 +108,43 @@ fn one_car(bytes: &[u8]) -> PyResult<Car> {
 #[pymethods]
 impl CudaCars {
     #[new]
-    #[pyo3(signature = (*, track, rom, medal, points, cars, actions, updates, time_limit_s, stuck_s, lost_m, reward_per_m,
-                        reward_finish, random_start))]
+    #[pyo3(signature = (*, track, rom, run, cars, actions, steps, vary_s, look_ahead_s, sees, critic, pays, ends))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         track: String,
         rom: Option<PathBuf>,
-        medal: usize,
-        points: Option<Vec<[f64; 3]>>,
+        run: Option<(Vec<u8>, f64, f64)>,
         cars: u32,
         actions: Vec<u16>,
-        updates: u32,
-        time_limit_s: Option<f32>,
-        stuck_s: f32,
-        lost_m: f32,
-        reward_per_m: f32,
-        reward_finish: f32,
-        random_start: u32,
+        steps: u32,
+        vary_s: f64,
+        look_ahead_s: f64,
+        sees: Vec<Part>,
+        critic: Vec<Part>,
+        pays: Vec<Part>,
+        ends: Vec<Part>,
     ) -> PyResult<Self> {
-        let line = points.map_or(LineFrom::Medal(medal.min(2)), LineFrom::Points);
-        let rom = rom
-            .map(|p| std::fs::read(&p).map_err(|e| bad(format!("{}: {e}", p.display()))))
-            .transpose()?;
-        let course = Course::load(&track, rom.as_deref(), &line).map_err(bad)?;
-        let task = Task {
+        let asked = Asked {
             actions: actions.into_iter().map(Buttons).collect(),
-            updates,
-            time_limit_s: time_limit_s.unwrap_or(course.time_limit_s()),
-            stuck_s,
-            lost_m,
-            reward_per_m,
-            reward_finish,
-            random_start,
+            steps,
+            vary_s,
+            look_ahead_s,
+            sees: picked(sees),
+            critic: picked(critic),
+            pays: picked(pays),
+            ends: picked(ends),
         };
-        task.check().map_err(bad)?;
-        let start = at_the_go(&course.world).map_err(bad)?;
-        // As long as an episode can be, unless somebody's own `end` lets it go on; then `ghost` says so.
-        let row = (f64::from(task.time_limit_s) * 60.0 / f64::from(updates)).ceil() + 2.0;
-        if !(row > 0.0 && row < 1e6) {
-            return Err(bad("time_limit_s must be between 0 s and some hours"));
-        }
+        let start = run.map_or(Start::Countdown, |(file, at_s, vary_s)| Start::Run {
+            file,
+            at_s,
+            vary_s,
+        });
+        let setup = py
+            .detach(|| Setup::new(&track, rom, &asked, &start))
+            .map_err(bad)?;
+        // As long as a try can be, unless somebody lets it go on; then `ghost` says so.
+        let row = setup.row() as u32;
         // The device's primary context, which is torch's too.
         let context = CudaContext::new(0).map_err(failed)?;
         context.bind_to_thread().map_err(failed)?;
@@ -157,11 +159,9 @@ impl CudaCars {
             fields: kernel("fields")?,
             layout: kernel("layout")?,
             _module: module,
-            course,
-            task,
-            start,
+            setup,
             cars,
-            row: row as u32,
+            row,
             context,
         })
     }
@@ -173,32 +173,27 @@ impl CudaCars {
         line.map_or("?", |l| l.split(',').next().unwrap_or(l).trim())
     }
 
-    #[getter]
-    fn time_limit_s(&self) -> f32 {
-        self.task.time_limit_s
-    }
-
-    /// The track, the line, the task and the start as one block. `at(bytes)` says where it will lie in the GPU's memory.
+    /// The track, the kit, the distances and the start as one block. `at(bytes)` says where it will lie in the GPU's memory.
     fn image<'py>(&self, py: Python<'py>, at: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
+        let given = self.setup.given().map_err(bad)?;
         let words = image::image(
             MOST,
-            || {
-                Placed::new(
-                    &self.course.world,
-                    &self.course.line,
-                    &self.task,
-                    &self.start,
-                )
-            },
+            || Placed::new(given),
             |bytes| at.call1((bytes,))?.extract::<u64>(),
         )?;
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         Ok(PyBytes::new(py, &bytes))
     }
 
-    /// A car before its first episode.
+    /// What an agent sees, or the critic: each part's name, where its numbers begin, and its shape.
+    fn parts(&self, critic: bool) -> Vec<(String, u32, Vec<u32>)> {
+        let kit = &self.setup.kit;
+        Kit::parts(if critic { &kit.critic } else { &kit.sees })
+    }
+
+    /// A car before its first try.
     fn first_car<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        let car = Car::new(&self.start);
+        let car = self.setup.first;
         let mut bytes = vec![0u8; size_of::<Car>()];
         // SAFETY: as many bytes as a `Car` has.
         unsafe {
@@ -233,7 +228,8 @@ impl CudaCars {
         actions: u64,
         begin: u64,
         seen: u64,
-        rewards: u64,
+        critic: u64,
+        paid: u64,
         ends: u64,
         trouble: u64,
     ) -> PyResult<()> {
@@ -244,7 +240,7 @@ impl CudaCars {
             self.cars,
             stream,
             &mut [
-                placed, cars, held, row, n, actions, begin, seen, rewards, ends, trouble,
+                placed, cars, held, row, n, actions, begin, seen, critic, paid, ends, trouble,
             ],
         )
     }
@@ -259,6 +255,7 @@ impl CudaCars {
         held: u64,
         which: u64,
         seen: u64,
+        critic: u64,
     ) -> PyResult<()> {
         let (n, row) = (u64::from(self.cars), u64::from(self.row));
         start(
@@ -266,7 +263,7 @@ impl CudaCars {
             &self.begins,
             self.cars,
             stream,
-            &mut [placed, cars, held, row, n, which, seen],
+            &mut [placed, cars, held, row, n, which, seen, critic],
         )
     }
 
@@ -274,12 +271,7 @@ impl CudaCars {
     #[staticmethod]
     fn field(name: &str) -> PyResult<(&'static str, usize)> {
         let (_, _, kind) = find(name)?;
-        let letter = match kind {
-            Kind::Floats(_) => "f",
-            Kind::Whole => "i",
-            Kind::Truth(_) => "b",
-        };
-        Ok((letter, kind.width()))
+        Ok((kind.letter(), kind.width()))
     }
 
     fn get(&self, stream: usize, placed: u64, cars: u64, name: &str, to: u64) -> PyResult<()> {
@@ -302,22 +294,22 @@ impl CudaCars {
         )
     }
 
-    /// Which of a car's rows has the buttons of this episode, and how many.
+    /// Which of a car's rows has the buttons of this try, and how many entries.
     #[staticmethod]
     fn told(car: &[u8], which: &str) -> PyResult<(u32, u32)> {
         let told = Which::parse(which)
             .and_then(|w| w.of(&one_car_or(car)?))
             .map_err(bad)?;
-        Ok((told.row, told.decisions))
+        Ok((told.row, told.entries))
     }
 
-    #[pyo3(signature = (car, buttons, *, which, name, skin, date_utc))]
+    #[pyo3(signature = (car, held, *, which, name, skin, date_utc))]
     #[allow(clippy::too_many_arguments)]
     fn ghost<'py>(
         &self,
         py: Python<'py>,
         car: &[u8],
-        buttons: Vec<u16>,
+        held: Vec<u32>,
         which: &str,
         name: Option<String>,
         skin: Option<u8>,
@@ -325,44 +317,20 @@ impl CudaCars {
     ) -> PyResult<Bound<'py, PyBytes>> {
         let car = one_car(car)?;
         let told = Which::parse(which).and_then(|w| w.of(&car)).map_err(bad)?;
-        if told.decisions > self.row {
-            return Err(bad(format!(
-                "this episode has {} decisions, more than time_limit_s allows, and only {} are kept",
-                told.decisions, self.row
-            )));
+        if told.entries > self.row {
+            return Err(bad(
+                "this try went on for longer than its time limit allows (10 minutes without one), and its buttons are not kept",
+            ));
         }
-        let buttons: Vec<Buttons> = buttons.into_iter().map(Buttons).collect();
+        let buttons = updates(&held);
         let about = About {
             skin,
             driver: name,
             date_utc,
             with_track: false,
         };
-        let file = py.detach(|| {
-            self.course
-                .ghost(self.task.updates, &told, &buttons, &about)
-        });
+        let file = py.detach(|| self.setup.ghost(car.began, &told, &buttons, &about));
         Ok(PyBytes::new(py, &file.map_err(bad)?))
-    }
-
-    /// The line's points, float32, three for each, and where the race counts something.
-    fn line<'py>(&self, py: Python<'py>) -> (Bound<'py, PyBytes>, Vec<Gate>) {
-        let line = &self.course.line;
-        let points: Vec<u8> = line
-            .points()
-            .iter()
-            .flatten()
-            .flat_map(|c| c.to_le_bytes())
-            .collect();
-        let gates = line.gates.iter().map(|g| {
-            let what = match g.what {
-                Counts::Checkpoint(_) => "checkpoint",
-                Counts::Lap => "lap",
-                Counts::Finish => "finish",
-            };
-            (g.at_m, g.lap, what)
-        });
-        (PyBytes::new(py, &points), gates.collect())
     }
 
     /// As `NativeCars.fingerprints`, uint64, from the bytes of any number of cars.
@@ -394,10 +362,12 @@ fn find(name: &str) -> PyResult<(usize, &'static str, Kind)> {
 #[pymodule]
 fn _cuda(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CudaCars>()?;
-    m.add("OBSERVATION", OBSERVATION)?;
     m.add("CAR_BYTES", size_of::<Car>())?;
     m.add("ROWS", ROWS)?;
     m.add("LAYOUT", LAYOUT.len() + placed::LAYOUT.len())?;
+    // Where a car keeps its chance: an int64.
+    m.add("CHANCE_AT", std::mem::offset_of!(Car, random))?;
+    m.add("KIT_VERSION", KIT_VERSION)?;
     m.add("SIM_VERSION", tmds_sim_gpu::SIM_VERSION)?;
     Ok(())
 }

@@ -751,7 +751,7 @@ const CASES: [Case; 6] = [
 
 fn case_buttons(case: &Case) -> Vec<Buttons> {
     let path = format!(
-        "{}/../../tools/emulator-trace/cases/{}.txt",
+        "{}/../tools/emulator-trace/cases/{}.txt",
         env!("CARGO_MANIFEST_DIR"),
         case.0
     );

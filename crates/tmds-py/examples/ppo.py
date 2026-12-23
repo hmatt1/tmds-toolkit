@@ -4,12 +4,17 @@
 #   - with a graphics card the cars drive there as well, if the kernels were built (docs/training.md). Then nothing goes to the processor
 #     before the end of an iteration: no `if any car ...`, the shuffling as in CleanRL's ppo_continuous_action_isaacgym.py
 #   - an episode that only ran out of time is worth what its last observation still promises; CleanRL's counts nothing after it
-#   - the statistics of the episodes are kept where the network is, and with them how many finish; also as a table, progress.csv
-#   - at the end the best finished episode as a ghost, which the app plays, the agent itself, and a test of it: test.csv
+#   - the network builds itself from what the environment shows, `envs.layout`; the critic has its own senses if the environment has them
+#   - the discount follows from how many seconds ahead the environment wants an agent to look, `envs.gamma`
+#   - the statistics of the episodes are kept where the network is, and with them how many finish and what each term of the reward gave;
+#     also as a table, progress.csv
+#   - at the end the best finished episode as a ghost, which the app plays, the agent itself, the environment as a file, and the test that
+#     all agents take, `envs.test`: test.toml
 #   - no Weights and Biases, no video; the numbers under "Algorithm specific arguments" fit many cars on a processor
 #
-#   python examples/ppo.py                                                      the made-up track, no game needed
-#   python examples/ppo.py --env-id tmds/Race-v1 --track sta/easy/0             a race of your own ROM, named by TMDS_ROM
+#   python examples/ppo.py                                  the made-up track, no game needed
+#   python examples/ppo.py --track "Stadium B1"             a race of your own ROM, named by TMDS_ROM
+#   python examples/ppo.py --env my-school.toml             an environment of your own, written by envs.save
 import csv
 import os
 import random
@@ -17,7 +22,6 @@ import time
 from dataclasses import dataclass
 from typing import Literal, Optional
 
-import gymnasium as gym
 import numpy as np
 import torch
 import torch.nn as nn
@@ -26,7 +30,7 @@ import tyro
 from torch.distributions.categorical import Categorical
 from torch.utils.tensorboard import SummaryWriter
 
-import tmds_py  # noqa: F401  (registers the environments)
+import tmds_py
 
 
 @dataclass
@@ -47,10 +51,10 @@ class Args:
     """threads for the cars, on the processor"""
 
     # Algorithm specific arguments
-    env_id: str = "tmds/MadeUp-v1"
-    """the id of the environment"""
+    env: str = tmds_py.PRESETS["tmds/Beginner-v1"].preset
+    """the environment: tmds/Beginner-v1, tmds/SensorsOnly-v1, tmds/KnowsEverything-v1, or a .toml file"""
     track: Optional[str] = None
-    """the track, for tmds/Race-v1"""
+    """the track, such as "Stadium B1"; without it the environment's own, which is a made-up one"""
     total_timesteps: int = 2_000_000
     """total timesteps of the experiments"""
     learning_rate: float = 1e-3
@@ -59,14 +63,12 @@ class Args:
     """the number of cars"""
     num_steps: int = 128
     """the number of steps to run in each environment per policy rollout"""
-    random_start: int = 10
-    """up to so many random decisions at the start of an episode"""
     test_episodes: int = 256
     """episodes that the finished agent drives as a test, once with chance in its actions and once without"""
     anneal_lr: bool = True
     """Toggle learning rate annealing for policy and value networks"""
-    gamma: float = 0.99
-    """the discount factor gamma"""
+    gamma: Optional[float] = None
+    """the discount factor gamma, if not the environment's"""
     gae_lambda: float = 0.95
     """the lambda for the general advantage estimation"""
     num_minibatches: int = 8
@@ -103,34 +105,68 @@ def layer_init(layer, std=np.sqrt(2), bias_const=0.0):
     return layer
 
 
+class Encoder(nn.Module):
+    """From a row of numbers to one for the layers behind it. Parts with few numbers go through as they are; one with many, such as a lidar with
+    its last moments, gets a layer of its own, so that it does not drown the others."""
+
+    MANY = 128
+
+    def __init__(self, layout):
+        super().__init__()
+        self.layout = layout
+        large = {s.name: s.width for s in layout if s.width > self.MANY}
+        self.own = nn.ModuleDict(
+            {name: nn.Sequential(layer_init(nn.Linear(n, 64)), nn.Tanh()) for name, n in large.items()}
+        )
+        self.width = sum(64 if s.name in large else s.width for s in layout)
+
+    def forward(self, x):
+        if not self.own:
+            return x
+        parts = {name: part.flatten(1) for name, part in self.layout.split(x).items()}
+        return torch.cat([self.own[name](x) if name in self.own else x for name, x in parts.items()], 1)
+
+
+def network(layout, out, std):
+    encoder = Encoder(layout)
+    return nn.Sequential(
+        encoder,
+        layer_init(nn.Linear(encoder.width, 64)),
+        nn.Tanh(),
+        layer_init(nn.Linear(64, 64)),
+        nn.Tanh(),
+        layer_init(nn.Linear(64, out), std=std),
+    )
+
+
 class Agent(nn.Module):
     def __init__(self, envs):
         super().__init__()
-        self.critic = nn.Sequential(
-            layer_init(nn.Linear(np.array(envs.single_observation_space.shape).prod(), 64)),
-            nn.Tanh(),
-            layer_init(nn.Linear(64, 64)),
-            nn.Tanh(),
-            layer_init(nn.Linear(64, 1), std=1.0),
-        )
-        self.actor = nn.Sequential(
-            layer_init(nn.Linear(np.array(envs.single_observation_space.shape).prod(), 64)),
-            nn.Tanh(),
-            layer_init(nn.Linear(64, 64)),
-            nn.Tanh(),
-            layer_init(nn.Linear(64, envs.single_action_space.n), std=0.01),
-        )
+        self.critic = network(envs.critic_layout or envs.layout, 1, std=1.0)
+        self.actor = network(envs.layout, int(envs.single_action_space.n), std=0.01)
 
-    def get_value(self, x):
-        return self.critic(x)
+    def get_value(self, more):
+        """`more`: what the critic sees, which is what the actor sees unless the environment says otherwise."""
+        return self.critic(more)
 
-    def get_action_and_value(self, x, action=None):
+    def get_action_and_value(self, x, more, action=None):
         logits = self.actor(x)
         # The check of the numbers would wait for the card each time.
         probs = Categorical(logits=logits, validate_args=False)
         if action is None:
             action = probs.sample()
-        return action, probs.log_prob(action), probs.entropy(), self.critic(x)
+        return action, probs.log_prob(action), probs.entropy(), self.critic(more)
+
+    def policy(self, backend):
+        """The finished agent as `envs.test` takes it: from what the cars see to actions."""
+        device = next(self.parameters()).device
+
+        def choose(seen, chance):
+            with torch.no_grad():
+                logits = self.actor(torch.as_tensor(seen, device=device))
+            return for_the_cars(Categorical(logits=logits).sample() if chance else logits.argmax(1), backend)
+
+        return choose
 
 
 def where_the_cars_drive(args, device):
@@ -152,26 +188,6 @@ def where_the_cars_drive(args, device):
     return "cpu" if why else "cuda", why
 
 
-def test(agent, args, env_kwargs, greedy):
-    """One episode of each car, which nothing is learned from: whether it finished, and its time. The starts are others than in the training."""
-    envs = gym.make_vec(args.env_id, num_envs=args.test_episodes, **env_kwargs)
-    device = next(agent.parameters()).device
-    times = torch.full((args.test_episodes,), torch.nan, device=device)
-    over = torch.zeros(args.test_episodes, dtype=torch.bool, device=device)
-    seen, _ = envs.reset(seed=2**40 + args.seed * args.test_episodes)
-    while not over.all():
-        with torch.no_grad():
-            logits = agent.actor(torch.as_tensor(seen, device=device))
-        action = logits.argmax(1) if greedy else Categorical(logits=logits).sample()
-        seen, _, terminations, truncations, infos = envs.step(for_the_cars(action, env_kwargs["backend"]))
-        ends = torch.as_tensor(terminations | truncations, device=device)
-        if "finish_time_s" in infos:
-            times = torch.where(ends & ~over, torch.as_tensor(infos["finish_time_s"], device=device), times)
-        over |= ends
-    envs.close()
-    return times.cpu().numpy()
-
-
 def for_the_cars(action, backend):
     return action if backend == "cuda" else action.cpu().numpy()
 
@@ -181,7 +197,11 @@ if __name__ == "__main__":
     args.batch_size = int(args.num_envs * args.num_steps)
     args.minibatch_size = int(args.batch_size // args.num_minibatches)
     args.num_iterations = args.total_timesteps // args.batch_size
-    where = f"{args.env_id}-{args.track or ''}".strip("-").replace("/", "-")
+    where = (
+        f"{os.path.basename(args.env).removesuffix('.toml')}-{args.track or ''}".strip("-")
+        .replace("/", "-")
+        .replace(" ", "")
+    )
     run_name = f"{where}__{args.exp_name}__{args.seed}__{int(time.time())}"
     writer = SummaryWriter(f"runs/{run_name}")
     writer.add_text(
@@ -210,39 +230,51 @@ if __name__ == "__main__":
         print("everything runs on the processor")
 
     # env setup
-    env_kwargs = {"random_start": args.random_start, "threads": args.env_threads, "backend": backend}
-    if args.track:
-        env_kwargs["track"] = args.track
-    envs = gym.make_vec(args.env_id, num_envs=args.num_envs, autoreset_mode="SameStep", **env_kwargs)
-    cars = envs.unwrapped
-    assert isinstance(envs.single_action_space, gym.spaces.Discrete), "only discrete action space is supported"
+    envs = tmds_py.make(
+        args.env,
+        tracks=args.track,
+        num_envs=args.num_envs,
+        # One row of numbers for each car, which fits the storage below; the network takes it apart again.
+        flat=True,
+        autoreset_mode="SameStep",
+        threads=args.env_threads,
+        backend=backend,
+    )
+    envs.save(f"runs/{run_name}/environment.toml")
+    args.gamma = args.gamma or envs.gamma
+    # Whether the critic sees something else than the actor.
+    critic = bool(envs.critic_layout)
 
     agent = Agent(envs).to(device)
     optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
 
     # ALGO Logic: Storage setup
     obs = torch.zeros((args.num_steps, args.num_envs) + envs.single_observation_space.shape).to(device)
+    more = torch.zeros((args.num_steps, args.num_envs, envs.critic_layout.width)).to(device) if critic else obs
     actions = torch.zeros((args.num_steps, args.num_envs) + envs.single_action_space.shape).to(device)
     logprobs = torch.zeros((args.num_steps, args.num_envs)).to(device)
     rewards = torch.zeros((args.num_steps, args.num_envs)).to(device)
     dones = torch.zeros((args.num_steps, args.num_envs)).to(device)
     values = torch.zeros((args.num_steps, args.num_envs)).to(device)
-    # Of the episodes that end: their reward, progress and finish time (NaN: none).
+    # Of the episodes that end: the metres left, the finish time (NaN: none), and what each term of the reward gave.
+    terms = envs.core.terms
     ended = torch.zeros((args.num_steps, args.num_envs), dtype=torch.bool).to(device)
-    told = torch.zeros((args.num_steps, args.num_envs, 3)).to(device)
-    episode_return = torch.zeros(args.num_envs).to(device)
+    told = torch.zeros((args.num_steps, args.num_envs, 2 + len(terms))).to(device)
 
     table = open(f"runs/{run_name}/progress.csv", "w", newline="")
     rows = csv.writer(table)
-    rows.writerow(["global_step", "seconds", "episodes", "finished", "episodic_return", "progress_m", "finish_time_s"])
+    rows.writerow(
+        ["global_step", "seconds", "episodes", "finished", "episodic_return", "left_m", "finish_time_s", *terms]
+    )
     best_time_s = float("inf")
 
     # TRY NOT TO MODIFY: start the game
     global_step = 0
     start_time = time.time()
     # Car i begins with the seed + i, so the seeds of two runs must lie further apart than there are cars.
-    next_obs, _ = envs.reset(seed=args.seed * args.num_envs)
+    next_obs, infos = envs.reset(seed=args.seed * args.num_envs)
     next_obs = torch.as_tensor(next_obs, device=device)
+    next_more = torch.as_tensor(infos["critic"], device=device) if critic else next_obs
     next_done = torch.zeros(args.num_envs).to(device)
 
     for iteration in range(1, args.num_iterations + 1):
@@ -255,11 +287,13 @@ if __name__ == "__main__":
         for step in range(0, args.num_steps):
             global_step += args.num_envs
             obs[step] = next_obs
+            if critic:
+                more[step] = next_more
             dones[step] = next_done
 
             # ALGO LOGIC: action logic
             with torch.no_grad():
-                action, logprob, _, value = agent.get_action_and_value(next_obs)
+                action, logprob, _, value = agent.get_action_and_value(next_obs, next_more)
                 values[step] = value.flatten()
             actions[step] = action
             logprobs[step] = logprob
@@ -267,32 +301,30 @@ if __name__ == "__main__":
             # TRY NOT TO MODIFY: execute the game and log data.
             next_obs, reward, terminations, truncations, infos = envs.step(for_the_cars(action, backend))
             next_obs, reward = torch.as_tensor(next_obs, device=device), torch.as_tensor(reward, device=device)
+            next_more = torch.as_tensor(infos["critic"], device=device) if critic else next_obs
             over = torch.as_tensor(terminations | truncations, device=device)
             next_done = over.float()
             rewards[step] = reward
             # Out of time (truncated) is not the end of the task: the car could have driven on, and what that is worth, the critic says from
-            # the last observation, not from next_obs, which is the next episode's. After finished, lost or stuck (terminated) comes nothing.
-            cut = truncations & ~terminations
-            if backend == "cuda":
-                # Of all cars, and only those count that were cut: to ask whether there are any would mean waiting for the card.
+            # the last observation, not from next_obs, which is the next episode's. After finished or stuck (terminated) comes nothing.
+            # With the cars on the card `infos` has it in every step: to ask whether any car was cut would mean waiting for the card.
+            if "final_obs" in infos:
+                cut = torch.as_tensor(truncations & ~terminations, device=device)
+                last = torch.as_tensor(infos["final_critic" if critic else "final_obs"], device=device)
                 with torch.no_grad():
-                    last_value = agent.get_value(infos["final_obs"]).flatten()
-                rewards[step] += torch.where(cut, args.gamma * last_value, 0.0)
-            elif cut.any():
-                with torch.no_grad():
-                    last_value = agent.get_value(torch.Tensor(np.stack(infos["final_obs"][cut])).to(device)).flatten()
-                rewards[step, torch.tensor(cut).to(device)] += args.gamma * last_value
-
-            episode_return += reward
-            ended[step], told[step, :, 0] = over, episode_return
-            if "progress_m" in infos:
-                told[step, :, 1] = torch.as_tensor(infos["progress_m"], device=device)
-                told[step, :, 2] = torch.as_tensor(infos["finish_time_s"], device=device)
-            episode_return *= 1.0 - next_done
+                    rewards[step] += torch.where(cut, args.gamma * agent.get_value(last).flatten(), 0.0)
+                told[step] = torch.stack(
+                    [
+                        torch.as_tensor(x, device=device)
+                        for x in [infos["left_m"], infos["finish_time_s"], *(infos["earned"][t] for t in terms)]
+                    ],
+                    1,
+                )
+            ended[step] = over
 
         # bootstrap value if not done
         with torch.no_grad():
-            next_value = agent.get_value(next_obs).reshape(1, -1)
+            next_value = agent.get_value(next_more).reshape(1, -1)
             advantages = torch.zeros_like(rewards).to(device)
             lastgaelam = 0
             for t in reversed(range(args.num_steps)):
@@ -308,6 +340,7 @@ if __name__ == "__main__":
 
         # flatten the batch
         b_obs = obs.reshape((-1,) + envs.single_observation_space.shape)
+        b_more = more.reshape(-1, more.shape[-1])
         b_logprobs = logprobs.reshape(-1)
         b_actions = actions.reshape((-1,) + envs.single_action_space.shape)
         b_advantages = advantages.reshape(-1)
@@ -326,7 +359,9 @@ if __name__ == "__main__":
                 end = start + args.minibatch_size
                 mb_inds = b_inds[start:end]
 
-                _, newlogprob, entropy, newvalue = agent.get_action_and_value(b_obs[mb_inds], b_actions.long()[mb_inds])
+                _, newlogprob, entropy, newvalue = agent.get_action_and_value(
+                    b_obs[mb_inds], b_more[mb_inds], b_actions.long()[mb_inds]
+                )
                 logratio = newlogprob - b_logprobs[mb_inds]
                 ratio = logratio.exp()
 
@@ -375,10 +410,10 @@ if __name__ == "__main__":
         var_y = b_returns.var(correction=0).item()
         explained_var = np.nan if var_y == 0 else 1 - (b_returns - b_values).var(correction=0).item() / var_y
         episodes = told[ended].cpu().numpy()
-        best_times = torch.as_tensor(cars.get("best_time_s")).cpu().numpy()
+        best_times = torch.as_tensor(envs.get("best_time_s")).cpu().numpy()
         if np.nanmin(best_times, initial=np.inf) < best_time_s:
             best_time_s = np.nanmin(best_times)
-            cars.save_ghost(f"runs/{run_name}/best.ghost", int(np.nanargmin(best_times)), fastest=True, name="PPO")
+            envs.save_ghost(f"runs/{run_name}/best.ghost", int(np.nanargmin(best_times)), fastest=True, name="PPO")
 
         # TRY NOT TO MODIFY: record rewards for plotting purposes
         writer.add_scalar("charts/learning_rate", optimizer.param_groups[0]["lr"], global_step)
@@ -391,37 +426,43 @@ if __name__ == "__main__":
         writer.add_scalar("losses/explained_variance", explained_var, global_step)
         writer.add_scalar("charts/SPS", int(global_step / (time.time() - start_time)), global_step)
         if len(episodes):
-            gained, progress, times = episodes.T
+            left, times, earned = episodes[:, 0], episodes[:, 1], episodes[:, 2:].mean(0)
             finished = np.isfinite(times)
             middle = float(np.median(times[finished])) if finished.any() else float("nan")
             seconds = time.time() - start_time
-            line = [len(episodes), finished.mean(), gained.mean(), progress.mean(), middle]
+            line = [len(episodes), finished.mean(), earned.sum(), left.mean(), middle, *earned]
             rows.writerow([global_step, f"{seconds:.1f}", line[0], *(f"{v:.3f}" for v in line[1:])])
             table.flush()
-            writer.add_scalar("charts/episodic_return", gained.mean(), global_step)
+            writer.add_scalar("charts/episodic_return", earned.sum(), global_step)
+            for term, points in zip(terms, earned):
+                writer.add_scalar(f"earned/{term}", points, global_step)
             writer.add_scalar("charts/finished", finished.mean(), global_step)
             if finished.any():
                 writer.add_scalar("charts/finish_time_s", middle, global_step)
             within = f", half of the finished within {middle:.2f} s" if finished.any() else ""
             print(
                 f"step {global_step:>9,}  {seconds:4.0f} s  {len(episodes):4} episodes, {finished.mean():4.0%} finished, "
-                f"{progress.mean():5.0f} m on average{within}"
+                f"{left.mean():5.0f} m were left on average{within}"
             )
 
     torch.save(agent.state_dict(), f"runs/{run_name}/agent.pt")
     best = f"the fastest took {best_time_s:.2f} s" if best_time_s < float("inf") else "no car has finished yet"
     print(f"training, all episodes: {best}")
     if args.test_episodes > 0:
-        with open(f"runs/{run_name}/test.csv", "w", newline="") as f:
-            results = csv.writer(f)
-            results.writerow(["actions", "episodes", "finished", "median_s", "best_s"])
-            for name, greedy in [("with chance", False), ("the likeliest", True)]:
-                times = test(agent, args, env_kwargs, greedy)
-                done = times[np.isfinite(times)]
-                middle, fastest = (np.median(done), done.min()) if len(done) else (np.nan, np.nan)
-                results.writerow([name, len(times), len(done), f"{middle:.3f}", f"{fastest:.3f}"])
-                within = f", half of them within {middle:.2f} s, the fastest in {fastest:.2f} s" if len(done) else ""
-                print(f"test, actions {name}: {len(done)} of {len(times)} finished{within}")
+        table_of_test = envs.test(
+            agent.policy(backend),
+            tries=args.test_episodes,
+            seed=args.seed,
+            name="PPO",
+            method=f"PPO ({os.path.basename(__file__)})",
+            steps=args.num_iterations * args.batch_size,
+            seeds=[args.seed],
+            learned_from="its own tries",
+        )
+        table_of_test.save(f"runs/{run_name}/test.toml")
+        if table_of_test.ghost:
+            table_of_test.save_ghost(f"runs/{run_name}/test.ghost")
+        print(f"test, nothing learned from it:\n{table_of_test}")
     print(f"everything is in runs/{run_name}")
     table.close()
     envs.close()

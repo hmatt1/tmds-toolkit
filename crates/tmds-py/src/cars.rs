@@ -1,16 +1,16 @@
-//! Many cars learning one track on the processor: what [`crate::episode`] does for one, on many threads, and their ghosts
-//! (`docs/studio/training.md` 4 and 6). Without Python, so that it can be tested without.
-
-use std::sync::Arc;
+//! Many cars learning one track on the processor: what [`crate::episode`] does for one, on many threads. Without Python, so that it can be
+//! tested without.
 
 use rayon::prelude::*;
-use tmds_sim::driver::COUNTDOWN;
-use tmds_sim::ghost::{About, write_ghost_of_program};
-use tmds_sim::{Buttons, Drive, RunStart, State, step};
+use tmds_sim::Buttons;
+use tmds_sim::ghost::About;
 
-use crate::course::Course;
-pub use crate::episode::{Car, End, Given, ROWS, Task, Told, at_the_go};
-use crate::observe::{OBSERVATION, observe};
+use crate::episode::updates;
+pub use crate::episode::{Began, Car, Given, ROWS, Told};
+use crate::kit::Kit;
+pub use crate::kit::{Asked, End, Picked};
+use crate::observe::observe;
+use crate::setup::Setup;
 
 /// What an agent can do unless told otherwise: gas, nothing or brake, each with left, straight or right.
 pub const ACTIONS: [Buttons; 9] = {
@@ -36,11 +36,13 @@ pub const ACTIONS: [Buttons; 9] = {
 /// The fewest cars worth waking another thread for.
 const AT_LEAST: usize = 4;
 
-/// What a decision came to, one of each for every car.
+/// What a decision came to, for every car.
 pub struct Out<'a> {
-    /// [`OBSERVATION`] numbers for each car.
-    pub observations: &'a mut [f32],
-    pub rewards: &'a mut [f32],
+    /// As many numbers for each car as [`Kit::width`] of `sees` says, and of `critic`.
+    pub seen: &'a mut [f32],
+    pub critic: &'a mut [f32],
+    /// One for each of [`Kit::pays`] and each car.
+    pub paid: &'a mut [f32],
     pub ends: &'a mut [u8],
 }
 
@@ -61,7 +63,7 @@ pub fn fingerprint(car: &Car) -> u64 {
     hash.0
 }
 
-/// Which episode of a car.
+/// Which try of a car.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
     /// The one it is in, as far as it is.
@@ -79,7 +81,7 @@ impl Which {
             "current" => Ok(Which::Current),
             "ended" => Ok(Which::Ended),
             "fastest" => Ok(Which::Fastest),
-            _ => Err(format!("there is no episode {name:?}")),
+            _ => Err(format!("there is no try {name:?}")),
         }
     }
 
@@ -89,10 +91,10 @@ impl Which {
             Which::Ended => *car.ended(),
             Which::Fastest => *car.fastest(),
         };
-        if told.decisions == 0 {
+        if told.entries == 0 {
             return Err(match self {
-                Which::Current => "this car has not driven in its episode yet",
-                Which::Ended => "this car has not ended an episode yet",
+                Which::Current => "this car has not driven in its try yet",
+                Which::Ended => "this car has not ended a try yet",
                 Which::Fastest => "this car has not finished yet",
             }
             .into());
@@ -101,13 +103,15 @@ impl Which {
     }
 }
 
+/// A car with everything that belongs to it, the buttons that led there included.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moment(Car, [Vec<u32>; ROWS]);
+
 pub struct Cars {
-    pub course: Arc<Course>,
-    pub task: Task,
+    pub setup: Setup,
     pub list: Vec<Car>,
-    /// The buttons of each car's episodes.
-    held: Vec<[Vec<Buttons>; ROWS]>,
-    start: State,
+    /// The buttons of each car's tries.
+    held: Vec<[Vec<u32>; ROWS]>,
     threads: rayon::ThreadPool,
 }
 
@@ -130,22 +134,21 @@ pub fn spread(threads: &rayon::ThreadPool, cars: usize, part: usize, work: impl 
     }
 }
 
+/// The rows of all cars, also when they have no numbers.
+fn rows(all: &mut [f32], width: usize, cars: usize) -> Vec<&mut [f32]> {
+    if width == 0 {
+        return (0..cars).map(|_| <&mut [f32]>::default()).collect();
+    }
+    all.chunks_exact_mut(width).collect()
+}
+
 impl Cars {
-    pub fn new(
-        course: Arc<Course>,
-        cars: usize,
-        task: Task,
-        threads: usize,
-    ) -> Result<Self, String> {
-        task.check()?;
-        let start = at_the_go(&course.world).map_err(|e| e.to_string())?;
+    pub fn new(setup: Setup, cars: usize, threads: usize) -> Result<Self, String> {
         let mut all = Self {
-            course,
-            task,
-            list: vec![Car::new(&start); cars],
+            list: vec![setup.first; cars],
             held: vec![Default::default(); cars],
-            start,
             threads: pool(threads)?,
+            setup,
         };
         all.seed(0);
         Ok(all)
@@ -158,117 +161,85 @@ impl Cars {
         }
     }
 
-    /// One decision of every car, but those of `skip` begin a new episode instead: reward 0, no end. `actions` were checked.
-    pub fn decide(&mut self, actions: &[i64], skip: &[bool], out: Out<'_>) {
-        let given = Given {
-            world: &self.course.world,
-            line: &self.course.line,
-            task: &self.task,
-            start: &self.start,
-        };
+    /// One decision of every car, but those of `begin` begin a new try instead: no pay, no end. `actions` were checked.
+    pub fn decide(&mut self, actions: &[i64], begin: &[bool], out: Out<'_>) -> Result<(), String> {
+        let (given, kit, n) = (self.setup.given()?, &self.setup.kit, self.list.len());
+        let seen = rows(out.seen, Kit::width(&kit.sees), n);
+        let critic = rows(out.critic, Kit::width(&kit.critic), n);
+        let paid = rows(out.paid, kit.pays.len(), n);
         let (list, held) = (&mut self.list, &mut self.held);
-        spread(&self.threads, list.len(), AT_LEAST, || {
+        spread(&self.threads, n, AT_LEAST, || {
             list.par_iter_mut()
                 .zip(held)
-                .zip(out.observations.par_chunks_exact_mut(OBSERVATION))
-                .zip(out.rewards)
-                .zip(out.ends)
+                .zip((seen, critic))
+                .zip((paid, out.ends))
                 .enumerate()
                 .with_min_len(AT_LEAST)
-                .for_each(|(i, ((((car, held), observation), reward), end))| {
-                    let (gained, how) = car.turn(given, held, skip[i], actions[i] as usize);
-                    (*reward, *end) = (gained, how as u8);
-                    observe(given.line, car, observation);
+                .for_each(|(i, (((car, held), (seen, critic)), (paid, end)))| {
+                    *end = car.turn(given, held, begin[i], actions[i] as usize, paid) as u8;
+                    observe(given, car, &kit.sees, seen);
+                    observe(given, car, &kit.critic, critic);
                 });
         });
+        Ok(())
     }
 
-    /// A new episode for the cars of `which`. The others stay as they are. Then the observations of all.
-    pub fn reset(&mut self, which: &[bool], observations: &mut [f32]) {
-        let given = Given {
-            world: &self.course.world,
-            line: &self.course.line,
-            task: &self.task,
-            start: &self.start,
-        };
+    /// A new try for the cars of `which`, and what they see. The others stay as they are, and their rows too.
+    pub fn reset(
+        &mut self,
+        which: &[bool],
+        seen: &mut [f32],
+        critic: &mut [f32],
+    ) -> Result<(), String> {
+        let (given, kit, n) = (self.setup.given()?, &self.setup.kit, self.list.len());
+        let seen = rows(seen, Kit::width(&kit.sees), n);
+        let critic = rows(critic, Kit::width(&kit.critic), n);
         let (list, held) = (&mut self.list, &mut self.held);
-        spread(&self.threads, list.len(), AT_LEAST, || {
+        spread(&self.threads, n, AT_LEAST, || {
             list.par_iter_mut()
                 .zip(held)
-                .zip(observations.par_chunks_exact_mut(OBSERVATION))
+                .zip((seen, critic))
                 .zip(which)
                 .with_min_len(AT_LEAST)
-                .for_each(|(((car, held), observation), which)| {
+                .for_each(|(((car, held), (seen, critic)), which)| {
                     if *which {
                         car.begin(given, held);
+                        observe(given, car, &kit.sees, seen);
+                        observe(given, car, &kit.critic, critic);
                     }
-                    observe(given.line, car, observation);
                 });
         });
+        Ok(())
     }
 
-    /// How an episode of a car went, and its buttons, one for each decision.
-    pub fn episode(&self, car: usize, which: Which) -> Result<(Told, &[Buttons]), String> {
-        let told = which.of(self.list.get(car).ok_or("there is no such car")?)?;
+    fn car(&self, car: usize) -> Result<&Car, String> {
+        self.list
+            .get(car)
+            .ok_or_else(|| format!("there is no car {car}"))
+    }
+
+    /// How a try of a car went, and its buttons, one for each update.
+    pub fn told(&self, car: usize, which: Which) -> Result<(Told, Vec<Buttons>), String> {
+        let told = which.of(self.car(car)?)?;
         let row = &self.held[car][told.row as usize];
-        Ok((told, &row[..told.decisions as usize]))
+        Ok((told, updates(&row[..told.entries as usize])))
     }
 
-    /// An episode as a ghost file.
+    /// A try as a ghost file.
     pub fn ghost(&self, car: usize, which: Which, about: &About) -> Result<Vec<u8>, String> {
-        let (told, buttons) = self.episode(car, which)?;
-        self.course.ghost(self.task.updates, &told, buttons, about)
-    }
-}
-
-impl Course {
-    /// An episode as a ghost file, when its buttons, driven again, lead to the state it ended in. `updates`: of a decision.
-    pub fn ghost(
-        &self,
-        updates: u32,
-        told: &Told,
-        buttons: &[Buttons],
-        about: &About,
-    ) -> Result<Vec<u8>, String> {
-        let mut drive = self.drive(updates, buttons)?;
-        if !self.is_same(&drive, COUNTDOWN + told.updates as usize, &told.last) {
-            return Err(
-                "the drive is not the same when it is driven again: a mistake in this program"
-                    .into(),
-            );
-        }
-        if told.end == End::Finished {
-            // Until the race is over, as in the game.
-            drive
-                .extend(&[Buttons::NONE; 100])
-                .map_err(|e| e.to_string())?;
-            drive.advance(usize::MAX);
-        }
-        write_ghost_of_program(&drive, about).map_err(|e| e.to_string())
+        let (told, buttons) = self.told(car, which)?;
+        self.setup
+            .ghost(self.list[car].began, &told, &buttons, about)
     }
 
-    /// Whether a drive has this state after so many updates.
-    fn is_same(&self, drive: &Drive, updates: usize, last: &State) -> bool {
-        let Some(mut state) = drive.state_at(updates) else {
-            return false;
-        };
-        if last.stopped.is_some() {
-            // The update that could not be driven is not in the drive.
-            let buttons = drive.buttons().get(updates).copied().unwrap_or_default();
-            let _ = step(&self.world, &mut state, buttons, &mut ());
-        }
-        state == *last
+    /// Everything that belongs to a car, to go back to it at any time.
+    pub fn moment(&self, car: usize) -> Result<Moment, String> {
+        Ok(Moment(*self.car(car)?, self.held[car].clone()))
     }
 
-    /// The buttons of an episode, driven again from before the countdown.
-    fn drive(&self, updates: u32, decisions: &[Buttons]) -> Result<Drive, String> {
-        let mut drive = Drive::new(self.world.clone(), RunStart::default());
-        let mut all = vec![Buttons::NONE; COUNTDOWN];
-        for &b in decisions {
-            all.extend(std::iter::repeat_n(b, updates as usize));
-        }
-        drive.extend(&all).map_err(|e| e.to_string())?;
-        drive.advance(usize::MAX);
-        Ok(drive)
+    pub fn put(&mut self, car: usize, moment: &Moment) -> Result<(), String> {
+        self.car(car)?;
+        (self.list[car], self.held[car]) = (moment.0, moment.1.clone());
+        Ok(())
     }
 }

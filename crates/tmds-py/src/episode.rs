@@ -1,113 +1,78 @@
-//! One car learning a track: its episode, progress, reward and end (`docs/studio/training.md` 4), as plain numbers without a pointer. The
-//! threads of the processor ([`crate::cars`]) and the kernels for a graphics card (`experiments/gpu-sim`) both run this very code.
+//! One car learning a track: its try, what it is paid and when it ends (`docs/studio/training-environment.md`), as plain numbers without a
+//! pointer. The threads of the processor ([`crate::cars`]) and the kernels for a graphics card (`cuda/`) both run this very code.
 
 use tmds_core::ghosts::speed_between;
 use tmds_sim::driver::COUNTDOWN;
 use tmds_sim::math::kmh;
 use tmds_sim::{Buttons, Events, PutBack, State, Stop, World, step};
 
-use crate::line::{Counts, Line, plain};
+use crate::kit::{End, Kit, PRESSED, Term, UPDATES_PER_S};
+use crate::tree::{Tree, V3, add, length, minus, plain};
+use crate::way::Way;
 
-/// Updates of the race in a second, about.
-pub const UPDATES_PER_S: f32 = 59.826_17;
-/// More new progress than this is not being stuck.
-const NEW_M: f32 = 2.0;
+/// Faster than this no car is: more metres at once are a respawn, a fall or a jump in the distances.
+const FASTEST_M_PER_S: f32 = 150.0;
 
-/// Why an episode ended. The numbers are those of `infos["end"]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How a try began. It is kept, because it decides what may become of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum End {
-    #[default]
-    None = 0,
-    Finished = 1,
-    /// Too far from the line.
-    Lost = 2,
-    TimeLimit = 3,
-    /// No new progress for too long.
-    Stuck = 4,
-    /// A sixth near piece: nobody knows what the real game does from here on.
-    Refused = 5,
-}
-
-impl End {
-    pub fn is_terminated(self) -> bool {
-        matches!(self, End::Finished | End::Lost | End::Stuck)
-    }
-    pub fn is_truncated(self) -> bool {
-        matches!(self, End::TimeLimit | End::Refused)
-    }
-}
-
-/// The task's numbers.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Task {
-    /// What each action holds.
-    pub actions: Vec<Buttons>,
-    /// Updates that a decision lasts.
-    pub updates: u32,
-    pub time_limit_s: f32,
-    pub stuck_s: f32,
-    pub lost_m: f32,
-    pub reward_per_m: f32,
-    pub reward_finish: f32,
-    /// Up to this many decisions at random before the agent takes over.
-    pub random_start: u32,
-}
-
-impl Task {
-    pub fn check(&self) -> Result<(), String> {
-        if self.actions.is_empty() || self.updates == 0 {
-            return Err("there must be an action, and a decision must last an update".into());
-        }
-        if !self.actions.iter().all(|b| b.is_possible()) {
-            return Err("an action holds buttons that cannot be held together".into());
-        }
-        Ok(())
-    }
+pub enum Began {
+    /// At the real start, after the countdown.
+    Countdown = 0,
+    /// At a moment of a run that has its buttons.
+    Run = 1,
+    /// Put on the road, as no drive has led there: it can never become a ghost.
+    Placed = 2,
 }
 
 /// What is the same for all cars and never changes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Given<'a> {
     pub world: &'a World,
-    pub line: &'a Line,
-    pub task: &'a Task,
-    /// Every episode begins like this: [`at_the_go`].
-    pub start: &'a State,
+    pub kit: &'a Kit,
+    pub way: &'a Way,
+    pub tree: &'a Tree,
+    /// Every try begins like this.
+    pub first: &'a Car,
+    /// Then these are held, one for each update, a little otherwise each time.
+    pub lead: &'a [Buttons],
 }
 
-/// The countdown is over, and nothing was pressed.
-pub fn at_the_go(world: &World) -> Result<State, Stop> {
-    let mut start = world.start(Buttons::NONE);
-    for _ in 0..COUNTDOWN {
-        step(world, &mut start, Buttons::NONE, &mut ())?;
-    }
-    Ok(start)
-}
-
-/// The rows of buttons that belong to a car: for the episode it is in, the one before, and its fastest.
+/// The rows of buttons that belong to a car: for the try it is in, the one before, and its fastest.
 pub const ROWS: usize = 3;
 
-/// Where the buttons of a car's episodes are written, one for each decision.
-pub trait Rows {
-    /// A row is written from its begin on, without a gap. What was in it before is gone.
-    fn write(&mut self, row: usize, at: usize, held: Buttons);
+/// Buttons, and for how many updates they were held.
+pub fn entry(held: Buttons, updates: u32) -> u32 {
+    held.0 as u32 | updates << 16
 }
 
-impl Rows for [Vec<Buttons>; ROWS] {
-    fn write(&mut self, row: usize, at: usize, held: Buttons) {
+/// The buttons of a row, one for each update.
+pub fn updates(row: &[u32]) -> Vec<Buttons> {
+    row.iter()
+        .flat_map(|e| std::iter::repeat_n(Buttons(*e as u16), (e >> 16) as usize))
+        .collect()
+}
+
+/// Where the buttons of a car's tries are written, as [`entry`] makes them.
+pub trait Rows {
+    /// A row is written from its begin on, without a gap; its last entry may be written again. What was behind it is gone.
+    fn write(&mut self, row: usize, at: usize, entry: u32);
+}
+
+impl Rows for [Vec<u32>; ROWS] {
+    fn write(&mut self, row: usize, at: usize, entry: u32) {
         self[row].truncate(at);
-        self[row].push(held);
+        self[row].push(entry);
     }
 }
 
-/// How an episode went. Its buttons are in a row of the car.
+/// How a try went. Its buttons are in a row of the car.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Told {
     pub row: u32,
-    /// All of them, those at random included. 0: there is no such episode yet.
-    pub decisions: u32,
-    /// Updates driven. The last decision may not have been driven to its end.
+    /// Entries in the row. 0: there is no such try yet.
+    pub entries: u32,
+    /// Updates driven. One that could not be driven has its buttons in the row, but does not count.
     pub updates: u32,
     pub end: End,
     /// Seconds x 4096, when it finished.
@@ -116,36 +81,43 @@ pub struct Told {
     pub last: State,
 }
 
-/// A car with its episode.
+/// A car with its try.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Car {
     pub state: State,
-    /// Where it is on the line, whatever the race has counted.
-    pub at_m: f32,
-    pub distance_m: f32,
-    pub progress_m: f32,
-    /// What the last decision has gained.
+    /// How far it is to drive to the finish, all laps.
+    pub left_m: f32,
+    /// What the last decision has made good.
     pub gained_m: f32,
+    /// What was left when all that has been counted as gained was: behind `left_m` as long as more is lost or won than a car can drive.
+    settled_m: f32,
+    /// Whether the last decision had a crash in it that is paid for.
+    pub crashed: bool,
+    /// Checkpoints and laps that counted in the last decision.
+    pub counted: u32,
     /// Where it was shown one update before.
     pub(crate) was: [i32; 3],
     /// The step of the race: updates since the "go", negative in the countdown.
     pub step: i32,
-    /// The sum of the episode's rewards, and its decisions, those of the agent only.
-    pub episode_reward: f32,
-    pub episode_decisions: u32,
+    /// Updates of this try, and the clocks of the ends: when it last came closer, was on the track, and was not on its roof.
+    pub(crate) updates: u32,
+    pub(crate) closer_at: u32,
+    pub(crate) track_at: u32,
+    pub(crate) upright_at: u32,
+    /// The least that was left so far.
+    least_m: f32,
+    /// Updates that the last decision took: fewer when the try ended in it.
+    pub took: u32,
+    /// Decisions of the agent in this try.
+    pub decisions: u32,
+    /// The last actions, the newest first; 255 for none.
+    pub pressed: [u8; PRESSED],
     pub finish_time: Option<i32>,
-    /// The first place on the line that the race has not counted.
-    next_gate: usize,
-    lap: i32,
-    /// The checkpoints counted in this lap, by bits.
-    passed: u64,
-    /// Updates of this episode, and the last of them with something new.
-    updates: u32,
-    best_m: f32,
-    best_at: u32,
-    random: u64,
+    pub began: Began,
+    pub random: u64,
     end: End,
-    decisions: u32,
+    entries: u32,
+    last_entry: u32,
     row: u32,
     ended: Told,
     fastest: Told,
@@ -153,7 +125,7 @@ pub struct Car {
 
 /// Where everything of a car lies in memory. The processor and a graphics card compute it for themselves, and it has to be equal: Rust gives
 /// no promise about it.
-pub const LAYOUT: [usize; 20] = {
+pub const LAYOUT: [usize; 22] = {
     use std::mem::offset_of;
     [
         size_of::<Car>(),
@@ -166,11 +138,13 @@ pub const LAYOUT: [usize; 20] = {
         offset_of!(Car, state.race.respawn_count),
         offset_of!(Car, state.buttons_before),
         offset_of!(Car, state.stopped),
-        offset_of!(Car, progress_m),
+        offset_of!(Car, left_m),
         offset_of!(Car, was),
+        offset_of!(Car, updates),
+        offset_of!(Car, took),
+        offset_of!(Car, pressed),
         offset_of!(Car, finish_time),
-        offset_of!(Car, next_gate),
-        offset_of!(Car, passed),
+        offset_of!(Car, began),
         offset_of!(Car, random),
         offset_of!(Car, end),
         offset_of!(Car, ended.last),
@@ -202,48 +176,74 @@ pub fn speedometer(was: [i32; 3], now: &State) -> i32 {
 }
 
 /// splitmix64.
-fn mix(seed: u64) -> u64 {
+pub fn mix(seed: u64) -> u64 {
     let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
 }
 
+/// The next place that the race counts: the trigger, and what is left behind it, all laps.
+pub fn next(world: &World, way: &Way, state: &State) -> (u32, f32) {
+    let triggers = state.race.triggers(&world.track);
+    let last = way.order.len() - 1;
+    let mut k = 0;
+    // Checkpoints may be driven in any order: the first of our order that still counts.
+    while k < last && !triggers[way.order[k] as usize].armed {
+        k += 1;
+    }
+    let laps = (state.race.laps_left - 1).max(0) as f32;
+    (way.order[k], way.rest[k] + laps * way.lap_m)
+}
+
 impl Car {
-    /// Before its first episode, which [`Car::begin`] starts.
-    pub fn new(start: &State) -> Self {
+    /// Before its first try, which [`Car::begin`] starts from `start`.
+    pub fn new(
+        world: &World,
+        way: &Way,
+        tree: &Tree,
+        start: &State,
+        step: i32,
+        began: Began,
+    ) -> Self {
         let none = Told {
             row: 0,
-            decisions: 0,
+            entries: 0,
             updates: 0,
             end: End::None,
             finish_time: None,
             last: *start,
         };
-        Self {
+        let mut car = Self {
             state: *start,
-            at_m: 0.0,
-            distance_m: 0.0,
-            progress_m: 0.0,
+            left_m: 0.0,
             gained_m: 0.0,
+            settled_m: 0.0,
+            crashed: false,
+            counted: 0,
             was: start.race.shown.position,
-            step: 0,
-            episode_reward: 0.0,
-            episode_decisions: 0,
-            finish_time: None,
-            next_gate: 0,
-            lap: 0,
-            passed: 0,
+            step,
             updates: 0,
-            best_m: 0.0,
-            best_at: 0,
+            closer_at: 0,
+            track_at: 0,
+            upright_at: 0,
+            least_m: 0.0,
+            took: 0,
+            decisions: 0,
+            pressed: [255; PRESSED],
+            finish_time: None,
+            began,
             random: 0,
             end: End::None,
-            decisions: 0,
+            entries: 0,
+            last_entry: 0,
             row: 0,
             ended: none,
             fastest: none,
-        }
+        };
+        car.look(world, way, tree);
+        (car.least_m, car.settled_m) = (car.left_m, car.left_m);
+        car
     }
 
     /// The chance of car `i`: the same however many there are.
@@ -251,11 +251,18 @@ impl Car {
         self.random = mix(seed.wrapping_add(i as u64));
     }
 
-    /// The episode it is in, as far as it is.
+    /// Another chance, for a copy: else its next try would begin like its original's.
+    pub fn stir(&mut self, i: usize) {
+        self.random = self
+            .random
+            .wrapping_add((i as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03));
+    }
+
+    /// The try it is in, as far as it is.
     pub fn current(&self) -> Told {
         Told {
             row: self.row,
-            decisions: self.decisions,
+            entries: self.entries,
             updates: self.updates,
             end: self.end,
             finish_time: self.finish_time,
@@ -263,7 +270,7 @@ impl Car {
         }
     }
 
-    /// The episode before the one it is in.
+    /// The try before the one it is in.
     pub fn ended(&self) -> &Told {
         &self.ended
     }
@@ -278,86 +285,142 @@ impl Car {
         matches!(self.end, End::Finished | End::Refused)
     }
 
-    /// What the speedometer shows.
-    pub fn kmh(&self) -> i32 {
-        speedometer(self.was, &self.state)
+    pub fn place(&self) -> V3 {
+        plain(self.state.car.body.position)
     }
 
-    /// One decision, and its reward and end; with `begin` a new episode instead, reward 0 and no end. The action has to exist.
+    /// One decision, what it is paid for each term, and how it ends; with `begin` a new try instead, without pay and end. The action has to
+    /// exist.
     pub fn turn(
         &mut self,
         given: Given<'_>,
         rows: &mut impl Rows,
         begin: bool,
         action: usize,
-    ) -> (f32, End) {
+        paid: &mut [f32],
+    ) -> End {
+        let mut i = 0;
+        while i < paid.len() {
+            paid[i] = 0.0;
+            i += 1;
+        }
         if begin {
             self.begin(given, rows);
-            return (0.0, End::None);
+            return End::None;
         }
         let again = self.has_nothing_left();
-        let how = self.decide(given, rows, given.task.actions[action]);
-        let mut reward = self.gained_m * given.task.reward_per_m;
-        // Once, also when somebody goes on with a car that has finished.
-        if how == End::Finished && !again {
-            reward += given.task.reward_finish;
-            let best = self.fastest.finish_time.unwrap_or(i32::MAX);
-            if self.finish_time.unwrap_or(i32::MAX) < best {
-                self.fastest = self.current();
-            }
+        let (before, from) = (self.left_m, self.place());
+        let how = self.decide(given, rows, action);
+        if again {
+            // Somebody goes on with a car that has finished: nothing is paid twice.
+            return how;
         }
-        self.episode_reward += reward;
-        (reward, how)
+        let mut i = 0;
+        while i < given.kit.pays.len() {
+            let pay = given.kit.pays[i];
+            let of = match pay.what {
+                Term::Closer if pay.set != 0.0 => before - given.kit.gamma * self.left_m,
+                Term::Closer => self.gained_m,
+                Term::Finish => f32::from(u8::from(how == End::Finished)),
+                Term::Checkpoint => self.counted as f32,
+                Term::Time => given.kit.decision_s(),
+                Term::Speed => length(minus(self.place(), from)),
+                Term::Crash => f32::from(u8::from(self.crashed)),
+            };
+            paid[i] = pay.weight * of;
+            i += 1;
+        }
+        if how == End::Finished
+            && self.finish_time.unwrap_or(i32::MAX) < self.fastest.finish_time.unwrap_or(i32::MAX)
+        {
+            self.fastest = self.current();
+        }
+        how
     }
 
-    /// A new episode, with its decisions at random.
+    /// A new try, with its decisions at random.
     pub fn begin(&mut self, given: Given<'_>, rows: &mut impl Rows) {
-        // Chance alone may end an episode. After a few of those the agent has it from the start.
-        for try_again in (0..8).rev() {
-            if self.decisions > 0 && try_again == 7 {
+        // Chance alone may end a try. After a few of those the agent has it from the start.
+        let mut tries = 0;
+        while tries < 8 {
+            if self.entries > 0 && tries == 0 {
                 self.ended = self.current();
             }
+            let (ended, fastest, random) = (self.ended, self.fastest, self.random);
+            *self = *given.first;
+            (self.ended, self.fastest, self.random) = (ended, fastest, random);
             self.row = self.free_row();
-            self.decisions = 0;
-            self.end = End::None;
-            self.state = *given.start;
-            self.was = given.start.race.shown.position;
-            self.put_at_the_start();
-            self.step = 0;
-            self.updates = 0;
-            self.best_at = 0;
-            self.finish_time = None;
-            self.gained_m = 0.0;
-            (self.episode_reward, self.episode_decisions) = (0.0, 0);
-            self.look(given.line);
-            self.progress_m = self.at_m;
-            let held = if try_again > 0 {
-                self.chance(given.task.random_start + 1)
+            let by_chance = tries < 7;
+            let mut end = self.drive_the_lead(given, rows, by_chance);
+            let held = if by_chance {
+                self.chance(given.kit.vary + 1)
             } else {
                 0
             };
-            let mut end = End::None;
-            for _ in 0..held {
-                let action = self.chance(given.task.actions.len() as u32) as usize;
-                end = self.decide(given, rows, given.task.actions[action]);
-                if end != End::None {
-                    break;
-                }
+            let mut k = 0;
+            while k < held && end == End::None {
+                let action = self.chance(given.kit.actions.len() as u32) as usize;
+                end = self.decide(given, rows, action);
+                k += 1;
             }
+            // The agent's own begins here.
             self.gained_m = 0.0;
-            self.episode_decisions = 0;
+            (self.crashed, self.counted) = (false, 0);
+            (self.took, self.decisions) = (0, 0);
+            self.pressed = [255; PRESSED];
+            (self.least_m, self.settled_m) = (self.left_m, self.left_m);
+            (self.closer_at, self.track_at, self.upright_at) =
+                (self.updates, self.updates, self.updates);
             if end == End::None {
                 return;
             }
+            tries += 1;
         }
+    }
+
+    /// The buttons that lead from [`Given::first`] to where the agent takes over. With chance two stretches of them are held otherwise.
+    fn drive_the_lead(&mut self, given: Given<'_>, rows: &mut impl Rows, by_chance: bool) -> End {
+        let n = given.lead.len();
+        if n == 0 {
+            return End::None;
+        }
+        let mut other = [(0usize, 0usize, Buttons::NONE); 2];
+        if by_chance {
+            let mut k = 0;
+            while k < 2 {
+                let from = self.chance(n as u32) as usize;
+                let to = from + self.chance(20) as usize;
+                let action = self.chance(given.kit.actions.len() as u32) as usize;
+                other[k] = (from, to, given.kit.actions[action]);
+                k += 1;
+            }
+        }
+        let mut i = 0;
+        while i < n {
+            let mut held = given.lead[i];
+            let mut k = 0;
+            while k < 2 {
+                if other[k].0 <= i && i < other[k].1 {
+                    held = other[k].2;
+                }
+                k += 1;
+            }
+            let end = self.update(given, rows, held);
+            if end != End::None {
+                self.end = end;
+                return end;
+            }
+            i += 1;
+        }
+        self.look(given.world, given.way, given.tree);
+        End::None
     }
 
     /// One whose buttons nobody needs any more.
     fn free_row(&self) -> u32 {
         let mut row = 0;
-        while [self.ended, self.fastest]
-            .iter()
-            .any(|told| told.decisions > 0 && told.row == row)
+        while self.ended.entries > 0 && self.ended.row == row
+            || self.fastest.entries > 0 && self.fastest.row == row
         {
             row += 1;
         }
@@ -372,119 +435,147 @@ impl Car {
         (mix(self.random) >> 32) as u32 % of
     }
 
-    fn put_at_the_start(&mut self) {
-        (self.at_m, self.next_gate, self.lap, self.passed) = (0.0, 0, 0, 0);
-        self.best_m = 0.0;
+    /// How far it is to the finish from here. Where nobody knows, it stays what it was.
+    fn look(&mut self, world: &World, way: &Way, tree: &Tree) {
+        let (goal, rest) = next(world, way, &self.state);
+        let place = self.place();
+        let mut far = way.to(goal, place);
+        if far.is_none()
+            && let Some(hit) = tree.hit(place, [0.0, -1.0, 0.0], 100.0)
+        {
+            // In the air: from the place below.
+            far = way.to(goal, add(place, [0.0, -hit.far_m, 0.0]));
+        }
+        if let Some(far) = far {
+            self.left_m = far + rest;
+        }
     }
 
-    /// Where the car is on the line now.
-    fn look(&mut self, line: &Line) {
-        let place = plain(self.state.car.body.position);
-        (self.at_m, self.distance_m) = line.nearest(place, self.at_m);
+    /// One update with these buttons, and what it brings.
+    fn update(&mut self, given: Given<'_>, rows: &mut impl Rows, held: Buttons) -> End {
+        let long = self.last_entry >> 16;
+        if self.entries > 0 && self.last_entry as u16 == held.0 && long < 0xFFFF {
+            self.last_entry = entry(held, long + 1);
+        } else {
+            self.last_entry = entry(held, 1);
+            self.entries += 1;
+        }
+        rows.write(
+            self.row as usize,
+            self.entries as usize - 1,
+            self.last_entry,
+        );
+        let was = self.state.race.shown.position;
+        match step(given.world, &mut self.state, held, &mut ()) {
+            Ok(events) => {
+                self.was = shown_before(given.world, was, &self.state, events.put_back);
+                self.step += 1;
+                self.updates += 1;
+                self.count(given.kit, &events);
+                if let Some(time) = events.finish {
+                    self.finish_time = Some(time);
+                    return End::Finished;
+                }
+                End::None
+            }
+            Err(Stop::SixthNearPiece { .. } | Stop::RaceOver | Stop::Longest) => End::Refused,
+        }
     }
 
-    /// Holds these buttons for as long as a decision lasts.
-    fn decide(&mut self, given: Given<'_>, rows: &mut impl Rows, buttons: Buttons) -> End {
+    /// Holds an action's buttons for as long as a decision lasts.
+    fn decide(&mut self, given: Given<'_>, rows: &mut impl Rows, action: usize) -> End {
+        self.gained_m = 0.0;
+        (self.crashed, self.counted, self.took) = (false, 0, 0);
         if self.has_nothing_left() {
-            self.gained_m = 0.0;
             return self.end;
         }
-        let Given {
-            world, line, task, ..
-        } = given;
-        rows.write(self.row as usize, self.decisions as usize, buttons);
+        let kit = given.kit;
+        let mut k = PRESSED - 1;
+        while k > 0 {
+            self.pressed[k] = self.pressed[k - 1];
+            k -= 1;
+        }
+        self.pressed[0] = action as u8;
         self.decisions += 1;
-        self.episode_decisions += 1;
+        let from = self.updates;
         let mut end = End::None;
-        let before = self.progress_m;
-        for _ in 0..task.updates {
-            let was = self.state.race.shown.position;
-            match step(world, &mut self.state, buttons, &mut ()) {
-                Ok(events) => {
-                    self.was = shown_before(world, was, &self.state, events.put_back);
-                    self.step += 1;
-                    self.updates += 1;
-                    self.count(line, &events);
-                    if let Some(time) = events.finish {
-                        self.finish_time = Some(time);
-                        end = End::Finished;
-                        break;
-                    }
-                }
-                Err(Stop::SixthNearPiece { .. } | Stop::RaceOver | Stop::Longest) => {
-                    end = End::Refused;
-                    break;
-                }
-            }
+        let mut k = 0;
+        while k < kit.steps && end == End::None {
+            end = self.update(given, rows, kit.actions[action]);
+            k += 1;
         }
-        self.look(line);
-        let gates = &line.gates;
-        if self.next_gate > 0 {
-            self.at_m = self.at_m.max(gates[self.next_gate - 1].at_m);
+        self.took = self.updates - from;
+        if end == End::Finished {
+            self.left_m = 0.0;
+        } else {
+            self.look(given.world, given.way, given.tree);
         }
-        self.progress_m = match gates.get(self.next_gate) {
-            _ if end == End::Finished => line.finish_m(),
-            Some(next) => self.at_m.min(next.at_m),
-            None => self.at_m,
-        };
-        self.gained_m = self.progress_m - before;
-        if self.progress_m >= self.best_m + NEW_M {
-            (self.best_m, self.best_at) = (self.progress_m, self.updates);
-        }
+        let most = FASTEST_M_PER_S * kit.steps as f32 / UPDATES_PER_S;
+        // The rest is settled in the next decisions. Dropped, it would pay to lose much at once and drive it again.
+        self.gained_m = (self.settled_m - self.left_m).clamp(-most, most);
+        self.settled_m -= self.gained_m;
         if end == End::None {
-            let seconds = |updates: u32| updates as f32 / UPDATES_PER_S;
-            end = if self.distance_m > task.lost_m {
-                End::Lost
-            } else if seconds(self.updates) >= task.time_limit_s {
-                End::TimeLimit
-            } else if seconds(self.updates - self.best_at) >= task.stuck_s {
-                End::Stuck
-            } else {
-                End::None
-            };
+            end = self.closes(given);
         }
         self.end = end;
         end
     }
 
-    /// What the race has counted in an update.
-    fn count(&mut self, line: &Line, events: &Events) {
-        match events.put_back {
-            Some(PutBack::Start) => {
-                self.put_at_the_start();
-                self.best_at = self.updates;
-                self.step = 1 - COUNTDOWN as i32;
-            }
-            Some(PutBack::Checkpoint) => {
-                self.at_m = self
-                    .next_gate
-                    .checked_sub(1)
-                    .map_or(0.0, |i| line.gates[i].at_m);
-                (self.best_m, self.best_at) = (self.at_m, self.updates);
-            }
-            None => {}
+    /// The first of the ends that somebody has picked.
+    fn closes(&mut self, given: Given<'_>) -> End {
+        if given.way.is_on_track(self.place()) {
+            self.track_at = self.updates;
         }
-        if events.laps_ended > 0 {
-            self.lap = events.lap;
-            self.passed = 0;
-        } else {
-            self.passed |= events.checkpoints;
+        if !self.state.car.upside_down {
+            self.upright_at = self.updates;
         }
-        while let Some(gate) = line.gates.get(self.next_gate) {
-            let counted = gate.lap < self.lap
-                || gate.lap == self.lap
-                    && matches!(gate.what, Counts::Checkpoint(i) if self.passed & (1 << i) != 0);
-            if !counted {
-                break;
+        let mut found = End::None;
+        let mut i = 0;
+        while i < given.kit.ends.len() {
+            let close = given.kit.ends[i];
+            let since = match close.what {
+                End::Stuck => {
+                    if self.left_m <= self.least_m - close.metres {
+                        (self.least_m, self.closer_at) = (self.left_m, self.updates);
+                    }
+                    self.closer_at
+                }
+                End::OffTrack => self.track_at,
+                End::UpsideDown => self.upright_at,
+                _ => 0,
+            };
+            if found == End::None && self.updates - since >= close.updates {
+                found = close.what;
             }
-            self.next_gate += 1;
+            i += 1;
         }
+        found
     }
 
-    /// How far it is to the next place that the race will count.
-    pub fn to_next_gate_m(&self, line: &Line) -> f32 {
-        let gates = &line.gates;
-        let next = gates.get(self.next_gate).or(gates.last());
-        next.map_or(0.0, |g| (g.at_m - self.at_m).max(0.0))
+    /// What the race has counted in an update.
+    fn count(&mut self, kit: &Kit, events: &Events) {
+        if let Some(PutBack::Start) = events.put_back {
+            self.step = 1 - COUNTDOWN as i32;
+        }
+        self.counted += events.checkpoints.count_ones() + u32::from(events.laps_ended);
+        if events.step.corner_hits > 0 {
+            let hard = plain([events.step.hardest_hit, 0, 0])[0];
+            let mut i = 0;
+            while i < kit.pays.len() {
+                if kit.pays[i].what == Term::Crash && hard > kit.pays[i].set {
+                    self.crashed = true;
+                }
+                i += 1;
+            }
+        }
     }
+}
+
+/// The countdown is over, and nothing was pressed.
+pub fn at_the_go(world: &World) -> Result<State, Stop> {
+    let mut start = world.start(Buttons::NONE);
+    for _ in 0..COUNTDOWN {
+        step(world, &mut start, Buttons::NONE, &mut ())?;
+    }
+    Ok(start)
 }

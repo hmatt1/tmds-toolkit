@@ -25,8 +25,8 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
         if entry.file_type().expect("a file type").is_dir() {
             // Hidden folders are tools' own, except GitHub's.
             let hidden = name.starts_with('.') && name != ".github";
-            // What experiments/gpu-sim/setup.ps1 has fetched.
-            let fetched = path.ends_with("gpu-sim/tools");
+            // What cuda/setup.ps1 has fetched.
+            let fetched = path.ends_with("cuda/tools");
             if !hidden && !fetched && !SKIPPED.contains(&&*name) {
                 collect(&path, files);
             }

@@ -1,6 +1,6 @@
 # An environment to pick from
 
-The design of the kit, 2026-12-23. **Nothing of it is built.** What for, with which methods and in which order: [training-plan.md](training-plan.md); its milestones A1 to A11 are the only list. What small tries showed is marked *(tried)*; their numbers are rough and their code is not in the
+The design of the kit, 2026-12-23. **Milestone A1 of it is built,** and what is built is described in [training.md](training.md) 4; where the two differ, that page counts. Not yet: `depth` and what follows it in the table of senses, `on_road` and the terms behind it, `acts`, several tracks, `starts.anywhere`, `place`, door 3, `hash`, `half`. What for, with which methods and in which order: [training-plan.md](training-plan.md); its milestones A1 to A11 are the only list. What small tries showed is marked *(tried)*; their numbers are rough and their code is not in the
 repository.
 
 ## 1. The idea

@@ -2,13 +2,13 @@
 
 2026-12-23, on an RTX 5070 Ti (driver 610.88) under Windows 11. **It works:** `tmds-sim`, compiled from the same source files, runs as a
 CUDA kernel and gives the same state as on the CPU, bit for bit. In the final run 80 430 000 whole states were compared, and none differed.
-Speed was not measured. Everything is in `experiments/gpu-sim`, outside the cargo workspace.
+Speed was not measured. Everything is in `cuda/`, outside the cargo workspace; at first it was in `experiments/gpu-sim`.
 
 **Since then** it has become `backend="cuda"` of tmds-py: [training.md](training.md) 12. What has changed with that is said here; the numbers below are those of the experiment.
 
 ## Build and run
 
-In PowerShell, in `experiments/gpu-sim`; needs Visual Studio 2022 with C++, rustup and an NVIDIA card of the RTX 50 series:
+In PowerShell, in `cuda`; needs Visual Studio 2022 with C++, rustup and an NVIDIA card of the RTX 50 series:
 
 ```powershell
 $env:TMDS_ROM = "C:\path\to\the.nds"

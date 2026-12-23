@@ -1,4 +1,9 @@
-//! A track with the line along it: the made-up one, or a race of the visitor's own ROM.
+//! A track with everything that is worked out from it once: the tree of boxes for rays, and the distances to the finish. The made-up one, or
+//! one of the visitor's own ROM.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tmds_core::cars::CarLibrary;
 use tmds_core::ghosts::load_medals;
@@ -7,102 +12,134 @@ use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_sim::World;
 
-use crate::line::Line;
 use crate::made_up;
+use crate::tree::Tree;
+use crate::way::Way;
 
 /// The name of the track that needs no game.
 pub const MADE_UP: &str = "made-up";
 
-/// Where the line comes from.
-#[derive(Debug, Clone, PartialEq)]
-pub enum LineFrom {
-    /// The path of a medal ghost: 0 bronze, 1 silver, 2 gold. The made-up track has its own middle instead.
-    Medal(usize),
-    /// Places in metres.
-    Points(Vec<[f64; 3]>),
-}
-
 pub struct Course {
+    /// As on the command line: `sta/easy/0`.
     pub name: String,
     pub world: World,
-    pub line: Line,
-    /// How long somebody drives here, to choose a time limit by: the ghost, or a guess from the line's length.
-    pub seconds: f32,
+    pub tree: Tree,
+    way: OnceLock<Result<Way, String>>,
+    /// The times of bronze, silver and gold in seconds, only for comparing afterwards.
+    pub medals_s: Option<[f32; 3]>,
 }
 
+/// A way with a longer flight in it is doubted.
+const LONG_FLIGHT_M: f32 = 80.0;
+
+const ENVIRONMENTS: [(&str, &str); 3] = [("stadium", "sta"), ("desert", "des"), ("rally", "ral")];
+const GROUPS: [&str; 6] = ["practice", "easy", "medium", "hard", "extreme", "bonus"];
+
+/// The command line's name for a track, also from the app's: `Stadium B1` is `sta/easy/0`. Other names are given back as they are.
+pub fn track_name(name: &str) -> String {
+    let small = name.trim().to_ascii_lowercase().replace([' ', '_'], "");
+    for (long, short) in ENVIRONMENTS {
+        let Some(&[group @ b'a'..=b'f', ref number @ ..]) =
+            small.strip_prefix(long).map(str::as_bytes)
+        else {
+            continue;
+        };
+        let number = std::str::from_utf8(number)
+            .ok()
+            .and_then(|n| n.parse::<u32>().ok());
+        if let Some(n @ 1..) = number {
+            return format!("{short}/{}/{}", GROUPS[usize::from(group - b'a')], n - 1);
+        }
+    }
+    name.trim().to_owned()
+}
+
+type Key = (String, Option<PathBuf>);
+
 impl Course {
+    /// The same one again when it is asked for again. **Nothing is kept in a file:** it takes less than a second, and what is worked out from
+    /// the game's data stays in memory.
+    pub fn load(name: &str, rom: Option<&Path>) -> Result<Arc<Self>, String> {
+        static LOADED: Mutex<Option<HashMap<Key, Arc<Course>>>> = Mutex::new(None);
+        let key = (track_name(name), rom.map(Path::to_owned));
+        let mut loaded = LOADED.lock().map_err(|e| e.to_string())?;
+        let loaded = loaded.get_or_insert_default();
+        if let Some(course) = loaded.get(&key) {
+            return Ok(Arc::clone(course));
+        }
+        let bytes = rom
+            .map(|p| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())))
+            .transpose()?;
+        let course = Arc::new(Self::new(&key.0, bytes.as_deref())?);
+        loaded.insert(key, Arc::clone(&course));
+        Ok(course)
+    }
+
     /// `rom` is only read for tracks of the game.
-    pub fn load(name: &str, rom: Option<&[u8]>, from: &LineFrom) -> Result<Self, String> {
-        let mut path = None;
-        let world = if name == MADE_UP {
-            made_up::world().map_err(|e| e.to_string())?
+    pub fn new(name: &str, rom: Option<&[u8]>) -> Result<Self, String> {
+        let (world, medals_s) = if name == MADE_UP {
+            (made_up::world().map_err(|e| e.to_string())?, None)
         } else {
-            let (world, medal) = race(name, rom, Some(from))?;
-            path = medal;
-            world
-        };
-        let path = match (from, path) {
-            (LineFrom::Points(points), _) => points
-                .iter()
-                .map(|p| {
-                    let raw = p.map(|c| c * 4096.0);
-                    // Beyond the edge of the world nothing drives.
-                    let inside = raw.iter().all(|c| c.abs() < 4_194_304.0);
-                    inside.then(|| raw.map(|c| c as i32))
-                })
-                .collect::<Option<Vec<_>>>()
-                .ok_or("a point of the line is outside the world")?,
-            (_, Some(path)) => path,
-            (_, None) => made_up::path(),
-        };
-        let line = Line::new(&path, &world).map_err(|e| format!("{name}: {e}"))?;
-        let seconds = if name == MADE_UP || matches!(from, LineFrom::Points(_)) {
-            line.finish_m() / 20.0
-        } else {
-            path.len() as f32 / 60.0
+            of_the_game(name, rom)?
         };
         Ok(Self {
             name: name.to_owned(),
+            tree: Tree::new(&world.track),
             world,
-            line,
-            seconds,
+            way: OnceLock::new(),
+            medals_s,
         })
     }
-}
 
-impl Course {
-    /// How long an episode may last unless told otherwise: with room for a beginner's detours.
-    pub fn time_limit_s(&self) -> f32 {
-        self.seconds * 2.5 + 10.0
+    /// The distances, worked out when they are first asked for.
+    pub fn way(&self) -> Result<&Way, String> {
+        let way = self.way.get_or_init(|| Way::new(&self.world, &self.tree));
+        way.as_ref().map_err(|e| format!("{}: {e}", self.name))
+    }
+
+    /// What makes the track this one and no other: its layout's SHA-1 (`docs/formats/studio-ghost.md` 2.5).
+    pub fn fingerprint(&self) -> Option<[u8; 20]> {
+        self.world
+            .track
+            .id
+            .as_ref()
+            .map(|id| id.layout.fingerprint())
+    }
+
+    /// Whether a track is kept back for tests when this share of tracks is. It goes by the track alone, so no choice of tracks can train on
+    /// what another one tests.
+    pub fn is_kept_back(&self, share: f64) -> bool {
+        let f = self.fingerprint().unwrap_or_default();
+        let number = u64::from_be_bytes(std::array::from_fn(|i| f[i]));
+        (number as f64) / (u64::MAX as f64) < share
+    }
+
+    /// What a person should know before trusting the distances; empty when there is nothing. See `docs/studio/training.md` 4.
+    pub fn doubts(&self) -> Result<Vec<String>, String> {
+        let way = self.way()?;
+        let r = &way.report;
+        let mut out = Vec::new();
+        // Shorter ones are nearly always real jumps: measured in `tests/way.rs` against the ways that gold drove.
+        if r.longest_m > LONG_FLIGHT_M {
+            out.push(format!(
+                "its way rests on a flight of {:.0} m, and nobody has proven that a car can make it",
+                r.longest_m
+            ));
+        }
+        Ok(out)
     }
 }
 
-/// A track without a line, also one that has no medal ghosts.
-pub fn world(name: &str, rom: Option<&[u8]>) -> Result<World, String> {
-    if name == MADE_UP {
-        return made_up::world().map_err(|e| e.to_string());
-    }
-    race(name, rom, None).map(|r| r.0)
-}
-
-type Path = Vec<[i32; 3]>;
-
-fn race(
-    name: &str,
-    rom: Option<&[u8]>,
-    from: Option<&LineFrom>,
-) -> Result<(World, Option<Path>), String> {
-    let bytes = rom.ok_or_else(|| {
-        format!(
-            "{name} is a track of the game: it needs your own ROM (rom=, or the variable TMDS_ROM)"
-        )
-    })?;
-    let text = |e: &dyn std::fmt::Display| format!("{name}: {e}");
+fn of_the_game(name: &str, rom: Option<&[u8]>) -> Result<(World, Option<[f32; 3]>), String> {
     let source = TrackSource::parse(name)
         .filter(TrackSource::has_track_table)
         .ok_or_else(|| {
-            format!("there is no track {name:?}; they are called like sta/easy/0, des/hard/2 or ral/bonus/1")
+            format!("there is no track {name:?}; they are called like \"Stadium B1\" or \"sta/easy/0\", and \"made-up\" needs no game")
         })?;
+    let bytes = rom.ok_or_else(|| {
+        format!("{name} is a track of the game: it needs your own ROM (rom=, or the variable TMDS_ROM); \"made-up\" needs none")
+    })?;
+    let text = |e: &dyn std::fmt::Display| format!("{name}: {e}");
     let rom = Rom::open(bytes).map_err(|e| text(&e))?;
     let vfs = Vfs::from_rom(&rom).map_err(|e| text(&e))?;
     let tracks = TrackLibrary::from_rom(&rom, &vfs).map_err(|e| text(&e))?;
@@ -111,17 +148,11 @@ fn race(
         .load(&vfs, &source, PlaceOptions::default())
         .map_err(|e| text(&e))?;
     let world = World::load(&vfs, &tracks, &cars, &track).map_err(|e| text(&e))?;
-    let path = match from {
-        None | Some(LineFrom::Points(_)) => None,
-        Some(LineFrom::Medal(_)) if source.kind != TrackKind::Race => {
-            return Err(format!(
-                "{name} has no medal ghosts: give the line as points"
-            ));
-        }
-        Some(LineFrom::Medal(medal)) => {
-            let ghosts = load_medals(&vfs, &source).map_err(|e| text(&e))?;
-            Some(ghosts[*medal].positions().collect())
-        }
+    let medals = if source.kind == TrackKind::Race {
+        let ghosts = load_medals(&vfs, &source).ok();
+        ghosts.map(|g| g.map(|g| g.header().finish_time as f32 / 4096.0))
+    } else {
+        None
     };
-    Ok((world, path))
+    Ok((world, medals))
 }

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-KINDS = {"f": np.float32, "b": np.bool_, "u": np.uint8, "i": np.int32}
+KINDS = {"f": np.float32, "b": np.bool_, "u": np.uint8, "i": np.int32, "l": np.int64}
 
 
 class Numpy:
@@ -24,13 +24,18 @@ class Numpy:
         return x.dtype == bool
 
     @staticmethod
-    def actions(x):
-        return np.ascontiguousarray(x, dtype=np.int64)
+    def index(x, count: int):
+        """Numbers of rows, from a number, a list, an array or a mask."""
+        x = np.atleast_1d(np.asarray(x))
+        x = np.flatnonzero(x) if x.dtype == bool else x.astype(np.int64)
+        if x.size and not (0 <= x.min() and x.max() < count):
+            raise IndexError(f"there are only 0 to {count - 1}, not {x.min() if x.min() < 0 else x.max()}")
+        return x
 
     @staticmethod
-    def own(x, kind, what: str):
-        """What a user's function gives, as an array that nobody else has. `kind`: a letter, or numpy's dtype."""
-        return np.array(x, dtype=KINDS.get(kind, kind) if isinstance(kind, str) else kind)
+    def own(x, kind: str, what: str):
+        """What a user's function gives, as an array that nobody else has."""
+        return np.array(x, dtype=KINDS[kind])
 
     @staticmethod
     def where(mask, yes, no):
@@ -39,19 +44,6 @@ class Numpy:
         return np.where(mask, yes, no).astype(kind, copy=False)
 
     @staticmethod
-    def rows(x) -> tuple:
-        """The shape of a mask for the rows of `x`."""
-        return (-1,) + (1,) * (x.ndim - 1)
-
-    @staticmethod
     def some(mask) -> bool:
         """Whether anything has to be done for the cars of a mask."""
         return bool(mask.any())
-
-    @staticmethod
-    def final(seen, over):
-        """The last observations of those that end; the others' places stay empty, as in Gymnasium."""
-        final = np.full(len(over), None, dtype=object)
-        for i in np.flatnonzero(over):
-            final[i] = np.array(seen[i])
-        return final
