@@ -9,8 +9,9 @@ use common::gpu;
 use tmds_render::math::{look_at, mul4, perspective, transform_point, translate4};
 use tmds_render::ribbon::RAMP;
 use tmds_render::{
-    Along, Camera, GpuOverlay, LineOverlay, Material, Mesh, OverlayDraw, Primitive, PrimitiveKind,
-    RenderModel, Renderer, Rgb5, RgbaImage, RibbonLook, RibbonPoint, RibbonWidth, Vertex, presets,
+    Along, Camera, DrawInstance, GpuOverlay, LineOverlay, Material, Mesh, ModelTransform,
+    OverlayDraw, Primitive, PrimitiveKind, RenderModel, Renderer, Rgb5, RgbaImage, RibbonLook,
+    RibbonPoint, RibbonWidth, Vertex, presets,
 };
 
 const SIZE: u32 = 256;
@@ -500,6 +501,61 @@ fn what_is_behind_something_is_hidden_faint_or_shown() {
         let img = s.picture(front(), &[draw(&line, look)]);
         let got = at(&img, &front(), behind);
         assert_eq!(got, if is_seen { RED } else { white }, "{hidden}");
+        assert_eq!(at(&img, &front(), beside), RED);
+    }
+    // Neither does it through a translucent thing in front of the car, like smoke.
+    let mut both = wall(0.5);
+    both.materials[0].polygon_id = 2;
+    let mut smoke = wall(0.6);
+    (smoke.materials[0].polygon_id, smoke.materials[0].alpha) = (10, 15);
+    smoke.meshes[0].material = 1;
+    both.meshes.append(&mut smoke.meshes);
+    both.materials.append(&mut smoke.materials);
+    s.model = s.r.upload(&both).expect("model");
+    let img = s.picture(
+        front(),
+        &[draw(
+            &line,
+            RibbonLook {
+                hidden: 0.5,
+                ..look
+            },
+        )],
+    );
+    let got = at(&img, &front(), behind);
+    assert_eq!(got[0], got[1], "{got:?}");
+    // Nor through a car's lamp, which has an ID of its own: neither where the car's shadow falls on it nor where it does not, as with a car that has
+    // none while another one's is drawn later.
+    let mut lit = wall(0.5);
+    lit.materials[0].polygon_id = 2;
+    let mut lamp = wall(0.6);
+    (lamp.materials[0].polygon_id, lamp.materials[0].alpha) = (49, 23);
+    lamp.meshes[0].material = 1;
+    lit.meshes.append(&mut lamp.meshes);
+    lit.materials.append(&mut lamp.materials);
+    let lit = s.r.upload(&lit).expect("model");
+    // Somewhere else.
+    let volume = s.r.upload(&wall(-3.0)).expect("model");
+    let own = |m, shadow| DrawInstance {
+        shadow,
+        ..DrawInstance::new(m, ModelTransform::default())
+    };
+    let look = RibbonLook {
+        hidden: 0.5,
+        ..look
+    };
+    let mut scene = presets::neutral(front());
+    scene.clear_color = Rgb5::BLACK;
+    for list in [
+        vec![own(&lit, false)],
+        vec![own(&lit, false), own(&volume, true)],
+    ] {
+        let drawn =
+            s.r.render_scene(&s.target, &list, &scene, &[draw(&line, look)]);
+        drawn.expect("render");
+        let img = pollster::block_on(s.r.read_rgba(&s.target)).expect("readback");
+        let got = at(&img, &front(), behind);
+        assert_eq!(got[0], got[1], "{} drawn: {got:?}", list.len());
         assert_eq!(at(&img, &front(), beside), RED);
     }
     s.model = car;

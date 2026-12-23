@@ -180,7 +180,8 @@ impl Playback {
         let s = self.studio.read();
         let (race, t) = (s.race.as_ref()?, &s.stage.transport);
         if let Some(w) = s.drive.wheel() {
-            return Some((w.view(), Chase::new(race.chase).fov_y()));
+            let fov = Chase::new(race.chase).fov_y() + s.wider_view();
+            return Some((w.view(), fov));
         }
         let (key, d) = s.focus()?;
         let mut chase = self.chase.borrow_mut();
@@ -194,7 +195,7 @@ impl Playback {
         // The camera goes as the cars do, or they would tremble in front of it.
         let smooth = t.interpolation() == Interpolation::Linear;
         let view = chase.view(key, &d.ghost, s.own_ticks(key), smooth)?;
-        Some((view, chase.fov_y()))
+        Some((view, chase.fov_y() + s.wider_view()))
     }
 
     /// How the view behind the car has been turned by hand.

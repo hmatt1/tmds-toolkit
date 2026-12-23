@@ -71,6 +71,13 @@ fn effect_name(e: Effect) -> &'static str {
         Effect::CountdownBeeps => "countdown_beeps",
         Effect::CountdownPictures => "countdown_pictures",
         Effect::StartLamps => "start_lamps",
+        Effect::RaceDisplay => "race_display",
+        Effect::Fades => "fades",
+        Effect::TurningSky => "turning_sky",
+        Effect::TyreSmoke => "tyre_smoke",
+        Effect::CarLights => "car_lights",
+        Effect::GuessedBraking => "guessed_braking",
+        Effect::BoostView => "boost_view",
     }
 }
 

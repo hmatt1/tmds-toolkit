@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use eframe::egui::{self, Event, Key, Modifiers};
 use tmds_session::heard::Sound;
-use tmds_session::{Effect, EffectChange, EffectsSet, ForWhom, PlaybackSet, Preset, SoundSet};
+use tmds_session::{
+    Effect, EffectChange, EffectsSet, ForWhom, PlaybackSet, Preset, SeenPreset, SoundSet,
+};
 use web_time::Duration;
 
 use super::TracksView;
@@ -349,19 +351,39 @@ fn the_card_works_in_small_windows_too() {
     for size in [[1700, 900], [390, 760]] {
         let mut h = Hall::new(size);
         h.click("Volume");
-        h.frames(3);
+        // It is higher than it is at first taken to be, and moves to the middle again.
+        h.frames(8);
         for said in [
             "As in the game",
             "Everything",
             "Signals only",
             "Engine",
             "estimated",
-            "Countdown pictures",
-            "Start lamps",
+            "Begin with the countdown",
         ] {
             assert!(h.w.find(said).is_some(), "{size:?} {said}:\n{}", h.w.text);
         }
         assert!(h.w.text.contains("music is missing"), "{}", h.w.text);
+        // What is seen has a side of its own, with its own presets.
+        assert!(h.w.find("Tyre smoke").is_none());
+        h.click("See");
+        h.frames(8);
+        for e in Effect::sights() {
+            let title = e.title();
+            assert!(h.w.find(title).is_some(), "{size:?} {title}:\n{}", h.w.text);
+        }
+        assert!(h.w.text.contains("the rest this app adds."), "{}", h.w.text);
+        assert!(h.w.find("Engine").is_none() && h.w.find("partly ours").is_some());
+        h.click("Nothing extra");
+        h.frames(3);
+        let now = |h: &Hall| h.v.playback.state().doc.seen_preset();
+        assert_eq!(now(&h), Some(SeenPreset::Nothing));
+        assert!(h.w.text.contains("in this app's own words"), "{}", h.w.text);
+        h.click("As in the game");
+        h.frames(3);
+        assert_eq!(now(&h), Some(SeenPreset::AsInTheGame));
+        h.click("Hear");
+        h.frames(8);
         h.click("Signals only");
         h.frames(2);
         assert_eq!(h.v.playback.state().doc.preset(), Some(Preset::Quiet));

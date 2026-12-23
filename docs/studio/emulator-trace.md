@@ -188,7 +188,8 @@ with two drives that part in one step: brake lights switched on in step 250 are 
 the lower screen is that of step N - 2 in every picture looked at.
 
 Tyre smoke is easily missed. Each wheel lets go one small, half transparent puff every tenth step, while the car slides sideways faster
-than 20 m/s (Stadium), 12 (Desert) or 10 (Rally) at the rear, or brakes above 38, 44 or 36 m/s at the front (`playerCarUpdate`).
+than 10 m/s (Stadium), 12 (Desert) or 20 (Rally) at the rear, or brakes above 36, 44 or 38 m/s at the front (`playerCarUpdate`;
+[car-effects.md](../formats/car-effects.md) 2).
 
 ## The balloon
 

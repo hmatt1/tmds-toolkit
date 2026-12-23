@@ -489,6 +489,7 @@ fn a_picture_holds_all_ghosts_that_can_be_shown() {
             let light = race[env.index()];
             while g.step(env, light, detailed, [0], &read, Some(&mut r)) {}
             let car = Car {
+                lamps: None,
                 skin: 0,
                 parts: CarParts::default(),
                 shadow: true,

@@ -2,13 +2,14 @@
 //! of one environment's car in one light, and that car's paints.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use tmds_core::cars::{CarParts, Look};
 use tmds_core::pieces::Environment;
-use tmds_render::presets::{Preset, RaceConfig};
+use tmds_render::presets::{Lamps, Preset, RaceConfig};
 use tmds_render::{DrawInstance, Renderer};
 
-use crate::cars::draw::{self, CarDraw, CarModel, Paint, Read};
+use crate::cars::draw::{self, CarDraw, CarMaterials, CarModel, Paint, Read};
 
 /// A car in a frame.
 #[derive(Clone, Copy)]
@@ -16,6 +17,8 @@ pub struct Car {
     pub skin: u8,
     pub parts: CarParts,
     pub shadow: bool,
+    /// How bright the lamps for braking and for reverse gear are (0 to 31); `None`: as at rest.
+    pub lamps: Option<[u8; 2]>,
 }
 
 /// The look of a car in a race.
@@ -33,6 +36,8 @@ pub struct Garage {
     /// By [`look`]: simple, detailed; each with the light it was made for.
     models: [Option<(RaceConfig, CarModel)>; 2],
     paints: HashMap<u8, Paint>,
+    /// The materials of both looks with other lamps than at rest, by how bright those are: made when they are needed.
+    lit: [HashMap<[u8; 2], CarMaterials>; 2],
 }
 
 impl Garage {
@@ -60,8 +65,11 @@ impl Garage {
             let light = Preset::Race(config);
             let model = CarModel::load(env, look(detailed), true, &light, read, renderer);
             self.models[i] = Some((config, model));
-            for m in &mut self.models {
-                m.take_if(|(c, _)| *c != config);
+            self.lit[i].clear();
+            for (m, lit) in self.models.iter_mut().zip(&mut self.lit) {
+                if m.take_if(|(c, _)| *c != config).is_some() {
+                    lit.clear();
+                }
             }
             return true;
         }
@@ -79,11 +87,39 @@ impl Garage {
     }
 
     /// The model for a look and a light or, until that is loaded, the one shown before it.
-    fn shown(&self, config: RaceConfig, detailed: bool) -> Option<&CarModel> {
-        let [want, other] = [detailed, !detailed].map(|d| self.models[usize::from(d)].as_ref());
-        let right = |m: &&(RaceConfig, CarModel)| m.0 == config;
+    fn shown(&self, config: RaceConfig, detailed: bool) -> Option<(usize, &CarModel)> {
+        let [want, other] = [detailed, !detailed].map(|d| {
+            let i = usize::from(d);
+            self.models[i].as_ref().map(|(c, m)| (*c == config, i, m))
+        });
+        let right = |m: &(bool, usize, &CarModel)| m.0;
         let all = [want.filter(right), other.filter(right), want, other];
-        all.into_iter().flatten().next().map(|(_, m)| m)
+        all.into_iter().flatten().next().map(|(_, i, m)| (i, m))
+    }
+
+    /// Gets the lamps of these cars ready, for the next [`Garage::draws`]. Nothing goes to the GPU for that.
+    pub fn light<'p>(
+        &mut self,
+        config: RaceConfig,
+        detailed: bool,
+        cars: impl IntoIterator<Item = &'p Car>,
+    ) {
+        let Some((i, _)) = self.shown(config, detailed) else {
+            return;
+        };
+        let Some((_, model)) = &self.models[i] else {
+            return;
+        };
+        let rest = Lamps::race_car_at_rest(self.env == Some(Environment::Desert));
+        for lamps in cars.into_iter().filter_map(|c| c.lamps) {
+            if let Entry::Vacant(free) = self.lit[i].entry(lamps) {
+                free.insert(model.materials_with(&Lamps {
+                    lamp0: lamps[0],
+                    lamp1: lamps[1],
+                    ..rest
+                }));
+            }
+        }
     }
 
     /// The draws of the cars of `env` with their `drawOrder`, in the game's order.
@@ -95,14 +131,14 @@ impl Garage {
         cars: impl IntoIterator<Item = &'p Car>,
     ) -> Vec<(u8, DrawInstance<'a>)> {
         let model = self.shown(config, detailed).filter(|_| self.env == env);
-        let Some(model) = model else {
+        let Some((i, model)) = model else {
             return Vec::new();
         };
         draw::draws(cars.into_iter().map(|c| CarDraw {
             model,
             paint: self.paints.get(&c.skin).and_then(|p| p.image.as_ref()),
             parts: &c.parts,
-            materials: None,
+            materials: c.lamps.and_then(|l| self.lit[i].get(&l)),
             shadow: c.shadow,
         }))
     }
@@ -121,8 +157,10 @@ impl Garage {
 
     /// Lets what failed be tried again: something else is about to be shown.
     pub fn retry(&mut self) {
-        for m in &mut self.models {
-            m.take_if(|(_, m)| m.problems().next().is_some());
+        for (m, lit) in self.models.iter_mut().zip(&mut self.lit) {
+            if m.take_if(|(_, m)| m.problems().next().is_some()).is_some() {
+                lit.clear();
+            }
         }
         self.paints.retain(|_, p| p.error.is_none());
     }

@@ -381,6 +381,14 @@ impl Jobs {
         Some(id)
     }
 
+    /// Whether somebody is still at that.
+    pub fn is_at_sounds_of(&self, key: GhostKey) -> bool {
+        let is = |j: &Job| {
+            j.state == JobState::Running && matches!(&j.what, What::Sounds(k, _) if *k == key)
+        };
+        self.list.values().any(is)
+    }
+
     /// Works out what can be heard of a ghost.
     pub fn sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) -> JobId {
         let id = self.add(What::Sounds(key, of));

@@ -123,15 +123,6 @@ impl Screen {
         true
     }
 
-    /// See [`super::held_over::HeldOver::put`]. Whether there is a device for it.
-    pub fn put_picture(&mut self, id: PictureId, image: &tmds_render::RgbaTexture) -> bool {
-        let Some(mut renderer) = Self::renderer(&self.gpu) else {
-            return false;
-        };
-        self.picture.over.put(&mut renderer, id, image);
-        self.picture.over.error.is_none()
-    }
-
     /// The clouds move on while there is a picture of them.
     pub fn turn_sky(&mut self, ui: &egui::Ui) {
         if self.is_stuck() {
@@ -214,6 +205,24 @@ impl Screen {
             rect,
             &[&e.overlay, &self.picture.lines.error, &e.render, &more],
         );
+    }
+}
+
+impl super::foreground::Holder for Screen {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.picture.read(path)
+    }
+
+    fn hold(&mut self, id: PictureId, image: &tmds_render::RgbaTexture) -> bool {
+        let Some(mut renderer) = Self::renderer(&self.gpu) else {
+            return false;
+        };
+        self.picture.over.put(&mut renderer, id, image);
+        self.picture.over.error.is_none()
+    }
+
+    fn has_failed(&self) -> bool {
+        self.picture.over.error.is_some()
     }
 }
 

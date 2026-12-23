@@ -348,7 +348,9 @@ impl TracksView {
         if !self.screen.picture.garage.has_paint(w.skin) {
             return None;
         }
+        let lamps = s.looks_of_the_driver().lamps;
         Some(Car {
+            lamps: lamps.map(|l| [l.brake, l.reverse]),
             skin: w.skin,
             parts: w.car(self.rig()?)?,
             shadow: true,
@@ -492,7 +494,7 @@ impl TracksView {
         }
     }
 
-    /// Time, speed, lap and the last checkpoint. Plain numbers; the game's own pictures come later.
+    /// Time, speed, lap and the last checkpoint in words, unless the game's own display is there; and what that one does not say.
     fn race_display(&self, ui: &egui::Ui, rect: egui::Rect) {
         let p = ui.painter().with_clip_rect(rect);
         let s = self.playback.state();
@@ -510,67 +512,11 @@ impl TracksView {
         let small = rect.width() < 520.0;
         let (big, mid) = if small { (24.0, 16.0) } else { (34.0, 20.0) };
         let below = rect.bottom() - 10.0;
-        let left = egui::pos2(rect.left() + 14.0, below);
-        say(
-            &p,
-            left,
-            Align2::LEFT_BOTTOM,
-            &w.clock().to_string(),
-            big,
-            Color32::WHITE,
-        );
-        let speed = format!("{} km/h", w.kmh());
-        let right = egui::pos2(rect.right() - 14.0, below);
-        say(&p, right, Align2::RIGHT_BOTTOM, &speed, big, Color32::WHITE);
-        let (lap, laps) = w.lap();
-        if laps > 1 {
-            let at = egui::pos2(left.x, below - big * 1.25);
-            let lap = format!("Lap {lap} of {laps}");
-            say(&p, at, Align2::LEFT_BOTTOM, &lap, mid, Color32::WHITE);
-        }
-        let step = w.step_now();
-        let middle = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.28);
         if let Some(sign) = self.plain_sign() {
             plain_start_sign(&p, rect, sign);
         }
-        // The last checkpoint, against the ghost that is raced.
-        let top = egui::pos2(rect.center().x, rect.top() + 12.0);
-        let race = s.race.as_ref();
-        let last = w.last_split().filter(|(_, at)| step - at < SPLIT_SHOWN);
-        if let Some((split, _)) = last.filter(|_| w.finish_raw().is_none()) {
-            let said = format!("{}  {}", point_name(split.point), raw_time(split.time_raw));
-            say(&p, top, Align2::CENTER_TOP, &said, mid, Color32::WHITE);
-            let rival = w.against.and_then(|k| Some((k, race?.driver(k)?)));
-            if let Some((k, d)) = rival
-                && let Some(gap) = gap(&split, d)
-            {
-                let at = top + egui::vec2(0.0, mid * 1.4);
-                let said = format!("{gap} to {}", self.playback.name_inside(k));
-                say(&p, at, Align2::CENTER_TOP, &said, mid, gap_color(&gap));
-            }
-        }
-        if let Some(time) = w.finish_raw()
-            && w.status() != Status::Over
-        {
-            let goals = race.map(|r| r.goals()).unwrap_or_default();
-            let (title, _) = result(time, race.and_then(|r| r.grade(time)), &goals);
-            say(
-                &p,
-                middle,
-                Align2::CENTER_CENTER,
-                "Finish!",
-                big * 1.6,
-                Color32::WHITE,
-            );
-            let at = middle + egui::vec2(0.0, big * 1.5);
-            say(
-                &p,
-                at,
-                Align2::CENTER_CENTER,
-                &title,
-                mid * 1.2,
-                Color32::WHITE,
-            );
+        if !self.has_games_display() {
+            self.own_display(&p, rect, (big, mid), w);
         }
         let is_waiting = crate::keys::is_waiting(w);
         if is_waiting
@@ -595,6 +541,71 @@ impl TracksView {
             let at = egui::pos2(rect.center().x, below);
             let slow = "This computer is busy: the race runs slower.";
             say(&p, at, Align2::CENTER_BOTTOM, slow, 14.0, Color32::WHITE);
+        }
+    }
+
+    /// The app's own race display, for whoever does not want the game's.
+    fn own_display(&self, p: &egui::Painter, rect: egui::Rect, (big, mid): (f32, f32), w: &Wheel) {
+        let below = rect.bottom() - 10.0;
+        let left = egui::pos2(rect.left() + 14.0, below);
+        say(
+            p,
+            left,
+            Align2::LEFT_BOTTOM,
+            &w.clock().to_string(),
+            big,
+            Color32::WHITE,
+        );
+        let speed = format!("{} km/h", w.kmh());
+        let right = egui::pos2(rect.right() - 14.0, below);
+        say(p, right, Align2::RIGHT_BOTTOM, &speed, big, Color32::WHITE);
+        let (lap, laps) = w.lap();
+        if laps > 1 {
+            let at = egui::pos2(left.x, below - big * 1.25);
+            let lap = format!("Lap {lap} of {laps}");
+            say(p, at, Align2::LEFT_BOTTOM, &lap, mid, Color32::WHITE);
+        }
+        let step = w.step_now();
+        let middle = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.28);
+        // The last checkpoint, against the ghost that is raced.
+        let top = egui::pos2(rect.center().x, rect.top() + 12.0);
+        let s = self.playback.state();
+        let race = s.race.as_ref();
+        let last = w.last_split().filter(|(_, at)| step - at < SPLIT_SHOWN);
+        if let Some((split, _)) = last.filter(|_| w.finish_raw().is_none()) {
+            let said = format!("{}  {}", point_name(split.point), raw_time(split.time_raw));
+            say(p, top, Align2::CENTER_TOP, &said, mid, Color32::WHITE);
+            let rival = w.against.and_then(|k| Some((k, race?.driver(k)?)));
+            if let Some((k, d)) = rival
+                && let Some(gap) = gap(&split, d)
+            {
+                let at = top + egui::vec2(0.0, mid * 1.4);
+                let said = format!("{gap} to {}", self.playback.name_inside(k));
+                say(p, at, Align2::CENTER_TOP, &said, mid, gap_color(&gap));
+            }
+        }
+        if let Some(time) = w.finish_raw()
+            && w.status() != Status::Over
+        {
+            let goals = race.map(|r| r.goals()).unwrap_or_default();
+            let (title, _) = result(time, race.and_then(|r| r.grade(time)), &goals);
+            say(
+                p,
+                middle,
+                Align2::CENTER_CENTER,
+                "Finish!",
+                big * 1.6,
+                Color32::WHITE,
+            );
+            let at = middle + egui::vec2(0.0, big * 1.5);
+            say(
+                p,
+                at,
+                Align2::CENTER_CENTER,
+                &title,
+                mid * 1.2,
+                Color32::WHITE,
+            );
         }
     }
 

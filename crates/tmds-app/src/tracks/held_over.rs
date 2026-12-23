@@ -13,10 +13,14 @@ pub struct PictureId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PictureDraw {
     pub id: PictureId,
-    /// Its upper left corner, in pixels of a DS screen.
+    /// Which part of it, in its pixels: left, top, width, height. `None`: all.
+    pub part: Option<[u32; 4]>,
+    /// The upper left corner of that, in pixels of a DS screen.
     pub at: [i32; 2],
     /// Where that screen lies in a frame of another shape: see [`tmds_render::OverFit::new`].
     pub room: [f32; 2],
+    /// See [`OverDraw::fills`].
+    pub fills: bool,
 }
 
 #[derive(Default)]
@@ -54,9 +58,12 @@ impl HeldOver {
     /// Those of a frame that are there, the last one on top.
     pub fn draws(&self, all: &[PictureDraw]) -> Vec<OverDraw<'_>> {
         let one = |d: &PictureDraw| {
+            let all = OverDraw::new(self.held.get(&d.id)?, d.at);
             Some(OverDraw {
                 room: d.room,
-                ..OverDraw::new(self.held.get(&d.id)?, d.at)
+                fills: d.fills,
+                part: d.part.unwrap_or(all.part),
+                ..all
             })
         };
         all.iter().filter_map(one).collect()

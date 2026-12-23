@@ -79,6 +79,8 @@ pub struct Transport {
     /// The timeline begins with the countdown, [`crate::COUNTDOWN`] steps before the race clock.
     pub countdown: bool,
     ticks: f64,
+    /// It has come here by playing from the start, and not by a step or a jump. A pause changes nothing.
+    pub(crate) from_start: bool,
     pub when_hidden: WhenHidden,
     /// How often playing has begun with the wish to go behind the car. The camera's part of the view compares it.
     pub went_behind: u64,
@@ -92,6 +94,7 @@ impl Default for Transport {
             smooth: false,
             countdown: false,
             ticks: 0.0,
+            from_start: false,
             when_hidden: WhenHidden::Run,
             went_behind: 0,
         }
@@ -135,6 +138,11 @@ impl Transport {
     /// Goes to a moment, as far as there is one. The ghosts may not be there yet. While none is shown, the clock stays where it is:
     /// the next one that is switched on goes on from there.
     pub(crate) fn seek(&mut self, see: Sight<'_>, ticks: f64) {
+        self.from_start = false;
+        self.stay_within(see, ticks);
+    }
+
+    fn stay_within(&mut self, see: Sight<'_>, ticks: f64) {
         let ready = see.is_ready();
         if ready && !see.anyone() {
             return;
@@ -162,7 +170,7 @@ impl Transport {
     pub(crate) fn settle(&mut self, see: Sight<'_>) {
         self.playing &= see.any_on() && (see.anyone() || !see.is_ready());
         if see.race.is_some() {
-            self.seek(see, self.ticks);
+            self.stay_within(see, self.ticks);
         }
     }
 
@@ -192,6 +200,7 @@ impl Transport {
             WhenHidden::Run => LONGEST_HIDDEN,
         };
         let before = self.moment();
+        self.from_start |= self.ticks <= see.start();
         let end = see.end();
         self.ticks = advance_ticks(
             self.ticks,

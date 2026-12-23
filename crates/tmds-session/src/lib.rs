@@ -25,16 +25,20 @@ mod kept;
 mod keys;
 mod lines;
 pub mod listener;
+mod looks;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
 mod names;
 mod over;
 mod own;
 mod race;
+mod race_display;
 mod registry;
 mod runs;
 #[cfg(test)]
 mod runs_tests;
+#[cfg(test)]
+mod seen_tests;
 mod session;
 #[cfg(test)]
 mod sound_tests;
@@ -60,10 +64,12 @@ pub use lines::{
     LineRange, LineWidth, NEXT_S, OPACITIES, PRESETS, Passed, RAMP, RANGES, Rgb, STOPS, Segment,
     Spreads, Stop, TRAIL_S, Through, Way, WidthIn,
 };
+pub use looks::{CarLamps, Looks, PUFFS, Puff, Seen};
 pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
-pub use over::{StartLamp, StartSign};
+pub use over::{Audience, Over, StartLamp, StartSign};
 pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
+pub use race_display::{RaceDisplay, ShownSplit};
 pub use registry::{CommandKind, FieldSpec, Spec};
 pub use runs::{
     CarAt, Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton,
@@ -71,7 +77,8 @@ pub use runs::{
 };
 pub use session::{Behind, Session, Stage, State};
 pub use sounds::{
-    Effect, EffectChange, Eyes, ForWhom, How, Listening, Loudness, Preset, Switch, Turn, die,
+    Effect, EffectChange, Eyes, ForWhom, How, Listening, Loudness, Preset, SeenPreset, Switch,
+    Turn, die,
 };
 pub use studio::{Build, Grounds, Picture, Reader, Report, Shell, Studio, Wish};
 /// What the keys of whoever drives press, how the drive stands, and what it is driven on.

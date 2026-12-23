@@ -34,7 +34,7 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 - **The followed ghost sounds like the player's car.** Its engine is the full one; the others share the simple engine of the nearest one. With *all ghosts* each has its own, up to 16 cars and
   32 placed sounds.
 - **What can be heard of a ghost is worked out by a job** the first time somebody listens to it; until that is done it has an engine by its speed. A ghost with buttons is heard exactly
-  if its check says that they give its recording to the last bit. What is used is what `effects.get` and the card say: `exact`, `worked_out`, or `ours`, which the game does not play for a ghost.
+  if its check says that they give its recording to the last bit. What is used is what `effects.get` and the card say (`how`): `exact`, `worked_out`, or `ours`. Whether the game itself has it there is `in_the_game`: for a ghost it only plays the engine of the nearest one.
   32 ghosts are kept; the one that nobody has listened to for longest goes first. A job that fails is not tried again.
 - **A run** ([editor.md](editor.md)) is nothing but its buttons, so it is always exact: worked out from its own start, buttons and balloon, as soon as it is driven to its end. Other buttons are another recording, and the job for the old one is called off. While
   somebody drags a press the run is another one in every turn; work begins only when it has been the same for two. Kept as a ghost, it is what it was.
@@ -51,7 +51,14 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 | Everything | all, of all ghosts |
 | Signals only (`quiet`) | checkpoints and countdown |
 
-The switches also have two effects that are not heard: `countdown_pictures` and `start_lamps`. The presets have nothing to do with them.
+The switches also have effects that are not heard: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` and `boost_view`. They have presets of their own
+(`effects.set { seen }`), and neither kind changes the other. The card has a side for each, **Hear** and **See**.
+
+| Preset of what is seen | Effects |
+|---|---|
+| As in the game (`as_in_the_game`) | all, of the followed ghost or of the car that is driven. The game shows a ghost none of it but the sky, which the card says |
+| Everything (`everything`) | the same, with smoke and lamps of all cars. Guessed braking stays off: it is too often wrong |
+| Nothing extra (`nothing`) | only 3, 2, 1, go and the start's lamps, or nobody would know when to go. Whoever drives has time, speed and checkpoints in the app's own words |
 
 **While somebody drives,** their car is the followed one. Every update of the drive is worked out a second time with a trace, which takes 2 µs and changes nothing in the drive, and gives what the kept ghost will give. Pause,
 **Back 2 s** and **Restart** are new beginnings. The card with the volume stops the car, so whoever moves the slider there hears a short beep as loud as everything will be.

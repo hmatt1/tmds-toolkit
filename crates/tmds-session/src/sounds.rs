@@ -44,6 +44,20 @@ pub enum Effect {
     CountdownPictures,
     /// The lamps at the start ([`State::start_lamp`]).
     StartLamps,
+    /// The game's race display ([`State::race_display`]).
+    RaceDisplay,
+    /// From and to white ([`State::white`]).
+    Fades,
+    /// By day ([`State::sky_turned`]).
+    TurningSky,
+    /// [`State::looks_of`].
+    TyreSmoke,
+    /// Those for braking and reversing ([`State::looks_of`]).
+    CarLights,
+    /// Lamps and smoke of front tyres also for ghosts whose braking can only be guessed.
+    GuessedBraking,
+    /// After a boost pad ([`State::wider_view`]).
+    BoostView,
 }
 
 impl Effect {
@@ -52,7 +66,12 @@ impl Effect {
         Self::ALL.into_iter().filter(|e| e.is_sound())
     }
 
-    pub const ALL: [Self; 10] = [
+    /// Those that are seen.
+    pub fn sights() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(|e| !e.is_sound())
+    }
+
+    pub const ALL: [Self; 17] = [
         Self::Engine,
         Self::NearestEngine,
         Self::Checkpoint,
@@ -63,6 +82,13 @@ impl Effect {
         Self::CountdownBeeps,
         Self::CountdownPictures,
         Self::StartLamps,
+        Self::RaceDisplay,
+        Self::Fades,
+        Self::TurningSky,
+        Self::TyreSmoke,
+        Self::CarLights,
+        Self::GuessedBraking,
+        Self::BoostView,
     ];
 
     /// For people.
@@ -78,17 +104,36 @@ impl Effect {
             Self::CountdownBeeps => "Countdown beeps",
             Self::CountdownPictures => "Countdown pictures",
             Self::StartLamps => "Start lamps",
+            Self::RaceDisplay => "The game's race display",
+            Self::Fades => "Fades from and to white",
+            Self::TurningSky => "Slowly turning sky by day",
+            Self::TyreSmoke => "Tyre smoke",
+            Self::CarLights => "Brake and reverse lights",
+            Self::GuessedBraking => "Guessed braking, too",
+            Self::BoostView => "Wider view after boost pads",
         }
     }
 
     /// Whether it is heard, and not seen.
     pub fn is_sound(self) -> bool {
-        !matches!(self, Self::CountdownPictures | Self::StartLamps)
+        !matches!(
+            self,
+            Self::CountdownPictures
+                | Self::StartLamps
+                | Self::RaceDisplay
+                | Self::Fades
+                | Self::TurningSky
+                | Self::TyreSmoke
+                | Self::CarLights
+                | Self::GuessedBraking
+                | Self::BoostView
+        )
     }
 
-    /// Whether it can be chosen whose sound it is.
+    /// Whether it can be chosen whose it is.
     pub fn has_whose(self) -> bool {
         self.is_sound() && self != Self::CountdownBeeps
+            || matches!(self, Self::TyreSmoke | Self::CarLights)
     }
 }
 
@@ -132,10 +177,10 @@ impl Preset {
         }
     }
 
-    /// How it sets a sound. What is seen is on, as in the game.
+    /// How it sets a sound. What is seen has presets of its own ([`SeenPreset`]).
     pub fn switch(self, e: Effect) -> Switch {
         let of_all = self == Self::Everything || e == Effect::NearestEngine;
-        let is_signal = matches!(e, Effect::Checkpoint | Effect::CountdownBeeps) || !e.is_sound();
+        let is_signal = matches!(e, Effect::Checkpoint | Effect::CountdownBeeps);
         Switch {
             on: self != Self::Quiet || is_signal,
             whose: if of_all && e.has_whose() {
@@ -147,10 +192,56 @@ impl Preset {
     }
 }
 
+/// All that is seen at once. What is heard has nothing to do with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeenPreset {
+    /// The followed ghost shows what the player's own car does.
+    AsInTheGame,
+    /// Lamps and smoke of every ghost. Guessed braking stays off: it is too often wrong.
+    Everything,
+    /// The race alone. Only the start still says when to go.
+    Nothing,
+}
+
+impl SeenPreset {
+    pub const ALL: [Self; 3] = [Self::AsInTheGame, Self::Everything, Self::Nothing];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::AsInTheGame => "As in the game",
+            Self::Everything => "Everything",
+            Self::Nothing => "Nothing extra",
+        }
+    }
+
+    /// How it sets something that is seen.
+    pub fn switch(self, e: Effect) -> Switch {
+        let is_start = matches!(e, Effect::CountdownPictures | Effect::StartLamps);
+        Switch {
+            on: (self != Self::Nothing || is_start) && e != Effect::GuessedBraking,
+            whose: if self == Self::Everything && e.has_whose() {
+                ForWhom::All
+            } else {
+                ForWhom::Followed
+            },
+        }
+    }
+}
+
+/// How an effect is until somebody chooses otherwise: as in the game.
+fn usual(e: Effect) -> Switch {
+    if e.is_sound() {
+        Preset::AsInTheGame.switch(e)
+    } else {
+        SeenPreset::AsInTheGame.switch(e)
+    }
+}
+
 impl Document {
     /// How an effect is set; as in the game until somebody chooses otherwise.
     pub fn effect(&self, e: Effect) -> Switch {
-        let usual = Preset::AsInTheGame.switch(e);
+        let usual = usual(e);
         let flag = |part, usual| match self.get(part) {
             Some(Value::Flag(b)) => *b,
             _ => usual,
@@ -166,6 +257,12 @@ impl Document {
     pub fn preset(&self) -> Option<Preset> {
         let is = |p: &Preset| Effect::sounds().all(|e| self.effect(e) == p.switch(e));
         Preset::ALL.into_iter().find(is)
+    }
+
+    /// The same for what is seen.
+    pub fn seen_preset(&self) -> Option<SeenPreset> {
+        let is = |p: &SeenPreset| Effect::sights().all(|e| self.effect(e) == p.switch(e));
+        SeenPreset::ALL.into_iter().find(is)
     }
 }
 
@@ -199,8 +296,10 @@ pub struct EffectChange {
     pub whose: Option<ForWhom>,
 }
 
+const NOBODYS: &str = "the countdown belongs to nobody, so it has no whose";
+
 impl EffectsSet {
-    fn fields(&self) -> [(Effect, Change<EffectChange>); 10] {
+    fn fields(&self) -> [(Effect, Change<EffectChange>); 17] {
         [
             (Effect::Engine, self.engine),
             (Effect::NearestEngine, self.nearest_engine),
@@ -212,6 +311,13 @@ impl EffectsSet {
             (Effect::CountdownBeeps, self.countdown_beeps),
             (Effect::CountdownPictures, self.countdown_pictures),
             (Effect::StartLamps, self.start_lamps),
+            (Effect::RaceDisplay, self.race_display),
+            (Effect::Fades, self.fades),
+            (Effect::TurningSky, self.turning_sky),
+            (Effect::TyreSmoke, self.tyre_smoke),
+            (Effect::CarLights, self.car_lights),
+            (Effect::GuessedBraking, self.guessed_braking),
+            (Effect::BoostView, self.boost_view),
         ]
     }
 
@@ -229,6 +335,13 @@ impl EffectsSet {
             Effect::CountdownBeeps => &mut c.countdown_beeps,
             Effect::CountdownPictures => &mut c.countdown_pictures,
             Effect::StartLamps => &mut c.start_lamps,
+            Effect::RaceDisplay => &mut c.race_display,
+            Effect::Fades => &mut c.fades,
+            Effect::TurningSky => &mut c.turning_sky,
+            Effect::TyreSmoke => &mut c.tyre_smoke,
+            Effect::CarLights => &mut c.car_lights,
+            Effect::GuessedBraking => &mut c.guessed_braking,
+            Effect::BoostView => &mut c.boost_view,
         };
         *field = Change::To(to);
         c
@@ -245,7 +358,7 @@ impl Edit for EffectsSet {
     fn run(self, cx: &mut EditCx, _: &Around<'_>) -> Result<Done, Error> {
         // What is as usual is not written down.
         let put = |cx: &mut EditCx, e: Effect, to: Switch| {
-            let usual = Preset::AsInTheGame.switch(e);
+            let usual = usual(e);
             let flag = |v: bool, usual: bool| (v != usual).then_some(Value::Flag(v));
             let all = |s: Switch| s.whose == ForWhom::All;
             cx.set(Part::EffectOn(e), flag(to.on, usual.on));
@@ -256,17 +369,39 @@ impl Edit for EffectsSet {
                 put(cx, e, p.switch(e));
             }
         }
+        if let Some(p) = self.seen {
+            for e in Effect::sights() {
+                put(cx, e, p.switch(e));
+            }
+        }
         for (e, change) in self.fields() {
             let to = match change {
                 Change::Keep => continue,
-                Change::Reset => Preset::AsInTheGame.switch(e),
+                Change::Reset => usual(e),
                 Change::To(c) => {
                     if c.whose.is_some() && !e.has_whose() {
-                        let text = "the countdown belongs to nobody, so it has no whose";
-                        let field = match e {
-                            Effect::CountdownPictures => "countdown_pictures",
-                            Effect::StartLamps => "start_lamps",
-                            _ => "countdown_beeps",
+                        let (text, field) = match e {
+                            Effect::RaceDisplay => (
+                                "there is only one race display, so it has no whose",
+                                "race_display",
+                            ),
+                            Effect::Fades => {
+                                ("the whole picture fades, so it has no whose", "fades")
+                            }
+                            Effect::TurningSky => (
+                                "the sky belongs to nobody, so it has no whose",
+                                "turning_sky",
+                            ),
+                            Effect::GuessedBraking => (
+                                "whose it is, `car_lights` and `tyre_smoke` say, so it has no whose",
+                                "guessed_braking",
+                            ),
+                            Effect::BoostView => {
+                                ("there is only one view, so it has no whose", "boost_view")
+                            }
+                            Effect::CountdownPictures => (NOBODYS, "countdown_pictures"),
+                            Effect::StartLamps => (NOBODYS, "start_lamps"),
+                            _ => (NOBODYS, "countdown_beeps"),
                         };
                         return Err(Error::invalid(text).with("field", field));
                     }
@@ -320,15 +455,18 @@ impl View for SoundHorn {
     }
 }
 
-/// How sure an effect is for the ghost that is followed.
+/// How sure an effect is for the ghost that is followed, or the least certain of all that have it: how near it is to what the game would have for the
+/// same drive. Whether the game shows or plays it there at all is another question ([`State::in_the_game`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum How {
-    /// What the game would play.
+    /// What the game would show or play.
     Exact,
     /// From where the car was.
     WorkedOut,
-    /// The game does not play it for a ghost.
+    /// Some of it is the game's and exact, and some of it is our own choice.
+    PartlyOurs,
+    /// The game does not have it for a ghost.
     Ours,
 }
 
@@ -347,16 +485,47 @@ impl State {
         }
     }
 
+    /// The ghosts that have an effect beside the followed one, or beside whoever drives: all that are shown, if somebody wants it of all.
+    fn others_with(&self, e: Effect) -> impl Iterator<Item = GhostKey> {
+        let is_of_all = e.has_whose() && self.doc.effect(e).whose == ForWhom::All;
+        let race = self.race.as_ref().filter(|_| is_of_all);
+        let followed = self.focus().filter(|_| !self.drive.is_on());
+        let followed = followed.map(|(k, _)| k);
+        let shown = race.into_iter().flat_map(|r| r.shown(&self.doc));
+        shown.map(|(k, _)| k).filter(move |k| Some(*k) != followed)
+    }
+
+    /// Whether other cars have it, too.
+    pub fn is_of_others(&self, e: Effect) -> bool {
+        self.others_with(e).next().is_some()
+    }
+
     pub fn how(&self, e: Effect) -> How {
-        let is_exact = self.drive.is_on()
-            || self
-                .focus()
-                .is_some_and(|(k, _)| self.worth_of(k) == Worth::Exact);
+        let is_known = |k: GhostKey| self.worth_of(k) == Worth::Exact;
+        let is_exact = (self.drive.is_on() || self.focus().is_some_and(|(k, _)| is_known(k)))
+            && self.others_with(e).all(is_known);
         match e {
-            Effect::NearestEngine | Effect::CountdownBeeps => How::Exact,
-            _ if is_exact || !e.is_sound() => How::Exact,
+            Effect::NearestEngine
+            | Effect::CountdownBeeps
+            | Effect::CountdownPictures
+            | Effect::StartLamps => How::Exact,
+            // The clock's place and digits; how long it comes from white, and what is there then; where the sky stands.
+            Effect::RaceDisplay | Effect::Fades | Effect::TurningSky => How::PartlyOurs,
+            // Whoever's it is: what it adds is a guess.
+            Effect::GuessedBraking => How::WorkedOut,
+            _ if is_exact => How::Exact,
             Effect::Checkpoint | Effect::Horn => How::Ours,
             _ => How::WorkedOut,
+        }
+    }
+
+    /// Whether the game itself shows or plays it in what is on the screen now, for every car that has it here. For a ghost it has little: everything
+    /// else is there for the car of whoever drives, and we add it. Its replay after a race turns the sky and comes from white, but has no countdown.
+    pub fn in_the_game(&self, e: Effect) -> bool {
+        match e {
+            Effect::GuessedBraking => false,
+            Effect::NearestEngine | Effect::TurningSky | Effect::Fades => true,
+            _ => self.drive.is_on() && !self.is_of_others(e),
         }
     }
 }
@@ -364,17 +533,23 @@ impl State {
 #[derive(Serialize)]
 pub struct EffectIs {
     pub on: bool,
-    /// `null` for the countdown, which is nobody's.
+    /// `null` for the countdown, which is nobody's, and for what is the whole picture's.
     pub whose: Option<ForWhom>,
-    /// For the followed ghost: `exact`, what the game would play; `worked_out` from where the car was; `ours`, which the game does not play
-    /// for a ghost. While somebody drives, for their car.
+    /// How sure it is for the followed ghost: `exact`, what the game would show or play for this drive; `worked_out` from where the car was;
+    /// `partly_ours`, where some of it is our own choice; `ours`. While somebody drives, for their car. With `whose: all`, for the least certain of
+    /// all these cars.
     pub how: How,
+    /// Whether the game itself shows or plays it here, for every car that has it. `false` for most of what a watched ghost has, and for all but the
+    /// driver's car: the game has it only for whoever drives.
+    pub in_the_game: bool,
 }
 
 #[derive(Serialize)]
 pub struct EffectsAre {
-    /// `null` when the switches are none of the presets.
+    /// Of what is heard. `null` when the switches are none of the presets.
     pub preset: Option<Preset>,
+    /// The same for what is seen.
+    pub seen: Option<SeenPreset>,
     pub engine: EffectIs,
     pub nearest_engine: EffectIs,
     pub checkpoint: EffectIs,
@@ -385,6 +560,13 @@ pub struct EffectsAre {
     pub countdown_beeps: EffectIs,
     pub countdown_pictures: EffectIs,
     pub start_lamps: EffectIs,
+    pub race_display: EffectIs,
+    pub fades: EffectIs,
+    pub turning_sky: EffectIs,
+    pub tyre_smoke: EffectIs,
+    pub car_lights: EffectIs,
+    pub guessed_braking: EffectIs,
+    pub boost_view: EffectIs,
 }
 
 impl EffectsGet {
@@ -396,10 +578,12 @@ impl EffectsGet {
                 on: now.on,
                 whose: e.has_whose().then_some(now.whose),
                 how: s.how(e),
+                in_the_game: s.in_the_game(e),
             }
         };
         Ok(EffectsAre {
             preset: s.doc.preset(),
+            seen: s.doc.seen_preset(),
             engine: is(Effect::Engine),
             nearest_engine: is(Effect::NearestEngine),
             checkpoint: is(Effect::Checkpoint),
@@ -410,6 +594,13 @@ impl EffectsGet {
             countdown_beeps: is(Effect::CountdownBeeps),
             countdown_pictures: is(Effect::CountdownPictures),
             start_lamps: is(Effect::StartLamps),
+            race_display: is(Effect::RaceDisplay),
+            fades: is(Effect::Fades),
+            turning_sky: is(Effect::TurningSky),
+            tyre_smoke: is(Effect::TyreSmoke),
+            car_lights: is(Effect::CarLights),
+            guessed_braking: is(Effect::GuessedBraking),
+            boost_view: is(Effect::BoostView),
         })
     }
 }
@@ -442,6 +633,11 @@ impl Motions {
     pub(crate) fn get(&self, key: GhostKey, d: &Arc<Driver>) -> Option<&Arc<Motion>> {
         let made = self.all.get(&key).filter(|m| Arc::ptr_eq(&m.of, d))?;
         made.motion.as_ref()
+    }
+
+    /// Whether it is there, or somebody has at least begun with it.
+    pub(crate) fn has(&self, key: GhostKey, d: &Arc<Driver>) -> bool {
+        self.all.get(&key).is_some_and(|m| Arc::ptr_eq(&m.of, d))
     }
 
     /// Notes that somebody wants it. Whether it still has to be made.

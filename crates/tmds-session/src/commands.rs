@@ -19,7 +19,7 @@ use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
 use crate::runs::{Press, RunButton, Variant};
 use crate::session::{Behind, Session, Stage};
-use crate::sounds::{EffectChange, Preset};
+use crate::sounds::{EffectChange, Preset, SeenPreset};
 
 /// What an edit is told besides the document.
 pub struct Around<'a>(pub(crate) Sight<'a>);
@@ -304,6 +304,10 @@ commands! {
     Edit EffectsSet = "effects.set" {} optional {
         /// All sounds at once, before the others here: `as_in_the_game`, `everything`, `quiet`. What is seen stays as it is.
         preset: Option<Preset>,
+        /// All that is seen at once, before the others here: `as_in_the_game`, `everything`, `nothing`. The sounds stay as they are. `everything` is
+        /// without `guessed_braking`, and `nothing` leaves the pictures and lamps of the start. Without the game's race display whoever drives has
+        /// the app's own.
+        seen: Option<SeenPreset>,
         /// The full engine, by revolutions and gear: `{ "on": true, "whose": "all" }`. `whose` is `followed` or `all`; either can be left out.
         engine: Change<EffectChange>,
         /// The simple engine the game gives to the nearest other car. A car with the full one does not have this one, too.
@@ -324,6 +328,22 @@ commands! {
         countdown_pictures: Change<EffectChange>,
         /// The lamps at the start: red, amber, green. Without them they stay red. It has no `whose`.
         start_lamps: Change<EffectChange>,
+        /// The game's race display over the picture: clock, speed, laps and splits of whoever drives, or of the followed ghost. Without it
+        /// whoever drives has the app's own. It has no `whose`.
+        race_display: Change<EffectChange>,
+        /// The picture comes from white where a race that is watched begins, and goes to white after the end of a drive. It has no `whose`.
+        fades: Change<EffectChange>,
+        /// The sky of the day turns slowly while the race goes on. It has no `whose`.
+        turning_sky: Change<EffectChange>,
+        /// The smoke of tyres that slide sideways, or of the front ones when a fast car brakes.
+        tyre_smoke: Change<EffectChange>,
+        /// The lamps for braking and for reverse gear, of cars whose buttons are known.
+        car_lights: Change<EffectChange>,
+        /// The lamps, and the smoke of front tyres, also for ghosts without buttons, whose braking can only be guessed. Often wrong, so it is off at
+        /// first. It has no `whose`: that is for `car_lights` and `tyre_smoke` to say.
+        guessed_braking: Change<EffectChange>,
+        /// The view behind the car gets wider for a moment after a boost pad. It has no `whose`: there is only one view.
+        boost_view: Change<EffectChange>,
     }
 
     /// Switches the sound on or off, and sets how loud it is. It is off at first, and no project switches it on. There is no sound while the

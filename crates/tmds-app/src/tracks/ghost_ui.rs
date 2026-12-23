@@ -68,6 +68,7 @@ impl From<&Placed> for Car {
             skin: p.skin,
             parts: p.parts,
             shadow: p.shadow,
+            lamps: None,
         }
     }
 }
@@ -255,6 +256,7 @@ impl TracksView {
         });
         if let Some(m) = chosen.filter(|_| chosen != versus) {
             self.playback.versus = m;
+            self.screen.render_needed = true;
         }
         let (Some((k, d)), other) = (self.playback.focus(), self.playback.versus()) else {
             return;

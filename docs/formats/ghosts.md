@@ -254,7 +254,7 @@ recorded lean becomes the car's `bodyRoll`, applied as in [cars.md](cars.md) §2
 | Position, orientation, lean | recorded |
 | Suspension, steering | recorded; the game shows them only at level 0, which medal ghosts never have ([cars.md](cars.md) §6) |
 | Wheel spin | not recorded; −0x800 raw per moving record, in the wrong direction ([cars.md](cars.md) §6) |
-| Lamps, engine, gear, rpm, sound, smoke | not recorded; the game sets none of them for a ghost |
+| Lamps, engine, gear, rpm, sound, smoke | not recorded; the game sets none of them for a ghost. What our app shows instead: [car-effects.md](car-effects.md) |
 
 **No interpolation:** each update shows exactly one record.
 

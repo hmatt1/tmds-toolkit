@@ -14,12 +14,16 @@
 
 pub mod camera;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod car_effects_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod draw_log;
 mod drive;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drive_tests;
 mod editor;
+mod fade;
 mod fit;
+mod foreground;
 mod garage;
 mod ghost_bar;
 mod ghost_lines;
@@ -29,6 +33,7 @@ mod ghost_ui;
 mod ghosts;
 mod held_lines;
 mod held_over;
+mod looks;
 pub mod order;
 mod over;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -37,10 +42,14 @@ mod own;
 mod picture;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod picture_tests;
+mod race_display;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod race_display_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
 pub mod scene;
 mod screen;
+mod smoke;
 mod sound;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod sound_tests;
@@ -78,7 +87,6 @@ use crate::stays::{LANGUAGES, Stays};
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
-use garage::Car;
 use ghost_lines::GhostLines;
 use ghosts::Playback;
 use order::NoCull;
@@ -212,14 +220,14 @@ struct TracksView {
     sound_open: Cell<bool>,
     lines: GhostLines,
     editor: editor::Editor,
-    /// The game's signs for the countdown.
-    signs: over::Signs,
+    /// What the game draws over the picture.
+    foreground: foreground::Foreground,
     /// The cars' measures by environment, read with the first ghost.
     rigs: Option<Result<[CarRig; 3], String>>,
     /// How the camera of [`Mode::Above`] has been turned by hand. That of [`Mode::Follow`] is in the session.
     above: Orbit,
     /// What of the session the last picture showed, and how often playing had begun by then.
-    drawn: (u64, u64),
+    drawn: (u64, u64, u8),
     went_behind: u64,
     /// The picture's id, to know whether it has the keyboard.
     view_id: Option<egui::Id>,
@@ -244,6 +252,7 @@ impl TracksView {
         // Playing may have begun before this view was there.
         let went_behind = studio.read().stage.transport.went_behind;
         let library = Library::new(Some(source));
+        let foreground = foreground::Foreground::new(rom.as_deref());
         Self {
             rom,
             screen: Screen::new(gpu, library.clone()),
@@ -287,10 +296,10 @@ impl TracksView {
             sound_open: Cell::new(false),
             lines: GhostLines::default(),
             editor: editor::Editor::default(),
-            signs: over::Signs::default(),
+            foreground,
             rigs: None,
             above: camera::above(),
-            drawn: (0, 0),
+            drawn: (0, 0, 0),
             went_behind,
             view_id: None,
         }
@@ -981,6 +990,16 @@ impl TracksView {
         self.drawn = key;
     }
 
+    /// How far the sky has turned: with the race, or by itself for whoever wants that.
+    fn sky_angle(&self) -> Option<i32> {
+        if self.moving_sky {
+            return self.screen.sky_angle();
+        }
+        let (start, spin) = self.screen.picture.sky()?;
+        let updates = self.playback.state().sky_turned()?;
+        Some(tmds_render::track::sky_angle_after(start, spin, updates))
+    }
+
     /// Whether the race can be seen, for its clock.
     fn tell_picture(&self) {
         // First what does not get better by waiting: nothing is loaded on a lost device.
@@ -997,10 +1016,10 @@ impl TracksView {
     /// Draws the picture, with the cars of this frame.
     fn draw(&mut self, ui: &egui::Ui, rect: egui::Rect, camera: Camera, cars: &[Placed]) {
         // Of cars with the same rank the last of the list comes first, so that the best medal lies over the others.
-        let mut cars: Vec<Car> = cars.iter().rev().map(Car::from).collect();
+        let (mut cars, smoke) = self.cars_and_smoke(cars);
         cars.extend(self.drivers_car());
         let lines = self.ghost_lines();
-        let over = self.start_over();
+        let over = self.over();
         // Whoever drives sees what the game shows.
         let mut overlays = self.show;
         overlays[MARKERS] &= !self.is_driving();
@@ -1013,7 +1032,7 @@ impl TracksView {
             clears_black: self.mode == Mode::Start,
             lamp: self.start_lamp(),
             haze: self.haze[self.mode as usize],
-            sky_angle: self.screen.sky_angle(),
+            sky_angle: self.sky_angle(),
             wireframe: self.wireframe,
             overlays,
             overlays_through: self.on_top,
@@ -1023,6 +1042,7 @@ impl TracksView {
                 detailed: self.playback.detailed,
                 cars: &cars,
             },
+            smoke: &smoke,
             over: &over,
             ..Frame::default()
         };
@@ -1179,6 +1199,10 @@ impl TracksView {
                     );
                 ui.add_enabled_ui(turns, |ui| {
                     ui.checkbox(&mut self.moving_sky, "Moving clouds")
+                        .on_hover_text(
+                            "The sky turns all the time, also while no race goes on. With the race it turns as in the game; the switch for \
+                             that is behind \"Volume\".",
+                        )
                         .on_disabled_hover_text("The sky only moves during the day.");
                 });
                 ui.checkbox(&mut self.show[GRID], "Building grid")

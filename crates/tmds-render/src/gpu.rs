@@ -53,7 +53,8 @@ const SHADOW_POLYGON_ID: u8 = 2;
 /// Stencil bits 0-5: the polygon ID + 1 of the last translucent pixel, 0 for none. (IDs 62 and 63 share a value; the
 /// game uses neither for polygons.)
 const STENCIL_TRANSLUCENT: u32 = 0x3F;
-/// Bit 6: the pixel has polygon ID 2, by an opaque polygon or a shadow already drawn there.
+/// Bit 6: the pixel has polygon ID 2, by the last polygon that was drawn there before the last shadow, or by a shadow. After the last shadow: it is
+/// one of a car or of a shadow.
 const STENCIL_SHADOW_ID: u32 = 0x40;
 /// Bit 7: the shadow mask, the pixel's surface is in front of the volume's back.
 const STENCIL_SHADOW_MASK: u32 = 0x80;
@@ -528,6 +529,12 @@ enum PipeKind {
     Translucent {
         depth_equal: bool,
         depth_write: bool,
+        /// A shadow is still to come, and goes by this polygon's ID.
+        before_shadow: bool,
+    },
+    /// What is translucent on a car once more, after the last shadow and without colours: the ribbons have to know that it is one.
+    CarMark {
+        depth_equal: bool,
     },
     Wire {
         depth_test: bool,
@@ -1348,7 +1355,9 @@ impl Renderer {
             }),
         };
         let color_writes = match kind {
-            PipeKind::Shadow(ShadowStep::Mask | ShadowStep::Clear) => wgpu::ColorWrites::empty(),
+            PipeKind::Shadow(ShadowStep::Mask | ShadowStep::Clear) | PipeKind::CarMark { .. } => {
+                wgpu::ColorWrites::empty()
+            }
             _ => wgpu::ColorWrites::ALL,
         };
         let w_writes = match kind {
@@ -1367,6 +1376,7 @@ impl Renderer {
             PipeKind::Translucent {
                 depth_equal,
                 depth_write,
+                ..
             } => (
                 if depth_equal {
                     wgpu::CompareFunction::Always
@@ -1374,6 +1384,15 @@ impl Renderer {
                     wgpu::CompareFunction::Less
                 },
                 depth_write,
+            ),
+            // It may have written its own depth.
+            PipeKind::CarMark { depth_equal } => (
+                if depth_equal {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::LessEqual
+                },
+                false,
             ),
             PipeKind::Wire { depth_test } => (
                 if depth_test {
@@ -1398,12 +1417,19 @@ impl Renderer {
         let (stencil_face, read_mask, write_mask) = match kind {
             // Whether the topmost opaque pixel has the shadow's polygon ID.
             PipeKind::Opaque { .. } => (face(always, Keep, Replace), 0, STENCIL_SHADOW_ID),
-            // A translucent pixel is not drawn over a translucent pixel with the same polygon ID.
-            PipeKind::Translucent { .. } => (
+            // A translucent pixel is not drawn over a translucent pixel with the same polygon ID. From then on it is its own ID that a shadow
+            // goes by, not that of what is behind it: a lamp over the body of its car is darkened. After the last shadow the bit stays as it is:
+            // the ribbons take it for what is a car, also behind smoke and leaves.
+            PipeKind::Translucent { before_shadow, .. } => (
                 face(wgpu::CompareFunction::NotEqual, Keep, Replace),
                 STENCIL_TRANSLUCENT,
-                STENCIL_TRANSLUCENT,
+                if before_shadow {
+                    STENCIL_TRANSLUCENT | STENCIL_SHADOW_ID
+                } else {
+                    STENCIL_TRANSLUCENT
+                },
             ),
+            PipeKind::CarMark { .. } => (face(always, Keep, Replace), 0, STENCIL_SHADOW_ID),
             PipeKind::Shadow(ShadowStep::Mask) => {
                 (face(always, Replace, Keep), 0, STENCIL_SHADOW_MASK)
             }
@@ -2510,7 +2536,37 @@ fn plan_draws(instances: &[Inst<'_>], scene: &Scene, view: &Mat4, view_rot: &Mat
         );
     }
     // In submission order, as the game: it sorts by hand (`GX_SORTMODE_MANUAL`).
+    let is_shadow = |d: &DrawCall| matches!(d.kind, PipeKind::Shadow(_));
+    let last = translucent.iter().rposition(is_shadow).unwrap_or(0);
+    let mut marks = Vec::new();
+    for d in &mut translucent[..last] {
+        let PipeKind::Translucent {
+            depth_equal,
+            before_shadow,
+            ..
+        } = &mut d.kind
+        else {
+            continue;
+        };
+        *before_shadow = true;
+        // A lamp has taken the mark away from the car's pixels, and only where its shadow falls is it there again.
+        let of_a_car = |m: &Material| m.polygon_id == SHADOW_POLYGON_ID;
+        if d.stencil & STENCIL_SHADOW_ID == 0
+            && instances[d.instance].materials.iter().any(of_a_car)
+        {
+            marks.push(DrawCall {
+                kind: PipeKind::CarMark {
+                    depth_equal: *depth_equal,
+                },
+                stencil: STENCIL_SHADOW_ID,
+                ..*d
+            });
+        }
+    }
+    let after = translucent.split_off((last + 1).min(translucent.len()));
     plan.pass_b.extend(translucent);
+    plan.pass_b.extend(marks);
+    plan.pass_b.extend(after);
     plan.pass_b.extend(wires);
     plan
 }
@@ -2665,6 +2721,11 @@ fn plan_instance(
             });
         }
         let Some(cull) = drawn else { continue };
+        let shadow_id = if mat.polygon_id == SHADOW_POLYGON_ID {
+            STENCIL_SHADOW_ID
+        } else {
+            0
+        };
         let opaque = DrawCall {
             instance,
             mesh: index,
@@ -2674,11 +2735,7 @@ fn plan_instance(
             cull,
             uniform: opaque_slot,
             texture,
-            stencil: if mat.polygon_id == SHADOW_POLYGON_ID {
-                STENCIL_SHADOW_ID
-            } else {
-                0
-            },
+            stencil: shadow_id,
         };
         if mat.depth_equal {
             plan.pass_b.push(opaque);
@@ -2700,11 +2757,12 @@ fn plan_instance(
                 kind: PipeKind::Translucent {
                     depth_equal: mat.depth_equal,
                     depth_write: mat.translucent_depth_update,
+                    before_shadow: false,
                 },
                 cull,
                 uniform: translucent_slot,
                 texture,
-                stencil: (u32::from(mat.polygon_id & 63) + 1).min(STENCIL_TRANSLUCENT),
+                stencil: (u32::from(mat.polygon_id & 63) + 1).min(STENCIL_TRANSLUCENT) | shadow_id,
             });
         }
     }
