@@ -71,6 +71,10 @@ pub enum OracleError {
     SavesRejected(String),
     /// A guard in the save glue stopped the call.
     SavesFault(String),
+    /// The race oracle refused a track or a call (see `tmds_oracle::sim`). Says nothing about what the game does with it.
+    SimRejected(String),
+    /// A guard in the race glue stopped the call.
+    SimFault(String),
 }
 
 impl fmt::Display for OracleError {
@@ -137,6 +141,8 @@ impl fmt::Display for OracleError {
             ),
             Self::SavesRejected(why) => write!(f, "save input not run by the oracle: {why}"),
             Self::SavesFault(why) => write!(f, "save oracle: the call was stopped: {why}"),
+            Self::SimRejected(why) => write!(f, "track not run by the race oracle: {why}"),
+            Self::SimFault(why) => write!(f, "race oracle: the call was stopped: {why}"),
         }
     }
 }

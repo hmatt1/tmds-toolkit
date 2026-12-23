@@ -25,7 +25,7 @@ use crate::math::{
 use crate::model::{Material, PolygonMode, RenderModel, RgbaTexture, TexGen, limits};
 use crate::overlay::{
     GpuOverlay, LINE_VERTEX_SIZE, LineOverlay, OverlayDraw, OverlayGpu, OverlayUniform,
-    line_vertices, upload_vertices, validate_overlay,
+    line_vertices, overlay_slots, upload_vertices, validate_overlay,
 };
 use crate::scene::{ModelTransform, Scene, ViewMode, Wireframe};
 
@@ -1450,8 +1450,8 @@ impl Renderer {
     /// on top, alpha-blended by its colour's alpha.
     ///
     /// # Errors
-    /// As [`Renderer::render`]; [`RenderError::TooLarge`] for more than
-    /// [`crate::overlay::limits::MAX_OVERLAY_DRAWS`] overlays.
+    /// As [`Renderer::render`]; [`RenderError::TooLarge`] for overlays with more than
+    /// [`crate::overlay::limits::MAX_OVERLAY_MATRICES`] different matrices.
     pub fn render_with_overlays(
         &mut self,
         target: &OffscreenTarget,
@@ -1459,10 +1459,7 @@ impl Renderer {
         scene: &Scene,
         overlays: &[OverlayDraw<'_>],
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
-        let max = crate::overlay::limits::MAX_OVERLAY_DRAWS;
-        if overlays.len() > max {
-            return Err(too_large("overlay draws", overlays.len(), max));
-        }
+        overlay_slots(overlays)?;
         let inst = [Inst {
             model,
             transform: scene.model,
@@ -1488,7 +1485,7 @@ impl Renderer {
     ///
     /// # Errors
     /// [`RenderError::TooLarge`] past [`limits::MAX_INSTANCES`], [`limits::MAX_SCENE_MESHES`] or
-    /// [`crate::overlay::limits::MAX_OVERLAY_DRAWS`]; [`RenderError::BadInstance`]; [`RenderError::BufferTooLarge`]
+    /// [`crate::overlay::limits::MAX_OVERLAY_MATRICES`]; [`RenderError::BadInstance`]; [`RenderError::BufferTooLarge`]
     /// when the per-draw uniforms exceed the device's buffer limit.
     pub fn render_scene(
         &mut self,
@@ -1497,10 +1494,7 @@ impl Renderer {
         scene: &Scene,
         overlays: &[OverlayDraw<'_>],
     ) -> Result<wgpu::SubmissionIndex, RenderError> {
-        let max = crate::overlay::limits::MAX_OVERLAY_DRAWS;
-        if overlays.len() > max {
-            return Err(too_large("overlay draws", overlays.len(), max));
-        }
+        overlay_slots(overlays)?;
         validate_instances(instances)?;
         let insts: Vec<Inst<'_>> = instances
             .iter()
@@ -1694,13 +1688,16 @@ impl Renderer {
     ) {
         let device = &self.device;
         let ov = self.overlay.get_or_insert_with(|| OverlayGpu::new(device));
-        // At most MAX_OVERLAY_DRAWS (checked by the caller).
-        ov.ensure_capacity(device, overlays.len() as u64);
+        // Checked by the caller already.
+        let Ok((matrices, slots)) = overlay_slots(overlays) else {
+            return;
+        };
+        ov.ensure_capacity(device, matrices.len() as u64);
         let stride = ov.stride as usize;
-        let mut bytes = vec![0u8; stride * overlays.len()];
-        for (i, d) in overlays.iter().enumerate() {
+        let mut bytes = vec![0u8; stride * matrices.len()];
+        for (i, m) in matrices.iter().enumerate() {
             let u = OverlayUniform {
-                mvp: mul4(&d.matrix, base_view_proj),
+                mvp: mul4(m, base_view_proj),
             };
             bytes[i * stride..i * stride + size_of::<OverlayUniform>()]
                 .copy_from_slice(bytemuck::bytes_of(&u));
@@ -1735,12 +1732,18 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        for (i, d) in overlays.iter().enumerate() {
+        // State that is set already is not set again: of hundreds of lines only the buffers differ.
+        let (mut last_pipeline, mut last_slot) = (None, None);
+        for (d, slot) in overlays.iter().zip(slots) {
             let (Some(buffer), Some(pipeline)) = (&d.overlay.buffer, ov.get(d.depth_test)) else {
                 continue;
             };
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &ov.bind_group, &[(i * stride) as u32]);
+            if last_pipeline.replace(d.depth_test) != Some(d.depth_test) {
+                pass.set_pipeline(pipeline);
+            }
+            if last_slot.replace(slot) != Some(slot) {
+                pass.set_bind_group(0, &ov.bind_group, &[(slot * stride) as u32]);
+            }
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..d.overlay.vertices, 0..1);
         }

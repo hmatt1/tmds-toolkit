@@ -17,6 +17,8 @@ mod tracks_cmd;
 mod cars_cmd;
 // G-core (M6).
 mod ghosts_cmd;
+// M15.
+mod drive_cmd;
 // A-core (M7).
 mod images_cmd;
 mod sounds_cmd;
@@ -90,7 +92,7 @@ enum Command {
         #[command(subcommand)]
         command: CarsCommand,
     },
-    /// Medal ghosts: the recorded bronze, silver and gold drives of the 90 races.
+    /// Ghosts: the recorded bronze, silver and gold drives of the 90 races, and new ones made of buttons.
     Ghosts {
         #[command(subcommand)]
         command: GhostsCommand,
@@ -240,6 +242,78 @@ enum GhostsCommand {
         /// A warning on stderr says when the recording stops before the finish.
         #[arg(long, conflicts_with = "json")]
         path: bool,
+    },
+    /// Drive a list of buttons exactly as the game would, and write the ghost: a normal ghost of the game that also holds the buttons.
+    ///
+    /// BUTTONS is a text file such as `a:220 a+left:5 -:8 b+right:12`: buttons, a colon, and for how many updates they are held (59.83 a
+    /// second). The buttons are a (accelerate), b (brake), left, right, up, down, r (horn), x (back to the checkpoint), y (back to the
+    /// start), and - for none. The list begins with the countdown, 181 updates; --from-go leaves that out. `#` begins a remark. One remark
+    /// has a meaning: `# begins at update 19` does the same as --from 19.
+    ///
+    /// TRACK is any track of `tracks list`, e.g. `sta/practice/0`, `pla/easy/1`, `puz/hard/2`. With --save it is the number of a slot in that
+    /// save (0 to 59, see `saves show`), with --packed the path of a file that holds nothing but a packed track.
+    Drive {
+        rom: PathBuf,
+        track: String,
+        buttons: PathBuf,
+        /// The ghost file to write.
+        #[arg(short, long)]
+        output: PathBuf,
+        /// The list begins with the "go". The countdown is added in front, with nothing pressed.
+        #[arg(long)]
+        from_go: bool,
+        /// The list begins at this update of the countdown (0 to 181). Nothing is pressed before.
+        #[arg(long, conflicts_with = "from_go", value_name = "UPDATE")]
+        from: Option<usize>,
+        /// TRACK is a slot of this save file. It is only read.
+        #[arg(long, conflicts_with = "packed")]
+        save: Option<PathBuf>,
+        /// TRACK is a file with a packed track.
+        #[arg(long)]
+        packed: bool,
+        /// Put the layout of your own track into the file, so that others can watch and check the ghost. Everybody who gets the file gets the
+        /// track then; its name and yours are not in it.
+        #[arg(long)]
+        include_track: bool,
+        /// Write over an existing file.
+        #[arg(long)]
+        force: bool,
+        /// A skin for the car (folder 0..15), kept in the file.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..16))]
+        skin: Option<u8>,
+        /// The driver's name, kept in the file. Everybody who gets the file can read it.
+        #[arg(long)]
+        driver: Option<String>,
+        /// The day of the drive in UTC, like 2026-12-23. Without this the file has none.
+        #[arg(long)]
+        date: Option<String>,
+        /// Which balloons a Rally or Stadium track has (0..2), as in `tracks show`. The game picks one at random.
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..3))]
+        balloon: u8,
+        /// Print JSON instead of text, with the units of `ghosts list --json`.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Look into a ghost file, and drive its buttons again: do they give exactly the recorded drive, and if not, from where on? Medal ghosts and
+    /// ghosts of other programs have no buttons.
+    ///
+    /// The exit code is 0 when the drive is the same, 1 when it differs or the file is damaged, and 3 when it could not be checked: no buttons, no
+    /// track, or made by a newer toolkit.
+    Check {
+        rom: PathBuf,
+        file: PathBuf,
+        /// Print JSON instead of text. `check` is always there: same, differs, damaged or not_checked, with a `reason` and a `message`.
+        #[arg(long)]
+        json: bool,
+        /// Show the driver's name, in the text or the JSON. It can be personal.
+        #[arg(long)]
+        names: bool,
+        /// Look for the ghost's track in this save file, too. It is only read.
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Look at this packed track, too.
+        #[arg(long)]
+        packed: Option<PathBuf>,
     },
 }
 #[derive(Subcommand)]
@@ -437,6 +511,11 @@ fn main() -> ExitCode {
             eprintln!("{}", saves_cmd::usage_error(&e));
             std::process::exit(e.exit_code());
         }
+        // The same for the other commands that take a save: clap would repeat its path.
+        if mistake && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--save")) {
+            eprintln!("error: the command line cannot be read. For its options, try 'tmds ghosts drive --help'");
+            std::process::exit(e.exit_code());
+        }
         e.exit()
     });
     let result = match cli.command {
@@ -539,6 +618,56 @@ fn main() -> ExitCode {
                     path,
                 },
         } => ghosts_show(&rom, &track, &medal, json, path),
+        Command::Ghosts {
+            command:
+                GhostsCommand::Drive {
+                    rom,
+                    track,
+                    buttons,
+                    output,
+                    from_go,
+                    from,
+                    save,
+                    packed,
+                    include_track,
+                    force,
+                    skin,
+                    driver,
+                    date,
+                    balloon,
+                    json,
+                },
+        } => date
+            .map(|d| drive_cmd::parse_date(&d))
+            .transpose()
+            .and_then(|date_utc| {
+                let options = drive_cmd::DriveOptions {
+                    balloon,
+                    about: tmds_sim::ghost::About {
+                        skin,
+                        driver,
+                        date_utc,
+                        with_track: include_track,
+                    },
+                    from: from.or(from_go.then_some(tmds_sim::driver::COUNTDOWN)),
+                };
+                let which = track_to_drive(&track, save.as_deref(), packed)?;
+                ghosts_drive(&rom, &which, &buttons, &output, force, json, options)
+            }),
+        Command::Ghosts {
+            command:
+                GhostsCommand::Check {
+                    rom,
+                    file,
+                    json,
+                    names,
+                    save,
+                    packed,
+                },
+        } => match ghosts_check(&rom, &file, json, names, save.as_deref(), packed.as_deref()) {
+            Ok(outcome) => return ExitCode::from(outcome.exit_code()),
+            Err(e) => Err(e),
+        },
         Command::Images {
             command: ImagesCommand::List { rom, json },
         } => images_list(&rom, json),
@@ -714,6 +843,121 @@ fn ghosts_show(rom_path: &Path, track: &str, medal: &str, json: bool, path: bool
         ghosts_cmd::show_text(&medals, medal)?
     };
     write_stdout(text.as_bytes())
+}
+
+/// Files a person names: a button list or a ghost. Both are far smaller.
+const MAX_SMALL_FILE: u64 = 16 << 20;
+
+fn read_small(path: &Path) -> Result<Vec<u8>> {
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let size = std::fs::metadata(path).map_err(fail)?.len();
+    if size > MAX_SMALL_FILE {
+        return Err(format!("{}: {size} bytes are too many for this", path.display()).into());
+    }
+    Ok(std::fs::read(path).map_err(fail)?)
+}
+
+/// Runs `f` with the game's files that driving needs.
+fn with_game<T>(rom_path: &Path, f: impl FnOnce(&drive_cmd::Game<'_>) -> Result<T>) -> Result<T> {
+    let data = read_rom(rom_path)?;
+    let rom = Rom::open(&data)?;
+    let vfs = Vfs::from_rom(&rom)?;
+    let tracks = tmds_core::tracks::TrackLibrary::from_rom(&rom, &vfs)?;
+    let cars = tmds_core::cars::CarLibrary::from_vfs(&vfs)?;
+    f(&drive_cmd::Game { vfs, tracks, cars })
+}
+
+/// What TRACK means. Messages do not repeat a path: a save's can hold the visitor's name.
+fn track_to_drive(track: &str, save: Option<&Path>, packed: bool) -> Result<drive_cmd::Which> {
+    use tmds_core::tracks::CustomSource;
+    let own = |from, track| drive_cmd::Which::Own(Box::new(drive_cmd::OwnTrack { from, track }));
+    if let Some(save) = save {
+        let slot: u8 = track
+            .parse()
+            .map_err(|_| "with --save the track is the number of a slot, 0 to 59")?;
+        let save = saves_cmd::open(save)?;
+        let track = save.track(slot).map_err(|e| format!("slot {slot}: {e}"))?;
+        return Ok(own(CustomSource::Slot(slot), track.clone()));
+    }
+    if packed {
+        let track = saves_cmd::read_packed(Path::new(track))?;
+        return Ok(own(CustomSource::PackedFile, track));
+    }
+    Ok(drive_cmd::Which::BuiltIn(tracks_cmd::table_source(track)?))
+}
+
+fn ghosts_drive(
+    rom: &Path,
+    which: &drive_cmd::Which,
+    buttons: &Path,
+    output: &Path,
+    force: bool,
+    json: bool,
+    options: drive_cmd::DriveOptions,
+) -> Result<()> {
+    if output.exists() && !force {
+        return Err(format!(
+            "{} exists already; --force writes over it",
+            output.display()
+        )
+        .into());
+    }
+    let list = String::from_utf8(read_small(buttons)?)
+        .map_err(|_| format!("{}: this is not a text file", buttons.display()))?;
+    let done = with_game(rom, |game| drive_cmd::drive(game, which, &list, options))?;
+    let fail = |e: std::io::Error| format!("{}: {e}", output.display());
+    std::fs::write(output, &done.file).map_err(fail)?;
+    if std::fs::read(output).map_err(fail)? != done.file {
+        return Err(format!(
+            "{}: what is on the disk is not what was written",
+            output.display()
+        )
+        .into());
+    }
+    if json {
+        return write_stdout(done.json.as_bytes());
+    }
+    let text = format!(
+        "{}Written:    {} ({} bytes)\n",
+        done.text,
+        output.display(),
+        done.file.len()
+    );
+    write_stdout(text.as_bytes())
+}
+
+fn ghosts_check(
+    rom: &Path,
+    file: &Path,
+    json: bool,
+    names: bool,
+    save: Option<&Path>,
+    packed: Option<&Path>,
+) -> Result<drive_cmd::Outcome> {
+    use tmds_core::tracks::CustomSource;
+    let bytes = read_small(file)?;
+    let mut own = Vec::new();
+    if let Some(save) = save {
+        let save = saves_cmd::open(save)?;
+        for slot in 0..tmds_core::save::SLOT_COUNT {
+            // Empty and damaged slots have no track.
+            if let Ok(track) = save.track(slot) {
+                own.push(drive_cmd::OwnTrack {
+                    from: CustomSource::Slot(slot),
+                    track: track.clone(),
+                });
+            }
+        }
+    }
+    if let Some(packed) = packed {
+        own.push(drive_cmd::OwnTrack {
+            from: CustomSource::PackedFile,
+            track: saves_cmd::read_packed(packed)?,
+        });
+    }
+    let done = with_game(rom, |game| Ok(drive_cmd::check(game, &bytes, names, own)))?;
+    write_stdout(if json { &done.json } else { &done.text }.as_bytes())?;
+    Ok(done.outcome)
 }
 
 fn images_list(rom_path: &Path, json: bool) -> Result<()> {

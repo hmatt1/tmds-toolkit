@@ -1,0 +1,1309 @@
+//! Driving (R3): who is at the wheel, and the commands for it. The car, the time and the buttons' rules are `tmds_sim::Driver`'s
+//! (`docs/studio/driving.md`); here is when it runs, what it means for the race on the screen, and how a drive becomes a ghost.
+//!
+//! While somebody drives, the race's clock follows the car: every ghost is shown at the same step.
+
+use std::time::Duration;
+
+use serde::Serialize;
+use tmds_core::cars::{CarParts, CarPose, CarRig, PoseSource};
+use tmds_core::ghosts::{Medal, Split, SplitPoint, roll_wheels, speed_between};
+use tmds_core::tracks::{Chase1Params, HudTime, Medals, TriggerKind, fx};
+use tmds_sim::ghost::{About, Block, Difference, Extra, Misfit, What, WriteError};
+use tmds_sim::{Buttons, Driver as Sim, Events, PutBack, Status, Stop, World};
+
+use crate::chase::{LiveChase, View};
+use crate::commands::{
+    Done, DriveBack, DriveBringBack, DriveGet, DriveHold, DriveKeepLast, DrivePause, DriveRestart,
+    DriveResume, DriveSetKeys, DriveStart, DriveStop, DriveTakeOver, LastSplitIs, PointIs, gaps,
+    resolve, step_of, still_read, within,
+};
+use crate::error::{Error, Kind};
+use crate::history::{By, Caller};
+use crate::jobs::JobId;
+use crate::names::{Change, GhostKey};
+use crate::own::{SKINS, clean_name};
+use crate::race::Race;
+use crate::session::{Session, State};
+use crate::studio::{Picture, Report};
+
+/// Steps before the race clock starts.
+pub const COUNTDOWN: i64 = tmds_sim::driver::COUNTDOWN as i64;
+/// The speedometer's u/s to km/h, as in tmds-core.
+const KMH: i32 = 14746;
+const UPDATES_PER_SECOND: f64 =
+    tmds_sim::driver::UPDATES as f64 / tmds_sim::driver::IN_SECONDS as f64;
+/// After a gap this long nobody has looked: a tab that was hidden, a computer that slept.
+const AWAY: f64 = 1.0;
+/// Room for two minutes, so that nothing has to grow in an ordinary drive.
+const ROOM: usize = 2 * 60 * 60;
+/// Things that happened that are told at once.
+const MOST_EVENTS: usize = 200;
+
+/// Buttons that go on after a pause when they are pressed.
+const PEDALS_AND_WHEEL: Buttons =
+    Buttons(Buttons::ACCELERATE.0 | Buttons::BRAKE.0 | Buttons::LEFT.0 | Buttons::RIGHT.0);
+
+/// Whether somebody drives.
+#[derive(Default)]
+pub enum Driving {
+    #[default]
+    No,
+    /// The track's collision map is being made, or a ghost is driven up to where somebody takes over.
+    Preparing(Preparing),
+    At(Box<Wheel>),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Preparing {
+    pub job: JobId,
+    pub who: Caller,
+    pub skin: u8,
+    pub against: Option<GhostKey>,
+    /// The ghost that is taken over, and the update from which on.
+    pub(crate) over: Option<(u32, usize)>,
+    /// Somebody works on it already.
+    pub(crate) begun: bool,
+    /// Turns since it was asked for.
+    pub(crate) turns: u8,
+}
+
+impl Driving {
+    pub fn wheel(&self) -> Option<&Wheel> {
+        match self {
+            Self::At(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        !matches!(self, Self::No)
+    }
+
+    pub fn who(&self) -> Option<Caller> {
+        match self {
+            Self::No => None,
+            Self::Preparing(p) => Some(p.who),
+            Self::At(w) => Some(w.who),
+        }
+    }
+
+    /// The skin of the car that is driven, or will be.
+    pub fn skin(&self) -> Option<u8> {
+        match self {
+            Self::No => None,
+            Self::Preparing(p) => Some(p.skin),
+            Self::At(w) => Some(w.skin),
+        }
+    }
+
+    /// For whoever has asked for the wheel and is not at it yet.
+    pub(crate) fn not_there_yet(&self, who: Caller) -> Option<Error> {
+        let Self::Preparing(p) = self else {
+            return None;
+        };
+        let e = Error::new(Kind::NotReady, "the car is not ready yet");
+        (p.who == who).then(|| e.with("job", p.job.to_string()))
+    }
+
+    /// For what cannot be done meanwhile.
+    pub(crate) fn in_the_way_of(&self, who: Caller) -> Option<Error> {
+        Some(if self.who()? == who {
+            Error::new(Kind::NotNow, "stop driving first")
+        } else {
+            let e = Error::new(Kind::Busy, "somebody is driving");
+            e.with("why", "driving")
+        })
+    }
+}
+
+/// What cannot be worked out from the car alone, for each update: going back has to give the same picture.
+#[derive(Clone, Copy)]
+struct Past {
+    chase: LiveChase,
+    /// Driven so far, in u, for wheels that roll.
+    distance: f64,
+    at: [i32; 3],
+    kmh: i32,
+}
+
+/// Somebody at the wheel.
+#[derive(Clone)]
+pub struct Wheel {
+    pub who: Caller,
+    pub skin: u8,
+    /// The ghost whose times are compared.
+    pub against: Option<GhostKey>,
+    sim: Sim,
+    chase: Chase1Params,
+    /// Before the first update, and after each one.
+    past: Vec<Past>,
+    /// The race has begun: before that it waits until the picture is there. Only for a person; a program begins when it says so.
+    began: bool,
+    /// It is to wait once it has begun: somebody has paused it already.
+    waits: bool,
+    /// What it has come to so far is a ghost already.
+    pub is_kept: bool,
+    /// Pictures between the last two updates are asked for; see [`Wheel::to_go`].
+    pub(crate) smooth: bool,
+    /// How much of the next update's time has gone by, from 0 to 1.
+    owed: f64,
+    /// How the car was one update before, if nothing has come between.
+    was: Option<CarPose>,
+    /// The buttons that the person holds, as far as the drive knows.
+    held: Buttons,
+    /// The person has pressed something: whoever reads the keys knows them.
+    pub touched: bool,
+    /// It has just gone on: the time until then is nobody's.
+    just_resumed: bool,
+    /// Updates that came too late, in the last second and in the one before.
+    late: [u32; 2],
+    since: f64,
+}
+
+impl Wheel {
+    pub(crate) fn new(p: &Preparing, sim: Sim, chase: Chase1Params) -> Self {
+        let mut past = Vec::with_capacity(ROOM);
+        past.push(first(&sim, &chase));
+        Self::with(p, sim, chase, past)
+    }
+
+    fn with(p: &Preparing, sim: Sim, chase: Chase1Params, past: Vec<Past>) -> Self {
+        Self {
+            who: p.who,
+            skin: p.skin,
+            against: p.against,
+            sim,
+            chase,
+            past,
+            began: p.who != Caller::Person,
+            waits: false,
+            is_kept: false,
+            smooth: false,
+            owed: 0.0,
+            was: None,
+            held: Buttons::NONE,
+            touched: false,
+            just_resumed: false,
+            late: [0; 2],
+            since: 0.0,
+        }
+    }
+
+    // --- time and buttons -----------------------------------------------------------------------------------
+
+    fn begin(&mut self) {
+        self.began = true;
+        if !self.waits {
+            self.resume();
+        }
+    }
+
+    fn resume(&mut self) {
+        self.waits = false;
+        if self.began {
+            self.sim.resume();
+            self.jumped();
+            self.just_resumed = true;
+        }
+    }
+
+    /// Time stood still, or went back.
+    fn jumped(&mut self) {
+        self.owed = 0.0;
+        self.was = None;
+    }
+
+    /// After each update.
+    fn remember(&mut self, was: CarPose, e: &Events) {
+        self.was = e.put_back.is_none().then_some(was);
+        let next = after(&self.sim, &self.chase, self.here(), e);
+        self.past.push(next);
+        // The simulation forgets earlier attempts when there is no more room.
+        let kept = self.sim.drive().progress().driven + 1;
+        let too_many = self.past.len().saturating_sub(kept);
+        self.past.drain(..too_many);
+    }
+
+    fn here(&self) -> &Past {
+        // There is always the first.
+        &self.past[self.past.len() - 1]
+    }
+
+    /// Real time goes by. Whether the car has moved on.
+    pub(crate) fn advance(&mut self, seconds: f64, seen: Report) -> bool {
+        let is_person = self.who == Caller::Person;
+        if !self.began {
+            if seen.ready_to_drive && seen.picture == Some(Picture::Shown) {
+                self.begin();
+            }
+            return false;
+        }
+        if is_person && (seen.picture != Some(Picture::Shown) || seconds > AWAY) {
+            self.let_go();
+            self.sim.pause();
+        }
+        if std::mem::take(&mut self.just_resumed) {
+            return false;
+        }
+        // In pieces that are shorter than an update, because each update leaves something behind. The simulation adds them up exactly.
+        const PIECE: Duration = Duration::from_millis(16);
+        let mut left = Duration::try_from_secs_f64(seconds).unwrap_or_default();
+        let mut driven = 0;
+        while !left.is_zero() && driven < tmds_sim::driver::MOST_PER_TURN {
+            let piece = left.min(PIECE);
+            left -= piece;
+            let before = self.sim.drive().progress().driven;
+            let was = self.pose();
+            let turn = self.sim.turn(piece);
+            if let Some(e) = turn.events().first() {
+                self.remember(was, e);
+                driven += 1;
+            } else if self.sim.status() != Status::Driving {
+                debug_assert_eq!(before, self.sim.drive().progress().driven);
+                break;
+            }
+        }
+        let updates = (seconds - left.as_secs_f64()) * UPDATES_PER_SECOND;
+        self.owed = (self.owed + updates - driven as f64).clamp(0.0, 1.0);
+        self.since += seconds;
+        let late = u32::try_from(Sim::updates_in(left)).unwrap_or(u32::MAX);
+        if self.is_running() {
+            self.late[0] = self.late[0].saturating_add(late);
+        }
+        if self.since >= 1.0 {
+            self.late = [0, self.late[0]];
+            self.since = 0.0;
+        }
+        driven > 0
+    }
+
+    /// The person's keys and pad: these went down.
+    pub(crate) fn press(&mut self, buttons: Buttons) {
+        self.touched = true;
+        self.held = self.held | buttons;
+        self.sim.press(buttons);
+        if buttons.has(PEDALS_AND_WHEEL) {
+            let stands = matches!(self.sim.status(), Status::Paused | Status::Refused { .. });
+            if !self.began {
+                self.waits = false;
+            } else if stands {
+                self.resume();
+            }
+        }
+    }
+
+    pub(crate) fn release(&mut self, buttons: Buttons) {
+        self.held = self.held.without(buttons);
+        self.sim.release(buttons);
+    }
+
+    /// The keyboard goes elsewhere.
+    pub(crate) fn let_go(&mut self) {
+        self.held = Buttons::NONE;
+        self.sim.release_all();
+    }
+
+    /// The buttons that the person holds, as far as the drive knows.
+    pub fn held(&self) -> Buttons {
+        self.held
+    }
+
+    pub(crate) fn pause(&mut self) {
+        self.waits |= !self.began;
+        self.sim.pause();
+        self.jumped();
+    }
+
+    /// From the countdown. The clock runs on if it was running, else it stands.
+    fn restart(&mut self) {
+        let ran = !self.began || self.is_running();
+        self.sim.restart();
+        let start = first(&self.sim, &self.chase);
+        self.past.clear();
+        self.past.push(start);
+        self.late = [0; 2];
+        self.is_kept = false;
+        self.jumped();
+        if !ran {
+            self.sim.pause();
+        } else if self.began {
+            self.resume();
+        }
+    }
+
+    /// Exactly so many updates on, without any time, or back; then it waits. How many it were: the end of the race, or a place where the
+    /// simulation cannot go on, may come first.
+    pub(crate) fn step(&mut self, steps: i32) -> i32 {
+        self.began = true;
+        self.sim.pause();
+        if steps < 0 {
+            return -self.back(steps.unsigned_abs() as usize);
+        }
+        let mut driven = 0;
+        while driven < steps {
+            let was = self.pose();
+            let Ok(e) = self.sim.update() else { break };
+            self.remember(was, &e);
+            driven += 1;
+        }
+        self.jumped();
+        driven
+    }
+
+    fn back(&mut self, updates: usize) -> i32 {
+        let before = self.sim.drive().progress().driven;
+        self.sim.back(updates);
+        let driven = self.sim.drive().progress().driven;
+        self.past.truncate(driven + 1);
+        self.is_kept = false;
+        self.jumped();
+        i32::try_from(before - driven).unwrap_or(i32::MAX)
+    }
+
+    // --- what there is to see -------------------------------------------------------------------------------
+
+    /// How much of the last update is still to be shown, in updates: with [`crate::Transport::smooth`] the picture goes from the update before it to
+    /// this one while the time for the next one goes by. 0: the picture shows the last update.
+    pub fn to_go(&self) -> f64 {
+        let glides = self.smooth && self.is_running() && self.was.is_some();
+        if glides { 1.0 - self.owed } else { 0.0 }
+    }
+
+    /// Whether the clock runs.
+    pub fn is_running(&self) -> bool {
+        self.began && self.sim.status() == Status::Driving
+    }
+
+    /// Whether the race has begun, countdown included.
+    pub fn has_begun(&self) -> bool {
+        self.began
+    }
+
+    pub fn status(&self) -> Status {
+        self.sim.status()
+    }
+
+    pub fn step_now(&self) -> i64 {
+        self.sim.step()
+    }
+
+    fn state(&self) -> &tmds_sim::State {
+        self.sim.state()
+    }
+
+    pub fn world(&self) -> &World {
+        self.sim.drive().world()
+    }
+
+    pub fn drive(&self) -> &tmds_sim::Drive {
+        self.sim.drive()
+    }
+
+    /// 3, 2, 1 before the start; `None` from then on.
+    pub fn countdown(&self) -> Option<i32> {
+        let race = &self.state().race;
+        let seconds = (race.clock.max(1) + 4095) / 4096;
+        (!race.started).then_some(if race.counting_down { seconds } else { 3 })
+    }
+
+    /// The race time as the game shows it, stopped at the finish.
+    pub fn clock(&self) -> HudTime {
+        HudTime::from_raw(self.time_raw())
+    }
+
+    fn time_raw(&self) -> i32 {
+        let race = &self.state().race;
+        let finish = self.finish_raw();
+        finish.unwrap_or(if race.started { race.clock } else { 0 })
+    }
+
+    /// The finish time in full, as a ghost has it.
+    pub fn finish_raw(&self) -> Option<i32> {
+        self.sim.drive().finish_time()
+    }
+
+    pub fn kmh(&self) -> i32 {
+        self.here().kmh
+    }
+
+    /// The lap it is in, and how many there are.
+    pub fn lap(&self) -> (i32, i32) {
+        let laps = self.world().laps();
+        let left = self.state().race.laps_left;
+        ((laps - left + 1).clamp(1, laps.max(1)), laps)
+    }
+
+    pub fn respawns(&self) -> u32 {
+        self.state().race.respawn_count
+    }
+
+    /// Updates of the last second there was no time for: then the race is slower than it should be.
+    pub fn late(&self) -> u32 {
+        self.late[1]
+    }
+
+    /// Where the car is, in u.
+    pub fn position(&self) -> [f32; 3] {
+        self.shown().matrix.m[3].map(|v| fx::to_f64(v) as f32)
+    }
+
+    /// The game's camera behind the car.
+    pub fn view(&self) -> View {
+        let here = self.here().chase.view(&self.chase);
+        let to_go = self.to_go() as f32;
+        match self.past.len().checked_sub(2) {
+            Some(before) if to_go > 0.0 => {
+                let was = self.past[before].chase.view(&self.chase);
+                here.towards(&was, to_go)
+            }
+            _ => here,
+        }
+    }
+
+    /// The car after the last update. Its wheels have not turned yet.
+    fn pose(&self) -> CarPose {
+        let s = self.state();
+        CarPose {
+            matrix: s.race.shown.into(),
+            body_roll: s.car.lean,
+            steering: s.car.steering,
+            spin: [0; 4],
+            compression: s.car.wheels.map(|w| w.compression),
+        }
+    }
+
+    /// The car as the picture shows it.
+    fn shown(&self) -> CarPose {
+        let here = self.pose();
+        match &self.was {
+            Some(was) if self.to_go() > 0.0 => between(&here, was, self.to_go()),
+            _ => here,
+        }
+    }
+
+    /// The car's parts, for drawing.
+    pub fn car(&self, rig: &CarRig) -> Option<CarParts> {
+        let mut pose = self.shown();
+        let before = self.past.len().checked_sub(2).map_or(0.0, |i| {
+            (self.here().distance - self.past[i].distance) * self.to_go()
+        });
+        pose.spin = roll_wheels(self.here().distance - before, rig.radius);
+        rig.assemble(&pose, PoseSource::Physics).ok()
+    }
+
+    /// The last place where the time was taken in this attempt, and the step it was at.
+    pub fn last_split(&self) -> Option<(Split, i64)> {
+        self.splits().next_back()
+    }
+
+    /// Every place where the time was taken in this attempt, in driving order.
+    fn splits(&self) -> impl DoubleEndedIterator<Item = (Split, i64)> + '_ {
+        let first = self.sim.drive().attempt().first;
+        self.marks().flat_map(move |m| {
+            let step = (m.update - first) as i64 + 1 - COUNTDOWN;
+            self.points(&m.events).map(move |s| (s, step))
+        })
+    }
+
+    /// What has happened in this attempt, up to the finish: the car rolls on, and what it crosses then counts for nothing.
+    fn marks(&self) -> impl DoubleEndedIterator<Item = &tmds_sim::Mark> + '_ {
+        let drive = self.sim.drive();
+        let from = drive
+            .marks()
+            .partition_point(|m| m.update < drive.attempt().first);
+        let all = &drive.marks()[from..];
+        let finish = all.iter().position(|m| m.events.finish.is_some());
+        all[..finish.map_or(all.len(), |i| i + 1)].iter()
+    }
+
+    /// The places of one update. The ends of laps come first, as in the game. More than four in one update cannot be told apart anyway.
+    fn points(&self, e: &Events) -> impl DoubleEndedIterator<Item = Split> + use<> {
+        let mut out = [None; 4];
+        let mut n = 0;
+        let mut add = |point, time: i32| {
+            if let Some(free) = out.get_mut(n) {
+                *free = Some(Split {
+                    point,
+                    time_raw: time.unsigned_abs(),
+                });
+                n += 1;
+            }
+        };
+        for lap in (e.lap - i32::from(e.laps_ended))..e.lap {
+            let lap = lap.unsigned_abs();
+            add(SplitPoint::LapEnd { lap }, e.time);
+        }
+        if e.checkpoints != 0 {
+            for (i, t) in self.world().track.triggers.iter().enumerate() {
+                if e.checkpoints & (1 << i) != 0
+                    && let TriggerKind::Checkpoint { number } = t.kind
+                {
+                    let point = SplitPoint::Checkpoint {
+                        lap: e.lap.unsigned_abs(),
+                        checkpoint: number.into(),
+                    };
+                    add(point, e.time);
+                }
+            }
+        }
+        if let Some(time) = e.finish {
+            add(SplitPoint::Finish, time);
+        }
+        out.into_iter().flatten()
+    }
+}
+
+/// `t` of the way from one pose to another that is one update away: the directions are made square again afterwards.
+fn between(a: &CarPose, b: &CarPose, t: f64) -> CarPose {
+    let mix = |a: i32, b: i32| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as i32;
+    let row =
+        |r: usize| std::array::from_fn(|k| fx::to_f64(mix(a.matrix.m[r][k], b.matrix.m[r][k])));
+    let long = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-9);
+    let unit = |v: [f64; 3]| v.map(|x| x / long(v));
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let (up, ahead) = (unit(row(1)), row(2));
+    let side = unit(cross(up, ahead));
+    let ahead = cross(side, up);
+    let raw = |v: [f64; 3]| v.map(|x| (x * 4096.0).round() as i32);
+    let mut out = *a;
+    out.matrix.m = [raw(side), raw(up), raw(ahead), raw(row(3))];
+    out.body_roll = mix(a.body_roll, b.body_roll);
+    out.steering = mix(a.steering, b.steering);
+    out.compression = std::array::from_fn(|w| mix(a.compression[w], b.compression[w]));
+    out
+}
+
+/// Where a car stands before its first update.
+fn first(sim: &Sim, chase: &Chase1Params) -> Past {
+    at_rest(sim.drive(), chase)
+}
+
+fn after(sim: &Sim, chase: &Chase1Params, before: &Past, e: &Events) -> Past {
+    next(sim.state(), chase, before, e)
+}
+
+fn at_rest(drive: &tmds_sim::Drive, chase: &Chase1Params) -> Past {
+    standing(drive.state(), chase)
+}
+
+fn standing(state: &tmds_sim::State, chase: &Chase1Params) -> Past {
+    let shown = state.race.shown;
+    Past {
+        chase: LiveChase::behind(chase, shown.into()),
+        distance: 0.0,
+        at: shown.position,
+        kmh: 0,
+    }
+}
+
+fn next(state: &tmds_sim::State, chase: &Chase1Params, before: &Past, e: &Events) -> Past {
+    let shown = state.race.shown;
+    if e.put_back.is_some() {
+        return Past {
+            distance: before.distance,
+            ..standing(state, chase)
+        };
+    }
+    // Before the start it only settles on its wheels, which is no speed.
+    let raw = if state.race.started {
+        speed_between(before.at, shown.position)
+    } else {
+        0
+    };
+    let apart = |k: usize| (fx::to_f64(shown.position[k]) - fx::to_f64(before.at[k])).powi(2);
+    Past {
+        chase: before.chase.led(chase, shown.into()),
+        distance: before.distance + (apart(0) + apart(1) + apart(2)).sqrt(),
+        at: shown.position,
+        kmh: fx::mul(raw, KMH) >> 12,
+    }
+}
+
+/// A ghost that is driven again up to the update from which on somebody takes over.
+pub(crate) struct UpTo {
+    drive: tmds_sim::Drive,
+    until: usize,
+    past: Vec<Past>,
+    chase: Chase1Params,
+}
+
+impl UpTo {
+    pub fn new(
+        block: &Block,
+        world: World,
+        until: usize,
+        chase: Chase1Params,
+    ) -> Result<Self, Error> {
+        let drive = block.drive(world);
+        let drive = drive.map_err(|e| Error::new(Kind::Failed, format!("{e}.")))?;
+        Ok(Self {
+            drive,
+            until,
+            past: Vec::with_capacity(until + ROOM),
+            chase,
+        })
+    }
+
+    /// Goes on for as long as `more` says yes. The simulation at the wheel's place, when it is there.
+    pub fn go(mut self, mut more: impl FnMut() -> bool) -> Result<Result<Rest, Error>, Box<Self>> {
+        // One after the other, as somebody would drive it: the camera and the wheels depend on every update.
+        while self.drive.progress().driven < self.until {
+            let before = self.drive.progress().driven;
+            if self.past.is_empty() {
+                self.past.push(at_rest(&self.drive, &self.chase));
+            }
+            if self.drive.advance(1).driven == before {
+                break;
+            }
+            let events = self.drive.marks().last().filter(|m| m.update == before);
+            let events = events.map(|m| m.events).unwrap_or_default();
+            let last = self.past[self.past.len() - 1];
+            self.past
+                .push(next(self.drive.state(), &self.chase, &last, &events));
+            if before % 64 == 63 && !more() {
+                return Err(Box::new(self));
+            }
+        }
+        if self.past.is_empty() {
+            self.past.push(at_rest(&self.drive, &self.chase));
+        }
+        let driven = self.drive.progress().driven;
+        Ok(match Sim::take_over(self.drive, driven) {
+            Ok(sim) => Ok(Rest {
+                sim: Box::new(sim),
+                past: self.past,
+                chase: self.chase,
+            }),
+            Err(e) => Err(Error::new(Kind::Failed, format!("{e}."))),
+        })
+    }
+}
+
+/// A place at the wheel that somebody can take.
+pub(crate) struct Rest {
+    sim: Box<Sim>,
+    past: Vec<Past>,
+    chase: Chase1Params,
+}
+
+impl Rest {
+    pub fn wheel(self, p: &Preparing) -> Wheel {
+        let mut w = Wheel::with(p, *self.sim, self.chase, self.past);
+        // It waits until somebody presses something: nobody's fingers are ready in the middle of a race.
+        w.began = true;
+        w.sim.pause();
+        w
+    }
+}
+
+/// What a drive has come to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    /// `None` if it has not got to the finish.
+    pub time_raw: Option<i32>,
+    pub won: Option<Grade>,
+    /// The ghost it was kept as.
+    pub ghost: Option<GhostKey>,
+}
+
+/// What a time is worth, by the game's rule: it has to be faster, not as fast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Grade {
+    Bronze,
+    Silver,
+    Gold,
+    Author,
+}
+
+impl Grade {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bronze => "bronze",
+            Self::Silver => "silver",
+            Self::Gold => "gold",
+            Self::Author => "author",
+        }
+    }
+}
+
+impl Race {
+    /// The times to beat, from bronze up, as far as they are known.
+    pub fn goals(&self) -> Vec<(Grade, u32)> {
+        let track = self.track.as_ref().map(|t| t.medals);
+        let all = match track {
+            Some(Medals::Race {
+                author,
+                gold,
+                silver,
+                bronze,
+            }) => [bronze, silver, gold, u32::try_from(author).ok()],
+            _ => {
+                let of = |m: Medal| self.driver(m.into())?.time_raw();
+                [of(Medal::Bronze), of(Medal::Silver), of(Medal::Gold), None]
+            }
+        };
+        let grades = [Grade::Bronze, Grade::Silver, Grade::Gold, Grade::Author];
+        let known = grades.into_iter().zip(all);
+        known.filter_map(|(g, t)| Some((g, t?))).collect()
+    }
+
+    /// What this time would have won.
+    pub fn grade(&self, time_raw: i32) -> Option<Grade> {
+        let time = u32::try_from(time_raw).ok()?;
+        let won = self.goals().into_iter().filter(|(_, goal)| time < *goal);
+        won.map(|(g, _)| g).max()
+    }
+}
+
+/// Whether a ghost's buttons give its drive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Check {
+    Checking(JobId),
+    /// To the last bit.
+    Same,
+    /// The difference arose in one of these steps, both included, or before in something that `what` does not show.
+    Differs {
+        from_step: i64,
+        to_step: i64,
+        /// Which part has shown it, always one of the same words; see [`Check::words`].
+        what: &'static str,
+        /// The physics that the file was driven with.
+        sim_version: u16,
+    },
+    /// Why nobody can say.
+    NotChecked(String),
+}
+
+impl Check {
+    pub(crate) fn differs(d: &Difference, sim_version: u16) -> Self {
+        let what = match d.what {
+            What::State => "state",
+            What::Record(_) => "place",
+            What::Times => "times",
+            What::Header => "header",
+            What::Respawns => "respawns",
+            What::Stopped(_) => "stopped",
+            What::BackToStart => "back_to_start",
+        };
+        Self::Differs {
+            from_step: d.from as i64 - COUNTDOWN,
+            to_step: d.to as i64 - COUNTDOWN,
+            what,
+            sim_version,
+        }
+    }
+
+    /// One of `what`'s words in a sentence.
+    pub fn words(what: &str) -> &'static str {
+        match what {
+            "stopped" => "the drive cannot go on there",
+            "times" => "finish or checkpoint times are others",
+            "respawns" => "the car was put back another number of times",
+            "back_to_start" => "the car goes back to the start",
+            _ => "the car is somewhere else",
+        }
+    }
+}
+
+/// Why a ghost has no buttons, or that it has: `medal`, `plain_file`, `damaged`, `newer`.
+pub(crate) fn why_no_buttons(extra: Option<&Extra>) -> Option<&'static str> {
+    match extra {
+        None => Some("medal"),
+        Some(Extra::None) => Some("plain_file"),
+        Some(Extra::Damaged(_)) => Some("damaged"),
+        Some(Extra::Newer { .. }) => Some("newer"),
+        Some(Extra::Good(_)) => None,
+    }
+}
+
+pub(crate) fn misfit(m: Misfit) -> &'static str {
+    match m {
+        Misfit::Track => "it was driven on another track",
+        Misfit::Kind => "it was driven by other rules",
+        Misfit::Balloon => "the track has no such balloons",
+        Misfit::Car => "it was driven with another car",
+        Misfit::CarNumbers => "the car had other numbers than the one of this game",
+        Misfit::Meshes => "the track's blocks had other shapes than those of this game",
+    }
+}
+
+/// The ghost file of what is driven, with its buttons, and the day if it is known.
+pub(crate) fn file_of(w: &Wheel, today: Option<u32>) -> Result<Vec<u8>, Error> {
+    let about = About {
+        skin: Some(w.skin),
+        date_utc: today,
+        ..About::default()
+    };
+    tmds_sim::ghost::write_ghost(w.drive(), &about).map_err(|e| match e {
+        WriteError::NotStarted => {
+            Error::new(Kind::NotNow, "there is nothing to keep before the start")
+        }
+        e => Error::new(Kind::Failed, format!("{e}.")),
+    })
+}
+
+impl State {
+    /// A ghost of the project as a file, with the paint it wears now.
+    pub fn file_of(&self, number: u32) -> Option<Vec<u8>> {
+        let file = self.doc.file(number)?;
+        let Some(block) = file.block() else {
+            return Some(file.bytes.to_vec());
+        };
+        // What it wears, also if somebody has put that back to the first paint.
+        let skin = self.doc.skin(crate::document::Whose::Own(number));
+        let skin = skin.unwrap_or(0);
+        if block.about.skin.unwrap_or(0) == skin {
+            return Some(file.bytes.to_vec());
+        }
+        let about = About {
+            skin: Some(skin),
+            ..block.about.clone()
+        };
+        let again = tmds_sim::ghost::write_again(&file.bytes, &about);
+        let again = again.and_then(Result::ok);
+        Some(again.unwrap_or_else(|| file.bytes.to_vec()))
+    }
+
+    /// The day that is written in a ghost's file, as days since 1970-01-01.
+    pub fn day_of(&self, number: u32) -> Option<u32> {
+        self.doc.file(number)?.block()?.about.date_utc
+    }
+
+    /// From this step of its own on a ghost cannot be taken over any more: it has finished. `None`: it never does.
+    pub fn finish_step(&self, key: GhostKey) -> Option<f64> {
+        let d = self.race.as_ref()?.driver(key)?;
+        let finish = d.splits.iter().find(|s| s.point == SplitPoint::Finish)?;
+        Some(d.tick_of(finish).floor())
+    }
+
+    /// Whether a ghost can be taken over, or why not.
+    ///
+    /// # Errors
+    /// `needs_buttons` or `not_ready`.
+    pub fn can_take_over(&self, key: GhostKey) -> Result<u32, Error> {
+        let needs = |why: &'static str| {
+            let text = "this ghost has no buttons that can be used, so nobody can take it over";
+            let e = Error::new(Kind::NeedsButtons, text);
+            e.with("ghost", key.to_string()).with("why", why)
+        };
+        let GhostKey::Number(n) = key else {
+            return Err(needs("medal"));
+        };
+        let file = self.doc.file(n);
+        if let Some(why) = why_no_buttons(file.map(|f| &f.extra)) {
+            return Err(needs(why));
+        }
+        match self.checks.get(&n) {
+            Some(Check::Same) => Ok(n),
+            Some(Check::Checking(job)) => Err(still_read(*job)),
+            None => Err(Error::new(Kind::NotReady, "this ghost is still being read")),
+            Some(Check::Differs { .. }) => Err(needs("differs")),
+            Some(Check::NotChecked(_)) => Err(needs("not_checked")),
+        }
+    }
+}
+
+// --- commands -----------------------------------------------------------------------------------------------
+
+/// The job, for what takes time.
+#[derive(Serialize)]
+pub struct Getting {
+    pub job: String,
+}
+
+/// Whoever is not at the wheel cannot take it. The person at the app always can.
+fn may(s: &State, by: By) -> Result<(), Error> {
+    match s.drive.who() {
+        Some(who) if who != by.who && by.who != Caller::Person => {
+            let e = Error::new(Kind::Busy, "somebody is driving");
+            Err(e.with("why", "driving"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The wheel that the caller is at.
+fn at_the_wheel(s: &mut Session, by: By) -> Result<&mut Wheel, Error> {
+    may(s.state(), by)?;
+    if let Some(e) = s.state().drive.not_there_yet(by.who) {
+        return Err(e);
+    }
+    match &mut s.state_mut().drive {
+        Driving::At(w) => Ok(w),
+        _ => Err(Error::needs("drive", "nobody is driving")),
+    }
+}
+
+impl DriveStart {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Getting, Error> {
+        may(s.state(), by)?;
+        let state = s.state();
+        let race = state.race.as_ref();
+        let race = race.ok_or_else(|| Error::needs("track", "no race is open"))?;
+        let worn = |skin: &u8| race.ghosts.iter().any(|e| e.skin == *skin);
+        // As in the game, which gives the medal ghosts paints that the player's car does not wear.
+        let free = || (0..SKINS).find(|skin| !worn(skin)).unwrap_or(0);
+        let skin = match self.skin {
+            None => free(),
+            Some(v) => within("skin", f64::from(v), (0.0, f64::from(SKINS - 1)))? as u8,
+        };
+        let against = match self.against {
+            Some(g) => Some(resolve(&state.sight(), g)?),
+            None => state.focus().map(|(k, _)| k),
+        };
+        let job = s.wants_to_drive(by, None, skin, against).to_string();
+        Ok(Getting { job })
+    }
+}
+
+impl DriveTakeOver {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Getting, Error> {
+        may(s.state(), by)?;
+        let state = s.state();
+        let key = resolve(&state.sight(), self.ghost)?;
+        let n = state.can_take_over(key)?;
+        let race = state.race.as_ref();
+        let entry = race.and_then(|r| r.entry(key));
+        let entry = entry.ok_or_else(|| Error::new(Kind::NotFound, "there is no such ghost"))?;
+        // Its own steps, with its countdown.
+        let step = entry.own_ticks(step_of(&state.sight(), self.at)?).floor();
+        let block = state.doc.file(n).and_then(|f| f.block());
+        let updates = block.map_or(0, |b| b.buttons.len()) as f64;
+        let from = -(COUNTDOWN as f64);
+        let mut last = updates + from;
+        if let Some(finish) = state.finish_step(key) {
+            if step >= finish {
+                let text = "it has finished by then: nothing is left to drive";
+                let e = Error::invalid(text).with("min", from);
+                return Err(e.with("max", finish - 1.0));
+            }
+            last = finish - 1.0;
+        }
+        let step = within("the step of this ghost", step, (from, last))?;
+        let (until, skin) = ((step - from) as usize, entry.skin);
+        let job = s.wants_to_drive(by, Some((n, until)), skin, Some(key));
+        let job = job.to_string();
+        Ok(Getting { job })
+    }
+}
+
+impl DriveHold {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
+        let w = at_the_wheel(s, by)?;
+        for (hold, button) in [
+            (self.left, Buttons::LEFT),
+            (self.right, Buttons::RIGHT),
+            (self.accelerate, Buttons::ACCELERATE),
+            (self.brake, Buttons::BRAKE),
+            (self.down, Buttons::DOWN),
+            (self.up, Buttons::UP),
+            (self.respawn, Buttons::RESPAWN),
+            (self.restart, Buttons::RESTART),
+            (self.horn, Buttons::HORN),
+        ] {
+            match hold {
+                Some(true) => w.sim.press(button),
+                Some(false) => w.sim.release(button),
+                None => {}
+            }
+        }
+        Ok(Done {})
+    }
+}
+
+impl DrivePause {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
+        at_the_wheel(s, by)?.pause();
+        s.turned();
+        Ok(Done {})
+    }
+}
+
+impl DriveResume {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
+        at_the_wheel(s, by)?.resume();
+        s.turned();
+        Ok(Done {})
+    }
+}
+
+impl DriveBack {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
+        let most = f64::from(i32::MAX);
+        let steps = within("steps", f64::from(self.steps), (1.0, most))? as usize;
+        at_the_wheel(s, by)?;
+        let finished = s.finished(false);
+        let w = at_the_wheel(s, by)?;
+        w.back(steps);
+        w.just_resumed = true;
+        let still = w.finish_raw().is_some();
+        if let Some(last) = finished.filter(|_| !still) {
+            s.state_mut().last = Some(last);
+        }
+        s.turned();
+        Ok(Done {})
+    }
+}
+
+/// What was kept, if anything.
+#[derive(Serialize)]
+pub struct Kept {
+    pub ghost: Option<String>,
+}
+
+impl DriveRestart {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
+        at_the_wheel(s, by)?;
+        let ghost = self.keep.then(|| s.keep(by, None)).transpose()?;
+        s.hold_finished(false);
+        at_the_wheel(s, by)?.restart();
+        s.turned();
+        let ghost = ghost.map(|g| g.to_string());
+        Ok(Kept { ghost })
+    }
+}
+
+impl DriveStop {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
+        may(s.state(), by)?;
+        if !s.state().drive.is_on() {
+            return Err(Error::needs("drive", "nobody is driving"));
+        }
+        let name = self.name.map(|n| clean_name(&n)).transpose()?;
+        // If it cannot be kept, driving goes on: nothing is lost by an error.
+        let ghost = self.keep.then(|| s.keep(by, name)).transpose()?;
+        let state = s.state();
+        let ended = state.drive.wheel().map(|w| {
+            let time_raw = w.finish_raw();
+            let race = state.race.as_ref();
+            Ended {
+                time_raw,
+                won: time_raw.and_then(|t| race?.grade(t)),
+                ghost,
+            }
+        });
+        s.leave_the_wheel(true);
+        let state = s.state_mut();
+        state.ended = ended;
+        if let Some(key) = ghost {
+            // The camera stays where it is.
+            state.stage.followed = key;
+        }
+        s.turned();
+        let ghost = ghost.map(|g| g.to_string());
+        Ok(Kept { ghost })
+    }
+}
+
+impl DriveKeepLast {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
+        let name = self.name.map(|n| clean_name(&n)).transpose()?;
+        let ghost = Some(s.keep_last(by, name)?.to_string());
+        s.turned();
+        Ok(Kept { ghost })
+    }
+}
+
+impl DriveBringBack {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Kept, Error> {
+        let ghost = Some(s.bring_back(by)?.to_string());
+        s.turned();
+        Ok(Kept { ghost })
+    }
+}
+
+impl DriveSetKeys {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Done, Error> {
+        if by.who != Caller::Person {
+            let text = "the keys are the person's: only they can change them";
+            return Err(Error::new(Kind::NotAllowed, text));
+        }
+        let keys = match self.keys {
+            Change::Keep => return Ok(Done {}),
+            Change::Reset => None,
+            Change::To(keys) => Some(keys),
+        };
+        let set = s.state_mut().keys.set(self.does, keys);
+        set.map_err(Error::invalid)?;
+        s.turned();
+        Ok(Done {})
+    }
+}
+
+// --- the query ----------------------------------------------------------------------------------------------
+
+/// Something that happened in this drive.
+#[derive(Serialize)]
+pub struct Happened {
+    /// The step after which it was so.
+    pub step: i64,
+    #[serde(flatten)]
+    pub what: Happening,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Happening {
+    /// The countdown is over.
+    Started,
+    /// The time was taken.
+    Split { at: PointIs, time_raw: u32 },
+    /// The car was put back, to the `start` or the last `checkpoint`.
+    PutBack { to: &'static str },
+}
+
+#[derive(Serialize)]
+pub struct DriveIs {
+    /// `nobody`, `preparing`, `waiting` (for the person's picture), `driving`, `paused`, `refused`, `over`, or `full` after half an hour.
+    pub state: &'static str,
+    /// While it is prepared.
+    pub job: Option<String>,
+    /// `person`, or a connection like `c3`.
+    pub who: Option<String>,
+    /// The ghost whose times are compared.
+    pub against: Option<String>,
+    pub step: Option<i64>,
+    /// Where the car is, in u.
+    pub position: Option<[f32; 3]>,
+    pub race_time_raw: Option<i32>,
+    pub kmh: Option<i32>,
+    pub lap: Option<i32>,
+    pub laps: Option<i32>,
+    pub respawns: Option<u32>,
+    pub last_split: Option<LastSplitIs>,
+    pub finish_time_raw: Option<i32>,
+    /// What the finish time would have won: `bronze`, `silver`, `gold`, `author`.
+    pub won: Option<&'static str>,
+    /// The sixth near piece, where the simulation cannot go on: `drive.back`, or press `respawn` or `restart`.
+    pub refused_piece: Option<u8>,
+    /// Steps of the last second for which there was no time: the race is slower than real time.
+    pub late_steps: Option<u32>,
+    /// Of this attempt, the last 200.
+    pub events: Vec<Happened>,
+    /// The ghost that the last drive was kept as.
+    pub kept: Option<String>,
+    /// The person's last finished drive, if they have not kept it: `drive.keep_last`.
+    pub last: Option<LastIs>,
+}
+
+#[derive(Serialize)]
+pub struct LastIs {
+    pub track: String,
+    pub time_raw: Option<i32>,
+    pub won: Option<&'static str>,
+}
+
+impl DriveGet {
+    pub(crate) fn get(self, s: &Session) -> Result<DriveIs, Error> {
+        let s = s.state();
+        let w = s.drive.wheel();
+        let preparing = match &s.drive {
+            Driving::Preparing(p) => Some(p.job.to_string()),
+            _ => None,
+        };
+        let state = match (w, &preparing) {
+            (None, None) => "nobody",
+            (None, Some(_)) => "preparing",
+            (Some(w), _) => w.state_name(),
+        };
+        let race = s.race.as_ref();
+        let ended = s.ended.as_ref();
+        let finish = w.and_then(Wheel::finish_raw);
+        let won = finish.and_then(|t| race?.grade(t));
+        let last_split = w.and_then(|w| {
+            let (split, _) = w.last_split()?;
+            Some(LastSplitIs {
+                split: (&split).into(),
+                gaps: gaps(race?, None, &split),
+            })
+        });
+        Ok(DriveIs {
+            state,
+            job: preparing,
+            who: s.drive.who().map(|w| w.to_string()),
+            against: w.and_then(|w| w.against).map(|k| k.to_string()),
+            step: w.map(Wheel::step_now),
+            position: w.map(Wheel::position),
+            race_time_raw: w.map(Wheel::time_raw),
+            kmh: w.map(Wheel::kmh),
+            lap: w.map(|w| w.lap().0),
+            laps: w.map(|w| w.lap().1),
+            respawns: w.map(Wheel::respawns),
+            last_split,
+            finish_time_raw: finish.or(ended.and_then(|e| e.time_raw)),
+            won: won.or(ended.and_then(|e| e.won)).map(Grade::name),
+            refused_piece: w.and_then(Wheel::refused),
+            late_steps: w.map(Wheel::late),
+            events: w.map(Wheel::events).unwrap_or_default(),
+            kept: ended.and_then(|e| e.ghost).map(|g| g.to_string()),
+            last: s.last.as_ref().map(|l| LastIs {
+                track: l.track.name(),
+                time_raw: l.time_raw,
+                won: l.won.map(Grade::name),
+            }),
+        })
+    }
+}
+
+impl Wheel {
+    /// As `drive.get` says it.
+    pub(crate) fn state_name(&self) -> &'static str {
+        if !self.began {
+            return "waiting";
+        }
+        match self.status() {
+            // Refused in a step by a command, which pauses.
+            Status::Paused if self.refused().is_some() => "refused",
+            Status::Driving => "driving",
+            Status::Paused => "paused",
+            Status::Refused { .. } => "refused",
+            Status::Over => "over",
+            Status::Full => "full",
+        }
+    }
+
+    /// The piece for which there is no room, if that is why it does not go on.
+    pub fn refused(&self) -> Option<u8> {
+        match (self.sim.status(), self.sim.drive().progress().stop) {
+            (Status::Refused { piece }, _) => Some(piece),
+            (Status::Paused, Some(Stop::SixthNearPiece { piece })) => Some(piece),
+            _ => None,
+        }
+    }
+
+    fn events(&self) -> Vec<Happened> {
+        let first = self.sim.drive().attempt().first;
+        let mut out = Vec::new();
+        for m in self.marks() {
+            let step = (m.update - first) as i64 + 1 - COUNTDOWN;
+            let mut add = |what| out.push(Happened { step, what });
+            if let Some(to) = m.events.put_back {
+                add(Happening::PutBack {
+                    to: match to {
+                        PutBack::Start => "start",
+                        PutBack::Checkpoint => "checkpoint",
+                    },
+                });
+            }
+            if m.events.started {
+                add(Happening::Started);
+            }
+            for s in self.points(&m.events) {
+                add(Happening::Split {
+                    at: s.point.into(),
+                    time_raw: s.time_raw,
+                });
+            }
+        }
+        let too_many = out.len().saturating_sub(MOST_EVENTS);
+        out.drain(..too_many);
+        out
+    }
+}

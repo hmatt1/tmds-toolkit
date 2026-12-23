@@ -13,13 +13,15 @@ use tmds_render::RgbaImage;
 use tmds_session::{Driver, GhostKey, Race, Recording, SPEEDS, made_up};
 
 use super::camera::{self, Mode};
-use super::ghost_ui::title;
+use super::garage::Car;
+use super::ghost_lines::line_id;
+use super::ghost_ui::car_problem;
 use super::rom_tests::rom_source;
 use super::view_tests::{A, assert_no_gpu_errors, picture, stage, view_with};
 use super::{DataState, TracksView};
 use crate::data_source::DataSource;
 use crate::test_gpu::gpu;
-use crate::test_ui::Window;
+use crate::test_ui::{Patience, Window};
 use crate::viewers::{SourceContext, SourceView};
 
 // --- made up ------------------------------------------------------------------------------------------------
@@ -27,18 +29,34 @@ use crate::viewers::{SourceContext, SourceView};
 /// The part of the view's UI that has to do with ghosts, around the picture.
 pub fn frame(w: &mut Window, v: &mut TracksView, events: Vec<egui::Event>) -> Duration {
     w.frame(events, |ui| {
-        v.step_loading(super::LOAD_BUDGET);
+        v.screen.load(super::LOAD_BUDGET);
         v.ghost_frame(ui);
         v.viewport(ui);
     })
 }
 
+/// The cars of the next frame, as the picture gets them.
+fn drawn_cars(v: &TracksView) -> Vec<Car> {
+    v.ghost_cars().iter().rev().map(Car::from).collect()
+}
+
+/// Whether a medal's car is drawn.
+fn is_drawn(v: &TracksView, m: Medal) -> bool {
+    v.ghost_cars().iter().any(|c| c.key == m.into())
+}
+
+/// What the view says about the cars, over the picture.
+fn problem(v: &TracksView) -> Option<String> {
+    car_problem(&v.screen.picture, &v.rigs, v.playback.focus().is_some())
+}
+
 /// Runs until nothing is loading any more.
 pub fn settle(w: &mut Window, v: &mut TracksView) {
     let mut calm = 0;
-    for i in 0.. {
+    let patience = Patience::new();
+    loop {
         let delay = frame(w, v, Vec::new());
-        calm = if delay == Duration::MAX && v.loading.is_none() {
+        calm = if delay == Duration::MAX && v.screen.picture.loading.is_none() {
             calm + 1
         } else {
             0
@@ -46,14 +64,14 @@ pub fn settle(w: &mut Window, v: &mut TracksView) {
         if calm > 2 {
             break;
         }
-        assert!(i < 200, "never comes to rest");
+        patience.check("rest");
     }
 }
 
 /// A view with one square and three made-up ghosts circling it.
 pub fn view(w: &Window) -> TracksView {
     let mut v = view_with(w, crate::cars::view_tests::files(&[Environment::Stadium]));
-    v.start(stage(&[A], 10, TimeOfDay::Day), false);
+    v.screen.start(stage(&[A], 10, TimeOfDay::Day), false);
     v.playback.open(Some(made_up::race()));
     v.rigs = Some(Ok([made_up::rig(); 3]));
     let around = ([240.0, 0.0, 240.0], [400.0, 10.0, 400.0]);
@@ -76,12 +94,10 @@ fn put(w: &Window, m: Medal, what: Result<Driver, String>) {
 
 /// Lets the session read the ghosts of the track that has just been opened, without drawing anything.
 fn read_ghosts(w: &mut Window, v: &TracksView) {
-    for i in 0.. {
-        if v.playback.unread() == 0 {
-            break;
-        }
+    let patience = Patience::new();
+    while v.playback.unread() != 0 {
         w.host.turn_by(&w.ctx, 0.0);
-        assert!(i < 100, "never reads them");
+        patience.check("the ghosts");
     }
 }
 
@@ -131,10 +147,10 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
 
     // Paused and nothing moves: no frame is asked for, nothing is drawn.
     assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::MAX);
-    assert!(!v.render_needed);
+    assert!(!v.screen.render_needed);
 
     // Playing: a frame per frame, nothing is uploaded, and 60 frames are a second.
-    let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
+    let gpu = Rc::clone(&v.screen.gpu.as_ref().expect("a GPU").shared);
     let uploads = gpu.renderer.borrow().uploads_made();
     v.playback.toggle();
     for _ in 0..60 {
@@ -186,15 +202,15 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
         frame(&mut w, &mut v, Vec::new());
     }
     v.playback.step(0);
-    v.render_needed = true;
+    v.screen.render_needed = true;
     frame(&mut w, &mut v, Vec::new());
     let (at, played) = (v.playback.ticks(), picture(&v));
     v.playback.seek(340.0);
-    v.render_needed = true;
+    v.screen.render_needed = true;
     frame(&mut w, &mut v, Vec::new());
     assert_ne!(picture(&v).rgba, played.rgba);
     v.playback.seek(at);
-    v.render_needed = true;
+    v.screen.render_needed = true;
     frame(&mut w, &mut v, Vec::new());
     let back = picture(&v);
     let apart = back
@@ -206,16 +222,16 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
 
     // Every ghost, line and detail; the shared cars stay few.
     v.playback.show([true; 3]);
-    v.playback.lines = true;
+    v.lines.on = true;
     v.set_mode(Mode::Overview);
     settle(&mut w, &mut v);
-    assert!(v.ghost_lines.iter().all(Option::is_some));
+    assert!(v.screen.picture.lines.len() == 3);
     let detailed = picture(&v);
     assert!(v.playback.detailed, "the default");
     v.playback.detailed = false;
     settle(&mut w, &mut v);
     assert_ne!(picture(&v).rgba, detailed.rgba);
-    assert_eq!(v.garage.held(), (2, 3));
+    assert_eq!(v.screen.picture.garage.held(), (2, 3));
     // Playing uploads nothing with all of it either.
     let uploads = gpu.renderer.borrow().uploads_made();
     v.playback.seek(20.0);
@@ -226,7 +242,7 @@ fn a_made_up_ghost_drives_through_the_views_own_path() {
     assert!(v.playback.playing() && v.playback.ticks() > 50.0);
     assert_eq!(gpu.renderer.borrow().uploads_made(), uploads);
     assert_no_gpu_errors(&v);
-    assert_eq!((v.ghost_problem(), &v.errors.lines), (None, &None));
+    assert_eq!((problem(&v), &v.screen.picture.lines.error), (None, &None));
 }
 
 /// The cars of a frame in the scene's list: after the backdrop, before the pieces, and gone when they are switched off.
@@ -241,17 +257,16 @@ fn cars_come_after_the_backdrop() {
     v.playback.detailed = false;
     settle(&mut w, &mut v);
     let count = |v: &TracksView| {
-        let s = v.shown.as_ref().expect("complete");
-        let cars = v.ghost_cars();
-        let draws = v.garage.draws(
-            Some(Environment::Stadium),
-            s.plan.config,
-            false,
-            cars.iter().flatten(),
-        );
+        let s = v.screen.picture.shown.as_ref().expect("complete");
+        let cars = drawn_cars(v);
+        let draws =
+            v.screen
+                .picture
+                .garage
+                .draws(Some(Environment::Stadium), s.plan.config, false, &cars);
         let orders: Vec<u8> = draws.iter().map(|d| d.0).collect();
         let c = v.orbit.camera();
-        let all = s.instances(&c, 1.0, draws);
+        let all = s.instances(&c, None, 1.0, draws);
         (
             orders,
             all.len(),
@@ -259,20 +274,20 @@ fn cars_come_after_the_backdrop() {
         )
     };
     // A piece of the track comes after all cars, near as it may be.
-    if let Some(s) = &mut v.shown {
+    if let Some(s) = &mut v.screen.picture.shown {
         let piece = super::scene::Draw {
-            order: super::Order::Piece(0),
+            order: super::order::Order::Piece(0),
             ..s.plan.draws[0]
         };
         s.plan.draws.push(piece);
     }
-    v.render_needed = true;
+    v.screen.render_needed = true;
     frame(&mut w, &mut v, Vec::new());
     assert_eq!(count(&v).2, [false, false, true, false]);
-    if let Some(s) = &mut v.shown {
+    if let Some(s) = &mut v.screen.picture.shown {
         s.plan.draws.pop();
     }
-    v.render_needed = true;
+    v.screen.render_needed = true;
     frame(&mut w, &mut v, Vec::new());
     // The square's order value is 21, as the car's, so it comes first; then the car, then its shadow.
     assert_eq!(count(&v), (vec![21, 24], 3, vec![false, false, true]));
@@ -280,23 +295,34 @@ fn cars_come_after_the_backdrop() {
     assert_eq!(count(&v), (vec![], 1, vec![false]));
     // Another light: the car stays as it is until the one for this light is there.
     v.playback.show([false, false, true]);
-    if let Some(s) = &mut v.shown {
+    if let Some(s) = &mut v.screen.picture.shown {
         s.plan.config.fog_color = tmds_render::Rgb5::WHITE;
     }
     assert_eq!(count(&v).1, 3);
     settle(&mut w, &mut v);
-    v.render_needed = true;
+    v.screen.render_needed = true;
     frame(&mut w, &mut v, Vec::new());
     assert_eq!(count(&v).1, 3, "loaded for the new light");
-    assert_eq!(v.garage.held(), (1, 1), "the old one is gone");
+    assert_eq!(
+        v.screen.picture.garage.held(),
+        (1, 1),
+        "the old one is gone"
+    );
     // Not another environment's car, though.
     if let Some(r) = w.host.shell().session().race_mut() {
         r.env = Environment::Rally;
     }
     let env = v.playback.env();
-    let cars = v.ghost_cars();
-    let config = v.shown.as_ref().expect("complete").plan.config;
-    let draws = v.garage.draws(env, config, false, cars.iter().flatten());
+    let cars = drawn_cars(&v);
+    let config = v
+        .screen
+        .picture
+        .shown
+        .as_ref()
+        .expect("complete")
+        .plan
+        .config;
+    let draws = v.screen.picture.garage.draws(env, config, false, &cars);
     assert!(draws.is_empty());
 }
 
@@ -308,15 +334,15 @@ fn ghosts_wait_for_the_track() {
     };
     let mut w = Window::new(Some(&shared), [900, 600]);
     let mut v = view(&w);
-    while v.loading.is_some() {
-        v.step_loading(super::LOAD_BUDGET);
+    while v.screen.picture.loading.is_some() {
+        v.screen.load(super::LOAD_BUDGET);
     }
-    v.start(stage(&[A], 10, TimeOfDay::Day), true);
-    assert!(v.shown.is_some() && v.loading.is_some());
+    v.screen.start(stage(&[A], 10, TimeOfDay::Day), true);
+    assert!(v.screen.picture.shown.is_some() && v.screen.picture.loading.is_some());
     w.frame(Vec::new(), |ui| v.ghost_frame(ui));
-    assert_eq!(v.garage.held(), (0, 0));
+    assert_eq!(v.screen.picture.garage.held(), (0, 0));
     settle(&mut w, &mut v);
-    assert_eq!(v.garage.held(), (1, 1));
+    assert_eq!(v.screen.picture.garage.held(), (1, 1));
 }
 
 #[test]
@@ -328,17 +354,24 @@ fn what_does_not_fit_is_left_out_and_said() {
     let mut v = view(&w);
     // The one that is a single body, so that what fails is seen from everywhere.
     v.playback.detailed = false;
-    v.playback.lines = true;
+    v.lines.on = true;
     settle(&mut w, &mut v);
-    let lines = v.ghost_lines[2].as_ref().expect("gold's line");
+    let lines = v
+        .screen
+        .picture
+        .lines
+        .get(line_id(Medal::Gold.into()))
+        .expect("gold's line");
     lines.work().fail("no memory".into());
     settle(&mut w, &mut v);
-    assert!(!v.playback.lines);
+    assert!(!v.lines.on);
     let said = "The driven lines cannot be shown: no memory";
     assert!(w.text.contains(said), "{}", w.text);
 
     let whole = picture(&v);
-    v.garage
+    v.screen
+        .picture
+        .garage
         .model(false)
         .expect("loaded")
         .fail_first("no memory");
@@ -347,14 +380,14 @@ fn what_does_not_fit_is_left_out_and_said() {
     assert!(w.text.contains(said), "{}", w.text);
     assert_ne!(picture(&v).rgba, whole.rgba);
     // Tried again with the next track.
-    v.garage.retry();
+    v.screen.picture.garage.retry();
     settle(&mut w, &mut v);
     assert!(!w.text.contains(said));
     assert_eq!(picture(&v).rgba, whole.rgba);
 
     // Without a picture the race does not run on in secret, nor ask for frames.
     v.playback.toggle();
-    let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
+    let gpu = Rc::clone(&v.screen.gpu.as_ref().expect("a GPU").shared);
     v.playback.set_speed(0.25);
     w.check_late_target_failure(&gpu, |ui| {
         v.ghost_frame(ui);
@@ -553,7 +586,7 @@ fn the_first_play_goes_behind_the_car() {
         ),
     ];
     fn step(v: &mut TracksView, ui: &mut egui::Ui) {
-        v.step_loading(super::LOAD_BUDGET);
+        v.screen.load(super::LOAD_BUDGET);
         egui::Panel::top("controls").show(ui, |ui| v.controls(ui));
         v.ghost_frame(ui);
         v.viewport(ui);
@@ -589,7 +622,8 @@ fn a_game_that_is_opened_again_starts_afresh() {
         let speed = v.playback.state().stage.transport.speed;
         assert_eq!((v.playback.ticks(), speed), (0.0, 1.0), "{time}");
         assert_eq!(v.playback.on(), [false, false, true], "{time}");
-        assert_eq!(v.playback.focus().map(|f| f.0), Some(Medal::Gold), "{time}");
+        let followed = v.playback.focus().map(|f| f.0);
+        assert_eq!(followed, Some(Medal::Gold.into()), "{time}");
         w.click("Play", |u| ui(&mut v, u));
         assert_eq!(v.mode, Mode::Follow, "{time}");
         v.playback.set_speed(0.5);
@@ -706,6 +740,80 @@ fn the_bar_never_moves() {
     }
 }
 
+/// The view is not made for three: whoever is in the session's list is in the bar, the details, the names, the cars and the lines, each
+/// under its own name.
+#[test]
+fn every_ghost_of_the_list_is_there() {
+    let shared = gpu("every_ghost_of_the_list_is_there");
+    let mut w = Window::new(shared.as_ref(), [1900, 1300]);
+    let mut v = view(&w);
+    made_up::open_crowd(&mut w.host.shell().session(), 3);
+    v.playback.show([true; 3]);
+    v.lines.on = true;
+    settle(&mut w, &mut v);
+    let ui = |v: &mut TracksView, ui: &mut egui::Ui| {
+        egui::Panel::right("details").show(ui, |ui| v.ghost_info(ui));
+        v.ghost_frame(ui);
+        v.viewport(ui);
+    };
+    v.playback.seek(120.0);
+    for _ in 0..12 {
+        w.frame(Vec::new(), |u| ui(&mut v, u));
+    }
+    for n in ["g1", "g2", "g3"] {
+        // Its box with its time, the choice to follow it, the one to compare with it, and its name in the picture.
+        let found = w.places.iter().filter(|(t, _)| t.trim().starts_with(n));
+        assert!(found.count() >= 3, "{n}:\n{}", w.text);
+    }
+    if shared.is_some() {
+        assert_eq!(v.screen.picture.lines.len(), 6);
+        assert_eq!(v.ghost_lines().len(), 6);
+        // In one place here, and not hidden.
+        let own = v.ghost_cars();
+        let own = own.iter().filter(|c| c.key.medal().is_none());
+        assert_eq!(own.count(), 3);
+    }
+    // Followed by a click, and compared with a medal.
+    let named = w.places.iter().filter(|(t, _)| t.trim() == "g2");
+    // The lowest in the window: the others are in the details and in the picture.
+    let choice = named.max_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    let at = choice.expect("the choice").1.center();
+    w.click_at(at, |u| ui(&mut v, u));
+    assert_eq!(v.playback.focus().map(|f| f.0), Some(GhostKey::Number(2)));
+    assert!(w.text.contains("g2 against"), "{}", w.text);
+    // Switched off by its box.
+    let time = w.places.iter().find(|(t, _)| t.trim().starts_with("g3 0:"));
+    let time = time.expect("its box").1.center();
+    w.click_at(time, |u| ui(&mut v, u));
+    assert!(!v.playback.is_on(GhostKey::Number(3)));
+    assert_eq!(v.playback.on(), [true; 3]);
+    assert_eq!(w.problems, Vec::<String>::new());
+}
+
+/// The line of a ghost that has been removed is let go, also while no lines are shown.
+#[test]
+fn lines_of_removed_ghosts_are_let_go() {
+    let Some(shared) = gpu("lines_of_removed_ghosts_are_let_go") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [900, 600]);
+    let mut v = view(&w);
+    made_up::open_crowd(&mut w.host.shell().session(), 2);
+    v.lines.on = true;
+    settle(&mut w, &mut v);
+    let held = |v: &TracksView| v.screen.picture.lines.len();
+    assert_eq!(held(&v), 3, "gold and the two");
+    v.lines.on = false;
+    settle(&mut w, &mut v);
+    assert_eq!(held(&v), 3, "they can come back at once");
+    let own = serde_json::json!({ "ghosts": "own" });
+    let who = tmds_session::Caller::Person;
+    let removed = w.host.shell().session().call(who, "ghosts.remove", own);
+    removed.expect("removes");
+    settle(&mut w, &mut v);
+    assert_eq!(held(&v), 1);
+}
+
 /// Until something new is loaded, the cars stay as they were: none disappears, and none is without its paint.
 #[test]
 fn nothing_flashes_while_it_loads() {
@@ -720,25 +828,27 @@ fn nothing_flashes_while_it_loads() {
     // How many cars there are, and how many of them wear a paint; in every frame until all is there.
     let watch = |w: &mut Window, v: &mut TracksView, cars: usize, held: (usize, usize)| {
         for i in 0..20 {
-            let s = v.shown.as_ref().expect("complete");
-            let placed = v.ghost_cars();
+            let s = v.screen.picture.shown.as_ref().expect("complete");
+            let placed = drawn_cars(v);
             let env = Some(Environment::Stadium);
             let detailed = v.playback.detailed;
             let draws = v
+                .screen
+                .picture
                 .garage
-                .draws(env, s.plan.config, detailed, placed.iter().flatten());
+                .draws(env, s.plan.config, detailed, &placed);
             let shadows = draws.iter().filter(|d| d.1.shadow).count();
             let painted = draws.iter().filter(|d| d.1.texture.is_some()).count();
             assert_eq!(shadows, cars, "frame {i}: cars");
             assert!(painted >= cars, "frame {i}: {painted} painted");
             frame(w, v, Vec::new());
         }
-        assert_eq!(v.garage.held(), held);
+        assert_eq!(v.screen.picture.garage.held(), held);
     };
     watch(&mut w, &mut v, 1, (1, 1));
     v.playback.detailed = false;
     watch(&mut w, &mut v, 1, (2, 1));
-    if let Some(s) = &mut v.shown {
+    if let Some(s) = &mut v.screen.picture.shown {
         s.plan.config.fog_color = tmds_render::Rgb5::WHITE;
     }
     watch(&mut w, &mut v, 1, (1, 1));
@@ -747,11 +857,11 @@ fn nothing_flashes_while_it_loads() {
     // The others are in the same place: bronze hides gold, once it can be seen itself.
     v.playback.show([true, false, true]);
     watch(&mut w, &mut v, 1, (2, 2));
-    assert!(v.ghost_cars()[0].is_some());
+    assert!(is_drawn(&v, Medal::Bronze));
     // From above, as from behind, the followed ghost is the one that is seen.
     for mode in Mode::GHOST {
         v.set_mode(mode);
-        assert!(v.ghost_cars()[2].is_some(), "{mode:?}");
+        assert!(is_drawn(&v, Medal::Gold), "{mode:?}");
     }
     assert_no_gpu_errors(&v);
 }
@@ -779,11 +889,11 @@ fn the_start_light_turns_green() {
     let mut v = view_with(&w, files);
     let mut s = stage(&[path], 10, TimeOfDay::Day);
     s.plan.specs[0].usage = super::scene::Use::StartGate;
-    v.start(s, false);
+    v.screen.start(s, false);
     v.playback.open(Some(made_up::race()));
     v.rigs = Some(Ok([made_up::rig(); 3]));
     settle(&mut w, &mut v);
-    let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
+    let gpu = Rc::clone(&v.screen.gpu.as_ref().expect("a GPU").shared);
     let uploads = gpu.renderer.borrow().uploads_made();
     // Which lamps are lit, and how much more red than green there is in the picture.
     let look = |w: &mut Window, v: &mut TracksView, at: f64| {
@@ -791,10 +901,10 @@ fn the_start_light_turns_green() {
         v.playback.seek(at);
         // Only the gate.
         v.playback.show([false; 3]);
-        v.render_needed = true;
+        v.screen.render_needed = true;
         frame(w, v, Vec::new());
-        let s = v.shown.as_ref().expect("complete");
-        let all = s.instances(&v.orbit.camera(), 1.0, Vec::new());
+        let s = v.screen.picture.shown.as_ref().expect("complete");
+        let all = s.instances(&v.orbit.camera(), None, 1.0, Vec::new());
         let model = s.models[0].as_ref().and_then(|m| m.gpu.as_ref());
         let own = model.expect("uploaded").materials();
         let materials = all[0].materials.unwrap_or(own);
@@ -819,7 +929,7 @@ fn the_start_light_turns_green() {
 
 // --- against the ROM ----------------------------------------------------------------------------------------
 
-fn rom_view(w: &Window) -> TracksView {
+pub fn rom_view(w: &Window) -> TracksView {
     let rom = rom_source();
     let source: Rc<dyn DataSource> = rom.clone();
     let mut v = TracksView::new(&SourceContext {
@@ -899,7 +1009,7 @@ fn every_ghost_is_ready_to_drive() {
                     moved += 1;
                 }
             }
-            most_lines = most_lines.max(super::ghosts::line(&d, [0; 3]).lines.len());
+            most_lines = most_lines.max(super::ghost_lines::line(&d, [0; 3]).lines.len());
             // The car faces where it goes.
             for i in (1..g.records().len()).step_by(7) {
                 let (a, b) = (g.records()[i - 1].position(), g.records()[i].matrix().m);
@@ -961,6 +1071,120 @@ fn every_ghost_is_ready_to_drive() {
     assert!(v.ghosts(Some("gold"), None).is_err());
 }
 
+/// A real file, brought in beside the medal it is: it drives in the same place, also with an offset, and only on its own track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_file_of_the_game_can_be_imported() {
+    use serde_json::json;
+    let mut w = Window::new(None, [1500, 1200]);
+    let mut v = rom_view(&w);
+    let who = tmds_session::Caller::Connection(1);
+    let rom = rom_source();
+    let bytes = |name: &str, m| {
+        let source = TrackSource::parse(name).expect("a race");
+        let medal = tmds_core::ghosts::MedalGhost { source, medal: m };
+        let path = medal.path().expect("a file");
+        let read = rom.with_views(|_, vfs| vfs.read_path(&path).expect("reads").to_vec());
+        read.expect("the ROM")
+    };
+    let call = |w: &Window, name: &str, params| w.host.shell().session().call(who, name, params);
+    let (mut same, mut leftover) = (0, 0);
+    for name in [
+        "sta/easy/0",
+        "des/practice/1",
+        "ral/extreme/0",
+        "sta/practice/0",
+    ] {
+        v.select(name).expect("selects");
+        full_settle_without_gpu(&mut w, &mut v);
+        for m in Medal::ALL {
+            let file = bytes(name, m);
+            let sent = json!({ "from": { "bytes": made_up::to_base64(&file) }, "name": "Mine" });
+            let is = call(&w, "ghosts.import", sent).expect("begins");
+            full_settle_without_gpu(&mut w, &mut v);
+            let own = v.playback.list().pop().expect("the new one");
+            assert_eq!(is["ghost"], own.to_string());
+            let (a, b) = (v.playback.driver(m), v.playback.driver(own));
+            let (a, b) = (a.expect("a medal"), b.expect("its copy"));
+            assert_eq!(a.ghost.records(), b.ghost.records(), "{name}");
+            // The same oddities, but what is said about them is not about the game's own files.
+            let as_brought = |n: &String| {
+                n.replace(" in the game's own files", "")
+                    .replace(" The same happens in the game.", "")
+            };
+            let notes: Vec<String> = a.notes.iter().map(as_brought).collect();
+            assert_eq!((&a.splits, &notes), (&b.splits, &b.notes), "{name}");
+            leftover += a.ghost.leftover_bytes();
+            assert_eq!(b.ghost.leftover_bytes(), 0);
+            // Followed 100 steps later it is where the medal was.
+            v.playback.set_focus(m);
+            v.playback.seek(400.0);
+            let at = v.playback.focus_position();
+            let set = json!({ "ghosts": own.to_string(), "offset_steps": 100, "skin": 14 });
+            call(&w, "ghosts.set", set).expect("sets");
+            call(&w, "ghosts.follow", json!({ "ghost": own.to_string() })).expect("follows");
+            v.playback.seek(500.0);
+            assert_eq!(v.playback.focus_position(), at, "{name}");
+            full_frame(&mut w, &mut v);
+            full_frame(&mut w, &mut v);
+            assert!(w.text.contains("Mine against"), "{}", w.text);
+            call(&w, "ghosts.remove", json!({ "ghosts": own.to_string() })).expect("removes");
+            full_frame(&mut w, &mut v);
+            assert!(!w.text.contains("Mine"), "{}", w.text);
+            same += 1;
+        }
+    }
+    assert!(
+        same == 12 && leftover > 0,
+        "some of these files have leftovers"
+    );
+    assert_eq!(w.problems, Vec::<String>::new());
+}
+
+/// A ghost on every race it does not belong to: refused where laps or checkpoints differ, and else there is a note. Never in silence.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_ghost_of_another_track_is_noticed() {
+    use serde_json::json;
+    let mut w = Window::new(None, [400, 300]);
+    let mut v = rom_view(&w);
+    let who = tmds_session::Caller::Connection(1);
+    let rom = rom_source();
+    let call = |w: &Window, name: &str, params| w.host.shell().session().call(who, name, params);
+    let (mut refused, mut noted) = (0, 0);
+    for from in ["sta/easy/0", "des/practice/1", "ral/medium/0"] {
+        let source = TrackSource::parse(from).expect("a race");
+        let medal = Medal::Gold;
+        let path = tmds_core::ghosts::MedalGhost { source, medal }.path();
+        let path = path.expect("a file");
+        let bytes = rom.with_views(|_, vfs| vfs.read_path(&path).expect("reads").to_vec());
+        let bytes = made_up::to_base64(&bytes.expect("the ROM"));
+        for s in races().into_iter().filter(|s| *s != source) {
+            v.open(s);
+            read_ghosts(&mut w, &v);
+            let sent = json!({ "from": { "bytes": bytes } });
+            let is = call(&w, "ghosts.import", sent).expect("begins");
+            while w.host.shell().session().is_busy() {
+                w.host.turn_by(&w.ctx, 0.0);
+            }
+            let job = call(&w, "jobs.get", json!({ "job": is["job"] })).expect("known");
+            if job["state"] == "failed" {
+                assert_eq!(job["error"]["data"]["why"], "another_track", "{job}");
+                refused += 1;
+                continue;
+            }
+            let own = call(&w, "ghosts.get", json!({ "ghost": is["ghost"] })).expect("there");
+            let notes = own["notes"].to_string();
+            let said = "never crosses this track's finish";
+            assert!(notes.contains(said), "{from} on {}: {notes}", s.name());
+            call(&w, "ghosts.remove", json!({ "ghosts": "own" })).expect("removes");
+            noted += 1;
+        }
+    }
+    println!("{refused} refused, {noted} taken with a note");
+    assert!(refused + noted == 3 * 89 && noted > 0);
+}
+
 fn full_frame(w: &mut Window, v: &mut TracksView) -> Duration {
     w.frame(Vec::new(), |ui| v.ui(ui))
 }
@@ -968,9 +1192,10 @@ fn full_frame(w: &mut Window, v: &mut TracksView) -> Duration {
 /// The whole UI until everything, the ghosts included, is there.
 fn full_settle(w: &mut Window, v: &mut TracksView) {
     let mut calm = 0;
-    for i in 0.. {
+    let patience = Patience::new();
+    loop {
         let delay = full_frame(w, v);
-        let there = v.shown.is_some() && v.loading.is_none();
+        let there = v.screen.picture.shown.is_some() && v.screen.picture.loading.is_none();
         let there = there && v.playback.unread() == 0;
         calm = if there && delay == Duration::MAX {
             calm + 1
@@ -980,10 +1205,10 @@ fn full_settle(w: &mut Window, v: &mut TracksView) {
         if calm > 3 {
             break;
         }
-        assert!(i < 2000, "never comes to rest");
+        patience.check("rest");
     }
     assert_no_gpu_errors(v);
-    assert_eq!((v.ghost_problem(), &v.errors.lines), (None, &None));
+    assert_eq!((problem(v), &v.screen.picture.lines.error), (None, &None));
 }
 
 /// Pixels that differ clearly.
@@ -1023,13 +1248,13 @@ fn ghosts_drive_in_the_whole_view() {
         v.select(name).expect("selects");
         v.playback.show([true; 3]);
         // The track comes first.
-        while v.loading.is_some() {
+        while v.screen.picture.loading.is_some() {
             full_frame(&mut w, &mut v);
             let decoded = 3 - v.playback.unread();
-            assert!(decoded == 0 || v.loading.is_none(), "{name}");
+            assert!(decoded == 0 || v.screen.picture.loading.is_none(), "{name}");
         }
         full_settle(&mut w, &mut v);
-        assert_eq!(v.garage.env(), Some(v.env), "{name}");
+        assert_eq!(v.screen.picture.garage.env(), Some(v.env), "{name}");
         v.set_mode(Mode::Follow);
         for m in Medal::ALL {
             v.playback.set_focus(m);
@@ -1037,10 +1262,10 @@ fn ghosts_drive_in_the_whole_view() {
             for share in [0.0, 0.3, 0.7, 1.0] {
                 let what = format!("{name} {} at {share}", m.name());
                 v.playback.seek((end * share).round());
-                v.render_needed = true;
+                v.screen.render_needed = true;
                 full_frame(&mut w, &mut v);
                 let with = picture(&v);
-                assert!(v.ghost_cars()[m.index()].is_some(), "{what}: hidden");
+                assert!(is_drawn(&v, m), "{what}: hidden");
                 // The followed car is in the middle of the lower half: without it that is another picture.
                 let cars = v.playback.on();
                 let camera = v.camera();
@@ -1048,7 +1273,7 @@ fn ghosts_drive_in_the_whole_view() {
                 v.mode = Mode::Fly;
                 v.fly = super::Fly::from_camera(&camera, 60.0);
                 v.fly.fov_y = camera.fov_y;
-                v.render_needed = true;
+                v.screen.render_needed = true;
                 full_frame(&mut w, &mut v);
                 let without = picture(&v);
                 v.playback.show(cars);
@@ -1102,7 +1327,7 @@ fn ghosts_drive_in_the_whole_view() {
         assert!(w.text.contains("Finished"), "{name}: {}", w.text);
         assert_no_gpu_errors(&v);
         // At most two looks of one car, and a paint per ghost of each track of this environment.
-        let (models, paints) = v.garage.held();
+        let (models, paints) = v.screen.picture.garage.held();
         assert!(models <= 2 && paints <= 13, "{models} {paints}");
     }
     assert_eq!(pictures, 10 * 3 * 4);
@@ -1110,7 +1335,7 @@ fn ghosts_drive_in_the_whole_view() {
     // Everything on, playing at every speed with the whole UI; then the command line's request, twice the same picture.
     v.select("des/practice/1").expect("selects");
     v.playback.show([true; 3]);
-    v.playback.lines = true;
+    v.lines.on = true;
     v.playback.detailed = true;
     full_settle(&mut w, &mut v);
     for mode in Mode::FREE.into_iter().chain(Mode::GHOST) {
@@ -1168,7 +1393,6 @@ fn ghosts_drive_in_the_whole_view() {
     }
     assert!(asked[0] == asked[1], "not repeatable");
     assert!(v.ghosts(Some("author"), None).is_err());
-    assert_eq!(title(Medal::Gold), "Gold");
 }
 
 /// The start pieces with lamps: red at the start line, green once the race runs. The others have none in their models.
@@ -1188,7 +1412,7 @@ fn every_start_with_lamps_turns_green() {
     let mut starts = std::collections::BTreeMap::new();
     for s in sources {
         v.open(s);
-        let plan = &v.loading.as_ref().expect("opened").plan;
+        let plan = &v.screen.picture.loading.as_ref().expect("opened").plan;
         let is_start = |s: &&super::scene::Spec| s.usage == super::scene::Use::StartGate;
         for spec in plan.specs.iter().filter(is_start) {
             starts.entry(spec.path.clone()).or_insert_with(|| s.name());
@@ -1201,7 +1425,7 @@ fn every_start_with_lamps_turns_green() {
     for (path, name) in &starts {
         v.select(name).expect("selects");
         full_settle(&mut w, &mut v);
-        let s = v.shown.as_ref().expect("complete");
+        let s = v.screen.picture.shown.as_ref().expect("complete");
         let gate = s.plan.specs.iter().position(|s| s.path == *path);
         let m = s.models[gate.expect("a start")].as_ref().expect("loaded");
         let waiting = m.gpu.as_ref().expect("uploaded").materials();
@@ -1226,7 +1450,7 @@ fn every_start_with_lamps_turns_green() {
             v.playback.show([false, false, true]);
             v.playback.seek(if started { 100.0 } else { 0.0 });
             v.playback.show([false; 3]);
-            v.render_needed = true;
+            v.screen.render_needed = true;
             full_frame(w, v);
             full_frame(w, v);
             picture(v)
@@ -1285,12 +1509,13 @@ fn names_make_room_for_each_other() {
 }
 
 fn full_settle_without_gpu(w: &mut Window, v: &mut TracksView) {
-    for i in 0.. {
+    let patience = Patience::new();
+    loop {
         let delay = full_frame(w, v);
-        if v.shown.is_some() && v.playback.unread() == 0 && delay == Duration::MAX {
+        if v.screen.picture.shown.is_some() && v.playback.unread() == 0 && delay == Duration::MAX {
             break;
         }
-        assert!(i < 2000, "never comes to rest");
+        patience.check("rest");
     }
 }
 
@@ -1383,7 +1608,7 @@ fn write_ghost_review_renders() {
     v.playback.detailed = false;
     for track in ["sta/easy/0", "des/easy/0", "ral/easy/1"] {
         v.select(track).expect("selects");
-        v.playback.lines = true;
+        v.lines.on = true;
         v.ghosts(Some("bronze,silver,gold"), Some(3.0))
             .expect("ghosts");
         v.playback.reset_behind();

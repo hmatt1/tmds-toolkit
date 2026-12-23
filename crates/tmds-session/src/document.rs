@@ -4,31 +4,65 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tmds_core::ghosts::Medal;
+use tmds_core::tracks::TrackSource;
 
 use crate::error::{Error, Kind};
+use crate::names::GhostKey;
+use crate::own::{GhostFile, MAX_GHOSTS, MAX_MEMORY, MAX_SHOWN};
 
 /// The number of an undo step. It is kept with every value the step has put into the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StepId(pub u64);
 
+/// Whose skin or offset it is. A medal's is that of one track; that it is shown holds for all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Whose {
+    Medal(TrackSource, Medal),
+    Own(u32),
+}
+
+impl Whose {
+    /// The ghost `key` in the list of `track`.
+    pub fn of(track: TrackSource, key: GhostKey) -> Self {
+        match key {
+            GhostKey::Medal(m) => Self::Medal(track, m),
+            GhostKey::Number(n) => Self::Own(n),
+        }
+    }
+
+    fn words(self) -> String {
+        match self {
+            Self::Medal(_, m) => format!("the {} ghost", m.name()),
+            Self::Own(n) => format!("ghost g{n}"),
+        }
+    }
+}
+
 /// A part of the document that is changed, and undone, by itself.
 ///
 /// Whether a medal ghost is shown is one choice for the whole project, as in the app before; the project's own ghosts have it each.
-/// The numbered ones are not made by any command yet: they are here because undo has to be right for things that come and go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Part {
     MedalShown(Medal),
     /// A ghost of the project exists as long as it has a name.
     Name(u32),
+    /// Its recording, which never changes.
+    File(u32),
     Shown(u32),
+    Skin(Whose),
+    /// How many steps after the race clock it starts; below 0 before it.
+    Offset(Whose),
 }
 
 impl Part {
     /// The thing it belongs to, if that can come and go.
     pub fn thing(self) -> Option<u32> {
         match self {
-            Self::MedalShown(_) => None,
-            Self::Name(n) | Self::Shown(n) => Some(n),
+            Self::Name(n) | Self::File(n) | Self::Shown(n) => Some(n),
+            Self::Skin(Whose::Own(n)) | Self::Offset(Whose::Own(n)) => Some(n),
+            Self::MedalShown(_) | Self::Skin(Whose::Medal(..)) | Self::Offset(Whose::Medal(..)) => {
+                None
+            }
         }
     }
 
@@ -37,7 +71,10 @@ impl Part {
         match self {
             Self::MedalShown(m) => format!("whether the {} ghost is shown", m.name()),
             Self::Name(n) => format!("the name of ghost g{n}"),
+            Self::File(n) => format!("the recording of ghost g{n}"),
             Self::Shown(n) => format!("whether ghost g{n} is shown"),
+            Self::Skin(w) => format!("the skin of {}", w.words()),
+            Self::Offset(w) => format!("the start of {}", w.words()),
         }
     }
 }
@@ -46,13 +83,16 @@ impl Part {
 pub enum Value {
     Flag(bool),
     Text(Arc<str>),
+    Number(i32),
+    Ghost(Arc<GhostFile>),
 }
 
 impl Value {
     fn size(&self) -> usize {
         match self {
-            Self::Flag(_) => 0,
+            Self::Flag(_) | Self::Number(_) => 0,
             Self::Text(t) => t.len(),
+            Self::Ghost(g) => g.size(),
         }
     }
 }
@@ -86,8 +126,46 @@ impl Document {
     fn flag(&self, part: Part) -> Option<bool> {
         match self.get(part)? {
             Value::Flag(b) => Some(*b),
-            Value::Text(_) => None,
+            _ => None,
         }
+    }
+
+    fn number(&self, part: Part) -> Option<i32> {
+        match self.get(part)? {
+            Value::Number(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// The skin somebody has chosen for a ghost.
+    pub fn skin(&self, whose: Whose) -> Option<u8> {
+        self.number(Part::Skin(whose))
+            .and_then(|n| u8::try_from(n).ok())
+    }
+
+    pub fn offset(&self, whose: Whose) -> i32 {
+        self.number(Part::Offset(whose)).unwrap_or(0)
+    }
+
+    pub fn file(&self, number: u32) -> Option<&Arc<GhostFile>> {
+        match self.get(Part::File(number))? {
+            Value::Ghost(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// The project's own ghosts with their recordings, by their numbers.
+    pub fn own_ghosts(&self) -> impl Iterator<Item = (u32, &Arc<GhostFile>)> {
+        let files = self.slots.range(Part::File(0)..=Part::File(u32::MAX));
+        files.filter_map(|(p, s)| match (p, &s.value) {
+            (Part::File(n), Some(Value::Ghost(g))) => Some((*n, g)),
+            _ => None,
+        })
+    }
+
+    /// Whether one of the project's own ghosts is there, on whatever track.
+    pub fn has(&self, number: u32) -> bool {
+        self.get(Part::Name(number)).is_some()
     }
 
     /// Gold is shown until somebody chooses otherwise.
@@ -97,6 +175,17 @@ impl Document {
 
     pub fn shown(&self, number: u32) -> bool {
         self.flag(Part::Shown(number)).unwrap_or(true)
+    }
+
+    /// The name of one of the project's own ghosts.
+    pub fn name(&self, key: GhostKey) -> Option<&str> {
+        let GhostKey::Number(n) = key else {
+            return None;
+        };
+        match self.get(Part::Name(n))? {
+            Value::Text(t) => Some(t),
+            _ => None,
+        }
     }
 
     pub(crate) fn slot(&self, part: Part) -> Kept {
@@ -116,7 +205,13 @@ impl Document {
         all.filter(move |p| p.thing() == Some(thing))
     }
 
-    /// Nothing is left of a thing that is not there. Checked before every change, an undo too, takes effect.
+    /// How many of the project's own ghosts are switched on, on one track.
+    pub(crate) fn shown_on(&self, track: TrackSource) -> usize {
+        let on = |(n, file): &(u32, &Arc<GhostFile>)| file.track == track && self.shown(*n);
+        self.own_ghosts().filter(on).count()
+    }
+
+    /// The limits, and that nothing is left of a thing that is not there. Checked before every change, an undo too, takes effect.
     pub(crate) fn check(&self) -> Result<(), Error> {
         let there = self.slots.iter().filter(|(_, s)| s.value.is_some());
         for part in there.map(|(p, _)| *p) {
@@ -129,6 +224,22 @@ impl Document {
                     "this would leave a part of a ghost that is gone",
                 ));
             }
+        }
+        let (mut count, mut memory) = (0, 0);
+        let mut shown: BTreeMap<TrackSource, usize> = BTreeMap::new();
+        for (n, file) in self.own_ghosts() {
+            count += 1;
+            memory += file.memory();
+            *shown.entry(file.track).or_default() += usize::from(self.shown(n));
+        }
+        if count > MAX_GHOSTS {
+            return Err(Error::too_large("ghosts in a project", MAX_GHOSTS));
+        }
+        if memory > MAX_MEMORY {
+            return Err(Error::too_large("bytes of ghosts in a project", MAX_MEMORY));
+        }
+        if shown.values().any(|n| *n > MAX_SHOWN) {
+            return Err(Error::too_large("ghosts shown on one track", MAX_SHOWN));
         }
         Ok(())
     }

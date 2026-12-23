@@ -7,7 +7,6 @@ use std::sync::Arc;
 use tmds_core::cars::CarRig;
 use tmds_core::ghosts::Medal;
 use tmds_core::pieces::Environment;
-use tmds_render::LineOverlay;
 use tmds_session::{
     Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, State, Studio,
     View, WhichCamera,
@@ -15,25 +14,15 @@ use tmds_session::{
 
 use crate::model_view::camera::Orbit;
 
-/// The driven path as lines in one colour.
-pub fn line(d: &Driver, [r, g, b]: [u8; 3]) -> LineOverlay {
-    let mut o = LineOverlay::new();
-    for s in d.path() {
-        o.push(s.a, s.b, [r, g, b, 255]);
-    }
-    o
-}
-
 /// The race as the view sees it. The choices outlive the track.
 pub struct Playback {
     pub studio: Studio,
     /// The ghost the followed one is compared with; see [`Playback::versus`].
-    pub versus: Medal,
+    pub versus: GhostKey,
     /// The game hides a car on top of another one.
     pub hide_overlaps: bool,
     /// The near model with its wheels, as in the game's replay of the last race; else the one it draws for other cars.
     pub detailed: bool,
-    pub lines: bool,
     pub names: bool,
     /// The camera behind the car of the race with this serial number.
     chase: RefCell<Option<(u64, Chase)>>,
@@ -43,10 +32,9 @@ impl Playback {
     pub fn new(studio: Studio) -> Self {
         Self {
             studio,
-            versus: Medal::Silver,
+            versus: Medal::Silver.into(),
             hide_overlaps: true,
             detailed: true,
-            lines: false,
             names: true,
             chase: RefCell::new(None),
         }
@@ -68,57 +56,107 @@ impl Playback {
         self.studio.read().race.as_ref().map(|r| r.env)
     }
 
-    /// Whether a medal's ghost is switched on.
-    pub fn is_on(&self, m: Medal) -> bool {
-        self.studio.read().doc.medal_shown(m)
+    /// The ghosts of the open track, in their order: the medals first, the best one before the others.
+    pub fn list(&self) -> Vec<GhostKey> {
+        let s = self.studio.read();
+        let ghosts = s.race.iter().flat_map(|r| &r.ghosts);
+        ghosts.map(|e| e.key).collect()
     }
 
-    pub fn recording(&self, m: Medal) -> Option<Recording> {
-        let s = self.studio.read();
-        let entry = s.race.as_ref()?.entry(GhostKey::Medal(m))?;
-        Some(entry.recording.clone())
+    /// Whether a ghost is switched on.
+    pub fn is_on(&self, key: impl Into<GhostKey>) -> bool {
+        Race::is_on(&self.studio.read().doc, key.into())
     }
 
-    pub fn driver(&self, m: Medal) -> Option<Arc<Driver>> {
+    pub fn recording(&self, key: GhostKey) -> Option<Recording> {
         let s = self.studio.read();
-        s.race.as_ref()?.driver(GhostKey::Medal(m)).cloned()
+        Some(s.race.as_ref()?.entry(key)?.recording.clone())
     }
 
-    /// The skin of a medal's ghost.
-    pub fn skin(&self, m: Medal) -> u8 {
+    pub fn driver(&self, key: impl Into<GhostKey>) -> Option<Arc<Driver>> {
         let s = self.studio.read();
-        let entry = s.race.as_ref().and_then(|r| r.entry(GhostKey::Medal(m)));
+        s.race.as_ref()?.driver(key.into()).cloned()
+    }
+
+    pub fn skin(&self, key: GhostKey) -> u8 {
+        let s = self.studio.read();
+        let entry = s.race.as_ref().and_then(|r| r.entry(key));
         entry.map_or(0, |e| e.skin)
     }
 
-    /// The ghosts that are on and can be shown, best first.
-    pub fn shown(&self) -> Vec<(Medal, Arc<Driver>)> {
+    /// The skins of the ghosts that are on, each once.
+    pub fn skins(&self) -> Vec<u8> {
         let s = self.studio.read();
-        let Some(race) = &s.race else {
-            return Vec::new();
-        };
-        let all = race.shown(&s.doc);
-        all.filter_map(|(k, d)| Some((k.medal()?, Arc::clone(d))))
-            .collect()
+        let mut skins = Vec::new();
+        for e in s.race.iter().flat_map(|r| r.on(&s.doc)) {
+            if !skins.contains(&e.skin) {
+                skins.push(e.skin);
+            }
+        }
+        // The last of the list first, as it has always been: a car that hides others should not come after them.
+        skins.reverse();
+        // Whoever drives waits for their own car.
+        if let Some(own) = s.drive.skin() {
+            skins.retain(|s| *s != own);
+            skins.insert(0, own);
+        }
+        skins
     }
 
-    /// The ghost that is followed: the chosen one, or the best one shown.
-    pub fn focus(&self) -> Option<(Medal, Arc<Driver>)> {
+    /// What a ghost is called, at the start of a line.
+    pub fn name(&self, key: GhostKey) -> String {
+        match key {
+            GhostKey::Medal(Medal::Bronze) => "Bronze".into(),
+            GhostKey::Medal(Medal::Silver) => "Silver".into(),
+            GhostKey::Medal(Medal::Gold) => "Gold".into(),
+            GhostKey::Number(_) => {
+                let name = self.studio.read().doc.name(key).map(str::to_owned);
+                name.unwrap_or_else(|| key.to_string())
+            }
+        }
+    }
+
+    /// The same within a sentence.
+    pub fn name_inside(&self, key: GhostKey) -> String {
+        key.medal()
+            .map_or_else(|| self.name(key), |m| m.name().to_owned())
+    }
+
+    /// The ghosts that are on and can be shown, in the list's order.
+    pub fn shown(&self) -> Vec<(GhostKey, Arc<Driver>)> {
+        let s = self.studio.read();
+        let all = s.race.iter().flat_map(|r| r.shown(&s.doc));
+        all.map(|(k, d)| (k, Arc::clone(d))).collect()
+    }
+
+    /// The ghost that is followed: the chosen one, or the first one shown.
+    pub fn focus(&self) -> Option<(GhostKey, Arc<Driver>)> {
         let s = self.studio.read();
         let (k, d) = s.focus()?;
-        Some((k.medal()?, Arc::clone(d)))
+        Some((k, Arc::clone(d)))
     }
 
-    /// The ghost [`Playback::focus`] is compared with: the chosen one, or another. It need not be shown.
-    pub fn versus(&self) -> Option<(Medal, Arc<Driver>)> {
+    /// The ghost [`Playback::focus`] is compared with: the chosen one, or the first other one that could be read. It need not be shown.
+    pub fn versus(&self) -> Option<(GhostKey, Arc<Driver>)> {
         let (focus, _) = self.focus()?;
-        let others = [self.versus, Medal::Silver, Medal::Gold];
-        let m = others.into_iter().find(|m| *m != focus)?;
-        Some((m, self.driver(m)?))
+        let usual = [self.versus, Medal::Silver.into(), Medal::Gold.into()];
+        let mut others = usual.into_iter().chain(self.list()).filter(|k| *k != focus);
+        others.find_map(|k| Some((k, self.driver(k)?)))
     }
 
     pub fn ticks(&self) -> f64 {
         self.studio.read().stage.transport.ticks()
+    }
+
+    /// The step a ghost is at itself.
+    pub fn ticks_of(&self, key: GhostKey) -> f64 {
+        self.studio.read().own_ticks(key)
+    }
+
+    /// Where the timeline begins and ends.
+    pub fn ends(&self) -> (f64, f64) {
+        let s = self.studio.read();
+        (s.start(), s.end())
     }
 
     /// Whether the picture shows a moment after the start.
@@ -131,31 +169,24 @@ impl Playback {
         self.studio.read().focus_position()
     }
 
-    /// The cars to draw, by medal. `following`: the camera goes with [`Playback::focus`]. `painted`: whether a skin is there.
-    pub fn cars(
-        &self,
-        rig: &CarRig,
-        following: bool,
-        painted: impl Fn(u8) -> bool,
-    ) -> [Option<Placed>; 3] {
+    /// The cars to draw. `following`: the camera goes with [`Playback::focus`]. `painted`: whether a skin is there.
+    pub fn cars(&self, rig: &CarRig, following: bool, painted: impl Fn(u8) -> bool) -> Vec<Placed> {
         let options = CarOptions {
             following,
             hide_overlaps: self.hide_overlaps,
             detailed: self.detailed,
         };
-        let mut out = [None; 3];
-        for c in tmds_session::cars(&self.studio.read(), rig, options, painted) {
-            if let Some(m) = c.key.medal() {
-                out[m.index()] = Some(c);
-            }
-        }
-        out
+        tmds_session::cars(&self.studio.read(), rig, options, painted)
     }
 
-    /// The game's camera behind [`Playback::focus`], and its vertical field of view on the DS screen.
+    /// The game's camera behind the car that is driven, or else behind [`Playback::focus`], and its vertical field of view on the DS
+    /// screen.
     pub fn chase(&self) -> Option<(View, f32)> {
         let s = self.studio.read();
         let (race, t) = (s.race.as_ref()?, &s.stage.transport);
+        if let Some(w) = s.drive.wheel() {
+            return Some((w.view(), Chase::new(race.chase).fov_y()));
+        }
         let (key, d) = s.focus()?;
         let mut chase = self.chase.borrow_mut();
         if chase
@@ -166,7 +197,7 @@ impl Playback {
         }
         let (_, chase) = chase.as_mut()?;
         let smooth = t.speed < 1.0;
-        let view = chase.view(key, &d.ghost, t.ticks(), smooth)?;
+        let view = chase.view(key, &d.ghost, s.own_ticks(key), smooth)?;
         Some((view, chase.fov_y()))
     }
 
@@ -256,7 +287,10 @@ mod hands {
         }
 
         pub fn set_speed(&self, speed: f64) {
-            self.run(PlaybackSet { speed });
+            self.run(PlaybackSet {
+                speed: Some(speed),
+                ..PlaybackSet::of()
+            });
         }
 
         pub fn set_focus(&self, m: Medal) {
@@ -312,7 +346,7 @@ pub fn set_behind(o: Orbit) -> CameraSet {
 mod tests {
     use super::*;
     use tmds_session::Shell;
-    use tmds_session::made_up::{Drive, ghost, race};
+    use tmds_session::made_up::race;
 
     #[test]
     fn a_ghost_is_compared_with_another_one() {
@@ -320,27 +354,27 @@ mod tests {
         let mut p = Playback::new(shell.studio());
         p.open(Some(race()));
         let names = |p: &Playback| (p.focus().map(|f| f.0), p.versus().map(|f| f.0));
-        assert_eq!(names(&p), (Some(Medal::Gold), Some(Medal::Silver)));
+        let key = |m: Medal| Some(GhostKey::from(m));
+        assert_eq!(names(&p), (key(Medal::Gold), key(Medal::Silver)));
         p.set_focus(Medal::Bronze);
-        p.versus = Medal::Bronze;
-        assert_eq!(p.versus().map(|f| f.0), Some(Medal::Silver), "not itself");
+        p.versus = Medal::Bronze.into();
+        assert_eq!(p.versus().map(|f| f.0), key(Medal::Silver), "not itself");
+        // One that cannot be read is no reason to compare with nobody.
+        let fail = |m: Medal| {
+            let mut s = shell.session();
+            let race = s.race_mut().expect("a race");
+            let e = race.ghosts.iter_mut().find(|e| e.key == m.into());
+            e.expect("there").recording = Recording::Failed("broken".into());
+        };
+        p.set_focus(Medal::Gold);
+        p.versus = Medal::Bronze.into();
+        fail(Medal::Bronze);
+        assert_eq!(p.versus().map(|f| f.0), key(Medal::Silver));
+        p.set_focus(Medal::Silver);
+        fail(Medal::Gold);
+        assert_eq!(names(&p), (key(Medal::Silver), None), "nobody is left");
         p.show([false; 3]);
         assert_eq!(names(&p), (None, None));
-    }
-
-    #[test]
-    fn the_driven_line_is_whole() {
-        let d = Driver::new(ghost(Drive::Straight, 200), None);
-        let l = line(&d, [1, 2, 3]).lines;
-        assert!(l.windows(2).all(|w| w[0].b == w[1].a), "no gap");
-        let (first, last) = (l[0].a, l[l.len() - 1].b);
-        assert!((first[2] - 100.0).abs() < 0.01 && (last[2] - 219.5).abs() < 0.01);
-        assert!(
-            (first[1] - 5.5).abs() < 0.01,
-            "through the car, not the road"
-        );
-        assert!(l.len() < 245, "standing still adds nothing");
-        assert_eq!(l[0].color, [1, 2, 3, 255]);
     }
 
     /// Degrees and back turn the camera by nothing.

@@ -419,8 +419,9 @@ pub mod limits {
     pub const MAX_TOTAL_TEXELS: usize = 1 << 22;
     /// Most instances in one scene ([`crate::Renderer::render_scene`]). A track has at most 127 pieces
     /// (`docs/formats/tracks.md` §2.4), each with at most four pillar parts (§3.2), plus the sky, the ground and
-    /// four surroundings (§4): 641.
-    pub const MAX_INSTANCES: usize = 1 << 12;
+    /// four surroundings (§4): 641. The rest is for cars: one in detail is up to 10 (tmds-app's
+    /// `a_picture_holds_all_ghosts_that_can_be_shown`).
+    pub const MAX_INSTANCES: usize = 1 << 13;
     /// Most meshes over all instances of a scene. Each takes one or two uniform slots of 256-512 bytes, so the
     /// per-frame uniform buffer stays at most 32 MiB, inside WebGPU's default `maxBufferSize` (256 MiB). The
     /// bound for a track is 641 instances × 17 meshes ([`ROM_MAX_MESHES`]) = 10 897

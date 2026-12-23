@@ -3,7 +3,13 @@
 #![allow(clippy::disallowed_methods)]
 
 use eframe::egui::{self, Key, Modifiers};
-use tmds_session::{EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Studio, WhenHidden};
+use tmds_session::{
+    Buttons, Caller, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume, Driving,
+    EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session, Status, Studio, Wheel,
+    WhenHidden,
+};
+
+use crate::host::pads::{Pad, Pads};
 
 /// A step of the arrow keys with Shift: about a second.
 const LONG_STEP: i32 = 60;
@@ -76,11 +82,13 @@ fn undo_presses(ctx: &egui::Context) -> usize {
             egui::Event::Key {
                 key: Key::Z,
                 pressed: true,
+                repeat,
                 modifiers,
                 ..
             } => {
                 let undo = modifiers.matches_exact(Modifiers::COMMAND);
-                presses += usize::from(undo);
+                // Held down, it takes back one step, not all of them.
+                presses += usize::from(undo && !repeat);
                 !undo && !modifiers.matches_exact(redo)
             }
             _ => true,
@@ -94,5 +102,318 @@ pub fn play() -> PlaybackPlay {
     PlaybackPlay {
         when_hidden: WhenHidden::Wait,
         go_behind: true,
+    }
+}
+
+/// Steps that the key for it goes back: two seconds.
+pub const BACK: i32 = 120;
+/// Keys that go down or up in one frame, at most. Nobody has more fingers.
+const MOST: usize = 32;
+/// The buttons of a pad that count as soon as the race goes on, if they are still held.
+const PEDALS_AND_WHEEL: Buttons =
+    Buttons(Buttons::ACCELERATE.0 | Buttons::BRAKE.0 | Buttons::LEFT.0 | Buttons::RIGHT.0);
+
+/// The hands of the person who drives: what of the keyboard and of the gamepad is held. It is read at the beginning of a turn, before time
+/// goes by, so what is pressed in a frame is driven in that frame.
+#[derive(Default)]
+pub struct Hands {
+    /// The keys that are down and were pressed for driving, by the names that egui gives them, and what they do.
+    down: Vec<(Key, Does)>,
+    /// Keys that are still down but were pressed for something else: they count when they are pressed anew.
+    ignored: Vec<Key>,
+    pad: Option<Pad>,
+    pad_holds: Buttons,
+    /// This drive has been driven with a pad.
+    pad_drives: bool,
+}
+
+/// What a key does. It goes by its place on the keyboard, if the system tells; a key without a letter also by what it means, since a number pad
+/// can have arrows.
+fn does(keys: &tmds_session::Keys, key: Key, place: Option<Key>) -> Option<Does> {
+    let by_place = keys.does(place.unwrap_or(key).name());
+    by_place.or_else(|| {
+        let has_meaning = key.name().len() > 1;
+        has_meaning.then(|| keys.does(key.name())).flatten()
+    })
+}
+
+impl Hands {
+    /// Whether to come again soon although nothing moves: a pad does not say when it is touched.
+    pub fn turn(
+        &mut self,
+        ctx: &egui::Context,
+        s: &mut Session,
+        pads: &mut Pads,
+        seen: Report,
+    ) -> bool {
+        if s.state().drive.who() != Some(Caller::Person) {
+            *self = Self::default();
+            return false;
+        }
+        let pad = pads.read();
+        let before = std::mem::replace(&mut self.pad, pad);
+        let pad_before = self.pad_holds;
+        self.pad_holds = pad.unwrap_or_default().buttons(pad_before);
+        let is_here = ctx.input(|i| i.focused) && seen.picture.is_some();
+        if !is_here || ctx.text_edit_focused() || is_choosing(ctx) {
+            self.down.clear();
+            self.ignored.clear();
+            ctx.input(|i| self.ignored.extend(&i.keys_down));
+            s.let_go(!is_here);
+            return is_here;
+        }
+
+        // Taken away from everybody else, or the arrows would also move from button to button, and Space would press one.
+        let mut changes = [None; MOST];
+        let mut free = changes.iter_mut();
+        ctx.input_mut(|i| {
+            let keys = &s.state().keys;
+            i.events.retain(|e| {
+                let egui::Event::Key {
+                    key,
+                    physical_key,
+                    pressed,
+                    repeat,
+                    modifiers: m,
+                } = e
+                else {
+                    return true;
+                };
+                if !pressed {
+                    self.ignored.retain(|k| k != key);
+                    let Some(at) = self.down.iter().position(|(k, _)| k == key) else {
+                        return true;
+                    };
+                    let (_, does) = self.down.swap_remove(at);
+                    if let Some(free) = free.next() {
+                        *free = Some((does, false));
+                    }
+                    return false;
+                }
+                let Some(does) = does(keys, *key, *physical_key) else {
+                    return true;
+                };
+                // Ctrl+W is the browser's.
+                if m.ctrl || m.alt || m.command || m.mac_cmd {
+                    return true;
+                }
+                let is_new = !repeat && !self.ignored.contains(key);
+                if is_new && let Some(free) = free.next() {
+                    self.down.push((*key, does));
+                    *free = Some((does, true));
+                }
+                false
+            });
+            // What went up while nobody told: no key ever sticks.
+            self.down.retain(|(k, _)| i.keys_down.contains(k));
+            self.ignored.retain(|k| i.keys_down.contains(k));
+        });
+        let down = self.down.iter().filter_map(|(_, d)| d.button());
+        let holds = down.fold(self.pad_holds, |a, b| a | b);
+        for (does, pressed) in changes.into_iter().flatten() {
+            match (does.button(), pressed) {
+                (Some(b), true) => s.press(b),
+                // Not while another key for the same thing is held.
+                (Some(b), false) if !holds.has(b) => s.release(b),
+                (None, true) => command(s, does),
+                _ => {}
+            }
+        }
+        press(s, self.pad_holds.without(pad_before));
+        self.pad_drives |= self.pad_holds != Buttons::NONE;
+        match (&pad, before) {
+            (Some(now), before) => {
+                for does in now.commands(&before.unwrap_or_default()) {
+                    command(s, does);
+                }
+            }
+            // It has been unplugged, or its battery is empty.
+            (None, Some(_)) if self.pad_drives => {
+                self.pad_drives = false;
+                command(s, Does::Pause);
+            }
+            _ => {}
+        }
+        let (held, has_begun, runs) = match &s.state().drive {
+            Driving::At(w) => (w.held(), w.has_begun(), w.is_running()),
+            _ => return pads.need_watching(pad),
+        };
+        release(s, held.without(holds));
+        if !has_begun {
+            // What was held before there was a car counts from the beginning.
+            press(s, holds.without(held));
+        } else if runs {
+            // A trigger that has been held all the while, also when everything else was let go.
+            let pedals = Buttons(self.pad_holds.0 & PEDALS_AND_WHEEL.0);
+            press(s, pedals.without(held));
+        }
+        pads.need_watching(pad)
+    }
+}
+
+fn press(s: &mut Session, b: Buttons) {
+    if b != Buttons::NONE {
+        s.press(b);
+    }
+}
+
+fn release(s: &mut Session, b: Buttons) {
+    if b != Buttons::NONE {
+        s.release(b);
+    }
+}
+
+/// What a key does that is no button of the console.
+fn command(s: &mut Session, does: Does) {
+    let status = {
+        let wheel = s.state().drive.wheel().filter(|w| w.has_begun());
+        wheel.map(|w| (w.status(), w.refused().is_some()))
+    };
+    let Some((status, refused)) = status else {
+        return;
+    };
+    let mut run = |c: Command| {
+        if let Err(e) = s.run(Caller::Person, c) {
+            log::warn!("a driving key did nothing: {e}");
+        }
+    };
+    match (does, status) {
+        (Does::Pause, Status::Driving) => run(DrivePause {}.into()),
+        (Does::Pause, Status::Paused) if !refused => run(DriveResume {}.into()),
+        (Does::Restart, _) => again().into_iter().for_each(run),
+        (Does::Back, _) => back().into_iter().for_each(run),
+        _ => {}
+    }
+}
+
+/// From the countdown, which runs at once whatever was before.
+pub fn again() -> [Command; 2] {
+    [DriveRestart::of().into(), DriveResume {}.into()]
+}
+
+/// What goes on after a pause.
+pub const GOES_ON: &str = "Steer, accelerate or brake to go on.";
+
+/// Goes back two seconds and waits there: nobody is ready for what comes the moment they have pressed that.
+pub fn back() -> [Command; 2] {
+    [DrivePause {}.into(), DriveBack { steps: BACK }.into()]
+}
+
+/// Whether the drive waits for the person.
+pub fn is_waiting(w: &Wheel) -> bool {
+    w.has_begun() && w.status() == Status::Paused
+}
+
+fn choosing_id() -> egui::Id {
+    egui::Id::unique("a key is being chosen")
+}
+
+/// The next key is not for driving, but for the list of keys. To be called in every pass in which that is so.
+fn choose(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(choosing_id(), pass));
+}
+
+fn is_choosing(ctx: &egui::Context) -> bool {
+    let last = ctx.data(|d| d.get_temp::<u64>(choosing_id()));
+    last.is_some_and(|last| ctx.cumulative_pass_nr() <= last + 1)
+}
+
+/// A key that somebody was asked to press.
+pub enum Chosen {
+    NotYet,
+    /// The name of its place.
+    Key(String),
+    /// Ctrl and the like: nobody could drive with those.
+    System,
+    /// Escape: it stays as it was.
+    Never,
+}
+
+pub fn chosen(ctx: &egui::Context) -> Chosen {
+    let mut key = None;
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key {
+                key: k,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                ..
+            } => {
+                key = key.or(Some((*k, *physical_key)));
+                false
+            }
+            _ => true,
+        });
+    });
+    let Some((key, place)) = key else {
+        choose(ctx);
+        return Chosen::NotYet;
+    };
+    let name = place.unwrap_or(key).name();
+    if key == Key::Escape {
+        Chosen::Never
+    } else if tmds_session::is_modifier(name) {
+        choose(ctx);
+        Chosen::System
+    } else {
+        learn(ctx, key, place);
+        Chosen::Key(name.to_owned())
+    }
+}
+
+/// What is printed on keys that are elsewhere than on an American keyboard, by the names of their places. Nobody tells before one is pressed.
+type Printed = std::sync::Arc<std::collections::BTreeMap<&'static str, &'static str>>;
+
+fn printed_id() -> egui::Id {
+    egui::Id::unique("what is printed on keys")
+}
+
+fn learn(ctx: &egui::Context, key: Key, place: Option<Key>) {
+    let Some(place) = place.filter(|p| p.name().len() == 1) else {
+        return;
+    };
+    ctx.data_mut(|d| {
+        let known = d.get_temp_mut_or_default::<Printed>(printed_id());
+        if known.get(place.name()) != Some(&key.name()) {
+            std::sync::Arc::make_mut(known).insert(place.name(), key.name());
+        }
+    });
+}
+
+/// Learns from every key that is pressed.
+pub fn learn_all(ctx: &egui::Context) {
+    let mut pressed = [None; 4];
+    let mut free = pressed.iter_mut();
+    ctx.input(|i| {
+        for e in &i.raw.events {
+            if let egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                ..
+            } = e
+                && let Some(free) = free.next()
+            {
+                *free = Some((*key, *physical_key));
+            }
+        }
+    });
+    for (key, place) in pressed.into_iter().flatten() {
+        learn(ctx, key, place);
+    }
+}
+
+/// What a key is called on the screen: by what is printed on it, as far as that is known.
+pub fn label(ctx: &egui::Context, key: &str) -> String {
+    match key {
+        "Up" | "Down" | "Left" | "Right" => format!("{key} arrow"),
+        "Escape" => "Esc".into(),
+        _ => {
+            let known = ctx.data(|d| d.get_temp::<Printed>(printed_id()));
+            let known = known.and_then(|k| k.get(key).copied());
+            known.unwrap_or(key).to_owned()
+        }
     }
 }

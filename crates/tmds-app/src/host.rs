@@ -7,8 +7,23 @@ use eframe::egui;
 use tmds_session::{Picture, Shell, Studio};
 use web_time::{Duration, Instant};
 
+use crate::keys::Hands;
+
+#[cfg(target_arch = "wasm32")]
+mod leave;
+mod pace;
+pub mod pads;
+
 /// Time for the session's work in one turn between two frames.
 const JOBS_BUDGET: Duration = Duration::from_millis(4);
+/// How often a gamepad is looked at while the race waits. While it runs, that is once a frame.
+const PAD: Duration = Duration::from_millis(100);
+
+/// The day in UTC, as days since 1970-01-01, if the clock can be right.
+fn today() -> Option<u32> {
+    let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH);
+    u32::try_from(since.ok()?.as_secs() / 86_400).ok()
+}
 
 /// Who does the work of the jobs.
 enum Runner {
@@ -23,6 +38,15 @@ pub struct Host {
     runner: Runner,
     /// The last turn's time.
     last: Option<Instant>,
+    pace: pace::Pace,
+    /// Of whoever drives.
+    hands: Hands,
+    pub pads: pads::Pads,
+    /// The person has been told which drives go with the game that is closed next.
+    pub drives_may_go: bool,
+    /// Asks before the page is left.
+    #[cfg(target_arch = "wasm32")]
+    leave: leave::Leave,
     #[cfg(not(target_arch = "wasm32"))]
     door: door::Door,
 }
@@ -31,8 +55,13 @@ impl Host {
     /// With a thread for the jobs, where there are threads.
     pub fn new(ctx: &egui::Context) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        let runner = worker::Worker::new(ctx.clone(), |slice| while !slice.go(|| true) {})
-            .map_or(Runner::Here, Runner::Thread);
+        let runner = worker::Worker::new(ctx.clone(), |slice, stands_back| {
+            // A check stops as soon as somebody wants to drive.
+            let can_wait = slice.can_wait();
+            let goes_on = || !(can_wait && stands_back());
+            while goes_on() && !slice.go(goes_on) {}
+        })
+        .map_or(Runner::Here, Runner::Thread);
         #[cfg(target_arch = "wasm32")]
         let runner = Runner::Here;
         Self::with(runner, ctx)
@@ -50,6 +79,12 @@ impl Host {
             shell: Shell::default(),
             runner,
             last: None,
+            pace: pace::Pace::default(),
+            hands: Hands::default(),
+            pads: pads::Pads::default(),
+            drives_may_go: false,
+            #[cfg(target_arch = "wasm32")]
+            leave: leave::Leave::default(),
             #[cfg(not(target_arch = "wasm32"))]
             door: door::Door::new(ctx.clone(), door::WAITING),
         }
@@ -65,18 +100,40 @@ impl Host {
         self.shell.close_game();
     }
 
+    /// A game is open: the drives that were kept in it before are back.
+    pub fn bring_drives_back(&self) {
+        self.shell.session().bring_drives_back();
+    }
+
+    /// Everything is forgotten.
+    pub fn forget_drives(&self) {
+        self.shell.session().forget_drives();
+    }
+
     /// One turn with the time that has passed since the last one. egui's own time stands still while the window is hidden.
     pub fn turn(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         let passed = self.last.replace(now).map(|t| now.duration_since(t));
-        self.turn_by(ctx, passed.map_or(0.0, |d| d.as_secs_f64()));
+        let passed = passed.map_or(0.0, |d| d.as_secs_f64());
+        let seconds = self.pace.next(passed);
+        self.turn_by(ctx, seconds);
     }
 
     /// One turn after `seconds`.
     pub fn turn_by(&mut self, ctx: &egui::Context, seconds: f64) {
         // What the last pass of the UI has told. No view may have shown the race; that does not mean that the window is hidden.
         let seen = self.shell.take_report();
-        self.shell.session().advance(seconds, seen);
+        {
+            let mut session = self.shell.session();
+            // Keys first, then time: what is pressed now is in the picture of this frame.
+            if self.hands.turn(ctx, &mut session, &mut self.pads, seen) {
+                ctx.request_repaint_after(PAD);
+            }
+            session.advance(seconds, seen);
+            session.set_today(today());
+            #[cfg(target_arch = "wasm32")]
+            self.leave.asks(session.state().has_unsaved());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.door
             .serve(&self.shell, crate::widgets::window_is_hidden(ctx));
@@ -111,6 +168,7 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             Runner::Thread(w) => {
                 let mut session = self.shell.session();
+                w.stand_back(session.state().drive.is_on());
                 while let Some(slice) = session.next_slice() {
                     w.hand(slice);
                 }
@@ -145,7 +203,6 @@ impl Host {
         self.door.outside()
     }
 
-    #[cfg(test)]
     pub fn shell(&self) -> &Shell {
         &self.shell
     }
@@ -155,6 +212,8 @@ impl Host {
 #[cfg(not(target_arch = "wasm32"))]
 mod worker {
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
     use eframe::egui;
@@ -165,6 +224,8 @@ mod worker {
         from: Receiver<Result<Slice, JobId>>,
         /// What the thread has been handed and has not given back.
         out: Vec<JobId>,
+        /// Somebody drives, or wants to: what can wait is given back at once.
+        stands_back: Arc<AtomicBool>,
     }
 
     /// Asks for a turn when the thread ends, whatever the reason.
@@ -178,7 +239,9 @@ mod worker {
 
     impl Worker {
         /// `None` if the system gives no thread.
-        pub fn new(ctx: egui::Context, work: fn(&mut Slice)) -> Option<Self> {
+        pub fn new(ctx: egui::Context, work: fn(&mut Slice, &dyn Fn() -> bool)) -> Option<Self> {
+            let stands_back = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&stands_back);
             let (to, slices) = channel::<Slice>();
             let (done, from) = channel();
             // It ends when the app drops its end of the channel.
@@ -189,8 +252,9 @@ mod worker {
                 for mut slice in slices {
                     let job = slice.job;
                     // A panic is a mistake of ours in one job. It ends that job, and neither the thread nor the others.
+                    let flag = Arc::clone(&flag);
                     let r = catch_unwind(AssertUnwindSafe(move || {
-                        work(&mut slice);
+                        work(&mut slice, &|| flag.load(Ordering::Relaxed));
                         slice
                     }));
                     if done.send(r.map_err(|_| job)).is_err() {
@@ -205,7 +269,12 @@ mod worker {
                 to,
                 from,
                 out: Vec::new(),
+                stands_back,
             })
+        }
+
+        pub fn stand_back(&self, yes: bool) {
+            self.stands_back.store(yes, Ordering::Relaxed);
         }
 
         pub fn hand(&mut self, slice: Slice) {
@@ -234,6 +303,7 @@ mod worker {
                 to: channel().0,
                 from: channel().1,
                 out: Vec::new(),
+                stands_back: Arc::default(),
             }
         }
     }
@@ -369,11 +439,13 @@ mod tests {
                 s.answer(ask, Ok(bytes));
             }
         }
-        for _ in 0..5000 {
+        let patience = crate::test_ui::Patience::new();
+        loop {
             host.turn_by(&ctx, 0.0);
             if !host.shell.session().is_busy() {
                 break;
             }
+            patience.check("the end of the jobs");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let studio = host.studio();
@@ -392,7 +464,7 @@ mod tests {
     fn a_panic_ends_one_job() {
         static FIRST: AtomicBool = AtomicBool::new(true);
         let ctx = egui::Context::default();
-        let worker = Worker::new(ctx, |slice| {
+        let worker = Worker::new(ctx, |slice, _| {
             assert!(!FIRST.swap(false, Ordering::Relaxed), "made up");
             while !slice.go(|| true) {}
         });
@@ -400,6 +472,34 @@ mod tests {
         let why = how[0].as_ref().expect_err("gold's job broke");
         assert!(why.contains("mistake"), "{why}");
         assert_eq!(how[1..], [Ok(()), Ok(())]);
+    }
+
+    /// Trying the buttons of a kept drive waits while somebody drives, on a thread as well, and goes on afterwards.
+    #[test]
+    fn checks_stand_back() {
+        let ctx = egui::Context::default();
+        let mut host = Host::new(&ctx);
+        let who = Caller::Connection(1);
+        let call = |host: &Host, name: &str, params| {
+            let answer = host.shell.session().call(who, name, params);
+            answer.unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        host.shell.session().open_race(Some(race()));
+        call(&host, "drive.start", serde_json::json!({}));
+        call(&host, "playback.step", serde_json::json!({ "steps": 400 }));
+        call(&host, "drive.stop", serde_json::json!({ "keep": true }));
+        call(&host, "drive.start", serde_json::json!({}));
+        for _ in 0..50 {
+            host.turn_by(&ctx, 0.0);
+            std::thread::sleep(Duration::from_millis(1));
+            assert!(host.studio().read().checks.get(&1) != Some(&tmds_session::Check::Same));
+        }
+        call(&host, "drive.stop", serde_json::json!({}));
+        let patience = crate::test_ui::Patience::new();
+        while host.studio().read().checks.get(&1) != Some(&tmds_session::Check::Same) {
+            host.turn_by(&ctx, 0.0);
+            patience.check("the check");
+        }
     }
 
     #[test]

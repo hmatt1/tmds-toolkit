@@ -435,11 +435,16 @@ fn scene_limits_are_checked_before_drawing() {
     let lines = renderer
         .upload_overlay(&LineOverlay::new())
         .expect("empty overlay");
-    let draws = vec![OverlayDraw::new(&lines); tmds_render::overlay::limits::MAX_OVERLAY_DRAWS + 1];
+    let place = |i: usize| OverlayDraw {
+        matrix: tmds_render::math::translate4([i as f32, 0.0, 0.0]),
+        ..OverlayDraw::new(&lines)
+    };
+    let most = tmds_render::overlay::limits::MAX_OVERLAY_MATRICES;
+    let draws: Vec<_> = (0..=most).map(place).collect();
     assert!(matches!(
         renderer.render_scene(&target, &[one], &scene, &draws),
         Err(RenderError::TooLarge {
-            what: "overlay draws",
+            what: "overlay matrices",
             ..
         })
     ));

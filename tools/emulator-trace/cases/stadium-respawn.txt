@@ -1,0 +1,16 @@
+# StadiumB3
+# begins at update 17
+a:327 -:7 left:10 -:7 a:4 left:2 a+left:4 left:2 a+left:4 left:1 -:1 a:4
+right:2 a+right:11 a:6 a+left:4 a:2 -:13 a+right:5 right:2 a+right:4 right:1 -:1 a:4
+left:2 a+left:4 left:2 a+left:4 a:6 a+right:10 a:6 a+left:10 a:82 a+left:3 a:10 -:10
+b:1 -:5 left:1 -:6 b:2 -:4 a:2 -:1 right:5 a+right:6 a:4 a+left:14
+a:4 a+right:1 b+right:8 right:2 a+right:7 a:5 a+left:18 a:5 a+right:15 a:5 a+left:13 a:6
+a+right:9 right:3 a:3 -:5 a:1 -:8 a:2 a+right:2 right:2 a+right:3 right:2 a+right:3
+right:2 a+right:3 right:2 a+right:4 right:3 a+right:1 a:4 a+right:30 a:13 a+right:9 a:28 a+right:4
+a:11 a+right:5 a:4 a+right:7 right:5 -:2 a:6 -:2 a:4 right:2 a+right:5 right:2
+a+right:2 a:5 a+left:5 left:1 -:8 right:5 a+right:4 right:2 a+right:5 right:2 a+right:5 -:2
+a:4 a+left:1 left:1 a+left:2 a:3 a+right:14 right:3 a+right:3 right:3 a+right:13 a:2 left:2
+a+left:6 left:2 a+left:5 left:2 a+left:11 left:7 a+left:2 a:2 right:2 a+right:4 right:2 a+right:5
+right:2 a+right:4 right:2 a+right:1 right:1 b+right:2 right:11 b+right:3 right:2 b+right:6 right:1 a+right:38
+a:2 a+left:12 left:9 a+left:3 left:3 a+left:5 left:3 a+left:5 left:3 a+left:5 left:1 -:1
+right:1 a+right:9 a+x:3 a:400

@@ -4,13 +4,13 @@
 #![forbid(clippy::disallowed_methods)]
 
 use eframe::egui;
-use tmds_core::ghosts::{Medal, TICK};
+use tmds_core::ghosts::{Split, TICK};
 use tmds_session::{
-    Driver, GhostsFollow, GhostsSet, Live, Moment, PlaybackPause, PlaybackSeek, PlaybackSet,
-    PlaybackStep, SPEEDS, gap, point_name,
+    Driver, GhostKey, GhostsFollow, GhostsSet, Live, Moment, PlaybackPause, PlaybackSeek,
+    PlaybackSet, PlaybackStep, SPEEDS, gap, point_name,
 };
 
-use super::ghost_ui::{color, gap_text, goal, raw_time, title};
+use super::ghost_ui::{color, gap_text, goal, raw_time};
 use super::{TracksView, scene};
 use crate::viewers::swatch;
 use crate::widgets::{Choice, Widgets};
@@ -22,7 +22,7 @@ pub fn timeline_id() -> egui::Id {
 
 /// The bar's width from which everything but the timeline fits one row, and from which the ghosts' buttons and the live line
 /// need one row each.
-const ONE_ROW: f32 = 1240.0;
+const ONE_ROW: f32 = 1330.0;
 const TWO_ROWS: f32 = 640.0;
 /// Room for a ghost's colour, name and time.
 const GHOST_WIDTH: f32 = 135.0;
@@ -39,8 +39,11 @@ enum LinePart {
 }
 
 /// The sign for play, or for pause, at the left of a button.
-fn play_symbol(ui: &egui::Ui, button: egui::Rect, playing: bool) {
-    let color = ui.visuals().strong_text_color();
+fn play_symbol(ui: &egui::Ui, button: egui::Rect, (playing, enabled): (bool, bool)) {
+    let mut color = ui.visuals().strong_text_color();
+    if !enabled {
+        color = ui.visuals().disable(color);
+    }
     let c = egui::pos2(button.left() + 20.0, button.center().y);
     let at = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
     if playing {
@@ -56,24 +59,42 @@ fn play_symbol(ui: &egui::Ui, button: egui::Rect, playing: bool) {
     }
 }
 
+/// What the timeline says at a place: a time that the followed ghost has there, or else the timeline's own. With an offset the two are not
+/// the same clock, so it says which one it means.
+fn said_at(split: Option<&Split>, ticks: f64, has_offset: bool) -> String {
+    let (text, whose) = match split {
+        Some(s) => (
+            format!("{}: {}", point_name(s.point), raw_time(s.time_raw)),
+            "of this ghost's own time",
+        ),
+        None => {
+            let text = scene::time_text((ticks.abs() as i32).saturating_mul(TICK));
+            let sign = if ticks <= -1.0 { "-" } else { "" };
+            (format!("{sign}{text}"), "on the timeline")
+        }
+    };
+    if has_offset {
+        format!("{text} {whose}")
+    } else {
+        text
+    }
+}
+
 impl TracksView {
     /// Under the picture: play, the timeline, and which ghosts are shown. Its height and the places of its buttons depend on
     /// the width alone, or a click would miss the button that has just moved, and the picture would change its size.
     pub(super) fn ghost_bar(&self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        let anyone = self.playback.focus().is_some();
         // In one row where there is room for all of it, else each in its own, which may wrap.
         if ui.available_width() >= ONE_ROW {
             ui.horizontal(|ui| {
-                ui.add_enabled_ui(anyone, |ui| self.transport(ui));
+                self.transport(ui);
                 ui.separator();
                 self.medals(ui);
                 self.follow(ui);
             });
         } else {
-            ui.add_enabled_ui(anyone, |ui| {
-                ui.horizontal_wrapped(|ui| self.transport(ui));
-            });
+            ui.horizontal_wrapped(|ui| self.transport(ui));
             if ui.available_width() >= TWO_ROWS {
                 ui.horizontal(|ui| {
                     self.medals(ui);
@@ -107,6 +128,10 @@ impl TracksView {
 
     fn transport(&self, ui: &mut egui::Ui) {
         let w = &mut Widgets::new(ui, &self.playback.studio);
+        // Without a ghost there is nothing to play, but there is a track to drive on.
+        let anyone = self.playback.focus().is_some();
+        w.enabled = anyone;
+        let (start, _) = self.playback.ends();
         let (playing, speed) = {
             let t = &self.playback.state().stage.transport;
             (t.playing, t.speed)
@@ -120,10 +145,13 @@ impl TracksView {
         } else {
             w.button(play, "Space", crate::keys::play)
         };
-        play_symbol(w.ui, at, playing);
+        play_symbol(w.ui, at, (playing, anyone));
+        w.enabled = true;
+        self.drive_button(w);
+        w.enabled = anyone;
         let restart = egui::Button::new("Restart");
         w.button(restart, "Back to the start", || {
-            PlaybackSeek::of(Moment::Step(0.0))
+            PlaybackSeek::of(Moment::Step(start))
         });
         for (text, steps, hover) in [
             ("‹", -1, "One moment back (comma)"),
@@ -140,7 +168,10 @@ impl TracksView {
                 disabled: None,
                 hover: (each < 1.0).then_some(slow),
             };
-            w.choice(choice, || PlaybackSet { speed: each });
+            w.choice(choice, || PlaybackSet {
+                speed: Some(each),
+                ..PlaybackSet::of()
+            });
         }
     }
 
@@ -151,7 +182,8 @@ impl TracksView {
                 return;
             }
             let s = self.playback.state();
-            let waiting = Medal::ALL.iter().any(|m| s.doc.medal_shown(*m));
+            let race = s.race.as_ref();
+            let waiting = race.is_some_and(|r| r.on(&s.doc).next().is_some());
             let failed = waiting && s.is_ready();
             ui.weak(if failed {
                 "This ghost cannot be read. Technical details say why."
@@ -162,7 +194,7 @@ impl TracksView {
             });
             return;
         };
-        let l = d.live(self.playback.ticks());
+        let l = d.live(self.playback.ticks_of(m));
         if part == LinePart::Last {
             self.last_split(ui, &d, &l);
             return;
@@ -196,7 +228,7 @@ impl TracksView {
                 && let Some(gap) = gap(s, &o)
             {
                 gap_text(ui, &gap);
-                ui.weak(format!("to {}", other.name()));
+                ui.weak(format!("to {}", self.playback.name_inside(other)));
             }
         }
         if l.ended && !l.finished {
@@ -208,15 +240,19 @@ impl TracksView {
         let narrow = usize::from(ui.available_width() < TWO_ROWS);
         let size = egui::vec2(ui.available_width().max(60.0), TIMELINE_HEIGHT[narrow]);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let end = self.playback.state().end();
+        let (start, end) = self.playback.ends();
         let now = self.playback.ticks();
         let place = (timeline_id(), rect);
         let w = &mut Widgets::new(ui, &self.playback.studio);
-        let line = w.timeline(place, (now, end), |to| PlaybackSeek::of(Moment::Step(to)));
+        let line = w.timeline(place, now, (start, end), |to| {
+            PlaybackSeek::of(Moment::Step(to))
+        });
         let (rail, now) = (line.rect, line.at);
 
-        let x_at = |ticks: f64| rail.left() + (ticks / end.max(1.0)) as f32 * rail.width();
-        let ticks_at = |x: f32| f64::from((x - rail.left()) / rail.width().max(1.0)) * end;
+        let long = (end - start).max(1.0);
+        let x_at = |ticks: f64| rail.left() + ((ticks - start) / long) as f32 * rail.width();
+        let ticks_at =
+            |x: f32| start + f64::from((x - rail.left()) / rail.width().max(1.0)) * (end - start);
         let v = ui.visuals();
         let painter = ui.painter();
         let bar = |from: f32, to: f32| {
@@ -225,10 +261,14 @@ impl TracksView {
         };
         painter.rect_filled(bar(rail.left(), rail.right()), 3.0, v.extreme_bg_color);
         let focus = self.playback.focus();
+        // Its own steps, moved by its offset.
+        let offset = focus.as_ref().map_or(0.0, |(k, _)| {
+            self.playback.ticks() - self.playback.ticks_of(*k)
+        });
         let marks = || {
             focus
                 .iter()
-                .flat_map(|(_, d)| d.splits.iter().map(|s| (s, d.tick_of(s))))
+                .flat_map(|(_, d)| d.splits.iter().map(|s| (s, d.tick_of(s) + offset)))
         };
         if let Some((_, finish)) = marks().last() {
             // The race; what follows is the car rolling out.
@@ -247,7 +287,7 @@ impl TracksView {
                 painter.vline(x, rect.top() + 3.0..=rect.bottom() - 3.0, stroke);
             }
         }
-        if end > 0.0 {
+        if end > start {
             let centre = egui::pos2(x_at(now), rect.center().y);
             painter.circle(centre, 7.0, line.look.bg_fill, line.look.fg_stroke);
         }
@@ -255,14 +295,14 @@ impl TracksView {
             let stroke = v.selection.stroke;
             painter.rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
         }
-        if let Some(p) = line.pointer().filter(|_| end > 0.0) {
-            let time = |ticks: f64| scene::time_text((ticks as i32).saturating_mul(TICK));
+        if let Some(p) = line.pointer().filter(|_| end > start) {
             let near = marks().find(|(_, at)| (x_at(*at) - p.x).abs() < 5.0);
-            let text = match near {
-                Some((s, _)) => format!("{}: {}", point_name(s.point), raw_time(s.time_raw)),
-                None => time(ticks_at(p.x).clamp(0.0, end)),
-            };
-            line.tooltip(text);
+            let near = near.map(|(s, _)| s);
+            line.tooltip(said_at(
+                near,
+                ticks_at(p.x).clamp(start, end),
+                offset != 0.0,
+            ));
         }
     }
 
@@ -272,19 +312,26 @@ impl TracksView {
         w.ui.label("Ghosts").on_hover_text(
             "The recorded drives that you race against in the game. Beat one to win its medal.",
         );
-        for m in Medal::ALL.into_iter().rev() {
-            let time = self.opened.as_ref().and_then(|o| goal(&o.track, m));
+        for k in self.playback.list() {
+            // A medal's is known before its ghost has been read.
+            let time = match k {
+                GhostKey::Medal(m) => self.opened.as_ref().and_then(|o| goal(&o.track, m)),
+                GhostKey::Number(_) => {
+                    let ghost = self.playback.driver(k);
+                    ghost.map(|d| d.time_raw().map_or("not finished".into(), raw_time))
+                }
+            };
             // The colour and its box stay in one row.
             if w.ui.available_size_before_wrap().x < GHOST_WIDTH {
                 w.ui.end_row();
                 w.ui.set_row_height(w.ui.spacing().interact_size.y);
             }
-            swatch(w.ui, color(m));
-            let text = format!("{} {}", title(m), time.unwrap_or_default());
-            let on = self.playback.is_on(m);
+            swatch(w.ui, color(k));
+            let text = format!("{} {}", self.playback.name(k), time.unwrap_or_default());
+            let on = self.playback.is_on(k);
             w.checkbox(on, text, |on| GhostsSet {
                 shown: on.into(),
-                ..GhostsSet::of(m)
+                ..GhostsSet::of(k)
             });
         }
     }
@@ -297,15 +344,38 @@ impl TracksView {
             "The ghost the camera, the clock and the details are about. The clock runs for all of them.",
         );
         let now = self.playback.focus().map(|(m, _)| m);
-        for m in Medal::ALL.into_iter().rev() {
+        for k in self.playback.list() {
             let off = "Switch this ghost on to follow it.";
             let choice = Choice {
-                text: title(m),
-                chosen: now == Some(m),
-                disabled: (!self.playback.is_on(m)).then_some(off),
+                text: &self.playback.name(k),
+                chosen: now == Some(k),
+                disabled: (!self.playback.is_on(k)).then_some(off),
                 hover: None,
             };
-            w.choice(choice, || GhostsFollow::of(m));
+            w.choice(choice, || GhostsFollow::of(k));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tmds_core::ghosts::SplitPoint;
+
+    use super::*;
+
+    /// A split is in the ghost's own time, the rest of the line in the timeline's.
+    #[test]
+    fn the_timeline_says_whose_time_it_means() {
+        let split = Split {
+            point: SplitPoint::Finish,
+            time_raw: 60 * TICK as u32,
+        };
+        assert_eq!(said_at(Some(&split), 90.0, false), "Finish: 0:00.99");
+        assert_eq!(said_at(None, 60.0, false), "0:00.99");
+        assert_eq!(
+            said_at(Some(&split), 90.0, true),
+            "Finish: 0:00.99 of this ghost's own time"
+        );
+        assert_eq!(said_at(None, -60.0, true), "-0:00.99 on the timeline");
     }
 }

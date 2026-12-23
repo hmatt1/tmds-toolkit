@@ -1266,7 +1266,10 @@ fn a_game_opened_twice_is_there_once() {
             assert_eq!(s.focus().map(|f| f.0.to_string()).as_deref(), Some("gold"));
             assert!(!s.doc.medal_shown(Medal::Bronze));
         }
-        studio.send(PlaybackSet { speed: 0.5 });
+        studio.send(PlaybackSet {
+            speed: Some(0.5),
+            ..PlaybackSet::of()
+        });
         studio.send(GhostsFollow::of(Medal::Bronze));
         studio.send(crate::keys::play());
         a.frames(2);
@@ -1274,4 +1277,64 @@ fn a_game_opened_twice_is_there_once() {
         assert!(studio.read().stage.transport.playing);
     }
     assert!(a.app.desk.notices.is_empty());
+}
+
+/// Kept drives are named before the game goes, and come back with it: closed, forgotten, or by Undo.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn drives_do_not_go_with_the_game_unasked() {
+    use serde_json::json;
+    let mut a = App::new([1280, 800]);
+    a.app.show_game(Rc::new(rom()));
+    let has_drive = |a: &App| a.app.host.studio().read().doc.has(1);
+    let ready = |a: &mut App| {
+        let patience = crate::test_ui::Patience::new();
+        while !a.app.host.studio().read().is_ready() {
+            a.frames(1);
+            // The window of these tests has a host of its own.
+            a.app.host.turn_by(&a.w.ctx, 0.0);
+            patience.check("the ghosts");
+        }
+    };
+    ready(&mut a);
+    let call = |a: &App, name: &str, params| {
+        let who = tmds_session::Caller::Connection(1);
+        let r = a.app.host.shell().session().call(who, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    call(&a, "drive.start", json!({}));
+    a.app.host.turn_by(&a.w.ctx, 0.0);
+    call(&a, "playback.step", json!({ "steps": 300 }));
+    call(&a, "drive.stop", json!({ "keep": true, "name": "My best" }));
+    a.frames(3);
+    a.click("Library");
+    a.frames(2);
+    a.click("Close");
+    a.frames(2);
+    a.says("My best is not saved as a file. It goes with the game, and comes back if you open it again");
+    assert!(
+        a.app.desk.game.is_some() && has_drive(&a),
+        "nothing has happened yet"
+    );
+    a.click("Close it anyway");
+    a.frames(2);
+    assert!(a.app.desk.game.is_none() && !has_drive(&a));
+    a.says("The game is closed. Your drives come back with it.");
+    a.click("Undo");
+    a.frames(2);
+    assert!(a.app.desk.game.is_some() && has_drive(&a));
+    ready(&mut a);
+    a.frames(3);
+    a.says("My best");
+    // Saved, nobody is asked.
+    a.app.host.studio().tell_saved(1);
+    a.click("Library");
+    a.frames(2);
+    a.click("Close");
+    a.frames(2);
+    assert!(a.app.desk.game.is_none());
+    // Everything forgotten is forgotten.
+    a.app.host.forget_drives();
+    a.app.show_game(Rc::new(rom()));
+    assert!(!has_drive(&a));
 }

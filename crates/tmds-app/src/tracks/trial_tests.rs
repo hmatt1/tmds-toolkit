@@ -66,7 +66,7 @@ fn the_picture_shows_the_same_frame() {
     assert_ne!(seen.rgba, start.rgba);
     frame(&mut w, &mut v, vec![press(at, false)]);
     settle(&mut w, &mut v);
-    v.render_needed = true;
+    v.screen.render_needed = true;
     frame(&mut w, &mut v, Vec::new());
     assert!(
         picture(&v).rgba == seen.rgba,
@@ -84,7 +84,7 @@ fn the_picture_shows_the_same_frame() {
         assert_ne!(v.playback.behind(), before.1);
         assert_ne!(turned.rgba, before.0.rgba, "{x}: not in this frame");
         // Drawn again, it is the same: nothing was on its way.
-        v.render_needed = true;
+        v.screen.render_needed = true;
         frame(&mut w, &mut v, Vec::new());
         assert!(picture(&v).rgba == turned.rgba, "{x}: one frame late");
     }
@@ -478,7 +478,7 @@ fn the_fence_stands_where_it_should() {
     assert_eq!(holes(&main), open.len(), "one that is not before a `mod`");
 
     // Files that have moved, though what is around them has not. `forbid` cannot be taken back inside.
-    let moved = ["tracks/ghost_bar.rs"];
+    let moved = ["tracks/ghost_bar.rs", "tracks/drive.rs"];
     for name in moved {
         let text = read(&src.join(name));
         let line = "#![forbid(clippy::disallowed_methods)]";

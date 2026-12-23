@@ -10,8 +10,9 @@
 //! - [`run_track`]: the race's own checkpoint and lap logic on the recorded path, and how far a ghost's times run ahead
 //!   of its records ([`TrackRun::clock_ahead_ticks`], 7.3).
 //! - [`Medal`], [`MedalGhost`], [`load_medals`], [`ghost_skins`]: the 270 medal ghosts.
-//! - [`RawRecord`], [`GhostState`], [`RecordWriter`]: `readFrame` and `writeFrame` step by step, for tests against the
-//!   game's code.
+//! - [`RawRecord`], [`GhostState`], [`RecordWriter`]: `readFrame` and `writeFrame` step by step.
+//! - [`RecordingHeader`]: the rest of a file, written as the game's recorder fills it; [`TrackLayout`]: which track it is for
+//!   (`docs/formats/studio-ghost.md`).
 //!
 //! # Units
 //! A **record** is one frame of a recording, from 0. A **tick** is one step of the race clock, [`TICK`] = 0x44 fx32 raw
@@ -46,6 +47,7 @@ mod play;
 mod record;
 mod run;
 mod splits;
+mod write;
 
 pub use file::{Ghost, GhostHeader, GhostRecord, MAX_RECORDS, Stop, StopReason, StreamEnd};
 pub use library::{GHOST_SKINS, Medal, MedalGhost, ghost_skins, load_ghost, load_medals};
@@ -61,6 +63,8 @@ pub use run::{Crossing, TrackRun, run_track, trigger_look_ahead};
 pub use splits::{
     Split, SplitComparison, SplitDifference, SplitPoint, compare_splits, split_difference,
 };
+
+pub use write::{GAME_BUFFER, GAME_BUFFER_REST, RecordingHeader, TrackLayout, track_layout};
 
 use crate::vfs::VfsError;
 

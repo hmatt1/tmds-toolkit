@@ -143,6 +143,9 @@ pub enum Do {
     WhichFile,
     OpenLibrary,
     Reload,
+    /// Kept drives go with it (`drives.rs`).
+    Anyway(Act),
+    Reopen(Rc<RomSource>),
 }
 
 impl Do {
@@ -175,6 +178,9 @@ impl Do {
             Self::WhichFile => "Which file do I need?",
             Self::OpenLibrary => "Open the library",
             Self::Reload => "Reload",
+            Self::Anyway(Act::Close(_)) => "Close it anyway",
+            Self::Anyway(_) => "Forget anyway",
+            Self::Reopen(_) => "Undo",
         };
         label.into()
     }
@@ -500,6 +506,7 @@ impl TmdsApp {
             studio: self.host.studio(),
         });
         self.files = Some(Files::new(source, self.render_state.clone()));
+        self.host.bring_drives_back();
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
         self.mode = view_named(&titles, FIRST_VIEW);
         self.desk.game = Some(rom);
@@ -1650,6 +1657,16 @@ impl TmdsApp {
                 ids.into_iter().for_each(|id| self.want(id, Want::LetGo));
             }
             Some(Do::ForgetGame) => self.forget(&Thing::Game),
+            Some(Do::Anyway(act)) => {
+                self.host.drives_may_go = true;
+                self.act(&act, ui.ctx());
+            }
+            Some(Do::Reopen(rom)) => {
+                if self.desk.game.is_none() {
+                    self.show_game(rom);
+                }
+                self.desk.page = Page::Views;
+            }
             Some(Do::Update(id, w)) => self.bring(id, Coming::Newer((*w).clone())),
             Some(Do::IsNew(w)) => self.add_new_save((*w).clone(), true),
             Some(Do::TryAgain) => self.try_again(),
@@ -2131,6 +2148,7 @@ impl TmdsApp {
     /// Everything has been forgotten: as for a new visitor.
     fn start_anew(&mut self) {
         self.close_game();
+        self.host.forget_drives();
         let desk = &mut self.desk;
         desk.saves.clear();
         desk.waiting.clear();
@@ -2225,6 +2243,9 @@ impl TmdsApp {
     }
 
     pub(super) fn act(&mut self, act: &Act, ctx: &egui::Context) {
+        if self.asks_about_drives(act) {
+            return;
+        }
         match act {
             Act::Add => self.pick_file(ctx),
             Act::Show(Thing::Game) => {

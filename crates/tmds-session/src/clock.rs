@@ -3,11 +3,14 @@
 //!
 //! Real time comes from outside, in [`Transport::advance`]. The same calls give the same state.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
-use tmds_core::ghosts::{Interpolation, TICK, advance_ticks};
+use tmds_core::ghosts::{Interpolation, advance_ticks};
 
 use crate::document::Document;
-use crate::names::{GhostKey, Moment};
+use crate::jobs::JobId;
+use crate::names::GhostKey;
 use crate::race::Race;
 use crate::studio::{Picture, Report};
 
@@ -33,17 +36,23 @@ pub enum WhenHidden {
     Wait,
 }
 
-/// What the clock depends on.
+/// What the clock depends on, and what commands look things up in.
 #[derive(Clone, Copy)]
 pub(crate) struct Sight<'a> {
     pub race: Option<&'a Race>,
     pub doc: &'a Document,
     pub followed: GhostKey,
+    /// The numbers of ghosts that are being imported, each with its job.
+    pub coming: &'a BTreeMap<u32, JobId>,
 }
 
 impl Sight<'_> {
     pub fn is_ready(&self) -> bool {
         self.race.is_some_and(|r| r.is_ready(self.doc))
+    }
+
+    pub fn start(&self) -> f64 {
+        self.race.map_or(0.0, |r| r.start(self.doc))
     }
 
     pub fn end(&self) -> f64 {
@@ -65,6 +74,8 @@ impl Sight<'_> {
 pub struct Transport {
     pub playing: bool,
     pub speed: f64,
+    /// Pictures between the steps at every speed. Whoever drives then sees each step one later.
+    pub smooth: bool,
     ticks: f64,
     pub when_hidden: WhenHidden,
     /// How often playing has begun with the wish to go behind the car. The camera's part of the view compares it.
@@ -76,6 +87,7 @@ impl Default for Transport {
         Self {
             playing: false,
             speed: 1.0,
+            smooth: false,
             ticks: 0.0,
             when_hidden: WhenHidden::Run,
             went_behind: 0,
@@ -85,18 +97,24 @@ impl Default for Transport {
 
 impl Transport {
     /// Another track: its ghosts wait at the start. The speed stays.
-    pub(crate) fn rewind(&mut self) {
+    pub(crate) fn rewind(&mut self, start: f64) {
         self.playing = false;
-        self.ticks = 0.0;
+        self.ticks = start;
+    }
+
+    /// Somebody drives: the clock is where they are, or as much before it as is still to be shown of the last step.
+    pub(crate) fn follow(&mut self, step: i64, to_go: f64) {
+        self.playing = false;
+        self.ticks = step as f64 - to_go;
     }
 
     pub fn ticks(&self) -> f64 {
         self.ticks
     }
 
-    /// Between the records in slow motion, an addition of this viewer; else as the game.
+    /// Between the records in slow motion or if somebody has asked for it, an addition of this viewer; else as the game.
     pub fn interpolation(&self) -> Interpolation {
-        if self.speed < 1.0 {
+        if self.speed < 1.0 || self.smooth {
             Interpolation::Linear
         } else {
             Interpolation::Off
@@ -119,14 +137,14 @@ impl Transport {
             return;
         }
         let end = if ready { see.end() } else { f64::MAX };
-        self.ticks = advance_ticks(ticks, 0.0, 0.0, 0.0..=end);
+        self.ticks = advance_ticks(ticks, 0.0, 0.0, see.start()..=end);
     }
 
     /// Play; at the end, from the start.
     pub(crate) fn play(&mut self, see: Sight<'_>) {
         self.playing = true;
         if see.is_ready() && self.ticks >= see.end() {
-            self.ticks = 0.0;
+            self.ticks = see.start();
         }
     }
 
@@ -169,21 +187,11 @@ impl Transport {
             self.ticks,
             seconds.clamp(0.0, longest),
             self.speed,
-            0.0..=end,
+            see.start()..=end,
         );
         if self.ticks >= end {
             self.playing = false;
         }
         self.moment() != before
-    }
-}
-
-impl Moment {
-    pub(crate) fn ticks(self) -> f64 {
-        match self {
-            Self::Step(n) => n,
-            // The nearest record.
-            Self::RaceS(s) => (s * 4096.0 / f64::from(TICK)).round(),
-        }
     }
 }

@@ -20,8 +20,18 @@ pub enum Kind {
     NotReady,
     /// Somebody else has changed it since, or it is gone.
     Conflict,
-    /// Too much is waiting already.
+    /// Too much is waiting already, or somebody drives.
     Busy,
+    /// The ghost has no buttons, or none that can be used.
+    NeedsButtons,
+    /// This caller may not.
+    NotAllowed,
+    /// Somebody has called it off.
+    Cancelled,
+    /// A file that is not one of ours, or damaged.
+    RefusedFile,
+    /// More than a limit allows.
+    TooLarge,
     /// The system or the file said no.
     Failed,
     /// Our own mistake.
@@ -38,6 +48,11 @@ impl Kind {
             Self::NotReady => "not_ready",
             Self::Conflict => "conflict",
             Self::Busy => "busy",
+            Self::NeedsButtons => "needs_buttons",
+            Self::NotAllowed => "not_allowed",
+            Self::Cancelled => "cancelled",
+            Self::RefusedFile => "refused_file",
+            Self::TooLarge => "too_large",
             Self::Failed => "failed",
             Self::Internal => "internal",
         }
@@ -51,7 +66,12 @@ impl Kind {
             Self::Internal => -32603,
             Self::NotFound => 1001,
             Self::NotNow => 1002,
+            Self::NeedsButtons => 1003,
+            Self::RefusedFile => 1005,
+            Self::TooLarge => 1006,
             Self::Conflict => 1008,
+            Self::NotAllowed => 1011,
+            Self::Cancelled => 1013,
             Self::Busy => 1014,
             Self::Failed => 1015,
             Self::NotReady => 1016,
@@ -89,6 +109,15 @@ impl Error {
     pub fn out_of_range(what: &str, min: f64, max: f64) -> Self {
         let e = Self::invalid(format!("{what} is from {min} to {max}"));
         e.with("min", min).with("max", max)
+    }
+
+    /// More than `limit` of something.
+    pub fn too_large(what: &'static str, limit: usize) -> Self {
+        let e = Self::new(
+            Kind::TooLarge,
+            format!("there can be {limit} {what} at most"),
+        );
+        e.with("what", what).with("limit", limit)
     }
 
     /// Something has to be there first: `game`, `track`, `ghost`.

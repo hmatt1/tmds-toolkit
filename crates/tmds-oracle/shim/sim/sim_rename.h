@@ -1,0 +1,107 @@
+/* The C-linkage names of the M10 glue's game code that another glue also defines, or that are plain enough to meet something else
+ * at link time (see shim/cars/cars_rename.h, whose names are undone first). Included before any game text is read. Written for
+ * tmds-oracle. */
+#ifndef TMDS_SIM_RENAME_H
+#define TMDS_SIM_RENAME_H
+
+#undef stricmp
+#undef poolAlloc
+#undef poolFree
+#undef poolRelease
+#undef spherePrimitivePool
+#undef box3dPrimitivePool
+#undef plane3dPrimitivePool
+#undef trimeshPrimitivePool
+#undef graphicsManager
+#undef raceSetup
+#undef raceSetupAddPlayer
+#undef raceSetupGetEnvironmentName
+#undef raceSetupShuffleTracks
+#undef saveTables
+#undef vehicleConfig
+#undef frameTime
+#undef framesPerSecond
+#undef refreshRate
+#undef trackPieceIsMultilap
+
+#define stricmp tmdsSim_stricmp
+#define poolAlloc tmdsSim_poolAlloc
+#define poolFree tmdsSim_poolFree
+#define poolRelease tmdsSim_poolRelease
+#define spherePrimitivePool tmdsSim_spherePrimitivePool
+#define box3dPrimitivePool tmdsSim_box3dPrimitivePool
+#define plane3dPrimitivePool tmdsSim_plane3dPrimitivePool
+#define trimeshPrimitivePool tmdsSim_trimeshPrimitivePool
+#define graphicsManager tmdsSim_graphicsManager
+#define raceSetup tmdsSim_raceSetup
+#define raceSetupAddPlayer tmdsSim_raceSetupAddPlayer
+#define raceSetupGetEnvironmentName tmdsSim_raceSetupGetEnvironmentName
+#define raceSetupShuffleTracks tmdsSim_raceSetupShuffleTracks
+#define vehicleConfig tmdsSim_vehicleConfig
+#define frameTime tmdsSim_frameTime
+#define framesPerSecond tmdsSim_framesPerSecond
+#define refreshRate tmdsSim_refreshRate
+#define gearboxGetBrake tmdsSim_gearboxGetBrake
+#define gearboxGetTorque tmdsSim_gearboxGetTorque
+#define gearboxSetGear tmdsSim_gearboxSetGear
+#define gearboxSetGears tmdsSim_gearboxSetGears
+#define data_ov002_0212e594 tmdsSim_data_ov002_0212e594
+#define inputDevice tmdsSim_inputDevice
+
+#define candidateTriangles tmdsSim_candidateTriangles
+#define intersectSegmentTriangle tmdsSim_intersectSegmentTriangle
+#define collisionMeshQueryBox tmdsSim_collisionMeshQueryBox
+#define walkGridSegment tmdsSim_walkGridSegment
+#define initCollisionGrid tmdsSim_initCollisionGrid
+
+#define trackPieceIsStart tmdsSim_trackPieceIsStart
+#define trackPieceIsMultilap tmdsSim_trackPieceIsMultilap
+#define trackPieceSetCollision tmdsSim_trackPieceSetCollision
+#define trackSceneSetStartPoint tmdsSim_trackSceneSetStartPoint
+
+#define raceTrack tmdsSim_raceTrack
+#define raceTrackGetStart tmdsSim_raceTrackGetStart
+#define raceTrackRestart tmdsSim_raceTrackRestart
+#define raceTrackUpdateDetail tmdsSim_raceTrackUpdateDetail
+#define raceTrackIndexOf tmdsSim_raceTrackIndexOf
+#define raceTrackUpdate tmdsSim_raceTrackUpdate
+#define raceTrackSetCurrentPiece tmdsSim_raceTrackSetCurrentPiece
+#define raceTrackIsPieceNear tmdsSim_raceTrackIsPieceNear
+#define raceTrackOnFinishLine tmdsSim_raceTrackOnFinishLine
+#define raceTrackOnCheckpoint tmdsSim_raceTrackOnCheckpoint
+#define raceTrackResetWithHud tmdsSim_raceTrackResetWithHud
+#define raceTrackGetFollowedPlayer tmdsSim_raceTrackGetFollowedPlayer
+#define raceTrackResetToStart tmdsSim_raceTrackResetToStart
+#define raceTrackMakeFinishLines tmdsSim_raceTrackMakeFinishLines
+#define raceTrackMakeCheckpoints tmdsSim_raceTrackMakeCheckpoints
+#define raceTrackSetPieces tmdsSim_raceTrackSetPieces
+#define raceTrackFillGrid tmdsSim_raceTrackFillGrid
+#define raceTrackLoad tmdsSim_raceTrackLoad
+#define raceTrackFindNeighboursOfKind tmdsSim_raceTrackFindNeighboursOfKind
+#define raceTrackMakeFinishLine tmdsSim_raceTrackMakeFinishLine
+#define raceTrackCountFinishes tmdsSim_raceTrackCountFinishes
+#define raceTrackCountStarts tmdsSim_raceTrackCountStarts
+#define raceTrackGetPieceAt tmdsSim_raceTrackGetPieceAt
+
+#define triggerList tmdsSim_triggerList
+#define triggerListClear tmdsSim_triggerListClear
+#define triggerListReset tmdsSim_triggerListReset
+#define triggerListUpdate tmdsSim_triggerListUpdate
+#define triggerListResetPoint tmdsSim_triggerListResetPoint
+#define triggerListFind tmdsSim_triggerListFind
+#define triggerListAdd tmdsSim_triggerListAdd
+#define trackObjectSetup tmdsSim_trackObjectSetup
+#define finishLinePartInit tmdsSim_finishLinePartInit
+#define finishLinePartOnEnter tmdsSim_finishLinePartOnEnter
+#define finishLinePartOnStay tmdsSim_finishLinePartOnStay
+#define finishLinePartOnLeave tmdsSim_finishLinePartOnLeave
+#define finishLinePartUpdate tmdsSim_finishLinePartUpdate
+#define finishLinePartReset tmdsSim_finishLinePartReset
+#define finishLinePartSetPosition tmdsSim_finishLinePartSetPosition
+#define finishLinePartSetMatrix tmdsSim_finishLinePartSetMatrix
+
+#define recordingManager tmdsSim_recordingManager
+#define localPlayerPassCheckpoint tmdsSim_localPlayerPassCheckpoint
+#define updateRace tmdsSim_updateRace
+
+#endif

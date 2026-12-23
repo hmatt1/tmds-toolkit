@@ -107,10 +107,15 @@ pub fn load_slot(rom: &Path, save: &Path, slot: u8, time: Option<TimeOfDay>) -> 
     })
 }
 
+/// A packed track, not placed yet.
+pub fn read_packed(file: &Path) -> Result<PackedTrack> {
+    let bytes = read(file, "the packed track", MAX_PACKED_LEN)?;
+    Ok(PackedTrack::decode(&bytes).map_err(|e| format!("packed track: {e}"))?)
+}
+
 /// The track in a file that holds nothing but a packed track.
 pub fn load_packed(rom: &Path, file: &Path, time: Option<TimeOfDay>) -> Result<Shown> {
-    let bytes = read(file, "the packed track", MAX_PACKED_LEN)?;
-    let track = PackedTrack::decode(&bytes).map_err(|e| format!("packed track: {e}"))?;
+    let track = read_packed(file)?;
     Ok(Shown {
         track: place(rom, CustomSource::PackedFile, &track, time)?,
         slot_notes: Vec::new(),

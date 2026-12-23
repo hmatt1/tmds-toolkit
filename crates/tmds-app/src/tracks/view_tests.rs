@@ -20,15 +20,21 @@ use crate::viewers::SourceView;
 
 /// Reads back the picture the view itself drew last.
 pub fn picture(v: &TracksView) -> RgbaImage {
-    let g = v.gpu.as_ref().expect("a GPU");
+    let g = v.screen.gpu.as_ref().expect("a GPU");
     let target = g.target.as_ref().expect("a target");
     pollster::block_on(g.shared.renderer.borrow().read_rgba(target)).expect("readback")
 }
 
 /// No GPU error reached the view or the device's handler.
 pub fn assert_no_gpu_errors(v: &TracksView) {
-    assert_eq!((&v.errors.overlay, &v.errors.render), (&None, &None));
-    let g = v.gpu.as_ref().expect("a GPU");
+    assert_eq!(
+        (
+            &v.screen.picture.errors.overlay,
+            &v.screen.picture.errors.render
+        ),
+        (&None, &None)
+    );
+    let g = v.screen.gpu.as_ref().expect("a GPU");
     assert_eq!(g.errors(), Vec::<String>::new());
     assert_eq!(g.shared.health.take_errors(), (Vec::new(), 0));
 }
@@ -108,14 +114,14 @@ const BROKEN: &str = "graphics/test/broken.nsbmd";
 /// One frame of the view's 3D part, as `ui` runs it.
 fn frame(w: &mut Window, v: &mut TracksView, events: Vec<egui::Event>) -> Duration {
     w.frame(events, |ui| {
-        v.step_loading(super::LOAD_BUDGET);
+        v.screen.load(super::LOAD_BUDGET);
         v.viewport(ui);
     })
 }
 
 fn settle(w: &mut Window, v: &mut TracksView) {
     let mut frames = 0;
-    while v.loading.is_some() || frames < 3 {
+    while v.screen.picture.loading.is_some() || frames < 3 {
         frame(w, v, Vec::new());
         frames += 1;
         assert!(frames < 100, "never finishes loading");
@@ -129,9 +135,9 @@ fn a_made_up_scene_draws_through_the_views_own_path() {
     };
     let mut w = Window::new(Some(&shared), [400, 300]);
     let mut v = view(&w);
-    v.loading = Some(stage(&[A, BROKEN], 10, TimeOfDay::Day));
+    v.screen.picture.loading = Some(stage(&[A, BROKEN], 10, TimeOfDay::Day));
     settle(&mut w, &mut v);
-    let s = v.shown.as_ref().expect("complete");
+    let s = v.screen.picture.shown.as_ref().expect("complete");
     assert_eq!(s.failed(), 1, "the broken model, and only it");
     assert!(s.models[0].as_ref().is_some_and(|m| m.gpu.is_some()));
     let day = picture(&v);
@@ -140,14 +146,18 @@ fn a_made_up_scene_draws_through_the_views_own_path() {
 
     // Nothing more to do: nothing is drawn again, and egui is not asked for another frame.
     assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::MAX, "idle");
-    assert!(!v.render_needed);
+    assert!(!v.screen.render_needed);
 
     // Another scene loads beside the shown one, which stays until the new one is complete.
-    v.loading = Some(stage(&[B, A], 25, TimeOfDay::Set));
+    v.screen.picture.loading = Some(stage(&[B, A], 25, TimeOfDay::Set));
     frame(&mut w, &mut v, Vec::new());
     settle(&mut w, &mut v);
     assert_eq!(
-        v.shown.as_ref().map(|s| (s.time_of_day, s.failed())),
+        v.screen
+            .picture
+            .shown
+            .as_ref()
+            .map(|s| (s.time_of_day, s.failed())),
         Some((TimeOfDay::Set, 0))
     );
     let set = picture(&v);
@@ -181,19 +191,20 @@ fn nothing_is_uploaded_to_a_lost_device() {
     };
     let mut w = Window::new(Some(&shared), [400, 300]);
     let mut v = view(&w);
-    v.loading = Some(stage(&[A], 10, TimeOfDay::Day));
+    v.screen.picture.loading = Some(stage(&[A], 10, TimeOfDay::Day));
     settle(&mut w, &mut v);
-    v.gpu
+    v.screen
+        .gpu
         .as_ref()
         .expect("a GPU")
         .shared
         .health
         .mark_lost("test");
-    v.loading = Some(stage(&[B], 25, TimeOfDay::Set));
+    v.screen.picture.loading = Some(stage(&[B], 25, TimeOfDay::Set));
     for _ in 0..3 {
         frame(&mut w, &mut v, Vec::new());
     }
-    let l = v.loading.as_ref().expect("still waiting");
+    let l = v.screen.picture.loading.as_ref().expect("still waiting");
     assert_eq!(l.next, 0);
     assert!(l.models[0].is_none());
     assert_eq!(
@@ -211,13 +222,13 @@ fn a_target_that_cannot_be_made_is_never_given_to_egui() {
     };
     let mut w = Window::new(Some(&shared), [400, 300]);
     let mut v = view(&w);
-    let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
+    let gpu = Rc::clone(&v.screen.gpu.as_ref().expect("a GPU").shared);
     let gone = |v: &TracksView| {
-        let g = v.gpu.as_ref().expect("a GPU");
+        let g = v.screen.gpu.as_ref().expect("a GPU");
         g.target.is_none() && g.texture.is_none()
     };
     gpu.renderer.borrow_mut().simulate(false, true);
-    v.start(stage(&[A], 10, TimeOfDay::Day), false);
+    v.screen.start(stage(&[A], 10, TimeOfDay::Day), false);
     settle(&mut w, &mut v);
     assert!(gone(&v) && w.text.contains(NO_ROOM), "{}", w.text);
     assert_eq!(gpu.health.take_errors(), (Vec::new(), 0), "egui's pass");
@@ -226,7 +237,7 @@ fn a_target_that_cannot_be_made_is_never_given_to_egui() {
     gpu.renderer.borrow_mut().simulate(false, false);
     settle(&mut w, &mut v);
     assert!(gone(&v) && w.text.contains(NO_ROOM));
-    v.start(stage(&[B], 25, TimeOfDay::Set), false);
+    v.screen.start(stage(&[B], 25, TimeOfDay::Set), false);
     settle(&mut w, &mut v);
     assert!(!gone(&v) && !w.text.contains(NO_ROOM));
     assert!(!picture(&v).is_uniform());
@@ -241,16 +252,16 @@ fn errors_stay_with_what_they_belong_to() {
     };
     let mut w = Window::new(Some(&shared), [400, 300]);
     let mut v = view(&w);
-    v.start(stage(&[A, B], 10, TimeOfDay::Day), false);
+    v.screen.start(stage(&[A, B], 10, TimeOfDay::Day), false);
     settle(&mut w, &mut v);
-    let g = v.gpu.as_ref().expect("a GPU");
+    let g = v.screen.gpu.as_ref().expect("a GPU");
     let gpu = Rc::clone(&g.shared);
     let target = g.target.as_ref().expect("a target");
     target.frame().fail("in the old frame".into());
     // It is drawn once more, which helps here. If that fails, too, it says so and is left alone.
     frame(&mut w, &mut v, Vec::new());
     assert!(!w.text.contains("in the old frame"), "{}", w.text);
-    let g = v.gpu.as_ref().expect("a GPU");
+    let g = v.screen.gpu.as_ref().expect("a GPU");
     g.target
         .as_ref()
         .expect("a target")
@@ -267,7 +278,7 @@ fn errors_stay_with_what_they_belong_to() {
 
     // The target and a model fail in the same frame.
     let model = |v: &TracksView, k: usize| {
-        let s = v.shown.as_ref().expect("complete");
+        let s = v.screen.picture.shown.as_ref().expect("complete");
         Rc::clone(s.models[k].as_ref().expect("loaded"))
     };
     let m = model(&v, 0);
@@ -295,14 +306,14 @@ fn a_late_error_follows_the_model() {
     };
     let mut w = Window::new(Some(&shared), [400, 300]);
     let mut v = view(&w);
-    v.start(stage(&[A, B], 10, TimeOfDay::Day), false);
+    v.screen.start(stage(&[A, B], 10, TimeOfDay::Day), false);
     settle(&mut w, &mut v);
     let old: Vec<_> = {
-        let models = &v.shown.as_ref().expect("complete").models;
+        let models = &v.screen.picture.shown.as_ref().expect("complete").models;
         models.iter().flatten().map(Rc::downgrade).collect()
     };
     // The next track, in the same colours, takes over both models.
-    v.start(stage(&[B, A], 10, TimeOfDay::Day), false);
+    v.screen.start(stage(&[B, A], 10, TimeOfDay::Day), false);
     settle(&mut w, &mut v);
     let both = picture(&v);
     let first = old[0].upgrade().expect("taken over");
@@ -314,18 +325,18 @@ fn a_late_error_follows_the_model() {
         .fail("no memory".into());
     drop(first);
     settle(&mut w, &mut v);
-    let s = v.shown.as_ref().expect("complete");
+    let s = v.screen.picture.shown.as_ref().expect("complete");
     let failed: Vec<bool> = s.models.iter().flatten().map(|m| m.failed).collect();
     assert_eq!(failed, [false, true], "it is left out, the other one stays");
     assert_ne!(picture(&v).rgba, both.rgba);
     assert_no_gpu_errors(&v);
 
     // Nor is it handed on.
-    v.start(stage(&[A, B], 10, TimeOfDay::Day), false);
-    let have = &v.loading.as_ref().expect("loading").models;
+    v.screen.start(stage(&[A, B], 10, TimeOfDay::Day), false);
+    let have = &v.screen.picture.loading.as_ref().expect("loading").models;
     assert_eq!([have[0].is_some(), have[1].is_some()], [false, true]);
     settle(&mut w, &mut v);
-    let failed = v.shown.as_ref().map(Stage::failed);
+    let failed = v.screen.picture.shown.as_ref().map(Stage::failed);
     assert_eq!(failed, Some(0), "tried again");
 }
 
@@ -337,20 +348,20 @@ fn late_line_errors_switch_the_lines_off() {
     };
     let mut w = Window::new(Some(&shared), [400, 300]);
     let mut v = view(&w);
-    v.start(stage(&[A], 10, TimeOfDay::Day), false);
+    v.screen.start(stage(&[A], 10, TimeOfDay::Day), false);
     settle(&mut w, &mut v);
     let slot = super::GRID;
-    let g = v.gpu.as_ref().expect("a GPU");
+    let g = v.screen.gpu.as_ref().expect("a GPU");
     let mut r = g.shared.renderer.borrow_mut();
     let lines = r
         .upload_overlay(&tmds_render::LineOverlay::new())
         .expect("uploads");
     drop(r);
     lines.work().fail("late".into());
-    v.overlays[slot] = Some(lines);
+    v.screen.picture.overlays[slot] = Some(lines);
     v.show[slot] = true;
     frame(&mut w, &mut v, Vec::new());
-    assert!(!v.show[slot] && v.overlays[slot].is_none());
+    assert!(!v.show[slot] && v.screen.picture.overlays[slot].is_none());
     assert!(
         w.text.contains("These lines cannot be shown: late"),
         "{}",
@@ -366,13 +377,13 @@ fn a_hidden_view_frees_its_picture() {
     };
     let mut w = Window::new(Some(&shared), [400, 300]);
     let mut v = view(&w);
-    v.start(stage(&[A, B], 10, TimeOfDay::Day), false);
+    v.screen.start(stage(&[A, B], 10, TimeOfDay::Day), false);
     settle(&mut w, &mut v);
     let before = picture(&v);
     for _ in 0..3 {
         v.hide();
         w.frame(Vec::new(), |_| {});
-        let g = v.gpu.as_ref().expect("a GPU");
+        let g = v.screen.gpu.as_ref().expect("a GPU");
         assert!(g.target.is_none() && g.texture.is_none());
     }
     settle(&mut w, &mut v);

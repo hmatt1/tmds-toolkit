@@ -17,6 +17,9 @@ use flow::Desk;
 #[cfg(not(target_arch = "wasm32"))]
 use flow::Page;
 
+/// Kept drives when a game is closed.
+#[path = "drives.rs"]
+mod drives;
 /// What happens with files: opening, keeping, closing, forgetting.
 #[path = "library/flow.rs"]
 mod flow;

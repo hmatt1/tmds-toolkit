@@ -118,6 +118,9 @@ shown, so they are commands.
 - **Closing or replacing the game** goes through one function, `Host::close_game`, also when the same file is opened again. The race, whoever reads the
   game's files, the clock, the speed, who is followed and shown, and the history all go; else the whole game would stay in memory, and the next one
   would begin with the last one's settings. It belongs wherever the views of a game are dropped.
+- **The list of ghosts follows the document.** What a race shows is worked out again after every command: the medals, then the project's ghosts whose file is of
+  this track, each with its skin and offset. So undo needs to know nothing about it. A recording that has been read is kept, since it never changes.
+- **A medal's skin and offset are those of one track**, unlike whether it is shown.
 - A track that was only looked at leaves nothing in the project. Its entry appears with the first edit.
 - Every part has a revision number that grows when it changes. Drawing, events and `if_revision` (§15) use it.
 - The state holds no text made for the screen, except names that somebody gave.
@@ -137,8 +140,11 @@ shown, so they are commands.
 | Track of your own, for good | `own:` and its fingerprint | the same on every computer |
 
 - Undoing the removal of `g12` brings back `g12`. Adding a ghost after an undo gives a new number.
-- The **fingerprint** is a SHA-1 over what matters for driving: environment, kind, laps, and every block's id, place and rotation, in the
-  file's order. Names, author, date, times and the slot are not in it. Two slots with the same layout are the same track for ghosts.
+- The **fingerprint** is a SHA-1 over what a drive depends on: environment, laps as the track stores them, and every block's id, place and
+  rotation, in the file's order. Its bytes are in the spec of our block in ghost files (`docs/formats/studio-ghost.md` §2.4, M15). Names, author, date, times and the slot are
+  not in it. Two tracks with the same layout are the same track for ghosts, be they in two slots, or one of them the game's own.
+- **Race or platform is not in it either** (changed for M15): the car drives the same, only what is rated differs, time or respawns. So the kind stands beside the
+  fingerprint. A ghost keeps the kind it was driven in, and where ghosts of both kinds are compared, the list says so.
 - A ghost or project that names an own track which no open save has says so, and waits. It never guesses by slot.
 
 ## 3. Commands
@@ -239,7 +245,8 @@ A command without a button is allowed. A button without a command is not.
 **Parts.** The document is a map from a small key to a value: `Name(g12)`, `Look(g12)`, `Offset(g12)`, `Shown(g12)`, `Run(r4)`, `Lines(track)`, `Effects`,
 `Shots(track)` and so on. **Each value keeps the number of the step that put it there.** An undo step holds, for each part it changed, the value
 before and after. Nobody writes an inverse by hand, so none can be wrong. An edit runs on a copy, which copies pointers, and the result is
-checked before it becomes the document: nothing may be left of a ghost that is gone. The same check comes before every undo.
+checked before it becomes the document: nothing may be left of a ghost that is gone, and the limits hold (§11). The same check comes before every undo. If somebody else
+has filled the place meanwhile, undo says `too_large`, and nothing changes.
 
 A ghost's place in the list is a number of its own, not a list of all: two people adding a ghost do not collide.
 
@@ -258,6 +265,8 @@ all happen or none does, as one step.
   again**: whoever set and emptied it may undo that, and would bring back a part of a ghost that is gone.
 - So **nobody is stuck for good**: the newest step of all can always be undone. A random test does that down to the empty document.
 - **What the app was started with** (`--ghosts`) is how things begin, and no step.
+- **An import that is still going on** is called off by undo if it is what the caller did last. Its job ends as `cancelled`, and it never becomes a step.
+- **Words of steps never hold a name that somebody gave**, only `g12`: they end up in our own sentences, also in errors that an assistant reads.
 - **Redo does not exist yet.** Ctrl+Shift+Z is taken and does nothing; before, it undid. Ctrl+Z works whatever has the keyboard, but for a text field.
 
 **With M18: redo, and undoing in spite of others.** Both come together, because each needs a list of what has been undone. The trial had a forced undo
@@ -298,8 +307,10 @@ pushes out its own steps, not theirs.
 | Buttons of update *n* | those **held when update *n* reads the pad** (`physics.md` §5, coming with M10). On the ground they act in the car's step of update *n* + 1, in the air already in *n* |
 
 - **Timeline and ghost.** A ghost with `offset_steps` *o* is, at timeline step *t*, at its own step *t* − *o*. Positive starts later. The timeline
-  is signed: it begins at the earliest start, or at −181 with the countdown, and ends with the last ghost shown. Before its start a
-  ghost stands at its first record.
+  is signed: it begins at the earliest start, or at 0 if nobody starts before that (at −181 with the countdown), and ends with the last ghost shown. So step 0 is
+  always on it. Before its start a ghost stands at its first record.
+- **A moment** is one of the timeline (`step`, or `race_s` in seconds), or of one ghost's own drive (`of`). For a ghost without an offset they are the same. The tooltip of the timeline
+  says which one it means as soon as the followed ghost has an offset.
 - **Comparisons** (R4.6) say which they mean: `race` compares own steps, `timeline` includes offsets.
 - **Position** is an `f64` in steps. Only slow motion shows places between steps, as today; the simulation never sees them.
 - **Real time comes from outside:** `advance(seconds)`, at most 0.25 s at once, as before; at most 1 s for a race that was told to go on while hidden,
@@ -318,7 +329,29 @@ pushes out its own steps, not theirs.
 
 - A press shorter than an update still lasts one: it is held until an update has read it.
 - When the window loses the focus, or the keyboard goes elsewhere, all buttons are let go.
-- `tracks.open` and `playback.seek` from anybody else get the error `busy`. The driver's own ask first.
+- `playback.seek` from anybody else gets the error `busy`, and so will `tracks.open`. The driver's own ask first: `not_now` until they have stopped.
+
+**Built** (`drive.rs`; how `Driver` works is in [driving.md](driving.md)):
+
+- `State::drive` is `No`, `Preparing` or `At(Wheel)`. The wheel has the simulation and, for every update, what cannot be worked out from the car
+  alone: the camera, the distance rolled, the speed. So going back gives the same picture again, and costs nothing.
+- **Keys go straight to it**, by `Session::press` and `release`, not as commands. The host reads them at the beginning of a turn, before time goes by: what is
+  pressed in a frame is driven and drawn in that frame.
+- The picture is the last update. With `playback.set { smooth }` (off at first) it goes from the update before to the last one while the time for the next goes by: even motion on
+  screens that show more pictures than there are steps, one update later. Car, camera and ghosts go together, and the drive stays the same to the last bit.
+- **Even time:** the host gives each turn the screen's own distance between two pictures and makes good a 64th of what that is off (`host/pace.rs` in the app). No time is lost. By
+  the measured moments alone a race of 59.83 steps on 60 pictures gets none and then two now and then.
+- **A program's drive** begins paused, and nothing but `drive.resume` starts its clock. When its connection goes, the host calls `Session::caller_left`, and the wheel is free.
+- **No finished drive is lost by mistake** (`kept.rs`): the person's last one that they have not kept is held in `State::last`, whatever took it away. A kept one that they undo is held in
+  `State::undone`. `State::unsaved` names what is nowhere but here, for questions before it goes. Closing the game sets kept drives aside, and `Session::bring_drives_back`
+  puts them into the next game that is opened, as part of how it begins; `Session::forget_drives` is for "forget everything".
+- Of the kept drives of one track the newest five stay shown; older ones are switched off in the same step.
+- Checks stand back while somebody drives or wants to, also in the middle of one, and a take-over goes before them.
+- **It waits, paused, with nothing held,** when no view shows the race, when the picture cannot be shown (a lost device), after a gap of more than a second (a sleeping
+  computer, a hidden tab), and without the focus. Only for a person: whoever drives by commands needs no picture. Any key for gas, brake or steering goes on.
+- **A drive's ground** (`tmds_sim::World`) is asked of the host once per track and balloon, by `Studio::bring_grounds`, and kept with the race.
+- **What was kept** the host can fetch with `Session::take_kept`: numbers and files since the last call. From then on `unsaved` leaves them out. The library will store them; nobody calls it yet, so
+  a kept drive lives as long as the page or the program, and the app says so.
 
 An export has its own copy of the document (cheap, §5) and its own clock, so one can go on working. Picture *k* shows step
 *start + k × speed × 30631 / (512 × rate)*, worked out from *k* each time and never added up. Sound samples use the same formula, so
@@ -353,6 +386,9 @@ pub trait Work: Send { fn go(&mut self, more: &mut dyn FnMut() -> bool) -> Progr
   job is done first.
 - Results that change the document (an import, a finished drive) are applied as **one edit** when the job ends, **in the order the jobs were
   started in**. That order holds within a lane, such as "the document" or "the open track": an hour's video must not hold up an import.
+- **What is on its way has a name already.** Asking for `g12` while it is imported is `not_ready` with its job, not `not_found`.
+- **What became of a job** can be asked for later: of the last 200 that read a recording, and apart from those of the last 2000 imports, so that opening a track with many ghosts
+  does not push out an answer that a script still waits for.
 - **What a job was for can be gone** by then: another track, a removed ghost. The job ends in `conflict`, and nothing else happens.
 - **A panic in a job** is a mistake of ours. It ends that job with `internal`; the thread goes on with the next one. If the thread itself is gone, every job
   it had ends the same way, so nothing waits for ever.
@@ -389,7 +425,7 @@ the note *not the game's physics*. Each has a text or a picture of the game, a c
 the picture. Sizes are parts of the picture's height, not egui's points.
 
 - `tmds-render` lays them out and draws them **into the picture**. Which label gives way needs the width of the text, so it belongs there:
-  `project`, `free_place` and `draw_label` (`tracks/mod.rs`) move over nearly as they are.
+  `project`, `free_place` and `draw_label` (`tracks/over.rs`) move over nearly as they are.
 - egui draws none of them any more. It draws buttons, panels, the timeline and tooltips.
 - The race display uses the game's own fonts and pictures from the user's ROM. Names can have letters those fonts lack, so
   `tmds-render` needs a free font with a rasteriser. Which one is a question for that design.
@@ -423,6 +459,9 @@ pub enum Extra { None, Damaged, Newer(u16), Good(Arc<Additions>) }   // Addition
 - **Effects** never fail for this reason. They say whether they are `exact` or `worked_out`.
 - **The recording is what is shown.** When a ghost with buttons is loaded, a job drives them again and compares. The ghost is then `same`,
   `differs` from a step on, or `not_checked` (no simulation for this kind of track yet). One that differs is still watched, and says so.
+- **Built so far:** importing a plain ghost onto the open track, as bytes. Its laps and checkpoints have to be the track's; if they are and it still never crosses the finish, it comes in with
+  a note. Of three real ghosts on all other races, 241 of 267 cases are refused and 26 get the note. Only the 90 races can have ghosts yet:
+  `Race::new` knows no other tracks, and own tracks need it most (M13). Our block ([studio-ghost.md](../formats/studio-ghost.md)) is read and kept to the last byte, also a damaged or newer one. The buttons are tried by a job, once per ghost and never while somebody drives; the result is in `State::checks`.
 - **Importing a plain ghost** needs a track. Without one, `ghosts.import` returns `needs_track` with the tracks whose laps and checkpoints fit the header.
   The person chooses; the session never does.
 - **Leftover bytes are not kept.** They are pieces of other recordings (ghosts.md §3.1). We write header, records and our block, nothing else.
@@ -483,17 +522,19 @@ Checked **before** memory is taken, in the session, for every source. All *propo
 | Opened file | 64 MiB, as today |
 | Project: entries / unpacked in all / `project.json` | 2048 / 256 MiB / 4 MiB |
 | Zip entry names | exactly those `project.json` lists; no folders but `ghosts/`; nothing is unpacked to the disk |
-| Ghosts per project / shown at once | 2000 / 1000 |
+| Ghosts per project / of those, shown at once on one track (built) | 2000 / 500 |
 | Longest run | 108 000 steps (30 minutes; the longest medal ghost has 10 399) |
-| Memory of all decoded ghosts and worked-out results | 1 GiB; on the web 256 MiB |
+| Ghost file / memory of all the project's ghosts, if decoded at once; the bytes of files on their way count (built) | 4 MiB (a long drive with its buttons takes more than 1) / 1 GiB, on the web 256 MiB |
 | Memory of the history | 128 MiB; on the web 32 MiB (built). Half of it for the person |
 | Presses per run, versions per run | 50 000, 200 |
 | Name of anything / tag / tags per ghost | 64 characters / 32 / 16 |
 | CSV | 2 MiB, 2000 rows, 64 columns |
 | Script | 1 MiB, 10 000 commands |
-| One call / calls in a batch / calls that wait, of all connections together | 1 MiB / 100 / 100, then `busy` |
+| One call / calls in a batch / calls that wait, of all connections together | 5.4 MiB (`MAX_CALL`: a ghost of 4 MiB in base64 fits) / 100 / 100, then `busy` |
 | Events waiting per connection | 1024, then `events.missed` |
 
+- **500 ghosts shown** is as many as were measured to be drawn in time (§17). The renderer's own limits (8192 models, 32 768 meshes in a picture) hold them beside the largest valid track,
+  every car in detail: at most 5671 and 18 442, checked against the ROM. More is the error `too_large`. An import that finds the 500 full comes in hidden.
 - JSON is limited by its length before it is read; `serde_json` limits its depth. Numbers must be finite and in range.
 - Names lose control characters and those that turn the direction of text. They stay data everywhere (§15).
 - **CSV:** a text cell that begins like a formula (`=`, `+`, `-`, `@`, tab, line break, or their wide forms) gets a `'` in front and is quoted, after
@@ -632,7 +673,7 @@ a second way to change the session.
 | `widgets.rs`, `keys.rs`, `clippy.toml` | The fences |
 | `tracks/ghost_bar.rs` | The bar, inside the fences |
 | `tracks/ghosts.rs` | What the view reads of the session, and the options that are still its own |
-| `tracks/walk_tests.rs`, `trial_tests.rs` | The recorded walk; what the trial had to show |
+| `tracks/walk_tests/`, `trial_tests.rs` | The recorded walk; what the trial had to show |
 
 **What it had to show**
 
@@ -679,8 +720,10 @@ parts that each go live. These are estimates from the code's size, not measureme
 | # | Step | What a visitor notices | Size |
 |---|---|---|---|
 | 0 | **Trial** (§16) | nothing; Ctrl+Z brings back a hidden ghost | *done*. By the sizes above it was **large**: about 6300 new lines with all tests and comments, of which some 1300 are old ones that moved, and 1800 fewer in the old files |
-| 1 | **`TrackPicture`.** Stages, uploads, garage, lines, target and drawing leave `TracksView`, **without the session**: it gets what to draw and draws it | nothing | medium |
-| 2 | **Ghost list.** The entries have names since the trial. Now the project's own ghosts, looks, offsets, a signed timeline, and the app's arrays of three (skins, lines, cars) by name | many ghosts (M13) | **large**: 2 to 3 parts |
+| 1 | **`TrackPicture`.** Stages, uploads, garage, lines and drawing leave `TracksView`, **without the session**: it gets what to draw and draws it | nothing | *done*. Medium: 900 lines in three new files, 580 fewer in `tracks/mod.rs` |
+| 2a | **Ghosts by their ids** in the bar, the details, the names, the cars, the lines and the chase camera, instead of arrays of three medals. The overlap rule stays with the medals | nothing | *done*. Small |
+| 2b | **The project's own ghosts**: `ghosts.import` and `ghosts.remove`, name, skin and offset in the document, a signed timeline | nothing: there is no button yet | *done*. Medium. Put right after its review: limits, undo of an import, words, moments of a ghost's own |
+| 2c | Looks, tags, lock, order, duplicates; ghosts on own and platform tracks | many ghosts (M13) | medium, with M13 |
 | 3 | **Options** of the picture and the ghosts, and the cameras that are left | nothing | medium |
 | 4 | **The open track**: `RomSource`, list, placing as a job, time of day | nothing; `tracks.open` works in a hidden window | **large**: 2 parts |
 | 5 | **Own tracks** | nothing | medium |
@@ -691,8 +734,54 @@ parts that each go live. These are estimates from the code's size, not measureme
 | 10 | **Cars**, **Pictures**, **Blocks**; **Files** with the model and script viewers | nothing | medium each |
 | 11 | The list of exempted files is empty | nothing | small |
 
-Each step is a release of its own, and so is each part of 2 and 4. Step 1 first, because everything after it is easier in a file without GPU
-objects. 9 and 10 can be done in any order after 4, and by different people. M13 needs steps 1 to 3, and M14 step 7: neither should start on the old structure.
+Each step is a release of its own, and so is each part of 2 and 4. 9 and 10 can be done in any order after 4, and by different people.
+
+**What steps 1 and 2 have shown**
+
+- **No graphics card is needed to check a move.** wgpu's empty backend runs the whole path, and a log of what is drawn, taken before and after, was the same in all 629 frames. That
+  is stronger than looking at pictures: it found that cars of equal rank had changed their order, which few pictures would show.
+- **The pictures are the same, too**, on a graphics card (RTX 5070 Ti): 107 of the ghosts' walk and 81 review renders since before the session, and 150 of the walk
+  through the whole view since before step 1.
+- **100 ghosts are no problem for drawing** (R4.5), nor are their lines. On `sta/easy/0` at 1920 x 1080, until the graphics card is done, median of the slowest of three runs, and what 95 % of its
+  pictures stayed under: 103 cars with 103 driven lines 2.8 ms (4.2 ms); 503 cars with 503 lines 11.0 ms (13.5 ms). 60 pictures per second leave 16.7 ms. Measured on a busy machine (Ryzen 9 9950X, RTX 5070 Ti,
+  77 % load at the start), release build, names on, without the bar and a list; not in a browser. To repeat: `a_crowd_of_ghosts_takes`.
+- The picture needed three layers, not two: a track's models, the drawing, and the place in the window. Only the last knows egui. A test holds the other two to that.
+- The order in the list and the order of drawing are opposite: the best medal comes first in the bar, and is drawn last, over the others.
+- Own ghosts were cheaper than expected once the list followed the document: nothing in the views had to change for them.
+- The site has grown by 10 KB with steps 1 and 2a, and by 29 KB with 2b, though nothing on the page can reach that yet: a view could send any command, so all of them are in. What the review of 2b
+  asked for took 21 KB more.
+
+**Side by side from here.** Five pieces of work, each with files that nobody else touches. New files are in italics.
+
+| | Work | When | `tmds-session` | `tmds-app` | `tmds-render` |
+|---|---|---|---|---|---|
+| **A** | **Options and cameras** (step 3, then R2.11) | now, before B's panel | `session.rs`, `studio.rs`, `clock.rs`, `chase.rs`, *`cameras.rs`*, *`options.rs`*, `examples/camera.rs`, `examples/playback.rs` | `tracks/mod.rs`, `camera.rs`, `ghosts.rs`, `screen.rs`, `keys.rs`, `widgets.rs`, `walk_tests/cameras.rs`, `playback.rs`, `whole.rs` | |
+| **B** | **List and looks** (M13, R4): tags, lock, order, opacity, CSV, ghosts on other tracks; then the list's panel | the session's part now; the panel after A has moved the options out of `ghost_ui.rs` | `own.rs`, `race.rs`, `names.rs`, `jobs.rs`, `history.rs`, `frame.rs`, *`csv.rs`*, `examples/ghosts.rs`, `examples/edit.rs` | *`tracks/ghost_list.rs`*, `ghost_bar.rs`, `ghost_ui.rs`, `garage.rs`, `cars/draw.rs`, `walk_tests/ghosts.rs` | |
+| **C** | **Lines** (M13, R8): ribbons, opacity, before and behind, colours by value, legend | now | `lines.rs`, *`examples/lines.rs`* | `tracks/ghost_lines.rs`, `held_lines.rs`, `walk_tests/lines.rs` | `overlay.rs`, *`ribbon.rs`* |
+| **D** | **Sound** (M14, R2.1, R2.2, R2.4, R2.7, R2.14, R2.17): what is heard between two steps, and the mixer | now | *`heard.rs`*, *`examples/sound.rs`* | `host.rs`, `sounds/player.rs`, *`sounds/mixer.rs`* | |
+| **E** | **Over the picture** (M14, R2.3 pictures, R2.12, fades; is step 7): texts and pictures of the game, drawn by `tmds-render` | now: the renderer's part. Handing it over from egui at the end | *`over.rs`*, *`examples/over.rs`* | `tracks/over.rs`, *`walk_tests/over.rs`* | *`over.rs`* |
+
+**Who may touch what several would like to**
+
+| File | Who | |
+|---|---|---|
+| `host.rs` | D | the only one that needs something new of the host |
+| `clock.rs` | A | D and E read the clock |
+| `frame.rs`, `garage.rs`, `cars/draw.rs` | B | opacity is the first thing they need. Brake lights and other effects on cars come after it, and need the buttons (M10) |
+| `lib.rs` of `tmds-session` and `tmds-render` | all | only a line for `mod` and one for `pub use` |
+
+**Everybody adds to these**, one small merge at a time, and changes nothing of the others' in them:
+
+- `commands.rs`: the entry in `commands!` with its documentation. What the command does goes into the file of the work it belongs to.
+- `document.rs`: a `Part`, its words, and the reader. `error.rs`: a kind. `examples/mod.rs` and `walk_tests/mod.rs`: one line each.
+- `tracks/picture.rs`: a field of `Frame`, whose default changes nothing for others. Only C and E need one. Filling it in `tracks/mod.rs` is A's line, asked for.
+- `tmds-render/src/gpu.rs`: the call of a new pass at the end of a frame. C first, then E, which draws over everything.
+- B needs one field in A's `session.rs`, for what is selected. A adds it.
+- Tests of a new thing go into its own file, not into `tests.rs` or `ghost_tests.rs`.
+- A file that is in no row is nobody's: whoever needs a change there says so first.
+
+**Not yet:** skids, crashes, smoke, lights and the exact engine need the buttons (M10). A button for importing needs the library's **Add file** to know a ghost and hand its bytes to
+`ghosts.import`. The speed of 100 ghosts in a browser has not been measured.
 
 **Old and new together**
 
@@ -705,7 +794,8 @@ objects. 9 and 10 can be done in any order after 4, and by different people. M13
 **Not breaking the site.** Every push to `main` is published, so a step is merged only when it could stay that way for months:
 
 - **Before** a move, a *walk* is recorded on the old code: about a hundred clicks, keys and drags through the made-up scene, with the painted texts and the
-  list of drawn things after each. After the move it must be the same. It is a test, and it is committed first, on its own.
+  list of drawn things after each. After the move it must be the same. It is a test, and it is committed first, on its own. There is one walk for each area (`tracks/walk_tests/`), each with a text
+  and a view of its own, so that a change in one does not touch the others'.
 - With a graphics card, its pictures are compared as well, on one computer (`TMDS_WALK_DIR`). With a ROM, so are the review pictures.
 - Each step notes the size of the site.
 - A step can be taken back as a whole. No step changes behaviour and structure at once.
