@@ -1,9 +1,9 @@
 # TrackMania DS Toolkit
 
-**Look inside TrackMania DS.** Open your copy of the game and fly around its tracks, look at its cars and blocks, and
-see how it all works, in your web browser or on your desktop.
+**Look inside TrackMania DS.** Open your copy of the game, watch its medal ghosts race, fly around its tracks, look at
+its cars and blocks, and see how it all works, in your web browser or on your desktop.
 
-![The Stadium B1 track seen from above at sunset, with numbered checkpoints, and its medal times on the right](docs/images/tracks.png)
+![The gold medal ghost driving on a Stadium track, seen from behind the car, with a play bar below and its lead over the silver ghost on the right](docs/images/ghosts.png)
 
 **[Open the toolkit in your browser →](https://hmatt1.github.io/tmds-toolkit/)**
 
@@ -20,6 +20,7 @@ Everything in the game is stored in one file, the **ROM** (see [Words you might 
 toolkit reads that file and shows what is inside, the same way the game itself reads it:
 
 - the **tracks**: every built-in track in 3D, with its checkpoints, laps and medal times;
+- the **ghosts**: the recorded bronze, silver and gold runs, driving on their tracks;
 - the **cars**: all three, with every skin, their prices and how fast they really are;
 - the **3D models**: track blocks, skies, scenery and everything else;
 - the **track blocks**, with the invisible parts you never see while playing: the shapes you crash into and the
@@ -37,7 +38,7 @@ It is a read-only viewer: it never changes your game file.
    toolkit doesn't include the game.
 3. Explore:
    - **Tracks** opens first. Pick a track on the left, then turn it, fly around it, or see it from the start line. You
-     can switch between sunrise, day and sunset.
+     can switch between sunrise, day and sunset. On a race, press **Play** to watch its medal ghosts drive.
    - **Cars** shows the three cars with all their skins, and compares them.
    - **Files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
      as readable tables.
@@ -52,6 +53,7 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 | View | What it shows |
 |---|---|
 | **Tracks** | All 123 built-in tracks: 90 races, 15 platform tracks, 15 puzzles and the 3 starter tracks of the editor, with start, checkpoints, finish, laps and medal goals |
+| **Ghosts** | The bronze, silver and gold runs of all 90 races, alone or together, in the Tracks view: play, pause, slow motion, a camera behind or above the car, speed, checkpoint times and the gap between medals |
 | **Cars** | The Stadium, Desert and Rally cars with all 16 skins each: as you drive them, as others see them, in the shop and on the skin screen, with prices, top speed, acceleration, braking and grip |
 | **Files** | Every file inside the game, with its size, its type and a hex view (the raw bytes) |
 | **Model viewer** | Any 3D model, drawn the way the DS draws it: the cars, track blocks, skies and scenery |
@@ -60,11 +62,11 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/track-start-line.png" alt="A Stadium start line at sunset, seen from behind it, with red lights and a checkered ramp"></td>
+<td width="50%"><img src="docs/images/tracks.png" alt="The Stadium B1 track seen from above at sunset, with numbered checkpoints, and its medal times on the right"></td>
 <td width="50%"><img src="docs/images/tracks-desert.png" alt="A Desert track from above, with a loop, a jump and five numbered checkpoints"></td>
 </tr>
 <tr>
-<td align="center">The view from the <b>start line</b>, through the camera the game uses.</td>
+<td align="center">A whole <b>Stadium</b> track from above, at sunset.</td>
 <td align="center">A <b>Desert</b> track. The yellow frames are its checkpoints.</td>
 </tr>
 <tr>
@@ -79,7 +81,6 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 
 **Coming next** (see the [roadmap](ROADMAP.md)):
 
-- **Ghosts:** replay the recorded medal runs on their tracks.
 - **2D graphics, all texts, sounds.**
 - **Your own tracks:** open the tracks you built from a save file.
 
@@ -116,7 +117,7 @@ game's own code is the rulebook, and every part of the toolkit is checked agains
 1. **Nothing left over:** every file of each kind in the game is read completely, so every byte is accounted for.
 2. **Same answers as the game:** the game's own code is compiled on a PC and run on the same files, and its results
    must match the toolkit's exactly. Today that covers all 163 scripts, how every model finds its textures, the
-   shape of every track block, where every block goes on all 123 tracks, how the cars are put together, all 771 collision shapes (762 of them in full; the other 9 have material settings
+   shape of every track block, where every block goes on all 123 tracks, how the cars are put together, every moment of the 269 undamaged medal ghosts, all 771 collision shapes (762 of them in full; the other 9 have material settings
    the game's own reader can't handle, so only their geometry is compared), and every text lookup in all six
    languages.
 3. **Same picture** *(in progress)*: what is drawn is compared with the game running in an emulator.
@@ -133,7 +134,7 @@ You'll need [Rust](https://rustup.rs/). The right version installs itself the fi
 cargo run -p tmds-app --release -- "path/to/TrackMania DS (U).nds"
 
 # ...or straight to a track, a view or a file
-cargo run -p tmds-app --release -- "path/to/rom.nds" --view Tracks --select des/hard/2
+cargo run -p tmds-app --release -- "path/to/rom.nds" --view Tracks --select des/hard/2 --ghosts gold,silver
 cargo run -p tmds-app --release -- "path/to/rom.nds" --view Blocks
 cargo run -p tmds-app --release -- "path/to/rom.nds" --open vfs/Graphics/Cars/Rally/3/lod0shop.nsbmd
 ```
