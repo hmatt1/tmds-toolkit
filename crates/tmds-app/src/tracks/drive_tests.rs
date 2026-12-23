@@ -516,6 +516,15 @@ impl Hall {
         all
     }
 
+    /// The mouse comes from elsewhere and rests on it.
+    fn points_at(&mut self, text: &str) {
+        let at = self.w.find(text).expect("there").center();
+        for at in [eframe::egui::pos2(600.0, 300.0), at] {
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frames(60);
+        }
+    }
+
     fn bar_says(&self, key: &str) -> bool {
         // In the lowest part of the window, where the buttons are.
         let low = self.w.size[1] as f32 - 170.0;
@@ -587,10 +596,31 @@ fn the_keys_are_on_the_buttons() {
     };
     h.w.host.pads.made_up = Some(gas);
     h.frames(3);
-    for key in ["Start", "Select", "Y", "LB"] {
+    for key in ["Menu (Start)", "View (Select)", "Y", "LB"] {
         assert!(h.bar_says(key), "{key}");
     }
     assert!(!h.bar_says("Backspace"));
+    h.w.size = [1000, 700];
+    h.frames(3);
+    assert_eq!(h.rows(&all).len(), 1, "with the long names, too");
+    assert!(h.bar_says("View (Select)"));
+    h.w.size = [1280, 800];
+    // Unplugged: its names go with it, though no key has been pressed. Also if that happened between two drives.
+    h.w.host.pads.made_up = None;
+    h.frames(3);
+    assert!(h.bar_says("Backspace") && !h.bar_says("LB"));
+    h.w.host.pads.made_up = Some(gas);
+    h.frames(3);
+    assert!(h.bar_says("LB"));
+    h.click("Stop");
+    h.click("Leave");
+    h.w.host.pads.made_up = None;
+    h.frames(3);
+    h.drive_again();
+    h.frames(3);
+    assert!(h.bar_says("Backspace") && !h.bar_says("LB"));
+    h.w.host.pads.made_up = Some(gas);
+    h.frames(3);
     h.down(Key::ArrowLeft);
     h.frames(2);
     assert!(h.bar_says("Backspace") && !h.bar_says("LB"));
@@ -627,9 +657,11 @@ fn back_to_the_checkpoint_by_button() {
         h.step() > step && h.wheel(|w| w.kmh()) < kmh / 2,
         "the clock runs on"
     );
-    // Paused it waits for somebody, and behind the finish the game does nothing with it.
+    // Paused it waits for somebody, and behind the finish the game does nothing with it. It says so.
     h.tap(Key::Escape);
     h.click("Checkpoint");
+    h.points_at("Checkpoint");
+    h.says("Drive on first.");
     h.tap(Key::Escape);
     h.frames(5);
     assert_eq!(h.wheel(|w| w.respawns()), 1);
@@ -641,6 +673,14 @@ fn back_to_the_checkpoint_by_button() {
     h.click("Checkpoint");
     h.frames(5);
     assert!(h.wheel(|w| w.finish_raw()).is_some() && h.step() > step);
+    // So does the key.
+    let (step, time) = (h.step(), h.wheel(|w| w.finish_raw()));
+    h.tap(Key::Backspace);
+    h.frames(5);
+    assert!(h.step() > step && h.wheel(|w| w.finish_raw()) == time);
+    assert_eq!(h.wheel(|w| w.respawns()), 0);
+    h.points_at("Checkpoint");
+    h.says("The race is over.");
     h.no_problems();
 }
 
@@ -740,11 +780,23 @@ fn a_quiet_line_says_which_key_helps() {
         at.top() > 690.0 && at.left() > 400.0 && at.right() < 880.0,
         "{at:?}"
     );
-    // The next key takes it away, and in this try it does not come again.
-    h.down(Key::ArrowLeft);
+    // Whoever is stuck tries one key after the other: it stays.
+    for k in [Key::ArrowLeft, Key::ArrowRight, Key::H, Key::ArrowDown] {
+        h.tap(k);
+        h.frames(10);
+        assert!(shows(&h), "{k:?}");
+    }
+    h.frames(400);
+    assert!(shows(&h), "nor does it go by itself");
+    // Driving on takes it away, and in this try it does not come again.
+    h.down(Key::ArrowUp);
+    h.wait("speed", |h| h.wheel(|w| w.kmh()) > 40);
     h.frames(2);
     assert!(!shows(&h));
-    h.up(Key::ArrowLeft);
+    h.up(Key::ArrowUp);
+    h.down(Key::ArrowDown);
+    h.wait("standing", |h| h.wheel(|w| w.kmh()) < 5);
+    h.up(Key::ArrowDown);
     h.frames(200);
     assert!(!shows(&h));
     // In the next one it does; three times in all.
@@ -753,7 +805,22 @@ fn a_quiet_line_says_which_key_helps() {
         crash(&mut h);
         h.frames(110);
         assert_eq!(shows(&h), n <= 3, "try {n}");
+        if n == 2 {
+            // Off again at once: it can still be read for three seconds.
+            h.down(Key::ArrowUp);
+            h.wait("speed", |h| h.wheel(|w| w.kmh()) > 40);
+            assert!(shows(&h));
+            h.up(Key::ArrowUp);
+        }
     }
+    h.v.driving.hint = Default::default();
+    h.tap(Key::R);
+    crash(&mut h);
+    h.frames(110);
+    assert!(shows(&h));
+    h.tap(Key::B);
+    h.frames(2);
+    assert!(!shows(&h), "going back takes it away at once");
     // Off the track. In a new window, as it were.
     h.v.driving.hint = Default::default();
     h.tap(Key::R);
@@ -800,6 +867,100 @@ fn a_quiet_line_says_which_key_helps() {
     crash(&mut h);
     h.frames(120);
     assert!(!shows(&h));
+    h.no_problems();
+}
+
+/// A ghost that has gone back to a checkpoint is taken over: that was not whoever drives now, so they are told.
+#[test]
+fn the_returns_of_a_ghost_are_not_mine() {
+    let mut h = Hall::made_up();
+    h.v.playback.open(Some(made_up::laps_race()));
+    h.drive();
+    h.wait("a checkpoint", |h| {
+        h.wheel(|w| w.drive().state().race.checkpoints_passed) > 0
+    });
+    h.tap(Key::Backspace);
+    h.frames(60);
+    assert_eq!(h.wheel(|w| w.respawns()), 1);
+    let step = h.step();
+    h.click("Stop");
+    h.click("Keep it");
+    h.up(Key::ArrowUp);
+    h.wait("the check", Hall::is_checked);
+    // As if the window were new.
+    h.v.driving.hint = Default::default();
+    h.call_person(
+        "drive.take_over",
+        json!({ "ghost": "g1", "at": { "step": step - 5 } }),
+    );
+    h.wait("the wheel", Hall::has_begun);
+    h.down(Key::ArrowUp);
+    h.wait("speed", |h| h.wheel(|w| w.kmh()) > 40);
+    assert_eq!(h.wheel(|w| w.respawns()), 1, "the ghost's");
+    h.up(Key::ArrowUp);
+    h.down(Key::ArrowDown);
+    h.wait("standing", |h| h.wheel(|w| w.kmh()) < 5);
+    h.up(Key::ArrowDown);
+    h.frames(110);
+    h.says("Backspace: last checkpoint");
+    // One's own counts.
+    h.tap(Key::Backspace);
+    h.frames(3);
+    assert!(!h.w.text.contains("last checkpoint"));
+    h.no_problems();
+}
+
+/// Two finishes in a row: the faster one is held, whichever came first, and the earlier of two that are as fast as each other.
+#[test]
+fn a_slower_finish_does_not_replace_a_faster_one() {
+    // `waits`: so many steps are lost before the gas.
+    let finish = |h: &mut Hall, waits: i64| {
+        h.up(Key::ArrowUp);
+        h.until(waits);
+        h.down(Key::ArrowUp);
+        h.wait("the finish", |h| h.wheel(|w| w.finish_raw()).is_some());
+        h.wheel(|w| w.finish_raw()).expect("a time")
+    };
+    let held = |h: &Hall| {
+        let s = h.v.playback.state();
+        let last = s.last.as_ref().expect("held");
+        (last.time_raw.expect("a time"), last.id())
+    };
+    let mut h = Hall::made_up();
+    h.drive();
+    let fast = finish(&mut h, 1);
+    h.tap(Key::R);
+    h.frames(2);
+    let first = held(&h);
+    let slow = finish(&mut h, 90);
+    assert!(first.0 == fast && slow > fast, "{slow} {fast}");
+    h.wait("the card", |h| h.w.text.contains("Drive again"));
+    h.tap(Key::R);
+    h.frames(2);
+    assert_eq!(held(&h), first);
+    let named = tmds_core::tracks::HudTime::from_raw(fast).to_string();
+    h.says(&format!("Keep the last drive ({named})"));
+    assert_eq!(finish(&mut h, 1), fast);
+    h.tap(Key::R);
+    h.frames(2);
+    assert_eq!(held(&h), first, "the earlier one");
+    // Going back over the line is a way out, too.
+    finish(&mut h, 90);
+    h.tap(Key::B);
+    h.tap(Key::R);
+    h.frames(2);
+    assert_eq!(held(&h), first);
+    // The other way round it is replaced; and on another track, as before.
+    let mut h = Hall::made_up();
+    h.drive();
+    let slow = finish(&mut h, 90);
+    h.tap(Key::R);
+    h.frames(2);
+    assert_eq!(held(&h).0, slow);
+    let fast = finish(&mut h, 1);
+    h.tap(Key::R);
+    h.frames(2);
+    assert_eq!(held(&h).0, fast);
     h.no_problems();
 }
 

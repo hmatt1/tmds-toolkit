@@ -428,6 +428,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The speed of playback; Smoother picture; Begin with the countdown | `speed`, `smooth`, `countdown` | yes |
 | Playing, the moment that is shown, a drive, a stretch or tool of the editor, an open card or question | | no: that is what somebody is doing, not how they like it |
 | The keys for driving | `keys.*` | yes |
+| What is printed on them, where that is another letter than on an American keyboard | `keyboard.printed` | yes: no system tells before a key is pressed. *Usual settings* leaves it, as it is no choice |
 | Sound, how loud, which sounds, signs and lamps, and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
 | How the lines of all ghosts look | `lines.*` | yes |
 | How the line of one ghost looks | | no: it is the project's |

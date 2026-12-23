@@ -1175,7 +1175,7 @@ impl DriveBack {
         w.just_resumed = true;
         let still = w.finish_raw().is_some();
         if let Some(last) = finished.filter(|_| !still) {
-            s.state_mut().last = Some(last);
+            s.hold(last);
         }
         s.turned();
         Ok(Done {})

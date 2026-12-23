@@ -74,7 +74,7 @@ So the gas needs no time, and whoever steers straight away loses nothing if the 
 - While driving, paused, stopped, refused, at the finish: as today, but without a card.
 - **While watching a race: R begins a drive.** It is a free key there. **Not with a run open in the editor,** and not while a text is being typed.
 - **What was driven is safe before R:** a finished drive is stored already, or held.
-- **F is the cameras'**, and on the pad *Select* changes the camera then, and the right shoulder button restarts (branch `cameras`). No new key is needed here.
+- **F is the cameras'**, and on the pad *View (Select)* changes the camera then, and the right shoulder button restarts (branch `cameras`). No new key is needed here.
 
 ## 5. Buttons, keys, the hint (built)
 
@@ -82,7 +82,7 @@ On branch `bin`; how it works is in [app.md](../app.md) and `tracks/drive_hint.r
 
 - **Each button has its key beside the word,** the first one that somebody has chosen, as it is printed on their keyboard; after a pad was used, the pad's. As many as fit without another row: all at 1,000 points and more, *Restart* and what else is short in a window as narrow as a phone.
 - **Checkpoint** is the game's X. Until there is one to go back to, the button is called *To the start*. In a pause and behind the finish it is grey: the game does nothing with it there.
-- **The hint** *Backspace: last checkpoint · R: restart* comes when the car gets nowhere for 1.5 s, lies on its roof for 1 s, or is in the air or off the track for 4 s; the limits come from 90 good drives. Once in a try, three times in a window, and not any more once somebody has used the checkpoint's key. The next key takes it away.
+- **The hint** *Backspace: last checkpoint · R: restart* comes when the car gets nowhere for 1.5 s, lies on its roof for 1 s, or is in the air or off the track for 4 s; the limits come from 90 good drives. Once in a try, three times in a window, and not any more once somebody has used the checkpoint's key. The checkpoint, a restart and going back in time take it away, and driving on after three seconds.
 - Still to come with this design: *Try 37 · best 0:17.58* beside the clock, *Store finished drives* and *Against* in the bar.
 
 ## 6. Tries, best times, whom one races
@@ -156,7 +156,7 @@ So only drives go that were stored by themselves and that nobody has touched sin
 | `joined`: the ghost list | **Remove** on a stored ghost is **Move to the bin**. `do_to` for several has to be one change with one **Undo**, not one for each. **Bring all here** needs a limit, or a question from 20 on. `State::held` becomes a list of all finished drives that are not written | before the bin |
 | scripting | Who removed or renamed a ghost, from the session; `library.forget`, `put_back`, `delete`; *driven by a program* in the lists | who it was: before the bin. The commands after it |
 | `training` | Part 2 of the block. **Part 3 is taken here** | any time |
-| `cameras` | **F**, *Select* and the right shoulder button (`Pad::name` and `Pad::commands` are beside each other, with a test); its button in the same row (`Fit` counts it in) | any time |
+| `cameras` | **F**, *View (Select)* and the right shoulder button (`Pad::name` and `Pad::commands` are beside each other, with a test); its button in the same row (`Fit` counts it in) | any time |
 | lines and trails | They are drawn for the ghosts on the track: at most six more than the medals | any time |
 | session | A restart with a short countdown; finished drives that are told of once; a ghost that comes and goes without a step; tries | with storing by itself |
 

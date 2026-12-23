@@ -5,11 +5,14 @@
 //! 2.8 s, and nobody is off the track for longer than 3.7 s, on a short cut. In three of them, all in Rally, the car hangs somewhere for 1.1 to
 //! 2.7 s, in the others never for longer than 0.5 s.
 //!
+//! **How long.** Whoever is stuck tries one key after the other, so keys do not take it away. Going back to the checkpoint, beginning again and
+//! going back in time do, at once; driving on does after three seconds.
+//!
 //! **How often.** Once in a try, from the countdown to the next restart, and three times as long as the window is open. Not any more once somebody
 //! has gone back to the last checkpoint by themselves: then they know.
 
 use eframe::egui::{self, Align2, Color32, FontId};
-use tmds_session::{Buttons, Caller, Does, Status, Wheel};
+use tmds_session::{Caller, Does, Status, Wheel};
 use tmds_sim::NO_PIECE;
 
 /// Steps, of which 59.8 are a second.
@@ -17,6 +20,8 @@ const STANDS: i64 = 90;
 const LIES: i64 = 60;
 const FALLS: i64 = 240;
 const IS_LOST: i64 = 240;
+/// It can be read for so long, whatever happens.
+const STAYS: i64 = 180;
 /// km/h, from which on a car has been driving, and drives again.
 const DRIVES: i32 = 30;
 /// It stands as long as it does not get farther than this, in u. One that is pushed against a wall trembles at 10 to 30 km/h.
@@ -31,36 +36,40 @@ pub struct Hint {
     since: [Option<i64>; 4],
     /// What was seen last.
     step: i64,
-    respawns: u32,
-    held: Buttons,
+    /// `None`: another drive begins, which may have some of the ghost's that it goes on from.
+    respawns: Option<u32>,
     has_driven: bool,
     /// Where the car stands, if it does.
     place: [f32; 3],
     /// It has been there in this try.
     was_there: bool,
-    is_there: bool,
+    /// Since which step it is there.
+    there: Option<i64>,
     count: u32,
     /// Somebody has found the key.
     knows: bool,
 }
 
 impl Hint {
+    /// Somebody gets to the wheel.
+    pub fn begin(&mut self) {
+        self.respawns = None;
+        self.was_there = false;
+    }
+
     /// Once in a frame. Whether it is to be seen.
     pub fn follow(&mut self, w: &Wheel) -> bool {
-        let (step, respawns, held) = (w.step_now(), w.respawns(), w.held());
-        let is_new = held.without(self.held) != Buttons::NONE;
-        self.knows |= respawns > self.respawns && step >= self.step;
-        if step < self.step || respawns != self.respawns {
+        let (step, respawns) = (w.step_now(), w.respawns());
+        let before = self.respawns.replace(respawns);
+        self.knows |= before.is_some_and(|b| respawns > b) && step >= self.step;
+        if step < self.step || before != Some(respawns) {
             // Back, or anew.
             self.was_there &= step > 0;
             self.has_driven = false;
-            self.is_there = false;
+            self.there = None;
             self.since = [None; 4];
         }
-        (self.step, self.respawns, self.held) = (step, respawns, held);
-        if is_new {
-            self.is_there = false;
-        }
+        self.step = step;
         let runs = w.status() == Status::Driving && w.finish_raw().is_none();
         if !runs || step <= 0 || w.who != Caller::Person {
             self.since = [None; 4];
@@ -88,12 +97,12 @@ impl Hint {
             in_need |= since.is_some_and(|s| step - s >= limit);
         }
         if in_need && !self.was_there && !self.knows && self.count < MOST {
-            (self.is_there, self.was_there) = (true, true);
+            (self.there, self.was_there) = (Some(step), true);
             self.count += 1;
-        } else if self.is_there && !in_need && kmh > DRIVES {
-            self.is_there = false;
+        } else if self.there.is_some_and(|s| step - s >= STAYS) && kmh > DRIVES {
+            self.there = None;
         }
-        self.is_there && !self.off
+        self.there.is_some() && !self.off
     }
 }
 

@@ -1,7 +1,7 @@
 //! What becomes of a drive: how it is made a ghost of the project, and that none is lost by mistake.
 //!
 //! - The person's **last finished drive** that they have not kept is held ([`State::last`]), whatever took it away: a restart, going back over
-//!   the finish, another track, a closed game.
+//!   the finish, another track, a closed game. On the same track a slower one never takes the place of a faster one.
 //! - Kept drives that Ctrl+Z has taken away can come back ([`State::undone`]), until the person lets them go.
 //! - Kept drives that are nowhere but here have to be named before they go ([`State::unsaved`]). When a game is closed they are set aside, and they are
 //!   back as soon as a game is open again.
@@ -168,7 +168,22 @@ impl Session {
     /// Before the drive goes: a finished one that is not kept is held.
     pub(crate) fn hold_finished(&mut self, declined: bool) {
         if let Some(last) = self.finished(declined) {
-            self.state_mut().last = Some(last);
+            self.hold(last);
+        }
+    }
+
+    /// A finished drive that nobody has kept. On one track the faster one stays, and of two as fast as each other the earlier one.
+    pub(crate) fn hold(&mut self, new: LastDrive) {
+        let held = &mut self.state_mut().last;
+        match held {
+            Some(old)
+                if old.track == new.track
+                    && old.time_raw.is_some_and(|t| Some(t) <= new.time_raw) =>
+            {
+                // Nobody has decided about it as long as they go on.
+                old.declined &= new.declined;
+            }
+            _ => *held = Some(new),
         }
     }
 

@@ -1931,6 +1931,50 @@ fn what_crashes_is_not_opened_again() {
     assert_eq!(paper.is(), None);
 }
 
+/// A French keyboard: what is printed on the driving keys is known the next time, before one is pressed.
+#[test]
+fn what_is_printed_on_the_keys_stays() {
+    let memory = Memory::default();
+    let mut a = App::with(SMALL, Box::new(memory.clone()));
+    a.rest();
+    a.call(
+        "drive.set_keys",
+        json!({ "does": "restart", "keys": ["Q"] }),
+    );
+    a.rest();
+    let label = |a: &App, key: &str| crate::keys::label(&a.w.ctx, key);
+    assert_eq!(label(&a, "Q"), "Q", "nobody knows yet");
+    assert_eq!(stored(&memory).expect("settings").get("keyboard"), None);
+    // As the driving view learns it. L is no driving key, and U is where it is on every keyboard.
+    crate::keys::remember_printed(&a.w.ctx, [("Q", "A"), ("L", "M"), ("U", "U")].into_iter());
+    a.rest();
+    let now = stored(&memory).expect("settings");
+    assert_eq!(now["keyboard"], json!({ "printed": { "Q": "A" } }));
+    drop(a);
+    let mut b = App::with(SMALL, Box::new(memory.clone()));
+    b.rest();
+    assert_eq!((label(&b, "Q"), label(&b, "L")), ("A".into(), "L".into()));
+    // It is no choice of anybody: "Usual settings" does not touch it.
+    b.app.act(&pages::Act::UsualSettings, &b.w.ctx);
+    b.rest();
+    assert_eq!(label(&b, "Q"), "A");
+    drop(b);
+    // An older record, or a damaged one: as if nobody had pressed a key.
+    for printed in [
+        Json::Null,
+        json!(7),
+        json!({ "Q": 7, "QQ": "A", "Shift": "X", "E": "Escape" }),
+    ] {
+        let memory = Memory::default();
+        let there = json!({ "format": "tmds-settings", "version": 1, "keys": { "restart": ["Q"] }, "keyboard": { "printed": printed } });
+        put(&memory, &there);
+        let mut c = App::with(SMALL, Box::new(memory));
+        c.rest();
+        assert_eq!((label(&c, "Q"), label(&c, "E")), ("Q".into(), "E".into()));
+        assert!(c.app.desk.notices.is_empty());
+    }
+}
+
 /// One window chooses, the other sets it back, the first chooses the same again.
 #[test]
 fn the_same_choice_twice_is_stored_twice() {

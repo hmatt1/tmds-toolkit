@@ -67,12 +67,13 @@ impl Pad {
         new.into_iter().filter(|(on, _)| *on).map(|(_, d)| d)
     }
 
-    /// What is printed on the button that does this, on a pad like the Xbox's. Of what has a place in the bar only.
+    /// What is printed on the button that does this, on a pad like the Xbox's, with the older name where people know that. Of what has a place in
+    /// the bar only. The list of keys and `docs/app.md` have the same names.
     pub fn name(d: Does) -> Option<&'static str> {
         match d {
             Does::Respawn => Some("Y"),
-            Does::Pause => Some("Start"),
-            Does::Restart => Some("Select"),
+            Does::Pause => Some("Menu (Start)"),
+            Does::Restart => Some("View (Select)"),
             Does::Back => Some("LB"),
             _ => None,
         }
@@ -269,14 +270,14 @@ mod tests {
                 },
             ),
             (
-                "Start",
+                "Menu (Start)",
                 Pad {
                     start: true,
                     ..none
                 },
             ),
             (
-                "Select",
+                "View (Select)",
                 Pad {
                     select: true,
                     ..none

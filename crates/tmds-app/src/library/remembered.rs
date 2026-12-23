@@ -25,10 +25,12 @@ const STEADY: Duration = Duration::from_millis(250);
 const RUNS: Duration = Duration::from_secs(10);
 const VIEW: &str = "app.view";
 const TRACK: &str = "tracks.track";
+/// What is printed on the driving keys, where that is another letter than on an American keyboard: `{ "Q": "A" }`. Nobody tells before one is pressed.
+const PRINTED: &str = "keyboard.printed";
 
-/// Where somebody was, not how they like it: "Usual settings" leaves it, and another window does not take it over.
+/// Where somebody was and what they have, not how they like it: "Usual settings" leaves it, and another window does not take it over.
 fn is_place(name: &str) -> bool {
-    name == VIEW || name == TRACK || name.starts_with("window.")
+    [VIEW, TRACK, PRINTED].contains(&name) || name.starts_with("window.")
 }
 
 /// Whether the session knows it.
@@ -292,6 +294,19 @@ impl TmdsApp {
     /// What is chosen now, in the view that is shown and about the window. Nothing else can have changed.
     fn look_at_choices(&mut self, ctx: &egui::Context) {
         let r = &mut self.desk.remembered;
+        if r.read > 0 {
+            let old = r.views.get(PRINTED).and_then(Json::as_object);
+            let old = old.into_iter().flatten();
+            let old = old.filter_map(|(place, letter)| Some((place.as_str(), letter.as_str()?)));
+            crate::keys::remember_printed(ctx, old);
+            let studio = self.host.studio();
+            let now = crate::keys::printed(ctx, &studio.read().keys);
+            if now.is_empty() {
+                r.views.remove(PRINTED);
+            } else {
+                r.views.insert(PRINTED.into(), serde_json::json!(now));
+            }
+        }
         if self.desk.page == Page::Views && !self.source_views.is_empty() {
             let shown = self.mode.and_then(|i| self.source_views.get_mut(i));
             let title = shown

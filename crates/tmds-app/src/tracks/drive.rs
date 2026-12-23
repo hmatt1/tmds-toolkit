@@ -85,7 +85,7 @@ struct Fit {
 }
 
 impl Fit {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self {
             least: 72.0,
             keys: |_, _| true,
@@ -95,6 +95,10 @@ impl Fit {
             keys: |_, _| true,
         },
         // What takes hardly any room, but not "Backspace".
+        Self {
+            least: 0.0,
+            keys: |d, key| key.len() <= 3 || d == Does::Restart,
+        },
         Self {
             least: 0.0,
             keys: |_, key| key.len() <= 3,
@@ -137,9 +141,9 @@ impl Fit {
             }
             rows
         };
-        let fewest = rows(&Self::ALL[4]);
+        let fewest = rows(&Self::ALL[5]);
         let mut all = Self::ALL.into_iter();
-        all.find(|f| rows(f) <= fewest).unwrap_or(Self::ALL[4])
+        all.find(|f| rows(f) <= fewest).unwrap_or(Self::ALL[5])
     }
 
     fn button(self, text: &str, key: Option<(Does, &str)>) -> egui::Button<'static> {
@@ -217,7 +221,7 @@ const KEYS_LAST: &str = if cfg!(target_arch = "wasm32") {
 /// What a gamepad does, where there can be one.
 const PAD: &str = if cfg!(any(windows, target_os = "macos", target_arch = "wasm32")) {
     "Gamepad: the stick or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, Y goes back to the last \
-     checkpoint, Select restarts, LB goes back 2 seconds, Start pauses."
+     checkpoint, View (Select) restarts, LB goes back 2 seconds, Menu (Start) pauses."
 } else {
     "Gamepads don't work in this program on Linux yet. They do in the browser version."
 };
@@ -385,6 +389,7 @@ impl TracksView {
         self.sound_open.set(false);
         self.driving.saver.clear();
         if is_on {
+            self.driving.hint.begin();
             self.driving.kept = None;
             self.driving.before = Some(self.mode);
             self.driving.keys_open = is_persons && !self.driving.knows_keys;
@@ -519,8 +524,13 @@ impl TracksView {
             w.button_for_all(fit.button("Restart", key(1)), &hint(Does::Restart), again());
             // Behind the finish the game does nothing with it.
             w.enabled = began && !paused && !finished;
+            let why = match (finished, paused) {
+                (true, _) => "The race is over.".to_owned(),
+                (_, true) => "Drive on first.".to_owned(),
+                _ => hint(Does::Respawn),
+            };
             let checkpoint = fit.button(word, key(2));
-            w.button_for_all(checkpoint, &hint(Does::Respawn), crate::keys::checkpoint());
+            w.button_for_all(checkpoint, &why, crate::keys::checkpoint());
             w.enabled = began;
             w.button_for_all(fit.button("Back 2 s", key(3)), &hint(Does::Back), back());
             w.enabled = true;
@@ -768,6 +778,15 @@ impl TracksView {
         let can_keep = w.drive().record_count() > 0;
         let can_go_on = w.status() == Status::Paused;
         let finished = w.finish_raw().is_some();
+        // A faster one is held already, and stays.
+        let faster = s.last.as_ref().and_then(|l| l.time_raw).filter(|t| {
+            let is_faster = w.finish_raw().is_some_and(|now| *t <= now);
+            is_faster && self.last_here().is_some()
+        });
+        let faster = faster.map(|t| {
+            let t = HudTime::from_raw(t);
+            format!("From the countdown. Your faster one, {t}, stays held; this one is gone then, unless you keep it first.")
+        });
         // What it replaces if it goes into the run it was taken over from.
         let into_run = w.run.map(|_| into_the_run(w.driven_from()));
         drop(s);
@@ -801,6 +820,8 @@ impl TracksView {
                 w.enabled = true;
                 let hover = if into_run.is_some() {
                     "From the countdown. If you put that drive into the run, it replaces all of it."
+                } else if let Some(hover) = &faster {
+                    hover
                 } else if finished {
                     "From the countdown. You can still keep this drive then: \"Keep the last drive\"."
                 } else {
