@@ -5,6 +5,7 @@ mod camera;
 mod edit;
 mod ghosts;
 mod playback;
+mod sound;
 
 use serde_json::{Value as Json, json};
 use tmds_core::ghosts::Medal;
@@ -29,6 +30,7 @@ fn areas() -> Vec<Area> {
         camera::area(),
         ghosts::area(),
         edit::area(),
+        sound::area(),
     ]
 }
 

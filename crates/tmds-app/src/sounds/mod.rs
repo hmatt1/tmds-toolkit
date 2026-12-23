@@ -4,7 +4,24 @@
 //! shown. Only the chosen effect is decoded, and its waveform is worked out again only for another width. A sound plays
 //! after a click, never by itself ([`player`]), and stops when another view is shown; then the decoded one is freed.
 
+// Where a device asks for samples by itself.
+#[cfg(any(test, windows, target_os = "macos"))]
+mod feed;
+// Without a device there is nothing to mix for, until there is video.
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_arch = "wasm32")),
+    allow(dead_code)
+)]
+mod mixer;
+mod output;
+// Nothing calls these three yet: whoever owns the session's clock and the race's side panel does (`docs/studio/sound.md`).
+#[allow(dead_code)]
+pub mod panel;
 mod player;
+#[allow(dead_code)]
+pub mod race;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod race_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -1,0 +1,1172 @@
+//! What is heard in a race, step by step: which recordings, how loud, how high, and from which side, as the game decides it
+//! (`docs/formats/race-sound.md`). No sound is made here; the numbers are what the game hands to its sound library.
+//!
+//! - [`Motion`]: what a car does that can be heard, once for each ghost. From its buttons it is exact ([`Motion::from_buttons`]); from a
+//!   plain recording it is worked out ([`Motion::from_recording`]).
+//! - [`Ears`]: the game's rules (`CarAudio`, `WorldSounds`, `SoundSystem`), led from step to step. The same steps give the same sounds.
+//!
+//! All numbers are whole, in the game's own units.
+
+use tmds_core::cars::CarParams;
+use tmds_core::ghosts::{Ghost, REFRESH_RATE};
+use tmds_core::pieces::Environment;
+use tmds_core::sound::{EngineSounds, SideTables};
+use tmds_sim::math::{ONE, Vec3, add, div, dot, length, mul, scale, sub, unit};
+use tmds_sim::trace::VelocityCause;
+use tmds_sim::{
+    Buttons, CarState, Detail, Frame, PutBack, RunStart, StepValues, Stop, Trace, World, step,
+};
+
+use crate::listener::heard_from;
+
+/// A step of the race clock.
+const TICK: i32 = 0x44;
+/// The updates of a run before its step 0.
+pub const COUNTDOWN: usize = 181;
+/// Surfaces of the road (`hzc.md` 5).
+const TARMAC: i32 = 0;
+const SPEED_BOOST: i32 = 7;
+const LOOP: i32 = 9;
+
+// ---- the recordings ----
+
+/// One of the game's recordings that a race uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Sound {
+    /// The engine's layers: 0 idle, 1 low, 2 medium.
+    Engine(Environment, u8),
+    SkidTarmac,
+    SkidOther,
+    /// 0 to 2 metal, 3 wood. The game picks one by chance, whatever was hit.
+    Crash(u8),
+    /// 0 to 7.
+    Horn(u8),
+    Checkpoint(Environment),
+    Boost(Environment),
+    /// 3, 2, 1.
+    Beep,
+    Go,
+}
+
+impl Sound {
+    /// Its name in [`tmds_core::sound::SoundLibrary`].
+    pub fn id(self) -> String {
+        let env = |e: Environment| e.name().to_ascii_lowercase();
+        match self {
+            Sound::Engine(e, layer) => {
+                let layer = ["idle", "low", "med"][usize::from(layer.min(2))];
+                format!("car_{}/car_{layer}", env(e))
+            }
+            Sound::SkidTarmac => "driving/skid_tarmac".into(),
+            Sound::SkidOther => "driving/skid_dirt".into(),
+            Sound::Crash(n @ 0..=2) => format!("driving/collision_metal_{}", n + 1),
+            Sound::Crash(_) => "driving/collision_wood_1".into(),
+            Sound::Horn(n) => format!("horn_{:02}/horn", n % 8),
+            Sound::Checkpoint(e) => format!("{}/checkpoint", env(e)),
+            Sound::Boost(e) => format!("{}/speedboost", env(e)),
+            Sound::Beep => "driving/countdown_1".into(),
+            Sound::Go => "driving/countdown_2".into(),
+        }
+    }
+
+    /// Whether it goes on until it is stopped.
+    pub fn is_loop(self) -> bool {
+        matches!(
+            self,
+            Sound::Engine(..) | Sound::SkidTarmac | Sound::SkidOther
+        )
+    }
+
+    /// Every recording that a race in this environment can use, with this horn.
+    pub fn of_a_race(car: Environment, horn: u8) -> Vec<Sound> {
+        let mut all: Vec<Sound> = (0..3).map(|l| Sound::Engine(car, l)).collect();
+        all.extend([Sound::SkidTarmac, Sound::SkidOther]);
+        all.extend((0..4).map(Sound::Crash));
+        all.extend([Sound::Horn(horn), Sound::Checkpoint(car), Sound::Boost(car)]);
+        all.extend([Sound::Beep, Sound::Go]);
+        all
+    }
+}
+
+// ---- what a car does ----
+
+/// A crash, as loud as the game makes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crash {
+    /// 32 to 127.
+    pub volume: u8,
+    /// Where it is heard, from the car: five times as far as the place that was hit.
+    pub offset: Vec3,
+    /// Along the edge of the world. It always is the first crash sound.
+    pub at_edge: bool,
+}
+
+/// What can be heard of a car in one step, and where the game's camera would be led.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment {
+    pub frame: Frame,
+    /// How it moved in this step, u/s x 4096.
+    pub velocity: Vec3,
+    pub speed: i32,
+    /// Of the gearbox, x 4096.
+    pub rpm: i32,
+    /// -1 is reverse.
+    pub gear: i32,
+    /// It slides fast enough to squeal, with a wheel on the ground.
+    pub slides: bool,
+    /// Under the rear wheels: whether one is on tarmac, and whether one is on anything else, the air included.
+    pub on_tarmac: bool,
+    pub off_tarmac: bool,
+    pub in_air: bool,
+    pub on_loop: bool,
+    pub crash: Option<Crash>,
+    /// It gets onto a boost pad.
+    pub boost: bool,
+    pub checkpoint: bool,
+    /// The horn's button is pressed.
+    pub horn: bool,
+    pub put_back: Option<PutBack>,
+    /// The countdown says 3, 2, 1, or go.
+    pub beep: bool,
+    pub go: bool,
+    pub finish: bool,
+}
+
+impl Moment {
+    /// A car that only stands there.
+    pub fn standing(frame: Frame) -> Self {
+        Self {
+            frame,
+            velocity: [0; 3],
+            speed: 0,
+            rpm: 0,
+            gear: 1,
+            slides: false,
+            on_tarmac: true,
+            off_tarmac: false,
+            in_air: false,
+            on_loop: false,
+            crash: None,
+            boost: false,
+            checkpoint: false,
+            horn: false,
+            put_back: None,
+            beep: false,
+            go: false,
+            finish: false,
+        }
+    }
+}
+
+impl Moment {
+    /// What a recording tells of a step without any working out: where the car is, and how fast. Before its first record it stands
+    /// there, and after its last one, too. `start`: where the track puts a car before that; in its first record it has moved from there.
+    pub fn of_record(ghost: &Ghost, record: i64, start: Option<&Frame>) -> Self {
+        let all = ghost.records();
+        let at = |i: usize| all.get(i).map_or(Frame::LEVEL, |r| Frame::from(r.matrix()));
+        let last = all.len().saturating_sub(1);
+        let Ok(i) = usize::try_from(record) else {
+            return Self::standing(at(0));
+        };
+        let mut m = Self::standing(at(i.min(last)));
+        let before = match i.checked_sub(1) {
+            Some(b) => at(b).position,
+            None => start.map_or(m.frame.position, |s| s.position),
+        };
+        if i > last {
+            return m;
+        }
+        if i > 0 && ghost.is_jump(i) {
+            m.put_back = Some(PutBack::Checkpoint);
+        } else {
+            m.velocity = scale(sub(m.frame.position, before), REFRESH_RATE);
+            m.speed = length(m.velocity);
+        }
+        m
+    }
+}
+
+/// How sure the sounds of a ghost are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Worth {
+    /// From its buttons: what the game would play.
+    Exact,
+    /// From where it was: skids, crashes and boosts are good guesses, the revolutions follow from the speed.
+    WorkedOut,
+}
+
+/// A ghost as heard.
+#[derive(Clone, Debug)]
+pub struct Motion {
+    pub car: Environment,
+    pub worth: Worth,
+    /// Where the car is put at the start.
+    pub start: Frame,
+    /// The record of its ghost that the first moment belongs to: below 0 with a countdown.
+    pub first: i64,
+    pub moments: Vec<Moment>,
+}
+
+/// What of a step only a trace tells.
+#[derive(Default)]
+struct Watch {
+    corners: i32,
+    normals: Vec3,
+    /// Of the last corner.
+    point: Vec3,
+    at_edge: bool,
+    shown: (Vec3, i32),
+}
+
+impl Trace for Watch {
+    const DETAILS: bool = true;
+    fn detail(&mut self, d: &Detail<'_>) {
+        match d {
+            // Another step of the car: only the last one of an update counts, after those in which it settles.
+            Detail::Surface { .. } => {
+                (self.corners, self.normals, self.at_edge) = (0, [0; 3], false);
+            }
+            Detail::Corner(c) => {
+                self.corners += 1;
+                self.normals = add(self.normals, c.hit.normal);
+                self.point = c.hit.point;
+            }
+            Detail::Velocity {
+                cause: VelocityCause::WorldEdge,
+                ..
+            } => self.at_edge = true,
+            Detail::Shown { velocity, speed } => self.shown = (*velocity, *speed),
+            _ => {}
+        }
+    }
+}
+
+/// `LocalPlayer::update`'s part of the crashes: at most two a second.
+#[derive(Default)]
+struct Crashes {
+    /// `collisionSoundDelay`.
+    wait: i32,
+}
+
+impl Crashes {
+    /// `before`: the car's place and speed as shown in the step before.
+    fn step(&mut self, car: &CarState, w: &Watch, before: (Vec3, i32)) -> Option<Crash> {
+        let mut out = None;
+        if w.at_edge && car.speed > 0x2000 && self.wait <= 0 {
+            if length(sub(before.0, car.body.position)) > 50 {
+                out = Some(Crash {
+                    volume: 127,
+                    offset: [0; 3],
+                    at_edge: true,
+                });
+            }
+        } else if w.corners > 0 && self.wait <= 0 {
+            let normal = unit(w.normals.map(|n| n / w.corners));
+            let head_on = dot(normal, unit(car.velocity)).wrapping_abs();
+            out = Some(Crash {
+                volume: crash_volume(before.1, head_on),
+                offset: scale(sub(w.point, car.body.position), 0x5000),
+                at_edge: false,
+            });
+        }
+        if out.is_some() {
+            self.wait = 0x800;
+        }
+        if self.wait > 0 {
+            self.wait -= TICK;
+        }
+        out
+    }
+}
+
+/// `carAudioPlayCollision`: louder with the speed and the steeper it is, but never quiet.
+fn crash_volume(speed: i32, head_on: i32) -> u8 {
+    let share = |v: i32| mul(v, 0x3F_8000) >> 12;
+    let v = share(head_on) * share(mul(speed, 51)) / 127;
+    v.clamp(32, 127) as u8
+}
+
+/// `RaceState::updateCountdown`: a beep for each second that begins.
+#[derive(Default)]
+struct Countdown {
+    second: Option<i32>,
+}
+
+impl Countdown {
+    fn step(&mut self, clock: i32) -> bool {
+        // 3 s down to 2, 2 to 1, 1 to 0.
+        let second = (clock - 1).max(0) >> 12;
+        self.second.replace(second) != Some(second)
+    }
+}
+
+/// Where a race begins.
+pub(crate) fn start_of(world: &World) -> Frame {
+    let piece = &world.track.pieces[usize::from(world.track.start)];
+    piece.respawn.unwrap_or(Frame::LEVEL)
+}
+
+fn surface_under(car: &CarState, surface: i32) -> bool {
+    car.wheels.iter().any(|w| w.surface == surface)
+}
+
+fn rear(car: &CarState) -> (bool, bool) {
+    let [_, _, a, b] = &car.wheels;
+    let on = |s: i32| s == TARMAC;
+    (
+        on(a.surface) || on(b.surface),
+        !on(a.surface) || !on(b.surface),
+    )
+}
+
+impl Motion {
+    /// Exactly what the car did with these buttons, from the reset on. It ends where the drive does.
+    pub fn from_buttons(world: &World, start: &RunStart, buttons: &[Buttons]) -> Self {
+        let mut state = world.start_run(start);
+        let mut out = Vec::with_capacity(buttons.len());
+        let mut crashes = Crashes::default();
+        let mut countdown = Countdown::default();
+        let mut speed = 0;
+        for &b in buttons {
+            let before = state;
+            let mut w = Watch::default();
+            let events = match step(world, &mut state, b, &mut w) {
+                Ok(e) => e,
+                Err(Stop::RaceOver | Stop::SixthNearPiece { .. } | Stop::Longest) => break,
+            };
+            let mut from = (before.race.shown.position, speed);
+            if events.put_back.is_some() {
+                // `Player::reset` and `LocalPlayer::reset`.
+                crashes.wait = 0;
+                let piece = &world.track.pieces[usize::from(state.race.respawn_piece)];
+                from = (piece.respawn.unwrap_or(Frame::LEVEL).position, 0);
+                if events.put_back == Some(PutBack::Start) {
+                    countdown = Countdown::default();
+                }
+            }
+            speed = w.shown.1;
+            let car = &state.car;
+            let (on_tarmac, off_tarmac) = rear(car);
+            let v = &events.step;
+            let still_same = events.put_back.is_none();
+            out.push(Moment {
+                velocity: w.shown.0,
+                speed,
+                rpm: v.rpm,
+                gear: car.gear,
+                slides: slides(v) && car.on_ground,
+                on_tarmac,
+                off_tarmac,
+                in_air: car.steps_in_air != 0,
+                on_loop: still_same && surface_under(&before.car, LOOP),
+                crash: crashes.step(car, &w, from),
+                boost: still_same
+                    && surface_under(&before.car, SPEED_BOOST)
+                    && before.car.pull_factor != world.car.numbers.speed_boost_torque,
+                checkpoint: events.checkpoints != 0 || events.laps_ended != 0,
+                horn: events.horn,
+                put_back: events.put_back,
+                beep: state.race.waiting_for_start && countdown.step(state.race.clock),
+                go: events.started,
+                finish: events.finish.is_some(),
+                ..Moment::standing(car.body)
+            });
+        }
+        let go = out.iter().rposition(|m: &Moment| m.go);
+        Self {
+            car: world.car.car,
+            worth: Worth::Exact,
+            start: start_of(world),
+            // The recorder begins in the update after the "go".
+            first: -go.map_or(COUNTDOWN as i64, |i| i as i64 + 1),
+            moments: out,
+        }
+    }
+
+    /// As good as a recording allows. `world`: its track, to know what the wheels stood on; without it only the engine is known.
+    /// `passed`: the steps at which it goes through a checkpoint, from its times.
+    pub fn from_recording(
+        ghost: &Ghost,
+        car: Environment,
+        world: Option<&World>,
+        passed: &[i64],
+    ) -> Self {
+        let start = world.map(start_of);
+        let mut feel = world.map(Feel::new);
+        let mut moments: Vec<Moment> = Vec::with_capacity(ghost.records().len());
+        for i in 0..ghost.records().len() {
+            let mut m = Moment::of_record(ghost, i as i64, start.as_ref());
+            m.checkpoint = passed.contains(&(i as i64));
+            if let Some(feel) = &mut feel {
+                let last = moments.last().map_or(0, |m: &Moment| m.speed);
+                feel.step(&mut m, last);
+            }
+            moments.push(m);
+        }
+        Self {
+            car,
+            worth: Worth::WorkedOut,
+            start: start.unwrap_or(Moment::of_record(ghost, 0, None).frame),
+            first: 0,
+            moments,
+        }
+    }
+
+    /// What it does in a step of its own; `None` before its first and after its last one.
+    pub fn at(&self, step: i64) -> Option<&Moment> {
+        self.moments.get(usize::try_from(step - self.first).ok()?)
+    }
+}
+
+fn slides(v: &StepValues) -> bool {
+    v.side_speed > 0x1666 || v.side_speed < -0x1665
+}
+
+/// Puts the car of a recording onto its track and lets the physics move it by one step: what its wheels and corners meet then is what they
+/// met in the recording, near enough.
+struct Feel<'a> {
+    world: &'a World,
+    state: tmds_sim::State,
+    crashes: Crashes,
+    was_on_boost: bool,
+}
+
+impl<'a> Feel<'a> {
+    fn new(world: &'a World) -> Self {
+        Self {
+            world,
+            state: world.start(Buttons::NONE),
+            crashes: Crashes::default(),
+            was_on_boost: false,
+        }
+    }
+
+    fn step(&mut self, m: &mut Moment, last_speed: i32) {
+        let jump = m.put_back.is_some();
+        let steps_in_air = self.state.car.steps_in_air;
+        // One step back: the step then ends where the recording is, and its corners touch what they touched there.
+        let mut from = m.frame;
+        from.position = sub(from.position, scale(m.velocity, TICK));
+        let mut car = CarState::at_rest(&from);
+        car.velocity = m.velocity;
+        car.speed = m.speed;
+        car.on_ground = steps_in_air == 0;
+        car.steps_in_air = steps_in_air;
+        self.state.car = car;
+        self.state.stopped = None;
+        // Neither lines nor the end of the race: only the road matters.
+        let race = &mut self.state.race;
+        race.started = true;
+        race.waiting_for_start = false;
+        race.counting_down = false;
+        race.clock = 0;
+        race.over = false;
+        race.finished = false;
+        race.finish_noted = false;
+        race.shown = m.frame;
+        race.shown.position = sub(m.frame.position, scale(m.velocity, TICK));
+        let mut w = Watch::default();
+        let Ok(e) = step(self.world, &mut self.state, Buttons::NONE, &mut w) else {
+            // Six pieces are near: nothing is known here.
+            self.state.near = self.world.start(Buttons::NONE).near;
+            return;
+        };
+        let car = &self.state.car;
+        (m.on_tarmac, m.off_tarmac) = rear(car);
+        // A car that only touches with a corner, or falls, does not squeal.
+        m.slides = slides(&e.step) && car.on_ground;
+        m.in_air = !car.on_ground;
+        let on_boost = surface_under(car, SPEED_BOOST);
+        m.boost = on_boost && !self.was_on_boost && !jump;
+        self.was_on_boost = on_boost;
+        m.on_loop = surface_under(car, LOOP);
+        let from = (m.frame.position, last_speed);
+        let crash = self.crashes.step(car, &w, from);
+        m.crash = crash.filter(|_| !jump);
+    }
+}
+
+// ---- what is heard of them ----
+
+/// What the game's own files say about the sounds of a race.
+#[derive(Clone, Debug)]
+pub struct Rules {
+    pub engine: EngineSounds,
+    pub side: SideTables,
+    /// The top speeds of the forward gears, u/s x 4096.
+    pub gear_speeds: [i32; 6],
+    /// How many steps each recording that does not repeat lasts.
+    pub lengths: Vec<(Sound, u32)>,
+}
+
+impl Rules {
+    pub fn new(engine: EngineSounds, side: SideTables, car: &CarParams) -> Self {
+        Self {
+            engine,
+            side,
+            gear_speeds: std::array::from_fn(|i| car.gears.get(i).map_or(0, |g| g.speed)),
+            lengths: Vec::new(),
+        }
+    }
+
+    /// Without it a recording is taken to last one second.
+    #[must_use]
+    pub fn with_length(mut self, sound: Sound, seconds: f64) -> Self {
+        let steps = (seconds * tmds_core::ghosts::RECORDS_PER_SECOND).ceil();
+        self.lengths.push((sound, steps as u32));
+        self
+    }
+
+    fn length(&self, sound: Sound) -> u32 {
+        let known = self.lengths.iter().find(|(s, _)| *s == sound);
+        known.map_or(60, |(_, steps)| *steps)
+    }
+}
+
+/// Which sounds of a car are wanted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    /// The three layers of its engine, by revolutions and gear, as for the player's own car.
+    pub engine: bool,
+    /// The simple engine the game gives to the nearest other car.
+    pub near_engine: bool,
+    pub skid: bool,
+    pub crash: bool,
+    pub horn: bool,
+    pub checkpoint: bool,
+    pub boost: bool,
+}
+
+impl Wanted {
+    pub const ALL: Self = Self {
+        engine: true,
+        near_engine: false,
+        skid: true,
+        crash: true,
+        horn: true,
+        checkpoint: true,
+        boost: true,
+    };
+}
+
+/// A car in this step.
+#[derive(Clone, Copy, Debug)]
+pub struct CarNow<'a> {
+    /// Tells it from the others, for as long as it takes part.
+    pub id: u32,
+    pub moment: &'a Moment,
+    /// The horn that goes with its skin.
+    pub horn: u8,
+    pub wanted: Wanted,
+    /// Its revolutions and gear are not known: they are made up from its speed.
+    pub rpm_from_speed: bool,
+}
+
+/// Everything of one step.
+#[derive(Clone, Copy, Debug)]
+pub struct Scene<'a> {
+    /// Where the ears are: a camera's own matrix.
+    pub camera: &'a Frame,
+    /// The speed they move with. As in the game that is the speed of the followed car, 0 for a camera that stands.
+    pub camera_speed: i32,
+    pub cars: &'a [CarNow<'a>],
+    /// The countdown's sound in this step.
+    pub countdown: Option<Sound>,
+    /// Which crash it is, 0 to 3. The game rolls a die.
+    pub die: u8,
+}
+
+/// A sound in a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Heard {
+    /// Counts what was started. The same number is the same sound going on.
+    pub play: u32,
+    pub sound: Sound,
+    /// 0 to 126, as the game hands it to its library.
+    pub volume: u8,
+    /// -126 (left) to 126.
+    pub pan: i8,
+    /// In 64ths of a semitone.
+    pub pitch: i16,
+}
+
+/// `SoundSystem`'s slot.
+#[derive(Clone, Copy, Debug)]
+struct Playing {
+    heard: Heard,
+    since: u32,
+    /// Ends at this frame by itself.
+    ends: Option<u32>,
+    /// Told to stop too soon after its start.
+    stopping: bool,
+}
+
+/// `SoundSystem`: what is given to the library.
+#[derive(Clone, Debug, Default)]
+struct System {
+    frame: u32,
+    plays: u32,
+    playing: Vec<Playing>,
+}
+
+/// The game's volume setting is the full 127, which makes 126 of 127.
+fn applied(volume: i32) -> u8 {
+    ((volume.clamp(0, 127) * 127 + 0x40) >> 7) as u8
+}
+
+impl System {
+    fn play(&mut self, sound: Sound, rules: &Rules) -> u32 {
+        let play = self.plays;
+        self.plays += 1;
+        self.playing.push(Playing {
+            heard: Heard {
+                play,
+                sound,
+                volume: applied(127),
+                pan: 0,
+                pitch: 0,
+            },
+            since: self.frame,
+            ends: (!sound.is_loop()).then(|| self.frame + rules.length(sound).max(1)),
+            stopping: false,
+        });
+        play
+    }
+
+    fn get(&mut self, play: Option<u32>) -> Option<&mut Playing> {
+        let play = play?;
+        self.playing.iter_mut().find(|p| p.heard.play == play)
+    }
+
+    /// A sound is heard for eight frames at least.
+    fn stop(&mut self, play: u32) {
+        let now = self.frame;
+        self.playing.retain_mut(|p| {
+            if p.heard.play != play {
+                return true;
+            }
+            p.stopping = now - p.since < 8;
+            p.stopping
+        });
+    }
+
+    fn end_frame(&mut self) {
+        self.frame += 1;
+        let now = self.frame;
+        self.playing
+            .retain(|p| p.ends.is_none_or(|e| now < e) && !(p.stopping && now - p.since >= 8));
+    }
+}
+
+/// `WorldSounds`' slot: a sound with a place.
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    id: u32,
+    sound: Sound,
+    at: Vec3,
+    volume: i32,
+    /// As heard, before the volume setting.
+    heard: i32,
+    pan: i32,
+    play: Option<u32>,
+    /// Not looked at yet.
+    fresh: bool,
+}
+
+/// Nearer than this a sound has its full volume, from the other one on it is silent (u).
+const NEAR: i32 = 5;
+const FAR: i32 = 100;
+
+#[derive(Clone, Debug, Default)]
+struct Places {
+    next: u32,
+    count: i32,
+    all: Vec<Placed>,
+}
+
+impl Places {
+    fn put(&mut self, sound: Sound, volume: i32) -> u32 {
+        self.next += 1;
+        self.all.push(Placed {
+            id: self.next,
+            sound,
+            at: [0; 3],
+            volume,
+            heard: 0,
+            pan: 0,
+            play: None,
+            fresh: true,
+        });
+        self.next
+    }
+
+    fn get(&mut self, id: Option<u32>) -> Option<&mut Placed> {
+        let id = id?;
+        self.all.iter_mut().find(|p| p.id == id)
+    }
+
+    fn has(&self, id: Option<u32>) -> bool {
+        id.is_some_and(|id| self.all.iter().any(|p| p.id == id))
+    }
+
+    fn stop(&mut self, id: Option<u32>, system: &mut System) {
+        let Some(i) = self.all.iter().position(|p| Some(p.id) == id) else {
+            return;
+        };
+        let p = self.all.remove(i);
+        if system.get(p.play).is_some()
+            && let Some(play) = p.play
+        {
+            system.stop(play);
+            self.count -= 1;
+        }
+    }
+
+    /// `WorldSounds::update`. `most`: how many may sound at once.
+    fn update(&mut self, camera: &Frame, system: &mut System, rules: &Rules, most: Option<i32>) {
+        let mut ended = Vec::new();
+        for p in &mut self.all {
+            let plays = system.get(p.play).is_some();
+            if !p.sound.is_loop() && !p.fresh && !plays {
+                ended.push(p.id);
+                self.count -= 1;
+                continue;
+            }
+            let (distance, side) = heard_from(camera, p.at);
+            let slope = 0x4000_0000 / (FAR - NEAR);
+            let drop = i64::from(p.volume) * i64::from(distance - NEAR);
+            let volume = match distance {
+                ..=NEAR => p.volume,
+                FAR.. => 0,
+                _ => p.volume - ((drop * i64::from(slope)) >> 30) as i32,
+            };
+            if distance >= FAR {
+                if !p.sound.is_loop() {
+                    ended.push(p.id);
+                    if let Some(play) = p.play.filter(|_| plays) {
+                        system.stop(play);
+                        self.count -= 1;
+                    }
+                } else if let Some(play) = p.play.take().filter(|_| plays) {
+                    system.stop(play);
+                    p.heard = 0;
+                    p.fresh = false;
+                    self.count -= 1;
+                }
+                continue;
+            }
+            let k = (side.unsigned_abs() >> 1) as usize;
+            let factor = i64::from(rules.side.volume[k.min(64)]);
+            p.heard = (((i64::from(volume << 12) * factor + 0x800) >> 12) as i32) >> 12;
+            let pan = i32::from(rules.side.pan[k.min(64)]) << 1;
+            p.pan = if side >= 0 { pan } else { -pan };
+            p.fresh = false;
+        }
+        self.all.retain(|p| !ended.contains(&p.id));
+        // The loudest first, in case there are too many.
+        self.all.sort_by_key(|p| -p.heard);
+        for p in &mut self.all {
+            if p.heard > 0
+                && system.get(p.play).is_none()
+                && most.is_none_or(|most| self.count < most)
+            {
+                if p.play.is_none() {
+                    self.count += 1;
+                }
+                p.play = Some(system.play(p.sound, rules));
+            }
+            if let Some(s) = system.get(p.play) {
+                s.heard.pan = p.pan as i8;
+                s.heard.volume = applied(p.heard);
+            }
+        }
+    }
+}
+
+/// `CarAudioVoice`: one sound of a car.
+#[derive(Clone, Copy, Debug, Default)]
+struct Voice {
+    at: Option<u32>,
+    volume: i32,
+    offset: Vec3,
+}
+
+impl Voice {
+    fn start(&mut self, sound: Sound, places: &mut Places) {
+        self.at = Some(places.put(sound, self.volume));
+    }
+
+    fn stop(&mut self, places: &mut Places, system: &mut System) {
+        places.stop(self.at, system);
+        self.at = None;
+    }
+
+    fn set_volume(&self, volume: i32, places: &mut Places) {
+        if let Some(p) = places.get(self.at) {
+            p.volume = volume.clamp(0, 127);
+        }
+    }
+
+    fn set_pitch(&self, pitch: i32, places: &mut Places, system: &mut System) {
+        let play = places.get(self.at).and_then(|p| p.play);
+        if let Some(s) = system.get(play) {
+            s.heard.pitch = pitch.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+        }
+    }
+
+    fn follow(&self, car: Vec3, places: &mut Places) {
+        if let Some(p) = places.get(self.at) {
+            p.at = add(car, self.offset);
+        }
+    }
+}
+
+/// Revolutions and gear that are made up from a speed (`carAudioUpdateRpm`).
+#[derive(Clone, Copy, Debug, Default)]
+struct FromSpeed {
+    smoothed: i32,
+    rpm: i32,
+    gear: i32,
+}
+
+impl FromSpeed {
+    fn step(&mut self, speed: i32, gears: &[i32; 6]) {
+        self.smoothed += mul(speed - self.smoothed, 41);
+        let s = self.smoothed;
+        if s < 0x19A {
+            (self.gear, self.rpm) = (0, 7000);
+        } else {
+            let gear = gears.iter().position(|g| s < *g).unwrap_or(5);
+            let high = gears[gear];
+            let low = if gear == 0 { 0 } else { gears[gear - 1] };
+            let part = if high == low {
+                0
+            } else {
+                div(s - low, high - low)
+            };
+            let target = (mul(part, 2000 << 12) + (7000 << 12)) >> 12;
+            self.gear = gear as i32 + 1;
+            // It falls more slowly than it rises, but for the first gear.
+            let share = if gear > 0 && target <= self.rpm {
+                0x333
+            } else {
+                0x800
+            };
+            self.rpm += mul(target - self.rpm, share);
+        }
+        self.rpm = if self.rpm < 800 { 800 } else { self.rpm - 800 };
+    }
+}
+
+/// The sounds of one car, as the game has them for the player's own (`CarAudio`).
+#[derive(Clone, Debug, Default)]
+struct Room {
+    id: u32,
+    /// `PlayerCar::rpm`, which follows the gearbox.
+    rpm: i32,
+    from_speed: FromSpeed,
+    engine: [Voice; 3],
+    skids: [Voice; 2],
+    crashes: [Voice; 4],
+    horn: Voice,
+}
+
+/// The one other car that is heard.
+#[derive(Clone, Debug)]
+struct Other {
+    from_speed: FromSpeed,
+    idling: bool,
+    rev_volume: i32,
+    /// Idle and driving.
+    voices: [Voice; 2],
+}
+
+impl Default for Other {
+    fn default() -> Self {
+        Self {
+            from_speed: FromSpeed::default(),
+            idling: true,
+            rev_volume: 0,
+            voices: [Voice::default(); 2],
+        }
+    }
+}
+
+/// The volume every car sound is capped at. The game fades it only where a race begins or is left.
+const FULL: i32 = 127;
+/// What a skid gains and loses per step.
+const SKID_STEP: i32 = 18;
+
+/// See the module's text.
+#[derive(Clone, Debug)]
+pub struct Ears {
+    rules: Rules,
+    car: Environment,
+    system: System,
+    places: Places,
+    rooms: Vec<Room>,
+    other: Other,
+    /// How many sounds with a place there can be at once: 8 in the game, `None` without a limit.
+    pub most: Option<i32>,
+}
+
+impl Ears {
+    pub fn new(rules: Rules, car: Environment) -> Self {
+        Self {
+            rules,
+            car,
+            system: System::default(),
+            places: Places::default(),
+            rooms: Vec::new(),
+            other: Other::default(),
+            most: Some(8),
+        }
+    }
+
+    /// Forgets everything that sounds: another moment, or another race.
+    pub fn silence(&mut self) {
+        self.system.playing.clear();
+        self.places.all.clear();
+        self.places.count = 0;
+        self.rooms.clear();
+        self.other = Other::default();
+    }
+
+    /// Forgets the sounds that end by themselves: they began before anybody listened.
+    pub fn forget_what_ends(&mut self) {
+        self.system.playing.retain(|p| p.heard.sound.is_loop());
+        self.places.all.retain(|p| p.sound.is_loop());
+        self.places.count = self.places.all.iter().filter(|p| p.play.is_some()).count() as i32;
+    }
+
+    /// One step later. What is heard then; what was heard before and is not in it has ended.
+    pub fn step(&mut self, scene: &Scene<'_>) -> Vec<Heard> {
+        for c in scene.cars {
+            if !self.rooms.iter().any(|r| r.id == c.id) {
+                self.rooms.push(Room {
+                    id: c.id,
+                    // It stood with its engine running before.
+                    rpm: c.moment.rpm,
+                    ..Room::default()
+                });
+            }
+        }
+        let mut rooms = std::mem::take(&mut self.rooms);
+        rooms.retain_mut(|r| {
+            let there = scene.cars.iter().any(|c| c.id == r.id);
+            if !there {
+                r.stop_all(&mut self.places, &mut self.system);
+            }
+            there
+        });
+        // In the game's order: the keys, the physics, the cars, the lines, the engines, the countdown.
+        for c in scene.cars {
+            if let Some(r) = rooms.iter_mut().find(|r| r.id == c.id) {
+                self.actions(r, c, scene.die);
+            }
+        }
+        self.nearest(scene);
+        for c in scene.cars {
+            if let Some(r) = rooms.iter_mut().find(|r| r.id == c.id) {
+                self.own_engine(r, c);
+            }
+        }
+        self.rooms = rooms;
+        if let Some(sound) = scene.countdown {
+            self.system.play(sound, &self.rules);
+        }
+        self.places
+            .update(scene.camera, &mut self.system, &self.rules, self.most);
+        self.system.end_frame();
+        self.system.playing.iter().map(|p| p.heard).collect()
+    }
+
+    fn actions(&mut self, r: &mut Room, c: &CarNow<'_>, die: u8) {
+        let (places, system) = (&mut self.places, &mut self.system);
+        let (m, w) = (c.moment, c.wanted);
+        if m.horn && w.horn && !places.has(r.horn.at) {
+            r.horn.volume = FULL;
+            r.horn.start(Sound::Horn(c.horn), places);
+        }
+        if m.put_back.is_some() {
+            // `carAudioReset`.
+            r.stop_all(places, system);
+            if w.engine {
+                for v in &mut self.other.voices {
+                    v.stop(places, system);
+                }
+                self.other = Other {
+                    voices: self.other.voices,
+                    ..Other::default()
+                };
+            }
+        }
+        if m.boost && w.boost {
+            system.play(Sound::Boost(self.car), &self.rules);
+        }
+        // `LocalPlayer::update`: falling faster than rising.
+        let share = if r.rpm > m.rpm { 0x4CD } else { 0x19A };
+        r.rpm += mul(m.rpm - r.rpm, share);
+        let slides = m.slides && w.skid;
+        r.skid(0, slides && m.on_tarmac, FULL, places, system);
+        r.skid(1, slides && m.off_tarmac, FULL >> 2, places, system);
+        if let Some(crash) = m.crash.filter(|_| w.crash) {
+            let which = if crash.at_edge { 0 } else { die & 3 };
+            let v = &mut r.crashes[usize::from(which)];
+            if !places.has(v.at) {
+                v.volume = crash.volume.into();
+                v.start(Sound::Crash(which), places);
+                v.offset = crash.offset;
+            }
+        }
+        if m.checkpoint && w.checkpoint {
+            system.play(Sound::Checkpoint(self.car), &self.rules);
+        }
+    }
+
+    /// `carAudioUpdate`'s part of the other cars, `carAudioUpdateCar`.
+    fn nearest(&mut self, scene: &Scene<'_>) {
+        let ears = scene.camera.position;
+        let squared = |c: &CarNow<'_>| -> i64 {
+            let d = sub(c.moment.frame.position, ears);
+            d.iter()
+                .map(|&v| (i64::from(v) * i64::from(v) + 0x800) >> 12)
+                .sum()
+        };
+        let there = scene.cars.iter().filter(|c| c.wanted.near_engine);
+        let nearest = there.min_by_key(|c| (squared(c), c.id));
+        let (places, system, o) = (&mut self.places, &mut self.system, &mut self.other);
+        let Some(c) = nearest else {
+            for v in &mut o.voices {
+                v.stop(places, system);
+            }
+            *o = Other::default();
+            return;
+        };
+        let at = c.moment.frame.position;
+        o.from_speed.step(c.moment.speed, &self.rules.gear_speeds);
+        o.idling = o.from_speed.gear == 0;
+        let doppler = doppler(c.moment, ears, scene.camera_speed);
+        let [idle, driving] = &mut o.voices;
+        if o.idling {
+            if o.rev_volume == 0 {
+                driving.stop(places, system);
+            }
+            if !places.has(idle.at) {
+                idle.start(Sound::Engine(self.car, 0), places);
+            }
+            o.rev_volume = (o.rev_volume - 1).max(0);
+        } else {
+            let pitch = (o.from_speed.rpm * 800 / 8200 - 500).min(300);
+            if places.has(driving.at) {
+                driving.set_pitch(pitch + doppler, places, system);
+            } else {
+                driving.start(Sound::Engine(self.car, 2), places);
+            }
+            o.rev_volume = (o.rev_volume + 1).min(FULL);
+        }
+        idle.follow(at, places);
+        driving.follow(at, places);
+        driving.set_volume(o.rev_volume, places);
+        if places.has(idle.at) {
+            idle.set_volume(FULL - o.rev_volume / 2, places);
+            idle.set_pitch(doppler, places, system);
+            if o.rev_volume == FULL {
+                idle.stop(places, system);
+            }
+        }
+    }
+
+    /// `carAudioUpdateEngine`, and the places of the car's other sounds.
+    fn own_engine(&mut self, r: &mut Room, c: &CarNow<'_>) {
+        let (places, system) = (&mut self.places, &mut self.system);
+        let m = c.moment;
+        // A little in front of the car's middle.
+        let at = add(m.frame.position, scale(m.frame.forward, 0x19A));
+        let (rpm, gear) = if c.rpm_from_speed {
+            r.from_speed.step(m.speed, &self.rules.gear_speeds);
+            (r.from_speed.rpm, r.from_speed.gear)
+        } else {
+            (r.rpm >> 12, m.gear)
+        };
+        let e = &self.rules.engine;
+        let gear = usize::try_from(gear).map_or(e.reverse, |g| g.saturating_sub(1).min(5));
+        let rpm = rpm.min(e.max_rpm);
+        for (i, v) in r.engine.iter_mut().enumerate() {
+            let range = &e.gears[gear][i];
+            if !c.wanted.engine || rpm > range.release || rpm < range.start {
+                v.volume = 0;
+                v.stop(places, system);
+                continue;
+            }
+            if !places.has(v.at) {
+                v.start(Sound::Engine(self.car, i as u8), places);
+            }
+            let share = |part: i32, of: i32| range.max_volume * part / of.max(1);
+            v.volume = if rpm < range.sustain {
+                share(rpm - range.start, range.sustain - range.start)
+            } else if rpm > range.decay {
+                share(range.release - rpm, range.release - range.decay)
+            } else {
+                range.max_volume
+            };
+            v.volume = v.volume.min(FULL);
+            v.set_volume(v.volume, places);
+            v.set_pitch(v.volume * 3, places, system);
+            v.follow(at, places);
+        }
+        for v in r.skids.iter().chain(&r.crashes).chain([&r.horn]) {
+            v.follow(at, places);
+        }
+    }
+}
+
+impl Room {
+    fn stop_all(&mut self, places: &mut Places, system: &mut System) {
+        // Not the horn: `carAudioStopAll` forgets it.
+        for v in self
+            .skids
+            .iter_mut()
+            .chain(&mut self.crashes)
+            .chain(&mut self.engine)
+        {
+            v.stop(places, system);
+        }
+    }
+
+    /// `carAudioUpdateSkids`, for one of the two.
+    fn skid(&mut self, i: usize, on: bool, most: i32, places: &mut Places, system: &mut System) {
+        let v = &mut self.skids[i];
+        if on {
+            v.volume = (v.volume + SKID_STEP).min(most);
+            if places.has(v.at) {
+                v.set_volume(v.volume, places);
+            } else {
+                v.volume = 0;
+                let sound = [Sound::SkidTarmac, Sound::SkidOther][i];
+                v.start(sound, places);
+            }
+        } else if places.has(v.at) {
+            v.volume -= SKID_STEP;
+            if v.volume <= 0 {
+                v.stop(places, system);
+                v.volume = 0;
+            } else {
+                v.set_volume(v.volume, places);
+            }
+        }
+    }
+}
+
+/// `carAudioUpdateDoppler`: how much higher a car sounds that comes nearer, in 64ths of a semitone.
+fn doppler(m: &Moment, ears: Vec3, speed_of_ears: i32) -> i32 {
+    const SOUND: i32 = 0x15_7000;
+    let towards = unit(sub(ears, m.frame.position));
+    let approach = mul(m.speed - speed_of_ears, dot(m.frame.forward, towards));
+    let ratio = if approach == SOUND {
+        0
+    } else {
+        div(SOUND, SOUND - approach)
+    };
+    (ratio - ONE) >> 2
+}

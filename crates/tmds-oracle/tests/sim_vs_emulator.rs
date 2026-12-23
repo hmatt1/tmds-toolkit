@@ -122,12 +122,15 @@ impl Reader<'_> {
 }
 
 impl Json {
-    fn get(&self, name: &str) -> &Json {
+    fn find(&self, name: &str) -> Option<&Json> {
         match self {
             Json::Object(o) => o.iter().find(|(n, _)| n == name).map(|(_, v)| v),
             _ => None,
         }
-        .unwrap_or_else(|| panic!("the trace has no {name:?}"))
+    }
+    fn get(&self, name: &str) -> &Json {
+        self.find(name)
+            .unwrap_or_else(|| panic!("the trace has no {name:?}"))
     }
     fn number(&self) -> i64 {
         match self {
@@ -617,7 +620,8 @@ fn compare(text: &str) -> Result<Agreed, String> {
     if let Some(i) = (0..steps.len()).find(|&i| steps[i].get("step").number() != i as i64) {
         return Err(format!("step {i} is missing or in another place"));
     }
-    // The track with these pieces, with one balloon mesh or the other: the trace does not say which.
+    // The track with these pieces. Newer traces say which balloon carried it; for the older ones both meshes are tried.
+    let balloon = header.find("balloon_variant").map(|v| v.number() as u8);
     let pieces: Vec<[i64; 5]> = header
         .get("pieces")
         .list()
@@ -644,12 +648,16 @@ fn compare(text: &str) -> Result<Agreed, String> {
         if !own.eq(pieces.iter().copied()) {
             continue;
         }
-        match compare_on(course, &steps) {
+        let known = balloon.map(|b| Course::new(&course.track.source, b));
+        match compare_on(known.as_ref().unwrap_or(course), &steps) {
             Ok(mut a) => {
                 a.inputs = header.get("inputs").text().into();
                 return Ok(a);
             }
             Err(e) => best = Err(format!("{}: {e}", course.name)),
+        }
+        if balloon.is_some() {
+            break;
         }
     }
     best
@@ -1181,7 +1189,8 @@ fn ghost_of(a: &Agreed) {
     use tmds_sim::ghost::{self, About, Extra, Verdict};
     let name = a.track.split(' ').next().unwrap();
     let source = tmds_core::tracks::TrackSource::parse(name).unwrap();
-    let course = Course::new(&source, u8::from(a.track.contains("balloon 1")));
+    let balloon = (0..3).find(|b| a.track.contains(&format!("(balloon {b})")));
+    let course = Course::new(&source, balloon.unwrap());
     let mut d = tmds_sim::Drive::new(course.world.clone(), tmds_sim::RunStart::default());
     let mut all = vec![Buttons::NONE; a.count as usize - 17];
     all.extend(&a.keys);
@@ -1262,7 +1271,7 @@ fn emulator_traces_agree() {
         );
         listed += 1;
     }
-    assert!(listed >= 40, "the list of traces is short: {listed}");
+    assert!(listed >= 162, "the list of traces is short: {listed}");
     let (mut wrong, mut steps, mut numbers, mut replay) = (0, 0, 0, 0);
     let mut counts = Counts::default();
     let mut changing = std::collections::BTreeSet::<usize>::new();

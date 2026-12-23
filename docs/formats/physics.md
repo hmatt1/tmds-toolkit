@@ -348,11 +348,16 @@ To repeat a drive exactly:
 2. The **16 settling steps** of a reset read the pad too, if the car hangs in the air for more than 8 of them (§9.1). They use the
    buttons of the update that resets.
 3. **Track** (all pieces in order) and **car**.
-4. **The balloon variant 0..2.** Campaign and platform races draw it at random (`trackSceneLoadConfig`,
-   `src/overlay2/ov002_track_scene.cpp:501-503`), and it names the collision mesh as well as the model. **(ROM)** In Rally the
-   variant `balloonF` has another collision shape than the other two (vertices up to 9.3 u apart). It is on 8 tracks:
+4. **The balloon variant 0..2**, which names the collision mesh as well as the model. Campaign and platform races draw it when the race is loaded
+   (`random() % 3`, `trackSceneLoadConfig`, `src/overlay2/ov002_track_scene.cpp:501-503`), but **it is not random: it depends only on how
+   long the DS has been on.** Variant 1 for the first 178 seconds, then 2, then 0, for 210 seconds each, then 1 again (measured,
+   [emulator-trace.md](../studio/emulator-trace.md)). Quick races always have 0. **(ROM)** In Rally the
+   variant 1, `balloonF`, has another collision shape than the other two (vertices up to 9.3 u apart). It is on 8 tracks:
    `ral/easy/3`, `ral/medium/0`, `2` and `3`, `ral/hard/2` and `4`, `ral/extreme/2`, `ral/bonus/1`. Stadium's zeppelins collide
    alike in all three.
+   **A new drive uses 0:** it is what quick races have, it collides like 2, so in two of three cases like the game, and what the viewer shows. In the
+   first three minutes the game would have 1; of 12 782 simulated landings on the one balloon that hangs under a usual line, 3 went
+   differently. The variant is in every ghost file, so none of them is ever checked with the wrong one.
 5. **What an earlier attempt left:** the `current` piece, any piece enabled without a slot, and so the shape list
    ([collision.md](collision.md) §7). After a full restart everything else is new. In `tmds-sim` this and point 1's buttons before
    the reset are the whole `RunStart`. The race also keeps its old last checkpoint piece, but does not read it before the next

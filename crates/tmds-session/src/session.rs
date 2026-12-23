@@ -18,6 +18,7 @@ use crate::jobs::{Ask, Decoded, Import, JobId, JobState, Jobs, Over, Slice, Targ
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
 use crate::race::{Driver, Race, Recording};
+use crate::sounds::Loudness;
 use crate::studio::Report;
 
 /// What the undo steps may take, in bytes; less on the web, where all memory is that of one page.
@@ -59,6 +60,8 @@ pub struct Stage {
     /// The ghost the clock, the details and the camera are about; see [`State::focus`].
     pub followed: GhostKey,
     pub behind: Behind,
+    /// The person's own, whatever is open.
+    pub sound: Loudness,
 }
 
 impl Default for Stage {
@@ -67,6 +70,7 @@ impl Default for Stage {
             transport: Transport::default(),
             followed: GhostKey::Medal(Medal::Gold),
             behind: Behind::default(),
+            sound: Loudness::default(),
         }
     }
 }
@@ -345,7 +349,11 @@ impl Session {
         self.open_race(None);
         // A view tells a new wish by this number, so it never goes back.
         let went_behind = self.state.stage.transport.went_behind;
-        self.state.stage = Stage::default();
+        let sound = self.state.stage.sound;
+        self.state.stage = Stage {
+            sound,
+            ..Stage::default()
+        };
         self.state.stage.transport.went_behind = went_behind;
         self.state.doc = Document::default();
         self.history.clear();

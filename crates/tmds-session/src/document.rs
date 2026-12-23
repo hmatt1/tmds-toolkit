@@ -9,6 +9,7 @@ use tmds_core::tracks::TrackSource;
 use crate::error::{Error, Kind};
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_GHOSTS, MAX_MEMORY, MAX_SHOWN};
+use crate::sounds::Effect;
 
 /// The number of an undo step. It is kept with every value the step has put into the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -52,6 +53,9 @@ pub enum Part {
     Skin(Whose),
     /// How many steps after the race clock it starts; below 0 before it.
     Offset(Whose),
+    EffectOn(Effect),
+    /// Whether it is heard of all ghosts, and not only of the followed one.
+    EffectOfAll(Effect),
 }
 
 impl Part {
@@ -63,6 +67,7 @@ impl Part {
             Self::MedalShown(_) | Self::Skin(Whose::Medal(..)) | Self::Offset(Whose::Medal(..)) => {
                 None
             }
+            Self::EffectOn(_) | Self::EffectOfAll(_) => None,
         }
     }
 
@@ -75,6 +80,8 @@ impl Part {
             Self::Shown(n) => format!("whether ghost g{n} is shown"),
             Self::Skin(w) => format!("the skin of {}", w.words()),
             Self::Offset(w) => format!("the start of {}", w.words()),
+            Self::EffectOn(e) => format!("the sound \"{}\"", e.title()),
+            Self::EffectOfAll(e) => format!("whose sound \"{}\" is", e.title()),
         }
     }
 }

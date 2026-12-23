@@ -15,6 +15,7 @@ use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, MAX_OFFSET, SKINS, 
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
 use crate::session::{Behind, Session, Stage};
+use crate::sounds::{EffectChange, Preset};
 
 /// What an edit is told besides the document.
 pub struct Around<'a>(pub(crate) Sight<'a>);
@@ -138,7 +139,7 @@ pub(crate) fn write(out: impl Serialize) -> Result<Json, Error> {
 pub struct Done {}
 
 /// The rule for every number: outside its limits it is an error that names them.
-fn within(what: &str, v: f64, (min, max): (f64, f64)) -> Result<f64, Error> {
+pub(crate) fn within(what: &str, v: f64, (min, max): (f64, f64)) -> Result<f64, Error> {
     let fits = (min..=max).contains(&v);
     fits.then_some(v)
         .ok_or_else(|| Error::out_of_range(what, min, max))
@@ -244,6 +245,38 @@ commands! {
         ghost: GhostRef,
     } optional {}
 
+    /// Changes which sounds of the race are heard, and whose. All of it belongs to the project; whether there is any sound is `sound.set`.
+    /// Fields that are left out stay, `null` puts one back to how it is in the game.
+    Edit EffectsSet = "effects.set" {} optional {
+        /// All of them at once, before the others here: `as_in_the_game`, `everything`, `quiet`.
+        preset: Option<Preset>,
+        /// The full engine, by revolutions and gear: `{ "on": true, "whose": "all" }`. `whose` is `followed` or `all`; either can be left out.
+        engine: Change<EffectChange>,
+        /// The simple engine the game gives to the nearest other car. A car with the full one does not have this one, too.
+        nearest_engine: Change<EffectChange>,
+        /// The sound at a checkpoint and at the end of a lap. In the game only the player's own car has it.
+        checkpoint: Change<EffectChange>,
+        /// Tyres that slide.
+        skid: Change<EffectChange>,
+        /// Crashes.
+        crash: Change<EffectChange>,
+        /// The horn, for ghosts whose buttons are known.
+        horn: Change<EffectChange>,
+        /// The sound of a boost pad.
+        boost_sound: Change<EffectChange>,
+        /// The beeps of the countdown. It has no `whose`.
+        countdown_beeps: Change<EffectChange>,
+    }
+
+    /// Switches the sound on or off, and sets how loud it is. It is off at first, and no project switches it on. There is no sound while the
+    /// race stands, is moved by hand, or plays at another speed than 1.
+    View SoundSet = "sound.set" {} optional {
+        /// Whether there is any.
+        on: Change<bool>,
+        /// From 0 to 1.
+        volume: Change<f64>,
+    }
+
     /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens.
     Undo EditUndo = "edit.undo" {} optional {}
 }
@@ -265,6 +298,10 @@ queries! {
         /// Which one, like `gold`.
         ghost: GhostRef,
     } optional {}
+
+    /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where
+    /// its car was, or `ours`, which the game does not play for a ghost.
+    Query EffectsGet = "effects.get" {} optional {}
 
     /// Tells how far a job is.
     Query JobsGet = "jobs.get" {

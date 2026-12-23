@@ -14,9 +14,11 @@ mod error;
 #[cfg(test)]
 mod examples;
 mod frame;
+pub mod heard;
 mod history;
 mod jobs;
 mod lines;
+pub mod listener;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
 mod names;
@@ -24,6 +26,7 @@ mod own;
 mod race;
 mod registry;
 mod session;
+mod sounds;
 mod studio;
 #[cfg(test)]
 mod tests;
@@ -43,4 +46,5 @@ pub use own::{FileFrom, GhostFile, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};
 pub use race::{Driver, Entry, Live, Origin, Race, Recording, gap, point_name};
 pub use registry::{CommandKind, FieldSpec, Spec};
 pub use session::{Behind, Session, Stage, State};
+pub use sounds::{Effect, EffectChange, ForWhom, Listening, Loudness, Preset, Switch, Turn, die};
 pub use studio::{Picture, Reader, Report, Shell, Studio};

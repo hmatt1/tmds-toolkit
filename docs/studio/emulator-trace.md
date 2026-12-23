@@ -61,7 +61,8 @@ file, knowledge store and API token there, and the folder is deleted afterwards.
 
 ## The six cases
 
-`cases/*.txt`; the first line names the race. Each was run twice, in two emulators, from two states made separately. The hash is
+`cases/*.txt`; the first line names the race, the second the update of the countdown in which the saved state is and the list begins (17 or 19).
+`tmds ghosts drive ROM ral/easy/1 rally-finish.txt -o ghost.bin` reads it and gives the drive of the real game. Each case was run twice, in two emulators, from two states made separately. The hash is
 over the step lines only (`run` prints it), so it does not depend on the state file.
 
 | File | Race | What happens (step) | Steps | SHA-1 of the steps |

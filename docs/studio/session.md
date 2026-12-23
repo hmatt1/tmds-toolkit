@@ -409,7 +409,7 @@ the picture. Sizes are parts of the picture's height, not egui's points.
   `tmds-render` needs a free font with a rasteriser. Which one is a question for that design.
 
 **Sound** works the same way: a function gives what is heard between two steps, and one mixer (R2.17) makes the samples for the loudspeaker
-and for the file.
+and for the file. Built: [sound.md](sound.md).
 
 ## 9. Ghosts and buttons, as far as the session needs them
 

@@ -3549,6 +3549,7 @@ dependencies = [
  "tmds-core",
  "tmds-render",
  "tmds-session",
+ "tmds-sim",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3606,6 +3607,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tmds-core",
+ "tmds-sim",
 ]
 
 [[package]]
