@@ -29,6 +29,10 @@ python tmds_trace.py compare C:\scratch\one.jsonl C:\scratch\two.jsonl
 steps a second on an idle computer, and about 65 beside a full-screen game and a build. Run one at a time while somebody uses the computer; several work with different `--port` values (each uses two
 ports).
 
+`state --time-of-day day` (or `sunset`) sets the light. The game doesn't go by the time of day in the track's file: each profile goes
+round sunrise, day and sunset with every race it starts. A state comes from a new profile, so without this it is **at sunrise,
+whatever the track**. The time of day changes nothing in a trace.
+
 `state --alone` races without the medal ghosts, for clear pictures. They are only not drawn: their engines are heard all the same, and
 in two drives compared every sound call was equal with and without. The same buttons give the same steps, as long as the game drops no frame. With less to draw it can drop another one than before, and from there on the buttons
 arrive at other steps. So compare such a run with the trace it is meant to show.

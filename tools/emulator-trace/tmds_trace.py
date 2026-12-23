@@ -41,6 +41,9 @@ ADDRESSES = {
     "progression": 0x020ffd2c,
     "race_setup": 0x020ffc58,
 }
+# the game's save tables: profile in use, then 16 bytes for each table; a profile's first one holds the next race's time of day
+SAVE_TABLES, PROFILE_TIME_OF_DAY, SETUP_TIME_OF_DAY = 0x020f361c, 0xA4, 0x24
+TIMES_OF_DAY = ("sunrise", "day", "sunset")
 PLAYER_SIZE, CAR_SIZE, GEARBOX_SIZE, WHEEL_SIZE, WHEELS = 0xF8, 0x3FC, 0x78, 0x48, 4
 PLAYER_CAR = 0xB4
 CAR_WHEELS, CAR_GEARBOX, CAR_ROOF_REST = 0x244, 0x308, 0x3F9
@@ -369,7 +372,7 @@ def shots(bench, folder, name):
                 f.write(base64.b64decode(r[side + "_png"]))
 
 
-def make_state(bench, track, out, pictures=None, wait=0, alone=False):
+def make_state(bench, track, out, pictures=None, wait=0, alone=False, time_of_day="sunrise"):
     """From a fresh save through the menus to the countdown of a race, against all three medal ghosts or none."""
     environment, group, number = parse_track(track)
     b = bench
@@ -390,6 +393,10 @@ def make_state(bench, track, out, pictures=None, wait=0, alone=False):
     press("down", 20, environment), press("a")
     press("down", 20, number)
     shots(b, pictures, track + "_menu")
+    # the game goes by the profile, not by the track's file: sunrise, day, sunset, and so on with every race that is started
+    tables = b.word(SAVE_TABLES)
+    profile = b.word(tables + 4 + 16 * 3 * b.read(tables + 2, 1)[0])
+    b.call("memory.write", addr=profile + PROFILE_TIME_OF_DAY, hex=struct.pack("<I", TIMES_OF_DAY.index(time_of_day)).hex())
     if wait:
         # the balloon is drawn at random, seeded with the time since boot as the race begins to load. Without waiting, that is the
         # same time in every run
@@ -404,6 +411,8 @@ def make_state(bench, track, out, pictures=None, wait=0, alone=False):
     found = b.word(setup + 0x10), b.word(setup + 0x20), b.word(setup + 0x28), b.word(setup + 0x2C)
     if found != (1, environment, group, number):
         raise WorkbenchError("the menus led to mode %d, environment %d, group %d, track %d, not to %s" % (*found, track))
+    if b.word(setup + SETUP_TIME_OF_DAY) != TIMES_OF_DAY.index(time_of_day):
+        raise WorkbenchError("the race is not at " + time_of_day)
     b.wait_paused()
     # it gets its name only once it is proven to be in the countdown: the race starts from it
     unproven = os.path.join(b.folder, "unproven.state")
@@ -452,6 +461,7 @@ def main():
     state.add_argument("--track", required=True, help="a race, such as StadiumA1 or RallyC4")
     state.add_argument("--pictures", help="save pictures of the menus to this folder")
     state.add_argument("--alone", action="store_true", help="without the medal ghosts, for pictures; their engines are still heard")
+    state.add_argument("--time-of-day", choices=TIMES_OF_DAY, default="sunrise", help="a new profile's first race is at sunrise")
     state.add_argument("--wait", type=int, default=0, help="frames to wait before the race is loaded: another moment can draw another balloon")
     run = commands.add_parser("run", help="play buttons from a state and write what the car did in every step")
     run.add_argument("--state", required=True)
@@ -486,7 +496,7 @@ def main():
         with Workbench(a.melonds, a.rom, os.path.join(folder, "emulator"), a.port, a.command == "state") as bench:
             boot(bench)
             if a.command == "state":
-                first, balloon = make_state(bench, a.track, a.out, a.pictures, a.wait, a.alone)
+                first, balloon = make_state(bench, a.track, a.out, a.pictures, a.wait, a.alone, a.time_of_day)
                 print("%s: the race starts at step %d of this state, balloon variant %d" % (a.out, first, balloon))
             else:
                 tracer = Tracer(bench)
