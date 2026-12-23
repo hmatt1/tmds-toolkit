@@ -94,7 +94,19 @@ Looked up in December 2026. What is marked with (?) is a guess.
 
 ## Decided as a default
 - No code under the GPL.
-- No downloads from track exchange sites. People bring their own files; we ask a site before anything that fetches many tracks.
+- The program downloads nothing from exchange sites. People download what they want in their browser and open the files here, one or a whole folder.
+
+## Where people find tracks and models
+| Site | What for |
+|---|---|
+| [TMNF-X](https://tmnf.exchange/) | Tracks for Nations Forever: the first aim of M24 |
+| [TMO-X](https://original.tm-exchange.com/) | Tracks for the first TrackMania, for its Desert and Rally |
+| [ManiaPark](https://maniapark.com/) | Cars and other things made by players, for M22 |
+| [Item Exchange](https://item.exchange/) | Items and blocks made for newer games, for M22 and M23. They are often far too detailed for a DS |
+
+The `robots.txt` of all four (read on 2026-12-23) closes their download pages to every program, and the whole site to AI programs. So neither
+this project nor an AI assistant that works on it fetches files there. For converting many tracks we ask the people who run a site first. What
+is on these sites belongs to those who made it.
 
 ## To find out first
 1. **First experiment (M24):** one campaign track from a person's own Nations Forever, for the studio only: how many blocks find a partner, how many pieces
