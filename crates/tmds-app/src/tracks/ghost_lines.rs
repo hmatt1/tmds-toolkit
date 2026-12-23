@@ -301,6 +301,11 @@ impl TracksView {
         held.grow(renderer, DRIVEN, was.is_none(), points);
     }
 
+    /// Whether there is a scale in the upper right corner of the picture.
+    pub(super) fn has_lines_scale(&self) -> bool {
+        self.lines_scale().is_some()
+    }
+
     /// The scale of the colours that the panel changes. If those are of all lines and there are none, that of a line which has some. `None`
     /// if no such line is drawn, or if the scale is hidden.
     fn lines_scale(&self) -> Option<LinesScale> {

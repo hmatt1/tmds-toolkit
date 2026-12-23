@@ -3,7 +3,7 @@
 use std::path::Path;
 
 /// How an egui widget or one of ours is written by which somebody chooses something.
-const CHOICES: [&str; 13] = [
+const CHOICES: [&str; 14] = [
     ".checkbox(",
     ".checkbox_with(",
     "Checkbox::new(",
@@ -16,6 +16,7 @@ const CHOICES: [&str; 13] = [
     ".slider(",
     "DragValue::new(",
     ".choice(",
+    ".switch(",
     "ComboBox::from",
 ];
 
@@ -36,7 +37,7 @@ const DECIDED: [(&str, usize); 20] = [
     ("tracks/editor/mod.rs", 4),
     ("tracks/ghost_bar.rs", 3),
     ("tracks/ghost_lines/panel.rs", 15),
-    ("tracks/ghost_list.rs", 13),
+    ("tracks/ghost_list.rs", 14),
     ("tracks/ghost_ui.rs", 6),
     ("tracks/mod.rs", 16),
     ("tracks/physics/panel.rs", 2),

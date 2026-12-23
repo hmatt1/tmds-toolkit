@@ -80,7 +80,7 @@ use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
 use tmds_render::Camera;
-use tmds_session::{GhostKey, Picture, Placed, Studio};
+use tmds_session::{Behind, GhostKey, Picture, Placed, Studio};
 use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
@@ -93,6 +93,8 @@ use crate::stays::{LANGUAGES, Stays};
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use ghost_bar::box_id;
 use ghost_lines::GhostLines;
 use ghosts::Playback;
 use order::NoCull;
@@ -237,6 +239,8 @@ struct TracksView {
     /// What of the session the last picture showed, and how often playing had begun by then.
     drawn: (u64, u64, u8),
     went_behind: u64,
+    /// Somebody has dragged in the picture ([`TracksView::mouse_help`]).
+    has_dragged: bool,
     /// The picture's id, to know whether it has the keyboard.
     view_id: Option<egui::Id>,
 }
@@ -311,6 +315,7 @@ impl TracksView {
             above: camera::above(),
             drawn: (0, 0, 0),
             went_behind,
+            has_dragged: false,
             view_id: None,
         }
     }
@@ -730,7 +735,7 @@ impl TracksView {
             .as_ref()
             .and_then(|o| o.track.start.as_ref())
             .is_some_and(|s| s.camera.is_some());
-        let (mut mode, mut tod) = (self.mode, self.time_of_day);
+        let mut mode = self.mode;
         ui.horizontal_wrapped(|ui| {
             if let Some(p) = &mut self.panels
                 && Panels::toggles_beside(self.width)
@@ -756,15 +761,6 @@ impl TracksView {
                     (self.picked, self.takes_picked) = (Some(m), false);
                 }
             }
-            if matches!(self.mode, Mode::Overview | Mode::Follow | Mode::Above)
-                && ui.button("Reset view").clicked()
-            {
-                self.reset_view();
-            }
-            if self.lab.has_room() {
-                ui.separator();
-                self.lab_button(&mut Widgets::new(ui, &self.playback.studio), 0.0);
-            }
             if self.mode == Mode::Fly {
                 ui.separator();
                 ui.label("Speed");
@@ -774,27 +770,42 @@ impl TracksView {
                         .show_value(false),
                 );
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Time of day");
-            for t in TimeOfDay::ALL {
-                ui.selectable_value(&mut tod, t, self.words.time_of_day(t));
+            // At the end, and with its room kept: nothing moves when it comes.
+            if matches!(self.mode, Mode::Overview | Mode::Follow | Mode::Above) {
+                let reset = egui::Button::new("Reset view");
+                if ui.add_visible(self.is_turned(), reset).clicked() {
+                    self.reset_view();
+                }
             }
-            ui.separator();
-            let before = self.show[MARKERS];
-            ui.checkbox(&mut self.show[MARKERS], "Start, checkpoints, finish")
-                .on_hover_text(MARKERS_HOVER);
-            self.screen.render_needed |= before != self.show[MARKERS];
         });
         if mode != self.mode {
             self.set_mode(mode);
         }
-        if tod != self.time_of_day {
-            let own = self.opened.as_ref().map(|o| o.track.table.time_of_day);
-            self.time_chosen = Some(tod).filter(|t| Some(*t) != own);
-            self.set_time_of_day(tod);
+    }
+
+    /// Whether somebody has turned or moved the current camera, so that there is something to go back to.
+    fn is_turned(&self) -> bool {
+        match self.mode {
+            Mode::Overview => !self.orbit_untouched,
+            Mode::Follow => self.playback.state().stage.behind != Behind::default(),
+            Mode::Above => self.above != camera::above(),
+            Mode::Fly | Mode::Start => false,
         }
-        ui.weak(self.mode.help());
+    }
+
+    /// What the mouse and the keys do to the current camera, in the picture until somebody has dragged there: whoever has knows it. Not on a phone,
+    /// which has neither.
+    fn mouse_help(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        let is_playing = self.playback.state().stage.transport.playing;
+        let is_busy = self.is_driving() || self.is_editing() || is_playing;
+        let has_trouble = self.sound.trouble().is_some();
+        if self.has_dragged || is_busy || has_trouble || crate::viewers::on_a_phone(ui) {
+            return;
+        }
+        // At the top, where the sky is: further down are the car and the game's display. Under the scale of the lines, if there is one.
+        let under = if self.has_lines_scale() { 44.0 } else { 0.0 };
+        let below = rect.with_min_y(rect.top() + under);
+        sound::words_in(ui, below, self.mode.help().to_owned());
     }
 
     /// Puts the current camera back to how it began, as the user asked.
@@ -828,6 +839,7 @@ impl TracksView {
             panning,
             scroll,
         } = pointer;
+        self.has_dragged |= turning || panning;
         if self.mode == Mode::Start && turning {
             self.set_mode(Mode::Fly);
         }
@@ -990,6 +1002,8 @@ impl TracksView {
                 egui::TextStyle::Body.resolve(ui.style()),
                 egui::Color32::WHITE,
             );
+        } else {
+            self.mouse_help(ui, rect);
         }
     }
 
@@ -1197,6 +1211,7 @@ impl TracksView {
     fn more_options(&mut self, ui: &mut egui::Ui) {
         let before = (self.haze, self.show, self.on_top, self.wireframe);
         let mut options = self.options;
+        let mut tod = self.time_of_day;
         let has_balloon = self.opened.as_ref().is_some_and(|o| {
             o.track.placement.pieces.iter().any(|p| {
                 let m = p.model.to_ascii_lowercase();
@@ -1211,6 +1226,15 @@ impl TracksView {
         egui::CollapsingHeader::new("More options")
             .id_salt("tracks_options")
             .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Time of day");
+                    for t in TimeOfDay::ALL {
+                        ui.selectable_value(&mut tod, t, self.words.time_of_day(t));
+                    }
+                });
+                self.lab_button(&mut Widgets::new(ui, &self.playback.studio), 0.0, true);
+                ui.checkbox(&mut self.show[MARKERS], "Start, checkpoints, finish")
+                    .on_hover_text(MARKERS_HOVER);
                 ui.checkbox(&mut self.haze[self.mode as usize], "Distance haze")
                     .on_hover_text(
                         "The game fades things that are far away. It is off in the overview, where everything is \
@@ -1220,7 +1244,7 @@ impl TracksView {
                     ui.checkbox(&mut self.moving_sky, "Moving clouds")
                         .on_hover_text(
                             "The sky turns all the time, also while no race goes on. With the race it turns as in the game; the switch for \
-                             that is behind \"Volume\".",
+                             that is on the card beside \"Sound\".",
                         )
                         .on_disabled_hover_text("The sky only moves during the day.");
                 });
@@ -1255,6 +1279,11 @@ impl TracksView {
                     );
                 }
             });
+        if tod != self.time_of_day {
+            let own = self.opened.as_ref().map(|o| o.track.table.time_of_day);
+            self.time_chosen = Some(tod).filter(|t| Some(*t) != own);
+            self.set_time_of_day(tod);
+        }
         if before != (self.haze, self.show, self.on_top, self.wireframe) {
             self.screen.picture.errors.overlay = None;
             self.screen.render_needed = true;

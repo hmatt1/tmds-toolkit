@@ -129,6 +129,19 @@ pub struct On {
     pub focused: bool,
 }
 
+/// The sign of what opens a list or a card, on its button. Painted, because egui's fonts show a box instead.
+fn small_arrow(ui: &egui::Ui, at: egui::Pos2, color: egui::Color32, on: &egui::Response) {
+    let color = match on.enabled() {
+        true => color,
+        false => ui.visuals().disable(color),
+    };
+    let corners = [(-3.5, -2.0), (3.5, -2.0), (0.0, 2.5)];
+    let corners = corners.map(|(x, y)| at + egui::vec2(x, y));
+    let none = egui::Stroke::NONE;
+    ui.painter()
+        .add(egui::Shape::convex_polygon(corners.into(), color, none));
+}
+
 /// The room at both ends of a timeline, for its knob.
 const KNOB: f32 = 9.0;
 
@@ -186,6 +199,11 @@ impl<'a> Widgets<'a> {
         r
     }
 
+    /// Only the room for a button that is not there now, so that nothing moves when it comes.
+    pub fn room_for(&mut self, button: egui::Button<'_>) {
+        note(&self.ui.add_visible(false, button));
+    }
+
     /// A button that does several things, one after the other.
     pub fn button_for_all(
         &mut self,
@@ -203,6 +221,22 @@ impl<'a> Widgets<'a> {
     /// A button for something that only this window has, like opening a card. Whether it was pressed.
     pub fn button_here(&mut self, button: egui::Button<'_>, hover: &str) -> bool {
         self.add(button, hover).clicked()
+    }
+
+    /// A small button with an arrow down, which opens a card. `name`: for whoever does not see where it is. Whether it was pressed.
+    pub fn arrow_here(&mut self, size: egui::Vec2, is_open: bool, name: &str, hover: &str) -> bool {
+        let button = egui::Button::new("").selected(is_open).min_size(size);
+        let before = std::mem::replace(&mut self.ui.spacing_mut().button_padding.x, 0.0);
+        let r = self.add(button, hover);
+        self.ui.spacing_mut().button_padding.x = before;
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_open, name));
+        let color = self
+            .ui
+            .style()
+            .interact_selectable(&r, is_open)
+            .text_color();
+        small_arrow(self.ui, r.rect.center(), color, &r);
+        r.clicked()
     }
 
     /// Another name for something: a button, and then a field with `typed` in it, at first `now`. Enter or the button beside it sends what
@@ -274,6 +308,23 @@ impl<'a> Widgets<'a> {
         if on != now {
             self.studio.send(make(on));
         }
+    }
+
+    /// The button of what is chosen among others: it opens a list, which stays until somebody clicks beside it. Opening it is this window's own
+    /// business. It is no wider than a button with that text alone, so that nothing moves when a button becomes one of these.
+    pub fn chosen_list(&mut self, text: &str, hover: &str, add: impl FnOnce(&mut Widgets<'_>)) {
+        let before = self.ui.spacing().clone();
+        let wide = before.button_padding.x;
+        self.ui.spacing_mut().button_padding.x = wide * 0.375;
+        // Room for the arrow.
+        let r = self.add(egui::Button::selectable(true, format!("{text}   ")), hover);
+        *self.ui.spacing_mut() = before;
+        let at = r.rect.right_center() - egui::vec2(wide * 0.375 + 4.0, 0.0);
+        small_arrow(self.ui, at, self.ui.visuals().selection.stroke.color, &r);
+        let studio = self.studio;
+        egui::Popup::menu(&r)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| add(&mut Widgets::new(ui, studio)));
     }
 
     pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {

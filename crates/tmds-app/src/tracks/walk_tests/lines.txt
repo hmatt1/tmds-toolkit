@@ -26,23 +26,11 @@
 +Names over the ghosts
 +Play
 +Drive
-+Steering
 +Sound
-+Volume
-+Horn
 +Restart
++1x
 +‹
 +›
-+1/4x
-+1/2x
-+1x
-+2x
-+4x
-+Ghosts
-+Gold
-+Silver
-+Bronze
-+Follow
 +Gold
 +Silver
 +Bronze
@@ -55,15 +43,9 @@
 +Start line
 +Behind the car
 +Above the car
-+Reset view
-+Time of day
-+Sunrise
-+Day
-+Sunset
-+Start, checkpoints, finish
-+Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 +No graphics device: the track cannot be drawn.
 +Gold
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 # click Lines 0
 +Thickness
 +3.0
@@ -72,16 +54,72 @@
 +By speed
 +More
 # click Silver 0
+-Gold against
+-silver
+-0:01.24
+--0:00.24
+-0:02.49
+--0:00.49
+-0:03.73
+--0:00.74
+-0:04.98
+--0:00.99
 -Gold
++Silver against
++gold
++0:01.49
+++0:00.24
++0:02.98
+++0:00.49
++0:04.48
+++0:00.74
++0:05.97
+++0:00.99
 +Silver
 # click Bronze 0
+-Silver against
+-bronze
+-0:01.49
+-+0:00.24
+-0:02.98
+-0:04.48
+-+0:00.74
+-0:05.97
+-+0:00.99
 -Silver
++Bronze against
++silver
++0:01.66
+++0:00.16
++0:03.32
+++0:00.33
++0:04.98
++0:06.64
+++0:00.66
 +Bronze
 # click Gold 0
+-Bronze against
+-gold
+-0:01.66
+-+0:00.16
+-0:03.32
+-+0:00.33
+-+0:00.49
+-0:06.64
+-+0:00.66
++Gold against
++bronze
++0:01.24
++-0:00.24
++0:02.49
++-0:00.49
++0:03.73
++-0:00.74
++-0:00.99
 # click Gold 0
 # click Behind the car 0
--Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 -Bronze
+-Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 +Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
 # timeline: press
 -0:00.00
@@ -101,8 +139,8 @@
 # timeline: let go
 # click Above the car 0
 -Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
-+Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the arrow keys and + and - do the same.
 +Gold
++Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the arrow keys and + and - do the same.
 # timeline: press
 -0:04.46
 -Lap 2 of 2
@@ -119,10 +157,10 @@
 +-0:00.74
 # timeline: let go
 # click Overview 0
--Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the arrow keys and + and - do the same.
 -Gold
-+Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
+-Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the arrow keys and + and - do the same.
 +Bronze
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 # timeline: press
 -0:04.46
 -Lap 2 of 2
@@ -145,7 +183,7 @@
 -One colour
 -By speed
 -More
-# click Silver 0
+# click the box of Silver
 # click Lines 0
 +Thickness
 +3.0
@@ -155,7 +193,10 @@
 +More
 # click Play 0
 -Play
+-‹
+-›
 -0:04.46
+-Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 +Pause
 +0:04.51
 # 10 frames
@@ -165,7 +206,10 @@
 -Pause
 -0:04.68
 +Play
++‹
++›
 +0:04.73
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 # click Trails 0
 -3.0
 -pt

@@ -20,7 +20,6 @@ use tmds_sim::{CarModel, SetupError, TrackMap};
 use super::camera::Mode;
 use super::garage::Car;
 use super::ghost_ui::{gap_color, raw_time};
-use super::sound::VOLUME;
 use super::{Opened, TracksView};
 use crate::keys::{Chosen, GOES_ON, again, back};
 use crate::save::{Kind, Saver};
@@ -201,9 +200,12 @@ pub(super) fn say(
     p.text(at, anchor, text, font, color);
 }
 
+/// Below this width of the picture there is no room for things beside each other.
+const NARROW: f32 = 520.0;
+
 /// The signs of the start in plain numbers, where the game's own pictures cannot be shown.
 pub(super) fn plain_start_sign(p: &egui::Painter, rect: egui::Rect, sign: StartSign) {
-    let big = if rect.width() < 520.0 { 24.0 } else { 34.0 };
+    let big = if rect.width() < NARROW { 24.0 } else { 34.0 };
     let middle = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.28);
     let (size, color) = match sign {
         StartSign::Go => (big * 2.0, Color32::from_rgb(120, 230, 120)),
@@ -263,9 +265,10 @@ impl TracksView {
     }
 
     /// Beside Play. It is on every race, and only there: this bar is.
-    pub(super) fn drive_button(&self, w: &mut Widgets<'_>) {
-        let text = egui::RichText::new("Drive").size(18.0).strong();
-        let button = egui::Button::new(text).min_size(egui::vec2(72.0, 30.0));
+    pub(super) fn drive_button(&self, w: &mut Widgets<'_>, has_room: bool) {
+        let (size, wide) = if has_room { (18.0, 72.0) } else { (16.0, 54.0) };
+        let text = egui::RichText::new("Drive").size(size).strong();
+        let button = egui::Button::new(text).min_size(egui::vec2(wide, 30.0));
         let hover = "Drive this track yourself, against the ghosts that are shown";
         w.button(button, hover, DriveStart::of);
     }
@@ -428,9 +431,11 @@ impl TracksView {
             let hover = "Stop driving, and choose what becomes of this drive";
             stop = w.button_here(button("Stop"), hover);
             open_keys = w.button_here(button("Keys"), "Which keys do what, and choosing others");
-            crate::sounds::panel::button(w, &self.playback.studio);
-            open_sound = w.button_here(button("Volume"), VOLUME);
-            self.lab_button(w, 30.0);
+            let is_open = self.sound_open.get();
+            let studio = &self.playback.studio;
+            open_sound = crate::sounds::panel::button_with_card(w, studio, is_open, 30.0);
+            // Nobody can look into a step while the next ones are driven.
+            self.lab_button(w, 30.0, paused || over);
             // A finished drive that a restart has taken away.
             for (which, time, _, fastest) in self.held_here() {
                 let text = format!("Keep the {which} drive ({time})");
@@ -538,7 +543,7 @@ impl TracksView {
             );
             return;
         };
-        let small = rect.width() < 520.0;
+        let small = rect.width() < NARROW;
         let (big, mid) = if small { (24.0, 16.0) } else { (34.0, 20.0) };
         let below = rect.bottom() - 10.0;
         if let Some(sign) = self.plain_sign() {
@@ -568,18 +573,12 @@ impl TracksView {
             let at = center + egui::vec2(0.0, big);
             say(&p, at, Align2::CENTER_CENTER, GOES_ON, mid, Color32::WHITE);
         }
-        if w.looks_back().is_some() {
-            // Between the clock and the speed: the game's display has the top.
-            let at = egui::pos2(rect.center().x, below);
+        // With the lab open its panel says so. At the top, under the game's own display: below it covers the names of places.
+        if w.looks_back().is_some() && !self.has_lab() {
+            let under = if self.has_games_display() { 0.2 } else { 0.02 };
+            let at = egui::pos2(rect.center().x, rect.top() + rect.height() * under + 12.0);
             let said = "Looking back. Your drive waits at its end.";
-            say(
-                &p,
-                at,
-                Align2::CENTER_BOTTOM,
-                said,
-                mid * 0.8,
-                Color32::WHITE,
-            );
+            say(&p, at, Align2::CENTER_TOP, said, mid * 0.8, Color32::WHITE);
         }
         if w.late() > TOO_LATE {
             let at = egui::pos2(rect.center().x, below);
@@ -781,6 +780,8 @@ impl TracksView {
             s.drive.wheel().is_none_or(|w| !w.has_begun())
         };
         let mut close = false;
+        // Beside each other they need more than a phone has.
+        let is_narrow = rect.width() < NARROW;
         card(ui, rect, "tracks_keys", |ui| {
             ui.label(egui::RichText::new("How to drive").size(20.0).strong());
             if on_a_phone(ui) {
@@ -792,15 +793,17 @@ impl TracksView {
                 .max_height((rect.height() - 130.0).max(60.0))
                 .show(ui, |ui| {
                     egui::Grid::new("tracks_keys_grid")
-                        .num_columns(3)
+                        .num_columns(if is_narrow { 1 } else { 3 })
                         .striped(true)
                         .show(ui, |ui| {
                             for d in Does::ALL {
                                 let (what, more) = words(d);
-                                let label = ui.label(what);
-                                if !more.is_empty() {
-                                    label.on_hover_text(more);
-                                }
+                                let name = |ui: &mut egui::Ui| {
+                                    let label = ui.label(what);
+                                    if !more.is_empty() {
+                                        label.on_hover_text(more);
+                                    }
+                                };
                                 let of: Vec<String> = keys
                                     .of(d)
                                     .iter()
@@ -812,30 +815,42 @@ impl TracksView {
                                     false if of.is_empty() => "none".to_owned(),
                                     false => of.join("  or  "),
                                 };
-                                ui.strong(text);
-                                let w = &mut Widgets::new(ui, studio);
-                                let button = egui::Button::new("Change").small();
-                                if w.button_here(button, "Then press the key you want for this") {
-                                    *changing = Some(d);
+                                let its_keys = |ui: &mut egui::Ui| {
+                                    ui.strong(text);
+                                    let w = &mut Widgets::new(ui, studio);
+                                    let button = egui::Button::new("Change").small();
+                                    if w.button_here(button, "Then press the key you want for this")
+                                    {
+                                        *changing = Some(d);
+                                    }
+                                };
+                                if is_narrow {
+                                    ui.vertical(|ui| {
+                                        name(ui);
+                                        ui.horizontal_wrapped(its_keys);
+                                    });
+                                } else {
+                                    name(ui);
+                                    its_keys(ui);
                                 }
                                 ui.end_row();
                             }
                         });
+                    let last = if keys_last {
+                        "Keys you choose are kept on this device."
+                    } else {
+                        KEYS_LAST
+                    };
+                    ui.weak(format!("Letters go by their place on the keyboard. {last}"));
+                    ui.weak(format!("{PAD}{PAD_LIMIT}"));
+                    let w = &mut Widgets::new(ui, studio);
+                    let hover = "The car glides from step to step on screens that show more than 60 pictures a second. You see it a sixtieth of a second later \
+                                 then. The drive itself stays the same.";
+                    w.checkbox_with(smooth, "Smoother picture".into(), hover, |on| PlaybackSet {
+                        smooth: Some(on),
+                        ..PlaybackSet::of()
+                    });
                 });
-            let last = if keys_last {
-                "Keys you choose are kept on this device."
-            } else {
-                KEYS_LAST
-            };
-            ui.weak(format!("Letters go by their place on the keyboard. {last}"));
-            ui.weak(format!("{PAD}{PAD_LIMIT}"));
-            let w = &mut Widgets::new(ui, studio);
-            let hover = "The car glides from step to step on screens that show more than 60 pictures a second. You see it a sixtieth of a second later \
-                         then. The drive itself stays the same.";
-            w.checkbox_with(smooth, "Smoother picture".into(), hover, |on| PlaybackSet {
-                smooth: Some(on),
-                ..PlaybackSet::of()
-            });
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, studio);

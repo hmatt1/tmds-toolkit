@@ -82,8 +82,8 @@ fn switch(i: usize, on: bool) -> PhysicsSetOverlays {
 const HOVER: &str = "What happens to the car in each step: forces in the picture, and explained in words and numbers";
 
 impl TracksView {
-    /// Opens and closes the lab.
-    pub(in super::super) fn lab_button(&self, w: &mut Widgets<'_>, height: f32) {
+    /// Opens and closes the lab. `can_open`: it is offered now; else there is only the room for it, unless the lab is open.
+    pub(in super::super) fn lab_button(&self, w: &mut Widgets<'_>, height: f32, can_open: bool) {
         if !self.lab.has_room {
             return;
         }
@@ -93,8 +93,10 @@ impl TracksView {
             .min_size(egui::vec2(0.0, height));
         if is_open {
             w.button(button, HOVER, PhysicsClose::of);
-        } else {
+        } else if can_open {
             w.button(button, HOVER, PhysicsOpen::of);
+        } else {
+            w.room_for(button);
         }
     }
 

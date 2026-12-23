@@ -41,13 +41,16 @@ fn walk(a: &mut Walk) {
     let way = a.on_the_timeline(&[0.7, 0.1]);
     a.drag("timeline while it plays", PointerButton::Primary, &way);
     a.space();
-    // Every speed.
+    // Every speed, out of the list, which the click on Play closes.
+    let mut now = "1x";
     for speed in ["1/4x", "1/2x", "2x", "4x", "1x"] {
-        a.click(speed, 0);
+        a.click_exactly(now);
+        a.click_exactly(speed);
         a.space();
         a.frames(15);
         a.note("15 frames");
         a.space();
+        now = speed;
     }
     // To the end, and from there again.
     let way = a.on_the_timeline(&[0.97, 0.97]);

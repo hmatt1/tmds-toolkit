@@ -584,6 +584,7 @@ impl TmdsApp {
 
     fn close_game(&mut self) {
         self.source_views.clear();
+        self.hold_looks();
         self.host.close_game();
         self.files = None;
         self.mode = None;
@@ -999,7 +1000,9 @@ impl TmdsApp {
         let Some(mut held) = at.map(|at| self.desk.ghosts.remove(at).held) else {
             return;
         };
-        held.look = self.look_now(&held.file.sha1).or(held.look);
+        if let Some(now) = self.look_now(&held.file.sha1) {
+            held.look = now;
+        }
         self.take_off_track(&held.file.sha1);
         self.tell_of_gone_ghosts(vec![(held, false)]);
     }

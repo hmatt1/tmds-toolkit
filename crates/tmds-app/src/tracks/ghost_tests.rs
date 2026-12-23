@@ -546,7 +546,7 @@ fn the_first_play_goes_behind_the_car() {
         ("nothing", |_, _| {}, Mode::Follow),
         (
             "a ghost switched on",
-            |w, v| w.click("Silver", |ui| step(v, ui)),
+            |w, v| w.click_at(w.box_of(Medal::Silver), |ui| step(v, ui)),
             Mode::Follow,
         ),
         (
@@ -586,7 +586,16 @@ fn the_first_play_goes_behind_the_car() {
         ),
         (
             "Reset view",
-            |w, v| w.click("Reset view", |ui| step(v, ui)),
+            |w, v| {
+                let at = |x| egui::pos2(x, 150.0);
+                assert!(w.find("Reset view").is_none(), "nothing to go back to");
+                w.frame(vec![egui::Event::PointerMoved(at(300.0))], |ui| step(v, ui));
+                w.frame(vec![press(at(300.0), true)], |ui| step(v, ui));
+                w.frame(vec![egui::Event::PointerMoved(at(400.0))], |ui| step(v, ui));
+                w.frame(vec![press(at(400.0), false)], |ui| step(v, ui));
+                w.frame(Vec::new(), |ui| step(v, ui));
+                w.click("Reset view", |ui| step(v, ui));
+            },
             Mode::Overview,
         ),
     ];
@@ -753,7 +762,7 @@ fn the_race_waits_while_no_ghost_is_on() {
         v.ghost_frame(ui);
         v.viewport(ui);
     };
-    w.click("Gold", |u| ui(&mut v, u));
+    w.click_at(w.box_of(Medal::Gold), |u| ui(&mut v, u));
     assert_eq!((v.playback.on(), v.playback.playing()), ([false; 3], false));
     let at = v.playback.ticks();
     assert!(at >= 120.0 && w.text.contains("No ghost is shown."));
@@ -761,8 +770,34 @@ fn the_race_waits_while_no_ghost_is_on() {
         frame(&mut w, &mut v, Vec::new());
     }
     assert_eq!(frame(&mut w, &mut v, Vec::new()), Duration::MAX);
-    w.click("Bronze", |u| ui(&mut v, u));
+    w.click_at(w.box_of(Medal::Bronze), |u| ui(&mut v, u));
     assert_eq!(v.playback.ticks(), at);
+}
+
+/// A click on a name follows that ghost, and shows it if it was hidden. The box only shows and hides.
+#[test]
+fn a_click_on_a_name_follows() {
+    let mut w = Window::new(None, [900, 600]);
+    let mut v = view(&w);
+    for _ in 0..10 {
+        frame(&mut w, &mut v, Vec::new());
+    }
+    let ui = |v: &mut TracksView, ui: &mut egui::Ui| {
+        v.ghost_frame(ui);
+        v.viewport(ui);
+    };
+    v.playback.names = false;
+    let is = |v: &TracksView| (v.playback.on(), v.playback.focus().map(|(k, _)| k));
+    let (gold, silver) = (Medal::Gold.into(), Medal::Silver.into());
+    assert_eq!(is(&v), ([false, false, true], Some(gold)));
+    w.click_at(w.box_of(Medal::Bronze), |u| ui(&mut v, u));
+    assert_eq!(is(&v), ([true, false, true], Some(gold)));
+    w.click("Silver", |u| ui(&mut v, u));
+    assert_eq!(is(&v), ([true, true, true], Some(silver)));
+    w.click("Gold", |u| ui(&mut v, u));
+    assert_eq!(is(&v), ([true; 3], Some(gold)));
+    w.click("Gold", |u| ui(&mut v, u));
+    assert_eq!(is(&v), ([true; 3], Some(gold)), "it stays");
 }
 
 /// Whatever is ticked, playing or broken: the bar has one height, and its buttons stay where they are.
@@ -774,7 +809,7 @@ fn the_bar_never_moves() {
         for _ in 0..10 {
             frame(&mut w, &mut v, Vec::new());
         }
-        let mut first = None;
+        let (mut first, mut steps) = (None, [None; 2]);
         for i in 0..32 {
             v.playback.show([0, 1, 2].map(|k| i >> k & 1 != 0));
             if i & 8 != 0 && v.playback.focus().is_some() {
@@ -792,19 +827,54 @@ fn the_bar_never_moves() {
             let picture = v.view_id.and_then(|id| w.ctx.read_response(id));
             let picture = picture.expect("shown").rect;
             let mut buttons: Vec<egui::Rect> = Vec::new();
-            for text in ["Restart", "\u{2039}", "\u{203a}", "1/4x", "4x", "Follow"] {
+            for text in ["Drive", "Sound", "Restart", "1x"] {
                 let at = w.find(text);
                 buttons.push(at.unwrap_or_else(|| panic!("{width}: no {text}:\n{}", w.text)));
             }
             for name in ["Gold", "Silver", "Bronze"] {
                 let all = w.places.iter().filter(|(t, _)| t.trim() == name);
-                // The checkbox and the choice; which one comes first does not matter here.
                 buttons.extend(all.map(|(_, r)| *r));
             }
-            assert_eq!(buttons.len(), 12, "{width}: all of it is in the window");
+            for medal in Medal::ALL {
+                buttons.push(egui::Rect::from_pos(w.box_of(medal)));
+            }
+            assert_eq!(buttons.len(), 10, "{width}: all of it is in the window");
+            // Single moments only while it stands, always in one place.
+            let playing = v.playback.playing();
+            for (text, at) in ["\u{2039}", "\u{203a}"].iter().zip(&mut steps) {
+                let is = w.find(text);
+                assert_eq!(is.is_none(), playing, "{width}, {i}: {text}");
+                if let Some(is) = is {
+                    assert_eq!(*at.get_or_insert(is), is, "{width}, {i}: {text}");
+                }
+            }
             let now = (timeline, picture, buttons);
             let first = first.get_or_insert_with(|| now.clone());
             assert_eq!(*first, now, "{width}, {i}");
+        }
+    }
+}
+
+/// Whichever speed there is, the single moments beside it stay where they are.
+#[test]
+fn a_speed_moves_nothing() {
+    for width in [390, 788, 1400] {
+        let mut w = Window::new(None, [width, 800]);
+        let mut v = view(&w);
+        settle(&mut w, &mut v);
+        let mut first = None;
+        for (speed, text) in tmds_session::SPEEDS {
+            let set = serde_json::json!({ "speed": speed });
+            let mut session = w.host.shell().session();
+            let done = session.call(tmds_session::Caller::Person, "playback.set", set);
+            done.expect("a speed");
+            drop(session);
+            for _ in 0..3 {
+                frame(&mut w, &mut v, Vec::new());
+            }
+            assert!(w.find(text).is_some(), "{width}: {text}");
+            let at = ["\u{2039}", "\u{203a}"].map(|t| w.find(t).expect("shown"));
+            assert_eq!(*first.get_or_insert(at), at, "{width}: {text}");
         }
     }
 }
@@ -839,22 +909,22 @@ fn nothing_of_the_bar_is_out_of_reach() {
                 all.count()
             };
             for text in [
-                "Play", "Drive", "Sound", "Volume", "Restart", "\u{2039}", "\u{203a}", "1/4x",
-                "1/2x", "1x", "2x", "4x",
+                "Play", "Drive", "Sound", "Restart", "\u{2039}", "\u{203a}", "1x",
             ] {
                 assert_eq!(count(&w, text), 1, "{what}: {text} in\n{}", w.text);
             }
-            let horns = usize::from(width >= 700);
-            assert!(
-                width == 640 || count(&w, "Horn") == horns,
-                "{what}:\n{}",
-                w.text
-            );
+            // In one row, from a phone on.
+            let y = |text: &str| w.places.iter().find(|(t, _)| t.trim() == text);
+            let y = |text: &str| y(text).expect("there").1.center().y;
+            let apart = (y("Play") - y("\u{203a}")).abs();
+            assert!(width < 390 || apart < 4.0, "{what}: {apart}");
+            for gone in ["Volume", "Horn", "Follow", "1/4x", "Edit"] {
+                assert_eq!(count(&w, gone), 0, "{what}: {gone}");
+            }
             if own == 0 {
-                assert_eq!(count(&w, "Follow"), 1, "{what}");
                 for name in ["Gold", "Silver", "Bronze"] {
                     let said = w.places.iter().filter(|(t, _)| t.trim().starts_with(name));
-                    assert!(said.count() >= 2, "{what}: {name} in\n{}", w.text);
+                    assert!(said.count() >= 1, "{what}: {name} in\n{}", w.text);
                 }
             } else {
                 // One row, however many there are, and the way to all of them.
@@ -1663,6 +1733,53 @@ fn full_settle_without_gpu(w: &mut Window, v: &mut TracksView) {
             break;
         }
         patience.check("rest");
+    }
+}
+
+/// What is seldom needed is under **More options**. The view can be reset once it is turned, and what the mouse does is said until then; neither moves
+/// anything.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_comes_and_goes_moves_nothing() {
+    for size in [[1280, 800], [1000, 700]] {
+        let mut w = Window::new(None, size);
+        let mut v = rom_view(&w);
+        v.select("sta/easy/0").expect("selects");
+        full_settle_without_gpu(&mut w, &mut v);
+        let picture = |w: &Window, v: &TracksView| {
+            let r = w.ctx.read_response(v.view_id.expect("shown"));
+            r.expect("shown").rect
+        };
+        let help = "Drag to turn, right-drag to move";
+        assert!(w.find(help).is_some() && w.find("Reset view").is_none());
+        let is_there =
+            |w: &Window| ["Physics", "Start, checkpoints, finish"].map(|t| w.find(t).is_some());
+        assert_eq!(is_there(&w), [false; 2]);
+        let before = picture(&w, &v);
+        let at = before.center();
+        let events = [
+            egui::Event::PointerMoved(at),
+            press(at, true),
+            egui::Event::PointerMoved(at + egui::vec2(80.0, 10.0)),
+            press(at + egui::vec2(80.0, 10.0), false),
+        ];
+        for e in events {
+            w.frame(vec![e], |ui| v.ui(ui));
+        }
+        full_settle_without_gpu(&mut w, &mut v);
+        assert!(w.find(help).is_none() && picture(&w, &v) == before);
+        w.click("Reset view", |ui| v.ui(ui));
+        full_settle_without_gpu(&mut w, &mut v);
+        assert!(v.orbit_untouched && w.find("Reset view").is_none());
+        assert_eq!(picture(&w, &v), before);
+        w.click("More options", |ui| v.ui(ui));
+        for _ in 0..30 {
+            full_frame(&mut w, &mut v);
+        }
+        assert_eq!(is_there(&w), [true; 2], "{}", w.text);
+        w.click("Physics", |ui| v.ui(ui));
+        full_frame(&mut w, &mut v);
+        assert!(w.find("This step").is_some(), "{}", w.text);
     }
 }
 

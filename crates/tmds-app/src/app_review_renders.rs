@@ -13,6 +13,7 @@ use crate::test_ui::{Patience, Window};
 use crate::tracks::ghost_lines::renders::{folder, shoot};
 
 const DESKTOP: [u32; 2] = [1280, 800];
+const LAPTOP: [u32; 2] = [1000, 700];
 const PHONE: [u32; 2] = [390, 844];
 
 struct App<'g> {
@@ -59,6 +60,16 @@ impl App<'_> {
         if self.w.find(text).is_some() {
             self.click(text);
         }
+    }
+
+    /// Opens and closes the card beside **Sound**.
+    fn sound_card(&mut self) {
+        let at = self.w.sound_arrow().expect("an arrow");
+        let app = &mut self.app;
+        self.w.click_at(at, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.settle();
     }
 
     fn call(&mut self, name: &str, params: serde_json::Value) {
@@ -113,7 +124,7 @@ fn write_app_review_renders() {
     let Some(shared) = gpu("write_app_review_renders") else {
         return;
     };
-    for size in [DESKTOP, PHONE] {
+    for size in [DESKTOP, LAPTOP, PHONE] {
         let w = Window::new(Some(&shared), size);
         let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
         cc.wgpu_render_state.clone_from(&w.render_state);
@@ -144,13 +155,20 @@ fn write_app_review_renders() {
         for _ in 0..500 {
             a.frame();
         }
+        a.save("3_playing");
+        a.tell("3_playing");
         a.call("playback.pause", json!({}));
         a.settle();
         a.save("3_race");
-        a.click("Volume");
+        a.tell("3_race");
+        a.click("1x");
+        a.save("3_speeds");
+        a.click("1x");
+        a.sound_card();
+        a.save("4_hear");
         a.click("See");
         a.save("4_see");
-        a.click("Volume");
+        a.sound_card();
         a.call(
             "lines.set",
             json!({ "shown": true, "part": "trail", "colour": { "by": "speed" } }),
@@ -163,6 +181,9 @@ fn write_app_review_renders() {
         a.settle();
         a.save("6_drive");
         a.tell("6_drive");
+        a.click("Keys");
+        a.save("6_keys");
+        a.click("Keys");
         a.call("physics.open", json!({}));
         a.call("physics.step", json!({ "steps": -30 }));
         a.settle();
@@ -177,6 +198,14 @@ fn write_app_review_renders() {
         a.click_if_there("Details");
         a.click_if_there("Ghosts (4)");
         a.save("9_list");
+        // On a phone the list has all of the window.
+        a.click_if_there("Details");
+        a.call("playback.play", json!({}));
+        for _ in 0..200 {
+            a.frame();
+        }
+        a.save("9_own_playing");
+        a.call("playback.pause", json!({}));
         a.click_if_there("Library");
         a.save("10_library");
     }

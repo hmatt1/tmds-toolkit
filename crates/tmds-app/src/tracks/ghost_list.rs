@@ -951,6 +951,9 @@ impl TracksView {
                 w.button(egui::Button::new(text), hover, || GhostsRemove::of(c.goes.iter().copied().collect::<Ghosts>()));
                 w.enabled = true;
             }
+            if is_one && !self.has_buttons(c.first) {
+                self.edit_button(w, c.first);
+            }
             if is_one && self.playback.focus().is_some_and(|f| f.0 != c.first) {
                 let hover = "The followed ghost's checkpoints below are then compared with this one";
                 if w.button_here(egui::Button::new("Compare with it"), hover) {
@@ -1131,6 +1134,9 @@ impl TracksView {
             )
         };
         ui.indent("tracks_looks", |ui| {
+            if c.keys.iter().any(|k| k.medal().is_some()) {
+                ui.weak("A medal looks like this until the game is closed.");
+            }
             let paint = or_different("Paint", skin.is_some());
             ui.add(egui::Label::new(paint).selectable(false));
             ui.horizontal_wrapped(|ui| {

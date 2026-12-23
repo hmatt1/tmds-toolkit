@@ -123,5 +123,7 @@ A ghost can be made see-through (`ghosts.set { opacity }`). The game has no such
 - Each has **two polygon IDs of its own** (14 to 45), one for its body and one for its lamps. Two polygons with the same ID do not blend: of two such cars only the first would be seen. The smoke has 10 to 13, the lamps of whole cars 47 to 49.
 - In the models a lamp comes before the body. That does no harm to a whole car, but here the body would lie over its lamps, so they are drawn again after it, and only from outside: nothing of such a car hides them from the other side.
 - Its smoke is as strong as the car.
+- It has no depth, so that everything is seen through it, until all but the driven lines is drawn. Then it writes its depth, or a line behind it would be painted over it. A line behind it shows only as much as one behind a hill does
+  (*Through hills and walls*).
 
 `tracks/glass_tests.rs` holds all of this in pictures.

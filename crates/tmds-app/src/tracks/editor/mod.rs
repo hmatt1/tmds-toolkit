@@ -25,7 +25,6 @@ use tmds_session::{
 use self::clip::Clip;
 use self::timeline::{Chosen, Places, START, Scene, Timeline, Wish, name_of};
 use super::ghost_ui::{gap_color, raw_time};
-use super::sound::VOLUME;
 use super::{TracksView, scene};
 use crate::keys::EditorKey;
 use crate::widgets::{Choice, Widgets};
@@ -318,17 +317,14 @@ impl TracksView {
         self.playback.state().stage.timeline.is_some()
     }
 
-    /// Opens the editor for the followed ghost: with its buttons, or with its steering.
-    pub(super) fn editor_button(&self, w: &mut Widgets<'_>) {
-        let was = w.enabled;
-        let followed = self.playback.focus().map(|f| f.0);
-        w.enabled = followed.is_some();
-        // Without a ghost it is there all the same, so that nothing moves when one is switched on.
-        self.edit_button(w, followed.unwrap_or(self.playback.versus));
-        w.enabled = was;
+    /// Whether it is known which buttons were pressed in it.
+    pub(super) fn has_buttons(&self, key: GhostKey) -> bool {
+        let s = self.playback.state();
+        let is_run = matches!(key, GhostKey::Number(n) if s.doc.run(n).is_some());
+        is_run || s.buttons(key).is_some()
     }
 
-    /// The same for one ghost. It keeps its width whatever it says.
+    /// Opens the editor for a ghost: with its buttons, or with its steering. It keeps its width whatever it says.
     pub(super) fn edit_button(&self, w: &mut Widgets<'_>, key: GhostKey) {
         let (can_edit, has_buttons) = {
             let s = self.playback.state();
@@ -631,10 +627,7 @@ impl TracksView {
                 self.run_tools(w, now, simple);
                 line_between(w, simple);
             }
-            // The card has the switch, too.
-            if w.button_here(egui::Button::new("Volume"), VOLUME) {
-                self.sound_open.set(!self.sound_open.get());
-            }
+            self.sound_buttons(w, 0.0);
             self.last_tools(w, now, simple);
         });
     }

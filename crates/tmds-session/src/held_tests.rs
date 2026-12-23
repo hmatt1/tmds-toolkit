@@ -1,4 +1,4 @@
-//! Which finished drives are held: of each track the last and the fastest that nobody has decided about. None of those goes without a word.
+//! Which finished drives are held: of each track the last and the fastest. None that nobody has decided about goes without a word.
 
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
@@ -145,15 +145,36 @@ fn each_track_has_its_own() {
     assert_eq!((held(&s), s.state().has_unsaved()), ((None, None), false));
 }
 
-/// Leaving one on purpose is a decision about that one only.
+/// Leaving one on purpose is a decision about that one only, and it can still be kept.
 #[test]
 fn what_is_left_on_purpose_replaces_nothing() {
     let mut s = session();
     let open = finish(&mut s, 0);
-    finish(&mut s, 60);
+    let slow = finish(&mut s, 60);
     call(&mut s, "drive.stop", json!({}));
-    assert_eq!(held(&s), (Some(open), None));
+    assert_eq!(held(&s), (Some(slow), Some(open)));
+    // The question calls it what the button does.
+    let fastest = ["your fastest drive on Stadium A1"];
+    assert_eq!(s.state().unsaved(), fastest);
+    // The best drive of all is there, whoever waits.
+    let mut s = session();
+    let open = finish(&mut s, 60);
+    let best = finish(&mut s, 0);
+    call(&mut s, "drive.stop", json!({}));
+    assert_eq!(held(&s), (Some(open), Some(best)));
     assert_eq!(s.state().unsaved(), ["your last drive"]);
+    // It stays the best one after others, and of those the last one stays.
+    let next = finish(&mut s, 90);
+    call(&mut s, "drive.restart", json!({}));
+    assert_eq!(held(&s), (Some(next), Some(best)));
+    // One that is left is neither.
+    finish(&mut s, 120);
+    call(&mut s, "drive.stop", json!({}));
+    assert_eq!(held(&s), (Some(next), Some(best)));
+    assert_eq!(s.state().unsaved(), ["your last drive"]);
+    call(&mut s, "drive.keep_last", json!({ "fastest": true }));
+    let kept = s.state().doc.file(1).expect("kept").time_raw();
+    assert_eq!((kept, held(&s)), (Some(best as u32), (Some(next), None)));
     // Alone it can still be kept, but nobody is asked about it.
     let mut s = session();
     let left = finish(&mut s, 0);

@@ -342,6 +342,49 @@ fn a_copy_of_a_medal_is_a_reference() {
     assert_eq!(name(&s).as_deref(), Some("g1, copy 2"));
 }
 
+/// Nobody looks after copies. So one is spoken of as soon as it is all that is left, and comes back with the game.
+#[test]
+fn a_copy_that_is_all_that_is_left_is_named() {
+    let mut s = with(1);
+    let mut copy = |of: &str| call(&mut s, "ghosts.duplicate", json!({ "ghosts": of }));
+    copy("g1");
+    copy("g2");
+    copy("gold");
+    assert_eq!(s.copies().len(), 2, "a medal is in the game");
+    assert!(!s.has_unsaved(), "{:?}", s.unsaved());
+    call(&mut s, "ghosts.remove", json!({ "ghosts": "g1" }));
+    let both = ["g1, copy", "g1, copy 2"];
+    assert_eq!(
+        (s.unsaved(), s.has_unsaved()),
+        (both.map(String::from).to_vec(), true)
+    );
+    // The host has it in its library.
+    s.set_copy_known(2, true);
+    s.set_copy_known(3, true);
+    assert!(!s.has_unsaved() && s.unsaved().is_empty());
+    s.set_copy_known(2, false);
+    s.set_copy_known(3, false);
+    // As a file it is nobody's worry, and neither is a copy of that.
+    s.mark_saved(3);
+    assert_eq!(s.unsaved(), ["g1, copy"]);
+    let r = call(&mut s, "ghosts.duplicate", json!({ "ghosts": "g3" }));
+    assert_eq!(r["ghosts"], json!(["g5"]));
+    assert_eq!(s.unsaved(), ["g1, copy"]);
+    let file = s.state().file_of(2);
+    s.close_game();
+    assert_eq!(
+        (s.unsaved(), s.has_unsaved()),
+        (vec!["g1, copy".into()], true)
+    );
+    assert_eq!(s.copies().len(), 1);
+    s.bring_drives_back();
+    s.open_race(Some(made_up::race()));
+    assert_eq!((s.state().file_of(2), s.unsaved().len()), (file, 1));
+    assert!(s.take_kept().is_empty(), "the host does not keep copies");
+    s.forget_drives();
+    assert!(!s.has_unsaved());
+}
+
 /// Two that start at different moments have two differences, and it is said which is meant.
 #[test]
 fn a_gap_says_what_it_is_counted_in() {

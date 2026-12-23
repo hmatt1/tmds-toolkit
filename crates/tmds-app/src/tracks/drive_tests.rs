@@ -202,7 +202,7 @@ fn from_drive_to_a_file() {
     }
     h.frames(200);
     assert!(!h.wheel(|w| w.has_begun()));
-    assert!(!h.w.text.contains("Follow"), "nothing for watchers");
+    assert!(h.w.find("Play").is_none(), "nothing for watchers");
     h.down(Key::ArrowUp);
     h.frames(3);
     assert!(!h.w.text.contains("How to drive"));
@@ -486,7 +486,7 @@ fn the_small_bar() {
     h.click("Leave");
     h.frames(2);
     assert!(!h.v.is_driving());
-    assert!(h.w.text.contains("Follow") && !h.w.text.contains("Kept"));
+    assert!(h.w.find("Gold").is_some() && !h.w.text.contains("Kept"));
     assert!(!h.w.text.contains("last drive"), "it had no finish");
     h.no_problems();
 }
@@ -763,7 +763,7 @@ fn the_track_goes_away() {
     h.until(20);
     h.v.playback.open(Some(made_up::race()));
     h.frames(3);
-    assert!(!h.v.is_driving() && h.w.text.contains("Follow"));
+    assert!(!h.v.is_driving() && h.w.find("Play").is_some());
     assert_eq!(h.v.playback.ticks(), 0.0);
     h.drive_again();
     h.until(20);
@@ -811,6 +811,62 @@ fn alone_and_on_a_phone() {
     h.click("Not now");
     h.frames(2);
     assert!(!h.v.is_driving());
+    h.no_problems();
+}
+
+/// The card with the keys fits into every window: on a phone the keys are under the names, and each can still be changed.
+#[test]
+fn the_keys_fit_a_phone() {
+    for width in [340, 390, 519, 560, 1000] {
+        let mut h = Hall::made_up();
+        h.w.size = [width, 800];
+        h.frames(3);
+        h.click("Drive");
+        h.wait("the keys", |h| h.w.text.contains("How to drive"));
+        h.frames(5);
+        let place = |text: &str| h.w.find(text).unwrap_or_else(|| panic!("{width}: {text}"));
+        let (name, keys) = (place("Steer left"), place("Left arrow"));
+        assert!(
+            name.left() >= 0.0 && place("How to drive").left() >= 0.0,
+            "{width}"
+        );
+        assert_eq!(keys.top() > name.bottom() - 4.0, width < 520, "{width}");
+        let changes = || h.w.places.iter().filter(|(t, _)| t == "Change");
+        assert_eq!(
+            changes().count(),
+            Does::ALL.len(),
+            "{width}:
+{}",
+            h.w.text
+        );
+        assert!(changes().all(|(_, r)| r.right() <= width as f32));
+        h.click("Change");
+        h.says("press a key");
+        h.no_problems();
+    }
+}
+
+/// The physics lab is offered where the drive stands, and nothing moves when it is. Without the lab the picture says that somebody looks back, at the
+/// top.
+#[test]
+fn the_lab_is_offered_where_a_drive_stands() {
+    let mut h = Hall::made_up();
+    h.v.lab_has_room();
+    h.drive();
+    h.until(200);
+    let sound = |h: &Hall| h.w.middle_of("Sound");
+    let before = sound(&h);
+    assert!(h.w.find("Physics").is_none() && before.is_some());
+    h.click("Pause");
+    h.frames(2);
+    assert!(h.w.find("Physics").is_some() && sound(&h) == before);
+    let back = serde_json::json!({ "steps": -30 });
+    let shell = h.w.host.shell();
+    let done = shell.session().call(Caller::Person, "physics.step", back);
+    done.expect("back");
+    h.frames(2);
+    let said = h.w.find("Looking back. Your drive waits at its end.");
+    assert!(said.expect("said").bottom() < 200.0);
     h.no_problems();
 }
 

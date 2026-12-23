@@ -414,6 +414,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | How the camera behind the car is turned | `camera.*` | yes |
 | How the camera above the car is turned | `tracks.above_*` | yes |
 | How the overview is turned, where somebody has flown to | | no: every track is framed anew when it is opened |
+| That somebody has dragged in the picture, which ends the help written there | | no: it is said once in every visit |
 | How fast one flies | `tracks.fly_speed` | yes |
 | Start, checkpoints, finish; Building grid; Collision shapes; Show lines through the track; Outline every polygon | `tracks.markers`, `tracks.grid`, `tracks.collision`, `tracks.lines_on_top`, `tracks.outlines` | yes |
 | Distance haze, for each camera; Moving clouds | `tracks.haze_*`, `tracks.moving_clouds` | yes |
@@ -426,7 +427,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The page beside the picture: Track or Ghosts | `tracks.page` | yes, as the panel itself |
 | How the list of ghosts is sorted and grouped | `tracks.ghost_sort`, `tracks.ghost_groups` | yes. **Find and sort** is unfolded then, so that nobody wonders about the order |
 | What somebody has looked for in the list (a part of a name, a kind, a tag); Select several; who is selected; the parts of the card below the list; As a table | | no: a search that stays would hide ghosts, and the rest is what somebody is doing |
-| Paint, colour, strength, name and line of a ghost of one's own | | yes, but with the ghost: they are kept with it in the library, not here. Those of a medal are the project's |
+| Paint, colour, strength, name and line of a ghost of one's own | | yes, but with the ghost: they are kept with it in the library, not here. Those of a medal are the project's, and end with the game: the page says so |
 | Which of one's own ghosts are shown | | no: the newest five of a track are, or the one that is watched |
 | The speed of playback; Smoother picture; Begin with the countdown | `speed`, `smooth`, `countdown` | yes |
 | Playing, the moment that is shown, a drive, a stretch or tool of the editor, an open card or question | | no: that is what somebody is doing, not how they like it |

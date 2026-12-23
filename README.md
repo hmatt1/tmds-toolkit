@@ -93,7 +93,7 @@ nobody has compared it with a real Nintendo DS yet. The details are in [docs/ora
 ## Hear the race
 
 Press **Sound** beside **Play** or while you drive: engines, skidding, crashes, boost pads, checkpoints and the countdown, as in the game. It is off
-until you switch it on. **Volume** opens a card with the loudness and a switch for each sound. There you can also begin a race with the
+until you switch it on. The small arrow beside it opens a card with the loudness and a switch for each sound. There you can also begin a race with the
 countdown.
 
 The game stores no buttons for its medal ghosts, so some of their sounds, such as skidding, are estimated from how they move. The card says which. Your own drives
@@ -110,12 +110,12 @@ scale in the corner says how fast. Compare your line with the gold one to see wh
 
 ![The editor: below, the buttons of a drive as bars on a timeline, with one press of Right beginning a little later; above, the new green line leaving the old, fainter one where a ring marks the place, and the finish 0.41 seconds earlier](docs/images/editor.png)
 
-One bad corner? Choose your drive under **Follow** and press **Edit**. You see every button you pressed, as bars on a timeline. **Draw** a new press, pull its ends, or move
+One bad corner? Follow your drive in the list of **Ghosts** and press **Edit**. You see every button you pressed, as bars on a timeline. **Draw** a new press, pull its ends, or move
 it, and the car drives the rest again at once: the new line is on the track beside the old one, with a ring where they part, and you see whether you
 finish earlier or later. **Ctrl+Z** takes back every step.
 
 You work on a copy, so your drive stays as it is. **Keep as a ghost** keeps the new one, too. **Drive from here** takes the wheel in the middle of it. Medal
-ghosts can't be edited, because the game doesn't store their buttons, but **Steering** shows how they steered.
+ghosts can't be edited, because the game doesn't store their buttons, but **Steering**, on the page **Ghosts**, shows how they steered.
 
 ## Looking around
 

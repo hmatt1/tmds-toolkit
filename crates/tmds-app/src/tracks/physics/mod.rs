@@ -53,11 +53,6 @@ pub struct LabView {
 }
 
 impl LabView {
-    /// Whether it can be opened here.
-    pub fn has_room(&self) -> bool {
-        self.has_room
-    }
-
     /// How much of a step is unfolded. Whether the lab is open and what it draws is the session's.
     pub fn choices(&mut self, s: &mut Stays<'_>) {
         s.flag("tracks.physics_parts", &mut self.parts, false);
@@ -72,6 +67,12 @@ impl TracksView {
             .resizable(true)
             .default_size(340.0)
             .show(ui, |ui| self.lab_panel(ui));
+    }
+
+    /// As a wide window says it before the panels.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn lab_has_room(&mut self) {
+        self.lab.has_room = true;
     }
 
     /// Whether the lab is open and can be seen.
