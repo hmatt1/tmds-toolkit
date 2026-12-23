@@ -265,6 +265,12 @@ impl<'a> Widgets<'a> {
         }
     }
 
+    /// One for something that only this window has.
+    pub fn checkbox_here(&mut self, on: &mut bool, text: &str, hover: &str) {
+        let r = self.ui.checkbox(on, text);
+        note(&r.on_hover_text(hover));
+    }
+
     pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {
         let button = egui::Button::selectable(c.chosen, c.text);
         let can = self.enabled && c.disabled.is_none();

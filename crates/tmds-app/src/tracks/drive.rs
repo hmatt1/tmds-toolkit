@@ -18,6 +18,7 @@ use tmds_session::{
 use tmds_sim::{CarModel, SetupError, TrackMap};
 
 use super::camera::Mode;
+use super::drive_hint::{self, Hint};
 use super::garage::Car;
 use super::ghost_ui::{gap_color, raw_time};
 use super::sound::VOLUME;
@@ -64,11 +65,99 @@ pub struct DriveView {
     renaming: Option<(GhostKey, Option<String>)>,
     /// Ctrl or the like was pressed for this.
     refused_key: bool,
+    pub hint: Hint,
     pub saver: Saver,
 }
 
 /// Letters of a name, as the library takes them.
 const NAME: usize = crate::library::rules::MAX_NAME;
+
+/// The word on the button for the last checkpoint, before there is one and after.
+const TO_THE: [&str; 2] = ["To the start", "Checkpoint"];
+
+/// How the buttons under the picture are drawn: as roomy as they fit into as few rows as there have to be.
+#[derive(Clone, Copy)]
+struct Fit {
+    /// Each is at least so wide.
+    least: f32,
+    /// Which have their key beside the word.
+    keys: fn(Does, &str) -> bool,
+}
+
+impl Fit {
+    const ALL: [Self; 5] = [
+        Self {
+            least: 72.0,
+            keys: |_, _| true,
+        },
+        Self {
+            least: 0.0,
+            keys: |_, _| true,
+        },
+        // What takes hardly any room, but not "Backspace".
+        Self {
+            least: 0.0,
+            keys: |_, key| key.len() <= 3,
+        },
+        Self {
+            least: 0.0,
+            keys: |d, _| d == Does::Restart,
+        },
+        Self {
+            least: 0.0,
+            keys: |_, _| false,
+        },
+    ];
+
+    /// `row`: the words of the buttons, and their keys.
+    fn of(ui: &egui::Ui, row: &[(&str, Option<(Does, &str)>)]) -> Self {
+        let width = |text: &str, small: bool| {
+            let font = if small {
+                FontId::proportional(SMALL)
+            } else {
+                egui::TextStyle::Button.resolve(ui.style())
+            };
+            let text = ui
+                .painter()
+                .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+            text.size().x
+        };
+        let space = ui.spacing();
+        let rows = |fit: &Self| {
+            let (mut rows, mut x) = (1, 0.0);
+            for (text, key) in row {
+                let key = key.filter(|(d, k)| (fit.keys)(*d, k));
+                let key = key.map_or(0.0, |(_, k)| width(k, true) + 2.0 * space.icon_spacing);
+                let button = width(text, false) + key + 2.0 * space.button_padding.x;
+                let button = button.max(fit.least);
+                if x > 0.0 && x + button > ui.available_width() {
+                    (rows, x) = (rows + 1, 0.0);
+                }
+                x += button + space.item_spacing.x;
+            }
+            rows
+        };
+        let fewest = rows(&Self::ALL[4]);
+        let mut all = Self::ALL.into_iter();
+        all.find(|f| rows(f) <= fewest).unwrap_or(Self::ALL[4])
+    }
+
+    fn button(self, text: &str, key: Option<(Does, &str)>) -> egui::Button<'static> {
+        let button = egui::Button::new(text.to_owned()).min_size(egui::vec2(self.least, 30.0));
+        match key.filter(|(d, k)| (self.keys)(*d, k)) {
+            Some((_, key)) => button.shortcut_text(small(key)),
+            None => button,
+        }
+    }
+}
+
+/// A key beside a word: smaller and quieter, but it has to be read at a glance.
+fn small(key: &str) -> egui::RichText {
+    egui::RichText::new(key.to_owned())
+        .size(SMALL)
+        .color(Color32::from_gray(160))
+}
+const SMALL: f32 = 11.5;
 
 /// What a finish is worth, in words, and how much was missing for more.
 fn result(time: i32, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Option<String>) {
@@ -127,8 +216,8 @@ const KEYS_LAST: &str = if cfg!(target_arch = "wasm32") {
 
 /// What a gamepad does, where there can be one.
 const PAD: &str = if cfg!(any(windows, target_os = "macos", target_arch = "wasm32")) {
-    "Gamepad: the stick or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, Y goes back to the \
-     checkpoint, Start pauses."
+    "Gamepad: the stick or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, Y goes back to the last \
+     checkpoint, Select restarts, LB goes back 2 seconds, Start pauses."
 } else {
     "Gamepads don't work in this program on Linux yet. They do in the browser version."
 };
@@ -373,36 +462,67 @@ impl TracksView {
         ui.add_space(4.0);
         let ctx = ui.ctx().clone();
         let keys = self.playback.state().keys.clone();
+        let named = |d: Does| crate::keys::shown(&ctx, &keys, d);
         let hint = |d: Does| {
             let (_, more) = words(d);
-            let key = keys.of(d).first().map_or("", String::as_str);
-            format!("{more}. Key: {}", crate::keys::label(&ctx, key))
+            let key = named(d).map(|k| format!(" Key: {k}"));
+            let end = if more.ends_with('.') { "" } else { "." };
+            format!("{more}{end}{}", key.unwrap_or_default())
         };
-        let (paused, over, began) = {
+        let (paused, over, began, to_start, finished) = {
             let s = self.playback.state();
-            let status = s.drive.wheel().map(Wheel::status);
-            let began = s.drive.wheel().is_some_and(Wheel::has_begun);
+            let w = s.drive.wheel();
+            let status = w.map(Wheel::status);
+            let began = w.is_some_and(Wheel::has_begun);
             (
                 began && status == Some(Status::Paused),
                 matches!(status, Some(Status::Over | Status::Full)),
                 began,
+                w.is_none_or(drive_hint::goes_to_start),
+                w.is_some_and(|w| w.finish_raw().is_some()),
             )
         };
+        let last = self.last_here();
+        let last = last.map(|t| format!("Keep the last drive ({t})"));
+        let of = [Does::Pause, Does::Restart, Does::Respawn, Does::Back].map(|d| (d, named(d)));
+        let key = |i: usize| of[i].1.as_deref().map(|k| (of[i].0, k));
+        let word = TO_THE[usize::from(!to_start)];
+        let pause = if paused { "Resume" } else { "Pause" };
+        // Everything in the bar, with the longer word where there are two: nothing moves away under the pointer.
+        let mut row = vec![
+            ("Resume", key(0)),
+            ("Restart", key(1)),
+            (TO_THE[0], key(2)),
+            ("Back 2 s", key(3)),
+            ("Stop", None),
+            ("Keys", None),
+            ("Sound", None),
+            ("Volume", None),
+        ];
+        row.extend(last.as_deref().map(|text| (text, None)));
+        let fit = Fit::of(ui, &row);
         let mut open_keys = false;
         let mut open_sound = false;
         let mut stop = false;
         ui.horizontal_wrapped(|ui| {
             let w = &mut Widgets::new(ui, &self.playback.studio);
-            let button = |t: &str| egui::Button::new(t.to_owned()).min_size(egui::vec2(72.0, 30.0));
+            let button = |t: &str| fit.button(t, None);
             w.enabled = began && !over;
             if paused {
-                w.button(button("Resume"), "Drive on", || DriveResume {});
+                w.button(fit.button(pause, key(0)), "Drive on", || DriveResume {});
             } else {
-                w.button(button("Pause"), &hint(Does::Pause), || DrivePause {});
+                w.button(fit.button(pause, key(0)), &hint(Does::Pause), || {
+                    DrivePause {}
+                });
             }
             w.enabled = began;
-            w.button_for_all(button("Restart"), &hint(Does::Restart), again());
-            w.button_for_all(button("Back 2 s"), &hint(Does::Back), back());
+            w.button_for_all(fit.button("Restart", key(1)), &hint(Does::Restart), again());
+            // Behind the finish the game does nothing with it.
+            w.enabled = began && !paused && !finished;
+            let checkpoint = fit.button(word, key(2));
+            w.button_for_all(checkpoint, &hint(Does::Respawn), crate::keys::checkpoint());
+            w.enabled = began;
+            w.button_for_all(fit.button("Back 2 s", key(3)), &hint(Does::Back), back());
             w.enabled = true;
             let hover = "Stop driving, and choose what becomes of this drive";
             stop = w.button_here(button("Stop"), hover);
@@ -410,10 +530,9 @@ impl TracksView {
             crate::sounds::panel::button(w, &self.playback.studio);
             open_sound = w.button_here(button("Volume"), VOLUME);
             // A finished drive that a restart has taken away.
-            if let Some(last) = self.last_here() {
-                let text = format!("Keep the last drive ({last})");
+            if let Some(text) = &last {
                 let hover = "You have finished it and not kept it";
-                w.button(button(&text), hover, DriveKeepLast::of);
+                w.button(button(text), hover, DriveKeepLast::of);
             }
         });
         if stop {
@@ -470,6 +589,7 @@ impl TracksView {
         }
         self.driving.stopping &= !runs;
         self.race_display(ui, rect);
+        self.show_hint(ui, rect);
         if self.driving.keys_open {
             return self.keys_card(ui, rect);
         }
@@ -489,6 +609,17 @@ impl TracksView {
             self.end_card(ui, rect);
         } else if refused {
             self.refused_card(ui, rect);
+        }
+    }
+
+    fn show_hint(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        let s = self.playback.state();
+        let Some(w) = s.drive.wheel() else { return };
+        if self.driving.hint.follow(w) {
+            let text = drive_hint::text(w, |d| crate::keys::shown(ui.ctx(), &s.keys, d));
+            // Above what is said of a slow computer.
+            let lift = if w.late() > TOO_LATE { 26.0 } else { 0.0 };
+            drive_hint::paint(&ui.painter().with_clip_rect(rect), rect, text, lift);
         }
     }
 
@@ -633,6 +764,7 @@ impl TracksView {
         };
         // With the countdown, if that is wanted.
         let start = s.start();
+        let again_key = crate::keys::shown(ui.ctx(), &s.keys, Does::Restart);
         let can_keep = w.drive().record_count() > 0;
         let can_go_on = w.status() == Status::Paused;
         let finished = w.finish_raw().is_some();
@@ -674,7 +806,11 @@ impl TracksView {
                 } else {
                     "From the countdown. This drive is gone then, unless you keep it first."
                 };
-                w.button_for_all(button("Drive again"), hover, again());
+                let mut drive_again = button("Drive again");
+                if let Some(key) = &again_key {
+                    drive_again = drive_again.shortcut_text(small(key));
+                }
+                w.button_for_all(drive_again, hover, again());
                 w.enabled = can_keep;
                 let hover = "Keeps it, too, so that there is something to watch";
                 let watch = [
@@ -726,6 +862,7 @@ impl TracksView {
             s.drive.wheel().is_none_or(|w| !w.has_begun())
         };
         let mut close = false;
+        let mut remind = !self.driving.hint.off;
         card(ui, rect, "tracks_keys", |ui| {
             ui.label(egui::RichText::new("How to drive").size(20.0).strong());
             if on_a_phone(ui) {
@@ -781,6 +918,9 @@ impl TracksView {
                 smooth: Some(on),
                 ..PlaybackSet::of()
             });
+            let hover = "One quiet line after a crash, on the roof, in a fall or off the track: which key brings you back. Once in a try, and not any more \
+                         when you have used the one for the last checkpoint.";
+            w.checkbox_here(&mut remind, "Remind me of the keys after a crash", hover);
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, studio);
@@ -802,6 +942,7 @@ impl TracksView {
                 }
             });
         });
+        self.driving.hint.off = !remind;
         if close {
             self.driving.keys_open = false;
             self.driving.changing = None;

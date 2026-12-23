@@ -4,9 +4,9 @@
 
 use eframe::egui::{self, Key, Modifiers};
 use tmds_session::{
-    Buttons, Caller, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume, Driving,
-    EditRedo, EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session, Status, Studio,
-    Wheel, WhenHidden,
+    Buttons, Caller, Command, Does, DriveBack, DriveHold, DrivePause, DriveRestart, DriveResume,
+    Driving, EditRedo, EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session,
+    Status, Studio, Wheel, WhenHidden,
 };
 
 use crate::host::pads::{Pad, Pads};
@@ -280,7 +280,7 @@ impl Hands {
         });
         let down = self.down.iter().filter_map(|(_, d)| d.button());
         let holds = down.fold(self.pad_holds, |a, b| a | b);
-        for (does, pressed) in changes.into_iter().flatten() {
+        for (does, pressed) in changes.iter().copied().flatten() {
             match (does.button(), pressed) {
                 (Some(b), true) => s.press(b),
                 // Not while another key for the same thing is held.
@@ -291,6 +291,13 @@ impl Hands {
         }
         press(s, self.pad_holds.without(pad_before));
         self.pad_drives |= self.pad_holds != Buttons::NONE;
+        let on_pad = self.pad_holds.without(pad_before) != Buttons::NONE
+            || pad.is_some_and(|p| p.commands(&before.unwrap_or_default()).next().is_some());
+        if on_pad {
+            ctx.data_mut(|d| d.insert_temp(pad_id(), true));
+        } else if changes.iter().flatten().any(|(_, pressed)| *pressed) {
+            ctx.data_mut(|d| d.insert_temp(pad_id(), false));
+        }
         match (&pad, before) {
             (Some(now), before) => {
                 for does in now.commands(&before.unwrap_or_default()) {
@@ -473,6 +480,27 @@ pub fn learn_all(ctx: &egui::Context) {
     for (key, place) in pressed.into_iter().flatten() {
         learn(ctx, key, place);
     }
+}
+
+fn pad_id() -> egui::Id {
+    egui::Id::unique("driven with a pad")
+}
+
+/// What somebody has to press for this, in the words of what they drive with: the pad, if that was used last, else the first key they have for it.
+pub fn shown(ctx: &egui::Context, keys: &tmds_session::Keys, d: Does) -> Option<String> {
+    if ctx.data(|data| data.get_temp(pad_id())).unwrap_or(false) {
+        return Pad::name(d).map(str::to_owned);
+    }
+    keys.of(d).first().map(|key| label(ctx, key))
+}
+
+/// Back to the last checkpoint: the game's button, pressed for a moment.
+pub fn checkpoint() -> [Command; 2] {
+    let hold = |on| DriveHold {
+        respawn: Some(on),
+        ..DriveHold::of()
+    };
+    [hold(true).into(), hold(false).into()]
 }
 
 /// What a key is called on the screen: by what is printed on it, as far as that is known.

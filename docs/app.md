@@ -587,6 +587,9 @@ trigger positions are in a collapsed **Technical details** section.
   - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
     plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is only here. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
     day in UTC, but no name; the details say so).
+  - **The keys are on the buttons**, as somebody has chosen them and as they are printed on their keyboard, or the pad's if that was used last. As many as fit without another row. **Checkpoint** is the game's X (*To the start* until there is one).
+    Restart works at any time while a drive is open, also on the card at the finish and in a pause.
+  - **A quiet line** says which key helps (`tracks/drive_hint.rs`, with the limits and how often): after 1.5 seconds without getting anywhere, one on the roof, four in the air or off the track. The next key takes it away. **Remind me of the keys after a crash** in **Keys**.
   - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars. Ctrl+Z takes a kept drive away, once however long it
     is held. All that were undone, of any track, are named until **Bring them back** or **Let them go**, and count as kept nowhere. Before the game is closed or forgotten, drives that are kept nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
     the desktop the window stays open and asks, but only for such a drive). A save that is dropped on the window waits until nobody drives.

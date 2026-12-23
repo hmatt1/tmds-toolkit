@@ -74,7 +74,8 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 | **Esc**, or P | Pause |
 | **H**, or Space | Horn |
 
-You can change every key under **Keys**. Your choice is there the next time if the box *Keep my game, saves, drives and settings* is ticked. A gamepad works as well (on the desktop not under Linux). A phone has no
+The keys are on the buttons under the picture, too, and a quiet line reminds you of them when the car stands after a crash, lies on its roof, or is off the track. Before the first
+checkpoint, going back to the last one is a new start. You can change every key under **Keys**. Your choice is there the next time if the box *Keep my game, saves, drives and settings* is ticked. A gamepad works as well (on the desktop not under Linux). A phone has no
 buttons to drive with yet.
 
 **At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: it is there the next time you

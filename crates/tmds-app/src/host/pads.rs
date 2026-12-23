@@ -67,6 +67,17 @@ impl Pad {
         new.into_iter().filter(|(on, _)| *on).map(|(_, d)| d)
     }
 
+    /// What is printed on the button that does this, on a pad like the Xbox's. Of what has a place in the bar only.
+    pub fn name(d: Does) -> Option<&'static str> {
+        match d {
+            Does::Respawn => Some("Y"),
+            Does::Pause => Some("Start"),
+            Does::Restart => Some("Select"),
+            Does::Back => Some("LB"),
+            _ => None,
+        }
+    }
+
     /// Two pads at once are one.
     #[cfg_attr(
         any(test, not(any(windows, target_os = "macos", target_arch = "wasm32"))),
@@ -243,5 +254,46 @@ mod tests {
         let did: Vec<Does> = now.commands(&Pad::default()).collect();
         assert_eq!(did, [Does::Pause, Does::Restart, Does::Back]);
         assert_eq!(now.commands(&now).count(), 0, "held is not pressed again");
+    }
+
+    /// The names are those of the buttons that really do it.
+    #[test]
+    fn the_names_are_right() {
+        let none = Pad::default();
+        for (name, pad) in [
+            (
+                "Y",
+                Pad {
+                    north: true,
+                    ..none
+                },
+            ),
+            (
+                "Start",
+                Pad {
+                    start: true,
+                    ..none
+                },
+            ),
+            (
+                "Select",
+                Pad {
+                    select: true,
+                    ..none
+                },
+            ),
+            (
+                "LB",
+                Pad {
+                    left_shoulder: true,
+                    ..none
+                },
+            ),
+        ] {
+            let respawns = pad.buttons(Buttons::NONE).has(Buttons::RESPAWN);
+            let does = pad.commands(&none).next();
+            let does = does.or(respawns.then_some(Does::Respawn));
+            assert_eq!(does.and_then(Pad::name), Some(name));
+        }
     }
 }

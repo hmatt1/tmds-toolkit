@@ -16,6 +16,7 @@ pub mod camera;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod draw_log;
 mod drive;
+mod drive_hint;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drive_tests;
 mod editor;
@@ -1478,6 +1479,9 @@ impl SourceView for TracksView {
         s.flag("tracks.detailed_cars", &mut p.detailed, true);
         s.flag("tracks.hide_overlaps", &mut p.hide_overlaps, true);
         s.flag("tracks.names", &mut p.names, true);
+        let mut hints = !self.driving.hint.off;
+        s.flag("tracks.drive_hints", &mut hints, true);
+        self.driving.hint.off = !hints;
         if matches!(p.versus, GhostKey::Medal(_)) {
             s.one_of("tracks.against", &mut p.versus, MEDALS[1].1, &MEDALS);
         } else {
