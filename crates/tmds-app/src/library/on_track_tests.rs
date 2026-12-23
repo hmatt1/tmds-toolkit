@@ -517,6 +517,126 @@ fn looks_are_tried_again() {
     assert_eq!(a.items()[0].look, Some(json!({ "skin": 7 })));
 }
 
+/// Looks that wait to be stored are asked about like drives, and outlive the game.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn looks_that_wait_are_asked_about() {
+    // Stored while the game is closed, or only when it is open again.
+    for before_the_game in [true, false] {
+        let memory = Memory::default();
+        let mut a = with_game(&memory);
+        a.drive(120);
+        let none = Vec::<String>::new();
+        assert_eq!(a.app.host.unsaved(), none);
+        let fails = |to| memory.0.lock().expect("the memory").on_forget = to;
+        fails(Some(Trouble::Refused));
+        let paint = |a: &App, skin: Json| {
+            a.call("ghosts.set", json!({ "ghosts": "g1", "skin": skin }));
+        };
+        paint(&a, 7.into());
+        a.rest();
+        assert_eq!(a.app.host.unsaved(), ["how your ghosts look"]);
+        // As it was: there is nothing to be stored any more.
+        paint(&a, Json::Null);
+        a.app.desk.links.try_looks_now();
+        a.rest();
+        assert_eq!(a.app.host.unsaved(), none);
+        paint(&a, 8.into());
+        a.rest();
+        a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+        a.rest();
+        assert!(a.app.desk.game.is_none(), "they stay, so nobody is asked");
+        assert_eq!(a.app.host.unsaved(), ["how your ghosts look"]);
+        fails(None);
+        a.app.desk.library.load();
+        if before_the_game {
+            a.app.desk.links.try_looks_now();
+            a.rest();
+            let look = a.items()[0].look.clone();
+            assert_eq!(look, Some(json!({ "skin": 8 })), "without the game");
+            assert_eq!(a.app.host.unsaved(), none);
+        }
+        a.app.show_game(Rc::new(rom()));
+        a.app.desk.page = Page::Views;
+        a.rest();
+        let n = a.on_track()[0].0;
+        let skin = a.app.host.studio().read().look_of(n).skin;
+        assert_eq!(skin, Some(8), "{before_the_game}");
+        a.app.desk.links.try_looks_now();
+        a.rest();
+        assert_eq!(a.items()[0].look, Some(json!({ "skin": 8 })));
+        assert_eq!(a.app.host.unsaved(), none);
+    }
+}
+
+/// Ghosts that are only open look as before when their game is opened again, also those that nobody drove here.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn an_open_ghosts_looks_outlive_the_game() {
+    let dir = Folder::new("open-looks");
+    let mut a = without_the_box(&Memory::default());
+    a.open(&dir.file("Theirs.ghost", &medal("sta/practice/0", Medal::Gold)));
+    a.rest();
+    assert_eq!((a.on_track().len(), a.items().len()), (1, 0));
+    let set = json!({ "ghosts": "own", "skin": 7, "tags": ["wet"], "offset_steps": 12 });
+    a.call("ghosts.set", set);
+    a.rest();
+    let look = |a: &App| {
+        let n = a.on_track()[0].0;
+        a.app.host.studio().read().look_of(n)
+    };
+    let was = look(&a);
+    assert_eq!(was.skin, Some(7));
+    let again = |a: &mut App| {
+        a.app.host.drives_may_go = true;
+        a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+        a.rest();
+        a.app.show_game(Rc::new(rom()));
+        a.app.desk.page = Page::Views;
+        a.rest();
+    };
+    again(&mut a);
+    assert_eq!((a.on_track().len(), look(&a)), (1, was));
+    // Taken back they stay taken back.
+    let usual = json!({ "ghosts": "own", "skin": null, "tags": null, "offset_steps": null });
+    a.call("ghosts.set", usual);
+    a.rest();
+    again(&mut a);
+    assert_eq!(look(&a), Default::default());
+}
+
+/// A copy is in no library. It is named once the ghost that it was made of is gone from there.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_last_copy_is_asked_about() {
+    let none = Vec::<String>::new();
+    let mut a = with_game(&Memory::default());
+    a.drive(90);
+    a.call("ghosts.duplicate", json!({ "ghosts": "g1" }));
+    a.rest();
+    assert_eq!(a.app.host.unsaved(), none);
+    a.call("ghosts.remove", json!({ "ghosts": "g1" }));
+    a.rest();
+    assert!(a.items().is_empty());
+    assert_eq!(a.app.host.unsaved(), ["Drive 1, copy"]);
+    // It comes back with the game, and the library has not taken it.
+    a.app.host.drives_may_go = true;
+    a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+    a.rest();
+    assert_eq!(a.app.host.unsaved(), ["Drive 1, copy"]);
+    a.app.show_game(Rc::new(rom()));
+    a.app.desk.page = Page::Views;
+    a.rest();
+    assert_eq!(a.names_there(), ["Drive 1, copy"]);
+    assert_eq!(a.app.host.unsaved(), ["Drive 1, copy"]);
+    // Whoever has the same drive as a file loses nothing.
+    let file = a.app.host.studio().read().file_of(2).expect("a file");
+    let hash = sha1_smol::Sha1::from(&file[..]).digest().to_string();
+    a.app.desk.links.have_files.insert(hash);
+    a.turns(2);
+    assert_eq!(a.app.host.unsaved(), none);
+}
+
 /// What a newer version has written about a look stays, whatever is changed here.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -1941,6 +2061,8 @@ fn two_windows_share_what_somebody_likes() {
     let mut a = with_game(&memory);
     let mut b = with_game(&memory);
     a.track("sta/easy/3");
+    a.press("More options");
+    a.rest();
     a.press("Start, checkpoints, finish");
     a.rest();
     b.comes_back();
@@ -2148,6 +2270,8 @@ fn what_crashes_is_not_opened_again() {
     };
     let mut a = with_game(&memory);
     a.track("sta/easy/3");
+    a.press("More options");
+    a.rest();
     a.press("Start, checkpoints, finish");
     a.press("Cars");
     a.rest();

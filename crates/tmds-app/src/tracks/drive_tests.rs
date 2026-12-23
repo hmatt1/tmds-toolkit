@@ -213,7 +213,7 @@ fn from_drive_to_a_file() {
     }
     h.frames(200);
     assert!(!h.wheel(|w| w.has_begun()));
-    assert!(!h.w.text.contains("Follow"), "nothing for watchers");
+    assert!(h.w.find("Play").is_none(), "nothing for watchers");
     h.down(Key::ArrowUp);
     h.frames(3);
     assert!(!h.w.text.contains("How to drive"));
@@ -497,7 +497,7 @@ fn the_small_bar() {
     h.click("Leave");
     h.frames(2);
     assert!(!h.v.is_driving());
-    assert!(h.w.text.contains("Follow") && !h.w.text.contains("Kept"));
+    assert!(h.w.find("Gold").is_some() && !h.w.text.contains("Kept"));
     assert!(!h.w.text.contains("last drive"), "it had no finish");
     h.no_problems();
 }
@@ -536,9 +536,7 @@ impl Hall {
     }
 }
 
-const BAR: [&str; 7] = [
-    "Pause", "Restart", "Back 2 s", "Stop", "Keys", "Sound", "Volume",
-];
+const BAR: [&str; 6] = ["Pause", "Restart", "Back 2 s", "Stop", "Keys", "Sound"];
 
 /// The key is beside the word: the one somebody has chosen, as it is printed, or the pad's. No button goes into another row for it.
 #[test]
@@ -714,7 +712,8 @@ fn the_race_begins_again_from_anywhere() {
     h.frames(2);
     h.says("How to drive");
     again(&mut h, "the keys");
-    h.click("Volume");
+    let arrow = h.w.sound_arrow().expect("the arrow");
+    h.w.click_at(arrow, |u| ui(&mut h.v, u));
     h.frames(2);
     h.says("What you hear");
     again(&mut h, "the sounds");
@@ -1377,7 +1376,7 @@ fn the_track_goes_away() {
     h.until(20);
     h.v.playback.open(Some(made_up::race()));
     h.frames(3);
-    assert!(!h.v.is_driving() && h.w.text.contains("Follow"));
+    assert!(!h.v.is_driving() && h.w.find("Play").is_some());
     assert_eq!(h.v.playback.ticks(), 0.0);
     h.drive_again();
     h.until(20);
@@ -1425,6 +1424,61 @@ fn alone_and_on_a_phone() {
     h.click("Not now");
     h.frames(2);
     assert!(!h.v.is_driving());
+    h.no_problems();
+}
+
+/// The card with the keys fits into every window: on a phone the keys are under the names, and each can still be changed.
+#[test]
+fn the_keys_fit_a_phone() {
+    for width in [340, 390, 519, 560, 1000] {
+        let mut h = Hall::made_up();
+        h.w.size = [width, 800];
+        h.frames(3);
+        h.click("Drive");
+        h.wait("the keys", |h| h.w.text.contains("How to drive"));
+        h.frames(10);
+        let place = |text: &str| h.w.find(text).unwrap_or_else(|| panic!("{width}: {text}"));
+        let (name, keys) = (place("Steer left"), place("Left arrow"));
+        assert!(
+            name.left() >= 0.0 && place("How to drive").left() >= 0.0,
+            "{width}"
+        );
+        assert_eq!(keys.top() > name.bottom() - 4.0, width < 520, "{width}");
+        let changes = || h.w.places.iter().filter(|(t, _)| t == "Change");
+        assert_eq!(
+            changes().count(),
+            Does::ALL.len(),
+            "{width}:
+{}",
+            h.w.text
+        );
+        assert!(changes().all(|(_, r)| r.right() <= width as f32));
+        for text in [
+            "Smoother picture",
+            "Remind me of the keys after a crash",
+            "Start",
+            "Not now",
+        ] {
+            assert!(place(text).right() <= width as f32, "{width}: {text}");
+        }
+        h.click("Change");
+        h.frames(1);
+        h.says("press a key");
+        h.no_problems();
+    }
+}
+
+/// Without the lab the picture says that somebody looks back, at the top.
+#[test]
+fn looking_back_is_said_at_the_top() {
+    let mut h = Hall::made_up();
+    h.drive();
+    h.until(200);
+    h.click("Pause");
+    h.call_person("physics.step", json!({ "steps": -30 }));
+    h.frames(2);
+    let said = h.w.find("Looking back. Your drive waits at its end.");
+    assert!(said.expect("said").bottom() < 200.0);
     h.no_problems();
 }
 

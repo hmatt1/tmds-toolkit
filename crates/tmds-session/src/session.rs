@@ -144,6 +144,8 @@ pub struct State {
     pub(crate) stored: BTreeMap<u32, Stored>,
     /// The numbers of ghosts that the host has brought out of its storage ([`Session::bring_ghost`]).
     pub(crate) brought: BTreeSet<u32>,
+    /// The numbers of copies of ghosts, and whether anybody outside this session has the file ([`Session::set_copy_known`]).
+    pub(crate) copies: BTreeMap<u32, bool>,
     /// See [`Session::drives_are_named`].
     pub(crate) named: u32,
     /// Ghosts of the open track that are only in the host's storage: there are too many to show them all.

@@ -25,12 +25,13 @@ const point = (type, x, y, buttons) => {
   const how = { clientX: x, clientY: y, button: 0, buttons, pointerId: 1, isPrimary: true, bubbles: true, cancelable: true };
   canvas().dispatchEvent(type.startsWith('pointer') ? new PointerEvent(type, how) : new MouseEvent(type, how));
 };
-// Clicks on the text that is exactly this, or begins with this line: the last one, or the one with this number.
-const click = async (text, nth = -1) => {
+// Clicks on the text that is exactly this, or begins with this line: the last one, or the one with this number. `right`: so far beside it.
+const click = async (text, nth = -1, right = 0) => {
   const is = (t) => t === text || t.startsWith(`${text}\n`);
   await until(() => seen().filter(([t]) => is(t)).at(nth));
   await wait(120);
-  const [, [x, y]] = seen().filter(([t]) => is(t)).at(nth);
+  const [, [middle, y]] = seen().filter(([t]) => is(t)).at(nth);
+  const x = middle + right;
   point('mousemove', x, y, 0); await wait(60);
   point('pointerdown', x, y, 1); await wait(60);
   point('pointerup', x, y, 0); await wait(60);
@@ -42,6 +43,14 @@ const drag = async (way) => {
   point('pointerdown', ...way[0], 1); await wait(60);
   for (const at of way.slice(1)) { point('mousemove', ...at, 1); await wait(60); }
   point('pointerup', ...way.at(-1), 0); await wait(120);
+};
+// Unfolds this, and scrolls so that all of it can be seen.
+const unfold = async (text) => {
+  await click(text);
+  const [x, y] = place(text);
+  point('mousemove', x, y, 0); await wait(60);
+  canvas().dispatchEvent(new WheelEvent('wheel', { clientX: x, clientY: y, deltaY: 300, bubbles: true, cancelable: true }));
+  await wait(400);
 };
 const place = (text) => seen().filter(([t]) => t === text).at(-1)[1];
 // How many devices for sound the page has asked for.
@@ -98,9 +107,9 @@ const asks = () => {
 
 const drive = async (ms) => {
   key('keydown', 'ArrowUp');
-  await until('km/h');
-  await until(() => /^[1-9]\d* km\/h$/m.test(texts()));
-  await wait(ms);
+  await until(() => !texts().includes('How to drive') && texts().includes('Restart'));
+  // Speed and time are the game's own pictures, not texts. The countdown takes three seconds.
+  await wait(4000 + ms);
   key('keyup', 'ArrowUp');
   await click('Stop');
   await until('Stopped before the finish');
@@ -132,7 +141,8 @@ const walks = {
     await wait(500);
     await click('Keys');
     await until('How to drive');
-    await click('Change', -4);
+    // Behind it are Restart, Back 2 seconds, Pause and Next camera.
+    await click('Change', -5);
     await until('press a key');
     key('keydown', 'q'); key('keyup', 'q');
     await until('Q');
@@ -151,7 +161,8 @@ const walks = {
     step('the drives are there');
     never('is not kept');
     never('Add your game');
-    // The first one is the button; the last is the name in the picture.
+    await click('Ghosts (5)');
+    // The first one is in the list; the last is the name in the picture.
     await click('Drive 2', 0);
     await until('Checked: its buttons give exactly this drive.');
     step('its buttons are tried');
@@ -190,6 +201,7 @@ const walks = {
     await until('It was driven on Stadium A1.');
     step('the ghost is there');
     await click('Watch it');
+    await click('Ghosts (4)');
     await until('Checked: its buttons give exactly this drive.');
     await until('From a friend');
     step('and gives exactly this drive');
@@ -248,6 +260,7 @@ const walks = {
     await click('Watch it');
     await until('Pause');
     await click('Pause');
+    await click('Ghosts (6)');
     await click("Don't keep it");
     await safe(false, 'it is only here');
     await click('Save as a file');
@@ -311,12 +324,14 @@ const walks = {
     await until('Gold');
     await click('Sound');
     if (devices !== 1) throw new Error(`${devices} devices for sound`);
-    await click('Volume');
+    // The small arrow beside it, which has no text (`TO_THE_ARROW` in src/sounds/panel.rs).
+    await click('Sound', -1, 37);
     await until('What you hear');
     await click('Begin with the countdown');
     await click('Crashes');
     await click('Close');
-    await click('Driven lines');
+    await click('Ghosts (3)');
+    await click('Lines');
     await click('By speed');
     await until('Speed, km/h');
     step('sound, and lines by speed');
@@ -338,8 +353,14 @@ const walks = {
     if (devices !== 1) throw new Error(`${devices} devices for sound`);
     step('the edit is kept');
     await click('Above the car');
+    // Read, and out of the way.
+    await click('OK');
+    await click('Track');
+    await unfold('More options');
     await click('Sunset');
     await click('Start, checkpoints, finish');
+    await click('Ghosts (5)');
+    await click('1x');
     await click('1/2x');
     await click('List');
     never('Names in');
@@ -402,6 +423,7 @@ const walks = {
     await click('OK');
     await click('Stadium A2');
     await until('Gold');
+    await unfold('More options');
     await click('Start, checkpoints, finish');
     await click('Cars');
     await until('Turn slowly');
@@ -439,7 +461,7 @@ const walks = {
     }
     if (visit === 4) {
       await until('Stadium A1');
-      await until('Driven lines');
+      await until('More options');
       never(stopped);
       // A page that was killed: nobody has said anything, and it is long ago.
       await click('Cars');

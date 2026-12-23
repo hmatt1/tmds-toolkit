@@ -542,7 +542,7 @@ commands! {
     /// Makes a ghost of the person's last finished drive that they have not kept: after a restart, on another track, whenever. Of the open track, if there
     /// is one, or else of the track that was driven last.
     Drive DriveKeepLast = "drive.keep_last" {} optional {
-        /// The fastest finished drive there that nobody has decided about, instead of the last one.
+        /// The fastest finished drive there that is not kept, instead of the last one.
         fastest: bool,
         /// What that ghost is called, in 1 to 64 letters.
         name: Option<String>,

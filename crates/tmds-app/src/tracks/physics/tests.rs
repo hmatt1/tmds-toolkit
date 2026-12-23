@@ -188,7 +188,8 @@ fn the_lab_looks_back_and_the_drive_waits() {
     d.click("< Step");
     d.click("< Step");
     assert_eq!((d.shown(), d.step(), driven(&d)), (end - 2, end, all));
-    d.says("Looking back. Your drive waits at its end.");
+    // The panel says it, and the picture does not say it once more.
+    d.says_not("Looking back. Your drive waits at its end.");
     d.says(&format!(
         "Your drive is whole and waits at its end, step {end}."
     ));
@@ -383,7 +384,7 @@ fn wheels_do_not_jump_in_a_part_of_a_step() {
 #[test]
 fn a_medal_leads_to_a_drive_of_ones_own() {
     let mut d = Desk::new(None, [1360, 900]);
-    d.click("Physics");
+    d.call("physics.open", json!({}));
     d.says("Gold ghost");
     d.says("partly known");
     d.says("The engine, the grip and all forces are unknown.");
@@ -426,7 +427,7 @@ fn switches_change_what_is_drawn() {
 #[test]
 fn a_phone_has_no_lab() {
     let mut d = Desk::new(None, [1360, 900]);
-    d.click("Physics");
+    d.call("physics.open", json!({}));
     d.says("This step");
     d.w.size = [390, 780];
     d.frames(3);
@@ -520,11 +521,15 @@ fn the_list_of_cameras_knows_of_the_lab() {
     d.call("camera.choose", json!({ "camera": "bumper" }));
     d.says(crate::tracks::camera_menu::ON_BOARD);
     assert!(d.v.on_board && d.v.cars_in_view().len() < d.v.ghost_cars().len());
-    d.click("Physics");
+    d.call("physics.open", json!({}));
     d.says(crate::tracks::camera_menu::IN_THE_LAB);
     d.says_not(crate::tracks::camera_menu::ON_BOARD);
+    // Not over the key to the arrows, in the upper corner.
+    let said = d.w.find("While the physics lab is open").expect("said");
+    let key = d.w.find("Where it goes").expect("the key");
+    assert!(said.top() > key.bottom() + 100.0, "{said:?} {key:?}");
     assert!(!d.v.on_board && d.v.cars_in_view().len() == d.v.ghost_cars().len());
-    d.click("Physics");
+    d.call("physics.close", json!({}));
     d.says(crate::tracks::camera_menu::ON_BOARD);
     assert!(d.v.on_board);
 }

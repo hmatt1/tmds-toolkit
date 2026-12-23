@@ -145,7 +145,10 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
    in the same order as pass A, alpha-blended; then the wireframe.
 4. Pass C (only with overlays): the line overlays in the order given, of each first its filled triangles, colour and depth loaded, depth tested or not
    per overlay, never written. Overlay lines are not DS geometry: no lighting, fog, polygon ID or W.
-5. Pass D (`draw_over`, a call of its own): the pictures over the frame, in the order given, without depth.
+5. Pass D (only with ribbons): the ribbons ([studio/lines.md](studio/lines.md)), which test and write depth among themselves. Before them the translucent pixels of every instance with `DrawInstance::hides_ribbons` write
+   their depth, and nothing else: see-through cars. Translucent pixels have no depth before that, so all else is seen through them, and a ribbon behind them would be painted over them. Smoke does not do that: its
+   square pictures would cut into the ribbons, and a ribbon behind smoke lies over it.
+6. Pictures (`draw_over`, a call of its own): the pictures over the frame, in the order given, without depth.
 
 Not drawn: meshes whose material alpha is 0 (NitroSystem never draws them, §6), shadow polygons (mode 3) of a file, meshes
 with both face bits clear, pixels whose final alpha is 0 (texel alpha 0 included).

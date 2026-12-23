@@ -564,6 +564,25 @@ fn it_is_said_where_they_differ() {
     assert!(!d.w.text.contains("(different)"), "{}", d.w.text);
 }
 
+/// A medal's steering is here, and what happens to its looks is said. A ghost with buttons has **Edit** in the bar.
+#[test]
+fn a_medal_has_its_steering_here() {
+    let mut d = Desk::new(1);
+    assert!(d.w.find("Steering").is_none(), "{}", d.w.text);
+    d.call("ghosts.select", json!({ "ghosts": "silver" }));
+    d.rest();
+    d.click("Looks");
+    let until = "A medal looks like this until the game is closed.";
+    d.says(until);
+    d.click("Steering");
+    let open = d.v.playback.state().stage.timeline;
+    assert_eq!(open, Some(Medal::Silver.into()));
+    d.call("timeline.close", json!({}));
+    d.call("ghosts.select", json!({ "ghosts": "g1" }));
+    d.rest();
+    assert!(!d.w.text.contains(until));
+}
+
 /// Whoever is followed or selected elsewhere, the list shows them; whoever moves it themselves is left alone.
 #[test]
 fn the_list_goes_to_whom_it_is_about() {

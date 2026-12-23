@@ -252,7 +252,18 @@ impl Window {
         all.find(|(t, _)| t.contains(text)).map(|(_, r)| *r)
     }
 
-    /// Clicks on that text and runs another frame.
+    /// The box in the bar that shows a medal's ghost.
+    pub fn box_of(&self, medal: tmds_core::ghosts::Medal) -> egui::Pos2 {
+        let id = crate::tracks::box_id(medal.into());
+        self.ctx.read_response(id).expect("a box").rect.center()
+    }
+
+    /// The small arrow beside **Sound**, which opens the card.
+    pub fn sound_arrow(&self) -> Option<egui::Pos2> {
+        let sound = self.middle_of("Sound")?;
+        Some(sound + egui::vec2(crate::sounds::panel::TO_THE_ARROW, 0.0))
+    }
+
     pub fn click(&mut self, text: &str, mut ui: impl FnMut(&mut egui::Ui)) {
         let at = self.find(text);
         let at = at.unwrap_or_else(|| panic!("no {text} to click in:\n{}", self.text));

@@ -51,6 +51,8 @@ pub struct Host {
     pub keeping: bool,
     /// The names of drives that are only open, and on no track, so that the session does not know of them.
     pub only_open: Vec<String>,
+    /// How ghosts look could not be stored yet, and would be lost with the window.
+    pub looks_wait: bool,
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
@@ -94,6 +96,7 @@ impl Host {
             window_may_close: false,
             keeping: false,
             only_open: Vec::new(),
+            looks_wait: false,
             #[cfg(target_arch = "wasm32")]
             leave: leave::Leave::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -116,10 +119,11 @@ impl Host {
         self.shell.session().bring_drives_back();
     }
 
-    /// The names of the drives that are gone with this window.
+    /// What is gone with this window: the names of drives, and how ghosts look.
     pub fn unsaved(&self) -> Vec<String> {
         let mut all = self.shell.session().unsaved();
         all.extend(self.only_open.iter().cloned());
+        all.extend(self.looks_wait.then(|| "how your ghosts look".to_owned()));
         all
     }
 
@@ -150,8 +154,12 @@ impl Host {
             session.advance(seconds, seen);
             session.set_today(today());
             #[cfg(target_arch = "wasm32")]
-            self.leave
-                .asks(self.keeping || !self.only_open.is_empty() || session.has_unsaved());
+            self.leave.asks(
+                self.keeping
+                    || self.looks_wait
+                    || !self.only_open.is_empty()
+                    || session.has_unsaved(),
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.door

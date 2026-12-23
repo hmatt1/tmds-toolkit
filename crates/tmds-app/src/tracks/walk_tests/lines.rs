@@ -22,7 +22,7 @@ fn walk(a: &mut Walk) {
     }
     // Off, with other ghosts meanwhile, and on again.
     a.click("Off", 0);
-    a.click("Silver", 0);
+    a.click_box(tmds_core::ghosts::Medal::Silver);
     a.click("Lines", 0);
     a.click("Play", 0);
     a.frames(10);

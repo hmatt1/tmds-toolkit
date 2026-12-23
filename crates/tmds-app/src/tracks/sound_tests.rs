@@ -70,6 +70,19 @@ impl Hall {
         self.w.click_at(at, |u| ui(v, u));
     }
 
+    /// Opens and closes the card, with the arrow beside the switch.
+    fn card(&mut self) {
+        let at = self.w.sound_arrow().expect("the arrow");
+        let v = &mut self.v;
+        self.w.click_at(at, |u| ui(v, u));
+    }
+
+    /// Another speed, out of the list.
+    fn speed(&mut self, now: &str, to: &str) {
+        self.click(now);
+        self.click(to);
+    }
+
     fn key(&mut self, key: Key, pressed: bool) {
         self.frame(vec![Event::Key {
             key,
@@ -115,10 +128,10 @@ fn sound_while_a_race_is_watched() {
     assert_eq!((h.steps_in(20), silences(&h)), (0, before + 1));
     h.click("Play");
     assert!(h.steps_in(5) > 0);
-    h.click("2x");
+    h.speed("1x", "2x");
     h.frames(2);
     assert_eq!((h.steps_in(5), silences(&h)), (0, before + 2));
-    h.click("1x");
+    h.speed("2x", "1x");
     h.frames(2);
     assert!(h.steps_in(5) > 0);
     h.v.playback.seek(20.0);
@@ -127,7 +140,10 @@ fn sound_while_a_race_is_watched() {
 
     // The horn.
     assert_eq!(h.started(|s| matches!(s, Sound::Horn(_))), 0);
-    h.click("Horn");
+    h.card();
+    h.frames(8);
+    h.click("Sound the horn");
+    h.click("Close");
     h.frames(3);
     assert_eq!(h.started(|s| matches!(s, Sound::Horn(_))), 1);
 
@@ -217,7 +233,7 @@ fn a_device_that_is_lost_is_replaced() {
     h.told.borrow_mut().fault = None;
     h.v.sound.wait(Duration::from_millis(600));
     assert!(h.steps_in(5) > 0, "there it is");
-    h.click("Volume");
+    h.card();
     assert!(!h.w.text.contains("gone"));
     // It does not end.
     for _ in 0..5 {
@@ -230,7 +246,7 @@ fn a_device_that_is_lost_is_replaced() {
     h.click("Close");
     h.frames(2);
     assert!(h.w.text.contains(gone));
-    h.click("Volume");
+    h.card();
     h.frames(3);
     assert_eq!(h.steps_in(5), 0);
     // A browser that waits for a click is no fault.
@@ -287,8 +303,8 @@ fn nothing_clicks_when_somebody_jumps() {
                 h.click("Play");
             }
             _ => {
-                h.click("2x");
-                h.click("1x");
+                h.speed("1x", "2x");
+                h.speed("2x", "1x");
             }
         }
         h.frames(20 + i);
@@ -311,13 +327,13 @@ fn silence_has_a_reason() {
     let mut h = Hall::new([1700, 800]);
     let speed = "There is sound only at 1x speed.";
     h.click("Play");
-    h.click("2x");
+    h.speed("1x", "2x");
     h.frames(2);
     assert!(!h.w.text.contains(speed), "the sound is off");
     h.click("Sound");
     h.frames(2);
     assert!(h.w.text.contains(speed), "{}", h.w.text);
-    h.click("1x");
+    h.speed("2x", "1x");
     h.frames(2);
     assert!(!h.w.text.contains(speed));
     let volume = |h: &mut Hall, volume: f64| {
@@ -350,7 +366,7 @@ fn silence_has_a_reason() {
 fn the_card_works_in_small_windows_too() {
     for size in [[1700, 900], [390, 760]] {
         let mut h = Hall::new(size);
-        h.click("Volume");
+        h.card();
         // It is higher than it is at first taken to be, and moves to the middle again.
         h.frames(8);
         for said in [
@@ -405,13 +421,9 @@ fn the_card_works_in_small_windows_too() {
         h.frames(2);
         assert!(!h.w.text.contains("As in the game"));
         assert!(h.w.problems.is_empty(), "{:?}", h.w.problems);
-        // The horn is in the bar where there is room, else in the card.
-        assert_eq!(
-            h.w.text.lines().filter(|l| *l == "Horn").count(),
-            usize::from(size[0] > 640)
-        );
+        assert!(!h.w.text.contains("horn"), "that is in the card");
         // Its own button stays where it is when it is pressed.
-        h.click("Volume");
+        h.card();
         h.frames(3);
         let last = |h: &Hall, t: &str| h.w.places.iter().rfind(|(p, _)| p == t).map(|p| p.1.min);
         let before = last(&h, "Sound").expect("the button");
@@ -490,7 +502,7 @@ fn sound_while_somebody_drives() {
     h.frames(3);
     assert_eq!(h.started(|s| matches!(s, Sound::Horn(_))), 1);
     // The card stops the car, and is not in its way when it goes on.
-    h.click("Volume");
+    h.card();
     h.frames(2);
     assert!(h.w.text.contains("My car"), "{}", h.w.text);
     assert_eq!(h.steps_in(5), 0);
