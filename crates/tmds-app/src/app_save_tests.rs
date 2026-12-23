@@ -11,7 +11,7 @@ use crate::model_view::synth;
 use crate::test_saves::{
     AFTERWARDS, AUTHOR, HIDDEN, Image, Packed, Search, TRACK, desmume_footer, flip, marked, name,
 };
-use crate::test_ui::Window;
+use crate::test_ui::{Files, Window};
 
 // --- what is logged -----------------------------------------------------------------------------------------
 
@@ -398,6 +398,235 @@ fn a_refused_file_says_why_until_it_is_dismissed() {
     a.click("OK");
     a.frames(1);
     assert!(!a.w.text.contains("This file was not opened"));
+}
+
+// --- the file browser on a phone -----------------------------------------------------------------------------
+
+const LONG: &str =
+    "vfs/a_script_whose_name_is_much_too_long_for_the_width_of_a_phone_and_goes_on.luac";
+
+/// A model, a script and a file of more than one page, as from a ROM.
+fn some_files() -> Box<Files> {
+    let script = [
+        &tmds_core::lua::HEADER[..],
+        &synth::foreign_script("x")[22..],
+    ];
+    Box::new(Files::new(vec![
+        ("vfs/car.nsbmd", synth::Spec::new(1).with_tex0().build()),
+        ("vfs/menu.luac", script.concat()),
+        (LONG, script.concat()),
+        ("rom/big.bin", vec![0x41; crate::hex_view::PAGE_BYTES + 100]),
+    ]))
+}
+
+impl App {
+    fn sees(&self, text: &str) -> bool {
+        self.w.middle_of(text).is_some()
+    }
+
+    /// Moves the content sideways that is under `text`.
+    fn scroll_sideways(&mut self, text: &str) {
+        let at = self.w.find(text).expect("to scroll").center();
+        let app = &mut self.app;
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-4000.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![wheel]] {
+            self.w.frame(events, |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+        }
+        self.frames(60);
+    }
+}
+
+/// The list and the file take turns, and every button is within reach.
+#[test]
+fn files_on_a_phone() {
+    for size in [[390, 700], [320, 568]] {
+        let width = size[0];
+        let mut a = App::new(size);
+        a.app.set_source(some_files());
+        a.frames(3);
+        let list = |a: &App| [a.sees("Filter paths"), a.sees("Hex")];
+        assert_eq!(
+            list(&a),
+            [false, true],
+            "{width}: the file first\n{}",
+            a.w.text
+        );
+        // The second time it is the one that is open already.
+        for (name, tab) in [
+            ("menu.luac", "Lua values"),
+            ("menu.luac", "Disassembly"),
+            ("car.nsbmd", "Model"),
+            ("big.bin", "Hex"),
+        ] {
+            a.click("List");
+            assert_eq!(list(&a), [true, false], "{width}: the list\n{}", a.w.text);
+            a.click(name);
+            a.frames(2);
+            assert!(!a.sees("Filter paths") && a.sees(tab), "{width} {name}");
+            assert!(a.w.find(name).is_some(), "{width}: says what it is");
+        }
+        // Closed again without a choice.
+        a.click("List");
+        a.click("List");
+        assert_eq!(list(&a), [false, true]);
+
+        // The hex view's controls, and its lines, which are wider than a phone.
+        for said in ["Go to offset:", "Go", "Next >"] {
+            assert!(a.sees(said), "{width}: {said}\n{}", a.w.text);
+        }
+        a.click("Next >");
+        a.frames(2);
+        assert!(a.w.find("Page 2/2").is_some());
+        let line = |a: &App| {
+            let mut lines = a.w.text.lines();
+            lines.any(|l| l.starts_with("00400000  41 41"))
+        };
+        assert!(line(&a));
+
+        // Found by its name, and too long: it is in one line and scrolls.
+        a.click("List");
+        a.app.filter = "much_too".into();
+        a.frames(2);
+        assert!(a.w.text.contains(LONG) && a.w.find(LONG).is_none());
+        a.app.filter = "menu".into();
+        a.frames(2);
+        a.click("vfs/menu.luac");
+        a.frames(2);
+        assert!(a.sees("Lua values"));
+
+        // The model's details take the picture's place.
+        a.app.select(0);
+        a.frames(2);
+        let there = |a: &App| [a.sees("Materials"), a.sees("Reset view")];
+        assert_eq!(there(&a), [false, true], "{width}:\n{}", a.w.text);
+        a.click("Details");
+        assert_eq!(there(&a), [true, false], "{width}:\n{}", a.w.text);
+        for tab in ["Materials", "Textures"] {
+            a.click(tab);
+            assert!(
+                a.sees("Hex") && a.sees("List") && a.sees("Details"),
+                "{tab}"
+            );
+        }
+        a.click("Details");
+        assert_eq!(there(&a), [false, true]);
+    }
+}
+
+/// With the ROM's own files, whose information takes nine lines: everything is within reach, and the picture keeps its room.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_roms_files_on_a_phone() {
+    for size in [[390, 700], [320, 568]] {
+        let mut a = App::new(size);
+        a.app.set_rom(rom());
+        a.app.mode = None;
+        let mut seen = 0;
+        for (path, tabs) in [
+            (
+                "vfs/graphics/cars/rally/3/lod0shop.nsbmd",
+                &["Model", "Details", "Reset view"][..],
+            ),
+            (
+                "vfs/scripts/config/tracks.luac",
+                &["Lua values", "Disassembly"],
+            ),
+            ("rom/vfs.zip", &["Go", "Next >"]),
+        ] {
+            let entries = a.app.source.as_ref().expect("the ROM").entries();
+            let index = entries
+                .iter()
+                .position(|e| e.path.eq_ignore_ascii_case(path));
+            a.app.select(index.expect(path));
+            a.frames(4);
+            for said in tabs.iter().chain(&["List", "Hex", "Path"]) {
+                assert!(a.sees(said), "{size:?} {path}: {said}\n{}", a.w.text);
+            }
+            // The last button above the content is in the upper two thirds.
+            let last = a.w.middle_of(tabs[tabs.len() - 1]).expect("seen");
+            assert!(
+                last.y < size[1] as f32 * 0.67,
+                "{size:?} {path}: {}",
+                last.y
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, 3);
+        a.click("List");
+        assert!(a.sees("Filter paths") && a.sees("arm9.bin") && !a.sees("Hex"));
+    }
+}
+
+/// With room for both nothing has changed, and none of the two is lost when the window changes.
+#[test]
+fn files_in_a_wide_window() {
+    let mut a = App::new([390, 700]);
+    a.app.set_source(some_files());
+    a.frames(3);
+    a.click("List");
+    // In this test's window the app has 16 points less.
+    for (width, both) in [
+        (1280, true),
+        (390, false),
+        (580, true),
+        (570, false),
+        (800, true),
+    ] {
+        a.w.size = [width, 700];
+        a.frames(3);
+        assert_eq!(a.sees("Filter paths"), both, "{width}\n{}", a.w.text);
+        assert_eq!(a.sees("List"), !both, "{width}: no button");
+        assert!(a.w.find("car.nsbmd").is_some() && a.sees("Hex"), "{width}");
+    }
+    // The model's side panel is beside the picture.
+    assert!(a.sees("Materials") && !a.sees("Details"));
+}
+
+/// A single file is one entry of its own; the save that waits behind it stays within reach.
+#[test]
+fn a_single_file_on_a_phone() {
+    let dir = Folder::new("single");
+    let model = dir.file("car.nsbmd", &synth::Spec::new(1).build());
+    let save = dir.file("my.sav", &one_track("FIRST"));
+    for size in [[390, 700], [320, 568]] {
+        let mut a = App::new(size);
+        a.open(&save);
+        for again in [false, true] {
+            a.open(&model);
+            assert!(a.sees("Reset view") && !a.sees("Filter paths"), "the file");
+            // Its lines scroll by themselves: the hash is wider than the smallest phone, and the rest stays where it is.
+            let (hash, tab) = (a.w.find("SHA-1"), a.w.middle_of("Hex"));
+            assert!(hash.is_some() && tab.is_some());
+            if again && size[0] == 320 {
+                a.scroll_sideways("SHA-1");
+                assert_ne!(a.w.find("SHA-1"), hash, "scrolls");
+                assert_eq!(a.w.middle_of("Hex"), tab);
+            }
+            a.click("List");
+            assert!(a.sees("Filter paths") && a.sees("Back to your save"));
+            // Opened again with the list open, it is shown again.
+        }
+        // Below the list's heading, which says the same.
+        let mut rows = a.w.places.iter().filter(|(t, _)| t == "car.nsbmd");
+        let row = rows.next_back().expect("its row").1.center();
+        let app = &mut a.app;
+        a.w.click_at(row, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        a.frames(2);
+        assert!(a.sees("Reset view"));
+        a.click("Back to your save");
+        a.frames(2);
+        assert!(a.w.find("Your save is open").is_some() && !a.sees("List"));
+    }
 }
 
 // --- the marker test ----------------------------------------------------------------------------------------

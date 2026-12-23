@@ -200,6 +200,8 @@ impl Panels {
     pub const ONE: f32 = 560.0;
     /// Instead of what the list's button says, for a view that has no such panel: there is no button then.
     pub const NO_LIST: &str = "";
+    /// The same for the details. Its list is always beside the picture where it fits, so that only a phone has the bar.
+    pub const NO_DETAILS: &str = "";
 
     /// What fits a window `width` points wide, leaving most of it to the picture.
     pub fn for_width(width: f32) -> Self {
@@ -230,7 +232,13 @@ impl Panels {
         p.shrink(*width, now);
         *width = now;
         p.list &= list != Self::NO_LIST;
-        if now < Self::BOTH {
+        p.info &= info != Self::NO_DETAILS;
+        let mut bar_below = Self::BOTH;
+        if info == Self::NO_DETAILS {
+            p.list |= now >= Self::ONE;
+            bar_below = Self::ONE;
+        }
+        if now < bar_below {
             let list_was_open = p.list;
             egui::Panel::top("side_panels").show(ui, |ui| {
                 ui.horizontal(|ui| p.toggles(ui, list, info));
@@ -258,9 +266,17 @@ impl Panels {
         if list != Self::NO_LIST {
             ui.toggle_value(&mut self.list, "List").on_hover_text(list);
         }
-        ui.toggle_value(&mut self.info, "Details")
-            .on_hover_text(info);
+        if info != Self::NO_DETAILS {
+            ui.toggle_value(&mut self.info, "Details")
+                .on_hover_text(info);
+        }
     }
+}
+
+/// Whether the whole window is as narrow as a phone. The viewers of single files, which have a part of it, go by this: beside
+/// the list of files that part can be narrow, too.
+pub fn on_a_phone(ui: &egui::Ui) -> bool {
+    ui.ctx().content_rect().width() < Panels::ONE
 }
 
 /// A small filled square for a colour legend. Painted, because egui's fonts have no square character.

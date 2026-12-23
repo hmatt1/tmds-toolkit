@@ -41,7 +41,7 @@ impl HexView {
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let row_pitch = row_height + ui.spacing().item_spacing.y;
 
-        ui.horizontal(|ui| {
+        let controls = |ui: &mut egui::Ui| {
             ui.label("Go to offset:");
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.goto_text)
@@ -90,7 +90,12 @@ impl HexView {
                     self.pending_scroll = Some(0.0);
                 }
             }
-        });
+        };
+        if crate::viewers::on_a_phone(ui) {
+            ui.horizontal_wrapped(controls);
+        } else {
+            ui.horizontal(controls);
+        }
         ui.separator();
 
         let page_start = self.page * PAGE_BYTES;

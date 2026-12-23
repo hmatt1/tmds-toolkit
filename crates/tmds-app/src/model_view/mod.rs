@@ -35,7 +35,7 @@ use tmds_render::{self as tr, Camera, Scene, ViewMode, Wireframe};
 use web_time::{Duration, Instant};
 
 use crate::data_source::DataSource;
-use crate::viewers::{OpenContext, Tabs, Viewer, extension};
+use crate::viewers::{OpenContext, Panels, Tabs, Viewer, extension, on_a_phone};
 use adapter::{AdaptCache, Adapted, ExtraTexture, GallerySource, ModelFiles, TextureStatus};
 use camera::Orbit;
 
@@ -587,6 +587,9 @@ struct ModelViewer {
     upload_needed: bool,
     render_needed: bool,
     side: SideTab,
+    /// On a phone: whether the details are open, in the picture's place ([`Panels::begin`]).
+    panels: Option<Panels>,
+    width: f32,
     gallery: Gallery,
     gallery_zoom: f32,
     find_anywhere: bool,
@@ -625,6 +628,8 @@ impl ModelViewer {
             upload_needed: true,
             render_needed: true,
             side: SideTab::Model,
+            panels: None,
+            width: 0.0,
             gallery: Gallery::default(),
             gallery_zoom: 2.0,
             find_anywhere: false,
@@ -932,7 +937,7 @@ impl ModelViewer {
     fn model_tab(&mut self, ui: &mut egui::Ui) {
         let Ok(set) = &self.set else { return };
         let mut toggled = None;
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::new([on_a_phone(ui), true])
             .id_salt("model_info")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1090,7 +1095,7 @@ impl ModelViewer {
 
     fn materials_tab(&mut self, ui: &mut egui::Ui) {
         let Some(a) = &self.adapted else { return };
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::new([on_a_phone(ui), true])
             .id_salt("model_materials")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1146,7 +1151,7 @@ impl ModelViewer {
         let start = Instant::now();
         let mut deferred = false;
         let mut decoded_this_frame = 0usize;
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::new([on_a_phone(ui), true])
             .id_salt("model_textures")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1392,10 +1397,22 @@ impl Viewer for ModelViewer {
             return;
         }
         self.step_scan(ui.ctx());
-        egui::Panel::right("model_side")
-            .resizable(true)
-            .default_size(320.0)
-            .show(ui, |ui| self.side_panel(ui));
+        if on_a_phone(ui) {
+            let texts = [
+                Panels::NO_LIST,
+                "Show or hide what is known about this model",
+            ];
+            let panels = Panels::begin(&mut self.panels, &mut self.width, ui, texts);
+            if panels.covers(self.width) {
+                self.side_panel(ui);
+                return;
+            }
+        } else {
+            egui::Panel::right("model_side")
+                .resizable(true)
+                .default_size(320.0)
+                .show(ui, |ui| self.side_panel(ui));
+        }
         egui::Panel::top("model_controls").show(ui, |ui| self.controls(ui));
         if let Some(e) = &self.adapt_error {
             ui.colored_label(ui.visuals().error_fg_color, e);

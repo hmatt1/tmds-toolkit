@@ -90,9 +90,12 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
   file was not opened is said below this bar until it is dismissed. With the supported ROM loaded: **Files** and the whole-ROM views (**Tracks**, which it
   opens on, **Blocks**, **Cars**, **Pictures**, **Sounds** and **Texts**).
 - **Left:** the entries of the current `DataSource`, as a directory tree. Typing in the filter box switches to
-  a flat, virtualized list of matching paths.
+  a flat, virtualized list of matching paths. On a phone (a window under 560 points) the file has the width to itself, and **List**
+  above it opens the list in its place; a tap on a file, also on the open one, shows it.
 - **Centre:** information about the selected entry (key/value lines from the source), then tabs: the
-  format-specific viewers the registry picks for the file (below), and **Hex** for every file.
+  format-specific viewers the registry picks for the file (below), and **Hex** for every file. On a
+  phone the information lines (which get 30 % of the height at most), long names and the details of a model scroll in their own area,
+  and the model viewer's side panel is behind **Details**, in the picture's place.
 - **Bottom:** the status bar shows the renderer and the **active wgpu backend** (`WebGPU`, `Vulkan`, `DX12`,
   `Metal`, `OpenGL`; hover for the adapter name), plus load progress and the timings of the last load. A GPU error nothing
   else caught shows there in one line (hover for the whole text) until it is dismissed.
@@ -638,7 +641,7 @@ M7 (Pictures, Sounds, Texts; the ghost and 2D decoders of tmds-core came in betw
 Checked in Chrome (headless, WebGPU, muted): no audio context before the first click on a play button, asleep after a sound,
 closed when the view is left; a PNG and a WAV downloaded; the page requested nothing but its own files.
 
-M8 (your tracks), with M7's views: wasm 6,165,290 B raw, 2,535,181 B gzip.
+M8 (your tracks), with M7's views and Files on a phone: wasm 6,175,524 B raw, 2,542,074 B gzip.
 
 ## Known limits
 

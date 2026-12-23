@@ -13,7 +13,7 @@ use crate::hex_view::HexView;
 use crate::intake::{self, Intake};
 use crate::loader::{LoadEvent, LoadTimings, Loader};
 use crate::rom_source::RomSource;
-use crate::viewers::{self, OpenContext, SaveRequest, SourceContext, SourceView, Viewer};
+use crate::viewers::{self, OpenContext, Panels, SaveRequest, SourceContext, SourceView, Viewer};
 
 /// wgpu setup.
 ///
@@ -274,6 +274,9 @@ pub struct TmdsApp {
     source_views: Vec<Box<dyn SourceView>>,
     /// The mode shown: `None` = the file browser, `Some(i)` = `source_views[i]`.
     mode: Option<usize>,
+    /// Whether the file browser's list is open, and the browser's width in the last frame ([`Panels::begin`]).
+    panels: Option<Panels>,
+    width: f32,
     /// The open save. It is kept for the ROM that is opened after it, and never beyond this run of the app.
     save: Option<Rc<SaveFile>>,
     /// Saves of requests with a lower number are outdated ([`Loader::next_number`]).
@@ -333,6 +336,8 @@ impl TmdsApp {
             gpu_errors_dropped: 0,
             source_views: Vec::new(),
             mode: None,
+            panels: None,
+            width: 0.0,
             save: None,
             saves_from: 0,
             notices: Vec::new(),
@@ -478,6 +483,8 @@ impl TmdsApp {
         self.selected = None;
         self.source_views.clear();
         self.mode = None;
+        // On a phone the file comes first, also when the list of the last source was open.
+        self.panels = None;
         self.source = Some(source);
         self.filtered_for.clear();
         self.filtered.clear();
@@ -729,11 +736,17 @@ impl TmdsApp {
         });
     }
 
-    fn entry_panel(&mut self, ui: &mut egui::Ui) {
+    /// The list of files; whether one was clicked, be it the open one.
+    fn entry_panel(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(source) = &self.source else {
             ui.weak("Nothing loaded.");
-            return;
+            return false;
         };
+        let phone = viewers::on_a_phone(ui);
+        if phone {
+            // Names that are too long are not broken, but scroll sideways.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        }
         ui.strong(source.label());
         ui.label(format!("{} entries", source.entries().len()));
         ui.add(
@@ -747,7 +760,7 @@ impl TmdsApp {
         let mut clicked = None;
 
         if self.filter.is_empty() {
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::new([phone, true])
                 .id_salt("entry_tree")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -769,7 +782,7 @@ impl TmdsApp {
             }
             let row_height = ui.text_style_height(&egui::TextStyle::Body);
             let entries = source.entries();
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::new([phone, true])
                 .id_salt("entry_filtered")
                 .auto_shrink([false, false])
                 .show_rows(ui, row_height, self.filtered.len(), |ui, range| {
@@ -788,6 +801,7 @@ impl TmdsApp {
         if let Some(idx) = clicked {
             self.select(idx);
         }
+        clicked.is_some()
     }
 
     /// Why files were not opened, each until it is dismissed.
@@ -841,16 +855,28 @@ impl TmdsApp {
             return;
         };
         ui.strong(&sel.path);
-        egui::Grid::new("entry_info")
-            .num_columns(2)
-            .striped(true)
-            .show(ui, |ui| {
-                for (k, v) in &sel.info {
-                    ui.label(k);
-                    ui.add(egui::Label::new(egui::RichText::new(v).monospace()).selectable(true));
-                    ui.end_row();
-                }
-            });
+        let info = |ui: &mut egui::Ui| {
+            egui::Grid::new("entry_info")
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    for (k, v) in &sel.info {
+                        ui.label(k);
+                        let v = egui::RichText::new(v).monospace();
+                        ui.add(egui::Label::new(v).selectable(true));
+                        ui.end_row();
+                    }
+                });
+        };
+        if viewers::on_a_phone(ui) {
+            // Not at the cost of the picture: the last lines matter least.
+            egui::ScrollArea::both()
+                .id_salt(("entry_info_area", sel.index))
+                .max_height(ui.available_height() * 0.3)
+                .show(ui, info);
+        } else {
+            info(ui);
+        }
         ui.separator();
         let hex_tab = sel.viewers.len();
         ui.horizontal(|ui| {
@@ -961,13 +987,26 @@ impl eframe::App for TmdsApp {
             }
             None => {
                 // With nothing to list, a phone needs the room.
-                if self.source.is_some() {
-                    egui::Panel::left("entries")
-                        .resizable(true)
-                        .default_size(260.0)
-                        .show(ui, |ui| self.entry_panel(ui));
+                let texts = ["Show or hide the list of files", Panels::NO_DETAILS];
+                let listed = self.source.is_some();
+                let panels =
+                    listed.then(|| Panels::begin(&mut self.panels, &mut self.width, ui, texts));
+                if panels.is_some_and(|p| p.covers(self.width)) {
+                    let list = egui::CentralPanel::default();
+                    if list.show(ui, |ui| self.entry_panel(ui)).inner {
+                        // It was the list's turn; now the file's, also of one that is open already.
+                        self.panels = None;
+                        ctx.request_repaint();
+                    }
+                } else {
+                    if panels.is_some_and(|p| p.list) {
+                        egui::Panel::left("entries")
+                            .resizable(true)
+                            .default_size(260.0)
+                            .show(ui, |ui| self.entry_panel(ui));
+                    }
+                    egui::CentralPanel::default().show(ui, |ui| self.central(ui));
                 }
-                egui::CentralPanel::default().show(ui, |ui| self.central(ui));
             }
         }
 
