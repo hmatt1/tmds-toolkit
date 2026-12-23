@@ -637,7 +637,8 @@ fn an_undone_drive_comes_back() {
     finish_jobs(&mut s);
     let file = s.state().file_of(1);
     call(&mut s, ME, "edit.undo", json!({}));
-    assert!(!s.state().doc.has(1) && s.state().unsaved().is_empty());
+    assert!(!s.state().doc.has(1));
+    assert_eq!(s.state().unsaved(), ["Mine"], "it is nowhere else");
     call(&mut s, ME, "drive.bring_back", json!({}));
     assert_eq!(s.state().doc.name(GhostKey::Number(1)), Some("Mine"));
     assert_eq!(s.state().file_of(1), file);
@@ -650,7 +651,48 @@ fn an_undone_drive_comes_back() {
     assert_eq!(e.kind, Kind::NotNow);
     // And once more.
     call(&mut s, ME, "edit.undo", json!({}));
-    assert!(s.state().undone.is_some());
+    assert_eq!(s.state().undone.len(), 1);
+}
+
+/// Each of several undone drives can come back, from any track and after the game was closed, and is spoken of until somebody lets it go.
+#[test]
+fn no_undone_drive_is_forgotten() {
+    let mut s = driving();
+    for n in 1..=3 {
+        until(&mut s, 25 + n);
+        call(&mut s, ME, "drive.restart", json!({ "keep": true }));
+        until(&mut s, 5);
+        // As if a host had stored them.
+        s.set_stored(n as u32, Stored::Kept, true);
+    }
+    call(&mut s, ME, "drive.stop", json!({ "keep": false }));
+    let files = [1, 2, 3].map(|n| s.state().file_of(n));
+    assert!(!s.has_unsaved());
+    for _ in 0..3 {
+        call(&mut s, ME, "edit.undo", json!({}));
+    }
+    let all = ["Drive 3", "Drive 2", "Drive 1"];
+    assert_eq!(
+        (s.state().unsaved(), s.has_unsaved()),
+        (all.map(String::from).to_vec(), true)
+    );
+    s.close_game();
+    assert_eq!(s.unsaved(), all, "and without a game");
+    s.bring_drives_back();
+    s.open_race(Some(made_up::race()));
+    s.mark_saved(2);
+    assert_eq!(s.unsaved(), ["Drive 3", "Drive 1"], "one is a file");
+    for n in 1..=3 {
+        let back = call(&mut s, ME, "drive.bring_back", json!({}));
+        assert_eq!(back["ghost"], format!("g{n}"), "the last one first");
+    }
+    assert_eq!([1, 2, 3].map(|n| s.state().file_of(n)), files);
+    let e = refused(&mut s, ME, "drive.bring_back", json!({}));
+    assert_eq!(e.kind, Kind::NotNow);
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert_eq!(s.state().undone.len(), 1);
+    s.let_undone_go();
+    assert_eq!(s.unsaved(), ["Drive 1"], "that one is there");
 }
 
 /// Closing the game takes the ghosts, but not the drives for good.
@@ -670,6 +712,9 @@ fn kept_drives_outlive_their_game() {
     s.close_game();
     assert!(!s.state().doc.has(1));
     assert_eq!(s.drive_names(), ["Mine"]);
+    // The state knows nothing of those that wait.
+    assert!(s.state().unsaved().is_empty());
+    assert_eq!((s.unsaved(), s.has_unsaved()), (vec!["Mine".into()], true));
     s.bring_drives_back();
     s.open_race(Some(made_up::race()));
     assert_eq!(

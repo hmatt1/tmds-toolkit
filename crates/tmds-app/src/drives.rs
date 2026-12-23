@@ -1,5 +1,8 @@
-//! Kept drives when a game is closed or forgotten: they are named before, and come back when the game is open again. The session has them
+//! Kept drives when a game is closed or forgotten, or the window: they are named before, and come back when the game is open again. The session has them
 //! (`tmds-session`, `kept.rs`); here is what is said and asked.
+
+#[cfg(not(target_arch = "wasm32"))]
+use eframe::egui;
 
 use super::TmdsApp;
 use super::flow::Do;
@@ -53,7 +56,7 @@ impl TmdsApp {
         let (unsaved, any) = {
             let shell = self.host.shell();
             let session = shell.session();
-            (session.state().unsaved(), !session.drive_names().is_empty())
+            (session.unsaved(), !session.drive_names().is_empty())
         };
         if !unsaved.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
             let text = question(&unsaved, for_good);
@@ -70,6 +73,24 @@ impl TmdsApp {
             self.notice(text.into(), false, Some(Do::Reopen(rom)));
         }
         false
+    }
+
+    /// The window is to be closed. With drives that are nowhere else, it stays until somebody has said that they may go. In a browser the page
+    /// asks (`host/leave.rs`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn asks_before_closing(&mut self, ctx: &egui::Context) {
+        if self.host.window_may_close || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let unsaved = self.host.shell().session().unsaved();
+        if unsaved.is_empty() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // It can be closed from the taskbar as well, where nobody would see the question.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.notice(question(&unsaved, true), true, Some(Do::CloseWindow));
     }
 }
 

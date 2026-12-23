@@ -37,6 +37,7 @@ It never changes your game file or your save. Medals and best times in the game 
    needs **WebGPU**, which the page checks for. If your browser doesn't have it, the page tells you.
 2. Click **Add your game…** (or drag your ROM onto the page). You need your own copy of **TrackMania DS (USA)**. The
    toolkit doesn't include the game. It remembers yours in your browser, on your device only, so next time it opens by itself, with your drives.
+   Browsers sometimes clear what they keep, so save the drives you care about as files.
    Untick the box if you don't want it to keep your files.
 3. Explore:
    - **Tracks** opens first. Pick a track on the left, then turn it, fly around it, or see it from the start line. You
@@ -47,7 +48,8 @@ It never changes your game file or your save. Medals and best times in the game 
      A copy of the save is kept on your device, too, unless you click **Don't keep it**. Saves hold player names, and
      anyone who uses the same browser can see them, so untick the box on a shared computer.
    - **Cars** shows the three cars with all their skins, and compares them.
-   - **Library** shows what is open and what is kept. **Forget** removes the toolkit's copy; your own file stays as it is.
+   - **Library** shows what is open and what is kept. **Forget** removes the toolkit's copy. Your own files stay as they are,
+     but a drive that you made here has no other copy, unless you saved it as a file.
      **Export my library…** saves all of it as one file, to put away or to take to another computer: add it there like any other file.
      Your drives are here as well: **Watch it** opens one on its track.
    - **Game files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
@@ -74,7 +76,7 @@ You can change every key under **Keys**, and your choice is kept. A gamepad work
 buttons to drive with yet.
 
 **At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: it is there the next time you
-come, with its name, its paint and its time. You can watch it from any side, drive against it, or take the wheel in the middle of it with
+come, with its name, its paint and its time, as long as your browser doesn't clear what it keeps. **Save as a file** makes a copy that is yours. You can watch it from any side, drive against it, or take the wheel in the middle of it with
 **Drive from here** and do the rest better.
 
 **To share a drive,** click **Save as a file** and send the file to a friend. They drop it on the toolkit and click **Watch it**: it opens

@@ -14,7 +14,8 @@ it also adds the game to the real app, starts the browser again, and measures ho
 same with a made-up save, and adds a library with that save in it, in a private window.
 
 With `--rom`, a visitor goes the whole way, with clicks and keys (`walk.js`, in the build for tests): adds the game, drives, keeps it, comes back, races
-against it, saves it as a file, and opens that in a browser that has never seen it.
+against it, saves it as a file, and opens that in a browser that has never seen it. In another profile everything that takes a drive away is tried: undone, from
+another track, forgotten, and a download that nobody can vouch for.
 
 Only Python's own library is needed. Nothing leaves this computer.
 """
@@ -180,9 +181,9 @@ def visit(name, program, profile, path, private=False, seconds=150):
 def walk(name, program):
     """The way of a visitor, in profiles of its own. How many steps have failed."""
     failed = 0
-    mine, other = (tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(2))
+    mine, other, third = (tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(3))
     try:
-        for run, profile in (("first", mine), ("back", mine), ("other", other)):
+        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third)):
             got = visit(name, program, profile, f"/walk/?run={run}", seconds=120)
             if got and "home" in got:
                 print(f"{name} cannot show the app here, so nobody has walked through it")
@@ -194,7 +195,7 @@ def walk(name, program):
                 print("  FAILED", json.dumps(got, indent=1, ensure_ascii=False))
                 break
     finally:
-        for profile in (mine, other):
+        for profile in (mine, other, third):
             shutil.rmtree(profile, ignore_errors=True)
     return failed
 

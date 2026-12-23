@@ -112,8 +112,8 @@ pub struct State {
     pub keys: Keys,
     /// The person's last finished drive that they have not kept.
     pub last: Option<LastDrive>,
-    /// The kept drive that undo has taken away last.
-    pub undone: Option<LastDrive>,
+    /// The kept drives that undo has taken away, the last one at the end. They are nowhere else.
+    pub undone: Vec<LastDrive>,
     /// The numbers of kept drives, and which of them are nowhere but here.
     pub(crate) drives: BTreeSet<u32>,
     pub(crate) unsaved: BTreeSet<u32>,
@@ -369,7 +369,7 @@ impl Session {
             let doc = &self.state.doc;
             // A drive that is back need not be brought back.
             let is_back = |u: &LastDrive| u.was.as_ref().is_some_and(|(n, _)| doc.has(*n));
-            self.state.undone.take_if(|u| is_back(u));
+            self.state.undone.retain(|u| !is_back(u));
             self.settle();
         }
         Ok(Redone { redone })

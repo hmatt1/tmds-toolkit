@@ -2,7 +2,7 @@
 //!
 //! - The person's **last finished drive** that they have not kept is held ([`State::last`]), whatever took it away: a restart, going back over
 //!   the finish, another track, a closed game.
-//! - A kept drive that Ctrl+Z has taken away can come back ([`State::undone`]).
+//! - Kept drives that Ctrl+Z has taken away can come back ([`State::undone`]), until the person lets them go.
 //! - Kept drives that are nowhere but here have to be named before they go ([`State::unsaved`]). When a game is closed they are set aside, and they are
 //!   back as soon as a game is open again.
 
@@ -99,8 +99,8 @@ pub(crate) struct Drives {
 }
 
 impl State {
-    /// What would be gone with this window, in words: kept drives that are in no file and in no library, runs that were changed, and a finished one that nobody has
-    /// decided about.
+    /// What would be gone with this window, in words: kept drives that are in no file and in no library, runs that were changed, undone drives,
+    /// and a finished one that nobody has decided about.
     pub fn unsaved(&self) -> Vec<String> {
         let kept = self.unsaved.iter().filter(|n| self.doc.file(**n).is_some());
         let changed = self.unsaved_runs();
@@ -111,6 +111,7 @@ impl State {
             name.unwrap_or_else(|| key.to_string())
         };
         let mut all: Vec<String> = kept.into_iter().map(name).collect();
+        all.extend(self.undone_only_here().map(str::to_owned));
         let waits = self.last.as_ref().is_some_and(|l| !l.declined);
         let is_over = self.persons_finish().is_some();
         if waits || is_over {
@@ -126,6 +127,14 @@ impl State {
             || self.unsaved_runs().next().is_some()
             || last.is_some_and(|l| !l.declined)
             || self.persons_finish().is_some()
+            || self.undone_only_here().next().is_some()
+    }
+
+    /// The names of undone drives that the person does not have as files.
+    fn undone_only_here(&self) -> impl Iterator<Item = &str> {
+        let was = self.undone.iter().filter_map(|u| u.was.as_ref());
+        was.filter(|(n, _)| !self.saved.contains(n))
+            .map(|(_, name)| &**name)
     }
 
     /// Where the host has this ghost, if it looks after it.
@@ -218,11 +227,16 @@ impl Session {
     }
 
     pub(crate) fn bring_back(&mut self, by: By) -> Result<GhostKey, Error> {
-        let last = self.state().undone.clone();
+        let last = self.state().undone.last().cloned();
         let last = last.ok_or_else(|| Error::needs("drive", "no kept drive was taken away"))?;
         let key = self.keep_file(by, &last, None)?;
-        self.state_mut().undone = None;
+        self.state_mut().undone.pop();
         Ok(key)
+    }
+
+    /// The person does not want them back.
+    pub fn let_undone_go(&mut self) {
+        self.state_mut().undone.clear();
     }
 
     fn keep_file(
@@ -269,7 +283,9 @@ impl Session {
         self.has_ghost(number);
         let s = self.state_mut();
         s.drives.insert(number);
-        s.unsaved.insert(number);
+        if !s.saved.contains(&number) {
+            s.unsaved.insert(number);
+        }
     }
 
     /// One more than the highest number that a drive has in its name, here or in the host's storage.
@@ -299,25 +315,25 @@ impl Session {
         shown[..(shown.len() + 1).saturating_sub(SHOWN)].to_vec()
     }
 
-    /// Undo has changed the document: a kept drive that is gone by that can come back.
+    /// Undo has changed the document: kept drives that are gone by that can come back.
     pub(crate) fn look_for_undone(&mut self, was: &Document) {
         let s = self.state();
-        let mut gone = s.drives.iter().filter(|n| was.has(**n) && !s.doc.has(**n));
-        let Some(n) = gone.next_back().copied() else {
-            return;
-        };
-        let Some(file) = was.file(n) else { return };
-        let name = was.name(GhostKey::Number(n)).unwrap_or_default();
-        let undone = LastDrive {
-            track: file.track,
-            time_raw: file.time_raw().and_then(|t| i32::try_from(t).ok()),
-            won: None,
-            was: Some((n, name.into())),
-            skin: was.skin(Whose::Own(n)).unwrap_or(0),
-            declined: true,
-            file: Arc::clone(&file.bytes),
-        };
-        self.state_mut().undone = Some(undone);
+        let gone = s.drives.iter().filter(|n| was.has(**n) && !s.doc.has(**n));
+        let undone = gone.filter_map(|&n| {
+            let file = was.file(n)?;
+            let name = was.name(GhostKey::Number(n)).unwrap_or_default();
+            Some(LastDrive {
+                track: file.track,
+                time_raw: file.time_raw().and_then(|t| i32::try_from(t).ok()),
+                won: None,
+                was: Some((n, name.into())),
+                skin: was.skin(Whose::Own(n)).unwrap_or(0),
+                declined: true,
+                file: Arc::clone(&file.bytes),
+            })
+        });
+        let undone: Vec<LastDrive> = undone.collect();
+        self.state_mut().undone.extend(undone);
     }
 
     /// The person has it as a file now.
@@ -399,7 +415,7 @@ impl Session {
         self.drives = Drives::default();
         let s = self.state_mut();
         s.last = None;
-        s.undone = None;
+        s.undone = Vec::new();
         s.drives = BTreeSet::new();
         s.unsaved = BTreeSet::new();
         s.saved = BTreeSet::new();
@@ -429,6 +445,39 @@ impl Session {
         });
         all.extend(names);
         all
+    }
+
+    /// [`State::unsaved`], and before them the drives that wait for a game.
+    pub fn unsaved(&self) -> Vec<String> {
+        let names = self.drives.parked.iter().filter(|p| self.is_only_here(p));
+        let names = names.map(|p| {
+            let name = p
+                .parts
+                .iter()
+                .find_map(|(part, value)| match (part, value) {
+                    (Part::Name(_), Value::Text(t)) => Some(t.to_string()),
+                    _ => None,
+                });
+            name.unwrap_or_else(|| GhostKey::Number(p.number).to_string())
+        });
+        names.chain(self.state().unsaved()).collect()
+    }
+
+    /// Whether [`Session::unsaved`] has anything.
+    pub fn has_unsaved(&self) -> bool {
+        self.state().has_unsaved() || self.drives.parked.iter().any(|p| self.is_only_here(p))
+    }
+
+    fn is_only_here(&self, p: &Parked) -> bool {
+        let s = self.state();
+        let run = p.parts.iter().find_map(|(_, value)| match value {
+            Value::Run(run) => Some(run),
+            _ => None,
+        });
+        match run {
+            Some(run) => !s.is_run_saved(p.number, run),
+            None => s.unsaved.contains(&p.number),
+        }
     }
 
     /// A program is gone: whatever it was driving is, too, and the wheel is free.

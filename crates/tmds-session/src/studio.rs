@@ -167,6 +167,11 @@ impl Studio {
         self.0.session.borrow_mut().want_sounds(keys);
     }
 
+    /// The person does not want the undone drives back.
+    pub fn let_undone_go(&self) {
+        self.0.session.borrow_mut().let_undone_go();
+    }
+
     /// The open track can be driven on. `balloon`: the ones it is shown with. To be called again when that changes.
     pub fn bring_grounds(&self, balloon: u8, grounds: Option<Grounds>) {
         if let Some(race) = self.0.session.borrow_mut().race_to_change() {

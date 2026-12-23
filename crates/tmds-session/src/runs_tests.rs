@@ -624,6 +624,8 @@ fn a_closed_game_keeps_every_button() {
         assert!(get(&mut s)["driven_to_step"].as_i64() < Some(80));
         s.close_game();
         assert_eq!(s.drive_names(), ["Mine", "Mine, edited"]);
+        // It is nowhere else, so whoever leaves now is asked.
+        assert!(s.has_unsaved() && s.unsaved().contains(&"Mine, edited".into()));
         s.bring_drives_back();
         s.open_race(Some(made_up::race()));
         finish_jobs(&mut s);
@@ -668,9 +670,9 @@ fn steps_of_a_run_can_be_done_again() {
     call(&mut s, SCRIPT, "playback.step", json!({ "steps": 300 }));
     call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
     call(&mut s, SCRIPT, "edit.undo", json!({}));
-    assert!(s.state().undone.is_some());
+    assert_eq!(s.state().undone.len(), 1);
     call(&mut s, SCRIPT, "edit.redo", json!({}));
-    assert!(s.state().doc.has(1) && s.state().undone.is_none());
+    assert!(s.state().doc.has(1) && s.state().undone.is_empty());
     assert!(!s.state().can_redo, "that is the person's");
 }
 
@@ -802,8 +804,9 @@ fn a_saved_run_is_not_named_as_unsaved() {
     );
     call(&mut s, ME, "edit.undo", json!({}));
     assert!(!s.state().has_unsaved());
-    // With a closed game it is set aside all the same.
+    // With a closed game it is set aside all the same, and still nothing to be asked about.
     s.close_game();
+    assert!(!s.has_unsaved() && s.unsaved().is_empty());
     assert_eq!(s.drive_names(), ["Mine", "Mine, edited"]);
     s.bring_drives_back();
     s.open_race(Some(made_up::race()));
@@ -1151,7 +1154,7 @@ fn an_undone_keep_is_a_run_in_every_way() {
     call(&mut s, ME, "edit.undo", json!({}));
     assert_eq!(s.state().stored(2), None);
     assert_eq!(s.state().unsaved(), ["Mine, edited"]);
-    assert!(s.state().undone.is_none(), "it is still there");
+    assert!(s.state().undone.is_empty(), "it is still there");
     call(&mut s, ME, "edit.redo", json!({}));
     assert_eq!(s.state().unsaved(), ["Mine, edited"], "until it is stored");
     // Saved as a file; that says nothing about the next one with this number.

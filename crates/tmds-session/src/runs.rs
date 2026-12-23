@@ -817,11 +817,14 @@ impl State {
 
     /// Changed runs that are not in a file either.
     pub(crate) fn unsaved_runs(&self) -> impl Iterator<Item = u32> + '_ {
-        let is_saved = |n: &u32| match (self.doc.run(*n), self.saved_runs.get(n)) {
-            (Some(run), Some(saved)) => run.buttons == saved.buttons && run.start == saved.start,
-            _ => false,
-        };
-        self.changed_runs().filter(move |n| !is_saved(n))
+        let is_saved = |n: u32| self.doc.run(n).is_some_and(|run| self.is_run_saved(n, run));
+        self.changed_runs().filter(move |n| !is_saved(*n))
+    }
+
+    /// Whether the person has a file of the run with this number that gives the same drive as `run`.
+    pub(crate) fn is_run_saved(&self, number: u32, run: &Run) -> bool {
+        let saved = self.saved_runs.get(&number);
+        saved.is_some_and(|saved| run.buttons == saved.buttons && run.start == saved.start)
     }
 
     /// The runs that are not what they were copied from.

@@ -51,6 +51,10 @@ pub struct Window {
     pub dropped: Vec<egui::DroppedFileHandle>,
     /// Another window has the keyboard.
     pub unfocused: bool,
+    /// Somebody closes the window in the next frame.
+    pub closes: bool,
+    /// What the last frame has asked of the window.
+    pub asked: Vec<egui::ViewportCommand>,
     /// What the device takes; egui assumes 2048 if nobody says.
     pub max_texture_side: Option<usize>,
     pub render_state: Option<RenderState>,
@@ -89,6 +93,8 @@ impl Window {
             spoken: String::new(),
             dropped: Vec::new(),
             unfocused: false,
+            closes: false,
+            asked: Vec::new(),
             max_texture_side: None,
             render_state: gpu.map(|g| RenderState {
                 adapter: g.adapter.clone(),
@@ -117,7 +123,7 @@ impl Window {
         self.time += self.seconds;
         let seconds = self.seconds;
         let [w, h] = self.size;
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(w as f32, h as f32),
@@ -129,6 +135,10 @@ impl Window {
             focused: !self.unfocused,
             ..Default::default()
         };
+        if std::mem::take(&mut self.closes) {
+            let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            window.events.push(egui::ViewportEvent::Close);
+        }
         crate::widgets::check::forget();
         let (host, problems) = (&mut self.host, &mut self.problems);
         let mut out = self.ctx.run_ui(input, |ui| {
@@ -168,6 +178,8 @@ impl Window {
             paint(rs, self.size, &out.textures_delta, &jobs);
         }
         out.textures_delta.clear();
+        let asked = out.viewport_output.values();
+        self.asked = asked.flat_map(|v| v.commands.clone()).collect();
         out.viewport_output
             .values()
             .map(|v| v.repaint_delay)

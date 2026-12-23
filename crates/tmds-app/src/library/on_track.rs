@@ -310,10 +310,10 @@ impl TmdsApp {
         let (there, was_undone) = {
             let session = self.host.shell().session();
             let s = session.state();
-            let undone = s.undone.as_ref().and_then(|u| u.was.as_ref());
+            let mut undone = s.undone.iter().filter_map(|u| u.was.as_ref());
             // A kept run is a ghost with a file. If that is undone, it is a run again, and has all that the file had.
             let is_run = number == REPLACED || s.doc.run(number).is_some();
-            let was_undone = is_run || undone.is_some_and(|w| w.0 == number);
+            let was_undone = is_run || undone.any(|w| w.0 == number);
             (s.doc.file(number).is_some(), was_undone)
         };
         let desk = &self.desk;

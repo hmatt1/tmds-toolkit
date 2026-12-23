@@ -138,7 +138,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/editor/`  | The input editor under the picture: a ghost's buttons on a timeline ([design](studio/editor.md)). |
 | `host/pace.rs`   | Even time out of the trembling moments at which pictures are asked for.                      |
 | `host/leave.rs`  | Web: the browser's question before a page is left with drives that are kept nowhere, or while something is being kept. |
-| `drives.rs`      | A part of `app.rs`: drives that are kept nowhere are named before a game is closed or forgotten. |
+| `drives.rs`      | A part of `app.rs`: drives that are kept nowhere are named before a game is closed or forgotten, and before the desktop's window closes. |
 | `host/pads.rs`   | Gamepads: the browser's interface, `gilrs` on Windows and macOS, none on Linux.             |
 | `widgets.rs`, `keys.rs` | The widgets and keys of views that have moved to the session: each sends a command. The keys for driving go to the session directly. |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
@@ -348,7 +348,8 @@ the real app, starts the browser again and measures; it fails if they do not com
 the script itself, and twice: the second time nothing may be added.
 
 With a ROM a visitor also goes the whole way (`walk.js`), with clicks and keys: adds the game, drives, keeps two drives, chooses a key, comes back after the browser was closed, watches one, races against it, saves it as a file, and opens
-that file in a browser that has never seen it, where its buttons have to give exactly the same drive. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
+that file in a browser that has never seen it, where its buttons have to give exactly the same drive. In a third profile drives are undone several times, from another track, and forgotten one after the other: each has to come back,
+and the page has to ask before it is left whenever one is nowhere else, also while a download has only begun. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
 `browser-tests`, never in the published one. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
@@ -574,8 +575,8 @@ trigger positions are in a collapsed **Technical details** section.
     plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is only here. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
     day in UTC, but no name; the details say so).
   - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars. Ctrl+Z takes a kept drive away, once however long it
-    is held, and **Bring it back** undoes that. Before the game is closed or forgotten, drives that are kept nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
-    the desktop nothing asks yet when the window is closed). A save that is dropped on the window waits until nobody drives.
+    is held. All that were undone, of any track, are named until **Bring them back** or **Let them go**, and count as kept nowhere. Before the game is closed or forgotten, drives that are kept nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
+    the desktop the window stays open and asks, but only for such a drive). A save that is dropped on the window waits until nobody drives.
   - **Above the details**, when such a ghost is followed: whether its buttons give exactly this drive, **Save as a file**, **Rename**, **Don't keep it**, **Forget it**, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
   - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
   - **Edit** (in the bar and beside a kept drive) opens the buttons of a ghost on a timeline, as a copy that can be changed: draw a press by dragging, pull its ends, move it, type its steps, press it for one step with a click, select a stretch, copy, paste, delete, put time in or
@@ -835,7 +836,7 @@ M8 (your tracks), with M7's views and Files on a phone: wasm 6,175,524 B raw, 2,
 
 M11, trial of the session: wasm 6,275,302 B raw, 2,580,846 B gzip.
 
-M12 and M15, the library and driving, with kept drives: wasm 7,316,541 B raw, 3,015,938 B gzip.
+M12 and M15, the library and driving, with kept drives: wasm 7,310,231 B raw, 3,015,822 B gzip.
 
 M11, the trial put right after its reviews: wasm 6,302,024 B raw, 2,592,676 B gzip.
 
