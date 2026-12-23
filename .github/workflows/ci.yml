@@ -41,13 +41,9 @@ jobs:
       - name: WebAssembly build of tmds-core
         run: cargo build -p tmds-core --target wasm32-unknown-unknown --locked
 
-  # Code only these systems compile, such as the desktop app's sound player.
-  desktop:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  # Code only Windows compiles, such as the desktop app's sound player. macOS has its own workflow (macos.yml).
+  windows:
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

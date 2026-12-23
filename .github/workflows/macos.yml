@@ -1,0 +1,30 @@
+# Compiles the desktop app on macOS. Apart from CI, because GitHub often has no free Mac and then cancels the job, which
+# would mark a good commit as failed. Runs weekly and by hand (Actions > macOS > Run workflow).
+name: macOS
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: rustup toolchain install && rustup show
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check the app
+        run: cargo check -p tmds-app --locked
