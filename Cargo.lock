@@ -3543,6 +3543,7 @@ dependencies = [
  "log",
  "pollster",
  "rfd",
+ "serde",
  "serde_json",
  "sha1_smol",
  "tmds-core",

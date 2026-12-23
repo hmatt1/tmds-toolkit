@@ -34,6 +34,8 @@ pub struct Window {
     pub spoken: String,
     /// Files that are dropped on the window in the next frame.
     pub dropped: Vec<egui::DroppedFileHandle>,
+    /// Another window has the keyboard.
+    pub unfocused: bool,
     /// What the device takes; egui assumes 2048 if nobody says.
     pub max_texture_side: Option<usize>,
     pub render_state: Option<RenderState>,
@@ -69,6 +71,7 @@ impl Window {
             copied: None,
             spoken: String::new(),
             dropped: Vec::new(),
+            unfocused: false,
             max_texture_side: None,
             render_state: gpu.map(|g| RenderState {
                 adapter: g.adapter.clone(),
@@ -104,6 +107,7 @@ impl Window {
             max_texture_side: self.max_texture_side,
             events,
             dropped_files: std::mem::take(&mut self.dropped),
+            focused: !self.unfocused,
             ..Default::default()
         };
         crate::widgets::check::forget();

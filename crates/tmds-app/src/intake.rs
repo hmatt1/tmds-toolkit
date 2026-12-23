@@ -14,11 +14,20 @@ use crate::viewers::extension;
 
 pub enum Intake {
     Rom(Box<RomSource>),
-    Save(SaveFile),
+    Save(Box<Save>),
     /// A single file of the game that has a viewer.
     Single(LoadedFile),
     /// Nothing is opened, and what was open stays. The reason holds neither the file's name nor anything from it.
     Refused(String),
+    /// The same for a DS game that is not the supported one.
+    WrongGame(String),
+}
+
+/// A save, and what its file is called, which is where its first name comes from. The bytes are gone.
+pub struct Save {
+    pub save: SaveFile,
+    pub name: String,
+    pub sha1: String,
 }
 
 /// How packed files begin: zip (also an empty or a split one), 7z, RAR, gzip.
@@ -59,7 +68,13 @@ pub fn sort(file: LoadedFile) -> Intake {
     };
     let (name, bytes) = (file.label(), file.bytes());
     let no_save = match SaveFile::parse(bytes) {
-        Ok(save) => return Intake::Save(save),
+        Ok(save) => {
+            return Intake::Save(Box::new(Save {
+                save,
+                name: name.to_owned(),
+                sha1: file.sha1_hex().to_owned(),
+            }));
+        }
         Err(e) => e,
     };
     // Neither an ending nor the first few bytes prove anything: other programs' Lua scripts begin like the game's, and hold the
@@ -67,20 +82,19 @@ pub fn sort(file: LoadedFile) -> Intake {
     if Nsbmd::parse(bytes).is_ok() || Chunk::parse(bytes).is_ok() {
         return Intake::Single(file);
     }
-    let why = if PACKED.iter().any(|p| bytes.starts_with(p)) {
-        "it is packed, as a zip file is. Unpack it first, then open the ROM or the save that is in it".to_owned()
+    if PACKED.iter().any(|p| bytes.starts_with(p)) {
+        let why = "This file is packed, as a zip file is. Unpack it first, then add the file that is inside.";
+        Intake::Refused(why.to_owned())
     } else if was_meant_as_a_save(name, bytes, &no_save) {
-        no_save.to_string()
+        Intake::Refused(format!("This save can't be opened: {no_save}."))
     } else if is_a_rom(name, bytes) {
-        "it is not the supported ROM. Other versions of the game can't be opened yet, nor can a trimmed or changed copy of \
-         TrackMania DS (USA). The README has the SHA-1 of the right file, to compare"
-            .to_owned()
+        let why = "This isn't the right game file. The toolkit works with TrackMania DS (USA) only, not with other versions or \
+                   changed copies.";
+        Intake::WrongGame(why.to_owned())
     } else {
-        "the toolkit opens the TrackMania DS (USA) ROM, a save of that game, and single models (.nsbmd) and scripts (.luac, \
-         .dcsc) from it"
-            .to_owned()
-    };
-    Intake::Refused(format!("This file was not opened: {why}."))
+        let why = "The toolkit can't open this file. It takes your game, saves of it, and single models and scripts from it.";
+        Intake::Refused(why.to_owned())
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -115,7 +129,7 @@ mod tests {
 
     fn refusal(name: &str, bytes: &[u8]) -> String {
         match sorted(name, bytes) {
-            Intake::Refused(why) => why,
+            Intake::Refused(why) | Intake::WrongGame(why) => why,
             _ => panic!("{name}: not refused"),
         }
     }
@@ -155,7 +169,7 @@ mod tests {
             ("x.luac", synth::foreign_script("diary")),
         ] {
             let why = refusal(name, &bytes);
-            assert!(why.contains("the toolkit opens the") && !why.contains("diary"));
+            assert!(why.contains("The toolkit can't open this file") && !why.contains("diary"));
         }
         for name in [
             "x.nsbmd",
@@ -166,7 +180,7 @@ mod tests {
             "x.bin",
         ] {
             let why = refusal(name, b"Dear diary");
-            assert!(why.contains("the toolkit opens the TrackMania DS (USA) ROM, a save"));
+            assert!(why.contains("It takes your game, saves of it, and single models"));
             assert!(!why.contains("diary") && !why.contains(name), "{why}");
         }
     }
@@ -219,12 +233,13 @@ mod tests {
         rom.resize(5000, 1);
         let why = refusal("other.nds", &rom);
         for said in [
-            "Other versions of the game can't",
-            "trimmed or changed copy",
-            "README",
+            "isn't the right game file",
+            "(USA) only",
+            "other versions or changed copies",
         ] {
             assert!(why.contains(said), "{why}");
         }
+        assert!(matches!(sorted("other.nds", &rom), Intake::WrongGame(_)));
         // The same without that title, and without the ending but with the logo's check value.
         assert_eq!(refusal("other.nds", &[1; 5000]), why);
         rom[0x15C..0x15E].copy_from_slice(&LOGO_CHECK.1);

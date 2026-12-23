@@ -35,14 +35,16 @@ It is a read-only viewer: it never changes your game file or your save.
 
 1. Open **[the toolkit](https://hmatt1.github.io/tmds-toolkit/)** in a recent Chrome, Edge, Firefox or Safari. It
    needs **WebGPU**, which the page checks for. If your browser doesn't have it, the page tells you.
-2. Click **Open file…** (or drag your ROM onto the page). You need your own copy of **TrackMania DS (USA)**. The
-   toolkit doesn't include the game.
+2. Click **Add your game…** (or drag your ROM onto the page). You need your own copy of **TrackMania DS (USA)**. The
+   toolkit doesn't include the game. It remembers yours in your browser, on your device only, so next time it opens by itself.
+   Untick the box if you don't want that.
 3. Explore:
    - **Tracks** opens first. Pick a track on the left, then turn it, fly around it, or see it from the start line. You
      can switch between sunrise, day and sunset. On a race, press **Play** to watch its medal ghosts drive.
-   - **Your tracks**, inside Tracks, shows the tracks you built. Open your **save file** there. Emulators
+   - **Your tracks**, inside Tracks, shows the tracks you built. Add your **save file** with **+ Add file**. Emulators
      keep it beside the ROM or in a folder called Battery or Saves. It has the ROM's name and ends in `.sav` or `.dsv`.
    - **Cars** shows the three cars with all their skins, and compares them.
+   - **Library** shows what is open and what is kept. **Forget** removes the toolkit's copy; your own file stays as it is.
    - **Files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
      as readable tables.
    - **Blocks** lists every track block of the three environments (Stadium, Desert, Rally), with a search. **Folders**

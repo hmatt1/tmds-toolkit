@@ -1,0 +1,151 @@
+//! Where the library keeps things: the calls that every store answers, one after the other and off the UI's way, and the stores for
+//! tests. `folder.rs` is the desktop's, `web.rs` the web's.
+
+use super::index::Index;
+#[cfg(not(target_arch = "wasm32"))]
+use super::index::NewItem;
+
+/// Why something did not work. No text in it: what is said is in `flow.rs`, and nothing of the system's own words, which could name a
+/// folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// There is no place, or we may not use it.
+    Refused,
+    /// No room.
+    Full,
+    /// The stored file is not what it was, or is not there.
+    Damaged,
+    /// The library was written by a newer version, and is left alone.
+    Newer,
+    /// Another window holds it and does not let go. In a browser, transactions wait for each other.
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
+    Busy,
+}
+
+/// The library as it was found.
+#[derive(Clone)]
+pub struct Found {
+    pub index: Index,
+    /// The list was damaged and has been made again from the files.
+    pub remade: bool,
+}
+
+pub type Answer<T> = Result<T, Trouble>;
+
+/// What can be asked of a store. Each call is complete in itself: whatever stops it halfway, the next [`Store::load`] finds either
+/// what was there before or what was wanted.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait Store: Send {
+    /// The list. Removes what an interrupted call may have left of our own.
+    fn load(&mut self) -> Answer<Found>;
+    /// The bytes of an item, checked against its hash.
+    fn read(&mut self, file: &str, len: u64) -> Answer<Vec<u8>>;
+    /// Keeps bytes, whose hash and length `new` has. Writes them again if they are there: that repairs them.
+    fn keep(&mut self, new: &NewItem, bytes: &[u8]) -> Answer<Index>;
+    /// Forgets the item with this id, if it still has these bytes.
+    fn forget(&mut self, id: &str, file: &str) -> Answer<Index>;
+    /// Forgets everything that is ours, and nothing else.
+    fn clear(&mut self) -> Answer<()>;
+}
+
+/// The clock, in seconds since 1970.
+pub fn now() -> u64 {
+    let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
+/// A system without a place for us.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Nowhere;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Store for Nowhere {
+    fn load(&mut self) -> Answer<Found> {
+        Err(Trouble::Refused)
+    }
+    fn read(&mut self, _: &str, _: u64) -> Answer<Vec<u8>> {
+        Err(Trouble::Refused)
+    }
+    fn keep(&mut self, _: &NewItem, _: &[u8]) -> Answer<Index> {
+        Err(Trouble::Refused)
+    }
+    fn forget(&mut self, _: &str, _: &str) -> Answer<Index> {
+        Err(Trouble::Refused)
+    }
+    fn clear(&mut self) -> Answer<()> {
+        Err(Trouble::Refused)
+    }
+}
+
+/// For tests: in memory, shared by its clones as a folder is by windows, and with the troubles that a real one has.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[derive(Clone, Default)]
+pub struct Memory(pub std::sync::Arc<std::sync::Mutex<Kept>>);
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[derive(Default)]
+pub struct Kept {
+    pub index: Option<Index>,
+    pub files: std::collections::BTreeMap<String, Vec<u8>>,
+    /// Every call fails like this.
+    pub always: Option<Trouble>,
+    /// Keeping does.
+    pub on_keep: Option<Trouble>,
+    /// How long every call takes.
+    pub takes: std::time::Duration,
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl Memory {
+    fn kept(&self) -> Answer<std::sync::MutexGuard<'_, Kept>> {
+        let takes = self.0.lock().expect("the memory").takes;
+        std::thread::sleep(takes);
+        let kept = self.0.lock().expect("the memory");
+        kept.always.map_or(Ok(()), Err)?;
+        Ok(kept)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl Store for Memory {
+    fn load(&mut self) -> Answer<Found> {
+        Ok(Found {
+            index: self.kept()?.index.clone().unwrap_or_default(),
+            remade: false,
+        })
+    }
+    fn read(&mut self, file: &str, len: u64) -> Answer<Vec<u8>> {
+        let kept = self.kept()?;
+        let bytes = kept.files.get(file).ok_or(Trouble::Damaged)?;
+        let hash = sha1_smol::Sha1::from(bytes).digest().to_string();
+        if bytes.len() as u64 != len || hash != file {
+            return Err(Trouble::Damaged);
+        }
+        Ok(bytes.clone())
+    }
+    fn keep(&mut self, new: &NewItem, bytes: &[u8]) -> Answer<Index> {
+        let mut kept = self.kept()?;
+        kept.on_keep.map_or(Ok(()), Err)?;
+        kept.files.insert(new.file.clone(), bytes.to_vec());
+        let mut index = kept.index.take().unwrap_or_default();
+        index.keep(new, now());
+        kept.index = Some(index.clone());
+        Ok(index)
+    }
+    fn forget(&mut self, id: &str, file: &str) -> Answer<Index> {
+        let mut kept = self.kept()?;
+        let mut index = kept.index.take().unwrap_or_default();
+        if index.forget(id, file, now()) {
+            index.gone.clear();
+            kept.files.remove(file);
+        }
+        kept.index = Some(index.clone());
+        Ok(index)
+    }
+    fn clear(&mut self) -> Answer<()> {
+        let mut kept = self.kept()?;
+        kept.index = None;
+        kept.files.clear();
+        Ok(())
+    }
+}

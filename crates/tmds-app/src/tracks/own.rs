@@ -3,9 +3,9 @@
 //! shown like a built-in one. Here are the list, what is said about a track, and what is said when there is none.
 //!
 //! **Privacy.** A track's and its author's name are shown here, where the game shows them, and go nowhere else: no error, no log,
-//! and no type with `Debug` holds them. A save is forgotten when it is closed or another one is opened.
-
-use std::rc::Rc;
+//! and no type with `Debug` holds them. A save is forgotten when it is closed.
+//!
+//! Several saves can be open. There is none that is "the" open one: the list has the tracks of all, each save under its name.
 
 use eframe::egui;
 use tmds_core::custom::{CustomTrack, Missing, Note, PackedTrack, Problem, TrackHeader, missing};
@@ -16,11 +16,7 @@ use tmds_core::tracks::{CustomSource, PlaceOptions, TimeOfDay, Track, TrackLibra
 use super::scene::{self, Goal};
 use super::{DataState, Opened, TracksView, list_row};
 use crate::rom_source::RomSource;
-use crate::viewers::{Panels, SaveRequest, swatch};
-
-/// What `--select` calls the track in a slot: `save/3`.
-#[cfg(not(target_arch = "wasm32"))]
-const SELECT_PREFIX: &str = "save/";
+use crate::viewers::{OpenSave, Panels, SaveRequest, swatch};
 
 /// How a track is marked in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +36,7 @@ impl Mark {
     }
 }
 
-/// A used slot in the list.
+/// A used slot in the list. Slots of different saves can have the same `source`: only with the save it names a track.
 struct Row {
     source: TrackSource,
     /// The track's name; the slot's number where nothing vouches for a name.
@@ -51,16 +47,23 @@ struct Row {
     reason: Option<String>,
 }
 
-/// The open save and its list.
-#[derive(Default)]
-pub struct Own {
-    save: Option<Rc<SaveFile>>,
-    /// The list shows "Your tracks" instead of an environment.
-    pub listed: bool,
+/// An open save and its list.
+struct Listed {
+    open: OpenSave,
     /// Made with the ROM's catalog, when that has been read.
     rows: Option<Vec<Row>>,
-    /// The save has just been opened: its list is shown, and its first track.
-    arrived: bool,
+}
+
+/// The open saves and their lists.
+#[derive(Default)]
+pub struct Own {
+    saves: Vec<Listed>,
+    /// The save that the open track is from, if it is one of these.
+    current: u32,
+    /// The list shows "Your tracks" instead of an environment.
+    pub listed: bool,
+    /// This save has just been opened: its list is shown, and its first track.
+    arrived: Option<u32>,
     pub request: Option<SaveRequest>,
 }
 
@@ -192,26 +195,45 @@ fn note_text(n: Note) -> Option<String> {
 }
 
 impl Own {
-    /// Another save, or none.
-    fn set(&mut self, save: Option<Rc<SaveFile>>) {
-        *self = Self {
-            arrived: save.is_some(),
-            listed: self.listed || save.is_some(),
-            save,
-            ..Self::default()
-        };
+    /// These saves are open now, in this order.
+    fn set(&mut self, saves: &[OpenSave], arrived: Option<u32>) {
+        let mut old = std::mem::take(&mut self.saves);
+        self.saves = saves
+            .iter()
+            .map(|open| {
+                let known = old.iter().position(|l| l.open.id == open.id);
+                Listed {
+                    rows: known.and_then(|k| old[k].rows.take()),
+                    open: open.clone(),
+                }
+            })
+            .collect();
+        self.listed |= arrived.is_some();
+        self.arrived = arrived;
+    }
+
+    fn save(&self, id: u32) -> Option<&Listed> {
+        self.saves.iter().find(|l| l.open.id == id)
+    }
+
+    /// The rows of the save that the open track is from.
+    fn rows_beside(&self) -> impl Iterator<Item = &Row> {
+        let save = self.save(self.current);
+        save.into_iter().flat_map(|l| l.rows.iter().flatten())
     }
 
     /// Another list is shown, and no track of the save opens by itself.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn leave(&mut self) {
-        (self.listed, self.arrived) = (false, false);
+        (self.listed, self.arrived) = (false, None);
     }
 
     /// Placing showed that a track cannot be drawn, such as one with a block over the edge of the grid: the list says so from now
     /// on.
     pub fn refuse(&mut self, source: TrackSource, reason: &str) {
-        let mut rows = self.rows.iter_mut().flatten();
+        let id = self.current;
+        let saves = self.saves.iter_mut().filter(|l| l.open.id == id);
+        let mut rows = saves.flat_map(|l| l.rows.iter_mut().flatten());
         if let Some(r) = rows.find(|r| r.source == source && r.mark.is_shown()) {
             (r.mark, r.reason) = (Mark::Refused, Some(reason.to_owned()));
         }
@@ -229,7 +251,7 @@ impl Own {
         let CustomSource::Slot(n) = from else {
             return Err("it is not in a save".into());
         };
-        let save = self.save.as_ref().ok_or("no save is open")?;
+        let save = &self.save(self.current).ok_or("no save is open")?.open.save;
         let packed = save.track(n).map_err(|e| e.to_string())?;
         let time = keep.or(packed.header.time_of_day).or(Some(TimeOfDay::Day));
         let placed = rom
@@ -253,27 +275,29 @@ impl Own {
     }
 }
 
-/// The slot that `--select save/3` asks for; `None` when it asks for something else.
+/// The save, by its number in this run, and the slot that `--select s2/3` asks for. `save/3` means the first one. `None` when it asks
+/// for something else.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn selected_slot(name: &str) -> Option<Result<u8, String>> {
-    let head = name.get(..SELECT_PREFIX.len())?;
-    if !head.eq_ignore_ascii_case(SELECT_PREFIX) {
-        return None;
-    }
-    let slot = &name[SELECT_PREFIX.len()..];
-    Some(
-        slot.parse().map_err(|_| {
-            format!("no such slot: they are numbered 0 to 59, as in {SELECT_PREFIX}3")
-        }),
-    )
+pub fn selected_slot(name: &str) -> Option<Result<(Option<u32>, u8), String>> {
+    let (head, slot) = name.split_once('/')?;
+    let save = if head.eq_ignore_ascii_case("save") {
+        None
+    } else {
+        // `sta/easy/0` is none of them.
+        Some(head.strip_prefix(['s', 'S'])?.parse().ok()?)
+    };
+    let slot = slot.parse().map(|slot| (save, slot));
+    Some(slot.map_err(|_| "no such slot: they are numbered 0 to 59, as in save/3".to_owned()))
 }
 
 impl TracksView {
-    /// Takes the save that has been opened, or forgets the one that was.
-    pub(super) fn replace_save(&mut self, save: Option<Rc<SaveFile>>) {
-        self.own.set(save);
-        // A track of the old save goes with it.
-        self.close_own();
+    /// Takes the saves that are open now.
+    pub(super) fn replace_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) {
+        self.own.set(saves, arrived);
+        // A track goes with its save.
+        if self.own.save(self.own.current).is_none() {
+            self.close_own();
+        }
     }
 
     fn close_own(&mut self) {
@@ -291,15 +315,17 @@ impl TracksView {
     /// Once the ROM's catalog is there: the list of the save, and, when it has just been opened, its first track.
     pub(super) fn prepare_own(&mut self, width: f32) {
         self.make_rows();
-        if !std::mem::take(&mut self.own.arrived) {
+        let Some(id) = self.own.arrived.take() else {
             return;
-        }
+        };
         let mut panels = self.panels.unwrap_or_else(|| Panels::for_width(width));
         panels.list = true;
         // On a phone the list has the window to itself.
         panels.info &= Panels::for_width(width).info;
         self.panels = Some(panels);
-        let rows = self.own.rows.iter().flatten();
+        self.reveal = true;
+        self.own.current = id;
+        let rows = self.own.rows_beside();
         let all: Vec<TrackSource> = rows
             .filter(|r| r.mark.is_shown())
             .map(|r| r.source)
@@ -315,18 +341,24 @@ impl TracksView {
     }
 
     fn make_rows(&mut self) {
-        if let (None, Some(save), DataState::Ready(data)) =
-            (&self.own.rows, &self.own.save, &self.state)
-        {
-            self.own.rows = Some(rows(save, &data.library.catalog));
+        let DataState::Ready(data) = &self.state else {
+            return;
+        };
+        for l in self.own.saves.iter_mut().filter(|l| l.rows.is_none()) {
+            l.rows = Some(rows(&l.open.save, &data.library.catalog));
         }
     }
 
-    /// Shows the track in a slot, as `--select` asks.
+    /// Shows the track in a slot, as `--select` asks. Without an `id` it is one of the first save.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn select_slot(&mut self, slot: u8) -> Result<(), String> {
-        let save = self.own.save.as_ref();
-        let save = save.ok_or("no save is open: give one after the ROM")?;
+    pub(super) fn select_slot(&mut self, id: Option<u32>, slot: u8) -> Result<(), String> {
+        let first = self
+            .own
+            .saves
+            .first()
+            .ok_or("no save is open: give one after the ROM")?;
+        let id = id.unwrap_or(first.open.id);
+        let save = &self.own.save(id).ok_or("no such save is open")?.open.save;
         // What is wrong with the slot is said here; that it is empty, too.
         if let Err(e) = save.track(slot)
             && !save.used_slots().any(|s| s.number == slot)
@@ -334,21 +366,23 @@ impl TracksView {
             return Err(format!("slot {slot}: {e}"));
         }
         self.make_rows();
-        let mut rows = self.own.rows.iter().flatten();
-        let source = rows.find(|r| r.source.number == slot).map(|r| r.source);
-        self.own.arrived = false;
+        self.own.arrived = None;
         self.own.listed = true;
+        self.own.current = id;
+        let mut rows = self.own.rows_beside();
+        let source = rows.find(|r| r.source.number == slot).map(|r| r.source);
+        drop(rows);
         self.open(source.ok_or("the ROM's blocks cannot be read")?);
         self.reveal = true;
         self.open_error.clone().map_or(Ok(()), Err)
     }
 
-    /// The list of the save's tracks, or what to do to get one. Whether a track was clicked, be it the open one.
+    /// The tracks of all open saves, or what to do to get some. Whether a track was clicked, be it the open one.
     pub(super) fn own_list(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(save) = self.own.save.clone() else {
+        if self.own.saves.is_empty() {
             ui.add_space(6.0);
             ui.label(
-                "Tracks you built in the game are in its save file. Open that file, or drop it on the window, to see \
+                "Tracks you built in the game are in its save file. Add that file, or drop it on the window, to see \
                  them here.",
             );
             ui.add_space(4.0);
@@ -357,74 +391,61 @@ impl TracksView {
                  ends in .sav or .dsv.",
             );
             ui.add_space(8.0);
-            if ui.button("Open a save…").clicked() {
+            if ui.button("Add a save…").clicked() {
                 self.own.request = Some(SaveRequest::Open);
             }
             ui.add_space(4.0);
             ui.weak("The file stays on this device and is never changed.");
             return false;
-        };
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Open another save…").clicked() {
-                self.own.request = Some(SaveRequest::Open);
-            }
-            if ui
-                .button("Close it")
-                .on_hover_text("Forget this save. The file itself stays as it is.")
-                .clicked()
-            {
-                self.own.request = Some(SaveRequest::Close);
-            }
-        });
-        if let Some(w) = save.warning() {
-            ui.colored_label(ui.visuals().warn_fg_color, w);
         }
-        let rows = self.own.rows.as_deref().unwrap_or(&[]);
         let mut clicked = None;
+        let selected = self.selected.filter(|s| s.as_custom().is_some());
+        let mut list = SlotList {
+            selected: selected.map(|s| (self.own.current, s)),
+            reveal: self.reveal && selected.is_some(),
+            clicked: &mut clicked,
+        };
         egui::ScrollArea::vertical()
             .id_salt("tracks_own_list")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(6.0);
-                if let Some(p) = save.list_problem() {
-                    let text = format!("Your tracks can't be shown: {p}.");
-                    ui.colored_label(ui.visuals().warn_fg_color, text);
-                } else if rows.is_empty() {
-                    ui.label("This save has no custom tracks.");
-                }
-                for r in rows {
-                    let mark = match r.mark {
-                        Mark::Ready => None,
-                        Mark::Unfinished => Some(("not finished yet", ui.visuals().warn_fg_color)),
-                        Mark::Damaged => Some(("damaged", ui.visuals().error_fg_color)),
-                        Mark::Refused => Some(("can't be shown", ui.visuals().error_fg_color)),
-                    };
-                    let selected = self.selected == Some(r.source);
-                    let mut shown = list_row(ui, &r.name, &r.small, mark, selected);
-                    if let Some(reason) = &r.reason {
-                        shown = shown.on_hover_text(reason);
-                    }
-                    if self.reveal && selected {
-                        shown.scroll_to_me(Some(egui::Align::Center));
-                        self.reveal = false;
-                    }
-                    if shown.clicked() {
-                        clicked = Some(r.source);
+                if let [only] = &self.own.saves[..] {
+                    list.show(ui, only);
+                } else {
+                    for l in &self.own.saves {
+                        // The name is one's own: it is cut off where it is too long, not broken.
+                        let title = egui::RichText::new(&l.open.name).strong();
+                        let open = list.reveal && self.own.current == l.open.id;
+                        egui::CollapsingHeader::new(title)
+                            .id_salt(("tracks_own_save", l.open.id))
+                            .default_open(true)
+                            .open(open.then_some(true))
+                            .show_unindented(ui, |ui| list.show(ui, l));
                     }
                 }
                 ui.add_space(8.0);
-                ui.collapsing("About this save", |ui| about_save(ui, &save));
+                let add = ui.button("Add a save…");
+                if add
+                    .on_hover_text("Its tracks are listed here, too")
+                    .clicked()
+                {
+                    self.own.request = Some(SaveRequest::Open);
+                }
             });
-        if let Some(s) = clicked {
-            self.open(s);
+        // Once is enough. If it has not been in a list yet, it will be in the next frame.
+        self.reveal &= list.reveal;
+        if let Some((id, source)) = clicked {
+            self.own.current = id;
+            self.open(source);
         }
         clicked.is_some()
     }
 
     /// Beside a slot that cannot be drawn: which one it is, and why.
     pub(super) fn own_refused(&self, ui: &mut egui::Ui) {
-        let rows = self.own.rows.iter().flatten();
-        let Some(r) = rows.into_iter().find(|r| Some(r.source) == self.selected) else {
+        let mut rows = self.own.rows_beside();
+        let Some(r) = rows.find(|r| Some(r.source) == self.selected) else {
             return;
         };
         ui.heading(&r.name);
@@ -435,17 +456,9 @@ impl TracksView {
         ui.add_space(4.0);
         ui.weak("Nothing in the save has been changed.");
         // Only where nothing speaks against it.
-        let sound = self
-            .own
-            .save
-            .as_ref()
-            .is_some_and(|s| s.warning().is_none());
-        let refused = self
-            .own
-            .rows
-            .iter()
-            .flatten()
-            .filter(|r| !r.mark.is_shown());
+        let save = self.own.save(self.own.current);
+        let sound = save.is_some_and(|l| l.open.save.warning().is_none());
+        let refused = self.own.rows_beside().filter(|r| !r.mark.is_shown());
         if sound && refused.count() == 1 {
             ui.weak("Your other tracks are not affected.");
         }
@@ -457,6 +470,12 @@ impl TracksView {
         let kind = t.source.kind;
         ui.heading(h.track_name.shown());
         ui.label(format!("by {}", h.author_name.shown()));
+        // With one save that is no question.
+        if self.own.saves.len() > 1
+            && let Some(l) = self.own.save(self.own.current)
+        {
+            ui.weak(format!("in {}", l.open.name));
+        }
         ui.label(scene::kind_hint(kind));
         ui.add_space(4.0);
         if own.missing.is_empty() {
@@ -540,6 +559,55 @@ impl TracksView {
                     }
                 });
         }
+    }
+}
+
+/// Draws the lists of saves, one after the other.
+struct SlotList<'a> {
+    /// The open track, and the save it is from.
+    selected: Option<(u32, TrackSource)>,
+    /// It is still to be scrolled to.
+    reveal: bool,
+    clicked: &'a mut Option<(u32, TrackSource)>,
+}
+
+impl SlotList<'_> {
+    fn show(&mut self, ui: &mut egui::Ui, l: &Listed) {
+        let save = &l.open.save;
+        if let Some(w) = save.warning() {
+            ui.colored_label(ui.visuals().warn_fg_color, w);
+        }
+        let rows = l.rows.as_deref().unwrap_or(&[]);
+        if let Some(p) = save.list_problem() {
+            let text = format!("Your tracks can't be shown: {p}.");
+            ui.colored_label(ui.visuals().warn_fg_color, text);
+        } else if rows.is_empty() {
+            ui.label("This save has no custom tracks.");
+        }
+        for r in rows {
+            let mark = match r.mark {
+                Mark::Ready => None,
+                Mark::Unfinished => Some(("not finished yet", ui.visuals().warn_fg_color)),
+                Mark::Damaged => Some(("damaged", ui.visuals().error_fg_color)),
+                Mark::Refused => Some(("can't be shown", ui.visuals().error_fg_color)),
+            };
+            let selected = self.selected == Some((l.open.id, r.source));
+            let mut shown = list_row(ui, &r.name, &r.small, mark, selected);
+            if let Some(reason) = &r.reason {
+                shown = shown.on_hover_text(reason);
+            }
+            if self.reveal && selected {
+                shown.scroll_to_me(Some(egui::Align::Center));
+                self.reveal = false;
+            }
+            if shown.clicked() {
+                *self.clicked = Some((l.open.id, r.source));
+            }
+        }
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("About this save")
+            .id_salt(("tracks_own_about_save", l.open.id))
+            .show(ui, |ui| about_save(ui, save));
     }
 }
 

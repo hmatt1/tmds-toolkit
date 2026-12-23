@@ -93,8 +93,8 @@ pub trait SourceView {
     fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
         Err("only the Tracks view has ghosts".to_owned())
     }
-    /// A save has been opened, or closed (`None`). Whether this view shows the tracks in it.
-    fn set_save(&mut self, _save: Option<&Rc<SaveFile>>) -> bool {
+    /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
+    fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false
     }
     /// What the visitor has asked for in this view since the last call.
@@ -107,13 +107,28 @@ pub trait SourceView {
     fn ui(&mut self, ui: &mut egui::Ui);
 }
 
+/// A save that is open. No `Debug`: names are personal.
+#[derive(Clone)]
+pub struct OpenSave {
+    /// Never used again in this run. In commands it is `s1` (`docs/studio/session.md` §2).
+    pub id: u32,
+    pub name: String,
+    /// Of the whole file.
+    pub sha1: String,
+    pub save: Rc<SaveFile>,
+}
+
 /// What a view asks the app to do about saves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveRequest {
     /// Let the visitor pick one.
     Open,
-    /// Forget the open one.
-    Close,
+}
+
+/// All but the one that is shown.
+pub fn others<T>(all: &mut [T], shown: Option<usize>) -> impl Iterator<Item = &mut T> {
+    let all = all.iter_mut().enumerate();
+    all.filter(move |(i, _)| Some(*i) != shown).map(|(_, v)| v)
 }
 
 /// What a source view gets when it opens.

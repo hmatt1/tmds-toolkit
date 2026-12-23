@@ -13,6 +13,8 @@ workspace = true
 # Compiles the review-render tools (`write_review_renders`, `write_block_review_renders`,
 # `write_track_review_renders`, `write_car_review_renders`, `write_ghost_review_renders` in the `rom_tests` modules), which write PNGs drawn from the ROM to TMDS_RENDER_DIR, and `write_review_save`, which writes a made-up save there. Not a check; off by default so the normal ROM test run doesn't include it.
 review-renders = []
+# Web only: exports the library's store, so that `tests/browser/run.py` can try it in real browsers. Never in the published site.
+browser-tests = []
 
 [dependencies]
 tmds-core = { path = "../tmds-core" }
@@ -41,12 +43,12 @@ sha1_smol = "1.0"
 # whose size and errors `loader.rs` needs.
 rfd = { version = "0.18.0", features = ["file-handle-inner"] }
 log = "0.4"
+# The library's list (`src/library/index.rs`), as JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # `Instant` that works in browsers (std's panics on wasm32). Already in the tree via eframe.
 web-time = "1.1"
 
-# Parameters and answers of commands from outside. Already in the tree via tmds-session. Not used on the web yet.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies.serde_json]
-version = "1.0"
 
 # wgpu, same major as eframe 0.38's egui-wgpu. Native: the platform backends wgpu enables by
 # default. Web: WebGPU only, no WebGL2 fallback (see docs/app.md).
@@ -89,10 +91,23 @@ web-sys = { version = "0.3.103", features = [
     "BaseAudioContext",
     "Blob",
     "BlobPropertyBag",
+    "Crypto",
     "Document",
+    "DomException",
     "EventTarget",
     "File",
     "HtmlAnchorElement",
+    "IdbDatabase",
+    "IdbFactory",
+    "IdbObjectStore",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbTransaction",
+    "IdbTransactionMode",
+    "Location",
+    "Navigator",
+    "StorageManager",
+    "SubtleCrypto",
     "Url",
     "Window",
 ] }

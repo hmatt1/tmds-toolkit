@@ -1,11 +1,15 @@
 # Library: opening files, and finding them again
 
-Design for R1 ([requirements](requirements.md)), milestone M12. Nothing here is built yet.
+Design for R1 ([requirements](requirements.md)), milestone M12.
+
+**Built so far: steps 1 and 2 of §12.** The game, saves and a single file are open side by side, and the game is remembered. Saves and
+single files are *not* kept yet, so nothing offers that: their rows say *only open now* and have **Close**. What differs from the first
+design is in §14. How the code works today is in [app.md](../app.md#files-and-the-library).
 
 ## 1. In short
 
 - **Add your game once.** After that the toolkit opens straight into Tracks.
-- **One button, `+`, takes every file**, and so does dropping it anywhere. The toolkit says what it did with the file.
+- **One button, + Add file, takes every file** (only `+` on a phone), and so does dropping it anywhere. The toolkit says what it did with the file.
 - **Library** is one page: your game, your saves, single files, how much room they take, and how to forget them.
 - **There is no "active save".** *Your tracks* lists the tracks of every save under that save's name.
 - **A single file opens on top** of the game, with **Back**. It never closes anything.
@@ -49,15 +53,15 @@ people may not notice that something is kept. The ticked box before, and the mes
 ### 3.1 What is where
 
 ```
-Library  +  |  Tracks  Blocks  Cars  Pictures  Sounds  Texts  Files        always
+Library  + Add file  |  Tracks  Blocks  Cars  Pictures  Sounds  Texts  Files        always
 Back to Tracks   car.nsbmd   a single model   [Keep it]                    only with a single file open
 A message, until it is dismissed   [its buttons]                           only when there is one
 ```
 
-- `+` replaces "Open file…". Its hover text and its name for screen readers is **Add a file**.
+- **+ Add file** replaces "Open file…". On a phone (under 560 points) it is only `+`. For screen readers it is always called **Add a file**.
 - At 390 points the bar has two lines, as today.
 - The hint "or drop a file on the window" moves to the start page and the Library page.
-- Without a game there are no views, so the bar has only **Library** and `+`. On the very first page there is no bar at all.
+- Without a game there are no views, so the bar has only **Library** and **+ Add file**. On the very first page there is no bar at all.
 
 ### 3.2 Step by step
 
@@ -72,8 +76,9 @@ A message, until it is dismissed   [its buttons]                           only 
 7. **A single model or script.** It opens on top. **Back to …** names the view it came from, and choosing any view does the same.
    A model inside the game is still opened in **Files**; nothing changes there.
 8. **A wrong file.** A message says why. Whatever was open stays open.
-9. **Forget.** One click, at once, with **Undo** as long as the message is there. **Forget everything** asks first, in the same line, and
-   names how much.
+9. **Forget and Close.** **Forget** is only on things that are kept: one click, at once, with **Undo** as long as the message is there.
+   Something that is only open now has **Close** instead, since there is nothing to forget. **Forget everything** asks first, in the same
+   line, names how much, and closes everything as well.
 10. **Several files dropped together** are taken in order, up to four, as today.
 
 A save without the game waits, with one button: **Add your game…**.
@@ -82,7 +87,7 @@ A save without the game waits, with one button: **Add your game…**.
 
 | What happens | What the user sees |
 |---|---|
-| Refused by the browser, or no folder to write to | Everything works. Things are marked *only open now*, and Library says why. No message at the start |
+| Refused by the browser, or no folder to write to | Everything works. Things are marked *only open now*, with **Close** and without **Keep it** or **Forget**. Library says why, and so does the start page, in place of the box *Keep it on this device*, which could not keep its word. No message pops up |
 | Full | The file is open anyway. A message says that it could not be kept |
 | Cleared by the browser | **We can't know that.** A browser clears a whole address at once, so it looks like a first visit. The start page therefore always has a small link, **Been here before, and your files are gone?**, which explains it and mentions an exported library |
 | A kept file is damaged | Its row says so, with **Forget**. Adding the file again repairs it |
@@ -106,7 +111,7 @@ Only *Your tracks* uses saves. So all of them are listed there, each under its n
 second idea, and they would look for a track in the wrong one.
 
 - Up to 20 saves. Each is read when *Your tracks* is first shown (64 KiB each).
-- A track's address becomes `save-2/5`: the save's id and the slot. `save/5` keeps working and means the first save.
+- A track's address becomes `s2/5`: the save's id and the slot. `save/5` keeps working and means the first save.
 
 ### 4.3 Is it a newer version?
 
@@ -154,7 +159,7 @@ Single files   car.nsbmd          Rename    Model · 38 KB · kept         [Open
   game too (32 MB)*, not ticked. Single files are always included.
 - The result is an ordinary **zip** file, `TMDS library 2026-12-22.zip`, uncompressed: `library.json` (the index of §7.4) and a folder
   `files`. So people can get at their files without us.
-- **Import** is `+`, or dropping the file. It is recognised by its first entry, `library.json` with our format name. Other zip files are refused as today.
+- **Import** is **+ Add file**, or dropping the file. It is recognised by its first entry, `library.json` with our format name. Other zip files are refused as today.
 - Import **adds**. What is already here is skipped, a taken name gets a number, nothing is replaced or deleted. Afterwards one message says
   how many things came back. Saves in it are kept without asking again: that was the point of the file.
 - It may come from a stranger. At most 1,000 entries and 256 MiB, checked in the zip's directory first. Every file goes through the same
@@ -179,7 +184,7 @@ more.
 
 ### 6.2 Where a name may appear
 
-- On the Library page, as a heading in *Your tracks*, in the line above a single file, and on a button that acts on that thing (*Yes, update "My save"*).
+- On the Library page, as a heading in *Your tracks* and in the details of a track there, in the line above a single file, and on a button that acts on that thing (*Yes, update "My save"*).
 - **Never** in the log, on the terminal, in an error text, in an event for subscribers, or in the window's title.
 - Commands that ask for the list get the names, because they asked. Their documentation says so.
 
@@ -256,10 +261,15 @@ Sources: [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Stor
   desktop and web the same behaviour.
 - `TMDS_LIBRARY_DIR` chooses another folder, for tests and portable use. Files on the command line are opened for this run and never kept.
 - **Interrupted writes:** first the bytes, into a new file that is flushed and then renamed (`save.rs` already does exactly this); then the index in
-  the same way. [`rename`](https://doc.rust-lang.org/std/fs/fn.rename.html) replaces the old one in one go. Forgetting goes the other way round: index first, then the
-  bytes. What can be left over is a file that the index doesn't know. The next start deletes it, if its name has our form.
+  the same way. [`rename`](https://doc.rust-lang.org/std/fs/fn.rename.html) replaces the old one in one go. Forgetting goes the other way round: first the index,
+  which lists the file under `gone` from then on, then the bytes, then the index without `gone`. So the next start can finish what was
+  interrupted, or what another program held open. A file that the index doesn't know at all comes from an interrupted *Keep*, and is removed
+  if its name is the SHA-1 of its contents.
+- **Only what is ours is removed:** files the index names, files in `files` that are named after their own contents, and our own half-written ones.
+  A `library.json` of another program, in a folder somebody has chosen, is neither read as ours nor replaced: storage then counts as refused.
 - **Several windows:** every change takes a lock on `library.lock` ([`File::lock`](https://doc.rust-lang.org/std/fs/struct.File.html#method.lock), in Rust since
-  1.89; we use 1.99), reads the index again, changes it and writes it.
+  1.89; we use 1.99), reads the index again, changes it and writes it. The lock file is empty and stays after *Forget everything*: if it were
+  removed while another window waits for it, two windows could hold "the" lock at once.
 
 ### 7.4 The index
 
@@ -268,21 +278,24 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 ```json
 { "format": "tmds-library", "version": 1, "generation": 17, "next": 4,
   "items": [
-    { "id": "game-1", "kind": "game", "name": "TrackMania DS (USA)", "file": "cb3d…f1ade", "len": 33554432, "added": 1797997000 },
-    { "id": "save-2", "kind": "save", "name": "My save", "file": "77e0…12ab", "len": 65536, "added": 1797997100,
+    { "id": "game1", "kind": "game", "name": "TrackMania DS (USA)", "file": "cb3d…f1ade", "len": 33554432, "added": 1797997000 },
+    { "id": "s2", "kind": "save", "name": "My save", "file": "77e0…12ab", "len": 65536, "added": 1797997100,
       "updated": 1797999000, "source": "a41f09c2d3e4b566" } ] }
 ```
 
 - **`file`** is the SHA-1 of the bytes, and also the name they are stored under (`files/<sha1>`). The same bytes are never stored twice, and a stored file never
   changes. SHA-1 finds damage here; it is no protection against an attacker.
-- **`id`** is never used again. Commands use it, so renaming breaks nothing.
-- **`generation`** goes up with each change. Windows and tabs compare it when they get the focus, and read the index again. No messages between
+- **`id`** is never used again. Commands use it, so renaming breaks nothing. The letters are those of [session.md](session.md): `s` for a save, `f` for
+  a single file; and `game`, since there is one.
+- **`gone`** (only while it is not empty): files that are forgotten and still have to be removed (§7.3).
+- **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
 - **Kinds** later: `ghost`, `project`. Kinds and fields that this version doesn't know are kept as they are and not shown.
 - **Preferences** are a record of their own (`settings`), so that a damaged setting never costs a file. First: the last view, and which headings are open.
 - **Newer `version`:** we read nothing and change nothing, and ask for a reload (web) or an update (desktop). Older ones are converted when read.
 - **Unreadable index:** built again from the stored files, which are recognised by their contents. Only the names are lost, and that is said.
-- **Two tabs, two versions of the site:** the older one closes the database when the newer one asks (`versionchange`), and tells its user to reload.
+- **Two tabs, two versions of the site:** the database is opened for each job and closed again, so an older tab never blocks a newer one that wants
+  to change its form. The older tab then finds a newer version, leaves it alone, and asks for a reload.
 
 ### 7.5 Checks when loading
 
@@ -291,15 +304,19 @@ at the start, saves when they are first shown.
 
 **Start with the game remembered:**
 
-| | Desktop, measured | Web, put together from measured parts |
+| | Desktop, measured before it was built | Web, measured with the real app |
 |---|---|---|
-| Window or page ready | 610 to 670 ms | as today |
-| Read 32 MiB | 8 ms | 12 to 33 ms |
-| SHA-1 | 50 to 65 ms | 17 to 29 ms |
-| Open the ROM | 3 ms | not measured |
-| **More than without a game** | **about 0.1 s** | **about 0.1 s** (estimate) |
+| Window or page ready | 610 to 670 ms | not measured by itself |
+| Read 32 MiB | 8 ms | |
+| SHA-1 | 50 to 65 ms | |
+| Open the ROM | 3 ms | |
+| The index has been read, after the page began to load | | 337 to 456 ms |
+| **The game is open**, after the page began to load | | **373 to 499 ms** |
+| **Of that, for the game** | **about 0.1 s** (sum) | **32 to 37 ms** |
 
-That is small enough to check every time. On the web the browser computes the SHA-1, so our own slices over several frames are no longer needed there.
+Web: Chrome and Edge without a window, two visits each, with the browser started again before each, from this computer's own server, so without
+the download of the page. That is small enough to check every time. The browser computes the SHA-1 there, so our own slices over several
+frames are only needed for a file that is being added.
 
 ## 8. Words
 
@@ -334,49 +351,72 @@ this storage and could technically read it.
 
 ## 9. Commands
 
-For the session design (M11), which decides on form and names. In its terms these are **jobs** (they read and write files) and **queries**. They are not part of
-a project's undo: undoing a camera move must never bring back a forgotten save.
+Form and names are those of the session (M11): [session.md](session.md) and [commands.md](commands.md), whose kinds and marks are used here
+(V at once, J job, Q query, ⚠ deletes for good). None of these is part of a project's undo: undoing a camera move must never bring back a
+forgotten save.
 
 | Command | Kind | Takes | Gives |
 |---|---|---|---|
-| `library.add` | job | a path (desktop, in allowed folders) or bytes with a name (web); `keep`: `ask`, `yes`, `no`; `replaces`: an id | what it was, its id, and `kept`, `open`, `updated`, `already_here` or `question` with the possible ids |
-| `library.list` | query | | items with id, kind, name, size, dates, kept or not, damaged or not |
-| `library.open` | job | id | |
-| `library.close` | job | id of something that is only open now | |
-| `library.keep` | job | id | |
-| `library.rename` | job | id, name | the name as it was accepted |
-| `library.replace` | job | id, file | how many tracks are new, changed, gone |
-| `library.forget` | job | id, or `everything: true`; `dry_run` | what was, or would be, forgotten, and its size |
-| `library.undo` | job | | takes back the last replace or forget of this window |
-| `library.export` | job | where to; `saves`, `game` | size, number of items |
-| `library.import` | job | file; `dry_run` | what was added and skipped |
-| `library.status` | query | | `kept`, `refused`, `full` or `newer`; bytes; place (*browser* or *folder*, never the path); whether the browser promised to keep it |
+| `files.open` | J | `from`; `keep`: `ask`, `yes`, `no`; `replaces`: an id | `file` (its id), `kind`, and what was done: `opened`, `kept`, `updated`, `already_here`, or `question` with the possible ids |
+| `files.close` | V | `file` | only what is open now; something kept stays kept |
+| `files.list` | Q | | what is open |
+| `library.list` | Q | | the items with id, kind, name, size, dates, damaged or not; and `storage`: `works`, `refused`, `full` or `newer`, bytes, *browser* or *folder* (never the path), whether the browser promised to keep it |
+| `library.keep` | J | `file` | the lasting id |
+| `library.rename` | J | `item`, `name` | the name as it was accepted |
+| `library.replace` | J ⚠ | `item`, `from` | how many tracks are new, changed, gone |
+| `library.forget` | J ⚠ | `items` or `"everything"` | what was, or would be, forgotten, and its size |
+| `library.undo` | J | | takes back the last replace or forget of this window |
+| `library.export`, `library.import` | J ⚠ | `to`, `saves`, `game` / `from` | size and number of items / what was added and skipped |
 
+- **Taken over from M11:** `files.open` and `files.close` in place of our `library.add`, `library.open` and `library.close`, so that there is one way
+  to open a file, whether it is kept or not (`from: { "stored": "s2" }` opens a kept one); `items` or `"everything"` for forgetting; and the state of the storage
+  as part of `library.list` in place of a `library.status`.
+- **Where ours is better, and M11 should follow:**
+  - `library.rename` and `library.forget` are **jobs**, not view commands. They wait for a disk or a database, and can fail there; a view
+    command takes effect at once.
+  - `files.open` needs `keep` and `replaces`. Without them, a script could meet a question that only a person can answer. An answer of
+    `question` is no error; with `keep` or `replaces` there is never one.
+  - `library.undo` is missing there. Without it, the page's **Undo** would be a button that no command can press.
 - **Event** `library.changed`: the generation and ids, no names.
-- **Errors:** `not_recognised`, `wrong_game`, `packed`, `too_large`, `cannot_read`, `no_such_item`, `storage_refused`, `storage_full`, `damaged`,
-  `newer_version`. Texts hold no name and no path.
-- An answer of `question` is no error. A script gives `replaces` or `keep` and is never asked.
-- The app's own switch *Keep it on this device* is the `keep` of its next `library.add`, not a hidden setting.
+- **Errors** are M11's kinds, with our reason in `why`:
+
+| `kind` | `why` |
+|---|---|
+| `refused_file` | `not_recognised`, `wrong_game`, `packed`, `damaged` |
+| `too_large` | |
+| `not_found` | no such item |
+| `unavailable` | `storage_refused`, `newer_version` |
+| `failed` | `storage_full`, `cannot_read`, `busy` (another window holds the library) |
+
+  A script has to tell a full disk from a lost GPU, so `failed` needs a `why` in M11's table, too. Texts hold no name and no path.
+- **Ids:** today an open save is `s1`, `s2` by the order of this visit. From step 3 on, a kept one needs its library id, and the two must not
+  collide. Suggestion: both come from the library's counter, and a number given to something that is only open is not used again in that visit.
+- The app's own switch *Keep it on this device* is the `keep` of its next `files.open`, not a hidden setting.
 
 ## 10. Code
 
 ```
-library/index.rs    the index: read, write, convert, apply one change. Pure
-library/rules.rs    what an added file means: new, newer, the same, a question; names. Pure
-library/bundle.rs   the exported zip: write, read with limits. Pure
-library/store.rs    keeps the index and bytes: Folder (a worker thread), Browser (IndexedDB), Memory (refused storage, and tests)
-library/page.rs     the Library page and the start page
+library/index.rs    the index: read, write, apply one change. Pure
+library/rules.rs    names, sizes, and what a stored file is. Later also: newer, the same, a question. Pure
+library/bundle.rs   (step 4) the exported zip: write, read with limits. Pure
+library/store.rs    what every store answers, and the stores without storage: Nowhere, and Memory for tests
+library/folder.rs   the desktop's store
+library/web.rs      the browser's store
+library/mod.rs      Library: sends jobs to the store, one after the other and off the UI's way, and has the last known index
+library/pages.rs    the start page and the Library page: they draw, and say what was clicked
+library/flow.rs     what happens with a file, the bars and the messages. A part of app.rs
+files.rs            the file browser: one for the game, one for a single file
 ```
 
 - The three pure files know neither egui nor a browser, so they can move to `tmds-session` when it is there.
-- **The app holds three things instead of one source:** `game`, `saves` (a list) and `single`. Today `set_shared_source` (`app.rs:480`) throws the game and its views
-  away for any single file; that function goes. A single file gets its own entry list and viewers, and the views stay as they are behind it.
+- **The app holds three things instead of one source:** `game`, `saves` (a list) and `single`. A single file gets its own entry list and viewers, and the views stay as they are behind it.
 - `intake::sort` and the loader stay. New: a zip with our `library.json` first is a library, and only that may be larger than 64 MiB.
-- Every answer of the store carries its request's number, as the loader's do now, so that a late answer after *Forget* or *Cancel* is dropped.
+- The store works on one job at a time, and its answers name the item. A late one, for something forgotten since, is dropped, as are files that were asked for before *Close* or
+  *Forget everything*.
 - `eframe`'s own persistence stays off: it would write window state and egui's memory, which can hold typed text.
 
 **Dependencies:** `serde` with `serde_json` (MIT or Apache-2.0), which M11 needs as well. Measured in a small test program for the web: 69 KB, 28 KB compressed, about
-1 % of the app. `serde` itself is in the tree already. IndexedDB, `crypto.subtle` and the storage manager come from `web-sys`, which we have, with more of its features
+1 % of the app. `serde` itself was in the tree already; its `derive` is new. IndexedDB, `crypto.subtle` and the storage manager come from `web-sys`, which we have, with more of its features
 switched on. Folders, locks and atomic files are in Rust's standard library. The zip is written and read by us: it is uncompressed, and `tmds-core` already reads zip
 files. Not needed: `dirs`, a database wrapper, a zip crate.
 
@@ -414,7 +454,7 @@ together with a web app manifest, since *Add to Home Screen* also ends Safari's 
 rewritten with the first step that stores something. These tests are rewritten for what they protect: `outdated_saves_are_left_out` (a closed or forgotten save doesn't come back,
 now also not from storage), `a_save_without_a_rom_asks_for_the_rom` and `a_single_file_on_a_phone` (*Back to your save* becomes the general way back), and both marker tests.
 
-**In real browsers, by a script** like the one used for §7.1, with made-up data, run before each release: write, close the browser, read again; two tabs; a private window; a database of
+**In real browsers, by a script** (`crates/tmds-app/tests/browser/run.py`), with made-up data, run before each release: write, close the browser, read again; two tabs; a private window; a database of
 another project at the same address, which must survive *Forget everything*; a refused and a full storage (the browser's functions replaced by failing ones); an older tab beside
 a newer version.
 
@@ -443,3 +483,21 @@ Android and iOS, where the dialog may hide files with unknown endings.
 | Ask the browser for lasting storage by ourselves? | No, only by the button: Firefox would show a question out of nowhere, and the answer counts for all pages of the address |
 | May a model from outside take missing textures from the open game? | Not in this milestone. The model viewer can already search the game's own models, so it would be small |
 | "TrackMania DS toolkit" or "TMDS Studio" on the start page? | Toolkit, until the owner renames it. The storage names stay `tmds-toolkit` either way |
+
+## 14. What came out differently
+
+| Design | Built, and why |
+|---|---|
+| Ids `game-1`, `save-2` | `game1`, `s2`, `f3`, as in the session design |
+| *Forget everything* leaves an empty folder | The empty `library.lock` stays (§7.3) |
+| Leftovers are known by the form of their name | By their contents, or because the index lists them as `gone`. A name alone could be somebody else's |
+| An old tab closes the database when asked | The database is only open during a job (§7.4) |
+| Storage refused: no word at the start | The start page says it in place of the box |
+| The empty window until the game is there | At most 4 s; from 0.7 s on it says **Opening your game…**. Then the start page is shown, and the game still opens when it comes |
+| The box decides | Files on the command line are never kept, whatever the box says |
+| *Forget everything* forgets | It closes saves and single files as well: afterwards the window is as on a first visit |
+| Export is mentioned in three texts | Left out of them until step 4 |
+| Bytes read as `Blob` | Written as `Blob`, read into our memory at once: they are checked and parsed there |
+
+**Browsers.** The store itself passes in Chrome, Edge and Firefox, private windows included. The whole app was tried in Chrome and Edge only:
+Firefox without a window offers no graphics adapter here, so the page shows its notice instead of the app. Safari was not tried.

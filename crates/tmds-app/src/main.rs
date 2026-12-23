@@ -11,10 +11,14 @@ mod blocks;
 mod cars;
 mod data_source;
 #[allow(clippy::disallowed_methods)]
+mod files;
+#[allow(clippy::disallowed_methods)]
 mod hex_view;
 mod host;
 mod intake;
 mod keys;
+#[allow(clippy::disallowed_methods)]
+mod library;
 mod loader;
 #[allow(clippy::disallowed_methods)]
 mod model_view;
@@ -57,6 +61,9 @@ fn main() -> eframe::Result {
         }
     };
 
+    // At once, beside the making of the window: the game may be there before it.
+    let library = library::Library::of_this_user();
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TrackMania DS toolkit")
@@ -70,7 +77,8 @@ fn main() -> eframe::Result {
         "tmds-app",
         options,
         Box::new(move |cc| {
-            let app = app::TmdsApp::new(cc).with_initial_file(&cc.egui_ctx, initial, startup);
+            let app =
+                app::TmdsApp::new(cc, library).with_initial_file(&cc.egui_ctx, initial, startup);
             Ok(Box::new(app))
         }),
     )
@@ -120,7 +128,10 @@ mod web {
             .start(
                 canvas,
                 web_options,
-                Box::new(|cc| Ok(Box::new(crate::app::TmdsApp::new(cc)))),
+                Box::new(|cc| {
+                    let library = crate::library::Library::of_this_user();
+                    Ok(Box::new(crate::app::TmdsApp::new(cc, library)))
+                }),
             )
             .await
     }

@@ -37,7 +37,6 @@ use std::sync::Arc;
 use eframe::egui;
 use tmds_core::cars::CarRig;
 use tmds_core::pieces::Environment;
-use tmds_core::save::SaveFile;
 use tmds_core::strings::Language;
 use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
@@ -52,7 +51,7 @@ use crate::data_source::DataSource;
 use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library, repaint_waker, target_size};
 use crate::rom_source::RomSource;
-use crate::viewers::{Panels, SaveRequest, SourceContext, SourceView};
+use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
 use garage::Garage;
@@ -1837,7 +1836,8 @@ impl SourceView for TracksView {
             return Err(e.clone());
         }
         if let Some(slot) = own::selected_slot(name) {
-            return self.select_slot(slot?);
+            let (save, slot) = slot?;
+            return self.select_slot(save, slot);
         }
         let source = TrackSource::parse(name).ok_or_else(|| {
             format!("no such track (e.g. {FIRST_TRACK}, or save/3 for one of your own)")
@@ -1861,8 +1861,8 @@ impl SourceView for TracksView {
         self.show_ghosts(medals, seconds)
     }
 
-    fn set_save(&mut self, save: Option<&Rc<SaveFile>>) -> bool {
-        self.replace_save(save.cloned());
+    fn set_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) -> bool {
+        self.replace_saves(saves, arrived);
         true
     }
 

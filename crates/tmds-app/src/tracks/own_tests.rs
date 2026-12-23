@@ -2,6 +2,8 @@
 //! those fail, never pass, without `TMDS_ROM`), the ROM's 123 tables saved as custom tracks and shown by the real UI.
 //! Names are compared with `assert!`, which does not print them.
 
+use std::rc::Rc;
+
 use tmds_core::custom::NO_RETRIES;
 use tmds_core::tracks::TrackKind;
 use tmds_render::RgbaImage;
@@ -18,10 +20,37 @@ use crate::test_saves::{
     CHECKPOINT, FINISH, Image, MULTILAP, Packed, ROAD, START, flip, library, name, slot_at,
 };
 use crate::test_ui::{Files, Window};
-use crate::viewers::{SourceContext, SourceView};
+use crate::viewers::{OpenSave, SourceContext, SourceView};
 
 fn save_of(image: &Image) -> Rc<SaveFile> {
     Rc::new(SaveFile::parse(&image.build()).expect("a save"))
+}
+
+/// These saves, called `save 1` and so on.
+fn open(saves: &[&Rc<SaveFile>]) -> Vec<OpenSave> {
+    let numbered = (1..).zip(saves);
+    numbered
+        .map(|(id, save)| OpenSave {
+            id,
+            name: format!("save {id}"),
+            sha1: format!("{:p}", Rc::as_ptr(save)),
+            save: Rc::clone(save),
+        })
+        .collect()
+}
+
+impl TracksView {
+    /// One save in place of all others, as if it had just been opened.
+    fn set_save(&mut self, save: Option<&Rc<SaveFile>>) -> bool {
+        // An id is never used twice.
+        self.replace_saves(&[], None);
+        let mut saves = open(&save.into_iter().collect::<Vec<_>>());
+        for s in &mut saves {
+            s.id = self.own.current + 1;
+        }
+        let id = saves.first().map(|s| s.id);
+        self.set_saves(&saves, id)
+    }
 }
 
 fn named(text: &str) -> Packed {
@@ -202,11 +231,14 @@ fn goals_are_shown_as_stored() {
 
 #[test]
 fn slots_are_asked_for_by_number() {
-    assert_eq!(selected_slot("save/3"), Some(Ok(3)));
-    assert_eq!(selected_slot("SAVE/59"), Some(Ok(59)));
-    assert_eq!(selected_slot("sta/easy/0"), None);
-    assert_eq!(selected_slot("säve"), None);
-    for bad in ["save/", "save/x", "save/-1", "save/300"] {
+    assert_eq!(selected_slot("save/3"), Some(Ok((None, 3))));
+    assert_eq!(selected_slot("SAVE/59"), Some(Ok((None, 59))));
+    assert_eq!(selected_slot("s2/3"), Some(Ok((Some(2), 3))));
+    assert_eq!(selected_slot("S12/0"), Some(Ok((Some(12), 0))));
+    for other in ["sta/easy/0", "säve", "s/3", "sx/3", "save", "s2", ""] {
+        assert_eq!(selected_slot(other), None, "{other}");
+    }
+    for bad in ["save/", "save/x", "save/-1", "save/300", "s1/x", "s1/2/3"] {
         assert!(matches!(selected_slot(bad), Some(Err(_))), "{bad}");
     }
 }
@@ -252,7 +284,7 @@ fn without_a_save_it_says_what_to_do() {
             assert!(w.find(said).is_some(), "{size:?}: {said}\n{}", w.text);
         }
         assert_eq!(v.save_request(), None);
-        w.click("Open a save", |ui| v.ui(ui));
+        w.click("Add a save", |ui| v.ui(ui));
         assert_eq!(v.save_request(), Some(SaveRequest::Open));
         assert_eq!(v.save_request(), None, "once");
         // Back to the built-in ones.
@@ -280,14 +312,69 @@ fn a_save_arrives_on_your_tracks() {
         // The first track that can be shown is chosen.
         let chosen = v.selected.and_then(|s| s.as_custom());
         assert_eq!(chosen, Some(CustomSource::Slot(0)));
-        // Closing it asks the app, and then nothing of it is left.
-        w.click("Close it", |ui| v.ui(ui));
-        assert_eq!(v.save_request(), Some(SaveRequest::Close));
+        // One save has no heading. Closed, nothing of it is left.
+        assert!(w.find("save 1").is_none() && !w.text.contains("in save 1"));
         v.set_save(None);
         frames(&mut w, &mut v, 2);
         assert!(!w.text.contains("GOOD") && !w.text.contains("HALF"));
-        assert!(w.find("Open a save").is_some());
+        assert!(w.find("Add a save").is_some());
         assert!(v.selected.is_none_or(|s| s.as_custom().is_none()));
+    }
+}
+
+/// Two saves with a track in the same slot: each is listed under its save's name, and the clicked one is meant.
+#[test]
+fn several_saves_are_listed_under_their_names() {
+    let save = |tracks: &[&str]| {
+        let mut i = Image::default();
+        for (slot, t) in tracks.iter().enumerate() {
+            i.save(slot, &named(t).pack());
+        }
+        save_of(&i)
+    };
+    let (a, b) = (save(&["ALPHA", "BETA"]), save(&["GAMMA"]));
+    for size in [[1280, 900], [390, 700], [320, 568]] {
+        let mut w = Window::new(None, size);
+        let mut v = view_without_rom();
+        frames(&mut w, &mut v, 3);
+        let both = open(&[&a, &b]);
+        assert!(v.set_saves(&both[..1], Some(1)));
+        frames(&mut w, &mut v, 2);
+        assert!(v.set_saves(&both, Some(2)));
+        frames(&mut w, &mut v, 40);
+        let order = ["save 1", "ALPHA", "BETA", "save 2", "GAMMA", "Add a save…"];
+        let at = order.map(|t| {
+            w.find(t)
+                .unwrap_or_else(|| panic!("{size:?}: {t}\n{}", w.text))
+        });
+        assert!(
+            at.is_sorted_by(|a, b| a.bottom() <= b.top() + 1.0),
+            "{size:?}"
+        );
+        let chosen = |v: &TracksView| {
+            let slot = v.selected.and_then(|s| s.as_custom());
+            (v.own.current, slot)
+        };
+        assert_eq!(chosen(&v), (2, Some(CustomSource::Slot(0))));
+        // The same slot of the other save.
+        w.click("ALPHA", |ui| v.ui(ui));
+        assert_eq!(chosen(&v), (1, Some(CustomSource::Slot(0))));
+        if size[0] < 560 {
+            w.click("List", |ui| v.ui(ui));
+        }
+        // A heading closes its list, and only that.
+        w.click("save 1", |ui| v.ui(ui));
+        frames(&mut w, &mut v, 40);
+        let there = ["BETA", "GAMMA"].map(|t| w.find(t).is_some());
+        assert_eq!(there, [false, true], "{size:?}\n{}", w.text);
+        // Closing the other save leaves the track open; closing its own does not.
+        assert!(v.set_saves(&both[..1], None));
+        assert_eq!(chosen(&v), (1, Some(CustomSource::Slot(0))));
+        assert!(v.set_saves(&both[1..], None));
+        assert_eq!(chosen(&v).1, None);
+        frames(&mut w, &mut v, 2);
+        assert!(w.find("save 2").is_none(), "one save has no heading");
+        assert!(w.find("GAMMA").is_some() && !w.text.contains("BETA"));
     }
 }
 
@@ -671,7 +758,7 @@ fn every_kind_of_slot_opens_or_says_why() {
     frames(&mut w, &mut v, 2);
     assert!(w.text.contains("No goals are set."), "{}", w.text);
     let mark = |v: &TracksView, slot: u8| {
-        let mut rows = v.own.rows.iter().flatten();
+        let mut rows = v.own.rows_beside();
         rows.find(|r| r.source.number == slot).map(|r| r.mark)
     };
     assert_eq!(mark(&v, 6), Some(Mark::Refused));
@@ -727,7 +814,8 @@ fn the_first_track_that_can_be_shown_is() {
         frames(&mut w, &mut v, 3);
         assert_eq!(v.selected.and_then(|s| s.as_custom()), opened);
         assert!(v.opened.is_some() && v.open_error.is_none());
-        let marks: Vec<Mark> = v.own.rows.iter().flatten().map(|r| r.mark).collect();
+        let rows = v.own.saves[0].rows.iter().flatten();
+        let marks: Vec<Mark> = rows.map(|r| r.mark).collect();
         let shown = if opened.is_some() {
             Mark::Unfinished
         } else {

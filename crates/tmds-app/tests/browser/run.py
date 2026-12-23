@@ -1,0 +1,187 @@
+"""Tries the web version's library in the real browsers of this computer: without windows, with throwaway profiles, from 127.0.0.1.
+
+    cd crates/tmds-app
+    trunk build --release --locked --features browser-tests --dist ../../target/browser-tests --public-url /store/
+    python tests/browser/run.py ../../target/browser-tests
+
+calls the store's own code (`src/library/web.rs`) with made-up data: `store.html` says what is checked. Two visits, with the browser
+started again in between, and a private window. With the published form of the site and the game,
+
+    trunk build --release --locked --public-url /app/
+    python tests/browser/run.py ../../target/browser-tests --app dist --rom path/to/rom.nds
+
+it also adds the game to the real app, starts the browser again, and measures how long the game takes to come back.
+
+Only Python's own library is needed. Nothing leaves this computer.
+"""
+
+import argparse
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PORT = 8791
+results = []
+
+
+def server(store, app, rom):
+    def names(dist):
+        files = os.listdir(dist)
+        js = next(f for f in files if re.fullmatch(r"tmds-app-[0-9a-f]+\.js", f))
+        return js, next(f for f in files if f.endswith(".wasm"))
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def send(self, body, kind="application/octet-stream"):
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            # For the page without an address of its own, which has to load the code as well.
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/store.html":
+                js, wasm = names(store)
+                with open(os.path.join(HERE, "store.html"), encoding="utf-8") as f:
+                    return self.send(f.read().replace("{JS}", js).replace("{WASM}", wasm).encode(), "text/html; charset=utf-8")
+            if path == "/rom" and rom:
+                with open(rom, "rb") as f:
+                    return self.send(f.read())
+            if path == "/app/" and app:
+                with open(os.path.join(app, "index.html"), encoding="utf-8") as f, open(os.path.join(HERE, "app.js"), encoding="utf-8") as s:
+                    page = f.read().replace("<head>", "<head><script>(() => {" + s.read() + "})()</script>", 1)
+                    return self.send(page.encode(), "text/html; charset=utf-8")
+            for prefix, dist in (("/store/", store), ("/app/", app)):
+                name = path[len(prefix):]
+                if dist and path.startswith(prefix) and name in os.listdir(dist):
+                    kind = "text/javascript" if name.endswith(".js") else "application/wasm" if name.endswith(".wasm") else "text/html"
+                    with open(os.path.join(dist, name), "rb") as f:
+                        return self.send(f.read(), kind)
+            self.send_error(404)
+
+        def do_POST(self):
+            results.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(204)
+            self.end_headers()
+
+    class Server(http.server.ThreadingHTTPServer):
+        def handle_error(self, *_):
+            """A browser that is stopped drops its connections."""
+
+    s = Server(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+
+
+def browsers():
+    if sys.platform == "win32":
+        roots = [os.environ.get(v, "") for v in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+        paths = {
+            "Chrome": r"Google\Chrome\Application\chrome.exe",
+            "Edge": r"Microsoft\Edge\Application\msedge.exe",
+            "Firefox": r"Mozilla Firefox\firefox.exe",
+        }
+        for name, path in paths.items():
+            found = [os.path.join(r, path) for r in roots if r and os.path.exists(os.path.join(r, path))]
+            if found:
+                yield name, found[0]
+    else:
+        for name, programs in {"Chrome": ["google-chrome", "chromium"], "Edge": ["microsoft-edge"], "Firefox": ["firefox"]}.items():
+            found = next(filter(None, map(shutil.which, programs)), None)
+            if found:
+                yield name, found
+
+
+def command(name, program, profile, url, private):
+    if name == "Firefox":
+        return [program, "--headless", "--no-remote", "-profile", profile] + (["-private-window", url] if private else [url])
+    window = {"Chrome": "--incognito", "Edge": "--inprivate"}[name]
+    return [program, "--headless=new", "--user-data-dir=" + profile, "--no-first-run", "--mute-audio", "--enable-unsafe-webgpu"] + ([window] if private else []) + [url]
+
+
+def stop(process, profile):
+    """This browser, and what it has started: whatever has our profile on its command line."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/PID", str(process.pid)], capture_output=True)
+        time.sleep(1)
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+        find = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*%s*' -and $_.Name -ne 'powershell.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        subprocess.run(["powershell", "-NoProfile", "-Command", find % os.path.basename(profile)], capture_output=True)
+    else:
+        process.terminate()
+    time.sleep(2)
+
+
+def visit(name, program, profile, path, private=False, seconds=150):
+    before = len(results)
+    url = f"http://127.0.0.1:{PORT}{path}"
+    process = subprocess.Popen(command(name, program, profile, url, private), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + seconds
+    while len(results) == before and time.time() < end:
+        time.sleep(0.2)
+    # What was written is on the disk already; a browser that is killed at once may still lose its own books about it.
+    time.sleep(3)
+    stop(process, profile)
+    return results[-1] if len(results) > before else None
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("store")
+    p.add_argument("--app")
+    p.add_argument("--rom")
+    p.add_argument("--only", help="one browser")
+    a = p.parse_args()
+    server(a.store, a.app, a.rom)
+    failed = 0
+    for name, program in browsers():
+        if a.only and a.only != name:
+            continue
+        profile = tempfile.mkdtemp(prefix=f"tmds-{name}-")
+        if name == "Firefox":
+            with open(os.path.join(profile, "user.js"), "w") as f:
+                for pref in ('"browser.sessionstore.resume_from_crash", false', '"toolkit.startup.max_resumed_crashes", -1', '"browser.aboutwelcome.enabled", false', '"datareporting.policy.dataSubmissionEnabled", false', '"app.update.enabled", false', '"media.volume_scale", "0.0"', '"dom.webgpu.enabled", true'):
+                    f.write(f"user_pref({pref});\n")
+        try:
+            for run in ("first", "second", "private"):
+                got = visit(name, program, profile, f"/store.html?run={run}", private=run == "private")
+                if not got:
+                    print(f"{name}, {run}: NO ANSWER")
+                    failed += 1
+                    continue
+                bad = {k: v for k, v in got["out"].items() if v is not True}
+                failed += len(bad)
+                print(f"{name}, {run}: {len(got['out']) - len(bad)} of {len(got['out'])} checks. {got['times']}")
+                for k, v in bad.items():
+                    print(f"  FAILED {k}: {v}")
+            if a.app:
+                for run in ["without"] + (["add", "next", "next"] if a.rom else []):
+                    got = visit(name, program, profile, f"/app/?run={run}", seconds=70)
+                    print(f"{name}, the app, {run}:", json.dumps(got, indent=1, ensure_ascii=False) if got else "NO ANSWER")
+                    failed += not got or got.get("personal", False)
+                    if got and "home" in got:
+                        print(f"{name} cannot show the app here, so it was not tried")
+                        break
+        finally:
+            shutil.rmtree(profile, ignore_errors=True)
+    print("failed:", failed)
+    return failed != 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
