@@ -41,6 +41,12 @@ impl fmt::Display for GhostKey {
     }
 }
 
+impl From<Medal> for GhostKey {
+    fn from(m: Medal) -> Self {
+        Self::Medal(m)
+    }
+}
+
 /// A ghost as a command names it: `gold`, `g12`, or a medal of a certain track, `sta/easy/0:gold`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GhostRef {
@@ -79,6 +85,18 @@ impl<'de> Deserialize<'de> for GhostRef {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         // What was typed is not repeated: it can be anything.
         Self::parse(&String::deserialize(d)?).ok_or_else(|| serde::de::Error::custom(NO_GHOST_NAME))
+    }
+}
+
+/// A track as a command names it: `sta/easy/0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackName(pub TrackSource);
+
+impl<'de> Deserialize<'de> for TrackName {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let track = TrackSource::parse(&String::deserialize(d)?);
+        let bad = || serde::de::Error::custom("a track is named like sta/easy/0");
+        track.map(Self).ok_or_else(bad)
     }
 }
 

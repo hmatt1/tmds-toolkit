@@ -118,6 +118,9 @@ shown, so they are commands.
 - **Closing or replacing the game** goes through one function, `Host::close_game`, also when the same file is opened again. The race, whoever reads the
   game's files, the clock, the speed, who is followed and shown, and the history all go; else the whole game would stay in memory, and the next one
   would begin with the last one's settings. It belongs wherever the views of a game are dropped.
+- **The list of ghosts follows the document.** What a race shows is worked out again after every command: the medals, then the project's ghosts whose file is of
+  this track, each with its skin and offset. So undo needs to know nothing about it. A recording that has been read is kept, since it never changes.
+- **A medal's skin and offset are those of one track**, unlike whether it is shown.
 - A track that was only looked at leaves nothing in the project. Its entry appears with the first edit.
 - Every part has a revision number that grows when it changes. Drawing, events and `if_revision` (§15) use it.
 - The state holds no text made for the screen, except names that somebody gave.
@@ -298,8 +301,8 @@ pushes out its own steps, not theirs.
 | Buttons of update *n* | those **held when update *n* reads the pad** (`physics.md` §5, coming with M10). On the ground they act in the car's step of update *n* + 1, in the air already in *n* |
 
 - **Timeline and ghost.** A ghost with `offset_steps` *o* is, at timeline step *t*, at its own step *t* − *o*. Positive starts later. The timeline
-  is signed: it begins at the earliest start, or at −181 with the countdown, and ends with the last ghost shown. Before its start a
-  ghost stands at its first record.
+  is signed: it begins at the earliest start, or at 0 if nobody starts before that (at −181 with the countdown), and ends with the last ghost shown. So step 0 is
+  always on it. Before its start a ghost stands at its first record.
 - **Comparisons** (R4.6) say which they mean: `race` compares own steps, `timeline` includes offsets.
 - **Position** is an `f64` in steps. Only slow motion shows places between steps, as today; the simulation never sees them.
 - **Real time comes from outside:** `advance(seconds)`, at most 0.25 s at once, as before; at most 1 s for a race that was told to go on while hidden,
@@ -423,6 +426,8 @@ pub enum Extra { None, Damaged, Newer(u16), Good(Arc<Additions>) }   // Addition
 - **Effects** never fail for this reason. They say whether they are `exact` or `worked_out`.
 - **The recording is what is shown.** When a ghost with buttons is loaded, a job drives them again and compares. The ghost is then `same`,
   `differs` from a step on, or `not_checked` (no simulation for this kind of track yet). One that differs is still watched, and says so.
+- **Built so far:** importing a plain ghost onto the open track, as bytes. Its laps and checkpoints have to be the track's. Only the 90 races can have ghosts yet:
+  `Race::new` knows no other tracks, and own tracks need it most (M13). Our block is not read yet; until it has its spec it counts as leftover bytes.
 - **Importing a plain ghost** needs a track. Without one, `ghosts.import` returns `needs_track` with the tracks whose laps and checkpoints fit the header.
   The person chooses; the session never does.
 - **Leftover bytes are not kept.** They are pieces of other recordings (ghosts.md §3.1). We write header, records and our block, nothing else.
@@ -483,9 +488,9 @@ Checked **before** memory is taken, in the session, for every source. All *propo
 | Opened file | 64 MiB, as today |
 | Project: entries / unpacked in all / `project.json` | 2048 / 256 MiB / 4 MiB |
 | Zip entry names | exactly those `project.json` lists; no folders but `ghosts/`; nothing is unpacked to the disk |
-| Ghosts per project / shown at once | 2000 / 1000 |
+| Ghosts per project (built; those still being read count) / shown at once | 2000 / 1000 |
 | Longest run | 108 000 steps (30 minutes; the longest medal ghost has 10 399) |
-| Memory of all decoded ghosts and worked-out results | 1 GiB; on the web 256 MiB |
+| Ghost file / memory of all the project's ghosts, if decoded at once | 1 MiB / 1 GiB, on the web 256 MiB (built) |
 | Memory of the history | 128 MiB; on the web 32 MiB (built). Half of it for the person |
 | Presses per run, versions per run | 50 000, 200 |
 | Name of anything / tag / tags per ghost | 64 characters / 32 / 16 |
@@ -679,8 +684,10 @@ parts that each go live. These are estimates from the code's size, not measureme
 | # | Step | What a visitor notices | Size |
 |---|---|---|---|
 | 0 | **Trial** (§16) | nothing; Ctrl+Z brings back a hidden ghost | *done*. By the sizes above it was **large**: about 6300 new lines with all tests and comments, of which some 1300 are old ones that moved, and 1800 fewer in the old files |
-| 1 | **`TrackPicture`.** Stages, uploads, garage, lines, target and drawing leave `TracksView`, **without the session**: it gets what to draw and draws it | nothing | medium |
-| 2 | **Ghost list.** The entries have names since the trial. Now the project's own ghosts, looks, offsets, a signed timeline, and the app's arrays of three (skins, lines, cars) by name | many ghosts (M13) | **large**: 2 to 3 parts |
+| 1 | **`TrackPicture`.** Stages, uploads, garage, lines and drawing leave `TracksView`, **without the session**: it gets what to draw and draws it | nothing | *done*. Medium: 900 lines in three new files, 580 fewer in `tracks/mod.rs` |
+| 2a | **Ghosts by their ids** in the bar, the details, the names, the cars, the lines and the chase camera, instead of arrays of three medals. The overlap rule stays with the medals | nothing | *done*. Small |
+| 2b | **The project's own ghosts**: `ghosts.import` and `ghosts.remove`, name, skin and offset in the document, a signed timeline | nothing: there is no button yet | *done*. Medium |
+| 2c | Looks, tags, lock, order, duplicates; ghosts on own and platform tracks | many ghosts (M13) | medium, with M13 |
 | 3 | **Options** of the picture and the ghosts, and the cameras that are left | nothing | medium |
 | 4 | **The open track**: `RomSource`, list, placing as a job, time of day | nothing; `tracks.open` works in a hidden window | **large**: 2 parts |
 | 5 | **Own tracks** | nothing | medium |
@@ -691,8 +698,34 @@ parts that each go live. These are estimates from the code's size, not measureme
 | 10 | **Cars**, **Pictures**, **Blocks**; **Files** with the model and script viewers | nothing | medium each |
 | 11 | The list of exempted files is empty | nothing | small |
 
-Each step is a release of its own, and so is each part of 2 and 4. Step 1 first, because everything after it is easier in a file without GPU
-objects. 9 and 10 can be done in any order after 4, and by different people. M13 needs steps 1 to 3, and M14 step 7: neither should start on the old structure.
+Each step is a release of its own, and so is each part of 2 and 4. 9 and 10 can be done in any order after 4, and by different people.
+
+**What steps 1 and 2 have shown**
+
+- **No graphics card is needed to check a move.** wgpu's empty backend runs the whole path, and a log of what is drawn, taken before and after, was the same in all 629 frames. That
+  is stronger than looking at pictures: it found that cars of equal rank had changed their order, which few pictures would show.
+- **The pictures are the same, too**, on a graphics card (RTX 5070 Ti): 107 of the ghosts' walk and 81 review renders since before the session, and 150 of the walk
+  through the whole view since before step 1.
+- **100 ghosts are no problem for drawing** (R4.5). 103 cars on `sta/easy/0` at 1920 x 1080: 1.5 ms per picture until the graphics card is done, in the slowest of
+  seven runs 2.4 ms, and 95 % of its pictures under 4.6 ms. 60 pictures per second leave 16.7 ms. With the three medals it is 0.5 ms. Measured on a busy machine
+  (Ryzen 9 9950X, load 56 to 90 %), release build, names on, **without** driven lines, the bar and a list; not in a browser. To repeat: `a_crowd_of_ghosts_takes`.
+- The picture needed three layers, not two: a track's models, the drawing, and the place in the window. Only the last knows egui. A test holds the other two to that.
+- The order in the list and the order of drawing are opposite: the best medal comes first in the bar, and is drawn last, over the others.
+- Own ghosts were cheaper than expected once the list followed the document: nothing in the views had to change for them.
+- The site has grown by 10 KB with steps 1 and 2a, and by 29 KB with 2b, though nothing on the page can reach that yet: a view could send any command, so all of them are in.
+
+**Side by side from here.** M13 and M14 no longer wait for step 3. Each of these has files of its own:
+
+| Work | Owns | Needs |
+|---|---|---|
+| **Lines** (M13, R8): ribbons, opacity, before and behind, colours by value, legend | new `tmds-render/src/ribbon.rs`, `overlay.rs`; new `tmds-session/src/lines.rs` | nothing |
+| **List and looks** (M13, R4.1 to R4.4, R4.6): the list's panel, select many, tags, lock, order, CSV, ghosts on other tracks | new `tracks/ghost_list.rs`, `ghost_bar.rs`, `ghost_ui.rs`; `tmds-session/src/own.rs`, `race.rs`, new `csv.rs` | for a button: the library's **Add file** has to know a ghost and hand its bytes to `ghosts.import` |
+| **Sound** (M14, R2.1, R2.2, R2.4, R2.7, R2.14, R2.17): what is heard between two steps, and the mixer | new `tmds-session/src/heard.rs`; `tmds-app/src/sounds/player.rs`, new `sounds/mixer.rs` | nothing |
+| **Over the picture** (M14, R2.3 pictures, R2.12, fades; is step 7): texts and pictures of the game drawn by `tmds-render` | new `tmds-render/src/over.rs`, new `tracks/over.rs` | nothing; at the end it takes `draw_label` and `project` out of `tracks/mod.rs` |
+| **Options and cameras** (step 3, then R2.11) | `tracks/mod.rs`, `camera.rs`, `ghosts.rs`, `tmds-session/src/chase.rs`, new `cameras.rs` | nothing; before the list's panel touches the options in `ghost_ui.rs` |
+
+- **Everybody adds to** `tmds-session/src/commands.rs`, `document.rs` (a part) and `tracks/picture.rs` (a field of `Frame`). Only by adding, in small merges, one at a time.
+- **Not yet:** skids, crashes, smoke, lights and the exact engine need the buttons (M10). The speed of 100 ghosts in a browser, and with 100 driven lines, has not been measured.
 
 **Old and new together**
 

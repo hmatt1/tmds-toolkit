@@ -46,6 +46,10 @@ impl Sight<'_> {
         self.race.is_some_and(|r| r.is_ready(self.doc))
     }
 
+    pub fn start(&self) -> f64 {
+        self.race.map_or(0.0, |r| r.start(self.doc))
+    }
+
     pub fn end(&self) -> f64 {
         self.race.map_or(0.0, |r| r.end(self.doc))
     }
@@ -85,9 +89,9 @@ impl Default for Transport {
 
 impl Transport {
     /// Another track: its ghosts wait at the start. The speed stays.
-    pub(crate) fn rewind(&mut self) {
+    pub(crate) fn rewind(&mut self, start: f64) {
         self.playing = false;
-        self.ticks = 0.0;
+        self.ticks = start;
     }
 
     pub fn ticks(&self) -> f64 {
@@ -119,14 +123,14 @@ impl Transport {
             return;
         }
         let end = if ready { see.end() } else { f64::MAX };
-        self.ticks = advance_ticks(ticks, 0.0, 0.0, 0.0..=end);
+        self.ticks = advance_ticks(ticks, 0.0, 0.0, see.start()..=end);
     }
 
     /// Play; at the end, from the start.
     pub(crate) fn play(&mut self, see: Sight<'_>) {
         self.playing = true;
         if see.is_ready() && self.ticks >= see.end() {
-            self.ticks = 0.0;
+            self.ticks = see.start();
         }
     }
 
@@ -169,7 +173,7 @@ impl Transport {
             self.ticks,
             seconds.clamp(0.0, longest),
             self.speed,
-            0.0..=end,
+            see.start()..=end,
         );
         if self.ticks >= end {
             self.playing = false;

@@ -22,8 +22,9 @@ use tmds_render::{Renderer, RgbaImage, limits, validate_model, validate_overlay}
 
 use super::camera::Mode;
 use super::scene::{self, Use};
+use super::stage::Loaded;
 use super::view_tests::{assert_no_gpu_errors, picture};
-use super::{COLLISION, DataState, GRID, Loaded, MARKERS, TracksView};
+use super::{COLLISION, DataState, GRID, MARKERS, TracksView};
 use crate::data_source::{DataSource, LoadedFile};
 use crate::rom_source::RomSource;
 use crate::test_gpu::gpu;
@@ -77,8 +78,8 @@ fn entries(v: &TracksView) -> Vec<TrackSource> {
 }
 
 fn load_all(v: &mut TracksView) {
-    while v.loading.is_some() {
-        v.step_loading(std::time::Duration::from_secs(60));
+    while v.screen.picture.loading.is_some() {
+        v.screen.load(std::time::Duration::from_secs(60));
     }
 }
 
@@ -123,7 +124,7 @@ fn every_track_builds_and_validates() {
         total += took;
         slowest = slowest.max(took);
         let o = v.opened.as_ref().expect("opened");
-        let stage = v.shown.as_ref().expect("complete");
+        let stage = v.screen.picture.shown.as_ref().expect("complete");
         let t = &o.track;
         *kinds.entry(scene::kind_label(s.kind)).or_default() += 1;
         environments[t.table.environment.index()] += 1;
@@ -166,7 +167,7 @@ fn every_track_builds_and_validates() {
         // Overlays and labels: the start, every checkpoint, every finish.
         bump(
             &mut max.marker_lines,
-            validate_overlay(&o.markers).expect("markers"),
+            validate_overlay(v.screen.picture.markers()).expect("markers"),
             &what,
         );
         let grid = scene::grid_overlay(t);
@@ -517,7 +518,7 @@ fn ui_runs_over_every_track_in_two_languages() {
         for s in &sources {
             v.open(*s);
             let mut frames = 0;
-            while v.loading.is_some() || frames < 1 {
+            while v.screen.picture.loading.is_some() || frames < 1 {
                 frame(&ctx, &mut v, input());
                 frames += 1;
                 assert!(frames < 1000, "{}: never finishes loading", s.name());
@@ -571,9 +572,15 @@ fn ui_runs_over_every_track_in_two_languages() {
     }
     for tod in TimeOfDay::ALL {
         v.set_time_of_day(tod);
-        assert!(v.shown.is_some(), "the old picture stays while loading");
+        assert!(
+            v.screen.picture.shown.is_some(),
+            "the old picture stays while loading"
+        );
         load_all(&mut v);
-        assert_eq!(v.shown.as_ref().map(|s| s.time_of_day), Some(tod));
+        assert_eq!(
+            v.screen.picture.shown.as_ref().map(|s| s.time_of_day),
+            Some(tod)
+        );
         frame(&ctx, &mut v, input());
     }
 
@@ -608,7 +615,7 @@ fn models_are_shared_between_tracks_with_the_same_colours() {
     v.select("sta/practice/2").expect("selects");
     load_all(&mut v);
     let old: HashMap<scene::Spec, Rc<Loaded>> = {
-        let s = v.shown.as_ref().expect("complete");
+        let s = v.screen.picture.shown.as_ref().expect("complete");
         s.plan
             .specs
             .iter()
@@ -620,8 +627,11 @@ fn models_are_shared_between_tracks_with_the_same_colours() {
     // The same environment and time of day: the sky, ground, surroundings and common blocks are kept...
     v.select("sta/practice/3").expect("selects");
     let kept = {
-        let s = v.loading.as_ref().expect("loading");
-        assert!(v.shown.is_none(), "the old track is dropped at once");
+        let s = v.screen.picture.loading.as_ref().expect("loading");
+        assert!(
+            v.screen.picture.shown.is_none(),
+            "the old track is dropped at once"
+        );
         let kept = s.models.iter().flatten().count();
         for (spec, m) in s.plan.specs.iter().zip(&s.models) {
             if let Some(m) = m {
@@ -644,14 +654,14 @@ fn models_are_shared_between_tracks_with_the_same_colours() {
 /// Runs the view's UI until the track is loaded and settled.
 fn settle(w: &mut Window, v: &mut TracksView) {
     let mut frames = 0;
-    while v.loading.is_some() || v.shown.is_none() || frames < 4 {
+    while v.screen.picture.loading.is_some() || v.screen.picture.shown.is_none() || frames < 4 {
         w.frame(Vec::new(), |ui| v.ui(ui));
         frames += 1;
         assert!(frames < 1000, "never finishes loading");
     }
     assert_eq!((&v.open_error, &v.texts_error), (&None, &None));
     assert_no_gpu_errors(v);
-    let s = v.shown.as_ref().expect("complete");
+    let s = v.screen.picture.shown.as_ref().expect("complete");
     assert!(s.models.iter().flatten().all(|m| m.gpu.is_some()));
 }
 
@@ -692,7 +702,7 @@ fn the_whole_view_works_on_the_gpu() {
     // Nothing to do: once egui's own animations (the list's scrolling) have ended, no frame is asked for.
     let mut idle = 0;
     for _ in 0..90 {
-        assert!(!v.render_needed);
+        assert!(!v.screen.render_needed);
         let delay = w.frame(Vec::new(), |ui| v.ui(ui));
         idle = if delay == std::time::Duration::MAX {
             idle + 1
@@ -715,10 +725,22 @@ fn the_whole_view_works_on_the_gpu() {
         .find(|t| *t != v.time_of_day)
         .expect("three times");
     v.set_time_of_day(other);
-    v.render_needed = false;
-    assert!(v.shown.as_ref().is_some_and(|s| s.time_of_day != other));
+    v.screen.render_needed = false;
+    assert!(
+        v.screen
+            .picture
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.time_of_day != other)
+    );
     settle(&mut w, &mut v);
-    assert!(v.shown.as_ref().is_some_and(|s| s.time_of_day == other));
+    assert!(
+        v.screen
+            .picture
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.time_of_day == other)
+    );
     let later = picture(&v);
     assert_ne!(second.rgba, later.rgba);
 
@@ -753,12 +775,12 @@ fn the_whole_view_works_on_the_gpu() {
     for slot in [GRID, COLLISION] {
         v.show[slot] = true;
     }
-    v.render_needed = true;
+    v.screen.render_needed = true;
     settle(&mut w, &mut v);
     assert_ne!(picture(&v).rgba, start.rgba, "lines");
 
     // A model that is missing is said by the picture, not only in the technical details.
-    if let Some(s) = &mut v.shown {
+    if let Some(s) = &mut v.screen.picture.shown {
         s.models[0] = Some(Rc::new(Loaded {
             failed: true,
             gpu: None,
@@ -777,16 +799,16 @@ fn the_whole_view_works_on_the_gpu() {
     );
 
     // A lost device: another track opens, but nothing is uploaded and no frame is asked for.
-    let health = &v.gpu.as_ref().expect("a GPU").shared.health;
+    let health = &v.screen.gpu.as_ref().expect("a GPU").shared.health;
     health.mark_lost("test");
     v.select("ral/easy/1").expect("selects");
     let mut delay = std::time::Duration::ZERO;
     for _ in 0..90 {
         delay = w.frame(Vec::new(), |ui| v.ui(ui));
     }
-    let l = v.loading.as_ref().expect("waiting");
+    let l = v.screen.picture.loading.as_ref().expect("waiting");
     assert_eq!((l.next, l.models.iter().flatten().count()), (0, 0));
-    assert!(v.overlays.iter().all(Option::is_none));
+    assert!(v.screen.picture.overlays.iter().all(Option::is_none));
     assert_eq!(delay, std::time::Duration::MAX);
 }
 
@@ -811,8 +833,14 @@ fn a_picture_without_room_says_so_and_stays_calm() {
     v.set_time_of_day(TimeOfDay::Day);
     v.moving_sky = true;
     settle(&mut w, &mut v);
-    assert!(v.shown.as_ref().is_some_and(|s| s.plan.sky_spin != 0));
-    let gpu = Rc::clone(&v.gpu.as_ref().expect("a GPU").shared);
+    assert!(
+        v.screen
+            .picture
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.plan.sky_spin != 0)
+    );
+    let gpu = Rc::clone(&v.screen.gpu.as_ref().expect("a GPU").shared);
     w.check_late_target_failure(&gpu, |ui| v.ui(ui));
 }
 
@@ -940,7 +968,7 @@ fn shoot(
         };
         v.fly = super::Fly::from_camera(&c, 60.0);
     }
-    let mut stage = v.shown.take().expect("complete");
+    let mut stage = v.screen.picture.shown.take().expect("complete");
     let read = |p: &str| v.library.read(p);
     let mut converter = scene::Converter::default();
     for (spec, slot) in stage.plan.specs.iter().zip(&mut stage.models) {
@@ -962,7 +990,7 @@ fn shoot(
     for slot in [MARKERS, GRID, COLLISION] {
         if shot.show[slot] {
             let lines = match slot {
-                MARKERS => o.markers.clone(),
+                MARKERS => v.screen.picture.markers().clone(),
                 GRID => scene::grid_overlay(&o.track),
                 _ => scene::collision_overlay(&o.track, &read).expect("collision"),
             };
@@ -985,7 +1013,7 @@ fn shoot(
     );
     let game = shot.mode == Mode::Start;
     let haze = v.haze[shot.mode as usize];
-    let mut s = super::frame_scene(&stage, camera, fit, game, haze, false);
+    let mut s = super::picture::frame_scene(&stage, camera, fit, game, haze, false);
     // Transparent where nothing is drawn, so `uncovered` can count it.
     s.clear_alpha = shot.clear_alpha;
     let target = r.create_target(size[0], size[1]).expect("target");

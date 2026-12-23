@@ -381,7 +381,7 @@ mod tests {
         fn name(&self, n: u32) -> Option<&str> {
             match self.doc.get(Part::Name(n))? {
                 Value::Text(t) => Some(t),
-                Value::Flag(_) => None,
+                _ => None,
             }
         }
     }

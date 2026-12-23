@@ -9,7 +9,7 @@ use tmds_core::ghosts::{
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource};
 
-use crate::document::Document;
+use crate::document::{Document, Whose};
 use crate::jobs::JobId;
 use crate::names::GhostKey;
 use crate::vec3::{length, sub};
@@ -246,15 +246,37 @@ pub enum Recording {
     Failed(String),
 }
 
+impl Entry {
+    fn new(key: GhostKey, usual_skin: u8) -> Self {
+        Self {
+            key,
+            skin: usual_skin,
+            usual_skin,
+            offset: 0,
+            recording: Recording::Waiting,
+        }
+    }
+
+    /// Its own step when the race clock is at `ticks`. Before its start it is below 0, and the ghost stands at its first record.
+    pub fn own_ticks(&self, ticks: f64) -> f64 {
+        ticks - f64::from(self.offset)
+    }
+}
+
 /// A ghost in the list of a track.
 #[derive(Clone)]
 pub struct Entry {
     pub key: GhostKey,
+    /// The one it wears: somebody's choice, or `usual_skin`.
     pub skin: u8,
+    /// By the game's rule for medals.
+    pub(crate) usual_skin: u8,
+    /// How many steps after the race clock it starts.
+    pub offset: i32,
     pub recording: Recording,
 }
 
-/// The ghosts of the open track, the best first.
+/// The ghosts of the open track: the medals, the best first, then the project's own. The list follows the document ([`Race::sync`]).
 pub struct Race {
     pub source: TrackSource,
     pub env: Environment,
@@ -274,11 +296,7 @@ impl Race {
         track: Option<Arc<Track>>,
     ) -> Option<Self> {
         let skins = ghost_skins(&source, None)?;
-        let entry = |m: Medal| Entry {
-            key: GhostKey::Medal(m),
-            skin: skins[m.index()],
-            recording: Recording::Waiting,
-        };
+        let entry = |m: Medal| Entry::new(m.into(), skins[m.index()]);
         Some(Self {
             source,
             env,
@@ -287,6 +305,31 @@ impl Race {
             serial: 0,
             track,
         })
+    }
+
+    /// Brings the list in line with the document: which of the project's ghosts belong to this track, and everybody's skin and offset. A
+    /// recording that has been read stays, since it never changes.
+    pub(crate) fn sync(&mut self, doc: &Document) {
+        let mut own = std::collections::BTreeMap::new();
+        self.ghosts.retain_mut(|e| match e.key {
+            GhostKey::Medal(_) => true,
+            GhostKey::Number(n) => {
+                own.insert(n, e.clone());
+                false
+            }
+        });
+        for (n, file) in doc.own_ghosts() {
+            if file.track == self.source {
+                let known = own.remove(&n);
+                let e = known.unwrap_or_else(|| Entry::new(GhostKey::Number(n), 0));
+                self.ghosts.push(e);
+            }
+        }
+        for e in &mut self.ghosts {
+            let whose = Whose::of(self.source, e.key);
+            e.skin = doc.skin(whose).unwrap_or(e.usual_skin);
+            e.offset = doc.offset(whose);
+        }
     }
 
     pub fn entry(&self, key: GhostKey) -> Option<&Entry> {
@@ -304,7 +347,8 @@ impl Race {
         }
     }
 
-    fn is_on(doc: &Document, key: GhostKey) -> bool {
+    /// Whether a ghost is switched on.
+    pub fn is_on(doc: &Document, key: GhostKey) -> bool {
         match key {
             GhostKey::Medal(m) => doc.medal_shown(m),
             GhostKey::Number(n) => doc.shown(n),
@@ -321,10 +365,7 @@ impl Race {
         &'a self,
         doc: &'a Document,
     ) -> impl Iterator<Item = (GhostKey, &'a Arc<Driver>)> {
-        self.on(doc).filter_map(|e| match &e.recording {
-            Recording::Ready(d) => Some((e.key, d)),
-            _ => None,
-        })
+        self.shown_entries(doc).map(|(e, d)| (e.key, d))
     }
 
     /// The ghost that is followed: the chosen one, or the first one shown.
@@ -343,10 +384,28 @@ impl Race {
         self.on(doc).all(known)
     }
 
-    /// Where the longest recording shown ends.
+    /// The ghosts that are on and can be shown, with where each stands in time.
+    fn shown_entries<'a>(
+        &'a self,
+        doc: &'a Document,
+    ) -> impl Iterator<Item = (&'a Entry, &'a Arc<Driver>)> {
+        self.on(doc).filter_map(|e| match &e.recording {
+            Recording::Ready(d) => Some((e, d)),
+            _ => None,
+        })
+    }
+
+    /// Where the timeline begins: with the first ghost that starts, or at 0 if none starts before that. So step 0, where the race clock
+    /// starts, is always on it.
+    pub fn start(&self, doc: &Document) -> f64 {
+        let offsets = self.on(doc).map(|e| f64::from(e.offset));
+        offsets.fold(0.0, f64::min)
+    }
+
+    /// Where the last recording shown ends.
     pub fn end(&self, doc: &Document) -> f64 {
-        self.shown(doc)
-            .map(|(_, d)| d.ghost.last_tick())
+        self.shown_entries(doc)
+            .map(|(e, d)| d.ghost.last_tick() + f64::from(e.offset))
             .fold(0.0, f64::max)
     }
 

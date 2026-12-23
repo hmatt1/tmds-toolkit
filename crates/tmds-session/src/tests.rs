@@ -262,6 +262,27 @@ fn the_followed_ghost_is_one_that_is_shown() {
     assert_eq!(s.race.as_ref().expect("a race").shown(&s.doc).count(), 2);
 }
 
+/// Commands reach every ghost of the list, not only the medals.
+#[test]
+fn commands_know_the_whole_list() {
+    let mut p = made_up::crowd(3);
+    let shown = |p: &Playback| {
+        let list = &p.state().race.as_ref().expect("a race").ghosts;
+        let on = list.iter().filter(|e| Race::is_on(&p.state().doc, e.key));
+        on.map(|e| e.key.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&p), ["gold", "g1", "g2", "g3"]);
+    let all = json!({ "ghosts": "all", "shown": true });
+    call(&mut p.0, SCRIPT, "ghosts.set", all).expect("shows all");
+    assert_eq!(shown(&p).len(), 6);
+    call(&mut p.0, SCRIPT, "ghosts.follow", json!({ "ghost": "g2" })).expect("follows");
+    assert_eq!(focus(&p).0, GhostKey::Number(2));
+    let e = call(&mut p.0, SCRIPT, "ghosts.follow", json!({ "ghost": "g4" }));
+    assert_eq!(e.map_err(|e| e.kind), Err(Kind::NotFound));
+    let list = call(&mut p.0, SCRIPT, "ghosts.list", json!({})).expect("lists");
+    assert_eq!(list["ghosts"][4]["ghost"], "g2");
+}
+
 #[test]
 fn a_damaged_recording_is_explained() {
     let mut bytes = file(Drive::Straight, 600);
@@ -488,6 +509,12 @@ fn a_file_that_cannot_be_read_ends_its_job_alone() {
 
 // --- the registry -------------------------------------------------------------------------------------------
 
+/// What a script sends for a ghost with a finish at step 200.
+fn import(name: &str) -> Json {
+    let bytes = made_up::to_base64(&file(Drive::Straight, 200));
+    json!({ "from": { "bytes": bytes }, "name": name })
+}
+
 /// A name and parameters for every command, run after the other commands before it, and what must be true then.
 type Example = (&'static str, Json, fn(&Json, &State) -> bool);
 
@@ -523,6 +550,12 @@ fn examples() -> Vec<Example> {
         }),
         ("edit.undo", json!({}), |r, s| {
             r["undone"] == "Show silver, bronze" && !s.doc.medal_shown(Medal::Silver)
+        }),
+        ("ghosts.import", import("Anna"), |r, _| {
+            r["ghost"] == "g1" && r["job"] == "j4"
+        }),
+        ("ghosts.remove", json!({ "ghosts": "g1" }), |_, s| {
+            !s.doc.has(1)
         }),
         ("playback.get", json!({}), |r, _| {
             r["track"] == "sta/practice/0" && r["step"] == 70.0 && r["last_split"].is_null()
@@ -571,6 +604,15 @@ fn every_command_has_a_working_example_and_documentation() {
             CommandKind::Query => assert_eq!(s.state().revision, before.1, "{name}"),
             CommandKind::View => assert!(!changed, "{name}: changes the document"),
             CommandKind::Undo => {}
+            // Its result comes when the work is done.
+            CommandKind::Job => {
+                assert!(!changed, "{name}: not at once");
+                made_up::finish_jobs(&mut s);
+                assert!(
+                    s.state().doc != before.0,
+                    "{name}: it should make something"
+                );
+            }
         }
     }
     let left: Vec<&str> = left.iter().map(|s| s.name).collect();
@@ -643,6 +685,314 @@ fn what_it_waits_for_is_known_at_once() {
     assert_eq!(waiting(&mut s), "hidden");
     call(&mut s, SCRIPT, "playback.play", json!({})).expect("plays");
     assert_eq!(waiting(&mut s), Json::Null, "it need not be seen");
+}
+
+// --- the project's own ghosts ---------------------------------------------------------------------------------
+
+/// The ghosts of the open track by what they are called, with skin and offset.
+fn listed(s: &mut Session) -> Vec<(String, String, u64, i64)> {
+    let list = call(s, SCRIPT, "ghosts.list", json!({})).expect("lists");
+    let text = |g: &Json, k: &str| g[k].as_str().expect("a text").to_owned();
+    let number = |g: &Json, k: &str| g[k].as_i64().expect("a number");
+    let all = list["ghosts"].as_array().expect("a list").iter().skip(3);
+    all.map(|g| {
+        let skin = number(g, "skin").unsigned_abs();
+        (
+            text(g, "ghost"),
+            text(g, "name"),
+            skin,
+            number(g, "offset_steps"),
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn a_ghost_comes_in_changes_goes_and_comes_back() {
+    let mut s = Session::default();
+    s.open_race(Some(made_up::race()));
+    let other = Caller::Connection(2);
+    let a = call(&mut s, SCRIPT, "ghosts.import", import("Anna")).expect("begins");
+    let mut nameless = import("");
+    nameless.as_object_mut().expect("an object").remove("name");
+    let b = call(&mut s, other, "ghosts.import", nameless).expect("begins");
+    assert_eq!(
+        (&a["ghost"], &b["ghost"]),
+        (&json!("g1"), &json!("g2")),
+        "given at the start"
+    );
+    assert!(listed(&mut s).is_empty(), "nothing before it is read");
+    let job = |s: &mut Session, j: &Json| {
+        let job = json!({ "job": j["job"] });
+        call(s, SCRIPT, "jobs.get", job).expect("known")
+    };
+    assert_eq!(job(&mut s, &a)["state"], "running");
+    made_up::finish_jobs(&mut s);
+    assert_eq!(
+        (&job(&mut s, &a)["state"], &job(&mut s, &a)["ghost"]),
+        (&json!("done"), &json!("g1"))
+    );
+    let row = |id: &str, name: &str, skin, offset| (id.to_owned(), name.to_owned(), skin, offset);
+    assert_eq!(
+        listed(&mut s),
+        [row("g1", "Anna", 0, 0), row("g2", "g2", 0, 0)]
+    );
+    assert!(s.state().is_ready(), "it need not be read again");
+    assert_eq!(s.history().len(), 2);
+
+    // Several fields, or one for several ghosts, are one step.
+    let steps = s.history().len();
+    let set = json!({ "ghosts": "g1", "name": " Zo\u{eb}\n", "skin": 15, "offset_steps": -30 });
+    call(&mut s, SCRIPT, "ghosts.set", set).expect("sets");
+    let both = json!({ "ghosts": ["g1", "g2", "gold"], "skin": 7 });
+    call(&mut s, SCRIPT, "ghosts.set", both).expect("sets");
+    assert_eq!(s.history().len(), steps + 2);
+    assert_eq!(
+        listed(&mut s),
+        [row("g1", "Zo\u{eb}", 7, -30), row("g2", "g2", 7, 0)]
+    );
+    let gold = |s: &Session| {
+        let race = s.state().race.as_ref().expect("a race");
+        race.entry(GOLD).expect("gold").skin
+    };
+    assert_eq!(gold(&s), 7);
+    let usual = made_up::race().entry(GOLD).expect("gold").skin;
+    call(&mut s, SCRIPT, "edit.undo", json!({})).expect("undoes");
+    assert_eq!(
+        (gold(&s), listed(&mut s)[0].2),
+        (usual, 15),
+        "the game's rule again"
+    );
+    // `null` is the default, and the name is then the number.
+    let reset = json!({ "ghosts": "g1", "name": null, "skin": null, "offset_steps": null });
+    call(&mut s, SCRIPT, "ghosts.set", reset).expect("resets");
+    assert_eq!(listed(&mut s)[0], row("g1", "g1", 0, 0));
+    call(&mut s, SCRIPT, "edit.undo", json!({})).expect("undoes");
+    assert_eq!(listed(&mut s)[0], row("g1", "Zo\u{eb}", 15, -30));
+
+    // Removed, it takes along what the other one has done to it, and brings it back.
+    call(
+        &mut s,
+        other,
+        "ghosts.set",
+        json!({ "ghosts": "g1", "shown": false }),
+    )
+    .expect("hides");
+    call(&mut s, SCRIPT, "ghosts.follow", json!({ "ghost": "g1" })).expect("follows, and shows");
+    call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" })).expect("removes");
+    assert_eq!(listed(&mut s), [row("g2", "g2", 0, 0)]);
+    assert_eq!(
+        s.state().focus().map(|f| f.0),
+        Some(GOLD),
+        "somebody else is followed"
+    );
+    let e = call(&mut s, other, "edit.undo", json!({})).expect_err("it is gone");
+    assert_eq!(e.kind, Kind::Conflict);
+    call(&mut s, SCRIPT, "edit.undo", json!({})).expect("undoes");
+    assert!(
+        !s.state().is_ready(),
+        "it is read from the project's own copy"
+    );
+    made_up::finish_jobs(&mut s);
+    assert_eq!(listed(&mut s)[0], row("g1", "Zo\u{eb}", 15, -30));
+    assert_eq!(s.state().focus().map(|f| f.0), Some(GhostKey::Number(1)));
+
+    // All of it undone by whoever has done it. The next one gets a number nobody has had.
+    for (who, n) in [(SCRIPT, 1), (other, 1), (SCRIPT, 2), (other, 1)] {
+        for _ in 0..n {
+            call(&mut s, who, "edit.undo", json!({})).expect("undoes");
+        }
+    }
+    assert!(listed(&mut s).is_empty() && s.history().is_empty());
+    let next = call(&mut s, SCRIPT, "ghosts.import", import("New")).expect("begins");
+    assert_eq!(next["ghost"], "g3");
+}
+
+#[test]
+fn a_ghost_stays_with_its_track() {
+    let mut s = Session::default();
+    s.open_race(Some(made_up::race()));
+    let j = call(&mut s, SCRIPT, "ghosts.import", import("Anna")).expect("begins");
+    // Another track is opened before it is read. It was meant for the first one, and still is.
+    let other = tmds_core::tracks::TrackSource::parse("des/easy/1").expect("a race");
+    let desert = tmds_core::pieces::Environment::Desert;
+    let elsewhere = || Race::new(other, desert, Default::default(), None).expect("a race");
+    s.open_race(Some(elsewhere()));
+    made_up::finish_jobs(&mut s);
+    let is = call(&mut s, SCRIPT, "jobs.get", json!({ "job": j["job"] })).expect("known");
+    assert_eq!((&is["state"], &is["ghost"]), (&json!("done"), &json!("g1")));
+    assert!(listed(&mut s).is_empty() && s.state().doc.has(1));
+    // By its number it can be changed from there, not followed.
+    let name = json!({ "ghosts": "g1", "name": "Berta" });
+    call(&mut s, SCRIPT, "ghosts.set", name).expect("renames");
+    let e = call(&mut s, SCRIPT, "ghosts.follow", json!({ "ghost": "g1" }));
+    assert_eq!(e.map_err(|e| e.kind), Err(Kind::NotFound));
+    // A medal's skin and offset are those of one track.
+    let gold = json!({ "ghosts": "gold", "skin": 3, "offset_steps": 10 });
+    call(&mut s, SCRIPT, "ghosts.set", gold).expect("sets");
+    let of_gold = |s: &Session| {
+        let race = s.state().race.as_ref().expect("a race");
+        let e = race.entry(GOLD).expect("gold");
+        (e.skin, e.offset)
+    };
+    assert_eq!(of_gold(&s), (3, 10));
+    s.open_race(Some(unread_race()));
+    assert_eq!(of_gold(&s).1, 0);
+    assert_eq!(listed(&mut s)[0].1, "Berta");
+    made_up::finish_jobs(&mut s);
+    s.open_race(Some(elsewhere()));
+    assert_eq!(of_gold(&s), (3, 10));
+
+    // With the game everything goes, also what is still on its way.
+    let j = call(&mut s, SCRIPT, "ghosts.import", import("Late")).expect("begins");
+    s.close_game();
+    made_up::finish_jobs(&mut s);
+    let is = call(&mut s, SCRIPT, "jobs.get", json!({ "job": j["job"] })).expect("known");
+    assert_eq!(is["error"]["data"]["kind"], "conflict");
+    assert_eq!(s.state().doc, Document::default());
+}
+
+/// Nothing is taken that is no ghost, is too large, or for which there is no place; and nothing of it is repeated.
+#[test]
+fn what_cannot_be_imported_says_why() {
+    let mut s = Session::default();
+    let start = |s: &mut Session, params: Json| call(s, SCRIPT, "ghosts.import", params);
+    let kind = |r: Result<Json, Error>| r.map(|_| ()).map_err(|e| e.kind);
+    assert_eq!(
+        kind(start(&mut s, import("x"))),
+        Err(Kind::NotNow),
+        "no track"
+    );
+    s.open_race(Some(made_up::race()));
+    let with = |k: &str, v: Json| {
+        let mut p = import("x");
+        p[k] = v;
+        p
+    };
+    for (params, want) in [
+        (with("track", json!("des/easy/1")), Kind::NotNow),
+        (with("track", json!("nowhere")), Kind::Invalid),
+        (with("name", json!("x".repeat(65))), Kind::Invalid),
+        (with("name", json!("\u{202e}")), Kind::Invalid),
+        (with("from", json!({ "path": "C:/PRIVATE" })), Kind::Invalid),
+        (with("from", json!({ "bytes": "PRIVATE!" })), Kind::Invalid),
+        (
+            with("from", json!({ "bytes": "AAAA".repeat(400_000) })),
+            Kind::TooLarge,
+        ),
+    ] {
+        let e = start(&mut s, params).expect_err("refused");
+        assert_eq!(e.kind, want, "{e}");
+        assert!(!e.message.contains("PRIVATE"), "{e}");
+    }
+    let j = start(&mut s, with("track", json!("sta/practice/0"))).expect("the open one");
+    let junk = start(&mut s, with("from", json!({ "bytes": "UFJJVkFURQ==" }))).expect("begins");
+    made_up::finish_jobs(&mut s);
+    let mut job =
+        |j: &Json| call(&mut s, SCRIPT, "jobs.get", json!({ "job": j["job"] })).expect("known");
+    assert_eq!(job(&j)["state"], "done");
+    let e = &job(&junk)["error"];
+    assert_eq!(
+        (&e["code"], &e["data"]["kind"]),
+        (&json!(1005), &json!("refused_file"))
+    );
+    assert!(!e.to_string().contains("PRIVATE") && job(&junk)["ghost"].is_null());
+
+    for (params, want) in [
+        (
+            json!({ "ghosts": "gold", "name": "x" }),
+            "a medal keeps its name",
+        ),
+        (
+            json!({ "ghosts": "g1", "skin": 16 }),
+            "skin is from 0 to 15",
+        ),
+        (
+            json!({ "ghosts": "g1", "offset_steps": 108_001 }),
+            "offset_steps is from -108000 to 108000",
+        ),
+    ] {
+        let before = s.state().doc.clone();
+        let e = call(&mut s, SCRIPT, "ghosts.set", params).expect_err(want);
+        assert_eq!((e.kind, e.message.as_str()), (Kind::Invalid, want));
+        assert_eq!(s.state().doc, before);
+    }
+    let all = json!({ "ghosts": "all" });
+    let e = call(&mut s, SCRIPT, "ghosts.remove", all).expect_err("medals are in it");
+    assert_eq!(e.message, "a medal cannot be removed, only hidden");
+    assert!(s.state().doc.has(1), "all or none");
+
+    // Full: with those that are on their way.
+    let bytes = file(Drive::Straight, 10);
+    let one = Ghost::decode(&bytes).expect("a ghost");
+    let track = unread_race().source;
+    s.put_ghosts(vec![GhostFile::new(track, &bytes, &one); MAX_GHOSTS - 2]);
+    call(&mut s, SCRIPT, "ghosts.import", import("last")).expect("the last one");
+    let e = call(&mut s, SCRIPT, "ghosts.import", import("more")).expect_err("full");
+    assert_eq!(
+        (e.kind, &e.data[1]),
+        (Kind::TooLarge, &("limit", json!(2000)))
+    );
+}
+
+/// A ghost that starts later or earlier: the clock is everybody's, the steps are its own.
+#[test]
+fn offsets_move_a_ghost_in_time() {
+    let mut p = playback();
+    call(&mut p.0, SCRIPT, "ghosts.import", import("Anna")).expect("begins");
+    made_up::finish_jobs(&mut p.0);
+    let offset = |p: &mut Playback, n: i32| {
+        let set = json!({ "ghosts": "g1", "offset_steps": n });
+        call(&mut p.0, SCRIPT, "ghosts.set", set).expect("sets");
+    };
+    let own = GhostKey::Number(1);
+    let ends = |p: &Playback| (p.state().start(), p.state().end());
+    // It has 250 records, gold 350.
+    assert_eq!(ends(&p), (0.0, 349.0));
+    offset(&mut p, 200);
+    assert_eq!(ends(&p), (0.0, 449.0), "later, and the race is longer");
+    p.seek(275.0);
+    assert_eq!(
+        (p.state().own_ticks(own), p.state().own_ticks(GOLD)),
+        (75.0, 275.0)
+    );
+    p.run(GhostsFollow::of(own));
+    let here = p.state().focus_position().expect("there");
+    offset(&mut p, -60);
+    assert_eq!(ends(&p), (-60.0, 349.0));
+    p.seek(15.0);
+    assert_eq!(
+        p.state().focus_position(),
+        Some(here),
+        "the same step of its own"
+    );
+    let is = |p: &mut Playback| call(&mut p.0, SCRIPT, "playback.get", json!({})).expect("answers");
+    let now = is(&mut p);
+    assert_eq!(
+        (&now["first_step"], &now["step"]),
+        (&json!(-60.0), &json!(15.0))
+    );
+    assert_eq!(now["race_time_raw"], 75 * TICK, "its own time");
+    // Before 0 the others stand at their start, and nobody has started for the lamp.
+    p.seek(-60.0);
+    assert!(!p.state().has_started());
+    let e = p.try_run(PlaybackSeek::of(Moment::Step(-61.0)));
+    assert_eq!(
+        e.map_err(|e| e.message),
+        Err("the step is from -60 to 349".into())
+    );
+    p.play().expect("plays");
+    for _ in 0..60 {
+        p.advance(1.0 / RECORDS_PER_SECOND);
+    }
+    assert!(p.ticks().abs() < 1e-3, "{}", p.ticks());
+    // Played to the end, it begins again at its first step.
+    p.seek(349.0);
+    p.play().expect("plays");
+    assert_eq!(p.ticks(), -60.0);
+    // Without it nothing is before 0, and the clock is on the timeline again.
+    call(&mut p.0, SCRIPT, "ghosts.remove", json!({ "ghosts": "g1" })).expect("removes");
+    assert_eq!((ends(&p), p.ticks()), ((0.0, 349.0), 0.0));
 }
 
 /// The game is opened again: everything is as at the start, and nothing of before can be undone.

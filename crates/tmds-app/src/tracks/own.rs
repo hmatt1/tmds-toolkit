@@ -332,11 +332,10 @@ impl TracksView {
         if self.selected.is_some_and(|s| s.as_custom().is_some()) {
             self.selected = None;
             self.opened = None;
-            self.shown = None;
-            self.loading = None;
+            self.screen.picture.close();
             self.open_error = None;
             self.open_ghosts();
-            self.render_needed = true;
+            self.screen.render_needed = true;
         }
     }
 

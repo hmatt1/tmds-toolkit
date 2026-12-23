@@ -546,7 +546,7 @@ fn every_table_is_shown_as_a_custom_track() {
         let mut want = Vec::new();
         for (slot, s) in chunk.iter().enumerate() {
             v.select(&s.name()).expect("selects");
-            let stage = drawn(v.loading.as_ref().expect("loading"));
+            let stage = drawn(v.screen.picture.loading.as_ref().expect("loading"));
             let o = v.opened.as_ref().expect("opened");
             let labels = o.labels.clone();
             image.save(slot, &saved(&o.track, &format!("NUMBER {slot}")).pack());
@@ -558,7 +558,7 @@ fn every_table_is_shown_as_a_custom_track() {
             v.select(&format!("save/{slot}"))
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
             assert!(
-                drawn(v.loading.as_ref().expect("loading")) == stage,
+                drawn(v.screen.picture.loading.as_ref().expect("loading")) == stage,
                 "{what}: drawn otherwise"
             );
             let o = v.opened.as_ref().expect("opened");
@@ -603,13 +603,13 @@ fn every_table_is_shown_as_a_custom_track() {
 fn settle(w: &mut Window, v: &mut TracksView) -> RgbaImage {
     for i in 0.. {
         frames(w, v, 1);
-        if v.shown.is_some() && v.loading.is_none() {
+        if v.screen.picture.shown.is_some() && v.screen.picture.loading.is_none() {
             break;
         }
         assert!(i < 2000, "never finishes loading");
     }
     v.playback.show([false; 3]);
-    v.render_needed = true;
+    v.screen.render_needed = true;
     frames(w, v, 2);
     assert_no_gpu_errors(v);
     picture(v)
@@ -783,7 +783,7 @@ fn every_kind_of_slot_opens_or_says_why() {
         }
         if refused.is_some() && slot != 10 {
             assert!(
-                v.opened.is_none() && v.shown.is_none(),
+                v.opened.is_none() && v.screen.picture.shown.is_none(),
                 "{slot}: something is drawn"
             );
         }
@@ -894,7 +894,7 @@ fn an_own_track_opens_while_a_ghost_drives() {
     let idle = |w: &mut Window, v: &mut TracksView| {
         for n in 0.. {
             let delay = w.frame(Vec::new(), |ui| v.ui(ui));
-            if v.loading.is_none() && delay == std::time::Duration::MAX {
+            if v.screen.picture.loading.is_none() && delay == std::time::Duration::MAX {
                 break;
             }
             assert!(n < 2000, "never comes to rest");
@@ -919,7 +919,7 @@ fn an_own_track_opens_while_a_ghost_drives() {
         assert_eq!((v.mode, v.playback.ticks()), (Mode::Overview, 0.0));
         idle(&mut w, &mut v);
         assert!(w.text.contains("by NOBODY") && w.find("Restart").is_none());
-        assert!(v.shown.as_ref().is_some_and(|s| !s.started));
+        assert!(v.screen.picture.shown.as_ref().is_some_and(|s| !s.started));
     }
 }
 

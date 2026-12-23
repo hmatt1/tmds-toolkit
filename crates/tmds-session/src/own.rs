@@ -1,0 +1,290 @@
+//! The project's own ghosts: a recording that came from a file in the game's format (`docs/formats/ghosts.md`), and what is checked before
+//! it is taken.
+
+use std::fmt;
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer};
+use tmds_core::ghosts::{Ghost, GhostRecord};
+use tmds_core::tracks::TrackSource;
+
+use crate::error::{Error, Kind};
+
+/// The largest file, in bytes. The longest medal ghost has 10 399 records in 88 KB.
+pub const MAX_FILE: usize = 1 << 20;
+/// Half an hour of driving.
+pub const MAX_RECORDS: usize = 108_000;
+/// Ghosts of the project, of all tracks together.
+pub const MAX_GHOSTS: usize = 2000;
+/// What all of them may take in memory, in bytes, if they were decoded at once.
+pub const MAX_MEMORY: usize = if cfg!(target_arch = "wasm32") {
+    256 << 20
+} else {
+    1 << 30
+};
+/// Letters of a name.
+pub const MAX_NAME: usize = 64;
+/// How many skins a car has.
+pub const SKINS: u8 = 16;
+/// How far a ghost can start before or after the race clock.
+pub const MAX_OFFSET: i32 = MAX_RECORDS as i32;
+
+/// A decoded record, and the distance driven up to it.
+const BYTES_PER_RECORD: usize = size_of::<GhostRecord>() + size_of::<f64>();
+
+/// A ghost file as the project keeps it: header and records, and nothing of what may be behind them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GhostFile {
+    /// Where it was driven.
+    pub track: TrackSource,
+    pub bytes: Arc<[u8]>,
+    pub records: usize,
+}
+
+/// No bytes: they are long, and somebody else's.
+impl fmt::Debug for GhostFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} records on {}", self.records, self.track.name())
+    }
+}
+
+impl GhostFile {
+    /// `ghost` is what `file` has been decoded to. What comes after its records is left out: in the game's own files those are pieces of
+    /// other recordings. The header stays as it is, so a damaged recording still says that it is one.
+    pub fn new(track: TrackSource, file: &[u8], ghost: &Ghost) -> Self {
+        Self {
+            track,
+            bytes: file[..end_of(ghost).min(file.len())].into(),
+            records: ghost.records().len(),
+        }
+    }
+
+    /// What it takes in memory while it is decoded.
+    pub fn memory(&self) -> usize {
+        self.bytes.len() + self.records * BYTES_PER_RECORD
+    }
+}
+
+/// Where the valid records end in the file.
+fn end_of(ghost: &Ghost) -> usize {
+    ghost.stream_offset() + ghost.stream_len()
+}
+
+/// Decodes a file that somebody has brought. What comes after the records is not looked at.
+///
+/// # Errors
+/// `refused_file` if it is no ghost, `too_large` if it is too long. Nothing of the file is repeated.
+pub fn decode(file: &[u8]) -> Result<Ghost, Error> {
+    let refuse = |why: &str, text: String| Error::new(Kind::RefusedFile, text).with("why", why);
+    let read = |bytes: &[u8]| {
+        Ghost::decode(bytes).map_err(|e| {
+            let text = format!("This is not a ghost file of the game: {e}.");
+            refuse("not_recognised", text)
+        })
+    };
+    let mut ghost = read(file)?;
+    if ghost.leftover_bytes() > 0 {
+        // As it will be kept, so that it is the same now and when it is read again.
+        ghost = read(&file[..end_of(&ghost)])?;
+    }
+    match ghost.records().len() {
+        0 => Err(refuse("empty", "There is no drive in this ghost.".into())),
+        n if n > MAX_RECORDS => Err(Error::too_large("records", MAX_RECORDS)),
+        _ => Ok(ghost),
+    }
+}
+
+/// A name as it is kept: without control characters and those that turn the direction of text, and without spaces around it.
+///
+/// # Errors
+/// `invalid` if nothing is left, or too much.
+pub fn clean_name(name: &str) -> Result<Arc<str>, Error> {
+    let turns = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let kept: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !turns(*c))
+        .collect();
+    let kept = kept.trim();
+    if (1..=MAX_NAME).contains(&kept.chars().count()) {
+        Ok(kept.into())
+    } else {
+        Err(Error::out_of_range(
+            "the number of letters in a name",
+            1.0,
+            MAX_NAME as f64,
+        ))
+    }
+}
+
+/// Where a file comes from. So far only `{ "bytes": "..." }`, in base64: paths and dialogs need rights and a host (session.md §15).
+#[derive(Clone)]
+pub struct FileFrom(pub Arc<[u8]>);
+
+impl fmt::Debug for FileFrom {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
+
+impl<'de> Deserialize<'de> for FileFrom {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Written {
+            bytes: String,
+        }
+        let text = Written::deserialize(d)?.bytes;
+        let bytes = from_base64(&text);
+        let bytes = bytes.ok_or_else(|| serde::de::Error::custom("bytes are written in base64"))?;
+        Ok(Self(bytes.into()))
+    }
+}
+
+/// [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648#section-4) §4, with or without the padding at the end.
+fn from_base64(text: &str) -> Option<Vec<u8>> {
+    let digits = text.trim_end_matches('=').as_bytes();
+    let padding = text.len() - digits.len();
+    if padding > 2 || padding > 0 && !text.len().is_multiple_of(4) || digits.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(digits.len() / 4 * 3 + 2);
+    for group in digits.chunks(4) {
+        let mut bits = 0u32;
+        for d in group {
+            let value = match d {
+                b'A'..=b'Z' => d - b'A',
+                b'a'..=b'z' => d - b'a' + 26,
+                b'0'..=b'9' => d - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            bits = bits << 6 | u32::from(value);
+        }
+        // Left over in a short group, and always 0.
+        let spare = group.len() * 6 % 8;
+        if bits & ((1 << spare) - 1) != 0 {
+            return None;
+        }
+        let whole = (bits >> spare).to_be_bytes();
+        out.extend_from_slice(&whole[4 - group.len() * 6 / 8..]);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::made_up::{Drive, file, to_base64};
+
+    #[test]
+    fn base64_is_read_as_the_standard_has_it() {
+        for (text, bytes) in [
+            ("", ""),
+            ("Zg==", "f"),
+            ("Zg", "f"),
+            ("Zm8=", "fo"),
+            ("Zm9v", "foo"),
+            ("Zm9vYmFy", "foobar"),
+        ] {
+            assert_eq!(
+                from_base64(text).as_deref(),
+                Some(bytes.as_bytes()),
+                "{text}"
+            );
+        }
+        for bad in ["Z", "Zg=", "Zg===", "Zm9v=", "Z g=", "Zm-_", "=Zm9", "Zh=="] {
+            assert_eq!(from_base64(bad), None, "{bad:?}");
+        }
+        let all: Vec<u8> = (0..=255).chain(3..200).collect();
+        for n in 0..all.len() {
+            assert_eq!(
+                from_base64(&to_base64(&all[..n])).as_deref(),
+                Some(&all[..n])
+            );
+        }
+    }
+
+    #[test]
+    fn names_are_cleaned() {
+        let name = |s: &str| clean_name(s).map(|n| n.to_string());
+        assert_eq!(name("  Anna \n"), Ok("Anna".into()));
+        assert_eq!(name("a\u{202e}b\u{7}c"), Ok("abc".into()));
+        assert_eq!(
+            name("Zo\u{eb} \u{65e5}\u{672c}"),
+            Ok("Zo\u{eb} \u{65e5}\u{672c}".into())
+        );
+        assert_eq!(name(&"x".repeat(64)).map(|n| n.len()), Ok(64));
+        for bad in ["", " \t", "\u{202e}", &"x".repeat(65)] {
+            let e = clean_name(bad).expect_err("no name");
+            assert_eq!(e.kind, Kind::Invalid);
+        }
+    }
+
+    /// What is behind the records can be pieces of somebody else's recording.
+    #[test]
+    fn leftover_bytes_are_not_kept() {
+        let track = TrackSource::parse("sta/easy/0").expect("a track");
+        let whole = file(Drive::Straight, 100);
+        let mut more = whole.clone();
+        more.extend(b"PRIVATE");
+        let kept = GhostFile::new(track, &more, &decode(&more).expect("a ghost"));
+        assert_eq!((&kept.bytes[..], kept.records), (&whole[..], 150));
+        assert!(kept.memory() > kept.bytes.len() + 150 * 36);
+        assert!(!format!("{kept:?}").contains('['), "no bytes in a log");
+        // A damaged one is cut where it stops being valid, and is still known to be damaged.
+        let at = whole.len() / 2;
+        let mut bad = whole;
+        bad[at..at + 40].fill(0xFF);
+        let ghost = decode(&bad).expect("the part before it");
+        let kept = GhostFile::new(track, &bad, &ghost);
+        let again = decode(&kept.bytes).expect("reads again");
+        assert!(kept.bytes.len() < bad.len() && again.end().is_damaged());
+        assert_eq!(again.records(), ghost.records());
+    }
+
+    #[test]
+    fn what_is_no_ghost_is_refused() {
+        let kind = |bytes: &[u8]| decode(bytes).map(|_| ()).map_err(|e| e.kind);
+        assert_eq!(kind(b""), Err(Kind::RefusedFile));
+        assert_eq!(
+            kind(b"PK\x03\x04 not a ghost at all"),
+            Err(Kind::RefusedFile)
+        );
+        let mut empty = file(Drive::Straight, 100);
+        // Its records end before they begin.
+        empty[8..12].fill(0);
+        assert_eq!(kind(&empty), Err(Kind::RefusedFile));
+        // Standing still takes one byte per record.
+        let mut long = file(Drive::Straight, 10);
+        long.resize(long.len() + MAX_RECORDS, 0);
+        let size = (long.len() - 20 - 16) as u32;
+        long[8..12].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(kind(&long), Err(Kind::TooLarge));
+    }
+
+    /// Whatever comes in is read or refused, in bounded memory.
+    #[test]
+    fn broken_files_do_no_harm() {
+        let whole = file(Drive::Circle, 200);
+        let mut seed = 77u32;
+        let mut random = move |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        let track = TrackSource::parse("sta/easy/0").expect("a track");
+        for _ in 0..3000 {
+            let mut b = whole.clone();
+            b.truncate(random(b.len()) + 1);
+            for _ in 0..random(6) {
+                let at = random(b.len());
+                b[at] = random(256) as u8;
+            }
+            if let Ok(g) = decode(&b) {
+                let kept = GhostFile::new(track, &b, &g);
+                let again = decode(&kept.bytes).expect("what was kept can be read");
+                assert_eq!(again.records(), g.records());
+            }
+        }
+    }
+}

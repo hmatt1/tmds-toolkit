@@ -13,6 +13,7 @@ use crate::commands::{
 use crate::error::Error;
 use crate::history::Caller;
 use crate::names::Moment;
+use crate::own::GhostFile;
 use crate::race::{Driver, Race, Recording};
 use crate::session::{Session, State};
 use crate::studio::{Picture, Report};
@@ -131,6 +132,46 @@ pub struct Playback(pub Session);
 pub fn playback() -> Playback {
     let mut s = Session::default();
     s.open_race(Some(race()));
+    Playback(s)
+}
+
+/// As a script sends a file.
+pub fn to_base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let group = |g: &[u8]| {
+        let all = g.iter().fold(0u32, |a, b| a << 8 | u32::from(*b)) << (8 * (3 - g.len()));
+        let digit = |k: usize| match k <= g.len() {
+            true => DIGITS[(all >> (18 - 6 * k)) as usize & 63] as char,
+            false => '=',
+        };
+        [0, 1, 2, 3].map(digit)
+    };
+    bytes.chunks(3).flat_map(group).collect()
+}
+
+/// Opens the made-up race with `n` ghosts of the project besides the medals: `g1`, `g2` and so on, which is what they are called, too.
+pub fn open_crowd(s: &mut Session, n: u32) {
+    s.open_race(Some(race()));
+    let bytes = file(Drive::Circle, 200);
+    let one = Ghost::decode(&bytes).expect("a valid ghost");
+    let track = unread_race().source;
+    s.put_ghosts(vec![GhostFile::new(track, &bytes, &one); n as usize]);
+    finish_jobs(s);
+}
+
+/// Does all that is waiting, at once.
+pub fn finish_jobs(s: &mut Session) {
+    s.start_jobs();
+    while let Some(mut slice) = s.next_slice() {
+        slice.go(|| true);
+        s.give_back(slice);
+    }
+}
+
+/// A session with [`open_crowd`].
+pub fn crowd(n: u32) -> Playback {
+    let mut s = Session::default();
+    open_crowd(&mut s, n);
     Playback(s)
 }
 

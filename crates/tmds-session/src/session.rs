@@ -8,13 +8,15 @@ use tmds_core::tracks::fx;
 
 use crate::clock::{Sight, Transport};
 use crate::commands::{
-    Around, Command, Edit, EditUndo, Undone, View, ViewCx, call_command, call_query,
+    Around, Command, Edit, EditUndo, JobCx, Start, Undone, View, ViewCx, call_command, call_query,
+    room_for,
 };
-use crate::document::Document;
+use crate::document::{Document, EditCx, Part, Value};
 use crate::error::{Error, Kind};
 use crate::history::{By, History};
-use crate::jobs::{Ask, JobId, JobState, Jobs, Slice, Target, gone};
+use crate::jobs::{Ask, Decoded, Import, JobId, JobState, Jobs, Slice, Target, What, gone};
 use crate::names::GhostKey;
+use crate::own::GhostFile;
 use crate::race::{Driver, Race, Recording};
 use crate::studio::Report;
 
@@ -109,7 +111,19 @@ impl State {
             .flatten()
     }
 
-    /// Where the longest recording shown ends.
+    /// Where the timeline begins: at 0, or before it with a ghost that starts earlier.
+    pub fn start(&self) -> f64 {
+        self.sight().start()
+    }
+
+    /// The step a ghost is at itself, with its offset.
+    pub fn own_ticks(&self, key: GhostKey) -> f64 {
+        let ticks = self.stage.transport.ticks();
+        let entry = self.race.as_ref().and_then(|r| r.entry(key));
+        entry.map_or(ticks, |e| e.own_ticks(ticks))
+    }
+
+    /// Where the last recording shown ends.
     pub fn end(&self) -> f64 {
         self.sight().end()
     }
@@ -122,8 +136,8 @@ impl State {
     /// Where the followed car is, in u.
     pub fn focus_position(&self) -> Option<[f32; 3]> {
         let t = &self.stage.transport;
-        let ghost = &self.focus()?.1.ghost;
-        let pose = ghost.pose_at(t.ticks(), t.interpolation())?;
+        let (key, d) = self.focus()?;
+        let pose = d.ghost.pose_at(self.own_ticks(key), t.interpolation())?;
         Some(pose.matrix.m[3].map(|v| fx::to_f64(v) as f32))
     }
 
@@ -139,6 +153,8 @@ pub struct Session {
     jobs: Jobs,
     /// Races opened so far.
     races: u64,
+    /// The number of the project's last ghost. It only grows: undoing an import does not free it.
+    ghosts: u32,
 }
 
 impl Default for Session {
@@ -148,6 +164,7 @@ impl Default for Session {
             history: History::new(HISTORY_LIMIT),
             jobs: Jobs::default(),
             races: 0,
+            ghosts: 0,
         }
     }
 }
@@ -185,11 +202,14 @@ impl Session {
             .unwrap_or_else(|| Err(Error::new(Kind::Internal, "the command is not connected")))
     }
 
-    /// Something has changed: the clock stays within what is left of the race.
+    /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
     fn settle(&mut self) {
         let State {
             doc, race, stage, ..
         } = &mut self.state;
+        if let Some(race) = race {
+            race.sync(doc);
+        }
         let sight = Sight {
             race: race.as_ref(),
             doc,
@@ -210,7 +230,7 @@ impl Session {
             followed: stage.followed,
         });
         let words = e.words();
-        let run = |cx: &mut crate::document::EditCx| e.run(cx, &around);
+        let run = |cx: &mut EditCx| e.run(cx, &around);
         let (out, changed) = self.history.edit(doc, by, &words, run)?;
         if changed {
             self.settle();
@@ -248,17 +268,30 @@ impl Session {
         Ok(Undone { undone })
     }
 
+    pub(crate) fn run_start<S: Start>(&mut self, c: S, by: By) -> Result<S::Out, Error> {
+        c.run(&mut JobCx {
+            sight: self.state.sight(),
+            jobs: &mut self.jobs,
+            ghosts: &mut self.ghosts,
+            by,
+        })
+    }
+
     // --- the host's part ------------------------------------------------------------------------------------
 
     /// Another track is open, with these ghosts or without any. They wait at the start.
     pub fn open_race(&mut self, race: Option<Race>) {
         self.races += 1;
-        self.jobs.give_up();
+        self.jobs.give_up(false);
         self.state.race = race.map(|r| Race {
             serial: self.races,
             ..r
         });
-        self.state.stage.transport.rewind();
+        if let Some(race) = &mut self.state.race {
+            race.sync(&self.state.doc);
+        }
+        let start = self.state.start();
+        self.state.stage.transport.rewind(start);
         self.state.revision += 1;
     }
 
@@ -266,6 +299,7 @@ impl Session {
     /// as at the start. Its undo steps were about ghosts that are gone.
     pub fn close_game(&mut self) {
         self.open_race(None);
+        self.jobs.give_up(true);
         // A view tells a new wish by this number, so it never goes back.
         let went_behind = self.state.stage.transport.went_behind;
         self.state.stage = Stage::default();
@@ -300,16 +334,22 @@ impl Session {
             return;
         };
         for key in race.waiting(&self.state.doc) {
-            let Some(medal) = key.medal() else { continue };
             let target = Target {
                 race: race.serial,
                 ghost: key,
             };
-            let ghost = MedalGhost {
-                source: race.source,
-                medal,
+            let id = match key {
+                GhostKey::Medal(medal) => {
+                    let source = race.source;
+                    self.jobs.read_medal(target, MedalGhost { source, medal })
+                }
+                GhostKey::Number(n) => {
+                    let Some(file) = self.state.doc.file(n) else {
+                        continue;
+                    };
+                    self.jobs.read_own(target, file, race.track.clone())
+                }
             };
-            let id = self.jobs.start(target, ghost);
             if let Some(e) = race.entry_mut(key) {
                 e.recording = Recording::Reading(id);
             }
@@ -318,6 +358,11 @@ impl Session {
 
     pub fn job(&self, id: JobId) -> Option<&JobState> {
         self.jobs.state(id)
+    }
+
+    /// The ghost a finished job has made.
+    pub fn made(&self, id: JobId) -> Option<GhostKey> {
+        self.jobs.made(id)
     }
 
     /// Whether anything is still being worked on, or waits for that.
@@ -366,29 +411,83 @@ impl Session {
 
     fn take_results(&mut self) {
         let mut any = false;
-        while let Some((id, target, result)) = self.jobs.next_result() {
-            let race = self.state.race.as_mut();
-            let race = race.filter(|r| r.serial == target.race);
-            let state = match race.and_then(|r| r.entry_mut(target.ghost)) {
-                None => JobState::Failed(gone()),
-                Some(entry) => match result {
-                    Ok(d) => {
-                        entry.recording = Recording::Ready(Arc::new(d));
-                        JobState::Done
-                    }
-                    Err(e) => {
-                        entry.recording = Recording::Failed(e.message.clone());
-                        JobState::Failed(e)
-                    }
+        while let Some((id, what, result)) = self.jobs.next_result() {
+            let (state, made) = match what {
+                What::Read(target) => (self.take_recording(target, result), None),
+                What::Import(import) => match result.and_then(|d| self.take_import(import, d)) {
+                    Ok(key) => (JobState::Done, Some(key)),
+                    Err(e) => (JobState::Failed(e), None),
                 },
             };
-            self.jobs.set_state(id, state);
+            self.jobs.set_state(id, state, made);
             any = true;
         }
         if any {
             // A moment that was asked for before may be past the end.
             self.settle();
         }
+    }
+
+    fn take_recording(&mut self, target: Target, result: Decoded) -> JobState {
+        let race = self.state.race.as_mut();
+        let race = race.filter(|r| r.serial == target.race);
+        match race.and_then(|r| r.entry_mut(target.ghost)) {
+            None => JobState::Failed(gone()),
+            Some(entry) => match result {
+                Ok(d) => {
+                    entry.recording = Recording::Ready(Arc::new(d));
+                    JobState::Done
+                }
+                Err(e) => {
+                    entry.recording = Recording::Failed(e.message.clone());
+                    JobState::Failed(e)
+                }
+            },
+        }
+    }
+
+    /// An import has been read: it becomes a ghost of the project, as one edit of whoever asked for it.
+    fn take_import(&mut self, i: Import, driver: Driver) -> Result<GhostKey, Error> {
+        let key = GhostKey::Number(i.number);
+        let file = GhostFile::new(i.track, &i.file.0, &driver.ghost);
+        // Others may have come in since it began.
+        room_for(&self.state.doc, 0, file.memory())?;
+        let name = i.name.unwrap_or_else(|| key.to_string().into());
+        let words = format!("Import {name}");
+        let add = |cx: &mut EditCx| {
+            cx.set(Part::Name(i.number), Some(Value::Text(name)));
+            cx.set(Part::File(i.number), Some(Value::Ghost(file.into())));
+            Ok(())
+        };
+        let by = i.by.who;
+        self.history.edit(&mut self.state.doc, by, &words, add)?;
+        self.settle();
+        // It need not be read again.
+        let race = self.state.race.as_mut();
+        if let Some(e) = race.and_then(|r| r.entry_mut(key)) {
+            e.recording = Recording::Ready(Arc::new(driver));
+        }
+        Ok(key)
+    }
+
+    /// For tests: puts ghosts into the project as if they had been imported long ago.
+    #[cfg(any(test, feature = "made-up"))]
+    pub fn put_ghosts(&mut self, files: Vec<GhostFile>) {
+        let mut number = self.ghosts;
+        let put = |cx: &mut EditCx| {
+            for f in files {
+                number += 1;
+                let name = GhostKey::Number(number).to_string();
+                cx.set(Part::Name(number), Some(Value::Text(name.into())));
+                cx.set(Part::File(number), Some(Value::Ghost(f.into())));
+            }
+            Ok(())
+        };
+        let by = crate::history::Caller::Start;
+        let done = self.history.edit(&mut self.state.doc, by, "ghosts", put);
+        debug_assert!(done.is_ok(), "they are sound");
+        self.ghosts = number;
+        self.settle();
     }
 
     /// For tests that make up what a file would hold.

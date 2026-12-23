@@ -1,17 +1,24 @@
-//! The cars of the ghosts on the GPU, shared by all ghosts and by the tracks opened one after another: at most the two looks
-//! of one environment's car in one light, and that car's paints (a ghost wears one of 13 skins).
+//! The cars on the GPU, shared by all that drive and by the tracks opened one after another: at most the two looks
+//! of one environment's car in one light, and that car's paints.
 
 use std::collections::HashMap;
 
-use tmds_core::cars::Look;
+use tmds_core::cars::{CarParts, Look};
 use tmds_core::pieces::Environment;
 use tmds_render::presets::{Preset, RaceConfig};
 use tmds_render::{DrawInstance, Renderer};
-use tmds_session::Placed;
 
 use crate::cars::draw::{self, CarDraw, CarModel, Paint, Read};
 
-/// The look of a ghost's car.
+/// A car in a frame.
+#[derive(Clone, Copy)]
+pub struct Car {
+    pub skin: u8,
+    pub parts: CarParts,
+    pub shadow: bool,
+}
+
+/// The look of a car in a race.
 pub fn look(detailed: bool) -> Look {
     if detailed {
         Look::RaceNear
@@ -85,7 +92,7 @@ impl Garage {
         env: Option<Environment>,
         config: RaceConfig,
         detailed: bool,
-        cars: impl IntoIterator<Item = &'p Placed>,
+        cars: impl IntoIterator<Item = &'p Car>,
     ) -> Vec<(u8, DrawInstance<'a>)> {
         let model = self.shown(config, detailed).filter(|_| self.env == env);
         let Some(model) = model else {

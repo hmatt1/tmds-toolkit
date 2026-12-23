@@ -141,16 +141,21 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `blocks/scene.rs` | Its view model without a GPU: names, placement transform, footprint/collision/trigger overlays. |
 | `blocks/icons.rs` | The editor's small pictures for the list: one texture per environment.                     |
 | `blocks/rom_tests.rs` | ROM tests: every piece view built and validated, headless renders, review PNGs.      |
-| `tracks/mod.rs`  | The Tracks view (whole-ROM): list, cameras, loading, info panel.                           |
+| `tracks/mod.rs`  | The Tracks view (whole-ROM): list, options, cameras and their input, info panel.           |
+| `tracks/picture.rs` | Draws a track from a description (cars, lines, overlays, camera) into any target. No egui, no ghosts, no clock. |
+| `tracks/stage.rs` | A track's models at one time of day: loading, sharing, their places and the sky's turn.    |
+| `tracks/screen.rs` | The picture's place in the window: a target of its size, drawn again only when something changed. |
 | `tracks/scene.rs` | Its view model without a GPU: models and draws, overlays, labels, texts, puzzle stock.     |
 | `tracks/order.rs` | The order the pieces are drawn in, which shows where see-through surfaces overlap.          |
 | `tracks/camera.rs` | Overview framing, free flight, the start camera, and fitting the sky to a free camera.    |
 | `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
 | `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
-| `tracks/garage.rs` | The ghosts' car models and paints on the GPU, shared and bounded.                          |
+| `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
 | `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details and names, `--ghosts`. |
 | `tracks/ghost_tests.rs` | Ghosts with made-up files without a ROM; all 270 and the whole UI on the GPU with one; PNGs. |
-| `tracks/walk_tests.rs`, `walk.txt` | A recorded walk through the ghosts' UI: what is painted after each of 110 steps. |
+| `tracks/walk_tests.rs`, `walk.txt` | Recorded walks: through the ghosts' UI (110 steps), and with a ROM through the whole view (150 steps). |
+| `tracks/draw_log.rs` | Tests: every frame that is handed to the renderer, as text.                            |
+| `tracks/picture_tests.rs` | The picture without a view or a window: any size, a hundred cars, and what it must not know. |
 | `tracks/trial_tests.rs` | What the session's trial had to show: the same frame, hidden windows, two callers, no widget without a command. |
 | `tracks/rom_tests.rs` | ROM tests: every track built and validated, the UI in two languages and on the GPU, renders, PNGs. |
 | `tracks/view_tests.rs` | The view's loading, drawing and input on a made-up scene, without a ROM.              |
@@ -186,6 +191,23 @@ update of egui, Clippy may warn that something "does not refer to a reachable fu
 
 **Whoever drops the views of a game calls `Host::close_game`**, also when the same file is opened again. Else the old game stays in memory, and the next one starts with
 the settings of the last. The jobs run on one thread (on the web between frames). A panic there ends its job, not the app.
+
+**The project's own ghosts** (`ghosts.import`) appear in the bar, the details and the picture like the medals. Only a program could bring one in so far, and there is
+no way in for programs yet, so nobody sees any.
+
+### Checking what is drawn without a graphics card
+
+wgpu has a backend that accepts everything and draws nothing. With it the views load, upload and draw as always, and `tracks/draw_log.rs` writes down each frame:
+the target's size, camera and light, every model with its place, every line. So a change of the code that should not change the picture can be checked on any computer:
+
+```text
+WGPU_BACKEND=noop WGPU_NOOP_BACKEND=1 TMDS_WALK_DIR=<folder outside the repository> TMDS_ROM=<rom> \
+  cargo test -p tmds-app --features wgpu/noop -- --include-ignored walk_tests::the
+```
+
+Run it before and after, and compare the four files. They hold texts of the game, so they stay out of the repository. The picture on a car is not in them (only the
+graphics card has it), nor is what the shaders make of it all. Tests that look at pixels fail there: 22 of them, before and after. The log is off unless a
+test calls `draw_log::start`, since writing it takes longer than the frame.
 
 ## The `DataSource` seam
 
@@ -744,6 +766,9 @@ M12 (library): wasm 6,639,615 B raw, 2,726,707 B gzip. With the game kept, Chrom
 open 375 to 397 ms after the page began to load; reading, checking and opening it was 32 to 34 ms of that. On the desktop (release, Vulkan, six
 starts) wgpu was ready after 540 to 660 ms and the kept game open 40 to 65 ms later. A save followed 8 to 22 ms after it there, and about 110 ms
 after it in the browsers.
+
+Session and library together: wasm 6,537,475 B raw, 2,689,847 B gzip. After `TrackPicture` and the ghosts as a list: 6,558,424 B raw, 2,699,642 B gzip. With
+the project's own ghosts: 6,633,212 B raw, 2,728,432 B gzip.
 
 ## Known limits
 

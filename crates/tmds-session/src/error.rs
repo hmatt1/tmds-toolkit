@@ -22,6 +22,10 @@ pub enum Kind {
     Conflict,
     /// Too much is waiting already.
     Busy,
+    /// A file that is not one of ours, or damaged.
+    RefusedFile,
+    /// More than a limit allows.
+    TooLarge,
     /// The system or the file said no.
     Failed,
     /// Our own mistake.
@@ -38,6 +42,8 @@ impl Kind {
             Self::NotReady => "not_ready",
             Self::Conflict => "conflict",
             Self::Busy => "busy",
+            Self::RefusedFile => "refused_file",
+            Self::TooLarge => "too_large",
             Self::Failed => "failed",
             Self::Internal => "internal",
         }
@@ -51,6 +57,8 @@ impl Kind {
             Self::Internal => -32603,
             Self::NotFound => 1001,
             Self::NotNow => 1002,
+            Self::RefusedFile => 1005,
+            Self::TooLarge => 1006,
             Self::Conflict => 1008,
             Self::Busy => 1014,
             Self::Failed => 1015,
@@ -89,6 +97,15 @@ impl Error {
     pub fn out_of_range(what: &str, min: f64, max: f64) -> Self {
         let e = Self::invalid(format!("{what} is from {min} to {max}"));
         e.with("min", min).with("max", max)
+    }
+
+    /// More than `limit` of something.
+    pub fn too_large(what: &'static str, limit: usize) -> Self {
+        let e = Self::new(
+            Kind::TooLarge,
+            format!("there can be {limit} {what} at most"),
+        );
+        e.with("what", what).with("limit", limit)
     }
 
     /// Something has to be there first: `game`, `track`, `ghost`.

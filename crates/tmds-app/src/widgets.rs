@@ -109,15 +109,16 @@ impl<'a> Widgets<'a> {
         }
     }
 
-    /// A timeline from 0 to `end` in the place `rect`. Pressing it goes there and holds the clock. While it has the keyboard, the
+    /// A timeline from `start` to `end` in the place `rect`. Pressing it goes there and holds the clock. While it has the keyboard, the
     /// arrow keys are its own (`keys.rs`).
     pub fn timeline<C: Into<Command>>(
         &mut self,
         (id, rect): (egui::Id, egui::Rect),
-        (now, end): (f64, f64),
+        now: f64,
+        (start, end): (f64, f64),
         make: impl Fn(f64) -> C,
     ) -> Rail {
-        let sense = if end > 0.0 {
+        let sense = if end > start {
             egui::Sense::click_and_drag()
         } else {
             egui::Sense::hover()
@@ -132,7 +133,7 @@ impl<'a> Widgets<'a> {
             r.request_focus();
             if let Some(p) = r.interact_pointer_pos() {
                 let share = f64::from((p.x - rail.left()) / rail.width().max(1.0));
-                at = (share * end).round().clamp(0.0, end);
+                at = (start + share * (end - start)).round().clamp(start, end);
                 // Held still, it says nothing: the clock is there already.
                 if at != now {
                     self.studio.send_drag(make(at));
@@ -148,7 +149,7 @@ impl<'a> Widgets<'a> {
         }
         r.widget_info(|| {
             let seconds = at * f64::from(tmds_core::ghosts::TICK) / 4096.0;
-            egui::WidgetInfo::slider(end > 0.0, seconds, "Time")
+            egui::WidgetInfo::slider(end > start, seconds, "Time")
         });
         Rail {
             rect: rail,

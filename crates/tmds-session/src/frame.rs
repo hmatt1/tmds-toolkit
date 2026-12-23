@@ -5,7 +5,7 @@ use tmds_core::ghosts::{Medal, roll_wheels};
 use tmds_core::tracks::fx;
 
 use crate::names::GhostKey;
-use crate::race::Driver;
+use crate::race::{Driver, Entry, Recording};
 use crate::session::State;
 
 /// A ghost's car in a frame.
@@ -28,11 +28,11 @@ pub struct CarOptions {
     pub detailed: bool,
 }
 
-fn pose(s: &State, d: &Driver, rig: &CarRig, detailed: bool) -> Option<CarPose> {
+fn pose(s: &State, e: &Entry, d: &Driver, rig: &CarRig, detailed: bool) -> Option<CarPose> {
     let t = &s.stage.transport;
-    let mut pose = d.ghost.pose_at(t.ticks(), t.interpolation())?;
+    let mut pose = d.ghost.pose_at(e.own_ticks(t.ticks()), t.interpolation())?;
     if detailed {
-        pose.spin = roll_wheels(d.distance(t.moment()), rig.radius);
+        pose.spin = roll_wheels(d.distance(e.own_ticks(t.moment())), rig.radius);
     }
     Some(pose)
 }
@@ -43,29 +43,31 @@ pub fn cars(s: &State, rig: &CarRig, o: CarOptions, painted: impl Fn(u8) -> bool
         return Vec::new();
     };
     let mut posed = Vec::new();
-    for (key, d) in race.shown(&s.doc) {
-        let skin = race.entry(key).map_or(0, |e| e.skin);
-        if painted(skin)
-            && let Some(p) = pose(s, d, rig, o.detailed)
+    for e in race.on(&s.doc) {
+        if let Recording::Ready(d) = &e.recording
+            && painted(e.skin)
+            && let Some(p) = pose(s, e, d, rig, o.detailed)
         {
-            posed.push((key, skin, p));
+            posed.push((e.key, e.skin, p));
         }
     }
-    // The rule is the game's for its three medals; the project's own ghosts are all shown.
-    let mut at = [None; 3];
-    for (key, _, p) in &posed {
-        if let Some(m) = key.medal() {
-            at[m.index()] = Some(p.matrix.m[3].map(fx::to_f64));
-        }
-    }
-    let focus = s.focus().map(|(k, _)| k).filter(|_| o.following);
+    // The rule is the game's for its three medals; the project's own ghosts are all shown, and hide nobody.
+    let medals: Vec<(Medal, [f64; 3])> = posed
+        .iter()
+        .filter_map(|(key, _, p)| Some((key.medal()?, p.matrix.m[3].map(fx::to_f64))))
+        .collect();
+    let followed = s.focus().map(|(k, _)| k).filter(|_| o.following);
     let seen = if o.hide_overlaps {
-        visible(at, focus.and_then(GhostKey::medal).map(Medal::index))
+        visible(&medals, followed.and_then(GhostKey::medal))
     } else {
-        [Seen::Whole; 3]
+        Vec::new()
+    };
+    let seen = |key: GhostKey| {
+        let i = medals.iter().position(|(m, _)| key.medal() == Some(*m));
+        i.and_then(|i| seen.get(i)).copied().unwrap_or(Seen::Whole)
     };
     let place = |(key, skin, pose): (GhostKey, u8, CarPose)| {
-        let seen = key.medal().map_or(Seen::Whole, |m| seen[m.index()]);
+        let seen = seen(key);
         (seen != Seen::Hidden).then_some(())?;
         Some(Placed {
             key,
@@ -86,30 +88,32 @@ enum Seen {
     Hidden,
 }
 
-/// Which cars hide others (ghosts.md §5.5). `at`: where the cars are, in u, for those that take part. `followed`: the car the
-/// camera is behind, near which no other one is drawn. Of two others in one place the lower medal is.
-fn visible(at: [Option<[f64; 3]>; 3], followed: Option<usize>) -> [Seen; 3] {
+/// Which medals' cars hide others (ghosts.md §5.5). `at`: the ones that take part and where they are, in u. `followed`: the one the camera
+/// is behind, near which no other one is drawn. Of two others in one place the lower medal is.
+fn visible(at: &[(Medal, [f64; 3])], followed: Option<Medal>) -> Vec<Seen> {
     // `playerCarUpdate`: squared distances of 0x19A, 0x5000 and 0x200 raw.
     const HIDE: f64 = 0x19A as f64 / 4096.0;
     const NO_SHADOW: f64 = 0x5000 as f64 / 4096.0;
     const PAIR: f64 = 0x200 as f64 / 4096.0;
-    let apart = |a: usize, b: usize| -> Option<f64> {
-        let (a, b) = (at[a]?, at[b]?);
-        Some((0..3).map(|k| (a[k] - b[k]).powi(2)).sum())
+    let apart = |a: usize, b: usize| -> f64 {
+        let (a, b) = (at[a].1, at[b].1);
+        (0..3).map(|k| (a[k] - b[k]).powi(2)).sum()
     };
-    let mut seen = [Seen::Whole; 3];
-    for (i, seen) in seen.iter_mut().enumerate() {
-        match followed.filter(|&f| f != i).and_then(|f| apart(f, i)) {
-            Some(d) if d <= HIDE => *seen = Seen::Hidden,
-            Some(d) if d < NO_SHADOW => *seen = Seen::WithoutShadow,
-            _ => {}
-        }
-    }
-    for i in 0..3 {
-        for j in i + 1..3 {
-            let takes_part = |k: usize| followed != Some(k) && seen[k] != Seen::Hidden;
-            if takes_part(i) && takes_part(j) && apart(i, j).is_some_and(|d| d < PAIR) {
-                seen[j] = Seen::Hidden;
+    let is_followed = |i: usize| followed == Some(at[i].0);
+    let leader = (0..at.len()).find(|i| is_followed(*i));
+    let near = |i: usize| match leader.filter(|f| *f != i).map(|f| apart(f, i)) {
+        Some(d) if d <= HIDE => Seen::Hidden,
+        Some(d) if d < NO_SHADOW => Seen::WithoutShadow,
+        _ => Seen::Whole,
+    };
+    let mut seen: Vec<Seen> = (0..at.len()).map(near).collect();
+    let mut lowest_first: Vec<usize> = (0..at.len()).filter(|i| !is_followed(*i)).collect();
+    lowest_first.sort_by_key(|i| at[*i].0.index());
+    for (n, i) in lowest_first.iter().enumerate() {
+        for j in &lowest_first[n + 1..] {
+            let both = seen[*i] != Seen::Hidden && seen[*j] != Seen::Hidden;
+            if both && apart(*i, *j) < PAIR {
+                seen[*j] = Seen::Hidden;
             }
         }
     }
@@ -119,7 +123,18 @@ fn visible(at: [Option<[f64; 3]>; 3], followed: Option<usize>) -> [Seen; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::made_up::{playback, rig};
+    use crate::made_up::{crowd, playback, rig};
+
+    /// By medal; whoever does not take part is as if it were whole. In the list's order, the best first, as in a race.
+    fn visible(at: [Option<[f64; 3]>; 3], followed: Option<usize>) -> [Seen; 3] {
+        let there = Medal::ALL.into_iter().rev();
+        let there: Vec<_> = there.filter_map(|m| Some((m, at[m.index()]?))).collect();
+        let seen = super::visible(&there, followed.map(|i| Medal::ALL[i]));
+        Medal::ALL.map(|m| {
+            let i = there.iter().position(|(k, _)| *k == m);
+            i.map_or(Seen::Whole, |i| seen[i])
+        })
+    }
 
     #[test]
     fn cars_in_one_place_hide_each_other() {
@@ -189,14 +204,44 @@ mod tests {
         assert_eq!(there, [GhostKey::Medal(Medal::Silver)]);
     }
 
+    /// The project's own ghosts are all shown, and neither hide the medals nor are hidden by them, whoever is followed (R4.5).
+    #[test]
+    fn the_projects_ghosts_take_no_part_in_the_rule() {
+        let mut p = crowd(100);
+        p.show([true; 3]);
+        let rig = rig();
+        let keys = |p: &crate::made_up::Playback, following| -> Vec<GhostKey> {
+            let options = CarOptions {
+                following,
+                hide_overlaps: true,
+                detailed: true,
+            };
+            let all = cars(p.state(), &rig, options, |_| true);
+            all.iter().map(|c| c.key).collect()
+        };
+        // All 103 stand in one place at the start: of the medals bronze is left, or the one that is followed.
+        let own: Vec<GhostKey> = (1..=100).map(GhostKey::Number).collect();
+        for (following, medal) in [(false, Medal::Bronze), (true, Medal::Gold)] {
+            let mut want = vec![GhostKey::Medal(medal)];
+            want.extend(&own);
+            assert_eq!(keys(&p, following), want);
+        }
+        p.run(crate::GhostsFollow::of(GhostKey::Number(50)));
+        let mut want = vec![GhostKey::Medal(Medal::Bronze)];
+        want.extend(&own);
+        assert_eq!(keys(&p, true), want);
+        assert_eq!(p.state().focus().map(|f| f.0), Some(GhostKey::Number(50)));
+    }
+
     #[test]
     fn detailed_wheels_roll_with_the_road() {
         let mut p = playback();
         let mut spin = |t: f64, detailed| {
             p.seek(t);
             let s = p.state();
-            let d = s.focus().expect("gold").1;
-            pose(s, d, &rig(), detailed).expect("a pose").spin[0]
+            let (key, d) = s.focus().expect("gold");
+            let e = s.race.as_ref().and_then(|r| r.entry(key)).expect("there");
+            pose(s, e, d, &rig(), detailed).expect("a pose").spin[0]
         };
         let (a, b) = (spin(100.0, true), spin(101.0, true));
         // 0.5 u on a wheel of 0.25 u: 2 radians forwards.

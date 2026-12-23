@@ -66,7 +66,7 @@ fn the_picture_shows_the_same_frame() {
     assert_ne!(seen.rgba, start.rgba);
     frame(&mut w, &mut v, vec![press(at, false)]);
     settle(&mut w, &mut v);
-    v.render_needed = true;
+    v.screen.render_needed = true;
     frame(&mut w, &mut v, Vec::new());
     assert!(
         picture(&v).rgba == seen.rgba,
@@ -84,7 +84,7 @@ fn the_picture_shows_the_same_frame() {
         assert_ne!(v.playback.behind(), before.1);
         assert_ne!(turned.rgba, before.0.rgba, "{x}: not in this frame");
         // Drawn again, it is the same: nothing was on its way.
-        v.render_needed = true;
+        v.screen.render_needed = true;
         frame(&mut w, &mut v, Vec::new());
         assert!(picture(&v).rgba == turned.rgba, "{x}: one frame late");
     }

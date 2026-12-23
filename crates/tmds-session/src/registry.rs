@@ -1,12 +1,14 @@
 //! What is known about every command, and the macros that make it, the structs and the lookup by name out of one description of each.
 
-/// The four kinds (session.md §3). Jobs are not started by a command of their own yet.
+/// The kinds of session.md §3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandKind {
     /// Changes the document, and can be undone.
     Edit,
     /// Takes effect at once and is not undone.
     View,
+    /// Starts long work, and answers with its job.
+    Job,
     /// Undo itself.
     Undo,
     /// Changes nothing.
@@ -120,6 +122,7 @@ macro_rules! commands {
     };
     (@run Edit $s:ident $c:ident $by:ident) => { $s.run_edit($c, $by) };
     (@run View $s:ident $c:ident $by:ident) => { $s.run_view($c, $by) };
+    (@run Job $s:ident $c:ident $by:ident) => { $s.run_start($c, $by) };
     (@run Undo $s:ident $c:ident $by:ident) => { $s.run_undo($c, $by) };
 }
 

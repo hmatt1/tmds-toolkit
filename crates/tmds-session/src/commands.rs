@@ -6,10 +6,12 @@ use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 
 use crate::clock::{Sight, WhenHidden};
-use crate::document::{EditCx, Part, Value};
+use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::error::{Error, Kind};
-use crate::jobs::{JobId, JobState};
-use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, Which};
+use crate::history::By;
+use crate::jobs::{Import, JobId, JobState, Jobs};
+use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which};
+use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, MAX_OFFSET, SKINS, clean_name};
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
 use crate::session::{Behind, Session, Stage};
@@ -40,6 +42,22 @@ pub trait View {
     /// # Errors
     /// Why it does not work. Nothing has changed then.
     fn run(self, cx: &mut ViewCx<'_>) -> Result<Self::Out, Error>;
+}
+
+/// What a command that starts a job can do: nothing but that.
+pub struct JobCx<'a> {
+    pub(crate) sight: Sight<'a>,
+    pub(crate) jobs: &'a mut Jobs,
+    /// The number of the last ghost.
+    pub(crate) ghosts: &'a mut u32,
+    pub(crate) by: By,
+}
+
+pub trait Start {
+    type Out: Serialize;
+    /// # Errors
+    /// Why it cannot begin. What goes wrong later is the job's error.
+    fn run(self, cx: &mut JobCx<'_>) -> Result<Self::Out, Error>;
 }
 
 pub(crate) fn read<T: DeserializeOwned>(params: Json) -> Result<T, Error> {
@@ -146,7 +164,31 @@ commands! {
     } optional {
         /// Whether they are shown. For medals this holds for every track.
         shown: Change<bool>,
+        /// What one is called, in 1 to 64 letters. Medals keep their names.
+        name: Change<String>,
+        /// Which of the car's paints it wears, from 0 to 15.
+        skin: Change<i32>,
+        /// How many steps after the race clock it starts, from -108000 to 108000; below 0 is earlier.
+        offset_steps: Change<i32>,
     }
+
+    /// Adds a ghost from a file in the game's own format to the open track, as a ghost of the project. The answer has the job that reads the
+    /// file, and the number the ghost will have. Undo takes it away again.
+    Job GhostsImport = "ghosts.import" {
+        /// Where the file comes from. So far only `{ "bytes": "..." }`, in base64, at most 1 MiB.
+        from: FileFrom,
+    } optional {
+        /// What it is called, in 1 to 64 letters. Its number, if it is left out.
+        name: Option<String>,
+        /// Where it was driven, like `sta/easy/0`. So far only the open track.
+        track: Option<TrackName>,
+    }
+
+    /// Takes ghosts out of the project, with everything they have. Undo brings them back. A medal cannot be removed, only hidden.
+    Edit GhostsRemove = "ghosts.remove" {
+        /// One or several, like `g12`.
+        ghosts: Ghosts,
+    } optional {}
 
     /// Makes the camera, the clock and the details follow a ghost. One that is hidden is shown, which is an edit of its own.
     View GhostsFollow = "ghosts.follow" {
@@ -234,12 +276,14 @@ impl View for PlaybackSeek {
             return Err(Error::needs("track", "no track with ghosts is open"));
         }
         let ticks = self.at.ticks();
+        let start = cx.sight.start();
         if !cx.sight.is_ready() {
-            if !(ticks.is_finite() && ticks >= 0.0) {
-                return Err(Error::invalid("the race begins at step 0").with("min", 0.0));
+            if !(ticks.is_finite() && ticks >= start) {
+                let text = format!("the race begins at step {start}");
+                return Err(Error::invalid(text).with("min", start));
             }
         } else if cx.sight.anyone() {
-            within("the step", ticks, (0.0, cx.sight.end()))?;
+            within("the step", ticks, (start, cx.sight.end()))?;
         }
         let t = &mut cx.stage.transport;
         t.seek(cx.sight, ticks);
@@ -323,64 +367,206 @@ fn resolve(sight: &Sight<'_>, g: GhostRef) -> Result<GhostKey, Error> {
     if g.track.is_some() && g.track != here {
         return Err(Error::needs("track", "that ghost's track is not open"));
     }
-    match g.key {
-        GhostKey::Medal(_) => Ok(g.key),
-        GhostKey::Number(_) => Err(Error::new(Kind::NotFound, "there is no such ghost")),
+    let is_here = sight.race.is_some_and(|r| r.entry(g.key).is_some());
+    // Whether medals are shown can be chosen before there is a race.
+    if is_here || g.key.medal().is_some() {
+        Ok(g.key)
+    } else {
+        Err(Error::new(Kind::NotFound, "there is no such ghost"))
     }
+}
+
+/// For the list of steps: `gold, silver, g3, ...`.
+fn names(ghosts: &Ghosts) -> String {
+    let name = |w: &Which| match w {
+        Which::All => "all".to_owned(),
+        Which::Shown => "the shown".to_owned(),
+        Which::Followed => "the followed".to_owned(),
+        Which::One(g) => g.key.to_string(),
+    };
+    let names: Vec<String> = ghosts.0.iter().take(3).map(name).collect();
+    let more = if ghosts.0.len() > 3 { ", ..." } else { "" };
+    format!("{}{more}", names.join(", "))
+}
+
+/// The ghosts an edit is about. The project's own can be of a track that is not open.
+fn meant(ghosts: &Ghosts, sight: &Sight<'_>) -> Result<Vec<GhostKey>, Error> {
+    // Of the open track; without one the medals, which are the same for all.
+    let all = || match sight.race {
+        Some(r) => r.ghosts.iter().map(|e| e.key).collect(),
+        None => Medal::ALL.map(GhostKey::Medal).to_vec(),
+    };
+    let mut keys = Vec::new();
+    for w in &ghosts.0 {
+        match w {
+            Which::All => keys.extend(all()),
+            Which::Shown => {
+                let on = all().into_iter().filter(|k| Race::is_on(sight.doc, *k));
+                keys.extend(on);
+            }
+            Which::Followed => {
+                let focus = sight.race.and_then(|r| r.focus(sight.doc, sight.followed));
+                let nobody = || Error::needs("ghost", "no ghost is followed");
+                keys.push(focus.ok_or_else(nobody)?.0);
+            }
+            Which::One(g) => match g.key {
+                GhostKey::Number(n) if sight.doc.has(n) => keys.push(g.key),
+                _ => keys.push(resolve(sight, *g)?),
+            },
+        }
+    }
+    Ok(keys)
+}
+
+/// A field that was given as the value of a part; `None` if it was left out.
+fn given<T, V>(
+    field: Change<T>,
+    value: impl FnOnce(T) -> Result<V, Error>,
+) -> Result<Option<Option<V>>, Error> {
+    Ok(match field {
+        Change::Keep => None,
+        Change::Reset => Some(None),
+        Change::To(v) => Some(Some(value(v)?)),
+    })
+}
+
+fn whole(what: &str, v: i32, (min, max): (i32, i32)) -> Result<Value, Error> {
+    within(what, f64::from(v), (f64::from(min), f64::from(max)))?;
+    Ok(Value::Number(v))
 }
 
 impl Edit for GhostsSet {
     type Out = Done;
 
     fn words(&self) -> String {
-        let what = match self.shown {
-            Change::To(true) => "Show",
-            Change::To(false) => "Hide",
-            Change::Keep | Change::Reset => "Change",
+        let fields = [
+            (self.name != Change::Keep, "Rename"),
+            (self.skin != Change::Keep, "Repaint"),
+            (self.offset_steps != Change::Keep, "Move the start of"),
+        ];
+        let mut given = fields.iter().filter(|(given, _)| *given);
+        let what = match (self.shown, given.next(), given.next()) {
+            (Change::To(true), None, _) => "Show",
+            (Change::To(false), None, _) => "Hide",
+            (Change::Keep, Some((_, what)), None) => what,
+            _ => "Change",
         };
-        let name = |w: &Which| match w {
-            Which::All => "all".to_owned(),
-            Which::Shown => "the shown".to_owned(),
-            Which::Followed => "the followed".to_owned(),
-            Which::One(g) => g.key.to_string(),
-        };
-        let names: Vec<String> = self.ghosts.0.iter().take(3).map(name).collect();
-        let more = if self.ghosts.0.len() > 3 { ", ..." } else { "" };
-        format!("{what} {}{more}", names.join(", "))
+        format!("{what} {}", names(&self.ghosts))
     }
 
     fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
         let sight = &around.0;
-        let mut keys = Vec::new();
-        for w in &self.ghosts.0 {
-            match w {
-                Which::All => keys.extend(Medal::ALL.map(GhostKey::Medal)),
-                Which::Shown => {
-                    let on = Medal::ALL.into_iter().filter(|m| sight.doc.medal_shown(*m));
-                    keys.extend(on.map(GhostKey::Medal));
-                }
-                Which::Followed => {
-                    let focus = sight.race.and_then(|r| r.focus(sight.doc, sight.followed));
-                    let (k, _) =
-                        focus.ok_or_else(|| Error::needs("ghost", "no ghost is followed"))?;
-                    keys.push(k);
-                }
-                Which::One(g) => keys.push(resolve(sight, *g)?),
+        let keys = meant(&self.ghosts, sight)?;
+        let shown = given(self.shown, |on| Ok(Value::Flag(on)))?;
+        let name = given(self.name, |n| Ok(Value::Text(clean_name(&n)?)))?;
+        let skin = given(self.skin, |v| whole("skin", v, (0, i32::from(SKINS) - 1)))?;
+        let limits = (-MAX_OFFSET, MAX_OFFSET);
+        let offset = given(self.offset_steps, |v| whole("offset_steps", v, limits))?;
+        for key in keys {
+            if let Some(v) = &shown {
+                let part = match key {
+                    GhostKey::Medal(m) => Part::MedalShown(m),
+                    GhostKey::Number(n) => Part::Shown(n),
+                };
+                cx.set(part, v.clone());
+            }
+            if let Some(v) = &name {
+                let GhostKey::Number(n) = key else {
+                    return Err(Error::invalid("a medal keeps its name"));
+                };
+                // Without a name it would be gone.
+                let number = || Value::Text(key.to_string().into());
+                cx.set(Part::Name(n), Some(v.clone().unwrap_or_else(number)));
+            }
+            if skin.is_none() && offset.is_none() {
+                continue;
+            }
+            let whose = match (key, sight.race) {
+                (GhostKey::Number(n), _) => Whose::Own(n),
+                (_, Some(r)) => Whose::of(r.source, key),
+                (_, None) => return Err(Error::needs("track", "no track with ghosts is open")),
+            };
+            if let Some(v) = &skin {
+                cx.set(Part::Skin(whose), v.clone());
+            }
+            if let Some(v) = &offset {
+                cx.set(Part::Offset(whose), v.clone());
             }
         }
-        let value = match self.shown {
-            Change::Keep => return Ok(Done {}),
-            Change::Reset => None,
-            Change::To(on) => Some(Value::Flag(on)),
-        };
-        for k in keys {
-            let part = match k {
-                GhostKey::Medal(m) => Part::MedalShown(m),
-                GhostKey::Number(n) => Part::Shown(n),
-            };
-            cx.set(part, value.clone());
+        Ok(Done {})
+    }
+}
+
+impl Edit for GhostsRemove {
+    type Out = Done;
+
+    fn words(&self) -> String {
+        format!("Remove {}", names(&self.ghosts))
+    }
+
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+        for key in meant(&self.ghosts, &around.0)? {
+            match key {
+                GhostKey::Number(n) => cx.remove(n),
+                GhostKey::Medal(_) => {
+                    return Err(Error::invalid("a medal cannot be removed, only hidden"));
+                }
+            }
         }
         Ok(Done {})
+    }
+}
+
+/// Whether the project can take one more ghost, of `memory` bytes, when `coming` others are on their way.
+pub(crate) fn room_for(doc: &Document, coming: usize, memory: usize) -> Result<(), Error> {
+    let (mut count, mut all) = (coming, memory);
+    for (_, file) in doc.own_ghosts() {
+        count += 1;
+        all += file.memory();
+    }
+    if count >= MAX_GHOSTS {
+        return Err(Error::too_large("ghosts in a project", MAX_GHOSTS));
+    }
+    if all > MAX_MEMORY {
+        return Err(Error::too_large("bytes of ghosts in a project", MAX_MEMORY));
+    }
+    Ok(())
+}
+
+/// The job, and what it will make.
+#[derive(Serialize)]
+pub struct Importing {
+    pub job: String,
+    pub ghost: String,
+}
+
+impl Start for GhostsImport {
+    type Out = Importing;
+
+    fn run(self, cx: &mut JobCx<'_>) -> Result<Importing, Error> {
+        let race = cx.sight.race;
+        let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
+        if self.track.is_some_and(|t| t.0 != race.source) {
+            return Err(Error::needs("track", "that track is not open"));
+        }
+        if self.from.0.len() > MAX_FILE {
+            return Err(Error::too_large("bytes in a ghost file", MAX_FILE));
+        }
+        let name = self.name.map(|n| clean_name(&n)).transpose()?;
+        room_for(cx.sight.doc, cx.jobs.imports(), 0)?;
+        *cx.ghosts += 1;
+        let import = Import {
+            by: cx.by,
+            track: race.source,
+            number: *cx.ghosts,
+            name,
+            file: self.from,
+        };
+        let job = cx.jobs.import(import, race.track.clone());
+        Ok(Importing {
+            job: job.to_string(),
+            ghost: GhostKey::Number(*cx.ghosts).to_string(),
+        })
     }
 }
 
@@ -389,7 +575,7 @@ impl View for GhostsFollow {
     fn run(self, cx: &mut ViewCx<'_>) -> Result<Done, Error> {
         let key = resolve(&cx.sight, self.ghost)?;
         cx.stage.followed = key;
-        let hidden = key.medal().is_some_and(|m| !cx.sight.doc.medal_shown(m));
+        let hidden = !Race::is_on(cx.sight.doc, key);
         cx.then = hidden.then(|| GhostsSet {
             shown: true.into(),
             ..GhostsSet::of(key)
@@ -478,6 +664,8 @@ pub struct PlaybackIs {
     /// Why the clock stands though it is playing: `loading`, `held`, `hidden`, `no_picture`.
     pub waiting: Option<&'static str>,
     pub step: f64,
+    /// Where the timeline begins and ends. Below 0 is a ghost that starts before the race clock.
+    pub first_step: f64,
     pub last_step: f64,
     pub speed: f64,
     pub followed: Option<String>,
@@ -498,7 +686,7 @@ impl PlaybackGet {
         let t = &s.stage.transport;
         let race = s.race.as_ref();
         let focus = s.focus();
-        let live = focus.map(|(_, d)| d.live(t.ticks()));
+        let live = focus.map(|(k, d)| d.live(s.own_ticks(k)));
         let live = live.as_ref();
         let last_split = || {
             let (key, d) = focus?;
@@ -513,6 +701,7 @@ impl PlaybackGet {
             playing: t.playing,
             waiting: s.waiting(),
             step: t.ticks(),
+            first_step: s.start(),
             last_step: s.end(),
             speed: t.speed,
             followed: focus.map(|(k, _)| k.to_string()),
@@ -530,7 +719,10 @@ impl PlaybackGet {
 #[derive(Serialize)]
 pub struct GhostIs {
     pub ghost: String,
+    pub name: String,
     pub shown: bool,
+    pub skin: u8,
+    pub offset_steps: i32,
     /// `waiting`, `reading`, `ready` or `failed`.
     pub state: &'static str,
     pub job: Option<String>,
@@ -556,7 +748,13 @@ impl GhostsList {
             };
             GhostIs {
                 ghost: e.key.to_string(),
-                shown: race.on(&s.doc).any(|o| o.key == e.key),
+                name: s
+                    .doc
+                    .name(e.key)
+                    .map_or_else(|| e.key.to_string(), str::to_owned),
+                shown: Race::is_on(&s.doc, e.key),
+                skin: e.skin,
+                offset_steps: e.offset,
                 state,
                 job,
                 why,
@@ -607,6 +805,8 @@ pub struct JobIs {
     pub job: String,
     /// `running`, `done` or `failed`.
     pub state: &'static str,
+    /// What it has made, once it is done.
+    pub ghost: Option<String>,
     pub error: Option<Error>,
 }
 
@@ -622,6 +822,7 @@ impl JobsGet {
         Ok(JobIs {
             job: self.job.to_string(),
             state,
+            ghost: s.made(self.job).map(|k| k.to_string()),
             error,
         })
     }

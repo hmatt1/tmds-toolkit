@@ -3,8 +3,8 @@
 What today's app and `tmds` do, as commands (§2), and the planned groups for R1 to R11 (§3). How commands work is in
 [session.md](session.md). **This page is a map, not a list of work:** a command is built with the milestone that needs it, and not before.
 
-Built so far (the trial, session.md §16): `playback.play`, `.pause`, `.seek`, `.step`, `.set`, `.get`; `camera.set` for the camera behind the car;
-`ghosts.set` with `shown`, `ghosts.follow`, `.list`, `.get`; `edit.undo`; `jobs.get`.
+Built so far: `playback.play`, `.pause`, `.seek`, `.step`, `.set`, `.get`; `camera.set` for the camera behind the car; `ghosts.set` with `shown`, `name`, `skin` and
+`offset_steps`; `ghosts.import`, `.remove`, `.follow`, `.list`, `.get`; `edit.undo`; `jobs.get`.
 
 ## 1. Style
 
@@ -128,7 +128,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 | `playback.step` | V | `steps`, or `stages` within a step (M17) | then pauses | **‹ ›**, comma, full stop, arrow keys |
 | `playback.advance` | V | `steps` | as if that time had passed; for scripts and tests | |
 | `playback.set` | V | `speed`? | 0.25 to 4 | **1/4x** to **4x** |
-| `playback.get` | Q | | `step`, `last_step`, `speed`, `playing`, `waiting`; of the followed ghost `race_time_raw`, `kmh`, `lap`, `laps`, `finished`, `ended`, and `last_split` with the `gaps` to all others | bar |
+| `playback.get` | Q | | `step`, `first_step`, `last_step`, `speed`, `playing`, `waiting`; of the followed ghost `race_time_raw`, `kmh`, `lap`, `laps`, `finished`, `ended`, and `last_split` with the `gaps` to all others | bar |
 
 ### Ghosts
 
@@ -214,7 +214,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
   everybody takes back their own. The page's **Undo** is for what the person did there.
 - **`failed` gets a `why`** (§5). When another window holds the library, the kind is `busy`, as its meaning is *try again later*, and not `failed`.
 - **Two numbers must not meet.** Things that are only open and things that are kept share the letters `s` and `f`. Taking both from the library's counter is not enough: two windows open at once have
-  each their own idea of it until one of them keeps something. *Proposed:* what is only open is `s1x`, `f2x`; `library.keep` answers with the lasting id anyway.
+  each their own idea of it until one of them keeps something. So what is only open is `s1x`, `f2x` (settled with M12); `library.keep` answers with the lasting id anyway.
 - **Events** carry the session's id, like all others; `library.changed` adds the library's generation.
 
 ### R2 Sound and effects (M14)
@@ -242,11 +242,11 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `ghosts.set` | E | also `name`?, `skin`?, `car_opacity`?, `name_tag`?, `offset_steps`? or `offset_by_steps`?, `tags`?, `add_tags`?, `locked`? | for any number at once. A locked one takes no edit but `shown` and `locked` |
+| `ghosts.set` | E | also `name`?, `skin`?, `car_opacity`?, `name_tag`?, `offset_steps`? or `offset_by_steps`?, `tags`?, `add_tags`?, `locked`? | for any number at once. A locked one takes no edit but `shown` and `locked`. Built: `name` (1 to 64 letters; `null` is its number; not for medals), `skin` 0 to 15, `offset_steps` -108000 to 108000. A medal's skin and offset are those of the open track |
 | `ghosts.select` | V | `ghosts` | what `"selected"` means |
-| `ghosts.duplicate`, `ghosts.remove` | E | `ghosts` | a medal cannot be removed, only hidden. Its duplicate is saved as a reference |
+| `ghosts.duplicate`, `ghosts.remove` | E | `ghosts` | a medal cannot be removed, only hidden: a list with one in it fails as a whole. Its duplicate is saved as a reference |
 | `ghosts.move` | E | `ghosts`, `before` or `after` | order in the list |
-| `ghosts.import` | J | `from`, `track`?, `tags`? | one edit. `needs_track` with fitting tracks if the file does not say |
+| `ghosts.import` | J | `from`, `name`?, `track`?, `tags`? | one edit. Answers at once with `job` and `ghost`, the number it will have. Built for `from: { "bytes" }` in base64, up to 1 MiB, and the open track. Later `needs_track` with fitting tracks if the file does not say |
 | `ghosts.export` | J ⚠ | `ghosts`, `to`, `overwrite`? | the game's format. `not_the_games_physics` for changed physics |
 | `ghosts.export_csv` | J ⚠ | `ghosts`?, `to`, `overwrite`? | |
 | `ghosts.preview_csv` | J | `from` | messages per row; changes nothing |
@@ -348,8 +348,8 @@ call or inside `jobs.get`:
 | `not_ready` | 1016 | 4 | still being worked out: `job` |
 | `needs_buttons` | 1003 | 5 | `ghost`, `why`: `medal`, `plain_file`, `damaged`, `newer`; `instead` |
 | `needs_track` | 1004 | 5 | `fitting`: tracks to choose from |
-| `refused_file` | 1005 | 6 | not one of ours, damaged, packed, or too new; `why` |
-| `too_large` | 1006 | 6 | `limit`, `what` |
+| `refused_file` | 1005 | 6 | not one of ours, damaged, packed, or too new; `why`: for ghosts `not_recognised`, `empty`, `another_track` |
+| `too_large` | 1006 | 6 | more than a limit allows: `limit`, `what` |
 | `not_the_games_physics` | 1007 | 5 | such a run cannot be a ghost file |
 | `conflict` | 1008 | 7 | somebody has changed it since (`by`: `person`, `c3`), or what a job was for is gone |
 | `unsaved_changes` | 1009 | 7 | |
