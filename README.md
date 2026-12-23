@@ -231,6 +231,12 @@ cargo run -p tmds-cli --release -- strings get   "path/to/rom.nds" us netracecom
 cargo run -p tmds-cli --release -- vfs extract   "path/to/rom.nds" out/vfs  # copy every game file out
 ```
 
+**To let a script, a program or an AI assistant drive, compare and edit ghosts,** install the tool once and follow **[docs/scripting.md](docs/scripting.md)**, which begins at the beginning:
+
+```sh
+cargo install --path crates/tmds-cli --locked
+```
+
 More commands and the full developer guide are in [docs/development.md](docs/development.md).
 
 ## For developers
@@ -243,6 +249,7 @@ One Rust codebase builds the website (WebAssembly), the desktop app and the comm
 | `tmds-render` | Draws DS models the way the DS does, using `wgpu` (WebGPU in the browser) |
 | `tmds-sim` | The driving: the game's physics, step by step, in whole numbers, without a picture |
 | `tmds-session` | Playing, driving, ghosts and undo as commands, without a window |
+| `tmds-rpc` | The same commands for scripts, programs and AI assistants: rights, files, JSON-RPC, MCP |
 | `tmds-app` | The viewer app (desktop and web), built with `egui` |
 | `tmds-cli` | The `tmds` command-line tool |
 | `tmds-oracle` | Test-only: compiles the game's own code from a local decompilation and checks the toolkit against it |

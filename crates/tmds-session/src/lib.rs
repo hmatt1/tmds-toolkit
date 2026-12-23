@@ -68,10 +68,11 @@ pub use lines::{
     Stop, Through, WidthIn,
 };
 pub use looks::{GapsBy, GhostFilter, GhostKind, GhostLook, MAX_TAG, MAX_TAGS, SOLID, SelectHow};
-pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
+pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which, track_title};
 pub use over::{StartLamp, StartSign};
 pub use own::{
-    FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS, from_base64, to_base64,
+    FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_NAME, MAX_OFFSET, MAX_SHOWN, SKINS, clean_text,
+    from_base64, to_base64,
 };
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
 pub use registry::{CommandKind, FieldSpec, Spec};
@@ -80,7 +81,7 @@ pub use runs::{
     presses_of, to_make,
 };
 pub use session::{Answer, Behind, Session, Stage, State, Waiting};
-pub use shape::{EventName, Needs, Options, Overwrite, Shape, Visit};
+pub use shape::{EnvironmentName, EventName, Needs, Options, Overwrite, Shape, Visit};
 pub use sounds::{
     Effect, EffectChange, Eyes, ForWhom, How, Listening, Loudness, Preset, Switch, Turn, die,
 };

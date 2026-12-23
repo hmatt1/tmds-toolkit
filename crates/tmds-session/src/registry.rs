@@ -23,21 +23,6 @@ pub enum CommandKind {
     Query,
 }
 
-impl CommandKind {
-    /// For programs.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Edit => "edit",
-            Self::View => "view",
-            Self::Job => "job",
-            Self::Drive => "drive",
-            Self::Run => "run",
-            Self::Undo => "undo",
-            Self::Query => "query",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct FieldSpec {
     pub name: &'static str,
@@ -78,6 +63,7 @@ impl Spec {
     pub fn schema(&self) -> Json {
         let property = |f: &FieldSpec| {
             let mut s = (f.schema)();
+            crate::shape::limit(&mut s, self.name, f.name);
             // What the type says of itself is about its parts; this is about the field.
             let doc = f.doc.split_whitespace().collect::<Vec<_>>().join(" ");
             let more = s.get("description").and_then(Json::as_str);
@@ -95,6 +81,29 @@ impl Spec {
             out["required"] = needed.into();
         }
         out
+    }
+
+    /// What it changes, for whoever wants to know before calling it: `nothing`, `view` (what is open, played, driven or looked at), or `project` (the
+    /// ghosts, runs and lines).
+    pub fn changes(&self) -> &'static str {
+        use CommandKind as K;
+        match (self.name, self.kind) {
+            ("calls.cancel" | "events.subscribe", _) | (_, K::Query) => "nothing",
+            ("tracks.open", _) => "view",
+            // What is kept of a drive is a ghost.
+            ("drive.stop" | "drive.restart" | "drive.keep_last" | "drive.bring_back", _) => {
+                "project"
+            }
+            (_, K::View | K::Drive) => "view",
+            (_, K::Edit | K::Job | K::Run | K::Undo) => "project",
+        }
+    }
+
+    /// Whether `edit.undo` takes back what it changes in the project.
+    pub fn can_be_undone(&self) -> bool {
+        self.changes() == "project"
+            && self.kind != CommandKind::Undo
+            && self.name != "timeline.close"
     }
 
     /// What it does, on one line.

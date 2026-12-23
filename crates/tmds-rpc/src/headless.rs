@@ -1,5 +1,6 @@
 //! A studio without a window: a session, the game's tracks, and somebody who does its jobs at once.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -169,6 +170,7 @@ impl Tracks for &'static Game {
         let checkpoints = t.placement.checkpoint_count.saturating_sub(line);
         Ok(json!({
             "track": source.name(),
+            "name": tmds_session::track_title(&source),
             "environment": environment(t.table.environment),
             "kind": kind(source.kind),
             "laps": t.table.lap_count,
@@ -187,6 +189,8 @@ impl Tracks for &'static Game {
 /// The session, and who works for it.
 pub struct Headless {
     shell: Shell,
+    /// The job of the track that was opened last, until its ghosts have been read.
+    opening: Cell<Option<JobId>>,
     pub tracks: Option<Arc<dyn Tracks>>,
 }
 
@@ -194,7 +198,11 @@ impl Headless {
     pub fn new(tracks: Option<Arc<dyn Tracks>>) -> Self {
         let shell = Shell::default();
         shell.session().without_window();
-        Self { shell, tracks }
+        Self {
+            shell,
+            opening: Cell::new(None),
+            tracks,
+        }
     }
 
     pub fn session(&self) -> std::cell::RefMut<'_, Session> {
@@ -223,11 +231,17 @@ impl Headless {
                     return false;
                 }
             }
+            // Nothing else is left: the track is as open as it can be.
+            if idle > 0
+                && let Some(job) = self.opening.take()
+            {
+                self.session().end_job(job, Ok(()));
+            }
         }
         true
     }
 
-    /// Opens a track. Its job is done at once.
+    /// Opens a track. Its job is done when its ghosts have been read ([`Headless::finish`]).
     ///
     /// # Errors
     /// No game, or the track's.
@@ -238,7 +252,7 @@ impl Headless {
         studio.bring_grounds(balloon, opened.grounds);
         let mut s = self.session();
         let job = s.begin_job();
-        s.end_job(job, Ok(()));
+        self.opening.set(Some(job));
         Ok(job)
     }
 

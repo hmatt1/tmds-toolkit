@@ -60,12 +60,12 @@ pub fn save_name(file: &str, taken: &[&str]) -> String {
 }
 
 fn clean(name: &str) -> String {
-    // Nor what turns the direction of a text round, or cannot be seen: a name can come from a stranger.
-    let is_hidden = |c: char| matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
-    let shown = name.chars().filter(|c| !c.is_control() && !is_hidden(*c));
-    let clean: String = shown.collect();
-    let short: String = clean.trim().chars().take(MAX_NAME).collect();
-    short.trim_end().to_owned()
+    // The session's rule, which is that of every name in the toolkit: a name can come from a stranger.
+    let short: String = tmds_session::clean_text(name)
+        .chars()
+        .take(MAX_NAME)
+        .collect();
+    tmds_session::clean_text(&short)
 }
 
 fn is_free(name: &str, taken: &[&str]) -> bool {

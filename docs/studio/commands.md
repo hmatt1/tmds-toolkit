@@ -53,10 +53,10 @@ The last column says where it is now: a button of the app, or a command of `tmds
 |---|---|---|---|---|
 | `app.hello` | Q | `api`? | **Built.** versions, what this host can do, what this caller may do | |
 | `app.state` | Q | | open files, view, track, playback, jobs, revisions, graphics in use | status bar |
-| `commands.list` | Q | `group`?, `find`? | **Built.** names, kinds, one sentence each | |
+| `commands.list` | Q | `group`?, `find`? | **Built.** names, what each `changes` (`nothing`, `view`, `project`), whether `edit.undo` takes it back, one sentence each | |
 | `commands.get` | Q | `method` | **Built.** documentation, schemas, example | |
 | `events.subscribe` | V | `events` | **Built** for three of them (§4). In place of those chosen before; an empty list ends it | |
-| `calls.cancel` | V | `id`, `batch`? | **Built.** Calls that wait are not run | |
+| `calls.cancel` | V | `id`, `batch`? | **Built.** Asks calls to stop, `asked_to_stop`: how many. One that has not begun does not run; one that is running may be done before it notices | |
 | `notices.list` | Q | | what the app has to say: refused files, GPU errors | lines under the bar |
 | `notices.dismiss` | V | `notice`? | one, or all | **OK**, **Dismiss** |
 | `jobs.list`, `jobs.get` | Q | `job` | state, progress, result or error | |
@@ -101,7 +101,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 
 | Command | Kind | Parameters | Result, notes | Today |
 |---|---|---|---|---|
-| `tracks.list` | Q | `environment`?, `with_ghosts`?; later `save`? | **Built** without a window. Names of a save's tracks only with `names: true` | list; `tracks list`, `saves show` |
+| `tracks.list` | Q | `environment`?, `with_ghosts`?; later `save`? | **Built** without a window. Each with its `name` in the app, `Stadium A1`, which works wherever a track is named. Names of a save's tracks only with `names: true` | list; `tracks list`, `saves show` |
 | `tracks.browse` | V | `environment` or `save`, `language`? | what the list shows | Stadium, Desert, Rally, **Your tracks**, **Names in** |
 | `tracks.open` | J | `track`, `balloon`?; later `time_of_day`? | **Built** without a window, for the 90 races. Done when it is placed and its ghosts are read; the picture may still be loading | click, `--select` |
 | `tracks.get` | Q | `track`? | **Built** without a window. Medals, laps, checkpoints, blocks, oddities, what it still needs | details; `tracks show`, `saves track` |
@@ -139,7 +139,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 |---|---|---|---|---|
 | `ghosts.list` | Q | `all_tracks`?; later `filter`?, `sort`? | id, track, name, `finish_time_s`, shown, skin, offset, `state` (`elsewhere` while its track is not open). With `all_tracks` the project's ghosts of all others, too. `buttons_state`: what is known of them, as in `ghosts.get` | bar; `ghosts list` |
 | `ghosts.get` | Q | `ghost`; later `against`? | all that the list has, splits, notes (`null` for a ghost whose track is not open: nobody knows), `buttons`: `state` is `medal`, `plain_file`, `damaged` or `newer` without any, else `not_yet`, `checking` (with its `job`), `same`, `differs` or `not_checked`, with `why`; for `differs` also `first_step`, `last_step` and `what` (`state`, `place`, `times`, `header`, `respawns`, `stopped`, `back_to_start`). `sim_version` and `sim_version_here` are the physics of the file and of this toolkit; later gaps, file details | details; `ghosts show` |
-| `ghosts.get_path` | Q | `ghost`, `from_step`?, `to_step`?, `every_steps`? | **Built**: place, distance, speed, steering, lean per step | `ghosts show --path` |
+| `ghosts.get_path` | Q | `ghost`, `from_step`?, `to_step`?, `every_steps`?, `along`? | **Built**: place, distance, speed, steering, lean per step; `progress_m` along another ghost | `ghosts show --path` |
 | `ghosts.set` | E | `ghosts`, `shown`? | more fields in §3 | **Gold**, **Silver**, **Bronze**, `--ghosts` |
 | `ghosts.follow` | V | `ghost` | shows it if it is hidden; that part is an edit of its own | **Follow** |
 | `ghosts.compare` | V | `ghost` | | *Gold against* |
@@ -243,8 +243,8 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | `drive.back` | V | `steps` | back in time; what was driven since is gone. It undoes the console's restart, too |
 | `drive.restart` | V | `keep`? | from the countdown, also after the finish. The clock runs on if it was running, else it stands |
 | `drive.stop` | V | `keep`?, `name`? | keeps the run as a ghost, finished or not; that part is an edit of its own. What cannot be kept is an error, and driving goes on |
-| `drive.keep_last` | V | `name`? | makes a ghost of the person's last finished drive that they have not kept, whatever took it away: a restart, going back, another track. `drive.get` has it as `last` |
-| `drive.bring_back` | V | | brings back the kept drive that was undone last, with its number and name |
+| `drive.keep_last` | V | `name`? | **The person's**: `not_allowed` for programs once they join the app ([scripting.md](scripting.md) 8). makes a ghost of the person's last finished drive that they have not kept, whatever took it away: a restart, going back, another track. `drive.get` has it as `last` |
+| `drive.bring_back` | V | | **The person's**: `not_allowed` for programs once they join the app ([scripting.md](scripting.md) 8). brings back the kept drive that was undone last, with its number and name |
 | `drive.take_over` | V | `ghost`, `at` | everything before that moment is the ghost's; it has to be before the finish. It waits paused. `needs_buttons` unless they are `same`; `not_ready` while they are tried |
 | `drive.set_keys` | V | `does`, `keys` | the person's keys for `left`, `right`, `accelerate`, `brake`, `air_brake`, `respawn`, `horn`, `restart`, `back`, `pause`. `null`: the usual ones. Keys are named by their place, as on an American keyboard. **Only the person can:** `not_allowed` for everybody else. Not kept beyond the program yet |
 | `drive.get` | Q | | `state` (`nobody`, `preparing`, `waiting`, `driving`, `paused`, `refused`, `over`, `full`), who, against, step, `position_m`, race time, km/h, lap, respawns, last split with gaps, finish, `won`, `refused_piece`, `late_steps`, and `events` of this attempt: `started`, `split`, `put_back`. Afterwards `kept` |
@@ -288,7 +288,7 @@ built.** Steps are the run's own, with the countdown from -181 on.
 | `runs.keep` | R | `run`, `name`? | an ordinary ghost with the same number, with the buttons up to where the drive ends. Undo makes it a run again |
 | `runs.discard` | R | `run` | undo brings it back |
 | `runs.get` | Q | `run`, `at_step`? | `state` (`driving`, `finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`, `waiting`), `changed_from_step` (the buttons), `differs_from_step` (the car), finish and splits with gaps to the original, `missed`, `driven_to_step`; with `at_step` also `car`: `position_m`, `velocity_m_per_s`, `kmh` and `direction` before that step |
-| `runs.try` | Q | `run`, `variants`, `until_step`?, `at_step`?, `along`?, `most_steps`? | drives variants without touching the document: `tried` and, for each, state, finish, splits, `progress_m` along the way of another ghost, and the car at `at_step`. 10 000 steps in a call, or `most_steps`, at most 100 000 (editor.md 6) |
+| `runs.try` | Q | `run`, `variants`, `until_step`?, `at_step`?, `along`?, `most_steps`? | drives variants without touching the document: `tried` and, for each, state, finish, splits, `progress_m` along the way of another ghost, and the car at `at_step`. 10 000 steps in a call beside a window, 100 000 without one, or `most_steps`, at most 100 000 (editor.md 6) |
 
 `R`: a step that is undone like an edit, but needs more than the document to be made. `drive.stop { keep }` after taking over a run puts the drive into that run.
 

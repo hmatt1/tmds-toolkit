@@ -8,8 +8,8 @@ use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
 use tmds_session::{
     Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
-    EventsSubscribe, JobState, JobsWait, Kind, Needs, Options, Spec, TracksGet, TracksList,
-    TracksOpen, from_base64, read, spec, specs, to_base64,
+    EventsSubscribe, JobState, JobsWait, Kind, MAX_NAME, Needs, Options, Spec, TracksGet,
+    TracksList, TracksOpen, from_base64, read, spec, specs, to_base64, track_title,
 };
 
 use crate::folders::{self, Folder};
@@ -175,7 +175,16 @@ impl Desk {
                 .library
                 .as_deref()
                 .unwrap_or_else(|| "".as_ref());
-            params["from"] = bytes_of(&stored::read(place, id)?.1);
+            let (item, bytes) = stored::read(place, id)?;
+            params["from"] = bytes_of(&bytes);
+            // It keeps the name that the person knows it by. Whether anybody is told it is another question.
+            if method == "ghosts.import" && params["name"].is_null() {
+                let name: String = item.name.chars().take(MAX_NAME).collect();
+                match params.as_object_mut() {
+                    Some(p) if name.is_empty() => drop(p.remove("name")),
+                    _ => params["name"] = name.into(),
+                }
+            }
         }
         // Everything is known before anything is worked out for it.
         let place = match &needs.writes_file {
@@ -256,7 +265,12 @@ impl Desk {
         self.rights.check(&needs)?;
         let game = self.host.tracks.as_deref().and_then(|t| t.file());
         let place = folders::place(&self.rights.write, (path, "json"), overwrite, game)?;
-        let result = self.call(method, params, options, cancelled)?;
+        // A file is for the person: it has the names, and the answer has none.
+        let named = Options {
+            names: true,
+            ..*options
+        };
+        let result = self.call(method, params, &named, cancelled)?;
         let bytes = result.to_string().into_bytes();
         let replaces = place.replaces;
         if options.dry_run {
@@ -282,9 +296,15 @@ impl Desk {
         }
     }
 
-    /// How many drives and changed runs are nowhere but here.
+    /// How many drives and changed runs are nowhere but here, with one that has finished and that nobody has kept yet.
     pub fn unsaved(&self) -> usize {
-        self.host.session().unsaved().len()
+        let session = self.host.session();
+        let wheel = session.state().drive.wheel();
+        let is_over = wheel.is_some_and(|w| {
+            let persons = w.who == Caller::Person;
+            !persons && w.finish_raw().is_some() && !w.is_kept
+        });
+        session.unsaved().len() + usize::from(is_over)
     }
 
     pub fn revision(&self) -> u64 {
@@ -391,7 +411,7 @@ impl Desk {
             // One that comes in a batch, or alone in a script: whatever it could mean is done already.
             "calls.cancel" => {
                 read::<tmds_session::CallsCancel>(params)?;
-                Ok(json!({ "cancelled": 0 }))
+                Ok(json!({ "asked_to_stop": 0 }))
             }
             "tracks.list" => self.tracks_list(&read(params)?),
             "tracks.get" => self.tracks_get(&read(params)?),
@@ -447,27 +467,21 @@ impl Desk {
         match session.job(id) {
             None => Err(Error::new(Kind::NotFound, "there is no such job")),
             Some(JobState::Failed(e)) => Err(e.clone().with("job", id.to_string())),
-            Some(JobState::Done | JobState::Running) => {
-                Ok(json!({ "job": id.to_string(), "state": "done", "ghost": made }))
+            Some(state) => {
+                Ok(json!({ "job": id.to_string(), "state": word(state), "ghost": made }))
             }
         }
     }
 
     fn tracks_list(&self, p: &TracksList) -> Result<Json, Error> {
-        let wanted = match p.environment.as_deref() {
-            None => None,
-            Some(e @ ("stadium" | "desert" | "rally")) => Some(e),
-            Some(_) => {
-                let e = Error::invalid("environment: this is stadium, desert or rally");
-                return Err(e.with("field", "environment"));
-            }
-        };
         let all = self.host.tracks()?.list().into_iter().filter_map(|t| {
             // Of platform and puzzle tracks only the file says it: tracks.get.
-            let env = t.folder_environment.map(environment);
+            let env = t.folder_environment;
             let has_ghosts = is_race(&t);
-            let fits = wanted.is_none_or(|w| env == Some(w)) && (has_ghosts || !p.with_ghosts);
-            fits.then(|| json!({ "track": t.name(), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts }))
+            let there = p.environment.is_none_or(|w| env.is_some_and(|e| w.is(e)));
+            let fits = there && (has_ghosts || !p.with_ghosts);
+            let env = env.map(environment);
+            fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts }))
         });
         Ok(json!({ "tracks": all.collect::<Vec<_>>() }))
     }
@@ -492,15 +506,16 @@ impl Desk {
         let balloon = u8::try_from(balloon).ok().filter(|b| *b <= 2);
         let balloon = balloon.ok_or_else(|| Error::out_of_range("balloon", 0.0, 2.0))?;
         let job = self.host.open(p.track.0, balloon)?;
-        // With its ghosts read, whoever asks next need not wait for them. What is called off here goes on with the next call.
-        if options.waits() {
-            self.host.finish(cancelled);
+        // What is called off here goes on with the next call.
+        if options.waits() && !self.host.finish(cancelled) {
+            return Err(called_off().with("job", job.to_string()));
         }
         let session = self.host.session();
         let ghosts = session.state().race.iter().flat_map(|r| &r.ghosts);
         let ghosts: Vec<String> = ghosts.map(|g| g.key.to_string()).collect();
+        let state = session.job(job).map_or("done", word);
         Ok(
-            json!({ "job": job.to_string(), "state": "done", "track": p.track.0.name(), "ghosts": ghosts }),
+            json!({ "job": job.to_string(), "state": state, "track": p.track.0.name(), "name": track_title(&p.track.0), "ghosts": ghosts }),
         )
     }
 
@@ -522,6 +537,14 @@ impl Desk {
             leave_out_names("library.list", &mut out);
         }
         Ok(out)
+    }
+}
+
+fn word(s: &JobState) -> &'static str {
+    match s {
+        JobState::Running => "running",
+        JobState::Done => "done",
+        JobState::Failed(_) => "failed",
     }
 }
 
@@ -572,7 +595,7 @@ fn list(p: &CommandsList) -> Json {
         let text = format!("{} {}", s.name, s.words()).to_lowercase();
         in_group && words.iter().all(|w| text.contains(w.as_str()))
     };
-    let one = |s: &Spec| json!({ "method": s.name, "kind": s.kind.name(), "words": first_sentence(&s.words()) });
+    let one = |s: &Spec| json!({ "method": s.name, "changes": s.changes(), "undo": s.can_be_undone(), "words": first_sentence(&s.words()) });
     let all: Vec<Json> = specs().filter(fits).map(one).collect();
     json!({ "commands": all })
 }
@@ -594,7 +617,8 @@ fn get(p: &CommandsGet) -> Result<Json, Error> {
     let example: Json = serde_json::from_str(h.example).unwrap_or_default();
     Ok(json!({
         "method": s.name,
-        "kind": s.kind.name(),
+        "changes": s.changes(),
+        "undo": s.can_be_undone(),
         "words": s.words(),
         "params": s.schema(),
         "options": Options::schema(),

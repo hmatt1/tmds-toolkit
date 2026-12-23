@@ -327,10 +327,15 @@ impl Session {
             return Err(e.with("revision", now));
         }
         if self.has_no_window && matches!(name, "playback.play" | "drive.resume") {
-            let text =
-                "no time goes by without a window: playback.advance lets as much go by as you say";
+            let instead = match name {
+                "drive.resume" => "drive.step",
+                _ => "playback.advance",
+            };
+            let text = format!(
+                "no time goes by without a window: {instead} lets as much go by as you say"
+            );
             let e = Error::unavailable("no_window", text);
-            return Err(e.with("instead", "playback.advance"));
+            return Err(e.with("instead", instead));
         }
         if spec.kind == CommandKind::Query {
             let answer = call_query(self, name, params);
@@ -431,6 +436,10 @@ impl Session {
     /// Nobody looks, and time goes by only when somebody says so. What would wait for time is refused.
     pub fn without_window(&mut self) {
         self.has_no_window = true;
+    }
+
+    pub fn has_window(&self) -> bool {
+        !self.has_no_window
     }
 
     /// About what the project's ghosts, its runs and the undo steps take in memory, in bytes.

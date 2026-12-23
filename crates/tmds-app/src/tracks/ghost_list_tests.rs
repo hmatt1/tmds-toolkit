@@ -680,7 +680,12 @@ fn a_crowd_with_its_list_takes() {
     let Some(shared) = gpu("a_crowd_with_its_list_takes") else {
         return;
     };
-    for own in [0, 100, 500] {
+    let crowds = if cfg!(debug_assertions) {
+        &[0, 100][..]
+    } else {
+        &[0, 100, 500]
+    };
+    for own in crowds.iter().copied() {
         let mut w = Window::new(Some(&shared), [1920, 1080]);
         let mut v = rom_view(&w);
         v.select("sta/easy/0").expect("selects");

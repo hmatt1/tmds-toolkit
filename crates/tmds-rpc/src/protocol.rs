@@ -18,8 +18,9 @@ use crate::mcp::Mcp;
 
 /// Calls in one batch.
 pub const MAX_BATCH: usize = 1000;
-/// What waits, in bytes of its lines. Whoever sends more without waiting for answers is told `busy` for each line that does not fit.
-const MAX_WAITING: usize = 32 << 20;
+/// What the lines that wait, the one that is worked on and the messages that are held back may take in memory, in bytes. With more nothing is read until there is room
+/// again: whoever sends without reading answers waits, and no call is ever left out.
+const MAX_HELD: usize = 32 << 20;
 
 /// How serving has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,9 +36,12 @@ pub enum End {
 /// Makes a panic say where it was and nothing else: its own words could have a name or a path in them.
 pub fn quiet_panics() {
     std::panic::set_hook(Box::new(|info| {
-        let at = info
-            .location()
-            .map_or(String::new(), |l| format!(" ({}:{})", l.file(), l.line()));
+        // Only the file's own name: the path is that of the computer it was built on, with somebody's name in it.
+        let name = |l: &std::panic::Location<'_>| {
+            let file = l.file().rsplit(['/', '\\']).next().unwrap_or_default();
+            format!(" ({file}:{})", l.line())
+        };
+        let at = info.location().map_or(String::new(), name);
         // Whoever has started us may have closed this, too.
         let _ = writeln!(io::stderr(), "The toolkit has made a mistake and ends{at}.");
     }));
@@ -166,10 +170,29 @@ impl Waiting {
     }
 }
 
+/// About what a message takes once it has been read, in bytes: a list of small things takes many times its text.
+fn weight(v: &Json) -> usize {
+    const EACH: usize = size_of::<Json>();
+    EACH + match v {
+        Json::String(s) => s.len(),
+        Json::Array(all) => all.iter().map(weight).sum(),
+        Json::Object(all) => all
+            .iter()
+            .map(|(k, v)| 3 * EACH + k.len() + weight(v))
+            .sum(),
+        _ => 0,
+    }
+}
+
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<Waiting>,
+    /// See [`MAX_HELD`].
     size: usize,
+    /// How much of that is the line that is worked on, with what it has become.
+    now_size: usize,
+    /// And how much are messages that wait for the end of a batch.
+    later_size: usize,
     /// The line that is worked on: its calls, and which of them is next or running.
     now: Vec<(Option<Json>, Arc<AtomicBool>)>,
     at: usize,
@@ -180,6 +203,8 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     more: Condvar,
+    /// Something has gone, so that there may be room.
+    room: Condvar,
 }
 
 impl Shared {
@@ -188,7 +213,46 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Marks calls that have not been answered yet. How many.
+    /// Waits until so much more fits. One line always does, whatever its size, if nothing else is there.
+    fn wait_for_room(&self, size: usize) -> MutexGuard<'_, Queue> {
+        let mut q = self.lock();
+        while q.size > 0 && q.size + size > MAX_HELD {
+            q = self.room.wait(q).unwrap_or_else(PoisonError::into_inner);
+        }
+        q
+    }
+
+    /// What the line that is worked on takes besides its text.
+    fn grows(&self, size: usize) {
+        let mut q = self.lock();
+        q.size += size;
+        q.now_size += size;
+    }
+
+    /// The line has been worked on.
+    fn is_through(&self) {
+        let mut q = self.lock();
+        q.size -= std::mem::take(&mut q.now_size);
+        drop(q);
+        self.room.notify_all();
+    }
+
+    /// The same for a message that is held back.
+    fn holds(&self, size: usize) {
+        let mut q = self.lock();
+        q.size += size;
+        q.later_size += size;
+    }
+
+    /// The messages have gone out.
+    fn let_go(&self) {
+        let mut q = self.lock();
+        q.size -= std::mem::take(&mut q.later_size);
+        drop(q);
+        self.room.notify_all();
+    }
+
+    /// Asks calls to stop that have not been answered yet. How many.
     fn cancel(&self, id: &Json, whole_batch: bool) -> usize {
         let q = self.lock();
         let at = q.at.min(q.now.len());
@@ -246,8 +310,9 @@ impl<W: Write> Out<W> {
     }
 
     /// Something that belongs to no call of the batch.
-    fn beside(&mut self, message: Json) {
+    fn beside(&mut self, message: Json, shared: &Shared) {
         if self.in_batch {
+            shared.holds(weight(&message));
             self.later.push(message);
         } else {
             self.line(&message);
@@ -258,7 +323,7 @@ impl<W: Write> Out<W> {
         (self.in_batch, self.any) = (true, false);
     }
 
-    fn end_batch(&mut self) {
+    fn end_batch(&mut self, shared: &Shared) {
         if self.any {
             self.put(b"]\n");
             self.gone |= self.to.flush().is_err();
@@ -267,6 +332,7 @@ impl<W: Write> Out<W> {
         for m in std::mem::take(&mut self.later) {
             self.line(&m);
         }
+        shared.let_go();
     }
 }
 
@@ -396,22 +462,7 @@ fn read_lines<W: Write>(input: impl Read, way: Way, shared: &Shared, out: &Mutex
         let calls: Vec<_> = calls.into_iter().map(|id| (id, Arc::default())).collect();
         let w = Waiting { line, calls };
         let size = w.size();
-        let mut q = shared.lock();
-        // One line always fits, whatever its size.
-        if !q.waiting.is_empty() && q.size + size > MAX_WAITING {
-            drop(q);
-            let e = Error::new(
-                Kind::Busy,
-                "too much is waiting already: read the answers first, or use tmds run for a long script",
-            );
-            let e = as_json(&e.with("why", "too_many_calls"));
-            for (id, _) in w.calls {
-                if let Some(id) = id {
-                    lock(out).beside(error_message(id, &e));
-                }
-            }
-            continue;
-        }
+        let mut q = shared.wait_for_room(size);
         q.size += size;
         q.waiting.push_back(w);
         drop(q);
@@ -432,8 +483,10 @@ fn cancel_now<W: Write>(text: &[u8], shared: &Shared, out: &Mutex<Out<W>>) -> bo
     };
     let count = shared.cancel(&id.0, batch);
     if let Some(id) = m.id {
-        let result = json!({ "jsonrpc": "2.0", "id": id, "result": { "cancelled": count } });
-        lock(out).beside(result);
+        let result = json!({ "jsonrpc": "2.0", "id": id, "result": { "asked_to_stop": count } });
+        lock(out).beside(result, shared);
+        // Whoever only calls off, on and on, waits as well.
+        drop(shared.wait_for_room(0));
     }
     true
 }
@@ -465,6 +518,7 @@ pub fn serve_mcp(
             lock(out).line(&error_message(Json::Null, &no_call(-32700, text)));
             return None;
         };
+        shared.grows(weight(&message));
         let now = shared.lock().now.first().map(|(_, off)| Arc::clone(off));
         let off = now.unwrap_or_default();
         let cancelled = || off.load(Ordering::Relaxed);
@@ -512,7 +566,7 @@ fn each_line<W: Write + Send + 'static>(
             let mut q = shared.lock();
             loop {
                 if let Some(w) = q.waiting.pop_front() {
-                    q.size -= w.size();
+                    q.now_size = w.size();
                     (q.now, q.at) = (w.calls, 0);
                     break w.line;
                 }
@@ -523,6 +577,7 @@ fn each_line<W: Write + Send + 'static>(
             }
         };
         let end = run(line, &shared, &out);
+        shared.is_through();
         if lock(&out).gone {
             return End::Gone;
         }
@@ -554,6 +609,7 @@ fn one_line<W: Write>(
         }
     };
     drop(line);
+    shared.grows(weight(&message));
     let Json::Array(batch) = message else {
         return one_call(desk, message, shared, out, 0).then_some(End::Broken);
     };
@@ -570,7 +626,7 @@ fn one_line<W: Write>(
         }
     }
     // Also after a mistake of ours: what was answered can be read.
-    lock(out).end_batch();
+    lock(out).end_batch(shared);
     broke.then_some(End::Broken)
 }
 
@@ -608,13 +664,13 @@ fn one_call<W: Write>(
     {
         // In a batch it has its turn like all others.
         (
-            Ok(json!({ "cancelled": shared.cancel(&id.0, batch) })),
+            Ok(json!({ "asked_to_stop": shared.cancel(&id.0, batch) })),
             false,
         )
     } else {
         guarded(|| desk.call(&m.method, m.params, &m.options, &cancelled))
     };
-    // From here on it can no longer be called off.
+    // From here on nobody can stop it any more.
     shared.lock().at = at + 1;
     let events = if broke {
         Vec::new()
@@ -629,7 +685,50 @@ fn one_call<W: Write>(
         });
     }
     for e in events {
-        out.beside(json!({ "jsonrpc": "2.0", "method": e.method, "params": e.params }));
+        let message = json!({ "jsonrpc": "2.0", "method": e.method, "params": e.params });
+        out.beside(message, shared);
     }
     broke
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What counts is memory, not the length of a text, and all of it is given back.
+    #[test]
+    fn what_calls_become_and_what_is_held_back_counts() {
+        let shared = Shared::default();
+        // Two bytes each as text.
+        let text = 2 * 2_000_000;
+        let call = json!({ "params": vec![0; 2_000_000] });
+        assert!(weight(&call) > 8 * text && weight(&call) > MAX_HELD);
+        shared.grows(weight(&call));
+        std::thread::scope(|threads| {
+            let (to, from) = std::sync::mpsc::channel();
+            let shared = &shared;
+            threads.spawn(move || {
+                drop(shared.wait_for_room(1));
+                to.send(()).expect("sends");
+            });
+            let short = std::time::Duration::from_millis(100);
+            assert!(from.recv_timeout(short).is_err(), "nothing more is read");
+            shared.is_through();
+            from.recv().expect("now it is");
+        });
+        let mut out = Out {
+            to: io::BufWriter::new(Vec::new()),
+            in_batch: false,
+            any: false,
+            later: Vec::new(),
+            gone: false,
+        };
+        out.begin_batch();
+        out.beside(json!("x".repeat(1000)), &shared);
+        assert!(shared.lock().size > 1000 && out.to.get_ref().is_empty());
+        out.end_batch(&shared);
+        let left = shared.lock();
+        assert_eq!((left.size, left.later_size), (0, 0));
+        assert!(out.to.get_ref().len() > 1000);
+    }
 }

@@ -24,11 +24,16 @@ impl Tracks for MadeUp {
     }
 
     fn open(&self, track: TrackSource, _: u8) -> Result<Opened, Error> {
-        let mut race = made_up::race();
+        // Its ghosts are still to be read, as in the game.
+        let mut race = made_up::unread_race();
         race.source = track;
+        let reader = |g: &tmds_core::ghosts::MedalGhost| {
+            let finish = made_up::finish_of(g.medal);
+            Ok(made_up::file(made_up::Drive::Circle, finish))
+        };
         Ok(Opened {
             race,
-            reader: None,
+            reader: Some(Box::new(reader)),
             grounds: None,
         })
     }
@@ -139,6 +144,136 @@ fn request(id: impl Into<Json>, method: &str, params: Json) -> String {
     json!({ "jsonrpc": "2.0", "id": id.into(), "method": method, "params": params }).to_string()
 }
 
+// --- schemas ------------------------------------------------------------------------------------------------
+
+/// Whether a value is one of a schema. It knows the words that we use, and stops at any other, so that none is passed over.
+fn fits(schema: &Json, v: &Json) -> Result<(), String> {
+    let no = |why: &str| Err(format!("{why}: {v} is not {schema}"));
+    for (word, s) in schema.as_object().expect("a schema is an object") {
+        let len = || {
+            v.as_str()
+                .map(|t| t.chars().count())
+                .or(v.as_array().map(Vec::len))
+        };
+        let is = |t: &str| match t {
+            "object" => v.is_object(),
+            "array" => v.is_array(),
+            "string" => v.is_string(),
+            "boolean" => v.is_boolean(),
+            "null" => v.is_null(),
+            "integer" => v.is_i64() || v.is_u64(),
+            "number" => v.is_number(),
+            t => panic!("no such type: {t}"),
+        };
+        let ok = match word.as_str() {
+            "description" => true,
+            "type" => match s {
+                Json::Array(all) => all.iter().filter_map(Json::as_str).any(is),
+                one => is(one.as_str().expect("a type")),
+            },
+            "const" => v == s,
+            "enum" => s.as_array().expect("a list").contains(v),
+            "anyOf" => s
+                .as_array()
+                .expect("a list")
+                .iter()
+                .any(|s| fits(s, v).is_ok()),
+            "oneOf" => {
+                s.as_array()
+                    .expect("a list")
+                    .iter()
+                    .filter(|s| fits(s, v).is_ok())
+                    .count()
+                    == 1
+            }
+            "minimum" => v.as_f64().is_none_or(|n| Some(n) >= s.as_f64()),
+            "maximum" => v.as_f64().is_none_or(|n| Some(n) <= s.as_f64()),
+            "minItems" | "minLength" => {
+                len().is_none_or(|n| n as u64 >= s.as_u64().expect("a count"))
+            }
+            "maxItems" | "maxLength" => {
+                len().is_none_or(|n| n as u64 <= s.as_u64().expect("a count"))
+            }
+            // Those that we have name a mark at the beginning.
+            "pattern" => v
+                .as_str()
+                .is_none_or(|t| t.starts_with(&s.as_str().expect("a text")[1..2])),
+            "required" => s
+                .as_array()
+                .expect("a list")
+                .iter()
+                .all(|n| v.get(n.as_str().expect("a name")).is_some()),
+            "items" => v
+                .as_array()
+                .is_none_or(|all| all.iter().all(|v| fits(s, v).is_ok())),
+            "properties" => {
+                for (name, v) in v.as_object().into_iter().flatten() {
+                    match s.get(name) {
+                        Some(s) => fits(s, v)?,
+                        None => return no(name),
+                    }
+                }
+                true
+            }
+            // All of ours that have properties say so, and `properties` looks for others already.
+            "additionalProperties" => *s == json!(false),
+            w => panic!("no such word: {w}"),
+        };
+        if !ok {
+            return no(word);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_schema_refuses_what_the_command_refuses() {
+    let schema = |m: &str| tmds_session::spec(m).expect(m).schema();
+    for (method, good) in [
+        (
+            "ghosts.set",
+            json!({ "ghosts": ["gold", { "tag": "wet" }], "skin": 3, "colour": "#ff8800", "name": null }),
+        ),
+        (
+            "playback.seek",
+            json!({ "at": { "of": { "ghost": "g1", "step": 5 } } }),
+        ),
+        ("tracks.list", json!({ "environment": "desert" })),
+        ("ghosts.import", json!({ "from": { "stored": "gf7" } })),
+    ] {
+        fits(&schema(method), &good).expect(method);
+    }
+    for (method, bad) in [
+        ("ghosts.set", json!({ "skin": 3 })),
+        ("ghosts.set", json!({ "ghosts": "gold", "skin": 16 })),
+        ("ghosts.set", json!({ "ghosts": "gold", "opacity": 0 })),
+        (
+            "ghosts.set",
+            json!({ "ghosts": "gold", "name": "x".repeat(65) }),
+        ),
+        (
+            "ghosts.set",
+            json!({ "ghosts": "gold", "tags": ["a", "b", "c", "d", "e", "f", "g", "h", "i"] }),
+        ),
+        (
+            "ghosts.set",
+            json!({ "ghosts": "gold", "color": "#ff8800" }),
+        ),
+        ("playback.seek", json!({ "at": { "step": 1, "race_s": 1 } })),
+        ("tracks.list", json!({ "environment": "forest" })),
+        (
+            "ghosts.import",
+            json!({ "from": { "path": "a", "bytes": "" } }),
+        ),
+    ] {
+        fits(&schema(method), &bad).expect_err(method);
+        assert!(
+            call(&mut poor(), method, bad.clone()).is_err(),
+            "{method} {bad}"
+        );
+    }
+}
+
 // --- parity -------------------------------------------------------------------------------------------------
 
 /// Every command has words, a schema that fits its example, and an example that works; all of it through the pipe, one after the other. What comes back is what
@@ -192,6 +327,9 @@ fn every_command_works_through_the_pipe() {
         }
         let result = a.get("result").unwrap_or_else(|| panic!("{method}: {a}"));
         let Some(h) = h else { continue };
+        let example = serde_json::from_str(h.example).expect("JSON");
+        let schema = tmds_session::spec(h.method).expect("there").schema();
+        fits(&schema, &example).unwrap_or_else(|e| panic!("{method}: {e}"));
         let text = result.to_string();
         // Names and tags that are in the project, or in the library, in this visit.
         for theirs in ["Anna", "Mine", "Better", "\"wet\""] {
@@ -211,7 +349,7 @@ fn every_command_works_through_the_pipe() {
                 h.returns.contains("All of `ghosts.list`") && help("ghosts.list").is_some_and(says);
             let is_said =
                 says(h) || also || matches!(field.as_str(), "revision" | "names_left_out");
-            if !is_said && h.method != "effects.get" {
+            if !is_said {
                 unsaid.push(format!("{method} {field}"));
             }
         }
@@ -237,7 +375,12 @@ fn the_list_of_what_has_no_command_is_right() {
     let catalogue = docs("commands.md");
     let (_, today) = catalogue.split_once("## 2.").expect("today's app");
     let (today, _) = today.split_once("## 3.").expect("what is planned");
-    let missing: Vec<String> = names(today).into_iter().filter(|n| !built(n)).collect();
+    // Of what is planned, the app has a library already.
+    let (_, library) = catalogue.split_once("### R1 Library").expect("the library");
+    let (library, _) = library.split_once("### R2").expect("what comes after it");
+    let mut missing = names(today);
+    missing.extend(names(library));
+    let missing: Vec<String> = missing.into_iter().filter(|n| !built(n)).collect();
     let written: Vec<String> = names(&docs("api/without-commands.md"))
         .into_iter()
         .collect();
@@ -261,7 +404,7 @@ fn texts_of_others_are_only_in_their_fields() {
     call(
         &mut d,
         "ghosts.import",
-        json!({ "from": { "stored": "f3" }, "name": THEIRS }),
+        json!({ "from": { "stored": "gf3" }, "name": THEIRS }),
     )
     .expect("comes");
     call(
@@ -339,7 +482,7 @@ fn without_rights_there_are_no_files() {
         for f in s.fields {
             for value in [
                 json!({ "path": "ghosts/PRIVATE.ghost" }),
-                json!({ "stored": "f3" }),
+                json!({ "stored": "gf3" }),
                 json!(true),
             ] {
                 let mut params = json!({ f.name: value });
@@ -438,13 +581,13 @@ fn the_library_is_only_read() {
     call(
         &mut d,
         "ghosts.import",
-        json!({ "from": { "stored": "f3" } }),
+        json!({ "from": { "stored": "gf3" } }),
     )
     .expect("comes");
     call(&mut d, "ghosts.remove", json!({ "ghosts": "last" })).expect("off the track");
     assert_eq!(all(&place), before);
     for s in specs().filter(|s| s.name.starts_with("library.")) {
-        assert_eq!(s.kind.name(), "query", "{}", s.name);
+        assert_eq!(s.changes(), "nothing", "{}", s.name);
     }
     // Nor can its folder be one that is allowed for files.
     // (`folders` refuses the toolkit's own data; here it is another place, so only the list says so.)
@@ -640,11 +783,11 @@ fn a_call_can_be_called_off() {
     assert!(off > 350, "only {off}: it was called off while it ran");
     let by = |id: &str| answers.iter().find(|a| a["id"] == id).expect(id);
     assert_eq!(by("alone")["error"]["data"]["kind"], "cancelled");
-    assert!(by("off")["result"]["cancelled"].as_u64() > Some(350));
+    assert!(by("off")["result"]["asked_to_stop"].as_u64() > Some(350));
     assert_eq!(
         (
-            &by("off2")["result"]["cancelled"],
-            &by("off3")["result"]["cancelled"]
+            &by("off2")["result"]["asked_to_stop"],
+            &by("off3")["result"]["asked_to_stop"]
         ),
         (&json!(1), &json!(0))
     );
@@ -751,4 +894,159 @@ fn options_are_beside_the_parameters() {
     assert_eq!(a[3]["error"]["data"]["why"], "revision");
     assert_eq!(a[4]["error"]["data"]["field"], "options");
     assert_eq!(a[5]["error"]["code"], -32600);
+}
+
+/// A ghost out of the library has the name that the person knows it by, unless it gets another one; and nobody is told unasked.
+#[test]
+fn a_stored_ghost_keeps_its_name() {
+    let room = Room::new();
+    let mut d = desk(&room);
+    call(&mut d, "tracks.open", json!({ "track": "Stadium A1" })).expect("opens");
+    for more in [json!({}), json!({ "name": "Other" })] {
+        let mut params = json!({ "from": { "stored": "gf3" } });
+        if let Some(n) = more.get("name") {
+            params["name"] = n.clone();
+        }
+        let answer = call(&mut d, "ghosts.import", params).expect("comes");
+        assert!(!answer.to_string().contains("Anna"), "{answer}");
+    }
+    let to = json!({ "to": { "path": "ghosts/list.csv" } });
+    call(&mut d, "ghosts.export_csv", to).expect("writes");
+    let table = std::fs::read_to_string(room.0.join("ghosts/list.csv")).expect("there");
+    assert!(
+        table.contains(",Anna,") && table.contains(",Other,"),
+        "{table}"
+    );
+}
+
+/// Whoever does not wait is told what is still going on, through the pipe and by every command that has a job.
+#[test]
+fn whoever_does_not_wait_is_told_so() {
+    let room = Room::new();
+    let mut d = desk(&room);
+    let ask = |id: &str, method: &str, params: Json, wait: bool| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params, "options": { "wait": wait } }).to_string() + "\n"
+    };
+    let import = json!({ "from": { "path": "ghosts/anna.ghost" } });
+    let input = ask(
+        "open",
+        "tracks.open",
+        json!({ "track": "sta/practice/0" }),
+        false,
+    ) + &ask("then", "jobs.get", json!({ "job": "j1" }), true)
+        + &ask(
+            "again",
+            "tracks.open",
+            json!({ "track": "sta/practice/1" }),
+            true,
+        )
+        + &ask("import", "ghosts.import", import.clone(), false)
+        + &ask("waits", "ghosts.import", import, true);
+    let (a, _) = talk(&mut d, input.as_bytes());
+    let state = |i: usize| {
+        a[i]["result"]["state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(state),
+        ["running", "done", "done", "running", "done"],
+        "{a:?}"
+    );
+    assert_eq!(a[0]["result"]["job"], "j1");
+    // Called off while its ghosts are read: that is no answer `done`.
+    let e = d.call(
+        "tracks.open",
+        json!({ "track": "sta/practice/2" }),
+        &Options::default(),
+        &|| true,
+    );
+    assert_eq!(e.expect_err("called off").kind.name(), "cancelled");
+}
+
+/// Whoever sends without reading answers waits. No call is left out, and what is held stays small.
+#[test]
+fn a_full_queue_makes_the_sender_wait() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// Counts what is taken out of it.
+    struct Counted(std::io::Cursor<Vec<u8>>, Arc<AtomicUsize>);
+    impl Read for Counted {
+        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(to)?;
+            self.1.fetch_add(n, Ordering::Relaxed);
+            Ok(n)
+        }
+    }
+    /// Takes nothing before it is told to.
+    struct Slow(Receiver<()>, bool, Told);
+    impl Write for Slow {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if !std::mem::replace(&mut self.1, true) {
+                let _ = self.0.recv();
+            }
+            self.2.write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    const EACH: usize = 1 << 20;
+    let mut input = Vec::new();
+    for i in 0..80 {
+        let call = request(i, "commands.list", json!({ "group": "sound", "find": "" }));
+        input.extend_from_slice(call.as_bytes());
+        input.resize(input.len() + EACH - call.len(), b' ');
+        input.push(b'\n');
+    }
+    let (taken, told, (go, gate)) = (Arc::new(AtomicUsize::new(0)), Told::default(), channel());
+    let input = Counted(std::io::Cursor::new(input), Arc::clone(&taken));
+    let output = Slow(gate, false, told.clone());
+    let worker = std::thread::spawn(move || serve(&mut poor(), input, output));
+    let mut before = 0;
+    // Until nothing more is read.
+    for _ in 0..500 {
+        std::thread::sleep(Duration::from_millis(20));
+        let now = taken.load(Ordering::Relaxed);
+        if now == before && now > 20 * EACH {
+            break;
+        }
+        before = now;
+    }
+    assert!((20 * EACH..40 * EACH).contains(&before), "{before} bytes");
+    go.send(()).expect("sends");
+    assert_eq!(worker.join().expect("ends"), End::Done);
+    let ids: Vec<Json> = told.lines().iter().map(|l| l["id"].clone()).collect();
+    assert_eq!(
+        ids,
+        (0..80).map(|i| json!(i)).collect::<Vec<_>>(),
+        "all, in their order"
+    );
+    assert!(told.lines().iter().all(|l| l["result"].is_object()));
+}
+
+/// Without a window nobody's picture stands still: a call of `runs.try` gets on with it.
+#[test]
+fn more_is_tried_where_nobody_looks() {
+    let mut d = poor();
+    for (method, params) in [
+        ("tracks.open", json!({ "track": "sta/practice/0" })),
+        ("drive.start", json!({})),
+        ("drive.step", json!({ "steps": 1500 })),
+        ("drive.stop", json!({ "keep": true })),
+        ("runs.add", json!({ "of": "last" })),
+    ] {
+        call(&mut d, method, params).expect(method);
+    }
+    let v = json!({ "changes": [{ "from_step": -180, "to_step": -170, "presses": [{ "button": "horn", "from_step": -180, "to_step": -170 }] }] });
+    let r = call(
+        &mut d,
+        "runs.try",
+        json!({ "run": "last", "variants": vec![v; 30] }),
+    )
+    .expect("tries");
+    assert_eq!(
+        r["tried"], 30,
+        "about 45000 steps, more than the 10000 beside a picture"
+    );
 }

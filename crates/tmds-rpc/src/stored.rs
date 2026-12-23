@@ -98,6 +98,10 @@ pub fn list(place: &Path) -> Result<Vec<Item>, Error> {
         .into_iter()
         .filter(|i| i.kind == "ghost" && is_hash(&i.file))
         .collect();
+    // The list may be older than the rule for names, or somebody has edited it.
+    for g in &mut ghosts {
+        g.name = tmds_session::clean_text(&g.name);
+    }
     ghosts.sort_by_key(|i| std::cmp::Reverse(i.added));
     Ok(ghosts)
 }
@@ -146,7 +150,7 @@ pub mod tests {
     use crate::folders::tests::Room;
     use serde_json::json;
 
-    /// A library as the app writes it, with one ghost, `f3`, whose name is `Anna`.
+    /// A library as the app writes it, with one ghost, `gf3`, whose name is `Anna` with letters in it that nobody sees.
     pub fn library(room: &Room, bytes: &[u8]) -> PathBuf {
         let hash: String = tmds_core::rom::sha1(bytes)
             .iter()
@@ -155,9 +159,9 @@ pub mod tests {
         let place = room.0.join("library");
         fs::create_dir_all(place.join(FILES)).expect("a folder");
         fs::write(place.join(FILES).join(&hash), bytes).expect("writes");
-        let item = |id: &str, kind: &str, file: &str| json!({ "id": id, "kind": kind, "name": "Anna", "file": file, "len": 5, "added": 1, "on": "sta/practice/0", "new": 1 });
+        let item = |id: &str, kind: &str, file: &str| json!({ "id": id, "kind": kind, "name": "An\u{200b}na\u{e0041}", "file": file, "len": 5, "added": 1, "on": "sta/practice/0", "new": 1 });
         let list = json!({ "format": "tmds-library", "version": 1, "generation": 4, "next": 9,
-            "items": [item("f3", "ghost", &hash), item("s2", "save", &hash), item("f4", "ghost", "../../x"), item("f5", "ghost", &"0".repeat(40))] });
+            "items": [item("gf3", "ghost", &hash), item("s2", "save", &hash), item("gf4", "ghost", "../../x"), item("gf5", "ghost", &"0".repeat(40))] });
         fs::write(place.join(LIST), list.to_string()).expect("writes");
         place
     }
@@ -173,15 +177,18 @@ pub mod tests {
             .collect();
         assert_eq!(
             ids,
-            ["f3", "f5"],
+            ["gf3", "gf5"],
             "no save, and no file that is named like a path"
         );
-        assert_eq!(read(&place, "f3").expect("there").1, b"bytes");
+        // The list may have been written before names were cleaned as they are now.
+        let names = list(&place).expect("reads").into_iter().map(|i| i.name);
+        assert!(names.eq(["Anna", "Anna"]));
+        assert_eq!(read(&place, "gf3").expect("there").1, b"bytes");
         for (id, kind) in [
             ("s2", Kind::NotFound),
-            ("f4", Kind::NotFound),
-            ("f9", Kind::NotFound),
-            ("f5", Kind::Failed),
+            ("gf4", Kind::NotFound),
+            ("gf9", Kind::NotFound),
+            ("gf5", Kind::Failed),
         ] {
             let e = read(&place, id).map(drop).expect_err(id);
             assert_eq!(e.kind, kind, "{id}");
@@ -194,7 +201,7 @@ pub mod tests {
             .path();
         fs::write(file, b"other").expect("writes");
         assert_eq!(
-            read(&place, "f3").map(drop).expect_err("changed").kind,
+            read(&place, "gf3").map(drop).expect_err("changed").kind,
             Kind::Failed
         );
         fs::write(

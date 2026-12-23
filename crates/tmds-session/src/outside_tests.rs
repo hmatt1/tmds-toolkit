@@ -188,12 +188,15 @@ fn a_revision_is_that_of_the_project() {
 fn without_a_window_no_time_goes_by() {
     let mut s = studio();
     s.without_window();
-    for name in ["playback.play", "drive.resume"] {
+    for (name, instead) in [
+        ("playback.play", "playback.advance"),
+        ("drive.resume", "drive.step"),
+    ] {
         let e = s
             .call(ME, name, json!({}))
             .expect_err("would wait for ever");
         assert_eq!((e.kind, e.why()), (Kind::Unavailable, Some("no_window")));
-        assert!(e.data.contains(&("instead", json!("playback.advance"))));
+        assert!(e.data.contains(&("instead", json!(instead))));
     }
     assert_eq!(
         call(&mut s, "playback.advance", json!({ "steps": 90 }))["step"],
@@ -471,4 +474,137 @@ fn removing_is_not_the_end() {
             && words.contains("library"),
         "{words}"
     );
+}
+
+/// The limits in the schemas are those that a call meets.
+#[test]
+fn limits_are_as_the_schemas_say() {
+    use crate::shape::LIMITS;
+    let mut s = with_a_run();
+    for (method, field, min, max) in LIMITS.iter().filter(|l| l.0 != "tracks.open") {
+        let base = match *method {
+            "camera.set" => json!({ "of": "behind" }),
+            "ghosts.set" => json!({ "ghosts": "g1" }),
+            "ghosts.get_path" => json!({ "ghost": "gold" }),
+            "lines.set" => json!({ "part": "next" }),
+            "runs.set_presses" => {
+                json!({ "run": "g2", "from_step": 0, "to_step": 10, "presses": [] })
+            }
+            "runs.move_presses" => {
+                json!({ "run": "g2", "from_step": 0, "to_step": 10, "by_steps": 1 })
+            }
+            "runs.insert_steps" => json!({ "run": "g2", "at_step": 0, "steps": 1 }),
+            "runs.delete_steps" => json!({ "run": "g2", "from_step": 0, "to_step": 10 }),
+            "runs.try" => json!({ "run": "g2", "variants": [] }),
+            _ => json!({}),
+        };
+        if method.starts_with("drive.") && *method != "drive.start" && !s.state().drive.is_on() {
+            call(&mut s, "drive.start", json!({}));
+        }
+        let whole = max.fract() == 0.0 && min.fract() == 0.0 || !max.is_finite();
+        let step = if whole { 1.0 } else { 0.01 };
+        for bad in [Some(min - step), max.is_finite().then_some(max + step)]
+            .into_iter()
+            .flatten()
+        {
+            let mut params = base.clone();
+            params[*field] = json!(bad);
+            let e = s.call(ME, method, params).expect_err(method);
+            assert_eq!(e.kind, Kind::Invalid, "{method} {field} {bad}: {e}");
+        }
+        let schema = &spec(method).expect(method).schema()["properties"][field];
+        let form = schema["anyOf"].get(0).unwrap_or(schema);
+        assert_eq!(form["minimum"].as_f64(), Some(*min), "{method} {field}");
+        assert_eq!(
+            form["maximum"].as_f64(),
+            Some(*max).filter(|m| m.is_finite())
+        );
+    }
+    call(&mut s, "drive.stop", json!({}));
+    let long = json!({ "ghosts": "g1", "name": "x".repeat(65) });
+    assert_eq!(
+        s.call(ME, "ghosts.set", long).expect_err("too long").kind,
+        Kind::Invalid
+    );
+    let names = spec("ghosts.set").expect("there").schema();
+    assert_eq!(names["properties"]["name"]["anyOf"][0]["maxLength"], 64);
+}
+
+/// What a command says it changes is what it changes, and `edit.undo` takes back what it says can be undone.
+#[test]
+fn it_is_said_what_changes_and_what_can_be_undone() {
+    let mut s = with_a_run();
+    for (method, params) in [
+        ("ghosts.duplicate", json!({ "ghosts": "g1" })),
+        ("runs.hold_last", json!({ "run": "g2" })),
+        ("runs.add", json!({ "of": "g2" })),
+        ("runs.keep", json!({ "run": "g2" })),
+        ("runs.discard", json!({ "run": "g2" })),
+        ("ghosts.set", json!({ "ghosts": "g1", "skin": 7 })),
+    ] {
+        let of = spec(method).expect(method);
+        assert!(of.changes() == "project" && of.can_be_undone(), "{method}");
+        let before = s.state().doc.clone();
+        call(&mut s, method, params);
+        assert!(s.state().doc != before, "{method}");
+        call(&mut s, "edit.undo", json!({}));
+        assert!(s.state().doc == before, "{method}");
+    }
+    for (method, changes, undo) in [
+        ("ghosts.list", "nothing", false),
+        ("ghosts.export", "nothing", false),
+        ("calls.cancel", "nothing", false),
+        ("playback.seek", "view", false),
+        ("drive.step", "view", false),
+        ("tracks.open", "view", false),
+        ("drive.stop", "project", true),
+        ("ghosts.import", "project", true),
+        ("edit.undo", "project", false),
+    ] {
+        let of = spec(method).expect(method);
+        assert_eq!(
+            (of.changes(), of.can_be_undone()),
+            (changes, undo),
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn two_ghosts_can_be_compared_step_by_step() {
+    let mut s = studio();
+    let path = |s: &mut Session, more: Json| {
+        let mut params = json!({ "ghost": "silver", "every_steps": 30 });
+        for (k, v) in more.as_object().into_iter().flatten() {
+            params[k] = v.clone();
+        }
+        s.call(ME, "ghosts.get_path", params)
+    };
+    let alone = path(&mut s, json!({})).expect("a path");
+    assert!(alone["points"][3].get("progress_m").is_none());
+    let along = path(&mut s, json!({ "along": "gold" })).expect("a path");
+    let far: Vec<f64> = along["points"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|p| p["progress_m"].as_f64().expect("a number"))
+        .collect();
+    assert!(
+        far.windows(2).all(|w| w[0] <= w[1] + 1e-6) && far[3] > 0.0,
+        "{far:?}"
+    );
+    // Along its own way it is as far as it has driven.
+    let own = path(&mut s, json!({ "along": "silver" })).expect("a path");
+    let p = &own["points"][4];
+    let apart =
+        p["progress_m"].as_f64().expect("a number") - p["distance_m"].as_f64().expect("a number");
+    assert!(apart.abs() < 0.01, "{p}");
+    // Nothing is cut to fit in silence.
+    for bad in [json!({ "from_step": -5 }), json!({ "to_step": 1_000_000 })] {
+        assert_eq!(
+            path(&mut s, bad.clone()).expect_err("outside").kind,
+            Kind::Invalid,
+            "{bad}"
+        );
+    }
 }

@@ -69,27 +69,27 @@ pub const HELP: &[Help] = &[
     row(
         "commands.list",
         r#"{ "group": "ghosts" }"#,
-        "`commands`: for each its `method`, `kind` and `words`.",
+        "`commands`: for each its `method`, `words`, what it `changes` (`nothing`; the `view`: what is open, played, driven and looked at; or the `project`: ghosts, runs, lines) and whether `edit.undo` takes that back, `undo`.",
     ),
     row(
         "commands.get",
         r#"{ "method": "ghosts.set" }"#,
-        "`method`, `kind`, `words`, `params` and `options` as JSON Schema, `returns`, an `example`, `dry_run` (whether it can be tried), `needs`, and `strangers`: the fields with texts of others.",
+        "`method`, `words`, `changes` and `undo` as in `commands.list`, `params` and `options` as JSON Schema, `returns`, an `example`, `dry_run` (whether it can be tried), `needs`, and `strangers`: the fields with texts of others.",
     ),
     row(
         "tracks.list",
         r#"{ "with_ghosts": true }"#,
-        "`tracks`: for each its `track`, `environment`, `kind`, `has_ghosts`.",
+        "`tracks`: for each its `track`, its `name` in the app like `Stadium A1`, `environment`, `kind`, `has_ghosts`.",
     ),
     row(
         "tracks.get",
         r#"{ "track": "sta/practice/0" }"#,
-        "`track`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, `start_m`, `open`.",
+        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, `start_m`, `open`.",
     ),
     row(
         "tracks.open",
         r#"{ "track": "sta/practice/0" }"#,
-        "`job`, `state`, `track`, and `ghosts`: the names of those that are on it.",
+        "`job`, `state`, `track`, `name`, and `ghosts`: the names of those that are on it.",
     ),
     row(
         "events.subscribe",
@@ -122,7 +122,7 @@ pub const HELP: &[Help] = &[
     row(
         "calls.cancel",
         r#"{ "id": 7 }"#,
-        "`cancelled`: how many calls that was.",
+        "`asked_to_stop`: how many calls that was. One that was nearly done is done all the same.",
     ),
     with(
         &["ghosts[].name", "ghosts[].tags"],
@@ -143,7 +143,7 @@ pub const HELP: &[Help] = &[
     row(
         "ghosts.get_path",
         r#"{ "ghost": "gold", "every_steps": 60 }"#,
-        "`ghost`, `first_step`, `last_step`, `points`: for each `step`, `position_m` (the second number is up), `distance_m`, `kmh`, `steering` (1 is left, -1 is right), `lean_rad`.",
+        "`ghost`, `first_step`, `last_step`, `points`: for each `step`, `position_m` (the second number is up), `distance_m`, `kmh`, `steering` (1 is left, -1 is right), `lean_rad`, and with `along` `progress_m`.",
     ),
     row(
         "ghosts.get_gaps",
@@ -216,7 +216,7 @@ pub const HELP: &[Help] = &[
     row(
         "effects.get",
         "{}",
-        "For each sound whether it is `on`, `whose`, and how sure it is.",
+        "`preset` (`null` if it is none of them), and for `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`, `countdown_pictures`, `start_lamps` each whether it is `on`, `whose`, and `how` sure it is for the followed ghost: `exact`, `worked_out` or `ours`.",
     ),
     row(
         "sound.set",

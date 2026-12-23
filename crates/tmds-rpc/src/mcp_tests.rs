@@ -593,28 +593,55 @@ fn a_picture_says_where_things_are() {
     }
 }
 
-/// Long answers are not poured over an assistant, and what was called off is not answered.
+/// Long answers are not poured over an assistant. Whatever else it has asked in the same call is there.
 #[test]
-fn over_the_lines() {
+fn long_answers_are_left_out() {
     let mut m = mcp(Rights::default());
     let s = open(&mut m);
-    let path = |every: i32| json!({ "studio": s, "commands": [{ "method": "ghosts.get_path", "params": { "ghost": "gold", "every_steps": every } }] });
-    assert!(
-        works(&mut m, "query", path(1))["results"][0]["result"]["left_out"].is_null(),
-        "350 steps are not too many"
+    let steps = json!([{ "method": "drive.start" }, { "method": "drive.step", "params": { "steps": 2000 } }, { "method": "drive.stop", "params": { "keep": true } }]);
+    run(&mut m, &s, steps);
+    let path = |every: i32| json!({ "method": "ghosts.get_path", "params": { "ghost": "last", "every_steps": every } });
+    let r = works(
+        &mut m,
+        "query",
+        json!({ "studio": s, "commands": [path(1), path(100)] }),
     );
+    let long = r["results"][0]["result"]["left_out"]
+        .as_str()
+        .expect("too long");
+    assert!(long.contains("write_file"), "{long}");
+    assert!(r["results"][1]["result"]["points"].as_array().map(Vec::len) > Some(10));
+    assert!(r.to_string().len() < 10_000);
+}
+
+/// What was called off is not answered at all: the client has stopped waiting for it.
+#[test]
+fn what_was_called_off_is_not_answered() {
+    let mut m = mcp(Rights::default());
+    let s = open(&mut m);
+    drive(&mut m, &s);
+    run(
+        &mut m,
+        &s,
+        json!([{ "method": "runs.add", "params": { "of": "last" } }]),
+    );
+    let v = json!({ "changes": [{ "from_step": 1, "to_step": 2, "presses": [], "buttons": ["accelerate"] }] });
+    let slow = json!({ "method": "runs.try", "params": { "run": "last", "most_steps": 100_000, "variants": vec![v; 200] } });
+    let slow = json!({ "studio": s, "commands": vec![slow; 20] });
+    let list = json!({ "studio": s, "commands": [{ "method": "ghosts.list" }] });
+    let call = |id: i32, arguments: &Json| {
+        request(
+            id,
+            "tools/call",
+            json!({ "name": "query", "arguments": arguments }),
+        )
+        .to_string()
+            + "\n"
+    };
+    let mut input = call(1, &slow) + &call(2, &list) + &call(3, &list) + "not JSON\n";
+    input += &(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 2 } }).to_string() + "\n");
+    input += &call(4, &list);
     let told = crate::tests::Told::default();
-    let mut input = String::new();
-    input += &(request(1, "tools/list", json!({})).to_string() + "\n");
-    input += "not JSON\n";
-    input += &(request(
-        2,
-        "tools/call",
-        json!({ "name": "query", "arguments": path(60) }),
-    )
-    .to_string()
-        + "\n");
-    input += &(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 99 } }).to_string() + "\n");
     let end = serve_mcp(
         &mut m,
         std::io::Cursor::new(input.into_bytes()),
@@ -622,5 +649,89 @@ fn over_the_lines() {
     );
     assert_eq!(end, End::Done);
     let ids: Vec<Json> = told.lines().iter().map(|l| l["id"].clone()).collect();
-    assert_eq!(ids, [json!(1), Json::Null, json!(2)]);
+    assert_eq!(
+        ids,
+        [json!(1), json!(3), Json::Null, json!(4)],
+        "nothing about 2"
+    );
+}
+
+/// Look, think, change: only if nobody has changed anything between.
+#[test]
+fn a_change_can_depend_on_what_was_seen() {
+    let mut m = mcp(Rights::default());
+    let s = open(&mut m);
+    let seen = works(
+        &mut m,
+        "query",
+        json!({ "studio": s, "commands": [{ "method": "ghosts.list" }] }),
+    )["revision"]
+        .clone();
+    let paint = |skin: i32| {
+        json!({ "studio": s, "if_revision": seen, "commands": [
+        { "method": "ghosts.set", "params": { "ghosts": "gold", "skin": skin } }, { "method": "ghosts.set", "params": { "ghosts": "silver", "skin": skin } }] })
+    };
+    let done = works(&mut m, "run", paint(3));
+    assert_eq!(
+        done["results"].as_array().map(Vec::len),
+        Some(2),
+        "once for all of them"
+    );
+    let (e, is_error) = tool(&mut m, "run", paint(4));
+    assert!(
+        is_error
+            && e["error"]["data"]["why"] == "revision"
+            && e["error"]["data"]["revision"] == done["revision"],
+        "{e}"
+    );
+}
+
+/// A track that cannot be opened costs nobody a studio, and a drive that has just finished is work, too.
+#[test]
+fn a_studio_goes_only_for_one_that_comes() {
+    let mut m = mcp(Rights::default());
+    let all: Vec<String> = (0..8).map(|_| open(&mut m)).collect();
+    let (e, is_error) = tool(&mut m, "open_studio", json!({ "track": "nowhere" }));
+    assert!(is_error, "{e}");
+    let list = |s: &str| json!({ "studio": s, "commands": [{ "method": "ghosts.list" }] });
+    for s in &all {
+        works(&mut m, "query", list(s));
+    }
+    let to_the_end = json!([{ "method": "drive.start" }, { "method": "drive.hold", "params": { "accelerate": true } }, { "method": "drive.step", "params": { "steps": 5000 } }, { "method": "drive.get" }]);
+    let r = run(&mut m, &all[0], to_the_end);
+    assert!(
+        r["results"][3]["result"]["finish_time_s"].is_number(),
+        "it has finished: {r}"
+    );
+    assert_eq!(r["unsaved"], 1, "and nobody has kept it");
+    let kept = run(
+        &mut m,
+        &all[0],
+        json!([{ "method": "drive.stop", "params": { "keep": true } }]),
+    );
+    assert_eq!(kept["unsaved"], 1, "one, not two");
+}
+
+/// A file is for the person, so it has the names; the answer about it has none.
+#[test]
+fn a_file_of_results_has_the_names() {
+    let room = Room::new();
+    let mut m = mcp(rights(&room));
+    let s = open(&mut m);
+    drive(&mut m, &s);
+    run(
+        &mut m,
+        &s,
+        json!([{ "method": "ghosts.set", "params": { "ghosts": "last", "name": "Anna", "tags": ["wet"] } }]),
+    );
+    let write =
+        json!({ "studio": s, "path": "ghosts/list.json", "query": { "method": "ghosts.list" } });
+    let answer = works(&mut m, "write_file", write);
+    assert!(!answer.to_string().contains("Anna"), "{answer}");
+    let text = std::fs::read_to_string(room.0.join("ghosts/list.json")).expect("there");
+    assert!(
+        text.contains("\"Anna\"") && text.contains("\"wet\""),
+        "{text}"
+    );
+    assert!(!text.contains("names_left_out"), "{text}");
 }

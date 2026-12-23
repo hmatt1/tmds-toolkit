@@ -673,15 +673,8 @@ impl Driven {
             }
             state = next;
         }
-        // Where the one it is measured by was at the place where this one's time was taken last, and at the next.
-        let place = |n: usize| along.splits.get(n).map(|s| along.tick_of(s));
-        let passed = splits.len();
-        let behind = passed.checked_sub(1).and_then(place).unwrap_or(0.0);
-        let before = place(passed).unwrap_or_else(|| along.ghost.last_tick());
-        let progress = match finish {
-            Some(_) => along.distance(along.splits.last().map_or(before, |s| along.tick_of(s))),
-            None => along.nearest_distance(state.race.shown.position, behind, before),
-        };
+        let passed = (splits.len(), finish.is_some());
+        let progress = along.progress_of(passed, state.race.shown.position);
         let state = match (finish, how) {
             (Some(_), _) => "finished",
             (None, Some(how)) => how,
@@ -1565,6 +1558,8 @@ pub struct AllTried {
 
 impl RunsTry {
     pub(crate) fn get(self, s: &Session) -> Result<AllTried, Error> {
+        // Nobody's picture stands still where nobody looks.
+        let usual = if s.has_window() { TRIED } else { TRIED_AT_MOST };
         let s = s.state();
         let (n, _) = run_of(&s.doc, self.run)?;
         let d = s.driven(n).filter(|d| d.is_done());
@@ -1579,7 +1574,7 @@ impl RunsTry {
             at.transpose()
         };
         let most = match self.most_steps {
-            None => TRIED,
+            None => usual,
             Some(n) => {
                 let n = usize::try_from(n).ok();
                 let n = n.filter(|n| (1..=TRIED_AT_MOST).contains(n));

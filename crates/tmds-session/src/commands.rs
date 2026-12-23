@@ -22,7 +22,7 @@ use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, of_the_host, queries};
 use crate::runs::{Press, RunButton, Variant};
 use crate::session::{Behind, Session, Stage, State};
-use crate::shape::{EventName, Overwrite};
+use crate::shape::{EnvironmentName, EventName, Overwrite};
 use crate::sounds::{EffectChange, Preset};
 
 /// What an edit is told besides the document.
@@ -256,7 +256,7 @@ commands! {
         shown: Change<bool>,
         /// What one is called, in 1 to 64 letters. Medals keep their names.
         name: Change<String>,
-        /// Which of the car's paints it wears, from 0 to 15.
+        /// Which of the car's paints it wears, from 0 to 15. The app shows them as 1 to 16.
         skin: Change<i32>,
         /// How many steps after the race clock it starts, from -108000 to 108000; below 0 is earlier.
         offset_steps: Change<i32>,
@@ -412,7 +412,7 @@ commands! {
     /// the job, which is done as soon as the car stands at the start. Whoever drives already begins anew. The person's race begins by itself when
     /// they can see it; a program's waits, paused, for `drive.resume` or `drive.step`.
     Drive DriveStart = "drive.start" {} optional {
-        /// The car's paint, from 0 to 15. One that no ghost here wears, if it is left out.
+        /// The car's paint, from 0 to 15, which the app shows as 1 to 16. One that no ghost here wears, if it is left out.
         skin: Option<i32>,
         /// The ghost whose times are compared. The followed one, if it is left out.
         against: Option<GhostRef>,
@@ -666,6 +666,8 @@ queries! {
         to_step: Option<i32>,
         /// Only every so many steps: 60 for about one in a second. Every one, if it is left out.
         every_steps: Option<u32>,
+        /// Tells for each step how far that is along the way of this other ghost, as `progress_m`: so two can be compared at the same moment.
+        along: Option<GhostRef>,
     }
 
     /// Tells what `ghosts.import_csv` would change, and what is wrong with each bad row. Changes nothing.
@@ -725,8 +727,8 @@ queries! {
         /// The ghost along whose way `progress_m` is measured, like `gold`. The one that the run was copied from, if it is left out: then nobody gets farther
         /// than that one did.
         along: Option<GhostRef>,
-        /// After how many steps the call stops, at most 100000. 10000, if it is left out: the window stands still for as long as a call takes, and that is
-        /// about a hundredth of a second. More is for when nobody looks.
+        /// After how many steps the call stops, at most 100000. If it is left out, 10000: the window stands still for as long
+        /// as a call takes, and that is about a hundredth of a second. Without a window it is 100000.
         most_steps: Option<u32>,
     }
 
@@ -782,7 +784,8 @@ of_the_host! {
         job: Option<JobId>,
     }
 
-    /// Calls off calls of yours that wait. It is answered at once, before them. What has been done stays done, and what a call has started goes on.
+    /// Asks calls of yours to stop. It is answered at once, before them. One that has not begun does not run; one that is running may be done before it notices. What
+    /// has been done stays done, and what a call has started goes on. Its own answer says what became of it.
     View CallsCancel = "calls.cancel" {
         /// The `id` of the call.
         id: CallId,
@@ -800,27 +803,27 @@ of_the_host! {
     /// Lists the game's tracks.
     Query TracksList = "tracks.list" {} optional {
         /// Only those of `stadium`, `desert` or `rally`.
-        environment: Option<String>,
+        environment: Option<EnvironmentName>,
         /// Only those with medal ghosts, which can be driven here: the 90 races.
         with_ghosts: bool,
     }
 
     /// Tells about a track: laps, checkpoints, medal times, where it starts.
     Query TracksGet = "tracks.get" {} optional {
-        /// Which one, like `sta/easy/0`. The open one, if it is left out.
+        /// Which one, like `sta/easy/0` or `Stadium B1`. The open one, if it is left out.
         track: Option<TrackName>,
     }
 
     /// Opens a track, with its medal ghosts and the project's own. Whoever drives on the one before does not any more; the ghosts stay in the project.
     Job TracksOpen = "tracks.open" {
-        /// Which one, like `sta/easy/0`.
+        /// Which one, like `sta/easy/0`, or by its name in the app, like `Stadium B1`.
         track: TrackName,
     } optional {
         /// Which balloons it has, from 0 to 2: the game picks them at random, and on eight tracks cars can hit them. 0, if it is left out.
         balloon: Option<u32>,
     }
 
-    /// Lists the ghosts that the person keeps in their library, for `{ "stored": "f7" }` in `ghosts.import`. Nothing can be changed there.
+    /// Lists the ghosts that the person keeps in their library, for `{ "stored": "gf7" }` in `ghosts.import`. Nothing can be changed there.
     Query LibraryList = "library.list" {} optional {}
 }
 
@@ -1802,6 +1805,9 @@ pub struct PathPoint {
     /// Driven up to here.
     pub distance_m: f64,
     pub kmh: i32,
+    /// Along the way of the other ghost, if there is one: as in `runs.try`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_m: Option<f64>,
     /// From -1 to 1; above 0 is left.
     pub steering: f64,
     pub lean_rad: f64,
@@ -1814,10 +1820,18 @@ impl GhostsGetPath {
         let key = resolve(&s.sight(), self.ghost)?;
         let d = read_ghost(s, key)?;
         let all = d.ghost.records();
-        let index = |step: Option<i32>, else_: usize| {
-            step.map_or(else_, |v| usize::try_from(v).unwrap_or(0).min(all.len()))
+        // As for every number: outside of its limits it is an error, and not cut to fit.
+        let index = |what: &str, step: Option<i32>, else_: usize| {
+            let Some(step) = step else { return Ok(else_) };
+            let found = usize::try_from(step).ok().filter(|v| *v <= all.len());
+            found.ok_or_else(|| Error::out_of_range(what, 0.0, all.len() as f64))
         };
-        let (from, to) = (index(self.from_step, 0), index(self.to_step, all.len()));
+        let from = index("from_step", self.from_step, 0)?;
+        let to = index("to_step", self.to_step, all.len())?;
+        let along = match self.along {
+            Some(g) => Some(read_ghost(s, resolve(&s.sight(), g)?)?),
+            None => None,
+        };
         let every = self.every_steps.map_or(1, |n| n as usize);
         if every == 0 {
             return Err(Error::invalid("every_steps is 1 or more").with("field", "every_steps"));
@@ -1835,6 +1849,7 @@ impl GhostsGetPath {
                 position_m: r.position().map(to_f64),
                 distance_m: d.distance(i as f64),
                 kmh: d.ghost.speed_kmh(i).unwrap_or(0),
+                progress_m: along.map(|a| a.progress_of(d.passed_at(i as f64), r.position())),
                 steering: to_f64(state.steering_raw()),
                 lean_rad: to_f64(state.lean_raw()),
             }

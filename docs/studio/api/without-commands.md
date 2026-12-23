@@ -1,8 +1,8 @@
 # What the app can do without a command
 
-The written list of R6.2. A test compares it with the catalogue ([commands.md](../commands.md) 2) and with the commands there are: whoever builds one takes it out here, and whoever finds something in the app that has none adds it to the catalogue.
+The written list of R6.2. A test compares it with the catalogue ([commands.md](../commands.md) 2, and the library in 3) and with the commands there are: whoever builds one takes it out here, and whoever finds something in the app that has none adds it to the catalogue.
 
-**56 commands of the catalogue are not built**, because their views have not moved onto the session yet (session.md 17, step 4). The words beside them are how the app does it today.
+**63 commands of the catalogue are not built**, because their views have not moved onto the session yet (session.md 17, step 4). The words beside them are how the app does it today.
 
 ## The studio itself
 
@@ -56,6 +56,19 @@ The written list of R6.2. A test compares it with the catalogue ([commands.md](.
 | `tracks.set_options` | **Time of day**, **More options** |
 | `tracks.get_packed` | `saves packed` |
 | `saves.get` | **About this save** |
+
+## Library
+
+Only the person, for now: a program can look at the stored ghosts (`library.list`) and put them on a track. Every one of these is to have a right of its own.
+
+| Planned command | In the app today |
+|---|---|
+| `library.keep` | **Keep it**; saves and ghosts by themselves |
+| `library.rename` | **Rename** |
+| `library.replace` | adding a newer version of a save |
+| `library.forget` | **Forget**, **Forget it**, **Forget everything** |
+| `library.undo` | **Undo** |
+| `library.export`, `library.import` | **Export my library**; adding the zip file |
 
 ## Camera
 

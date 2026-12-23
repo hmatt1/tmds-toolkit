@@ -3,7 +3,29 @@
 Everything here works without a window, with the command `tmds` and your own game file. Nothing goes over the network, your game file is only read, and no
 file is read or written outside of the folders that you name.
 
-You need the path of your game file. Put it into the variable `TMDS_GAME`, then the examples need no change:
+## Before you begin
+
+**1. Open a terminal.** That is a window in which you type commands and press Enter. Windows: press the Windows key, type `powershell`, press Enter. macOS: the program
+*Terminal*. Linux: you know yours.
+
+**2. Get `tmds`.** For now you build it yourself. You need [Rust](https://rustup.rs/) and the toolkit's source code, and it takes a few minutes. On Windows, say yes when Rust's
+installer offers the build tools from Microsoft. In the folder of the source code:
+
+```sh
+cargo install --path crates/tmds-cli --locked
+```
+
+Then open a new terminal, and `tmds --version` answers from any folder.
+
+**3. Make a folder for your scripts and ghosts**, outside of the source code, and go there. `cd` is the command for going to a folder:
+
+```sh
+cd ~
+mkdir my-ghosts
+cd my-ghosts
+```
+
+**4. Say where your game file is**, in the variable `TMDS_GAME`. Then the examples need no change:
 
 ```powershell
 $env:TMDS_GAME = "C:\Games\my game.nds"      # Windows, PowerShell
@@ -13,26 +35,43 @@ $env:TMDS_GAME = "C:\Games\my game.nds"      # Windows, PowerShell
 export TMDS_GAME="$HOME/games/my game.nds"   # Linux, macOS
 ```
 
-## A question
+It lasts for this window only. In a new one, say it again.
+
+## Where do I lose time?
+
+In the app, choose **Save as a file** beside a ghost of yours, and put the file into your folder as `mine.ghost`. Then, with the track that it was driven on:
+
+```sh
+tmds call ghosts.get_gaps ghost=g1 against=gold --track sta/easy/0 --ghost mine.ghost
+```
+
+It compares your ghost with the gold medal at every checkpoint. `section_gap_s` is what you lost in that section, in seconds; below zero, you gained. Each `tmds call` begins with an
+empty studio, so `--track` opens the track and `--ghost` puts your ghost on it. The first one is `g1`, the next one `g2`.
+
+A track has the name that the app shows, too: `--track "Stadium B1"` is the same one. `tmds call tracks.list` has both names of all tracks.
+
+**All your ghosts of a track in a table** that a spreadsheet can open. Say `--ghost` once for each:
+
+```sh
+mkdir tables
+tmds call ghosts.export_csv to.path=tables/mine.csv --track sta/easy/0 --ghost mine.ghost --allow-write tables
+```
+
+More questions:
 
 ```sh
 tmds call ghosts.list --track sta/easy/0
-```
-
-shows the three medal ghosts of a track. Each `tmds call` begins with an empty studio, so `--track` opens the track first. More of that kind:
-
-```sh
 tmds call tracks.list with_ghosts=true
-tmds call ghosts.get_gaps ghost=silver against=gold --track sta/easy/0
+tmds call ghosts.get_path ghost=silver along=gold every_steps=60 --track sta/easy/0
 ```
-
-The second one tells where silver loses its time: `section_gap_s` is what it lost in each section.
 
 `tmds commands` lists what there is, `tmds commands gap` looks for a word, and `tmds commands ghosts.get_gaps` says all about one command. That page is
 all you need to use it.
 
 **How to write values:** `name=value`. A text is a text, a number a number. Inner fields have dots, `at.race_s=12.5`, and a list is the same name several times.
 Anything else is JSON after `:=`, as in `name:=null`. With `--json` the answer is JSON as well.
+
+**Names of ghosts** are left out, since others may have written them; `--names` shows them. A file that is written always has them.
 
 ## 1. Drive a race with a script
 
@@ -58,29 +97,37 @@ tmds run first.jsonl --allow-write ghosts
 
 - **Time stands still** until `drive.step` lets it go by. 60 steps are about a second, and the first 181 are the countdown: 3, 2, 1, go.
 - `last` is the ghost or run that you have made last.
-- `ghosts/first.ghost` is a ghost in the game's own format with the buttons in it. Drop it on the app to watch it.
+- `ghosts/first.ghost` is a ghost in the game's own format with the buttons in it. Drop it on the app to watch it. A path in a call begins with the name of the folder that you have allowed.
 - Run it again, and it says that the file is there already. To replace files, both of you have to say so: `--allow-overwrite`, and `"overwrite": true` in the call.
 - A script has no loops and no variables. For those, let a program do the calls.
 
 ## 2. Look for a faster line with a program
 
 `tmds rpc` stays open and answers one line of JSON with another ([JSON-RPC 2.0](https://www.jsonrpc.org/specification)), so any language will do. This is Python
-and needs nothing else. It begins with full gas straight on, and tries small changes of the buttons, 40 at a time. Save it as `search.py` and run
-`python search.py`:
+and needs nothing else. If you do not have it: [python.org](https://www.python.org/downloads/), and on Windows tick *Add python.exe to PATH*. The script begins with full gas straight on, and
+tries small changes of the buttons, 40 at a time. Save it as `search.py` and run `python search.py`; on macOS and Linux it is `python3`.
 
 ```python
 import json, os, random, subprocess, sys
 
 TRACK = "sta/practice/0"
+if "TMDS_GAME" not in os.environ:
+    sys.exit("Say where your game file is first: TMDS_GAME, for this window.")
 os.makedirs("ghosts", exist_ok=True)
-studio = subprocess.Popen(["tmds", "rpc", "--track", TRACK, "--allow-write", "ghosts", "--allow-overwrite"],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+try:
+    studio = subprocess.Popen(["tmds", "rpc", "--track", TRACK, "--allow-write", "ghosts", "--allow-overwrite"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+except FileNotFoundError:
+    sys.exit("There is no tmds here: see the beginning of the page.")
 
 def call(method, **params):
     message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     studio.stdin.write(json.dumps(message).encode() + b"\n")
     studio.stdin.flush()
-    answer = json.loads(studio.stdout.readline())
+    line = studio.stdout.readline()
+    if not line:
+        sys.exit("tmds has ended. It says why above.")
+    answer = json.loads(line)
     if "error" in answer:
         sys.exit(f"{method}: {answer['error']['message']}")
     return answer["result"]
@@ -145,7 +192,11 @@ gain nothing.
 
 - Calls are answered one after the other, in their order. An answer has the `id` of its call, and either a `result` or an `error` with a `kind` that never changes, like
   `not_found`. The sentence beside it can.
-- What takes long is answered when it is done. `tmds commands calls.cancel` tells how to call it off.
+- What takes long is answered when it is done. `calls.cancel` asks a call to stop; one that is nearly done may be done all the same, and its own answer says so.
+- If you send calls without reading the answers, `tmds` stops reading after a while, until you do. No call is left out.
+- **Look first, then change:** `app.hello` tells the `revision`, a number that goes up with every change of ghosts, runs and lines. Send it along as `"options": {"if_revision": 12}`, and the
+  call is refused (`conflict`) if something has changed since you looked. So: `app.hello` first, then read, then change. In a studio of your own nobody else changes anything; it is for
+  when a script shares the app with you.
 - Beside `params` a call can have `options`: `{"dry_run": true}` says what would happen; `{"names": true}` gives names and tags, too.
 - Until version 1.0 names can still change. `app.hello` with `{"api": "0.1"}` fails if this toolkit speaks another version than you were written for.
 
@@ -159,17 +210,20 @@ arguments. Many of them read a file like this one:
   "mcpServers": {
     "tmds": {
       "command": "tmds",
-      "args": ["mcp", "--game", "C:\\Games\\my game.nds", "--allow-write", "C:\\Users\\me\\Documents\\ghosts"]
+      "args": ["mcp", "--game", "C:\\Games\\my game.nds", "--library", "--allow-write", "C:\\Users\\me\\my-ghosts"]
     }
   }
 }
 ```
 
-Where that file is and what it is called, its own help says. If it does not find `tmds`, write the whole path. Then ask, for example:
+In JSON each `\` is written twice, because a single one begins a special character there. With `--library` it can use the ghosts that the app has kept; leave it out if it should not. The folder
+after `--allow-write` has to be there already.
 
-> Open the track sta/easy/0. Where does silver lose the most time to gold? Show me that place.
+Where that file is and what it is called, your program's own help says. If it does not find `tmds`, write the whole path. Then ask, for example:
 
-> Drive sta/practice/0 for ten seconds, look at where you are, and try to do better.
+> Which of my ghosts on Stadium B1 is the fastest? Where does it lose the most time to gold? Show me that place.
+
+> Drive Stadium A1 for ten seconds, look at where you are, and try to do better.
 
 It has a studio of its own: it does not see what you do in the app, and changes nothing there. That comes later.
 
@@ -187,10 +241,12 @@ It has a studio of its own: it does not see what you do in the app, and changes 
 
 | It says | Then |
 |---|---|
-| `there is no game` | Name it: `--game`, or `TMDS_GAME` |
+| `tmds` is not found | Open a new terminal after installing. If that does not help, see *Get `tmds`* above |
+| `there is no game` | Name it: `--game`, or `TMDS_GAME`, which lasts for one window |
 | `no track with ghosts is open` | `--track sta/easy/0`, or `tracks.open` first |
 | `... begins like JSON and is none` | Your shell has taken the quotation marks away. Write the fields one by one, `at.step=60`, or use `--params @file` |
 | `no folder was allowed for writing` | `--allow-write` and a folder |
+| `... has the name of the toolkit's own data` | Your ghosts are safe from scripts by the names `tmds-toolkit` and `tmds-toolkit-library`: no folder with such a name, or inside one, can be allowed. Take one outside of it |
 | `this path does not work` | A path begins with the folder's own name and has only `/`: `ghosts/first.ghost` |
 
 **Exit codes** of `tmds call` and `tmds run`: 0 it worked, 1 the system said no, 2 wrong parameters or no such command, 3 not found, 4 not now, 5 the ghost has no buttons, 6 a refused or too large file, 7 conflict,

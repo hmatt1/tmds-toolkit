@@ -297,6 +297,9 @@ fn write_people(out: &mut String, v: &Json, deep: usize) {
                 let _ = writeln!(out, "{pad}{k}:");
                 write_people(out, v, deep + 1);
             }
+            _ if k == "names_left_out" => {
+                let _ = writeln!(out, "{pad}{k}: {} (--names shows them)", plain(v));
+            }
             // The table that somebody has asked for.
             Json::String(s) if s.contains('\n') => {
                 let _ = writeln!(out, "{pad}{k}:\n{}", s.trim_start_matches('\u{feff}'));
@@ -502,6 +505,8 @@ mod tests {
             "count: 2\nghosts:\n  ghost  shown\n  g1     yes\n  g12    no\n"
         );
         assert_eq!(for_people(&json!({})), "Done.\n");
+        let left = for_people(&json!({ "names_left_out": 3 }));
+        assert_eq!(left, "names_left_out: 3 (--names shows them)\n");
         let times = json!({ "time_raw": 254728, "time_s": 62.189453125, "gaps": [{ "gap_raw": 4096, "gap_s": 1.0 }] });
         assert_eq!(for_people(&times), "gaps:\n  gap_s\n  1\ntime_s: 62.189\n");
         assert!(!for_people(&json!({ "a": "x\u{1b}[31m" })).contains('\u{1b}'));

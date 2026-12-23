@@ -112,6 +112,28 @@ fn rights_come_from_the_command_line_alone() {
     );
 }
 
+/// One question is enough for whoever writes a program: all commands, with what they take.
+#[test]
+fn all_commands_come_with_their_parameters() {
+    let ask = |args: &[&str]| -> serde_json::Value {
+        let (out, ..) = said(&tmds().args(args).output().expect("runs"));
+        serde_json::from_str(&out).expect(&out)
+    };
+    let all = ask(&["commands", "--json"]);
+    let all = all["commands"].as_array().expect("a list");
+    assert!(all.len() > 60, "{}", all.len());
+    for c in all {
+        let is_whole = c["params"]["type"] == "object" && c["options"].is_object();
+        assert!(is_whole && c["changes"].is_string(), "{c}");
+    }
+    let some = ask(&["commands", "gap", "--json"]);
+    assert!(
+        some["commands"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty() && c.len() < 10)
+    );
+}
+
 #[test]
 fn a_script_stops_or_goes_on() {
     let room = Room::new("script");
@@ -279,6 +301,20 @@ fn the_examples_work_when_copied() {
         block("## 1. Drive a race with a script", "json"),
     )
     .expect("writes");
+    // The reader's own ghost, out of the app.
+    let mine = "{\"method\": \"drive.start\"}\n{\"method\": \"drive.hold\", \"params\": {\"accelerate\": true}}\n{\"method\": \"drive.step\", \"params\": {\"steps\": 900}}\n{\"method\": \"drive.stop\", \"params\": {\"keep\": true}}\n{\"method\": \"ghosts.export\", \"params\": {\"ghost\": \"last\", \"to\": {\"path\": \"tables/mine.ghost\"}}}\n";
+    std::fs::write(room.0.join("mine.jsonl"), mine).expect("writes");
+    std::fs::create_dir(room.0.join("tables")).expect("a folder");
+    let made = in_room(tmds().args([
+        "run",
+        "mine.jsonl",
+        "--track",
+        "Stadium B1",
+        "--allow-write",
+        "tables",
+    ]));
+    assert_eq!(made.2, Some(0), "{made:?}");
+    std::fs::rename(room.0.join("tables/mine.ghost"), room.0.join("mine.ghost")).expect("moves");
     for line in PAGE.lines().filter(|l| l.starts_with("tmds ")) {
         let args: Vec<&str> = line.split_whitespace().skip(1).collect();
         let (out, err, code) = in_room(tmds().args(&args));
@@ -300,6 +336,8 @@ fn the_examples_work_when_copied() {
         out
     };
     ghost("first.ghost");
+    let table = std::fs::read_to_string(room.0.join("tables/mine.csv")).expect("a table");
+    assert!(table.contains("mine"), "by the file's name: {table}");
     // Python finds `tmds` where the page expects it: on the path.
     let own = Path::new(env!("CARGO_BIN_EXE_tmds"))
         .parent()
@@ -314,14 +352,38 @@ fn the_examples_work_when_copied() {
     )
     .expect("writes");
     let python = if cfg!(windows) { "python" } else { "python3" };
+    // Without a game it says so, in a sentence.
+    for game in [None, Some("no such file.nds")] {
+        let mut c = Command::new(python);
+        c.arg("search.py")
+            .env("PATH", &path)
+            .env_remove("TMDS_GAME");
+        c.envs(game.map(|g| ("TMDS_GAME", g))).current_dir(&room.0);
+        let (_, err, code) = said(&c.output().expect("runs"));
+        assert!(
+            code == Some(1) && !err.contains("Traceback") && !err.contains("ignored"),
+            "{err}"
+        );
+        assert!(
+            err.contains("TMDS_GAME") || err.contains("no such file.nds"),
+            "{err}"
+        );
+    }
     let (out, err, code) = in_room(Command::new(python).arg("search.py").env("PATH", path));
     assert_eq!(code, Some(0), "{out} {err}");
     println!("{out}");
     let found = ghost("found.ghost");
-    assert!(
-        out.contains("finished:") && !found.contains("given up"),
-        "{out}"
-    );
+    assert!(!found.contains("given up"), "{found}");
+    // "With this seed it finds a drive that is faster than the gold medal."
+    let last = out
+        .lines()
+        .find(|l| l.starts_with("finished: "))
+        .expect(&out);
+    let times: Vec<f64> = last
+        .split_whitespace()
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    assert!(times.len() == 2 && times[0] < times[1], "{last}");
 }
 
 /// Ctrl+C or a power cut in the middle of writing: what is there is a whole file, the old one or the new one.

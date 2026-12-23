@@ -146,13 +146,14 @@ pub fn decode(file: &[u8]) -> Result<Ghost, Error> {
     }
 }
 
-/// Whether a character has no place in any text of ours, by the list of `docs/formats/studio-ghost.md` 2.2, which does not change with new
-/// versions of Unicode: control characters, and what turns the direction of text or cannot be seen. **The one place for this**, for names, tags and
-/// tables.
+/// Whether a character has no place in any text of ours: control characters, and what turns the direction of text or cannot be seen. That is the list of
+/// `docs/formats/studio-ghost.md` 2.2, which does not change, and more that shows nothing: soft hyphens, fillers and the second lot of variation selectors.
+/// Joiners stay, since Persian, Indic names and emoji need them. **The one place for this**, for names, tags, tables and the app's library.
 pub(crate) fn is_never_text(c: char) -> bool {
     matches!(c, '\0'..='\u{1F}' | '\u{7F}'..='\u{9F}' | '\u{61C}' | '\u{200B}' | '\u{200E}' | '\u{200F}')
         || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
-        || matches!(c, '\u{E0000}'..='\u{E007F}')
+        || matches!(c, '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}' | '\u{AD}' | '\u{34F}')
+        || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}')
 }
 
 /// Spaces and joiners, which cannot be at either end of a name (the same page).
@@ -165,7 +166,7 @@ fn is_never_at_an_end(c: char) -> bool {
 }
 
 /// A text without what cannot be seen in it, for whoever reads it.
-pub(crate) fn clean_text(text: &str) -> String {
+pub fn clean_text(text: &str) -> String {
     let kept: String = text.chars().filter(|c| !is_never_text(*c)).collect();
     kept.trim_matches(is_never_at_an_end).to_owned()
 }
@@ -305,6 +306,14 @@ mod tests {
             '\u{e0041}',
             '\u{e007f}',
             '\u{2028}',
+            '\u{e0100}',
+            '\u{e01ef}',
+            '\u{ad}',
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{ffa0}',
         ] {
             assert_eq!(name(&format!("a{hidden}b")), Ok("ab".into()), "{hidden:?}");
         }

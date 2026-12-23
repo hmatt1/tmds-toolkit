@@ -5,7 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value as Json;
 use tmds_core::ghosts::Medal;
-use tmds_core::tracks::TrackSource;
+use tmds_core::tracks::{TrackKind, TrackSource};
 
 use crate::looks::GhostFilter;
 
@@ -92,15 +92,37 @@ impl<'de> Deserialize<'de> for GhostRef {
     }
 }
 
-/// A track as a command names it: `sta/easy/0`.
+/// A track as a command names it: `sta/easy/0`, or by its name in the app, `Stadium B1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrackName(pub TrackSource);
 
+/// What the app calls a track of the game: `Stadium A1`, `Platform B2`.
+pub fn track_title(t: &TrackSource) -> String {
+    let word = match (t.kind, t.folder_environment) {
+        (TrackKind::Race, Some(e)) => e.name(),
+        (TrackKind::Platform, _) => "Platform",
+        _ => "Puzzle",
+    };
+    t.display_name(format!("{word} ").as_bytes())
+}
+
+impl TrackName {
+    fn parse(text: &str) -> Option<Self> {
+        let plain = |s: &str| s.replace(char::is_whitespace, "").to_lowercase();
+        let wanted = plain(text);
+        let by_title = || {
+            let mut all = TrackSource::with_track_table().into_iter();
+            all.find(|t| plain(&track_title(t)) == wanted)
+        };
+        TrackSource::parse(text).or_else(by_title).map(Self)
+    }
+}
+
 impl<'de> Deserialize<'de> for TrackName {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let track = TrackSource::parse(&String::deserialize(d)?);
-        let bad = || serde::de::Error::custom("a track is named like sta/easy/0");
-        track.map(Self).ok_or_else(bad)
+        let track = Self::parse(&String::deserialize(d)?);
+        let bad = "a track is named like sta/easy/0, or as the app shows it, like Stadium B1";
+        track.ok_or_else(|| serde::de::Error::custom(bad))
     }
 }
 
@@ -292,6 +314,25 @@ mod tests {
         for bad in ["sta/easy/0:g1", "nowhere:gold", ":gold", "sta/easy/0:"] {
             assert_eq!(GhostRef::parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_track_has_the_apps_name_too() {
+        let mut seen = std::collections::BTreeSet::new();
+        for t in TrackSource::with_track_table() {
+            let title = track_title(&t);
+            assert!(seen.insert(title.clone()), "{title}: one for each");
+            for name in [
+                t.name(),
+                title.clone(),
+                title.replace(' ', "").to_uppercase(),
+            ] {
+                assert_eq!(TrackName::parse(&name), Some(TrackName(t)), "{name}");
+            }
+        }
+        let first = TrackSource::parse("sta/practice/0").expect("a race");
+        assert_eq!(track_title(&first), "Stadium A1");
+        assert_eq!(TrackName::parse("Stadium"), None);
     }
 
     #[test]

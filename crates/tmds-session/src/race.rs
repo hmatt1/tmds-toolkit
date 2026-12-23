@@ -101,6 +101,28 @@ impl Driver {
         here + (next - here) * (ticks - i as f64).clamp(0.0, 1.0)
     }
 
+    /// How many places where its time is taken are behind it at a clock time, and whether the finish is.
+    pub(crate) fn passed_at(&self, ticks: f64) -> (usize, bool) {
+        let passed = self.splits.iter().filter(|s| self.tick_of(s) <= ticks);
+        let count = passed.clone().count();
+        (
+            count,
+            passed.into_iter().any(|s| s.point == SplitPoint::Finish),
+        )
+    }
+
+    /// How far along this one's way somebody has got who has passed so many places where the time is taken, or the finish, and is at `at`. It is looked for
+    /// behind the last of them and before the next, so a shortcut past a checkpoint gains nothing.
+    pub(crate) fn progress_of(&self, (passed, finished): (usize, bool), at: [i32; 3]) -> f64 {
+        let place = |n: usize| self.splits.get(n).map(|s| self.tick_of(s));
+        let next = place(passed).unwrap_or_else(|| self.ghost.last_tick());
+        if finished {
+            return self.distance(self.splits.last().map_or(next, |s| self.tick_of(s)));
+        }
+        let behind = passed.checked_sub(1).and_then(place).unwrap_or(0.0);
+        self.nearest_distance(at, behind, next)
+    }
+
     /// How far along its way the nearest place to `at` is, in u, among what it drives between two clock times.
     pub(crate) fn nearest_distance(&self, at: [i32; 3], from: f64, to: f64) -> f64 {
         let (all, records) = (self.distances(), self.ghost.records());

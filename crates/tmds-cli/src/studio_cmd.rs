@@ -16,7 +16,9 @@ use tmds_rpc::protocol::{
 };
 use tmds_rpc::typed::{for_people, params_of};
 use tmds_rpc::{Desk, Folder, Game, Headless, Mcp, Rights, library_place, never};
-use tmds_session::{Error, FieldSpec, Kind, MAX_CALL, Options, Spec, spec, specs, to_base64};
+use tmds_session::{
+    Error, FieldSpec, Kind, MAX_CALL, MAX_NAME, Options, Spec, clean_text, spec, specs, to_base64,
+};
 
 /// The game, and what may be read and written.
 #[derive(Args)]
@@ -43,10 +45,10 @@ pub struct McpArgs {
 pub struct StudioArgs {
     #[command(flatten)]
     host: McpArgs,
-    /// Open this track first, like `sta/easy/0`.
+    /// Open this track first, like `sta/easy/0` or "Stadium B1".
     #[arg(long)]
     track: Option<String>,
-    /// Put this ghost file on the track first. Can be given several times: they are g1, g2 and so on.
+    /// Put this ghost file on the track first. Can be given several times: they are g1, g2 and so on, with the names of their files.
     #[arg(long, value_name = "FILE", requires = "track")]
     ghost: Vec<PathBuf>,
 }
@@ -184,10 +186,14 @@ impl StudioArgs {
             let bytes = bytes.map_err(|e| {
                 Error::new(Kind::Failed, format!("reading {}: {e}", file.display()))
             })?;
-            first(
-                "ghosts.import",
-                json!({ "from": { "bytes": to_base64(&bytes) } }),
-            )?;
+            // As its file is called: so a table of them can be read.
+            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+            let name: String = clean_text(&stem).chars().take(MAX_NAME).collect();
+            let mut params = json!({ "from": { "bytes": to_base64(&bytes) } });
+            if !name.is_empty() {
+                params["name"] = name.into();
+            }
+            first("ghosts.import", params)?;
         }
         Ok(desk)
     }
@@ -430,13 +436,16 @@ pub fn commands(a: &CommandsArgs) -> ExitCode {
     }
     let find = (!a.what.is_empty()).then(|| a.what.join(" "));
     if a.json {
-        let all = desk.call(
-            "commands.list",
-            json!({ "find": find.unwrap_or_default() }),
-            &Options::default(),
-            &never,
-        );
-        let _ = writeln!(stdout(), "{}", all.unwrap_or_default());
+        // All about each, so that whoever writes a program needs to ask only once.
+        let mut ask = |method: &str, params: Json| {
+            let all = desk.call(method, params, &Options::default(), &never);
+            all.unwrap_or_default()
+        };
+        let found = ask("commands.list", json!({ "find": find.unwrap_or_default() }));
+        let found = found["commands"].as_array().into_iter().flatten();
+        let all = found.map(|c| ask("commands.get", json!({ "method": c["method"] })));
+        let all: Vec<Json> = all.collect();
+        let _ = writeln!(stdout(), "{}", json!({ "commands": all }));
         return ExitCode::SUCCESS;
     }
     let words: Vec<String> = a.what.iter().map(|w| w.to_lowercase()).collect();
@@ -530,7 +539,13 @@ fn wrapped(out: &mut String, text: &str, pad: &str) {
 
 /// All about one command.
 fn page(s: &Spec) -> String {
-    let mut out = format!("{} ({})\n\n", s.name, s.kind.name());
+    let what = match (s.changes(), s.can_be_undone()) {
+        ("nothing", _) => "changes nothing",
+        ("view", _) => "changes what is open, played, driven or looked at",
+        (_, true) => "changes ghosts, runs or lines; edit.undo takes it back",
+        (_, false) => "changes ghosts, runs or lines",
+    };
+    let mut out = format!("{}: {what}\n\n", s.name);
     wrapped(&mut out, &s.words(), "  ");
     if !s.fields.is_empty() {
         out += "\nParameters:\n";

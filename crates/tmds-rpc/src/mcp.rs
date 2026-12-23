@@ -86,6 +86,8 @@ struct Commands {
     names: bool,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    if_revision: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -124,8 +126,6 @@ struct WriteFile {
     path: String,
     #[serde(default)]
     overwrite: bool,
-    #[serde(default)]
-    names: bool,
     #[serde(default)]
     dry_run: bool,
 }
@@ -260,7 +260,8 @@ pub fn tools() -> Json {
                 all_names(|k| k != CommandKind::Query)
             ),
             object(
-                json!({ "studio": studio, "commands": commands, "names": names, "dry_run": dry_run }),
+                json!({ "studio": studio, "commands": commands, "names": names, "dry_run": dry_run,
+                    "if_revision": { "type": "integer", "minimum": 0, "description": "Only if the studio still has this revision, which every answer tells. For all commands together." } }),
                 &["studio", "commands"]
             ),
             false,
@@ -286,13 +287,13 @@ pub fn tools() -> Json {
             "write_file",
             "Write a file",
             "Runs one command of query and writes its result into a file: a ghost (ghosts.export, .ghost), a table (ghosts.export_csv, .csv), or any other \
-            result as .json. Only in folders that the person has allowed; the path begins with the folder's name.",
+            result as .json. Only in folders that the person has allowed; the path begins with the folder's name. The file has the ghosts' names; the answer has none.",
             object(
                 json!({ "studio": studio,
                 "query": object(json!({ "method": { "type": "string" }, "params": { "type": "object", "description": "Without `to`: that is the path." } }), &["method"]),
                 "path": { "type": "string", "description": "Like ghosts/best.ghost." },
                 "overwrite": { "type": "boolean", "description": "Replace a file that is there. The person has to have allowed that, too." },
-                "names": names, "dry_run": dry_run }),
+                "dry_run": dry_run }),
                 &["studio", "query", "path"]
             ),
             false,
@@ -487,14 +488,11 @@ impl Mcp {
     }
 
     fn open(&mut self, a: &OpenStudio) -> Result<Told, Error> {
+        // Which one would go for it. It goes when the new one is there: a track that cannot be opened costs nobody a studio.
+        let mut goes = None;
         if self.studios.len() >= MOST {
-            let mut free: Vec<(u64, usize)> = Vec::new();
-            for (i, s) in self.studios.iter().enumerate() {
-                if s.desk.unsaved() == 0 {
-                    free.push((s.used, i));
-                }
-            }
-            let Some((_, at)) = free.into_iter().min() else {
+            let free = self.studios.iter().filter(|s| s.desk.unsaved() == 0);
+            let Some(last) = free.min_by_key(|s| s.used) else {
                 let e = Error::too_large("studios at once", MOST);
                 return Err(Error {
                     message: format!(
@@ -504,7 +502,7 @@ impl Mcp {
                     ..e
                 });
             };
-            self.studios.remove(at);
+            goes = Some(last.handle.clone());
         }
         let mut desk = Desk::new(Headless::new(self.tracks.clone()), self.rights.clone());
         let mut out = json!({});
@@ -524,6 +522,7 @@ impl Mcp {
         out["rights"] = hello["rights"].clone();
         out["studio"] = random().into();
         let handle = out["studio"].as_str().unwrap_or_default().to_owned();
+        self.studios.retain(|s| Some(&s.handle) != goes.as_ref());
         self.studios.push(Studio {
             handle,
             desk,
@@ -569,6 +568,13 @@ impl Mcp {
             .map(|s| s.desk.memory())
             .sum();
         self.within(&a.studio, |s| {
+            // For all of them together: the first one of them changes it already.
+            let now = s.desk.revision();
+            if a.if_revision.is_some_and(|r| r != now) {
+                let text = "this studio has been changed since then: look at it again first";
+                let e = Error::new(Kind::Conflict, text).with("why", "revision");
+                return Err(e.with("revision", now));
+            }
             let mut results = Vec::new();
             let mut failed = false;
             for mut c in a.commands {
@@ -604,7 +610,6 @@ impl Mcp {
 
     fn write_file(&mut self, a: WriteFile, cancelled: &dyn Fn() -> bool) -> Result<Told, Error> {
         let options = Options {
-            names: a.names,
             dry_run: a.dry_run,
             ..Options::default()
         };
@@ -686,7 +691,7 @@ fn describe(methods: &[String]) -> Result<Told, Error> {
         if let Some(a) = about.as_object_mut() {
             a.remove("options");
         }
-        about["tool"] = if about["kind"] == "query" {
+        about["tool"] = if about["changes"] == "nothing" {
             "query"
         } else {
             "run"

@@ -250,7 +250,7 @@ impl Shape for Moment {
 
 impl Shape for TrackName {
     fn schema() -> Json {
-        json!({ "type": "string", "description": "Like `sta/easy/0`: `tracks.list` has them all." })
+        json!({ "type": "string", "description": "`tracks.list` has them all." })
     }
 }
 
@@ -354,6 +354,75 @@ impl Shape for Variant {
     }
 }
 
+/// The last step there can be: 30 minutes, with the countdown.
+const LAST_STEP: f64 = (crate::runs::MAX_STEPS as i64 - crate::drive::COUNTDOWN) as f64;
+/// The limits of numbers, which are checked where they are used; a test holds the two together. Where a limit depends on something else, such as how long a run
+/// is, this is the widest one.
+pub(crate) const LIMITS: &[(&str, &str, f64, f64)] = &[
+    ("playback.advance", "steps", 1.0, 10_800.0),
+    ("playback.set", "speed", 0.25, 4.0),
+    ("camera.set", "pitch_deg", -89.0, 89.0),
+    ("camera.set", "distance", 0.5, 8.0),
+    ("ghosts.set", "skin", 0.0, 15.0),
+    ("ghosts.set", "offset_steps", -108_000.0, 108_000.0),
+    ("ghosts.set", "offset_by_steps", -216_000.0, 216_000.0),
+    ("ghosts.set", "offset_each_steps", -108_000.0, 108_000.0),
+    ("ghosts.set", "opacity", 0.05, 1.0),
+    ("ghosts.get_path", "from_step", 0.0, LAST_STEP),
+    ("ghosts.get_path", "to_step", 0.0, LAST_STEP),
+    ("ghosts.get_path", "every_steps", 1.0, f64::INFINITY),
+    ("lines.set", "width", 0.05, 40.0),
+    ("lines.set", "opacity", 0.05, 1.0),
+    ("lines.set", "next_s", 0.5, 60.0),
+    ("sound.set", "volume", 0.0, 1.0),
+    ("drive.start", "skin", 0.0, 15.0),
+    ("drive.step", "steps", -10_800.0, 10_800.0),
+    ("drive.back", "steps", 1.0, f64::INFINITY),
+    ("runs.set_presses", "from_step", -181.0, LAST_STEP),
+    ("runs.set_presses", "to_step", -181.0, LAST_STEP),
+    ("runs.move_presses", "from_step", -181.0, LAST_STEP),
+    ("runs.move_presses", "to_step", -181.0, LAST_STEP),
+    ("runs.insert_steps", "at_step", -181.0, LAST_STEP),
+    (
+        "runs.insert_steps",
+        "steps",
+        1.0,
+        crate::runs::MAX_STEPS as f64,
+    ),
+    ("runs.delete_steps", "from_step", -181.0, LAST_STEP),
+    ("runs.delete_steps", "to_step", -181.0, LAST_STEP),
+    ("runs.try", "until_step", -181.0, LAST_STEP),
+    ("runs.try", "at_step", -181.0, LAST_STEP),
+    ("runs.try", "most_steps", 1.0, 100_000.0),
+    ("tracks.open", "balloon", 0.0, 2.0),
+];
+
+/// Writes the limits of a field into its schema.
+pub(crate) fn limit(schema: &mut Json, method: &str, field: &str) {
+    let forms = schema.get_mut("anyOf").and_then(Json::as_array_mut);
+    for form in forms.into_iter().flatten() {
+        limit(form, method, field);
+    }
+    let is = |t: &str| schema["type"] == t;
+    let (number, whole, text, list) = (is("number"), is("integer"), is("string"), is("array"));
+    if number || whole {
+        let found = LIMITS.iter().find(|(m, f, ..)| *m == method && *f == field);
+        let Some((_, _, min, max)) = found else {
+            return;
+        };
+        let value = |v: f64| if whole { json!(v as i64) } else { json!(v) };
+        schema["minimum"] = value(*min);
+        if max.is_finite() {
+            schema["maximum"] = value(*max);
+        }
+    } else if text && field == "name" {
+        (schema["minLength"], schema["maxLength"]) = (json!(1), json!(crate::own::MAX_NAME));
+    } else if list && matches!(field, "tags" | "add_tags") {
+        schema["maxItems"] = json!(crate::looks::MAX_TAGS);
+        schema["items"]["maxLength"] = json!(crate::looks::MAX_TAG);
+    }
+}
+
 fn object(fields: &[(&str, Json)], required: &[&str]) -> Json {
     let all: Map<String, Json> = fields
         .iter()
@@ -395,6 +464,26 @@ words! {
     RunButton: "left" "right" "accelerate" "brake" "down" "up" "respawn" "horn";
     Does: "left" "right" "accelerate" "brake" "air_brake" "respawn" "horn" "restart" "back" "pause";
     EventName: "document.changed" "track.opened" "playback.changed";
+    EnvironmentName: "stadium" "desert" "rally";
+}
+
+/// Where a race is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentName {
+    Stadium,
+    Desert,
+    Rally,
+}
+
+impl EnvironmentName {
+    pub fn is(self, e: tmds_core::pieces::Environment) -> bool {
+        use tmds_core::pieces::Environment as E;
+        matches!(
+            (self, e),
+            (Self::Stadium, E::Stadium) | (Self::Desert, E::Desert) | (Self::Rally, E::Rally)
+        )
+    }
 }
 
 /// What a caller can be told of.
@@ -502,8 +591,8 @@ mod tests {
         };
         let reads = see(Option::<FileFrom>::visit, json!({ "path": "a/b.ghost" }));
         assert_eq!(reads.reads_file.as_deref(), Some("a/b.ghost"));
-        let stored = see(FileFrom::visit, json!({ "stored": "f7" }));
-        assert_eq!(stored.reads_stored.as_deref(), Some("f7"));
+        let stored = see(FileFrom::visit, json!({ "stored": "gf7" }));
+        assert_eq!(stored.reads_stored.as_deref(), Some("gf7"));
         let writes = see(Target::visit, json!({ "path": "out/b.csv" }));
         assert_eq!(writes.writes_file.as_deref(), Some("out/b.csv"));
         assert!(see(Overwrite::visit, json!(true)).overwrites);

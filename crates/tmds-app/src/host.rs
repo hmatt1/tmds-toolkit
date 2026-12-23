@@ -556,49 +556,53 @@ mod tests {
         assert!(hidden(Some(false), Some(true)));
     }
 
-    /// A call that starts a job is answered when that is done, and holds up nobody else.
+    /// A call that starts a job is answered when that is done, and holds up nobody else: in the app's own turns, which answer calls before they work.
     #[test]
     fn a_job_is_waited_for() {
         let ctx = egui::Context::default();
-        let shell = Shell::default();
-        shell.session().open_race(Some(race()));
-        let door = door::Door::new(ctx, 2);
+        let mut host = Host::here(&ctx);
+        host.shell.session().open_race(Some(race()));
         let (to, answers) = channel();
         std::thread::scope(|threads| {
-            let (outside, first) = (door.outside(), to.clone());
-            threads.spawn(move || {
-                let bytes = tmds_session::to_base64(&file(Drive::Straight, 200));
-                let from = serde_json::json!({ "from": { "bytes": bytes } });
-                let answer = outside.call(Caller::Connection(1), "ghosts.import", from);
-                first
-                    .send((1, answer.expect("the app is there")))
-                    .expect("sends");
-            });
+            let ask = |who: u32, name: &'static str, params: serde_json::Value| {
+                let (outside, to) = (host.caller(), to.clone());
+                threads.spawn(move || {
+                    let answer = outside.call(Caller::Connection(who), name, params);
+                    to.send((who, answer.expect("the app is there")))
+                        .expect("sends");
+                });
+            };
+            let bytes = tmds_session::to_base64(&file(Drive::Straight, 200));
+            ask(
+                1,
+                "ghosts.import",
+                serde_json::json!({ "from": { "bytes": bytes } }),
+            );
             let patience = crate::test_ui::Patience::new();
-            while !shell.session().is_busy() {
-                door.serve(&shell, false);
+            // Taken, and not worked on yet.
+            while !host.shell.session().is_busy() {
+                host.door.serve(&host.shell, false);
                 patience.check("the import");
             }
-            let outside = door.outside();
-            threads.spawn(move || {
-                let list = serde_json::json!({});
-                let answer = outside.call(Caller::Connection(2), "ghosts.list", list);
-                to.send((2, answer.expect("the app is there")))
-                    .expect("sends");
-            });
-            let other = loop {
-                door.serve(&shell, false);
-                if let Ok(a) = answers.try_recv() {
-                    break a;
+            ask(2, "ghosts.list", serde_json::json!({}));
+            let mut all = Vec::new();
+            while all.len() < 2 {
+                // The other one is answered while the job still waits.
+                if all.is_empty() {
+                    host.door.serve(&host.shell, false);
+                } else {
+                    host.turn_by(&ctx, 0.0);
                 }
-                patience.check("the other's answer");
-            };
-            assert!(other.0 == 2 && other.1.is_ok(), "{other:?}");
-            tmds_session::made_up::finish_jobs(&mut shell.session());
-            door.serve(&shell, false);
-            let (who, answer) = answers.recv().expect("an answer");
-            let answer = answer.expect("it is a ghost");
-            assert_eq!((who, &answer["state"]), (1, &serde_json::json!("done")));
+                all.extend(answers.try_iter());
+                patience.check("both answers");
+            }
+            let (first, second) = (&all[0], &all[1]);
+            assert!(first.0 == 2 && first.1.is_ok(), "{first:?}");
+            let answer = second.1.as_ref().expect("it is a ghost");
+            assert_eq!(
+                (second.0, &answer["state"]),
+                (1, &serde_json::json!("done"))
+            );
             assert_eq!(answer["ghost"], "g1");
         });
     }

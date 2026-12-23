@@ -85,6 +85,22 @@ fn wrong_part(part: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether this is what the toolkit calls the folder of its own data. By the name, because the library can be in a place that only the app has been told of
+/// (`TMDS_LIBRARY_DIR`), or not be there yet.
+fn is_the_toolkits(part: &str) -> bool {
+    let part = part.to_lowercase();
+    part == "tmds-toolkit" || part == "tmds-toolkit-library"
+}
+
+/// The real place of something that need not be there: that of the nearest folder above it that is, and the rest of the way.
+fn real_place(p: &Path) -> Option<PathBuf> {
+    let there = p
+        .ancestors()
+        .find_map(|a| Some((a, fs::canonicalize(a).ok()?)));
+    let (above, real) = there?;
+    Some(real.join(p.strip_prefix(above).ok()?))
+}
+
 /// Folders of the system and of this toolkit, in which nothing is read or written for anybody.
 fn forbidden() -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = Vec::new();
@@ -118,9 +134,7 @@ fn forbidden() -> Vec<PathBuf> {
         all.extend(system.map(PathBuf::from));
     }
     all.extend(crate::stored::places());
-    all.iter()
-        .filter_map(|p| fs::canonicalize(p).ok())
-        .collect()
+    all.iter().filter_map(|p| real_place(p)).collect()
 }
 
 fn home() -> Option<PathBuf> {
@@ -156,6 +170,12 @@ impl Folder {
         {
             return Err(format!(
                 "{dir} belongs to the system or to this toolkit's library: choose another folder"
+            ));
+        }
+        let mut parts = real.components().filter_map(|c| c.as_os_str().to_str());
+        if parts.any(is_the_toolkits) {
+            return Err(format!(
+                "{dir} is in a folder that has the name of the toolkit's own data, tmds-toolkit: choose one outside of it"
             ));
         }
         let own = real.file_name().and_then(|n| n.to_str()).map(str::to_owned);
@@ -233,6 +253,10 @@ fn find(folders: &[Folder], path: &str, ending: &str) -> Result<PathBuf, Error> 
         let text = "no folder of this name was allowed for that; app.hello has their names";
         refuse("folder", text)
     })?;
+    if parts.iter().any(|p| is_the_toolkits(p)) {
+        let text = "a part of this path has the name of the toolkit's own data";
+        return Err(refuse("folder", text));
+    }
     let mut at = folder.real.clone();
     for part in inner {
         at.push(part);
@@ -597,6 +621,58 @@ pub mod tests {
         }
         #[cfg(windows)]
         fs::remove_dir(at).expect("the junction alone");
+    }
+
+    /// The library stays closed also when nobody has told us where it is, and before it is there.
+    #[test]
+    fn the_toolkits_own_folders_stay_closed() {
+        let room = Room::new();
+        let all = [room.folder("out")];
+        let text = |p: PathBuf| p.to_str().expect("plain").to_owned();
+        for own in [
+            "tmds-toolkit-library",
+            "TMDS-Toolkit-Library",
+            "tmds-toolkit",
+            "Tmds-Toolkit",
+        ] {
+            let at = room.0.join("out").join(own);
+            fs::create_dir_all(at.join("files")).expect("a folder");
+            for bad in [format!("out/{own}/a.csv"), format!("out/{own}/files/a.csv")] {
+                assert_eq!(
+                    why(&read(&all, &bad).expect_err("ours")),
+                    (Kind::NotAllowed, "folder")
+                );
+                let e = place(&all, &bad, true, None).expect_err("ours");
+                assert_eq!(why(&e), (Kind::NotAllowed, "folder"));
+            }
+            for dir in [at.clone(), at.join("files")] {
+                assert!(Folder::allow(&text(dir)).is_err(), "{own}");
+            }
+            fs::remove_dir_all(at).expect("removes");
+        }
+        // Like it is not it.
+        for fine in ["tmds-toolkit-ghosts", "my tmds-toolkit"] {
+            Folder::allow(&text({
+                let at = room.0.join(fine);
+                fs::create_dir_all(&at).expect("a folder");
+                at
+            }))
+            .expect(fine);
+        }
+        // What is not there yet has a place all the same, below the nearest folder that is.
+        let later = real_place(&room.0.join("out/not/there/yet")).expect("a place");
+        let out = fs::canonicalize(room.0.join("out")).expect("there");
+        assert!(later.starts_with(&out) && later != out);
+        // The person's own data as a whole, whether or not the app has been there.
+        for p in crate::stored::places() {
+            let above = p.ancestors().skip(1).find(|a| a.is_dir());
+            let above = above.expect("a folder above").to_path_buf();
+            assert!(
+                Folder::allow(&text(above.clone())).is_err(),
+                "{}",
+                above.display()
+            );
+        }
     }
 
     #[test]
