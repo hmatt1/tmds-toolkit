@@ -33,8 +33,8 @@ A medal ghost in the game holds where the car was, **not which buttons were pres
 | Crate | Job |
 |---|---|
 | `tmds-core` (exists) | Reads the game's formats |
-| `tmds-sim` (new) | The game's driving physics: exact, deterministic, no graphics, no I/O. Step, save state, restore, explain |
-| `tmds-session` (new) | The open project: files, track, ghosts, camera, effects, timeline. Every change is a **command** with a JSON form, and can be undone |
+| `tmds-sim` (new) | One whole race step of the game without drawing or sound: buttons, car, the nearby pieces and their order, collisions, triggers, laps, countdown, respawn. Exact and deterministic. Step, save state, restore, explain |
+| `tmds-session` (new) | The open project: files, track, ghosts, camera, effects, timeline. Owns the clock and works without a window. Everything goes through **commands** with a JSON form |
 | `tmds-render` (exists) | Draws; gains smoke, coloured lines, debug shapes and drawing without a window |
 | `tmds-app` (exists) | The UI for desktop and web. Sends commands, shows state |
 | `tmds-cli` (exists) | Runs the same commands without a window; JSON-RPC over standard input and output; MCP for AI assistants |
@@ -42,8 +42,11 @@ A medal ghost in the game holds where the car was, **not which buttons were pres
 
 Two decisions carry everything else:
 
-1. **`tmds-sim` is exact.** With the same start and the same inputs, every number equals the game's, step by step.
-2. **Commands come first.** A feature is finished only when it exists as a command, not only as a button.
+1. **`tmds-sim` is exact.** With the same start and the same buttons, every number equals the game's, step by step. A saved state holds
+   everything that can influence the future. Where the original would write outside its own memory, the simulation stops and says so.
+2. **Commands come first.** A feature is finished only when it exists as a command, not only as a button. There are four kinds: **edits**
+   (can be undone; a drag is one step), **view commands** (play, seek, camera; not undone), **jobs** (long work with progress and
+   cancel) and **queries**. Views read the state and send commands; they cannot change it directly.
 
 ## Requirements
 
@@ -60,6 +63,9 @@ Two decisions carry everything else:
 - R1.6 The page says plainly what is stored and where, how much room it takes, and has **Forget this** for each item and **Forget
   everything**. If the browser refuses or clears its storage, the app still works and says so.
 - R1.7 Files are checked again when loaded from storage. A damaged one is explained and can be removed.
+- R1.8 Saves hold names and leftovers of deleted tracks, so remembering a save is a choice of its own, separate from the game.
+- R1.9 **Export my library** and import it again, because a browser may clear its storage.
+- R1.10 Measured: a new user has the game open after two actions; a returning user sees Tracks without any.
 
 ### R2 Replay effects
 Each effect is a separate switch, with a master switch for sound and one for effects. *Whose* means the
@@ -68,36 +74,40 @@ choice between **the followed ghost** and **all ghosts**.
 | # | Effect | Kind | Whose |
 |---|---|---|---|
 | R2.1 | Engine of the nearest car, with pitch, stereo, distance | as in the game | yes |
-| R2.2 | Full engine sound of the followed car (three layers, revs, gears) | exact with inputs, else worked out | yes |
+| R2.2 | Full engine sound of the followed car: three layers by revs and gear. Exact means pitch, volume and timing, not the DS's own mixing | exact with inputs, else worked out | yes |
 | R2.3 | Countdown: 3-2-1-go pictures, beeps, start lights | as in the game | |
 | R2.4 | Checkpoint sound | exact moment; our addition for ghosts | yes |
 | R2.5 | Skid sound | exact with inputs, else worked out | yes |
 | R2.6 | Crash sounds | exact with inputs, else worked out | yes |
 | R2.7 | Horn: a button, and on the timeline of recorded ghosts | our addition for ghosts | yes |
 | R2.8 | Tyre smoke | exact with inputs, else worked out | yes |
-| R2.9 | Brake and reverse lights | exact with inputs, else worked out | yes |
+| R2.9 | Brake and reverse lights; off by default for ghosts without inputs, where braking is a guess | exact with inputs, else worked out | yes |
 | R2.10 | Boost pads: sound, widening view | worked out from the road surface | yes |
 | R2.11 | Cameras: bumper, near and far chase, finish pull-back, on-board in loops, behaviour in jumps | as in the game | |
 | R2.12 | The game's race display: digits, panels, splits, blinking final time | as in the game | |
 | R2.13 | Slowly turning day sky (on by default); fades from and to white | as in the game | |
 
-- R2.14 Sound starts off, with one visible button. Volume, and a sensible sound (or silence) at other speeds, in pauses and when
-  jumping on the timeline.
+- R2.14 Sound starts off, with one visible button and a volume. Silent when paused, while jumping on the timeline, and at speeds other than 1x.
+- R2.16 Rows with several effects have a switch for each: the pictures, beeps and lights of the countdown; boost sound and widening view; each camera
+  behaviour; sky and fades.
+- R2.17 One software mixer makes all sound, for listening and for video.
 - R2.15 Presets: **As in the game**, **Everything**, **Quiet**. Your choice is remembered.
 
 ### R3 Driving and recording
-- R3.1 Drive any track, built-in or your own, with keyboard or gamepad, and with touch buttons on phones.
+- R3.1 Drive any track, with keyboard or gamepad. First the 90 races, then platform, puzzle and your own tracks as each is proven, then touch
+  buttons on phones.
 - R3.2 The car behaves exactly as in the game (R9.1). Countdown, checkpoints, laps, finish, respawn and restart too.
 - R3.3 Race against any ghosts while you drive. Every finished or abandoned run can be kept as a ghost.
 - R3.4 Ghosts are saved in **the game's own ghost format** ([ghosts.md](../formats/ghosts.md)), written the way the game writes it. What it has no
-  room for (inputs, track identity, car, skin, name, version) follows behind the recording, where the game's reader never
+  room for (the buttons held in every step from the reset on, countdown included; start state, check values at each checkpoint, a fingerprint of the track's layout, car, skin,
+  name, version) follows behind the recording, where the game's reader never
   looks and most medal ghosts have leftover bytes. So one file is both a normal game ghost and a complete studio ghost.
   - Without our part, or if it is damaged, the file is still watched like a medal ghost.
   - With it, loading replays the inputs and checks that they give the recorded drive.
   - Files are compared with the game's own writer and read back by the game's own reader. Ghosts in the game's format from
     elsewhere can be imported too; the user picks the track, since the format does not name it.
 - R3.5 Take over from any moment of a recorded ghost and drive on from there.
-- R3.6 Physics always runs at the game's own rate, whatever the screen's.
+- R3.6 Physics runs at the game's own rate, 59.83 steps per second on average, whatever the screen's. No step is ever missing from a recording.
 
 ### R4 Many ghosts
 - R4.1 A ghost list per track: medals, recorded, imported and trained. Show or hide, follow, lock, rename, duplicate, reorder, remove.
@@ -105,34 +115,41 @@ choice between **the followed ghost** and **all ghosts**.
 - R4.3 Select many: change any of these at once; sort, filter and group by medal, source, time or tag.
 - R4.4 **CSV** import and export of the list, with one row per ghost and documented columns, checked before anything
   changes, with a preview and clear messages per row.
-- R4.5 Smooth with at least 100 ghosts on a normal desktop; for more, simpler cars far away. Measured, not guessed.
+- R4.5 100 ghosts at 1920 x 1080 and 60 pictures per second on a named computer; more with simpler cars far away. The game's rule that hides
+  overlapping cars applies to its three medals only.
 - R4.6 Comparisons take offsets into account and say so (race time or timeline time).
-- R4.7 A **project** file keeps the track, ghosts, looks, offsets, cameras and effects.
+- R4.7 A **project** file keeps the track, ghosts, looks, offsets, cameras and effects. Medal ghosts and built-in tracks are referred to, never copied into it. A
+  track of your own is included only if you say so.
 
 ### R5 Input editor
-- R5.1 A timeline of the inputs of a ghost: steering, accelerator, brake, respawn, horn; zoom from the whole run to single steps.
-- R5.2 Draw, move, stretch, copy, paste, insert and delete inputs; type exact values; undo and redo without limit.
-- R5.3 **Instant feedback:** changing an early input redraws the whole line to the end at once. Target: under 50 ms for a
-  one-minute run on a normal desktop, by continuing from saved states. Longer runs fill in progressively, never blocking the page.
+- R5.1 A timeline of the **buttons** of a ghost, as the game reads them: left, right, accelerate, brake, down (used in the air), respawn, horn; from the
+  countdown on; zoom from the whole run to single steps. Steering has no in-between values in the game.
+- R5.2 Draw, move, stretch, copy, paste, insert and delete presses; type exact steps; undo and redo without limit.
+- R5.3 **Instant feedback:** after a change, the first second that differs is drawn within 50 ms, and the rest of the line follows at once,
+  without blocking the page. The target for a whole minute is set when the simulation's speed is measured, for desktop and web. A newer change cancels the older one.
 - R5.4 The old line stays visible for comparison, with the difference in time at each checkpoint and at the finish.
 - R5.5 Branches: keep several versions of a run, name them, compare them, and go back.
-- R5.6 Editing a medal ghost explains why it has no inputs, and offers to start a new run beside it.
+- R5.6 Medal ghosts show their recorded steering, read-only. The editor explains why they have no buttons, and offers to start a new run beside one.
 
 ### R6 JSON-RPC
 - R6.1 Everything the UI can do and show is a documented JSON-RPC 2.0 method or event: open files, choose views, ghosts, camera,
   playback, effects, editing, physics, export, screenshots.
-- R6.2 **Parity is tested:** each command in `tmds-session` must have a method, a schema, documentation and a test. UI actions
-  that are not commands fail the tests.
+- R6.2 **Parity is tested:** each command has a method, a schema, documentation and a test. Views get read-only state and a way to send commands, so the compiler catches a button
+  without one. Only window layout and focus are exempt, in a written list.
 - R6.3 Desktop: off until switched on, on this computer only, with a secret token; requests from websites are refused. Also over standard input and output without
   a port. Access to files is limited to folders the user allows.
 - R6.4 Web: the same methods from the page's own JavaScript.
+- R6.6 Works while the window is hidden or minimised.
+- R6.7 Names of ghosts and tracks are passed on as data, never as instructions.
 - R6.5 Batches, subscriptions to changes, progress and cancelling for long work, stable error codes, version negotiation.
 
 ### R7 Video export
 - R7.1 Export a replay as **.mp4** (H.264, with AAC sound where the system has it), from the chosen camera, ghosts, effects and lines.
 - R7.2 Resolution, frame rate, quality, start and end; preview of length and approximate size; progress and cancel.
 - R7.3 Rendered frame by frame, so that a slow computer gives the same smooth video. Sound stays in step.
-- R7.4 Desktop, command line without a window, and browsers with video encoding; others get a clear message.
+- R7.4 Uses the system's or the browser's own encoder. Before starting it says whether sound is included. Where there is no encoder, it offers numbered PNG pictures
+  and a WAV file.
+- R7.5 Names, labels and the race display are in the video exactly as on the screen, or left out by choice.
 
 ### R8 Lines
 - R8.1 Thickness, from a hair line to a ribbon, in the world or constant on the screen; transparency; before, behind or both.
@@ -142,13 +159,14 @@ choice between **the followed ghost** and **all ghosts**.
 - R8.4 Per ghost or for all, and kept in projects.
 
 ### R9 Physics lab
-- R9.1 `tmds-sim` equals the game's own code step by step: all three cars, every surface, crashes, jumps, loops, boosts and respawn, over all
-  built-in tracks with generated inputs and long random runs. Any difference is a bug, not a tolerance.
-- R9.2 Step forward and back by one step, and by one stage within a step (input, engine, wheels, collision, result).
+- R9.1 `tmds-sim` equals the game's own code step by step: all three cars, every surface, crashes, jumps, loops, boosts and respawn, over all 90 races with
+  generated buttons and long random runs, across piece borders and after restarts. Any difference is a bug, not a tolerance.
+- R9.8 A second witness: at least six runs traced in an emulator from the real program agree in every step, among them each car, a loop, a crash, a boost, a respawn and a landing.
+- R9.2 Step forward and back by one step, and by one stage within a step, using the stages the game's own code has.
 - R9.3 Overlays, each a switch: forces as arrows, speed, wheel contact, collision shapes and the triangle being touched, surface,
-  grip limit, centre of mass, checkpoint planes.
-- R9.4 **Explain this step:** the equations in readable form with this step's numbers put in, units, and a plain sentence for each. Every
-  number leads to the place that used it.
+  grip limit, checkpoint planes.
+- R9.4 **Explain this step:** the equations in readable form with this step's numbers put in, units, and a plain sentence for each. Each value lists what it was made
+  from, and recomputing it from that gives the same number.
 - R9.5 Graphs over time for any value, linked with the timeline; compare two ghosts.
 - R9.6 Try it: change grip, gravity or engine power and see the line change. Clearly marked *not the game's physics*, and never mixed up with
   real times.
@@ -157,11 +175,14 @@ choice between **the followed ghost** and **all ghosts**.
 ### R10 AI training
 - R10.1 `tmds-py`: a Python package with **Gymnasium** environments (single and vector) that work in [CleanRL](https://docs.cleanrl.dev/)'s
   single-file style with little or no change.
-- R10.2 Fast: thousands of cars in parallel on the processor, no graphics, no Python in the inner loop. Published benchmarks, with the
+- R10.2 Fast: thousands of cars in parallel on the processor, each in its own world, no graphics. Python is called once per batch and step, never per car.
+  The target per processor core is set when the simulation's speed is measured. Published benchmarks, with the
   command to repeat them.
+- R10.10 A plain `Sim` below the environments, for research beyond them: step, read and set the whole state, copy, run a batch.
+- R10.11 The supported Gymnasium versions are named and tested. A made-up track lets tests and first steps run without the game.
 - R10.3 Reproducible: seeds, exact states, saved and restored; the environment has a version in its name.
 - R10.4 Choices with good defaults: observations (state, rays to the road edge, path ahead, pixels later), actions (as the
-  game's buttons), rewards (progress, time, custom Python), start states, track sets for training and testing.
+  game's buttons), rewards (progress, time, or your own Python over the whole batch), start states, track sets for training and testing.
 - R10.5 Examples in CleanRL style: PPO first, then a second algorithm, with expected learning curves, checked by a short run in the tests.
 - R10.6 **Watch them learn:** the app shows many agents at once, live or from a log: coloured by reward, best run highlighted, a slider over
   the course of training.
@@ -179,21 +200,33 @@ choice between **the followed ghost** and **all ghosts**.
 
 ## Order of work
 
-| Step | Milestone | Contains | Needs |
-|---|---|---|---|
-| 1 | M10 Physics core | `tmds-sim`, proven against the game (R9.1) | |
-| 1 | M11 Session and commands | `tmds-session`, undo, projects; the app moves onto it (R6.1 base) | |
-| 1 | M12 Library | R1 | M11 for its commands |
-| 2 | M13 Lines and many ghosts | R4, R8 | M11 |
-| 2 | M14 Sound and effects | R2 | M11; exact values from M10 |
-| 2 | M15 Driving and recording | R3 | M10, M11 |
-| 3 | M16 Input editor | R5 | M10, M15 |
-| 3 | M17 Physics lab | R9.2 to R9.7 | M10 |
-| 3 | M18 Scripting | R6, R11 (each feature brings its commands from the start; this step adds the servers) | M11 |
-| 3 | M19 Video | R7 | M14 |
-| 4 | M20 AI training | R10 | M10, M18 |
+First what is quickly useful, while the physics is being built; then driving, and everything that rests on it.
 
-Steps with the same number can overlap. Each milestone goes live on its own when it is ready.
+| Step | Milestone | First version | Later |
+|---|---|---|---|
+| 0 | Trials | Playback as commands; a ten-second video on each system; one run traced in an emulator | |
+| 1 | M11 Session and commands | Tracks first, then the other views; undo; projects | |
+| 1 | M12 Library (R1) | Game, several saves, single files, remembered | Working offline |
+| 1 | M13 Lines and ghosts (R4, R8) | Medals and imported ghosts, looks, offsets, bulk changes, CSV, speed gradient | Other gradients |
+| 1 | M14 Sound and effects (R2) | Countdown, checkpoint sound, cameras, engine, race display, sky, fades, horn | Exact skids, smoke, crashes, lights and engine from inputs |
+| 1 | M10 Physics (R9.1, R9.8) | The 90 races, with the hook that explains each stage | Platform, puzzle and own tracks |
+| 2 | M15 Driving and recording (R3) | Keyboard and gamepad, race your own ghost | Touch |
+| 3 | M16 Input editor (R5) | Edit with an instant line, compare | Branches |
+| 3 | M17 Physics lab (R9) | Stepping, forces, collisions, explained equations | Graphs, try-it, lessons |
+| 3 | M18 Scripting (R6, R11) | JSON-RPC, MCP, command line; each feature brings its commands from the start | |
+| 3 | M19 Video (R7) | Silent, then with sound | |
+| 4 | M20 AI training (R10) | `Sim`, environments, PPO example, watching agents | More algorithms, training slider |
+
+Steps with the same number can overlap. Each milestone goes live on its own when it is ready. "Later" is still planned, not dropped.
+
+## Files from strangers
+
+Ghosts, projects, CSV files and scripts may come from anybody:
+
+- Every count and length has a limit that is checked first; a run has a longest length.
+- Projects never open a path or network address by themselves.
+- Scripts are lists of commands, never program code.
+- CSV cells that a spreadsheet would run as a formula are made harmless.
 
 ## When a part is done
 
@@ -208,7 +241,7 @@ Steps with the same number can overlap. Each milestone goes live on its own when
 
 Say so if you want one of them otherwise; each can still be changed cheaply before its milestone starts.
 
-1. The game file is **copied into the app's own storage** by default, with a visible note and a **Forget** button.
+1. The game file is **copied into the app's own storage** by default, with a visible note and a **Forget** button. For a save the app asks.
 2. Sound is off until you switch it on.
 3. Ghosts use the game's own ghost format, with our additions behind the recording. The studio does not write into game saves
    or game files.
