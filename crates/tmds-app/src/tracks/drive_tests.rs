@@ -195,7 +195,8 @@ fn from_drive_to_a_file() {
         "How to drive",
         "Up arrow  or  W  or  X",
         "Steer left",
-        "Gamepad:",
+        // What a pad does, or on Linux that it does nothing yet.
+        "Gamepad",
     ] {
         h.says(said);
     }
