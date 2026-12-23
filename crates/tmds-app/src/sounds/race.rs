@@ -16,7 +16,7 @@ use tmds_session::{Eyes, Listening, Studio, Turn};
 use web_time::{Duration, Instant};
 
 use super::mixer::{Bank, STEP};
-use super::output::{Output, output};
+use super::output::{Fault, Output, about_to_play, output};
 use crate::rom_source::RomSource;
 
 /// Headphones that are pulled out and put back in are a few lost devices in a short time. More than so many in so long are a fault.
@@ -137,6 +137,12 @@ impl RaceSound {
         (self.quiet, self.trial) = (None, None);
     }
 
+    /// Another view is shown: its clicks and keys are not for the sound.
+    pub fn hide(&mut self) {
+        about_to_play(false);
+        self.rest();
+    }
+
     /// Once in every pass, after the clock has moved. `eyes`: the picture's camera; without it the ears are where the game's camera is. The
     /// answer: how long from now there has to be another turn, even if nothing else moves.
     pub fn turn(
@@ -181,7 +187,17 @@ impl RaceSound {
         Ok(())
     }
 
-    /// Opens the device, if it is not open. Whether it is now.
+    /// A device could not be opened. Right after one was lost there may be another one in a moment.
+    fn is_refused(&mut self, e: String) -> Result<(), String> {
+        if !self.lost.iter().any(|t| t.elapsed() < AGAIN) {
+            return Err(e);
+        }
+        self.lose(e)?;
+        self.next_try = Some(Instant::now() + NEXT_TRY);
+        Ok(())
+    }
+
+    /// Opens the device, if it is not open. Whether it is now, or will be in a moment.
     fn open(&mut self) -> Result<bool, String> {
         if self.is_open {
             return Ok(true);
@@ -194,11 +210,7 @@ impl RaceSound {
             return Ok(false);
         };
         if let Err(e) = self.output.open(&kit.bank, self.volume as f32) {
-            if !self.lost.iter().any(|t| t.elapsed() < AGAIN) {
-                return Err(e);
-            }
-            self.lose(e)?;
-            self.next_try = Some(Instant::now() + NEXT_TRY);
+            self.is_refused(e)?;
             return Ok(false);
         }
         self.is_open = true;
@@ -212,9 +224,12 @@ impl RaceSound {
         rom: Option<&Rc<RomSource>>,
         eyes: Option<&Eyes>,
     ) -> Result<Option<Duration>, String> {
-        if let Some(e) = self.output.take_error() {
+        match self.output.take_fault() {
             // Headphones were pulled out, or the like: there may be another device now.
-            self.lose(e)?;
+            Some(Fault::Lost(e)) => self.lose(e)?,
+            Some(Fault::Refused(e)) => self.is_refused(e)?,
+            Some(Fault::Slept) => self.is_open = false,
+            None => {}
         }
         let s = studio.read();
         let Some(race) = &s.race else {
@@ -282,8 +297,13 @@ impl RaceSound {
         Ok(None)
     }
 
-    /// Nothing is heard. After a while the device goes, and comes back with the next sound.
+    /// Nothing is heard. After a while the device goes, and comes back with the next sound. Not while somebody is at the wheel, who may drive on
+    /// at any moment, and has come there with a countdown to be heard.
     fn let_go(&mut self) -> Option<Duration> {
+        if self.driving {
+            self.quiet = None;
+            return None;
+        }
         let since = *self.quiet.get_or_insert_with(Instant::now);
         let left = LETS_GO.saturating_sub(since.elapsed());
         if left.is_zero() && std::mem::take(&mut self.is_open) {
@@ -336,7 +356,7 @@ impl RaceSound {
 /// The game is closed, or the program: what sounds fades.
 impl Drop for RaceSound {
     fn drop(&mut self) {
-        self.rest();
+        self.hide();
     }
 }
 

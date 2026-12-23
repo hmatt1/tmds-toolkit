@@ -29,8 +29,8 @@ python tmds_trace.py compare C:\scratch\one.jsonl C:\scratch\two.jsonl
 steps a second on an idle computer, and about 65 beside a full-screen game and a build. Run one at a time while somebody uses the computer; several work with different `--port` values (each uses two
 ports).
 
-`state --alone` races without the medal ghosts: for clear pictures, and for sound without their engines. The same buttons give the
-same steps, as long as the game drops no frame. With less to draw it can drop another one than before, and from there on the buttons
+`state --alone` races without the medal ghosts, for clear pictures. They are only not drawn: their engines are heard all the same, and
+in two drives compared every sound call was equal with and without. The same buttons give the same steps, as long as the game drops no frame. With less to draw it can drop another one than before, and from there on the buttons
 arrive at other steps. So compare such a run with the trace it is meant to show.
 
 **States, traces, pictures, sound logs and ROM copies hold game data: keep them out of the repository.** Button files are fine.
@@ -160,10 +160,26 @@ After a header, one JSON object per call:
 | `call` | `start` (with `sound`, such as `DRIVING/SKID_TARMAC`), `stop`, `volume`, `pitch`, `pan`, `pause`, `fade`, `tempo`, and `stream ...` for streamed ones. `was playing`: it began before the state; `volume` and `pan` are its last ones |
 | `volume` | 0 to 127, the game's own volume for this sound times the volume for effects |
 | `pitch` | 64 is one semitone; 0 is as recorded |
-| `pan` | -128 left, 0 middle, 127 right |
+| `pan` | 0 middle, -64 and less fully left, 63 and more fully right (see below) |
 
 Two things to know: a new sound always gets volume 126 or 127 first and its real volume later in the same step, so only the last value
 of a step counts. And a call is made only when the value changes, except for pitch.
+
+### What the driver makes of it: `--registers`
+
+`--registers FILE` also writes one line per step with the sound channels the driver has in use. The emulator stops at every write of the
+ARM7 to the sound registers, so the log knows their contents from the savestate on; at the end it compares them with those in a new
+savestate, and fails if one write was missed. The sound calls are the same with and without.
+
+| Field | Meaning |
+|---|---|
+| `register` | `SOUNDxCNT`: volume in bits 0 to 6, divider in bits 8 and 9 (1, 2, 4, 16), pan in bits 16 to 22 |
+| `play` | as in the sound calls; `null` for what the log has not seen a call for, mostly music |
+| `fader`, `velocity`, `sequence`, `envelope`, `user_pan`, `init_pan`, `pan_range` | what the driver works the register out from, in tenths of a decibel but for `velocity` (0 to 127) and the pans |
+| `master`, `captures`, `output` | `SOUNDCNT`, the two capture units, and channels 1 and 3. The library's stereo effect records the sum of all channels and plays it through these two |
+
+The driver runs beside the game: a call is in the register one to two steps later, rarely three. So compare the registers of step N with the
+calls up to step N - 2.
 
 ## Pictures and steps
 

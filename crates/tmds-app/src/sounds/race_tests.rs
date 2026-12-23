@@ -231,16 +231,55 @@ fn wav(samples: &[f32], rate: u32) -> Vec<u8> {
 
 const RATE: u32 = 48_000;
 
-/// Mixes it, tells how loud it is, and writes it to `TMDS_LISTEN`.
-fn mix(h: &Hall<'_>, steps: &[Vec<Heard>], name: &str) {
+/// How often and how much the mixer's limit acts on the sum of the sounds, at a volume.
+fn limited(kit: &Kit, steps: &[Vec<Heard>], name: &str, volume: f32) {
+    // So quiet that it never acts, and then as loud as it was.
+    const QUIET: f32 = 1.0 / 256.0;
+    let mut m = Mixer::new(Arc::clone(&kit.bank), f64::from(RATE), QUIET);
+    let mut sum = Vec::new();
+    for s in steps {
+        m.step(s, &mut sum);
+    }
+    let all = sum.len() as f64;
+    let sum: Vec<f32> = sum.iter().map(|s| s.abs() * volume / QUIET).collect();
+    let share = |least: f32| sum.iter().filter(|s| **s > least).count() as f64 / all * 100.0;
+    let peak = sum.iter().copied().fold(0.0, f32::max);
+    // What a tenth of a second loses, at most: that is how long an ear needs to hear it.
+    let tenth = RATE as usize / 5;
+    let lost = sum.chunks(tenth).map(|c| {
+        let power = |f: &dyn Fn(f32) -> f32| c.iter().map(|s| f(*s).powi(2)).sum::<f32>();
+        let before = power(&|s| s);
+        if before == 0.0 {
+            return 0.0;
+        }
+        10.0 * (before / power(&super::mixer::bend)).log10()
+    });
+    let lost: Vec<f32> = lost.collect();
+    let most = lost.iter().copied().fold(0.0, f32::max);
+    let heard = lost.iter().filter(|l| **l > 1.0).count() as f64 / lost.len() as f64 * 100.0;
+    println!(
+        "{name} at {volume:.2}: the sum is up to {peak:.2}; above 0.7 in {:.2} %, above 1 in {:.2} % of the samples; a tenth of a second loses up \
+         to {most:.1} dB, and more than 1 dB in {heard:.1} % of them",
+        share(0.7),
+        share(1.0)
+    );
+}
+
+/// What the game's files give for the open race.
+fn kit(h: &Hall<'_>) -> Kit {
     let (env, chase) = {
         let studio = h.shell.studio();
         let s = studio.read();
         let race = s.race.as_ref().expect("a race");
         (race.env, race.chase)
     };
+    Kit::read(&h.game.rom, env, chase).expect("the recordings")
+}
+
+/// Mixes it, tells how loud it is, and writes it to `TMDS_LISTEN`.
+fn mix(h: &Hall<'_>, steps: &[Vec<Heard>], name: &str) {
     let start = Instant::now();
-    let kit = Kit::read(&h.game.rom, env, chase).expect("the recordings");
+    let kit = kit(h);
     let read = start.elapsed();
     let make = || {
         let mut m = Mixer::new(Arc::clone(&kit.bank), f64::from(RATE), 1.0);
@@ -259,17 +298,17 @@ fn mix(h: &Hall<'_>, steps: &[Vec<Heard>], name: &str) {
     let peak = out.iter().fold(0.0f32, |a, s| a.max(s.abs()));
     let square: f64 = out.iter().map(|s| f64::from(*s).powi(2)).sum();
     let loudness = 10.0 * (square / out.len() as f64).log10();
-    let bent = out.iter().filter(|s| s.abs() > 0.7).count() as f64 / out.len() as f64;
+    limited(&kit, steps, name, 1.0);
+    limited(&kit, steps, name, 0.49);
     let most = steps.iter().map(Vec::len).max().unwrap_or(0);
     println!(
-        "{name}: {seconds:.1} s, peak {peak:.2}, {loudness:.1} dB, {:.3} % bent, up to {most} sounds at once; mixed {:.0} times as fast, \
-         recordings read in {read:?}",
-        bent * 100.0,
+        "{name}: {seconds:.1} s, peak {peak:.2}, {loudness:.1} dB, up to {most} sounds at once; mixed {:.0} times as fast, recordings read in \
+         {read:?}",
         seconds / took
     );
     assert!(peak > 0.1 && peak <= 1.0, "{peak}");
     if let Some(folder) = std::env::var_os("TMDS_LISTEN").filter(|v| !v.is_empty()) {
-        let path = Path::new(&folder).join(format!("{name}-2.wav"));
+        let path = Path::new(&folder).join(format!("{name}-3.wav"));
         // The engine is cut off where the race ends. The devices fade as well.
         let mut out = out;
         let fade = RATE as usize / 100 * 2;
@@ -278,6 +317,40 @@ fn mix(h: &Hall<'_>, steps: &[Vec<Heard>], name: &str) {
         }
         std::fs::write(&path, wav(&out, RATE)).expect("written");
         println!("    {}", path.display());
+    }
+}
+
+/// Many cars close to each other, each with all its sounds: louder than the game can ever be.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_EMULATOR_TRACES"]
+fn a_crowd_with_everything() {
+    let game = game();
+    for (track, trace, name) in [
+        ("sta/medium/1", "StadiumC2-finish.jsonl", "StadiumC2-crowd"),
+        ("ral/easy/4", "RallyB5-finish.jsonl", "RallyB5-crowd"),
+    ] {
+        let mut h = Hall::new(&game, track);
+        for _ in 0..13 {
+            h.put_drive(trace);
+        }
+        for n in 1..=13 {
+            h.run(GhostsSet {
+                offset_steps: (n as i32 * 4 - 28).into(),
+                ..GhostsSet::of(GhostKey::Number(n))
+            });
+        }
+        h.run(EffectsSet {
+            preset: Some(Preset::Everything),
+            ..EffectsSet::of()
+        });
+        for _ in 0..3 {
+            h.work();
+        }
+        let steps = h.play();
+        let most = steps.iter().map(Vec::len).max();
+        assert!(most > Some(30), "{most:?}");
+        limited(&kit(&h), &steps, name, 1.0);
+        limited(&kit(&h), &steps, name, 0.49);
     }
 }
 

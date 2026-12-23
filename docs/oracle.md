@@ -1733,8 +1733,8 @@ looked only at our sounds, and did not see that crashes ended 1 to 4 steps early
 **What it found:** a fifth car at the start (the ghost of the race before, without a recording), which is the nearest one in the first second; the camera's extra move in the
 reset; that a ghost has speed in its first record; and that the sound library counts a recording as playing 3 to 4 steps longer than it is. Each showed as a few numbers that were off by 1 or 2.
 
-**Not in the logs:** the horn, respawn and restart, loops on surface 9, driving backwards for more than a second, a car on its roof in the air. And nothing about how
-the DS mixes ([race-sound.md](formats/race-sound.md) 7).
+**Not in the logs:** the horn, respawn and restart, loops on surface 9, driving backwards for more than a second, a car on its roof in the air. Nor are the samples
+compared that the DS makes of it; its volume and pan are measured at the sound channels ([race-sound.md](formats/race-sound.md) 7).
 
 `guesses_against_the_truth` measures what can be worked out of a recording without buttons, on drives of all 90 races, and fails when it gets worse.
 

@@ -47,7 +47,7 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 | Everything | all, of all ghosts |
 | Signals only (`quiet`) | checkpoints and countdown |
 
-The switches also have two effects that are not heard: `countdown_pictures` and `start_lamps`. They are on in all three.
+The switches also have two effects that are not heard: `countdown_pictures` and `start_lamps`. The presets have nothing to do with them.
 
 **While somebody drives,** their car is the followed one. Every update of the drive is worked out a second time with a trace, which takes 2 µs and changes nothing in the drive, and gives what the kept ghost will give. Pause,
 **Back 2 s** and **Restart** are new beginnings. The card with the volume stops the car, so whoever moves the slider there hears a short beep as loud as everything will be.
@@ -62,8 +62,10 @@ The switches also have two effects that are not heard: `countdown_pictures` and 
 | No new step comes | the last one is held for 6 more, then a fade | each step ends with a fade, which the next one takes away |
 | It goes on after such a gap | with a fade, and a crash goes on where it was held up. Only what was silenced begins anew | the same |
 | Too many wait, after a hitch | after 8 steps in a row one is left out, until the delay is as before | the same |
+| It is opened | by a thread of its own, which then keeps it: 24 to 29 ms the first time and 13 to 21 ms after that (measured), in which nothing is heard | at once |
 | The device is lost | the new default device is tried, up to 4 times in 10 seconds, and half a second later if there is none | |
-| Nothing is heard for 10 seconds | it is let go, and opened again with the next sound | the context sleeps |
+| Nothing is heard for 10 seconds | it is let go, and opened again with the next sound. Not while somebody is at the wheel | the context sleeps. The same at the wheel |
+| Nobody asks for sound any more, as in a minimised window | its thread closes it by itself, 15 seconds after the last step, or 5 minutes at the wheel | the context sleeps while the tab is hidden |
 | Not allowed to play | | it says so, and every click or key on the page tries again |
 
 - **The web needs no `SharedArrayBuffer`.** That one exists only on pages that their server isolates with two headers, and GitHub Pages cannot send them. An `AudioWorklet` would work without it too, with
@@ -72,7 +74,7 @@ The switches also have two effects that are not heard: `countdown_pictures` and 
 - **When a browser lets something be heard.** All want a click or a key first. Chrome and Firefox are content with one at any time. Safari wanted `resume()` inside the click's own handler
   (WebKit's `AudioContext::willBeginPlayback`, until some version we have not found out); its current source asks for a click a few seconds ago (`hasTransientActivation`). eframe runs the app inside
   `pointerup`, but not inside a finger's `touchend` or a key's event. So the page has **one** context, made and woken in a handler of the page itself while the person's pointer or keyboard is on the sound's button,
-  or while the sound is on. It is never closed, only put to sleep. Not tried in Safari.
+  or while the sound is on. It is never closed, only put to sleep. If a key woke it that was not meant for the sound, it sleeps again after a second. Not tried in Safari.
 - **The web's fades are a plain type** (`Fades` in `output.rs`): it knows what the browser has been told and how high the sound stands, and a test follows its curve sample by sample. Two rules
   cost us a mistake each. Two fades do not fit into one step: what cancels the fade at a step's end also cancels the end of a rise before it, which has to be told again. And a new beginning may only
   cancel what comes **after** it, or the old sound is cut off instead of fading.

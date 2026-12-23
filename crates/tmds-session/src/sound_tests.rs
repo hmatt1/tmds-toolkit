@@ -215,6 +215,18 @@ fn presets_and_switches() {
     }
     p.run(EditUndo::of());
     assert_eq!(p.state().doc.preset(), Some(Preset::Everything), "undone");
+    // What is seen at the start is another matter: no preset is lost with it, and none brings it back.
+    let off = EffectChange {
+        on: Some(false),
+        ..EffectChange::default()
+    };
+    p.run(EffectsSet::one(Effect::StartLamps, off));
+    assert_eq!(p.state().doc.preset(), Some(Preset::Everything));
+    p.run(EffectsSet {
+        preset: Some(Preset::Everything),
+        ..EffectsSet::of()
+    });
+    assert!(!p.state().doc.effect(Effect::StartLamps).on);
     let nobodys = EffectChange {
         whose: Some(ForWhom::All),
         ..EffectChange::default()

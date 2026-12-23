@@ -1391,7 +1391,7 @@ impl SourceView for TracksView {
     }
 
     fn hide(&mut self) {
-        self.sound.rest();
+        self.sound.hide();
         self.screen.hide();
     }
 
@@ -1448,7 +1448,7 @@ impl SourceView for TracksView {
         }
         if covers {
             // The race waits meanwhile, as it does behind another view.
-            self.sound.rest();
+            self.sound.hide();
             self.step_ghosts(ui.ctx());
             if panels.info {
                 self.info(ui);

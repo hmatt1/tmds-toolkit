@@ -7,7 +7,7 @@ game's tables), `tmds-app/src/sounds/mixer.rs` (7).
 **How sure this is.** Sections 1 to 6 are compared with logs of the real game: five drives (DesertC3, DesertD4, RallyB5, StadiumA1,
 StadiumC2), every call the game made to its sound library. All **268 sounds** begin and end in the same step, and all **125 268 numbers** (volume,
 pan and pitch of every sound after every step) are the same ([oracle.md](../oracle.md), M14). Marked **(code)** is what those drives do not contain and
-what is only read: the horn, putting the car back, loops on surface 9, a camera that swings round or a car that lies on its roof. Section 7 is about the DS's own mixing, which no log shows.
+what is only read: the horn, putting the car back, loops on surface 9, a camera that swings round or a car that lies on its roof. Section 7 is about the DS's own mixing: volume and pan are measured at its sound channels, the rest is read.
 
 Paths are those of the decompilation. *fx* is a number with 12 bits after the point: `0x1000` is 1.0. `a * b` of two fx numbers is
 rounded, `(a·b + 0x800) >> 12`. A *step* is one update of the race, 512 / 30 631 s. `TICK` is `0x44`, a step on the race clock.
@@ -135,7 +135,7 @@ Each step, for every placed sound:
 3. `side = (cos(atan2(|z|, −x)) · 127) >> 12`, from −127 (left) to 127. In front and behind are the same, and height plays no part.
    Both functions are the SDK's tables: the arctangent has 128 steps per eighth of a turn.
 4. `k = |side| >> 1` picks from two tables of 65 entries in the program: a factor for the volume, 1.0 to 0.707, and half of the pan.
-   `pan = ±2 · table[k]`, −126 to 126.
+   `pan = ±2 · table[k]`, −124 to 124.
 5. **At most 8 placed sounds** play at once. The louder ones begin first; one that plays is not displaced.
 6. The volume setting: `(volume · 127 + 0x40) >> 7`. So 127 becomes 126.
 
@@ -197,15 +197,32 @@ The volume of a crash is exact in half of the cases and off by at most 6 of 127 
 
 ## 7. What the DS makes of it
 
-What is known, and what our mixer does. None of this is compared with the real sound.
+What is known, and what our mixer does. The samples themselves are not compared with the real sound.
+
+**Volume and pan (measured).** Read from the sound channels' registers in ten drives, 65 779 pairs of a number given by the game and the register it led to. **Volume is linear:** the library turns
+*v* into `round(200 · log10(v / 127))` tenths of a decibel, and the driver turns that into a 7-bit factor and a divider of 1, 2, 4 or 16. The result is `v / 127` to within 0.13 dB. The driver's
+square law applies only to volumes inside a sequence, and those are at full for all race sounds measured. **Pan:** the register is `64 + pan`, cut to 0 to 127, so everything from 64 on is fully at one
+side. No pair contradicts either rule; three volumes were only late. Covered are the volumes 0 to 126 and all 115 pans the game can give. A new value reaches the register one to two steps after the
+call, rarely three. Measured with the setting "Stereo" only, and without the horn ([emulator-trace.md](../studio/emulator-trace.md), `--registers`).
 
 | | The DS | Our mixer |
 |---|---|---|
 | Pitch | 64 per semitone, through `SND_CalcTimer` (`snd_util.c`): a whole number of clock ticks per sample | `2^(pitch / 768)` |
-| Volume | The library adds decibels and `SND_CalcChannelVolume` turns the sum into a 7-bit factor and a shift. That a volume *v* of 127 stands for the square, `(v / 127)²`, is **assumed**: that part of the driver is not in the decompilation | the square, not in steps |
-| Pan | The hardware has 128 positions, 64 in the middle, and shares the height between left and right in a straight line. **Assumed:** the driver adds the game's number to 64 and cuts it to 0 to 127, as the fields `init_pan` and `user_pan` of `SNDExChannel` suggest, both signed bytes. Then everything from 64 on is fully at one side. Reading the channel registers for known numbers will tell | the same |
+| Volume | `v / 127`, in steps of the 7-bit factor and its divider (measured) | `v / 127`, not in steps |
+| Pan | `64 + pan`, cut to 0 to 127 (measured). 64 is the middle; the hardware shares the height between left and right in a straight line | the same |
 | Between two samples | nothing: each sample is held until the next | a curve through four samples. Most recordings have 11 or 22 kHz, and what the DS adds above half of that is noise |
 | New values | at once, once per frame of the sound driver | gliding within the step, which avoids clicks |
 | Voices | 16 channels | no limit |
 | Too loud | cut off | bent softly above 0.7 |
 | Output | 32 768 Hz with 10 bits | the device's rate |
+
+**How often our limit acts.** On the sum of all sounds as it would be without it, in five drives (Rally B5, Stadium B1 twice and C2, Desert D4). *Lost*: the most that any tenth of a second loses.
+
+| | Highest sum | Samples above 0.7 | Above 1, where the DS cuts | Lost |
+|---|---|---|---|---|
+| Volume at 100 % | 1.19 to 1.72 | 0.3 to 2.5 % | 0.01 to 0.12 % | 0.1 to 0.4 dB |
+| Volume at 70 %, as it is at first | 0.58 to 0.84 | under 0.01 % | none | 0.0 dB |
+| 14 cars close together, *Everything*, at 100 % | 5.0 to 7.1 | 15 to 32 % | 6 to 18 % | 6 to 11 dB |
+| The same at 70 % | 2.5 to 3.5 | 2 to 7 % | 0.9 to 1.5 % | 2 to 6 dB |
+
+So the game's own sounds are left as they are. The last two rows are something the game never does.
