@@ -3563,6 +3563,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "tmds-core",
+ "tmds-sim",
 ]
 
 [[package]]
@@ -3583,6 +3584,7 @@ dependencies = [
  "cc",
  "sha1_smol",
  "tmds-core",
+ "tmds-sim",
  "unicorn-engine",
 ]
 
@@ -3603,6 +3605,13 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tmds-core",
+]
+
+[[package]]
+name = "tmds-sim"
+version = "0.0.0"
+dependencies = [
  "tmds-core",
 ]
 

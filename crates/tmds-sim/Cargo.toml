@@ -1,0 +1,19 @@
+[package]
+name = "tmds-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:
+# with the game's own code, rebuilt for the PC from a decompilation, on all 90 races and the 33 other built-in tracks; with the original
+# game in an emulator: 40 recorded runs on 27 races, 45,267 steps, 34,318 of them different. The emulator runs did not include a speed trap, a
+# half loop, a race of several laps or your own tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a
+# sixth nearby piece), the simulation stops.
+description = "TrackMania DS driving, bit for bit as far as tested: buttons, car, collisions, race rules. No I/O, no floats."
+
+[dependencies]
+# The formats a race is made of, and the fixed-point functions already compared with the game.
+tmds-core = { path = "../tmds-core" }
+
+[lints]
+workspace = true
