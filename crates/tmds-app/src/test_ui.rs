@@ -23,6 +23,12 @@ pub struct Window {
     pub text: String,
     /// The same with where they are, for those that can be seen whole.
     pub places: Vec<(String, egui::Rect)>,
+    /// How many filled polygons were painted in the last frame (the triangles of play buttons).
+    pub polygons: usize,
+    /// What was copied last.
+    pub copied: Option<String>,
+    /// What the device takes; egui assumes 2048 if nobody says.
+    pub max_texture_side: Option<usize>,
     pub render_state: Option<RenderState>,
     time: f64,
 }
@@ -44,6 +50,9 @@ impl Window {
             size,
             text: String::new(),
             places: Vec::new(),
+            polygons: 0,
+            copied: None,
+            max_texture_side: None,
             render_state: gpu.map(|g| RenderState {
                 adapter: g.adapter.clone(),
                 available_adapters: vec![g.adapter.clone()],
@@ -75,14 +84,23 @@ impl Window {
                 egui::vec2(w as f32, h as f32),
             )),
             time: Some(self.time),
+            max_texture_side: self.max_texture_side,
             events,
             ..Default::default()
         };
         let mut out = self.ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| add(ui));
         });
+        for command in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied = Some(text.clone());
+            }
+        }
         self.text.clear();
         self.places.clear();
+        let filled =
+            |s: &&epaint::ClippedShape| matches!(&s.shape, epaint::Shape::Path(p) if p.closed);
+        self.polygons = out.shapes.iter().filter(filled).count();
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
         for s in &out.shapes {
             let seen = s.clip_rect.intersect(window).expand(1.0);
@@ -105,6 +123,12 @@ impl Window {
             .map(|v| v.repaint_delay)
             .min()
             .unwrap_or(Duration::MAX)
+    }
+
+    /// The middle of the first text painted in the last frame that is exactly `text`.
+    pub fn middle_of(&self, text: &str) -> Option<egui::Pos2> {
+        let found = self.places.iter().find(|(t, _)| t == text);
+        found.map(|(_, r)| r.center())
     }
 }
 

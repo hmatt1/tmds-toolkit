@@ -16,6 +16,9 @@ cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0   # 
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0 --ghosts gold,silver --time 12.5
 cargo run -p tmds-app --release -- <file> --view Blocks --select sta/0x07
 cargo run -p tmds-app --release -- <file> --view Cars --select desert/3
+cargo run -p tmds-app --release -- <file> --view Pictures --select "Main menu"
+cargo run -p tmds-app --release -- <file> --view Sounds --select "Horn 3"
+cargo run -p tmds-app --release -- <file> --view Texts --select "new track"
 cargo run -p tmds-app --release -- <file> --open <path> --tab 0  # or selects an entry (case-insensitive) and a tab
 ```
 
@@ -27,8 +30,11 @@ whole-ROM view (`Files` for the file browser). Without options the supported ROM
 `puz/easy/1`, `tracks/prebuild0`; a puzzle's `-Layout` shows its puzzle), in **Blocks** a block by environment and id
 (`sta/0x07`, `rally/45`), listed in its editor folder, in **Cars** a car and its skin as the view numbers it, from 1 to 16
 (`desert/3`; its folder in the files is 2), and if wanted how it is shown: `desert/3/race` (the default), `/others`, `/shop` or
-`/choose`. Case does not matter. On a race, `--ghosts <medals>` shows these ghosts (`gold,silver`; the camera is behind the
-first) and `--time <seconds>` puts them at a race time, paused (`SourceView::ghosts`). Anything not found becomes the error line
+`/choose`, in **Pictures** a title (`Main menu`) or the game's name of a picture (`HUD/Cell/HUD_Small`; with `#3` one picture of a
+sprite file; `text#Hello` writes a text), in **Sounds** a title or a name in the files (`driving/countdown_1`), in **Texts** a
+text's name or else words to search for. Case does not matter. On a race, `--ghosts <medals>` shows these ghosts
+(`gold,silver`; the camera is behind the first) and `--time <seconds>` puts them at a race time, paused (`SourceView::ghosts`).
+Anything not found becomes the error line
 and is printed to stderr.
 They make documentation screenshots reproducible: `docs/images/` was captured this way.
 
@@ -79,7 +85,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 
 - **Top bar:** "Open file…" (native file dialog / the browser's file picker via `rfd`). Files can also be
   dropped anywhere on the window. With the supported ROM loaded: **Files** and the whole-ROM views (**Tracks**, which it
-  opens on, **Blocks** and **Cars**).
+  opens on, **Blocks**, **Cars**, **Pictures**, **Sounds** and **Texts**).
 - **Left:** the entries of the current `DataSource`, as a directory tree. Typing in the filter box switches to
   a flat, virtualized list of matching paths.
 - **Centre:** information about the selected entry (key/value lines from the source), then tabs: the
@@ -108,6 +114,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `test_ui.rs`     | Tests only: runs a view's real UI with made-up input and paints it with egui-wgpu.         |
 | `blocks/mod.rs`  | The Blocks view (whole-ROM): browser, piece model with overlays, info panel.               |
 | `blocks/scene.rs` | Its view model without a GPU: names, placement transform, footprint/collision/trigger overlays. |
+| `blocks/icons.rs` | The editor's small pictures for the list: one texture per environment.                     |
 | `blocks/rom_tests.rs` | ROM tests: every piece view built and validated, headless renders, review PNGs.      |
 | `tracks/mod.rs`  | The Tracks view (whole-ROM): list, cameras, loading, info panel.                           |
 | `tracks/scene.rs` | Its view model without a GPU: models and draws, overlays, labels, texts, puzzle stock.     |
@@ -125,6 +132,16 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `cars/figures.rs` | The figures that compare the three cars.                                                   |
 | `cars/rom_tests.rs` | ROM tests: skins differ only in the paint, all 48 in every look on the GPU, shadow, figures, PNGs. |
 | `cars/view_tests.rs` | The view's UI, loading, drawing, errors and input on made-up cars, without a ROM.       |
+| `pictures/mod.rs` | The Pictures view (whole-ROM): list, sheets, palettes, writing in the game's fonts, info panel. |
+| `pictures/items.rs` | What it lists, in which group, and what it says about each picture; needs no ROM.         |
+| `pictures/canvas.rs` | A picture large: zoom in whole steps, moving, the pattern behind transparency.          |
+| `pictures/thumbs.rs` | The list's small pictures: a few per frame, only so many kept.                          |
+| `sounds/mod.rs`  | The Sounds view (whole-ROM): list, waveform, when the game plays each sound.                |
+| `sounds/player.rs` | Playing a recording: Web Audio, `cpal`, or a sentence why not.                            |
+| `sounds/wav.rs`  | A recording as a WAV file.                                                                 |
+| `texts/mod.rs`   | The Texts view (whole-ROM): the table of all languages, search, copying.                   |
+| `{pictures,sounds,texts}/{rom,view}_tests.rs` | Their UI over everything in the ROM, and on made-up files.       |
+| `save.rs`        | Saving a file: a dialog on the desktop, a download in the browser.                          |
 
 ## The `DataSource` seam
 
@@ -382,8 +399,11 @@ and the settings few people need under **More options**.
   icons only, so the names are the chunk's) or **All blocks** (catalog walk order, `PillarList` parts included, with a
   search by name, which also finds ids and names from the files). Each row shows the name (the shop text in the chosen
   language; else the chunk's `TP_` name, else the model name, with its words apart: the game has no name for those) and,
-  below, what the block is used as and its price. Lists are drawn virtualized (`show_rows`); rows are built when the
-  environment or language changes and filtered when the search changes, never per frame.
+  below, what the block is used as and its price, beside the editor's own small picture of it (`graphics2d::BlockIcons`; 314 of
+  the 402 have one, all but Rally's pillar parts). Lists are drawn virtualized (`show_rows`); rows are built when the
+  environment or language changes and filtered when the search changes, never per frame. The small pictures of an environment
+  are one texture (512 × 512), made when its list is first shown (about 15 ms in a debug build) and freed with the next one's or when
+  another view is shown.
 - **Model (centre).** The piece's model drawn by tmds-render through the model viewer's adapter, with its load
   context (the environment's `Tracks/<Env>/textureBatch`, which the ROM test asserts for every piece). Controls:
   ground or raised variant (balloon/zeppelin: three), rotation 0°/90°/180°/270° applied as
@@ -460,6 +480,75 @@ raw values and all 60 driving parameters are in a collapsed **Technical details*
   costs nothing, and one that does uploads nothing. If small pictures are missing, the list says so.
 - **Not shown.** The shop's 2D background, body lean, smoke, sounds, and what a save says about owned skins.
 
+### Pictures (menus, sprites, fonts)
+
+Everything flat (spec `docs/formats/graphics-2d.md`), from `tmds_core::graphics2d`. File names, bit depths and the reason for
+each match are in a collapsed **Technical details** section.
+
+- **List (left).** Seven groups with small pictures: *Menus* (both screens of a menu, one above the other), *Buttons and icons*,
+  *Race display*, *Track editor*, *Fonts*, *Download icon* and *Never seen in the game*. Each of the 161 pictures is listed
+  once: by itself, or as a screen of the menus that show it. What no player ever sees (57 pictures, among them the three
+  language menus of a European version) is only in the last group, with the reason.
+- **Picture (centre).** Zoom in whole steps (wheel, pinch or buttons), so that every pixel is a sharp square of the same size;
+  drag to move, double-click or **Fit** for all of it. Behind transparent pixels is a pattern, white or black. A menu can be shown
+  as both screens or one; a sprite file as a sheet, where a click picks one, or one by one. The numbers of the sprites are
+  the files', from 0 (for the blocks they are the ids).
+- **Colours (right).** How sure they are, in words: certain, almost certain (by folder), a guess, not known (then in
+  grey), from core's `Certainty`, with core's reason where they are not certain. The loading ring has only "the file's own": the game
+  tints it. The selection arrows and the wireless icons are also offered in the race's palette, where the game shows them, too. The chooser offers the picture's own palettes, the others made for several pictures of its kind, and grey,
+  and the view says when the colours are the user's choice.
+- **Write a text.** The user's text by the game's layout (`Font::layout`) in one of its five fonts, aligned, broken at the
+  screen's width or not, in four colours the game uses. Characters the font does not have are listed; the game draws a `1`
+  for each, and so does the page. It also says that the `&` is only a line in the game's files, and that the game draws the end of
+  Font 48's `~` wrong.
+- **Save as PNG** saves what is shown at its own size, with its transparency (tmds-render's uncompressed writer). On the desktop
+  every file is written beside its target and renamed (`save.rs`), so that a full disk does not cost the file that was there.
+- **Cost.** What there is comes from tables, without the ROM. The files of the chosen picture are decoded once and kept while it
+  is shown; it is composed and uploaded only when the picture, part, palette or text changes. Small pictures are made for the rows in view, up
+  to 8 ms per frame, at most 136 × 192 pixels each; 64 are kept besides those in view. When another view is shown, all of it is freed.
+- **Not shown.** Texts and buttons on the menus (their places exist only in the game's code), the moving loading ring, and the
+  `.NANR` animations, which are all empty.
+
+### Sounds (sound effects)
+
+The 47 effects (spec `docs/formats/sound.md`), from `tmds_core::sound`.
+
+- **List (left)** by group, each with a play button and its length; the four the game never plays are marked. Below it, one
+  sentence says that the four pieces of music are not included and why.
+- **Sound.** Play or stop, repeat (at first as the game does; it can be changed while the sound plays), the waveform with a line where it
+  is, and **Save as WAV** (the same file as `tmds sounds export`: the recording's own rate, the loop in a `smpl` chunk).
+- **What it says (right).** When the game plays it, and for the 23 it changes while driving "This is the recording, not as heard in a
+  race" with what it changes. The descriptions are from the game's code: a crash plays one of four sounds at random, whatever the car hits
+  (`LocalPlayer::update`, `src/car/local_player_update.cpp:133`), so the names "metal" and "wood" say nothing about the obstacle;
+  "skid on dirt" is for every surface but tarmac (`:110-114`); "Slide" is heard when a secret code is entered as a name
+  (`NameEntryScreen::checkName`, `src/overlay3/name_entry.cpp:320`). More in [formats/sound.md](formats/sound.md) 2.
+- **Playing.** Nothing plays before a click. In the browser: Web Audio; the context is made by the first click, sleeps between two sounds and is
+  closed when the view is left. It runs 0.25 s longer than a sound, whose end is still on its way to the loudspeaker then. A sound stops when
+  the tab is hidden (a listener for `visibilitychange`, there while there is a context). If the browser does not let it start
+  within 2.5 s, or takes it away later (a phone call), the view says which. On Windows and macOS: [`cpal`](https://github.com/RustAudio/cpal) 0.18 (Apache-2.0, no default
+  features) on the default device, which is opened for each sound and closed after it; the recording is fitted to the
+  device's rate with straight lines between its samples. For Windows it adds two crates, `cpal` and `dasp_sample`; the `windows` crates are
+  there for wgpu. **On Linux the desktop app does not play:** `cpal` needs the ALSA development files there for every build, and
+  this app builds without dev packages. It then says so, as it does without a sound device; everything else works.
+- **Cost.** The archive's names are read once. Only the chosen effect is decoded, and its waveform worked out again only for another
+  width. While a sound plays, about 30 frames per second are asked for. When another view is shown, the sound stops and is freed.
+
+### Texts (all languages)
+
+The 753 texts of the main program (spec `docs/formats/strings.md`), read by `blocks::scene::Texts` as in Blocks and Tracks.
+
+- **Table.** Names and the chosen languages side by side, by name; at first as many languages as fit. A click shows a text whole
+  in all six, with buttons to copy one, all, or the name, and where the game has it at hand (menus, races and editor,
+  everywhere). The second of two texts of one name, which the game can never find, says so.
+  Under the languages this version of the game does not offer (German, Italian, British English) a line says so.
+- **On a phone** (under 560 points) there is no table: each text has its name and one or two languages, chosen above, below each
+  other. A click shows it in all languages, and **Back to all texts** goes back to the same place.
+- **Search** in all languages and the names at once, also in languages that are not shown, without regard to case, accents or the
+  kind of apostrophe ("demarrer" finds "Démarrer"). Other words start at the top of what they find.
+- **Cost.** The 19 files are read once (about 20 ms in a debug build) and the texts are kept. The search runs when its words
+  change (under 1 ms over all texts in a debug build), and only the rows in view are drawn. A language that cannot be read is left out and named.
+- **Not shown.** The Download Play programs' own set (`strings/download`).
+
 ## Measured (M0, Windows 11, RTX 5070 Ti)
 
 | What                                      | Native (release, Vulkan)            | Web (Chrome, WebGPU, `trunk build --release`) |
@@ -494,6 +583,10 @@ M5 (Cars view): wasm 5,667,015 B raw, 2,326,795 B gzip.
 M6 (ghosts), native release, from the ROM test: decoding a ghost, checking its path against its track's checkpoints and working out
 its notes takes 0.4 ms on average and 1.4 ms at most (270 ghosts); the longest driven line has 10 379 segments. wasm 5,773,771 B
 raw, 2,369,713 B gzip.
+
+M7 (Pictures, Sounds, Texts; the ghost and 2D decoders of tmds-core came in between): wasm 5,993,163 B raw, 2,462,588 B gzip.
+Checked in Chrome (headless, WebGPU, muted): no audio context before the first click on a play button, asleep after a sound,
+closed when the view is left; a PNG and a WAV downloaded; the page requested nothing but its own files.
 
 ## Known limits
 

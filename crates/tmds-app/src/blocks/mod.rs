@@ -11,6 +11,7 @@
 //! overlays once, frees the previous piece's GPU buffers, and uploads on the shared renderer; frames are drawn only
 //! when something changed. The view model (no GPU) is in [`scene`].
 
+mod icons;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
 pub mod scene;
@@ -19,6 +20,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use eframe::egui;
+use tmds_core::graphics2d::BlockIcons;
 use tmds_core::pieces::{Catalog, EnvCatalog, Environment, FolderEntry, Piece, Role};
 use tmds_core::strings::Language;
 use tmds_render::math::IDENTITY4;
@@ -136,6 +138,8 @@ struct BlocksView {
     panels: Option<Panels>,
     /// The view's width in the last frame.
     width: f32,
+    /// The list's small pictures.
+    icons: Option<icons::Icons>,
 }
 
 /// What the buttons of the side panels say when pointed at.
@@ -180,6 +184,7 @@ impl BlocksView {
             heading: None,
             panels: None,
             width: 0.0,
+            icons: None,
         }
     }
 
@@ -243,6 +248,20 @@ impl BlocksView {
             .collect();
         self.rows_for = Some((self.env, self.language));
         self.filtered_for = None;
+    }
+
+    /// The small pictures of the environment in the list.
+    fn refresh_icons(&mut self, ctx: &egui::Context) {
+        if self.icons.as_ref().is_none_or(|i| i.env != self.env) {
+            // The other environment's are freed first.
+            self.icons = None;
+            let env = self.env;
+            let read = self
+                .rom
+                .with_views(|rom, vfs| BlockIcons::load(rom, vfs, env));
+            let read = read.and_then(|r| r.map_err(|e| e.to_string()));
+            self.icons = Some(icons::Icons::new(ctx, env, read));
+        }
     }
 
     fn refilter(&mut self) {
@@ -364,11 +383,19 @@ impl BlocksView {
                 );
         });
         self.refresh_rows();
+        self.refresh_icons(ui.ctx());
         if let Some(e) = &self.texts_error {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 format!("The names cannot be read: {e}"),
             );
+        }
+        if let Some(e) = self.icons.as_ref().and_then(|i| i.error.as_ref()) {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "The small pictures cannot be shown.",
+            )
+            .on_hover_text(e);
         }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.browse, Browse::Folders, "Folders")
@@ -395,7 +422,8 @@ impl BlocksView {
         };
         let cat = data.catalog.env(self.env);
         let selected = self.placement.filter(|p| p.env == self.env).map(|p| p.id);
-        let row_h = ui.text_style_height(&egui::TextStyle::Body) * 2.0 + 6.0;
+        let row_h = row_height(ui);
+        let icon = |id| self.icons.as_ref().and_then(|i| i.get(id));
         match self.browse {
             Browse::Folders => {
                 if cat.folders.is_empty() {
@@ -446,20 +474,20 @@ impl BlocksView {
                                 FolderEntry::Folder { folder: f, .. } => {
                                     let name =
                                         cat.folders.get(*f).map_or("?", |fo| fo.name.as_str());
-                                    if ui
-                                        .add_sized(
-                                            [ui.available_width(), row_h - 4.0],
-                                            egui::Button::new(folder_label(name)),
-                                        )
-                                        .clicked()
-                                    {
+                                    if folder_button(ui, name, row_h) {
                                         go = Some(*f);
                                     }
                                 }
                                 FolderEntry::Piece { id } => {
                                     if let Some(r) =
                                         self.row_of.get(id).and_then(|&i| self.rows.get(i))
-                                        && row_button(ui, r, selected == Some(*id), row_h)
+                                        && row_button(
+                                            ui,
+                                            r,
+                                            icon(*id),
+                                            selected == Some(*id),
+                                            row_h,
+                                        )
                                     {
                                         clicked = Some(*id);
                                     }
@@ -478,7 +506,7 @@ impl BlocksView {
                     .show_rows(ui, row_h, self.filtered.len(), |ui, range| {
                         for &i in self.filtered.get(range).unwrap_or(&[]) {
                             if let Some(r) = self.rows.get(i)
-                                && row_button(ui, r, selected == Some(r.id), row_h)
+                                && row_button(ui, r, icon(r.id), selected == Some(r.id), row_h)
                             {
                                 clicked = Some(r.id);
                             }
@@ -826,6 +854,9 @@ impl BlocksView {
                 ui.weak(note);
             }
         }
+        if let Some(note) = picture_note(piece) {
+            ui.weak(note);
+        }
         if let Some(note) = collision_note(cat.env, piece.id) {
             ui.colored_label(ui.visuals().warn_fg_color, note);
         }
@@ -1007,6 +1038,13 @@ fn folder_label(name: &str) -> String {
     format!("{} ›", readable(name))
 }
 
+/// Why the list has no picture beside a block: the parts of Rally's pillars, which are in no folder either, are the only ones
+/// without (graphics-2d.md 3.5).
+fn picture_note(piece: &Piece) -> Option<&'static str> {
+    let part = piece.tp_name.is_none();
+    part.then_some("The editor has no picture: the game places this part itself.")
+}
+
 /// A note on the two blocks whose collision mesh does not match their model in the game's own files
 /// (`docs/formats/hzc.md` §7), so that nobody takes it for a mistake of this viewer.
 fn collision_note(env: Environment, id: u8) -> Option<&'static str> {
@@ -1029,37 +1067,75 @@ fn parse_selection(name: &str) -> Option<(Environment, u8)> {
     Some((env, id.ok()?))
 }
 
-/// One list row: the name, and what it is used as or costs. Returns whether it was clicked.
-fn row_button(ui: &mut egui::Ui, r: &PieceRow, selected: bool, h: f32) -> bool {
-    let mut job = egui::text::LayoutJob::default();
-    let body = egui::TextStyle::Body.resolve(ui.style());
-    let small = egui::TextStyle::Small.resolve(ui.style());
-    let strong = ui.visuals().strong_text_color();
-    let weak = ui.visuals().weak_text_color();
-    job.append(
-        &r.title,
-        0.0,
-        egui::TextFormat {
-            font_id: body,
-            color: strong,
-            ..Default::default()
-        },
-    );
-    job.append(
-        &format!("\n{}", r.secondary),
-        0.0,
-        egui::TextFormat {
-            font_id: small,
-            color: weak,
-            ..Default::default()
-        },
-    );
-    // Justified, so the whole width is clickable, with the text at the left.
-    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-        ui.add(egui::Button::selectable(selected, job).min_size(egui::vec2(0.0, h - 4.0)))
-    })
-    .inner
-    .clicked()
+/// The height of every row of the list, folders too: `show_rows` counts on it. Two lines of text beside a picture.
+fn row_height(ui: &egui::Ui) -> f32 {
+    let text = ui.text_style_height(&egui::TextStyle::Body) * 2.0 + 2.0;
+    text.max(icons::SIDE as f32 + 2.0)
+}
+
+/// A sub-folder in the list. Returns whether it was clicked.
+fn folder_button(ui: &mut egui::Ui, name: &str, h: f32) -> bool {
+    let button = egui::Button::new(folder_label(name)).truncate();
+    ui.add_sized([ui.available_width(), h], button).clicked()
+}
+
+/// One list row: the editor's small picture, the name, and what it is used as or costs, each cut to one line. Returns whether
+/// it was clicked.
+fn row_button(
+    ui: &mut egui::Ui,
+    r: &PieceRow,
+    icon: Option<(egui::TextureId, egui::Rect)>,
+    selected: bool,
+    h: f32,
+) -> bool {
+    let size = egui::vec2(ui.available_width(), h);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        let label = format!("{}, {}", r.title, r.secondary);
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, label)
+    });
+    if !ui.is_rect_visible(rect) {
+        return response.clicked();
+    }
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    if selected || response.hovered() || response.has_focus() {
+        let v = ui.style().interact_selectable(&response, selected);
+        painter.rect(
+            rect,
+            v.corner_radius,
+            v.weak_bg_fill,
+            v.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let side = icons::SIDE as f32;
+    let left = rect.left() + ui.spacing().button_padding.x;
+    if let Some((id, uv)) = icon {
+        let at = egui::pos2(left, rect.center().y - side / 2.0);
+        let place = egui::Rect::from_min_size(at, egui::Vec2::splat(side));
+        painter.image(id, place, uv, egui::Color32::WHITE);
+    }
+    // Left free without a picture, too, so that the names stay in line.
+    let left = left + side + 6.0;
+    let line = |text: &str, style: egui::TextStyle, color| {
+        let font = style.resolve(ui.style());
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - left - 4.0);
+        painter.layout_job(job)
+    };
+    let v = ui.visuals();
+    let title = line(&r.title, egui::TextStyle::Body, v.strong_text_color());
+    let below = line(&r.secondary, egui::TextStyle::Small, v.weak_text_color());
+    let top = rect.center().y - (title.size().y + below.size().y) / 2.0;
+    let second = egui::pos2(left, top + title.size().y);
+    let cut = title.elided || below.elided;
+    painter.galley(egui::pos2(left, top), title, v.text_color());
+    painter.galley(second, below, v.text_color());
+    let clicked = response.clicked();
+    if cut {
+        response.on_hover_text(format!("{}\n{}", r.title, r.secondary));
+    }
+    clicked
 }
 
 fn fx(v: i32) -> String {
@@ -1300,6 +1376,7 @@ impl SourceView for BlocksView {
         if let Some(g) = &mut self.gpu {
             g.release();
         }
+        self.icons = None;
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -1341,7 +1418,7 @@ impl SourceView for BlocksView {
         if panels.list {
             egui::Panel::left("blocks_browser")
                 .resizable(true)
-                .default_size(300.0)
+                .default_size(330.0)
                 .show(ui, |ui| self.browser(ui));
         }
         if panels.info {
@@ -1367,6 +1444,43 @@ impl SourceView for BlocksView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The list scrolls by the height of a row, so each one must have exactly that, however long its name.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn every_row_has_the_height_the_list_counts_on() {
+        let row = |title: &str, secondary: &str| PieceRow {
+            id: 1,
+            title: title.to_owned(),
+            source: NameSource::ShopText,
+            secondary: secondary.to_owned(),
+            internal: String::new(),
+        };
+        let long = "a long name ".repeat(20);
+        let rows = [row("Short", "free"), row(&long, &long)];
+        let mut w = crate::test_ui::Window::new(None, [330, 600]);
+        for selected in [false, true] {
+            w.frame(Vec::new(), |ui| {
+                let h = row_height(ui);
+                let step = h + ui.spacing().item_spacing.y;
+                let mut top = ui.next_widget_position().y;
+                let mut check = |ui: &egui::Ui, what: &str| {
+                    let next = ui.next_widget_position().y;
+                    assert!((next - top - step).abs() < 0.01, "{what}: {}", next - top);
+                    top = next;
+                };
+                for r in &rows {
+                    row_button(ui, r, None, selected, h);
+                    check(ui, &r.title);
+                }
+                for name in ["Tilt", &long] {
+                    folder_button(ui, name, h);
+                    check(ui, name);
+                }
+            });
+        }
+        assert!(w.find("Short").is_some() && w.find("free").is_some());
+    }
 
     #[test]
     fn only_the_two_sculptures_have_a_collision_note() {

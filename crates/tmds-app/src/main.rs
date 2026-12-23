@@ -9,7 +9,10 @@ mod data_source;
 mod hex_view;
 mod loader;
 mod model_view;
+mod pictures;
 mod rom_source;
+mod save;
+mod sounds;
 /// The one GPU device the ROM tests share (see there for why).
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tmds-render/tests/common/mod.rs"]
@@ -17,6 +20,7 @@ mod test_gpu;
 /// Runs the views' real UI and painting on the shared test device.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_ui;
+mod texts;
 mod tracks;
 mod viewers;
 

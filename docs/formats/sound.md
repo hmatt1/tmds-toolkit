@@ -85,8 +85,22 @@ game".
   name up among the loaded effects (`:477`). Names are compared without regard to case.
 - **By situation** (`src/sound/audio_manager.cpp`): menus load `MENU_BASIC` and `MENU` (`audioManagerLoadMenuSounds`,
   `:328`); the editor adds `EDITOR` (`:356`); a race loads `MENU_BASIC`, `DRIVING`, the environment's archive, one
-  horn, the environment's music, and `SEQARC_CAR_<car>` (`audioManagerLoadRaceSounds`, `:385-495`). The editor's test
-  drive plays `AMBIENT` instead of music.
+  horn, the environment's music, and `SEQARC_CAR_<car>` (`audioManagerLoadRaceSounds`, `:385-495`). The track editor is
+  mode 6 of the race setup (`src/overlay3/race_starter.cpp:121-123`), for which `InGameMode::enter` passes 3-5 for the
+  environment (`src/core/in_game_mode.cpp:253-267`): this loads `EDITOR`, `MENU` and, if the profile's `ambient` is set,
+  the environment's ambience, which then plays **instead of music all through the editor and its test drive** (`:441-457`).
+- **Puzzles** are played with the editor's tools but are not mode 6, so by the code neither `EDITOR` nor `MENU` is loaded and
+  `EDITOR_STAMP`, `EDITOR_DELETE` and `EDITOR_ROTATE` are not found. Read from code, not heard.
+- **Crashes.** `LocalPlayer::update` picks one of the four `COLLISION_*` at random, whatever the car hits
+  (`src/car/local_player_update.cpp:133`): "metal" and "wood" say nothing about the obstacle. Driving against the edge of
+  the world always plays `COLLISION_METAL_1` (`:121-125`; `carAudioPlayBoundsHit`, `src/overlay2/ov002_car_audio.cpp:860`).
+  In the editor `COLLISION_WOOD_1` means that a block has no room to turn (`src/editor/track_editor.cpp:1495-1497`).
+- **Skids.** `SKID_TARMAC` is for a rear wheel on surface 0, `SKID_DIRT` for one on **any other surface**, not only dirt; both
+  can sound together (`src/car/local_player_update.cpp:108-114`).
+- **`MENU_SLIDE`** plays in one place only: when a secret code is entered as a name (`NameEntryScreen::checkName`,
+  `src/overlay3/name_entry.cpp:317-320`).
+- **`EDITOR_STAMP`** is also the sound of undo and redo (`TrackEditor::onUndo`, `onRedo`,
+  `src/editor/track_editor.cpp:1863,1879`).
 - **Horn** = skin number modulo 8 (`InGameMode::enter`, `src/core/in_game_mode.cpp:253`; [cars.md](cars.md) 4.1). A
   car page can therefore offer "play this skin's horn".
 - **Engine.** The player's car plays `CAR_IDLE`, `CAR_LOW` and `CAR_MED` together. `Scripts/config/caraudio` gives
@@ -107,7 +121,7 @@ game".
 | `MENU_*`, `EDITOR_STAMP`, `EDITOR_DELETE`, `EDITOR_ROTATE`, `COUNTDOWN_*`, `CHECKPOINT`, `SPEEDBOOST`, `AMBIENT`; `COLLISION_WOOD_1` in the editor (`src/editor/track_editor.cpp:1497`) | `SoundSystem::play`, `sound_system.cpp:477` | nothing |
 | Player's engine: `CAR_IDLE`, `CAR_LOW`, `CAR_MED` | the world | every frame: volume by rpm, and pitch raised with that volume by up to about 6 semitones, plus Doppler (`carAudioUpdateEngine`, `ov002_car_audio.cpp:677-712`) |
 | Nearest other car: `CAR_IDLE`, `CAR_MED` | the world | every frame: volume by driving or idling, pitch by speed and Doppler (`carAudioUpdateCar`, `:728-789`) |
-| `SKID_TARMAC`, `SKID_DIRT` | the world | volume fades in and out in steps of 18; dirt reaches only a quarter (`carAudioUpdateSkids`, `:556-606`) |
+| `SKID_TARMAC`, `SKID_DIRT` | the world | volume fades in and out in steps of 18; dirt reaches only a quarter of the volume setting (`carAudioUpdateSkids`, `:556-606`) |
 | `COLLISION_*` | the world | volume by speed and angle, at least 32 of 127 (`carAudioPlayCollision`, `:820-856`). A pitch is requested too, but before the sound has started, so by the code it has no effect (`WorldSounds::setPitch`, `src/sound/world_sounds.cpp:548-557`; `startAudible`, `:322-337`) |
 | `HORN` | the world, at the player's own car only | nothing of its own (`carAudioPlayHorn`, `:881-892`) |
 

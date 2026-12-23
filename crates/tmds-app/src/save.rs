@@ -1,0 +1,326 @@
+//! Saving something the app made (a picture, a sound) as a file of the user's.
+//!
+//! - Native: the save dialog and the writing run on a worker thread, as opening a file does ([`crate::loader`]).
+//! - Web: the browser downloads the bytes from this page's own memory. Nothing is sent anywhere.
+//! - Tests: the file is kept in [`Saver::saved`], so that no test opens a dialog.
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use eframe::egui;
+
+/// What kind of file it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Png,
+    Wav,
+}
+
+impl Kind {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Wav => "wav",
+        }
+    }
+
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
+    fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG picture",
+            Self::Wav => "WAV sound",
+        }
+    }
+
+    #[cfg(all(not(test), target_arch = "wasm32"))]
+    fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Wav => "audio/wav",
+        }
+    }
+}
+
+/// What the worker thread reports. `Ok(None)`: the user changed their mind.
+#[cfg(not(target_arch = "wasm32"))]
+type Outcome = Result<Option<String>, String>;
+
+/// How the worker thread reports.
+#[cfg(not(target_arch = "wasm32"))]
+struct Channel(Sender<Outcome>, Receiver<Outcome>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for Channel {
+    fn default() -> Self {
+        let (tx, rx) = channel();
+        Self(tx, rx)
+    }
+}
+
+#[derive(Default)]
+pub struct Saver {
+    #[cfg(not(target_arch = "wasm32"))]
+    channel: Channel,
+    /// A dialog is open or a file is being written.
+    busy: bool,
+    message: Option<Result<String, String>>,
+    #[cfg(test)]
+    pub saved: Vec<(String, Vec<u8>)>,
+}
+
+impl Saver {
+    /// Saves `bytes`, asking the user where (in a browser: into its downloads). `name` is without the extension.
+    pub fn start(&mut self, ctx: &egui::Context, name: &str, kind: Kind, bytes: Vec<u8>) {
+        let file = format!("{}.{}", safe_name(name), kind.extension());
+        self.message = None;
+        self.deliver(ctx, file, kind, bytes);
+    }
+
+    #[cfg(test)]
+    fn deliver(&mut self, _ctx: &egui::Context, file: String, _kind: Kind, bytes: Vec<u8>) {
+        self.message = Some(Ok(format!("Saved as {file}.")));
+        self.saved.push((file, bytes));
+    }
+
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
+    fn deliver(&mut self, ctx: &egui::Context, file: String, kind: Kind, bytes: Vec<u8>) {
+        self.busy = true;
+        let (tx, ctx) = (self.channel.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let path = rfd::FileDialog::new()
+                .set_file_name(file)
+                .add_filter(kind.label(), &[kind.extension()])
+                .save_file();
+            let outcome = path.map(|p| write(&p, &bytes)).transpose();
+            // The receiver lives as long as the view; a failed send means it is gone.
+            let _ = tx.send(outcome);
+            ctx.request_repaint();
+        });
+    }
+
+    #[cfg(all(not(test), target_arch = "wasm32"))]
+    fn deliver(&mut self, _ctx: &egui::Context, file: String, kind: Kind, bytes: Vec<u8>) {
+        self.message = Some(match web::download(&file, kind.mime(), &bytes) {
+            Ok(()) => Ok(format!("Your browser is downloading {file}.")),
+            Err(e) => Err(format!("The browser did not take the file: {e:?}")),
+        });
+    }
+
+    /// Something could not even be made into a file.
+    pub fn fail(&mut self, why: String) {
+        self.message = Some(Err(why));
+    }
+
+    /// Forgets the last message: it was about something else.
+    pub fn clear(&mut self) {
+        self.message = None;
+    }
+
+    /// The button. Returns whether it was clicked.
+    pub fn button(&mut self, ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        while let Ok(outcome) = self.channel.1.try_recv() {
+            self.busy = false;
+            self.message = outcome
+                .map(|p| p.map(|p| format!("Saved as {p}.")))
+                .transpose();
+        }
+        ui.add_enabled(enabled && !self.busy, egui::Button::new(text))
+            .clicked()
+    }
+
+    /// What became of the last file, if there is anything to say.
+    pub fn show_message(&self, ui: &mut egui::Ui) {
+        match &self.message {
+            Some(Ok(text)) => {
+                ui.weak(text);
+            }
+            Some(Err(text)) => {
+                ui.colored_label(ui.visuals().error_fg_color, text);
+            }
+            None => {}
+        }
+    }
+}
+
+/// Letters, digits, `-` and `_`; everything else becomes `_`, so that every system takes the name.
+fn safe_name(name: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let name: String = name
+        .chars()
+        .map(|c| if safe(c) { c } else { '_' })
+        .collect();
+    if name.is_empty() {
+        "file".to_owned()
+    } else {
+        name
+    }
+}
+
+/// Writes the file and gives back its path.
+#[cfg(not(target_arch = "wasm32"))]
+fn write(path: &std::path::Path, bytes: &[u8]) -> Result<String, String> {
+    use std::io::Write as _;
+    let shown = path.display().to_string();
+    match replace(path, |f| f.write_all(bytes)) {
+        Ok(()) => Ok(shown),
+        Err(e) => Err(format!("{shown} could not be written: {e}")),
+    }
+}
+
+/// Fills a new file beside `path`, then gives it that name. If anything fails (a full disk), what was there stays as it is,
+/// and nothing else is left behind.
+#[cfg(not(target_arch = "wasm32"))]
+fn replace(
+    path: &std::path::Path,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let unique = now.map_or(0, |d| d.as_nanos());
+    let mut part = std::ffi::OsString::from(".");
+    part.push(name);
+    part.push(format!(".{}-{unique}.part", std::process::id()));
+    let part = path.with_file_name(part);
+    // Never one that is there already: it would not be ours to remove.
+    let mut file = std::fs::File::create_new(&part)?;
+    let filled = fill(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    let done = filled.and_then(|()| std::fs::rename(&part, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+#[cfg(all(not(test), target_arch = "wasm32"))]
+mod web {
+    use std::cell::RefCell;
+
+    use wasm_bindgen::{JsCast as _, JsValue};
+    use web_sys::js_sys::{Array, Uint8Array};
+    use web_sys::{Blob, BlobPropertyBag, HtmlAnchorElement, Url};
+
+    thread_local! {
+        /// The last download's address. The browser may still read from it after the click, so it is let go of when the
+        /// next file is saved.
+        static LAST: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Has the browser download `bytes` as a file: a link to them is made and clicked.
+    pub fn download(file: &str, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        let parts = Array::new();
+        parts.push(&Uint8Array::from(bytes));
+        let options = BlobPropertyBag::new();
+        options.set_type(mime);
+        let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &options)?;
+        let url = Url::create_object_url_with_blob(&blob)?;
+        if let Some(old) = LAST.with(|l| l.borrow_mut().replace(url.clone())) {
+            let _ = Url::revoke_object_url(&old);
+        }
+        let document = web_sys::window().and_then(|w| w.document());
+        let link = document.ok_or("no document")?.create_element("a")?;
+        let link: HtmlAnchorElement = link.dyn_into().map_err(JsValue::from)?;
+        link.set_href(&url);
+        link.set_download(file);
+        link.click();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_suit_every_system() {
+        assert_eq!(
+            safe_name("FrontEnd/Screen/A b:..\\c"),
+            "FrontEnd_Screen_A_b____c"
+        );
+        assert_eq!(safe_name(""), "file");
+        assert_eq!(safe_name("menu-1_a"), "menu-1_a");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_that_cannot_be_written_is_an_error_with_its_name() {
+        let dir = std::env::temp_dir().join(format!("tmds-app-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let good = dir.join("a.png");
+        let written = write(&good, b"abc");
+        let bytes = std::fs::read(&good);
+        // A folder that does not exist.
+        let bad = write(&dir.join("none").join("a.png"), b"abc");
+        std::fs::remove_dir_all(&dir).expect("removed");
+        assert_eq!(written, Ok(good.display().to_string()));
+        assert_eq!(bytes.expect("the file"), b"abc");
+        let error = bad.expect_err("no such folder");
+        assert!(error.contains("could not be written"), "{error}");
+        assert!(error.contains("a.png"), "{error}");
+    }
+
+    /// A disk that is full in the middle of it costs nobody the file that was there.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_save_leaves_the_old_file() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("tmds-app-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let names = || {
+            let files = std::fs::read_dir(&dir).expect("the folder");
+            let names = files.map(|f| f.expect("a file").file_name().into_string());
+            names.collect::<Result<Vec<_>, _>>().expect("names")
+        };
+        let path = dir.join("a.wav");
+        let first = write(&path, b"old");
+        let full = replace(&path, |f| {
+            f.write_all(b"ne")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        let after_full = (std::fs::read(&path), names());
+        let second = write(&path, b"new");
+        let after_second = (std::fs::read(&path), names());
+        // A folder is in the way of the name.
+        let folder = dir.join("b.wav");
+        std::fs::create_dir(&folder).expect("a folder");
+        let blocked = write(&folder, b"x");
+        let after_blocked = names().len();
+        std::fs::remove_dir_all(&dir).expect("removed");
+        assert!(first.is_ok() && second.is_ok());
+        assert_eq!(
+            full.expect_err("full").kind(),
+            std::io::ErrorKind::StorageFull
+        );
+        assert_eq!(after_full.0.expect("still there"), b"old");
+        assert_eq!(after_full.1, ["a.wav"], "nothing else is left");
+        assert_eq!(after_second.0.expect("there"), b"new");
+        assert_eq!(after_second.1, ["a.wav"]);
+        assert!(blocked.is_err());
+        assert_eq!(after_blocked, 2);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_dialog_that_is_closed_says_nothing() {
+        let mut w = crate::test_ui::Window::new(None, [400, 200]);
+        let mut s = Saver {
+            busy: true,
+            ..Saver::default()
+        };
+        for (outcome, said) in [
+            (Ok(None), ""),
+            (Ok(Some("x.png".to_owned())), "Saved as x.png."),
+            (Err("no room".to_owned()), "no room"),
+        ] {
+            s.busy = true;
+            s.channel.0.send(outcome).expect("sent");
+            w.frame(Vec::new(), |ui| {
+                s.button(ui, "Save", true);
+                s.show_message(ui);
+            });
+            assert!(!s.busy);
+            assert_eq!(w.text.trim(), format!("Save\n{said}").trim());
+        }
+    }
+}

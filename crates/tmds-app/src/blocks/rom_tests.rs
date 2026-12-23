@@ -381,6 +381,7 @@ fn ui_runs_over_every_piece_without_gpu() {
         "{text}"
     );
     view.placement = None;
+    let mut pictures = 0;
     for (k, env) in Environment::ALL.into_iter().enumerate() {
         view.env = env;
         view.browse = if k == 1 {
@@ -393,6 +394,21 @@ fn ui_runs_over_every_piece_without_gpu() {
         }
         frame(&mut view);
         assert_eq!(view.rows_for, Some((env, view.language)));
+        // The editor's small pictures: every block but Rally's pillar parts has one.
+        let icons = view.icons.as_ref().expect("read with the list");
+        assert_eq!((icons.env, &icons.error), (env, &None));
+        let with = view.rows.iter().filter(|r| icons.get(r.id).is_some());
+        pictures += with.count();
+        for r in view.rows.iter().filter(|r| icons.get(r.id).is_none()) {
+            assert!(r.secondary.contains("part of a pillar"), "{r:?}");
+        }
+        // Exactly those say so in the details.
+        if let super::DataState::Ready(data) = &view.state {
+            for (id, piece) in &data.catalog.env(env).pieces {
+                let said = super::picture_note(piece).is_some();
+                assert_eq!(said, icons.get(*id).is_none(), "{env:?} {id}");
+            }
+        }
         // D3: after switching the list to another environment, the heading still names the selected piece of
         // its own environment.
         if let (Some(p), super::DataState::Ready(data)) = (view.placement, &view.state) {
@@ -421,7 +437,17 @@ fn ui_runs_over_every_piece_without_gpu() {
             selected += 1;
         }
     }
-    assert_eq!(selected, 402);
+    assert_eq!((selected, pictures), (402, 314));
+    // They are made once, and freed with the view.
+    let id = |v: &super::BlocksView| Some(v.icons.as_ref()?.get(1)?.0);
+    let before = id(&view);
+    frame(&mut view);
+    assert!(before.is_some() && id(&view) == before);
+    crate::viewers::SourceView::hide(&mut view);
+    assert!(view.icons.is_none());
+    let start = std::time::Instant::now();
+    view.refresh_icons(&eframe::egui::Context::default());
+    eprintln!("small pictures of one environment: {:?}", start.elapsed());
 }
 
 /// The view as the app runs it, on the GPU: a target, a model and lines that cannot be allocated.

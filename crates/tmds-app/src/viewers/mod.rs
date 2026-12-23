@@ -128,6 +128,18 @@ pub const SOURCE_VIEWS: &[SourceRegistration] = &[
         name: "Cars (cars and skins)",
         open: crate::cars::open,
     },
+    SourceRegistration {
+        name: "Pictures (menus, sprites, fonts)",
+        open: crate::pictures::open,
+    },
+    SourceRegistration {
+        name: "Sounds (sound effects)",
+        open: crate::sounds::open,
+    },
+    SourceRegistration {
+        name: "Texts (all languages)",
+        open: crate::texts::open,
+    },
 ];
 
 /// The source views for a loaded ROM.
@@ -167,7 +179,9 @@ impl Panels {
     /// From this width on both fit beside the picture.
     const BOTH: f32 = 860.0;
     /// From this width on one of them does. In a narrower view, as on a phone, an open panel takes the picture's place.
-    const ONE: f32 = 560.0;
+    pub const ONE: f32 = 560.0;
+    /// Instead of what the list's button says, for a view that has no such panel: there is no button then.
+    pub const NO_LIST: &str = "";
 
     /// What fits a window `width` points wide, leaving most of it to the picture.
     pub fn for_width(width: f32) -> Self {
@@ -197,6 +211,7 @@ impl Panels {
         let p = open.get_or_insert_with(|| Self::for_width(now));
         p.shrink(*width, now);
         *width = now;
+        p.list &= list != Self::NO_LIST;
         if now < Self::BOTH {
             let list_was_open = p.list;
             egui::Panel::top("side_panels").show(ui, |ui| {
@@ -222,7 +237,9 @@ impl Panels {
 
     /// The buttons that open and close them, with what each says when pointed at.
     pub fn toggles(&mut self, ui: &mut egui::Ui, list: &str, info: &str) {
-        ui.toggle_value(&mut self.list, "List").on_hover_text(list);
+        if list != Self::NO_LIST {
+            ui.toggle_value(&mut self.list, "List").on_hover_text(list);
+        }
         ui.toggle_value(&mut self.info, "Details")
             .on_hover_text(info);
     }

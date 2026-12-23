@@ -125,7 +125,8 @@ pub struct Startup {
     /// A whole-ROM view by its title (`Blocks`, case-insensitive), or `Files` for the file browser. Without it a
     /// ROM opens on its tracks, or on the files when `open` or `tab` ask for one.
     pub view: Option<String>,
-    /// What to show in that view: a track (`sta/easy/0`), a block (`sta/0x07`) or a car's skin (`desert/3`).
+    /// What to show in that view: a track (`sta/easy/0`), a block (`sta/0x07`), a car's skin (`desert/3`), a picture
+    /// (`Main menu`), a sound (`Horn 3`) or a text (by name, or a word in it).
     pub select: Option<String>,
     /// The ghosts to show on that track, by medal (`gold,silver`): the camera is behind the first.
     pub ghosts: Option<String>,
@@ -548,10 +549,8 @@ impl TmdsApp {
             }
             if !self.source_views.is_empty() {
                 ui.separator();
-                ui.selectable_value(&mut self.mode, None, "Files");
-                for (i, v) in self.source_views.iter().enumerate() {
-                    ui.selectable_value(&mut self.mode, Some(i), v.title());
-                }
+                let titles = self.source_views.iter().map(|v| v.title());
+                mode_buttons(ui, &mut self.mode, titles);
             }
         });
     }
@@ -684,6 +683,18 @@ impl TmdsApp {
             Some(viewer) => viewer.ui(ui, &sel.bytes),
             None => self.hex.ui(ui, &sel.bytes),
         }
+    }
+}
+
+/// The file browser's button and one for each view.
+fn mode_buttons<'a>(
+    ui: &mut egui::Ui,
+    mode: &mut Option<usize>,
+    titles: impl Iterator<Item = &'a str>,
+) {
+    ui.selectable_value(mode, None, "Files");
+    for (i, title) in titles.enumerate() {
+        ui.selectable_value(mode, Some(i), title);
     }
 }
 
@@ -964,6 +975,39 @@ mod tests {
             show(&mut w, &errors, Some(at)).1
         });
         assert!(clicked, "nothing dismisses it");
+    }
+
+    /// On a phone the bar takes more lines, but every view can be reached.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn every_view_can_be_reached_in_a_narrow_window() {
+        let titles = viewers::SOURCE_VIEWS.iter();
+        let titles: Vec<&str> = titles
+            .map(|v| v.name.split(" (").next().unwrap_or_default())
+            .collect();
+        assert_eq!(titles.len(), 6);
+        for width in [1280, 390, 320] {
+            let mut w = crate::test_ui::Window::new(None, [width, 700]);
+            let mut mode = None;
+            let ui = |ui: &mut egui::Ui, mode: &mut Option<usize>| {
+                egui::Panel::top("menu").show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let _ = ui.button("Open file…");
+                        ui.separator();
+                        mode_buttons(ui, mode, titles.iter().copied());
+                    });
+                });
+            };
+            for _ in 0..3 {
+                w.frame(Vec::new(), |u| ui(u, &mut mode));
+            }
+            for (i, title) in titles.iter().enumerate() {
+                w.click(title, |u| ui(u, &mut mode));
+                assert_eq!(mode, Some(i), "{title} at {width}");
+            }
+            w.click("Files", |u| ui(u, &mut mode));
+            assert_eq!(mode, None);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
