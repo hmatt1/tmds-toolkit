@@ -96,8 +96,22 @@ network in front, or the one that is put together from what was picked (3).
 **For every example, from the beginning:** the same switches on the command line, a log for TensorBoard, Weights & Biases only if somebody asks for it (it sends data away), fixed seeds. CleanRL's `tuner_example.py` shows how to let the computer look for good settings; ours comes with the
 fair test (A3), since a search for settings needs a number to go by.
 
-**Beside CleanRL:** [CORL](https://github.com/corl-team/CORL) for recorded drives (A6). [LeanRL](https://github.com/meta-pytorch/LeanRL) makes the same kind of files quicker with `torch.compile`; it reports up to 6.8 times for PPO on Atari and 5.7 for SAC, on a data centre's card, and
-is no longer looked after (archived). The idea is worth it, since most of our time goes into network and learning, so it is a point of A10.
+**Beside CleanRL:** [CORL](https://github.com/corl-team/CORL) for recorded drives (A6). [LeanRL](https://github.com/meta-pytorch/LeanRL) showed how to make the same kind of files quicker; it is no longer looked after, and is not needed for it: PyTorch
+has all of it.
+
+**Quicker with PyTorch alone (A10).** Most of our time goes into the network and the learning, so this is where it counts. Looked up in PyTorch's source on 2026-12-23:
+
+1. **`torch.compile`** for the update and for `get_action_and_value`. `mode="reduce-overhead"` records CUDA graphs **by itself**; so a function gets either that mode, or the usual mode and a graph of our own around it (`tensordict`'s `CudaGraphModule`
+   does the latter). Not one inside the other. PyTorch promises no gain, and leaves out graphs that change their inputs.
+2. **`capturable=True` in Adam**, since its step is recorded too; the learning rate then has to be a tensor that is written into, or the falling rate would stay as it was when recorded.
+3. **The whole inner loop** (network, buttons, physics, what it sees, reward) as one CUDA graph. Our kernels run on PyTorch's own stream, so they can be recorded like PyTorch's, but **nobody has tried it**. It needs from us:
+   - memory that is always the same: today each step hands out new tensors (`copy=False` is the beginning of it);
+   - nothing that asks the card for an answer, and nothing that the processor counts along: work on the processor is left out when a graph is played again, without a word. Our late check for a forbidden button and our waiting between streams have to
+     move outside;
+   - the same shapes always. Ours are.
+4. **Proof:** the same drives, number for number, with and without the graph. PyTorch warns that breaking some of these rules gives wrong numbers in silence.
+
+LeanRL reported up to 6.8 times for PPO on Atari and 5.7 for SAC, on a data centre's card and against files that copy between processor and card. Ours no longer copies, so less is left to gain; how much, only a try can say.
 
 ## 5. Milestones
 
@@ -112,7 +126,7 @@ is no longer looked after (archived). The idea is worth it, since most of our ti
 | **A7** | **An agent for any track** | `road_ahead` with cross-attention, PPG, stacked moments, LSTM, transformer memory | On tracks never driven, shown to be better than without it, or left out |
 | **A8** | **Eyes** | Depth camera, then pictures drawn on the card | An agent that sees only pictures finishes one track |
 | **A9** | **Search with a network** | An AlphaZero-style search on the exact simulator | Beats the same network without the search |
-| **A10** | **Faster and larger** | `torch.compile` for network and learning, a search for good settings, JAX, several cards | Measured, before and after, on the same test |
+| **A10** | **Faster and larger** | `torch.compile` and CUDA graphs, first for the update, then for the whole inner loop; a search for good settings; JAX; several cards | The same drives, number for number, in less time. The first step (points 1 and 2) can come with A4 |
 | **Along the way** | **In the app** | Watch agents learn; mark a stretch in the input editor and send it to training; open the result as a ghost; compare agents | |
 
 ```text
