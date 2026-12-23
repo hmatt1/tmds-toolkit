@@ -305,6 +305,9 @@ impl TracksView {
         let loads_track = self.screen.picture.loading.is_some();
         let loads_cars = self.step_ghosts(ui.ctx());
         egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
+        if self.has_lab() {
+            self.lab_side(ui);
+        }
         let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
         self.drive_over(ui, rect);
@@ -394,6 +397,7 @@ impl TracksView {
             open_keys = w.button_here(button("Keys"), "Which keys do what, and choosing others");
             crate::sounds::panel::button(w, &self.playback.studio);
             open_sound = w.button_here(button("Volume"), VOLUME);
+            self.lab_button(w, 30.0);
             // A finished drive that a restart has taken away.
             if let Some(last) = self.last_here() {
                 let text = format!("Keep the last drive ({last})");
@@ -506,6 +510,8 @@ impl TracksView {
             && !self.driving.stopping
             && !self.driving.keys_open
             && !self.sound_open.get()
+            // The arrows are there.
+            && !self.has_lab()
             && w.refused().is_none()
         {
             let center = rect.center();

@@ -30,6 +30,7 @@ pub mod made_up;
 mod names;
 mod over;
 mod own;
+mod physics;
 mod race;
 mod race_display;
 mod registry;
@@ -67,6 +68,10 @@ pub use looks::{CarLamps, Looks, PUFFS, Puff, Seen};
 pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
 pub use over::{Audience, Over, StartLamp, StartSign};
 pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};
+pub use physics::{
+    Estimate, Force, Known, Lab, Overlays, Pull, Seen as SeenStep, StageName, Text, Who, forces,
+    phase_line, phase_title, sentences, surface_name, text_of, with_unit,
+};
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
 pub use race_display::{RaceDisplay, ShownSplit};
 pub use registry::{CommandKind, FieldSpec, Spec};
@@ -80,5 +85,7 @@ pub use sounds::{
     Turn, die,
 };
 pub use studio::{Build, Grounds, Picture, Reader, Report, Shell, Studio, Wish};
+/// A step in full, for the physics lab.
+pub use tmds_sim::record;
 /// What the keys of whoever drives press, how the drive stands, and what it is driven on.
 pub use tmds_sim::{Buttons, Status, World};

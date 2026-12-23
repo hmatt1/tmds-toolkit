@@ -28,6 +28,7 @@ use super::fit::{Fit, fit};
 use super::garage::{Car, Garage};
 use super::held_lines::{HeldLines, LineDraw};
 use super::held_over::{HeldOver, PictureDraw};
+use super::physics::held::HeldLab;
 use super::scene::{self, Converter, Lamp};
 use super::smoke::{PuffDraw, Smoke};
 use super::stage::Stage;
@@ -104,6 +105,8 @@ pub struct TrackPicture {
     smoke: Smoke,
     pub lines: HeldLines,
     pub over: HeldOver,
+    /// What the physics lab shows of a step. Empty while it is closed.
+    pub lab: HeldLab,
     pub errors: Errors,
     failed: [bool; 3],
 }
@@ -122,6 +125,7 @@ impl TrackPicture {
             smoke: Smoke::default(),
             lines: HeldLines::default(),
             over: HeldOver::default(),
+            lab: HeldLab::default(),
             errors: Errors::default(),
             failed: [false; 3],
         }
@@ -268,6 +272,7 @@ impl TrackPicture {
         }
         any | self.lines.drop_failed()
             | self.over.drop_failed()
+            | self.lab.drop_failed()
             | self.garage.drop_failed()
             | self.smoke.drop_failed()
     }
@@ -296,6 +301,7 @@ impl TrackPicture {
             depth_test: !f.overlays_through,
             ..OverlayDraw::new(g)
         });
+        let overlays = overlays.chain(self.lab.draws());
         let draws: Vec<_> = overlays.chain(self.lines.draws(f.lines)).collect();
         let c = f.cars;
         let light = stage.plan.config;

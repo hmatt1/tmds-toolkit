@@ -20,6 +20,7 @@ use crate::kept::{Drives, LastDrive, Stored};
 use crate::keys::Keys;
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
+use crate::physics::{KeptDrive, Lab};
 use crate::race::{Driver, Ground, Origin, Race, Recording};
 use crate::runs::{Driven, Run};
 use crate::sounds::{Loudness, Motions, Working};
@@ -68,6 +69,8 @@ pub struct Stage {
     pub timeline: Option<GhostKey>,
     /// The person's own, whatever is open.
     pub sound: Loudness,
+    /// The physics lab. The person's own, too.
+    pub lab: Lab,
     /// How often the horn's button has been pressed: whoever listens sounds it when this has grown.
     pub(crate) horns: u64,
 }
@@ -80,6 +83,7 @@ impl Default for Stage {
             behind: Behind::default(),
             timeline: None,
             sound: Loudness::default(),
+            lab: Lab::default(),
             horns: 0,
         }
     }
@@ -104,6 +108,8 @@ pub struct State {
     pub(crate) runs: BTreeMap<u32, Driven>,
     /// What can be heard of the ghosts.
     pub(crate) motions: Motions,
+    /// The ghost whose steps are looked at in the physics lab.
+    pub(crate) kept_drive: KeptDrive,
     /// Who drives, if somebody does.
     pub drive: Driving,
     /// What the last drive has come to, until the next one or until somebody has seen it.
@@ -444,6 +450,7 @@ impl Session {
             ..r
         });
         self.state.motions.clear();
+        self.state.kept_drive = KeptDrive::default();
         if let Some(race) = &mut self.state.race {
             race.sync(&self.state.doc);
             race.countdown = self.state.stage.transport.countdown;
@@ -473,6 +480,7 @@ impl Session {
         // A view tells a new wish by this number, so it never goes back.
         let old = std::mem::take(&mut self.state.stage);
         self.state.stage.sound = old.sound;
+        self.state.stage.lab = old.lab;
         let old = old.transport;
         self.state.stage.transport.went_behind = old.went_behind;
         // How somebody likes to look at things is not the game's.
@@ -551,6 +559,10 @@ impl Session {
         self.get_to_the_wheel();
         self.start_checks();
         self.drive_runs();
+        if self.lab_wants_ground() {
+            let balloon = self.state.race.as_ref().map_or(0, |r| r.balloon);
+            let _ = self.ground(balloon);
+        }
     }
 
     /// What a car drives on with these balloons, if it is known. Else it is asked for.
@@ -913,6 +925,15 @@ impl Session {
             || to_drive
             || self.state.has_undriven()
             || !self.unchecked().is_empty()
+            || self.lab_wants_ground()
+    }
+
+    /// The physics lab feels what is under a ghost without buttons, and nobody has asked for the track's shapes yet.
+    fn lab_wants_ground(&self) -> bool {
+        let race = self.state.race.as_ref();
+        let race = race.filter(|_| self.state.stage.lab.is_open);
+        let ground = race.and_then(|r| r.grounds.get(usize::from(r.balloon)));
+        matches!(ground, Some(Ground::Unknown))
     }
 
     pub fn next_ask(&mut self) -> Option<Ask> {

@@ -15,6 +15,7 @@ use crate::keys::Does;
 use crate::lines::{LineColour, LinePart, Through, WidthIn};
 use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which, steps_of};
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, MAX_OFFSET, SKINS, clean_name};
+use crate::physics::StageName;
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
 use crate::runs::{Press, RunButton, Variant};
@@ -536,6 +537,39 @@ commands! {
     /// key of theirs: `drive.hold`.
     View SoundHorn = "sound.horn" {} optional {}
 
+    /// Opens the physics lab: what happened to the followed ghost, or to whoever drives, in the step that led to the picture.
+    View PhysicsOpen = "physics.open" {} optional {}
+
+    /// Closes the physics lab. What it shows stays chosen.
+    View PhysicsClose = "physics.close" {} optional {}
+
+    /// Chooses what the physics lab draws into the picture. Fields that are left out stay, `null` puts one back to how it is at first. Of a ghost without
+    /// buttons only what is known or can be estimated is drawn.
+    View PhysicsSetOverlays = "physics.set_overlays" {} optional {
+        /// An arrow for each cause that changes the car's speed or direction: accelerations, all in one scale. The game gives the car no weight, so there
+        /// are no forces in newtons.
+        forces: Change<bool>,
+        /// Where the car goes, and where it looks.
+        speed: Change<bool>,
+        /// Where each wheel meets the road, what was hit, and the triangles of the track that were touched.
+        contacts: Change<bool>,
+        /// The grip there is, and how much of it is needed. The game has one for the whole car, and only sideways.
+        grip: Change<bool>,
+        /// The shapes that can be hit now. The game drives on them, not on what is seen.
+        collision: Change<bool>,
+        /// The same, coloured by surface.
+        surface: Change<bool>,
+        /// The planes of checkpoints and finish lines.
+        checkpoints: Change<bool>,
+    }
+
+    /// Goes some stages of a step on, or back, and pauses there. After the last stage comes the next step. The picture then shows the car as that
+    /// stage has left it. While the caller drives, going past a step drives one, with the buttons that are held, or takes one back.
+    View PhysicsStepStages = "physics.step_stages" {
+        /// How many of the ten stages in `physics.explain`; below zero is back.
+        stages: i32,
+    } optional {}
+
     /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens.
     Undo EditUndo = "edit.undo" {} optional {}
 
@@ -565,6 +599,27 @@ queries! {
     /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where
     /// its car was, or `ours`, which the game does not play for a ghost.
     Query EffectsGet = "effects.get" {} optional {}
+
+    /// Tells where a car is after a step, what it stands on, and what changed its velocity in it: of the followed ghost, or of whoever drives. Everything
+    /// is exact for a drive whose buttons are known. Of other ghosts place, speed and steering are as recorded, what the wheels touch is estimated, and the
+    /// rest is unknown.
+    Query PhysicsGetStep = "physics.get_step" {} optional {
+        /// Which ghost, like `gold`.
+        ghost: Option<GhostRef>,
+        /// Which moment, as in `playback.seek`. The one that is shown, if it is left out.
+        at: Option<Moment>,
+    }
+
+    /// Explains a step: sentences, and every equation of the game with its numbers, their units and where each of them is from. The step is the one that led to
+    /// the moment. Without usable buttons there are only sentences.
+    Query PhysicsExplain = "physics.explain" {} optional {
+        /// Which ghost, like `g12`. The followed one, or whoever drives, if it is left out.
+        ghost: Option<GhostRef>,
+        /// Which moment, as in `playback.seek`. The one that is shown, if it is left out.
+        at: Option<Moment>,
+        /// Only this stage: `input`, `surface`, `engine`, `push`, `grip`, `move`, `air`, `contacts`, `springs` or `result`.
+        stage: Option<StageName>,
+    }
 
     /// Gives a ghost of the project as a file: the game's own format, with the buttons behind it if it has them, and the paint it wears now.
     Query GhostsExport = "ghosts.export" {
@@ -747,6 +802,8 @@ impl View for PlaybackSeek {
 impl View for PlaybackStep {
     type Out = AtStep;
     fn run(self, cx: &mut ViewCx<'_>) -> Result<AtStep, Error> {
+        // Whole steps are looked at whole.
+        cx.stage.lab.at = None;
         if cx.sight.race.is_none() {
             return Err(Error::needs("track", "no track with ghosts is open"));
         }

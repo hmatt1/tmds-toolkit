@@ -1746,6 +1746,15 @@ cargo test --release -p tmds-session --test heard_vs_game -- --ignored --nocaptu
 cargo test --release -p tmds-app sounds::race_tests -- --include-ignored --nocapture
 ```
 
+## M17: the explained step
+
+`tmds_sim::record` takes a step apart into the game's rules and works each of them out once more. `tests/record_vs_game.rs` of tmds-session does that in every step of all traces of the real game: 162 traces, 370 859 steps, 25 681 521 equations of 105 rules,
+no difference (2026-12-23). The two rules that never come up are the spring steering, which no car of the game has; `tmds-sim/tests/record.rs` has them with a changed car. That the simulation's numbers are the game's is M10's comparison.
+
+```powershell
+cargo test --release -p tmds-session --test record_vs_game -- --ignored --nocapture   # TMDS_ROM, TMDS_EMULATOR_TRACES
+```
+
 ## M15: ghosts made of buttons
 
 L2 for M15: [formats/studio-ghost.md](formats/studio-ghost.md), implemented in `tmds_core::ghosts` and `tmds_sim` (`Drive`, `ghost`,

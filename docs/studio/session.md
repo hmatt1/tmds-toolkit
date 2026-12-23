@@ -322,7 +322,7 @@ pushes out its own steps, not theirs.
 |---|---|---|
 | Replay | real time × speed | §8 draws the step it is at |
 | Driving | whole updates of `tmds-sim`, as real time allows, **at most three per turn**, as in the game (`Application::runFrames`) | A slow computer drives in slow motion; **no update is left out** (R3.6). Ghosts are shown at the same step |
-| Stepping | commands only: `playback.step`, by `steps` or by `stages` within a step (R9.2) | Back is a saved state plus the steps after it |
+| Stepping | commands only: `playback.step` by `steps`, and `physics.step_stages` within a step (R9.2) | Back is a saved state plus the steps after it |
 | Export | the picture's number | below |
 
 **While somebody drives**

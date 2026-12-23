@@ -50,7 +50,9 @@ pub use model::{
     RgbaTexture, TexGen, Vertex,
 };
 pub use over::{DS_SCREEN, OverDraw, OverFit};
-pub use overlay::{GpuOverlay, Line, LineOverlay, OverlayDraw, surface_color, validate_overlay};
+pub use overlay::{
+    Filled, GpuOverlay, Line, LineOverlay, OverlayDraw, surface_color, validate_overlay,
+};
 pub use presets::Preset;
 pub use ribbon::{Along, RibbonLook, RibbonWidth};
 pub use scene::{Camera, Fog, Light, ModelTransform, Scene, ToonShading, ViewMode, Wireframe};

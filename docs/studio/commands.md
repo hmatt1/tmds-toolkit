@@ -4,7 +4,7 @@ What today's app and `tmds` do, as commands (§2), and the planned groups for R1
 [session.md](session.md). **This page is a map, not a list of work:** a command is built with the milestone that needs it, and not before.
 
 Built so far: `playback.play`, `.pause`, `.seek`, `.step`, `.set`, `.get`; `camera.set` for the camera behind the car; `ghosts.set` with `shown`, `name`, `skin` and
-`offset_steps`; `ghosts.import`, `.export`, `.remove`, `.follow`, `.list`, `.get`; all of `drive.*` below; `edit.undo`; `jobs.get`; `effects.set`, `effects.get` for the sounds, `sound.set` and `sound.horn`.
+`offset_steps`; `ghosts.import`, `.export`, `.remove`, `.follow`, `.list`, `.get`; all of `drive.*` below; `edit.undo`; `jobs.get`; `effects.set`, `effects.get` for the sounds, `sound.set` and `sound.horn`; `physics.open`, `.close`, `.set_overlays`, `.step_stages`, `.get_step` and `.explain`.
 
 ## 1. Style
 
@@ -126,7 +126,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 | `playback.play` | V | `when_hidden`? (`run`, `wait`), `go_behind`? | from the start if it was at the end. `go_behind`: from an untouched overview the camera goes behind the car. `false` if left out; the button sends `true` | **Play**, Space |
 | `playback.pause` | V | | | **Pause**, Space |
 | `playback.seek` | V | `at`: a moment | **Restart** is `step: 0`. Outside the race: `invalid`. While its ghosts are being read, a moment after the end becomes the end | timeline, **Restart**, `--time` |
-| `playback.step` | V | `steps`, or `stages` within a step (M17) | then pauses. While the caller drives: exactly so many updates with the buttons that are held, or back; at most 10 800. The answer has `driven`, which can be fewer, and `state` as in `drive.get` | **‹ ›**, comma, full stop, arrow keys |
+| `playback.step` | V | `steps`; within a step: `physics.step_stages` | then pauses. While the caller drives: exactly so many updates with the buttons that are held, or back; at most 10 800. The answer has `driven`, which can be fewer, and `state` as in `drive.get` | **‹ ›**, comma, full stop, arrow keys |
 | `playback.advance` | V | `steps` | as if that time had passed; for scripts and tests | |
 | `playback.set` | V | `speed`?, `smooth`? | 0.25 to 4. `smooth`: pictures between the steps at every speed; whoever drives then sees each step one later | **1/4x** to **4x** |
 | `playback.get` | Q | | `step`, `first_step`, `last_step`, `speed`, `playing`, `waiting`; of the followed ghost `race_time_raw`, `kmh`, `lap`, `laps`, `finished`, `ended`, and `last_split` with the `gaps` to all others | bar |
@@ -317,13 +317,15 @@ Built and described in [lines.md](lines.md): what a look is made of, what the co
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `physics.get_step` | Q | `ghost`, `at`, `stage`? | the car's whole state; `exact` or `worked_out` |
-| `physics.explain` | Q | `ghost`, `at`, `value`? | equations, numbers, units, sentences, and what each value was made from |
-| `physics.set_overlays` | V | `forces`?, `speed`?, `contact`?, `collision`?, `surface`?, `grip`?, `checkpoints`? | |
+| `physics.open`, `physics.close` | V | | the lab of the followed ghost, or of whoever drives. Built |
+| `physics.set_overlays` | V | `forces`?, `speed`?, `contacts`?, `grip`?, `collision`?, `surface`?, `checkpoints`? | `null`: as at first. A preference. Built |
+| `physics.step_stages` | V | `stages` | on or back by so many of the ten stages of a step, and on into the next one; then pauses. Built |
+| `physics.get_step` | Q | `ghost`?, `at`? | the car after a step: place, speeds, gear, wheels and what they touch, grip, forces as accelerations. `how`: `exact`, or `estimated` with `why` and what is `unknown`. Built |
+| `physics.explain` | Q | `ghost`?, `at`?, `stage`? | sentences, and each stage's equations: formula, numbers, units, and where each value is from. Built |
 | `physics.get_graph` | Q | `ghosts`, `values`, `from_step`?, `to_step`? | |
 | `physics.try` | E | `run`, `grip`?, `gravity`?, `engine`? | a run of its own, marked *not the game's physics* for good |
 
-Stepping is `playback.step`. Lessons (R9.7) are scripts of commands and need none of their own until one is written.
+Stepping by whole steps is `playback.step`. How all of this works: [physics-lab.md](physics-lab.md). Lessons (R9.7) are scripts of commands and need none of their own until one is written.
 
 ### R10 Training (M20)
 

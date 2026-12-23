@@ -6,6 +6,7 @@ mod drive;
 mod edit;
 mod ghosts;
 mod lines;
+mod physics;
 mod playback;
 mod runs;
 mod sound;
@@ -40,6 +41,7 @@ fn areas() -> Vec<Area> {
         lines::area(),
         edit::area(),
         sound::area(),
+        physics::area(),
     ]
 }
 
