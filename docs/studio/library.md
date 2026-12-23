@@ -99,6 +99,8 @@ A save without the game waits, with one button: **Add your game…**.
 | Slow | From 0.7 s on the window says what it waits for, after 4 s that it takes longer than usual. The start page is never shown before it is known that no game will come: it would look as if that were gone |
 | Cleared by the browser | **We can't know that.** A browser clears a whole address at once, the mark included, so it looks like a first visit. The start page therefore always has a small link, **Been here before, and your files are gone?**, which explains it and mentions an exported library |
 | A kept file is damaged | Its row says so, with **Forget**. Adding the file again repairs it |
+| What was looked at last stops the app | The next start begins with the first view and the first track, and says so in a line. Otherwise every reload would do the same again. A note (`tmds-toolkit.opening` in `localStorage`, on the desktop the empty file `opening`) is there for the first ten seconds of a view or track of another time. It goes when somebody leaves the page or closes the window, so coming back quickly is no crash; a page that was killed counts as one after 15 s, a program at once, by the file's lock. The place is given up then, so even a wrong guess happens once. Everything else that was chosen stays |
+| A choice can't be stored | It counts until the window is closed, and is tried again with the next change, the next look at the window, and when it is closed. Files and drives are kept all the same |
 | A private window | Storage works there, until the window is closed. A page can't reliably tell, so *Where are my files* mentions it |
 
 ## 4. Saves
@@ -362,8 +364,9 @@ The same JSON on both sides, as `library.json` or as one record in the database:
   - **With the box unticked none of it is stored.** It says nothing that is secret, but on a shared computer the next person wants their own, and nobody wants to be remembered there by halves. The box names the settings. Unticking it takes out what was there; in the window it counts until that is closed, and ticking the box again stores it. *Forget everything* sets everything back, in other windows as soon as they are looked at.
   - **Each choice is read by itself** and has to pass the command that sets it; one that does not is as usual, without a word. Width and its unit go together, and so do the part that is shown and its seconds.
   - **Only what has changed is written,** field by field. So what a newer version has put there stays, also a value that this one does not understand, until somebody chooses that very thing. Two windows that change two things keep both.
-  - If storing fails, nothing is said, and it is tried again with the next change.
+  - If storing fails, nothing is said (3.3).
   - An older version, which knows `keys` and `smooth`, leaves the rest as it is. It stores those two whatever the box says; what it has stored so is read once, and goes with the next change of the box.
+    When somebody unticks the box there, it leaves everything else behind: with the box unticked only `keys` and `smooth` count, and the rest is removed at the next start.
 - **Newer `version`:** we read nothing and change nothing, and ask for a reload (web) or an update (desktop). Older ones are converted when read.
 - **Unreadable index,** or none although there are files: built again from the stored files, which are recognised by their contents. If one of them can't be read just then, no
   index is made, and the page offers **Try again**: without it that file would be missing for good, and on the desktop tidied away. Only the names are lost, and that is said. In a browser the files
@@ -508,6 +511,7 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | …not to be kept | Out of the library: 2 saves and 1 ghost. Open until you close this tab. | Open the library · OK |
 | …not all of it | … 1 thing was left out: damaged, or unknown to this version of the toolkit. *(Or: more than 20 saves; no room; nowhere to keep a model.)* | Open the library · OK |
 | …not at all | This library can't be read. It is damaged, or another program has packed it anew: take the file as the toolkit made it. *(Or: made by a newer version; too many things.)* | OK |
+| Stopped | This page stopped the last time, soon after it had opened what you were looking at. So it begins with the first track now. *(Desktop: The toolkit stopped …)* | OK |
 | Newer library | Your library was last used by a newer version of the toolkit. Reload this page to use it. | Reload |
 
 **Where are my files, and for how long?** In this browser's own storage, on this device. Nothing is uploaded, and your original files are never changed. Saves hold player names and what is

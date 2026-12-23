@@ -9,7 +9,7 @@ use tmds_session::choices::{self, Changes, Choices};
 
 use super::*;
 use crate::library::Stored;
-use crate::library::index::chosen;
+use crate::library::index::{chosen, left_behind};
 use crate::stays::Stays;
 use crate::viewers::SourceView;
 
@@ -21,11 +21,14 @@ const SETTLES: Duration = Duration::from_secs(1);
 /// A new size counts once it has been the same for so long: a window that is about to fill the screen is large before it says so.
 #[cfg(not(target_arch = "wasm32"))]
 const STEADY: Duration = Duration::from_millis(250);
+/// So long a view of another time has to run until it is taken for a good one.
+const RUNS: Duration = Duration::from_secs(10);
 const VIEW: &str = "app.view";
+const TRACK: &str = "tracks.track";
 
 /// Where somebody was, not how they like it: "Usual settings" leaves it, and another window does not take it over.
 fn is_place(name: &str) -> bool {
-    name == VIEW || name == "tracks.track" || name.starts_with("window.")
+    name == VIEW || name == TRACK || name.starts_with("window.")
 }
 
 /// Whether the session knows it.
@@ -53,8 +56,17 @@ pub struct Remembered {
     seen: Option<(u64, Choices)>,
     /// What is to be stored, and since when it is that.
     waits: Option<(Changes, Instant)>,
-    /// What was given to the library last. If it could not be stored, it is tried again with the next change, not in every frame.
+    /// What was given to the library last. If it could not be stored, it is tried again with the next change and the next look at the window, not in
+    /// every frame.
     tried: Changes,
+    /// What was stored before that.
+    before: Choices,
+    /// That did not work.
+    failed: bool,
+    /// Something is being opened as it was another time, since then ([`crate::library::store::Note`]).
+    opening: Option<Instant>,
+    /// [`RUNS`].
+    pub runs: Duration,
     /// [`WAIT`].
     pub wait: Duration,
     /// Since when the window is where it belongs.
@@ -83,6 +95,10 @@ impl Default for Remembered {
             seen: None,
             waits: None,
             tried: Changes::new(),
+            before: Choices::new(),
+            failed: false,
+            opening: None,
+            runs: RUNS,
             // A test does not wait, but for the one about waiting.
             wait: if cfg!(test) { Duration::ZERO } else { WAIT },
             #[cfg(not(target_arch = "wasm32"))]
@@ -116,6 +132,20 @@ impl Remembered {
             };
         }
         all
+    }
+
+    /// What came of storing these.
+    pub fn has_stored(&mut self, changes: &Changes, worked: bool) {
+        self.failed = !worked;
+        if worked {
+            return;
+        }
+        for name in changes.keys() {
+            match self.before.get(name) {
+                Some(v) => self.stored.insert(name.clone(), v.clone()),
+                None => self.stored.remove(name),
+            };
+        }
     }
 
     /// What this view tells. The names it knows: of some it may not be able to say anything now, and they stay as they were.
@@ -198,19 +228,65 @@ impl Remembered {
 impl TmdsApp {
     /// The views of a game that has just been opened look as they did the last time. The one to begin with.
     pub(super) fn views_as_before(&mut self) -> Option<usize> {
+        self.note_opening();
         let r = &mut self.desk.remembered;
         r.give_to(&mut self.source_views);
         let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
         match r.views.get(VIEW).and_then(Json::as_str) {
             Some("files") => None,
             Some(view) if view_named(&titles, view).is_some() => view_named(&titles, view),
-            _ => {
+            Some(_) => {
                 // One that this version does not have is left alone until somebody opens another than the first.
                 r.views.remove(VIEW);
                 r.stored.remove(VIEW);
                 view_named(&titles, FIRST_VIEW)
             }
+            None => view_named(&titles, FIRST_VIEW),
         }
+    }
+
+    /// If what somebody has looked at last has brought the app down, it is not opened again, or it would do so each time. The place is given up for
+    /// good: also if it was not to blame, that happens once.
+    fn note_opening(&mut self) {
+        let library = &mut self.desk.library;
+        let r = &mut self.desk.remembered;
+        let is_left = r.opening.is_none() && library.note.was_left();
+        let places = [VIEW, TRACK];
+        if is_left
+            && places
+                .map(|p| r.views.remove(p))
+                .iter()
+                .any(Option::is_some)
+        {
+            self.tell(HERE.stopped().into(), None);
+            return;
+        }
+        if library.keeps() && places.iter().any(|p| r.views.contains_key(*p)) {
+            library.note.begin();
+            r.opening = Some(Instant::now());
+        }
+    }
+
+    /// It has run for some time, or the graphics device is gone, which nobody sees who is asked to reload the page.
+    fn follow_opening(&mut self, ctx: &egui::Context) {
+        let Some(since) = self.desk.remembered.opening else {
+            return;
+        };
+        let left = self.desk.remembered.runs.saturating_sub(since.elapsed());
+        let keeps = self.desk.library.keeps();
+        let note = &mut self.desk.library.note;
+        if self
+            .gpu_health
+            .as_ref()
+            .is_some_and(|h| h.device_lost().is_some())
+        {
+            note.failed();
+        } else if left.is_zero() || !keeps {
+            note.end();
+        } else {
+            return ctx.request_repaint_after(left);
+        }
+        self.desk.remembered.opening = None;
     }
 
     /// What is chosen now, in the view that is shown and about the window. Nothing else can have changed.
@@ -238,6 +314,7 @@ impl TmdsApp {
 
     /// In every frame.
     pub(super) fn follow_settings(&mut self, ctx: &egui::Context) {
+        self.follow_opening(ctx);
         self.look_at_choices(ctx);
         let library = &mut self.desk.library;
         let r = &mut self.desk.remembered;
@@ -247,7 +324,7 @@ impl TmdsApp {
             shell.session().keys_last(false);
             return;
         };
-        shell.session().keys_last(lasts);
+        shell.session().keys_last(lasts && !r.failed);
         let revision = shell.session().state().revision;
         let seen = r.seen.as_ref();
         let is_seen = seen.is_some_and(|(n, v)| *n == revision && *v == r.views);
@@ -256,8 +333,17 @@ impl TmdsApp {
             return;
         }
         r.version = version;
-        let there = chosen(all, &choices::names());
+        let mut there = chosen(all, &choices::names());
+        let mut left = Changes::new();
+        if !library.keeps() {
+            left = left_behind(all);
+            let is_left = |name: &String| left.contains_key(name.split('.').next().unwrap_or(name));
+            there.retain(|name, _| !is_left(name));
+        }
+        // Once each time they are read.
+        let cleans = r.read != read && !left.is_empty() && library.trouble().is_none();
         if r.read != read {
+            r.tried = Changes::new();
             // Only what is another window's doing: what this one has not stored yet, or could not, stays as it is here. One that has unticked the
             // box has not switched anything off here.
             let first = r.read == 0;
@@ -292,6 +378,9 @@ impl TmdsApp {
         r.seen = Some((shell.session().state().revision, r.views.clone()));
         if !lasts {
             (r.waits, r.tried) = (None, Changes::new());
+            if cleans {
+                library.remember(left);
+            }
             return;
         }
         let now = r.what_to_store(shell);
@@ -316,7 +405,7 @@ impl TmdsApp {
             return;
         }
         r.waits = None;
-        r.stored = now;
+        r.before = std::mem::replace(&mut r.stored, now);
         r.tried = news.clone();
         library.remember(news);
     }
@@ -366,6 +455,8 @@ impl TmdsApp {
     pub(super) fn forget_settings(&mut self) {
         self.host.shell().session().forget_choices();
         let r = &mut self.desk.remembered;
+        self.desk.library.note.end();
+        r.opening = None;
         r.views.retain(|name, _| name.starts_with("window."));
         let window = r.views.iter().map(|(n, v)| (n.clone(), Some(v.clone())));
         r.given = window.collect();

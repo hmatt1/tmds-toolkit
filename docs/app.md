@@ -321,6 +321,8 @@ file are open side by side. **The game, saves and ghosts are kept, a single file
   - Written 0.4 s after the last change, not while a mouse button is down; on the desktop also when the window is closed. What the command line asks for is not written.
   - With the box unticked none is stored, and what was stored goes; until the window is closed they still count. **Forget everything** sets them back, and so does **Usual settings** on the Library page, with **Undo**, without
     touching a file.
+  - They are no steps for Ctrl+Z, and stand in the way of none: what **Usual settings** or another window sets is taken out of the steps that were about it.
+  - If a view or track of another time stops the app within ten seconds, the next start begins with the first ones and says so (`Note` in `library/store.rs`, and `index.html`).
   - Damaged or unknown values are left out without a word, each by itself, and left where they are. How the line of a single ghost looks is not among them.
 - **Checks.** Length and SHA-1 every time something comes out of the store, then the same recognition as for an added file. Only what was read whole
   and is not what it was is called damaged; for the rest there is **Try again**. A damaged thing is repaired by adding it again.

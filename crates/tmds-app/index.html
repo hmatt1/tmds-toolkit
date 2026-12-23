@@ -122,8 +122,22 @@
     // Called by the app's panic hook (src/main.rs) if it crashes, also during start-up. The panic message is the
     // useful one, so it wins over the generic error the failed start then rejects with.
     let panicked = false;
+    // That the app is opening what somebody has looked at last (src/library/web.rs, `Opening`). If that is what stops it, the next visit begins
+    // with something else. Whoever leaves the page has not seen it stop.
+    const opening = (failed) => {
+      const name = 'tmds-toolkit.opening';
+      try {
+        const is = localStorage.getItem(name);
+        if (failed && is !== null) localStorage.setItem(name, 'failed');
+        if (!failed && is !== 'failed') localStorage.removeItem(name);
+      } catch { /* no storage, no note */ }
+    };
+    const leaves = () => { if (!panicked) opening(false); };
+    window.addEventListener('pagehide', leaves);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) leaves(); });
     window.tmdsShowFailure = (message) => {
       panicked = true;
+      opening(true);
       showHome('The app stopped because of an error',
                'Something went wrong while running. Reloading the page may help.', message, true);
     };

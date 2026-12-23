@@ -62,6 +62,88 @@ fn hold(s: &mut Session, button: &str, from: i32, to: i32) {
     call(s, ME, "runs.set_presses", set);
 }
 
+/// How the lines look, the sounds and the medals are steps of the person as long as they do it themselves. "Usual settings", its Undo and another window's
+/// choice are how things are: they block nothing that was done before.
+#[test]
+fn settings_block_no_step_of_the_editor() {
+    use crate::choices::{Changes, changes};
+    let buttons = |s: &Session| s.state().doc.run(2).expect("a run").buttons.to_vec();
+    let usual = |s: &mut Session| -> Changes {
+        let now = s.choices();
+        let news = changes(&now, &crate::choices::Choices::new());
+        s.set_choices(&news);
+        now.into_iter().map(|(name, v)| (name, Some(v))).collect()
+    };
+    for case in ["usual settings", "their undo", "another window"] {
+        let mut s = editing();
+        let before = buttons(&s);
+        hold(&mut s, "left", 30, 60);
+        finish_jobs(&mut s);
+        let edited = buttons(&s);
+        assert_ne!(before, edited, "{case}");
+        call(
+            &mut s,
+            ME,
+            "lines.set",
+            json!({ "shown": true, "width": 5.0, "colour": { "by": "speed" } }),
+        );
+        call(
+            &mut s,
+            ME,
+            "effects.set",
+            json!({ "horn": { "on": false } }),
+        );
+        call(
+            &mut s,
+            ME,
+            "ghosts.set",
+            json!({ "ghosts": "silver", "shown": true }),
+        );
+        // One that is only half about it.
+        call(&mut s, ME, "lines.set", json!({ "width": 6.0 }));
+        call(&mut s, ME, "edit.undo", json!({}));
+        match case {
+            "usual settings" => drop(usual(&mut s)),
+            "their undo" => {
+                let was = usual(&mut s);
+                s.set_choices(&was);
+            }
+            _ => {
+                let theirs = [
+                    ("lines.width", json!(2.0)),
+                    ("effects.horn.on", Json::Null),
+                    ("medals.silver", json!(false)),
+                ];
+                s.set_choices(
+                    &theirs
+                        .into_iter()
+                        .map(|(n, v)| (n.to_owned(), Some(v)))
+                        .collect(),
+                );
+            }
+        }
+        let chosen = s.choices();
+        // Step by step back to the run as it was: nothing is refused, and what was chosen stays.
+        let mut steps = 0;
+        while buttons(&s) != before {
+            call(&mut s, ME, "edit.undo", json!({}));
+            finish_jobs(&mut s);
+            steps += 1;
+            assert!(steps < 8, "{case}");
+        }
+        let left = s.choices();
+        let same = ["lines.width", "effects.horn.on", "medals.silver"];
+        assert!(
+            same.iter().all(|n| left.get(*n) == chosen.get(*n)),
+            "{case}: {left:?}"
+        );
+        // And forward again.
+        call(&mut s, ME, "edit.redo", json!({}));
+        finish_jobs(&mut s);
+        assert_eq!(buttons(&s), edited, "{case}");
+    }
+}
+
 /// What was driven piece by piece is, to the last bit, what the buttons give when all of them are driven from the start.
 fn is_as_from_the_start(s: &Session) {
     let run = s.state().doc.run(2).expect("a run");

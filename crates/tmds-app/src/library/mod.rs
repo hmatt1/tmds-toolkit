@@ -124,6 +124,8 @@ pub struct Library {
     trouble: Option<Trouble>,
     /// As they are stored, as far as this window knows. `None`: they have not been read.
     settings: Option<Settings>,
+    /// That something is being opened as it was another time.
+    pub note: Box<dyn store::Note>,
     /// How often they have been read, as another window may have changed them; and how often they have become others, by whomever.
     read: u64,
     version: u64,
@@ -136,7 +138,11 @@ impl Library {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn of_this_user() -> Self {
         match folder::place() {
-            Some(place) => Self::new(Box::new(folder::Folder::new(place))),
+            Some(place) => {
+                let mut library = Self::new(Box::new(folder::Folder::new(place.clone())));
+                library.note = Box::new(folder::Opening::new(place));
+                library
+            }
             None => Self::new(Box::new(store::Nowhere)),
         }
     }
@@ -157,9 +163,11 @@ impl Library {
     #[cfg(target_arch = "wasm32")]
     pub fn of_this_user() -> Self {
         let (jobs, todo) = channel();
-        Self::start(jobs, move |reply, ctx| {
+        let mut library = Self::start(jobs, move |reply, ctx| {
             web::work_on(todo, move |done| send(&reply, &ctx, done));
-        })
+        });
+        library.note = Box::new(web::Opening);
+        library
     }
 
     fn start(
@@ -183,6 +191,7 @@ impl Library {
             chosen: None,
             trouble: None,
             settings: None,
+            note: Box::new(store::NoNote),
             read: 0,
             version: 0,
             ctx,
@@ -343,6 +352,10 @@ impl Library {
             Done::Loaded(a) => a.as_ref().err(),
             Done::Chosen(Setting::Choices(_), a) => {
                 self.remembering = self.remembering.saturating_sub(1);
+                // A choice that cannot be stored just now is no reason not to keep a drive.
+                if !matches!(a, Err(Trouble::Newer)) {
+                    return Some(done);
+                }
                 a.as_ref().err()
             }
             Done::Changed(_, a) | Done::Chosen(_, a) | Done::Cleared(a) => {

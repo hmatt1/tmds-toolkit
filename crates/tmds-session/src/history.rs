@@ -190,6 +190,8 @@ impl History {
         after.check()?;
         *doc = after;
         if who == Caller::Start {
+            let of_no_thing = changes.keys().filter(|p| p.thing().is_none());
+            self.take_out(&of_no_thing.copied().collect());
             return Ok((out, true));
         }
         self.forget_undone(who);
@@ -281,6 +283,27 @@ impl History {
         let step = self.steps.remove(at)?;
         self.size -= step.size();
         Some(step)
+    }
+
+    /// These are now as somebody likes them (`crate::choices`), whatever steps have made of them before. No step is about them any more, or none
+    /// before it could ever be taken back: it would not find them as it has left them.
+    fn take_out(&mut self, parts: &BTreeSet<Part>) {
+        let all = self.steps.iter_mut();
+        for s in all.chain(self.undone.values_mut().flatten()) {
+            if s.changes.keys().any(|p| parts.contains(p)) {
+                self.size -= s.size();
+                s.changes.retain(|p, _| !parts.contains(p));
+                self.size += s.size();
+            }
+        }
+        let is_empty = |s: &Step| s.changes.is_empty();
+        let steps = self.steps.iter().filter(|s| is_empty(s));
+        let undone = self.undone.values().flatten().filter(|s| is_empty(s));
+        self.size -= steps.chain(undone).map(Step::size).sum::<usize>();
+        self.steps.retain(|s| !is_empty(s));
+        self.undone
+            .values_mut()
+            .for_each(|all| all.retain(|s| !is_empty(s)));
     }
 
     fn forget_undone(&mut self, who: Caller) {
@@ -683,6 +706,44 @@ mod tests {
         b.edit(ME, medal(Medal::Silver, false));
         b.undo(ME).expect("undoes");
         assert!(b.doc.medal_shown(Medal::Silver));
+    }
+
+    /// What is set for everybody in between is in nobody's way: only that is out of reach, not what was done before it, nor the rest of its step.
+    #[test]
+    fn what_the_start_sets_later_blocks_no_step() {
+        let mut b = Both::new();
+        b.edit(ME, name(1, "mine"));
+        b.edit(ME, |cx| {
+            medal(Medal::Silver, true)(cx);
+            name(1, "mine, too")(cx);
+        });
+        b.edit(ME, medal(Medal::Silver, false));
+        b.edit(SCRIPT, medal(Medal::Bronze, true));
+        b.edit(Caller::Start, medal(Medal::Silver, true));
+        let size: usize = b.h.steps.iter().map(Step::size).sum();
+        assert_eq!((b.h.len(), b.h.size()), (3, size));
+        b.undo(ME).expect("undoes").expect("the name");
+        assert_eq!(b.name(1), Some("mine"));
+        assert!(
+            b.doc.medal_shown(Medal::Silver),
+            "it stays as it was chosen"
+        );
+        // Doing again: the same.
+        b.undo(SCRIPT).expect("undoes").expect("bronze");
+        b.edit(Caller::Start, |cx| {
+            medal(Medal::Silver, false)(cx);
+            medal(Medal::Bronze, true)(cx);
+        });
+        assert!(!b.h.can_redo(SCRIPT) && b.h.can_redo(ME));
+        b.h.redo(&mut b.doc, ME).expect("again").expect("the name");
+        assert_eq!(b.name(1), Some("mine, too"));
+        assert!(!b.doc.medal_shown(Medal::Silver));
+        let size: usize = b.h.steps.iter().map(Step::size).sum();
+        assert_eq!(b.h.size(), size);
+        b.undo(ME).expect("undoes");
+        b.undo(ME).expect("undoes").expect("the first");
+        assert_eq!(b.name(1), None);
+        assert_eq!(b.undo(ME), Ok(None));
     }
 
     #[test]

@@ -375,6 +375,47 @@ fn a_scanner_does_not_lose_a_choice() {
     assert!(now.contains("0.4"), "{now}");
 }
 
+/// Whoever is there, whoever has gone in good order, and whoever has crashed.
+#[test]
+fn the_note_tells_a_crash_from_everything_else() {
+    let place = Place::new("opening");
+    let note = || Opening::new(place.0.clone());
+    let file = place.0.join("opening");
+    // Nothing is made where nothing is kept.
+    let mut a = note();
+    a.begin();
+    assert!(!a.was_left() && !place.0.exists());
+    ok(place.open().keep(&thing(OTHER, b"one"), b"one"));
+    a.begin();
+    assert!(file.exists() && !a.was_left(), "it is ours");
+    // Another window, while this one is there.
+    let mut b = note();
+    assert!(!b.was_left());
+    b.begin();
+    drop(b);
+    assert!(file.exists(), "it is not its own");
+    drop(a);
+    assert!(!file.exists() && !note().was_left(), "closed");
+    let mut a = note();
+    a.begin();
+    a.end();
+    assert!(!file.exists(), "all is well");
+    // The window is still there, but shows nothing any more.
+    a.begin();
+    a.failed();
+    drop(a);
+    assert!(note().was_left() && !file.exists());
+    assert!(!note().was_left(), "it is said once");
+    // It crashes.
+    let mut a = note();
+    let crash = std::thread::spawn(move || {
+        a.begin();
+        panic!("a crash for the test");
+    });
+    assert!(crash.join().is_err());
+    assert!(note().was_left() && !note().was_left());
+}
+
 #[cfg(windows)]
 #[test]
 fn a_file_that_is_in_use_is_not_left_out_of_a_new_list() {

@@ -182,6 +182,18 @@ impl Place {
         )
     }
 
+    /// It has stopped while it opened what somebody had looked at last.
+    pub fn stopped(self) -> &'static str {
+        match self {
+            Self::Browser => {
+                "This page stopped the last time, soon after it had opened what you were looking at. So it begins with the first track now."
+            }
+            Self::Computer => {
+                "The toolkit stopped the last time, soon after it had opened what you were looking at. So it begins with the first track now."
+            }
+        }
+    }
+
     pub fn silent(self) -> &'static str {
         match self {
             Self::Browser => {
@@ -729,7 +741,7 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     let rest = kept(&s.ghosts) || kept(&s.singles);
     let Some(what) = s.export else {
         let button = egui::Button::new("Export my library…");
-        let hover = "One file with everything in it, to put away or to use elsewhere";
+        let hover = "One file with your files in it, to put away or to use elsewhere";
         let clicked = ui.add_enabled(!s.exporting, button).on_hover_text(hover);
         if clicked.clicked() {
             *s.export = Some(Export {
@@ -762,7 +774,7 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
                  of its driver.",
             );
         }
-        ui.weak("The names that you have given things are in it, too.");
+        ui.weak("The names that you have given things are in it, too. Your settings are not.");
         let any = rest || saves && what.saves || game && what.game;
         ui.horizontal_wrapped(|ui| {
             let make = egui::Button::new("Save the file…");
