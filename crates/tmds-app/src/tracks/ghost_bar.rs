@@ -25,8 +25,6 @@ pub fn timeline_id() -> egui::Id {
 /// need one row each.
 const ONE_ROW: f32 = 1580.0;
 const TWO_ROWS: f32 = 640.0;
-/// Room for a ghost's colour, name and time.
-const GHOST_WIDTH: f32 = 135.0;
 /// The timeline's height; higher where the bar is as narrow as on a phone, for a finger.
 const TIMELINE_HEIGHT: [f32; 2] = [24.0, 40.0];
 
@@ -60,6 +58,17 @@ fn play_symbol(ui: &egui::Ui, button: egui::Rect, (playing, enabled): (bool, boo
     }
 }
 
+/// How wide a ghost's colour and its box with this text are beside each other.
+fn box_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let white = egui::Color32::WHITE;
+    let text = ui.painter().layout_no_wrap(text.to_owned(), font, white);
+    let space = ui.spacing();
+    // The square is not as high as a line.
+    let square = ui.text_style_height(&egui::TextStyle::Body);
+    square + space.item_spacing.x + space.icon_width + space.icon_spacing + text.size().x + 1.0
+}
+
 /// What the timeline says at a place: a time that the followed ghost has there, or else the timeline's own. With an offset the two are not
 /// the same clock, so it says which one it means.
 fn said_at(split: Option<&Split>, ticks: f64, has_offset: bool) -> String {
@@ -89,8 +98,9 @@ impl TracksView {
         // In one row where there is room for all of it, else each in its own, which may wrap. More ghosts than the medals need room of their
         // own at any width: whoever is out of sight cannot be followed.
         let only_medals = self.playback.list().iter().all(|k| k.medal().is_some());
+        let has_room = ui.available_width() >= TWO_ROWS;
         if !only_medals {
-            ui.horizontal_wrapped(|ui| self.transport(ui, true));
+            ui.horizontal_wrapped(|ui| self.transport(ui, has_room));
             ui.horizontal_wrapped(|ui| self.medals(ui));
             ui.horizontal_wrapped(|ui| self.follow(ui));
         } else if ui.available_width() >= ONE_ROW {
@@ -101,7 +111,6 @@ impl TracksView {
                 self.follow(ui);
             });
         } else {
-            let has_room = ui.available_width() >= TWO_ROWS;
             ui.horizontal_wrapped(|ui| self.transport(ui, has_room));
             if has_room {
                 ui.horizontal(|ui| {
@@ -135,6 +144,11 @@ impl TracksView {
     }
 
     fn transport(&self, ui: &mut egui::Ui, has_room: bool) {
+        if !has_room {
+            // Two rows on a phone, and not one button alone in a third.
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding.x = 6.0;
+        }
         let w = &mut Widgets::new(ui, &self.playback.studio);
         // Without a ghost there is nothing to play, but there is a track to drive on.
         let anyone = self.playback.focus().is_some();
@@ -325,6 +339,8 @@ impl TracksView {
 
     /// Which ghosts are shown.
     fn medals(&self, ui: &mut egui::Ui) {
+        // Of a whole row.
+        let row = ui.available_width();
         let w = &mut Widgets::new(ui, &self.playback.studio);
         w.ui.label("Ghosts").on_hover_text(
             "The recorded drives that you race against in the game. Beat one to win its medal.",
@@ -338,13 +354,13 @@ impl TracksView {
                     ghost.map(|d| d.time_raw().map_or("not finished".into(), raw_time))
                 }
             };
+            let text = format!("{} {}", self.playback.name(k), time.unwrap_or_default());
             // The colour and its box stay in one row.
-            if w.ui.available_size_before_wrap().x < GHOST_WIDTH {
+            if w.ui.available_size_before_wrap().x < box_width(w.ui, &text).min(row) {
                 w.ui.end_row();
                 w.ui.set_row_height(w.ui.spacing().interact_size.y);
             }
             swatch(w.ui, color(k));
-            let text = format!("{} {}", self.playback.name(k), time.unwrap_or_default());
             let on = self.playback.is_on(k);
             w.checkbox(on, text, |on| GhostsSet {
                 shown: on.into(),

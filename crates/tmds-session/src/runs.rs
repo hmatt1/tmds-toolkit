@@ -7,7 +7,9 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use tmds_core::ghosts::{Ghost, GhostRecord, Split, speed_between, split_difference};
+use tmds_core::ghosts::{
+    Ghost, GhostRecord, RECORDS_PER_SECOND, Split, speed_between, split_difference,
+};
 use tmds_core::tracks::{Track, TrackSource, fx};
 use tmds_sim::ghost::{About, write_ghost, write_plain};
 use tmds_sim::{Buttons, Drive, MAX_UPDATES, PutBack, RunStart, SAVE_EVERY, Stop, World};
@@ -31,8 +33,14 @@ use crate::session::{Session, State};
 const PORTION: usize = 200 * SAVE_EVERY;
 /// How long the last buttons are held at most until the car is at the finish: ten seconds.
 const HOLD_ON: usize = 598;
-/// Steps that one `runs.try` drives at most. The window stands still for so long: less than a tenth of a second.
-const TRIED: usize = 100_000;
+/// Steps that one `runs.try` drives, if it does not say how many, and at most. The window stands still for so long: about a hundredth of a second,
+/// so that a program that calls again at once leaves the person a picture that still moves, and less than a tenth.
+const TRIED: usize = 10_000;
+const TRIED_AT_MOST: usize = 100_000;
+/// Buttons that are copied, changed or compared in the time of one step: measured, it is twice as many.
+const BUTTONS_A_STEP: usize = 1500;
+/// What the changes of one variant touch at most: every button of the longest run, and all of them pressed.
+const TOUCHED: usize = MAX_UPDATES * (BUTTONS.len() + 1);
 /// The longest run, countdown included: 30 minutes.
 pub const MAX_STEPS: usize = MAX_UPDATES;
 /// Each holds a whole drive in memory.
@@ -234,8 +242,30 @@ pub enum Rewrite {
 impl Rewrite {
     pub fn apply(&self, before: &[Buttons]) -> Vec<Buttons> {
         let mut out = before.to_vec();
+        self.apply_to(&mut out);
+        out
+    }
+
+    /// The first update that it changes, and how many buttons it touches, one press after the other.
+    fn reach(&self) -> (usize, usize) {
+        match self {
+            Self::Set {
+                from, to, presses, ..
+            } => {
+                let held = presses.iter().map(|(_, first, end)| end - first);
+                (*from, to - from + held.sum::<usize>())
+            }
+            Self::Move { from, to, by, .. } => {
+                (from.saturating_add_signed(*by).min(*from), 2 * (to - from))
+            }
+            Self::Insert { at, steps } => (*at, *steps),
+            Self::Delete { from, to } => (*from, to - from),
+        }
+    }
+
+    fn apply_to(&self, out: &mut Vec<Buttons>) {
         // The Y that a run may have begun with stays where it is: later it would be another beginning.
-        let begins = begins(&out);
+        let begins = begins(out);
         match self {
             Self::Set {
                 from,
@@ -259,14 +289,14 @@ impl Rewrite {
                 by,
                 buttons,
             } => {
-                let to = (*to).min(before.len());
-                let taken = before.get(*from..to).unwrap_or_default();
+                let to = (*to).min(out.len());
+                let taken = out.get(*from..to).unwrap_or_default().to_vec();
                 for b in out.iter_mut().take(to).skip(*from) {
                     *b = b.without(*buttons);
                 }
                 let first = from.saturating_add_signed(*by);
                 out.resize(out.len().max(first + taken.len()), Buttons::NONE);
-                for (b, was) in out[first..].iter_mut().zip(taken) {
+                for (b, was) in out[first..].iter_mut().zip(&taken) {
                     *b = press(b.without(*buttons), Buttons(was.0 & buttons.0));
                 }
             }
@@ -283,7 +313,6 @@ impl Rewrite {
                 out.drain((*from).max(begins).min(to)..to);
             }
         }
-        out
     }
 }
 
@@ -418,7 +447,10 @@ pub struct CarAt {
     pub step: i64,
     /// In u.
     pub position: [f64; 3],
+    /// What the game's speedometer shows, which has whole numbers only.
     pub kmh: i32,
+    /// In u per second. 0 up to the start, where the car only settles on its wheels.
+    pub velocity: [f64; 3],
     /// The way it goes, of length 1; not always the way it looks. `null` while it stands.
     pub direction: Option<[f64; 3]>,
 }
@@ -438,6 +470,7 @@ impl CarAt {
             } else {
                 0
             },
+            velocity: way.map(|v| if moves { v * RECORDS_PER_SECOND } else { 0.0 }),
             direction: moves.then(|| way.map(|v| v / long)),
         }
     }
@@ -567,31 +600,43 @@ impl Driven {
         Some(CarAt::new(step, at(updates.saturating_sub(1))?, now))
     }
 
-    /// Drives a variant: these changes, one after the other, up to the update `until`. `report`: the update before which the car is told. And how many
-    /// steps that has taken.
+    /// Drives a variant: these changes, one after the other, up to the update `until`. `report`: the update before which the car is told. And how long
+    /// that has taken, in steps.
     fn try_out(
         &self,
         changes: &[Rewrite],
         until: Option<usize>,
         report: Option<usize>,
     ) -> Result<(Tried, usize), Error> {
-        let mut want = self.run.buttons.to_vec();
+        let own = &*self.run.buttons;
+        let mut want = own.to_vec();
+        // Up to there nothing is changed.
+        let mut same = own.len();
+        let mut touched = 2 * own.len();
         for c in changes {
-            want = c.apply(&want);
+            let (from, buttons) = c.reach();
+            same = same.min(from);
+            touched += buttons;
+            c.apply_to(&mut want);
         }
         let end = until.map_or(want.len(), |u| u.min(want.len()));
         let known = self.drive.progress().driven;
-        let first = first_difference(&want, &self.run.buttons).unwrap_or(want.len());
+        let first = first_difference(&want[same..], &own[same..]);
+        let first = first.map_or(want.len(), |i| same + i);
         let from = first.min(known).min(end);
         let lost = || Error::new(Kind::Internal, "a step of this run is gone");
         let mut state = self.drive.state_at(from).ok_or_else(lost)?;
         let world = self.drive.world();
         let mut splits = Vec::new();
+        // With the update behind it. What the car crosses while it rolls out counts for nothing.
+        let mut finish = None;
         for m in self.drive.marks().iter().take_while(|m| m.update < from) {
             splits.extend(points(world, &m.events));
+            finish = m.events.finish.map(|time| (time, m.update + 1));
+            if finish.is_some() {
+                break;
+            }
         }
-        let before = self.drive.marks().iter().filter(|m| m.update < from);
-        let mut finish = before.filter_map(|m| m.events.finish).next_back();
         let mut car = report
             .filter(|u| *u <= from)
             .and_then(|u| self.car_at(step_of(u)));
@@ -609,7 +654,7 @@ impl Driven {
                 Ok(e) => {
                     if finish.is_none() {
                         splits.extend(points(world, &e));
-                        finish = e.finish;
+                        finish = e.finish.map(|time| (time, at + 1));
                     }
                 }
                 Err(Stop::SixthNearPiece { .. }) => {
@@ -633,13 +678,24 @@ impl Driven {
         };
         let tried = Tried {
             state,
-            step: step_of(at),
-            finish_time_raw: finish,
+            step: step_of(finish.map_or(at, |(_, behind)| behind)),
+            finish_time_raw: finish.map(|(time, _)| time),
             splits: splits.iter().map(SplitIs::from).collect(),
             at: car,
         };
         // Up to a state that is kept it is less than that many.
-        Ok((tried, at - from + SAVE_EVERY))
+        Ok((tried, at - from + SAVE_EVERY + touched / BUTTONS_A_STEP))
+    }
+
+    /// Places that the car crosses while it rolls out.
+    #[cfg(test)]
+    pub(crate) fn marks_behind_the_finish(&self) -> usize {
+        let marks = self.drive.marks();
+        let finish = marks.iter().position(|m| m.events.finish.is_some());
+        let later = finish.map_or(&[][..], |i| &marks[i + 1..]);
+        let world = self.drive.world();
+        let points = later.iter().map(|m| points(world, &m.events).count());
+        points.sum()
     }
 
     /// The run as a ghost, as far as it is driven. `None` if it does not get past the countdown.
@@ -780,7 +836,11 @@ impl State {
         let doc = &self.doc;
         self.runs.retain(|n, _| doc.run(*n).is_some());
         for (n, run) in doc.runs() {
+            // They were about the ghost that it was kept as, and somebody has undone that. If it is kept again, the host has to store it again.
             self.checks.remove(&n);
+            if self.stored.remove(&n).is_some() && !self.saved.contains(&n) {
+                self.unsaved.insert(n);
+            }
             let here = self.race.as_mut().filter(|r| r.source == run.track);
             if let Some(d) = self.runs.get_mut(&n) {
                 d.follow(run);
@@ -1220,6 +1280,8 @@ impl RunsKeep {
             }
             Ok(())
         })?;
+        // It may have been a ghost before, with other buttons: what the person has as a file is that one.
+        s.state_mut().saved.remove(&n);
         s.has_drive(n);
         if is_saved {
             s.mark_saved(n);
@@ -1276,6 +1338,8 @@ impl TimelineClose {
         if let Some(GhostKey::Number(n)) = open
             && let Some(run) = s.state().doc.run(n)
             && run.changed_from().is_none()
+            // Undone edits are there for as long as they can be done again, and that needs the run.
+            && !s.history().has_undone(n)
         {
             let of = GhostKey::Number(run.of);
             // Nothing was done with it: it leaves no trace, if nothing has come since.
@@ -1395,7 +1459,7 @@ pub struct VariantChange {
 pub struct Tried {
     /// `finished`, `until_step`, `no_more_buttons`, `too_many_pieces` or `back_to_start`.
     pub state: &'static str,
-    /// The step before which that was so. Behind the finish nothing is driven but what is needed for `at`.
+    /// The step before which that was so. Behind the finish nothing counts any more, and nothing is driven but what is needed for `at`.
     pub step: i64,
     pub finish_time_raw: Option<i32>,
     pub splits: Vec<SplitIs>,
@@ -1425,17 +1489,32 @@ impl RunsTry {
             });
             at.transpose()
         };
+        let most = match self.most_steps {
+            None => TRIED,
+            Some(n) => {
+                let n = usize::try_from(n).ok();
+                let n = n.filter(|n| (1..=TRIED_AT_MOST).contains(n));
+                n.ok_or_else(|| Error::out_of_range("most_steps", 1.0, TRIED_AT_MOST as f64))?
+            }
+        };
         let until = update("until_step", self.until_step)?;
         let report = update("at_step", self.at_step)?;
         let (mut results, mut driven) = (Vec::new(), 0);
         for v in &self.variants {
-            if driven >= TRIED {
+            if driven >= most {
                 break;
             }
             let set = |c: &VariantChange| {
                 set_of((c.from_step, c.to_step), c.buttons.as_deref(), &c.presses)
             };
             let changes: Result<Vec<Rewrite>, Error> = v.changes.iter().map(set).collect();
+            let touched = |all: &Vec<Rewrite>| all.iter().map(|c| c.reach().1).sum::<usize>();
+            let changes = changes.and_then(|all| {
+                let fits = touched(&all) <= TOUCHED;
+                let e =
+                    || Error::too_large("steps of all changes and presses of a variant", TOUCHED);
+                fits.then_some(all).ok_or_else(e)
+            });
             let changes = changes.map_err(|e| e.with("variant", results.len()))?;
             let (tried, steps) = d.try_out(&changes, until, report)?;
             results.push(tried);

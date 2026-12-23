@@ -16,7 +16,7 @@ use eframe::egui;
 use tmds_core::ghosts::{Split, SplitPoint, TICK};
 use tmds_render::Camera;
 use tmds_session::{
-    Buttons, Command, DriveStart, DriveTakeOver, Driven, Driver, EditRedo, EditUndo, Ending,
+    Buttons, Check, Command, DriveStart, DriveTakeOver, Driven, Driver, EditRedo, EditUndo, Ending,
     GhostKey, GhostsSet, LineBy, MAX_STEPS, Moment, OwnMoment, PlaybackPause, PlaybackSeek,
     PlaybackSet, PlaybackStep, Rewrite, RunsAdd, RunsDeleteSteps, RunsDiscard, RunsHoldLast,
     RunsInsertSteps, RunsKeep, SPEEDS, TimelineClose, TimelineOpen, gap, point_name, to_make,
@@ -25,6 +25,7 @@ use tmds_session::{
 use self::clip::Clip;
 use self::timeline::{Chosen, Places, START, Scene, Timeline, Wish, name_of};
 use super::ghost_ui::{gap_color, raw_time};
+use super::sound::VOLUME;
 use super::{TracksView, scene};
 use crate::keys::EditorKey;
 use crate::widgets::{Choice, Widgets};
@@ -630,6 +631,10 @@ impl TracksView {
                 self.run_tools(w, now, simple);
                 line_between(w, simple);
             }
+            // The card has the switch, too.
+            if w.button_here(egui::Button::new("Volume"), VOLUME) {
+                self.sound_open.set(!self.sound_open.get());
+            }
             self.last_tools(w, now, simple);
         });
     }
@@ -807,11 +812,31 @@ impl TracksView {
             return;
         }
         if now.held.is_some() {
-            let why = "They cannot be edited, because they do not give exactly this drive here.";
+            let check = match now.key {
+                GhostKey::Number(n) => self.playback.state().checks.get(&n).cloned(),
+                GhostKey::Medal(_) => None,
+            };
+            let is_same = matches!(check, Some(Check::Same));
+            let what = match check {
+                None | Some(Check::Checking(_)) => {
+                    "Trying whether they give exactly this drive.".into()
+                }
+                Some(Check::Same) => "They give exactly this drive.".into(),
+                Some(Check::Differs { .. }) => {
+                    "They cannot be edited, because they do not give exactly this drive here."
+                        .into()
+                }
+                Some(Check::NotChecked(why)) => {
+                    format!("They cannot be edited, because they could not be tried: {why}.")
+                }
+            };
             say(
                 ui,
-                format!("These are the buttons in the file of {name}. {why}"),
+                format!("These are the buttons in the file of {name}. {what}"),
             );
+            if is_same {
+                self.edit_button(&mut Widgets::new(ui, &self.playback.studio), now.key);
+            }
             return;
         }
         let why = "The game does not record which buttons were pressed, so there are none to edit.";

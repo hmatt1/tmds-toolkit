@@ -574,7 +574,7 @@ queries! {
         at_step: Option<i32>,
     }
 
-    /// Drives variants of a run without changing anything, for programs that search for a better one. A call stops after 100000 steps and says how many
+    /// Drives variants of a run without changing anything, for programs that search for a better one. A call stops after `most_steps` and says how many
     /// variants it has tried; the others are for the next call. Each variant is driven from its first other button on, so late changes cost little.
     Query RunsTry = "runs.try" {
         /// The run they are variants of, like `g13`.
@@ -586,6 +586,9 @@ queries! {
         until_step: Option<i32>,
         /// Tells for each variant where the car is before this step, how fast it is and which way it goes.
         at_step: Option<i32>,
+        /// After how many steps the call stops, at most 100000. 10000, if it is left out: the window stands still for as long as a call takes, and that is
+        /// about a hundredth of a second. More is for when nobody looks.
+        most_steps: Option<u32>,
     }
 
     /// Tells how lines look. All of the answer can be given to `lines.set`. `own`: whether the ghost has any choice of its own.

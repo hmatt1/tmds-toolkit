@@ -24,6 +24,9 @@ use crate::library::index::Driving;
 /// two buttons for each.
 const HERE_AT_MOST: usize = 5;
 
+/// The number of a link whose ghost has become another one before the library was done with it. No ghost has it.
+const REPLACED: u32 = 0;
+
 pub struct Link {
     number: u32,
     /// The hash of its file.
@@ -215,7 +218,15 @@ impl TmdsApp {
                 log::warn!("a kept drive is no ghost that the library takes");
                 continue;
             };
-            self.desk.links.all.retain(|l| l.number != number);
+            // A run can be kept again with other buttons. What it was kept as before goes, if undo has not seen to that yet.
+            let all = &mut self.desk.links.all;
+            for l in all.iter_mut().filter(|l| l.number == number && !l.gone) {
+                if l.file != whole.sha1 {
+                    l.number = REPLACED;
+                }
+            }
+            let is_done = |l: &Link| l.gone || l.file == whole.sha1;
+            all.retain(|l| l.number != number && !(l.number == REPLACED && is_done(l)));
             self.link_and_store(number, whole, name, file.track);
         }
     }
@@ -300,7 +311,10 @@ impl TmdsApp {
             let session = self.host.shell().session();
             let s = session.state();
             let undone = s.undone.as_ref().and_then(|u| u.was.as_ref());
-            (s.doc.has(number), undone.is_some_and(|w| w.0 == number))
+            // A kept run is a ghost with a file. If that is undone, it is a run again, and has all that the file had.
+            let is_run = number == REPLACED || s.doc.run(number).is_some();
+            let was_undone = is_run || undone.is_some_and(|w| w.0 == number);
+            (s.doc.file(number).is_some(), was_undone)
         };
         let desk = &self.desk;
         let item = desk.library.index().and_then(|i| i.with_file(&file));
@@ -445,7 +459,11 @@ impl TmdsApp {
         let Some(link) = link else { return };
         link.gone = true;
         let key = GhostKey::Number(link.number);
-        if self.host.shell().session().state().doc.has(link.number) {
+        let is_there = {
+            let session = self.host.shell().session();
+            session.state().doc.file(link.number).is_some()
+        };
+        if is_there {
             self.do_it(GhostsRemove::of(key));
         }
     }
@@ -472,7 +490,10 @@ impl TmdsApp {
         if is_last_step {
             self.do_it(EditUndo {});
         }
-        let is_back = self.host.shell().session().state().doc.has(number);
+        let is_back = {
+            let session = self.host.shell().session();
+            session.state().doc.file(number).is_some()
+        };
         if is_back {
             self.desk.links.all[at].gone = false;
         } else {

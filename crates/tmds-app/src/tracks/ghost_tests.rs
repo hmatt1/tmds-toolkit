@@ -740,6 +740,61 @@ fn the_bar_never_moves() {
     }
 }
 
+/// However wide the window is, and whoever is on the track: all of the bar can be seen whole, and there is a picture left.
+#[test]
+fn nothing_of_the_bar_is_out_of_reach() {
+    let names = [
+        "Mine",
+        "Drive 2",
+        "Drive 3 with a later brake",
+        "A name of just about forty letters, really",
+        "Drive 5",
+    ];
+    for width in [340, 390, 560, 640, 788, 1000, 1280, 1579, 1600, 1920] {
+        for own in [0, 1, 5] {
+            let mut w = Window::new(None, [width, 800]);
+            let mut v = view(&w);
+            if own > 0 {
+                made_up::open_crowd(&mut w.host.shell().session(), own);
+            }
+            for (i, name) in names.iter().take(own as usize).enumerate() {
+                let set = serde_json::json!({ "ghosts": [format!("g{}", i + 1)], "name": name });
+                let mut session = w.host.shell().session();
+                let done = session.call(tmds_session::Caller::Person, "ghosts.set", set);
+                done.expect("a name");
+            }
+            settle(&mut w, &mut v);
+            let what = format!("{width}, {own} of one's own");
+            let count = |w: &Window, text: &str| {
+                let all = w.places.iter().filter(|(t, _)| t.trim() == text);
+                all.count()
+            };
+            for text in [
+                "Play", "Drive", "Sound", "Volume", "Restart", "\u{2039}", "\u{203a}", "1/4x",
+                "1/2x", "1x", "2x", "4x", "Follow",
+            ] {
+                assert_eq!(count(&w, text), 1, "{what}: {text} in\n{}", w.text);
+            }
+            let horns = usize::from(width >= 700);
+            assert!(
+                width == 640 || count(&w, "Horn") == horns,
+                "{what}:\n{}",
+                w.text
+            );
+            for name in ["Gold", "Silver", "Bronze"]
+                .iter()
+                .chain(names.iter().take(own as usize))
+            {
+                let said = w.places.iter().filter(|(t, _)| t.trim().starts_with(name));
+                assert!(said.count() >= 2, "{what}: {name} in\n{}", w.text);
+            }
+            let id = v.view_id.expect("shown");
+            let picture = w.ctx.read_response(id).expect("shown").rect;
+            assert!(picture.height() > 300.0, "{what}: {picture:?}");
+        }
+    }
+}
+
 /// The view is not made for three: whoever is in the session's list is in the bar, the details, the names, the cars and the lines, each
 /// under its own name.
 #[test]

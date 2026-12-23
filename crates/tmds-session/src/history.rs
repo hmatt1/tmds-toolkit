@@ -294,6 +294,12 @@ impl History {
         self.undone.get(&who).is_some_and(|all| !all.is_empty())
     }
 
+    /// Whether anybody has undone something about this thing that they can do again.
+    pub(crate) fn has_undone(&self, thing: u32) -> bool {
+        let mut steps = self.undone.values().flatten();
+        steps.any(|s| s.changes.keys().any(|p| p.thing() == Some(thing)))
+    }
+
     /// The number of somebody's newest step.
     pub(crate) fn last_of(&self, who: Caller) -> Option<StepId> {
         Some(self.steps[self.newest_of(who)?].at)

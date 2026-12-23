@@ -271,7 +271,7 @@ built.** Steps are the run's own, with the countdown from -181 on.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `timeline.open` | V | `ghost` | its buttons, or the steering of one without. The clock, the camera and the details follow it; with buttons the race begins with its countdown |
-| `timeline.close` | R | | a run in which nothing was changed goes with it, without a step |
+| `timeline.close` | R | | a run in which nothing was changed goes with it, without a step, unless somebody can still do something again with it |
 | `runs.add` | R | `of`, `name`?, `open`? | makes a run beside a ghost, or a variant beside a run, and answers with `run`. Without `open` the window stays as it is. Y behind the beginning is left out. `needs_buttons` unless they are `same`, `not_ready` while they are tried. At most 20 |
 | `runs.set_presses` | E | `run`, `from_step`, `to_step`, `presses`, `buttons`? | replaces what these buttons do in this stretch. Drawing, stretching, deleting and pasting are all this. A press is `{ button, from_step, to_step }`. No `restart`: a run begins once. `too_large` if the presses are together longer than all buttons held for the whole stretch |
 | `runs.move_presses` | E | `run`, `from_step`, `to_step`, `by_steps`, `buttons`? | to a later or an earlier time, in place of what they did there |
@@ -280,8 +280,8 @@ built.** Steps are the run's own, with the countdown from -181 on.
 | `runs.hold_last` | R | `run` | the buttons of the last step stay held until the finish; `not_now` if it is not reached within 10 s |
 | `runs.keep` | R | `run`, `name`? | an ordinary ghost with the same number, with the buttons up to where the drive ends. Undo makes it a run again |
 | `runs.discard` | R | `run` | undo brings it back |
-| `runs.get` | Q | `run`, `at_step`? | `state` (`driving`, `finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`, `waiting`), `changed_from_step` (the buttons), `differs_from_step` (the car), finish and splits with gaps to the original, `missed`, `driven_to_step`; with `at_step` also `at`: `position` in u, `kmh` and `direction` before that step |
-| `runs.try` | Q | `run`, `variants`, `until_step`?, `at_step`? | drives variants without touching the document: `tried` and, for each, state, finish, splits and the car at `at_step`. At most 100 000 steps in a call (editor.md 6) |
+| `runs.get` | Q | `run`, `at_step`? | `state` (`driving`, `finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`, `waiting`), `changed_from_step` (the buttons), `differs_from_step` (the car), finish and splits with gaps to the original, `missed`, `driven_to_step`; with `at_step` also `at`: `position` in u, `velocity` in u per second, `kmh` and `direction` before that step |
+| `runs.try` | Q | `run`, `variants`, `until_step`?, `at_step`?, `most_steps`? | drives variants without touching the document: `tried` and, for each, state, finish, splits and the car at `at_step`. 10 000 steps in a call, or `most_steps`, at most 100 000 (editor.md 6) |
 
 `R`: a step that is undone like an edit, but needs more than the document to be made. `drive.stop { keep }` after taking over a run puts the drive into that run.
 

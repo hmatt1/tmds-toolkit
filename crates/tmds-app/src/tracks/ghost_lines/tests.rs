@@ -223,10 +223,21 @@ fn looks_change_at_once_and_upload_nothing() {
         assert!(d.look().width.value() > before.0.value(), "{i}");
         assert!(picture(&d.v).rgba != before.1, "{i}: not in this frame");
     }
-    d.press(at(0.9), false);
+    // It still moves in the frame in which it is let go: that belongs to the drag as well.
+    let before = d.look().width.value();
+    let end = at(0.98);
+    d.frame(vec![
+        Event::PointerMoved(end),
+        Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
     d.settle();
     assert_eq!(d.steps(), steps + 1);
-    assert!(d.look().width.value() > 10.0);
+    assert!(d.look().width.value() > before && before > 10.0);
     d.undo();
     assert_eq!(d.look().width.value(), 6.0);
 

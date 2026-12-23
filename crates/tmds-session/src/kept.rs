@@ -102,7 +102,7 @@ impl State {
     /// What would be gone with this window, in words: kept drives that are in no file and in no library, runs that were changed, and a finished one that nobody has
     /// decided about.
     pub fn unsaved(&self) -> Vec<String> {
-        let kept = self.unsaved.iter().filter(|n| self.doc.has(**n));
+        let kept = self.unsaved.iter().filter(|n| self.doc.file(**n).is_some());
         let changed = self.unsaved_runs();
         let kept: BTreeSet<u32> = kept.copied().chain(changed).collect();
         let name = |n: u32| {
@@ -122,7 +122,7 @@ impl State {
     /// Whether [`State::unsaved`] has anything.
     pub fn has_unsaved(&self) -> bool {
         let last = self.last.as_ref();
-        self.unsaved.iter().any(|n| self.doc.has(*n))
+        self.unsaved.iter().any(|n| self.doc.file(*n).is_some())
             || self.unsaved_runs().next().is_some()
             || last.is_some_and(|l| !l.declined)
             || self.persons_finish().is_some()

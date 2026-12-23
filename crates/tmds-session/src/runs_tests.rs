@@ -1002,9 +1002,166 @@ fn variants_come_to_what_the_edit_does() {
         json!({ "run": "g2", "variants": many }),
     );
     let tried = r["tried"].as_u64().expect("a number");
-    assert!((100..1000).contains(&tried), "{tried}");
+    assert!((10..100).contains(&tried), "{tried}");
+    let more = json!({ "run": "g2", "variants": many, "most_steps": 100_000 });
+    let more = call(&mut s, SCRIPT, "runs.try", more)["tried"].as_u64();
+    assert!(more >= Some(9 * tried), "{more:?}");
+    for most in [0, 100_001] {
+        let ask = json!({ "run": "g2", "variants": [], "most_steps": most });
+        assert_eq!(refused(&mut s, "runs.try", ask).kind, Kind::Invalid);
+    }
     let bad = json!({ "run": "g2", "variants": [{ "changes": [] }, { "changes": [one("restart", 0, 5)] }] });
     assert_eq!(refused(&mut s, "runs.try", bad).kind, Kind::Invalid);
+}
+
+/// On a track with laps the car crosses more lines while it rolls out. They count for nothing, wherever a variant begins.
+#[test]
+fn a_variant_ends_at_the_finish() {
+    let mut s = Session::default();
+    s.open_race(Some(made_up::laps_race()));
+    call(&mut s, SCRIPT, "drive.start", json!({}));
+    // Over the line, back over it to the finish, and on past the checkpoint behind it.
+    for gas in [true, false] {
+        let held = json!({ "accelerate": gas, "brake": !gas });
+        call(&mut s, SCRIPT, "drive.hold", held);
+        let there = |s: &Session| {
+            let w = s.state().drive.wheel().expect("driving");
+            gas && w.position()[2] > 8.0 * 32.0 || w.status() == Status::Over
+        };
+        while !there(&s) {
+            call(&mut s, SCRIPT, "playback.step", json!({ "steps": 1 }));
+        }
+    }
+    call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
+    finish_jobs(&mut s);
+    call(&mut s, ME, "runs.add", json!({ "of": "g1" }));
+    let is = get(&mut s);
+    let finish = is["finish_time_raw"].as_i64().expect("it finishes");
+    let behind = finish / i64::from(tmds_core::ghosts::TICK) + 1;
+    let marks = s
+        .state()
+        .driven(2)
+        .expect("a run")
+        .marks_behind_the_finish();
+    assert!(marks > 0, "there is something to leave out");
+    let last = is["driven_to_step"].as_i64().expect("a step");
+    assert!(last > behind + 5, "{last} {behind}");
+    // The car's last step can be asked for all the same.
+    let honk = json!({ "from_step": last, "to_step": last + 1, "buttons": ["horn"],
+        "presses": [{ "button": "horn", "from_step": last, "to_step": last + 1 }] });
+    let variants = json!([{ "changes": [] }, { "changes": [honk] }]);
+    for at in [None, Some(last)] {
+        let ask = json!({ "run": "g2", "variants": variants, "at_step": at });
+        let all = call(&mut s, SCRIPT, "runs.try", ask);
+        for tried in all["results"].as_array().expect("a list") {
+            assert_eq!(tried["finish_time_raw"], is["finish_time_raw"]);
+            let times = |s: &Json| {
+                let all = s["splits"].as_array().expect("a list");
+                all.iter()
+                    .map(|s| s["time_raw"].clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(times(tried), times(&is));
+            let step = tried["step"].as_i64().expect("a step");
+            assert!((step - behind).abs() <= 1, "{step} {behind}");
+            assert_eq!(tried["at"]["step"].as_i64(), at);
+        }
+    }
+}
+
+/// What a call costs beside the steps counts, too: a program that hands over long lists does not stop the window.
+#[test]
+fn the_buttons_of_a_variant_count() {
+    let mut s = editing();
+    // Half an hour of which nothing is driven behind the finish.
+    hold(&mut s, "horn", 107_000, 107_010);
+    finish_jobs(&mut s);
+    let change = |to: i32| json!({ "from_step": 106_000, "to_step": to, "presses": [] });
+    let small = vec![json!({ "changes": [change(106_001)] }); 200];
+    let ask = json!({ "run": "g2", "variants": small, "most_steps": 10_000 });
+    let tried = call(&mut s, SCRIPT, "runs.try", ask)["tried"]
+        .as_u64()
+        .expect("a number");
+    assert!((20..100).contains(&tried), "{tried}");
+    // More than every button of the longest run is no change any more.
+    let whole = json!({ "from_step": 0, "to_step": 107_000, "presses": [] });
+    let ask = json!({ "run": "g2", "variants": [{ "changes": vec![whole; 10] }] });
+    let e = refused(&mut s, "runs.try", ask);
+    assert_eq!(e.kind, Kind::TooLarge, "{e}");
+}
+
+/// Undone, closed, done again: nothing of it is lost.
+#[test]
+fn a_run_with_undone_edits_stays() {
+    let mut s = editing();
+    hold(&mut s, "left", 30, 40);
+    hold(&mut s, "brake", 60, 70);
+    let is = get(&mut s);
+    for _ in 0..2 {
+        call(&mut s, ME, "edit.undo", json!({}));
+    }
+    call(&mut s, ME, "timeline.close", json!({}));
+    assert_eq!(s.state().stage.timeline, None);
+    assert!(s.state().doc.has(2) && s.state().can_redo);
+    for _ in 0..2 {
+        call(&mut s, ME, "edit.redo", json!({}));
+    }
+    assert_eq!(get(&mut s), is);
+    // Also if they are somebody else's.
+    let press = json!({ "run": "g2", "from_step": 60, "to_step": 70, "presses": [] });
+    let mut s = editing();
+    call(&mut s, SCRIPT, "runs.set_presses", press);
+    call(&mut s, SCRIPT, "edit.undo", json!({}));
+    call(&mut s, ME, "timeline.close", json!({}));
+    assert!(s.state().doc.has(2));
+    call(&mut s, SCRIPT, "edit.redo", json!({}));
+    // With nothing left to do again it goes, as before.
+    let mut s = editing();
+    hold(&mut s, "left", 30, 40);
+    call(&mut s, ME, "edit.undo", json!({}));
+    call(
+        &mut s,
+        ME,
+        "ghosts.set",
+        json!({ "ghosts": ["g1"], "name": "One" }),
+    );
+    call(&mut s, ME, "timeline.close", json!({}));
+    assert!(!s.state().doc.has(2));
+}
+
+/// Kept, stored by the host, undone and kept again with other buttons: at each moment it is said rightly what is only here.
+#[test]
+fn an_undone_keep_is_a_run_in_every_way() {
+    let mut s = editing();
+    s.set_stored(1, Stored::Kept, false);
+    let keep = |s: &mut Session| {
+        call(s, ME, "runs.keep", json!({ "run": "g2" }));
+        finish_jobs(s);
+    };
+    // One that was not changed is nothing to be missed.
+    keep(&mut s);
+    assert_eq!(s.state().unsaved(), ["Mine, edited"]);
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert!(!s.state().has_unsaved() && s.state().unsaved().is_empty());
+    hold(&mut s, "brake", 60, 70);
+    keep(&mut s);
+    s.set_stored(2, Stored::Kept, true);
+    assert!(!s.state().has_unsaved());
+    // A run is not stored anywhere, and nothing is said of it as if it were.
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert_eq!(s.state().stored(2), None);
+    assert_eq!(s.state().unsaved(), ["Mine, edited"]);
+    assert!(s.state().undone.is_none(), "it is still there");
+    call(&mut s, ME, "edit.redo", json!({}));
+    assert_eq!(s.state().unsaved(), ["Mine, edited"], "until it is stored");
+    // Saved as a file; that says nothing about the next one with this number.
+    s.mark_saved(2);
+    assert!(!s.state().has_unsaved());
+    call(&mut s, ME, "edit.undo", json!({}));
+    hold(&mut s, "left", 30, 40);
+    keep(&mut s);
+    s.set_stored(2, Stored::Open { can: true }, true);
+    assert_eq!(s.state().unsaved(), ["Mine, edited"]);
 }
 
 /// Record n is the car before the buttons of step n act, and place and speed are told for just that.
@@ -1026,9 +1183,17 @@ fn the_car_at_a_step_is_the_one_of_the_recording() {
         }
         assert_eq!(at.kmh > 0, step > 20, "{at:?}");
     }
-    let way = d.car_at(200).and_then(|c| c.direction).expect("it moves");
-    let long = way.iter().map(|v| v * v).sum::<f64>();
-    assert!((long - 1.0).abs() < 1.0e-9);
+    let at = d.car_at(200).expect("driven");
+    let way = at.direction.expect("it moves");
+    let long = |v: [f64; 3]| v.iter().map(|v| v * v).sum::<f64>().sqrt();
+    assert!((long(way) - 1.0).abs() < 1.0e-9);
+    // The speedometer cuts off what this one still tells.
+    let kmh = long(at.velocity) * 3.6;
+    assert!((0.0..1.01).contains(&(kmh - f64::from(at.kmh))), "{at:?}");
+    for (v, w) in at.velocity.iter().zip(way) {
+        assert!((v - w * long(at.velocity)).abs() < 1.0e-9);
+    }
+    assert_eq!(d.car_at(-20).expect("driven").velocity, [0.0; 3]);
     assert_eq!(d.car_at(100_000), None);
     // So a button of step 60 changes nothing before record 61.
     hold(&mut s, "brake", 60, 90);

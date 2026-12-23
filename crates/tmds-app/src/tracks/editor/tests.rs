@@ -36,7 +36,9 @@ fn ui(v: &mut TracksView, whole: bool, ui: &mut egui::Ui) {
     }
     v.screen.load(crate::tracks::LOAD_BUDGET);
     v.ghost_frame(ui);
+    let rect = ui.available_rect_before_wrap();
     v.viewport(ui);
+    v.sound_over(ui, rect);
 }
 
 fn key(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
@@ -247,22 +249,76 @@ fn a_press_is_drawn_and_changed() {
     );
     d.click("Keep as a ghost");
     d.rest();
-    d.says("Kept as Mine, edited.");
+    d.says("Mine, edited is a ghost now");
     d.says("Follow");
     assert!(d.v.playback.state().doc.file(2).is_some());
+    // Undone it is a run again, and nothing says that a ghost has been kept.
+    d.tap(Key::Z, Modifiers::COMMAND);
+    d.rest();
+    assert!(!d.w.text.contains("is a ghost now"), "{}", d.w.text);
     d.no_problems();
 }
 
-/// What stands beside the picture is about the run, too.
+/// Kept, undone, opened and done again: the timeline is about a ghost then whose buttons are tried like those of every other one.
+#[test]
+fn a_ghost_that_comes_back_under_the_timeline() {
+    let mut d = editing(None);
+    d.drag(
+        &[d.at(Buttons::BRAKE, 60), d.at(Buttons::BRAKE, 80)],
+        Modifiers::NONE,
+    );
+    d.click("Keep as a ghost");
+    d.rest();
+    d.tap(Key::Z, Modifiers::COMMAND);
+    d.rest();
+    d.click("Edit");
+    d.rest();
+    d.says("Not the same as Mine from");
+    // The key alone: a run that is open is what it is about.
+    d.frame(vec![key(Key::Y, true, Modifiers::COMMAND)]);
+    let patience = Patience::new();
+    loop {
+        let text = &d.w.text;
+        assert!(!text.contains("cannot be edited"), "{text}");
+        if text.contains("They give exactly this drive.") {
+            break;
+        }
+        d.frame(Vec::new());
+        patience.check("the check");
+    }
+    // The panel has another height now.
+    d.rest();
+    d.click("Edit");
+    d.rest();
+    let s = d.v.playback.state();
+    assert_eq!(s.stage.timeline, Some(GhostKey::Number(3)));
+    drop(s);
+    d.says("Still the same as Mine, edited.");
+    d.no_problems();
+}
+
+/// What stands beside the picture is about the run, too, and offers nothing that only a kept ghost has.
 #[test]
 fn the_details_know_a_run() {
     let mut d = editing(None);
     d.w.frame(Vec::new(), |u| {
-        egui::Panel::right("details").show(u, |u| d.v.ghost_info(u));
+        egui::Panel::right("details").show(u, |u| {
+            d.v.own_ghost(u);
+            d.v.ghost_info(u);
+        });
         ui(&mut d.v, false, u);
     });
     d.says("Its buttons can be changed.");
-    assert!(!d.w.text.contains("no buttons"), "{}", d.w.text);
+    d.says("Rename");
+    for text in [
+        "no buttons",
+        "Besides the drive",
+        "on this device",
+        "keep it",
+        "Forget it",
+    ] {
+        assert!(!d.w.text.contains(text), "{text}:\n{}", d.w.text);
+    }
 }
 
 /// The clock and the timeline are one, with the countdown; and all the keys.
@@ -771,14 +827,16 @@ fn a_medal_shows_its_steering() {
     d.click("Stop");
     d.click("Keep it");
     d.rest();
-    d.says("Kept as Drive 2.");
+    d.says("Drive 1 is a ghost now");
     while !d.v.playback.state().can_take_over(RUN).is_ok() {
         d.frame(Vec::new());
         patience.check("the check");
     }
+    // The panel has another height now.
+    d.rest();
     d.click("Edit");
     d.rest();
-    d.says("Still the same as Drive 2.");
+    d.says("Still the same as Drive 1.");
     d.no_problems();
 }
 
@@ -796,6 +854,39 @@ fn left_is_left() {
         least == 0.0 && most > 0.5,
         "above the middle: {least} {most}"
     );
+}
+
+/// The sound is not out of reach because somebody edits: its card opens over the picture, or over all of a small window.
+#[test]
+fn the_sound_is_there_while_editing() {
+    for size in [[1280, 800], [1000, 700], [390, 780]] {
+        let mut d = desk(None, size);
+        d.click("Edit");
+        d.rest();
+        for text in [
+            "Play",
+            "Undo",
+            "Redo",
+            "New variant",
+            "Keep as a ghost",
+            "Discard",
+            "Close",
+        ] {
+            assert!(
+                d.w.find(text).is_some(),
+                "{size:?}: no {text}:\n{}",
+                d.w.text
+            );
+        }
+        d.click("Volume");
+        d.rest();
+        d.says("What you hear");
+        d.says("The sound is off.");
+        assert!(d.w.find("Sound").is_some(), "its switch");
+        let ways_out = d.w.places.iter().filter(|(t, _)| t == "Close").count();
+        assert!(ways_out >= 1, "{size:?}:\n{}", d.w.text);
+        d.no_problems();
+    }
 }
 
 /// With a finger, on a phone: nothing is drawn by accident.
@@ -1036,7 +1127,8 @@ fn what_a_change_costs() {
             })
             .collect();
         for until in [None, Some(from + 120)] {
-            let ask = json!({ "run": "g2", "variants": variants, "until_step": until, "at_step": from + 100 });
+            let ask = json!({ "run": "g2", "variants": variants, "until_step": until, "at_step": from + 100,
+                "most_steps": 100_000 });
             let start = Instant::now();
             let r = d.call("runs.try", ask);
             let (took, n) = (start.elapsed(), r["tried"].as_u64().expect("a number"));
@@ -1045,6 +1137,25 @@ fn what_a_change_costs() {
                 n as f64 / took.as_secs_f64()
             );
         }
+        // How long the window stands still if nothing is said about that.
+        let ask = json!({ "run": "g2", "variants": variants, "until_step": from + 120 });
+        let start = Instant::now();
+        let n = d.call("runs.try", ask)["tried"].clone();
+        println!("one call as it is by default: {n} in {:?}", start.elapsed());
+    }
+    // The longest run there is, of which one step is another one: nearly all of it is copying and comparing.
+    let set = json!({ "run": "g2", "from_step": 107_000, "to_step": 107_001, "buttons": ["horn"],
+        "presses": [{ "button": "horn", "from_step": 107_000, "to_step": 107_001 }] });
+    d.call("runs.set_presses", set);
+    d.rest();
+    let end = 107_001;
+    let last = json!({ "from_step": end - 1, "to_step": end, "presses": [] });
+    let whole = json!({ "from_step": 0, "to_step": end, "buttons": ["horn"], "presses": [] });
+    for (what, change) in [("one step", last), ("every step", whole)] {
+        let ask = json!({ "run": "g2", "variants": vec![json!({ "changes": [change] }); 500], "until_step": 0 });
+        let start = Instant::now();
+        let n = d.call("runs.try", ask)["tried"].clone();
+        println!("half an hour, {what} changed: {n} in {:?}", start.elapsed());
     }
     d.no_problems();
 }

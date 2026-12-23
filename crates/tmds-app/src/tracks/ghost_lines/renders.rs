@@ -99,7 +99,8 @@ impl Show<'_> {
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32));
         let input = egui::RawInput {
             screen_rect: Some(whole),
-            time: Some(1.0e6),
+            // The same moment as before.
+            time: Some(ctx.input(|i| i.time)),
             ..Default::default()
         };
         let v = &mut self.v;
@@ -340,4 +341,75 @@ fn write_line_review_renders() {
         });
         a.save_window(&format!("{name}_picture"));
     }
+}
+
+/// The bar under the picture, and the editor in its place, in three windows: with the medals alone, with one ghost of one's own and with five that
+/// have long names.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_bar_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_bar_review_renders") else {
+        return;
+    };
+    let w = Window::new(Some(&shared), [1280, 800]);
+    let v = rom_view(&w);
+    let mut a = Show {
+        w,
+        v,
+        gpu: &shared,
+        dir,
+    };
+    a.v.select("sta/easy/0").expect("selects");
+    a.settle();
+    let sizes = [[1280, 800], [1000, 700], [390, 844]];
+    let all = |a: &mut Show<'_>, name: &str| {
+        for size in sizes {
+            a.w.size = size;
+            a.settle();
+            let [wide, high] = size;
+            if wide > 600 {
+                a.v.panels = Some(Panels {
+                    list: false,
+                    info: true,
+                });
+            }
+            a.save_window(&format!("bar_{name}_{wide}"));
+            let picture = a.v.view_id.and_then(|id| a.w.ctx.read_response(id));
+            let picture = picture.expect("shown").rect;
+            println!(
+                "{name} {wide} x {high}: the picture is {:?}",
+                picture.size()
+            );
+        }
+    };
+    all(&mut a, "medals");
+    let names = [
+        "Mine",
+        "Drive 2",
+        "Drive 3 with a later brake",
+        "A name of just about forty letters, really",
+        "Drive 5",
+    ];
+    for (i, name) in names.into_iter().enumerate() {
+        a.call("drive.start", json!({}));
+        let patience = Patience::new();
+        while a.v.playback.state().drive.wheel().is_none() {
+            let v = &mut a.v;
+            a.w.frame(Vec::new(), |ui| v.ui(ui));
+            patience.check("the wheel");
+        }
+        a.call("drive.hold", json!({ "accelerate": true }));
+        a.call("playback.step", json!({ "steps": 400 + 20 * i }));
+        a.call("drive.stop", json!({ "keep": true, "name": name }));
+        a.settle();
+        let v = &mut a.v;
+        a.w.click("OK", |ui| v.ui(ui));
+        if i == 0 {
+            all(&mut a, "one");
+        }
+    }
+    all(&mut a, "five");
+    a.call("runs.add", json!({ "of": "g1", "open": true }));
+    all(&mut a, "editor");
 }

@@ -802,11 +802,12 @@ impl TracksView {
         let GhostKey::Number(n) = key else { return };
         let is_here = {
             let s = self.playback.state();
-            s.race.as_ref().is_some_and(|r| r.entry(key).is_some())
+            let there = s.race.as_ref().is_some_and(|r| r.entry(key).is_some());
+            there && s.doc.file(n).is_some()
         };
         if !is_here {
-            // Ctrl+Z, or another track.
-            if !self.playback.state().doc.has(n) {
+            // Ctrl+Z, after which a run that was kept is one again, or another track.
+            if self.playback.state().doc.file(n).is_none() {
                 self.driving.kept = None;
             }
             return;

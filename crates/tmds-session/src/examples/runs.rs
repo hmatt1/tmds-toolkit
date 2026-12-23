@@ -51,7 +51,7 @@ pub fn area() -> Area {
             ),
             (
                 "runs.try",
-                json!({ "run": "g2", "at_step": 110, "variants": [{ "changes": [] },
+                json!({ "run": "g2", "at_step": 110, "most_steps": 5000, "variants": [{ "changes": [] },
                     { "changes": [{ "from_step": 80, "to_step": 119, "buttons": ["accelerate"], "presses": [] }] }] }),
                 |r, _| {
                     let kmh = |i: usize| r["results"][i]["at"]["kmh"].as_i64();

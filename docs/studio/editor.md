@@ -19,6 +19,8 @@ start of its own, `ghosts.get`, `ghosts.get_buttons`, `ghosts.export`, `drive.ta
 - **Variants:** `runs.add` of a run makes another one beside it, with its buttons, compared with the same ghost, and with a name of its own ("Drive 1, edited 2"). These are the branches of R5.5.
 - **Y behind the beginning is left out.** In a drive it can only have been pressed after the finish, where it does nothing. A run that finishes later would begin the race again there. The first line says so.
 - **`runs.keep`** turns the run into an ordinary ghost with the same number, in one step. The ghost has the buttons up to where the drive ends; undo makes it a run again, with all of them.
+  The library stores such a ghost like a kept drive, and takes it out again when that is undone: the run has everything that the file had. A run itself is in no library.
+- **Closed with nothing changed** a run goes, without a step. It stays as long as anybody can still do something again with it: undoing everything and closing loses nothing.
 - **`runs.discard`** takes it away. Undo brings it back.
 - Closing the timeline throws nothing away: the run stays in the list. Only one in which nothing was changed goes by itself, without a trace in the undo steps.
 - A changed run is named with the unsaved drives, before the page or the game is closed. One that was saved as a file is not, as long as it has the buttons of that file. A
@@ -69,7 +71,7 @@ step that is not the same, which goes back to the last saved state before it (at
 While it is open it is under the picture in place of the bar. Its cursor **is** the clock of the race: moving through it moves the cars, and playing moves the cursor.
 
 ```
- Play  <  >  1/4x 1/2x 1x | -  +  All | Drive from here  Undo  Redo  Draw Select  Copy Paste Delete  Insert time  Take time out | Keep as a ghost  Discard  Close
+ Play  <  >  1/4x 1/2x 1x | -  +  All | Drive from here  Undo  Redo  Draw Select  Copy Paste Delete  Insert time  Take time out | Volume  Keep as a ghost  Discard  Close
  [Drive 3, edited 2 ]  New variant   Drive 3, edited 0:28.32  (Drive 3, edited 2 0:27.90)
  Finish 0:27.90  -0:00.42   Not the same as Drive 3 from 0:12.40 on.
  ------------------------------------------------------------------------------------------------------------------------------------------------
@@ -132,13 +134,17 @@ cursor is gone from it, until it is undone; after **Drive again** the whole run 
 For programs that search for a better run: a query, so it never touches the document or the undo steps.
 
 ```
-runs.try { run, until_step?, at_step?, variants: [ { changes: [ { from_step, to_step, presses, buttons? } ] }, ... ] }
-      -> { tried, results: [ { state, step, finish_time_raw, splits, at: { step, position, kmh, direction } }, ... ] }
+runs.try { run, until_step?, at_step?, most_steps?, variants: [ { changes: [ { from_step, to_step, presses, buttons? } ] }, ... ] }
+      -> { tried, results: [ { state, step, finish_time_raw, splits, at: { step, position, velocity, kmh, direction } }, ... ] }
 ```
 
 - Each variant is the run with these changes, one after the other, as `runs.set_presses` makes them. It is driven from its first other button on: the state before that comes from the run. It ends at the finish, at `until_step`, or where a run ends.
-- **`at_step`** says where to look: the place in u, the speed, and the way the car goes (not always the way it looks), before that step. `runs.get { at_step }` says the same of the run itself.
-- **A call stops** after 100 000 steps, less than a tenth of a second, and `tried` says how many variants it has come to. The window stands still for so long, so a program sends the rest with the next call.
+- **At the finish it ends:** `step` is the one behind it, and what the car crosses while it rolls out is in no list, also for a variant that changes nothing before it.
+- **`at_step`** says where to look: the place in u, `velocity` as three numbers in u per second, the way the car goes (not always the way it looks), and `kmh` as the speedometer has it, in whole numbers, which is too coarse for a search. All of it
+  is before that step. `runs.get { at_step }` says the same of the run itself.
+- **A call stops** after `most_steps`, and `tried` says how many variants it has come to; the rest goes with the next call. The window stands still for that long. Without it 10 000 steps are driven, about 10 ms, so that a program that calls
+  again at once leaves the person a picture that still moves. Up to 100 000 are possible, for when nobody looks: then one call takes up to a tenth of a second.
+- **What is copied and compared counts, too,** 1500 buttons as a step, and the changes of one variant are together no longer than one of every button of the longest run (`too_large`).
 - What wins is made with `runs.set_presses`, and only that is a step.
 
 ## 7. Files
@@ -168,7 +174,7 @@ graphics card's own work.
 
 Longer runs, changed at the start: 180 seconds are driven and read in 6 ms, all in one; of 600 seconds the first 200 are there after 7 ms and the whole after 29 ms.
 
-`runs.try` on the same drive, one processor core, in variants a second with everything a call does:
+`runs.try` on the same drive, one processor core, in variants a second with everything a call does, with `most_steps` at its highest. A call as it is by default takes 9 to 11 ms:
 
 | Changed at | Reported 100 steps later, stopped at 120 | To the end of the minute |
 |---|---|---|
