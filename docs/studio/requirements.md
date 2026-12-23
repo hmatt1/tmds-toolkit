@@ -89,8 +89,13 @@ choice between **the followed ghost** and **all ghosts**.
 - R3.1 Drive any track, built-in or your own, with keyboard or gamepad, and with touch buttons on phones.
 - R3.2 The car behaves exactly as in the game (R9.1). Countdown, checkpoints, laps, finish, respawn and restart too.
 - R3.3 Race against any ghosts while you drive. Every finished or abandoned run can be kept as a ghost.
-- R3.4 Ghosts are saved in an open, documented file format: inputs, track identity, car, skin, name and version. Loading one replays the
-  inputs and checks the result.
+- R3.4 Ghosts are saved in **the game's own ghost format** ([ghosts.md](../formats/ghosts.md)), written the way the game writes it. What it has no
+  room for (inputs, track identity, car, skin, name, version) follows behind the recording, where the game's reader never
+  looks and most medal ghosts have leftover bytes. So one file is both a normal game ghost and a complete studio ghost.
+  - Without our part, or if it is damaged, the file is still watched like a medal ghost.
+  - With it, loading replays the inputs and checks that they give the recorded drive.
+  - Files are compared with the game's own writer and read back by the game's own reader. Ghosts in the game's format from
+    elsewhere can be imported too; the user picks the track, since the format does not name it.
 - R3.5 Take over from any moment of a recorded ghost and drive on from there.
 - R3.6 Physics always runs at the game's own rate, whatever the screen's.
 
@@ -205,6 +210,7 @@ Say so if you want one of them otherwise; each can still be changed cheaply befo
 
 1. The game file is **copied into the app's own storage** by default, with a visible note and a **Forget** button.
 2. Sound is off until you switch it on.
-3. The studio writes its own open ghost format. It does not write into game saves.
+3. Ghosts use the game's own ghost format, with our additions behind the recording. The studio does not write into game saves
+   or game files.
 4. Phones get viewing, driving and simple editing. The input editor, physics lab and training are made for larger screens.
 5. Physics changes (R9.6) can never produce a time that looks like a real one.
