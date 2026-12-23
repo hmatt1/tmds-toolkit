@@ -46,6 +46,11 @@ pub enum Effect {
 }
 
 impl Effect {
+    /// Those that are heard.
+    pub fn sounds() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(|e| e.is_sound())
+    }
+
     pub const ALL: [Self; 10] = [
         Self::Engine,
         Self::NearestEngine,
@@ -103,7 +108,7 @@ pub struct Switch {
     pub whose: ForWhom,
 }
 
-/// All effects at once.
+/// All sounds at once. What is seen has nothing to do with it: a preset leaves it as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
@@ -126,6 +131,7 @@ impl Preset {
         }
     }
 
+    /// How it sets a sound. What is seen is on, as in the game.
     pub fn switch(self, e: Effect) -> Switch {
         let of_all = self == Self::Everything || e == Effect::NearestEngine;
         let is_signal = matches!(e, Effect::Checkpoint | Effect::CountdownBeeps) || !e.is_sound();
@@ -171,7 +177,7 @@ impl Document {
 
     /// The preset that the switches make up, if they make up one.
     pub fn preset(&self) -> Option<Preset> {
-        let is = |p: &Preset| Effect::ALL.iter().all(|e| self.effect(*e) == p.switch(*e));
+        let is = |p: &Preset| Effect::sounds().all(|e| self.effect(e) == p.switch(e));
         Preset::ALL.into_iter().find(is)
     }
 }
@@ -259,7 +265,7 @@ impl Edit for EffectsSet {
             cx.set(Part::EffectOfAll(e), flag(all(to), all(usual)));
         };
         if let Some(p) = self.preset {
-            for e in Effect::ALL {
+            for e in Effect::sounds() {
                 put(cx, e, p.switch(e));
             }
         }

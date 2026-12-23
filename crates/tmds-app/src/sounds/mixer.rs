@@ -93,17 +93,16 @@ impl Bank {
 
 /// The gains of a sound, left and right.
 fn gains(h: &Heard) -> [f32; 2] {
-    // The driver's decibel table is that of a square; the hardware's two sides add up to one.
+    // Both as the sound channels' registers have been measured (`race-sound.md` 7): the volume is a straight line, 64 is the middle, and
+    // what is beyond a side is fully there.
     let v = f32::from(h.volume) / 127.0;
-    // Assumed until the hardware's registers have been read: the driver adds the game's number to the middle, 64, so 64 is fully at the side
-    // and all beyond it as well (`race-sound.md` 7).
     let place = (64 + i16::from(h.pan)).clamp(0, 127);
     let right = if place == 127 {
         1.0
     } else {
         f32::from(place) / 128.0
     };
-    [v * v * (1.0 - right), v * v * right]
+    [v * (1.0 - right), v * right]
 }
 
 /// How much faster than recorded.
@@ -289,7 +288,7 @@ impl Recording {
 }
 
 /// Keeps the sum of many sounds below 1 without a hard edge.
-fn bend(s: f32) -> f32 {
+pub(super) fn bend(s: f32) -> f32 {
     let over = s.abs() - CLEAN;
     if over <= 0.0 {
         return s;
@@ -411,10 +410,10 @@ pub mod tests {
         let [l, r] = loudest(heard(0, ENGINE, 127, 0, 0));
         near(l, 0.5);
         near(r, 0.5);
-        // Half the number is a quarter of the height.
+        // Half the number is half the height.
         let [l, _] = loudest(heard(0, ENGINE, 64, 0, 0));
-        near(l, 0.127);
-        for pan in [64, 126] {
+        near(l, 0.252);
+        for pan in [64, 124] {
             let [l, r] = loudest(heard(0, ENGINE, 100, -pan, 0));
             assert!(l > 0.6 && r == 0.0, "{l} {r}");
             let [l, r] = loudest(heard(0, ENGINE, 100, pan, 0));

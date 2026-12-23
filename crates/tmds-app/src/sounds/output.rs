@@ -13,11 +13,25 @@ use tmds_session::heard::Heard;
 use super::feed::FADE_S;
 use super::mixer::Bank;
 
+/// What has become of a device, and why, for people.
+// Elsewhere there is none to which all of it could happen.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// It played, and is gone.
+    Lost(String),
+    /// It could not be opened.
+    Refused(String),
+    /// It was let go, because nothing had come for long.
+    Slept,
+}
+
 pub trait Output {
-    /// Opens the device, if it is not open yet, and plays with these recordings from now on.
+    /// Opens the device, if it is not open yet, and plays with these recordings from now on. That can take a moment, in which it plays nothing;
+    /// if nothing comes of it, [`Output::take_fault`] tells.
     ///
     /// # Errors
-    /// Why there is no sound, for people.
+    /// Why there is no sound, for people, if that is known at once.
     fn open(&mut self, bank: &Arc<Bank>, volume: f32) -> Result<(), String>;
     fn set_volume(&mut self, volume: f32);
     /// Somebody drives, and feels every delay.
@@ -26,8 +40,8 @@ pub trait Output {
     fn push(&mut self, step: &[Heard]);
     /// Nothing is heard any more, after a short fade. What is pushed after this is another moment.
     fn silence(&mut self);
-    /// What went wrong since the start, once.
-    fn take_error(&mut self) -> Option<String>;
+    /// What has become of the device since the last call.
+    fn take_fault(&mut self) -> Option<Fault>;
     /// Why nothing is heard yet although nothing is wrong.
     fn waits_for(&mut self) -> Option<&'static str> {
         None
@@ -76,23 +90,26 @@ impl Output for Silent {
     fn set_driving(&mut self, _: bool) {}
     fn push(&mut self, _: &[Heard]) {}
     fn silence(&mut self) {}
-    fn take_error(&mut self) -> Option<String> {
+    fn take_fault(&mut self) -> Option<Fault> {
         None
     }
     fn close(&mut self) {}
 }
 
+/// The device has a thread that opens it, keeps it, and closes it: opening takes 15 to 30 ms on a good computer, which nobody who drives
+/// should wait for.
 #[cfg(any(windows, target_os = "macos"))]
 mod native {
-    use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
     use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
     use tmds_session::heard::Heard;
 
-    use super::Output;
+    use super::{Fault, Output};
     use crate::sounds::feed::{DRIVING, Feed, Step, WATCHING};
     use crate::sounds::mixer::{Bank, Mixer};
 
@@ -101,8 +118,6 @@ mod native {
     enum Word {
         Step(Step),
         Silence,
-        Volume(f32),
-        Delay(usize),
     }
 
     /// More than comes in the longest time between two looks of a device.
@@ -110,13 +125,34 @@ mod native {
 
     /// So long what the device has been given already is on its way: a fade among it.
     const CLOSES: Duration = Duration::from_millis(120);
+    /// After so long without a step the device is let go, whatever has become of whoever should have said so: in a window that is minimised
+    /// nobody asks for the sound any more. The second is for whoever has paused a drive.
+    const IDLE: [Duration; 2] = [Duration::from_secs(15), Duration::from_secs(300)];
+
+    struct Shared {
+        /// It asks for samples: from now on it can be told steps.
+        ready: AtomicBool,
+        /// Of an `f32`.
+        volume: AtomicU32,
+        driving: AtomicBool,
+        /// Steps it has been told.
+        steps: AtomicU32,
+        fault: Mutex<Option<Fault>>,
+    }
+
+    impl Shared {
+        fn fail(&self, f: Fault) {
+            let mut slot = self.fault.lock().unwrap_or_else(PoisonError::into_inner);
+            slot.get_or_insert(f);
+        }
+    }
 
     struct Open {
-        /// Dropped, it closes the device.
-        _stream: cpal::Stream,
         to: SyncSender<Word>,
         bank: Arc<Bank>,
-        error: Arc<Mutex<Option<String>>>,
+        shared: Arc<Shared>,
+        /// Dropped, it lets go of the device.
+        _life: Sender<()>,
     }
 
     #[derive(Default)]
@@ -124,8 +160,9 @@ mod native {
 
     impl Native {
         fn tell(&self, w: Word) {
-            if let Some(o) = &self.0 {
-                // A device that does not look any more has left its reason in `error`, or is about to.
+            // Until it is ready nothing is heard, and each step says everything that is.
+            if let Some(o) = self.0.as_ref().filter(|o| o.shared.ready.load(Relaxed)) {
+                // A device that does not look any more has left its reason in `fault`, or is about to.
                 let _ = o.to.try_send(w);
             }
         }
@@ -136,48 +173,46 @@ mod native {
             if self.0.as_ref().is_some_and(|o| Arc::ptr_eq(&o.bank, bank)) {
                 return Ok(());
             }
-            self.0 = None;
-            let device = cpal::default_host().default_output_device();
-            let device = device.ok_or("No sound device was found. Everything else works.")?;
-            let say = |e: cpal::Error| format!("The sound device could not be used: {e}");
-            let config = device.default_output_config().map_err(say)?;
-            let format = config.sample_format();
-            let config = StreamConfig::from(config);
             let (to, from) = sync_channel(WORDS);
-            let mixer = Mixer::new(Arc::clone(bank), f64::from(config.sample_rate), volume);
-            let feed = Feed::new(mixer);
-            let error = Arc::new(Mutex::new(None));
-            let e = Arc::clone(&error);
-            let stream = match format {
-                SampleFormat::F32 => start::<f32>(&device, config, feed, from, e),
-                SampleFormat::I16 => start::<i16>(&device, config, feed, from, e),
-                SampleFormat::I32 => start::<i32>(&device, config, feed, from, e),
-                other => {
-                    return Err(format!(
-                        "The sound device wants a format this app does not have ({other})."
-                    ));
-                }
-            };
-            let stream = stream.map_err(say)?;
-            stream.play().map_err(say)?;
+            let (life, ends) = channel();
+            let shared = Arc::new(Shared {
+                ready: AtomicBool::new(false),
+                volume: AtomicU32::new(volume.to_bits()),
+                driving: AtomicBool::new(false),
+                steps: AtomicU32::new(0),
+                fault: Mutex::new(None),
+            });
+            let (b, s) = (Arc::clone(bank), Arc::clone(&shared));
+            let thread = std::thread::Builder::new().name("sound".into());
+            let run = move || keep(b, from, &s, &ends);
+            thread
+                .spawn(run)
+                .map_err(|e| format!("The sound device could not be used: {e}"))?;
             self.0 = Some(Open {
-                _stream: stream,
                 to,
                 bank: Arc::clone(bank),
-                error,
+                shared,
+                _life: life,
             });
             Ok(())
         }
 
         fn set_volume(&mut self, volume: f32) {
-            self.tell(Word::Volume(volume));
+            if let Some(o) = &self.0 {
+                o.shared.volume.store(volume.to_bits(), Relaxed);
+            }
         }
 
         fn set_driving(&mut self, driving: bool) {
-            self.tell(Word::Delay(if driving { DRIVING } else { WATCHING }));
+            if let Some(o) = &self.0 {
+                o.shared.driving.store(driving, Relaxed);
+            }
         }
 
         fn push(&mut self, step: &[Heard]) {
+            if let Some(o) = &self.0 {
+                o.shared.steps.fetch_add(1, Relaxed);
+            }
             self.tell(Word::Step(Step::new(step)));
         }
 
@@ -185,29 +220,75 @@ mod native {
             self.tell(Word::Silence);
         }
 
-        fn take_error(&mut self) -> Option<String> {
-            let o = self.0.as_ref()?;
-            let error = o
-                .error
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            if error.is_some() {
+        fn take_fault(&mut self) -> Option<Fault> {
+            let slot = &self.0.as_ref()?.shared.fault;
+            let fault = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if fault.is_some() {
                 self.0 = None;
             }
-            error
+            fault
         }
 
         fn close(&mut self) {
             self.silence();
-            let Some(open) = self.0.take() else { return };
-            // Closed in the middle of a wave it would click. Without a thread it does.
-            let wait = move || {
-                std::thread::sleep(CLOSES);
-                drop(open);
-            };
-            let _ = std::thread::Builder::new().name("sound".into()).spawn(wait);
+            self.0 = None;
         }
+    }
+
+    /// The device's life, from its opening on.
+    fn keep(bank: Arc<Bank>, from: Receiver<Word>, shared: &Arc<Shared>, ends: &Receiver<()>) {
+        let _stream = match begin(bank, from, shared) {
+            Ok(s) => s,
+            Err(e) => return shared.fail(Fault::Refused(e)),
+        };
+        shared.ready.store(true, Relaxed);
+        let (mut told, mut since) = (0, Instant::now());
+        loop {
+            match ends.recv_timeout(Duration::from_secs(1)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                _ => {
+                    // Closed in the middle of a wave it would click.
+                    std::thread::sleep(CLOSES);
+                    return;
+                }
+            }
+            let now = shared.steps.load(Relaxed);
+            if std::mem::replace(&mut told, now) != now {
+                since = Instant::now();
+            }
+            if since.elapsed() > IDLE[usize::from(shared.driving.load(Relaxed))] {
+                return shared.fail(Fault::Slept);
+            }
+        }
+    }
+
+    fn begin(
+        bank: Arc<Bank>,
+        from: Receiver<Word>,
+        shared: &Arc<Shared>,
+    ) -> Result<cpal::Stream, String> {
+        let device = cpal::default_host().default_output_device();
+        let device = device.ok_or("No sound device was found. Everything else works.")?;
+        let say = |e: cpal::Error| format!("The sound device could not be used: {e}");
+        let config = device.default_output_config().map_err(say)?;
+        let format = config.sample_format();
+        let config = StreamConfig::from(config);
+        let volume = f32::from_bits(shared.volume.load(Relaxed));
+        let mixer = Mixer::new(bank, f64::from(config.sample_rate), volume);
+        let (feed, s) = (Feed::new(mixer), Arc::clone(shared));
+        let stream = match format {
+            SampleFormat::F32 => start::<f32>(&device, config, feed, from, s),
+            SampleFormat::I16 => start::<i16>(&device, config, feed, from, s),
+            SampleFormat::I32 => start::<i32>(&device, config, feed, from, s),
+            other => {
+                return Err(format!(
+                    "The sound device wants a format this app does not have ({other})."
+                ));
+            }
+        };
+        let stream = stream.map_err(say)?;
+        stream.play().map_err(say)?;
+        Ok(stream)
     }
 
     fn start<T: SizedSample + FromSample<f32>>(
@@ -215,20 +296,25 @@ mod native {
         config: StreamConfig,
         mut feed: Feed,
         from: Receiver<Word>,
-        error: Arc<Mutex<Option<String>>>,
+        shared: Arc<Shared>,
     ) -> Result<cpal::Stream, cpal::Error> {
         let channels = usize::from(config.channels).max(1);
+        let told = Arc::clone(&shared);
         device.build_output_stream(
             config,
             move |out: &mut [T], _info: &cpal::OutputCallbackInfo| {
                 #[cfg(test)]
                 super::tests::note_delay(_info, out.len() / channels);
+                feed.set_volume(f32::from_bits(told.volume.load(Relaxed)));
+                feed.set_delay(if told.driving.load(Relaxed) {
+                    DRIVING
+                } else {
+                    WATCHING
+                });
                 while let Ok(w) = from.try_recv() {
                     match w {
                         Word::Step(s) => feed.push(s),
                         Word::Silence => feed.silence(),
-                        Word::Volume(v) => feed.set_volume(v),
-                        Word::Delay(n) => feed.set_delay(n),
                     }
                 }
                 for frame in out.chunks_mut(channels) {
@@ -250,8 +336,8 @@ mod native {
                     e.kind(),
                     ErrorKind::DeviceChanged | ErrorKind::Xrun | ErrorKind::RealtimeDenied
                 );
-                if !goes_on && let Ok(mut slot) = error.lock() {
-                    *slot = Some(format!("The sound stopped: {e}"));
+                if !goes_on {
+                    shared.fail(Fault::Lost(format!("The sound stopped: {e}")));
                 }
             },
             None,
@@ -458,7 +544,7 @@ mod web {
     use web_sys::{AudioBufferSourceNode, AudioContext, AudioContextState, AudioParam, GainNode};
     use web_time::Instant;
 
-    use super::{Ahead, FADE_S, Fades, Output, Place, Tell};
+    use super::{Ahead, FADE_S, Fades, Fault, Output, Place, Tell};
     use crate::sounds::mixer::{Bank, Mixer, STEP};
 
     /// How long a browser may take to start before anything is said.
@@ -467,6 +553,8 @@ mod web {
     const CLICKS: [&str; 3] = ["pointerup", "touchend", "keydown"];
     /// After so long the last fade is over, and the context can sleep, in milliseconds.
     const SLEEPS_MS: i32 = 50;
+    /// So long after a click that seemed to be for the sound, it is known whether it was.
+    const KNOWN_MS: i32 = 1000;
 
     /// What the page has once.
     #[derive(Default)]
@@ -503,9 +591,56 @@ mod web {
                     && c.state() != AudioContextState::Running
                 {
                     forget(c.resume());
+                    if !self.wanted {
+                        // It may have been a key that has nothing to do with it.
+                        sleep_after(KNOWN_MS);
+                    }
                 }
             }
         }
+
+        /// The tab is behind another one, or there again. The app draws nothing meanwhile, so nothing is heard either.
+        fn seen(&self, hidden: bool) {
+            let Some(c) = &self.context else { return };
+            if hidden {
+                later(SLEEPS_MS, || {
+                    let is_hidden = web_sys::window().and_then(|w| w.document());
+                    if is_hidden.is_some_and(|d| d.hidden()) {
+                        with_context(|_, c| forget(c.suspend()));
+                    }
+                });
+            } else if self.wanted {
+                forget(c.resume());
+            }
+        }
+    }
+
+    fn with_context(run: impl FnOnce(&Page, &AudioContext)) {
+        PAGE.with(|p| {
+            let p = p.borrow();
+            if let Some(c) = &p.context {
+                run(&p, c);
+            }
+        });
+    }
+
+    fn later(ms: i32, run: impl FnOnce() + 'static) {
+        let run = Closure::once_into_js(run);
+        if let Some(w) = web_sys::window() {
+            let run = run.unchecked_ref();
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(run, ms);
+        }
+    }
+
+    /// Puts it to sleep, unless somebody wants it by then.
+    fn sleep_after(ms: i32) {
+        later(ms, || {
+            with_context(|p, c| {
+                if !p.wanted {
+                    forget(c.suspend());
+                }
+            });
+        });
     }
 
     /// Listens for clicks from now on, for as long as the page is there.
@@ -529,23 +664,18 @@ mod web {
             let _ = document.add_event_listener_with_callback_and_bool(event, f, true);
         }
         listener.forget();
-    }
-
-    /// Puts it to sleep, unless somebody wants it again by then.
-    fn sleep(gain: GainNode) {
-        let end = Closure::once_into_js(move || {
-            let _ = gain.disconnect();
+        let page = document.clone();
+        let listener = Closure::<dyn FnMut()>::new(move || {
+            let hidden = page.hidden();
             PAGE.with(|p| {
-                let p = p.borrow();
-                if let Some(c) = p.context.as_ref().filter(|_| !p.wanted) {
-                    forget(c.suspend());
+                if let Ok(p) = p.try_borrow() {
+                    p.seen(hidden);
                 }
             });
         });
-        let end = end.unchecked_ref();
-        if let Some(w) = web_sys::window() {
-            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(end, SLEEPS_MS);
-        }
+        let f = listener.as_ref().unchecked_ref();
+        let _ = document.add_event_listener_with_callback("visibilitychange", f);
+        listener.forget();
     }
 
     struct Open {
@@ -753,8 +883,8 @@ mod web {
             }
         }
 
-        fn take_error(&mut self) -> Option<String> {
-            self.error.take()
+        fn take_fault(&mut self) -> Option<Fault> {
+            self.error.take().map(Fault::Lost)
         }
 
         fn waits_for(&mut self) -> Option<&'static str> {
@@ -774,7 +904,11 @@ mod web {
             };
             o.silence();
             PAGE.with(|p| p.borrow_mut().wanted = false);
-            sleep(o.gain);
+            let gain = o.gain;
+            later(SLEEPS_MS, move || {
+                let _ = gain.disconnect();
+            });
+            sleep_after(SLEEPS_MS);
         }
     }
 
@@ -810,7 +944,7 @@ pub mod tests {
         pub is_open: bool,
         pub driving: bool,
         pub waits_for: Option<&'static str>,
-        /// Why it cannot be opened.
+        /// Why it cannot be opened. As with a real one that is known only after a moment.
         pub fault: Option<String>,
         /// What goes wrong while it plays.
         pub error: Option<String>,
@@ -842,7 +976,7 @@ pub mod tests {
         fn set_driving(&mut self, _: bool) {}
         fn push(&mut self, _: &[Heard]) {}
         fn silence(&mut self) {}
-        fn take_error(&mut self) -> Option<String> {
+        fn take_fault(&mut self) -> Option<Fault> {
             None
         }
         fn close(&mut self) {}
@@ -851,8 +985,10 @@ pub mod tests {
     impl Output for Fake {
         fn open(&mut self, bank: &Arc<Bank>, volume: f32) -> Result<(), String> {
             let mut t = self.0.borrow_mut();
-            if let Some(e) = &t.fault {
-                return Err(e.clone());
+            if t.fault.is_some() {
+                (t.bank, t.feed) = (Some(Arc::clone(bank)), None);
+                t.is_open = true;
+                return Ok(());
             }
             let is_same = t.bank.as_ref().is_some_and(|b| Arc::ptr_eq(b, bank));
             if t.is_open && is_same {
@@ -885,6 +1021,9 @@ pub mod tests {
             let bank = t.bank.as_ref().expect("open");
             let strange = step.iter().find(|h| !bank.has(h.sound));
             assert_eq!(strange, None, "not among its recordings");
+            if t.feed.is_none() {
+                return;
+            }
             t.steps.push(step.to_vec());
             if let Some(f) = &mut t.feed {
                 f.push(Step::new(step));
@@ -900,8 +1039,15 @@ pub mod tests {
                 f.silence();
             }
         }
-        fn take_error(&mut self) -> Option<String> {
-            self.0.borrow_mut().error.take()
+        fn take_fault(&mut self) -> Option<Fault> {
+            let mut t = self.0.borrow_mut();
+            let refused = t.fault.clone().filter(|_| t.is_open && t.feed.is_none());
+            let fault = match refused {
+                Some(e) => Fault::Refused(e),
+                None => Fault::Lost(t.error.take()?),
+            };
+            (t.is_open, t.feed) = (false, None);
+            Some(fault)
         }
         fn close(&mut self) {
             self.silence();
@@ -1107,6 +1253,29 @@ pub mod tests {
         *d = (t.playback.duration_since(t.callback), frames, d.2 + 1);
     }
 
+    /// Nobody asks for the sound any more, as in a window that is minimised: the device goes by itself.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    #[ignore = "opens the sound device (plays silence), and takes 17 seconds"]
+    fn a_real_device_that_is_forgotten_goes_by_itself() {
+        let mut o = system();
+        assert_eq!(o.open(&Arc::new(Bank::default()), 0.0), Ok(()));
+        let start = std::time::Instant::now();
+        let fault = loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if let Some(f) = o.take_fault() {
+                break f;
+            }
+            assert!(start.elapsed().as_secs() < 20, "it is still there");
+        };
+        if let Fault::Refused(e) = fault {
+            return println!("SKIPPED, no sound device: {e}");
+        }
+        assert_eq!(fault, Fault::Slept);
+        println!("gone after {:?}", start.elapsed());
+        assert!(start.elapsed().as_secs() >= 15);
+    }
+
     /// The real device, with nothing to be heard: no recordings, and volume 0.
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
@@ -1114,16 +1283,22 @@ pub mod tests {
     fn silence_goes_to_the_real_device() {
         let mut o = system();
         let bank = Arc::new(Bank::default());
-        if let Err(e) = o.open(&bank, 0.0) {
-            println!("SKIPPED, no sound device: {e}");
-            assert!(e.contains("sound device"), "{e}");
-            return;
-        }
-        for _ in 0..30 {
+        let start = std::time::Instant::now();
+        assert_eq!(o.open(&bank, 0.0), Ok(()));
+        println!("the caller waits {:?} for its opening", start.elapsed());
+        for _ in 0..35 {
             o.push(&[]);
             std::thread::sleep(std::time::Duration::from_millis(16));
         }
-        assert_eq!(o.take_error(), None);
+        match o.take_fault() {
+            None => {}
+            Some(Fault::Refused(e)) => {
+                println!("SKIPPED, no sound device: {e}");
+                assert!(e.contains("sound device"), "{e}");
+                return;
+            }
+            Some(other) => panic!("{other:?}"),
+        }
         let (ahead, frames, times) = *DELAY.lock().expect("nobody panics here");
         println!("asks {ahead:?} ahead for {frames} samples, {times} times in half a second");
         assert!(times > 10);

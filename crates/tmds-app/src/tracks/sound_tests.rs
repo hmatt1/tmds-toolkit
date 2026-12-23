@@ -436,6 +436,14 @@ fn sound_while_somebody_drives() {
     h.frames(2);
     assert!(h.w.text.contains("My car"), "{}", h.w.text);
     assert_eq!(h.steps_in(5), 0);
+    // The device stays, however long they wait: the car can go on at any moment.
+    let opened = h.told.borrow().opened;
+    h.v.sound.wait(Duration::from_secs(60));
+    h.frames(3);
+    h.v.sound.wait(Duration::from_secs(60));
+    h.frames(3);
+    assert!(h.told.borrow().is_open);
+    assert_eq!(h.told.borrow().opened, opened);
     // A beep tells how loud it will be, and only one, however long the slider rests.
     let before = h.started(|s| s == Sound::Beep);
     assert_eq!(before, 3);

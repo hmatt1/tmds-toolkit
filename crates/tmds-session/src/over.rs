@@ -68,12 +68,14 @@ impl State {
         self.stage.transport.moment().floor() as i64
     }
 
-    /// Whether the race begins with the countdown: always for whoever drives, and for whoever watches if they want it.
+    /// Whether there is a race and it begins with the countdown: always for whoever drives, for whoever watches if they want it, and while the
+    /// timeline of a ghost with buttons is open.
     fn has_countdown(&self) -> bool {
         if self.drive.is_on() {
             return self.drive.wheel().is_some();
         }
-        self.stage.transport.countdown
+        let race = self.race.as_ref();
+        race.is_some_and(|r| r.countdown || r.countdown_of.is_some())
     }
 
     /// The sign over the picture, if there is one now.
@@ -161,5 +163,12 @@ mod tests {
         assert_eq!(p.state().start_lamp(), StartLamp::Red);
         set(&mut p, Effect::CountdownPictures, true);
         assert_eq!(p.state().start_sign(), Some(StartSign::Go));
+        // A track without a race waits for nobody.
+        set(&mut p, Effect::StartLamps, true);
+        assert_eq!(p.state().start_lamp(), StartLamp::Green);
+        p.0.open_race(None);
+        assert!(p.state().stage.transport.countdown);
+        assert_eq!(p.state().start_lamp(), StartLamp::Red);
+        assert_eq!(p.state().start_sign(), None);
     }
 }

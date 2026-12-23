@@ -296,7 +296,7 @@ commands! {
     /// Changes which sounds of the race are heard, and whose. All of it belongs to the project; whether there is any sound is `sound.set`.
     /// Fields that are left out stay, `null` puts one back to how it is in the game.
     Edit EffectsSet = "effects.set" {} optional {
-        /// All of them at once, before the others here: `as_in_the_game`, `everything`, `quiet`.
+        /// All sounds at once, before the others here: `as_in_the_game`, `everything`, `quiet`. What is seen stays as it is.
         preset: Option<Preset>,
         /// The full engine, by revolutions and gear: `{ "on": true, "whose": "all" }`. `whose` is `followed` or `all`; either can be left out.
         engine: Change<EffectChange>,

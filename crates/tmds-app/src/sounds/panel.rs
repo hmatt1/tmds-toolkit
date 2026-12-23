@@ -67,10 +67,9 @@ const OTHER_SPEED: &str = "There is sound only at 1x speed.";
 
 /// Whether somebody has turned everything down, in words.
 fn is_off(s: &State) -> Option<&'static str> {
-    let mut sounds = Effect::ALL.into_iter().filter(|e| e.is_sound());
     if s.stage.sound.volume <= 0.0 {
         Some("The volume is at 0.")
-    } else if !sounds.any(|e| s.doc.effect(e).on) {
+    } else if !Effect::sounds().any(|e| s.doc.effect(e).on) {
         Some("Every sound is switched off.")
     } else {
         None
