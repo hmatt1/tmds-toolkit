@@ -22,7 +22,7 @@ use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
 use crate::race::{Driver, Ground, Race, Recording};
 use crate::sounds::{Loudness, Motions, Working};
-use crate::studio::Report;
+use crate::studio::{Build, Report};
 
 /// What the undo steps may take, in bytes; less on the web, where all memory is that of one page.
 const HISTORY_LIMIT: usize = if cfg!(target_arch = "wasm32") {
@@ -158,11 +158,6 @@ impl State {
     /// Where the last recording shown ends.
     pub fn end(&self) -> f64 {
         self.sight().end()
-    }
-
-    /// Whether the picture shows a moment after the start.
-    pub fn has_started(&self) -> bool {
-        self.stage.transport.moment() > 0.0
     }
 
     /// Where the followed car is, in u, or the one that is driven.
@@ -512,6 +507,13 @@ impl Session {
         u8::try_from(at).ok()
     }
 
+    /// The files are read: a job makes the world of them, and [`Session::answer_ground`] gets it.
+    pub fn build_ground(&mut self, balloon: u8, build: Build) {
+        if self.state.race.is_some() {
+            self.jobs.ground(balloon, build);
+        }
+    }
+
     pub fn answer_ground(&mut self, balloon: u8, world: Result<tmds_sim::World, String>) {
         if let Some(race) = &mut self.state.race
             && let Some(ground) = race.grounds.get_mut(usize::from(balloon))
@@ -826,8 +828,16 @@ impl Session {
                     self.state.motions.take(key, &of, m);
                     (JobState::Done, None)
                 }
-                (What::Sounds(key, _), Err(e)) => {
-                    self.state.motions.drop_one(key);
+                (What::Ground(balloon), Ok(Outcome::Ground(world))) => {
+                    let failed = world
+                        .as_ref()
+                        .err()
+                        .map(|e| Error::new(Kind::Failed, e.clone()));
+                    self.answer_ground(balloon, world);
+                    (failed.map_or(JobState::Done, JobState::Failed), None)
+                }
+                (What::Ground(balloon), Err(e)) => {
+                    self.answer_ground(balloon, Err(e.message.clone()));
                     (JobState::Failed(e), None)
                 }
                 (What::Drive, Ok(Outcome::Wheel(rest))) => {

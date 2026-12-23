@@ -72,6 +72,8 @@ enum Now {
 pub struct Feed {
     mixer: Mixer,
     now: Now,
+    /// What sounded is over, and not only held up: once it has faded it is forgotten.
+    over: bool,
     /// How many steps are to wait.
     delay: usize,
     waiting: VecDeque<Step>,
@@ -93,6 +95,7 @@ impl Feed {
         let step = (rate * STEP.0 / STEP.1).ceil() as usize + 1;
         Self {
             now: Now::Waiting,
+            over: false,
             delay: WATCHING,
             waiting: VecDeque::with_capacity(ROOM + 1),
             last: Step::new(&[]),
@@ -126,6 +129,7 @@ impl Feed {
     /// Everything is over. What comes after this is another moment.
     pub fn silence(&mut self) {
         self.waiting.clear();
+        self.over = true;
         if self.now == Now::Playing {
             self.now = Now::Leaving;
         }
@@ -133,10 +137,14 @@ impl Feed {
 
     /// The next two samples, left and right.
     pub fn next(&mut self) -> [f32; 2] {
-        if self.now == Now::Leaving && self.gain == 0.0 {
-            self.mixer.clear();
-            self.made.clear();
-            self.now = Now::Waiting;
+        if self.now != Now::Playing && self.gain == 0.0 {
+            if std::mem::take(&mut self.over) {
+                self.mixer.clear();
+            }
+            if self.now == Now::Leaving {
+                self.made.clear();
+                self.now = Now::Waiting;
+            }
         }
         if self.used >= self.made.len() {
             self.made.clear();
@@ -162,6 +170,10 @@ impl Feed {
                 return;
             }
             (self.now, self.held, self.long) = (Now::Playing, 0, 0);
+            // After a gap a crash goes on where it was held up. It does not begin again.
+            if let Some(next) = self.waiting.front() {
+                self.mixer.resume(next.heard());
+            }
         }
         if self.now == Now::Playing {
             self.take();
@@ -188,7 +200,10 @@ impl Feed {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::super::mixer::tests::{ENGINE, RATE, bank, heard};
+    use super::super::mixer::{Bank, Recording};
     use super::*;
 
     fn feed() -> Feed {
@@ -327,6 +342,40 @@ mod tests {
             listen(&mut f, 1.0);
         }
         assert_eq!(room(&f), before);
+    }
+
+    /// The page or the program was busy for a moment: a crash that was on its way is not heard twice.
+    #[test]
+    fn a_crash_across_a_gap_does_not_begin_again() {
+        // Louder from sample to sample, so that each tells its place.
+        let ramp: Vec<f32> = (0..RATE as usize).map(|i| i as f32 / RATE as f32).collect();
+        let ramp = Recording {
+            samples: ramp,
+            rate_hz: RATE,
+            loop_start: None,
+        };
+        let crash = Sound::Crash(0);
+        let bank = Bank::made_up([(crash, ramp)]);
+        let crash = |play| Step::new(&[heard(play, crash, 127, 0, 0)]);
+        let last = |all: &[f32]| all.iter().copied().fold(0.0, f32::max);
+        for silence in [false, true] {
+            let mut f = Feed::new(Mixer::new(Arc::new(bank.clone()), RATE, 1.0));
+            (0..WATCHING).for_each(|_| f.push(crash(1)));
+            let before = last(&samples(&mut f, 20.0));
+            assert!(before > 0.05);
+            if silence {
+                f.silence();
+                samples(&mut f, 1.0);
+            }
+            (0..WATCHING).for_each(|_| f.push(crash(1)));
+            samples(&mut f, 1.0);
+            let after = samples(&mut f, 1.0)[0];
+            if silence {
+                assert!(after < 0.02, "another moment: from its beginning, {after}");
+            } else {
+                assert!(after > before * 0.9, "{after} after {before}");
+            }
+        }
     }
 
     #[test]

@@ -863,7 +863,7 @@ fn offsets_move_a_ghost_in_time() {
     assert_eq!(now["race_time_raw"], 75 * TICK, "its own time");
     // Before 0 the others stand at their start, and nobody has started for the lamp.
     p.seek(-60.0);
-    assert!(!p.state().has_started());
+    assert_eq!(p.state().start_lamp(), StartLamp::Red);
     let e = p.try_run(PlaybackSeek::of(Moment::Step(-61.0)));
     assert_eq!(
         e.map_err(|e| e.message),

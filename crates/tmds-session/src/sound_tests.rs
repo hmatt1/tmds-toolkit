@@ -603,3 +603,79 @@ fn the_choice_of_sounds_outlives_the_game() {
     p.run(EditUndo::of());
     assert_eq!(p.state().doc.preset(), Some(Preset::Quiet));
 }
+
+/// A jump goes through hundreds of steps in silence. With a hundred ghosts that must not hold up the picture.
+#[test]
+fn a_jump_among_many_ghosts_is_quick() {
+    for preset in [Preset::AsInTheGame, Preset::Everything] {
+        let mut p = crate::made_up::crowd(100);
+        on(&mut p);
+        p.run(EffectsSet {
+            preset: Some(preset),
+            ..EffectsSet::of()
+        });
+        p.play().expect("plays");
+        p.seek(330.0);
+        p.0.advance(STEP, SEEN);
+        let mut l = listening(&p);
+        let start = std::time::Instant::now();
+        let turn = l.turn(p.state(), None);
+        let took = start.elapsed();
+        assert!(matches!(turn, Turn::Anew(_)));
+        println!("{preset:?}: {took:?}");
+        // A computer that is busy needs longer than the 2 ms it takes else, but not that much.
+        assert!(took.as_millis() < 250, "{took:?}");
+    }
+}
+
+/// What cannot be worked out is not tried again in every turn.
+#[test]
+fn a_ghost_that_cannot_be_heard_is_tried_once() {
+    let mut p = playback();
+    let gold = [GhostKey::Medal(Medal::Gold)];
+    p.0.want_sounds(&gold);
+    let slice = p.0.next_slice().expect("a job");
+    p.0.job_broke(slice.job);
+    assert!(matches!(p.0.job(slice.job), Some(JobState::Failed(_))));
+    for _ in 0..3 {
+        p.0.want_sounds(&gold);
+        assert!(p.0.next_slice().is_none());
+    }
+    // It still has an engine.
+    assert_eq!(p.state().worth_of(gold[0]), Worth::WorkedOut);
+}
+
+/// The files of the ground are read where the game is, and the rest is a job.
+#[test]
+fn the_ground_is_made_by_a_job() {
+    let mut p = playback();
+    let forget = |p: &mut Playback| p.0.race_mut().expect("a race").grounds = Default::default();
+    forget(&mut p);
+    p.0.want_sounds(&[GhostKey::Medal(Medal::Gold)]);
+    let balloon = p.0.next_ground().expect("asked for");
+    p.0.build_ground(balloon, Box::new(|| Ok(crate::made_up::ground())));
+    let ground = |p: &Playback| p.state().race.as_ref().is_some_and(|r| r.world().is_some());
+    assert!(!ground(&p) && p.0.next_ground().is_none());
+    let mut slice = p.0.next_slice().expect("a job");
+    assert!(slice.go(|| false), "in one piece");
+    p.0.give_back(slice);
+    assert!(ground(&p));
+
+    // One that cannot be made says so, once.
+    forget(&mut p);
+    p.run(DriveStart::of());
+    let mut asked = 0;
+    for _ in 0..4 {
+        p.0.advance(STEP, SEEN);
+        p.0.start_jobs();
+        if let Some(balloon) = p.0.next_ground() {
+            asked += 1;
+            p.0.build_ground(balloon, Box::new(|| Err("no".into())));
+        }
+        while let Some(mut slice) = p.0.next_slice() {
+            slice.go(|| true);
+            p.0.give_back(slice);
+        }
+    }
+    assert_eq!((asked, p.state().drive.is_on()), (1, false));
+}

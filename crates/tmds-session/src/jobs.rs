@@ -23,6 +23,7 @@ use crate::names::GhostKey;
 use crate::own::{self, FileFrom, GhostFile, MAX_GHOSTS};
 use crate::race::{Driver, Origin};
 use crate::sounds::Working;
+use crate::studio::Build;
 
 /// Written `j7`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -87,6 +88,8 @@ pub(crate) enum What {
     Drive,
     /// Works out what can be heard of a ghost.
     Sounds(GhostKey, Arc<Driver>),
+    /// Makes what cars drive on, with these balloons.
+    Ground(u8),
 }
 
 impl What {
@@ -98,6 +101,7 @@ impl What {
             Self::Check(_) => 1,
             Self::Drive => 2,
             Self::Sounds(..) => 3,
+            Self::Ground(_) => 4,
         }
     }
 }
@@ -140,6 +144,7 @@ pub(crate) enum Outcome {
     Check(Check),
     Wheel(Rest),
     Sounds(Motion),
+    Ground(Result<World, String>),
 }
 
 pub(crate) type Decoded = Result<Outcome, Error>;
@@ -151,6 +156,7 @@ enum Stage {
     Check(Box<Drive>, Arc<GhostFile>, Arc<Driver>),
     UpTo(Box<UpTo>),
     Sounds(Box<Working>),
+    Ground(Build),
     Done(Box<Decoded>),
 }
 
@@ -171,7 +177,7 @@ pub struct Slice {
 /// Which work comes first: what somebody waits for at the wheel, and last what only confirms something.
 fn rank(s: &Slice) -> u8 {
     match s.stage {
-        Stage::UpTo(_) => 0,
+        Stage::UpTo(_) | Stage::Ground(_) => 0,
         Stage::Check(..) => 2,
         _ => 1,
     }
@@ -282,6 +288,7 @@ impl Slice {
                     None => Stage::Sounds(work),
                     Some(m) => Stage::Done(Box::new(Ok(Outcome::Sounds(m)))),
                 },
+                Stage::Ground(build) => Stage::Done(Box::new(Ok(Outcome::Ground(build())))),
                 done @ Stage::Done(_) => done,
             };
             if matches!(self.stage, Stage::Done(_)) {
@@ -383,6 +390,18 @@ impl Jobs {
             track: None,
             is_new: false,
             stage: Stage::Sounds(Box::new(work)),
+        });
+    }
+
+    /// Makes what cars drive on, of files that have been read.
+    pub fn ground(&mut self, balloon: u8, build: Build) {
+        let id = self.add(What::Ground(balloon));
+        self.slices.push_back(Slice {
+            job: id,
+            medal: None,
+            track: None,
+            is_new: false,
+            stage: Stage::Ground(build),
         });
     }
 

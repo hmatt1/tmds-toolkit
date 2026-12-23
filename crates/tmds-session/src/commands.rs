@@ -280,6 +280,10 @@ commands! {
         boost_sound: Change<EffectChange>,
         /// The beeps of the countdown. It has no `whose`.
         countdown_beeps: Change<EffectChange>,
+        /// 3, 2, 1, go over the picture. It has no `whose`.
+        countdown_pictures: Change<EffectChange>,
+        /// The lamps at the start: red, amber, green. Without them they stay red. It has no `whose`.
+        start_lamps: Change<EffectChange>,
     }
 
     /// Switches the sound on or off, and sets how loud it is. It is off at first, and no project switches it on. There is no sound while the

@@ -1,5 +1,4 @@
-//! The sound of the race in the Tracks view: where the ears are, the card with the volume and the switches, and the signs of the countdown
-//! while a race is watched. What is heard is the session's business, the device that of [`crate::sounds::race`].
+//! The sound of the race in the Tracks view: where the ears are, and the card with the volume and the switches. What is heard is the session's business, the device that of [`crate::sounds::race`].
 
 #![forbid(clippy::disallowed_methods)]
 
@@ -10,7 +9,7 @@ use tmds_session::{Behind, Eyes, View};
 
 use super::TracksView;
 use super::camera::Mode;
-use super::drive::{GO_SHOWN, card, start_sign};
+use super::drive::{card, plain_start_sign};
 use crate::widgets::Widgets;
 
 /// What the button says that opens the card.
@@ -18,7 +17,7 @@ pub const VOLUME: &str = "How loud it is, which sounds are heard, and whose";
 
 impl TracksView {
     /// Once in every pass that shows the race, after the picture.
-    pub(super) fn sound_turn(&mut self, camera: &Camera) {
+    pub(super) fn sound_turn(&mut self, ctx: &egui::Context, camera: &Camera) {
         let turned = self.playback.state().stage.behind != Behind::default();
         let eyes = match self.mode {
             // From up there nothing would be heard. So the ears are behind the car, where the game has them, as they are if nobody has
@@ -35,22 +34,16 @@ impl TracksView {
             }),
         };
         let studio = self.playback.studio.clone();
-        self.sound.turn(&studio, self.rom.as_ref(), eyes.as_ref());
+        let again = self.sound.turn(&studio, self.rom.as_ref(), eyes.as_ref());
+        if let Some(later) = again {
+            ctx.request_repaint_after(later);
+        }
     }
 
     /// Over the picture while a race is watched.
     pub(super) fn sound_over(&mut self, ui: &egui::Ui, rect: egui::Rect) {
-        let at = {
-            let s = self.playback.state();
-            let t = &s.stage.transport;
-            let is_shown = t.countdown && s.focus().is_some() && s.is_ready();
-            is_shown.then(|| t.ticks().floor() as i64)
-        };
-        if let Some(step) = at.filter(|step| *step < GO_SHOWN) {
-            let p = ui.painter().with_clip_rect(rect);
-            // A second of the countdown has 60 steps.
-            let number = (step < 0).then(|| ((59 - step) / 60).clamp(1, 3) as i32);
-            start_sign(&p, rect, number);
+        if let Some(sign) = self.plain_sign() {
+            plain_start_sign(&ui.painter().with_clip_rect(rect), rect, sign);
         }
         if self.sound_open.get() && self.playback.has_race() {
             self.sound_card(ui, rect);
@@ -61,7 +54,9 @@ impl TracksView {
 
     /// Why nothing is heard although the sound is on, for whoever has not opened the card.
     pub(super) fn sound_trouble(&mut self, ui: &egui::Ui, rect: egui::Rect) {
-        let Some((why, _)) = self.sound.trouble() else {
+        let why = self.sound.trouble().map(|(why, _)| why);
+        let or = || crate::sounds::panel::why_silent_now(&self.playback.state());
+        let Some(why) = why.or_else(|| or().map(str::to_owned)) else {
             return;
         };
         let p = ui.painter().with_clip_rect(rect);
@@ -90,7 +85,7 @@ impl TracksView {
         let studio = &self.playback.studio;
         let mut close = false;
         card(ui, rect, "tracks_sound", |ui| {
-            ui.label(egui::RichText::new("Sound").size(20.0).strong());
+            ui.label(egui::RichText::new("What you hear").size(20.0).strong());
             egui::ScrollArea::vertical()
                 .max_height((rect.height() - 110.0).max(60.0))
                 .show(ui, |ui| {

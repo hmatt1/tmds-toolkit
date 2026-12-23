@@ -223,7 +223,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `effects.get` | Q | | each effect: on, whose, and `exact`, `worked_out` or `ours` for the followed ghost |
-| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset`; `effects_on` | so far the sounds: `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps` |
+| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset`; `effects_on` | so far the sounds: `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`; and what is seen of the start: `countdown_pictures`, `start_lamps` |
 | `sound.set` | V ⌂ | `on`?, `volume`? | a preference; a project never switches sound on |
 | `sound.horn` | V ⌂ | | the followed ghost's horn, now and once |
 | `playback.set` | V | `countdown`? | the timeline begins with it, at step -181. A preference |

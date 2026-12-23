@@ -69,6 +69,26 @@ impl Bank {
     pub fn made_up(all: impl IntoIterator<Item = (Sound, Recording)>) -> Self {
         Self(all.into_iter().collect())
     }
+
+    /// Every sound of a race, each a soft wave of 100 Hz. All begin and end at 0.
+    #[cfg(test)]
+    pub fn waves(env: tmds_core::pieces::Environment) -> Self {
+        let turn = |i: usize| (i as f32 / 160.0 * std::f32::consts::TAU).sin() * 0.3;
+        let all = (0..8).flat_map(|horn| Sound::of_a_race(env, horn));
+        Self::made_up(all.map(|s| {
+            let r = Recording {
+                samples: (0..1600).map(turn).collect(),
+                rate_hz: 16_000.0,
+                loop_start: s.is_loop().then_some(0),
+            };
+            (s, r)
+        }))
+    }
+
+    #[cfg(test)]
+    pub fn has(&self, s: Sound) -> bool {
+        self.0.contains_key(&s)
+    }
 }
 
 /// The gains of a sound, left and right.
@@ -142,6 +162,13 @@ impl Mixer {
     /// Forgets what sounds, without a fade: for whoever has faded it already.
     pub fn clear(&mut self) {
         self.voices.clear();
+        self.volume = self.wanted_volume;
+    }
+
+    /// After a gap in which nothing was heard: what plays on is where it was, and the rest is gone.
+    pub fn resume(&mut self, heard: &[Heard]) {
+        self.voices
+            .retain(|v| heard.iter().any(|h| h.play == v.play));
         self.volume = self.wanted_volume;
     }
 

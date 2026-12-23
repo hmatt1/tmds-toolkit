@@ -44,6 +44,14 @@ pub fn output() -> Box<dyn Output> {
     system()
 }
 
+/// The person's pointer or keyboard is on what switches the sound on. A browser may let nothing be heard that does not come out of the click
+/// itself, and by the time the app has understood a finger or a key, that is over ([`web`]).
+#[cfg_attr(not(target_arch = "wasm32"), expect(unused_variables))]
+pub fn about_to_play(is_near: bool) {
+    #[cfg(target_arch = "wasm32")]
+    web::about_to_play(is_near);
+}
+
 fn system() -> Box<dyn Output> {
     #[cfg(any(windows, target_os = "macos"))]
     return Box::new(native::Native::default());
@@ -319,8 +327,127 @@ impl Ahead {
     }
 }
 
+/// What a browser is told about the height of everything (`AudioParam`), in seconds of its clock.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tell {
+    /// `cancelScheduledValues`: forgets everything from this moment on.
+    Cancel(f64),
+    /// `setValueAtTime`.
+    Set(f32, f64),
+    /// `linearRampToValueAtTime`: in a straight line from what was told before.
+    Ramp(f32, f64),
+}
+
+/// The fades on the web. Every step ends with one, in case no other follows; one that follows takes it back. What the browser has been told is
+/// known here as well, because not every browser tells how high it stands in the middle of a fade.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Clone, Debug, Default)]
+struct Fades {
+    /// In the order of time: all told that is not over.
+    told: Vec<Tell>,
+    /// Where it has risen to its full height, while that is still in the last step that was put.
+    rises: Option<f64>,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl Fades {
+    /// A step that follows silence, or one that has faded.
+    fn first(&mut self, begin: f64, end: f64) -> Vec<Tell> {
+        let up = begin + FADE_S;
+        self.rises = Some(up);
+        // Only from there on: a fade that is still going on before it has to come to its end.
+        let mut all = vec![
+            Tell::Cancel(begin),
+            Tell::Set(0.0, begin),
+            Tell::Ramp(1.0, up),
+        ];
+        all.push(Tell::Ramp(0.0, end));
+        self.tell(all)
+    }
+
+    /// A step that follows another one, which ends at `begin`.
+    fn next(&mut self, begin: f64, end: f64) -> Vec<Tell> {
+        let mut all = vec![Tell::Cancel(begin - FADE_S)];
+        // A step is shorter than two fades: in the first one the end of the rise goes with its fade, and has to come back.
+        all.extend(self.rises.take().map(|up| Tell::Ramp(1.0, up)));
+        all.extend([Tell::Set(1.0, end - FADE_S), Tell::Ramp(0.0, end)]);
+        self.tell(all)
+    }
+
+    /// Everything fades, from wherever it stands.
+    fn silence(&mut self, now: f64) -> Vec<Tell> {
+        let from = self.at(now);
+        self.rises = None;
+        self.tell(vec![
+            Tell::Cancel(now),
+            Tell::Set(from, now),
+            Tell::Ramp(0.0, now + FADE_S),
+        ])
+    }
+
+    fn tell(&mut self, all: Vec<Tell>) -> Vec<Tell> {
+        for t in &all {
+            match *t {
+                Tell::Cancel(from) => self.told.retain(|t| t.when() < from),
+                t => self.told.push(t),
+            }
+        }
+        all
+    }
+
+    /// Forgets what is over, but for the last of it, from which a ramp may still go on.
+    fn forget(&mut self, now: f64) {
+        let over = self.told.iter().filter(|t| t.when() <= now).count();
+        self.told.drain(..over.saturating_sub(1));
+    }
+
+    /// How high it stands.
+    fn at(&self, now: f64) -> f32 {
+        let after = self.told.iter().position(|t| t.when() > now);
+        let before = after
+            .unwrap_or(self.told.len())
+            .checked_sub(1)
+            .map(|i| self.told[i]);
+        let (from, since) = before.map_or((0.0, 0.0), |t| (t.value(), t.when()));
+        match after.map(|i| self.told[i]) {
+            Some(Tell::Ramp(to, until)) => {
+                from + (to - from) * ((now - since) / (until - since)) as f32
+            }
+            _ => from,
+        }
+    }
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl Tell {
+    fn when(self) -> f64 {
+        match self {
+            Self::Cancel(at) | Self::Set(_, at) | Self::Ramp(_, at) => at,
+        }
+    }
+
+    fn value(self) -> f32 {
+        match self {
+            Self::Cancel(_) => 0.0,
+            Self::Set(v, _) | Self::Ramp(v, _) => v,
+        }
+    }
+}
+
+/// # When a browser lets something be heard
+///
+/// All of them want a click or a key first. Chrome and Firefox are content if there has been one at any time. Safari was not: until not long
+/// ago `resume()` had to be called inside the click's own handler (WebKit `AudioContext::willBeginPlayback`,
+/// `processingUserGestureForMedia`). Newer versions ask whether there was one a few seconds ago (`hasTransientActivation`). What a context has
+/// been allowed once it may do for good. eframe runs the app inside of `pointerup`, but a finger's `touchend` and a key wait for the next
+/// picture.
+///
+/// So the page has **one** context, which is made or woken inside the page's own handler, as soon as somebody presses the sound's button
+/// ([`about_to_play`]) or while the sound is on. It is never closed, only put to sleep.
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use std::cell::RefCell;
     use std::sync::Arc;
 
     use tmds_session::heard::Heard;
@@ -328,16 +455,98 @@ mod web {
     use wasm_bindgen::{JsCast as _, JsValue};
     use wasm_bindgen_futures::JsFuture;
     use web_sys::js_sys::Promise;
-    use web_sys::{AudioBufferSourceNode, AudioContext, AudioContextState, Document, GainNode};
+    use web_sys::{AudioBufferSourceNode, AudioContext, AudioContextState, AudioParam, GainNode};
     use web_time::Instant;
 
-    use super::{Ahead, FADE_S, Output, Place};
+    use super::{Ahead, FADE_S, Fades, Output, Place, Tell};
     use crate::sounds::mixer::{Bank, Mixer, STEP};
 
     /// How long a browser may take to start before anything is said.
     const PATIENCE_S: f64 = 1.0;
     /// What a browser counts as a click.
     const CLICKS: [&str; 3] = ["pointerup", "touchend", "keydown"];
+    /// After so long the last fade is over, and the context can sleep, in milliseconds.
+    const SLEEPS_MS: i32 = 50;
+
+    /// What the page has once.
+    #[derive(Default)]
+    struct Page {
+        context: Option<AudioContext>,
+        /// The sound is on, and there is something to be heard.
+        wanted: bool,
+        /// See [`super::about_to_play`].
+        about: bool,
+        listens: bool,
+    }
+
+    thread_local! {
+        static PAGE: RefCell<Page> = RefCell::default();
+    }
+
+    pub fn about_to_play(is_near: bool) {
+        PAGE.with(|p| p.borrow_mut().about = is_near);
+    }
+
+    impl Page {
+        fn context(&mut self) -> Result<AudioContext, JsValue> {
+            let old = self.context.take();
+            let old = old.filter(|c| c.state() != AudioContextState::Closed);
+            let c = old.map_or_else(AudioContext::new, Ok)?;
+            Ok(self.context.insert(c).clone())
+        }
+
+        /// A click or a key, anywhere on the page.
+        fn clicked(&mut self) {
+            if self.about || self.wanted {
+                // What does not work here is said by whoever wants to play.
+                if let Ok(c) = self.context()
+                    && c.state() != AudioContextState::Running
+                {
+                    forget(c.resume());
+                }
+            }
+        }
+    }
+
+    /// Listens for clicks from now on, for as long as the page is there.
+    fn listen() {
+        if PAGE.with(|p| std::mem::replace(&mut p.borrow_mut().listens, true)) {
+            return;
+        }
+        let Some(document) = web_sys::window().and_then(|w| w.document()) else {
+            return;
+        };
+        let listener = Closure::<dyn FnMut()>::new(|| {
+            PAGE.with(|p| {
+                if let Ok(mut p) = p.try_borrow_mut() {
+                    p.clicked();
+                }
+            });
+        });
+        let f = listener.as_ref().unchecked_ref();
+        for event in CLICKS {
+            // Before the app sees it, which may keep it to itself.
+            let _ = document.add_event_listener_with_callback_and_bool(event, f, true);
+        }
+        listener.forget();
+    }
+
+    /// Puts it to sleep, unless somebody wants it again by then.
+    fn sleep(gain: GainNode) {
+        let end = Closure::once_into_js(move || {
+            let _ = gain.disconnect();
+            PAGE.with(|p| {
+                let p = p.borrow();
+                if let Some(c) = p.context.as_ref().filter(|_| !p.wanted) {
+                    forget(c.suspend());
+                }
+            });
+        });
+        let end = end.unchecked_ref();
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(end, SLEEPS_MS);
+        }
+    }
 
     struct Open {
         context: AudioContext,
@@ -346,56 +555,28 @@ mod web {
         bank: Arc<Bank>,
         mixer: Mixer,
         ahead: Ahead,
-        /// Where it has risen to its full height, while that is still in the last step that was put.
-        rises: Option<f64>,
+        fades: Fades,
+        /// What sounded is over, and not only held up.
+        over: bool,
         /// What was started, with its end.
         started: Vec<(AudioBufferSourceNode, f64)>,
         /// Since when the browser has not let it run.
         asleep: Option<Instant>,
-        _on_click: Option<OnClick>,
     }
 
-    #[derive(Default)]
     pub struct Web {
         open: Option<Open>,
         driving: bool,
         error: Option<String>,
     }
 
-    /// Wakes a context that sleeps, with every click or key anywhere on the page: only then a browser allows it. Dropped, it leaves nothing
-    /// at the page.
-    struct OnClick {
-        document: Document,
-        listener: Closure<dyn FnMut()>,
-    }
-
-    impl OnClick {
-        fn new(context: &AudioContext) -> Option<Self> {
-            let document = web_sys::window()?.document()?;
-            let context = context.clone();
-            let listener = Closure::<dyn FnMut()>::new(move || {
-                let state = context.state();
-                if state != AudioContextState::Running && state != AudioContextState::Closed {
-                    forget(context.resume());
-                }
-            });
-            let all = Self { document, listener };
-            let f = all.listener.as_ref().unchecked_ref();
-            for event in CLICKS {
-                // Before the app sees it, which may keep it to itself.
-                let d = &all.document;
-                let _ = d.add_event_listener_with_callback_and_bool(event, f, true);
-            }
-            Some(all)
-        }
-    }
-
-    impl Drop for OnClick {
-        fn drop(&mut self) {
-            let f = self.listener.as_ref().unchecked_ref();
-            for event in CLICKS {
-                let d = &self.document;
-                let _ = d.remove_event_listener_with_callback_and_bool(event, f, true);
+    impl Default for Web {
+        fn default() -> Self {
+            listen();
+            Self {
+                open: None,
+                driving: false,
+                error: None,
             }
         }
     }
@@ -412,6 +593,17 @@ mod web {
     fn say(e: &JsValue) -> String {
         let e = e.as_string().unwrap_or_else(|| format!("{e:?}"));
         format!("The browser cannot play this sound: {e}")
+    }
+
+    fn tell(param: &AudioParam, all: Vec<Tell>) -> Result<(), JsValue> {
+        for t in all {
+            match t {
+                Tell::Cancel(from) => param.cancel_scheduled_values(from)?,
+                Tell::Set(v, at) => param.set_value_at_time(v, at)?,
+                Tell::Ramp(v, at) => param.linear_ramp_to_value_at_time(v, at)?,
+            };
+        }
+        Ok(())
     }
 
     impl Open {
@@ -435,26 +627,18 @@ mod web {
             let rate = self.context.sample_rate();
             let seconds = |sample: u64| sample as f64 / f64::from(rate);
             let usual = (f64::from(rate) * STEP.0 / STEP.1) as u64;
-            let fade = self.gain.gain();
-            let begin = match self.ahead.place(now, usual) {
+            let place = self.ahead.place(now, usual);
+            let begin = match place {
                 Place::First(at) => {
-                    self.mixer.clear();
-                    let up = seconds(at) + FADE_S;
-                    fade.cancel_scheduled_values(now)?;
-                    fade.set_value_at_time(0.0, seconds(at))?;
-                    fade.linear_ramp_to_value_at_time(1.0, up)?;
-                    self.rises = Some(up);
-                    at
-                }
-                Place::Next(at) => {
-                    // It goes on, so the fade at its end is not wanted. A step is shorter than two fades: in the first one the end of the
-                    // rise goes with it, and has to come back.
-                    fade.cancel_scheduled_values(seconds(at) - FADE_S)?;
-                    if let Some(up) = self.rises.take() {
-                        fade.linear_ramp_to_value_at_time(1.0, up)?;
+                    if std::mem::take(&mut self.over) {
+                        self.mixer.clear();
+                    } else {
+                        // After a gap a crash goes on where it was held up. It does not begin again.
+                        self.mixer.resume(step);
                     }
                     at
                 }
+                Place::Next(at) => at,
                 Place::None => return Ok(()),
             };
             let mut both = Vec::new();
@@ -462,11 +646,13 @@ mod web {
             let frames = (both.len() / 2) as u64;
             self.ahead.put(begin, frames);
             let (begin, end) = (seconds(begin), seconds(begin + frames));
+            self.fades.forget(now);
             // If nothing follows, because the tab is hidden or the page is busy, it ends without a click.
-            if self.rises.is_none() {
-                fade.set_value_at_time(1.0, (end - FADE_S).max(now))?;
-            }
-            fade.linear_ramp_to_value_at_time(0.0, end)?;
+            let fades = match place {
+                Place::First(_) => self.fades.first(begin, end),
+                _ => self.fades.next(begin, end),
+            };
+            tell(&self.gain.gain(), fades)?;
 
             let buffer = self.context.create_buffer(2, frames as u32, rate)?;
             for side in 0..2 {
@@ -483,11 +669,8 @@ mod web {
 
         fn silence(&mut self) {
             let now = self.context.current_time();
-            let fade = self.gain.gain();
-            let value = fade.value();
-            let _ = fade.cancel_scheduled_values(now);
-            let _ = fade.set_value_at_time(value, now);
-            let _ = fade.linear_ramp_to_value_at_time(0.0, now + FADE_S);
+            let _ = tell(&self.gain.gain(), self.fades.silence(now));
+            self.over = true;
             for (node, _) in self.started.drain(..) {
                 #[allow(deprecated)]
                 let _ = node.stop_with_when(now + 1.5 * FADE_S);
@@ -515,8 +698,12 @@ mod web {
                 }
                 return Ok(());
             }
-            let context = AudioContext::new().map_err(|e| say(&e))?;
-            // It sleeps until a click allows it, and one has switched the sound on.
+            let context = PAGE.with(|p| {
+                let mut p = p.borrow_mut();
+                p.wanted = true;
+                p.context()
+            });
+            let context = context.map_err(|e| say(&e))?;
             forget(context.resume());
             let gain = context.create_gain().map_err(|e| say(&e))?;
             gain.gain().set_value(0.0);
@@ -524,13 +711,13 @@ mod web {
                 .map_err(|e| say(&e))?;
             let rate = f64::from(context.sample_rate());
             let mut open = Open {
-                _on_click: OnClick::new(&context),
                 context,
                 gain,
                 bank: Arc::clone(bank),
                 mixer: Mixer::new(Arc::clone(bank), rate, volume),
                 ahead: Ahead::new(rate),
-                rises: None,
+                fades: Fades::default(),
+                over: true,
                 started: Vec::new(),
                 asleep: None,
             };
@@ -586,15 +773,8 @@ mod web {
                 return;
             };
             o.silence();
-            let context = o.context.clone();
-            let end = Closure::once_into_js(move || forget(context.close()));
-            let end = end.unchecked_ref();
-            let window = web_sys::window();
-            let later =
-                window.map(|w| w.set_timeout_with_callback_and_timeout_and_arguments_0(end, 50));
-            if !matches!(later, Some(Ok(_))) {
-                forget(o.context.close());
-            }
+            PAGE.with(|p| p.borrow_mut().wanted = false);
+            sleep(o.gain);
         }
     }
 
@@ -610,11 +790,19 @@ pub mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use super::super::feed::{DRIVING, Feed, Step, WATCHING};
+    use super::super::mixer::Mixer;
     use super::*;
 
     /// What a made-up device was told. No test makes a sound.
     #[derive(Default)]
     pub struct Told {
+        /// The recordings it plays with: it takes nothing that is not in them.
+        bank: Option<Arc<Bank>>,
+        /// Mixes what it is told, as the native device's thread does.
+        feed: Option<Feed>,
+        /// What came out of it, left, for as long as a test has called [`Told::run`].
+        pub samples: Vec<f32>,
         pub opened: usize,
         pub steps: Vec<Vec<Heard>>,
         pub silences: usize,
@@ -626,6 +814,19 @@ pub mod tests {
         pub fault: Option<String>,
         /// What goes wrong while it plays.
         pub error: Option<String>,
+    }
+
+    impl Told {
+        pub const RATE: f64 = 48_000.0;
+
+        /// The device goes on for so many steps.
+        pub fn run(&mut self, steps: f64) {
+            let n = (steps * Self::RATE * 512.0 / 30_631.0) as usize;
+            for _ in 0..n {
+                let s = self.feed.as_mut().map_or(0.0, |f| f.next()[0]);
+                self.samples.push(s);
+            }
+        }
     }
 
     pub struct Fake(pub Rc<RefCell<Told>>);
@@ -648,35 +849,65 @@ pub mod tests {
     }
 
     impl Output for Fake {
-        fn open(&mut self, _: &Arc<Bank>, volume: f32) -> Result<(), String> {
+        fn open(&mut self, bank: &Arc<Bank>, volume: f32) -> Result<(), String> {
             let mut t = self.0.borrow_mut();
             if let Some(e) = &t.fault {
                 return Err(e.clone());
             }
-            t.opened += usize::from(!t.is_open);
+            let is_same = t.bank.as_ref().is_some_and(|b| Arc::ptr_eq(b, bank));
+            if t.is_open && is_same {
+                return Ok(());
+            }
+            assert!(!t.is_open, "its old recordings are cut off");
+            t.opened += 1;
             (t.is_open, t.volume) = (true, volume);
+            t.bank = Some(Arc::clone(bank));
+            t.feed = Some(Feed::new(Mixer::new(Arc::clone(bank), Told::RATE, volume)));
             Ok(())
         }
         fn set_volume(&mut self, volume: f32) {
-            self.0.borrow_mut().volume = volume;
+            let mut t = self.0.borrow_mut();
+            t.volume = volume;
+            if let Some(f) = &mut t.feed {
+                f.set_volume(volume);
+            }
         }
         fn set_driving(&mut self, driving: bool) {
-            self.0.borrow_mut().driving = driving;
+            let mut t = self.0.borrow_mut();
+            t.driving = driving;
+            if let Some(f) = &mut t.feed {
+                f.set_delay(if driving { DRIVING } else { WATCHING });
+            }
         }
         fn push(&mut self, step: &[Heard]) {
-            self.0.borrow_mut().steps.push(step.to_vec());
+            let mut t = self.0.borrow_mut();
+            assert!(t.is_open, "nobody plays this");
+            let bank = t.bank.as_ref().expect("open");
+            let strange = step.iter().find(|h| !bank.has(h.sound));
+            assert_eq!(strange, None, "not among its recordings");
+            t.steps.push(step.to_vec());
+            if let Some(f) = &mut t.feed {
+                f.push(Step::new(step));
+            }
         }
         fn waits_for(&mut self) -> Option<&'static str> {
             self.0.borrow().waits_for
         }
         fn silence(&mut self) {
-            self.0.borrow_mut().silences += 1;
+            let mut t = self.0.borrow_mut();
+            t.silences += 1;
+            if let Some(f) = &mut t.feed {
+                f.silence();
+            }
         }
         fn take_error(&mut self) -> Option<String> {
             self.0.borrow_mut().error.take()
         }
         fn close(&mut self) {
-            self.0.borrow_mut().is_open = false;
+            self.silence();
+            let mut t = self.0.borrow_mut();
+            t.silences -= 1;
+            t.is_open = false;
         }
     }
 
@@ -737,6 +968,131 @@ pub mod tests {
     fn a_system_without_sound_says_so() {
         let why = system().open(&Arc::new(Bank::default()), 1.0);
         assert!(why.is_err_and(|e| e.contains("browser")));
+    }
+
+    /// What is heard of a loud sound that is put with these fades, sample by sample: steps begin and end hard, as nodes of the browser do.
+    struct Browser {
+        ahead: Ahead,
+        fades: Fades,
+        /// From when to when something sounds.
+        nodes: Vec<(f64, f64)>,
+        all: Vec<f32>,
+        /// Samples so far.
+        now: usize,
+    }
+
+    impl Browser {
+        const RATE: f64 = 48_000.0;
+        const STEP: u64 = 802;
+
+        fn new() -> Self {
+            Self {
+                ahead: Ahead::new(Self::RATE),
+                fades: Fades::default(),
+                nodes: Vec::new(),
+                all: Vec::new(),
+                now: 0,
+            }
+        }
+
+        fn seconds(&self) -> f64 {
+            self.now as f64 / Self::RATE
+        }
+
+        fn step(&mut self) {
+            let place = self.ahead.place(self.seconds(), Self::STEP);
+            let (Place::First(at) | Place::Next(at)) = place else {
+                return;
+            };
+            self.ahead.put(at, Self::STEP);
+            self.fades.forget(self.seconds());
+            let seconds = |s: u64| s as f64 / Self::RATE;
+            let (begin, end) = (seconds(at), seconds(at + Self::STEP));
+            match place {
+                Place::First(_) => self.fades.first(begin, end),
+                _ => self.fades.next(begin, end),
+            };
+            self.nodes.push((begin, end));
+        }
+
+        fn silence(&mut self) {
+            let now = self.seconds();
+            self.fades.silence(now);
+            for n in &mut self.nodes {
+                n.1 = n.1.min(now + 1.5 * FADE_S);
+            }
+            self.ahead.end = None;
+        }
+
+        fn go(&mut self, seconds: f64) {
+            for _ in 0..(seconds * Self::RATE) as usize {
+                let t = self.seconds() + 0.5 / Self::RATE;
+                let sounds = self.nodes.iter().any(|n| (n.0..n.1).contains(&t));
+                self.all.push(if sounds { self.fades.at(t) } else { 0.0 });
+                self.now += 1;
+            }
+        }
+
+        fn steps(&mut self, n: usize) {
+            for _ in 0..n {
+                self.step();
+                self.go(512.0 / 30_631.0);
+            }
+        }
+
+        fn roughest(&self) -> f32 {
+            let jump = |w: &[f32]| (w[1] - w[0]).abs();
+            self.all.windows(2).map(jump).fold(0.0, f32::max)
+        }
+    }
+
+    /// Nothing jumps, whatever happens: a restart in the middle, a pause, a step that comes a little too late or much too late. Each has
+    /// clicked before.
+    #[test]
+    fn the_webs_fades_never_jump() {
+        // A fade, or a bit steeper in a step that has room for no more.
+        let allowed = 2.0 / (FADE_S * Browser::RATE) as f32;
+        let begun = |delay: f64| {
+            let mut b = Browser::new();
+            b.ahead.delay_s = delay;
+            b.steps(20);
+            let last = b.all.len() - 1;
+            assert_eq!(b.all[last], 1.0, "at its full height");
+            b
+        };
+        for delay in [Ahead::WATCHING_S, Ahead::DRIVING_S] {
+            // One that goes on stays at its height.
+            let mut b = begun(delay);
+            let from = b.all.len();
+            b.steps(100);
+            assert!(b.all[from..].iter().all(|v| *v == 1.0));
+            assert!(b.roughest() < allowed);
+
+            // Something else in the same pass, at any moment of a step.
+            for k in 0..17 {
+                let mut b = begun(delay);
+                b.go(f64::from(k) * 0.001);
+                let from = b.all.len();
+                b.silence();
+                b.steps(20);
+                assert!(b.roughest() < allowed, "{k}: {}", b.roughest());
+                let after = &b.all[from + (FADE_S * Browser::RATE) as usize + 1..];
+                assert_eq!(after[0], 0.0, "the old moment is over");
+                assert_eq!(after.last(), Some(&1.0), "and the new one there");
+            }
+            // The next step is late by so many milliseconds.
+            for late in 0..200 {
+                let mut b = begun(delay);
+                b.go(f64::from(late) * 0.001);
+                b.steps(20);
+                assert!(b.roughest() < allowed, "{late} ms: {}", b.roughest());
+                assert_eq!(b.all.last(), Some(&1.0));
+            }
+            // And none at all.
+            let mut b = begun(delay);
+            b.go(0.5);
+            assert!(b.roughest() < allowed && b.all.last() == Some(&0.0));
+        }
     }
 
     /// How far ahead of the loudspeaker the device asks for samples, and how many at once, the last time.

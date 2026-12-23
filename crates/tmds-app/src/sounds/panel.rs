@@ -9,23 +9,25 @@ use tmds_session::{
     State, Studio, Switch,
 };
 
+use super::output::about_to_play;
 use crate::widgets::{Choice, Widgets};
 
-/// Sound on or off. Of one width, so that nothing beside it moves.
+/// Sound on or off: pressed while it is on. Of one width, so that nothing beside it moves.
 pub fn button(w: &mut Widgets<'_>, studio: &Studio) {
     let on = studio.read().stage.sound.on;
-    let (text, does) = if on {
-        ("Sound on", "Switches the sound off")
+    let does = if on {
+        "The sound is on. Click to switch it off."
     } else {
-        ("Sound off", "Switches the sound on")
+        "The sound is off. Click to switch it on."
     };
-    let button = egui::Button::new(text)
+    let button = egui::Button::new("Sound")
         .selected(on)
         .min_size(egui::vec2(80.0, 30.0));
-    w.button(button, does, || SoundSet {
+    let is_near = w.button_near(button, does, || SoundSet {
         on: (!on).into(),
         ..SoundSet::of()
     });
+    about_to_play(is_near && !on);
 }
 
 /// The horn of the ghost that is followed.
@@ -44,17 +46,47 @@ pub fn horn(w: &mut Widgets<'_>, studio: &Studio) {
 /// Why nothing is heard although the sound is on; `None` if there is something to be heard.
 fn why_silent(s: &State) -> Option<&'static str> {
     let t = &s.stage.transport;
-    if let Some(w) = s.drive.wheel() {
-        return (!w.is_running()).then_some("There is sound while you drive.");
-    }
     if s.race.is_none() {
-        Some("There is sound when a race with ghosts is open.")
-    } else if !t.playing {
-        Some("There is sound while the race plays.")
-    } else if t.speed != 1.0 {
-        Some("There is sound only at 1x speed.")
+        return Some("There is sound when a race with ghosts is open.");
+    }
+    let stands = match s.drive.wheel() {
+        Some(w) if !w.is_running() => Some("There is sound while you drive."),
+        Some(_) => None,
+        None if s.drive.is_on() => Some("There is sound while you drive."),
+        None if !t.playing => Some("There is sound while the race plays."),
+        None if t.speed != 1.0 => Some(OTHER_SPEED),
+        None if s.waiting() == Some("loading") => {
+            Some("The sound begins when everything is loaded.")
+        }
+        None => None,
+    };
+    stands.or_else(|| is_off(s))
+}
+
+const OTHER_SPEED: &str = "There is sound only at 1x speed.";
+
+/// Whether somebody has turned everything down, in words.
+fn is_off(s: &State) -> Option<&'static str> {
+    let mut sounds = Effect::ALL.into_iter().filter(|e| e.is_sound());
+    if s.stage.sound.volume <= 0.0 {
+        Some("The volume is at 0.")
+    } else if !sounds.any(|e| s.doc.effect(e).on) {
+        Some("Every sound is switched off.")
     } else {
         None
+    }
+}
+
+/// The same for whoever has not opened the card: only what they might wonder about while the race goes on.
+pub fn why_silent_now(s: &State) -> Option<&'static str> {
+    if !s.stage.sound.on || s.race.is_none() {
+        return None;
+    }
+    match s.drive.wheel() {
+        Some(w) => w.is_running().then(|| is_off(s)).flatten(),
+        None if s.drive.is_on() || !s.stage.transport.playing => None,
+        None if s.stage.transport.speed != 1.0 => Some(OTHER_SPEED),
+        None => is_off(s),
     }
 }
 
@@ -63,8 +95,8 @@ fn words(how: How) -> Option<(&'static str, &'static str)> {
     match how {
         How::Exact => None,
         How::WorkedOut => Some((
-            "worked out",
-            "This ghost doesn't hold which buttons were pressed, so this is worked out from where the car was.",
+            "estimated",
+            "This ghost doesn't hold which buttons were pressed, so this is estimated from where the car was.",
         )),
         How::Ours => Some((
             "our addition",
@@ -121,7 +153,7 @@ pub fn panel(ui: &mut egui::Ui, studio: &Studio, trouble: Option<&(String, bool)
                     "You hear the car you follow or drive, and of the others the nearest one's engine."
                 }
                 Preset::Everything => "Every sound of every ghost",
-                Preset::Quiet => "Only checkpoints and the countdown",
+                Preset::Quiet => "Only the countdown and the checkpoints",
             };
             let choice = Choice {
                 text: p.title(),
@@ -139,7 +171,12 @@ pub fn panel(ui: &mut egui::Ui, studio: &Studio, trouble: Option<&(String, bool)
         ui.weak("The game's music is missing: this app can't play it yet.");
     }
     ui.add_space(4.0);
-    for (e, now, how) in rows {
+    for (e, now, how) in rows.into_iter().filter(|(e, ..)| e.is_sound()) {
+        row(ui, studio, (e, now, how), driving);
+    }
+    ui.add_space(4.0);
+    ui.weak("At the start you can also see:");
+    for (e, now, how) in rows.into_iter().filter(|(e, ..)| !e.is_sound()) {
         row(ui, studio, (e, now, how), driving);
     }
     if !driving {

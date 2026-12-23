@@ -3,13 +3,18 @@
 
 #![forbid(clippy::disallowed_methods)]
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use eframe::egui::{self, Align2, Color32, FontId};
+use tmds_core::hzc::Hzc;
 use tmds_core::tracks::HudTime;
 use tmds_session::{
     Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
     DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, Grade, Moment,
-    PlaybackSeek, PlaybackSet, Status, Wheel, gap, point_name,
+    PlaybackSeek, PlaybackSet, StartSign, Status, Wheel, World, gap, point_name,
 };
+use tmds_sim::{CarModel, SetupError, TrackMap};
 
 use super::camera::Mode;
 use super::garage::Car;
@@ -21,9 +26,8 @@ use crate::save::{Kind, Saver};
 use crate::viewers::on_a_phone;
 use crate::widgets::Widgets;
 
-/// Steps for which the last checkpoint stays on the screen, and the "Go!".
+/// Steps for which the last checkpoint stays on the screen.
 const SPLIT_SHOWN: i64 = 200;
-pub(super) const GO_SHOWN: i64 = 50;
 /// Late updates in a second from which on it is said that the race is too slow.
 const TOO_LATE: u32 = 6;
 /// Squared distances from the driver's car (u): nearer than the first, another car is not drawn, nearer than the second it has no
@@ -163,15 +167,15 @@ pub(super) fn say(
     p.text(at, anchor, text, font, color);
 }
 
-/// The signs of the start, over the middle of the picture: a number, or `None` for "Go!".
-pub(super) fn start_sign(p: &egui::Painter, rect: egui::Rect, number: Option<i32>) {
+/// The signs of the start in plain numbers, where the game's own pictures cannot be shown.
+pub(super) fn plain_start_sign(p: &egui::Painter, rect: egui::Rect, sign: StartSign) {
     let big = if rect.width() < 520.0 { 24.0 } else { 34.0 };
     let middle = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.28);
-    let (text, size, color) = match number {
-        Some(n) => (n.to_string(), big * 2.6, Color32::WHITE),
-        None => ("Go!".into(), big * 2.0, Color32::from_rgb(120, 230, 120)),
+    let (size, color) = match sign {
+        StartSign::Go => (big * 2.0, Color32::from_rgb(120, 230, 120)),
+        _ => (big * 2.6, Color32::WHITE),
     };
-    say(p, middle, Align2::CENTER_CENTER, &text, size, color);
+    say(p, middle, Align2::CENTER_CENTER, sign.text(), size, color);
 }
 
 /// A card in the middle of the picture.
@@ -448,7 +452,7 @@ impl TracksView {
         }
     }
 
-    /// Time, speed, lap, the last checkpoint and the countdown. Plain numbers; the game's own pictures come later.
+    /// Time, speed, lap and the last checkpoint. Plain numbers; the game's own pictures come later.
     fn race_display(&self, ui: &egui::Ui, rect: egui::Rect) {
         let p = ui.painter().with_clip_rect(rect);
         let s = self.playback.state();
@@ -486,10 +490,8 @@ impl TracksView {
         }
         let step = w.step_now();
         let middle = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.28);
-        if let Some(n) = w.countdown() {
-            start_sign(&p, rect, Some(n));
-        } else if step < GO_SHOWN {
-            start_sign(&p, rect, None);
+        if let Some(sign) = self.plain_sign() {
+            plain_start_sign(&p, rect, sign);
         }
         // The last checkpoint, against the ghost that is raced.
         let top = egui::pos2(rect.center().x, rect.top() + 12.0);
@@ -969,16 +971,40 @@ impl TracksView {
         else {
             return None;
         };
-        let (library, source) = (std::rc::Rc::clone(&data.library), track.source);
+        let (library, shown) = (Arc::clone(&data.library), Arc::clone(track));
+        let shown_with = self.options.balloon_variant;
         Some(Box::new(move |balloon_variant| {
-            let made = rom.with_views(|_, vfs| {
-                let options = tmds_core::tracks::PlaceOptions { balloon_variant };
-                let track = library.load(vfs, &source, options);
-                let track = track.map_err(|e| e.to_string())?;
+            let read = rom.with_views(|_, vfs| {
+                let track = if balloon_variant == shown_with {
+                    Arc::clone(&shown)
+                } else {
+                    let options = tmds_core::tracks::PlaceOptions { balloon_variant };
+                    let track = library.load(vfs, &shown.source, options);
+                    Arc::new(track.map_err(|e| e.to_string())?)
+                };
                 let cars = tmds_core::cars::CarLibrary::from_vfs(vfs).map_err(|e| e.to_string())?;
-                tmds_session::World::load(vfs, &library, &cars, &track).map_err(|e| e.to_string())
+                let env = track.placement.environment;
+                let car = CarModel::load(vfs, &cars, env).map_err(|e| e.to_string())?;
+                let mut files = HashMap::new();
+                for path in track.collision_files() {
+                    let bytes = vfs.read_path(&path).map_err(|e| format!("{path}: {e}"))?;
+                    files.insert(path.to_ascii_lowercase(), bytes.to_vec());
+                }
+                Ok::<_, String>((track, car, files))
             });
-            made.and_then(|w| w)
+            let (track, car, files) = read.and_then(|r| r)?;
+            let library = Arc::clone(&library);
+            // The shapes are made of the files where nobody waits for them.
+            Ok(Box::new(move || {
+                let map = TrackMap::new(&track, &library.catalog, &mut |path| {
+                    let fail = |e: String| SetupError::File(path.to_owned(), e);
+                    let bytes = files.get(&path.to_ascii_lowercase());
+                    let bytes = bytes.ok_or_else(|| fail("not in the game's files".into()))?;
+                    Hzc::parse(bytes).map_err(|e| fail(e.to_string()))
+                });
+                let map = map.map_err(|e| e.to_string())?;
+                Ok(World::new(Arc::new(map), Arc::new(car)))
+            }))
         }))
     }
 }

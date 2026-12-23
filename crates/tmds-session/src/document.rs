@@ -80,6 +80,7 @@ impl Part {
             Self::Shown(n) => format!("whether ghost g{n} is shown"),
             Self::Skin(w) => format!("the skin of {}", w.words()),
             Self::Offset(w) => format!("the start of {}", w.words()),
+            Self::EffectOn(e) if !e.is_sound() => format!("\"{}\"", e.title()),
             Self::EffectOn(e) => format!("the sound \"{}\"", e.title()),
             Self::EffectOfAll(e) => format!("whose sound \"{}\" is", e.title()),
         }

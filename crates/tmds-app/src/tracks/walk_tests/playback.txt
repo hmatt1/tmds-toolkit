@@ -23,7 +23,7 @@
 +Names over the ghosts
 +Play
 +Drive
-+Sound off
++Sound
 +Volume
 +Horn
 +Restart

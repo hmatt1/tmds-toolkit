@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use eframe::egui::{self, Event, Key, Modifiers};
 use tmds_session::heard::Sound;
-use tmds_session::{Effect, ForWhom, PlaybackSet, Preset};
+use tmds_session::{Effect, EffectChange, EffectsSet, ForWhom, PlaybackSet, Preset, SoundSet};
+use web_time::Duration;
 
 use super::TracksView;
 use super::camera::Mode;
@@ -48,6 +49,8 @@ impl Hall {
     fn frame(&mut self, events: Vec<Event>) {
         let v = &mut self.v;
         self.w.frame(events, |u| ui(v, u));
+        // The device goes on for as long as the picture is there.
+        self.told.borrow_mut().run(1.0);
     }
 
     fn frames(&mut self, n: usize) {
@@ -96,7 +99,7 @@ fn sound_while_a_race_is_watched() {
     h.click("Play");
     assert_eq!(h.steps_in(10), 0, "off at first");
     assert_eq!(h.told.borrow().opened, 0, "and no device is touched");
-    h.click("Sound off");
+    h.click("Sound");
     assert!(h.told.borrow().is_open && !h.told.borrow().driving);
     let steps = h.steps_in(60);
     assert!((58..=61).contains(&steps), "one for each step: {steps}");
@@ -132,7 +135,7 @@ fn sound_while_a_race_is_watched() {
     h.frames(3);
     assert!(h.told.borrow().is_open);
     // Switched off.
-    h.click("Sound on");
+    h.click("Sound");
     assert!(!h.told.borrow().is_open);
     assert_eq!(h.steps_in(10), 0);
     assert!(h.w.problems.is_empty(), "{:?}", h.w.problems);
@@ -142,7 +145,7 @@ fn sound_while_a_race_is_watched() {
 #[test]
 fn a_closed_game_is_silent() {
     let mut h = Hall::new([1700, 800]);
-    h.click("Sound off");
+    h.click("Sound");
     h.click("Play");
     assert!(h.steps_in(5) > 0);
     let told = Rc::clone(&h.told);
@@ -150,43 +153,158 @@ fn a_closed_game_is_silent() {
     assert!(!told.borrow().is_open);
 }
 
+/// Headphones are pulled out and put back in: each time there is another device. Only when it does not end is it said, and tried no more.
 #[test]
-fn a_device_that_is_lost_is_replaced_once() {
+fn a_device_that_is_lost_is_replaced() {
     let mut h = Hall::new([1700, 800]);
-    h.click("Sound off");
+    h.click("Sound");
     h.click("Play");
     assert!(h.steps_in(5) > 0);
-    h.told.borrow_mut().error = Some("The sound stopped: gone.".into());
-    assert!(h.steps_in(5) > 0, "the next one");
-    assert_eq!(h.told.borrow().opened, 2);
+    let lose = |h: &mut Hall| {
+        h.told.borrow_mut().is_open = false;
+        h.told.borrow_mut().error = Some("The sound stopped: gone.".into());
+    };
+    for n in 2..=4 {
+        lose(&mut h);
+        assert!(h.steps_in(5) > 0, "the next one");
+        assert_eq!(h.told.borrow().opened, n);
+    }
+    // Between two devices there can be none for a moment.
+    lose(&mut h);
+    h.told.borrow_mut().fault = Some("No device.".into());
+    h.v.sound.wait(Duration::from_secs(20));
+    lose(&mut h);
+    assert_eq!(h.steps_in(3), 0);
+    assert!(!h.w.text.contains("No device."), "not yet");
+    h.told.borrow_mut().fault = None;
+    h.v.sound.wait(Duration::from_millis(600));
+    assert!(h.steps_in(5) > 0, "there it is");
     h.click("Volume");
     assert!(!h.w.text.contains("gone"));
-    // That one is gone as well, right away.
-    h.told.borrow_mut().error = Some("The sound stopped: gone.".into());
-    h.frames(3);
-    assert!(
-        h.w.text.contains("The sound stopped: gone."),
-        "{}",
-        h.w.text
-    );
+    // It does not end.
+    for _ in 0..5 {
+        lose(&mut h);
+        h.frames(3);
+    }
+    let gone = "The sound stopped: gone.";
+    assert!(h.w.text.contains(gone), "{}", h.w.text);
     // Also for whoever has not opened the card.
     h.click("Close");
     h.frames(2);
-    assert!(h.w.text.contains("The sound stopped: gone."));
+    assert!(h.w.text.contains(gone));
     h.click("Volume");
     h.frames(3);
     assert_eq!(h.steps_in(5), 0);
     // A browser that waits for a click is no fault.
-    h.click("Sound on");
+    h.click("Sound");
     h.frames(3);
     h.told.borrow_mut().waits_for = Some("Click anywhere.");
-    h.click("Sound off");
+    h.click("Sound");
     h.frames(2);
     let says = &h.w.text;
     assert!(
         says.contains("Click anywhere.") && !says.contains("try again"),
         "{says}"
     );
+}
+
+/// While nothing is heard for long the device is let go, and the next sound brings it back.
+#[test]
+fn a_long_pause_lets_the_device_go() {
+    let mut h = Hall::new([1700, 800]);
+    h.click("Sound");
+    h.click("Play");
+    h.frames(5);
+    h.click("Pause");
+    h.frames(3);
+    assert!(h.told.borrow().is_open, "not at once");
+    h.v.sound.wait(Duration::from_secs(9));
+    h.frames(2);
+    assert!(h.told.borrow().is_open);
+    h.v.sound.wait(Duration::from_secs(2));
+    h.frames(2);
+    assert!(!h.told.borrow().is_open);
+    h.frames(5);
+    assert_eq!(h.told.borrow().opened, 1);
+    h.click("Play");
+    assert!(h.steps_in(5) > 0);
+    assert_eq!(h.told.borrow().opened, 2);
+}
+
+/// From the race to the samples: whatever somebody presses, nothing jumps, and what was heard before a jump is over.
+#[test]
+fn nothing_clicks_when_somebody_jumps() {
+    let mut h = Hall::new([1700, 800]);
+    h.click("Sound");
+    h.click("Play");
+    h.frames(30);
+    h.told.borrow_mut().samples.clear();
+    for i in 0..12 {
+        match i % 4 {
+            0 => h.click("Restart"),
+            1 => h.v.playback.seek(150.0 + i as f64),
+            2 => {
+                h.click("Pause");
+                h.frames(3);
+                h.click("Play");
+            }
+            _ => {
+                h.click("2x");
+                h.click("1x");
+            }
+        }
+        h.frames(20 + i);
+    }
+    let told = h.told.borrow();
+    let all = &told.samples;
+    let loudest = all.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+    assert!(loudest > 0.02, "{loudest}");
+    // Waves of 100 Hz, up to four times as high in pitch and a few at once, and a fade.
+    let turn = std::f32::consts::TAU / Told::RATE as f32;
+    let allowed = loudest * (100.0 * 4.0 * turn + 1.0 / (0.010 * Told::RATE as f32));
+    let jump = |w: &[f32]| (w[1] - w[0]).abs();
+    let roughest = all.windows(2).map(jump).fold(0.0, f32::max);
+    assert!(roughest < allowed, "{roughest} of {allowed}");
+}
+
+/// Whoever wonders why nothing is heard is told, over the picture.
+#[test]
+fn silence_has_a_reason() {
+    let mut h = Hall::new([1700, 800]);
+    let speed = "There is sound only at 1x speed.";
+    h.click("Play");
+    h.click("2x");
+    h.frames(2);
+    assert!(!h.w.text.contains(speed), "the sound is off");
+    h.click("Sound");
+    h.frames(2);
+    assert!(h.w.text.contains(speed), "{}", h.w.text);
+    h.click("1x");
+    h.frames(2);
+    assert!(!h.w.text.contains(speed));
+    let volume = |h: &mut Hall, volume: f64| {
+        h.v.playback.run(SoundSet {
+            volume: volume.into(),
+            ..SoundSet::of()
+        });
+        h.frames(2);
+    };
+    volume(&mut h, 0.0);
+    assert!(h.w.text.contains("The volume is at 0."));
+    volume(&mut h, 0.5);
+    assert!(!h.w.text.contains("The volume is at 0."));
+    for e in Effect::ALL.into_iter().filter(|e| e.is_sound()) {
+        let off = EffectChange {
+            on: Some(false),
+            ..EffectChange::default()
+        };
+        h.v.playback.run(EffectsSet::one(e, off));
+    }
+    h.frames(2);
+    assert!(h.w.text.contains("Every sound is switched off."));
+    h.click("Pause");
+    h.frames(2);
+    assert!(!h.w.text.contains("switched off"), "that is no wonder");
 }
 
 /// The card has everything in it, also on a phone, and none of its texts lies outside of it.
@@ -199,14 +317,16 @@ fn the_card_works_in_small_windows_too() {
         for said in [
             "As in the game",
             "Everything",
-            "Quiet",
+            "Signals only",
             "Engine",
-            "worked out",
+            "estimated",
+            "Countdown pictures",
+            "Start lamps",
         ] {
             assert!(h.w.find(said).is_some(), "{size:?} {said}:\n{}", h.w.text);
         }
         assert!(h.w.text.contains("music is missing"), "{}", h.w.text);
-        h.click("Quiet");
+        h.click("Signals only");
         h.frames(2);
         assert_eq!(h.v.playback.state().doc.preset(), Some(Preset::Quiet));
         h.click("Everything");
@@ -236,10 +356,10 @@ fn the_card_works_in_small_windows_too() {
         h.click("Volume");
         h.frames(3);
         let last = |h: &Hall, t: &str| h.w.places.iter().rfind(|(p, _)| p == t).map(|p| p.1.min);
-        let before = last(&h, "Sound off").expect("the button");
-        h.click("Sound off");
+        let before = last(&h, "Sound").expect("the button");
+        h.click("Sound");
         h.frames(3);
-        let after = last(&h, "Sound on").expect("the button");
+        let after = last(&h, "Sound").expect("the button");
         assert!(
             (before.y - after.y).abs() < 1.0,
             "{size:?}: {before} {after}"
@@ -251,7 +371,7 @@ fn the_card_works_in_small_windows_too() {
 #[test]
 fn a_race_can_begin_with_its_countdown() {
     let mut h = Hall::new([1700, 800]);
-    h.click("Sound off");
+    h.click("Sound");
     let has = |h: &Hall, t: &str| h.w.text.lines().any(|l| l.trim() == t);
     h.frames(2);
     assert!(!has(&h, "3"));
@@ -281,7 +401,7 @@ fn a_race_can_begin_with_its_countdown() {
 #[test]
 fn sound_while_somebody_drives() {
     let mut h = Hall::new([1280, 800]);
-    h.click("Sound off");
+    h.click("Sound");
     h.click("Drive");
     let patience = Patience::new();
     while !h.w.text.contains("How to drive") {
@@ -316,6 +436,23 @@ fn sound_while_somebody_drives() {
     h.frames(2);
     assert!(h.w.text.contains("My car"), "{}", h.w.text);
     assert_eq!(h.steps_in(5), 0);
+    // A beep tells how loud it will be, and only one, however long the slider rests.
+    let before = h.started(|s| s == Sound::Beep);
+    assert_eq!(before, 3);
+    h.told.borrow_mut().steps.clear();
+    h.v.playback.run(SoundSet {
+        volume: 0.4.into(),
+        ..SoundSet::of()
+    });
+    let patience = Patience::new();
+    while h.told.borrow().steps.len() < 24 {
+        h.frame(Vec::new());
+        patience.check("the beep");
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(h.steps_in(5), 0);
+    assert_eq!(h.started(|s| s == Sound::Beep), 1);
+    assert!((h.told.borrow().volume - 0.16).abs() < 1e-6);
     h.click("Close");
     h.key(Key::ArrowUp, false);
     h.key(Key::ArrowUp, true);
@@ -331,7 +468,7 @@ fn every_camera_hears_something() {
         let mut h = Hall::new([1700, 800]);
         h.v.set_mode(mode);
         h.v.camera_chosen = true;
-        h.click("Sound off");
+        h.click("Sound");
         h.click("Play");
         h.frames(30);
         let told = h.told.borrow();

@@ -112,7 +112,7 @@ At 127, at the car, when the button goes down. Not while it still sounds. Skin n
   sound of its own.
 - **Boost:** in a step of the physics in which a wheel stands on surface 7 and the car is not pulled by the boost yet.
 - **Countdown** (`RaceState::updateCountdown`): `COUNTDOWN_1` when the clock is above `0x2000`, once when it is no longer, and once when it is no
-  longer above `0x1000`; `COUNTDOWN_2` when it is 0. So three equal beeps for 3, 2, 1, and another for "go".
+  longer above `0x1000`; `COUNTDOWN_2` when it is 0. So three equal beeps for 3, 2, 1, and another for "go". What is seen with them: [race-display.md](race-display.md).
 
 ### 3.5 Put back, and the end (code)
 

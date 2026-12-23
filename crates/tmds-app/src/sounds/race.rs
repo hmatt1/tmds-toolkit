@@ -10,17 +10,24 @@ use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Environment;
 use tmds_core::sound::{EngineSounds, SOUND_DATA_PATH, SideTables, SoundLibrary};
 use tmds_core::tracks::Chase1Params;
-use tmds_session::heard::{Rules, Sound};
+use tmds_session::heard::{Heard, Rules, Sound};
 use tmds_session::listener::CameraParams;
 use tmds_session::{Eyes, Listening, Studio, Turn};
 use web_time::{Duration, Instant};
 
-use super::mixer::Bank;
+use super::mixer::{Bank, STEP};
 use super::output::{Output, output};
 use crate::rom_source::RomSource;
 
-/// A device that is lost sooner than this after the last one was lost is not worth another try.
+/// Headphones that are pulled out and put back in are a few lost devices in a short time. More than so many in so long are a fault.
+const TRIES: usize = 4;
 const AGAIN: Duration = Duration::from_secs(10);
+/// If there is no device at all right after one was lost, the next try is so much later.
+const NEXT_TRY: Duration = Duration::from_millis(500);
+/// After so long without a sound the device is let go: it keeps the computer awake, and a phone's battery busy.
+const LETS_GO: Duration = Duration::from_secs(10);
+/// How many steps the sound lasts by which somebody sets the volume.
+const TRIAL: usize = 24;
 
 /// What the game's files give for the sounds of one kind of car.
 pub(super) struct Kit {
@@ -71,10 +78,22 @@ pub struct RaceSound {
     is_silent: bool,
     volume: f64,
     driving: bool,
-    /// When a device was lost last.
-    lost: Option<Instant>,
+    /// Since when nothing has been heard.
+    quiet: Option<Instant>,
+    /// The sound by which somebody sets the volume, while there is no other.
+    trial: Option<Trial>,
+    /// When devices were lost, as far as it still matters.
+    lost: Vec<Instant>,
+    /// Not before that is another device asked for.
+    next_try: Option<Instant>,
     /// Why there is no sound, until it is switched off.
     error: Option<String>,
+}
+
+struct Trial {
+    since: Instant,
+    /// Steps that the device has been told.
+    told: usize,
 }
 
 impl Default for RaceSound {
@@ -93,7 +112,10 @@ impl RaceSound {
             is_silent: true,
             volume: 0.0,
             driving: false,
-            lost: None,
+            quiet: None,
+            trial: None,
+            lost: Vec::new(),
+            next_try: None,
             error: None,
         }
     }
@@ -112,10 +134,17 @@ impl RaceSound {
             self.output.close();
         }
         (self.listening, self.is_silent) = (None, true);
+        (self.quiet, self.trial) = (None, None);
     }
 
-    /// Once in every pass, after the clock has moved. `eyes`: the picture's camera; without it the ears are where the game's camera is.
-    pub fn turn(&mut self, studio: &Studio, rom: Option<&Rc<RomSource>>, eyes: Option<&Eyes>) {
+    /// Once in every pass, after the clock has moved. `eyes`: the picture's camera; without it the ears are where the game's camera is. The
+    /// answer: how long from now there has to be another turn, even if nothing else moves.
+    pub fn turn(
+        &mut self,
+        studio: &Studio,
+        rom: Option<&Rc<RomSource>>,
+        eyes: Option<&Eyes>,
+    ) -> Option<Duration> {
         let (on, has_race) = {
             let s = studio.read();
             (s.stage.sound.on, s.race.is_some())
@@ -124,18 +153,57 @@ impl RaceSound {
             // The device is somebody else's to use, and the next try is a new one.
             self.rest();
             self.error = None;
-            return;
+            self.lost.clear();
+            return None;
         }
         if !has_race || rom.is_none() && self.kit.is_none() {
-            return self.rest();
+            self.rest();
+            return None;
         }
         if self.error.is_some() {
-            return;
+            return None;
         }
-        if let Err(e) = self.try_turn(studio, rom, eyes) {
+        self.try_turn(studio, rom, eyes).unwrap_or_else(|e| {
             self.rest();
             self.error = Some(e);
+            None
+        })
+    }
+
+    /// A device is gone, or there is none. Whether it is worth another try.
+    fn lose(&mut self, e: String) -> Result<(), String> {
+        self.rest();
+        self.lost.retain(|t| t.elapsed() < AGAIN);
+        self.lost.push(Instant::now());
+        if self.lost.len() > TRIES {
+            return Err(e);
         }
+        Ok(())
+    }
+
+    /// Opens the device, if it is not open. Whether it is now.
+    fn open(&mut self) -> Result<bool, String> {
+        if self.is_open {
+            return Ok(true);
+        }
+        if self.next_try.is_some_and(|t| Instant::now() < t) {
+            return Ok(false);
+        }
+        self.next_try = None;
+        let Some(kit) = &self.kit else {
+            return Ok(false);
+        };
+        if let Err(e) = self.output.open(&kit.bank, self.volume as f32) {
+            if !self.lost.iter().any(|t| t.elapsed() < AGAIN) {
+                return Err(e);
+            }
+            self.lose(e)?;
+            self.next_try = Some(Instant::now() + NEXT_TRY);
+            return Ok(false);
+        }
+        self.is_open = true;
+        self.output.set_driving(self.driving);
+        Ok(true)
     }
 
     fn try_turn(
@@ -143,41 +211,26 @@ impl RaceSound {
         studio: &Studio,
         rom: Option<&Rc<RomSource>>,
         eyes: Option<&Eyes>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Duration>, String> {
         if let Some(e) = self.output.take_error() {
             // Headphones were pulled out, or the like: there may be another device now.
-            if self
-                .lost
-                .replace(Instant::now())
-                .is_some_and(|t| t.elapsed() < AGAIN)
-            {
-                return Err(e);
-            }
-            self.rest();
+            self.lose(e)?;
         }
         let s = studio.read();
         let Some(race) = &s.race else {
-            return Ok(());
+            return Ok(None);
         };
         if self.kit.as_ref().is_none_or(|k| k.env != race.env) {
+            // Another kind of car has other recordings: the old ones fade first.
+            self.rest();
             let rom = rom.ok_or("no game is open")?;
             self.kit = Some(Kit::read(rom, race.env, race.chase)?);
-            self.listening = None;
         }
-        let Some(kit) = &self.kit else {
-            return Ok(());
-        };
         // It is heard about as loud as the slider stands high.
         let volume = s.stage.sound.volume.powi(2);
         let driving = s.drive.is_on();
-        if !self.is_open {
-            // Now, and not when it plays: a device takes a moment to open.
-            self.output.open(&kit.bank, volume as f32)?;
-            self.is_open = true;
-            (self.volume, self.driving) = (volume, driving);
-            self.output.set_driving(driving);
-        }
-        if self.volume != volume {
+        let is_set = self.volume != volume;
+        if is_set {
             self.volume = volume;
             self.output.set_volume(volume as f32);
         }
@@ -185,22 +238,29 @@ impl RaceSound {
             self.driving = driving;
             self.output.set_driving(driving);
         }
-        let is_new = self.listening.as_ref().is_none_or(|l| !l.is_of(race));
-        if is_new {
-            // Another kind of car may have other recordings.
-            self.output.open(&kit.bank, volume as f32)?;
+        if self.quiet.is_none() {
+            // Now, and not when it plays: a device takes a moment to open.
+            self.open()?;
+        }
+        let Some(kit) = &self.kit else {
+            return Ok(None);
+        };
+        if self.listening.as_ref().is_none_or(|l| !l.is_of(race)) {
             self.listening = Some(Listening::new(&s, race, kit.rules.clone(), kit.camera));
         }
         let Some(listening) = &mut self.listening else {
-            return Ok(());
+            return Ok(None);
         };
         let turn = listening.turn(&s, eyes);
+        // Whoever drives has to stop to set the volume, and would not hear what they do.
+        let stands = s.drive.wheel().is_some_and(|w| !w.is_running());
         drop(s);
         studio.want_sounds(listening.wanted());
         let steps = match turn {
+            Turn::Silence if stands && (is_set || self.trial.is_some()) => return self.try_out(),
             Turn::Silence => {
                 self.silence();
-                return Ok(());
+                return Ok(self.let_go());
             }
             Turn::Anew(steps) => {
                 self.silence();
@@ -208,11 +268,62 @@ impl RaceSound {
             }
             Turn::On(steps) => steps,
         };
-        self.is_silent &= steps.is_empty();
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        (self.quiet, self.trial) = (None, None);
+        if !self.open()? {
+            return Ok(Some(NEXT_TRY));
+        }
+        self.is_silent = false;
         for step in &steps {
             self.output.push(step);
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// Nothing is heard. After a while the device goes, and comes back with the next sound.
+    fn let_go(&mut self) -> Option<Duration> {
+        let since = *self.quiet.get_or_insert_with(Instant::now);
+        let left = LETS_GO.saturating_sub(since.elapsed());
+        if left.is_zero() && std::mem::take(&mut self.is_open) {
+            self.output.close();
+        }
+        self.is_open.then_some(left)
+    }
+
+    /// Lets a beep be heard, as loud as everything will be. Whoever still moves the slider hears one after the other.
+    fn try_out(&mut self) -> Result<Option<Duration>, String> {
+        self.quiet = None;
+        if !self.open()? {
+            return Ok(Some(NEXT_TRY));
+        }
+        if self.trial.is_none() {
+            self.silence();
+        }
+        let t = self.trial.get_or_insert_with(|| Trial {
+            since: Instant::now(),
+            told: 0,
+        });
+        // The first ones at once, and the others as time goes by.
+        let due = (t.since.elapsed().as_secs_f64() * STEP.1 / STEP.0) as usize + 3;
+        let beep = Heard {
+            play: 0,
+            sound: Sound::Beep,
+            volume: 127,
+            pan: 0,
+            pitch: 0,
+        };
+        while t.told < due.min(TRIAL) {
+            self.output.push(&[beep]);
+            t.told += 1;
+        }
+        self.is_silent = false;
+        if due >= TRIAL {
+            self.trial = None;
+            self.silence();
+        }
+        Ok(Some(Duration::ZERO))
     }
 
     fn silence(&mut self) {
@@ -255,10 +366,19 @@ impl RaceSound {
                 lengths: Vec::new(),
             },
             camera: CameraParams::default(),
-            bank: Arc::new(Bank::default()),
+            bank: Arc::new(Bank::waves(Environment::Stadium)),
         };
         let mut sound = Self::on(output);
         sound.kit = Some(kit);
         sound
+    }
+
+    /// So much time has passed since anything was heard, or a device was lost.
+    pub fn wait(&mut self, by: Duration) {
+        let earlier =
+            |t: &mut Instant| *t = t.checked_sub(by).expect("the computer runs for longer");
+        self.quiet.iter_mut().for_each(earlier);
+        self.lost.iter_mut().for_each(earlier);
+        self.next_try.iter_mut().for_each(earlier);
     }
 }

@@ -26,6 +26,7 @@ pub fn area() -> Area {
                 r["preset"].is_null()
                     && r["skid"] == json!({ "on": true, "whose": "all", "how": "worked_out" })
                     && r["countdown_beeps"]["whose"].is_null()
+                    && r["start_lamps"] == json!({ "on": true, "whose": null, "how": "exact" })
             }),
         ],
     }

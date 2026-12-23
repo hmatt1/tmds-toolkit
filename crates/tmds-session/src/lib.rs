@@ -27,6 +27,7 @@ pub mod listener;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
 mod names;
+mod over;
 mod own;
 mod race;
 mod registry;
@@ -52,6 +53,7 @@ pub use kept::LastDrive;
 pub use keys::{Does, Keys, is_modifier};
 pub use lines::Segment;
 pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
+pub use over::{StartLamp, StartSign};
 pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
 pub use registry::{CommandKind, FieldSpec, Spec};
@@ -59,6 +61,6 @@ pub use session::{Behind, Session, Stage, State};
 pub use sounds::{
     Effect, EffectChange, Eyes, ForWhom, How, Listening, Loudness, Preset, Switch, Turn, die,
 };
-pub use studio::{Grounds, Picture, Reader, Report, Shell, Studio};
+pub use studio::{Build, Grounds, Picture, Reader, Report, Shell, Studio};
 /// What the keys of whoever drives press, how the drive stands, and what it is driven on.
 pub use tmds_sim::{Buttons, Status, World};

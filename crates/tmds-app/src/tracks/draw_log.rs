@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 
 use tmds_render::{DrawInstance, OffscreenTarget, OverlayDraw, Scene};
 
+use super::held_over::PictureDraw;
+
 thread_local! {
     /// `None` until a test asks for it: writing all of it down takes longer than the frame itself, which tests that measure must not see.
     static LOG: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
@@ -30,6 +32,7 @@ pub fn note(
     instances: &[DrawInstance<'_>],
     scene: &Scene,
     overlays: &[OverlayDraw<'_>],
+    over: &[PictureDraw],
 ) {
     if LOG.with(|l| l.borrow().is_none()) {
         return;
@@ -60,6 +63,11 @@ pub fn note(
         .expect("writes");
         let depth = if o.depth_test { "behind" } else { "through" };
         write!(lines, " {}{}", o.overlay.line_count(), &depth[..1]).expect("writes");
+    }
+    if !over.is_empty() {
+        let names: Vec<u32> = over.iter().map(|o| o.id.0).collect();
+        writeln!(all, "{over:?}").expect("writes");
+        write!(lines, ", over {names:?}").expect("writes");
     }
     let line = format!(
         "{}x{} {} models {shadows} shadows, lines{lines}, {:016x}",

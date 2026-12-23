@@ -7,7 +7,7 @@
 //!   ([`super::order`]). Each
 //!   distinct model is converted and uploaded once ([`Spec`]); pieces share it.
 //! - **Lamps** (§5.4): only the start piece has the lamp shader, so its model is a separate [`Spec`] when another
-//!   piece uses the same file. It is red until the race starts, then green ([`Converted::started`]).
+//!   piece uses the same file. It is red at first, then amber, then green ([`Converted::lit`]).
 //! - **Units**: tmds-core's fx32 values become `f32` here (raw / 4096), after all of the game's arithmetic.
 
 use std::collections::HashMap;
@@ -260,10 +260,25 @@ pub fn plan(track: &Track, scene: &core::Scene, code: &CodeTables, no_cull: &NoC
     }
 }
 
-/// The start's lamps before the countdown, and once the cars may go (`RaceState::updateCountdown`).
+/// Which lamp of the start is lit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lamp {
+    #[default]
+    Red,
+    Amber,
+    Green,
+}
+
+/// The start's lamps before the countdown and in its first two seconds, in the last one, and once the cars may go
+/// (`RaceState::updateCountdown`).
 const RED: Lamps = Lamps {
     lamp0: 13,
     lamp1: 0,
+    lamp2: 0,
+};
+const AMBER: Lamps = Lamps {
+    lamp0: 0,
+    lamp1: 13,
     lamp2: 0,
 };
 const GREEN: Lamps = Lamps {
@@ -275,9 +290,9 @@ const GREEN: Lamps = Lamps {
 /// A converted model, ready to upload.
 pub struct Converted {
     pub model: tr::RenderModel,
-    /// A start piece with lamps (not every one has them): the model's materials once the race has started, with the green
-    /// lamp. The model itself has the red one.
-    pub started: Option<Vec<tr::Material>>,
+    /// A start piece with lamps (not every one has them): the model's materials with the amber lamp, and with the green one. The model
+    /// itself has the red one.
+    pub lit: Option<[Vec<tr::Material>; 2]>,
     /// Bounds in model space.
     pub bounds: Option<Bounds>,
     /// Problems worth showing (a shape that cannot be decoded, a texture not found, ...).
@@ -354,13 +369,15 @@ impl Converter {
             &mut AdaptCache::default(),
         )
         .map_err(|e| fail(e.to_string()))?;
-        let mut started = None;
+        let mut lit = None;
         let mut model = adapted.model;
         let lamps = model.materials.iter().any(|m| is_lamp_material(&m.name));
         if spec.usage == Use::StartGate && lamps {
-            let mut green = model.materials.clone();
-            apply_lamps(&GREEN, &mut green);
-            started = Some(green);
+            lit = Some([AMBER, GREEN].map(|lamps| {
+                let mut all = model.materials.clone();
+                apply_lamps(&lamps, &mut all);
+                all
+            }));
             apply_lamps(&RED, &mut model.materials);
         }
         let mut problems: Vec<String> = adapted.errors.iter().map(|e| fail(e.clone())).collect();
@@ -373,7 +390,7 @@ impl Converter {
         if spec.usage != Use::Ground {
             return Ok(Converted {
                 model,
-                started,
+                lit,
                 bounds: adapted.bounds,
                 problems,
             });
@@ -398,7 +415,7 @@ impl Converter {
         }
         Ok(Converted {
             model,
-            started,
+            lit,
             bounds,
             problems,
         })

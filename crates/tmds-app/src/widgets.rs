@@ -84,6 +84,20 @@ impl<'a> Widgets<'a> {
         r.rect
     }
 
+    /// The same. Whether the next click or key is likely to be meant for it: it is held, or has the keyboard.
+    pub fn button_near<C: Into<Command>>(
+        &mut self,
+        button: egui::Button<'_>,
+        hover: &str,
+        make: impl Fn() -> C,
+    ) -> bool {
+        let r = self.add(button, hover);
+        if r.clicked() {
+            self.studio.send(make());
+        }
+        r.hovered() || r.is_pointer_button_down_on() || r.has_focus()
+    }
+
     fn add(&mut self, button: egui::Button<'_>, hover: &str) -> egui::Response {
         let mut r = self.ui.add_enabled(self.enabled, button);
         if !hover.is_empty() {
@@ -141,7 +155,8 @@ impl<'a> Widgets<'a> {
         }
     }
 
-    /// A slider that shows `now`, a whole number, with its unit. `name`: for screen readers.
+    /// A slider that shows `now`, a whole number, with its unit. `name`: for screen readers. Pulling it is one undo step. A value outside of the
+    /// range is shown as it is, and stays until somebody moves it.
     pub fn slider<C: Into<Command>>(
         &mut self,
         now: f64,
@@ -151,17 +166,25 @@ impl<'a> Widgets<'a> {
         make: impl Fn(f64) -> C,
     ) {
         let mut to = now;
-        let slider = egui::Slider::new(&mut to, range.clone())
+        let slider = egui::Slider::new(&mut to, range)
             .integer()
+            .clamping(egui::SliderClamping::Edits)
             .suffix(unit);
         let r = self.ui.add_enabled(self.enabled, slider);
         note(&r);
         #[cfg(test)]
         check::note_inside(self.ui.ctx(), r.rect);
         r.widget_info(|| egui::WidgetInfo::slider(self.enabled, to, name));
+        let pulls = r.is_pointer_button_down_on();
+        if pulls {
+            self.held();
+        }
         if to != now {
-            self.studio
-                .send(make(to.clamp(*range.start(), *range.end())));
+            if pulls {
+                self.studio.send_drag(make(to));
+            } else {
+                self.studio.send(make(to));
+            }
         }
     }
 

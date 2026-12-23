@@ -162,7 +162,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/garage.rs` | Car models and paints on the GPU, shared by all cars and bounded.                          |
 | `tracks/ghost_ui.rs` | Handing the race to the session, loading the ghosts' cars, their details, `--ghosts`.   |
 | `tracks/ghost_lines.rs` | The driven lines: whether they are shown, their colours, which ones the picture holds. |
-| `tracks/over.rs` | What is written over the picture: the track's labels and the ghosts' names.                |
+| `tracks/over.rs` | What lies over the picture: the game's signs of the start, the track's labels and the ghosts' names. |
+| `tracks/held_over.rs` | The pictures over the frame that a picture holds on the GPU, by their names.          |
 | `tracks/ghost_tests.rs` | Ghosts with made-up files without a ROM; all 270 and the whole UI on the GPU with one; PNGs. |
 | `tracks/walk_tests/` | Recorded walks through the ghosts' UI, one file and one text for each area (playback, ghosts, lines, cameras); with a ROM through the whole view, area by area; frame times. |
 | `tracks/draw_log.rs` | Tests: every frame that is handed to the renderer, as text.                            |
@@ -440,7 +441,7 @@ trigger positions are in a collapsed **Technical details** section.
 - **What is drawn (centre).** Ground, sky, the four surroundings, every block and pillar part with its full model, in
   an order made from the game's (below), with the lights, colours and haze of `config/tracks` for the chosen time of day (default: the
   one set in the track's file, tracks.md §1.2; of the built-in tracks the game uses it only for races in Quick Race, and
-  the info panel says so). Only the start block has its lamps lit (§5.4): red, as before the countdown, and green once
+  the info panel says so). Only the start block has its lamps lit (§5.4): red, amber in the countdown's last second, and green once
   the ghosts drive (`RaceState::updateCountdown`), which only changes materials. Of the 15 start models 4 have these lamps, one
   has an amber one alone and 10 have none. Other blocks' lamp materials are ordinary, unlike in the model viewer and Blocks, which show any gate as if it were the start.
 - **Panels** (the same in Blocks and Cars; `viewers::Panels`). **List** and **Details** open and close them. Where not both fit
@@ -522,13 +523,13 @@ trigger positions are in a collapsed **Technical details** section.
   the followed one or the lower medal, and shadows near the followed car are left out (ghosts.md §5.5); **More options** switches
   that off.
 - **Driven lines**: each shown ghost's path through the middle of the car, in its medal's colour.
-- **Sound off / Sound on** (beside Play, and in the bar while driving; [studio/sound.md](studio/sound.md)). Off until somebody clicks it. The followed ghost then sounds like the player's car in the
+- **Sound** (beside Play, and in the bar while driving; [studio/sound.md](studio/sound.md)). Off until somebody clicks it. The followed ghost then sounds like the player's car in the
   game: engine, skids, crashes, boost pads, checkpoints; the nearest other car has its engine. There is sound only while the race plays at 1x. **Volume** opens a card over the picture with the
-  volume, the presets **As in the game** (without its music), **Everything** and **Quiet**, a switch for each sound, and the countdown before the start. The card says which sounds of this
-  ghost are exact and which are worked out from its recording. **Horn** sounds the followed ghost's horn; in a narrow window it is in the card. If the sound is on and nothing can be heard,
+  volume, the presets **As in the game** (without its music), **Everything** and **Signals only**, a switch for each sound, for the countdown's pictures and for the start's lamps, and the countdown before the start. The card says which sounds of this
+  ghost are exact and which are estimated from its recording. **Horn** sounds the followed ghost's horn; in a narrow window it is in the card. If the sound is on and nothing can be heard,
   the reason is over the picture.
 - **Drive** (beside Play, on the 90 races only; [studio/driving.md](studio/driving.md)). While somebody drives, the picture has all the room: no list, no details, no lines of the
-  track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys**, **Sound** and **Volume**. Over the picture are the countdown in plain numbers, race time, speed, lap, and
+  track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys**, **Sound** and **Volume**. Over the picture are the game's own signs of the countdown ([formats/race-display.md](formats/race-display.md)), race time, speed, lap, and
   for three seconds each checkpoint with the gap to the ghost that was followed. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
   The race waits until everything is loaded, so nothing is loaded on the way, except lines that grow.
   - **Keys:** arrows or A and D steer; Up, W or X accelerates; Down, S or C is the console's B: it brakes and reverses, and in the air it slows the car. V is the console's Down, which slows

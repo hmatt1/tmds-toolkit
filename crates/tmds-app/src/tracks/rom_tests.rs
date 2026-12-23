@@ -827,7 +827,7 @@ fn the_whole_view_works_on_the_gpu() {
         s.models[0] = Some(Rc::new(Loaded {
             failed: true,
             gpu: None,
-            started: None,
+            lit: None,
             bounds: None,
             problems: vec!["made up".into()],
             stats: Default::default(),
@@ -1022,7 +1022,7 @@ fn shoot(
         *slot = Some(Rc::new(Loaded {
             failed: false,
             gpu: Some(r.upload(&c.model).expect("upload")),
-            started: None,
+            lit: None,
             bounds: old.bounds,
             problems: Vec::new(),
             stats: old.stats,

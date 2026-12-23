@@ -285,6 +285,7 @@ pub enum Ground {
     #[default]
     Unknown,
     Wanted,
+    /// The host reads its files, or a job makes it of them.
     Asked,
     Ready(World),
     Failed(String),
@@ -416,7 +417,7 @@ impl Race {
     }
 
     /// The ghosts that are on and can be shown, with where each stands in time.
-    fn shown_entries<'a>(
+    pub(crate) fn shown_entries<'a>(
         &'a self,
         doc: &'a Document,
     ) -> impl Iterator<Item = (&'a Entry, &'a Arc<Driver>)> {
