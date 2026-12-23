@@ -235,21 +235,47 @@ impl Driver {
     }
 }
 
-/// The spreads of the ghosts' values, for whoever draws every frame: worked out once for each recording.
+/// The spreads of the ghosts' values, for whoever draws every frame: worked out once for each recording, and what the shown ghosts have
+/// together once for each state of the session. For one session.
 #[derive(Default)]
-pub struct Spreads(BTreeMap<(GhostKey, LineBy), (Weak<Driver>, [f32; 2])>);
+pub struct Spreads {
+    own: BTreeMap<(GhostKey, LineBy), (Weak<Driver>, [f32; 2])>,
+    /// By the state's revision.
+    shown: BTreeMap<LineBy, (u64, Option<[f32; 2]>)>,
+    /// For tests: how often what all have together has been worked out.
+    #[cfg(test)]
+    counted: usize,
+}
 
 impl Spreads {
     fn of(&mut self, key: GhostKey, d: &Arc<Driver>, by: LineBy) -> [f32; 2] {
-        if let Some((whose, spread)) = self.0.get(&(key, by))
+        if let Some((whose, spread)) = self.own.get(&(key, by))
             && std::ptr::eq(whose.as_ptr(), Arc::as_ptr(d))
         {
             return *spread;
         }
         // Those of recordings that are gone go, too.
-        self.0.retain(|_, (whose, _)| whose.strong_count() > 0);
+        self.own.retain(|_, (whose, _)| whose.strong_count() > 0);
         let spread = d.spread(by);
-        self.0.insert((key, by), (Arc::downgrade(d), spread));
+        self.own.insert((key, by), (Arc::downgrade(d), spread));
+        spread
+    }
+
+    /// From the lowest to the highest of all shown ghosts; `None` without any.
+    fn of_shown(&mut self, s: &State, by: LineBy) -> Option<[f32; 2]> {
+        if let Some((revision, spread)) = self.shown.get(&by)
+            && *revision == s.revision
+        {
+            return *spread;
+        }
+        #[cfg(test)]
+        {
+            self.counted += 1;
+        }
+        let shown = s.race.iter().flat_map(|r| r.shown(&s.doc));
+        let all = shown.map(|(k, d)| self.of(k, d, by));
+        let spread = all.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
+        self.shown.insert(by, (s.revision, spread));
         spread
     }
 }
@@ -661,6 +687,16 @@ pub enum LineField {
 }
 
 impl LineField {
+    /// All that a ghost can have by itself.
+    const OF_A_GHOST: [Self; 6] = [
+        Self::Shown,
+        Self::Width,
+        Self::Opacity,
+        Self::Through,
+        Self::Part,
+        Self::Colour,
+    ];
+
     pub(crate) fn words(self) -> &'static str {
         match self {
             Self::Shown => "whether it is shown",
@@ -786,12 +822,24 @@ impl Document {
         !matches!(self.get(part), Some(Value::Flag(false)))
     }
 
+    /// One part of a look as it is now, also where nobody has chosen.
+    fn line_now(&self, whose: Option<Whose>, field: LineField) -> Value {
+        let l = self.line(whose);
+        Value::Line(match field {
+            LineField::Shown => return Value::Flag(l.shown.unwrap_or(self.lines_shown())),
+            LineField::Legend => return Value::Flag(self.legend_shown()),
+            LineField::Opacity => return Value::Number((l.opacity * 100.0).round() as i32),
+            LineField::Width => LineValue::Width(l.width),
+            LineField::Through => LineValue::Through(l.through.unwrap_or_default()),
+            LineField::Part => LineValue::Part(l.part, (l.next_s * 1000.0).round() as u32),
+            LineField::Colour => LineValue::Colour(l.colour),
+        })
+    }
+
     /// Whether a ghost's line differs from the others' in anything.
     pub fn has_own_line(&self, whose: Whose) -> bool {
-        use LineField::{Colour, Opacity, Part as Piece, Shown, Through, Width};
-        let all = [Shown, Width, Opacity, Through, Piece, Colour];
-        all.iter()
-            .any(|f| self.get(Part::Line(Some(whose), *f)).is_some())
+        let mut all = LineField::OF_A_GHOST.into_iter();
+        all.any(|f| self.get(Part::Line(Some(whose), f)).is_some())
     }
 }
 
@@ -812,15 +860,13 @@ impl State {
 
     /// The values that the first and the last colour of a ghost's line stand for.
     pub fn line_range(&self, key: GhostKey, g: &Gradient, spreads: &mut Spreads) -> [f32; 2] {
-        let race = self.race.as_ref();
         let spread = match g.range {
             LineRange::Fixed(f) => return [f.min, f.max].map(|v| v as f32 / 100.0),
-            LineRange::Ghost => race.and_then(|r| Some(spreads.of(key, r.driver(key)?, g.by))),
-            LineRange::Shown => {
-                let shown = race.into_iter().flat_map(|r| r.shown(&self.doc));
-                let all = shown.map(|(k, d)| spreads.of(k, d, g.by));
-                all.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
+            LineRange::Ghost => {
+                let d = self.race.as_ref().and_then(|r| r.driver(key));
+                d.map(|d| spreads.of(key, d, g.by))
             }
+            LineRange::Shown => spreads.of_shown(self, g.by),
         };
         let [low, high] = spread.unwrap_or([0.0, 100.0]);
         // Numbers that can be read, and never none in between.
@@ -867,10 +913,7 @@ impl LinesSet {
             (Change::Reset, _) => LinePart::Whole,
             (Change::To(p), _) => p,
         };
-        if part != LinePart::Next && self.next_s != Change::Keep {
-            let text = "next_s goes with the part next";
-            return Err(Error::invalid(text).with("field", "next_s"));
-        }
+        // The seconds are kept for later while another part is shown.
         let ms = match self.next_s {
             Change::To(s) => (within("next_s", s, NEXT_S)? * 1000.0).round() as u32,
             Change::Reset => USUAL_NEXT_MS,
@@ -898,10 +941,6 @@ impl Edit for LinesSet {
         let targets: Vec<Option<Whose>> = match &self.ghosts {
             None => vec![None],
             Some(ghosts) => {
-                if self.legend != Change::Keep {
-                    let text = "the legend is the same for all: leave ghosts out";
-                    return Err(Error::invalid(text).with("field", "legend"));
-                }
                 let whose = |key| match (key, sight.race) {
                     (GhostKey::Number(n), _) => Ok(Some(Whose::Own(n))),
                     (_, Some(r)) => Ok(Some(Whose::of(r.source, key))),
@@ -924,7 +963,22 @@ impl Edit for LinesSet {
             }
             Ok(Value::Line(LineValue::Colour(c)))
         })?;
+        // Whoever says `own` tells a whole look: what is so already is no choice then.
+        let is_told = self.own != Change::Keep;
+        let set = |cx: &mut EditCx, whose, field, value: Option<Option<Value>>| {
+            if let Some(v) = value
+                && !(is_told && v == Some(cx.doc().line_now(whose, field)))
+            {
+                cx.set(Part::Line(whose, field), v);
+            }
+        };
+        set(cx, None, LineField::Legend, legend);
         for whose in targets {
+            if whose.is_some() && self.own == Change::To(false) {
+                for field in LineField::OF_A_GHOST {
+                    cx.set(Part::Line(whose, field), None);
+                }
+            }
             let now = cx.doc().line(whose);
             let fields = [
                 (LineField::Shown, shown.clone()),
@@ -933,19 +987,16 @@ impl Edit for LinesSet {
                 (LineField::Through, through.clone()),
                 (LineField::Part, self.part(&now)?),
                 (LineField::Colour, colour.clone()),
-                (LineField::Legend, legend.clone()),
             ];
             for (field, value) in fields {
-                if let Some(v) = value {
-                    cx.set(Part::Line(whose, field), v);
-                }
+                set(cx, whose, field, value);
             }
         }
         Ok(Done {})
     }
 }
 
-/// How a line looks, as `lines.set` takes it.
+/// How a line looks. All of it can be given to `lines.set` as it is, for the same ghost, and changes nothing then.
 #[derive(Serialize)]
 pub struct LineIs {
     /// Whether it is drawn.

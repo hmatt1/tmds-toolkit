@@ -176,8 +176,8 @@ fn the_panel_begins_with_one_switch() {
         d.place(text);
     }
     // 0.5 u per step are 107.7 km/h.
-    d.place("100");
-    d.place("110");
+    d.place("≤ 100");
+    d.place("≥ 110");
     d.click("Blue to yellow");
     let blue = PRESETS.iter().find(|p| p.name == "Blue to yellow");
     let blue = blue.expect("there").stops();
@@ -285,15 +285,36 @@ fn a_ghost_can_have_a_look_of_its_own() {
     d.click("One colour");
     assert_eq!(line(&d, Medal::Silver).colour, LineColour::Own);
     assert!(line(&d, Medal::Bronze).gradient().is_some());
-    // The other way round: the only one.
+    // Off and on again leaves nothing behind: the switch for all is for this one, too.
     d.click("Show this line");
+    assert_eq!(d.v.ghost_lines().len(), 2);
     d.click("Show this line");
+    assert_eq!(line(&d, Medal::Silver).shown, None);
     d.click("Driven lines");
-    assert_eq!(d.v.ghost_lines().len(), 1);
+    assert_eq!(d.v.ghost_lines().len(), 0);
+    assert!(!d.w.text.contains("still shown"));
+    // A program can have the line of one ghost alone. The panel says so, and what to do about it.
+    for (ghosts, text, button) in [
+        (json!("silver"), "1 line is still shown.", "Hide it"),
+        (
+            json!(["silver", "gold"]),
+            "2 lines are still shown.",
+            "Hide them",
+        ),
+    ] {
+        let set = json!({ "ghosts": ghosts, "shown": true });
+        d.call("lines.set", set);
+        d.settle();
+        d.place(text);
+        d.click(button);
+        assert_eq!(d.v.ghost_lines().len(), 0);
+        assert!(!d.w.text.contains("still shown"));
+        assert_eq!(line(&d, Medal::Silver).shown, None, "and goes with all");
+    }
     // The ghost of the panel can go.
     d.v.lines.whose = Some(GhostKey::Number(9));
     d.click("Driven lines");
-    assert!(!d.w.text.contains("The line of"));
+    assert_eq!(d.v.line_target(), None);
 }
 
 /// While it plays and while somebody drives, with a part of the lines that moves: nothing is uploaded, nothing is written but the frame's own
@@ -341,12 +362,20 @@ fn playing_and_driving_cost_the_lines_nothing() {
     d.frame(Vec::new());
     let (cost, lines) = (d.cost(), d.v.ghost_lines());
     assert_eq!(lines.len(), 3, "the others' lines stay");
+    let revision = |d: &Desk| d.v.playback.state().revision;
+    let before = revision(&d);
     for i in 0..120 {
+        // What has nothing to do with lines, though the session has another state after it.
+        if i % 10 == 0 {
+            d.call("drive.pause", json!({}));
+            d.call("drive.resume", json!({}));
+        }
         d.frame(Vec::new());
         assert_eq!(d.cost(), cost, "frame {i} of the drive");
         assert!(Rc::ptr_eq(&d.v.ghost_lines(), &lines), "frame {i}");
     }
-    assert!(d.v.is_driving());
+    let told = revision(&d) - before;
+    assert!(d.v.is_driving() && told >= 12, "{told}");
     // Not even a ghost that somebody adds now is uploaded before the drive is over.
     let import =
         json!({ "from": { "bytes": made_up::to_base64(&made_up::file(Drive::Straight, 200)) } });
@@ -403,6 +432,188 @@ fn the_driven_part_ends_at_the_car() {
     d.v.playback.seek(d.v.playback.end());
     d.settle();
     assert_eq!(red(&d), 0);
+}
+
+/// Whatever a program has chosen, showing it is no choice: no step is made, also not after Ctrl+Z, and the window comes to rest.
+#[test]
+fn showing_a_value_does_not_change_it() {
+    let mut d = Desk::new(None);
+    d.v.lines.is_open = true;
+    d.call("ghosts.set", json!({ "ghosts": "all", "shown": true }));
+    d.call("lines.set", json!({ "shown": true }));
+    let range = |by: &str, min: f64, max: f64| json!({ "colour": { "by": by, "range": { "min": min, "max": max } } });
+    let stops = json!([{ "at": 0.0, "colour": "#0a0b0c" }, { "at": 0.123, "colour": "#fe0301" }, { "at": 1.0, "colour": "#7f8081" }]);
+    for set in [
+        json!({ "width": 2.25 }),
+        json!({ "width": 0.505 }),
+        json!({ "width": 0.055, "width_in": "world" }),
+        json!({ "opacity": 0.07 }),
+        json!({ "part": "next", "next_s": 0.555 }),
+        range("speed", 100.0, 700.0),
+        range("speed", -50.0, 99.5),
+        range("height", -1000.0, 0.25),
+        json!({ "colour": { "by": "slide", "range": "ghost" } }),
+        json!({ "colour": { "by": "acceleration", "stops": stops, "range": "shown" } }),
+        json!({ "colour": { "by": "speed", "stops": stops, "range": { "min": 0.1, "max": 0.7 } } }),
+        json!({ "colour": "#010203" }),
+    ] {
+        for whose in [None, Some(GhostKey::from(Medal::Silver))] {
+            d.v.lines.whose = whose;
+            let mut params = set.clone();
+            if whose.is_some() {
+                params["ghosts"] = json!("silver");
+            }
+            let doc = |d: &Desk| d.v.playback.state().doc.clone();
+            let (steps, before) = (d.steps(), doc(&d));
+            d.call("lines.set", params);
+            let after = doc(&d);
+            d.settle();
+            assert!(d.steps() == steps + 1 && doc(&d) == after, "{set}");
+            d.undo();
+            assert!(d.steps() == steps && doc(&d) == before, "{set}");
+        }
+    }
+    // Nor is looking at a number closely, and leaving it as it is.
+    d.v.lines.whose = None;
+    d.call(
+        "lines.set",
+        json!({ "width": 2.25, "colour": { "by": "speed" } }),
+    );
+    d.settle();
+    let steps = d.steps();
+    let number = d.place("2.25").center();
+    d.press(number, true);
+    d.press(number, false);
+    d.frame(Vec::new());
+    assert!(d.w.ctx.memory(|m| m.focused()).is_some(), "it can be typed");
+    d.press(egui::pos2(400.0, 2.0), true);
+    d.press(egui::pos2(400.0, 2.0), false);
+    d.settle();
+    assert_eq!((d.steps(), d.look().width.value()), (steps, 2.25));
+}
+
+/// The scale is that of the colours in the panel, whoever is followed; and where it does not hold for all lines, it says whose it is.
+#[test]
+fn the_scale_says_whose_it_is() {
+    let mut d = Desk::new(None);
+    d.call("ghosts.set", json!({ "ghosts": "all", "shown": true }));
+    let fixed = |min: i32, max: i32| json!({ "by": "speed", "range": { "min": min, "max": max } });
+    let has = |d: &mut Desk, whose: Option<&str>, low: &str, high: &str| {
+        d.settle();
+        d.place(low);
+        d.place(high);
+        let named: Vec<&str> =
+            d.w.text
+                .lines()
+                .filter(|l| l.contains("The line of"))
+                .collect();
+        // The panel has a title, too, for a ghost alone.
+        let titles = usize::from(d.v.lines.whose.is_some());
+        assert_eq!(
+            named.len(),
+            titles + usize::from(whose.is_some()),
+            "{named:?}"
+        );
+        let whose = whose.map(|w| format!("The line of {w}"));
+        assert!(
+            whose.is_none_or(|w| named.iter().all(|n| n.trim() == w)),
+            "{named:?}"
+        );
+    };
+    d.call(
+        "lines.set",
+        json!({ "shown": true, "colour": fixed(10, 50) }),
+    );
+    has(&mut d, None, "≤ 10", "≥ 50");
+    // The followed one has others: the panel is still about all.
+    d.call("ghosts.follow", json!({ "ghost": "silver" }));
+    d.call(
+        "lines.set",
+        json!({ "ghosts": "silver", "colour": fixed(20, 60) }),
+    );
+    has(&mut d, Some("gold"), "≤ 10", "≥ 50");
+    d.v.lines.whose = Some(Medal::Silver.into());
+    has(&mut d, Some("silver"), "≤ 20", "≥ 60");
+    // Not drawn: nobody sees those colours.
+    d.call("lines.set", json!({ "ghosts": "silver", "shown": false }));
+    d.settle();
+    assert!(!d.w.text.contains("≤"), "{}", d.w.text);
+    d.v.lines.whose = None;
+    has(&mut d, None, "≤ 10", "≥ 50");
+    // The ghost of the panel belongs to another track.
+    d.v.lines.whose = Some(GhostKey::Number(9));
+    d.settle();
+    assert_eq!(d.v.line_target(), None);
+    d.place("≤ 10");
+    d.v.lines.whose = None;
+    // Each one its own: another one's would be another. Here all have the same speeds, but not one that is somewhere else.
+    d.call("lines.set", json!({ "ghosts": "silver", "own": false }));
+    d.call(
+        "lines.set",
+        json!({ "colour": { "by": "speed", "range": "ghost" } }),
+    );
+    has(&mut d, None, "≤ 100", "≥ 110");
+    // One colour for all, and one that has a scale.
+    d.call("lines.set", json!({ "colour": null }));
+    d.call(
+        "lines.set",
+        json!({ "ghosts": "bronze", "colour": fixed(30, 70) }),
+    );
+    d.settle();
+    let scale = d.v.lines_scale().expect("bronze has one");
+    assert_eq!(
+        (scale.whose, scale.legend.range),
+        (Some(Medal::Bronze.into()), [30.0, 70.0])
+    );
+    d.call("lines.set", json!({ "legend": false }));
+    assert!(d.v.lines_scale().is_none());
+}
+
+/// One kind of colours and back: what was chosen is there again, and the hints say what is so.
+#[test]
+fn both_kinds_of_colours_are_remembered() {
+    let mut d = Desk::new(None);
+    d.click("Driven lines");
+    d.click("More");
+    d.click("By speed");
+    d.click("Slide");
+    d.click("Blue to yellow");
+    let chosen = d.look().colour;
+    let tip = |d: &mut Desk, over: &str, says: &str| {
+        d.frame(vec![Event::PointerMoved(d.place(over).center())]);
+        let patience = Patience::new();
+        while !d.w.text.contains(says) {
+            d.frame(Vec::new());
+            patience.check(says);
+        }
+        d.frame(vec![Event::PointerMoved(egui::pos2(400.0, 2.0))]);
+        d.settle();
+    };
+    tip(&mut d, "By slide", "where the car slid");
+    tip(&mut d, "One colour", "Each ghost has a colour of its own");
+    d.click("One colour");
+    assert_eq!(d.look().colour, LineColour::Own);
+    d.click("By slide");
+    assert_eq!(d.look().colour, chosen);
+    d.click("Height");
+    tip(&mut d, "By height", "how high the car was");
+    let chosen = d.look().colour;
+    // One that somebody has chosen for all.
+    d.call("lines.set", json!({ "colour": "#123456" }));
+    d.settle();
+    tip(&mut d, "One colour", "All lines have the colour you chose");
+    d.click("By height");
+    assert_eq!(d.look().colour, chosen);
+    d.click("One colour");
+    assert_eq!(d.look().colour, LineColour::One(Rgb([0x12, 0x34, 0x56])));
+    // A ghost that never had any begins with those of all.
+    d.click("Gold");
+    d.click("By height");
+    let gold = d.v.playback.state().line(Medal::Gold.into());
+    assert_eq!(gold.colour, chosen);
+    d.click("All");
+    d.click("Each its own");
+    assert_eq!(d.look().colour, LineColour::Own);
 }
 
 /// What did not fit is not tried again and again, also where one ghost has said that its line is to be shown.

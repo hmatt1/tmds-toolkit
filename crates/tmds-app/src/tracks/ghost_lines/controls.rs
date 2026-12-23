@@ -33,12 +33,24 @@ fn send(ui: &egui::Ui, studio: &Studio, is_held: bool, command: Option<Command>)
     }
 }
 
+/// How many decimals show `now` as it is: a program can choose what the slider itself would not.
+fn decimals_of(now: f64, usual: usize) -> usize {
+    let is_shown = |d: &usize| (egui::emath::round_to_decimals(now, *d) - now).abs() < 1.0e-6;
+    (usual..=3).find(is_shown).unwrap_or(usual)
+}
+
 /// What the box with the number takes at most, with the space before it.
-fn number_width(ui: &egui::Ui, scale: &Scale) -> f32 {
+fn number_width(ui: &egui::Ui, now: f64, scale: &Scale) -> f32 {
     let (least, most) = scale.limits;
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let widest = [least, most].map(|v| {
-        let text = format!("{v:.*}{}", scale.decimals, scale.unit);
+    let usual = scale.decimals;
+    let all = [
+        (least, usual),
+        (most, usual),
+        (now, decimals_of(now, usual)),
+    ];
+    let widest = all.map(|(v, decimals)| {
+        let text = format!("{v:.decimals$}{}", scale.unit);
         let text = ui
             .painter()
             .layout_no_wrap(text, font.clone(), egui::Color32::WHITE);
@@ -46,11 +58,12 @@ fn number_width(ui: &egui::Ui, scale: &Scale) -> f32 {
     });
     let space = ui.spacing();
     let least = space.interact_size.x;
-    let text = widest[0].max(widest[1]) + 2.0 * space.button_padding.x;
+    let text = widest.into_iter().fold(0.0, f32::max) + 2.0 * space.button_padding.x;
     text.max(least) + 2.0 * space.item_spacing.x
 }
 
-/// A slider that shows `now`, with its name before it and the number behind it, which can be typed as well.
+/// A slider that shows `now`, with its name before it and the number behind it, which can be typed as well. What it shows it leaves as it is,
+/// also outside `scale` or with more decimals: only a person changes it, and only that keeps to the scale.
 pub fn slider<C: Into<Command>>(
     ui: &mut egui::Ui,
     studio: &Studio,
@@ -67,15 +80,17 @@ pub fn slider<C: Into<Command>>(
         let slider = egui::Slider::new(&mut v, limits.clone())
             .logarithmic(scale.logarithmic)
             .max_decimals(scale.decimals)
+            .clamping(egui::SliderClamping::Edits)
             .show_value(false);
-        let room = ui.available_width() - number_width(ui, scale);
+        let room = ui.available_width() - number_width(ui, now, scale);
         ui.spacing_mut().slider_width = room.clamp(40.0, 180.0);
         let rail = ui.add(slider).labelled_by(label.id).on_hover_text(hover);
         // The number is a widget by itself, which can be dragged and typed.
         let number = egui::DragValue::new(&mut v)
             .range(limits)
+            .clamp_existing_to_range(false)
             .speed((most - least) / 300.0)
-            .max_decimals(scale.decimals)
+            .max_decimals(decimals_of(now, scale.decimals))
             .suffix(scale.unit)
             .update_while_editing(false);
         let number = ui.add(number).labelled_by(label.id).on_hover_text(hover);
@@ -99,8 +114,10 @@ pub fn colour<C: Into<Command>>(
     let mut c = now;
     let r = egui::color_picker::color_edit_button_srgb(ui, &mut c).on_hover_text(hover);
     note(&r);
+    // It goes through another kind of colour and back in every frame, which alone is no choice.
+    let is_chosen = r.changed() && c != now;
     // The card is a place of its own: what is dragged there does not belong to the button.
     let pointer = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
     let is_held = pointer && egui::Popup::is_any_open(ui.ctx());
-    send(ui, studio, is_held, (c != now).then(|| make(c).into()));
+    send(ui, studio, is_held, is_chosen.then(|| make(c).into()));
 }
