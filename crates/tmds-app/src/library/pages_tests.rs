@@ -23,6 +23,7 @@ struct Case {
     changing: bool,
     promise: Option<Promise>,
     confirm: bool,
+    keep: bool,
     renaming: Option<(Thing, String)>,
 }
 
@@ -39,6 +40,7 @@ fn full(place: Place) -> Case {
         changing: false,
         promise: None,
         confirm: false,
+        keep: true,
         renaming: None,
     }
 }
@@ -91,6 +93,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
             loading: false,
             promise: c.promise,
             confirm: &mut c.confirm,
+            keep: &mut c.keep,
             renaming: &mut c.renaming,
         };
         if let Some(act) = library(ui, &mut shown) {
@@ -217,16 +220,25 @@ fn while_the_library_changes_nothing_else_does() {
         ..full(Place::Computer)
     };
     frames(&mut w, &mut c);
-    for button in ["Forget", "Rename", "Keep it", "Close", "Forget everything…"] {
+    for button in [
+        "Forget",
+        "Rename",
+        "Keep it",
+        "Close",
+        "Forget everything…",
+        KEEP,
+    ] {
         assert_eq!(click(&mut w, &mut c, button), None, "{button}");
     }
-    assert!(c.renaming.is_none() && !c.confirm);
+    assert!(c.renaming.is_none() && !c.confirm && c.keep);
     assert_eq!(
         click(&mut w, &mut c, "Open"),
         Some(Act::Show(Thing::Single))
     );
     c.changing = false;
     frames(&mut w, &mut c);
+    click(&mut w, &mut c, KEEP);
+    assert!(!c.keep, "the box is here, too");
     assert_eq!(
         click(&mut w, &mut c, "Forget"),
         Some(Act::Forget(Thing::Game))
@@ -515,6 +527,7 @@ fn the_start_page_has_one_thing_to_do() {
                 "Add your game…",
                 "or drop the file anywhere",
                 "Keep my game and saves for next time",
+                "Untick this on a shared computer.",
                 "It usually ends in .nds",
             ] {
                 let at = w.find(said);
@@ -592,16 +605,18 @@ fn the_start_page_says_when_the_library_is_in_use() {
 
 #[test]
 fn messages_about_saves() {
+    let account = Place::Computer.saves(Saves::Kept, 1);
+    assert!(account.ends_with("anyone who uses this computer account can see it."));
     for (how, n, said) in [
         (
             Saves::Kept,
             1,
-            "Your save is open. It is kept on this device for next time; it holds player names.",
+            "Your save is open, and kept on this device. It holds player names; anyone who uses this browser can see it.",
         ),
         (
             Saves::Kept,
             3,
-            "Your 3 saves are open. They are kept on this device for next time; they hold player names.",
+            "Your 3 saves are open, and kept on this device. They hold player names; anyone who uses this browser can see them.",
         ),
         (
             Saves::Open,

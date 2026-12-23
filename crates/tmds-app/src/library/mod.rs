@@ -45,6 +45,7 @@ enum Job {
     Read(Item),
     /// The bytes are there when it has some to store.
     Change(Edit, Option<Bytes>),
+    Choose(bool),
     Clear,
 }
 
@@ -55,6 +56,8 @@ pub enum Done {
     /// The bytes of an item, whole, and how long that took.
     Read(Item, Answer<Vec<u8>>, Duration),
     Changed(Edit, Answer<()>),
+    /// Whether games and saves are to be kept has been remembered. If not, it counts until the window is closed.
+    Chosen(Answer<()>),
     Cleared(Answer<()>),
     /// The storage has not answered for so long that it is not waited for any more. If it does answer after all, that counts.
     Silent,
@@ -64,6 +67,8 @@ pub enum Done {
 struct Reply {
     done: Done,
     index: Option<Index>,
+    /// Whether games and saves are to be kept, where that has been read or stored.
+    keep: Option<bool>,
 }
 
 /// How long the app stops for a file that is still being written when it is closed.
@@ -86,6 +91,10 @@ pub struct Library {
     silent: bool,
     pub patience: Duration,
     index: Option<Index>,
+    /// Whether games and saves are to be kept, as it is stored.
+    keep: bool,
+    /// The same as it has been chosen in this window, until it is stored.
+    chosen: Option<bool>,
     trouble: Option<Trouble>,
     /// Whom to wake when an answer comes. Not known yet while the window is being made.
     ctx: Arc<Mutex<Option<egui::Context>>>,
@@ -138,6 +147,8 @@ impl Library {
             silent: false,
             patience: PATIENCE,
             index: None,
+            keep: true,
+            chosen: None,
             trouble: None,
             ctx,
         };
@@ -152,7 +163,7 @@ impl Library {
     }
 
     fn ask(&mut self, job: Job) {
-        let changes = matches!(job, Job::Change(..) | Job::Clear);
+        let changes = matches!(job, Job::Change(..) | Job::Choose(_) | Job::Clear);
         if self.jobs.as_ref().is_some_and(|j| j.send(job).is_ok()) {
             if self.open == 0 {
                 self.since = Instant::now();
@@ -183,6 +194,21 @@ impl Library {
 
     pub fn clear(&mut self) {
         self.ask(Job::Clear);
+    }
+
+    /// Whether games and saves are to be kept: the box. It counts at once.
+    pub fn choose(&mut self, keep: bool) {
+        self.chosen = Some(keep);
+        self.ask(Job::Choose(keep));
+    }
+
+    pub fn keeps(&self) -> bool {
+        self.chosen.unwrap_or(self.keep)
+    }
+
+    /// Whether something new is to be kept without a word: the choice is known, it says so, and there is a place for it.
+    pub fn keeps_new(&self) -> bool {
+        self.keeps() && self.index.is_some() && self.trouble().is_none()
     }
 
     /// Whether answers are still to come.
@@ -216,15 +242,22 @@ impl Library {
 
     /// The next answer, in the order of the jobs.
     pub fn poll(&mut self) -> Option<Done> {
-        let Ok(Reply { done, index }) = self.rx.try_recv() else {
+        let Ok(Reply { done, index, keep }) = self.rx.try_recv() else {
             return self.is_out_of_patience().then_some(Done::Silent);
         };
         self.open = self.open.saturating_sub(1);
         self.since = Instant::now();
         self.silent = false;
+        if let Some(keep) = keep {
+            self.keep = keep;
+            // Stored now; or the window has not chosen anything.
+            if matches!(done, Done::Chosen(_)) && self.chosen == Some(keep) {
+                self.chosen = None;
+            }
+        }
         let failed = match &done {
             Done::Loaded(a) => a.as_ref().err(),
-            Done::Changed(_, a) | Done::Cleared(a) => {
+            Done::Changed(_, a) | Done::Chosen(a) | Done::Cleared(a) => {
                 self.changing = self.changing.saturating_sub(1);
                 a.as_ref().err()
             }
@@ -297,21 +330,33 @@ fn work(store: &mut dyn store::Store, job: Job) -> Reply {
             Reply {
                 done: Done::Read(item, bytes, start.elapsed()),
                 index: None,
+                keep: None,
             }
         }
         Job::Change(edit, bytes) => {
             let answer = store.change(&edit, bytes.as_deref().unwrap_or(&[]));
             changed(answer, |a| Done::Changed(edit, a))
         }
+        Job::Choose(keep) => chosen(keep, store.choose(keep)),
         Job::Clear => changed(store.clear().map(|()| Index::default()), Done::Cleared),
     }
 }
 
 fn loaded(found: Answer<Found>) -> Reply {
     let remade = found.as_ref().map(|f| f.remade).map_err(|e| *e);
+    let keep = found.as_ref().ok().map(|f| f.keep);
     Reply {
         done: Done::Loaded(remade),
         index: found.ok().map(|f| f.index),
+        keep,
+    }
+}
+
+fn chosen(keep: bool, answer: Answer<()>) -> Reply {
+    Reply {
+        keep: answer.is_ok().then_some(keep),
+        done: Done::Chosen(answer),
+        index: None,
     }
 }
 
@@ -319,5 +364,6 @@ fn changed(index: Answer<Index>, done: impl FnOnce(Answer<()>) -> Done) -> Reply
     Reply {
         done: done(index.as_ref().map(|_| ()).map_err(|e| *e)),
         index: index.ok(),
+        keep: None,
     }
 }

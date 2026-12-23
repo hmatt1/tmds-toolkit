@@ -249,6 +249,17 @@ async function first() {
   }
   await a.library_clear();
   await othersAreThere('after forgetting everything');
+  // The choice, for the other tab as well. It outlives what is forgotten, and a list that is made again.
+  same('without a choice things are kept', await b.library_keeps(), 'true');
+  same('the choice', [await a.library_choose(false), await b.library_keeps()], ['chosen', 'false']);
+  await a.library_keep(small);
+  await ours('lists', (s) => s.put('{', 'library'));
+  same('a list that is made again', [await b.library_load_remade(), await b.library_keeps()], ['true', 'false']);
+  await a.library_clear();
+  same('nothing but the choice is left', [await b.library_keeps(), await ours('lists', (s) => s.getAllKeys()), await ours('files', (s) => s.getAllKeys())], ['false', ['settings'], []]);
+  await ours('lists', (s) => s.put(5, 'settings'));
+  same('a damaged choice keeps nothing', await b.library_keeps(), 'false');
+  same('it can be taken back', [await b.library_choose(true), await a.library_keeps()], ['chosen', 'true']);
 
   // Storage that is refused: a page without an address of its own.
   const refused = await new Promise((ok) => {
@@ -275,7 +286,7 @@ async function second() {
     const names = (await indexedDB.databases()).map((d) => d.name).sort();
     same('the databases of others are left, and an empty one', names, [...OTHERS, NAME].sort());
   }
-  for (const store of ['lists', 'files']) same(`nothing in ${store}`, await ours(store, (s) => s.getAllKeys()), []);
+  for (const [store, left] of [['lists', ['settings']], ['files', []]]) same(`what is left in ${store}`, await ours(store, (s) => s.getAllKeys()), left);
   await othersAreThere('next visit');
 }
 

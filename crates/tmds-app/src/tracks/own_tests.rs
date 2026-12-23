@@ -392,6 +392,28 @@ fn several_saves_are_listed_under_their_names() {
     }
 }
 
+/// What is said about the file is true of this save: whether a copy of it stays here.
+#[test]
+fn a_save_says_whether_it_is_kept() {
+    let mut i = Image::default();
+    i.save(0, &named("ALPHA").pack());
+    let save = save_of(&i);
+    for kept in [false, true] {
+        let mut w = Window::new(None, [1280, 900]);
+        let mut v = view_without_rom();
+        let mut saves = open(&[&save]);
+        saves[0].kept = kept.then(|| ("s1".into(), 1));
+        v.set_saves(&saves, Some(1));
+        frames(&mut w, &mut v, 4);
+        w.click("About this save", |ui| v.ui(ui));
+        frames(&mut w, &mut v, 40);
+        let stays = "A copy is kept on this device until you forget it.";
+        let goes = "It is not kept: it is gone from here when you close it or leave.";
+        let said = [stays, goes].map(|t| w.text.contains(t));
+        assert_eq!(said, [kept, !kept], "{}", w.text);
+    }
+}
+
 #[test]
 fn damaged_and_empty_saves_are_explained() {
     let shown = |save: Rc<SaveFile>| {

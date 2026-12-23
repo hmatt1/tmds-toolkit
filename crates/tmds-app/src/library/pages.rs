@@ -99,11 +99,19 @@ impl Place {
         } else {
             (format!("Your {n} saves"), "are", "They are")
         };
-        let hold = if n == 1 { "it holds" } else { "they hold" };
+        let (hold, them) = if n == 1 {
+            ("It holds", "it")
+        } else {
+            ("They hold", "them")
+        };
+        let who = match self {
+            Self::Browser => "anyone who uses this browser",
+            Self::Computer => "anyone who uses this computer account",
+        };
         match how {
             Saves::Kept => {
                 format!(
-                    "{your} {are} open. {they} kept on this device for next time; {hold} player names."
+                    "{your} {are} open, and kept on this device. {hold} player names; {who} can see {them}."
                 )
             }
             Saves::Open => format!("{your} {are} open {closing}."),
@@ -201,6 +209,10 @@ impl Place {
     }
 }
 
+/// The box, on both pages. A new visitor has not chosen yet.
+const KEEP: &str = "Keep my game and saves for next time";
+const SHARED: &str = "Untick this on a shared computer.";
+
 /// Another window holds the library.
 const UNREAD: &str =
     "What you have kept can't be read just now, because another window is using it.";
@@ -278,7 +290,8 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
                     }
                 }
                 None => {
-                    ui.checkbox(s.keep, "Keep my game and saves for next time");
+                    ui.checkbox(s.keep, KEEP);
+                    ui.weak(SHARED);
                 }
             }
             ui.add_space(22.0);
@@ -355,6 +368,8 @@ pub struct Shown<'a> {
     pub promise: Option<Promise>,
     /// "Forget everything" has been clicked and is to be confirmed.
     pub confirm: &'a mut bool,
+    /// Whether the game and saves that are added are kept.
+    pub keep: &'a mut bool,
     /// The thing that is being given another name, and what has been typed so far.
     pub renaming: &'a mut Option<(Thing, String)>,
 }
@@ -654,6 +669,10 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             *s.confirm = false;
         }
     });
+    ui.add_enabled(!s.changing, egui::Checkbox::new(s.keep, KEEP));
+    ui.weak(format!(
+        "{SHARED} What is kept already stays until you forget it."
+    ));
     if s.left {
         ui.weak(
             "A copy of something you have forgotten is still there, because another program is using it. The toolkit removes it as \

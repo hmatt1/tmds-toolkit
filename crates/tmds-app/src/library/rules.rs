@@ -81,8 +81,26 @@ pub fn accepted(typed: &str, taken: &[&str]) -> Option<String> {
 pub struct Likeness {
     /// Its file has the same name.
     pub file: bool,
-    /// A slot has exactly the same track.
-    pub track: bool,
+    pub news: News,
+}
+
+impl Likeness {
+    /// It is a newer version, without a doubt: the same file name, and most of what was there is still there. One track in common is
+    /// not enough. Two people can have copied the same one, and the old save would be gone.
+    fn is_sure(self) -> bool {
+        let News {
+            same,
+            changed,
+            gone,
+            ..
+        } = self.news;
+        self.file && same > 0 && same >= changed + gone
+    }
+
+    /// How many signs there are that it may be one.
+    fn signs(self) -> u8 {
+        u8::from(self.file) + u8::from(self.news.same > 0)
+    }
 }
 
 /// What to do with a save that comes, whose bytes are new.
@@ -96,34 +114,25 @@ pub enum Verdict<Id> {
 }
 
 pub fn verdict<Id: Copy>(there: &[(Id, Likeness)]) -> Verdict<Id> {
-    let like = |n: u8| {
-        let same = there
-            .iter()
-            .filter(move |(_, l)| u8::from(l.file) + u8::from(l.track) == n);
-        same.map(|(id, _)| *id)
-    };
-    let sure: Vec<Id> = like(2).collect();
-    if let [one] = sure[..] {
-        return Verdict::Update(one);
+    let mut sure = there.iter().filter(|(_, l)| l.is_sure());
+    if let (Some((id, _)), None) = (sure.next(), sure.next()) {
+        return Verdict::Update(*id);
     }
-    let all: Vec<Id> = sure.into_iter().chain(like(1)).collect();
+    let mut all: Vec<&(Id, Likeness)> = there.iter().filter(|(_, l)| l.signs() > 0).collect();
+    all.sort_by_key(|(_, l)| std::cmp::Reverse((l.is_sure(), l.signs(), l.news.same)));
     if all.is_empty() {
         Verdict::New
     } else {
-        Verdict::Ask(all)
+        Verdict::Ask(all.into_iter().map(|(id, _)| *id).collect())
     }
 }
 
-/// Whether at least one slot holds exactly the same track in both. Any slot would be too weak: the game can send a track to somebody
-/// else's cartridge.
-pub fn share_a_track(a: &SaveFile, b: &SaveFile) -> bool {
-    let mut slots = a.used_slots();
-    slots.any(|s| s.track().is_some() && s.track() == b.track(s.number).ok())
-}
-
-/// What a newer version has brought, slot by slot.
+/// Two saves compared, slot by slot. The same track in another slot counts for nothing: the game can send a track to somebody else's
+/// cartridge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct News {
+    /// Exactly the same track in the same slot.
+    pub same: usize,
     pub new: usize,
     pub changed: usize,
     pub gone: usize,
@@ -133,35 +142,66 @@ pub fn news(old: &SaveFile, now: &SaveFile) -> News {
     let used = |save: &SaveFile, n: u8| save.used_slots().any(|s| s.number == n);
     let mut news = News::default();
     for s in now.used_slots() {
+        let before = old.track(s.number).ok();
         if !used(old, s.number) {
             news.new += 1;
-        } else if s.track() != old.track(s.number).ok() {
+        } else if s.track() != before {
             news.changed += 1;
+        } else if before.is_some() {
+            // Two that cannot be read prove nothing.
+            news.same += 1;
         }
     }
     news.gone = old.used_slots().filter(|s| !used(now, s.number)).count();
     news
 }
 
+fn is_or_are(n: usize) -> &'static str {
+    if n == 1 { "is" } else { "are" }
+}
+
 impl News {
     /// "Your save was updated: 2 new tracks, 1 is gone."
     pub fn text(self) -> String {
-        let is = |n: usize| if n == 1 { "is" } else { "are" };
         let mut parts = Vec::new();
         if self.new > 0 {
             let s = if self.new == 1 { "" } else { "s" };
             parts.push(format!("{} new track{s}", self.new));
         }
-        if self.changed > 0 {
-            parts.push(format!("{} {} different", self.changed, is(self.changed)));
-        }
-        if self.gone > 0 {
-            parts.push(format!("{} {} gone", self.gone, is(self.gone)));
+        for (n, what) in [(self.changed, "different"), (self.gone, "gone")] {
+            if n > 0 {
+                parts.push(format!("{n} {} {what}", is_or_are(n)));
+            }
         }
         if parts.is_empty() {
             return "Your save was updated. Its tracks are the same as before.".into();
         }
         format!("Your save was updated: {}.", parts.join(", "))
+    }
+
+    /// "1 track is the same, 6 are different, 2 are missing.": to decide whether it is a newer version.
+    pub fn compared(self) -> String {
+        let first = match self.same {
+            0 => "No track is the same".to_owned(),
+            1 => "1 track is the same".to_owned(),
+            n => format!("{n} tracks are the same"),
+        };
+        let mut parts = vec![first];
+        for (n, what) in [
+            (self.changed, "different"),
+            (self.gone, "missing"),
+            (self.new, "new"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{n} {} {what}", is_or_are(n)));
+            }
+        }
+        format!("{}.", parts.join(", "))
+    }
+
+    /// The same for a button, where there are several to choose from: "1 same, 6 different".
+    pub fn short(self) -> String {
+        format!("{} same, {} different", self.same, self.changed + self.gone)
     }
 }
 
@@ -261,27 +301,46 @@ mod tests {
     /// Every row of the table in library.md 4.3, and several that fit.
     #[test]
     fn is_it_a_newer_version() {
-        let l = |file, track| Likeness { file, track };
-        let (both, file, track, none) = (
-            l(true, true),
-            l(true, false),
-            l(false, true),
-            l(false, false),
-        );
+        let like = |file, same, changed, gone| Likeness {
+            file,
+            news: News {
+                same,
+                new: 9,
+                changed,
+                gone,
+            },
+        };
+        let none = like(false, 0, 1, 1);
+        // The same name, and at least as much is as it was as is not.
+        let sure = [
+            like(true, 1, 0, 0),
+            like(true, 1, 1, 0),
+            like(true, 3, 1, 2),
+        ];
+        for l in sure {
+            assert_eq!(verdict(&[(1, l)]), Verdict::Update(1), "{l:?}");
+        }
+        // One track in common, and the rest is another person's; an older copy, from before most of them; nothing in common; a
+        // copy under another name.
+        for l in [
+            like(true, 1, 6, 0),
+            like(true, 1, 0, 6),
+            like(true, 2, 1, 2),
+            like(true, 0, 0, 0),
+            like(false, 5, 0, 0),
+        ] {
+            assert_eq!(verdict(&[(1, l)]), Verdict::Ask(vec![1]), "{l:?}");
+        }
+        let [s, ..] = sure;
+        let (file, track) = (like(true, 0, 1, 0), like(false, 2, 0, 0));
         for (there, want) in [
             (&[][..], Verdict::New),
             (&[(1, none), (2, none)], Verdict::New),
-            (&[(1, both)], Verdict::Update(1)),
-            (&[(1, file)], Verdict::Ask(vec![1])),
-            (&[(1, track)], Verdict::Ask(vec![1])),
-            (&[(1, none), (2, both), (3, file)], Verdict::Update(2)),
-            (
-                &[(1, file), (2, both), (3, both)],
-                Verdict::Ask(vec![2, 3, 1]),
-            ),
+            (&[(1, none), (2, s), (3, file)], Verdict::Update(2)),
+            (&[(1, file), (2, s), (3, s)], Verdict::Ask(vec![2, 3, 1])),
             (
                 &[(1, file), (2, none), (3, track)],
-                Verdict::Ask(vec![1, 3]),
+                Verdict::Ask(vec![3, 1]),
             ),
         ] {
             assert_eq!(verdict(there), want, "{there:?}");
@@ -307,37 +366,39 @@ mod tests {
             SaveFile::parse(&i.build()).unwrap_or_else(|e| panic!("{e}"))
         };
         let old = save(&[(0, "A"), (1, "B"), (7, "C")]);
-        for (now, share, said) in [
+        for (now, updated, compared) in [
             (
                 save(&[(0, "A"), (1, "B"), (7, "C")]),
-                true,
-                "Its tracks are the same as before.",
+                "Your save was updated. Its tracks are the same as before.",
+                "3 tracks are the same.",
             ),
             (
                 save(&[(0, "A"), (1, "B"), (2, "D"), (3, "E")]),
-                true,
-                "updated: 2 new tracks, 1 is gone.",
+                "Your save was updated: 2 new tracks, 1 is gone.",
+                "2 tracks are the same, 1 is missing, 2 are new.",
             ),
             (
                 save(&[(0, "A"), (1, "X"), (7, "Y"), (9, "Z")]),
-                true,
-                "updated: 1 new track, 2 are different.",
+                "Your save was updated: 1 new track, 2 are different.",
+                "1 track is the same, 2 are different, 1 is new.",
             ),
             // The same track in another slot proves nothing.
             (
                 save(&[(5, "A")]),
-                false,
-                "updated: 1 new track, 3 are gone.",
+                "Your save was updated: 1 new track, 3 are gone.",
+                "No track is the same, 3 are missing, 1 is new.",
             ),
-            (save(&[]), false, "updated: 3 are gone."),
         ] {
-            assert_eq!(share_a_track(&old, &now), share, "{said}");
-            let text = news(&old, &now).text();
-            assert!(text.contains(said), "{text}");
+            let n = news(&old, &now);
+            assert_eq!(
+                (n.text().as_str(), n.compared().as_str()),
+                (updated, compared)
+            );
         }
-        assert!(
-            !share_a_track(&save(&[]), &save(&[])),
-            "nothing is no track"
+        assert_eq!(news(&save(&[]), &save(&[])), News::default());
+        assert_eq!(
+            news(&old, &save(&[(0, "A")])).short(),
+            "1 same, 2 different"
         );
     }
 

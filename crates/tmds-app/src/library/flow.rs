@@ -5,7 +5,7 @@
 //! Nothing here logs or says a file's name. Names are painted where 6.2 allows it: on the Library page, over a save's tracks, over a
 //! single file, and on a button that acts on that thing.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use eframe::egui;
@@ -19,7 +19,7 @@ use crate::files::Files;
 use crate::intake::{self, Intake};
 use crate::library::index::{Edit, GAME, Item, MODEL, NewItem, OTHER, SAVE, SCRIPT};
 use crate::library::pages::{self, Act, HERE, Place, Promise, Saves, State, Thing};
-use crate::library::store::{Answer, Trouble};
+use crate::library::store::{Answer, Trouble, now};
 use crate::library::{Done, Library, bytes_to_keep, rules};
 use crate::loader::{LoadEvent, LoadTimings};
 use crate::rom_source::RomSource;
@@ -112,7 +112,8 @@ pub enum Do {
 }
 
 impl Do {
-    fn label(&self, saves: &[OpenSave]) -> String {
+    /// `many`: there are several saves to choose from.
+    fn label(&self, saves: &[OpenSave], many: bool) -> String {
         let label = match self {
             Self::Undo(_) => "Undo",
             Self::Keep(all) if all.len() > 1 => "Keep them",
@@ -120,9 +121,17 @@ impl Do {
             Self::DontKeep(all) if all.len() > 1 => "Don't keep them",
             Self::DontKeep(_) => "Don't keep it",
             Self::ForgetGame => "Forget",
-            Self::Update(id, _) => {
-                let name = saves.iter().find(|s| s.id == *id).map(|s| &s.name);
-                return name.map_or_else(|| "Yes".into(), |n| format!("Yes, update \"{n}\""));
+            Self::Update(id, w) => {
+                let Some(s) = saves.iter().find(|s| s.id == *id) else {
+                    return "Yes".into();
+                };
+                let how = if many {
+                    let news = rules::news(&s.save, &w.version.save);
+                    format!(" ({})", news.short())
+                } else {
+                    String::new()
+                };
+                return format!("Yes, update \"{}\"{how}", s.name);
             }
             Self::IsNew(_) => "No, it's another one",
             Self::TryAgain => "Try again",
@@ -158,6 +167,20 @@ impl Notice {
     fn is_question(&self) -> bool {
         self.what.iter().any(Do::is_answer)
     }
+
+    /// The save it asks about, and those it may be a newer version of.
+    fn asks_about(&self) -> Option<(Rc<Waiting>, Vec<u32>)> {
+        let mut what = self.what.iter();
+        let w = what.find_map(|d| match d {
+            Do::IsNew(w) => Some(Rc::clone(w)),
+            _ => None,
+        })?;
+        let ids = self.what.iter().filter_map(|d| match d {
+            Do::Update(id, _) => Some(*id),
+            _ => None,
+        });
+        Some((w, ids.collect()))
+    }
 }
 
 /// What happens to a thing in the window when it has been forgotten.
@@ -182,6 +205,14 @@ impl Coming {
             Self::Undone(v) => v,
         }
     }
+}
+
+/// Something on its way into the library.
+struct Keeping {
+    /// When that began, in seconds since 1970.
+    since: u64,
+    /// It took so long that the app has said it could not be kept.
+    given_up: bool,
 }
 
 /// What is wanted of something in the library that is not open.
@@ -215,8 +246,12 @@ pub struct Desk {
     /// Requests before this one were made before everything was forgotten.
     asked_from: u64,
     pub notices: Vec<Notice>,
-    /// The box on the start page: games and saves that are added are kept.
-    pub keep: bool,
+    /// Saves that are not to be kept, by their hash: somebody has said so in this visit.
+    refused: HashSet<String>,
+    /// What is on its way into the library, by its hash.
+    keeping: HashMap<String, Keeping>,
+    /// A game that somebody has added, and whether it was open already. What to do with it is decided when the box is known.
+    added: Option<bool>,
     /// It is explained why files may be gone.
     gone: bool,
     /// "Forget everything" is to be confirmed.
@@ -260,7 +295,9 @@ impl Desk {
             by_hand_from: 0,
             asked_from: 0,
             notices: Vec::new(),
-            keep: true,
+            refused: HashSet::new(),
+            keeping: HashMap::new(),
+            added: None,
             gone: false,
             confirm: false,
             renaming: None,
@@ -324,6 +361,21 @@ impl Desk {
         });
         names.extend(shut.map(|i| i.name.as_str()));
         names
+    }
+}
+
+/// With the numbers it takes to decide. With several to choose from, they are on the buttons.
+fn question(saves: &[OpenSave], ids: &[u32], w: &Waiting) -> String {
+    let asks = "Is this a newer version of a save you have?";
+    match ids {
+        [id] => match saves.iter().find(|s| s.id == *id) {
+            Some(s) => {
+                let news = rules::news(&s.save, &w.version.save);
+                format!("{asks} {}", news.compared())
+            }
+            None => asks.into(),
+        },
+        _ => asks.into(),
     }
 }
 
@@ -398,17 +450,29 @@ impl TmdsApp {
             self.show_game(Rc::new(rom));
         }
         self.desk.page = Page::Views;
-        if !by_hand {
+        if by_hand {
+            self.desk.added = Some(!fresh);
+            self.keep_added_game();
+        }
+    }
+
+    /// Keeps the game that has just been added, if that is wanted. As long as the library has not been read, nobody knows.
+    fn keep_added_game(&mut self) {
+        let library = &self.desk.library;
+        if library.index().is_none() && library.trouble().is_none() && library.is_busy() {
             return;
         }
+        let Some(was_open) = self.desk.added.take() else {
+            return;
+        };
         let item = self.desk.kept_game();
         let is_bad = item.is_some_and(|i| self.desk.unread.contains_key(&i.id));
         let is_kept = item.is_some() && !is_bad;
         let can = self.desk.can_keep();
-        if can && !is_kept && (self.desk.keep || is_bad) {
+        if !is_kept && (self.desk.library.keeps_new() || can && is_bad) {
             // What came of it is said when it has come.
             self.keep(&Thing::Game);
-        } else if !fresh {
+        } else if was_open && (is_kept || !can) {
             self.tell("You already have this file.".into(), None);
         } else if is_kept {
             self.tell(HERE.game_kept().into(), None);
@@ -449,17 +513,38 @@ impl TmdsApp {
             }
             Thing::Stored(_) => return,
         };
+        self.desk.refused.remove(&new.file);
+        let keeping = Keeping {
+            since: now(),
+            given_up: false,
+        };
+        self.desk.keeping.insert(new.file.clone(), keeping);
         self.desk.library.change(Edit::Keep(new), Some(bytes));
     }
 
+    fn is_open(&self, new: &NewItem) -> bool {
+        let desk = &self.desk;
+        match new.kind {
+            GAME => desk.game.is_some(),
+            SAVE => desk.saves.iter().any(|s| s.sha1 == new.file),
+            _ => {
+                let file = desk.single.as_ref().and_then(|s| s.file.as_ref());
+                file.is_some_and(|f| f.sha1_hex() == new.file)
+            }
+        }
+    }
+
     fn has_kept(&mut self, new: &NewItem) {
-        if let Some(item) = self
-            .desk
-            .library
-            .index()
-            .and_then(|i| i.with_file(&new.file))
-        {
+        let keeping = self.desk.keeping.remove(&new.file);
+        let index = self.desk.library.index();
+        if let Some(item) = index.and_then(|i| i.with_file(&new.file)).cloned() {
             self.desk.unread.remove(&item.id);
+            // It was said that it could not be kept, and it was closed since: then it does not come back. Unless another window has
+            // kept it, too.
+            if keeping.is_some_and(|k| k.given_up && item.added >= k.since) && !self.is_open(new) {
+                say("forgot something that was closed before it was kept");
+                return self.desk.library.change(Edit::forget(&item), None);
+            }
         }
         match new.kind {
             GAME => self.tell(HERE.game_kept().into(), None),
@@ -477,6 +562,7 @@ impl TmdsApp {
     }
 
     fn has_not_kept(&mut self, new: &NewItem, why: Trouble) {
+        self.desk.keeping.remove(&new.file);
         match why {
             Trouble::Full => self.warn(HERE.full(), Some(Do::OpenLibrary)),
             Trouble::Refused | Trouble::Newer => self.library_trouble(why),
@@ -538,13 +624,16 @@ impl TmdsApp {
     /// Removes saves from the library that stay open.
     fn dont_keep(&mut self, ids: &[u32]) {
         for id in ids {
-            let kept = self.desk.save(*id).and_then(|s| s.kept.as_ref());
+            let Some(save) = self.desk.save(*id) else {
+                continue;
+            };
+            let kept = save.kept.clone();
+            self.desk.refused.insert(save.sha1.clone());
             let index = self.desk.library.index();
-            let item = kept.and_then(|(id, _)| index?.item(id)).cloned();
+            let item = kept.and_then(|(id, _)| index?.item(&id)).cloned();
             match item {
                 Some(item) => self.part(&item, Parting::Stay(*id)),
-                None if self.desk.save(*id).is_some() => self.tell_of_save(Saves::NotKept, *id),
-                None => {}
+                None => self.tell_of_save(Saves::NotKept, *id),
             }
         }
     }
@@ -624,23 +713,23 @@ impl TmdsApp {
             ..
         } = &mut self.desk;
         notices.retain_mut(|n| {
-            let asked = n.what.iter().find_map(|d| match d {
-                Do::IsNew(w) => Some(Rc::clone(w)),
-                _ => None,
-            });
-            let Some(w) = asked else { return true };
+            let Some((w, _)) = n.asks_about() else {
+                return true;
+            };
             if saves.iter().any(|s| s.sha1 == w.version.sha1) {
                 return false;
             }
             let is_there = |id: u32| saves.iter().any(|s| s.id == id);
             n.what
                 .retain(|d| !matches!(d, Do::Update(id, _) if !is_there(*id)));
-            if n.what.len() > 1 {
-                return true;
+            let ids = n.asks_about().map(|(_, ids)| ids).unwrap_or_default();
+            if ids.is_empty() {
+                // It is compared again, with those that are left.
+                waiting.push_back((*w).clone());
+                return false;
             }
-            // It is compared again, with those that are left.
-            waiting.push_back((*w).clone());
-            false
+            n.text = question(saves, &ids, &w);
+            true
         });
     }
 
@@ -672,17 +761,17 @@ impl TmdsApp {
                 self.compare_notes();
             }
             self.show_save(id);
-            if by_hand && !is_kept && self.desk.keep && self.desk.can_keep() {
-                self.keep(&Thing::Save(id));
-            } else if by_hand {
+            if by_hand && is_kept {
                 self.tell("You already have this file.".into(), None);
+            } else if by_hand {
+                self.keep_or_say(id);
             }
             return;
         }
         if by_hand {
             let like = |s: &OpenSave| rules::Likeness {
                 file: s.source.is_some() && s.source == w.version.source,
-                track: rules::share_a_track(&s.save, &w.version.save),
+                news: rules::news(&s.save, &w.version.save),
             };
             let all: Vec<_> = self.desk.saves.iter().map(|s| (s.id, like(s))).collect();
             match rules::verdict(&all) {
@@ -697,11 +786,15 @@ impl TmdsApp {
     fn ask(&mut self, ids: &[u32], w: Waiting) {
         say("asked whether a save is a newer version of another");
         let w = Rc::new(w);
-        let offered = ids.iter().take(MAX_OFFERED);
-        let mut what: Vec<Do> = offered.map(|id| Do::Update(*id, Rc::clone(&w))).collect();
+        let ids = &ids[..ids.len().min(MAX_OFFERED)];
+        let text = question(&self.desk.saves, ids, &w);
+        let mut what: Vec<Do> = ids
+            .iter()
+            .map(|id| Do::Update(*id, Rc::clone(&w)))
+            .collect();
         what.push(Do::IsNew(w));
         self.desk.notices.push(Notice {
-            text: "Is this a newer version of a save you have?".into(),
+            text,
             warn: false,
             what,
             saves: None,
@@ -717,9 +810,18 @@ impl TmdsApp {
             self.compare_notes();
         }
         self.show_save(id);
-        if by_hand && self.desk.keep && self.desk.can_keep() {
+        if by_hand {
+            self.keep_or_say(id);
+        }
+    }
+
+    /// Keeps a save that has just been added, unless that is not wanted: by the box, or as somebody has said of this very file.
+    fn keep_or_say(&mut self, id: u32) {
+        let refused = self.desk.save(id);
+        let refused = refused.is_some_and(|s| self.desk.refused.contains(&s.sha1));
+        if self.desk.library.keeps_new() && !refused {
             self.keep(&Thing::Save(id));
-        } else if by_hand {
+        } else {
             self.tell_of_save(Saves::Open, id);
         }
     }
@@ -813,8 +915,53 @@ impl TmdsApp {
             return self.tell("Your save is as it was before.".into(), None);
         }
         self.show_save(id);
-        let back = Back::Version(id, Box::new(old));
-        self.tell(news.text(), Some(Do::Undo(back)));
+        let undo = Do::Undo(Back::Version(id, Box::new(old)));
+        let is_kept = self.desk.save(id).is_some_and(|s| s.kept.is_some());
+        if !is_kept || self.desk.library.keeps() {
+            return self.tell(news.text(), Some(undo));
+        }
+        // Not what the box says: the old version was kept, and this one has taken its place.
+        let text = format!(
+            "{} It is kept on this device, as the old version was.",
+            news.text()
+        );
+        self.tell(text, Some(undo));
+        if let Some(n) = self.desk.notices.last_mut() {
+            n.what.push(Do::DontKeep(vec![id]));
+        }
+    }
+
+    /// A newer version is in the library after all, though the app has said that it could not be kept.
+    fn has_come_late(&mut self, item: &str, new: &NewItem) {
+        let is_it = |s: &&OpenSave| s.kept.as_ref().is_some_and(|k| k.0 == item);
+        let Some(old) = self.desk.saves.iter().find(is_it) else {
+            return;
+        };
+        if old.sha1 == new.file {
+            return;
+        }
+        let (id, version) = (old.id, version_of(old));
+        let beside = self.desk.saves.iter().find(|s| s.sha1 == new.file);
+        if let Some((other, newer)) = beside.map(|s| (s.id, version_of(s))) {
+            // It was open beside the old one until now.
+            self.close_save(other);
+            if let Some(s) = self.desk.saves.iter_mut().find(|s| s.id == id) {
+                set_version(s, &newer);
+            }
+            self.show_save(id);
+            let text = "The newer version of your save is kept after all.";
+            let back = Back::Version(id, Box::new(version));
+            return self.tell(text.into(), Some(Do::Undo(back)));
+        }
+        // It was closed since. The old one is what is open, and what is to be kept.
+        say("put back a version, as the newer one was closed before it was kept");
+        let edit = Edit::Replace {
+            id: item.to_owned(),
+            file: new.file.clone(),
+            new: item_of(&new.name, &version),
+        };
+        let bytes = bytes_to_keep(&version.bytes);
+        self.desk.library.change(edit, Some(bytes));
     }
 
     fn has_not_come(&mut self, id: u32, coming: Coming, why: Trouble) {
@@ -987,7 +1134,8 @@ impl TmdsApp {
                         ui.strong(&n.text);
                     }
                     for (k, what) in n.what.iter().enumerate() {
-                        let button = egui::Button::new(what.label(&self.desk.saves));
+                        let button =
+                            egui::Button::new(what.label(&self.desk.saves, n.what.len() > 2));
                         if ui
                             .add_enabled(!(changing && what.changes()), button)
                             .clicked()
@@ -1131,6 +1279,7 @@ impl TmdsApp {
             self.library_done(done);
             self.compare_notes();
         }
+        self.keep_added_game();
         self.take_waiting(ctx);
         if let Some(item) = self.next_read() {
             self.desk.reading = item.kind == GAME;
@@ -1249,6 +1398,10 @@ impl TmdsApp {
     }
 
     fn library_done(&mut self, done: Done) {
+        if !matches!(done, Done::Silent) {
+            // It does answer.
+            self.desk.notices.retain(|n| n.text != HERE.silent());
+        }
         match done {
             Done::Loaded(Ok(remade)) => {
                 say("read the library");
@@ -1267,10 +1420,19 @@ impl TmdsApp {
                 self.has_read(&item, bytes, took);
             }
             Done::Changed(edit, answer) => self.has_changed(edit, answer),
+            Done::Chosen(Ok(())) => say("remembered whether to keep files"),
+            Done::Chosen(Err(why)) => {
+                say(&format!("the choice cannot be stored: {why:?}"));
+                let text = "Your choice could not be stored. It counts until you leave.";
+                self.warn(text.into(), None);
+            }
             Done::Cleared(Err(why)) => self.not_forgotten(why),
             Done::Cleared(Ok(())) => self.start_anew(),
             Done::Silent => {
                 self.desk.reading = false;
+                for k in self.desk.keeping.values_mut() {
+                    k.given_up = true;
+                }
                 // Newer versions are not to be lost with it.
                 for (id, coming) in std::mem::take(&mut self.desk.coming) {
                     self.has_not_come(id, coming, Trouble::Refused);
@@ -1288,12 +1450,15 @@ impl TmdsApp {
         match (edit, answer) {
             (Edit::Keep(new), Ok(())) => self.has_kept(&new),
             (Edit::Keep(new), Err(why)) => self.has_not_kept(&new, why),
-            (Edit::Replace { new, .. }, answer) => {
+            (Edit::Replace { id: item, new, .. }, answer) => {
                 let coming = &mut self.desk.coming;
                 let at = coming
                     .iter()
                     .position(|(_, c)| c.version().sha1 == new.file);
                 let Some((id, c)) = at.map(|at| coming.remove(at)) else {
+                    if answer.is_ok() {
+                        self.has_come_late(&item, &new);
+                    }
                     return;
                 };
                 match answer {
@@ -1440,7 +1605,8 @@ impl TmdsApp {
         desk.coming.clear();
         desk.renaming = None;
         desk.notices.clear();
-        desk.keep = true;
+        desk.keeping.clear();
+        desk.added = None;
         desk.page = Page::Views;
         // Nor what is still being read.
         desk.asked_from = self.loader.next_number();
@@ -1697,6 +1863,7 @@ impl TmdsApp {
         // What is typed is not part of what is shown beside it.
         let mut renaming = self.desk.renaming.take();
         let mut confirm = self.desk.confirm;
+        let mut keep = self.desk.library.keeps();
         let desk = &self.desk;
         let index = desk.library.index();
         let items = || index.into_iter().flat_map(|i| &i.items);
@@ -1800,10 +1967,12 @@ impl TmdsApp {
             loading: desk.library.is_busy(),
             promise: desk.promise,
             confirm: &mut confirm,
+            keep: &mut keep,
             renaming: &mut renaming,
         };
         let act = pages::library(ui, &mut page);
         (self.desk.renaming, self.desk.confirm) = (renaming, confirm);
+        self.choose(keep);
         act
     }
 
@@ -1829,16 +1998,26 @@ impl TmdsApp {
         }
         let kept = self.desk.library.index().into_iter().flat_map(|i| &i.items);
         let save_waits = !self.desk.saves.is_empty() || kept.into_iter().any(|i| i.kind == SAVE);
+        let mut keep = self.desk.library.keeps();
         let mut start = pages::Start {
             place: HERE,
             save_waits,
             trouble: self.desk.library.trouble(),
             unread: self.desk.library.is_unread(),
             busy: self.loader.is_busy(),
-            keep: &mut self.desk.keep,
+            keep: &mut keep,
             gone: &mut self.desk.gone,
         };
-        pages::start(ui, &mut start)
+        let act = pages::start(ui, &mut start);
+        self.choose(keep);
+        act
+    }
+
+    /// The box as it is now.
+    fn choose(&mut self, keep: bool) {
+        if keep != self.desk.library.keeps() {
+            self.desk.library.choose(keep);
+        }
     }
 }
 

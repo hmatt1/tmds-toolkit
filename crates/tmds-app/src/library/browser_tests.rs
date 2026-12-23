@@ -83,3 +83,18 @@ pub async fn library_clear() -> String {
 pub fn library_database() -> String {
     web::DATABASE.to_owned()
 }
+
+/// Whether games and saves are to be kept, once it is stored.
+#[wasm_bindgen]
+pub async fn library_choose(keep: bool) -> String {
+    web::choose(keep)
+        .await
+        .map_or_else(trouble, |()| "chosen".to_owned())
+}
+
+#[wasm_bindgen]
+pub async fn library_keeps() -> String {
+    web::load()
+        .await
+        .map_or_else(trouble, |f| f.keep.to_string())
+}

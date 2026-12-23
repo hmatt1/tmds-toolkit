@@ -121,6 +121,30 @@ pub enum Unusable {
     Newer,
 }
 
+/// Whether games and saves are to be kept, as the settings say. They are a record of their own, so that "Forget everything" does not
+/// tick the box again on a shared computer. There are none before somebody has chosen; if they cannot be read, somebody has, and
+/// nothing is kept.
+pub fn keeps(settings: Option<&[u8]>) -> bool {
+    let Some(json) = settings else { return true };
+    match serde_json::from_slice::<Value>(json) {
+        Ok(Value::Object(all)) => match all.get("keep") {
+            None => true,
+            Some(keep) => *keep == Value::Bool(true),
+        },
+        _ => false,
+    }
+}
+
+/// The settings with this choice. What a newer version has written there stays.
+pub fn settings_with(old: Option<&[u8]>, keep: bool) -> Vec<u8> {
+    let old = old.and_then(|json| serde_json::from_slice(json).ok());
+    let mut all: Map<String, Value> = old.unwrap_or_default();
+    all.entry("version").or_insert_with(|| 1.into());
+    all.insert("format".into(), "tmds-settings".into());
+    all.insert("keep".into(), keep.into());
+    serde_json::to_vec_pretty(&all).unwrap_or_default()
+}
+
 /// Whether this is a SHA-1 as we write it. Nothing else may become the name of a file.
 pub fn is_hash(text: &str) -> bool {
     text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -399,6 +423,32 @@ mod tests {
         assert_eq!(i.apply(&rename, 8), Err(Trouble::Changed));
         let back = Index::parse(&i.to_json()).unwrap_or_else(|e| panic!("{e:?}"));
         assert!(back == i);
+    }
+
+    #[test]
+    fn the_choice_is_kept_beside_the_list() {
+        assert!(keeps(None), "ticked before anybody has chosen");
+        let off = settings_with(None, false);
+        assert!(!keeps(Some(&off)));
+        assert_eq!(
+            String::from_utf8_lossy(&off),
+            "{\n  \"format\": \"tmds-settings\",\n  \"keep\": false,\n  \"version\": 1\n}"
+        );
+        assert!(keeps(Some(&settings_with(Some(&off), true))));
+        // Damaged: somebody has chosen, and nobody chooses what is there already.
+        for bad in ["", "{", "[]", "\0\0", r#"{"keep":"perhaps"}"#] {
+            assert!(!keeps(Some(bad.as_bytes())), "{bad:?}");
+        }
+        // What a newer version has put there stays.
+        let newer = br#"{"format":"tmds-settings","version":2,"view":"Cars"}"#;
+        assert!(keeps(Some(newer)));
+        let off = settings_with(Some(newer), false);
+        let back: Value = serde_json::from_slice(&off).expect("JSON");
+        assert_eq!(
+            (&back["view"], &back["version"]),
+            (&"Cars".into(), &2.into())
+        );
+        assert!(!keeps(Some(&off)));
     }
 
     #[test]

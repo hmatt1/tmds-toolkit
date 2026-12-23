@@ -3,6 +3,7 @@
 //! ```text
 //! tmds-toolkit.txt    says whose folder this is. It is the first thing in it
 //! library.json        the list (`index.rs`)
+//! settings.json       whether games and saves are to be kept, once somebody has chosen. Stays when everything is forgotten
 //! library.lock        empty; whoever changes something holds its lock
 //! files/<sha1>        the bytes of an item. Never changed, only written anew or removed
 //! ```
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash};
+use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash, keeps, settings_with};
 use super::rules;
 use super::store::{Answer, Found, Store, Trouble, now};
 
@@ -30,6 +31,7 @@ const PLACE: &str = "TMDS_LIBRARY_DIR";
 const OWN: &str = "tmds-toolkit-library";
 const MARK: &str = "tmds-toolkit.txt";
 const LIST: &str = "library.json";
+const SETTINGS: &str = "settings.json";
 const LOCK: &str = "library.lock";
 const FILES: &str = "files";
 /// How long another window may hold the library.
@@ -277,7 +279,11 @@ impl Folder {
 
     /// What is in the list's file.
     fn json(&self) -> Answer<Option<Vec<u8>>> {
-        let file = match File::open(self.list()) {
+        self.text(LIST)
+    }
+
+    fn text(&self, name: &str) -> Answer<Option<Vec<u8>>> {
+        let file = match File::open(self.root.join(name)) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(trouble(&e)),
@@ -286,6 +292,11 @@ impl Folder {
         let read = file.take(MAX_INDEX_LEN + 1).read_to_end(&mut json);
         read.map_err(|e| trouble(&e))?;
         Ok(Some(json))
+    }
+
+    fn keeps(&self) -> bool {
+        // One that is there and cannot be read is no reason to keep something that is perhaps not to be kept.
+        self.text(SETTINGS).is_ok_and(|s| keeps(s.as_deref()))
     }
 
     /// The list as it is now, or one made of the files if it is damaged or missing. Only for a folder that is ours ([`Whose`]).
@@ -297,10 +308,12 @@ impl Folder {
             Some(Ok(index)) => Ok(Found {
                 index,
                 remade: false,
+                keep: self.keeps(),
             }),
             None | Some(Err(Unusable::Damaged)) => Ok(Found {
                 index: self.list_of_files(),
                 remade: parsed.is_some(),
+                keep: self.keeps(),
             }),
         }
     }
@@ -434,7 +447,7 @@ impl Folder {
             return;
         }
         for name in names_in(&self.root) {
-            if is_part(&name, |n| n == LIST || n == MARK) {
+            if is_part(&name, |n| [LIST, MARK, SETTINGS].contains(&n)) {
                 let _ = fs::remove_file(self.root.join(name));
             }
         }
@@ -457,6 +470,7 @@ impl Store for Folder {
             return Ok(Found {
                 index: Index::default(),
                 remade: false,
+                keep: true,
             });
         }
         // Nor where a newer version is at home.
@@ -526,6 +540,23 @@ impl Store for Folder {
             return Err(Trouble::Left);
         }
         Ok(index)
+    }
+
+    fn choose(&mut self, keep: bool) -> Answer<()> {
+        if self.whose()? == Whose::Free {
+            if keep {
+                // As it is without a choice: nothing has to be made for that.
+                return Ok(());
+            }
+        } else {
+            self.read_list()?;
+        }
+        let _lock = self.begin()?;
+        let old = self.text(SETTINGS)?;
+        self.put(
+            &self.root.join(SETTINGS),
+            &settings_with(old.as_deref(), keep),
+        )
     }
 
     fn clear(&mut self) -> Answer<()> {

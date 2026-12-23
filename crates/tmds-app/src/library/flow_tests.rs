@@ -199,8 +199,8 @@ fn a_game_that_is_not_to_be_kept_is_not() {
     assert_eq!(a.view(), "Tracks");
     a.says("Your game is ready. It is open until you close this window.");
     assert!(
-        !a.is_kept() && !place.path().exists(),
-        "something was stored"
+        !a.is_kept() && place.files().len() == 3,
+        "more was stored than the choice"
     );
     a.press("OK");
     a.press("Library");
@@ -431,7 +431,7 @@ fn a_damaged_game_is_explained_and_repaired() {
     a.frames(1);
     a.says("This file was damaged while it was kept.");
     // Added again, it is whole, also with the box unticked: it is kept already.
-    a.app.desk.keep = false;
+    a.app.desk.library.choose(false);
     a.open(&rom_path());
     assert_eq!(a.view(), "Tracks");
     a.says("It is kept on this computer");
@@ -471,8 +471,7 @@ fn a_newer_library_is_left_alone_by_the_app() {
 
 // --- saves --------------------------------------------------------------------------------------------------
 
-const KEPT: &str =
-    "Your save is open. It is kept on this device for next time; it holds player names.";
+const KEPT: &str = "Your save is open, and kept on this device. It holds player names; anyone who uses this computer account can see it.";
 
 /// Without a question, and it says so at once; the next time it is there, with its name.
 #[test]
@@ -548,7 +547,7 @@ fn without_the_box_no_save_is_kept() {
     a.click("Add your game…");
     a.pick(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
     a.says("Your save is open until you close this window.");
-    assert!(!place.path().exists(), "something was stored");
+    assert_eq!(place.files().len(), 3, "more was stored than the choice");
     a.press("Keep it");
     a.load();
     assert_eq!(a.saves(), ["s1 Summer kept"]);
@@ -562,7 +561,7 @@ fn saves_that_come_together_get_one_message() {
     let files = ["a", "b", "c"].map(|n| dir.file(&format!("{n}.sav"), &with_tracks(&[n])));
     let mut a = App::with([390, 700], place.open());
     a.drop_files(&files);
-    a.says("Your 3 saves are open. They are kept on this device for next time; they hold player names.");
+    a.says("Your 3 saves are open, and kept on this device. They hold player names; anyone");
     assert_eq!(a.app.desk.notices.len(), 1);
     a.press("Don't keep them");
     a.load();
@@ -643,6 +642,197 @@ fn a_question_that_is_settled_goes() {
     assert!(!a.w.text.contains(ASKS), "{}", a.w.text);
     assert_eq!(a.saves(), ["s2 Summer kept"]);
     assert_eq!(a.tracks("s2"), ["OTHER"]);
+}
+
+/// The same file name and one track in common prove little: it can be another person's save, or an old copy of one's own. Nothing is
+/// replaced without a question then, and the question has the numbers.
+#[test]
+fn a_save_that_differs_in_most_is_asked_about() {
+    let place = Place::new("mostly");
+    let dir = Folder::new("mostly-files");
+    let mine = ["SHARED", "A", "B", "C", "D", "E", "F"];
+    let file = |tracks: &[&str]| dir.file("game.sav", &with_tracks(tracks));
+    for size in [[1280, 900], [390, 844]] {
+        let mut a = App::with(size, place.open());
+        a.open(&file(&mine));
+        for (theirs, said) in [
+            (
+                &["SHARED", "U", "V", "W", "X", "Y", "Z"][..],
+                "1 track is the same, 6 are different.",
+            ),
+            (&["SHARED"], "1 track is the same, 6 are missing."),
+            (
+                &["SHARED", "A", "B", "", "", "", "", "NEW"],
+                "3 tracks are the same, 4 are missing, 1 is new.",
+            ),
+            (
+                &["OTHER"],
+                "No track is the same, 1 is different, 6 are missing.",
+            ),
+        ] {
+            a.app.desk.notices.clear();
+            a.open(&file(theirs));
+            a.says(&format!(
+                "Is this a newer version of a save you have? {said}"
+            ));
+            assert_eq!(a.tracks("s1"), mine, "{said}");
+            let last = a.sees("No, it's another one");
+            assert!(last && a.sees("Yes, update \"game\""), "{}", a.w.text);
+        }
+        // Half of it is still there: it is a newer version.
+        a.app.desk.notices.clear();
+        a.open(&file(&["SHARED", "A", "B", "C", "X", "Y", ""]));
+        a.says("Your save was updated: 2 are different, 1 is gone.");
+        // With several to choose from, each has its own numbers.
+        a.open(&dir.file(
+            "b.sav",
+            &with_tracks(&["", "", "", "", "", "", "", "SEVEN"]),
+        ));
+        a.open(&dir.file(
+            "c.sav",
+            &with_tracks(&["SHARED", "", "", "", "", "", "", "SEVEN"]),
+        ));
+        a.says("Is this a newer version of a save you have?");
+        for button in [
+            "Yes, update \"game\" (1 same, 5 different)",
+            "Yes, update \"b\" (1 same, 0 different)",
+        ] {
+            assert!(a.sees(button), "{button}\n{}", a.w.text);
+        }
+        a.app.desk.library.clear();
+        a.load();
+    }
+}
+
+/// What was not to be kept is not kept because it is added again: not in this visit, open or closed. A newer version is another file.
+#[test]
+fn a_refusal_counts_for_the_whole_visit() {
+    let place = Place::new("refusal");
+    let dir = Folder::new("refusal-files");
+    let save = dir.file("Summer.sav", &with_tracks(&["ONE"]));
+    let mut a = App::with([1280, 900], place.open());
+    a.open(&save);
+    a.press("Don't keep it");
+    a.load();
+    for close in [false, true] {
+        if close {
+            let id = a.app.desk.saves[0].id;
+            a.app.close_save(id);
+        }
+        a.app.desk.notices.clear();
+        a.open(&save);
+        a.says("Your save is open until you close this window.");
+        assert!(a.sees("Keep it") && a.saves()[0].ends_with("x Summer open"));
+        assert_eq!(place.files().len(), 3);
+    }
+    // Wanted after all, it stays kept, also when it is added once more.
+    a.press("Keep it");
+    a.load();
+    a.open(&save);
+    a.says("You already have this file.");
+    assert!(a.saves()[0].ends_with("kept"));
+    drop(a);
+    // The next visit asks nobody: forgotten then, and added again, it is kept.
+    let mut a = App::with([1280, 900], place.open());
+    a.load();
+    let id = a.app.desk.saves[0].id;
+    a.forget_save(id);
+    a.open(&save);
+    a.says(KEPT);
+}
+
+/// The choice is there on the next visit, on both pages, in every window, and after everything has been forgotten.
+#[test]
+fn the_box_is_remembered() {
+    const BOX: &str = "Keep my game and saves";
+    let place = Place::new("box");
+    let dir = Folder::new("box-files");
+    let mut a = App::with([390, 844], place.open());
+    a.load();
+    a.says("Untick this on a shared computer.");
+    a.click(BOX);
+    a.load();
+    assert_eq!(place.file("settings.json"), NOT_TO_BE_KEPT.as_bytes());
+    let mut a = App::with([390, 844], place.open());
+    let mut b = App::with([1280, 900], place.open());
+    a.load();
+    b.load();
+    a.open(&dir.file("a.sav", &with_tracks(&["ONE"])));
+    a.says("Your save is open until you close this window.");
+    // On the Library page, too. What is open is not kept by that.
+    a.press("Library");
+    a.frames(1);
+    a.says("What is kept already stays until you forget it.");
+    a.click(BOX);
+    a.load();
+    assert_eq!(a.saves(), ["s1x a open"]);
+    b.comes_back();
+    b.open(&dir.file("b.sav", &with_tracks(&["TWO"])));
+    b.says(KEPT);
+    a.comes_back();
+    a.click(BOX);
+    a.load();
+    assert!(a.saves().contains(&"s1 b kept".into()), "{:?}", a.saves());
+    a.app.desk.library.clear();
+    a.load();
+    let mut left: Vec<String> = place.files().into_iter().map(|f| f.0).collect();
+    left.sort();
+    assert_eq!(left, ["library.lock", "settings.json", "tmds-toolkit.txt"]);
+    let mut a = App::with([390, 844], place.open());
+    a.load();
+    a.open(&dir.file("a.sav", &with_tracks(&["ONE"])));
+    a.says("Your save is open until you close this window.");
+}
+
+/// Nobody knows yet whether something is to be kept: then it waits. If that cannot be found out, it is not kept.
+#[test]
+fn nothing_is_kept_before_the_choice_is_known() {
+    let dir = Folder::new("unknown-files");
+    let save = dir.file("a.sav", &with_tracks(&["ONE"]));
+    let memory = Memory::default();
+    let off = crate::library::index::settings_with(None, false);
+    {
+        let mut m = memory.0.lock().expect("the memory");
+        m.settings = Some(off);
+        m.takes = std::time::Duration::from_millis(2300);
+    }
+    // Longer than a save waits for the library.
+    let mut a = App::with([1280, 900], Box::new(memory.clone()));
+    a.open(&save);
+    a.says("Your save is open until you close this window.");
+    {
+        let mut m = memory.0.lock().expect("the memory");
+        assert!(m.files.is_empty());
+        m.settings = None;
+        m.takes = std::time::Duration::ZERO;
+        m.on_load = Some(Trouble::Busy);
+    }
+    let mut a = App::with([1280, 900], Box::new(memory.clone()));
+    a.open(&save);
+    a.says("Your save is open until you close this window.");
+    assert!(a.sees("Keep it") && memory.0.lock().expect("the memory").files.is_empty());
+}
+
+/// The box is unticked, but the old version of the save is kept: the newer one takes its place there, and that is said.
+#[test]
+fn an_update_against_the_box_is_said() {
+    let place = Place::new("against");
+    let dir = Folder::new("against-files");
+    let mut a = App::with([390, 844], place.open());
+    a.open(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
+    a.app.desk.library.choose(false);
+    a.load();
+    a.open(&dir.file("Summer.sav", &with_tracks(&["ONE", "TWO"])));
+    a.says(
+        "Your save was updated: 1 new track. It is kept on this device, as the old version was.",
+    );
+    for button in ["Undo", "Don't keep it", "OK"] {
+        assert!(a.sees(button), "{button}\n{}", a.w.text);
+    }
+    a.press("Don't keep it");
+    a.load();
+    assert_eq!(a.saves(), ["s1x Summer open"]);
+    assert_eq!(a.tracks("s1x"), ["ONE", "TWO"]);
 }
 
 /// One that is only open stays so when a newer version comes.
@@ -1069,7 +1259,8 @@ fn storage_that_never_answers_is_given_up() {
         assert!(start.elapsed().as_secs() < 5, "{}", a.w.text);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(a.app.desk.notices.len(), 2);
+    // It has answered, so that is not said any more.
+    assert_eq!(a.app.desk.notices.len(), 1, "{}", a.w.text);
 }
 
 /// A newer version that comes when the storage has stopped answering, or just before that, is not lost.
@@ -1093,6 +1284,77 @@ fn a_newer_version_is_not_lost_with_the_storage() {
         assert_eq!(a.saves(), ["s1 Summer kept", "s2x My save open"]);
         assert_eq!(a.tracks("s2x"), ["ONE", "TWO"]);
         memory.0.lock().expect("the memory").takes = std::time::Duration::ZERO;
+    }
+}
+
+/// The storage answers after all, when the app has already said that it doesn't. What is still open is kept, and that is said; what
+/// was closed since is not to come back.
+#[test]
+fn an_answer_that_comes_late_is_put_right() {
+    let dir = Folder::new("late-files");
+    let file = |tracks: &[&str]| dir.file("Summer.sav", &with_tracks(tracks));
+    let slow = std::time::Duration::from_millis(800);
+    let patience = std::time::Duration::from_millis(150);
+    let until_it_answers = |a: &mut App| {
+        let start = std::time::Instant::now();
+        while start.elapsed() < slow * 2 {
+            a.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        a.load();
+    };
+    let set = |memory: &Memory, takes| memory.0.lock().expect("the memory").takes = takes;
+    let stored = |memory: &Memory| {
+        let m = memory.0.lock().expect("the memory");
+        let mut all: Vec<Vec<u8>> = m.files.values().cloned().collect();
+        all.sort();
+        all
+    };
+    for closed in [false, true] {
+        // A save that is added.
+        let memory = Memory::default();
+        let mut a = App::with([1280, 900], Box::new(memory.clone()));
+        a.load();
+        a.app.desk.library.patience = patience;
+        set(&memory, slow);
+        a.open(&file(&["ONE"]));
+        a.says("doesn't answer, so nothing can be kept now.");
+        if closed {
+            a.app.close_save(1);
+        }
+        set(&memory, std::time::Duration::ZERO);
+        until_it_answers(&mut a);
+        assert!(!a.w.text.contains("doesn't answer"), "{}", a.w.text);
+        if closed {
+            assert!(a.saves().is_empty() && stored(&memory).is_empty());
+            assert!(!a.w.text.contains("kept on this device"));
+        } else {
+            assert_eq!(a.saves(), ["s1 Summer kept"]);
+            a.says(KEPT);
+        }
+
+        // A newer version of one that is kept.
+        let memory = Memory::default();
+        let mut a = App::with([1280, 900], Box::new(memory.clone()));
+        a.open(&file(&["ONE"]));
+        a.app.desk.library.patience = patience;
+        set(&memory, slow);
+        a.open(&file(&["ONE", "TWO"]));
+        assert_eq!(a.saves(), ["s1 Summer kept", "s2x My save open"]);
+        if closed {
+            a.app.close_save(2);
+        }
+        set(&memory, std::time::Duration::ZERO);
+        until_it_answers(&mut a);
+        assert_eq!(a.saves(), ["s1 Summer kept"]);
+        let left = if closed {
+            vec!["ONE"]
+        } else {
+            vec!["ONE", "TWO"]
+        };
+        assert_eq!(a.tracks("s1"), left);
+        assert_eq!(stored(&memory), [with_tracks(&left)]);
+        assert_eq!(a.w.text.contains("is kept after all."), !closed);
     }
 }
 
@@ -1266,6 +1528,10 @@ fn list_with(next: u32, id: &str, name: &str, file: &str, bytes: &[u8], list: &[
     )
 }
 
+/// The settings, byte for byte.
+const NOT_TO_BE_KEPT: &str =
+    "{\n  \"format\": \"tmds-settings\",\n  \"keep\": false,\n  \"version\": 1\n}";
+
 /// The rule (`docs/studio/library.md` §6): of a save, its own bytes are stored, the name it has here, and by what its file is known
 /// again. Nothing of anything else that is opened; and nothing at all when it is not wanted, or not any more. Needs no ROM.
 #[test]
@@ -1326,9 +1592,14 @@ fn only_what_is_kept_is_stored() {
         // Without the box nothing is stored in the first place.
         let place = Place::new("only-box");
         let mut a = App::with([1280, 900], place.open());
-        a.app.desk.keep = false;
+        a.app.desk.library.choose(false);
         a.open_somehow(n, &path);
-        assert!(a.save().is_some() && !place.path().exists());
+        assert!(a.save().is_some());
+        // Only that nothing is to be.
+        let mut names: Vec<String> = place.files().into_iter().map(|f| f.0).collect();
+        names.sort();
+        assert_eq!(names, ["library.lock", "settings.json", "tmds-toolkit.txt"]);
+        assert_eq!(place.file("settings.json"), NOT_TO_BE_KEPT.as_bytes());
     }
     assert_eq!(saves, 8);
 }

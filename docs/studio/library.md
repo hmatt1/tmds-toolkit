@@ -69,9 +69,10 @@ A message, until it is dismissed   [its buttons]                           only 
    takes any file: somebody who starts with a save or a model is not sent away.
 2. **Game added.** Tracks opens, with one message (§8). With the box unticked, the message says that the game is open for now.
 3. **Next visit.** Tracks. No message, no question.
-4. **A save.** It is kept at once, and *Your tracks* opens on its first track. One message says so: *Your save is open. It is kept on this device
-   for next time; it holds player names.* **Don't keep it** removes it from the storage at once; it stays open until the window is closed.
-   With the box unticked nothing is kept, and the message has **Keep it**. Saves that are dropped together get one message.
+4. **A save.** It is kept at once, and *Your tracks* opens on its first track. One message says so: *Your save is open, and kept on this
+   device. It holds player names; anyone who uses this browser can see it.* **Don't keep it** removes it from the storage at once; it stays open until the window is closed.
+   What was refused is not kept because the same file is added again in the same visit.
+   With the box unticked nothing is kept, and the message has **Keep it**. The box is on the Library page, too, and is remembered (§7.4). Saves that are dropped together get one message.
 5. **A second save.** The same. *Your tracks* now has two headings with the saves' names. With one save there is no heading, as today.
 6. **The same save again, newer.** It replaces the old version, and the message says what changed, with **Undo** (§4.3).
 7. **A single model or script.** It opens on top. **Back to …** names the view it came from, and choosing any view does the same.
@@ -90,7 +91,7 @@ A save without the game waits, with one button: **Add your game…**.
 |---|---|
 | Refused by the browser, or no folder to write to | Everything works. Things are marked *only open now*, with **Close** and without **Keep it** or **Forget**. Library says why, and so does the start page, in place of the box, which could not keep its word. No message pops up |
 | Full | The file is open anyway. A message says that it could not be kept. A newer version of a save is then open beside the old one, which is still kept. Forgetting works all the same: the bytes go first |
-| It never answers | After 10 s it counts as refused, and a message says so. If it does answer after all, that counts |
+| It never answers | After 10 s it counts as refused, and a message says so. If it does answer after all, what is still open is kept, and that is said; what was closed since is forgotten again |
 | Another window holds it (desktop) | "What you have kept can't be read just now", with **Try again**. Never "nothing is kept" |
 | Something can't be read this time | "Your game couldn't be opened just now", with **Try again**. Only bytes that were read whole and are not what they were are called damaged |
 | Something can't be removed | "It is off the list, but the copy is still on this device". Never "Forgotten". The next start, or the next look at the window, tries again |
@@ -125,19 +126,21 @@ second idea, and they would look for a track in the wrong one.
 Emulators write the same file again and again. Two signs are compared, in memory only:
 
 - **File:** the file has the same name as the one that was added before.
-- **Track:** at least one slot holds exactly the same track as the slot with the same number. Any slot would be too weak, because the game can
+- **Tracks:** at least one slot holds exactly the same track as the slot with the same number. Any slot would be too weak, because the game can
   send a track to somebody else's cartridge.
 
 | File | Track | What we do |
 |---|---|---|
 | the same bytes | | Say that it is already here, and show it |
-| yes | yes | **Update it**, say what changed, offer **Undo** |
-| yes | no | Ask: *Is this a newer version of a save you have?* Two players' saves often have the same file name |
-| no | yes | Ask, too: probably a copy with another name |
-| no | no | A new save |
+| yes | at least as many are the same as are different or missing | **Update it**, say what changed, offer **Undo** |
+| yes | fewer are the same, or none | Ask: it can be another person's save, since many files have the same name and tracks are copied, or an old copy of one's own |
+| no | one or more | Ask, too: probably a copy with another name |
+| no | none | A new save |
 
-- If several saves fit, ask, with a button for each (at most three) and **No, it's another one**.
-- An update keeps the save's name and whether it is kept. It is not asked again.
+- The question has the numbers it takes to decide: *Is this a newer version of a save you have? 1 track is the same, 6 are different.*
+- If several saves fit, ask, with a button for each (at most three), its numbers on it, and **No, it's another one**.
+- An update keeps the save's name and whether it is kept. It is not asked again. Where the box says that nothing is to be kept, the message says that this one
+  is, as the old version was, and has **Don't keep it**.
 - The question has no **OK**, and stays when other files are added: until it is answered, the new save is open nowhere.
 - A newer version that another window has kept is taken over, and that is said. The open track stays, changes or closes with it.
 - **Undo** holds the old version in memory only, until the window is closed. Older versions are not stored: they would hold deleted tracks that
@@ -308,7 +311,10 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
 - **Kinds** later: `ghost`, `project`. Kinds and fields that this version doesn't know are kept as they are and not shown.
-- **Preferences** are a record of their own (`settings`), so that a damaged setting never costs a file. First: the last view, and which headings are open.
+- **Settings** are a record of their own (`settings.json`, or the entry `settings` beside the list), so that a damaged setting never costs a file. So far: whether
+  the game and saves are kept (`keep`), written when somebody changes the box. It says nothing of anybody, so it is stored even if nothing else is, and outlives
+  *Forget everything*: on a shared computer the box stays unticked. As long as it is not known, or if it is damaged, nothing is kept without a click. Later: the last
+  view, and which headings are open.
 - **Newer `version`:** we read nothing and change nothing, and ask for a reload (web) or an update (desktop). Older ones are converted when read.
 - **Unreadable index:** built again from the stored files, which are recognised by their contents. Only the names are lost, and that is said. In a browser the files
   are read first; then one transaction looks whether the index is still damaged and the files are the same, and writes it.
@@ -338,22 +344,23 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 
 | When | Text | Buttons |
 |---|---|---|
-| Start | **Add your game…** · or drop the file anywhere on this page · ☑ Keep my game and saves for next time · You need the game file of TrackMania DS (USA). It usually ends in .nds. Everything stays on this device: nothing is uploaded. | |
+| Start | **Add your game…** · or drop the file anywhere on this page · ☑ Keep my game and saves for next time · Untick this on a shared computer. · You need the game file of TrackMania DS (USA). It usually ends in .nds. Everything stays on this device: nothing is uploaded. | |
 | Files gone | Browsers sometimes clear what pages have kept. Add your game and your saves again: the button above takes both. *(Step 4: or a library you exported.)* | |
 | Game added | Your game is ready. It is kept in this browser and opens by itself next time. *(Desktop: on this computer)* | OK |
 | …not kept | Your game is ready. It is open until you close this tab. | Keep it · OK |
-| Save added | Your save is open. It is kept on this device for next time; it holds player names. | Don't keep it · OK |
-| …several | Your 3 saves are open. They are kept on this device for next time; they hold player names. | Don't keep them · OK |
+| Save added | Your save is open, and kept on this device. It holds player names; anyone who uses this browser can see it. *(Desktop: this computer account)* | Don't keep it · OK |
+| …several | Your 3 saves are open, and kept on this device. They hold player names; anyone who uses this browser can see them. | Don't keep them · OK |
 | …with the box unticked | Your save is open until you close this tab. | Keep it · OK |
 | Don't keep it | Your save is no longer kept. It is open until you close this tab. | Keep it · OK |
 | Save without the game | **Now add your game** · Your tracks are built from the blocks in it. | Add your game… |
 | Save updated | Your save was updated: 2 new tracks, 1 is different, 1 is gone. | Undo · OK |
+| …with the box unticked | Your save was updated: 1 new track. It is kept on this device, as the old version was. | Undo · Don't keep it · OK |
 | …undone | Your save is as it was before. | OK |
 | …too late | This can't be undone any more: another window has changed the save since. | OK |
 | …by another window | Another window has added a newer version of your save. | OK |
 | …without room | There is no room to keep the newer version of your save. It is open beside the old one until you close this tab. | Open the library · OK |
 | Single file kept | This file is kept. You find it again on the page Library. | OK |
-| Unsure | Is this a newer version of a save you have? | Yes, update "My save" · No, it's another one |
+| Unsure | Is this a newer version of a save you have? 1 track is the same, 6 are different. | Yes, update "My save" · No, it's another one |
 | Already here | You already have this file. | OK |
 | Another version of the game | This isn't the right game file. The toolkit works with TrackMania DS (USA) only, not with other versions or changed copies. | Which file do I need? · OK |
 | Packed | This file is packed (zip). Unpack it first, then add the file that is inside. | OK |
@@ -473,7 +480,7 @@ together with a web app manifest, since *Add to Home Screen* also ends Safari's 
 
 - Today's test with a marked save stays: screen, screen readers, clipboard and log, for all broken and private files.
 - New places to look: the index, the names of stored files, the export, events, and each command's errors.
-- **Nothing without the choice:** with the box unticked the folder is not even made. With it, the folder holds the save's own bytes and an index that is
+- **Nothing without the choice:** with the box unticked the folder holds only that choice. With it, the folder holds the save's own bytes and an index that is
   compared byte for byte with what it should be. After **Don't keep it** the index is an empty one, compared the same way.
 - **Nothing after Forget:** no marker, name or hash is left in the folder, nor in the database of a real browser.
 - A version of these tests runs without the game, so that the public checks run it, too.

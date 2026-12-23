@@ -243,13 +243,16 @@ file are open side by side. **The game and saves are kept, a single file only wi
 - **Next visit.** The list and the game are read while the window is made, and Tracks opens; the saves follow. Until then the window is empty
   rather than showing the start page for a moment. After 0.7 s it says so, and after 4 s, counted from the first painted frame, the start page is
   shown all the same.
-- **A save** is kept at once, and a message says so, with **Don't keep it**. One that has the same file name and a track in common with an open one is
-  a newer version and takes its place, with **Undo**; with only one of the two signs the app asks (`rules::verdict`).
+- **A save** is kept at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
+  unchanged tracks as different and missing ones, is a newer version and takes its place, with **Undo**; where only something points to that, the app asks, with
+  the numbers (`rules::verdict`).
 - **Library** lists what is open and what is kept. **Forget** is for what is kept (with **Undo**, out of memory), **Close** and **Keep it** for what is only
   open now, **Rename** for saves and kept files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
   for how long. In a browser it can also ask for lasting storage, which is never done without that click.
 - **When nothing can be kept** (refused, a folder that cannot be written to, a newer version's library, storage that does not answer for 10 s)
   everything else works. The start page and Library say why. A full disk or quota is said when it happens.
+- **The box** is on the Library page, too, and is remembered in a record of its own, which also outlives **Forget everything**. Until it is known, nothing is
+  kept without a click.
 - **Checks.** Length and SHA-1 every time something comes out of the store, then the same recognition as for an added file. Only what was read whole
   and is not what it was is called damaged; for the rest there is **Try again**. A damaged thing is repaired by adding it again.
 - **One change after the other.** `Library` hands jobs to the store in order; buttons that change something are grey until the last one is done.
@@ -257,7 +260,7 @@ file are open side by side. **The game and saves are kept, a single file only wi
 | | Desktop | Web |
 |---|---|---|
 | Where | `%LOCALAPPDATA%\tmds-toolkit\library`, `~/Library/Application Support/tmds-toolkit/library`, `~/.local/share/tmds-toolkit/library` | IndexedDB, database `tmds-toolkit.library` |
-| What | `tmds-toolkit.txt` (whose folder it is), `library.json`, `library.lock`, `files/<sha1>` | stores `lists` and `files` |
+| What | `tmds-toolkit.txt` (whose folder it is), `library.json`, `settings.json`, `library.lock`, `files/<sha1>` | stores `lists` (the list, the settings) and `files` |
 | All or nothing | written under another name, flushed, renamed; the list last | list and bytes in one transaction |
 | Several windows | a lock on `library.lock` for each change | transactions wait for each other |
 | Who works | a thread; closing the window waits up to 5 s for a file that is being written | futures on the page's own thread |
@@ -737,7 +740,7 @@ M11, trial of the session: wasm 6,275,302 B raw, 2,580,846 B gzip.
 
 M11, the trial put right after its reviews: wasm 6,302,024 B raw, 2,592,676 B gzip.
 
-M12 (library): wasm 6,604,714 B raw, 2,717,395 B gzip. With the game kept, Chrome and Edge (headless, WebGPU, page from this computer) had it
+M12 (library): wasm 6,639,615 B raw, 2,726,707 B gzip. With the game kept, Chrome and Edge (headless, WebGPU, page from this computer) had it
 open 375 to 397 ms after the page began to load; reading, checking and opening it was 32 to 34 ms of that. On the desktop (release, Vulkan, six
 starts) wgpu was ready after 540 to 660 ms and the kept game open 40 to 65 ms later. A save followed 8 to 22 ms after it there, and about 110 ms
 after it in the browsers.

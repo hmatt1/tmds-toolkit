@@ -136,7 +136,14 @@ fn behaves(store: &mut dyn Store, again: &mut dyn FnMut() -> Box<dyn Store>) {
     assert_eq!(ok(again().load()).index.items[0].name, "Summer");
     ok(store.replace("s2", &c.file, &b, b"a save"));
 
+    // The choice is there for the others, and outlives what is forgotten.
+    assert!(ok(next.load()).keep);
+    ok(store.choose(false));
+    assert!(!ok(next.load()).keep);
     ok(store.clear());
+    assert!(!ok(again().load()).keep);
+    ok(store.choose(true));
+    assert!(ok(again().load()).keep);
     assert!(ok(again().load()).index.items.is_empty());
     assert_eq!(store.read(&b.file, b.len), Err(Trouble::Damaged));
     ok(store.clear());
@@ -159,6 +166,8 @@ fn nothing_is_made_before_something_is_kept() {
     let mut f = place.open();
     ok(f.load());
     ok(f.clear());
+    // As it is without a choice.
+    ok(f.choose(true));
     assert!(!place.0.exists());
     ok(f.keep(&thing(GAME, b"x"), b"x"));
     ok(f.clear());
@@ -482,6 +491,7 @@ fn a_newer_library_is_left_alone() {
         Err(Trouble::Newer)
     );
     assert_eq!(f.clear(), Err(Trouble::Newer));
+    assert_eq!(f.choose(false), Err(Trouble::Newer));
     assert_eq!(place.files(), before);
     assert_eq!(fs::read_to_string(f.list()).expect("the list"), newer);
 }
@@ -532,6 +542,7 @@ fn the_folder_of_somebody_else_is_left_alone() {
         let hash = hash_of(b"theirs");
         assert_eq!(f.forget("s1", &hash).map(drop), Err(Trouble::Refused));
         assert_eq!(f.clear(), Err(Trouble::Refused));
+        assert_eq!(f.choose(false), Err(Trouble::Refused));
         assert_eq!(place.files(), [theirs], "nor is anything of ours there");
         assert_eq!(
             fs::read_to_string(place.0.join(theirs)).expect("theirs"),

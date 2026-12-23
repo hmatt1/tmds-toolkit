@@ -53,7 +53,7 @@ window.tmdsRun = (async () => {
     if (save.ok) {
       const t = performance.now();
       drop(new File([await save.blob()], 'PERSONAL NAME.sav'));
-      out.save_ms = await since('It is kept on this device for next time', t);
+      out.save_ms = await since('Your save is open, and kept on this device', t);
     }
   } else if (run === 'next') {
     out.game_ms = await until('opened the game out of the library');

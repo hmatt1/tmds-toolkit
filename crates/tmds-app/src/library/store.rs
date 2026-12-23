@@ -4,6 +4,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::index::Edit;
 use super::index::Index;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use super::index::{keeps, settings_with};
 
 /// Why something did not work. No text in it: what is said is in `flow.rs`, and nothing of the system's own words, which could name a
 /// folder.
@@ -34,6 +36,8 @@ pub struct Found {
     pub index: Index,
     /// The list was damaged and has been made again from the files.
     pub remade: bool,
+    /// Whether games and saves are to be kept: the box on the start page.
+    pub keep: bool,
 }
 
 pub type Answer<T> = Result<T, Trouble>;
@@ -49,7 +53,9 @@ pub trait Store: Send {
     /// Makes one change. `bytes` are those of [`Edit::new_item`], which has their hash and length. They are written again if they are
     /// there: that repairs them.
     fn change(&mut self, edit: &Edit, bytes: &[u8]) -> Answer<Index>;
-    /// Forgets everything that is ours, and nothing else.
+    /// Remembers whether games and saves are to be kept.
+    fn choose(&mut self, keep: bool) -> Answer<()>;
+    /// Forgets everything that is ours, and nothing else. The choice stays: it says nothing of anybody.
     fn clear(&mut self) -> Answer<()>;
 }
 
@@ -74,6 +80,9 @@ impl Store for Nowhere {
     fn change(&mut self, _: &Edit, _: &[u8]) -> Answer<Index> {
         Err(Trouble::Refused)
     }
+    fn choose(&mut self, _: bool) -> Answer<()> {
+        Err(Trouble::Refused)
+    }
     fn clear(&mut self) -> Answer<()> {
         Err(Trouble::Refused)
     }
@@ -88,6 +97,7 @@ pub struct Memory(pub std::sync::Arc<std::sync::Mutex<Kept>>);
 #[derive(Default)]
 pub struct Kept {
     pub index: Option<Index>,
+    pub settings: Option<Vec<u8>>,
     pub files: std::collections::BTreeMap<String, Vec<u8>>,
     /// Every call fails like this.
     pub always: Option<Trouble>,
@@ -119,6 +129,7 @@ impl Store for Memory {
         Ok(Found {
             index: kept.index.clone().unwrap_or_default(),
             remade: false,
+            keep: keeps(kept.settings.as_deref()),
         })
     }
     fn read(&mut self, file: &str, len: u64) -> Answer<Vec<u8>> {
@@ -150,6 +161,12 @@ impl Store for Memory {
         }
         kept.index = Some(index.clone());
         Ok(index)
+    }
+    fn choose(&mut self, keep: bool) -> Answer<()> {
+        let mut kept = self.kept()?;
+        kept.on_keep.map_or(Ok(()), Err)?;
+        kept.settings = Some(settings_with(kept.settings.as_deref(), keep));
+        Ok(())
     }
     fn clear(&mut self) -> Answer<()> {
         let mut kept = self.kept()?;

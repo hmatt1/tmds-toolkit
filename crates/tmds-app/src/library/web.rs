@@ -19,9 +19,9 @@ use web_sys::{
 };
 use web_time::Instant;
 
-use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash};
+use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash, keeps, settings_with};
 use super::store::{Answer, Found, Trouble, now};
-use super::{Done, Job, Reply, changed, loaded};
+use super::{Done, Job, Reply, changed, chosen, loaded};
 
 /// Nobody else's: `docs/studio/library.md` §6.3.
 pub const DATABASE: &str = "tmds-toolkit.library";
@@ -29,8 +29,9 @@ pub const DATABASE: &str = "tmds-toolkit.library";
 const VERSION: u32 = 1;
 const LISTS: &str = "lists";
 const FILES: &str = "files";
-/// The one entry in [`LISTS`]: the list as JSON text.
+/// The entries in [`LISTS`], as JSON texts: the list, and whether games and saves are to be kept, once somebody has chosen.
 const LIST: &str = "library";
+const SETTINGS: &str = "settings";
 
 // --- one job after the other --------------------------------------------------------------------------------
 
@@ -71,12 +72,14 @@ async fn work(job: Job) -> Reply {
             Reply {
                 done: Done::Read(item, bytes, start.elapsed()),
                 index: None,
+                keep: None,
             }
         }
         Job::Change(edit, bytes) => {
             let answer = change(&edit, bytes.as_ref()).await;
             changed(answer, |a| Done::Changed(edit, a))
         }
+        Job::Choose(keep) => chosen(keep, choose(keep).await),
         Job::Clear => changed(clear().await.map(|()| Index::default()), Done::Cleared),
     }
 }
@@ -201,10 +204,22 @@ impl Change {
     }
 
     fn put_list(&self, index: &Index) -> Answer<()> {
-        let text = String::from_utf8(index.to_json()).map_err(|_| Trouble::Damaged)?;
+        self.put_text(LIST, index.to_json())
+    }
+
+    fn put_text(&self, key: &str, json: Vec<u8>) -> Answer<()> {
+        let text = String::from_utf8(json).map_err(|_| Trouble::Damaged)?;
         let store = self.store(LISTS)?;
-        let put = store.put_with_key(&text.into(), &LIST.into());
+        let put = store.put_with_key(&text.into(), &key.into());
         put.map(drop).map_err(refused)
+    }
+
+    /// The settings as text. Something else in their place is no text of ours, and is read as damaged.
+    async fn settings(&self) -> Answer<Option<Vec<u8>>> {
+        let request = self.store(LISTS)?.get(&SETTINGS.into()).map_err(refused)?;
+        let settings = answer(&request).await?;
+        let there = !settings.is_undefined();
+        Ok(there.then(|| settings.as_string().unwrap_or_default().into_bytes()))
     }
 
     /// The names of all stored files.
@@ -263,20 +278,22 @@ async fn open() -> Answer<Open> {
 pub async fn load() -> Answer<Found> {
     let db = open().await?;
     let change = Change::begin(&db.0, IdbTransactionMode::Readonly)?;
+    let keep = keeps(change.settings().await?.as_deref());
     let list = change.list().await;
     match list {
         Ok(index) => Ok(Found {
             index,
             remade: false,
+            keep,
         }),
-        Err(Trouble::Damaged) => remake(&db.0).await,
+        Err(Trouble::Damaged) => remake(&db.0, keep).await,
         Err(e) => Err(e),
     }
 }
 
 /// The list is damaged: a new one, made of the files. Reading them ends a transaction, so what they are is found out first. It is
 /// written only if the list is still damaged then and the files are the same: another tab may have been faster.
-async fn remake(db: &IdbDatabase) -> Answer<Found> {
+async fn remake(db: &IdbDatabase, keep: bool) -> Answer<Found> {
     for _ in 0..3 {
         let names = Change::begin(db, IdbTransactionMode::Readonly)?
             .files()
@@ -294,6 +311,7 @@ async fn remake(db: &IdbDatabase) -> Answer<Found> {
                 return Ok(Found {
                     index,
                     remade: false,
+                    keep,
                 });
             }
             Err(e) => return Err(e),
@@ -307,6 +325,7 @@ async fn remake(db: &IdbDatabase) -> Answer<Found> {
         return Ok(Found {
             index,
             remade: true,
+            keep,
         });
     }
     // Another tab goes on adding things without a list, which none does.
@@ -391,16 +410,28 @@ pub async fn change(edit: &Edit, bytes: Option<&Blob>) -> Answer<Index> {
     Ok(index)
 }
 
-/// Empties our database. The empty one stays: to delete it could take along what another tab has just put there.
+/// Remembers whether games and saves are to be kept.
+pub async fn choose(keep: bool) -> Answer<()> {
+    let db = open().await?;
+    let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
+    if let Err(Trouble::Newer) = change.list().await {
+        return Err(Trouble::Newer);
+    }
+    let old = change.settings().await?;
+    change.put_text(SETTINGS, settings_with(old.as_deref(), keep))?;
+    change.done().await
+}
+
+/// Empties our database, but for the choice, which says nothing of anybody. The empty one stays: to delete it could take along what another tab has just put there.
 pub async fn clear() -> Answer<()> {
     let db = open().await?;
     let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
     if let Err(Trouble::Newer) = change.list().await {
         return Err(Trouble::Newer);
     }
-    for store in [LISTS, FILES] {
-        change.store(store)?.clear().map_err(refused)?;
-    }
+    let list = change.store(LISTS)?.delete(&LIST.into());
+    list.map_err(refused)?;
+    change.store(FILES)?.clear().map_err(refused)?;
     change.done().await
 }
 

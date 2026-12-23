@@ -43,7 +43,8 @@ It is a read-only viewer: it never changes your game file or your save.
      can switch between sunrise, day and sunset. On a race, press **Play** to watch its medal ghosts drive.
    - **Your tracks**, inside Tracks, shows the tracks you built. Add your **save file** with **+ Add file**. Emulators
      keep it beside the ROM or in a folder called Battery or Saves. It has the ROM's name and ends in `.sav` or `.dsv`.
-     It is remembered, too, unless you click **Don't keep it**.
+     A copy of the save is kept on your device, too, unless you click **Don't keep it**. Saves hold player names, and
+     anyone who uses the same browser can see them, so untick the box on a shared computer.
    - **Cars** shows the three cars with all their skins, and compares them.
    - **Library** shows what is open and what is kept. **Forget** removes the toolkit's copy; your own file stays as it is.
    - **Game files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
@@ -98,11 +99,11 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 </tr>
 <tr>
 <td><img src="docs/images/your-tracks.png" alt="A list of tracks from a save file on the left, one of them in 3D in the Desert, and its medal goals on the right"></td>
-<td></td>
+<td><img src="docs/images/library.png" alt="The Library page, with the game, three saves and a single model, each with buttons such as Rename and Forget, and how much is kept on this device"></td>
 </tr>
 <tr>
 <td align="center"><b>Your tracks</b>, from a save file. This one is made up for the picture.</td>
-<td></td>
+<td align="center">The <b>Library</b>: what the toolkit keeps for you, and how to be rid of it. These saves are made up, too.</td>
 </tr>
 </table>
 

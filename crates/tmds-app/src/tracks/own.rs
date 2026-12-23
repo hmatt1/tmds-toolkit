@@ -651,7 +651,7 @@ impl SlotList<'_> {
         ui.add_space(4.0);
         egui::CollapsingHeader::new("About this save")
             .id_salt(("tracks_own_about_save", l.open.id))
-            .show(ui, |ui| about_save(ui, save));
+            .show(ui, |ui| about_save(ui, save, l.open.kept.is_some()));
     }
 }
 
@@ -674,7 +674,7 @@ pub fn medal_grid(ui: &mut egui::Ui, goals: &[Goal]) {
 }
 
 /// The file itself: its kind, size and oddities, nothing of what is in it.
-fn about_save(ui: &mut egui::Ui, save: &SaveFile) {
+fn about_save(ui: &mut egui::Ui, save: &SaveFile, is_kept: bool) {
     ui.label(format!(
         "Kind: {}; {} of {IMAGE_LEN} bytes",
         save.container().name(),
@@ -685,7 +685,11 @@ fn about_save(ui: &mut egui::Ui, save: &SaveFile) {
     for n in save.notes() {
         ui.label(format!("Note: {n}."));
     }
-    ui.weak("The file is only read, and forgotten when you close it or leave.");
+    ui.weak(if is_kept {
+        "Your file is only read. A copy is kept on this device until you forget it."
+    } else {
+        "Your file is only read. It is not kept: it is gone from here when you close it or leave."
+    });
 }
 
 /// The rows of the technical details that only a track of a save has.
