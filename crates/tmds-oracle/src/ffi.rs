@@ -9,10 +9,11 @@
 //! - library `tmds_oracle_m4` (C++): `cpp/tracks_harness.cpp`, `cpp/tracks_math.cpp`; safe layer `tracks/`;
 //! - library `tmds_oracle_m5` (C++): `cpp/cars_{harness,model,ghost,math}.cpp`; safe layer `cars/`;
 //! - library `tmds_oracle_m6` (C++): `cpp/ghosts_{race,math}.cpp`, on `cars_ghost.cpp`; safe layer `ghosts/`;
-//! - library `tmds_oracle_m7` (C++): `cpp/ui_{text,pictures,sound}.cpp`; safe layer `ui/`.
+//! - library `tmds_oracle_m7` (C++): `cpp/ui_{text,pictures,sound}.cpp`; safe layer `ui/`;
+//! - library `tmds_oracle_m8` (C++): `cpp/saves_harness.cpp`; safe layer `saves/`.
 //!
 //! Every function here is safe to call given the preconditions its caller (`vfs_index.rs`, `lua.rs`, `g3d.rs`, `m3/`, `tracks/`, `cars/`,
-//! `ghosts/`, `ui/`) has checked; they are stated on each function (for g3d, once above the g3d functions and per function). Without the
+//! `ghosts/`, `ui/`, `saves/`) has checked; they are stated on each function (for g3d, once above the g3d functions and per function). Without the
 //! `tmds_oracle_game` cfg this module has no functions and the safe layer returns `OracleError::NotBuilt`.
 #![allow(unsafe_code)]
 
@@ -20,6 +21,9 @@
 mod imp {
     use std::ffi::{CStr, c_char, c_int, c_longlong, c_uint};
     use std::ptr::NonNull;
+
+    use crate::saves::{CHIP_SIZE, HEADER_BYTES, TRACK_BUFFER};
+    use crate::track_info::GameTrackInfo;
 
     /// The game's `PackedFileIndex`, opaque on this side.
     #[repr(C)]
@@ -449,6 +453,318 @@ mod imp {
         fn tmds_ui_sound_clock() -> c_int;
         fn tmds_ui_sound_timer(timer: c_int, pitch: c_int) -> c_int;
         fn tmds_ui_sound_volume(values: *const u8, count: c_int, decibel: *mut c_int) -> c_int;
+        // M8: cpp/tracks_harness.cpp
+        fn tmds_tracks_packed(bytes: *const u8, len: c_int) -> c_int;
+        fn tmds_tracks_unpack_info(bytes: *const u8, out: *mut GameTrackInfo) -> c_int;
+        fn tmds_tracks_unpack(
+            out: *mut GameTrackInfo,
+            out5: *mut c_int,
+            cap: c_int,
+            count: *mut c_int,
+        ) -> c_int;
+        fn tmds_tracks_pack(
+            name: *const c_char,
+            rows5: *const c_int,
+            rows: c_int,
+            grid: c_int,
+            info: *mut GameTrackInfo,
+            out: *mut u8,
+            len: *mut c_int,
+        ) -> c_int;
+        fn tmds_tracks_load_packed(editor: c_int) -> c_int;
+        fn tmds_tracks_check(result: *mut c_int, valid: *mut c_int, laps: *mut c_int) -> c_int;
+        fn tmds_tracks_custom_medal(platform: c_int, value: c_int, medal: *mut c_int) -> c_int;
+        // M8: cpp/saves_harness.cpp
+        fn tmds_saves_chip(bytes: *const u8);
+        fn tmds_saves_chip_read(bytes: *mut u8, touched: *mut u8);
+        fn tmds_saves_power(left: c_int) -> c_int;
+        fn tmds_saves_probe(out: *mut SavesRawProbe) -> c_int;
+        fn tmds_saves_load(result: *mut c_int, reset: *mut c_int) -> c_int;
+        fn tmds_saves_state(sizes60: *mut c_int, tables20: *mut c_int, count: *mut c_int) -> c_int;
+        fn tmds_saves_fill(bytes: *const u8) -> c_int;
+        fn tmds_saves_names(profile: c_int, name: *const c_char, player: *const c_char) -> c_int;
+        fn tmds_saves_store(n: c_int, data: *const u8, len: c_int, slot: *mut c_int) -> c_int;
+        fn tmds_saves_delete(n: c_int) -> c_int;
+        fn tmds_saves_save(track: c_int, result: *mut c_int) -> c_int;
+        fn tmds_saves_track(
+            n: c_int,
+            data540: *mut u8,
+            len: *mut c_int,
+            slot: *mut c_int,
+            error: *mut c_int,
+            info: *mut GameTrackInfo,
+        ) -> c_int;
+        fn tmds_saves_register(
+            image: *const u8,
+            at: c_int,
+            bits: c_int,
+            value: *mut c_uint,
+        ) -> c_int;
+        fn tmds_saves_parse_info(data: *const u8, info: *mut GameTrackInfo) -> c_int;
+        fn tmds_saves_author_run(
+            platform: c_int,
+            time: c_int,
+            retries: c_int,
+            info: *mut GameTrackInfo,
+            validated: *mut c_int,
+        ) -> c_int;
+    }
+
+    // ---- M8 ----
+    // Common precondition: the caller holds the game lock (`crate::lock::game`). The functions on tracks behave as M4's, those on
+    // saves as M7's (`ui_result`, whose fault text they share): they check their order and their numbers themselves and catch every
+    // C++ exception.
+
+    /// The packed track the next calls read; copied. Precondition: it passed `tracks::gate::packed` for the run, or only its header
+    /// is read.
+    pub fn tracks_packed(bytes: &[u8]) -> Result<(), String> {
+        let len = c_int::try_from(bytes.len()).map_err(|_| "2 GiB or more".to_owned())?;
+        // SAFETY: valid for its length, which the glue compares with its buffer; common precondition.
+        tracks_result(unsafe { tmds_tracks_packed(bytes.as_ptr(), len) })
+    }
+
+    pub fn tracks_unpack_info(bytes: &[u8; HEADER_BYTES]) -> Result<GameTrackInfo, String> {
+        let mut out = GameTrackInfo::default();
+        // SAFETY: trackLoaderUnpackInfo reads 409 bits, which are 52 bytes; a live struct of the glue's layout; common precondition.
+        tracks_result(unsafe { tmds_tracks_unpack_info(bytes.as_ptr(), &mut out) })?;
+        Ok(out)
+    }
+
+    /// `trackLoaderUnpack` of the last [`tracks_packed`], which passed the gate for the run.
+    pub fn tracks_unpack() -> Result<(GameTrackInfo, Vec<[i32; 5]>), String> {
+        const CAP: usize = 127;
+        let mut info = GameTrackInfo::default();
+        let mut out = vec![[0; 5]; CAP];
+        let mut count = 0;
+        // SAFETY: precondition; `out` has room for CAP x 5 ints and the glue writes at most CAP rows; common precondition.
+        tracks_result(unsafe {
+            tmds_tracks_unpack(&mut info, out.as_mut_ptr().cast(), CAP as c_int, &mut count)
+        })?;
+        let n = usize::try_from(count).unwrap_or(usize::MAX);
+        if n > CAP {
+            return Err(format!("{n} pieces, more than {CAP}"));
+        }
+        out.truncate(n);
+        Ok((info, out))
+    }
+
+    /// `trackLoaderPack`: the bytes, and the header as packed. Preconditions: a script's name as for [`tracks_load_rows`]; the ids of
+    /// `rows` (id, rotation 0..=3, cell 0..=19) are in the loaded catalog; with `grid` at most 126 pieces, else 127.
+    pub fn tracks_pack(
+        name: Option<&CStr>,
+        rows: &[[i32; 5]],
+        grid: bool,
+        mut info: GameTrackInfo,
+    ) -> Result<(Vec<u8>, GameTrackInfo), String> {
+        let count = c_int::try_from(rows.len()).map_err(|_| "too many pieces".to_owned())?;
+        let mut out = vec![0; 0x250];
+        let mut len = 0;
+        // SAFETY: preconditions; `rows` is valid for `count` x 5 ints; `out` has the 0x250 bytes the game's caller gives, and 127
+        // pieces take 496; common precondition.
+        tracks_result(unsafe {
+            tmds_tracks_pack(
+                name.map_or(std::ptr::null(), CStr::as_ptr),
+                rows.as_ptr().cast(),
+                count,
+                grid.into(),
+                &mut info,
+                out.as_mut_ptr(),
+                &mut len,
+            )
+        })?;
+        out.truncate(usize::try_from(len).unwrap_or(0));
+        Ok((out, info))
+    }
+
+    /// `raceTrackLoad`, or the editor's load, of the last [`tracks_packed`]. Preconditions: it passed the gate for the run, with
+    /// cells 0..=19; at most 126 pieces for the editor.
+    pub fn tracks_load_packed(editor: bool) -> Result<(), String> {
+        // SAFETY: preconditions; common precondition.
+        tracks_result(unsafe { tmds_tracks_load_packed(editor.into()) })
+    }
+
+    /// The check screen's result, whether the track is valid, and its laps afterwards.
+    pub fn tracks_check() -> Result<(i32, bool, i32), String> {
+        let (mut result, mut valid, mut laps) = (0, 0, 0);
+        // SAFETY: writable ints; common precondition.
+        tracks_result(unsafe { tmds_tracks_check(&mut result, &mut valid, &mut laps) })?;
+        Ok((result, valid != 0, laps))
+    }
+
+    /// The medal on the last [`tracks_packed`], of which only the header is read.
+    pub fn tracks_custom_medal(platform: bool, value: i32) -> Result<i32, String> {
+        let mut medal = 0;
+        // SAFETY: a writable int; common precondition.
+        tracks_result(unsafe { tmds_tracks_custom_medal(platform.into(), value, &mut medal) })?;
+        Ok(medal)
+    }
+
+    /// `TableCheck` in `cpp/saves_harness.cpp`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct SavesRawTable {
+        pub offset: i32,
+        pub size: i32,
+        pub good: i32,
+        pub markers: i32,
+        pub good_markers: i32,
+    }
+
+    /// `TmdsSaveSlot`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct SavesRawSlot {
+        pub size: i32,
+        pub error: [i32; 2],
+        pub same: i32,
+        pub wrong_markers: [i32; 2],
+    }
+
+    /// `TmdsSaveProbe`.
+    #[repr(C)]
+    pub struct SavesRawProbe {
+        pub tables: [SavesRawTable; 10],
+        pub slots: [SavesRawSlot; 60],
+    }
+
+    /// `tmds_saves_track`'s outputs.
+    pub struct SavesRawTrack {
+        pub data: Vec<u8>,
+        pub slot: i32,
+        pub error: i32,
+        pub info: GameTrackInfo,
+    }
+
+    /// Another chip, the game off, the power on.
+    pub fn saves_chip(bytes: &[u8; CHIP_SIZE]) {
+        // SAFETY: 64 KiB, copied; the glue nulls what it frees; common precondition.
+        unsafe { tmds_saves_chip(bytes.as_ptr()) }
+    }
+
+    pub fn saves_chip_read() -> (Vec<u8>, Vec<u8>) {
+        let (mut bytes, mut touched) = (vec![0; CHIP_SIZE], vec![0; CHIP_SIZE]);
+        // SAFETY: 64 KiB writable each; common precondition.
+        unsafe { tmds_saves_chip_read(bytes.as_mut_ptr(), touched.as_mut_ptr()) };
+        (bytes, touched)
+    }
+
+    pub fn saves_power(left: i32) -> i32 {
+        // SAFETY: plain numbers; common precondition.
+        unsafe { tmds_saves_power(left) }
+    }
+
+    pub fn saves_probe() -> Result<SavesRawProbe, UiFailure> {
+        let mut out = SavesRawProbe {
+            tables: Default::default(),
+            slots: [SavesRawSlot::default(); 60],
+        };
+        // SAFETY: a live struct of the glue's layout; common precondition.
+        ui_result(unsafe { tmds_saves_probe(&mut out) })?;
+        Ok(out)
+    }
+
+    pub fn saves_load() -> Result<(i32, bool), UiFailure> {
+        let (mut result, mut reset) = (0, 0);
+        // SAFETY: writable ints; common precondition.
+        ui_result(unsafe { tmds_saves_load(&mut result, &mut reset) })?;
+        Ok((result, reset != 0))
+    }
+
+    /// The 60 sizes, the ten tables' offsets and sizes, the number of tracks.
+    #[allow(clippy::type_complexity)]
+    pub fn saves_state() -> Result<([i32; 60], [[i32; 2]; 10], i32), UiFailure> {
+        let (mut sizes, mut tables, mut count) = ([0; 60], [[0; 2]; 10], 0);
+        // SAFETY: 60, 20 and one writable ints; common precondition.
+        ui_result(unsafe {
+            tmds_saves_state(sizes.as_mut_ptr(), tables.as_mut_ptr().cast(), &mut count)
+        })?;
+        Ok((sizes, tables, count))
+    }
+
+    pub fn saves_fill(bytes: &[u8; CHIP_SIZE]) -> Result<(), UiFailure> {
+        // SAFETY: 64 KiB, copied; common precondition.
+        ui_result(unsafe { tmds_saves_fill(bytes.as_ptr()) })
+    }
+
+    pub fn saves_names(profile: i32, name: &CStr, player: &CStr) -> Result<(), UiFailure> {
+        // SAFETY: NUL-terminated; the game cuts names at ten characters; common precondition.
+        ui_result(unsafe { tmds_saves_names(profile, name.as_ptr(), player.as_ptr()) })
+    }
+
+    pub fn saves_store(n: i32, data: &[u8]) -> Result<i32, UiFailure> {
+        let mut slot = 0;
+        // SAFETY: valid for its length, which the glue compares with the game's buffer; common precondition.
+        ui_result(unsafe { tmds_saves_store(n, data.as_ptr(), ui_int(data.len())?, &mut slot) })?;
+        Ok(slot)
+    }
+
+    pub fn saves_delete(n: i32) -> Result<(), UiFailure> {
+        // SAFETY: the glue checks the number; common precondition.
+        ui_result(unsafe { tmds_saves_delete(n) })
+    }
+
+    pub fn saves_save(track: bool) -> Result<i32, UiFailure> {
+        let mut result = 0;
+        // SAFETY: a writable int; common precondition.
+        ui_result(unsafe { tmds_saves_save(track.into(), &mut result) })?;
+        Ok(result)
+    }
+
+    pub fn saves_track(n: i32) -> Result<SavesRawTrack, UiFailure> {
+        let mut data = vec![0; TRACK_BUFFER];
+        let (mut len, mut slot, mut error) = (0, 0, 0);
+        let mut info = GameTrackInfo::default();
+        // SAFETY: the glue writes the game's whole buffer, TRACK_BUFFER bytes; live out-parameters; common precondition.
+        ui_result(unsafe {
+            tmds_saves_track(
+                n,
+                data.as_mut_ptr(),
+                &mut len,
+                &mut slot,
+                &mut error,
+                &mut info,
+            )
+        })?;
+        data.truncate(usize::try_from(len).unwrap_or(0));
+        Ok(SavesRawTrack {
+            data,
+            slot,
+            error,
+            info,
+        })
+    }
+
+    pub fn saves_register(image: &[u8; CHIP_SIZE], at: i32, bits: i32) -> Result<u32, UiFailure> {
+        let mut value = 0;
+        // SAFETY: 64 KiB, copied; the glue checks the place; common precondition.
+        ui_result(unsafe { tmds_saves_register(image.as_ptr(), at, bits, &mut value) })?;
+        Ok(value)
+    }
+
+    pub fn saves_parse_info(bytes: &[u8; HEADER_BYTES]) -> Result<GameTrackInfo, UiFailure> {
+        let mut out = GameTrackInfo::default();
+        // SAFETY: parseInfo reads 409 bits, which are 52 bytes; a live struct of the glue's layout; common precondition.
+        ui_result(unsafe { tmds_saves_parse_info(bytes.as_ptr(), &mut out) })?;
+        Ok(out)
+    }
+
+    pub fn saves_author_run(
+        platform: bool,
+        time: i32,
+        retries: u8,
+    ) -> Result<(GameTrackInfo, bool), UiFailure> {
+        let (mut out, mut validated) = (GameTrackInfo::default(), 0);
+        // SAFETY: live out-parameters; the sums wrap (MSVC, and -fwrapv elsewhere); common precondition.
+        ui_result(unsafe {
+            tmds_saves_author_run(
+                platform.into(),
+                time,
+                retries.into(),
+                &mut out,
+                &mut validated,
+            )
+        })?;
+        Ok((out, validated != 0))
     }
 
     // ---- M4 ----

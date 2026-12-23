@@ -66,6 +66,11 @@ pub enum OracleError {
     UiRejected(String),
     /// A guard in that glue stopped the call, or the game code reached something this oracle does not provide.
     UiFault(String),
+    /// The save oracle refused a chip or a call (see `tmds_oracle::saves`). Says nothing about what the game does with it, and
+    /// holds none of its bytes.
+    SavesRejected(String),
+    /// A guard in the save glue stopped the call.
+    SavesFault(String),
 }
 
 impl fmt::Display for OracleError {
@@ -130,6 +135,8 @@ impl fmt::Display for OracleError {
                 f,
                 "text, picture and sound oracle: the call was stopped: {why}"
             ),
+            Self::SavesRejected(why) => write!(f, "save input not run by the oracle: {why}"),
+            Self::SavesFault(why) => write!(f, "save oracle: the call was stopped: {why}"),
         }
     }
 }

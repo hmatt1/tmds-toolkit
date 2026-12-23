@@ -1,8 +1,8 @@
 # Save files: finding and checking the custom tracks
 
-Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::save`. **Read-only.**
-It specifies what a tool needs to find and check the 60 track slots, and maps the rest. It is not a base for writing, repairing
-or editing saves.
+Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::save`; the oracle
+has run: the game's own code wrote and read the same saves ([../oracle.md](../oracle.md), M8). **Read-only.** It specifies
+what a tool needs to find and check the 60 track slots, and maps the rest. It is not a base for writing, repairing or editing saves.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22 and will drift. **(save)** marks a fact checked on one real save file, whose contents are not
@@ -99,6 +99,11 @@ For slot s with size n ≠ 0:
 
 The largest record is 0x1F8 bytes (496 + 4 + two markers), over all 120 places and all piece counts. It always fits into a slot.
 
+**Known difference: sizes no track can have.** The game reads a track of any size (`readCopy`, `saved_tracks.cpp:125-154`, takes the
+size from the list as it is). tmds-core refuses it: it wants 52 to 496 bytes, and the size its piece count needs. The game never
+writes another size: the packer gives the size it has packed (`ov002_track_loader.cpp:251`, `track_editor.cpp:2052-2055`), and a
+received track is stored with the size its sender gave (`src/overlay3/send_track_recv.cpp:237`).
+
 ### 3.3 Which copy the game trusts
 
 `SavedTracks::readTrack` (`saved_tracks.cpp:106-121`): **copy 1 if its check value is right, else copy 2.** It never compares the
@@ -110,18 +115,35 @@ two.
 | bad | good | uses copy 2 and rewrites "copy 1" (`repairCopy`, `:195-210`), not always in the right place: below |
 | bad | bad | **marks the slot as free**; the track disappears from the list, and from the save at the next saving |
 
-- **`repairCopy` has a bug:** it writes to the place of track **number** n, not of its slot s (§3.1). Without a free slot before s
-  the two are equal. With one, slot s keeps its bad copy 1, and what happens depends on slot n:
+- **`repairCopy` has a bug:** it writes to the place of track **number** n, not of its slot s (§3.1). `readTrack` keeps the number it
+  was called with (`saved_tracks.cpp:113`), and `repairCopy` takes it for a slot (`:200`). Without a free slot before s the two are
+  equal. With one, slot s keeps its bad copy 1, and what happens depends on slot n:
   - **Slot n is free:** nothing is lost. The repair is repeated at every start.
-  - **Slot n is in use:** its copy 1 is overwritten. If the two tracks differ in size, its check then fails and the game reads its
-    copy 2. **If they have the same size, the wrong track passes** and appears twice, while the right one is left only in slot n's
-    copy 2. A tool that finds two good but different copies should therefore say so.
+  - **Slot n is in use, and its copy 2 is good:** its copy 1 is overwritten. If the two tracks differ in size, its check then fails
+    and the game reads its copy 2. **If they have the same size, the wrong track passes** and appears twice, while the right one is
+    left only in slot n's copy 2. A tool that finds two good but different copies should therefore say so.
+  - **Slot n is in use, and its copy 2 is bad: its track is lost,** though it could be read until then. With another size neither
+    copy passes any more, and the game drops the track the next time it reads it. With the same size only the wrong track is left.
+  - **A track dropped at the same start is enough to cause this.** `loadHeaders` frees the slot of a track without a good copy and
+    counts on without it (`:53-56`, `:117`). Every later track then has a number below its slot, also in a save that had no gaps.
 - **Interrupted saving.** The game writes copy 1, then copy 2, then the tables with the new size (`SaveScreen::update`,
   `src/menus/save_screen.cpp:138-142`; `writeTrack`, `saved_tracks.cpp:167-192`). When an existing track is overwritten by one of
   another size and the power fails:
   - after copy 1: copy 1 fails against the old size, copy 2 still holds the old track;
   - **after copy 2, before the size is saved: both copies fail against the old size, and the game drops the track.** The new one
     lies there complete, but nothing says so.
+- **If the power fails while a table is being written, the game resets the whole save, not just the track.** `SaveTables::save` writes the
+  changed tables over the old ones (`src/io/save_tables_save_check.cpp:24-37`), and tables have no second copy (§1). A table written
+  in part has a wrong check value, and at the next start one wrong table resets all ten (`save_tables_load.cpp:212-236`, §5.3).
+  - **Every saving or deleting of a track writes the list of tracks.** In the simulation the save is at risk for 77 to 79 bytes of it.
+  - **The first track a profile ever saves** also changes its progress table (`ProfileProgress::setTrackSaved`,
+    `src/io/profile_progress.cpp:620-625`, called at `track_editor.cpp:2053`). That is 867 bytes more, written before the list. The
+    same goes for any other change to that table since the last saving.
+  - **Any other saving carries the same risk,** such as the one after a race with a new record
+    (`race_result_screens.cpp:794`, `src/menus/menu_screen.cpp:317-319`, `save_screen.cpp:134-137`).
+  - The numbers of bytes are the oracle's, whose chip can lose power after any byte. The real chip is written in pages of up to 128
+    bytes (NitroSDK, `CARDi_ProgramBackupCore`, `src/vendor/NitroSDK/src/card/common/src/card_spi.c:600-601`, `:743-765`). What a page
+    holds when the power fails in the middle of it is not known.
 
 ### 3.4 Free slots and deleted tracks
 

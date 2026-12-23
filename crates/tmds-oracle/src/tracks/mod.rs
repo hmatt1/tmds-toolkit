@@ -11,6 +11,10 @@
 //! 3. [`TrackGame::restart`]: `RaceState::restart(TRUE)`: finish lines, checkpoints, the start piece's collision, the
 //!    respawn point and its drop.
 //!
+//! Custom tracks (M8, see `docs/oracle.md`, "M8"): [`TrackGame::pack_script`] and [`TrackGame::pack_pieces`] are
+//! `trackLoaderPack`, [`TrackGame::unpack`] is `trackLoaderUnpack`; [`TrackGame::load_custom`] is `raceTrackLoad` of a saved track
+//! (difficulty 6) and [`TrackGame::load_custom_editor`] the editor's way, on which [`TrackGame::check_track`] runs the game's check.
+//!
 //! # The input gate
 //!
 //! See `gate.rs`. A file that fails is registered by name only and listed in [`TrackFiles::refused`]. A call that would open a
@@ -27,6 +31,10 @@ pub(crate) mod gate;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::OracleError;
+pub use crate::track_info::GameTrackInfo;
+
+/// `RaceSetup::difficulty` of a custom track.
+pub const CUSTOM: i32 = 6;
 
 /// Bytes of the ROM's `FX_SinCosTable_`: 4096 pairs of `s16`.
 pub const SIN_COS_TABLE_BYTES: usize = 4096 * 4;
@@ -264,7 +272,7 @@ impl From<String> for GateError {
 pub struct Setup {
     /// 1 race, 3 Quick Race, 8 platform; 7 puzzle, 6 editor.
     pub mode: i32,
-    /// 0..5.
+    /// 0..5, or [`CUSTOM`].
     pub difficulty: i32,
     pub track_number: i32,
     /// 0 Stadium, 1 Desert, 2 Rally.
@@ -279,7 +287,7 @@ pub struct Setup {
 impl Setup {
     fn check(&self) -> Result<(), OracleError> {
         let ok = [1, 3, 6, 7, 8].contains(&self.mode)
-            && (0..=5).contains(&self.difficulty)
+            && (0..=CUSTOM).contains(&self.difficulty)
             && (0..=9999).contains(&self.track_number)
             && (0..=2).contains(&self.environment)
             && (0..=2).contains(&self.time_of_day)
@@ -293,14 +301,16 @@ impl Setup {
     }
 
     /// The name `raceTrackLoad` makes, for the gate only.
-    fn race_name(&self) -> String {
-        let d = DIFFICULTIES[self.difficulty as usize];
-        if self.mode == 8 {
+    fn race_name(&self) -> Result<String, OracleError> {
+        let d = DIFFICULTIES
+            .get(self.difficulty as usize)
+            .ok_or_else(|| rejected("a custom track has no script"))?;
+        Ok(if self.mode == 8 {
             format!("pla/{d}/{}", self.track_number)
         } else {
             let e = ENV_SHORT[self.environment as usize];
             format!("{e}/{d}/{}", self.track_number)
-        }
+        })
     }
 }
 
@@ -525,6 +535,57 @@ pub fn game_race_medal(author: i32, ghosts: [u32; 3], race_time: i32) -> Result<
     }
 }
 
+/// What `TrackCheckScreen::enter` found, after `TrackEditor::checkTrack`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameCheck {
+    /// Its `result`: 1 nothing missing, 2 no start, 3 more than one, 4 no finish, 5 a multilap start and a finish, 6 no checkpoint.
+    pub result: i32,
+    /// It goes on to the full test drive.
+    pub valid: bool,
+    /// `TrackInfo::lapCount` afterwards.
+    pub laps: i32,
+}
+
+/// `trackLoaderUnpackInfo` on any bytes, at least a header's 52.
+pub fn game_unpack_info(bytes: &[u8]) -> Result<GameTrackInfo, OracleError> {
+    let bytes = bytes
+        .first_chunk::<{ crate::saves::HEADER_BYTES }>()
+        .ok_or_else(|| rejected("fewer bytes than a header"))?;
+    #[cfg(tmds_oracle_game)]
+    {
+        let _g = crate::lock::game();
+        crate::ffi::tracks_unpack_info(bytes).map_err(OracleError::TracksFault)
+    }
+    #[cfg(not(tmds_oracle_game))]
+    {
+        let _ = bytes;
+        Err(OracleError::NotBuilt)
+    }
+}
+
+/// `RaceResultScreen::getRaceMedal` or `getPlatformMedal` on a custom track with this packed header, for a time or a number of
+/// retries (as the race counts them, so any number from 0): 4 author, 3 gold, 2 silver, 1 bronze, 0 none.
+pub fn game_custom_medal(packed: &[u8], platform: bool, value: i32) -> Result<i32, OracleError> {
+    let header = packed
+        .get(..crate::saves::HEADER_BYTES)
+        .ok_or_else(|| rejected("fewer bytes than a header"))?;
+    if platform && value < 0 {
+        return Err(rejected(format!("{value} retries")));
+    }
+    #[cfg(tmds_oracle_game)]
+    {
+        let _g = crate::lock::game();
+        crate::ffi::tracks_packed(header)
+            .and_then(|()| crate::ffi::tracks_custom_medal(platform, value))
+            .map_err(OracleError::TracksFault)
+    }
+    #[cfg(not(tmds_oracle_game))]
+    {
+        let _ = header;
+        Err(OracleError::NotBuilt)
+    }
+}
+
 /// The mode of the DS's divider (`DIVCNT` bits 0..1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DivMode {
@@ -594,6 +655,34 @@ mod stub {
             match self.never {}
         }
         pub fn load_editor(&mut self, _: &str) -> Result<(), OracleError> {
+            match self.never {}
+        }
+        pub fn pack_script(
+            &mut self,
+            _: &str,
+            _: &GameTrackInfo,
+            _: bool,
+        ) -> Result<(Vec<u8>, GameTrackInfo), OracleError> {
+            match self.never {}
+        }
+        pub fn pack_pieces(
+            &mut self,
+            _: &[[u8; 5]],
+            _: &GameTrackInfo,
+            _: bool,
+        ) -> Result<(Vec<u8>, GameTrackInfo), OracleError> {
+            match self.never {}
+        }
+        pub fn unpack(&mut self, _: &[u8]) -> Result<(GameTrackInfo, Vec<GameRow>), OracleError> {
+            match self.never {}
+        }
+        pub fn load_custom(&mut self, _: &[u8]) -> Result<(), OracleError> {
+            match self.never {}
+        }
+        pub fn load_custom_editor(&mut self, _: &[u8]) -> Result<(), OracleError> {
+            match self.never {}
+        }
+        pub fn check_track(&mut self) -> Result<GameCheck, OracleError> {
             match self.never {}
         }
         pub fn restart(&mut self) -> Result<(), OracleError> {
@@ -828,7 +917,7 @@ mod session {
                     setup.mode
                 )));
             }
-            self.check_table(&setup.race_name(), 127)?;
+            self.check_table(&setup.race_name()?, 127)?;
             let r = ffi::tracks_load(None);
             self.step(r, Stage::Loaded)
         }
@@ -842,6 +931,133 @@ mod session {
             }
             let r = ffi::tracks_load(Some(&c_name(name)?));
             self.step(r, Stage::Loaded)
+        }
+
+        /// A call that leaves the run where it is, or ends it when the glue stopped it.
+        fn kept<T>(&mut self, r: Result<T, String>) -> Result<T, OracleError> {
+            r.map_err(|why| {
+                self.end();
+                OracleError::TracksFault(why)
+            })
+        }
+
+        /// `trackLoaderPack` of a script's pieces, whose header (environment, time of day, laps, author time and the goals made of it)
+        /// replaces that of `info`. `grid`: through the editor's grid, as the editor saves a track; else in the loader's order. The
+        /// bytes, and the header that was packed.
+        pub fn pack_script(
+            &mut self,
+            name: &str,
+            info: &GameTrackInfo,
+            grid: bool,
+        ) -> Result<(Vec<u8>, GameTrackInfo), OracleError> {
+            self.check_table(name, if grid { 126 } else { 127 })?;
+            let r = ffi::tracks_pack(Some(&c_name(name)?), &[], grid, *info);
+            self.kept(r)
+        }
+
+        /// `trackLoaderPack` of these pieces: id, rotation, cell.
+        pub fn pack_pieces(
+            &mut self,
+            pieces: &[[u8; 5]],
+            info: &GameTrackInfo,
+            grid: bool,
+        ) -> Result<(Vec<u8>, GameTrackInfo), OracleError> {
+            self.at(Stage::Begun)?;
+            if pieces.len() > if grid { 126 } else { 127 } {
+                return Err(rejected(format!("{} pieces", pieces.len())));
+            }
+            for [id, rotation, cell @ ..] in pieces {
+                if *rotation > 3 || cell.iter().any(|c| *c > 19) {
+                    return Err(rejected(format!("rotation {rotation}, cell {cell:?}")));
+                }
+                self.has_piece((*id).into())?;
+            }
+            let rows: Vec<[i32; 5]> = pieces.iter().map(|p| p.map(i32::from)).collect();
+            let r = ffi::tracks_pack(None, &rows, grid, *info);
+            self.kept(r)
+        }
+
+        fn has_piece(&self, id: i32) -> Result<(), OracleError> {
+            if ffi::tracks_catalog_has(id) {
+                Ok(())
+            } else {
+                Err(rejected(format!("piece id {id} is not in the catalog")))
+            }
+        }
+
+        /// Gives the glue a packed track the game code can take: see `gate.rs`.
+        fn give_packed(&mut self, bytes: &[u8], cells: i32) -> Result<usize, OracleError> {
+            self.at(Stage::Begun)?;
+            let setup = self.setup.ok_or_else(|| rejected("no race setup"))?;
+            let p = gate::packed(bytes).map_err(rejected)?;
+            if p.environment != setup.environment {
+                return Err(rejected(format!(
+                    "a track of environment {}, the run of {}",
+                    p.environment, setup.environment
+                )));
+            }
+            for (id, cell) in &p.pieces {
+                self.has_piece(*id)?;
+                if *cell >= cells {
+                    return Err(rejected(format!("a piece {id} in cell {cell}")));
+                }
+            }
+            let r = ffi::tracks_packed(bytes);
+            self.kept(r)?;
+            Ok(p.pieces.len())
+        }
+
+        /// `trackLoaderUnpack` alone: the header, and the pieces in its order. Any cell 0..=63. The run stays at its stage.
+        pub fn unpack(
+            &mut self,
+            bytes: &[u8],
+        ) -> Result<(GameTrackInfo, Vec<GameRow>), OracleError> {
+            self.give_packed(bytes, 64)?;
+            let r = ffi::tracks_unpack();
+            let (info, rows) = self.kept(r)?;
+            let rows = rows.into_iter().map(|r| GameRow {
+                id: r[0],
+                rotation: r[1],
+                position: [r[2], r[3], r[4]],
+            });
+            Ok((info, rows.collect()))
+        }
+
+        /// `raceTrackLoad` of a saved track: modes 1 and 8, difficulty [`CUSTOM`].
+        pub fn load_custom(&mut self, bytes: &[u8]) -> Result<(), OracleError> {
+            self.give_packed(bytes, 20)?;
+            if !self
+                .setup
+                .is_some_and(|s| [1, 8].contains(&s.mode) && s.difficulty == CUSTOM)
+            {
+                return Err(rejected("not the setup of a custom track"));
+            }
+            let r = ffi::tracks_load_packed(false);
+            self.step(r, Stage::Loaded)
+        }
+
+        /// `TrackEditor::loadTrack`'s way (mode 6): `trackLoaderUnpack`, `editorGridAddPieces`; then `raceTrackSetPieces`.
+        pub fn load_custom_editor(&mut self, bytes: &[u8]) -> Result<(), OracleError> {
+            if self.give_packed(bytes, 20)? > 126 {
+                return Err(rejected("more pieces than the editor's grid has slots"));
+            }
+            if self.setup.is_none_or(|s| s.mode != 6) {
+                return Err(rejected("not the editor's mode"));
+            }
+            let r = ffi::tracks_load_packed(true);
+            self.step(r, Stage::Loaded)
+        }
+
+        /// `TrackEditor::checkTrack` and `TrackCheckScreen::enter`, after [`Self::load_custom_editor`].
+        pub fn check_track(&mut self) -> Result<GameCheck, OracleError> {
+            self.at(Stage::Loaded)?;
+            let r = ffi::tracks_check();
+            let (result, valid, laps) = self.kept(r)?;
+            Ok(GameCheck {
+                result,
+                valid,
+                laps,
+            })
         }
 
         /// `RaceState::restart(TRUE)`. Refused for a track without a start piece, whose start the game leaves unset.

@@ -9,6 +9,8 @@
 //           (sky, lights, ground plane, piece catalog, surroundings), as InGameMode::enter does;
 //   load    raceTrackLoad (races, platform), or TrackEditor::enter's trackLoaderLoadTrack + editorGridAddPieces and
 //           EditorTestDrive::startTestDrive's raceTrackSetPieces(.., TRUE) (puzzles, prebuilds);
+//   custom  a packed track (M8): trackLoaderPack of a table's or of given pieces; trackLoaderUnpack alone; raceTrackLoad with
+//           difficulty 6, or TrackEditor::loadTrack's way; TrackEditor::checkTrack with TrackCheckScreen::enter;
 //   restart RaceState::restart(TRUE): finish lines, checkpoints, the start piece's collision, the respawn point, the drop.
 //
 // Stand-ins of ours: shim/tracks/*.h, and below: the file table, ScriptLoader::load (the game's reads a ScriptFile
@@ -46,7 +48,14 @@ void tmds_oracle_normalize_path(char* path);  // cpp/normalize_path_harness.cpp:
 // pooled_string_pool.cpp, compiled whole), and this glue uses that one copy.
 #include "name_table.h"
 
+// Room in the name tables, as Application::start makes it. Without it a table grows while a track is loaded, and copies every name into
+// the pool they all share (0x4000 bytes, src/resources/pooled_string_pool.cpp), which can then be full: the game does not look.
+static void reserveNames() {
+#include "m4_reserve_names.inc"
+}
+
 #include "tmds_rename.h"
+#include "track_info_abi.h"
 #include "tracks_sdk.h"
 
 namespace tmds_m4 {
@@ -227,13 +236,33 @@ extern "C" void raceSetupShuffleTracks(RaceSetup*) {}  // the Quick Race order: 
 
 Application* application;
 GraphicsManagerBase* graphicsManager;
-SavedTracks* savedTracks;
-u8* SavedTracks::readTrack(s32, u16*, s32* error) {
-    g_faults.set("a saved track was asked for");
-    *error = 1;
-    return 0;
+// The one saved track (M8), whatever its number: packed bytes from Rust, in a buffer as long as the game's, zeros behind them.
+struct PackedTrack {
+    u8 bytes[sizeof(((SavedTracks*)0)->trackBuffer)];
+    u16 size;  // 0: none
+};
+static PackedTrack g_packed;
+static SavedTracks tmdsSavedTracks;
+SavedTracks* savedTracks = &tmdsSavedTracks;
+u8* SavedTracks::readTrack(int, u16* size, s32* error) {
+    if (g_packed.size == 0) {
+        g_faults.set("a saved track was asked for");
+        *error = 1;
+        return 0;
+    }
+    *error = 0;
+    *size = g_packed.size;
+    return g_packed.bytes;
 }
-void SavedTracks::getInfo(s32, TrackInfo*) { g_faults.set("a saved track's header was asked for"); }
+#include "m4_parse_info.inc"
+// The game parses the headers when it loads the save, and copies one here.
+void SavedTracks::getInfo(int, TrackInfo* out) {
+    if (g_packed.size == 0) {
+        g_faults.set("a saved track's header was asked for");
+        return;
+    }
+    parseInfo(g_packed.bytes, out);
+}
 
 // ---- visuals ----
 
@@ -417,8 +446,12 @@ ResourceTable<CollisionMeshTable>::Handle ResourceTable<CollisionMeshTable>::get
 
 #include "m4_model_exists.inc"
 
-struct TrackLoader;
-static TrackLoader* trackLoader;
+#include "m4_track_loader_struct.inc"
+static TrackLoader tmdsTrackLoader;
+static TrackLoader* trackLoader = &tmdsTrackLoader;
+extern "C" {
+#include "m4_track_loader_decls.inc"
+}
 #include "m4_track_loader.inc"
 
 // ---- the race ----
@@ -441,9 +474,6 @@ struct NetworkGame {
     u8* trackData;
 };
 static NetworkGame* networkGame;
-static void trackLoaderUnpack(TrackLoader*, TrackInfo*, const u8*, u16, std::vector<uintptr_t>*) {
-    g_faults.set("a packed track was asked for");
-}
 
 extern "C" void trackSceneSetStartModel(TrackScene* self, Visual3d* startModel);
 static Visual3d* g_startModel;
@@ -520,8 +550,11 @@ static TrackPiece* tmdsPieceInSlot(RaceTrack* self, u8 idx) {
 
 // ---- the editor's grid (puzzles and prebuilds) ----
 
-struct EditorUi;
-static EditorUi* editorUi;
+struct EditorUi {
+    u8 trackValid;
+};
+static EditorUi tmdsEditorUi;
+static EditorUi* editorUi = &tmdsEditorUi;
 static void editorUiEnableRedo(EditorUi*, int) {}
 static void editorUiEnableUndo(EditorUi*, int) {}
 static void editorUiUpdateMeter(EditorUi*) {}
@@ -596,6 +629,24 @@ static_assert(offsetof(TrackPieceInfoView, groundOffset) == offsetof(TrackPieceI
 static_assert(offsetof(TrackPieceInfoView, raisedOffset) == offsetof(TrackPieceInfo, raisedOffsetX), "view layout");
 static_assert(offsetof(TrackPieceInfoView, direction) == offsetof(TrackPieceInfo, directionX), "view layout");
 
+// ---- the editor's track check ----
+
+struct StateMachine {
+    int next;
+    void setNextState(int state) { next = state; }
+};
+static StateMachine tmdsStateMachine;
+static StateMachine* stateMachine = &tmdsStateMachine;
+static void editorUiShowHelp(EditorUi*, int, int) {}
+struct MenuScreen {
+    void enter(int) {}  // shows the message for `result`
+};
+struct TrackCheckScreen : MenuScreen {
+    s32 result;
+    void enter(int prevState);
+};
+#include "m4_track_check.inc"
+
 // ---- medals and times ----
 
 extern "C" {
@@ -609,7 +660,9 @@ void loadSkinShop(Progression*) {}
 
 struct RaceResultScreen {
     s32 raceTime;
+    u32 retries;
     s32 getRaceMedal();
+    s32 getPlatformMedal();
 };
 #include "m4_race_medal.inc"
 
@@ -738,6 +791,40 @@ static void startRun() {
     tmds_lua_budget_reset((size_t)64 << 20);
 }
 
+// Pieces on their own, while the race's track and the editor's grid are there and empty: a TrackPiece looks at both.
+struct LoosePieces {
+    std::vector<uintptr_t> list;
+    LoosePieces() {
+        g_meshesLazy = true;
+        raceTrack = new RaceTrack();
+        editorGrid = new EditorGrid();
+    }
+    // Also the pieces the editor's grid was given: it only points to them. ~RaceTrack finds none.
+    ~LoosePieces() {
+        for (size_t i = 0; i < list.size(); i++) {
+            delete (TrackPiece*)list[i];
+        }
+        delete raceTrack;
+        raceTrack = 0;
+        delete editorGrid;
+        editorGrid = 0;
+    }
+    void rows(int* out5, int cap) const {
+        for (size_t i = 0; i < list.size() && (int)i < cap; i++) {
+            const TrackPiece* p = (const TrackPiece*)list[i];
+            const int row[5] = {(int)p->id, p->rotation, p->position.x, p->position.y, p->position.z};
+            memcpy(out5 + i * 5, row, sizeof(row));
+        }
+    }
+    std::vector<TrackPiece*> pieces() const {
+        std::vector<TrackPiece*> out;
+        for (size_t i = 0; i < list.size(); i++) {
+            out.push_back((TrackPiece*)list[i]);
+        }
+        return out;
+    }
+};
+
 static TrackPiece* pieceAt(int i, int pillar) {
     if (raceTrack == 0 || i < 0 || i >= 127 || raceTrack->pieces[i] == 0) {
         return 0;
@@ -833,6 +920,8 @@ struct TmdsTrackSceneOut {
 
 void tmds_tracks_files_reset(void) noexcept {
     endRun();
+    reserveNames();
+    memset(&g_packed, 0, sizeof(g_packed));
     g_files.clear();
 }
 
@@ -966,6 +1055,150 @@ int tmds_tracks_load(const char* name) {
         raceTrackSetPieces(raceTrack, editorGrid->pieces, TRUE);
     }
     g_meshesLazy = false;
+    TMDS_ENTRY_END
+}
+
+// ---- packed tracks (M8) ----
+
+// The track the entries below read; copied. Preconditions (Rust gate, before each of them): the size is the one its piece count
+// needs; its environment is the run's, its time of day 0..2; every id is in the catalog; for tmds_tracks_load_packed also cells 0..19.
+int tmds_tracks_packed(const unsigned char* bytes, int len) {
+    TMDS_ENTRY_BEGIN
+    g_faults = Faults();
+    memset(&g_packed, 0, sizeof(g_packed));
+    if (len < 0 || (size_t)len > sizeof(g_packed.bytes)) {
+        throw std::runtime_error("a packed track larger than the game's buffer");
+    }
+    memcpy(g_packed.bytes, bytes, (size_t)len);
+    g_packed.size = (u16)len;
+    TMDS_ENTRY_END
+}
+
+// trackLoaderUnpackInfo on its own. Precondition (Rust): at least the header's 52 bytes.
+int tmds_tracks_unpack_info(const unsigned char* bytes, TmdsTrackInfo* out) {
+    TMDS_ENTRY_BEGIN
+    g_faults = Faults();
+    TrackInfo info;
+    trackLoaderUnpackInfo(trackLoader, &info, bytes);
+    infoOut(info, out);
+    TMDS_ENTRY_END
+}
+
+// trackLoaderUnpack into a new TrackInfo: the header, and the pieces as tmds_tracks_load_rows gives them. After begin, before load.
+int tmds_tracks_unpack(TmdsTrackInfo* out, int* out5, int cap, int* count) {
+    TMDS_ENTRY_BEGIN
+    if (trackScene == 0 || raceTrack != 0 || g_packed.size == 0) {
+        return 2;
+    }
+    LoosePieces loose;
+    TrackInfo info;
+    trackLoaderUnpack(trackLoader, &info, g_packed.bytes, g_packed.size, &loose.list);
+    infoOut(info, out);
+    *count = (int)loose.list.size();
+    loose.rows(out5, cap);
+    TMDS_ENTRY_END
+}
+
+// trackLoaderPack with TrackEditor::saveTrack's buffer. The pieces: those of a script (`name`, whose header then replaces that of
+// `info` as far as trackLoaderLoadTrack sets it), then `rows5`: id, rotation, cell each. `grid`: through the editor's grid, as
+// saveTrack has them; else in this order from entry 0 on, which takes 127. `out` has 0x250 bytes. Preconditions as for
+// tmds_tracks_load.
+int tmds_tracks_pack(const char* name, const int* rows5, int rows, int grid, TmdsTrackInfo* info, unsigned char* out, int* len) {
+    TMDS_ENTRY_BEGIN
+    if (trackScene == 0 || raceTrack != 0) {
+        return 2;
+    }
+    LoosePieces loose;
+    TrackInfo t;
+    infoIn(*info, &t);
+    if (name != 0) {
+        trackLoaderLoadTrack(trackLoader, &t, name, &loose.list);
+    }
+    for (int i = 0; i < rows; i++) {
+        const int* r = rows5 + 5 * i;
+        // Whole cells of 32 x 8 x 32 units. Written here, not by a loader: a wrong place would come back as another cell.
+        VecFx32 at = {r[2] * 0x20000, r[3] * 0x8000 + 0x59a + pieceYOffsetByEnvironment[raceSetup->environment], r[4] * 0x20000};
+        loose.list.push_back((uintptr_t) new TrackPiece((u32)r[0], &at, r[1]));
+    }
+    if (loose.list.size() > (grid ? 126u : 127u)) {
+        throw std::runtime_error("more pieces than slots");
+    }
+    std::vector<TrackPiece*> pieces = loose.pieces();
+    TrackPiece* array[127] = {0};
+    std::copy(pieces.begin(), pieces.end(), array);
+    if (grid) {
+        editorGridAddPieces(editorGrid, &pieces, 0);
+    }
+    *len = trackLoaderPack(trackLoader, &t, grid ? editorGrid->pieces : array, out, 0x250);
+    infoOut(t, info);
+    TMDS_ENTRY_END
+}
+
+// Loads the packed track: raceTrackLoad (the race setup's difficulty is 6), or, `editor`, TrackEditor::loadTrack's way (mode 6), and
+// a test drive's raceTrackSetPieces(.., TRUE).
+int tmds_tracks_load_packed(int editor) {
+    TMDS_ENTRY_BEGIN
+    if (trackScene == 0 || raceTrack != 0 || g_packed.size == 0) {
+        return 2;
+    }
+    g_meshesLazy = true;
+    raceTrack = new RaceTrack();
+    if (!editor) {
+        if (!raceTrackLoad(raceTrack)) {
+            g_faults.set("raceTrackLoad failed");
+        }
+    } else {
+        editorGrid = new EditorGrid();
+        std::vector<uintptr_t> list;
+        trackLoaderUnpack(trackLoader, &raceTrack->trackInfo, g_packed.bytes, g_packed.size, &list);
+        std::vector<TrackPiece*> pieces;
+        for (size_t i = 0; i < list.size(); i++) {
+            pieces.push_back((TrackPiece*)list[i]);
+        }
+        editorGridAddPieces(editorGrid, &pieces, 0);
+        raceTrackSetPieces(raceTrack, editorGrid->pieces, TRUE);
+    }
+    g_meshesLazy = false;
+    TMDS_ENTRY_END
+}
+
+// TrackEditor::checkTrack and TrackCheckScreen::enter on the track the editor's way loaded. `result`: the screen's own, 1 for
+// nothing missing; `valid`: whether it goes on to the test drive; `laps`: the track's laps afterwards.
+int tmds_tracks_check(int* result, int* valid, int* laps) {
+    TMDS_ENTRY_BEGIN
+    if (raceTrack == 0 || editorGrid == 0) {
+        return 2;
+    }
+    triggerListClear(triggerList);
+    raceTrackSetPieces(raceTrack, editorGrid->pieces, 0);
+    raceTrackMakeFinishLines(raceTrack);
+    raceTrackMakeCheckpoints(raceTrack);
+    stateMachine->next = 0;
+    editorUi->trackValid = 0;
+    TrackCheckScreen screen;
+    screen.enter(0x56);
+    *result = screen.result;
+    *valid = stateMachine->next == 0x56 && editorUi->trackValid;
+    *laps = raceTrack->trackInfo.lapCount;
+    TMDS_ENTRY_END
+}
+
+// The medal for a race time, or for a number of retries, on the packed track: RaceResultScreen::getRaceMedal, getPlatformMedal.
+// Ends any run.
+int tmds_tracks_custom_medal(int platform, int value, int* medal) {
+    TMDS_ENTRY_BEGIN
+    startRun();
+    raceSetup = new RaceSetup();
+    raceSetup->mode = platform ? 8 : 1;
+    raceSetup->difficulty = 6;
+    playerManager = new PlayerManager();
+    raceTrack = new RaceTrack();
+    savedTracks->getInfo(0, &raceTrack->trackInfo);
+    RaceResultScreen screen;
+    screen.raceTime = value;
+    screen.retries = (u32)value;
+    *medal = platform ? screen.getPlatformMedal() : screen.getRaceMedal();
+    endRun();
     TMDS_ENTRY_END
 }
 

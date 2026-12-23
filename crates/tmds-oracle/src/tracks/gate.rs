@@ -18,6 +18,8 @@
 //!   filled.
 //! - `.hzc`: the loader's counts (as for M3), vertex indices, and the grid's lists (indices in range, no cycle).
 //! - ghosts: the counts `loadFile` allocates from, multiplied in `u32` as the game does; a product that wraps is refused.
+//! - packed tracks (`trackLoaderUnpack`, `raceTrackLoad`): exactly as many bytes as the pieces they count need; environment and time
+//!   of day 0..2; and per run the environment, ids and cells (`TrackGame`). Where the fields lie is read here once more, by us.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,6 +36,53 @@ pub(super) struct TableSummary {
     pub environment: i32,
     pub ids: BTreeSet<i32>,
     pub pieces: usize,
+}
+
+/// A packed track, as far as the gates of a run need it.
+#[cfg_attr(not(tmds_oracle_game), allow(dead_code))]
+pub(super) struct PackedSummary {
+    pub environment: i32,
+    /// Id, and the largest of the cell's three numbers.
+    pub pieces: Vec<(i32, i32)>,
+}
+
+/// See the module's documentation. Names no value but numbers of the format.
+#[cfg_attr(not(tmds_oracle_game), allow(dead_code))]
+pub(super) fn packed(b: &[u8]) -> Result<PackedSummary, String> {
+    const HEADER_BITS: usize = 409;
+    const PIECE_BITS: usize = 28;
+    let bits = |at: usize, width: usize| -> i32 {
+        (0..width).fold(0, |v, i| {
+            let at = at + i;
+            v | i32::from(b.get(at / 8).map_or(0, |x| x >> (at % 8) & 1)) << i
+        })
+    };
+    if b.len() < HEADER_BITS.div_ceil(8) {
+        return Err(format!("{} bytes, fewer than a header", b.len()));
+    }
+    let count = bits(402, 7) as usize;
+    let needed = (HEADER_BITS + PIECE_BITS * count).div_ceil(8);
+    if b.len() != needed {
+        return Err(format!(
+            "{} bytes for {count} pieces, which need {needed}",
+            b.len()
+        ));
+    }
+    let (environment, time_of_day) = (bits(209, 2), bits(211, 2));
+    if environment > 2 || time_of_day > 2 {
+        return Err(format!(
+            "environment {environment}, time of day {time_of_day}"
+        ));
+    }
+    let pieces = (0..count).map(|i| {
+        let at = HEADER_BITS + PIECE_BITS * i;
+        let cell = [10, 16, 22].map(|k| bits(at + k, 6));
+        (bits(at, 8), cell.into_iter().max().unwrap_or(0))
+    });
+    Ok(PackedSummary {
+        environment,
+        pieces: pieces.collect(),
+    })
 }
 
 pub(crate) type Entries = [(GameValue, GameValue)];

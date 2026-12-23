@@ -725,9 +725,10 @@ Two guards sit in the glue, where only the game's state can tell. How often each
 
 All other reads of `pieces[255]` match no piece, as on the DS. The gate refuses no ROM file.
 
-**One lock** (`src/lock.rs`) is held around the calls of the Lua, g3d, M3, track and car references; before M4 the first three
-had one each, and the last two use their libraries. The VFS index (`vfs_index.rs`) and `lua::fx_shims` do not take it: they
-keep no state between calls. A `TrackGame` or `CarGame` holds it while it lives.
+**One lock** (`src/lock.rs`) is held around the calls of every reference that keeps state; before M4 the Lua, g3d and M3 references
+had one each, and the later ones use their libraries. The VFS index (`vfs_index.rs`) and `lua::fx_shims` do not take it: they
+keep no state between calls. A `TrackGame`, `CarGame`, `GhostGame`, `UiGame` or `SaveGame` holds it while it lives, so a test opens
+one after the other.
 
 ### What the track oracle established (2026-12-22)
 
@@ -806,7 +807,7 @@ test alone and all together.
   reaching `trackSceneSetStartModel` is checked for races and platform tracks.
 - **`raceSetupSetRace`, `raceSetupNextShuffledTrack`** (`race_setup.cpp:148`, `:228`)**:** they need the profile, the save
   tables and random numbers. The mode rules of tracks.md 1.2 stay read from code.
-- **`trackLoaderUnpack`** (`ov002_track_loader.cpp:256`)**, saved tracks:** M8. **Material value strings:** M3.
+- **`trackLoaderUnpack`** (`ov002_track_loader.cpp:256`)**, saved tracks:** [M8](#m8-custom-tracks-saves). **Material value strings:** M3.
 - **Branches no input reached:** a piece whose neighbours take all nine dup variants (the highest index reached is 6), and a
   drop that hits a pillar (72 sampled starts stand on pillars; no segment hit one).
 - `strtod`, `snprintf` and `std::map` are the host's. GCC and Clang builds were not tried.
@@ -978,7 +979,7 @@ decompilation, they fail.
   `VehicleSelectScreen` and `ShopSkinListScreen` are not built.
 - **Lamps** (`playerCarSetBrakeLights`, `playerCarSetReverseLights`), **hiding cars that overlap** (cars.md 2.9), the layer's own
   sort (the test sorts by `drawOrder`, stable, as cars.md 2.7 describes it), `keepModel`.
-- **The save's bits before the shop's table** (CRC, block markers): M7. Here `ShopLocks::load` gets its 289 bits directly.
+- **The save's bits before the shop's table** (CRC, block markers): [M8](#m8-custom-tracks-saves). Here `ShopLocks::load` gets its 289 bits directly.
 - **`CarRecording::writeFrame`** and the validity of ghost records: in [M6](#m6-ghosts).
 - `std::map`, `std::vector` and `snprintf` are the host's. GCC and Clang builds were not tried.
 
@@ -1292,6 +1293,197 @@ $env:CARGO_TARGET_DIR = "target/m7-oracle"
 $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test ui_core_vs_game -- --include-ignored
+```
+
+## M8: custom tracks, saves
+
+L2 for M8: tmds-core `custom`, `save`, and `place` on custom tracks, against the game's own packer, unpacker, race loader, track
+check, save writer and save loader, host-built. Modules `tmds_oracle::tracks` (packed tracks, on the M4 library) and
+`tmds_oracle::saves` (`SaveGame`); tests `tests/custom_core_vs_game.rs`, `tests/saves_core_vs_game.rs`. Specs:
+[formats/custom-tracks.md](formats/custom-tracks.md), [formats/save.md](formats/save.md).
+
+**The game writes the data.** tmds-core's own tests read what an encoder of ours wrote. Here `trackLoaderPack` packs the tracks and
+the save tables' own code writes the chips; none of that encoder is used. What the tests put into packed bytes themselves is said
+below.
+
+**Privacy.** Names are invented, profiles random, and no save file was looked for or read. No assertion prints a name or a byte:
+comparisons say which field, slot or table differs. `GameTrackInfo` and `GameSavedTrack` leave names and bytes out of `Debug`.
+
+### What is compared, and whose code runs
+
+Lines are those of the decompilation at `8a30d68`; the function names are the anchor.
+
+| tmds-core | The game's code |
+|---|---|
+| `TrackHeader::decode`: every field, the cut names, the mark for leftover bytes | `trackLoaderUnpackInfo` (`ov002_track_loader.cpp:283`), `SavedTracks::parseInfo` (`saved_tracks.cpp:228`) |
+| `PackedTrack::decode`: pieces, order, size | `trackLoaderPack` (`ov002_track_loader.cpp:196`) wrote them, `trackLoaderUnpack` (`:256`) reads them |
+| `CustomTrack::load`: placement, triggers, start, laps | `raceTrackLoad` with difficulty 6 (`ov002_race_track.cpp:460`), then as in [M4](#m4-tracks) |
+| `missing` | `TrackCheckScreen::enter` (`track_check_screen.cpp:68`) after the steps of `TrackEditor::checkTrack` |
+| `TrackHeader::has_author_run`, `custom_medal_times` | `TrackInfo::isValidated`, `setAuthorTime` (`track_info.cpp:79,97`) |
+| `TrackHeader::medals`: which goals there are | `getRaceMedal`, `getPlatformMedal` (`race_result_screens.cpp:577,620`) at each goal and one step to either side |
+| `SaveFile::tables`: place, check value, wrong markers | each table's `load` (`profile.cpp`, `shop_locks.cpp`, `profile_progress.cpp`, `saved_track_slots.cpp`) through `SaveReader`, called one by one by our glue; `SaveTables::load` confirms the places, and of the check values only whether all ten are right |
+| `Slot`: free, both copies' checks, copies that differ, the track | `SavedTracks::readCopy`, `readTrack`, `getInfo` (`saved_tracks.cpp:98-154`) |
+| `is_damaged`, `NotASave`, `Empty`, `Damaged` | `SaveTables::load` (`save_tables_load.cpp:169`) with `loadHeaders` (`saved_tracks.cpp:43`): what it resets, repairs and drops |
+
+**Written by us, so not the game's word:** the chip, whose power can fail after any byte (`Chip` in `cpp/saves_harness.cpp`); the
+order of the save screen's calls (`SaveScreen::update`: `writeTrack`, then `save`); the loop that runs each table on its own and its
+verdict on each (`checkTables`, `Buffered::good`: the comparison `SaveTables::load` makes, whose result per table it does not tell); the
+count of wrong markers in a track, for which the glue reads each copy a second time, with the game's `SaveReader` but at addresses of its
+own (`tmds_saves_probe`), since `readCopy` keeps its count to itself; that a name shows a visible sign for a control character. The rule that both sides are held to in `the_check_value` is save.md §2.2, written
+out in the test.
+
+**In packed bytes the tests set themselves:** random headers for the two header readers; goals and the platform flag for the medals;
+cells 20 to 63, which the packer is not given; damage.
+
+### Build (`build.rs`, `build_m8`, `build_m4`)
+
+`tmds_oracle_m8` has one unit, `cpp/saves_harness.cpp`. `save_tables_load.cpp`, `save_tables_save_check.cpp`,
+`saved_track_slots.cpp`, `profile.cpp` and `shop_locks.cpp` are included whole, the rest is cut out (`m8_extracts`). No type is
+retyped: `save_tables.h` is the game's. Packer, unpacker, check and medals are new cuts in `m4_extracts`; the M4 glue now has the
+game's `SavedTracks` class and holds one packed track in it.
+
+| Game code | Problem | Handling |
+|---|---|---|
+| `saved_tracks.cpp:15-22` | declares the slot functions with other types than they are defined with: `u32` for `u8`, the base class for the class | the functions are cut out without the declarations; overloads of ours cast the pointer and keep the `u8` |
+| `ProfileProgress::getMedals` | a `case` jumps over an initialisation, which C++ forbids | cut out without it |
+| `trackLoaderUnpack` | the piece list is a `std::vector<u32>` of pointers | `uintptr_t` |
+| `SavedTracks`' two buffers | start as what the heap held | zeroed, so that no run depends on it |
+
+**Names need room.** `Application::start` reserves places in the name tables. Without that a table grows while a track is loaded, and
+copies all names within the pool of 0x4000 bytes they share. With many different blocks the pool was then full, and the game read
+through an unset offset: an access violation, found with 100 random blocks. It was the glue's omission, not the game's fault: the glue
+now runs those ten lines of the game's (`m4_reserve_names.inc`).
+
+### Input gates (refuse; never decide a result)
+
+- **Packed tracks** (`tracks::gate::packed`), by their real size: exactly the bytes their piece count needs; environment and time of
+  day 0 to 2; the environment is the run's; every id in the catalog the game loaded; for a load, cells 0 to 19 and at most 126 pieces
+  in the editor's grid. Only the two header readers get arbitrary bytes, at least 52.
+- **Chips:** 64 KiB exactly. A good list with a track above 0x21C bytes would overrun the game's buffer. `storeTrack` gets 1 to 0x21C
+  bytes, in a buffer of 0x21C, since `parseInfo` reads 52 whatever the size says.
+
+### What the oracle established (2026-12-22)
+
+**No mismatch between tmds-core and the game.** The counts are pinned in the tests.
+
+- **Headers:** 40 000 random ones, every bit alone, in both of the game's readers; 402 more, each with one bit of one field, written by
+  the packer. The "second" is the hour again, as the spec says.
+- **The 123 tables,** 6478 pieces, packed twice: through the editor's grid (in 6 Rally tables the pieces 57 move to the front), and in
+  the loader's order. The first are placed as `CustomTrack::load` places them, the second also exactly as tmds-core's **built-in**
+  tracks. So both of the game's routes agree, too.
+- **Made-up tracks:** 900, with every number of pieces and all 402 ids. 453 placed alike (12 889 pieces), 139 without a start. 308
+  have a piece that covers a cell outside the grid: tmds-core refuses them. **The game refuses nothing,** it would write next to its grid;
+  there our guard `checkedCell` (`cpp/tracks_harness.cpp`) stops it, for the same 308. 3054 pieces in cells 20 to 63 are unpacked alike.
+- **The check:** 972 mixes of start, multilap, finish and checkpoint blocks, and the 123 tables. The game names one thing that is
+  missing, `missing` names all: the game's is always among them, and nothing is missing for one side only.
+- **Goals:** 65 706 graded runs, on platform tracks with 255 and 256 retries each time; author's runs over all 256 numbers of retries.
+- **Chips the game wrote:** 9 with 0 to 60 tracks, all tables and sizes among them, and 900 states of three saves in which tracks are
+  saved, overwritten and deleted. **Every byte the game wrote is one that tmds-core counts to a table or a track, and the other way
+  round.**
+- **Interrupted savings:** 6296 chips, the power failing after every byte of six savings (a new track, a larger, a smaller and one of
+  the same size over an old one, a deletion, all tables).
+- **Interrupted repairs:** 1084 chips, the power failing after every byte of the repair at the game's start (in the right place, in a free
+  slot's, over another track, over another track's only good copy). It never does more harm than the whole repair, but as much from the
+  first byte on.
+- **Damage:** 1215 chips with one wrong bit, 400 with much more, one without any marker, 306 without a save.
+- **Deliberate errors:** one bit in 415 places of a chip: all noticed but two in a marker of a second copy that nobody reads; each bit
+  of a header and of nine pieces.
+
+**Known differences,** both intended:
+
+- `sizes_no_track_has`: the game reads a track of any size; tmds-core only of 52 to 496 bytes, and only when the size fits the pieces.
+  Of the sizes 1 to 500 the game keeps all, tmds-core shows 128. The game writes no others.
+- **0 laps on a multilap track:** the check sets 2 and lets it pass; `missing` says `Laps`, because a race with 0 never ends.
+
+**What the oracle found that the specs did not have** (they do now):
+
+- **A saving interrupted while a table is written resets the whole save** (save.md §3.3). That is so for 77
+  to 79 bytes of every saving, those of the list of tracks, and for all others when they are written too: their check value is then
+  wrong, and one wrong table resets all ten (§5.3).
+- **A misplaced repair can lose another track** (save.md §3.3): when it goes over the first copy of a track whose second copy is bad.
+  That track was readable before the game's start and is gone after it. 29 cases among the 400 chips.
+- **"No goal" counts for the game on platform tracks:** a stored 255 is met by up to 255 retries, since the test is "less or
+  equal", and not by 256: the race counts them in an `s32` without a limit (`RaceTrack::respawnCount`). So a track without goals gives gold
+  to everyone who needs no more than 255. (For times 0 is never met.)
+- **Checkpoints in a finish's plane** (custom-tracks.md §2.6): these 13 pairs are all there are, each in all
+  rotations, turned either way:
+
+  | Finish or multilap block | Checkpoint two rows above | Two rows below |
+  |---|---|---|
+  | Stadium 23 | 25 | |
+  | Desert 7 | 17, 24, 51, 107 | |
+  | Desert 16 | 24 | 24 |
+  | Rally 18 | 19 | |
+  | Rally 60 | 19, 24 | 19, 33, 44, only with block 60 in row 16 or higher |
+
+  Below row 16 the pillars of block 60 fill the place below it;
+  `trackPieceCreatePillars` makes none above row 15. **How they were found:** by comparing the areas (`TriggerPlane` counts up to 0.55 of
+  the sides) of 1 861 024 pairs, the finish in every row, the checkpoint in every free place up to two columns and four rows away. The
+  planes are then exactly the same, the next ones 7 units apart (the longest step of a medal ghost is 2.34), and the areas share 0.5 to
+  5.8 units of height. The game's own race passes both in one update for each of them, driven through the middle of what they share.
+  Driving without that comparison, 25 lines through each finish in four rows at one speed, finds the same but for Desert 16 and 24, which
+  share only half a unit.
+- **What then happens** is as the spec has it for an ordinary start: the finish is judged first, and the car has to cross again. On a
+  multilap track nothing is lost: the first crossing is the ignored one, and from then on each counts the lap and passes the checkpoint
+  for the next.
+
+**Triggers near a start** (custom-tracks.md §2.6), in the game's race loop, from every start block in all rotations, in rows 0, 5, 14
+and 16. The car makes a small movement, or none, and the game looks at a point 2 to 3.5 units ahead of that.
+
+- **Straight movements:** none, forwards, back, up and down, with 1 055 104 free places for checkpoints and finishes up to two columns
+  and four rows away. The only hit is Desert's finish 7 two rows below multilap block 16.
+- **Two of these in turn:** Rally's checkpoint 19 is passed too, two rows above the starts 31 and 42, and above 60 when that is raised,
+  not on the ground. The second movement is always **up**. The first is rest, in all 154 places, and depending on the rotation forwards or
+  back: it takes the test point to the other side of the plane, below the checkpoint. So a car that rests and then rises a little is
+  enough.
+- **One slanted movement,** in 4058 directions spread over the whole sphere, with 2 715 072 free places up to two columns away, in all
+  rows. Only triggers whose area is within the look-ahead were put into the race, since no other can be reached. Besides Desert's 16 and
+  finish 7 these 12 are passed, exactly those that S-core had calculated from tmds-core's matrices:
+
+  | Start | Passed | Directions of 4058 |
+  |---|---|---|
+  | Stadium 4, raised | checkpoint 123 one row below, in the column behind it, turned at right angles | 13 |
+  | Stadium 4, raised | 126 or 127 two rows below, in the same column and turned so | 54 |
+  | Stadium 4, raised | 128 one, two or three rows below, in the same column and turned so | 124 to 143 |
+  | Stadium 23, raised | 128 four rows below | 86 to 96 |
+  | Desert 4, raised | **finish** 7 two rows below | 383 to 1748 |
+  | Desert 16, raised | 24 two rows below | 100 to 112 |
+  | Rally 31, 42 | 19 two rows above | 1096 to 1140 |
+  | Rally 60, raised | 19 two rows above | 398 to 420 |
+
+  Another 32 ways to place a checkpoint behind Stadium's start 4 are within the look-ahead, but none of these movements passes them. Nor
+  did two in turn, any of 27 and then any of 1353, tried once from row 5; that is not part of the tests.
+
+Whether a settling car moves like this in the countdown is not known.
+**The line of a multilap start,** the ROM's 25: at rest the line is crossed in the countdown on all of them, which uses up the
+crossing the race ignores. Driving off crosses it again for rotations 0 and 1 (14 tracks), not for 2 and 3 (11). Both numbers are the
+spec's.
+
+The tests pass alone, in parallel, optimized, and under MSVC's AddressSanitizer. In a build without the decompilation all fail; without
+`TMDS_ROM`, the 18 that read it.
+
+### Not run, and why
+
+- **How a waiting car really moves:** the M8 tests put it where they want. Its physics is in [M5](#m5-cars).
+- **Checkpoints at right angles to a finish,** and Stadium's checkpoint 129, which lies flat: left out; there it takes a coincidence.
+- **`TrackEditor::saveTrack`:** its parts run, but not the copy of twelve bytes from an eleven-byte profile name (custom-tracks.md §4)
+  nor the date. A twelfth byte is packed, cut and marked alike.
+- **A track's way in from outside** (Send Track, network race): the packed bytes are the same; the messages are not run.
+- **The real chip** (`game_card_backup.cpp`): it writes pages, and what a page holds when the power fails inside it is not known.
+- **A chip that fails:** ours never refuses a read or a write. So the game's results 1 (`ErrorSaveFailed`) and 2 (`ErrorLoadFailed`,
+  after which it has reset all tables in memory) never come up. tmds-core has no counterpart: it reads a file.
+- **Containers** (DeSmuME's footer, longer and shorter files), **`CutOff`**, the sentences for the visitor: no code of the game's.
+- **The contents of the profiles' tables:** tmds-core does not read them. Only their places and check values are compared.
+- **`SaveTables::erase`, `copyProfile`, the save screen's messages, cheats** (which turn saving off).
+- `std::vector` and `strcpy` are the host's. GCC and Clang builds were not tried.
+
+### Commands
+
+```powershell
+$env:CARGO_TARGET_DIR = "target/m8-oracle"
+$env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
+$env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
+cargo test -p tmds-oracle --test custom_core_vs_game --test saves_core_vs_game -- --include-ignored
 ```
 
 ## Unicorn (ROM ARM code)

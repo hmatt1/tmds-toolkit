@@ -4,6 +4,15 @@ Read-only viewing and rendering first. Each milestone ships something you can op
 browser. Every format goes through a spec gate first: its spec is written from the game's code and reviewed
 against that code before any decoder is written (see [docs/verification.md](docs/verification.md)).
 
+**Status, December 2026:** M0 to M9 are done. You can try all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
+What is still open:
+
+- **Side-by-side comparison with the game** running in an emulator. So far the toolkit is checked against the game's own
+  code and by eye.
+- **A real save:** the code that reads your tracks agrees with the game's own save code, but it has not been tried on tracks
+  somebody built in the game.
+- **Music:** the game stores its four pieces as notes for its own instruments, so playing them needs a small synthesizer.
+
 ## M0: Project and app shell
 - Cargo workspace, CI (format, lint, unit tests, WebAssembly build).
 - Open a ROM (file picker or drag-and-drop), check its SHA-1, read the NDS header and file system.
@@ -46,7 +55,7 @@ against that code before any decoder is written (see [docs/verification.md](docs
 
 ## M7: Asset browser extras
 - 2D graphics: tiles, palettes, screens, sprite cells and animations.
-- Strings in every language. Visibility (PVS) data. Sound banks, optionally.
+- Strings in every language. Sound effects. (Visibility data, `.pvs`: the game can read it, but contains none.)
 
 ## M8: Custom tracks (read-only)
 - Read custom tracks from a save file or a shared-track blob and show them in the track viewer.

@@ -1,7 +1,8 @@
 # Custom tracks: the packed track, placement, medals, names, validity
 
-Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::custom`. Read-only: this
-document describes how to read and show a track, not how to write one.
+Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::custom`; the
+oracle has run: the game's own code packed, read, placed and checked the same tracks ([../oracle.md](../oracle.md), M8). Read-only:
+this document describes how to read and show a track, not how to write one.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -240,21 +241,59 @@ crossed while the car waits.
   crossings after 7 **and** after 80 frames (`race_state.cpp:308-311`). Rest alone explains only one.
 - **It makes no difference with one checkpoint or more:** a crossing counts only if every checkpoint is passed. With none, an
   extra crossing would count a lap (inferred). The game's check requires a checkpoint on multilap tracks (§5).
-- **No other trigger comes close enough.** Over all start blocks, checkpoints and finishes, rotations and free places up to 4
-  cells away, no checkpoint is reached from any start, with the test point towards +Z, forwards, up or down. The only hit
-  is a Desert finish two rows below a Desert multilap start, which the check forbids.
+- **A few other triggers are near enough, too.** Nothing in the way of a checkpoint asks whether the countdown is running
+  (`CheckpointTriggerPart::onEnter`, `src/collision/checkpoint_trigger_part.cpp:50-55`; `RaceState::onCheckpoint`,
+  `race_state.cpp:369-375`), so one that is crossed then counts as passed before the race begins.
+  - **With the test point straight towards +Z, forwards, back, up or down, no checkpoint is reached,** from any start block, in any
+    rotation and free place up to two columns and four rows away. The only hit is Desert's finish 7 two rows below multilap block 16,
+    which the check forbids. (Oracle, in the game's race loop.)
+  - **After one small movement at a slant, or two in turn, some are:**
 
-A path check that skips record 0, as `ghosts::run_track` does, therefore gives the right result for every track that passes §5.
+    | Start | Reached | By a movement |
+    |---|---|---|
+    | Rally 31, 42, and 60 when raised | checkpoint 19 two rows above | upwards |
+    | Desert multilap block 16 | checkpoint 24 two rows below | steeply down |
+    | Stadium multilap block 23 | checkpoint 128 four rows below | steeply down |
+    | Stadium 4 | in the column behind it and turned at right angles: checkpoint 123 one row below, 126 or 127 two, 128 one to three | backwards, almost level |
+    | Desert 4 | finish 7 two rows below | down |
+
+    Computed with tmds-core's matrices and the formula of `TriggerPlane::crossedInside`
+    (`src/collision/trigger_plane.cpp:39-67`), then confirmed in
+    the game's race loop, in 4058 directions from every start block: it reaches these and no others (oracle). For the Rally row, a car
+    that rests and then rises a little is enough. Tracks with these pairs can pass the check of §5.
+  - The last row matters without checkpoints: a finish then ends the race at once (`race_state.cpp:317-321`).
+  - **How a waiting car really moves in the countdown is not known,** and so neither is whether any of this happens in the game. None
+    of the 123 built-in tracks has such a pair (computed, **ROM**).
+
+**What this means for a path check.** `ghosts::run_track` does not skip record 0, as this section used to say. It tests it along the
+step from the start matrix, and skips the first crossing of a multilap line, as the game does
+(`crates/tmds-core/src/ghosts/run.rs:275`, `:282-292`). A recording begins when the countdown is over, so what the car crossed before
+is not in it. For a track with one of the pairs above, the result can therefore differ from the race, even if the track passes §5. For
+the built-in tracks it cannot, and custom tracks have no ghosts (§2.4).
 
 **A checkpoint overlapping the finish.** `RaceState::restart` makes finish lines first, then checkpoints
 (`race_state.cpp:258-261`), and each update tests them in that order. If the car passes both in one update, **the finish is judged
-first, without that checkpoint**, and the car has to cross the line again.
+first, without that checkpoint**, and with an ordinary start the car has to cross the line again. On a multilap track nothing is
+lost: the first crossing is the ignored one, and each later one counts the lap and passes the checkpoint for the next (oracle).
 
 - Side by side this cannot happen: the closest parallel planes are 25 (Stadium), 32 (Desert) and 20 u (Rally) apart, and the
   longest step of a medal ghost is 2.34 u.
 - **Stacked it can (ROM).** The planes coincide and the areas overlap when the checkpoint stands exactly two rows above or below,
-  turned the same way or by a half turn: a Desert checkpoint 24 or 51 above finish 7, or a Rally checkpoint 19, 33 or 44 below
-  multilap block 60. Stadium has no such pair.
+  turned the same way or by a half turn. These are all the pairs whose blocks do not overlap:
+
+  | Finish or multilap block | Checkpoint two rows above | Two rows below |
+  |---|---|---|
+  | Stadium multilap block 23 | 25 | |
+  | Desert finish 7 | 17, 24, 51, 107 | |
+  | Desert multilap block 16 | 24 | 24 |
+  | Rally multilap block 18 | 19 | |
+  | Rally multilap block 60 | 19, 24 | 19, 33, 44 |
+
+- **The Rally pairs below block 60** can be built in the editor only with block 60 in row 16 or higher. In rows 1 to 15 it has pillars
+  (`trackPieceCreatePillars`, `ov002_track_piece.cpp:740-743`), which fill the place, and the editor removes what overlaps
+  (`editorGridFindOverlap`, `ov002_editor_grid.cpp:609-646`; `track_editor.cpp:1374-1375`). The race never checks: it writes one block
+  over the other (`raceTrackFillGrid`, `ov002_race_track.cpp:1139-1185`). So a track from elsewhere can have such a pair in any row.
+- One built-in track has a pair: `des/hard/0`, checkpoint 24 above finish 7.
 - Planes at right angles were not measured. There, passing both in one update takes a coincidence.
 
 A viewer may note "checkpoint n shares its plane with the finish". Nothing else changes.
@@ -279,6 +318,12 @@ A viewer may note "checkpoint n shares its plane with the finish". Nothing else 
 
 So **show the stored values; never recompute them.** Time 0 and retries 0xFF mean "none". Both sets are stored whatever the type,
 and only the type's own set counts. Times use the HUD's digits (tracks.md §2.5).
+
+**Known difference: a platform goal of 255.** The result screen compares it like any other, so up to 255 retries meet it
+(`getPlatformMedal`, `race_result_screens.cpp:624-632`). tmds-core says "no goal". That is what is meant: the game sets 0xFF for "no
+result" (`track_info.cpp:110-124`), and its HUD shows such a target as `--` (`src/hud/retries_panel.cpp:142-143`). Only unusual data
+shows the difference: the settings allow at most 254 (`track_settings_screen.cpp:233`), and a track without an author's run is left out
+of the race lists (`src/overlay3/saved_tracks_list.cpp:240`).
 
 ## 4. Names
 
@@ -324,6 +369,11 @@ track-pieces.md §5.1.
 | multilap start: a finish block as well; or no checkpoint | "A multilap track cannot have a separate finish" ; "A multilap track needs at least one checkpoint" |
 | no checkpoint, normal start | nothing: **this is allowed** |
 | laps | the check sets 1 lap for a normal start, and at least 2 for multilap |
+
+**Known difference: 0 laps on a multilap track.** The game's check passes such a track, because it sets the laps to 2 first
+(`track_check_screen.cpp:85-89`). tmds-core reports "0 laps: cannot be finished". Only the editor runs that check. A race takes the
+stored 0 (`ov002_race_track.cpp:493-494`, `race_state.cpp:257`) and counts down from it before it compares with 0 (`:350-351`), so it
+never ends.
 
 **The author's run**: `TrackInfo::isValidated` (`track_info.cpp:79-87`). A race track needs an author time ≠ 0, a platform track
 author retries ≠ 0xFF. Say "The author has not finished this track yet".

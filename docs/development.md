@@ -7,8 +7,8 @@ installs it the first time you run `cargo` in the repository (or run `rustup too
 
 ## Checks (what CI runs)
 
-CI (`.github/workflows/ci.yml`, ubuntu-latest, on every push and pull request) runs exactly these. They need no
-ROM and no decompilation.
+CI (`.github/workflows/ci.yml`, on every push and pull request) runs exactly these on Linux, and `cargo check -p tmds-app` on
+Windows. `macos.yml` does the same check on macOS, weekly and by hand. They need no ROM and no decompilation.
 
 ```powershell
 cargo fmt --all --check
@@ -82,6 +82,7 @@ The `tmds` binary (`crates/tmds-cli`) reads your ROM; it refuses any other image
 ```powershell
 cargo run -p tmds-cli -- rom info  "C:\path\to\TrackMania DS (U).nds"
 cargo run -p tmds-cli -- rom ls    "C:\path\to\TrackMania DS (U).nds"
+cargo run -p tmds-cli -- saves show "C:\path\to\save.sav"   # the tracks in a save; it is only read
 cargo run -p tmds-cli -- vfs ls    "C:\path\to\TrackMania DS (U).nds" Scripts/config
 cargo run -p tmds-cli -- vfs cat   "C:\path\to\TrackMania DS (U).nds" Scripts/config/vehicles.luac > vehicles.luac
 cargo run -p tmds-cli -- vfs extract "C:\path\to\TrackMania DS (U).nds" out\vfs   # --force to reuse a non-empty dir

@@ -576,6 +576,22 @@ fn m4_extracts() -> Vec<M3Extract> {
                 One("BOOL ScriptFile::load(const char* name_) {"),
             ],
         ),
+        extract(
+            "m4_reserve_names.inc",
+            "core/application.cpp",
+            vec![
+                One("NameTable<SpriteNames>::reserve("),
+                One("NameTable<MapNames>::reserve("),
+                One("NameTable<GeneralNames>::reserve("),
+                One("NameTable<CameraNames>::reserve("),
+                One("NameTable<ScriptNames>::reserve("),
+                One("NameTable<LayerNames>::reserve("),
+                One("NameTable<XmlNames>::reserve("),
+                One("NameTable<SoundNames>::reserve("),
+                One("NameTable<GraphicsNames>::reserve("),
+                One("NameTable<AnimNames>::reserve("),
+            ],
+        ),
         // ---- the track's header, the race setup ----
         extract(
             "m4_save_tables.inc",
@@ -590,6 +606,7 @@ fn m4_extracts() -> Vec<M3Extract> {
                 One("struct TrackShopEntry {"),
                 One("struct SkinShopEntry {"),
                 One("struct Progression {"),
+                One("struct SavedTracks {"),
             ],
         ),
         extract(
@@ -597,7 +614,16 @@ fn m4_extracts() -> Vec<M3Extract> {
             "race/track_info.cpp",
             vec![
                 One("TrackInfo::TrackInfo()"),
+                One("void TrackInfo::setup("),
                 One("void TrackInfo::setAuthorTime(s32 authorTime_) {"),
+            ],
+        ),
+        extract(
+            "m4_parse_info.inc",
+            "io/saved_tracks.cpp",
+            vec![
+                One("void SavedTracks::parseInfo("),
+                One("u32 SavedTracks::readU32("),
             ],
         ),
         extract(
@@ -637,6 +663,11 @@ fn m4_extracts() -> Vec<M3Extract> {
             cuts: vec![
                 One("static const fx32 pieceYOffsetByEnvironment[3] ="),
                 One("extern \"C\" void trackLoaderLoadTrack("),
+                One("extern \"C\" u16 trackLoaderPack("),
+                One("extern \"C\" void trackLoaderUnpack("),
+                One("extern \"C\" void trackLoaderUnpackInfo("),
+                One("extern \"C\" void trackLoaderWriteU32("),
+                One("extern \"C\" u32 trackLoaderReadU32("),
             ],
             edits: vec![
                 (
@@ -656,8 +687,45 @@ fn m4_extracts() -> Vec<M3Extract> {
                     },
                     "a pointer kept in a u32",
                 ),
+                (
+                    Edit::InList {
+                        name: "trackLoaderUnpack",
+                        from: "u32",
+                        to: "uintptr_t",
+                        count: 1,
+                    },
+                    "the same list",
+                ),
+                (
+                    Edit::Cast {
+                        before: "piece",
+                        from: "u32",
+                        to: "uintptr_t",
+                        count: 1,
+                    },
+                    "a pointer kept in a u32",
+                ),
             ],
         },
+        extract(
+            "m4_track_loader_struct.inc",
+            "overlay2/ov002_track_loader.cpp",
+            vec![One("struct TrackLoader {")],
+        ),
+        extract(
+            "m4_track_loader_decls.inc",
+            "overlay2/ov002_track_loader.cpp",
+            vec![
+                One("void trackLoaderUnpackInfo("),
+                One("void trackLoaderWriteU32("),
+                One("u32 trackLoaderReadU32("),
+            ],
+        ),
+        extract(
+            "m4_track_check.inc",
+            "menus/track_check_screen.cpp",
+            vec![One("void TrackCheckScreen::enter(int prevState) {")],
+        ),
         M3Extract {
             include: "m4_track_piece.inc",
             file: "overlay2/ov002_track_piece.cpp",
@@ -954,7 +1022,10 @@ fn m4_extracts() -> Vec<M3Extract> {
         extract(
             "m4_race_medal.inc",
             "menus/race_result_screens.cpp",
-            vec![One("s32 RaceResultScreen::getRaceMedal() {")],
+            vec![
+                One("s32 RaceResultScreen::getRaceMedal() {"),
+                One("s32 RaceResultScreen::getPlatformMedal() {"),
+            ],
         ),
         extract(
             "m4_hud_timer.inc",
@@ -2018,6 +2089,87 @@ fn m7_extracts() -> Vec<M3Extract> {
     ]
 }
 
+/// Our glue for M8's saves (see docs/oracle.md, "M8"). Its packed tracks are read and written by the M4 glue.
+const M8_GLUE_SOURCES: &[&str] = &["cpp/saves_harness.cpp"];
+
+/// Game files that glue `#include`s whole from the checkout (tracked so that edits trigger a rebuild).
+const M8_WHOLE_FILES: &[&str] = &[
+    "io/save_tables.h",
+    "io/save_tables_load.cpp",
+    "io/save_tables_save_check.cpp",
+    "io/saved_track_slots.cpp",
+    "io/shop_locks.cpp",
+    "io/profile.cpp",
+    "io/profile.h",
+    "menus/string_helpers.h",
+];
+
+/// What it takes out of the checkout besides whole files.
+fn m8_extracts() -> Vec<M3Extract> {
+    use Cut::One;
+    let extract = |include, file, cuts| M3Extract {
+        include,
+        file,
+        cuts,
+        edits: Vec::new(),
+    };
+    vec![
+        extract(
+            "m8_strings.inc",
+            "menus/text_table.cpp",
+            vec![
+                One("u32 stringLength("),
+                One("void copyString("),
+                One("int compareStrings("),
+            ],
+        ),
+        // Not whole: getMedals jumps over an initialisation, which mwcc allows and C++ does not.
+        extract(
+            "m8_profile_progress.inc",
+            "io/profile_progress.cpp",
+            vec![
+                One("ProfileProgress::ProfileProgress() {"),
+                One("void ProfileProgress::reset() {"),
+                One("void SaveReader::readBytes("),
+                One("void ProfileProgress::load("),
+                One("void SaveWriter::writeBytes("),
+                One("void ProfileProgress::save("),
+                One("u32 ProfileProgress::vf5() {"),
+            ],
+        ),
+        extract(
+            "m8_track_info.inc",
+            "race/track_info.cpp",
+            vec![
+                One("TrackInfo::TrackInfo()"),
+                One("void TrackInfo::copyFrom("),
+                One("BOOL TrackInfo::isValidated() {"),
+                One("void TrackInfo::setAuthorTime("),
+                One("void TrackInfo::setAuthorRetries("),
+            ],
+        ),
+        // Not whole: it declares the slot table's functions with other types than their definitions have.
+        extract(
+            "m8_saved_tracks.inc",
+            "io/saved_tracks.cpp",
+            vec![
+                One("SavedTracks* savedTracks;"),
+                One("int SavedTracks::loadHeaders() {"),
+                One("int SavedTracks::savedCount() {"),
+                One("void SavedTracks::getInfo("),
+                One("u8* SavedTracks::readTrack("),
+                One("u8* SavedTracks::readCopy("),
+                One("void SavedTracks::storeTrack("),
+                One("int SavedTracks::writeTrack() {"),
+                One("int SavedTracks::repairCopy() {"),
+                One("void SavedTracks::deleteTrack("),
+                One("void SavedTracks::parseInfo("),
+                One("u32 SavedTracks::readU32("),
+            ],
+        ),
+    ]
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(tmds_oracle_game)");
     println!("cargo::rerun-if-env-changed=TMDS_DECOMP_DIR");
@@ -2091,6 +2243,8 @@ fn main() {
     // glue uses `normalizePath` (tmds_oracle_game), the name tables (tmds_oracle_m3) and the game's Lua.
     // The car glue uses all of those and the track glue's fixed-point library, so it is built before that; the ghosts'
     // race uses the car glue. The texts, pictures and sounds use the fixed-point library, the name tables and Lua.
+    // The saves use only the entry points' fault text of those.
+    build_m8(&src, &manifest, &out_dir);
     build_m7(&src, &manifest, &out_dir);
     build_m6(&src, &manifest, &out_dir);
     build_m5(&src, &manifest, &out_dir);
@@ -2373,6 +2527,7 @@ fn build_m4(src: &Path, manifest: &Path, out_dir: &Path) {
         .include(manifest.join("shim/tracks"))
         .include(manifest.join("shim/g3d"))
         .include(manifest.join("shim"))
+        .include(manifest.join("cpp"))
         .include(&dir);
     for d in M4_INCLUDE_DIRS {
         build.include(src.join(d));
@@ -2621,6 +2776,54 @@ fn build_m7(src: &Path, manifest: &Path, out_dir: &Path) {
             .flag_if_supported("-fpermissive");
     }
     build.compile("tmds_oracle_m7");
+}
+
+/// Builds the M8 reference (saves) into the static library `tmds_oracle_m8` (C++): the extracts of [`m8_extracts`] cut into
+/// `$OUT_DIR/m8/`, the files of [`M8_WHOLE_FILES`] included from the checkout, and our glue, in the namespace `tmds_m8`. No SDK
+/// header is used. Nothing is written into this repository.
+fn build_m8(src: &Path, manifest: &Path, out_dir: &Path) {
+    let extracts = m8_extracts();
+    let missing: Vec<String> = extracts
+        .iter()
+        .map(|e| e.file)
+        .chain(M8_WHOLE_FILES.iter().copied())
+        .filter(|p| !src.join(p).exists())
+        .map(|p| src.join(p).display().to_string())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these M8 paths are missing: {}",
+        missing.join(", ")
+    );
+    for file in M8_WHOLE_FILES {
+        println!("cargo::rerun-if-changed={}", src.join(file).display());
+    }
+    let dir = out_dir.join("m8");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("creating {}: {e}", dir.display()));
+    write_extracts(&extracts, src, &dir);
+    let mut build = cc::Build::new();
+    build.cpp(true);
+    for shim in ["shim/saves", "shim/g3d", "shim", "cpp"] {
+        build.include(manifest.join(shim));
+    }
+    build.include(&dir).include(src.join("io")).include(src);
+    for file in M8_GLUE_SOURCES {
+        build.file(manifest.join(file));
+    }
+    build.warnings(false);
+    if build.get_compiler().is_like_msvc() {
+        build
+            .flag("/EHs")
+            .define("_CRT_SECURE_NO_WARNINGS", None)
+            .define("NOMINMAX", None);
+    } else {
+        build
+            .flag("-fsigned-char")
+            .flag("-fwrapv")
+            .flag("-fno-strict-aliasing")
+            .flag_if_supported("-fpermissive");
+    }
+    build.compile("tmds_oracle_m8");
 }
 
 /// Cuts every extract out of its game source into `dir`, with its host transformations applied (see [`M3Extract`]).
