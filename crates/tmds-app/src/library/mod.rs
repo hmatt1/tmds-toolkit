@@ -9,8 +9,10 @@
 
 #[cfg(all(feature = "browser-tests", target_arch = "wasm32"))]
 mod browser_tests;
+pub mod bundle;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod folder;
+pub mod ghost;
 pub mod index;
 pub mod pages;
 pub mod rules;
@@ -25,7 +27,7 @@ use eframe::egui;
 use web_time::{Duration, Instant};
 
 use index::{Edit, Index, Item};
-use store::{Answer, Found, Trouble};
+use store::{Answer, Before, Found, Trouble};
 
 /// Bytes on their way into the store. In a browser they are out of our memory at once.
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,19 +48,32 @@ enum Job {
     /// The bytes are there when it has some to store.
     Change(Edit, Option<Bytes>),
     Choose(bool),
+    /// This list with all its files as one.
+    Export(Index),
     Clear,
+}
+
+/// The library as a file.
+pub struct Exported {
+    /// `None`: it would be too large.
+    pub zip: Option<Vec<u8>>,
+    /// What is in it.
+    pub kinds: Vec<String>,
+    /// How many things could not be read.
+    pub lost: usize,
 }
 
 /// What came of a job.
 pub enum Done {
     /// The list is there, or there is none to be had. `true`: it was damaged and has been made again.
-    Loaded(Answer<bool>),
+    Loaded(Answer<(bool, Before)>),
     /// The bytes of an item, whole, and how long that took.
     Read(Item, Answer<Vec<u8>>, Duration),
     Changed(Edit, Answer<()>),
     /// Whether games and saves are to be kept has been remembered. If not, it counts until the window is closed.
     Chosen(Answer<()>),
     Cleared(Answer<()>),
+    Exported(Box<Exported>),
     /// The storage has not answered for so long that it is not waited for any more. If it does answer after all, that counts.
     Silent,
 }
@@ -196,6 +211,11 @@ impl Library {
         self.ask(Job::Clear);
     }
 
+    /// Makes one file of these things.
+    pub fn export(&mut self, index: Index) {
+        self.ask(Job::Export(index));
+    }
+
     /// Whether games and saves are to be kept: the box. It counts at once.
     pub fn choose(&mut self, keep: bool) {
         self.chosen = Some(keep);
@@ -262,7 +282,7 @@ impl Library {
                 a.as_ref().err()
             }
             // Of one file, not of the library.
-            Done::Read(..) | Done::Silent => return Some(done),
+            Done::Read(..) | Done::Exported(_) | Done::Silent => return Some(done),
         };
         // For all the rest there is no room only now, or somebody else is busy: the next time it may work.
         self.trouble = failed
@@ -338,17 +358,41 @@ fn work(store: &mut dyn store::Store, job: Job) -> Reply {
             changed(answer, |a| Done::Changed(edit, a))
         }
         Job::Choose(keep) => chosen(keep, store.choose(keep)),
+        Job::Export(index) => {
+            let read = |i: &Item| store.read(&i.file, i.len);
+            let files = index.items.iter().map(read).collect();
+            exported(index, files)
+        }
         Job::Clear => changed(store.clear().map(|()| Index::default()), Done::Cleared),
     }
 }
 
 fn loaded(found: Answer<Found>) -> Reply {
-    let remade = found.as_ref().map(|f| f.remade).map_err(|e| *e);
+    let what = found.as_ref().map(|f| (f.remade, f.before)).map_err(|e| *e);
     let keep = found.as_ref().ok().map(|f| f.keep);
     Reply {
-        done: Done::Loaded(remade),
+        done: Done::Loaded(what),
         index: found.ok().map(|f| f.index),
         keep,
+    }
+}
+
+/// `files`: what came of reading each item.
+fn exported(index: Index, files: Vec<Answer<Vec<u8>>>) -> Reply {
+    let all = index.items.iter().zip(files);
+    let whole = all.filter_map(|(i, bytes)| Some((i.file.clone(), bytes.ok()?)));
+    let whole: Vec<(String, Vec<u8>)> = whole.collect();
+    let wanted = index.items.len();
+    let index = index.only(|i| whole.iter().any(|(hash, _)| *hash == i.file));
+    let done = Exported {
+        zip: bundle::write(&index, &whole),
+        kinds: index.items.iter().map(|i| i.kind.clone()).collect(),
+        lost: wanted - index.items.len(),
+    };
+    Reply {
+        done: Done::Exported(Box::new(done)),
+        index: None,
+        keep: None,
     }
 }
 

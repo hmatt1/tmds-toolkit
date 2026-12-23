@@ -32,6 +32,14 @@ pub async fn library_load_remade() -> String {
         .map_or_else(trouble, |f| f.remade.to_string())
 }
 
+/// Whether there has been a library before.
+#[wasm_bindgen]
+pub async fn library_before() -> String {
+    web::load()
+        .await
+        .map_or_else(trouble, |f| format!("{:?}", f.before))
+}
+
 fn save(bytes: &[u8]) -> NewItem {
     NewItem {
         kind: SAVE,
@@ -39,6 +47,7 @@ fn save(bytes: &[u8]) -> NewItem {
         file: sha1_smol::Sha1::from(bytes).digest().to_string(),
         len: bytes.len() as u64,
         source: None,
+        ghost: None,
     }
 }
 

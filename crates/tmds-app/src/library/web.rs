@@ -1,13 +1,14 @@
 //! The library in a browser: one IndexedDB database of our own (`docs/studio/library.md` §7.1).
 //!
 //! The site shares its address, and so its storage, with other pages. **So everything here goes by our own exact name:** one database,
-//! two stores in it, nothing else is opened, listed or deleted.
+//! two stores in it, and one mark outside ([`MARK`]). Nothing else is opened, listed or deleted.
 //!
 //! The list and the bytes change in one transaction. The browser makes sure that all of it happens or nothing, also when the page is
 //! closed in the middle, and lets the changes of several tabs wait for each other. The database is opened for each job and closed
 //! again, so that a tab with an older version of the site is never in the way of a newer one that wants to change its form.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 
 use wasm_bindgen::prelude::*;
@@ -15,13 +16,13 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use web_sys::{
     Blob, IdbDatabase, IdbFactory, IdbObjectStore, IdbOpenDbRequest, IdbRequest, IdbTransaction,
-    IdbTransactionMode,
+    IdbTransactionMode, Storage,
 };
 use web_time::Instant;
 
 use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash, keeps, settings_with};
-use super::store::{Answer, Found, Trouble, now};
-use super::{Done, Job, Reply, changed, chosen, loaded};
+use super::store::{Answer, Before, Found, Trouble, now};
+use super::{Done, Job, Reply, changed, chosen, exported, loaded};
 
 /// Nobody else's: `docs/studio/library.md` §6.3.
 pub const DATABASE: &str = "tmds-toolkit.library";
@@ -32,6 +33,31 @@ const FILES: &str = "files";
 /// The entries in [`LISTS`], as JSON texts: the list, and whether games and saves are to be kept, once somebody has chosen.
 const LIST: &str = "library";
 const SETTINGS: &str = "settings";
+/// In `localStorage`: there as long as something is kept. If it is there and the whole database is not, that has been lost, and nobody is
+/// treated as a new visitor. It says nothing else. A browser that clears the whole address takes it along.
+///
+/// Browsers write it to the disk some seconds later. So it can be there although everything was forgotten, if the browser was killed right
+/// after that: a database that is there, and empty, counts more.
+const MARK: &str = "tmds-toolkit.library-kept";
+
+fn marks() -> Option<Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+fn is_marked() -> bool {
+    marks().is_some_and(|m| m.get_item(MARK).ok().flatten().is_some())
+}
+
+/// Only a help: where it cannot be written, nothing else is different.
+fn mark(kept: bool) {
+    if let Some(marks) = marks() {
+        let _ = if kept {
+            marks.set_item(MARK, "1")
+        } else {
+            marks.remove_item(MARK)
+        };
+    }
+}
 
 // --- one job after the other --------------------------------------------------------------------------------
 
@@ -78,6 +104,13 @@ async fn work(job: Job) -> Reply {
         Job::Change(edit, bytes) => {
             let answer = change(&edit, bytes.as_ref()).await;
             changed(answer, |a| Done::Changed(edit, a))
+        }
+        Job::Export(index) => {
+            let mut files = Vec::new();
+            for i in &index.items {
+                files.push(read(&i.file, i.len).await);
+            }
+            exported(index, files)
         }
         Job::Choose(keep) => chosen(keep, choose(keep).await),
         Job::Clear => changed(clear().await.map(|()| Index::default()), Done::Cleared),
@@ -191,7 +224,12 @@ impl Change {
         let request = self.store(LISTS)?.get(&LIST.into()).map_err(refused)?;
         let list = answer(&request).await?;
         if list.is_undefined() {
-            return Ok(Index::default());
+            // Each change writes it, together with the files. So where there are some, it was there.
+            return if self.files().await?.is_empty() {
+                Ok(Index::default())
+            } else {
+                Err(Trouble::Damaged)
+            };
         }
         let text = list.as_string().ok_or(Trouble::Damaged)?;
         if text.len() as u64 > MAX_INDEX_LEN {
@@ -252,12 +290,24 @@ impl Drop for Open {
 }
 
 async fn open() -> Answer<Open> {
+    let is_new = Rc::new(Cell::new(false));
+    open_or_make(true, &is_new).await
+}
+
+/// `make`: if there is no database, a new one is made. Without that it is only noticed, and there is none afterwards either.
+async fn open_or_make(make: bool, is_new: &Rc<Cell<bool>>) -> Answer<Open> {
     let request: IdbOpenDbRequest = factory()?
         .open_with_u32(DATABASE, VERSION)
         .map_err(refused)?;
     let r = request.clone();
-    let make = Closure::once(move || {
+    let made = Rc::clone(is_new);
+    let upgrade = Closure::once(move || {
         // It is new: older forms don't exist yet.
+        made.set(true);
+        if !make {
+            let _ = r.transaction().map(|t| t.abort());
+            return;
+        }
         let db = r
             .result()
             .ok()
@@ -266,26 +316,47 @@ async fn open() -> Answer<Open> {
             let _ = db.as_ref().map(|db| db.create_object_store(store));
         }
     });
-    request.set_onupgradeneeded(Some(make.as_ref().unchecked_ref()));
+    request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
     let db = answer(&request).await;
     request.set_onupgradeneeded(None);
-    drop(make);
+    drop(upgrade);
     db?.dyn_into().map(Open).map_err(refused)
 }
 
 // --- the calls ----------------------------------------------------------------------------------------------
 
 pub async fn load() -> Answer<Found> {
-    let db = open().await?;
+    let is_new = Rc::new(Cell::new(false));
+    // What is lost stays lost until something is kept again, so that it is said on the next visit, too.
+    let db = match open_or_make(!is_marked(), &is_new).await {
+        Err(_) if is_new.get() => {
+            return Ok(Found {
+                index: Index::default(),
+                before: Before::Lost,
+                remade: false,
+                keep: true,
+            });
+        }
+        db => db?,
+    };
     let change = Change::begin(&db.0, IdbTransactionMode::Readonly)?;
     let keep = keeps(change.settings().await?.as_deref());
     let list = change.list().await;
     match list {
-        Ok(index) => Ok(Found {
-            index,
-            remade: false,
-            keep,
-        }),
+        Ok(index) => {
+            let before = if is_new.get() {
+                Before::None
+            } else {
+                Before::There
+            };
+            mark(!index.items.is_empty());
+            Ok(Found {
+                index,
+                before,
+                remade: false,
+                keep,
+            })
+        }
         Err(Trouble::Damaged) => remake(&db.0, keep).await,
         Err(e) => Err(e),
     }
@@ -300,8 +371,12 @@ async fn remake(db: &IdbDatabase, keep: bool) -> Answer<Found> {
             .await?;
         let mut things = Vec::new();
         for name in names.iter().filter(|n| is_hash(n)) {
-            if let Ok(bytes) = stored(db, name, None).await {
-                things.push(super::rules::recognise(name, &bytes));
+            match stored(db, name, None).await {
+                Ok(bytes) => things.push(super::rules::recognise(name, &bytes)),
+                // Not what it was: of no use to anybody.
+                Err(Trouble::Damaged) => {}
+                // It would be missing from the new list for good.
+                Err(_) => return Err(Trouble::Busy),
             }
         }
         let change = Change::begin(db, IdbTransactionMode::Readwrite)?;
@@ -310,6 +385,7 @@ async fn remake(db: &IdbDatabase, keep: bool) -> Answer<Found> {
             Ok(index) => {
                 return Ok(Found {
                     index,
+                    before: Before::There,
                     remade: false,
                     keep,
                 });
@@ -324,6 +400,7 @@ async fn remake(db: &IdbDatabase, keep: bool) -> Answer<Found> {
         change.done().await?;
         return Ok(Found {
             index,
+            before: Before::There,
             remade: true,
             keep,
         });
@@ -407,6 +484,7 @@ pub async fn change(edit: &Edit, bytes: Option<&Blob>) -> Answer<Index> {
     }
     change.put_list(&index)?;
     change.done().await?;
+    mark(!index.items.is_empty());
     Ok(index)
 }
 
@@ -432,7 +510,9 @@ pub async fn clear() -> Answer<()> {
     let list = change.store(LISTS)?.delete(&LIST.into());
     list.map_err(refused)?;
     change.store(FILES)?.clear().map_err(refused)?;
-    change.done().await
+    change.done().await?;
+    mark(false);
+    Ok(())
 }
 
 /// Bytes as the browser stores them best: measured in `docs/studio/library.md` §7.1.

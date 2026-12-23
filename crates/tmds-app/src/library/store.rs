@@ -25,15 +25,26 @@ pub enum Trouble {
     Left,
     /// The library was written by a newer version, and is left alone.
     Newer,
-    /// Another window holds it and does not let go. In a browser, transactions wait for each other.
-    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
+    /// It cannot be read just now: another window holds it and does not let go, or a file cannot be read of which a damaged list would be
+    /// made again.
     Busy,
+}
+
+/// Whether there has been a library before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Before {
+    /// Not in this storage, as far as anyone can tell.
+    None,
+    /// There is nothing now, though something was kept here once and nobody has forgotten it. Only a browser can lose it.
+    Lost,
+    There,
 }
 
 /// The library as it was found.
 #[derive(Clone)]
 pub struct Found {
     pub index: Index,
+    pub before: Before,
     /// The list was damaged and has been made again from the files.
     pub remade: bool,
     /// Whether games and saves are to be kept: the box on the start page.
@@ -108,6 +119,8 @@ pub struct Kept {
     pub on_forget: Option<Trouble>,
     /// How long every call takes.
     pub takes: std::time::Duration,
+    /// Something was kept, and is gone.
+    pub lost: bool,
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -128,6 +141,11 @@ impl Store for Memory {
         kept.on_load.map_or(Ok(()), Err)?;
         Ok(Found {
             index: kept.index.clone().unwrap_or_default(),
+            before: match &kept.index {
+                Some(_) => Before::There,
+                None if kept.lost => Before::Lost,
+                None => Before::None,
+            },
             remade: false,
             keep: keeps(kept.settings.as_deref()),
         })

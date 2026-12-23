@@ -11,26 +11,42 @@ started again in between, and a private window. With the published form of the s
     python tests/browser/run.py ../../target/browser-tests --app dist --rom path/to/rom.nds
 
 it also adds the game to the real app, starts the browser again, and measures how long the game takes to come back. `--save` does the
-same with a made-up save.
+same with a made-up save, and adds a library with that save in it, in a private window.
 
 Only Python's own library is needed. Nothing leaves this computer.
 """
 
 import argparse
+import hashlib
 import http.server
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 8791
 results = []
+
+
+def library(save):
+    """A library with this save in it, as the app exports it (src/library/bundle.rs)."""
+    name = hashlib.sha1(save).hexdigest()
+    item = {"id": "s1", "kind": "save", "name": "PERSONAL NAME", "file": name, "len": len(save), "added": 0}
+    listed = json.dumps({"format": "tmds-library", "version": 1, "generation": 0, "next": 2, "items": [item]}).encode()
+    out, directory = b"", b""
+    for name, data in (("library.json", listed), ("files/" + name, save)):
+        fields = struct.pack("<5H3I2H", 10, 0, 0, 0, 0x21, zlib.crc32(data), len(data), len(data), len(name), 0)
+        directory += b"PK\1\2" + struct.pack("<H", 10) + fields + struct.pack("<3HII", 0, 0, 0, 0, len(out)) + name.encode()
+        out += b"PK\3\4" + fields + name.encode() + data
+    return out + directory + b"PK\5\6" + struct.pack("<4H2IH", 0, 0, 2, 2, len(directory), len(out), 0)
 
 
 def server(store, app, rom, save=None):
@@ -66,6 +82,9 @@ def server(store, app, rom, save=None):
                 if path == name and file:
                     with open(file, "rb") as f:
                         return self.send(f.read())
+            if path == "/library" and save:
+                with open(save, "rb") as f:
+                    return self.send(library(f.read()))
             if path == "/app/" and app:
                 with open(os.path.join(app, "index.html"), encoding="utf-8") as f, open(os.path.join(HERE, "app.js"), encoding="utf-8") as s:
                     page = f.read().replace("<head>", "<head><script>(() => {" + s.read() + "})()</script>", 1)
@@ -174,18 +193,22 @@ def main():
                 for k, v in bad.items():
                     print(f"  FAILED {k}: {v}")
             if a.app:
-                for run in ["without"] + (["add", "next", "next"] if a.rom else []):
-                    got = visit(name, program, profile, f"/app/?run={run}", seconds=70)
+                for run in ["without"] + (["library"] if a.save else []) + (["add", "next", "next"] if a.rom else []):
+                    got = visit(name, program, profile, f"/app/?run={run}", private=run == "library", seconds=70)
                     print(f"{name}, the app, {run}:", json.dumps(got, indent=1, ensure_ascii=False) if got else "NO ANSWER")
                     # What did not come in time is null.
-                    wanted = {"add": ["open_ms", "kept_ms"], "next": ["game_ms"]}.get(run, [])
+                    wanted = {"add": ["open_ms", "kept_ms"], "next": ["game_ms"], "library": ["import_ms", "again_ms"]}.get(run, [])
                     if a.save:
                         wanted += ["save_ms"] if wanted else []
                     home = got and "home" in got
                     missing = [] if home else [w for w in wanted if not got or got.get(w) is None]
                     if missing:
                         print("  FAILED, it never came:", ", ".join(missing))
-                    failed += not got or bool(missing) or got.get("personal", False)
+                    # Here only the pages before have forgotten something.
+                    lost = got and any("although something was kept" in s for s in got.get("said", []))
+                    if lost:
+                        print("  FAILED: it says that something was lost")
+                    failed += not got or bool(missing) or got.get("personal", False) or lost
                     if home:
                         print(f"{name} cannot show the app here, so it was not tried")
                         break

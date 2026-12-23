@@ -64,6 +64,7 @@ fn main() -> eframe::Result {
     // At once, beside the making of the window: the game may be there before it.
     let library = library::Library::of_this_user();
 
+    let graphics = app::say_if_slow(app::SLOW_START);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TrackMania DS toolkit")
@@ -77,6 +78,7 @@ fn main() -> eframe::Result {
         "tmds-app",
         options,
         Box::new(move |cc| {
+            drop(graphics);
             let app =
                 app::TmdsApp::new(cc, library).with_initial_file(&cc.egui_ctx, initial, startup);
             Ok(Box::new(app))

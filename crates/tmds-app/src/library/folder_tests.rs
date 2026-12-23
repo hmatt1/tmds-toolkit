@@ -52,6 +52,7 @@ fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
         file: hash_of(bytes),
         len: bytes.len() as u64,
         source: None,
+        ghost: None,
     }
 }
 
@@ -328,6 +329,32 @@ fn what_cannot_be_read_is_not_called_damaged() {
     fs::remove_file(&path).expect("removes");
     fs::create_dir(&path).expect("a folder");
     assert_eq!(f.read(&item.file, item.len), Err(Trouble::Refused));
+}
+
+/// The list is damaged or missing, and one of the files cannot be read just then: another program has it. Then no list is made without it, and
+/// above all it is not tidied away as something that nobody knows.
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_in_use_is_not_left_out_of_a_new_list() {
+    for damage in [Some(&b"{"[..]), None] {
+        let place = Place::new("in-use");
+        let mut f = place.open();
+        let item = ok(f.keep(&thing(SAVE, b"a save"), b"a save")).items[0].clone();
+        ok(f.keep(&thing(OTHER, b"something"), b"something"));
+        match damage {
+            Some(bytes) => fs::write(f.list(), bytes).expect("writes"),
+            None => fs::remove_file(f.list()).expect("removes"),
+        }
+        let path = ok(f.file(&item.file));
+        let other = File::options().write(true).open(&path).expect("opens");
+        other.lock().expect("locks");
+        let before = place.files();
+        assert_eq!(f.load().map(drop), Err(Trouble::Busy));
+        assert_eq!(place.files(), before, "nothing is removed or written");
+        drop(other);
+        assert_eq!(ok(f.load()).index.items.len(), 2);
+        assert_eq!(ok(f.read(&item.file, item.len)), b"a save");
+    }
 }
 
 /// Files of others stay, whatever is forgotten, also where they look a little like ours.

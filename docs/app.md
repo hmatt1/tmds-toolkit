@@ -46,7 +46,9 @@ and is printed to stderr, without repeating what was typed: it can be a path in 
 They make documentation screenshots reproducible: `docs/images/` was captured this way.
 
 wgpu uses egui-wgpu's default backend choice (on Windows: Vulkan, or DX12). Set `WGPU_BACKEND=dx12` (or
-`vulkan`, `gl`) to force one. The active backend is shown in the status bar and printed to stderr at start
+`vulkan`, `gl`) to force one. The default starts all three to choose from them, which takes about twice as long as Vulkan alone.
+There is no window before that is done. Normally that is about a second; while another program keeps the graphics card busy (a CUDA experiment, many programs that start at once)
+it has taken more than a minute. After 3 s the terminal therefore says "Starting the graphics…". The active backend is shown in the status bar and printed to stderr at start
 (`tmds-app: wgpu backend Vulkan (...)`).
 
 Linux needs no extra dev packages to build: winit loads X11 and Wayland libraries at run time.
@@ -118,8 +120,11 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `library/pages.rs` | The start page and the Library page. They draw, and say what was clicked.               |
 | `library/mod.rs` | `Library`: gives jobs to the store, away from the UI, and has the last known list.        |
 | `library/index.rs`, `rules.rs` | The list of what is kept, as JSON; names, sizes, and whether a save is a newer version. Pure. |
+| `library/bundle.rs` | The library as one file: writes it, and reads it with limits, as it may come from a stranger. Pure. |
+| `library/ghost.rs` | What a ghost file is known by, its time, and which of the game's races it fits. Pure. |
 | `library/store.rs`, `folder.rs`, `web.rs` | What a store does; the desktop's folder; the browser's IndexedDB. |
 | `library/{folder,pages,flow}_tests.rs` | Interrupted writes, several windows, files of others; the pages at three widths; the whole app. |
+| `library/{bundle,ghost,share}_tests.rs` | Hostile library files; what is no ghost; exporting, importing and ghosts in the whole app. |
 | `library/browser_tests.rs`, `../tests/browser/` | The browser's store in real browsers ([below](#the-library-in-real-browsers)). |
 | `intake.rs`      | What an opened file is: the ROM, a save, a single file of the game, or something we don't open, and why. |
 | `app_save_tests.rs` | The whole app with made-up saves: any order, wrong files, a phone's width, the marker tests. |
@@ -220,13 +225,16 @@ Two sources exist, and both can be open at once. When a load finishes, `TmdsApp:
   its hex view. Its ending does not count, nor do its first four bytes alone: other programs' Lua scripts begin like the game's and
   hold the path of their source. They have another header (the game's numbers are 4-byte integers). It opens on top of the game with a
   file browser of its own, closes nothing, and **Back to …** leads to where the visitor was. Another one takes its place.
+- **A ghost file** (`library/ghost.rs`) is kept in the library and listed there, and shown nowhere else yet. It has no mark at its beginning, so its records have to be
+  exactly as the game writes them, up to the size its header names, with a drive in them.
+- **An exported library** (`library/bundle.rs`) is known by its first entry, and what is in it is added.
 - **Everything else is refused**, whatever is open, and nothing of it is shown: it can be a save in a wrapping that nobody expects, or a
   private file that was dropped by mistake. A message says what the app opens, or, if that can be told, what is wrong: a
   packed file has to be unpacked first, other versions of the ROM and trimmed or changed copies cannot be opened, a save is damaged or
   empty. tmds-core's own text about an unsupported ROM is not repeated, since it has the header's title and the hash in it.
 
 The loader (`loader.rs`) reads one file at a time, in the order of asking, and refuses files over 64 MiB unread: by their metadata,
-in a browser by `File.size`. In a browser it reads the `File` itself, because rfd's reading never returns when the browser fails.
+in a browser by `File.size`. One that begins as an exported library does may have 256 MiB. In a browser it reads the `File` itself, because rfd's reading never returns when the browser fails.
 No file's name is in its messages ("Reading the file…", "The file cannot be read"). Requests are numbered: a save that was asked for
 before the same one was closed is left out, and so is every file asked for before **Forget everything**. A read that never ends (a network drive, a file that is still in the
 cloud) is given up with **Cancel** beside "Reading the file…": the next file is read, and what still comes of the old one is dropped.
@@ -236,19 +244,24 @@ The ROM goes to `TmdsApp::show_game`, a single file to `show_single`.
 ## Files and the library
 
 The design, with its reasons, is in [studio/library.md](studio/library.md); this is what is there today. The game, up to 20 saves and one single
-file are open side by side. **The game and saves are kept, a single file only with Keep it.**
+file are open side by side. **The game, saves and ghosts are kept, a single file only with Keep it.**
 
 - **First visit.** The start page has one button, **Add your game…**, and a ticked box, **Keep my game and saves for next time**. It takes any
   file: a save waits there for the game.
 - **Next visit.** The list and the game are read while the window is made, and Tracks opens; the saves follow. Until then the window is empty
-  rather than showing the start page for a moment. After 0.7 s it says so, and after 4 s, counted from the first painted frame, the start page is
-  shown all the same.
+  rather than showing the start page, which would look as if the game were gone. After 0.7 s it says what it waits for, after 4 s that this takes longer than usual.
+  The game is usable a moment before it is kept (about 0.1 s): who leaves the page in that moment has to add it again. The message comes when it is on the disk.
+- **When something is missing,** the log says what was found: `read the library: 3 things`, `there was none before` (another browser, another profile, `localhost` in place of
+  `127.0.0.1`, or cleared by the browser), or `it is empty, although something was kept here`.
 - **A save** is kept at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
   unchanged tracks as different and missing ones, is a newer version and takes its place, with **Undo**; where only something points to that, the app asks, with
   the numbers (`rules::verdict`).
 - **Library** lists what is open and what is kept. **Forget** is for what is kept (with **Undo**, out of memory), **Close** and **Keep it** for what is only
   open now, **Rename** for saves and kept files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
   for how long. In a browser it can also ask for lasting storage, which is never done without that click.
+- **Ghosts** are listed with their finish time and, with the game open, the race they fit. They can't be watched yet, and the app says so.
+- **Export my library…** makes one zip file of what is kept, the saves only if they are ticked (they are), the game only if it is (it is not). Added like any other file, it
+  brings back what is not here already; nothing is replaced. Nothing is kept against the box. What it may look like is strict ([library.md](studio/library.md#51-export-and-import-r19)).
 - **When nothing can be kept** (refused, a folder that cannot be written to, a newer version's library, storage that does not answer for 10 s)
   everything else works. The start page and Library say why. A full disk or quota is said when it happens.
 - **The box** is on the Library page, too, and is remembered in a record of its own, which also outlives **Forget everything**. Until it is known, nothing is
@@ -273,8 +286,8 @@ that has other files in it. So nothing is listed, opened or removed but by our o
 
 **Privacy.** The list holds a name for each thing (for the game always "TrackMania DS (USA)", never that of its file), size, hash and dates; for a
 save also the first 16 digits of a hash of its file's name, by which a newer version is known. No path, and no names out of saves; but a save's own
-bytes hold those, and the app says so. Names of saves and single files are shown on the Library page, beside a save's tracks, over the single file,
-and on the button of the question about a newer version. They are never logged, nor in a message.
+bytes hold those, and the app says so. Of a ghost it also has time, laps, checkpoints and starting place. Names of saves and single files are shown on the Library page, beside a save's tracks, over the single file,
+and on the button of the question about a newer version. They are never logged, nor in a message. An exported library holds the same list, without the dates, and the files.
 
 **Tests.** They use folders of their own. `Folder::new` panics in a test that would use the real one, and a test makes sure that it does.
 
@@ -284,7 +297,8 @@ and on the button of the question about a newer version. They are never logged, 
 throwaway profiles and made-up data, from 127.0.0.1. Its head says how to run it. Run it before a release that changes `library/web.rs`. It checks
 keeping, reading after a restart, forgetting, damaged bytes, writing that is interrupted, two tabs, a newer version, refused and full storage, a private
 window, and that other databases at the same address survive **Forget everything**. With `--app` and a ROM (and `--save` with a made-up save), it also adds them to
-the real app, starts the browser again and measures; it fails if they do not come back. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
+the real app, starts the browser again and measures; it fails if they do not come back. In a private window it adds a library with that save in it, written by
+the script itself, and twice: the second time nothing may be added. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
 ## Viewers
@@ -744,6 +758,8 @@ M12 (library): wasm 6,639,615 B raw, 2,726,707 B gzip. With the game kept, Chrom
 open 375 to 397 ms after the page began to load; reading, checking and opening it was 32 to 34 ms of that. On the desktop (release, Vulkan, six
 starts) wgpu was ready after 540 to 660 ms and the kept game open 40 to 65 ms later. A save followed 8 to 22 ms after it there, and about 110 ms
 after it in the browsers.
+
+M12, step 4 and ghosts: wasm 6,730,942 B raw, 2,763,168 B gzip.
 
 ## Known limits
 

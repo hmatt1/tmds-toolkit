@@ -21,6 +21,9 @@ use crate::test_ui::{Files, Window};
 /// Opening, keeping, forgetting: the library in the whole app.
 #[path = "library/flow_tests.rs"]
 mod flow_tests;
+/// Exporting and importing it, and ghosts in it.
+#[path = "library/share_tests.rs"]
+mod share_tests;
 
 // --- what is logged -----------------------------------------------------------------------------------------
 
@@ -311,7 +314,7 @@ fn files_of_no_use_are_refused_with_nothing_open() {
             (
                 "letter.txt",
                 b"Dear diary",
-                "It takes your game, saves of it,",
+                "It takes your game, saves and ghosts of it,",
             ),
         ] {
             let mut a = App::new(size);
@@ -1124,7 +1127,7 @@ fn a_rom_and_a_save_open_together_in_any_order() {
             (
                 "notes.txt",
                 &b"some notes"[..],
-                "It takes your game, saves of it,",
+                "It takes your game, saves and ghosts of it,",
             ),
             ("other.sav", b"another game", "not a save of TrackMania DS"),
             ("other.nds", &[7; 4000], "isn't the right game file"),

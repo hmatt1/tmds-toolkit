@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash, keeps, settings_with};
 use super::rules;
-use super::store::{Answer, Found, Store, Trouble, now};
+use super::store::{Answer, Before, Found, Store, Trouble, now};
 
 /// Chooses another place, for tests and to carry the app around. The library is in a folder of its own there ([`OWN`]).
 const PLACE: &str = "TMDS_LIBRARY_DIR";
@@ -307,27 +307,36 @@ impl Folder {
             Some(Err(Unusable::Newer)) => Err(Trouble::Newer),
             Some(Ok(index)) => Ok(Found {
                 index,
+                before: Before::There,
                 remade: false,
                 keep: self.keeps(),
             }),
             None | Some(Err(Unusable::Damaged)) => Ok(Found {
-                index: self.list_of_files(),
+                index: self.list_of_files()?,
+                before: Before::There,
                 remade: parsed.is_some(),
                 keep: self.keeps(),
             }),
         }
     }
 
-    /// Made of every file that is whole, that is, named after its contents.
-    fn list_of_files(&self) -> Index {
-        let mut names = names_in(&self.root.join(FILES));
-        names.retain(|n| is_hash(n));
+    /// Made of every file that is whole, that is, named after its contents. If one cannot be read just now, there is no list: without it, it
+    /// would be tidied away as something that nobody knows.
+    fn list_of_files(&self) -> Answer<Index> {
+        let files = self.root.join(FILES);
+        let mut names = names_in(&files);
+        names.retain(|n| is_hash(n) && !files.join(n).is_dir());
         names.sort();
-        let whole = names.iter().filter_map(|n| {
-            let bytes = self.bytes(n).ok()?;
-            Some(rules::recognise(n, &bytes))
-        });
-        Index::of(whole, now())
+        let mut whole = Vec::new();
+        for name in &names {
+            match self.bytes(name) {
+                Ok(bytes) => whole.push(rules::recognise(name, &bytes)),
+                // Not what it was: of no use to anybody.
+                Err(Trouble::Damaged) => {}
+                Err(_) => return Err(Trouble::Busy),
+            }
+        }
+        Ok(Index::of(whole, now()))
     }
 
     fn bytes(&self, hash: &str) -> Answer<Vec<u8>> {
@@ -469,6 +478,7 @@ impl Store for Folder {
         if self.whose()? == Whose::Free {
             return Ok(Found {
                 index: Index::default(),
+                before: Before::None,
                 remade: false,
                 keep: true,
             });

@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub use super::ghost::Facts;
 use super::store::Trouble;
 
 pub const FORMAT: &str = "tmds-library";
@@ -20,6 +21,7 @@ pub const MAX_INDEX_LEN: u64 = 4 << 20;
 /// [`Item::kind`] of the game. The kinds of a newer version are kept as they are, and only counted.
 pub const GAME: &str = "game";
 pub const SAVE: &str = "save";
+pub const GHOST: &str = "ghost";
 pub const MODEL: &str = "model";
 pub const SCRIPT: &str = "script";
 /// Something that was in the storage when the list was lost, and is none of these.
@@ -42,6 +44,9 @@ pub struct Item {
     /// By what a save's file is known again when it comes once more: [`super::rules::source`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// What there is to say about a ghost, so that the list does not have to read them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghost: Option<Facts>,
     /// What a newer version has written there.
     #[serde(flatten)]
     more: Map<String, Value>,
@@ -57,6 +62,8 @@ pub struct NewItem {
     pub len: u64,
     /// As [`Item::source`].
     pub source: Option<String>,
+    /// As [`Item::ghost`].
+    pub ghost: Option<Facts>,
 }
 
 /// One change to the library. Things that are there are meant by their id **and** their bytes, so that a window that has not noticed
@@ -283,6 +290,8 @@ impl Index {
         let id = match new.kind {
             GAME => format!("{GAME}{number}"),
             SAVE => format!("s{number}"),
+            // A file, not a ghost of an open project: those are `g1`.
+            GHOST => format!("gf{number}"),
             _ => format!("f{number}"),
         };
         self.items.push(Item {
@@ -294,6 +303,7 @@ impl Index {
             added: now,
             updated: None,
             source: new.source.clone(),
+            ghost: new.ghost,
             more: Map::new(),
         });
     }
@@ -305,6 +315,23 @@ impl Index {
             index.keep(&new, now);
         }
         index
+    }
+
+    /// A list of these things only, for a file that may be passed on: it does not say when anything was added or changed,
+    /// nor what a newer version has written there, whatever that is.
+    pub fn only(&self, wanted: impl Fn(&Item) -> bool) -> Self {
+        let items = self.items.iter().filter(|i| wanted(i));
+        let items = items.map(|i| Item {
+            added: 0,
+            updated: None,
+            more: Map::new(),
+            ..i.clone()
+        });
+        Self {
+            next: self.next,
+            items: items.collect(),
+            ..Self::default()
+        }
     }
 
     /// Takes everything out. A browser empties its storage instead.
@@ -327,6 +354,7 @@ mod tests {
             file: digit.to_string().repeat(40),
             len: 5,
             source: None,
+            ghost: None,
         }
     }
 

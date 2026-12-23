@@ -227,6 +227,34 @@ fn say(text: &str) {
     eprintln!("tmds-app: {text}");
 }
 
+/// Longer than a start takes, also on a slow computer.
+#[cfg(not(target_arch = "wasm32"))]
+pub const SLOW_START: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Says what a slow start is waiting for. There is no window before the graphics driver is ready, and on a computer that is busy with its
+/// graphics card that has taken two minutes. Until what is given back is dropped.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn say_if_slow(after: std::time::Duration) -> std::sync::mpsc::Sender<()> {
+    tell_if_slow(after, || {
+        say("Starting the graphics… The graphics card is busy, so this takes longer than usual.");
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tell_if_slow(
+    after: std::time::Duration,
+    tell: impl FnOnce() + Send + 'static,
+) -> std::sync::mpsc::Sender<()> {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let (ready, wait) = channel();
+    std::thread::spawn(move || {
+        if wait.recv_timeout(after) == Err(RecvTimeoutError::Timeout) {
+            tell();
+        }
+    });
+    ready
+}
+
 /// Uncaptured GPU errors kept for the status bar.
 const MAX_SHOWN_GPU_ERRORS: usize = 4;
 
@@ -522,6 +550,24 @@ mod tests {
     use crate::viewers;
 
     #[cfg(not(target_arch = "wasm32"))]
+    /// Only a slow start is spoken of.
+    #[test]
+    fn a_slow_start_says_what_it_waits_for() {
+        use std::time::Duration;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fast = tx.clone();
+        let ready = tell_if_slow(Duration::from_secs(5), move || {
+            let _ = fast.send("fast");
+        });
+        drop(ready);
+        let _waiting = tell_if_slow(Duration::from_millis(20), move || {
+            let _ = tx.send("slow");
+        });
+        // Until both threads have ended.
+        let said: Vec<&str> = rx.iter().collect();
+        assert_eq!(said, ["slow"]);
+    }
+
     #[test]
     fn startup_arguments() {
         let parse = |args: &[&str]| Startup::from_args(args.iter().map(std::ffi::OsString::from));

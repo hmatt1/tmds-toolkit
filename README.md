@@ -47,6 +47,8 @@ It is a read-only viewer: it never changes your game file or your save.
      anyone who uses the same browser can see them, so untick the box on a shared computer.
    - **Cars** shows the three cars with all their skins, and compares them.
    - **Library** shows what is open and what is kept. **Forget** removes the toolkit's copy; your own file stays as it is.
+     **Export my library…** saves all of it as one file, to put away or to take to another computer: add it there like any other file.
+     Ghost files of the game can be kept here, too, but not watched yet.
    - **Game files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
      as readable tables.
    - **Blocks** lists every track block of the three environments (Stadium, Desert, Rally), with a search. **Folders**

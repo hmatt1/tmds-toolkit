@@ -7,18 +7,18 @@ use crate::library::index::Index;
 use crate::library::store::Trouble;
 
 /// A library folder of its own, inside a [`Folder`].
-struct Place(Folder);
+pub(super) struct Place(Folder);
 
 impl Place {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         Self(Folder::new(label))
     }
 
-    fn path(&self) -> PathBuf {
+    pub(super) fn path(&self) -> PathBuf {
         self.0.0.join("library")
     }
 
-    fn open(&self) -> Box<dyn Store> {
+    pub(super) fn open(&self) -> Box<dyn Store> {
         Box::new(Disk::new(self.path()))
     }
 
@@ -30,7 +30,7 @@ impl Place {
     }
 
     /// The names and contents of all files in it.
-    fn files(&self) -> Vec<(String, Vec<u8>)> {
+    pub(super) fn files(&self) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
         let mut dirs = vec![self.path()];
         while let Some(dir) = dirs.pop() {
@@ -49,7 +49,7 @@ impl Place {
 
 impl App {
     /// Clicks the last text that is exactly this: a button, not a sentence that begins like it.
-    fn press(&mut self, text: &str) {
+    pub(super) fn press(&mut self, text: &str) {
         let last = self.w.places.iter().rfind(|(t, _)| t == text);
         let at = last.unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text));
         let (at, app) = (at.1.center(), &mut self.app);
@@ -58,7 +58,7 @@ impl App {
         });
     }
 
-    fn is_kept(&self) -> bool {
+    pub(super) fn is_kept(&self) -> bool {
         let index = self.app.desk.library.index();
         index.is_some_and(|i| i.game().is_some())
     }
@@ -80,7 +80,7 @@ impl App {
     }
 
     /// What the saves are called, by commands and by people, and whether they are kept.
-    fn saves(&self) -> Vec<String> {
+    pub(super) fn saves(&self) -> Vec<String> {
         let saves = self.app.desk.saves.iter();
         let kept = |s: &crate::viewers::OpenSave| if s.kept.is_some() { "kept" } else { "open" };
         saves
@@ -89,7 +89,7 @@ impl App {
     }
 
     /// The names of the tracks in a save.
-    fn tracks(&self, call: &str) -> Vec<String> {
+    pub(super) fn tracks(&self, call: &str) -> Vec<String> {
         let save = self.app.desk.saves.iter().find(|s| s.call == call);
         let save = save.unwrap_or_else(|| panic!("no {call}: {:?}", self.saves()));
         let used = save.save.used_slots();
@@ -108,7 +108,7 @@ impl App {
 }
 
 /// A save with these tracks, in the slots from 0 on. An empty name leaves the slot free.
-fn with_tracks(tracks: &[&str]) -> Vec<u8> {
+pub(super) fn with_tracks(tracks: &[&str]) -> Vec<u8> {
     let mut i = Image::default();
     for (slot, text) in tracks.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
         let p = Packed {
@@ -158,7 +158,7 @@ fn two_actions_the_first_time_and_none_after_that() {
     }
 }
 
-/// A slow disk: the window stays empty, says after a while what it is waiting for, and gives up waiting before a person does.
+/// A slow disk: the window says after a while what it is waiting for, and never looks as if there were no game.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_slow_start_does_not_flash_either() {
@@ -172,19 +172,33 @@ fn a_slow_start_does_not_flash_either() {
     let before = a.until_the_game();
     assert!(before.contains("Opening your game…") && !before.contains("Add your game"));
     drop(a);
-    // So slow that something must be wrong.
+    // So slow that something must be wrong: first the list, then the game.
     memory.0.lock().expect("the memory").takes = std::time::Duration::from_millis(4500);
-    let mut a = App::with([1280, 800], Box::new(memory));
-    let start = std::time::Instant::now();
-    while !a.w.text.contains("Add your game…") {
-        a.frames(1);
-        assert!(start.elapsed().as_secs() < 8, "it waits for ever");
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    let mut a = App::with([390, 700], Box::new(memory));
+    let before = a.until_the_game();
+    for said in [
+        "Looking for the files you have kept…",
+        "Still looking for the files you have kept.",
+        "Your game is still being opened.",
+    ] {
+        assert!(before.contains(said), "{said}");
     }
-    assert!(start.elapsed().as_secs() >= 3);
-    // It still opens when it comes.
-    a.until_the_game();
+    assert!(!before.contains("Add your game") && !before.contains("toolkit"));
     assert_eq!(a.view(), "Tracks");
+}
+
+/// A browser has cleared its database, but not all of the address: that is said, on the page and in the log, until something is kept again.
+#[test]
+fn what_is_gone_is_said() {
+    let memory = Memory::default();
+    memory.0.lock().expect("the memory").lost = true;
+    let dir = Folder::new("gone-files");
+    let mut a = App::with([390, 900], Box::new(memory));
+    a.load();
+    assert!(a.app.desk.lost && a.sees("Add your game…"));
+    a.open(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
+    a.comes_back();
+    assert!(!a.app.desk.lost);
 }
 
 #[test]
@@ -1424,7 +1438,7 @@ fn each_failure_is_said_as_it_is() {
 /// Another window holds the library. Then nobody knows what is kept, and nothing is said about that.
 #[test]
 fn a_library_in_use_is_not_called_empty() {
-    const IN_USE: &str = "can't be read just now, because another window is using it.";
+    const IN_USE: &str = "can't be read just now. Another window or program may be using it.";
     let memory = Memory::default();
     let dir = Folder::new("in-use-files");
     let set = |t| memory.0.lock().expect("the memory").on_load = t;
