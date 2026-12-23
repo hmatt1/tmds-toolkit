@@ -12,8 +12,8 @@
 //!   predicates, model offsets), its collision-mesh loader and its text table. The [`tracks`] module loads whole
 //!   tracks with the game's own loader, placement, grid, trigger, start and scene code. The [`cars`] module runs the
 //!   vehicle reader, the gearbox, the car's physics and visuals, recorded cars and the skin shop. The [`ghosts`] module
-//!   reads and writes recordings and drives a race with one: triggers, laps, splits, the speedometer. Without the checkout
-//!   nothing is compiled and every call returns [`OracleError::NotBuilt`]; [`game_code_built`] tells which case applies.
+//!   reads and writes recordings and drives a race with one: triggers, laps, splits, the speedometer. The [`ui`] module lays
+//!   texts out, shows screens and cells, and looks sounds up as the game does. Without the checkout nothing is compiled and every call returns [`OracleError::NotBuilt`]; [`game_code_built`] tells which case applies.
 //! - **ROM code in an emulator** (cargo feature `unicorn`, off by default, GPL-2.0 dependency, test-only): the
 //!   ROM's own ARM code for small leaf functions, see the `rom_arm` module.
 //!
@@ -29,6 +29,7 @@ mod lock;
 pub mod lua;
 pub mod m3;
 pub mod tracks;
+pub mod ui;
 mod vfs_index;
 
 #[cfg(feature = "unicorn")]

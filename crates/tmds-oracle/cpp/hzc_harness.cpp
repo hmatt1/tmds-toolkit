@@ -11,8 +11,8 @@
 //
 // Stand-ins of ours:
 // - CollisionMesh::computeNormals: counts its calls only (normals are not compared: tmds-core computes none).
-// - initCollisionGrid: stores the counts, origin and size as the game's does (its first nine statements,
-//   src/collision/collision_grid.cpp); the derived scales (cellSize, cellsPerUnit, unitsPerCell) are left zero.
+// - initCollisionGrid: ours; it keeps what it is given and leaves the derived scales (cellSize, cellsPerUnit, unitsPerCell)
+//   zero. The game's own runs in the track oracle (src/collision/collision_grid.cpp, cpp/tracks_harness.cpp).
 // - fileSystem: cpp/m3_fs.cpp. RefCounted / RefPtr / FileResource: cpp/m3_shims.h. MTX_Identity43: shim/game/nitro.h.
 #include <nitro.h>
 #include <stdlib.h>
@@ -35,15 +35,9 @@ void CollisionMesh::computeNormals() { g_normalsCalls++; }
 extern "C" void initCollisionGrid(CollisionGrid* self, const u32* dims, const VecFx32* min, const VecFx32* size) {
     g_gridCalls++;
     memset(self, 0, sizeof(*self));
-    self->cellCount[0] = dims[0];
-    self->cellCount[1] = dims[1];
-    self->cellCount[2] = dims[2];
-    self->origin.x = min->x;
-    self->origin.y = min->y;
-    self->origin.z = min->z;
-    self->size.x = size->x;
-    self->size.y = size->y;
-    self->size.z = size->z;
+    memcpy(self->cellCount, dims, sizeof(self->cellCount));
+    self->origin = *min;
+    self->size = *size;
 }
 
 // ---- the game's code (verbatim extracts, see the header comment) ----

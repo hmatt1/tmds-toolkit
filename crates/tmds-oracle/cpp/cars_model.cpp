@@ -108,9 +108,9 @@ struct ParticleSystem : virtual RefCounted {
 struct VisualParticle : Visual {
     RefPtr<ParticleSystem> system;
     NameId<GraphicsNames> textureName;
-    s32 posX, posY, posZ;
-    fx32 scaleX, scaleY, scaleZ;
-    VisualParticle() : posX(0), posY(0), posZ(0), scaleX(0), scaleY(0), scaleZ(0) { visualType = 4; }
+    s32 posX = 0, posY = 0, posZ = 0;
+    fx32 scaleX = 0, scaleY = 0, scaleZ = 0;
+    VisualParticle() { visualType = 4; }
 };
 static void visualParticleSetTexture(VisualParticle*, const NameId<GraphicsNames>&) { tmdsNotReached("the name tags"); }
 

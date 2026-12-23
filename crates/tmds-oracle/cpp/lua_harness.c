@@ -279,9 +279,11 @@ static void take_message(lua_State *L, TmdsLuaResult *res) {
 }
 
 int tmds_oracle_lua_run(const unsigned char *chunk, size_t len, size_t memory_limit, TmdsLuaResult *res) {
+    /* The libraries a script of the game gets, in its order; each leaves its table on the stack. */
+    static const lua_CFunction libraries[] = {luaopen_base, luaopen_table, luaopen_math};
     lua_State *L;
     char *buf;
-    size_t size;
+    size_t size, i;
     int status;
     Walk w;
 
@@ -297,12 +299,10 @@ int tmds_oracle_lua_run(const unsigned char *chunk, size_t len, size_t memory_li
         return res->stage;
     }
     lua_atpanic(L, abort_on_panic);
-    luaopen_base(L);
-    lua_settop(L, 0);
-    luaopen_table(L);
-    lua_settop(L, 0);
-    luaopen_math(L);
-    lua_settop(L, 0);
+    for (i = 0; i < sizeof libraries / sizeof libraries[0]; i++) {
+        libraries[i](L);
+        lua_settop(L, 0);
+    }
 
     /* 2. snapshot */
     status = lua_cpcall(L, snapshot_globals, NULL);

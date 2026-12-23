@@ -12,8 +12,8 @@
 
 /* MI_CpuClear16 / MI_CpuCopyFast: the SDK's memory fill and copy (16-bit units / words). On the host a byte fill
  * and copy give the same memory contents for the sizes the game passes (multiples of the unit). */
-static inline void MI_CpuClear16(void* dest, u32 size) { memset(dest, 0, size); }
-static inline void MI_CpuCopyFast(const void* src, void* dest, u32 size) { memcpy(dest, src, size); }
+static inline void MI_CpuClear16(void* to, u32 bytes) { memset(to, 0, bytes); }
+static inline void MI_CpuCopyFast(const void* from, void* to, u32 bytes) { memcpy(to, from, bytes); }
 
 /* MTX_Identity43: the identity 4x3 matrix (rows (1,0,0), (0,1,0), (0,0,1), (0,0,0)). */
 static inline void MTX_Identity43(MtxFx43* m) {

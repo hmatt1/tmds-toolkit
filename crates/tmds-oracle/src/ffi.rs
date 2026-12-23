@@ -8,10 +8,11 @@
 //! - library `tmds_oracle_m3` (C++): `cpp/m3_fs.cpp`, `cpp/{pieces,hzc,strings}_harness.cpp`; safe layer `m3/`;
 //! - library `tmds_oracle_m4` (C++): `cpp/tracks_harness.cpp`, `cpp/tracks_math.cpp`; safe layer `tracks/`;
 //! - library `tmds_oracle_m5` (C++): `cpp/cars_{harness,model,ghost,math}.cpp`; safe layer `cars/`;
-//! - library `tmds_oracle_m6` (C++): `cpp/ghosts_{race,math}.cpp`, on `cars_ghost.cpp`; safe layer `ghosts/`.
+//! - library `tmds_oracle_m6` (C++): `cpp/ghosts_{race,math}.cpp`, on `cars_ghost.cpp`; safe layer `ghosts/`;
+//! - library `tmds_oracle_m7` (C++): `cpp/ui_{text,pictures,sound}.cpp`; safe layer `ui/`.
 //!
 //! Every function here is safe to call given the preconditions its caller (`vfs_index.rs`, `lua.rs`, `g3d.rs`, `m3/`, `tracks/`, `cars/`,
-//! `ghosts/`) has checked; they are stated on each function (for g3d, once above the g3d functions and per function). Without the
+//! `ghosts/`, `ui/`) has checked; they are stated on each function (for g3d, once above the g3d functions and per function). Without the
 //! `tmds_oracle_game` cfg this module has no functions and the safe layer returns `OracleError::NotBuilt`.
 #![allow(unsafe_code)]
 
@@ -350,6 +351,104 @@ mod imp {
             time_count: *mut c_int,
         ) -> c_int;
         fn tmds_ghosts_set_time(checkpoint: c_uint, lap: c_uint, time: c_uint) -> c_int;
+
+        fn tmds_ui_fault() -> *const c_char;
+        fn tmds_ui_text_end();
+        fn tmds_ui_text_load(chunk: *const u8, len: c_int) -> c_int;
+        fn tmds_ui_text_font_new(
+            line_height: c_int,
+            space: c_int,
+            upper: c_int,
+            widths256: *const u8,
+            cells256: *const u8,
+        ) -> c_int;
+        fn tmds_ui_text_font(
+            font: c_int,
+            widths256: *mut u8,
+            cells256: *mut u8,
+            line_height: *mut c_int,
+            resource: *mut *const c_char,
+        ) -> c_int;
+        fn tmds_ui_text_layout(
+            font: c_int,
+            text: *const c_char,
+            x: c_int,
+            y: c_int,
+            halign: c_int,
+            valign: c_int,
+            width: c_int,
+            size2: *mut c_int,
+            glyphs3: *mut *const [c_int; 3],
+            count: *mut c_int,
+        ) -> c_int;
+        fn tmds_ui_text_width(font: c_int, text: *const c_char, width: *mut c_int) -> c_int;
+        fn tmds_ui_text_piece_bar(
+            environment: c_int,
+            pieces: *const c_int,
+            count: c_int,
+            scroll: c_int,
+            cells5: *mut c_int,
+            pictures: *mut *const c_char,
+            colours: *mut *const c_char,
+        ) -> c_int;
+        fn tmds_ui_pictures_end();
+        fn tmds_ui_pictures_file(path: *const c_char, data: *const u8, len: c_int) -> c_int;
+        fn tmds_ui_pictures_screen(
+            language: *const c_char,
+            name: *const c_char,
+            x: c_int,
+            y: c_int,
+            out: *mut UiRawScreen,
+        ) -> c_int;
+        fn tmds_ui_pictures_sprites(
+            cells: *const u8,
+            cells_len: c_int,
+            chars: *const u8,
+            chars_len: c_int,
+            count: *mut c_int,
+        ) -> c_int;
+        fn tmds_ui_pictures_objects(
+            cell: c_int,
+            x: c_int,
+            y: c_int,
+            depth: c_int,
+            palette_offset: c_int,
+            shift: c_int,
+            slot: c_int,
+            out: *mut UiRawObjects,
+        ) -> c_int;
+        fn tmds_ui_pictures_draw(
+            cell: c_int,
+            object: c_int,
+            x: c_int,
+            y: c_int,
+            row: c_int,
+            clear: c_int,
+        ) -> c_int;
+        fn tmds_ui_pictures_bitmap(pixels: *mut u8);
+        fn tmds_ui_sound_end();
+        fn tmds_ui_sound_open(data: *const u8, len: c_int) -> c_int;
+        fn tmds_ui_sound_name(
+            list: c_int,
+            i: c_int,
+            name: *mut *const c_char,
+            number: *mut c_int,
+            sequence: *mut c_int,
+        ) -> c_int;
+        fn tmds_ui_sound_load(name: *const c_char) -> c_int;
+        fn tmds_ui_sound_situation(kind: c_int, environment: c_int, skin: c_int) -> c_int;
+        fn tmds_ui_sound_started(kind: *mut c_int, out: *mut UiRawSound) -> c_int;
+        fn tmds_ui_sound_play(name: *const c_char, music: c_int) -> c_int;
+        fn tmds_ui_sound_banks(banks: *mut *const c_int, count: *mut c_int) -> c_int;
+        fn tmds_ui_sound_instrument(
+            bank: c_int,
+            program: c_int,
+            key: c_int,
+            out: *mut UiRawInstrument,
+        ) -> c_int;
+        fn tmds_ui_sound_clock() -> c_int;
+        fn tmds_ui_sound_timer(timer: c_int, pitch: c_int) -> c_int;
+        fn tmds_ui_sound_volume(values: *const u8, count: c_int, decibel: *mut c_int) -> c_int;
     }
 
     // ---- M4 ----
@@ -1373,6 +1472,383 @@ mod imp {
     pub fn ghosts_set_time(checkpoint: u32, lap: u32, time: u32) -> Result<(), String> {
         // SAFETY: plain numbers; common precondition.
         ghosts_result(unsafe { tmds_ghosts_set_time(checkpoint, lap, time) })
+    }
+
+    // ---- M7 ----
+    // Common precondition: the caller holds the game lock (`crate::lock::game`). Entry points that return a status (read with
+    // `ui_result`) check their input and their order themselves and catch every C++ exception; the others are `noexcept`. What
+    // the glue cannot check is stated on each function. Bytes and strings are read during the call only.
+
+    /// `TmdsUiScreen` in `cpp/ui_pictures.cpp`.
+    #[repr(C)]
+    pub struct UiRawScreen {
+        pub eight_bit: i32,
+        pub width: i32,
+        pub height: i32,
+        pub byte_size: i32,
+        pub word_entries: i32,
+        pub entry_count: i32,
+        pub entries: [u16; 0x400],
+        pub offset_x: i32,
+        pub offset_y: i32,
+        pub places: [[i32; 3]; 24 * 32],
+        pub palette_slots: [i32; 16],
+        pub pixels: [u16; 192 * 256],
+    }
+
+    /// `TmdsUiObjects` in `cpp/ui_pictures.cpp`.
+    #[repr(C)]
+    pub struct UiRawObjects {
+        pub culled: i32,
+        pub count: i32,
+        pub entries: i32,
+        pub vram_offset: i32,
+        pub source: i32,
+        pub size: i32,
+        pub attributes: [[u16; 3]; 128],
+    }
+
+    /// `TmdsUiSound` in `cpp/ui_sound.cpp`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct UiRawSound {
+        pub archive: i32,
+        pub sequence: i32,
+        pub bank: i32,
+        pub volume: i32,
+        pub parameters: [i32; 4],
+        pub commands: i32,
+        pub available: i32,
+    }
+
+    /// `TmdsUiInstrument` in `cpp/ui_sound.cpp`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct UiRawInstrument {
+        pub kind: i32,
+        pub wave: [i32; 2],
+        pub root_note: i32,
+        pub envelope: [i32; 4],
+        pub pan: i32,
+        pub wave_archive: i32,
+        pub offset: i32,
+        pub format: i32,
+        pub looped: i32,
+        pub rate: i32,
+        pub timer: i32,
+        pub loop_start: i32,
+        pub loop_length: i32,
+    }
+
+    /// Why an M7 entry point did nothing.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum UiFailure {
+        /// The glue does not give this input to game code.
+        Refused(String),
+        Fault(String),
+    }
+
+    fn ui_result(code: c_int) -> Result<(), UiFailure> {
+        if code == 0 {
+            return Ok(());
+        }
+        // SAFETY: a NUL-terminated string of the glue, copied at once; common precondition.
+        let why = unsafe { c_bytes(tmds_ui_fault()) }.unwrap_or_default();
+        let why = String::from_utf8_lossy(&why).into_owned();
+        Err(match code {
+            1 => UiFailure::Fault(why),
+            3 => UiFailure::Refused(why),
+            _ => UiFailure::Fault("a glue function was called out of order".into()),
+        })
+    }
+
+    fn ui_int(n: usize) -> Result<c_int, UiFailure> {
+        c_int::try_from(n).map_err(|_| UiFailure::Refused("2 GiB or more".into()))
+    }
+
+    pub fn ui_text_end() {
+        // SAFETY: the glue nulls what it frees; common precondition.
+        unsafe { tmds_ui_text_end() }
+    }
+
+    /// Precondition: the chunk passed the Lua gate and `ui::gate::fonts`.
+    pub fn ui_text_load(chunk: &[u8]) -> Result<(), UiFailure> {
+        // SAFETY: valid for its length; precondition; common precondition.
+        ui_result(unsafe { tmds_ui_text_load(chunk.as_ptr(), ui_int(chunk.len())?) })
+    }
+
+    pub fn ui_text_font_new(
+        line_height: i32,
+        space: i32,
+        upper: bool,
+        widths: &[u8; 256],
+        cells: &[u8; 256],
+    ) -> Result<(), UiFailure> {
+        // SAFETY: two readable tables of 256 bytes; common precondition.
+        ui_result(unsafe {
+            tmds_ui_text_font_new(
+                line_height,
+                space,
+                upper.into(),
+                widths.as_ptr(),
+                cells.as_ptr(),
+            )
+        })
+    }
+
+    /// Line height, advances, cells, resource name.
+    #[allow(clippy::type_complexity)]
+    pub fn ui_text_font(font: usize) -> Result<(i32, [u8; 256], [u8; 256], Vec<u8>), UiFailure> {
+        let (mut widths, mut cells) = ([0; 256], [0; 256]);
+        let (mut height, mut name) = (0, std::ptr::null());
+        // SAFETY: writable outputs of the sizes the glue writes; common precondition.
+        ui_result(unsafe {
+            tmds_ui_text_font(
+                ui_int(font)?,
+                widths.as_mut_ptr(),
+                cells.as_mut_ptr(),
+                &mut height,
+                &mut name,
+            )
+        })?;
+        // SAFETY: the name table's string, copied at once.
+        let name = unsafe { c_bytes(name) }.unwrap_or_default();
+        Ok((height, widths, cells, name))
+    }
+
+    /// `numbers`: x, y, halign, valign, width. The size, and cell, x and y of each glyph.
+    #[allow(clippy::type_complexity)]
+    pub fn ui_text_layout(
+        font: usize,
+        text: &CStr,
+        numbers: [i32; 5],
+    ) -> Result<([i32; 2], Vec<[i32; 3]>), UiFailure> {
+        let [x, y, halign, valign, width] = numbers;
+        let (mut size, mut glyphs, mut count) = ([0; 2], std::ptr::null(), 0);
+        // SAFETY: a NUL-terminated text, writable outputs; common precondition.
+        ui_result(unsafe {
+            tmds_ui_text_layout(
+                ui_int(font)?,
+                text.as_ptr(),
+                x,
+                y,
+                halign,
+                valign,
+                width,
+                size.as_mut_ptr(),
+                &mut glyphs,
+                &mut count,
+            )
+        })?;
+        // SAFETY: the glue's list with its count, copied at once.
+        Ok((size, unsafe { copied(glyphs, count) }))
+    }
+
+    pub fn ui_text_width(font: usize, text: &CStr) -> Result<i32, UiFailure> {
+        let mut width = 0;
+        // SAFETY: a NUL-terminated text, a writable int; common precondition.
+        ui_result(unsafe { tmds_ui_text_width(ui_int(font)?, text.as_ptr(), &mut width) })?;
+        Ok(width)
+    }
+
+    /// The cells in the five places, and the files of the pictures and of their colours.
+    #[allow(clippy::type_complexity)]
+    pub fn ui_text_piece_bar(
+        environment: i32,
+        pieces: &[i32],
+        scroll: i32,
+    ) -> Result<([i32; 5], Vec<u8>, Vec<u8>), UiFailure> {
+        let count = ui_int(pieces.len())?;
+        let mut cells = [0; 5];
+        let (mut pictures, mut colours) = (std::ptr::null(), std::ptr::null());
+        // SAFETY: `count` readable ints, writable outputs; the glue checks the numbers; common precondition.
+        ui_result(unsafe {
+            tmds_ui_text_piece_bar(
+                environment,
+                pieces.as_ptr(),
+                count,
+                scroll,
+                cells.as_mut_ptr(),
+                &mut pictures,
+                &mut colours,
+            )
+        })?;
+        // SAFETY: two of the game's string literals, copied.
+        let names = unsafe { (c_bytes(pictures), c_bytes(colours)) };
+        Ok((
+            cells,
+            names.0.unwrap_or_default(),
+            names.1.unwrap_or_default(),
+        ))
+    }
+
+    pub fn ui_pictures_end() {
+        // SAFETY: the glue nulls what it frees; common precondition.
+        unsafe { tmds_ui_pictures_end() }
+    }
+
+    pub fn ui_pictures_file(path: &CStr, data: &[u8]) -> Result<(), UiFailure> {
+        let len = ui_int(data.len())?;
+        // SAFETY: valid for its length, and copied; common precondition.
+        ui_result(unsafe { tmds_ui_pictures_file(path.as_ptr(), data.as_ptr(), len) })
+    }
+
+    pub fn ui_pictures_screen(
+        language: &CStr,
+        name: &CStr,
+        x: i32,
+        y: i32,
+    ) -> Result<Box<UiRawScreen>, UiFailure> {
+        // SAFETY: a struct of integers, for which all zeros is a value.
+        let mut out: Box<UiRawScreen> = Box::new(unsafe { std::mem::zeroed() });
+        // SAFETY: NUL-terminated strings, a writable struct; common precondition.
+        ui_result(unsafe {
+            tmds_ui_pictures_screen(language.as_ptr(), name.as_ptr(), x, y, &mut *out)
+        })?;
+        Ok(out)
+    }
+
+    pub fn ui_pictures_sprites(cells: &[u8], chars: &[u8]) -> Result<usize, UiFailure> {
+        let (cells_len, chars_len) = (ui_int(cells.len())?, ui_int(chars.len())?);
+        let mut count = 0;
+        // SAFETY: both valid for their lengths, and copied; a writable int; common precondition.
+        ui_result(unsafe {
+            tmds_ui_pictures_sprites(
+                cells.as_ptr(),
+                cells_len,
+                chars.as_ptr(),
+                chars_len,
+                &mut count,
+            )
+        })?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    /// `numbers`: x, y, depth, palette offset, the shift of the character numbers, the slot in the OBJ memory.
+    pub fn ui_pictures_objects(cell: usize, numbers: [i32; 6]) -> Result<UiRawObjects, UiFailure> {
+        let [x, y, depth, palette, shift, slot] = numbers;
+        // SAFETY: a struct of integers, for which all zeros is a value.
+        let mut out: UiRawObjects = unsafe { std::mem::zeroed() };
+        // SAFETY: a writable struct; common precondition.
+        ui_result(unsafe {
+            tmds_ui_pictures_objects(ui_int(cell)?, x, y, depth, palette, shift, slot, &mut out)
+        })?;
+        Ok(out)
+    }
+
+    pub fn ui_pictures_draw(
+        cell: usize,
+        object: Option<usize>,
+        at: (i32, i32),
+        row: i32,
+        clear: bool,
+    ) -> Result<(), UiFailure> {
+        let object = object.map_or(Ok(-1), ui_int)?;
+        // SAFETY: plain numbers, which the glue checks; common precondition.
+        ui_result(unsafe {
+            tmds_ui_pictures_draw(ui_int(cell)?, object, at.0, at.1, row, clear.into())
+        })
+    }
+
+    pub fn ui_pictures_bitmap() -> Vec<u8> {
+        let mut out = vec![0; 256 * 192];
+        // SAFETY: 256 x 192 writable bytes; common precondition.
+        unsafe { tmds_ui_pictures_bitmap(out.as_mut_ptr()) };
+        out
+    }
+
+    pub fn ui_sound_end() {
+        // SAFETY: the glue nulls what it frees; common precondition.
+        unsafe { tmds_ui_sound_end() }
+    }
+
+    pub fn ui_sound_open(archive: &[u8]) -> Result<(), UiFailure> {
+        // SAFETY: valid for its length, and copied; common precondition.
+        ui_result(unsafe { tmds_ui_sound_open(archive.as_ptr(), ui_int(archive.len())?) })
+    }
+
+    /// A whole list: name, number, place in the archive.
+    pub fn ui_sound_names(list: i32) -> Result<Vec<(Vec<u8>, i32, i32)>, UiFailure> {
+        let mut out = Vec::new();
+        loop {
+            let (mut name, mut number, mut sequence) = (std::ptr::null(), 0, 0);
+            let i = ui_int(out.len())?;
+            // SAFETY: writable outputs; common precondition.
+            let code =
+                unsafe { tmds_ui_sound_name(list, i, &mut name, &mut number, &mut sequence) };
+            if code == 2 {
+                return Ok(out);
+            }
+            ui_result(code)?;
+            // SAFETY: the name table's string, copied at once.
+            let name = unsafe { c_bytes(name) }.unwrap_or_default();
+            out.push((name, number, sequence));
+        }
+    }
+
+    pub fn ui_sound_load(name: &CStr) -> Result<(), UiFailure> {
+        // SAFETY: a NUL-terminated string; common precondition.
+        ui_result(unsafe { tmds_ui_sound_load(name.as_ptr()) })
+    }
+
+    pub fn ui_sound_situation(kind: i32, environment: i32, skin: i32) -> Result<(), UiFailure> {
+        // SAFETY: plain numbers, which the glue checks; common precondition.
+        ui_result(unsafe { tmds_ui_sound_situation(kind, environment, skin) })
+    }
+
+    pub fn ui_sound_started() -> Result<(i32, UiRawSound), UiFailure> {
+        let (mut kind, mut out) = (0, UiRawSound::default());
+        // SAFETY: writable outputs; common precondition.
+        ui_result(unsafe { tmds_ui_sound_started(&mut kind, &mut out) })?;
+        Ok((kind, out))
+    }
+
+    pub fn ui_sound_play(name: &CStr, music: bool) -> Result<(), UiFailure> {
+        // SAFETY: a NUL-terminated string; common precondition.
+        ui_result(unsafe { tmds_ui_sound_play(name.as_ptr(), music.into()) })
+    }
+
+    pub fn ui_sound_banks() -> Result<Vec<i32>, UiFailure> {
+        let (mut banks, mut count) = (std::ptr::null(), 0);
+        // SAFETY: writable outputs; common precondition.
+        ui_result(unsafe { tmds_ui_sound_banks(&mut banks, &mut count) })?;
+        // SAFETY: the glue's list with its count, copied at once.
+        Ok(unsafe { copied(banks, count) })
+    }
+
+    pub fn ui_sound_instrument(
+        bank: i32,
+        program: i32,
+        key: i32,
+    ) -> Result<Option<UiRawInstrument>, UiFailure> {
+        let mut out = UiRawInstrument::default();
+        // SAFETY: a writable struct; the glue checks the numbers; common precondition.
+        let code = unsafe { tmds_ui_sound_instrument(bank, program, key, &mut out) };
+        if code == 2 {
+            return Ok(None);
+        }
+        ui_result(code)?;
+        Ok(Some(out))
+    }
+
+    pub fn ui_sound_clock() -> i32 {
+        // SAFETY: returns a constant.
+        unsafe { tmds_ui_sound_clock() }
+    }
+
+    /// Precondition: a pitch the game's loops get through in good time.
+    pub fn ui_sound_timer(timer: i32, pitch: i32) -> u16 {
+        // SAFETY: plain numbers; common precondition.
+        unsafe { tmds_ui_sound_timer(timer, pitch) as u16 }
+    }
+
+    /// The sum in tenths of a decibel, and the volume register. Precondition: at most 16 values.
+    pub fn ui_sound_volume(values: &[u8]) -> (i32, u16) {
+        let mut decibel = 0;
+        // SAFETY: valid for its (small) length, a writable int; common precondition.
+        let register =
+            unsafe { tmds_ui_sound_volume(values.as_ptr(), values.len() as c_int, &mut decibel) };
+        (decibel, register as u16)
     }
 
     /// `TmdsTextHeader` in `cpp/strings_harness.cpp`.

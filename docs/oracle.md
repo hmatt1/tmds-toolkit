@@ -49,7 +49,7 @@ the decompiled sources are read from the user's checkout at build time.
 | Header | Why | What it gives |
 |---|---|---|
 | `shim/nitro.h` | `packed_file_index.cpp` includes `<nitro.h>` | includes `<nitro/types.h>` only |
-| `shim/nitro/types.h` | `file_system.h`, `mutex.h`, `thread.h` include it | `u8`..`s64` from `<stdint.h>`, `vu*`/`vs*`, `BOOL`/`TRUE`/`FALSE`, `fx32`/`fx16`/`fx64`, a size `static_assert` |
+| `shim/nitro/types.h` | `file_system.h`, `mutex.h`, `thread.h` include it | `u8`..`s64` from `<stdint.h>`, `BOOL`/`TRUE`/`FALSE`, `fx32`/`fx16`/`fx64`, a size `static_assert` |
 
 `normalizePath` uses `u32` (from `shim/nitro.h`), `strlen` from the host's `<string.h>`, and `isupper`/`tolower`,
 which the glue replaces with MSL's C-locale rule (below), because the host's versions are undefined for the
@@ -536,7 +536,8 @@ One static library `tmds_oracle_m3` (C++). Nothing is copied into the repository
 ### Shims (ours)
 
 - `shim/game/nitro.h`, `shim/game/nitro/fx/{fx,fx_cp,fx_vec}.h`, `shim/game/nitro/{code32,codereset}.h`: fx32
-  constants, `VecFx32`, `MtxFx43` (12 and 48 bytes, asserted), `FX_MulInline`, `MI_CpuClear16`, `MI_CpuCopyFast`,
+  constants; `VecFx32`, `MtxFx43` (12 and 48 bytes, asserted), `FX_MulInline` and the `VEC_*` prototypes, cut from the SDK's
+  `fx.h` and `fx_vec.h` at build time (`m3_extracts`); `MI_CpuClear16`, `MI_CpuCopyFast`,
   `MTX_Identity43`; `MTX_Inverse43` does **not** invert (its only caller writes a matrix nothing compares);
   `VEC_Normalize`/`VEC_CrossProduct`/`FX_Inv` are declared only (named by code that is never called).
 - `cpp/m3_shims.h`: `RefCounted`/`RefPtr` (counted, deleted at 0), `FileResource<T>` (empty base), and
@@ -546,7 +547,7 @@ One static library `tmds_oracle_m3` (C++). Nothing is copied into the repository
 - `cpp/pieces_harness.cpp`: `TrackPiece` (the fields the compiled functions touch), `RaceSetup` (`environment`),
   `raceSetup`, `Visual3d` (a matrix); `trackPieceUpdateMarkers` and `trackPieceUpdateCentre` count calls only.
 - `cpp/hzc_harness.cpp`: `CollisionMesh::computeNormals` counts calls only (tmds-core has no normals);
-  `initCollisionGrid` stores counts, origin and size (the game's first nine statements) and leaves the derived scales
+  `initCollisionGrid` is ours: it keeps the counts, origin and size it is given and leaves the derived scales
   zero.
 - `cpp/strings_harness.cpp`: frees what the game allocated (the game never frees its one `TextTable`).
 
@@ -785,8 +786,8 @@ and compares the game with tmds-core's placement changed by exactly these two ru
 fails. In each mode 680 tables are placed and 93 refused by both. Case 1: 227 cells in 52 tables, and 33 collision variants in
 16 of them. Case 2: 25 pieces in 19 tables.
 
-Not traced: whether the editor's own overlap check (`editorGridFindOverlap`, `ov002_editor_grid.cpp:609`) covers every way of
-placing a piece, so whether case 2 can come from a track built in the game.
+By reading the editor's code, case 2 can come from a track built in the game, through the road painter:
+[custom-tracks.md](formats/custom-tracks.md) §2.3. It has not been tried in the game.
 
 The tests also pass optimized, and under MSVC's AddressSanitizer (`CFLAGS` and `CXXFLAGS` = `/fsanitize=address`), each
 test alone and all together.
@@ -1139,6 +1140,160 @@ $env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
 $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test ghosts_core_vs_game -- --include-ignored --nocapture
 ```
+
+## M7: texts, pictures, sounds
+
+L2 for M7: tmds-core `graphics2d` and `sound` against the game's own text layout, screen and cell placement and sound lookup,
+host-built, over every file of the ROM and generated ones. Module `tmds_oracle::ui` (`UiGame`, `FontScript`); test
+`tests/ui_core_vs_game.rs`. Specs: [formats/graphics-2d.md](formats/graphics-2d.md), [formats/sound.md](formats/sound.md).
+
+Both sides get the files' bytes through tmds-core's `Rom` and `Vfs` and read them on their own. What the game's side gets from
+tmds-core besides, none of it compared with itself: the **texts** (compared with the game's text table in M3), the
+**catalogue's** choice of files that belong together, and the **place** a cell is drawn at.
+
+### What is compared, and whose code runs
+
+Lines are those of the decompilation at `8a30d68`; the function names are the anchor.
+
+| tmds-core | The game's code |
+|---|---|
+| `FontSet::from_chunk`, `Font::new`: advance and cell of all 256 characters | `loadFonts` (`ui_factory.cpp:54`) in the game's Lua, `Font::Font` (`font.cpp:11`) |
+| `Font::layout`: every glyph's cell, x and y, the size | `layoutText` (`font.cpp:65`) |
+| `Font::text_width_raw` | `getTextWidth` (`font.cpp:212`) |
+| `Screen::parse`: size, depth, entries | `MapScreen::load` (`map_screen.cpp:62`) |
+| `ScreenEntry`: tile, flips and colour row of each field; `compose_screen`: every pixel | `MapCharacters::load`, `MapPalette::load`, then one frame of the map: `initTileMap`, `updateTileMap`, `flushTileMap`, `placeTiles` (`visual2d_tile_map_context.cpp:94-754`), `charAreaAdd` (`char_area.cpp:63`), `paletteSlotsAcquire` (`palette_slots.cpp:52`) |
+| `Obj`: x, y, size, depth, flips, colour row; `Cell::tile_range`; the order of the objects | `drawCell` (`visual2d_sprite_context_fast.cpp:949`), `isOffScreen` (`:394`): the OAM entries |
+| `compose_cell`: every pixel | `bitmapBgDrawSprite` (`visual2d_tile_map_context_extended.cpp:178`), `getCellChars` |
+| `block_icon_cell`, `block_icon_image`; `BlockIcons::icon`: every pixel, in the real colours | `editorUiShowFolder` (`ov002_editor_ui.cpp:1256`), `setNodeSpriteCell` (`ui_factory.cpp:225`), `editorBlockCellNames`, `editorPaletteNames`; `bitmapBgDrawSprite` |
+| `SoundArchive`: names and their numbers | `SoundSystem::loadArchive`, `readNames` (`sound_system.cpp:261,332`): which lists, in which order, in small letters. **The names and the counts come out of the file by our code** |
+| `EffectRecord`: place, bank, volume, priorities, player | `load`, `loadSeqArc`, `play` (`:401,365,477`), `playSequence` for the music (`:517`); the record by the game's `SeqArcFileSeq` and NitroSystem's `NNSSndSeqParam` |
+| `EffectRecord`: where the commands start | The offset is the record's; **that it counts from the address at 0x18 of the file is our reading** |
+| `horn_for_skin`, `engine_sounds`, the archives' titles by environment | `audioManagerLoadMenuSounds`, `-EditorSounds`, `-RaceSounds` (`audio_manager.cpp:328-495`), the horn's line of `InGameMode::enter` (`in_game_mode.cpp:253`), `SoundEffectNames` |
+| `Instrument`; `Wave::offset` | NitroSDK's `SND_ReadInstData`, `SND_GetWaveDataAddress` (`snd_bank.c:336,677`) |
+| `Wave`: format, rate, timer, length, loop | **No code of the game's:** our glue reads the fields, by the SDK's `SNDWaveParam`. `BASE_CLOCK_HZ` is its `SND_TIMER_CLOCK` |
+| "Played as recorded": this note leaves the timer alone; velocity, the record's volume and sustain take nothing away; the volume the game sets | `SND_CalcTimer`, `SND_CalcDecibelSquare`, `SND_CalcChannelVolume` (`snd_util.c:402,473`), `applyVolume` (`sound_system.cpp:725`). **That these numbers go into these functions, and no others, is our reading** of the driver (below, "Not run") |
+
+**Written by us, so not the game's word:** what the DS's display makes of the memory (`showBackground` in `cpp/ui_pictures.cpp`,
+`oam` in the test), 5-bit colours to 8 bits, and NitroSystem's part (below). For the pixels of a cell the test draws its objects one
+by one, **the last first, because the DS shows the first OAM entry in front**, each in the colour row the game's own OAM entry has.
+
+**Flips of cells are compared as bits only,** in the OAM entries: `bitmapBgDrawSprite` ignores them, and so do its pixels. No cell of
+the ROM has a flipped object. Flips of screens are compared in the pixels too, as `showBackground` draws them.
+
+**Loop points in words.** The SDK declares `SNDWaveParam` twice: for the DS with loop start and length in words (12 bytes), for its
+tools in samples (16 bytes). We compile like a tool, but cut out the DS's. What shows that it is right does not use either struct
+(`the_loop_points_count_words`): by the offsets in the wave archives' tables, all 146 waves have exactly the size that the first
+version gives them, and none that of the second.
+
+### Build (`build.rs`, `build_m7`)
+
+One more static library, `tmds_oracle_m7`, of three units: `cpp/ui_text.cpp`, `ui_pictures.cpp`, `ui_sound.cpp`. `m7_extracts` lists
+what is cut out, `M7_WHOLE_FILES` what is included whole. The SDK's structs without pointers are cut out of its headers too; of
+`SNDBankData` and `SNDWaveArc`, which hold pointers, the glue declares the members it reads, and padding. The fixed-point library, the name tables and Lua are the ones built before.
+Host transformations: the pointers kept in a `u32` in `updateTileMap`, `drawCell`, `getCellChars` and `setSoundMode`.
+
+`flushTileMap` finds its rectangles at the byte offset 0x68 of the map's context, which is their place with pointers of 4 bytes. The
+cut text gets the member's own offset instead.
+
+Stand-ins (ours):
+
+- **NitroSystem** is in the checkout only as binary libraries. Its unpacking of `.NCGR`, `.NCLR` and `.NCER` and its access to the
+  sound archive (`NNS_SndArc*`) are written here from the formats. So is the heap, as far as "which files are loaded" goes.
+- Video memory, palettes, OAM and the BG registers: plain arrays. The two BG set-ups are those `setDisplayMode` makes
+  (`graphics_manager.cpp:1593-1614`): 16 colours with 1023 free tiles, or 256 colours and an extended palette with 768.
+- The files, the language, the graphics manager and its tables of resources, the editor's nodes, no locked piece, sprites, the OBJ memory's allocator, the player's car.
+
+### Input gates (refuse; never decide a result)
+
+- `config/ui`: the walk of the game's Lua holds what `loadFonts` reads (`src/ui/gate.rs`).
+- Texts of more than 4096 bytes or beyond 32 bits; a font with a glyph for the line feed; a font without a `1`, for a text with
+  characters it lacks that would wrap. In the last two `layoutText` loses count of its glyphs and writes outside its list. The game's
+  fonts are not like that.
+- Screens: all three files are looked at before the game sees them, by their real size: the size in the header is the file's, the
+  blocks fill it, the tiles and 256 colours are there; at most 1024 fields, at least the display's 32 x 24; every tile exists. For a scrolled one the
+  file has 1024 tiles, since the game then also places a row of fields from behind the last one, out of sight.
+- Cells: at most 126 objects; tiles within the file.
+- Sounds: every offset within the archive, as many names as sequences, one sample per instrument.
+
+### What the oracle established (2026-12-22)
+
+**No mismatch in any text, screen, cell or sound of the ROM.** One difference outside them, below. The counts are pinned in the test.
+
+- **Fonts:** five, 256 characters each, and 40 000 made-up ones, half of them with small letters shown as capitals.
+- **Texts:** all 753 in six languages and five fonts, six widths and all nine alignments (three of them at the narrowest and widest):
+  948 780 layouts with 13 814 640 glyphs, 406 626 of them wrapped; 22 590 widths.
+- **Made-up texts:** 47 797, with places and widths in fractions of pixels, some of them negative; 27 431 wrapped. The spec's three
+  quirks (5.2) are the game's: 35 556 texts have line feeds, 17 453 wrap with characters the font lacks, 9 657 have a word wider than
+  the line right after a line feed. **No text of the ROM has a line feed**, so the first and third only occur in texts that the
+  program puts together.
+- **Screens:** all 115: 88 320 fields, 3183 of them flipped, and every pixel. 200 made-up ones, 152 of them scrolled, with all 16
+  colour rows in both depths. With 256 colours the game drops the row (`visual2d_tile_map_context.cpp:523`), as tmds-core does.
+- **Pictures of the pieces:** all 402, in 435 views of the editor's bar, scrolled ones and links to other folders included. The
+  picture is the cell with the piece's number, in the files tmds-core takes; 314 have one, Rally's 88 pillar parts do not.
+- **Cells:** all 2245 with their 2556 objects, whole on the display with each size of OBJ memory, and eight times each anywhere on
+  or beside it; 1331 made-up cells with 10 411 objects of all 24 kinds, 7886 flipped.
+- **Pixels:** 2236 cells in three colour rows. The other 9 are in `Editor/Coppers` and `Editor/Divider`, whose tile numbers the game
+  would misread (2.6); it never shows them. Drawn the way `bitmapBgDrawSprite` does it, the first object first, 10 of the 12 cells
+  with overlapping objects look different.
+- **Sounds:** the lists of names; all 47 effects from the name to the recording, in two spellings, and 4 pieces of music; 146
+  instruments with their waves, 36 loops; the menus, the editor, and 48 races and 48 test drives with every car and skin.
+- **Refused:** 105 screens with one of their three files cut short or with a wrong size in it.
+- **Volume:** the game sets 126 of 127, which takes 0.1 dB away (sound.md 2.1). Nothing else does.
+- **Deliberate errors:** a pixel of width, a cell exchanged, another alignment; a flip, a row, a tile, a pixel, a colour of a screen;
+  each bit of an object's attributes, the objects' order; two effects exchanged, a letter of a name, a bit of a timer, a volume. All are noticed.
+
+**Where the two differ** (`the_game_leaves_out_one_entry`): the game marks an empty field of a map with 0xFFFF
+(`visual2d_tile_map_context.cpp:142`) and places a field only where the file's entry differs from it (`:507`). A file's entry 0xFFFF
+(tile 1023, both flips, row 15) is therefore left out; tmds-core draws it. No file of the ROM has one.
+
+**Tiles a larger OBJ memory cannot address.** With 128 KiB the game drops the last two bits of a tile number, with 64 KiB the last
+one. Besides `~` in Font48 (graphics-2d.md 5.3) this would hit 26 objects in 22 cells of `Editor/EditorSprites`, 3 objects of cells
+10 and 13 of `HUD/HUD_Small`, and one each of `TimerIcon` and `TimeIcon`. By the code none of them shows: the editor's tools and the
+race's digits are on the main screen, which has 16 KiB in those modes (`ov002_editor_ui.cpp:692`, `ov002_race_hud.cpp:573-575`,
+`graphics_manager.cpp:1324`), and the other two are never drawn.
+
+**An empty cell** (156 in the ROM) takes an OAM entry and leaves in it what was there (`visual2d_sprite_context_fast.cpp:1081`). In
+the game that could show a leftover object of an earlier frame; whether it ever does was not looked into.
+
+The tests pass alone, in parallel, optimized, and under MSVC's AddressSanitizer. In a build without the decompilation all
+fail but `the_loop_points_count_words`, which runs no game code; without `TMDS_ROM`, the 16 that read it.
+
+### Not run, and why
+
+- **ADPCM:** the sound hardware decodes it; the game has no code for it. tmds-core's `sound_corpus.rs` pins the samples' hash, which a
+  separate decoder confirmed.
+- **Running a sequence:** the driver is an ARM7 program without source. That the four commands mean "this instrument, this note" is
+  tmds-core's reading; what they lead to is compared. `GetWaveData`, two lines of ARM7 code, is in the glue.
+- **The envelope:** attack and decay of 127 and "no release before the end" are taken for "no change" by reading; the code that
+  applies them is the driver's. Only sustain goes into the loudness compared.
+- **Loop start and length in samples** (words x 8 - 8): the test and tmds-core both compute it our way. So are **`rate_hz` and the
+  durations**, from a timer, a clock and a length that are compared.
+- **Pitch and loudness at other notes:** tmds-core plays none, so there is nothing to compare. One test shows that the host build
+  computes what the spec describes, for whoever adds the music.
+- **Sounds while driving** (engine, skids, distance): not in tmds-core, which only labels them. **Which effects no code asks for:** by
+  reading (sound.md 2.1).
+- **Too much hardware for what it would show:** `setLoadingSprites` (waits for the display, reads and writes palette memory; tmds-core
+  does not tint), `Visual2dTileMapContextAffine`, the banner icon.
+- **Not in tmds-core, or never used by the game:** animations (`drawAnimation`), rotated, scaled or flipped sprites, mirrored and
+  wrapping maps, the `ESCR` block of screens above 1024 fields, which tmds-core refuses.
+- **The palette rules and titles of the catalogue**, its `Usage` and `Certainty`, and which two screens make a menu (`menus`) are names
+  in code: by reading (graphics-2d.md 3). The pieces' pictures are the exception.
+- **The real colours of the other cells:** `every_cell_has_the_same_pixels` gives every index its own colour. The way from an index to a
+  colour is compared for the screens and the pieces' pictures.
+- **`compose_text`:** its two parts are compared, the layout and the cells at places with fractions of pixels. That earlier letters
+  lie in front rests on the order in which the menus add their sprites, which is not run.
+- **`compose_sheet`, `Palette::grey`, `encode_latin1`, `peaks`** and the like are the viewer's own.
+- `std::vector`, `std::string` and `snprintf` are the host's. GCC and Clang builds were not tried.
+
+### Commands
+
+```powershell
+$env:CARGO_TARGET_DIR = "target/m7-oracle"
+$env:TMDS_DECOMP_DIR = "C:\path\to\trackmania_ds"
+$env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
+cargo test -p tmds-oracle --test ui_core_vs_game -- --include-ignored
+```
+
 ## Unicorn (ROM ARM code)
 
 - Crate `unicorn-engine` 2.1.5, features `arch_arm` only. **License GPL-2.0.** It is an optional dependency of a

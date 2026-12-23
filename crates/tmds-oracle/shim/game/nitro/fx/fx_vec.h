@@ -9,8 +9,7 @@ extern "C" {
 #endif
 /* Declared only: named by FxVec3 members (fx_vec3_impl.h) and by CollisionMesh normal code that the M3 glue never
  * compiles or calls; nothing defines them. */
-void VEC_Normalize(const VecFx32* src, VecFx32* dst);
-void VEC_CrossProduct(const VecFx32* a, const VecFx32* b, VecFx32* ab);
+#include "m3_fx_vec.inc"
 #ifdef __cplusplus
 }
 #endif

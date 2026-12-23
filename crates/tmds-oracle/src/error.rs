@@ -61,6 +61,11 @@ pub enum OracleError {
     GhostsRejected(String),
     /// A guard in the ghost glue stopped the call.
     GhostsFault(String),
+    /// The input gate for texts, pictures and sounds refused a file or a call (see `tmds_oracle::ui`). Says nothing about what the
+    /// game does with it.
+    UiRejected(String),
+    /// A guard in that glue stopped the call, or the game code reached something this oracle does not provide.
+    UiFault(String),
 }
 
 impl fmt::Display for OracleError {
@@ -117,6 +122,14 @@ impl fmt::Display for OracleError {
             Self::CarsFault(why) => write!(f, "car oracle: the call was stopped: {why}"),
             Self::GhostsRejected(why) => write!(f, "ghost input not run by the oracle: {why}"),
             Self::GhostsFault(why) => write!(f, "ghost oracle: the call was stopped: {why}"),
+            Self::UiRejected(why) => write!(
+                f,
+                "input not run by the text, picture and sound oracle: {why}"
+            ),
+            Self::UiFault(why) => write!(
+                f,
+                "text, picture and sound oracle: the call was stopped: {why}"
+            ),
         }
     }
 }

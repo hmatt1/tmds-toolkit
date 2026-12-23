@@ -28,24 +28,20 @@ void FX_DivAsync(fx32 numer, fx32 denom) {
 
 fx32 FX_GetDivResult(void) { return FX_Div(pending_numer, pending_denom); }
 
-void MI_CpuClear32(void* dest, u32 size) { memset(dest, 0, size); }
+void MI_CpuClear32(void* to, u32 bytes) { memset(to, 0, bytes); }
 
-void MI_Zero36B(void* pDest) { memset(pDest, 0, 36); }
+void MI_Zero36B(void* to) { memset(to, 0, 36); }
 
 /* Link-only stubs: never reached by the oracle. */
 void GX_BeginLoadTex(void) { abort(); }
-void GX_LoadTex(const void* pSrc, u32 destSlotAddr, u32 szByte) {
-    (void)pSrc;
-    (void)destSlotAddr;
-    (void)szByte;
+void GX_LoadTex(const void* from, u32 to, u32 bytes) {
+    (void)from, (void)to, (void)bytes;
     abort();
 }
 void GX_EndLoadTex(void) { abort(); }
 void GX_BeginLoadTexPltt(void) { abort(); }
-void GX_LoadTexPltt(const void* pSrc, u32 destSlotAddr, u32 szByte) {
-    (void)pSrc;
-    (void)destSlotAddr;
-    (void)szByte;
+void GX_LoadTexPltt(const void* from, u32 to, u32 bytes) {
+    (void)from, (void)to, (void)bytes;
     abort();
 }
 void GX_EndLoadTexPltt(void) { abort(); }

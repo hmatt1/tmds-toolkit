@@ -21,9 +21,9 @@
 #define FX_Mul(a, b) (FX_MulInline((a), (b)))
 
 /* SDK memory functions: on the host a byte copy or fill gives the same contents. */
-static inline void MI_CpuCopyFast(const void* src, void* dest, u32 size) { memcpy(dest, src, size); }
-static inline void MI_CpuClear16(void* dest, u32 size) { memset(dest, 0, size); }
-static inline void MI_Copy48B(const void* src, void* dest) { memcpy(dest, src, 48); }
+static inline void MI_CpuCopyFast(const void* from, void* to, u32 bytes) { memcpy(to, from, bytes); }
+static inline void MI_CpuClear16(void* to, u32 bytes) { memset(to, 0, bytes); }
+static inline void MI_Copy48B(const void* from, void* to) { memcpy(to, from, 48); }
 
 /* MTX_Identity43: rows (1,0,0), (0,1,0), (0,0,1), (0,0,0). */
 static inline void MTX_Identity43(MtxFx43* m) {

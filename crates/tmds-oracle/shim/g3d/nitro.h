@@ -21,20 +21,20 @@ extern "C" {
 #endif
 
 /* FX divider (SDK fx_cp.h; the header itself pulls in the divider registers). */
-fx32 FX_Div(fx32 numer, fx32 denom);
-void FX_DivAsync(fx32 numer, fx32 denom);
+fx32 FX_Div(fx32, fx32);
+void FX_DivAsync(fx32, fx32);
 fx32 FX_GetDivResult(void);
 
 /* MI memory functions (SDK mi/memory.h). */
-void MI_CpuClear32(void* dest, u32 size);
-void MI_Zero36B(void* pDest);
+void MI_CpuClear32(void*, u32);
+void MI_Zero36B(void*);
 
 /* GX texture/palette loads (SDK gx_load.h): VRAM writes; never called by the oracle (link-only stubs). */
 void GX_BeginLoadTex(void);
-void GX_LoadTex(const void* pSrc, u32 destSlotAddr, u32 szByte);
+void GX_LoadTex(const void*, u32, u32);
 void GX_EndLoadTex(void);
 void GX_BeginLoadTexPltt(void);
-void GX_LoadTexPltt(const void* pSrc, u32 destSlotAddr, u32 szByte);
+void GX_LoadTexPltt(const void*, u32, u32);
 void GX_EndLoadTexPltt(void);
 
 #ifdef __cplusplus

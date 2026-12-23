@@ -18,10 +18,10 @@
  */
 #include <stdint.h>
 
-int FX_Div(int numer, int denom);
-int FX_Inv(int denom);
-int FX_Sqrt(int x);
-int FX_ModS32(int a, int b);
+int FX_Div(int, int);
+int FX_Inv(int);
+int FX_Sqrt(int);
+int FX_ModS32(int, int);
 const short *tmds_oracle_fx_sin_cos_table(void);
 
 /* The 64/32 divider (DIVCNT mode 1): a signed 64-bit numerator over the signed low 32 bits of the denominator,

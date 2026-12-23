@@ -1,5 +1,5 @@
-/* Stand-in for the NitroSDK's <nitro/fx/fx.h> for the M3 glue, written for tmds-oracle (not SDK code): the fx32
- * constants, the vector and 4x3 matrix types, and the inline multiply the game's headers name. */
+/* Stand-in for the NitroSDK's <nitro/fx/fx.h> for the M3 glue, written for tmds-oracle (not SDK code): the few fx32
+ * constants the game's headers name; the types come from the SDK's own header. */
 #ifndef TMDS_SHIM_GAME_NITRO_FX_FX_H
 #define TMDS_SHIM_GAME_NITRO_FX_FX_H
 
@@ -7,29 +7,16 @@
 
 #define FX32_SHIFT 12
 #define FX32_ONE ((fx32)0x1000)
-#define FX32_CAST(x) ((fx32)(x))
 #define FX64C_SHIFT 32
 
 typedef s64 fx64c;
 
-/* VecFx32: three fx32 (x, y, z), 12 bytes. */
-typedef struct VecFx32 {
-    fx32 x;
-    fx32 y;
-    fx32 z;
-} VecFx32;
-
-/* MtxFx43: 4 rows of 3 fx32, row-major, named _RC as in the SDK (row 3 is the translation). */
-typedef struct MtxFx43 {
-    fx32 _00, _01, _02;
-    fx32 _10, _11, _12;
-    fx32 _20, _21, _22;
-    fx32 _30, _31, _32;
-} MtxFx43;
-
-/* FX_MulInline: (a * b + 0x800) >> 12 in 64 bits, the SDK's rounding multiply. Named by inline members of the game's
- * FxVec3 that the M3 glue never calls. */
-static inline fx32 FX_MulInline(fx32 a, fx32 b) { return (fx32)(((fx64)a * b + 0x800) >> FX32_SHIFT); }
+/* The vector and matrix types and the inline multiply are the SDK's, cut from its fx.h at build time (build.rs, m3_extracts). */
+#ifndef SDK_INLINE
+#define SDK_INLINE static inline
+#endif
+#define SDK_WARNING(exp, ...) ((void)0)
+#include "m3_fx.inc"
 
 #ifdef __cplusplus
 extern "C" {

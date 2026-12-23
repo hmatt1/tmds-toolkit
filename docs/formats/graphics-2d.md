@@ -140,6 +140,9 @@ always 0; the second is 1 for 8-bit tiles and 0 for 4-bit ones.
 | 11 | flip top-bottom |
 | 12-15 | colour row (4-bit tiles). For 8-bit tiles the game ignores it (`:523`); always 0 **(ROM)** |
 
+The entry 0xFFFF is an empty field: the game skips it (`visual2d_tile_map_context.cpp:142,507`). None occurs **(ROM)**;
+`tmds-core` draws the tile it names.
+
 `ESCR` entry: tile number in bits 0-15, colour row in 16-19, flips in 26 and 27 (`:527-557`). **(ROM)** In all 115
 files it describes the same picture as `SCRN`. A decoder should read `SCRN`, and check `ESCR` against it.
 
@@ -475,6 +478,7 @@ characters are unknown**.
 
 Three quirks, all because a character without a glyph has a listed width of 0 and so an advance of 1. No text in the
 `.str` files has a character without a glyph (the second quirk) **(ROM)**; the others depend on line feeds and widths.
+No text of the ROM has a line feed, so the quirks after one occur only in texts the program builds itself.
 
 - After a line feed the next line starts 1 pixel to the right.
 - When a line breaks, the word carried to the next line is laid out again with each character's own advance (`:168-174`).
@@ -598,7 +602,7 @@ of the ink (known exceptions: `-` in Font32; `-` and `/` in Font40; `&`, `-` and
 | Function | Compare |
 |---|---|
 | `MapScreen::load` | size and entries of all 115 screens |
-| `bitmapBgDrawSprite` (`src/graphics/visual2d_tile_map_context_extended.cpp:178`) | **the best one: it draws a cell into a plain 8-bit bitmap in ordinary memory.** Compare every cell of all files with mapping 0. It takes the colour row as an argument instead of from the OBJ, ignores flips (none occur), and draws OBJs first to last, so the 12 overlapping cells differ in order |
+| `bitmapBgDrawSprite` (`src/graphics/visual2d_tile_map_context_extended.cpp:178`) | **the best one: it draws a cell into a plain 8-bit bitmap in ordinary memory.** Compare every cell of all files with mapping 0. It takes the colour row as an argument instead of from the OBJ, ignores flips (none occur), and draws OBJs first to last, so 10 of the 12 overlapping cells look different |
 | `placeTiles` with stand-in memory | the finished 256 x 192 picture of every screen, flips and rows included |
 | `Font::Font`, `layoutText`, `getTextWidth` | positions and sizes for all 753 texts in 6 languages and 5 fonts, all alignments, several widths |
 | `loadFonts` | the character-to-cell table |

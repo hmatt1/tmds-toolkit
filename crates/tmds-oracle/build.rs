@@ -223,6 +223,14 @@ enum Cut {
     EveryLine(&'static str, usize),
     /// The one preprocessor macro whose first line starts with this text, with its continuation lines.
     Macro(&'static str),
+    /// The one definition of the C function of this name (see [`definitions`]), from the start of its line.
+    Function(&'static str),
+    /// The one `typedef struct/union/enum { .. } name;` of this name. `field`, a type and a member's name: only one that has
+    /// this member at the start of a line (the SDK has versions for tools beside the DS's).
+    Typedef {
+        name: &'static str,
+        field: Option<(&'static str, &'static str)>,
+    },
     /// The whole file (mirrored because a host transformation applies to it).
     Whole,
 }
@@ -275,6 +283,12 @@ enum Edit {
         name: &'static str,
         member: &'static str,
     },
+    /// The token `from`, exactly `count` times.
+    Token {
+        from: &'static str,
+        to: &'static str,
+        count: usize,
+    },
     /// The one forward declaration `struct name;` (with the `template` line before it) dropped.
     DropForward { name: &'static str },
 }
@@ -313,7 +327,38 @@ fn m3_extracts() -> Vec<M3Extract> {
             One(s)
         })
         .collect();
+    let sdk = |include, file, cuts| M3Extract {
+        include,
+        file,
+        cuts,
+        edits: Vec::new(),
+    };
     vec![
+        // ---- NitroSDK, for shim/game ----
+        sdk(
+            "m3_fx.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx.h",
+            vec![
+                Cut::Typedef {
+                    name: "VecFx32",
+                    field: None,
+                },
+                Cut::Typedef {
+                    name: "MtxFx43",
+                    field: Some(("fx32", "m")),
+                },
+                One("SDK_INLINE fx32 FX32_CAST("),
+                One("SDK_INLINE fx32 FX_MulInline("),
+            ],
+        ),
+        sdk(
+            "m3_fx_vec.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx_vec.h",
+            vec![
+                One("void    VEC_CrossProduct("),
+                One("void    VEC_Normalize("),
+            ],
+        ),
         M3Extract {
             include: "m3_shape_grids.inc",
             file: catalog,
@@ -1597,6 +1642,382 @@ fn m6_extracts() -> Vec<M3Extract> {
     ]
 }
 
+/// Directories (relative to `$TMDS_DECOMP_DIR/src`) searched for the headers the M7 glue and the game code it includes
+/// name, after our shims.
+const M7_INCLUDE_DIRS: &[&str] = &["lua", "core", "io", "resources", "collision", "sound", ""];
+
+/// Our glue for M7 (see docs/oracle.md, "M7"): texts, pictures, sounds.
+const M7_GLUE_SOURCES: &[&str] = &["cpp/ui_text.cpp", "cpp/ui_pictures.cpp", "cpp/ui_sound.cpp"];
+
+/// Files the M7 glue `#include`s whole from the checkout (tracked so that edits trigger a rebuild).
+const M7_WHOLE_FILES: &[&str] = &[
+    "lua/lua_ref.cpp",
+    "lua/lua_script.cpp",
+    "core/ref_counted.h",
+    "core/vec2.h",
+    "graphics/visual_context.h",
+    "menus/ui_ptr.h",
+    "io/file_stream.h",
+    "resources/char_area.cpp",
+    "resources/char_area.h",
+    "resources/palette_slots.cpp",
+    "resources/palette_slots.h",
+    "resources/map_screen.h",
+    "resources/map_characters.h",
+    "resources/map_palette.h",
+    "sound/sound_types.h",
+    "sound/sound_system.h",
+    "sound/sound_bank_names.cpp",
+    "sound/sound_effect_names.cpp",
+    "sound/sound_effect_names.h",
+    "vendor/NitroSDK/src/snd/common/src/snd_util.c",
+    "vendor/NitroSDK/include/nitro/snd/common/util.h",
+    "vendor/NitroSDK/include/nitro/snd/common/channel.h",
+];
+
+/// What the M7 glue takes out of the checkout besides whole files (docs/oracle.md, "M7").
+fn m7_extracts() -> Vec<M3Extract> {
+    use Cut::{EveryLine, Function, One, Typedef, Whole};
+    const POINTER: &str =
+        "a pointer kept in a 32-bit integer: 4 bytes on the DS, 8 on a 64-bit host";
+    let nodes = "menus/ui_nodes.h";
+    let factory = "menus/ui_factory.cpp";
+    let tile_map = "graphics/visual2d_tile_map_context.cpp";
+    let sprite = "graphics/visual2d_sprite_context_fast.cpp";
+    let manager = "sound/audio_manager.cpp";
+    let extract = |include, file, cuts| M3Extract {
+        include,
+        file,
+        cuts,
+        edits: Vec::new(),
+    };
+    let plain = |name| Typedef { name, field: None };
+    let widened = |before, count| {
+        (
+            Edit::Cast {
+                before,
+                from: "u32",
+                to: "uintptr_t",
+                count,
+            },
+            POINTER,
+        )
+    };
+    vec![
+        // ---- texts ----
+        extract(
+            "m7_ui_nodes.inc",
+            nodes,
+            vec![
+                One("struct Font : RefCounted {"),
+                One("struct FxSize2 {"),
+                One("struct NodeSprite {"),
+                One("struct UiSpriteEntry {"),
+                One("struct UiFactory {"),
+            ],
+        ),
+        extract(
+            "m7_font.inc",
+            "menus/font.cpp",
+            vec![
+                EveryLine("#define INT_TO_FX(", 1),
+                One("Font::Font("),
+                One("extern \"C\" void layoutText("),
+                One("extern \"C\" s32 getTextWidth("),
+            ],
+        ),
+        extract(
+            "m7_load_fonts.inc",
+            factory,
+            vec![
+                One("const char* fontNames[5] ="),
+                One("const char* heightKey ="),
+                One("const char* spaceWidthKey ="),
+                One("const char* upperCaseOnlyKey ="),
+                One("const char* glyphsKey ="),
+                One("const char* resourceKey ="),
+                One("UiFactory::UiFactory()"),
+                One("void loadFonts("),
+            ],
+        ),
+        // ---- screens ----
+        extract(
+            "m7_map_screen.inc",
+            "resources/map_screen.cpp",
+            vec![
+                One("struct NnsFileHeaderView {"),
+                One("struct ScreenBlock {"),
+                One("MapScreen::MapScreen()"),
+                One("MapScreen::~MapScreen() {"),
+                One("BOOL MapScreen::load("),
+                One("RefPtr<Resource<MapNames> > MapScreenTable::create("),
+                One("void MapScreen::freeFileData() {"),
+                One("void MapScreen::onLoaded() {}"),
+                One("void MapScreen::onLastUser() {}"),
+                One("void MapScreen::onFirstUser() {}"),
+            ],
+        ),
+        extract(
+            "m7_map_characters.inc",
+            "resources/map_characters.cpp",
+            vec![
+                One("MapCharacters::MapCharacters()"),
+                One("MapCharacters::~MapCharacters() {"),
+                One("BOOL MapCharacters::load("),
+                One("RefPtr<Resource<MapNames> > MapCharTable::create("),
+                One("void MapCharacters::freeFileData() {"),
+                One("void MapCharacters::setCharSlot("),
+                One("void MapCharacters::freeSlot("),
+                One("void MapCharacters::onLoaded() {}"),
+                One("void MapCharacters::onLastUser() {}"),
+                One("void MapCharacters::onFirstUser() {}"),
+            ],
+        ),
+        extract(
+            "m7_map_palette.inc",
+            "resources/map_palette.cpp",
+            vec![
+                One("MapPalette::MapPalette()"),
+                One("MapPalette::~MapPalette() {"),
+                One("inline BOOL MapPalette::func_init() {"),
+                One("BOOL MapPalette::load("),
+                One("RefPtr<Resource<MapNames> > MapPaletteTable::create("),
+                One("void MapPalette::freeFileData() {"),
+                One("void MapPalette::onLoaded() {}"),
+                One("void MapPalette::onLastUser() {}"),
+                One("void MapPalette::onFirstUser() {}"),
+            ],
+        ),
+        extract(
+            "m7_map_rect.inc",
+            "graphics/visual2d_tile_map_context.h",
+            vec![
+                One("struct MapRect {"),
+                One("struct Visual2dTileMapContext : VisualContext {"),
+            ],
+        ),
+        extract(
+            "m7_bg_control.inc",
+            "vendor/NitroSDK/include/nitro/gx/gx_bgcnt.h",
+            vec![Typedef {
+                name: "GXBg01Control",
+                field: None,
+            }],
+        ),
+        M3Extract {
+            include: "m7_tile_map.inc",
+            file: tile_map,
+            // In an order in which each is defined before it is called.
+            cuts: vec![
+                Function("packBgOffset"),
+                Function("initTileMap"),
+                Function("showTileMap"),
+                Function("clearTileMap"),
+                Function("hideTileMap"),
+                One("Visual2dTileMapContext::Visual2dTileMapContext("),
+                One("Visual2dTileMapContext::~Visual2dTileMapContext() {"),
+                Function("clampPosition"),
+                Function("splitRect"),
+                Function("wrapPosition"),
+                Function("getUpdateRects"),
+                Function("wrapRectOrOffMap"),
+                Function("releaseTiles"),
+                Function("placeTiles"),
+                Function("updateTileMap"),
+                Function("flushTileMap"),
+            ],
+            edits: vec![
+                widened("self", 3),
+                (
+                    Edit::Token {
+                        from: "0x68",
+                        to: "((u8*)self->rects - (u8*)self)",
+                        count: 1,
+                    },
+                    "the rectangles by their byte offset in the DS's layout of the context",
+                ),
+            ],
+        },
+        // ---- cells ----
+        extract(
+            "m7_oam.inc",
+            "vendor/NitroSDK/include/nitro/gx/g2_oam.h",
+            vec![
+                Typedef {
+                    name: "GXOamAttr",
+                    field: Some(("u16", "attr0")),
+                },
+                Typedef {
+                    name: "GXOamAffine",
+                    field: None,
+                },
+            ],
+        ),
+        extract(
+            "m7_cell_types.inc",
+            sprite,
+            vec![
+                One("struct NNSG2dCellVramTransferData {"),
+                One("struct NNSG2dVramTransferData {"),
+                One("struct NNSG2dCellData {"),
+                One("struct NNSG2dCellBoundingRectS16 {"),
+                One("struct NNSG2dCellDataWithBR {"),
+                One("struct NNSG2dCellDataBank {"),
+                One("struct NNSG2dCharacterData {"),
+                One("struct NNSG2dPaletteData {"),
+                One("static inline BOOL NNS_G2dCellHasBR("),
+            ],
+        ),
+        extract(
+            "m7_sprite_context.inc",
+            "graphics/visual2d_sprite_context_fast.h",
+            vec![One("struct Visual2dSpriteContextFast : VisualContext {")],
+        ),
+        M3Extract {
+            include: "m7_cells.inc",
+            file: sprite,
+            cuts: vec![
+                One("struct VramTransfer {"),
+                One("s16 objHeights[16] ="),
+                One("s16 objWidths[16] ="),
+                One("u32 oamCountSub ="),
+                One("u32 oamCountMain ="),
+                One("u32 affineCountMain;"),
+                One("std::vector<VramTransfer> vramTransfers;"),
+                One("u32 affineCountSub;"),
+                One("u32 objCharShift[2];"),
+                One("static inline void func_push("),
+                One("Visual2dSpriteContextFast::Visual2dSpriteContextFast("),
+                One("Visual2dSpriteContextFast::~Visual2dSpriteContextFast() {"),
+                One("void Visual2dSpriteContextFast::loadPalette() {"),
+                One("void Visual2dSpriteContextFast::loadChars() {"),
+                One("void Visual2dSpriteContextFast::loadCells() {"),
+                One("void Visual2dSpriteContextFast::allocVram("),
+                One("void Visual2dSpriteContextFast::freeVram() {"),
+                One("BOOL Visual2dSpriteContextFast::isOffScreen("),
+                One("void Visual2dSpriteContextFast::getCellChars("),
+                One("NNSG2dCellDataWithBR* Visual2dSpriteContextFast::getCell() {"),
+                One("void Visual2dSpriteContextFast::drawCell() {"),
+            ],
+            edits: vec![widened("chars", 1), widened("chr", 1)],
+        },
+        extract(
+            "m7_bitmap.inc",
+            "graphics/visual2d_tile_map_context_extended.cpp",
+            vec![Function("bitmapBgDrawSprite"), Function("bitmapBgGetPixel")],
+        ),
+        // ---- the editor's pictures of the pieces ----
+        extract(
+            "m7_editor_folder.inc",
+            "overlay2/ov002_editor_ui.cpp",
+            vec![
+                One("struct EditorFolder {"),
+                One("static const char* editorBlockCellNames[3] ="),
+                One("static const char* editorPaletteNames[3] ="),
+                One("extern \"C\" void editorUiShowFolder("),
+            ],
+        ),
+        extract(
+            "m7_node_cell.inc",
+            factory,
+            vec![
+                One("static inline void setCell("),
+                One("void setNodeSpriteCell("),
+            ],
+        ),
+        // ---- sounds ----
+        extract(
+            "m7_fx_whole.inc",
+            "vendor/NitroSDK/include/nitro/fx/fx.h",
+            vec![One("SDK_INLINE s32 FX_Whole(fx32 v)")],
+        ),
+        extract(
+            "m7_snd_types.inc",
+            "vendor/NitroSDK/include/nitro/snd/common/data.h",
+            vec![Typedef {
+                name: "SNDBinaryFileHeader",
+                field: None,
+            }],
+        ),
+        // The DS's version, whose loop points count words; the one for tools has u32 loop points in samples.
+        extract(
+            "m7_snd_wave.inc",
+            "vendor/NitroSDK/include/nitro/snd/common/exchannel.h",
+            vec![Typedef {
+                name: "SNDWaveParam",
+                field: Some(("u16", "loopstart")),
+            }],
+        ),
+        extract(
+            "m7_snd_instruments.inc",
+            "vendor/NitroSDK/include/nitro/snd/common/bank.h",
+            vec![
+                EveryLine("#define SND_INST_KEYSPLIT_MAX", 1),
+                plain("SNDInstType"),
+                plain("SNDWaveData"),
+                plain("SNDInstParam"),
+                plain("SNDInstData"),
+                plain("SNDKeySplit"),
+                plain("SNDDrumSet"),
+            ],
+        ),
+        extract(
+            "m7_snd_info.inc",
+            "vendor/NitroSDK/include/nitro/snd/common/work.h",
+            vec![plain("SNDPlayerInfo"), plain("SNDTrackInfo")],
+        ),
+        extract(
+            "m7_snd_record.inc",
+            "vendor/nns_g3d/include/nnsys/snd/seqdata.h",
+            vec![plain("NNSSndSeqParam")],
+        ),
+        extract(
+            "m7_snd_bank.inc",
+            "vendor/NitroSDK/src/snd/common/src/snd_bank.c",
+            vec![
+                EveryLine("#define SNDi_LockMutex()", 1),
+                EveryLine("#define SNDi_UnlockMutex()", 1),
+                EveryLine("#define HW_MAIN_MEM", 1),
+                Function("MI_ReadByte"),
+                One("BOOL SND_ReadInstData("),
+                One("const SNDWaveData *SND_GetWaveDataAddress("),
+            ],
+        ),
+        M3Extract {
+            include: "m7_sound_system.inc",
+            file: "sound/sound_system.cpp",
+            cuts: vec![Whole],
+            edits: vec![widened("captureBuffer", 1)],
+        },
+        extract(
+            "m7_audio_manager.inc",
+            manager,
+            vec![
+                One("struct VolumeFade {"),
+                One("struct AudioManagerImpl {"),
+                One("static inline SoundBankNames* soundBankNamesGetInstance() {"),
+                One("static inline SoundEffectNames* soundEffectNamesGetInstance() {"),
+                One("extern \"C\" void audioManagerLoadMenuSounds("),
+                One("extern \"C\" void audioManagerLoadEditorSounds("),
+                One("extern \"C\" void audioManagerLoadRaceSounds("),
+            ],
+        ),
+        extract(
+            "m7_environment_names.inc",
+            "race/race_setup.cpp",
+            vec![
+                EveryLine("static const char* s_tbl_020e14b4[", 1),
+                One("extern \"C\" const char* raceSetupGetEnvironmentName("),
+            ],
+        ),
+        extract(
+            "m7_horn.inc",
+            "core/in_game_mode.cpp",
+            vec![EveryLine("s32 horn = ", 1)],
+        ),
+    ]
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(tmds_oracle_game)");
     println!("cargo::rerun-if-env-changed=TMDS_DECOMP_DIR");
@@ -1669,7 +2090,8 @@ fn main() {
     // First: single-pass linkers resolve a static library's references only from libraries after it, and the track
     // glue uses `normalizePath` (tmds_oracle_game), the name tables (tmds_oracle_m3) and the game's Lua.
     // The car glue uses all of those and the track glue's fixed-point library, so it is built before that; the ghosts'
-    // race uses the car glue.
+    // race uses the car glue. The texts, pictures and sounds use the fixed-point library, the name tables and Lua.
+    build_m7(&src, &manifest, &out_dir);
     build_m6(&src, &manifest, &out_dir);
     build_m5(&src, &manifest, &out_dir);
     build_m4(&src, &manifest, &out_dir);
@@ -2126,6 +2548,81 @@ fn build_m6(src: &Path, manifest: &Path, out_dir: &Path) {
     build.compile("tmds_oracle_m6");
 }
 
+/// Builds the M7 reference (texts, pictures, sounds) into the static library `tmds_oracle_m7` (C++): the extracts of
+/// [`m7_extracts`] cut into `$OUT_DIR/m7/`, those of [`m4_extracts`] and [`m5_extracts`] it shares (the fixed-point library,
+/// `LuaRef`), the files of [`M7_WHOLE_FILES`] included from the checkout, and our glue, in the namespaces `tmds_m7*`. Include
+/// order: our 2D and sound shims (`shim/ui`) first, then as for M5; compiler settings as for M4. Nothing is written into this
+/// repository.
+fn build_m7(src: &Path, manifest: &Path, out_dir: &Path) {
+    let sets = [
+        (m7_extracts(), "m7"),
+        (m5_extracts(), "m5"),
+        (m4_extracts(), "m4"),
+    ];
+    let missing: Vec<PathBuf> = sets
+        .iter()
+        .flat_map(|(extracts, _)| extracts.iter().map(|e| e.file))
+        .chain(M7_WHOLE_FILES.iter().copied())
+        .map(|p| src.join(p))
+        .filter(|p| !p.exists())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these M7 paths are missing: {}",
+        missing
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for file in M7_WHOLE_FILES {
+        println!("cargo::rerun-if-changed={}", src.join(file).display());
+    }
+    let mut build = cc::Build::new();
+    build.cpp(true);
+    for shim in [
+        "shim/ui",
+        "shim/cars",
+        "shim/tracks",
+        "shim/g3d",
+        "shim",
+        "cpp",
+    ] {
+        build.include(manifest.join(shim));
+    }
+    for (extracts, name) in &sets {
+        let dir = out_dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("creating {}: {e}", dir.display()));
+        write_extracts(extracts, src, &dir);
+        build.include(dir);
+    }
+    for d in M7_INCLUDE_DIRS {
+        build.include(src.join(d));
+    }
+    build
+        .include(src.join(SDK_INCLUDE_DIR))
+        .define("SDK_FROM_TOOL", None)
+        .define("LUA_NUMBER", "int");
+    for file in M7_GLUE_SOURCES {
+        build.file(manifest.join(file));
+    }
+    build.warnings(false);
+    if build.get_compiler().is_like_msvc() {
+        build
+            .flag("/EHs")
+            .flag("/bigobj")
+            .define("_CRT_SECURE_NO_WARNINGS", None)
+            .define("NOMINMAX", None);
+    } else {
+        build
+            .flag("-fsigned-char")
+            .flag("-fwrapv")
+            .flag("-fno-strict-aliasing")
+            .flag_if_supported("-fpermissive");
+    }
+    build.compile("tmds_oracle_m7");
+}
+
 /// Cuts every extract out of its game source into `dir`, with its host transformations applied (see [`M3Extract`]).
 fn write_extracts(extracts: &[M3Extract], src: &Path, dir: &Path) {
     let line_path = |path: &Path| {
@@ -2168,6 +2665,37 @@ fn write_extracts(extracts: &[M3Extract], src: &Path, dir: &Path) {
                         .take_while(|l| l.trim_end().ends_with('\\'))
                         .count();
                     items.push((first + 1, lines[first..=first + more].join("\n")));
+                }
+                Cut::Function(name) => {
+                    let found = definitions(&text, name);
+                    let [(at, _, close)] = found[..] else {
+                        panic!(
+                            "{}: {} definitions of {name}; the extraction needs updating for this checkout",
+                            path.display(),
+                            found.len()
+                        );
+                    };
+                    let start = text[..at].rfind('\n').map_or(0, |k| k + 1);
+                    let open = close + text[close..].find('{').unwrap_or(0);
+                    let end = past_closing(&text, open)
+                        .unwrap_or_else(|| panic!("{}: {name} has no end", path.display()));
+                    let line = text[..start].matches('\n').count() + 1;
+                    items.push((line, text[start..end].to_owned()));
+                }
+                Cut::Typedef { name, field } => {
+                    let found: Vec<(usize, usize)> = typedefs(&text, name)
+                        .into_iter()
+                        .filter(|&(a, b)| field.is_none_or(|(ty, m)| has_field(&text[a..b], ty, m)))
+                        .collect();
+                    let [(start, end)] = found[..] else {
+                        panic!(
+                            "{}: {} typedefs of {name}; the extraction needs updating for this checkout",
+                            path.display(),
+                            found.len()
+                        );
+                    };
+                    let line = text[..start].matches('\n').count() + 1;
+                    items.push((line, text[start..end].to_owned()));
                 }
                 Cut::Whole => items.push((1, text.clone())),
                 Cut::EveryLine(prefix, count) => {
@@ -2240,6 +2768,33 @@ fn replace_token(text: &str, from: &str, to: &str) -> (String, usize) {
         out.replace_range(i..i + from.len(), to);
     }
     (out, at.len())
+}
+
+/// Every `typedef struct|union|enum [tag] { .. } name;` in `text`: from the keyword to past the semicolon.
+fn typedefs(text: &str, name: &str) -> Vec<(usize, usize)> {
+    token_offsets(text, "typedef")
+        .into_iter()
+        .filter_map(|start| {
+            let open = start + text[start..].find(['{', ';'])?;
+            if !text[open..].starts_with('{') {
+                return None;
+            }
+            let end = past_closing(text, open)?;
+            let semicolon = end + text[end..].find(';')?;
+            (text[end..semicolon].trim() == name).then_some((start, semicolon + 1))
+        })
+        .collect()
+}
+
+/// Whether a line of `text` starts with the type `ty`, then the member `name`.
+fn has_field(text: &str, ty: &str, name: &str) -> bool {
+    text.lines().any(|l| {
+        let rest = l.trim_start().strip_prefix(ty);
+        rest.is_some_and(|r| {
+            r.starts_with(char::is_whitespace)
+                && token_offsets(r, name).first() == Some(&(r.len() - r.trim_start().len()))
+        })
+    })
 }
 
 /// The offset just past the bracket that closes the one at `open` (`(`, `[` or `{`), counting that kind only.
@@ -2466,6 +3021,11 @@ impl Edit {
                     _ => Err(format!("several struct {name}")),
                 }
             }
+            Edit::Token { from, to, count } => match replace_token(text, from, to) {
+                (_, 0) => Ok(None),
+                (new, n) if n == count => Ok(Some(new)),
+                (_, n) => Err(format!("{n} times {from}, not {count}")),
+            },
             Edit::DropForward { name } => {
                 let declaration = format!("struct {name};");
                 match text.match_indices(&declaration).collect::<Vec<_>>()[..] {
