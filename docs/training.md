@@ -31,6 +31,22 @@ uv pip install "./crates/tmds-py[examples]"
 
 The second line builds the package and fetches [PyTorch](https://pytorch.org/). It takes some minutes, once. Everything goes into the folder `.venv`.
 
+### With an NVIDIA graphics card
+
+If you have an NVIDIA card of the RTX 20 series or newer, with a driver of version 580 or newer, the network can learn on it. PyTorch comes in several builds, and you need the one for CUDA. Fetch it **before** the package (on Windows and Linux alike, about 3 GB):
+
+```sh
+uv venv
+uv pip install torch --index-url https://download.pytorch.org/whl/cu132
+uv pip install "./crates/tmds-py[examples]"
+```
+
+With pip it is the same without `uv`: `pip install torch --index-url https://download.pytorch.org/whl/cu132`.
+
+The program says in its first line what runs where. Without a card, or with PyTorch's build for the processor, everything runs on the processor. With a card too old for the build PyTorch stops with an error: then add `--no-cuda`.
+
+**The cars, too,** can drive on the card, so that everything stays there. That needs an RTX 50 card, Windows, and parts that you have to build yourself: [studio/gpu-experiment.md](studio/gpu-experiment.md). It is never necessary.
+
 ## Train
 
 ```sh

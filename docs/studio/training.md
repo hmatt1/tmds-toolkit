@@ -41,6 +41,9 @@ game's positions and speeds exactly.
 
 ## 4. The task
 
+**This will be replaced.** The owner has decided on 2026-12-23 that no ghost belongs in the task: the agent is to find the way by itself, with a lidar. The design is
+[training-environment.md](training-environment.md); until it is built, what follows holds.
+
 **The line.** Progress needs a way to follow: a list of points. For the 90 races it is a medal ghost's path (`line="gold"`), read from the visitor's ROM; for the made-up
 track its middle; or the user's own points. It is taken anew at every metre. It goes through all laps, loops and jumps, because somebody drove it.
 
@@ -259,3 +262,81 @@ While the training runs, the slider follows the newest round until somebody move
 
 **To decide:** how many cars a round, 20 or all; whether **Training** is a view of its own or a page beside **Ghosts** (proposed: a page that is only there while a training is open); and whether the made-up track should be drawable in the app. Without that, nobody
 can watch without the game.
+
+## 12. All of it on the graphics card
+
+Decided by the owner on 2026-12-23. An option beside the processor's version, for NVIDIA cards. Looked up that day: cuda-oxide 0.5.0 is still alpha, and the commit used here is its newest; it is tied to Rust 1.99.1. DLPack's header (1.4) says whose
+stream counts: the one of the library that takes the data. Gymnasium's statistics wrapper is for NumPy only, and CleanRL's Isaac Gym example keeps its own in torch.
+
+**Design**
+
+- **One source.** `crates/tmds-py/src` splits a car's episode into `episode.rs`: plain numbers without a pointer, with everything that happens in a decision (physics, progress, reward, ends, random starts, beginning anew) and `observe`. The processor's
+  `Cars` and the kernels call the same functions. What differs is where the buttons of an episode are written: a list there, a row of fixed length here.
+- **Torch owns all memory.** Cars, buttons, observations, rewards and masks are torch tensors. A kernel gets their addresses and writes into them, so there is nothing to copy, to hand over or to free. The track is copied there once, as one block whose
+  inner addresses are made right beforehand. **No managed memory:** what once froze program starts for up to 110 s does not exist any more.
+- **Order.** Every kernel is started on torch's *current* stream of that moment, so it runs after what torch has put there and before what comes next. If the stream is another one than last time, it waits for the last one first.
+- **Nothing is asked in between.** An `if any car has ended` would bring a number to the processor in every step. So in `SAME_STEP` the cars that begin anew are chosen by a mask on the card, in every step, and `infos` always has all its entries, with their masks.
+- **What is handed out does not change:** every step writes into new tensors. With `copy=False` they are the same ones again.
+- **Mistakes are loud, but may be late.** An action that does not exist is noted on the card and raised a few steps later. `DISABLED` has to ask in every step whether a car has ended, and does.
+- **`backend="cuda"`** is the same `RaceVectorEnv`, with torch in the place of NumPy. The user's functions get torch tensors.
+- **Ghosts.** Each car has three rows of buttons on the card: this episode, the one before, and its fastest finish so far. They are fetched when a file is written; the file is made on the processor, by driving again, as ever.
+
+**What runs where**
+
+| | With the kernels | `--cuda`, no kernels | `--no-cuda`, or no card |
+|---|---|---|---|
+| Physics, the race's rules, what the agent sees, rewards, ends, beginning anew | card | processor | processor |
+| The network, the learning, the rollout's storage | card | card | processor |
+| The log (once in an iteration), writing ghosts, the files | processor | processor | processor |
+
+`examples/ppo.py` says at its start which one it is. Within an iteration it never waits for the card: with PyTorch's `set_sync_debug_mode("error")` it runs through, and an `if over.any()` put in on purpose is caught. PyTorch says itself that this mode does not
+see every wait yet.
+
+**Compared with the processor,** same seeds and actions, after every step (`tests/compare_cuda.py`): observations, rewards, both kinds of end, `infos`, last observations, and all that is in each car.
+
+| Mode | Tracks | Whole cars | Finished | Lost | Stuck | Out of time | Refused | Different |
+|---|---|---|---|---|---|---|---|---|
+| `SameStep` | made-up and the 90 races | 3 498 768 | 320 | 4079 | 4179 | 1825 | 3 | **0** |
+| `NextStep` | the same | 3 498 768 | 318 | 4167 | 4167 | 1789 | 0 | **0** |
+| `Disabled` | the same | 3 934 752 | 342 | 4221 | 4152 | 1814 | 0 | **0** |
+
+- Also reached: 472 times put back to a checkpoint, 33 225 to the start, 21 795 checkpoints, 532 laps; and 5870 ghosts, byte for byte the same.
+- **Observations and rewards are 32-bit floats and equal to the last bit.** The physics is whole numbers. For the floats the kernels are built without fused products and sums (`CUDA_OXIDE_NO_FMA`), and every operation in them rounds as on the processor.
+- One bit changed in one car's memory on the card is found in the same step. Kernels built *with* fused products and sums are found at the first observation.
+- With `--no-cuda` a training gave the same numbers as before all this, in every column.
+- **Not done:** a full training on the card with this task, because the task will be replaced. A short one runs.
+
+**One's own functions** get tensors on the card. One that uses only operators and methods that both have works on both sides:
+
+```python
+def reward(cars):                              # numpy and torch
+    return cars.reward - (cars.steps_in_air > 30) * cars.speed_m_per_s * 0.001
+```
+
+Others need their library's own calls, and what comes back must be a tensor on the card, else it is an error:
+
+```python
+def reward(cars):                              # numpy: np.where, np.linalg.norm, ...
+    return np.where(cars.finish_time_s < 60, 20, cars.reward)
+
+def reward(cars):                              # torch
+    return torch.where(cars.finish_time_s < 60, 20.0, cars.reward)
+```
+
+The results can differ in the last bit: numpy makes 64 bits of `0.5 * (x > 3)`, torch 32.
+
+**When a program ends:** after its end, an error, `os._exit`, Ctrl+C, Ctrl+Break and a kill it is gone within a second or so, and new programs start as always. Ctrl+Break is handed on as Ctrl+C: left to Windows, about one in five programs stayed until it was killed.
+
+**Limits**
+
+- **Cards:** the kernels are built for `sm_120a`, the RTX 50 series, and were tested on an RTX 5070 Ti. `--arch` builds for others from RTX 30 on: not tried. One card, the first.
+- **Windows only** so far. To build them: Visual Studio 2022 with C++ and about 5 GB of tools in a git-ignored folder ([gpu-experiment.md](gpu-experiment.md)). To use them: the driver and PyTorch.
+- **A young compiler,** tied to one version of Rust. So this is an option: the workspace, CI, the app and the usual installation know nothing of it. CI could build the kernels but has no card to run them.
+- **`RaceEnv`,** the single car, stays on the processor.
+
+**Where it should live** (recommended): stay outside the workspace, but in a folder of its own such as `cuda/`, no longer under `experiments/`, once the new task is on the card. Inside `crates/` cargo would mix up its workspace and cuda-oxide's.
+
+**Licences** of what one would hand out, `_cuda.pyd`: our code, cuda-oxide's host library (Apache-2.0, its notice has to go with it), PyO3 (MIT or Apache-2.0). Nothing of the CUDA toolkit is in it: the kernels call no foreign function, and the driver's `nvcuda.dll` belongs to the driver. PyTorch
+brings its own CUDA parts, under NVIDIA's terms.
+
+**When the task changes,** kernels, streams, memory, modes and comparison stay as they are: they call `episode.rs` and `observe`, whatever is in them.

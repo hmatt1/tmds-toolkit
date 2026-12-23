@@ -5,6 +5,7 @@
 
 pub mod cars;
 pub mod course;
+pub mod episode;
 pub mod line;
 pub mod made_up;
 pub mod observe;

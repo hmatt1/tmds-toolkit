@@ -1,0 +1,21 @@
+# crates/tmds-py as it is, on the simulation of the GPU's side: episodes, observations and rewards for the kernels.
+[package]
+name = "tmds-py-gpu"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "tmds_py"
+path = "../../../../crates/tmds-py/src/lib.rs"
+doctest = false
+test = false
+
+[features]
+# Never on: the module for the processor is built by maturin.
+python = []
+
+[dependencies]
+tmds-core = { path = "../tmds-core" }
+tmds-sim = { package = "tmds-sim-gpu", path = "../tmds-sim-gpu" }
+rayon = "1.12"

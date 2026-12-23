@@ -115,7 +115,10 @@ impl NearPieces {
         piece: u8,
         cell: [i32; 3],
     ) -> Result<(), Stop> {
-        if self.slots.contains(&piece) {
+        // `contains` searches bytes with `memchr`, which the compiler for graphics cards cannot translate (docs/studio/gpu-experiment.md).
+        #[allow(clippy::manual_contains)]
+        let is_in = self.slots.iter().any(|&p| p == piece);
+        if is_in {
             return Ok(());
         }
         for i in 0..5 {

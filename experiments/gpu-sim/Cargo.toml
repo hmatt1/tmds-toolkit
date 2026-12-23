@@ -16,7 +16,7 @@ cpu-sim = { package = "tmds-sim", path = "same/tmds-sim" }
 tmds-core = { path = "same/tmds-core" }
 # The same source files once more, for the GPU.
 tmds-sim-gpu = { path = "same/tmds-sim-gpu" }
-tmds-core-gpu = { path = "same/tmds-core-gpu" }
+tmds-py-gpu = { path = "same/tmds-py-gpu" }
 cuda-core = { path = "tools/cuda-rust/cuda-core" }
 cuda-device = { path = "tools/cuda-rust/cuda-oxide/crates/cuda-device" }
 cuda-host = { path = "tools/cuda-rust/cuda-oxide/crates/cuda-host" }

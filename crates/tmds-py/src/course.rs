@@ -70,6 +70,13 @@ impl Course {
     }
 }
 
+impl Course {
+    /// How long an episode may last unless told otherwise: with room for a beginner's detours.
+    pub fn time_limit_s(&self) -> f32 {
+        self.seconds * 2.5 + 10.0
+    }
+}
+
 /// A track without a line, also one that has no medal ghosts.
 pub fn world(name: &str, rom: Option<&[u8]>) -> Result<World, String> {
     if name == MADE_UP {

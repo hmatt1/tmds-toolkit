@@ -1,8 +1,10 @@
 # CleanRL's ppo.py (https://docs.cleanrl.dev/rl-algorithms/ppo/#ppopy), copyright (c) 2019 CleanRL developers, under the MIT licence in
 # LICENSE-CleanRL beside this file, with these changes:
 #   - all cars in one environment, `gym.make_vec`, in the mode "SameStep" that this loop expects
+#   - with a graphics card the cars drive there as well, if the kernels were built (docs/training.md). Then nothing goes to the processor
+#     before the end of an iteration: no `if any car ...`, the shuffling as in CleanRL's ppo_continuous_action_isaacgym.py
 #   - an episode that only ran out of time is worth what its last observation still promises; CleanRL's counts nothing after it
-#   - the statistics of an episode from Gymnasium 1's wrapper, and with them how many finish; also as a table, progress.csv
+#   - the statistics of the episodes are kept where the network is, and with them how many finish; also as a table, progress.csv
 #   - at the end the best finished episode as a ghost, which the app plays, the agent itself, and a test of it: test.csv
 #   - no Weights and Biases, no video; the numbers under "Algorithm specific arguments" fit many cars on a processor
 #
@@ -13,7 +15,7 @@ import os
 import random
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Optional
 
 import gymnasium as gym
 import numpy as np
@@ -35,12 +37,14 @@ class Args:
     """seed of the experiment"""
     torch_deterministic: bool = True
     """if toggled, `torch.backends.cudnn.deterministic=False`"""
-    cuda: bool = False
-    """if toggled, the network runs on the graphics card, if there is one"""
+    cuda: bool = True
+    """if toggled, everything runs on the graphics card, if there is one that can"""
+    backend: Optional[Literal["cuda", "cpu"]] = None
+    """where the cars drive, if not chosen by --cuda and what there is"""
     torch_threads: int = 8
-    """threads for the network"""
+    """threads for the network, on the processor"""
     env_threads: int = 8
-    """threads for the cars"""
+    """threads for the cars, on the processor"""
 
     # Algorithm specific arguments
     env_id: str = "tmds/MadeUp-v1"
@@ -122,30 +126,54 @@ class Agent(nn.Module):
 
     def get_action_and_value(self, x, action=None):
         logits = self.actor(x)
-        probs = Categorical(logits=logits)
+        # The check of the numbers would wait for the card each time.
+        probs = Categorical(logits=logits, validate_args=False)
         if action is None:
             action = probs.sample()
         return action, probs.log_prob(action), probs.entropy(), self.critic(x)
 
 
+def where_the_cars_drive(args, device):
+    """The backend of the environment, and why it is not the card's, if it is not."""
+    if device.type == "cpu":
+        if args.backend == "cuda":
+            raise SystemExit("--backend cuda needs --cuda, and a graphics card that PyTorch can use")
+        return "cpu", ""
+    if args.backend == "cpu":
+        return "cpu", "as asked"
+    try:
+        from tmds_py.cuda import available
+
+        why = "" if available() else "the kernels were built for another card"
+    except ValueError as e:
+        why = str(e)
+    if why and args.backend == "cuda":
+        raise SystemExit(why)
+    return "cpu" if why else "cuda", why
+
+
 def test(agent, args, env_kwargs, greedy):
     """One episode of each car, which nothing is learned from: whether it finished, and its time. The starts are others than in the training."""
     envs = gym.make_vec(args.env_id, num_envs=args.test_episodes, **env_kwargs)
-    times = np.full(args.test_episodes, np.nan)
-    over = np.zeros(args.test_episodes, dtype=bool)
+    device = next(agent.parameters()).device
+    times = torch.full((args.test_episodes,), torch.nan, device=device)
+    over = torch.zeros(args.test_episodes, dtype=torch.bool, device=device)
     seen, _ = envs.reset(seed=2**40 + args.seed * args.test_episodes)
     while not over.all():
         with torch.no_grad():
-            logits = agent.actor(torch.Tensor(seen).to(next(agent.parameters()).device))
+            logits = agent.actor(torch.as_tensor(seen, device=device))
         action = logits.argmax(1) if greedy else Categorical(logits=logits).sample()
-        seen, _, terminations, truncations, infos = envs.step(action.cpu().numpy())
-        ends = np.logical_or(terminations, truncations)
-        first = ends & ~over
-        if first.any():
-            times[first] = infos["finish_time_s"][first]
+        seen, _, terminations, truncations, infos = envs.step(for_the_cars(action, env_kwargs["backend"]))
+        ends = torch.as_tensor(terminations | truncations, device=device)
+        if "finish_time_s" in infos:
+            times = torch.where(ends & ~over, torch.as_tensor(infos["finish_time_s"], device=device), times)
         over |= ends
     envs.close()
-    return times
+    return times.cpu().numpy()
+
+
+def for_the_cars(action, backend):
+    return action if backend == "cuda" else action.cpu().numpy()
 
 
 if __name__ == "__main__":
@@ -170,13 +198,23 @@ if __name__ == "__main__":
 
     device = torch.device("cuda" if torch.cuda.is_available() and args.cuda else "cpu")
 
+    backend, why = where_the_cars_drive(args, device)
+    card = torch.cuda.get_device_name(device) if device.type == "cuda" else ""
+    if backend == "cuda":
+        print(
+            f"everything runs on the graphics card, {card}: the cars, what they see and earn, the network and the learning"
+        )
+    elif card:
+        print(f"the network and the learning run on the graphics card, {card}; the cars on the processor ({why})")
+    else:
+        print("everything runs on the processor")
+
     # env setup
-    env_kwargs = {"random_start": args.random_start, "threads": args.env_threads}
+    env_kwargs = {"random_start": args.random_start, "threads": args.env_threads, "backend": backend}
     if args.track:
         env_kwargs["track"] = args.track
     envs = gym.make_vec(args.env_id, num_envs=args.num_envs, autoreset_mode="SameStep", **env_kwargs)
     cars = envs.unwrapped
-    envs = gym.wrappers.vector.RecordEpisodeStatistics(envs)
     assert isinstance(envs.single_action_space, gym.spaces.Discrete), "only discrete action space is supported"
 
     agent = Agent(envs).to(device)
@@ -189,6 +227,10 @@ if __name__ == "__main__":
     rewards = torch.zeros((args.num_steps, args.num_envs)).to(device)
     dones = torch.zeros((args.num_steps, args.num_envs)).to(device)
     values = torch.zeros((args.num_steps, args.num_envs)).to(device)
+    # Of the episodes that end: their reward, progress and finish time (NaN: none).
+    ended = torch.zeros((args.num_steps, args.num_envs), dtype=torch.bool).to(device)
+    told = torch.zeros((args.num_steps, args.num_envs, 3)).to(device)
+    episode_return = torch.zeros(args.num_envs).to(device)
 
     table = open(f"runs/{run_name}/progress.csv", "w", newline="")
     rows = csv.writer(table)
@@ -200,11 +242,10 @@ if __name__ == "__main__":
     start_time = time.time()
     # Car i begins with the seed + i, so the seeds of two runs must lie further apart than there are cars.
     next_obs, _ = envs.reset(seed=args.seed * args.num_envs)
-    next_obs = torch.Tensor(next_obs).to(device)
+    next_obs = torch.as_tensor(next_obs, device=device)
     next_done = torch.zeros(args.num_envs).to(device)
 
     for iteration in range(1, args.num_iterations + 1):
-        episodes = []
         # Annealing the rate if instructed to do so.
         if args.anneal_lr:
             frac = 1.0 - (iteration - 1.0) / args.num_iterations
@@ -224,25 +265,30 @@ if __name__ == "__main__":
             logprobs[step] = logprob
 
             # TRY NOT TO MODIFY: execute the game and log data.
-            next_obs, reward, terminations, truncations, infos = envs.step(action.cpu().numpy())
-            next_done = np.logical_or(terminations, truncations)
-            rewards[step] = torch.tensor(reward).to(device).view(-1)
+            next_obs, reward, terminations, truncations, infos = envs.step(for_the_cars(action, backend))
+            next_obs, reward = torch.as_tensor(next_obs, device=device), torch.as_tensor(reward, device=device)
+            over = torch.as_tensor(terminations | truncations, device=device)
+            next_done = over.float()
+            rewards[step] = reward
             # Out of time (truncated) is not the end of the task: the car could have driven on, and what that is worth, the critic says from
             # the last observation, not from next_obs, which is the next episode's. After finished, lost or stuck (terminated) comes nothing.
-            cut = np.logical_and(truncations, np.logical_not(terminations))
-            if cut.any():
+            cut = truncations & ~terminations
+            if backend == "cuda":
+                # Of all cars, and only those count that were cut: to ask whether there are any would mean waiting for the card.
+                with torch.no_grad():
+                    last_value = agent.get_value(infos["final_obs"]).flatten()
+                rewards[step] += torch.where(cut, args.gamma * last_value, 0.0)
+            elif cut.any():
                 with torch.no_grad():
                     last_value = agent.get_value(torch.Tensor(np.stack(infos["final_obs"][cut])).to(device)).flatten()
                 rewards[step, torch.tensor(cut).to(device)] += args.gamma * last_value
-            next_obs, next_done = torch.Tensor(next_obs).to(device), torch.Tensor(next_done).to(device)
 
-            if "_episode" in infos:
-                over = infos["_episode"]
-                times = infos["finish_time_s"]
-                episodes += zip(infos["episode"]["r"][over], infos["progress_m"][over], times[over])
-                if np.nanmin(times, initial=np.inf) < best_time_s:
-                    best_time_s = np.nanmin(times)
-                    cars.save_ghost(f"runs/{run_name}/best.ghost", int(np.nanargmin(times)), name="PPO")
+            episode_return += reward
+            ended[step], told[step, :, 0] = over, episode_return
+            if "progress_m" in infos:
+                told[step, :, 1] = torch.as_tensor(infos["progress_m"], device=device)
+                told[step, :, 2] = torch.as_tensor(infos["finish_time_s"], device=device)
+            episode_return *= 1.0 - next_done
 
         # bootstrap value if not done
         with torch.no_grad():
@@ -272,7 +318,10 @@ if __name__ == "__main__":
         b_inds = np.arange(args.batch_size)
         clipfracs = []
         for epoch in range(args.update_epochs):
-            np.random.shuffle(b_inds)
+            if device.type == "cuda":
+                b_inds = torch.randperm(args.batch_size, device=device)
+            else:
+                np.random.shuffle(b_inds)
             for start in range(0, args.batch_size, args.minibatch_size):
                 end = start + args.minibatch_size
                 mb_inds = b_inds[start:end]
@@ -285,7 +334,7 @@ if __name__ == "__main__":
                     # calculate approx_kl http://joschu.net/blog/kl-approx.html
                     old_approx_kl = (-logratio).mean()
                     approx_kl = ((ratio - 1) - logratio).mean()
-                    clipfracs += [((ratio - 1.0).abs() > args.clip_coef).float().mean().item()]
+                    clipfracs += [((ratio - 1.0).abs() > args.clip_coef).float().mean()]
 
                 mb_advantages = b_advantages[mb_inds]
                 if args.norm_adv:
@@ -322,9 +371,14 @@ if __name__ == "__main__":
             if args.target_kl is not None and approx_kl > args.target_kl:
                 break
 
-        y_pred, y_true = b_values.cpu().numpy(), b_returns.cpu().numpy()
-        var_y = np.var(y_true)
-        explained_var = np.nan if var_y == 0 else 1 - np.var(y_true - y_pred) / var_y
+        # From here on numbers come to the processor, once in an iteration.
+        var_y = b_returns.var(correction=0).item()
+        explained_var = np.nan if var_y == 0 else 1 - (b_returns - b_values).var(correction=0).item() / var_y
+        episodes = told[ended].cpu().numpy()
+        best_times = torch.as_tensor(cars.get("best_time_s")).cpu().numpy()
+        if np.nanmin(best_times, initial=np.inf) < best_time_s:
+            best_time_s = np.nanmin(best_times)
+            cars.save_ghost(f"runs/{run_name}/best.ghost", int(np.nanargmin(best_times)), fastest=True, name="PPO")
 
         # TRY NOT TO MODIFY: record rewards for plotting purposes
         writer.add_scalar("charts/learning_rate", optimizer.param_groups[0]["lr"], global_step)
@@ -333,11 +387,11 @@ if __name__ == "__main__":
         writer.add_scalar("losses/entropy", entropy_loss.item(), global_step)
         writer.add_scalar("losses/old_approx_kl", old_approx_kl.item(), global_step)
         writer.add_scalar("losses/approx_kl", approx_kl.item(), global_step)
-        writer.add_scalar("losses/clipfrac", np.mean(clipfracs), global_step)
+        writer.add_scalar("losses/clipfrac", torch.stack(clipfracs).mean().item(), global_step)
         writer.add_scalar("losses/explained_variance", explained_var, global_step)
         writer.add_scalar("charts/SPS", int(global_step / (time.time() - start_time)), global_step)
-        if episodes:
-            gained, progress, times = np.array(episodes).T
+        if len(episodes):
+            gained, progress, times = episodes.T
             finished = np.isfinite(times)
             middle = float(np.median(times[finished])) if finished.any() else float("nan")
             seconds = time.time() - start_time

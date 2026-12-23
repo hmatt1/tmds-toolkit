@@ -3,6 +3,8 @@
 
 use cuda_core::DeviceCopy;
 use cuda_device::{DisjointSlice, cuda_module, kernel, thread};
+use tmds_py::episode::{Car, ROWS, Rows};
+use tmds_py::observe::{Field, OBSERVATION, Seen, observe};
 use tmds_sim_gpu::{
     Buttons, CarState, FirstHits, MAX_RAYS, NearPieces, Ray, State, World, cast_rays, step,
     step_car,
@@ -15,7 +17,7 @@ pub struct Plain<T>(pub T);
 // SAFETY: only used for the simulation's states, which are numbers without pointers. No buffer of them is made of zeros.
 unsafe impl<T: Copy> DeviceCopy for Plain<T> {}
 
-/// A track in memory that has the same address on both sides (`shared.rs`).
+/// A track in the GPU's memory (`image.rs`).
 #[derive(Clone, Copy)]
 pub struct Track(pub *const World);
 // SAFETY: the address is valid on the GPU.
@@ -32,6 +34,22 @@ pub struct Moment {
 }
 
 pub const ANSWERS: usize = 80;
+
+/// The rows of buttons of one car, for `tmds_py::episode`.
+struct Strip {
+    first: *mut Buttons,
+    length: usize,
+}
+
+impl Rows for Strip {
+    fn write(&mut self, row: usize, at: usize, held: Buttons) {
+        // An episode that goes on longer than its time limit is not kept to its end; `ghost` says so.
+        if at < self.length {
+            // SAFETY: `turns` and `begins` were given `ROWS` rows of this length for each car.
+            unsafe { *self.first.add(row * self.length + at) = held };
+        }
+    }
+}
 
 /// Every function of the simulation's arithmetic on eight numbers. For both crates: `$sim` is the one asked.
 macro_rules! arithmetic {
@@ -95,6 +113,7 @@ arithmetic!(arithmetic_cpu, cpu_sim);
 #[cuda_module]
 pub mod kernels {
     use super::*;
+    use crate::placed::Placed;
 
     #[kernel]
     pub fn arithmetic(numbers: &[[i32; 8]], mut out: DisjointSlice<Plain<[i64; ANSWERS]>>) {
@@ -117,7 +136,8 @@ pub mod kernels {
             let m = &moments[at].0;
             // SAFETY: `Track`.
             let world = unsafe { &*tracks[m.track as usize].0 };
-            out.0 = cast_rays(&world.track, &m.near, &m.rays[..m.count as usize], &mut ());
+            let rays = &m.rays[..m.count as usize];
+            out.0 = cast_rays(&world.track, &m.near, rays, &mut ()).unwrap_or([None; MAX_RAYS]);
         }
     }
 
@@ -177,6 +197,161 @@ pub mod kernels {
             let world = unsafe { &*tracks[track_of[at] as usize].0 };
             // The state itself says when it had to stop.
             let _ = step(world, &mut state.0, Buttons(buttons[at]), &mut ());
+        }
+    }
+
+    // ---- learning: `backend="cuda"` of tmds-py. One thread for each car, all tensors torch's; what they hold is in python/src/lib.rs. ----
+
+    /// `Cars::decide`: a decision of every car, or the beginning of a new episode, and what it sees then.
+    ///
+    /// # Safety
+    /// Every address is that of as many values as there are cars, `n`: `OBSERVATION` for each in `seen`, `ROWS * row` in `held`.
+    #[kernel]
+    pub unsafe fn turns(
+        placed: *const Placed,
+        cars: *mut Car,
+        held: *mut Buttons,
+        row: u64,
+        n: u64,
+        actions: *const i64,
+        begin: *const u8,
+        seen: *mut f32,
+        rewards: *mut f32,
+        ends: *mut u8,
+        trouble: *mut u32,
+    ) {
+        let i = thread::index_1d().get();
+        if i >= n as usize {
+            return;
+        }
+        // SAFETY: as above; no other thread has this car.
+        unsafe {
+            let given = (*placed).given();
+            let car = &mut *cars.add(i);
+            let length = row as usize;
+            let mut rows = Strip {
+                first: held.add(i * ROWS * length),
+                length,
+            };
+            let (action, begin) = (*actions.add(i), *begin.add(i) != 0);
+            if !begin && (action < 0 || action as usize >= given.task.actions.len()) {
+                // The car stands still in time. Python raises it.
+                *trouble = 1;
+                *rewards.add(i) = 0.0;
+                *ends.add(i) = 0;
+            } else {
+                let (reward, end) = car.turn(given, &mut rows, begin, action as usize);
+                *rewards.add(i) = reward;
+                *ends.add(i) = end as u8;
+            }
+            let seen = core::slice::from_raw_parts_mut(seen.add(i * OBSERVATION), OBSERVATION);
+            observe(given.line, car, seen);
+        }
+    }
+
+    /// `Cars::reset`: a new episode for some cars, and what all see.
+    ///
+    /// # Safety
+    /// As in `turns`.
+    #[kernel]
+    pub unsafe fn begins(
+        placed: *const Placed,
+        cars: *mut Car,
+        held: *mut Buttons,
+        row: u64,
+        n: u64,
+        which: *const u8,
+        seen: *mut f32,
+    ) {
+        let i = thread::index_1d().get();
+        if i >= n as usize {
+            return;
+        }
+        // SAFETY: as in `turns`.
+        unsafe {
+            let given = (*placed).given();
+            let car = &mut *cars.add(i);
+            if *which.add(i) != 0 {
+                let length = row as usize;
+                let mut rows = Strip {
+                    first: held.add(i * ROWS * length),
+                    length,
+                };
+                car.begin(given, &mut rows);
+            }
+            let seen = core::slice::from_raw_parts_mut(seen.add(i * OBSERVATION), OBSERVATION);
+            observe(given.line, car, seen);
+        }
+    }
+
+    /// `Cars::seed`.
+    ///
+    /// # Safety
+    /// `cars` is the address of `n` cars.
+    #[kernel]
+    pub unsafe fn seeds(cars: *mut Car, n: u64, seed: u64) {
+        let i = thread::index_1d().get();
+        if i < n as usize {
+            // SAFETY: as above; no other thread has this car.
+            unsafe { (*cars.add(i)).seed(seed, i) };
+        }
+    }
+
+    /// A field of every car, `width` numbers for each: of 4 bytes, or with `bytes` truths of one.
+    ///
+    /// # Safety
+    /// `field` is the number of a `Field`, and `to` has room for them.
+    #[kernel]
+    pub unsafe fn fields(
+        placed: *const Placed,
+        cars: *const Car,
+        n: u64,
+        field: u64,
+        width: u64,
+        bytes: u64,
+        to: *mut u32,
+    ) {
+        let i = thread::index_1d().get();
+        if i >= n as usize {
+            return;
+        }
+        // SAFETY: as above.
+        unsafe {
+            let field: Field = core::mem::transmute(field as u32);
+            let read = field.read(Seen::car(&(*placed).line, &*cars.add(i)));
+            let width = width as usize;
+            let mut k = 0;
+            while k < width {
+                if bytes != 0 {
+                    *to.cast::<u8>().add(i * width + k) = read[k] as u8;
+                } else {
+                    *to.add(i * width + k) = read[k];
+                }
+                k += 1;
+            }
+        }
+    }
+
+    /// How the GPU's side lays out what the processor writes and reads.
+    ///
+    /// # Safety
+    /// `to` has room for both lists.
+    #[kernel]
+    pub unsafe fn layout(to: *mut u64) {
+        if thread::index_1d().get() == 0 {
+            let (car, placed) = (tmds_py::episode::LAYOUT, crate::placed::LAYOUT);
+            let mut k = 0;
+            while k < car.len() {
+                // SAFETY: as above.
+                unsafe { *to.add(k) = car[k] as u64 };
+                k += 1;
+            }
+            let mut k = 0;
+            while k < placed.len() {
+                // SAFETY: as above.
+                unsafe { *to.add(car.len() + k) = placed[k] as u64 };
+                k += 1;
+            }
         }
     }
 }

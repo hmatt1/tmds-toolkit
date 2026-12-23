@@ -1,4 +1,4 @@
-# The very same files as tmds-sim, for the GPU: with tmds-core-gpu in the place of tmds-core.
+# The very same files as tmds-sim once more, for the GPU: so that mistakes.ps1 can spoil this side alone.
 [package]
 name = "tmds-sim-gpu"
 version = "0.0.0"
@@ -11,4 +11,4 @@ doctest = false
 test = false
 
 [dependencies]
-tmds-core = { package = "tmds-core-gpu", path = "../tmds-core-gpu" }
+tmds-core = { path = "../tmds-core" }

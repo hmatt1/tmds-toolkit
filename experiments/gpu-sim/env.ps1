@@ -20,6 +20,8 @@ $env:CUDA_PATH = "$tools\cuda"
 $env:CUDA_HOME = $env:CUDA_PATH
 $env:CUDA_TOOLKIT_PATH = $env:CUDA_PATH
 $env:LIBCLANG_PATH = "$tools\llvm\bin"
+# Products and sums are rounded one after the other, as on the processor: else observations and rewards differ in their last bits.
+$env:CUDA_OXIDE_NO_FMA = "1"
 $env:CUDA_OXIDE_LLC = "$tools\llvm\bin\llc.exe"
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "$tools\llvm\bin\lld-link.exe"
 $env:LIBFFI_LIB_DIR = "$tools\libffi\lib"

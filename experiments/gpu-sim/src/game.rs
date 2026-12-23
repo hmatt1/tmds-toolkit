@@ -2,8 +2,6 @@
 //! those of the comparison with the game (`crates/tmds-oracle/tests/common/sim.rs`, `sim_vs_game.rs`), so the GPU meets the same
 //! kinds of drives and moments.
 
-use std::sync::Arc;
-
 use cpu_sim::math::{add, cross, length, scale, unit};
 use cpu_sim::{
     AirTurn, Buttons, CarState, Frame, NO_PIECE, NearPieces, Rules, Shape, State, TrackMap, Wheel,
@@ -14,9 +12,6 @@ use tmds_core::rom::Rom;
 use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 
-use crate::kernels::Track;
-use crate::shared;
-
 pub struct Course {
     pub name: String,
     pub world: World,
@@ -24,10 +19,10 @@ pub struct Course {
     pub lines: Vec<Vec<[i32; 3]>>,
 }
 
-/// The tracks, and at the same index where the GPU finds each.
+/// The tracks, and at the same index the GPU's twin of each, still in ordinary memory.
 pub struct Courses {
     pub list: Vec<Course>,
-    pub gpu: Vec<Track>,
+    pub gpu: Vec<tmds_sim_gpu::World>,
 }
 
 /// Which tracks: the 90 races, the platform and puzzle tables with their own rules, or the races under the rules of the editor's test
@@ -75,15 +70,7 @@ impl Courses {
                     world = world.with_rules(Rules::TestDrive);
                     twin = twin.with_rules(tmds_sim_gpu::Rules::TestDrive);
                 }
-                // The whole track once more, every part of it in memory both sides can reach.
-                let placed = shared::place(|| {
-                    Box::new(tmds_sim_gpu::World {
-                        track: Arc::new((*twin.track).clone()),
-                        car: Arc::new((*twin.car).clone()),
-                        rules: twin.rules,
-                    })
-                });
-                gpu.push(Track(Box::into_raw(placed)));
+                gpu.push(twin);
                 list.push(Course {
                     name: if balloon_variant == 0 {
                         name.clone()

@@ -2,9 +2,10 @@
 //! What was found, and how to build: `docs/studio/gpu-experiment.md`.
 
 mod game;
+mod image;
 mod kernels;
+mod placed;
 mod same;
-mod shared;
 mod tally;
 
 use std::process::ExitCode;
@@ -20,12 +21,12 @@ use tally::{OVER, SIXTH, Tally};
 use tmds_sim_gpu as twin_sim;
 
 #[global_allocator]
-static MEMORY: shared::Shared = shared::Shared;
+static MEMORY: image::Placing = image::Placing;
 
 /// Threads for the CPU's side. Others use this computer too.
 const THREADS: usize = 8;
-/// Room for the tracks. The races need 31 MB.
-const SHARED_BYTES: usize = 64 << 20;
+/// Room for a track while it is made; the largest takes less than 1 MB.
+const MOST: usize = 16 << 20;
 
 const USAGE: &str = "gpu-sim <command> [options]
   arithmetic            the simulation's arithmetic on edge and random numbers, and the sine table
@@ -52,7 +53,8 @@ struct Options {
 struct Gpu {
     stream: Arc<CudaStream>,
     module: gpu_kernels::LoadedModule,
-    tracks: Option<DeviceBuffer<Track>>,
+    /// Where each track is, and what lies there.
+    tracks: Option<(DeviceBuffer<Track>, Vec<DeviceBuffer<u64>>)>,
 }
 
 /// One failed comparison is enough to fail; the first few are shown.
@@ -84,7 +86,32 @@ impl Gpu {
     }
 
     fn give_tracks(&mut self, courses: &Courses) -> R<()> {
-        self.tracks = Some(self.buffer(&courses.gpu)?);
+        let (mut at, mut blocks) = (Vec::new(), Vec::new());
+        for w in &courses.gpu {
+            // The whole track once more, for the GPU's memory.
+            let copy = || twin_sim::World {
+                track: Arc::new((*w.track).clone()),
+                car: Arc::new((*w.car).clone()),
+                rules: w.rules,
+            };
+            let mut block = None;
+            let words = image::image(MOST, copy, |bytes| -> R<u64> {
+                let new = self.buffer(&vec![0u64; bytes / 8])?;
+                Ok(block.insert(new).cu_deviceptr())
+            })?;
+            let block = block.expect("the block was made");
+            // SAFETY: the block is as large as the words, and no kernel runs.
+            let r = unsafe {
+                self.stream.synchronize()?;
+                sys::cuMemcpyHtoD_v2(block.cu_deviceptr(), words.as_ptr().cast(), words.len() * 8)
+            };
+            assert_eq!(r, 0, "cannot copy a track to the GPU");
+            at.push(Track(block.cu_deviceptr() as *const _));
+            blocks.push(block);
+        }
+        let bytes: usize = blocks.iter().map(|b| b.len() * 8).sum();
+        println!("{} tracks in {} MB", at.len(), bytes >> 20);
+        self.tracks = Some((self.buffer(&at)?, blocks));
         Ok(())
     }
 
@@ -97,7 +124,7 @@ impl Gpu {
     }
 
     fn tracks(&self) -> &DeviceBuffer<Track> {
-        self.tracks.as_ref().expect("tracks are loaded")
+        &self.tracks.as_ref().expect("tracks are loaded").0
     }
 
     /// The states of cars put on their start pieces, made by the GPU.
@@ -155,23 +182,6 @@ fn each<T: Send>(items: &mut [T], f: impl Fn(usize, &mut T, &mut Tally) + Sync) 
 // ---- arithmetic ----
 
 fn arithmetic(gpu: &Gpu, o: &Options, wrong: &mut Wrong) -> R<()> {
-    // The one function that is not the same source: the sine table made by the compiler instead of at run time.
-    use tmds_core::tracks::fx;
-    assert_eq!(
-        fx::sin_cos_table(),
-        &tmds_core_gpu::tracks::fx::TABLE,
-        "the sine tables differ"
-    );
-    let mut angles = 0u64;
-    for a in (-3 * fx::TWO_PI..=3 * fx::TWO_PI).chain([i32::MIN, i32::MIN + 1, i32::MAX]) {
-        assert_eq!(
-            fx::sin_cos_folded(a),
-            tmds_core_gpu::tracks::fx::sin_cos_folded(a)
-        );
-        angles += 1;
-    }
-    println!("sine table: 4096 entries and {angles} angles are the same");
-
     const BATCH: usize = 200_000;
     let mut rng = Rng::new(o.seed);
     let mut sets = 0;
@@ -333,7 +343,8 @@ fn rays(gpu: &Gpu, courses: &Courses, o: &Options, wrong: &mut Wrong) -> R<()> {
         let read = gpu.read(&out)?;
         for (i, (got, (near, rays, count))) in read.iter().zip(&cpu).enumerate() {
             let course = &courses.list[moments[i].0.track as usize];
-            let want: FirstHits = cast_rays(&course.world.track, near, &rays[..*count], &mut ());
+            let want: FirstHits = cast_rays(&course.world.track, near, &rays[..*count], &mut ())
+                .expect("not more rays than there can be");
             hits += want.iter().flatten().count();
             check_every(i, || check_layout::<_, twin_sim::FirstHits>(&want));
             if !same(&want, &got.0) {
@@ -540,7 +551,7 @@ fn drive(
                 match car.state.stopped {
                     Some(Stop::SixthNearPiece { .. }) => tally.0[SIXTH] += 1,
                     Some(Stop::RaceOver) => tally.0[OVER] += 1,
-                    None => {}
+                    Some(Stop::Longest) | None => {}
                 }
             }
         }));
@@ -746,7 +757,8 @@ fn case_buttons(case: &Case) -> Vec<Buttons> {
     );
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut all = Vec::new();
-    for part in text.split_once('\n').unwrap().1.split_whitespace() {
+    let lines = text.lines().filter(|l| !l.starts_with('#'));
+    for part in lines.flat_map(str::split_whitespace) {
         let (names, n) = part.split_once(':').unwrap();
         let held = names.split('+').fold(Buttons::NONE, |held, name| {
             held | match name {
@@ -919,18 +931,10 @@ fn run() -> R<bool> {
     if is("arithmetic") {
         arithmetic(&gpu, &o, &mut wrong)?;
     }
-    if command != "arithmetic" {
-        shared::reserve(SHARED_BYTES);
-    }
     if is("rays") || is("single") || is("drives") || is("moments") {
         let courses = Courses::load(&o.rom, o.tables, |name| {
             o.only.as_ref().is_none_or(|only| only == name)
         });
-        println!(
-            "{} tracks in {} MB of shared memory",
-            courses.list.len(),
-            shared::used() >> 20
-        );
         gpu.give_tracks(&courses)?;
         if is("rays") {
             rays(&gpu, &courses, &o, &mut wrong)?;
@@ -956,9 +960,7 @@ fn run() -> R<bool> {
 }
 
 fn main() -> ExitCode {
-    let result = run();
-    shared::release();
-    match result {
+    match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {

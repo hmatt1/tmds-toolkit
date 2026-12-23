@@ -1,9 +1,0 @@
-# tmds-core, with the one function of the driving that cannot run on a GPU replaced.
-[package]
-name = "tmds-core-gpu"
-version = "0.0.0"
-edition = "2024"
-publish = false
-
-[dependencies]
-real = { package = "tmds-core", path = "../tmds-core" }

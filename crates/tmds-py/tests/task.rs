@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use tmds_core::ghosts::Ghost;
-use tmds_py::cars::{ACTIONS, Car, Cars, End, Out, Task};
+use tmds_py::cars::{ACTIONS, Car, Cars, End, Out, Task, Which};
 use tmds_py::course::{Course, LineFrom, MADE_UP};
 use tmds_py::line::Counts;
 use tmds_py::observe::OBSERVATION;
@@ -135,7 +135,11 @@ fn a_driver_who_steers_by_the_observation_finishes_and_his_ghost_is_the_same_dri
     );
 
     // As a file, and read again as any ghost.
-    let file = b.cars.ghost(0, true, &About::default()).unwrap();
+    let file = b.cars.ghost(0, Which::Current, &About::default()).unwrap();
+    assert_eq!(
+        b.cars.ghost(0, Which::Fastest, &About::default()).unwrap(),
+        file
+    );
     let ghost = Ghost::decode(&file).unwrap();
     assert_eq!(ghost.header().finish_time as i32, car.finish_time.unwrap());
     // The speedometer shows what it shows when the game follows this ghost. The last decision was not driven to its end.
@@ -154,8 +158,11 @@ fn a_driver_who_steers_by_the_observation_finishes_and_his_ghost_is_the_same_dri
     let finish = car.finish_time;
     b.decide(&[0], &[true]);
     assert_eq!((b.rewards[0], b.ends[0]), (0.0, 0));
-    assert_eq!(b.cars.list[0].last_episode().finish_time, finish);
-    assert_eq!(b.cars.ghost(0, false, &About::default()).unwrap(), file);
+    assert_eq!(b.cars.list[0].ended().finish_time, finish);
+    assert_eq!(
+        b.cars.ghost(0, Which::Ended, &About::default()).unwrap(),
+        file
+    );
 }
 
 /// Also those that ended otherwise, or have not ended: each is driven again, and has to come to the same state.
@@ -169,6 +176,7 @@ fn every_kind_of_episode_becomes_a_ghost() {
     let mut b = Batch::new(&course, 24, own, 0);
     let mut skip = vec![false; 24];
     let mut kinds = [0; 6];
+    let mut best: Vec<Option<(i32, Vec<u8>)>> = vec![None; 24];
     for k in 0..700i64 {
         let actions: Vec<i64> = (0..24)
             .map(|i| match i % 3 {
@@ -180,7 +188,13 @@ fn every_kind_of_episode_becomes_a_ghost() {
         b.decide(&actions, &skip);
         for i in (0..24).filter(|&i| b.ends[i] != 0 && !skip[i]) {
             kinds[b.ends[i] as usize] += 1;
-            b.cars.ghost(i, true, &About::default()).unwrap();
+            let file = b.cars.ghost(i, Which::Current, &About::default()).unwrap();
+            if b.ends[i] == End::Finished as u8 {
+                let time = b.cars.list[i].finish_time.unwrap();
+                if best[i].as_ref().is_none_or(|(t, _)| time < *t) {
+                    best[i] = Some((time, file));
+                }
+            }
         }
         skip = b.ends.iter().map(|&e| e != 0).collect();
     }
@@ -190,21 +204,29 @@ fn every_kind_of_episode_becomes_a_ghost() {
             && kinds[End::Stuck as usize] > 0,
         "{kinds:?}"
     );
-    let before = b.cars.ghost(0, false, &About::default()).unwrap();
-    for i in 0..24 {
-        b.cars.ghost(i, false, &About::default()).unwrap();
-        if !b.cars.list[i].current_episode().buttons.is_empty() {
-            b.cars.ghost(i, true, &About::default()).unwrap();
+    let ghost = |b: &Batch, i, which| b.cars.ghost(i, which, &About::default());
+    let before = ghost(&b, 0, Which::Ended).unwrap();
+    for (i, best) in best.iter().enumerate() {
+        ghost(&b, i, Which::Ended).unwrap();
+        if b.cars.list[i].current().decisions > 0 {
+            ghost(&b, i, Which::Current).unwrap();
         }
+        // The fastest one is kept, however many came after it.
+        assert_eq!(
+            ghost(&b, i, Which::Fastest).ok().as_ref(),
+            best.as_ref().map(|b| &b.1)
+        );
     }
     // A state that these buttons do not lead to is noticed, though no finish time says so.
     let i = (0..24)
-        .find(|&i| b.cars.list[i].current_episode().end == End::None)
+        .find(|&i| {
+            b.cars.list[i].current().decisions > 0 && b.cars.list[i].current().end == End::None
+        })
         .unwrap();
     b.cars.list[i].state.car.body.position[0] += 1;
-    let e = b.cars.ghost(i, true, &About::default()).unwrap_err();
+    let e = ghost(&b, i, Which::Current).unwrap_err();
     assert!(e.contains("not the same"), "{e}");
-    assert_eq!(b.cars.ghost(0, false, &About::default()).unwrap(), before);
+    assert_eq!(ghost(&b, 0, Which::Ended).unwrap(), before);
 }
 
 /// What the cars do is what `tmds_sim` does with the same buttons.
@@ -217,19 +239,16 @@ fn an_episode_is_single_steps() {
         b.decide(&actions, &[false; 64]);
     }
     let mut compared = 0;
-    for car in &b.cars.list {
+    for (i, car) in b.cars.list.iter().enumerate() {
         let mut state = course.world.start(Buttons::NONE);
-        let decisions = car.current_episode();
-        for held in std::iter::repeat_n(Buttons::NONE, 181).chain(
-            decisions
-                .buttons
-                .iter()
-                .flat_map(|b| std::iter::repeat_n(*b, 4)),
-        ) {
+        let (told, buttons) = b.cars.episode(i, Which::Current).unwrap();
+        for held in std::iter::repeat_n(Buttons::NONE, 181)
+            .chain(buttons.iter().flat_map(|b| std::iter::repeat_n(*b, 4)))
+        {
             tmds_sim::step(&course.world, &mut state, held, &mut ()).unwrap();
             compared += 1;
         }
-        if decisions.end != End::Finished {
+        if told.end != End::Finished {
             assert_eq!(state, car.state);
         }
     }
@@ -343,7 +362,7 @@ fn going_back_costs_what_going_forward_gave() {
         b.act(action);
     }
     assert_eq!(b.ends[0], End::Finished as u8);
-    let ghost = b.cars.ghost(0, true, &About::default()).unwrap();
+    let ghost = b.cars.ghost(0, Which::Current, &About::default()).unwrap();
     assert!(Ghost::decode(&ghost).is_ok());
 }
 

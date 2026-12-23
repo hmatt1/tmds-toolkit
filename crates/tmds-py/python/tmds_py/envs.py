@@ -12,7 +12,8 @@ from gymnasium.vector import AutoresetMode
 from gymnasium.vector.utils import batch_space
 
 from . import _native
-from .sim import Buttons, rom_path, which
+from .arrays import Numpy
+from .sim import Buttons, rom_path
 
 _A, _B, _L, _R = Buttons.ACCELERATE, Buttons.BRAKE, Buttons.LEFT, Buttons.RIGHT
 #: What each action holds, unless told otherwise: gas, nothing or brake, each with left, straight or right.
@@ -22,8 +23,16 @@ ACTIONS = (_A | _L, _A, _A | _R, _L, Buttons.NONE, _R, _B | _L, _B, _B | _R)
 END = ("none", "finished", "lost", "time limit", "stuck", "refused")
 _FINISHED, _LOST, _TIME_LIMIT, _STUCK, _REFUSED = 1, 2, 3, 4, 5
 
-#: What drives the cars, by the name for `backend=`. Another one has the methods of `_native.NativeCars`.
-BACKENDS: dict[str, Callable] = {"cpu": _native.NativeCars}
+
+def _on_the_card(**task):
+    from .cuda import CudaCars
+
+    return CudaCars(**task)
+
+
+#: What drives the cars, by the name for `backend=`. Another one has the methods of `_native.NativeCars`, and `arrays`, the kind of arrays
+#: that go in and come out, if they are not numpy's.
+BACKENDS: dict[str, Callable] = {"cpu": _native.NativeCars, "cuda": _on_the_card}
 
 _MEDALS = ("bronze", "silver", "gold")
 
@@ -31,7 +40,7 @@ _MEDALS = ("bronze", "silver", "gold")
 class Batch:
     """All cars after a decision, before any of them begins anew: what `observation=`, `reward=` and `end=` get.
 
-    Every field is an array over the cars, by its name with its unit: `batch.position_m`, `batch.progress_m`, ... (`Batch.FIELDS`). It is only read when it
+    Every field is an array over the cars, a torch tensor on the graphics card with `backend="cuda"`, by its name with its unit: `batch.position_m`, `batch.progress_m`, ... (`Batch.FIELDS`). It is only read when it
     is asked for, and only until the step is over: then the cars drive on, and asking for a field that was not read is an error. What was read stays as it
     was. `reward`, `terminated` and `truncated` are the environment's own, `observation` its table of numbers. `just_begun` says which cars have begun an
     episode since the function was last called, `just_driven` which have driven a decision; a car can be neither.
@@ -39,8 +48,8 @@ class Batch:
 
     FIELDS = tuple(_native.FIELDS) + tuple(_native.TASK_FIELDS)
 
-    def __init__(self, cars, seen, just_begun, just_driven, reward, terminated, truncated, end):
-        self._cars, self._seen = cars, seen
+    def __init__(self, cars, arrays, seen, just_begun, just_driven, reward, terminated, truncated, end):
+        self._cars, self._arrays, self._seen = cars, arrays, seen
         self.just_begun, self.just_driven, self.reward = just_begun, just_driven, reward
         self.terminated, self.truncated, self.end = terminated, truncated, end
 
@@ -51,7 +60,7 @@ class Batch:
             raise RuntimeError(
                 f"the step of this batch is over, and {name} was not read in it: the cars have driven on"
             )
-        value = self._seen.copy() if name == "observation" else self._cars.get(name)
+        value = self._arrays.copy(self._seen) if name == "observation" else self._cars.get(name)
         setattr(self, name, value)
         return value
 
@@ -79,14 +88,16 @@ class RaceVectorEnv(gym.vector.VectorEnv):
                     In "SameStep" it is called twice in a step in which episodes end: for the last observations, and again when those cars have begun
                     anew. The second time `batch.just_begun` is true for them, and only their rows are used. A function that remembers something of
                     each car, such as its last observations, starts afresh for `batch.just_begun` and goes on for `batch.just_driven`: that
-                    is right in every mode
+                    is right in every mode. With "cuda" every step in "SameStep" has the second call
     reward          instead of the environment's: a function that makes num_envs numbers of a `Batch`
     end             instead of the environment's: a function that makes (terminated, truncated) of a `Batch`. A car that has finished or cannot go on
                     ends all the same
     copy            False: observations are the environment's own memory, which the next step overwrites
     threads         0 for as many as the computer has. They do not survive a fork: with several processes, make the environment inside the
                     process that uses it
-    backend         "cpu"
+    backend         "cpu", or "cuda": all of it on an NVIDIA graphics card. Then everything that goes in or comes out, also in one's own
+                    functions, is a torch tensor there; actions that do not exist are an error a few steps later; and `infos` has all its
+                    entries in every step, `final_obs` as one tensor (docs/studio/training.md 12)
     """
 
     metadata = {"render_modes": [], "autoreset_mode": AutoresetMode.NEXT_STEP}
@@ -143,19 +154,18 @@ class RaceVectorEnv(gym.vector.VectorEnv):
             threads=threads,
         )
         self.time_limit_s = self._cars.time_limit_s
+        self._arrays = getattr(self._cars, "arrays", Numpy)
         self._observation, self._reward, self._end, self._copy = observation, reward, end, copy
         own = gym.spaces.Box(-_native.LIMIT, _native.LIMIT, (_native.OBSERVATION,), np.float32)
         self.single_observation_space = observation_space or own
         self.single_action_space = gym.spaces.Discrete(len(self.actions))
         self.observation_space = batch_space(self.single_observation_space, num_envs)
         self.action_space = batch_space(self.single_action_space, num_envs)
-        # Allocated once.
-        self._seen = np.zeros((num_envs, _native.OBSERVATION), dtype=np.float32)
-        self._rewards = np.zeros(num_envs, dtype=np.float32)
-        self._ends = np.zeros(num_envs, dtype=np.uint8)
-        self._none = np.zeros(num_envs, dtype=bool)
+        # What `copy=False` hands out again and again.
+        self._own = self._arrays.zeros((num_envs, _native.OBSERVATION), "f")
+        self._none = self._arrays.zeros(num_envs, "b")
         # Cars whose episode has ended and that have not begun another.
-        self._over = np.zeros(num_envs, dtype=bool)
+        self._over = self._arrays.zeros(num_envs, "b")
         self._begun = False
 
     # ---- Gymnasium ----
@@ -164,19 +174,21 @@ class RaceVectorEnv(gym.vector.VectorEnv):
         super().reset(seed=seed)
         mask = (options or {}).get("reset_mask")
         if mask is not None:
-            mask = np.asarray(mask)
-            if mask.dtype != bool or mask.shape != (self.num_envs,):
+            mask = self._arrays.given(mask)
+            if not self._arrays.is_mask(mask) or tuple(mask.shape) != (self.num_envs,):
                 raise ValueError(
-                    f"reset_mask must be {self.num_envs} booleans, one for each car, not {mask.dtype} of shape {mask.shape}"
+                    f"reset_mask must be {self.num_envs} booleans, one for each car, not {mask.dtype} of shape {tuple(mask.shape)}"
                 )
         if seed is not None or not self._begun:
             # Without a seed it is another one each time.
             self._cars.seed(seed if seed is not None else int(self.np_random.integers(2**63)))
-        mask = which(mask if self._begun else None, self.num_envs)
-        self._cars.reset(mask, self._seen)
-        self._over &= ~mask
+        if mask is None or not self._begun:
+            mask = ~self._none
+        seen = self._room()
+        self._cars.reset(mask, seen)
+        self._over = self._over & ~mask
         self._begun = True
-        batch = self._batch(mask)
+        batch = self._batch(seen, mask)
         seen = self._observe(batch)
         batch._close()
         return seen, {}
@@ -184,110 +196,114 @@ class RaceVectorEnv(gym.vector.VectorEnv):
     def step(self, actions):
         if not self._begun:
             raise gym.error.ResetNeeded("call reset before step")
-        if self.mode is AutoresetMode.DISABLED and self._over.any():
-            over = ", ".join(map(str, np.flatnonzero(self._over)[:10]))
+        xp = self._arrays
+        if self.mode is AutoresetMode.DISABLED and bool(self._over.any()):
+            over = ", ".join(str(i) for i, ended in enumerate(self._over.tolist()) if ended)[:60]
             raise gym.error.ResetNeeded(f"the episode has ended (car {over}): reset before the next step")
-        actions = np.ascontiguousarray(actions, dtype=np.int64)
+        actions = xp.actions(actions)
         skip = self._over if self.mode is AutoresetMode.NEXT_STEP else self._none
-        self._cars.decide(actions, skip, self._seen, self._rewards, self._ends)
-        ends = self._ends.copy()
+        # New ones in every step, so what was handed out stays as it is.
+        room, ends = self._room(), xp.zeros(self.num_envs, "u")
+        self._cars.decide(actions, skip, room, reward := xp.zeros(self.num_envs, "f"), ends)
         # Out of time is not an end of the task: what would have come after it counts (docs/studio/training.md 4).
         batch = self._batch(
-            skip.copy(),
+            room,
+            xp.copy(skip),
             ~skip,
-            self._rewards.copy(),
+            reward,
             (ends == _FINISHED) | (ends == _LOST) | (ends == _STUCK),
             (ends == _TIME_LIMIT) | (ends == _REFUSED),
             ends,
         )
         rewards, terminated, truncated = batch.reward, batch.terminated, batch.truncated
         if self._reward is not None:
-            rewards = np.array(self._reward(batch), dtype=np.float32).reshape(self.num_envs)
-            rewards[skip] = 0.0
+            rewards = xp.where(skip, 0.0, xp.own(self._reward(batch), "f", "reward").reshape(self.num_envs))
         if self._end is not None:
-            terminated, truncated = (np.array(e, dtype=bool).reshape(self.num_envs) for e in self._end(batch))
-            terminated |= ends == _FINISHED
-            truncated |= ends == _REFUSED
-            terminated[skip], truncated[skip] = False, False
+            terminated, truncated = (xp.own(e, "b", "end").reshape(self.num_envs) for e in self._end(batch))
+            terminated = (terminated | (ends == _FINISHED)) & ~skip
+            truncated = (truncated | (ends == _REFUSED)) & ~skip
         over = terminated | truncated
         infos = {}
-        if over.any():
+        some = xp.some(over)
+        if some:
             infos = self._episodes(batch, over)
         seen = self._observe(batch)
-        if self.mode is AutoresetMode.SAME_STEP and over.any():
-            # The last observations of those that end; the others' places stay empty, as in Gymnasium.
-            final = np.full(self.num_envs, None, dtype=object)
-            for i in np.flatnonzero(over):
-                final[i] = np.array(seen[i])
-            infos["final_obs"], infos["_final_obs"] = final, over.copy()
-            infos["final_info"], infos["_final_info"] = self._episodes(batch, over), over.copy()
+        if self.mode is AutoresetMode.SAME_STEP and some:
+            infos["final_obs"], infos["_final_obs"] = xp.final(seen, over), xp.copy(over)
+            infos["final_info"], infos["_final_info"] = self._episodes(batch, over), xp.copy(over)
             batch._close()
-            self._cars.reset(over, self._seen)
-            batch = self._batch(over.copy())
+            room = self._room()
+            self._cars.reset(over, room)
+            batch = self._batch(room, xp.copy(over))
             anew = self._observe(batch)
-            if self._observation is None:
-                seen = anew
-            else:
-                seen[over] = anew[over]
-            over = self._none.copy()
+            seen = anew if self._observation is None else xp.where(over.reshape(xp.rows(anew)), anew, seen)
+            over = self._none
         batch._close()
         self._over = over
         return seen, rewards, terminated, truncated, infos
 
     def close_extras(self, **kwargs):
-        self._cars = None
+        self._cars = self._own = self._none = self._over = None
 
     # ---- ours ----
 
-    def get(self, name: str) -> np.ndarray:
-        """A field of every car, one of `Batch.FIELDS`."""
+    def get(self, name: str):
+        """A field of every car, one of `Batch.FIELDS`: a new array."""
         return self._cars.get(name)
 
     def line(self) -> tuple[np.ndarray, list[tuple[float, int, str]]]:
         """The points of the line in metres, one at every metre, and where the race counts something: metres from the start, lap, and what."""
         return self._cars.line()
 
-    def ghost(self, car: int = 0, *, current: bool = False, name: str | None = None, skin: int | None = None) -> bytes:
-        """The last episode of a car that has ended, as a `.ghost` file; `current`: the one it is in, as far as it is."""
+    def ghost(
+        self,
+        car: int = 0,
+        *,
+        current: bool = False,
+        fastest: bool = False,
+        name: str | None = None,
+        skin: int | None = None,
+    ) -> bytes:
+        """The last episode of a car that has ended, as a `.ghost` file. `current`: the one it is in, as far as it is. `fastest`: of all it has
+        finished so far, the one with the best time, which is `get("best_time_s")`."""
         today = (datetime.datetime.now(datetime.timezone.utc).date() - datetime.date(1970, 1, 1)).days
-        current = current or bool(self._over[car])
-        return bytes(self._cars.ghost(car, current=current, name=name, skin=skin, date_utc=today))
+        which = "fastest" if fastest else "current" if current or bool(self._over[car]) else "ended"
+        return bytes(self._cars.ghost(car, which=which, name=name, skin=skin, date_utc=today))
 
     def save_ghost(self, path: str | os.PathLike, car: int = 0, **about) -> None:
         """Writes `ghost()` into a file. The app plays it: drop it there."""
         with open(path, "wb") as f:
             f.write(self.ghost(car, **about))
 
-    def _batch(self, just_begun, *results) -> Batch:
-        if not results:
-            none = np.zeros(self.num_envs, bool)
-            results = (
-                none,
-                np.zeros(self.num_envs, np.float32),
-                none.copy(),
-                none.copy(),
-                np.zeros(self.num_envs, np.uint8),
-            )
-        return Batch(self._cars, self._seen, just_begun, *results)
+    def _room(self):
+        """For the observations of all cars."""
+        return self._arrays.zeros((self.num_envs, _native.OBSERVATION), "f") if self._copy else self._own
 
-    def _observe(self, batch: Batch) -> np.ndarray:
+    def _batch(self, seen, just_begun, *results) -> Batch:
+        if not results:
+            # Nobody has driven, earned or ended anything.
+            results = [self._arrays.zeros(self.num_envs, kind) for kind in "bfbbu"]
+        return Batch(self._cars, self._arrays, seen, just_begun, *results)
+
+    def _observe(self, batch: Batch):
         if self._observation is not None:
-            seen = np.array(self._observation(batch), dtype=self.single_observation_space.dtype)
-            if seen.shape != self.observation_space.shape:
+            seen = self._arrays.own(self._observation(batch), self.single_observation_space.dtype, "observation")
+            if tuple(seen.shape) != self.observation_space.shape:
                 raise ValueError(
-                    f"observation gave the shape {seen.shape}, but by observation_space it is {self.observation_space.shape}"
+                    f"observation gave the shape {tuple(seen.shape)}, but by observation_space it is {self.observation_space.shape}"
                 )
             return seen
-        return self._seen.copy() if self._copy else self._seen
+        return batch._seen
 
-    def _episodes(self, batch: Batch, over: np.ndarray) -> dict:
+    def _episodes(self, batch: Batch, over) -> dict:
         """What the episodes were that end now; `_name` says for which cars a value counts."""
+        xp = self._arrays
         infos = {
-            "end": np.where(over, batch.end, 0),
-            "progress_m": np.where(over, batch.progress_m, 0.0).astype(np.float32),
-            "finish_time_s": np.where(over, batch.finish_time_s, np.nan).astype(np.float32),
+            "end": xp.where(over, batch.end, 0),
+            "progress_m": xp.where(over, batch.progress_m, 0.0),
+            "finish_time_s": xp.where(over, batch.finish_time_s, np.nan),
         }
-        return infos | {f"_{name}": over.copy() for name in infos}
+        return infos | {f"_{name}": xp.copy(over) for name in infos}
 
 
 class RaceEnv(gym.Env):
@@ -296,6 +312,8 @@ class RaceEnv(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, **kwargs):
+        if kwargs.get("backend", "cpu") != "cpu":
+            raise ValueError("a single car drives on the processor; another backend is for RaceVectorEnv")
         self._one = RaceVectorEnv(1, **{"threads": 1, **kwargs, "autoreset_mode": AutoresetMode.DISABLED})
         self.render_mode = self._one.render_mode
         self.observation_space = self._one.single_observation_space

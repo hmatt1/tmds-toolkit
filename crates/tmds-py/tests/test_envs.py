@@ -268,7 +268,7 @@ def test_ones_own_observation_reward_and_end():
     # Such an episode is a ghost, too.
     assert len(envs.ghost(0)) > 1000
     with pytest.raises(AttributeError, match="position_m"):
-        _ = envs._batch(np.zeros(6, bool)).position
+        _ = envs._batch(None, np.zeros(6, bool)).position
 
 
 def test_an_observation_of_the_wrong_shape():

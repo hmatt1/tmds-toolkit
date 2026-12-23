@@ -1,285 +1,403 @@
-//! Many cars on one track for Python (`example.py`). The states stay in the GPU's memory; torch gets them, and the buttons, through
-//! DLPack where they lie. With `check`, each step is also driven on the CPU and every state compared.
+//! `tmds_py._cuda`: many cars learning one track on a graphics card. The kernels are `../src/kernels.rs`; what they compute is
+//! `crates/tmds-py/src/episode.rs`, the same code that the processor runs.
+//!
+//! **All of the GPU's memory is torch's.** `cuda.py` makes the tensors and hands over their addresses and torch's current stream; here are
+//! only the kernels, and what a ghost needs. Private to the package: every address has to be that of a tensor as large as said here.
 
-#[path = "../../src/game.rs"]
-#[allow(dead_code)]
-mod game;
-#[path = "../../src/shared.rs"]
-mod shared;
+#[path = "../../src/image.rs"]
+mod image;
+#[path = "../../src/placed.rs"]
+mod placed;
 
-/// What `game.rs` and this file need of `src/kernels.rs`, whose kernels are in `gpu_sim.ptx`.
-mod kernels {
-    use cuda_core::DeviceCopy;
-
-    #[repr(transparent)]
-    #[derive(Clone, Copy)]
-    pub struct Plain<T>(pub T);
-    // SAFETY: as in src/kernels.rs.
-    unsafe impl<T: Copy> DeviceCopy for Plain<T> {}
-
-    // Only the GPU reads it.
-    #[allow(dead_code)]
-    #[derive(Clone, Copy)]
-    pub struct Track(pub *const tmds_sim_gpu::World);
-    // SAFETY: as in src/kernels.rs.
-    unsafe impl DeviceCopy for Track {}
-}
-
-use std::ffi::{CStr, c_char, c_void};
-use std::mem::offset_of;
+use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use cpu_sim::{Buttons, CarState, RaceState, State, step};
-use cuda_core::{CudaContext, CudaFunction, CudaStream, DeviceBuffer, launch_kernel_on_stream};
-use game::{Courses, Tables};
-use kernels::{Plain, Track};
+use cuda_core::{CudaContext, CudaFunction, CudaModule, launch_kernel};
+use placed::Placed;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyBytes;
+use tmds_py::cars::{Which, fingerprint};
+use tmds_py::course::{Course, LineFrom};
+use tmds_py::episode::{Car, LAYOUT, ROWS, Task, at_the_go};
+use tmds_py::line::Counts;
+use tmds_py::observe::{FIELDS, Kind, OBSERVATION};
+use tmds_sim_gpu::ghost::About;
+use tmds_sim_gpu::{Buttons, State};
 
 #[global_allocator]
-static MEMORY: shared::Shared = shared::Shared;
+static MEMORY: image::Placing = image::Placing;
 
-type GpuState = Plain<tmds_sim_gpu::State>;
+const KERNELS: &str = include_str!("../../gpu_sim.ptx");
+/// Room for a track while it is made; the largest takes less than 1 MB.
+const MOST: usize = 16 << 20;
+/// Threads in a block.
+const BLOCK: u32 = 256;
 
-pub struct Sim {
-    stream: Arc<CudaStream>,
-    steps: CudaFunction,
-    courses: Courses,
-    tracks: DeviceBuffer<Track>,
-    track_of: DeviceBuffer<u32>,
-    states: Arc<DeviceBuffer<GpuState>>,
-    buttons: Arc<DeviceBuffer<u16>>,
-    /// The CPU's cars.
-    cars: Vec<State>,
+fn bad(e: impl std::fmt::Display) -> PyErr {
+    PyValueError::new_err(e.to_string())
 }
 
-type R<T> = Result<T, Box<dyn std::error::Error>>;
-
-unsafe fn text<'a>(p: *const c_char) -> R<&'a str> {
-    Ok(unsafe { CStr::from_ptr(p) }.to_str()?)
+fn failed(e: impl std::fmt::Display) -> PyErr {
+    PyRuntimeError::new_err(e.to_string())
 }
 
-fn open(rom: &str, track: &str, ptx: &str, n: usize) -> R<Sim> {
-    // The same context as torch's: the device's primary one.
-    let context = CudaContext::new(0)?;
-    context.bind_to_thread()?;
-    let stream = context.default_stream();
-    let module = context.load_module_from_image(std::fs::read_to_string(ptx)?.as_bytes())?;
-    shared::reserve(16 << 20);
-    let courses = Courses::load(rom, Tables::Races, |name| name == track);
-    let first = courses.list[0].world.start(Buttons::NONE);
-    let tracks = DeviceBuffer::from_host(&stream, &courses.gpu[..1])?;
-    let track_of = DeviceBuffer::from_host(&stream, &vec![0u32; n])?;
-    // SAFETY: the two crates' states are twins; `gpu-sim` tests it (src/same.rs).
-    let twin: tmds_sim_gpu::State = unsafe { std::mem::transmute_copy(&first) };
-    Ok(Sim {
-        steps: module.load_function("steps")?,
-        states: Arc::new(DeviceBuffer::from_host(&stream, &vec![Plain(twin); n])?),
-        buttons: Arc::new(DeviceBuffer::from_host(&stream, &vec![0u16; n])?),
-        cars: vec![first; n],
-        stream,
-        courses,
-        tracks,
-        track_of,
-    })
-}
+/// Metres from the start, lap, and what is counted there.
+type Gate = (f32, i32, &'static str);
 
-impl Sim {
-    /// One step of every car with the buttons that lie in the GPU's memory. How many cars differ from the CPU's, 0 without `check`.
-    fn step(&mut self, check: bool) -> R<i64> {
-        // What torch still has to write must be written.
-        self.stream.context().synchronize()?;
-        let n = self.cars.len();
-        let mut lengths = [1u64, n as u64];
-        let [mut tracks, mut track_of, mut buttons, mut states] = [
-            self.tracks.cu_deviceptr(),
-            self.track_of.cu_deviceptr(),
-            self.buttons.cu_deviceptr(),
-            self.states.cu_deviceptr(),
-        ];
-        let [one, all] = &mut lengths;
-        let all: *mut u64 = all;
-        // SAFETY: the kernel's parameters are four slices, each a pointer and a length; the buffers have one entry per car.
-        unsafe {
-            launch_kernel_on_stream(
-                &self.steps,
-                ((n as u32).div_ceil(256), 1, 1),
-                (256, 1, 1),
-                0,
-                &self.stream,
-                &mut [
-                    (&raw mut tracks).cast(),
-                    (one as *mut u64).cast(),
-                    (&raw mut track_of).cast(),
-                    all.cast::<c_void>(),
-                    (&raw mut buttons).cast(),
-                    all.cast(),
-                    (&raw mut states).cast(),
-                    all.cast(),
-                ],
-            )?
-        };
-        self.stream.synchronize()?;
-        if !check {
-            return Ok(0);
-        }
-        let held = self.buttons.to_host_vec(&self.stream)?;
-        let got = self.states.to_host_vec(&self.stream)?;
-        let world = &self.courses.list[0].world;
-        let mut different = 0;
-        for ((car, held), got) in self.cars.iter_mut().zip(held).zip(&got) {
-            let _ = step(world, car, Buttons(held), &mut ());
-            // SAFETY: as in `open`.
-            let want: tmds_sim_gpu::State = unsafe { std::mem::transmute_copy(car) };
-            different += i64::from(want != got.0);
-        }
-        Ok(different)
-    }
-}
-
-// ---- DLPack ----
-
-#[repr(C)]
-struct DlTensor {
-    data: *mut c_void,
-    device_type: i32,
-    device_id: i32,
-    ndim: i32,
-    code: u8,
-    bits: u8,
-    lanes: u16,
-    shape: *mut i64,
-    strides: *mut i64,
-    byte_offset: u64,
-}
-
-#[repr(C)]
-pub struct DlManagedTensor {
-    tensor: DlTensor,
-    context: *mut c_void,
-    deleter: Option<unsafe extern "C" fn(*mut DlManagedTensor)>,
-}
-
-/// What a tensor keeps alive: its shape, and the memory it looks at.
-struct Lent {
-    shape: [i64; 2],
-    _owner: Box<dyn std::any::Any>,
-}
-
-unsafe extern "C" fn give_back(t: *mut DlManagedTensor) {
-    unsafe {
-        drop(Box::from_raw((*t).context.cast::<Lent>()));
-        drop(Box::from_raw(t));
-    }
-}
-
-/// Signed whole numbers of `bits` bits.
-fn lend(
-    data: u64,
-    shape: [i64; 2],
-    bits: u8,
-    owner: Box<dyn std::any::Any>,
-) -> *mut DlManagedTensor {
-    let lent = Box::into_raw(Box::new(Lent {
-        shape,
-        _owner: owner,
-    }));
-    const CUDA: i32 = 2;
-    Box::into_raw(Box::new(DlManagedTensor {
-        tensor: DlTensor {
-            data: data as *mut c_void,
-            device_type: CUDA,
-            device_id: 0,
-            ndim: 2,
-            code: 0,
-            bits,
-            lanes: 1,
-            shape: unsafe { (&raw mut (*lent).shape).cast() },
-            strides: std::ptr::null_mut(),
-            byte_offset: 0,
-        },
-        context: lent.cast(),
-        deleter: Some(give_back),
-    }))
-}
-
-// ---- for ctypes. Every pointer to a `Sim` is one of `sim_open`, not yet closed. ----
-
-/// Null when it fails; the reason goes to stderr.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_open(
-    rom: *const c_char,
-    track: *const c_char,
-    ptx: *const c_char,
+#[pyclass(module = "tmds_py._cuda", frozen)]
+struct CudaCars {
+    course: Course,
+    task: Task,
+    start: State,
     cars: u32,
-) -> *mut Sim {
-    let made = unsafe { text(rom) }.and_then(|rom| {
-        open(
-            rom,
-            unsafe { text(track)? },
-            unsafe { text(ptx)? },
-            cars as usize,
+    /// Decisions that a row of buttons has room for.
+    #[pyo3(get)]
+    row: u32,
+    context: Arc<CudaContext>,
+    // The functions are the module's, and gone with it.
+    _module: Arc<CudaModule>,
+    turns: CudaFunction,
+    begins: CudaFunction,
+    seeds: CudaFunction,
+    fields: CudaFunction,
+    layout: CudaFunction,
+}
+
+/// A kernel's parameters, each in 8 bytes: the driver reads as many of them as the parameter has.
+fn start(
+    cars: &CudaCars,
+    kernel: &CudaFunction,
+    threads: u32,
+    stream: usize,
+    parameters: &mut [u64],
+) -> PyResult<()> {
+    let mut all: Vec<*mut c_void> = parameters
+        .iter_mut()
+        .map(|p| (p as *mut u64).cast())
+        .collect();
+    cars.context.bind_to_thread().map_err(failed)?;
+    // SAFETY: the parameters are those of the kernel in kernels.rs, and the tensors are as large as `cuda.py` was told.
+    unsafe {
+        launch_kernel(
+            kernel.cu_function(),
+            (threads.div_ceil(BLOCK), 1, 1),
+            (BLOCK, 1, 1),
+            0,
+            stream as _,
+            &mut all,
         )
-    });
-    match made {
-        Ok(sim) => Box::into_raw(Box::new(sim)),
-        Err(e) => {
-            eprintln!("gpu-sim: {e}");
-            std::ptr::null_mut()
+    }
+    .map_err(failed)
+}
+
+fn one_car(bytes: &[u8]) -> PyResult<Car> {
+    if bytes.len() != size_of::<Car>() {
+        return Err(bad("not the bytes of a car"));
+    }
+    // SAFETY: `cuda.py` passes what a kernel has written for a `Car`, whose layout was compared.
+    Ok(unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast()) })
+}
+
+#[pymethods]
+impl CudaCars {
+    #[new]
+    #[pyo3(signature = (*, track, rom, medal, points, cars, actions, updates, time_limit_s, stuck_s, lost_m, reward_per_m,
+                        reward_finish, random_start))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        track: String,
+        rom: Option<PathBuf>,
+        medal: usize,
+        points: Option<Vec<[f64; 3]>>,
+        cars: u32,
+        actions: Vec<u16>,
+        updates: u32,
+        time_limit_s: Option<f32>,
+        stuck_s: f32,
+        lost_m: f32,
+        reward_per_m: f32,
+        reward_finish: f32,
+        random_start: u32,
+    ) -> PyResult<Self> {
+        let line = points.map_or(LineFrom::Medal(medal.min(2)), LineFrom::Points);
+        let rom = rom
+            .map(|p| std::fs::read(&p).map_err(|e| bad(format!("{}: {e}", p.display()))))
+            .transpose()?;
+        let course = Course::load(&track, rom.as_deref(), &line).map_err(bad)?;
+        let task = Task {
+            actions: actions.into_iter().map(Buttons).collect(),
+            updates,
+            time_limit_s: time_limit_s.unwrap_or(course.time_limit_s()),
+            stuck_s,
+            lost_m,
+            reward_per_m,
+            reward_finish,
+            random_start,
+        };
+        task.check().map_err(bad)?;
+        let start = at_the_go(&course.world).map_err(bad)?;
+        // As long as an episode can be, unless somebody's own `end` lets it go on; then `ghost` says so.
+        let row = (f64::from(task.time_limit_s) * 60.0 / f64::from(updates)).ceil() + 2.0;
+        if !(row > 0.0 && row < 1e6) {
+            return Err(bad("time_limit_s must be between 0 s and some hours"));
         }
+        // The device's primary context, which is torch's too.
+        let context = CudaContext::new(0).map_err(failed)?;
+        context.bind_to_thread().map_err(failed)?;
+        let module = context
+            .load_module_from_image(KERNELS.as_bytes())
+            .map_err(failed)?;
+        let kernel = |name| module.load_function(name).map_err(failed);
+        Ok(Self {
+            turns: kernel("turns")?,
+            begins: kernel("begins")?,
+            seeds: kernel("seeds")?,
+            fields: kernel("fields")?,
+            layout: kernel("layout")?,
+            _module: module,
+            course,
+            task,
+            start,
+            cars,
+            row: row as u32,
+            context,
+        })
+    }
+
+    /// The architecture that the kernels were built for, such as "sm_120a".
+    #[staticmethod]
+    fn arch() -> &'static str {
+        let line = KERNELS.lines().find_map(|l| l.strip_prefix(".target "));
+        line.map_or("?", |l| l.split(',').next().unwrap_or(l).trim())
+    }
+
+    #[getter]
+    fn time_limit_s(&self) -> f32 {
+        self.task.time_limit_s
+    }
+
+    /// The track, the line, the task and the start as one block. `at(bytes)` says where it will lie in the GPU's memory.
+    fn image<'py>(&self, py: Python<'py>, at: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
+        let words = image::image(
+            MOST,
+            || {
+                Placed::new(
+                    &self.course.world,
+                    &self.course.line,
+                    &self.task,
+                    &self.start,
+                )
+            },
+            |bytes| at.call1((bytes,))?.extract::<u64>(),
+        )?;
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// A car before its first episode.
+    fn first_car<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let car = Car::new(&self.start);
+        let mut bytes = vec![0u8; size_of::<Car>()];
+        // SAFETY: as many bytes as a `Car` has.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (&raw const car).cast::<u8>(),
+                bytes.as_mut_ptr(),
+                bytes.len(),
+            )
+        };
+        PyBytes::new(py, &bytes)
+    }
+
+    /// Writes the kernels' own layout, int64, to `to`, and gives ours.
+    fn layout(&self, stream: usize, to: u64) -> PyResult<Vec<usize>> {
+        start(self, &self.layout, 1, stream, &mut [to])?;
+        Ok([&LAYOUT[..], &placed::LAYOUT[..]].concat())
+    }
+
+    fn seed(&self, stream: usize, cars: u64, seed: u64) -> PyResult<()> {
+        let n = u64::from(self.cars);
+        start(self, &self.seeds, self.cars, stream, &mut [cars, n, seed])
+    }
+
+    /// `Cars::decide`. `trouble`, one uint32, becomes 1 when an action does not exist.
+    #[allow(clippy::too_many_arguments)]
+    fn decide(
+        &self,
+        stream: usize,
+        placed: u64,
+        cars: u64,
+        held: u64,
+        actions: u64,
+        begin: u64,
+        seen: u64,
+        rewards: u64,
+        ends: u64,
+        trouble: u64,
+    ) -> PyResult<()> {
+        let (n, row) = (u64::from(self.cars), u64::from(self.row));
+        start(
+            self,
+            &self.turns,
+            self.cars,
+            stream,
+            &mut [
+                placed, cars, held, row, n, actions, begin, seen, rewards, ends, trouble,
+            ],
+        )
+    }
+
+    /// `Cars::reset`.
+    #[allow(clippy::too_many_arguments)]
+    fn reset(
+        &self,
+        stream: usize,
+        placed: u64,
+        cars: u64,
+        held: u64,
+        which: u64,
+        seen: u64,
+    ) -> PyResult<()> {
+        let (n, row) = (u64::from(self.cars), u64::from(self.row));
+        start(
+            self,
+            &self.begins,
+            self.cars,
+            stream,
+            &mut [placed, cars, held, row, n, which, seen],
+        )
+    }
+
+    /// "f", "i" or "b", and how many of them each car has.
+    #[staticmethod]
+    fn field(name: &str) -> PyResult<(&'static str, usize)> {
+        let (_, _, kind) = find(name)?;
+        let letter = match kind {
+            Kind::Floats(_) => "f",
+            Kind::Whole => "i",
+            Kind::Truth(_) => "b",
+        };
+        Ok((letter, kind.width()))
+    }
+
+    fn get(&self, stream: usize, placed: u64, cars: u64, name: &str, to: u64) -> PyResult<()> {
+        let (i, _, kind) = find(name)?;
+        let bytes = u64::from(matches!(kind, Kind::Truth(_)));
+        start(
+            self,
+            &self.fields,
+            self.cars,
+            stream,
+            &mut [
+                placed,
+                cars,
+                u64::from(self.cars),
+                i as u64,
+                kind.width() as u64,
+                bytes,
+                to,
+            ],
+        )
+    }
+
+    /// Which of a car's rows has the buttons of this episode, and how many.
+    #[staticmethod]
+    fn told(car: &[u8], which: &str) -> PyResult<(u32, u32)> {
+        let told = Which::parse(which)
+            .and_then(|w| w.of(&one_car_or(car)?))
+            .map_err(bad)?;
+        Ok((told.row, told.decisions))
+    }
+
+    #[pyo3(signature = (car, buttons, *, which, name, skin, date_utc))]
+    #[allow(clippy::too_many_arguments)]
+    fn ghost<'py>(
+        &self,
+        py: Python<'py>,
+        car: &[u8],
+        buttons: Vec<u16>,
+        which: &str,
+        name: Option<String>,
+        skin: Option<u8>,
+        date_utc: Option<u32>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let car = one_car(car)?;
+        let told = Which::parse(which).and_then(|w| w.of(&car)).map_err(bad)?;
+        if told.decisions > self.row {
+            return Err(bad(format!(
+                "this episode has {} decisions, more than time_limit_s allows, and only {} are kept",
+                told.decisions, self.row
+            )));
+        }
+        let buttons: Vec<Buttons> = buttons.into_iter().map(Buttons).collect();
+        let about = About {
+            skin,
+            driver: name,
+            date_utc,
+            with_track: false,
+        };
+        let file = py.detach(|| {
+            self.course
+                .ghost(self.task.updates, &told, &buttons, &about)
+        });
+        Ok(PyBytes::new(py, &file.map_err(bad)?))
+    }
+
+    /// The line's points, float32, three for each, and where the race counts something.
+    fn line<'py>(&self, py: Python<'py>) -> (Bound<'py, PyBytes>, Vec<Gate>) {
+        let line = &self.course.line;
+        let points: Vec<u8> = line
+            .points()
+            .iter()
+            .flatten()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        let gates = line.gates.iter().map(|g| {
+            let what = match g.what {
+                Counts::Checkpoint(_) => "checkpoint",
+                Counts::Lap => "lap",
+                Counts::Finish => "finish",
+            };
+            (g.at_m, g.lap, what)
+        });
+        (PyBytes::new(py, &points), gates.collect())
+    }
+
+    /// As `NativeCars.fingerprints`, uint64, from the bytes of any number of cars.
+    #[staticmethod]
+    fn fingerprints<'py>(py: Python<'py>, cars: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        let all = cars
+            .chunks(size_of::<Car>())
+            .map(|c| Ok(fingerprint(&one_car(c)?).to_le_bytes()))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(PyBytes::new(py, all.as_flattened()))
+    }
+
+    #[staticmethod]
+    fn text(car: &[u8]) -> PyResult<String> {
+        Ok(format!("{:#?}", one_car(car)?))
     }
 }
 
-/// int32, one row for each car: the whole state in the simulation's own layout; see `sim_column`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_states(sim: *const Sim) -> *mut DlManagedTensor {
-    let s = unsafe { &(*sim).states };
-    let shape = [s.len() as i64, (size_of::<State>() / 4) as i64];
-    lend(s.cu_deviceptr(), shape, 32, Box::new(s.clone()))
+fn one_car_or(bytes: &[u8]) -> Result<Car, String> {
+    one_car(bytes).map_err(|e| e.to_string())
 }
 
-/// int16, one for each car: what the next step's driver holds, `Buttons`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_buttons(sim: *const Sim) -> *mut DlManagedTensor {
-    let b = unsafe { &(*sim).buttons };
-    lend(
-        b.cu_deviceptr(),
-        [b.len() as i64, 1],
-        16,
-        Box::new(b.clone()),
-    )
+fn find(name: &str) -> PyResult<(usize, &'static str, Kind)> {
+    let i = FIELDS.iter().position(|f| f.0 == name);
+    let i = i.ok_or_else(|| bad(format!("there is no field {name:?}")))?;
+    Ok((i, FIELDS[i].0, FIELDS[i].2))
 }
 
-/// The column of a field in `sim_states`, -1 for a name not listed here. Rust decides the layout, so a script must ask.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_column(name: *const c_char) -> i32 {
-    let car = offset_of!(State, car);
-    let body = car + offset_of!(CarState, body);
-    let at = match unsafe { text(name) } {
-        Ok("position") => body + offset_of!(cpu_sim::Frame, position),
-        Ok("forward") => body + offset_of!(cpu_sim::Frame, forward),
-        Ok("left") => body + offset_of!(cpu_sim::Frame, left),
-        Ok("velocity") => car + offset_of!(CarState, velocity),
-        Ok("speed") => car + offset_of!(CarState, speed),
-        Ok("clock") => offset_of!(State, race) + offset_of!(RaceState, clock),
-        Ok("checkpoints_passed") => {
-            offset_of!(State, race) + offset_of!(RaceState, checkpoints_passed)
-        }
-        _ => return -1,
-    };
-    (at / 4) as i32
-}
-
-/// The number of cars whose state is not the CPU's (0 without `check`), -1 when the step failed.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_step(sim: *mut Sim, check: bool) -> i64 {
-    unsafe { &mut *sim }.step(check).unwrap_or_else(|e| {
-        eprintln!("gpu-sim: {e}");
-        -1
-    })
-}
-
-/// Call it before Python ends: see `shared::release`. Tensors that still exist stay valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sim_close(sim: *mut Sim) {
-    drop(unsafe { Box::from_raw(sim) });
-    shared::release();
+#[pymodule]
+fn _cuda(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<CudaCars>()?;
+    m.add("OBSERVATION", OBSERVATION)?;
+    m.add("CAR_BYTES", size_of::<Car>())?;
+    m.add("ROWS", ROWS)?;
+    m.add("LAYOUT", LAYOUT.len() + placed::LAYOUT.len())?;
+    m.add("SIM_VERSION", tmds_sim_gpu::SIM_VERSION)?;
+    Ok(())
 }

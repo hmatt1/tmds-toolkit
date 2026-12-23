@@ -18,10 +18,13 @@ use tmds_sim::{
     Stop, World, Worlds, step_batch,
 };
 
-use crate::cars::{Car, Cars, Out, Task, pool, shown_before, speedometer, spread};
+use rayon::prelude::*;
+
+use crate::cars::{Cars, Out, Task, Which, fingerprint, pool, spread};
 use crate::course::{self, Course, LineFrom};
+use crate::episode::shown_before;
 use crate::line::Counts;
-use crate::observe::{FIELDS, Field, LIMIT, OBSERVATION, field};
+use crate::observe::{FIELDS, Field, Kind, LIMIT, OBSERVATION, Seen, TASK_FIELDS_FROM};
 
 fn bad(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(e.to_string())
@@ -74,29 +77,31 @@ fn table<T: numpy::Element + Copy + Default>(
 fn read<'a>(
     py: Python<'_>,
     name: &str,
+    fields: &[(&str, Field, Kind)],
     cars: usize,
-    state: impl Fn(usize) -> &'a State,
+    seen: impl Fn(usize) -> Seen<'a>,
 ) -> PyResult<Py<PyAny>> {
-    match field(name) {
-        Some(Field::Floats(width, f)) => table(py, cars, width, |i, row| f(state(i), row)),
-        Some(Field::Whole(f)) => table(py, cars, 1, |i, row| row[0] = f(state(i))),
-        Some(Field::Truth(width, f)) => table(py, cars, width, |i, row| f(state(i), row)),
-        None => Err(bad(format!("there is no field {name:?}"))),
+    let (_, field, kind) = *fields
+        .iter()
+        .find(|f| f.0 == name)
+        .ok_or_else(|| bad(format!("there is no field {name:?}")))?;
+    let width = kind.width();
+    match kind {
+        Kind::Floats(_) => table(py, cars, width, |i, row| {
+            for (to, bits) in row.iter_mut().zip(field.read(seen(i))) {
+                *to = f32::from_bits(bits);
+            }
+        }),
+        Kind::Whole => table(py, cars, width, |i, row| {
+            row[0] = field.read(seen(i))[0] as i32;
+        }),
+        Kind::Truth(_) => table(py, cars, width, |i, row| {
+            for (to, bits) in row.iter_mut().zip(field.read(seen(i))) {
+                *to = bits != 0;
+            }
+        }),
     }
 }
-
-/// The fields that only a car with a task has.
-const TASK_FIELDS: [&str; 9] = [
-    "progress_m",
-    "gained_m",
-    "line_m",
-    "line_distance_m",
-    "next_checkpoint_m",
-    "step",
-    "finish_time_s",
-    "episode_reward",
-    "episode_decisions",
-];
 
 /// [`Cars`].
 #[pyclass(module = "tmds_py._native")]
@@ -129,8 +134,7 @@ impl NativeCars {
         let task = Task {
             actions: actions.into_iter().map(Buttons).collect(),
             updates,
-            // Room for a beginner's detours.
-            time_limit_s: time_limit_s.unwrap_or(course.seconds * 2.5 + 10.0),
+            time_limit_s: time_limit_s.unwrap_or(course.time_limit_s()),
             stuck_s,
             lost_m,
             reward_per_m,
@@ -197,32 +201,27 @@ impl NativeCars {
     }
 
     fn get(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
-        let (list, course) = (&self.0.list, &*self.0.course);
-        let n = list.len();
-        let floats = |f: &dyn Fn(&Car) -> f32| table(py, n, 1, |i, row| row[0] = f(&list[i]));
-        match name {
-            "progress_m" => floats(&|c| c.progress_m),
-            "gained_m" => floats(&|c| c.gained_m),
-            "line_m" => floats(&|c| c.at_m),
-            "line_distance_m" => floats(&|c| c.distance_m),
-            "next_checkpoint_m" => floats(&|c| c.to_next_gate_m(course)),
-            "finish_time_s" => floats(&|c| c.finish_time.map_or(f32::NAN, |t| to_f64(t) as f32)),
-            "episode_reward" => floats(&|c| c.episode_reward),
-            "kmh" => table(py, n, 1, |i, row| row[0] = list[i].kmh()),
-            "step" => table(py, n, 1, |i, row| row[0] = list[i].step),
-            "episode_decisions" => {
-                table(py, n, 1, |i, row| row[0] = list[i].episode_decisions as i32)
-            }
-            _ => read(py, name, n, |i| &list[i].state),
-        }
+        let (list, line) = (&self.0.list, &self.0.course.line);
+        read(py, name, &FIELDS, list.len(), |i| Seen::car(line, &list[i]))
     }
 
-    #[pyo3(signature = (car, *, current, name, skin, date_utc))]
+    /// A number for all that is in each car, for the comparison with other backends.
+    fn fingerprints(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let all: Vec<u64> = py.detach(|| self.0.list.par_iter().map(fingerprint).collect());
+        Ok(all.into_pyarray(py).into_any().unbind())
+    }
+
+    /// The same as a text.
+    fn text(&self, car: usize) -> String {
+        format!("{:#?}", self.0.list[car])
+    }
+
+    #[pyo3(signature = (car, *, which, name, skin, date_utc))]
     fn ghost<'py>(
         &self,
         py: Python<'py>,
         car: usize,
-        current: bool,
+        which: &str,
         name: Option<String>,
         skin: Option<u8>,
         date_utc: Option<u32>,
@@ -233,7 +232,8 @@ impl NativeCars {
             date_utc,
             with_track: false,
         };
-        let file = py.detach(|| self.0.ghost(car, current, &about));
+        let which = Which::parse(which).map_err(bad)?;
+        let file = py.detach(|| self.0.ghost(car, which, &about));
         Ok(PyBytes::new(py, &file.map_err(bad)?))
     }
 
@@ -362,12 +362,17 @@ impl NativeSim {
     }
 
     fn get(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
-        if name == "kmh" {
-            return table(py, self.states.len(), 1, |i, row| {
-                row[0] = speedometer(self.was[i], &self.states[i]);
-            });
-        }
-        read(py, name, self.states.len(), |i| &self.states[i])
+        read(
+            py,
+            name,
+            &FIELDS[..TASK_FIELDS_FROM],
+            self.states.len(),
+            |i| Seen {
+                state: &self.states[i],
+                was: self.was[i],
+                task: None,
+            },
+        )
     }
 
     /// Rows as in studio-ghost.md 2.7, filled up with zeros.
@@ -463,9 +468,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("OBSERVATION", OBSERVATION)?;
     m.add("LIMIT", LIMIT)?;
     m.add("SIM_VERSION", SIM_VERSION)?;
-    let mut fields = FIELDS.map(|f| f.0).to_vec();
-    fields.push("kmh");
-    m.add("FIELDS", fields)?;
-    m.add("TASK_FIELDS", TASK_FIELDS.to_vec())?;
+    let names = FIELDS.map(|f| f.0);
+    m.add("FIELDS", names[..TASK_FIELDS_FROM].to_vec())?;
+    m.add("TASK_FIELDS", names[TASK_FIELDS_FROM..].to_vec())?;
     Ok(())
 }
