@@ -199,6 +199,9 @@ commands! {
         /// Whether they glide at every speed, for screens that show more pictures than there are steps. Whoever drives then sees each step
         /// one later. The steps themselves stay as they are.
         smooth: Option<bool>,
+        /// Whether the timeline begins with the countdown, 181 steps before the race clock, as a race does. A preference: it stays when
+        /// another track is opened.
+        countdown: Option<bool>,
     }
 
     /// Turns a camera. Fields that are left out stay, `null` puts one back.
@@ -374,6 +377,10 @@ commands! {
         /// usual ones back.
         keys: Change<Vec<String>>,
     } optional {}
+
+    /// Sounds the horn of the followed ghost, now and once. It is heard while the race plays and the sound is on. Whoever drives has it on a
+    /// key of theirs: `drive.hold`.
+    View SoundHorn = "sound.horn" {} optional {}
 
     /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens.
     Undo EditUndo = "edit.undo" {} optional {}
@@ -577,6 +584,7 @@ impl View for PlaybackSet {
         let t = &mut cx.stage.transport;
         t.speed = speed.transpose()?.unwrap_or(t.speed);
         t.smooth = self.smooth.unwrap_or(t.smooth);
+        t.countdown = self.countdown.unwrap_or(t.countdown);
         Ok(Done {})
     }
 }

@@ -96,7 +96,7 @@ stop there, so that tests find it. A visitor's build runs the commands at the ne
 |---|---|---|---|
 | **Document** | Per track: ghosts (name, tags, lock, shown, look, offset, place in the list), lines, camera shots; runs and their branches; effects | project | yes |
 | **Stage** | Open view and item, open track, picture options, camera, followed and compared ghost, selection | project, as "where you were" | no |
-| **Transport** | Position, playing, speed, who drives, stage within a step | position only | no |
+| **Transport** | Position, playing, speed, who drives, stage within a step, whether the countdown is shown | position only | no |
 | **Library** | The game, saves, single files, stored projects | the host's storage (M12) | no |
 | **Preferences** | Language, volume, sound on, effect preset, key choices, colour-blind palette | the host's storage | no |
 | **Jobs**, **notices**, **history** | §7, §5 | no | no |

@@ -1,7 +1,7 @@
 //! The sound of the race on the screen: from the session's state to the device.
 //!
-//! Whoever owns the session's clock has a [`RaceSound`] and calls [`RaceSound::turn`] after each move of it. Nothing is read or opened
-//! before somebody switches the sound on.
+//! The view that shows the race has a [`RaceSound`] and calls [`RaceSound::turn`] in every pass, and [`RaceSound::rest`] when it is not shown.
+//! Nothing is read or opened before somebody switches the sound on.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,14 +9,18 @@ use std::sync::Arc;
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Environment;
 use tmds_core::sound::{EngineSounds, SOUND_DATA_PATH, SideTables, SoundLibrary};
+use tmds_core::tracks::Chase1Params;
 use tmds_session::heard::{Rules, Sound};
-use tmds_session::listener::{CameraParams, seen_from};
-use tmds_session::{Listening, Race, State, Turn, View};
-use tmds_sim::World;
+use tmds_session::listener::CameraParams;
+use tmds_session::{Eyes, Listening, Studio, Turn};
+use web_time::{Duration, Instant};
 
 use super::mixer::Bank;
 use super::output::{Output, output};
 use crate::rom_source::RomSource;
+
+/// A device that is lost sooner than this after the last one was lost is not worth another try.
+const AGAIN: Duration = Duration::from_secs(10);
 
 /// What the game's files give for the sounds of one kind of car.
 pub(super) struct Kit {
@@ -27,8 +31,11 @@ pub(super) struct Kit {
 }
 
 impl Kit {
-    pub(super) fn read(rom: &RomSource, race: &Race) -> Result<Self, String> {
-        let env = race.env;
+    pub(super) fn read(
+        rom: &RomSource,
+        env: Environment,
+        chase: Chase1Params,
+    ) -> Result<Self, String> {
         rom.with_views(|rom, vfs| -> Result<Self, String> {
             let archive = rom
                 .file(SOUND_DATA_PATH)
@@ -47,7 +54,7 @@ impl Kit {
             Ok(Self {
                 env,
                 rules,
-                camera: CameraParams::from_vfs(vfs, race.chase, env)?,
+                camera: CameraParams::from_vfs(vfs, chase, env)?,
                 bank: Arc::new(bank),
             })
         })?
@@ -59,9 +66,13 @@ pub struct RaceSound {
     output: Box<dyn Output>,
     kit: Option<Kit>,
     listening: Option<Listening>,
+    is_open: bool,
     /// Whether the last turn was silent.
     is_silent: bool,
     volume: f64,
+    driving: bool,
+    /// When a device was lost last.
+    lost: Option<Instant>,
     /// Why there is no sound, until it is switched off.
     error: Option<String>,
 }
@@ -78,86 +89,115 @@ impl RaceSound {
             output,
             kit: None,
             listening: None,
+            is_open: false,
             is_silent: true,
             volume: 0.0,
+            driving: false,
+            lost: None,
             error: None,
         }
     }
 
-    /// The game is closed: nothing of it stays.
-    pub fn close_game(&mut self) {
-        self.output.close();
-        (self.kit, self.listening, self.error) = (None, None, None);
-        self.is_silent = true;
+    /// Why nothing is heard although the sound is on, and whether that is a fault.
+    pub fn trouble(&mut self) -> Option<(String, bool)> {
+        if let Some(e) = &self.error {
+            return Some((e.clone(), true));
+        }
+        Some((self.output.waits_for()?.to_owned(), false))
     }
 
-    /// Why there is no sound, for the panel.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
-    /// Once after the clock has moved. `world`: what the track is driven on, asked for once per race; without it skids, crashes and boosts
-    /// of ghosts without buttons are not known. `view`: the picture's camera; without it the ears are where the game's camera is.
-    pub fn turn(
-        &mut self,
-        s: &State,
-        rom: Option<&Rc<RomSource>>,
-        world: impl FnOnce(&Race) -> Option<World>,
-        view: Option<&View>,
-    ) {
-        let wants = s.stage.sound;
-        if !wants.on {
-            // The device is somebody else's to use, and the next try is a new one.
+    /// Nobody sees the race now, or nobody wants to hear it: lets go of the device.
+    pub fn rest(&mut self) {
+        if std::mem::take(&mut self.is_open) {
             self.output.close();
-            (self.listening, self.error, self.is_silent) = (None, None, true);
+        }
+        (self.listening, self.is_silent) = (None, true);
+    }
+
+    /// Once in every pass, after the clock has moved. `eyes`: the picture's camera; without it the ears are where the game's camera is.
+    pub fn turn(&mut self, studio: &Studio, rom: Option<&Rc<RomSource>>, eyes: Option<&Eyes>) {
+        let (on, has_race) = {
+            let s = studio.read();
+            (s.stage.sound.on, s.race.is_some())
+        };
+        if !on {
+            // The device is somebody else's to use, and the next try is a new one.
+            self.rest();
+            self.error = None;
             return;
+        }
+        if !has_race || rom.is_none() && self.kit.is_none() {
+            return self.rest();
         }
         if self.error.is_some() {
             return;
         }
-        if let Err(e) = self.try_turn(s, rom, world, view) {
-            self.output.close();
-            (self.listening, self.is_silent) = (None, true);
+        if let Err(e) = self.try_turn(studio, rom, eyes) {
+            self.rest();
             self.error = Some(e);
         }
     }
 
     fn try_turn(
         &mut self,
-        s: &State,
+        studio: &Studio,
         rom: Option<&Rc<RomSource>>,
-        world: impl FnOnce(&Race) -> Option<World>,
-        view: Option<&View>,
+        eyes: Option<&Eyes>,
     ) -> Result<(), String> {
         if let Some(e) = self.output.take_error() {
-            return Err(e);
+            // Headphones were pulled out, or the like: there may be another device now.
+            if self
+                .lost
+                .replace(Instant::now())
+                .is_some_and(|t| t.elapsed() < AGAIN)
+            {
+                return Err(e);
+            }
+            self.rest();
         }
-        let (Some(race), Some(rom), true) = (&s.race, rom, s.stage.transport.playing) else {
-            self.silence();
+        let s = studio.read();
+        let Some(race) = &s.race else {
             return Ok(());
         };
         if self.kit.as_ref().is_none_or(|k| k.env != race.env) {
-            self.kit = Some(Kit::read(rom, race)?);
+            let rom = rom.ok_or("no game is open")?;
+            self.kit = Some(Kit::read(rom, race.env, race.chase)?);
             self.listening = None;
         }
         let Some(kit) = &self.kit else {
             return Ok(());
         };
-        if self.listening.as_ref().is_none_or(|l| !l.is_of(race)) {
-            let new = Listening::new(race, kit.rules.clone(), kit.camera, world(race));
-            self.listening = Some(new);
+        // It is heard about as loud as the slider stands high.
+        let volume = s.stage.sound.volume.powi(2);
+        let driving = s.drive.is_on();
+        if !self.is_open {
+            // Now, and not when it plays: a device takes a moment to open.
+            self.output.open(&kit.bank, volume as f32)?;
+            self.is_open = true;
+            (self.volume, self.driving) = (volume, driving);
+            self.output.set_driving(driving);
         }
-        let volume = s.stage.sound.volume;
-        self.output.open(&kit.bank, volume as f32)?;
         if self.volume != volume {
             self.volume = volume;
             self.output.set_volume(volume as f32);
         }
+        if self.driving != driving {
+            self.driving = driving;
+            self.output.set_driving(driving);
+        }
+        let is_new = self.listening.as_ref().is_none_or(|l| !l.is_of(race));
+        if is_new {
+            // Another kind of car may have other recordings.
+            self.output.open(&kit.bank, volume as f32)?;
+            self.listening = Some(Listening::new(&s, race, kit.rules.clone(), kit.camera));
+        }
         let Some(listening) = &mut self.listening else {
             return Ok(());
         };
-        let eyes = view.map(seen_from);
-        let steps = match listening.turn(s, eyes.as_ref()) {
+        let turn = listening.turn(&s, eyes);
+        drop(s);
+        studio.want_sounds(listening.wanted());
+        let steps = match turn {
             Turn::Silence => {
                 self.silence();
                 return Ok(());
@@ -168,8 +208,8 @@ impl RaceSound {
             }
             Turn::On(steps) => steps,
         };
-        self.is_silent = false;
-        for step in steps {
+        self.is_silent &= steps.is_empty();
+        for step in &steps {
             self.output.push(step);
         }
         Ok(())
@@ -179,5 +219,46 @@ impl RaceSound {
         if !std::mem::replace(&mut self.is_silent, true) {
             self.output.silence();
         }
+    }
+}
+
+/// The game is closed, or the program: what sounds fades.
+impl Drop for RaceSound {
+    fn drop(&mut self) {
+        self.rest();
+    }
+}
+
+#[cfg(test)]
+impl RaceSound {
+    /// With made-up recordings and engines, for a made-up race.
+    pub fn made_up(output: Box<dyn Output>) -> Self {
+        use tmds_core::sound::{ENGINE_GEARS, EngineRange};
+        let layer = |start, release| EngineRange {
+            max_volume: 110,
+            start,
+            sustain: start,
+            decay: release,
+            release,
+        };
+        let layers = [layer(0, 2000), layer(1500, 7000), layer(5000, 20_000)];
+        let kit = Kit {
+            env: Environment::Stadium,
+            rules: Rules {
+                engine: EngineSounds {
+                    max_rpm: 9000,
+                    reverse: 0,
+                    gears: [layers; ENGINE_GEARS],
+                },
+                side: SideTables::made_up(),
+                gear_speeds: [10, 20, 30, 40, 50, 60].map(|v| v << 12),
+                lengths: Vec::new(),
+            },
+            camera: CameraParams::default(),
+            bank: Arc::new(Bank::default()),
+        };
+        let mut sound = Self::on(output);
+        sound.kit = Some(kit);
+        sound
     }
 }

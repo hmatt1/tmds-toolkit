@@ -73,9 +73,16 @@ impl Bank {
 
 /// The gains of a sound, left and right.
 fn gains(h: &Heard) -> [f32; 2] {
-    // The driver's decibel table is that of a square; the hardware's sides add up to one.
+    // The driver's decibel table is that of a square; the hardware's two sides add up to one.
     let v = f32::from(h.volume) / 127.0;
-    let right = (f32::from(h.pan) + 128.0) / 256.0;
+    // Assumed until the hardware's registers have been read: the driver adds the game's number to the middle, 64, so 64 is fully at the side
+    // and all beyond it as well (`race-sound.md` 7).
+    let place = (64 + i16::from(h.pan)).clamp(0, 127);
+    let right = if place == 127 {
+        1.0
+    } else {
+        f32::from(place) / 128.0
+    };
     [v * v * (1.0 - right), v * v * right]
 }
 
@@ -83,6 +90,9 @@ fn gains(h: &Heard) -> [f32; 2] {
 fn ratio(h: &Heard) -> f64 {
     (f64::from(h.pitch) / 768.0).exp2()
 }
+
+/// Sounds at once. What is heard has fewer; some are still fading.
+const VOICES: usize = 96;
 
 /// A sound that plays.
 #[derive(Clone, Debug)]
@@ -121,11 +131,22 @@ impl Mixer {
             } else {
                 48_000.0
             },
-            voices: Vec::new(),
+            // Room from the start: a sound device's thread must not ask for memory.
+            voices: Vec::with_capacity(VOICES),
             owed: 0.0,
             volume,
             wanted_volume: volume,
         }
+    }
+
+    /// Forgets what sounds, without a fade: for whoever has faded it already.
+    pub fn clear(&mut self) {
+        self.voices.clear();
+        self.volume = self.wanted_volume;
+    }
+
+    pub fn rate_hz(&self) -> f64 {
+        self.rate_hz
     }
 
     /// From the next step on.
@@ -145,7 +166,8 @@ impl Mixer {
 
         for h in heard {
             let is_new = self.voices.iter().all(|v| v.play != h.play);
-            if is_new && self.bank.0.contains_key(&h.sound) {
+            let has_room = self.voices.len() < VOICES;
+            if is_new && has_room && self.bank.0.contains_key(&h.sound) {
                 self.voices.push(Voice {
                     play: h.play,
                     sound: h.sound,
@@ -365,10 +387,14 @@ pub mod tests {
         // Half the number is a quarter of the height.
         let [l, _] = loudest(heard(0, ENGINE, 64, 0, 0));
         near(l, 0.127);
-        let [l, r] = loudest(heard(0, ENGINE, 127, -126, 0));
-        assert!(l > 0.69 && r < 0.01, "{l} {r}");
-        let [l, r] = loudest(heard(0, ENGINE, 127, 126, 0));
-        assert!(r > 0.69 && l < 0.01, "{l} {r}");
+        for pan in [64, 126] {
+            let [l, r] = loudest(heard(0, ENGINE, 100, -pan, 0));
+            assert!(l > 0.6 && r == 0.0, "{l} {r}");
+            let [l, r] = loudest(heard(0, ENGINE, 100, pan, 0));
+            assert!(r > 0.6 && l < 0.01, "{l} {r}");
+        }
+        let [l, r] = loudest(heard(0, ENGINE, 100, 32, 0));
+        near(l * 3.0, r);
     }
 
     #[test]

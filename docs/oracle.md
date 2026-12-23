@@ -1709,17 +1709,16 @@ cargo test --release -p tmds-oracle --test sim_census -- --ignored --nocapture
 L2 for M14: [formats/race-sound.md](formats/race-sound.md), implemented in `tmds-session` (`heard`, `listener`). The reference is the real game in an
 emulator: `sound_log.py` ([emulator-trace.md](studio/emulator-trace.md)) writes down every call the game makes to its sound library.
 
-**Result (2026-12-23): five drives, 268 sounds, 124 656 numbers, no difference.** For each sound of each drive: the step in which it begins and in which it is
-stopped, and after every step its volume, pan and pitch. The drive itself is driven again by `tmds-sim` from the buttons, the medal ghosts beside it come from the
-ROM, and the ears are at our copy of the game's camera, so that is compared too, through distance and side.
+**Result (2026-12-23): five drives, 268 sounds, 125 268 numbers, no difference.** For each sound of each drive: the step in which it begins and in which it ends, and after every step its volume, pan and pitch. The
+drive itself is driven again by `tmds-sim` from the buttons, the medal ghosts beside it come from the ROM, and the ears are at our copy of the game's camera, so that is compared too, through distance and side.
 
 | Drive | Steps | Sounds | Numbers |
 |---|---|---|---|
-| DesertC3 | 2091 | 62 | 23 985 |
-| DesertD4 | 1926 | 50 | 23 757 |
-| RallyB5 | 2596 | 81 | 28 992 |
-| StadiumA1 | 1272 | 21 | 13 437 |
-| StadiumC2 | 3096 | 54 | 34 485 |
+| DesertC3 | 2091 | 62 | 24 087 |
+| DesertD4 | 1926 | 50 | 23 871 |
+| RallyB5 | 2596 | 81 | 29 118 |
+| StadiumA1 | 1272 | 21 | 13 530 |
+| StadiumC2 | 3096 | 54 | 34 662 |
 
 **What the comparison allows**
 
@@ -1728,8 +1727,11 @@ ROM, and the ears are at our copy of the game's camera, so that is compared too,
 - The first beep is not in the logs. They learn of a sound that began before them only when it is changed, and a beep never is.
 - The last step, in which the race is left and everything stops, is not compared.
 
+**The end of a sound** is compared from both sides. The game's calls are walked through as well as ours: one that repeats has to go on until the game stops it, any other at least until the game's last call for it. The first version
+looked only at our sounds, and did not see that crashes ended 1 to 4 steps early. If they went on too long, their numbers would differ from the last ones in the log.
+
 **What it found:** a fifth car at the start (the ghost of the race before, without a recording), which is the nearest one in the first second; the camera's extra move in the
-reset; and that a ghost has speed in its first record. Each showed as a few numbers that were off by 1 or 2.
+reset; that a ghost has speed in its first record; and that the sound library counts a recording as playing 3 to 4 steps longer than it is. Each showed as a few numbers that were off by 1 or 2.
 
 **Not in the logs:** the horn, respawn and restart, loops on surface 9, driving backwards for more than a second, a car on its roof in the air. And nothing about how
 the DS mixes ([race-sound.md](formats/race-sound.md) 7).

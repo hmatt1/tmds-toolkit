@@ -17,10 +17,12 @@ use tmds_sim::{Drive, World};
 use crate::document::StepId;
 use crate::drive::{Check, Rest, UpTo};
 use crate::error::{Error, Kind};
+use crate::heard::Motion;
 use crate::history::{By, Caller};
 use crate::names::GhostKey;
 use crate::own::{self, FileFrom, GhostFile, MAX_GHOSTS};
 use crate::race::{Driver, Origin};
+use crate::sounds::Working;
 
 /// Written `j7`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,7 +76,7 @@ pub(crate) struct Import {
     pub file: FileFrom,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum What {
     /// Reads a ghost of the open race. Another race, and nobody wants it any more.
     Read(Target),
@@ -83,6 +85,8 @@ pub(crate) enum What {
     Check(u32),
     /// Gets somebody to the wheel.
     Drive,
+    /// Works out what can be heard of a ghost.
+    Sounds(GhostKey, Arc<Driver>),
 }
 
 impl What {
@@ -93,6 +97,7 @@ impl What {
             Self::Read(_) | Self::Import(_) => 0,
             Self::Check(_) => 1,
             Self::Drive => 2,
+            Self::Sounds(..) => 3,
         }
     }
 }
@@ -134,6 +139,7 @@ pub(crate) enum Outcome {
     Ghost(Driver),
     Check(Check),
     Wheel(Rest),
+    Sounds(Motion),
 }
 
 pub(crate) type Decoded = Result<Outcome, Error>;
@@ -144,6 +150,7 @@ enum Stage {
     /// A ghost's buttons, on the way to the end of its drive.
     Check(Box<Drive>, Arc<GhostFile>, Arc<Driver>),
     UpTo(Box<UpTo>),
+    Sounds(Box<Working>),
     Done(Box<Decoded>),
 }
 
@@ -271,6 +278,10 @@ impl Slice {
                     }
                     Ok(rest) => Stage::Done(Box::new(rest.map(Outcome::Wheel))),
                 },
+                Stage::Sounds(mut work) => match work.go() {
+                    None => Stage::Sounds(work),
+                    Some(m) => Stage::Done(Box::new(Ok(Outcome::Sounds(m)))),
+                },
                 done @ Stage::Done(_) => done,
             };
             if matches!(self.stage, Stage::Done(_)) {
@@ -361,6 +372,18 @@ impl Jobs {
             stage: Stage::Check(Box::new(drive), Arc::clone(file), Arc::clone(ghost)),
         });
         Some(id)
+    }
+
+    /// Works out what can be heard of a ghost.
+    pub fn sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) {
+        let id = self.add(What::Sounds(key, of));
+        self.slices.push_back(Slice {
+            job: id,
+            medal: None,
+            track: None,
+            is_new: false,
+            stage: Stage::Sounds(Box::new(work)),
+        });
     }
 
     /// Somebody wants to the wheel. What it needs is not known yet.

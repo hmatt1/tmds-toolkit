@@ -20,6 +20,7 @@ pub fn area() -> Area {
                     skid.on && skid.whose == ForWhom::All && !s.doc.effect(Effect::Engine).on
                 },
             ),
+            ("sound.horn", json!({}), |_, s| s.stage.horns == 1),
             ("effects.get", json!({}), |r, _| {
                 // Gold has no buttons.
                 r["preset"].is_null()

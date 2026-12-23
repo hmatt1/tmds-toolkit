@@ -7,10 +7,10 @@ use tmds_core::lua::{self, Value};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{CAMERAS_PATH, Chase1Params, env_short, fx};
 use tmds_core::vfs::Vfs;
+use tmds_sim::Frame;
 use tmds_sim::math::{
     ONE, Vec3, add, cross, div, dot, dot_wide, length, mul, neg, scale, sub, unit,
 };
-use tmds_sim::{Frame, PutBack};
 
 use crate::heard::Moment;
 
@@ -254,12 +254,10 @@ impl GameCamera {
         self.step(start, [0; 3], false, false);
     }
 
-    /// One update of the race later, behind this car. `start`: where a race begins.
-    pub fn follow(&mut self, m: &Moment, start: &Frame) {
-        match m.put_back {
-            Some(PutBack::Start) => self.start(start),
-            Some(PutBack::Checkpoint) => self.reset(),
-            None => {}
+    /// One update of the race later, behind this car.
+    pub fn follow(&mut self, m: &Moment) {
+        if m.put_back.is_some() {
+            self.reset();
         }
         self.step(&m.frame, m.velocity, m.in_air, m.on_loop);
         if m.finish {
@@ -267,7 +265,7 @@ impl GameCamera {
         }
     }
 
-    /// The car was put back to a checkpoint.
+    /// The car was put back, by X or Y (`raceTrackRestart`). Unlike the beginning of a race this does not move the camera.
     pub fn reset(&mut self) {
         self.forward = None;
         self.up = [0, ONE, 0];

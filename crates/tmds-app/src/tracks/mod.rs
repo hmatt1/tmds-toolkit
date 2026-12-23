@@ -37,6 +37,9 @@ mod picture_tests;
 mod rom_tests;
 pub mod scene;
 mod screen;
+mod sound;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sound_tests;
 mod stage;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod trial_tests;
@@ -45,6 +48,7 @@ mod view_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod walk_tests;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -64,6 +68,7 @@ use crate::data_source::DataSource;
 use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library};
 use crate::rom_source::RomSource;
+use crate::sounds::race::RaceSound;
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
@@ -186,6 +191,9 @@ struct TracksView {
     width: f32,
     playback: Playback,
     driving: drive::DriveView,
+    sound: RaceSound,
+    /// The card with the volume and the switches is open.
+    sound_open: Cell<bool>,
     lines: GhostLines,
     /// The cars' measures by environment, read with the first ghost.
     rigs: Option<Result<[CarRig; 3], String>>,
@@ -252,6 +260,8 @@ impl TracksView {
             width: 0.0,
             playback: Playback::new(studio),
             driving: drive::DriveView::default(),
+            sound: RaceSound::default(),
+            sound_open: Cell::new(false),
             lines: GhostLines::default(),
             rigs: None,
             above: camera::above(),
@@ -871,6 +881,7 @@ impl TracksView {
         let cars = self.ghost_cars();
         self.draw(ui, rect, camera, &cars);
         self.tell_picture();
+        self.sound_turn(&camera);
         let mut taken = Vec::new();
         if self.show[MARKERS]
             && !self.is_driving()
@@ -1355,6 +1366,7 @@ impl SourceView for TracksView {
     }
 
     fn hide(&mut self) {
+        self.sound.rest();
         self.screen.hide();
     }
 
@@ -1411,6 +1423,7 @@ impl SourceView for TracksView {
         }
         if covers {
             // The race waits meanwhile, as it does behind another view.
+            self.sound.rest();
             self.step_ghosts(ui.ctx());
             if panels.info {
                 self.info(ui);
@@ -1435,7 +1448,9 @@ impl SourceView for TracksView {
         if failed > 0 {
             ui.colored_label(ui.visuals().warn_fg_color, missing_models(failed));
         }
+        let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
+        self.sound_over(ui, rect);
     }
 }
 

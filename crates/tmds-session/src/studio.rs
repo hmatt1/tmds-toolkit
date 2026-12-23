@@ -139,6 +139,11 @@ impl Studio {
         self.0.session.borrow_mut().mark_saved(number);
     }
 
+    /// Somebody listens to these ghosts: see [`Session::want_sounds`].
+    pub fn want_sounds(&self, keys: &[crate::names::GhostKey]) {
+        self.0.session.borrow_mut().want_sounds(keys);
+    }
+
     /// The open track can be driven on. `balloon`: the ones it is shown with. To be called again when that changes.
     pub fn bring_grounds(&self, balloon: u8, grounds: Option<Grounds>) {
         if let Some(race) = self.0.session.borrow_mut().race_to_change() {

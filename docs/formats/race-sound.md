@@ -5,7 +5,7 @@ Which sounds a race makes, when, how loud, how high and from which side, in the 
 game's tables), `tmds-app/src/sounds/mixer.rs` (7).
 
 **How sure this is.** Sections 1 to 6 are compared with logs of the real game: five drives (DesertC3, DesertD4, RallyB5, StadiumA1,
-StadiumC2), every call the game made to its sound library. All **268 sounds** begin and end in the same step, and all **124 656 numbers** (volume,
+StadiumC2), every call the game made to its sound library. All **268 sounds** begin and end in the same step, and all **125 268 numbers** (volume,
 pan and pitch of every sound after every step) are the same ([oracle.md](../oracle.md), M14). Marked **(code)** is what those drives do not contain and
 what is only read: the horn, putting the car back, loops on surface 9, a camera that swings round or a car that lies on its roof. Section 7 is about the DS's own mixing, which no log shows.
 
@@ -21,14 +21,14 @@ rounded, `(a·b + 0x800) >> 12`. A *step* is one update of the race, 512 / 30 63
 | Skids | `SKID_TARMAC`, `SKID_DIRT` | the player's car | yes | 3.1 |
 | Crashes | `COLLISION_METAL_1` to `3`, `COLLISION_WOOD_1` | the player's car | yes | 3.2 |
 | Horn | `HORN` of the skin | the player's car | yes | 3.3 |
-| Checkpoint | `CHECKPOINT` of the environment | the player | no | 3.4 |
+| Checkpoint, end of a lap | `CHECKPOINT` of the environment | the player | no | 3.4 |
 | Boost pad | `SPEEDBOOST` of the environment | the player | no | 3.4 |
 | Countdown | `COUNTDOWN_1`, `COUNTDOWN_2` | nobody | no | 3.4 |
 
 So a ghost beside the player has an engine, and nothing else. A sound that is not placed plays at 127 (126 for the library, section 4),
 in the middle, as recorded.
 
-**Order in one update:** the horn's button; the car's physics, in which the boost sound begins; `LocalPlayer::update` with revolutions,
+**Order in one update:** X, Y and the horn's button, in this order (`updateRace`); the car's physics, in which the boost sound begins; `LocalPlayer::update` with revolutions,
 skids and crashes; the trigger lines (checkpoint); the camera; `carAudioUpdate` with the other car's engine, then the player's; the
 countdown; and at the end `WorldSounds::update` and `SoundSystem::update`, which work out volume and pan from what is known by then.
 
@@ -71,7 +71,7 @@ The game does not know a ghost's revolutions. It makes them up:
 |---|---|---|
 | `drive` (0 to 127) | − 1 per step | + 1 per step |
 | `CAR_MED` | stopped when `drive` is 0 | volume `drive`, pitch `min(rpm · 800 / 8200 − 500, 300)` + Doppler |
-| `CAR_IDLE` | started if it is not there | volume `127 − drive / 2`, pitch only Doppler; stopped when `drive` is 127 |
+| `CAR_IDLE` | started if it is not there; in that step `CAR_MED`, not this one, gets the Doppler pitch | volume `127 − drive / 2`, pitch only Doppler; stopped when `drive` is 127 |
 
 **Doppler** (`carAudioUpdateDoppler`): with *v* the car's speed minus **the player's**, and *c* the cosine between the car's forward direction and the
 way to the camera, `((0x157000 / (0x157000 − v * c)) − 0x1000) >> 2`. That is a ratio used as if it were a pitch, much weaker than the real effect.
@@ -108,15 +108,22 @@ At 127, at the car, when the button goes down. Not while it still sounds. Skin n
 
 ### 3.4 Without a place
 
-- **Checkpoint:** in the step in which a checkpoint or the end of a lap counts, the finish included.
+- **Checkpoint:** in the step in which a checkpoint counts or a lap ends. **Not at the finish**, neither of the last lap nor of a track without laps (`RaceState::onFinishLine`): there the race display takes over, without a
+  sound of its own.
 - **Boost:** in a step of the physics in which a wheel stands on surface 7 and the car is not pulled by the boost yet.
 - **Countdown** (`RaceState::updateCountdown`): `COUNTDOWN_1` when the clock is above `0x2000`, once when it is no longer, and once when it is no
   longer above `0x1000`; `COUNTDOWN_2` when it is 0. So three equal beeps for 3, 2, 1, and another for "go".
 
 ### 3.5 Put back, and the end (code)
 
-`carAudioReset` stops engines, skids and crashes, and all begin anew: with X, with Y, and when the replay begins after the finish. When the race is left, everything
+`carAudioReset` stops engines, skids and crashes, not the horn, and all begin anew: with X, with Y, and when the replay begins after the finish. It also starts `CAR_IDLE` for the other car at
+once, however fast that car is. So after X or Y it is heard for about two seconds more, while it fades. Horn and crashes of the same update come after the reset and are heard. When the race is left, everything
 is stopped.
+
+### 3.6 How long a recording counts as playing
+
+The sound library says that a recording is over **3 to 4 steps after its last sample** (from the logs: between 3.003 and 3.996, for all of them; we take 3.5). Until then its volume and pan are still set, a crash with the
+same recording does not begin, and it takes one of the 8 places.
 
 ## 4. From a place to volume and pan (`src/sound/world_sounds.cpp`, `sound_system.cpp`)
 
@@ -154,7 +161,7 @@ as a camera at rest goes. While driving, in this order:
 that surface. Between the two the matrices are interpolated. **Finish:** the camera stops, waits `0x19A`, and moves back slowly (camera 4).
 
 **A detail that can be heard in the numbers.** `raceTrackResetToStart` moves the camera once while the car is still at the bare start position, before it has
-settled on its wheels, and does not reset it after that. With the damping of Desert and Rally the up direction then stops a few 4096ths away from where it would
+settled on its wheels, and does not reset it after that. X and Y (`raceTrackRestart`) reset it without that. With the damping of Desert and Rally the up direction then stops a few 4096ths away from where it would
 otherwise stop, for the whole race.
 
 ## 6. Without buttons
@@ -168,15 +175,23 @@ A plain recording has places only. `heard.rs` gives for it:
 | Checkpoints | the times in the file | the right step |
 | Boost pads, skids, crashes | our simulation: in each step the car is put where it was a step earlier, with its speed, and moved once. What wheels and corners then touch is taken for the truth | below |
 
+Three things decide how good that is:
+
+- **A car moves by its speed and by a push** that a wall or a landing has given it and that fades over many steps (`physics.md` 7.5). The recording holds the sum, the tyres go by the speed alone. So the push of each
+  contact is kept from step to step and taken off. As it is only nearly right, a car counts as sliding only if it slides both with and without it.
+- **A record is written before its update moves the car.** So the side speed that an update goes by is that of the record before.
+- **The world's edge** has put the car back already in the recording: it is there when the car stands exactly on it.
+
 Against 90 drives whose buttons are known, one per race, turned into plain recordings:
 
 | | Right | Missed | Too many |
 |---|---|---|---|
 | Boost pads | 141 | 0 | 0 |
-| Crashes, to a tenth of a second | 443 | 14 | 33 |
-| Steps of sliding, Rally | 34 850 | 984 | 1979 |
-| Steps of sliding, Desert | 11 574 | 630 | 1623 |
-| Steps of sliding, Stadium | 3051 | 723 | 1791 |
+| Hits of the world's edge | 13 | 0 | 1 |
+| Crashes, to a tenth of a second | 455 | 1 | 33 |
+| Steps of sliding, Rally | 35 203 | 628 | 452 |
+| Steps of sliding, Desert | 11 734 | 470 | 313 |
+| Steps of sliding, Stadium | 3320 | 451 | 338 |
 
 The volume of a crash is exact in half of the cases and off by at most 6 of 127 in nine of ten.
 
@@ -188,7 +203,7 @@ What is known, and what our mixer does. None of this is compared with the real s
 |---|---|---|
 | Pitch | 64 per semitone, through `SND_CalcTimer` (`snd_util.c`): a whole number of clock ticks per sample | `2^(pitch / 768)` |
 | Volume | The library adds decibels and `SND_CalcChannelVolume` turns the sum into a 7-bit factor and a shift. That a volume *v* of 127 stands for the square, `(v / 127)²`, is **assumed**: that part of the driver is not in the decompilation | the square, not in steps |
-| Pan | The hardware has 128 positions and shares the height between left and right in a straight line | the same, in 256 |
+| Pan | The hardware has 128 positions, 64 in the middle, and shares the height between left and right in a straight line. **Assumed:** the driver adds the game's number to 64 and cuts it to 0 to 127, as the fields `init_pan` and `user_pan` of `SNDExChannel` suggest, both signed bytes. Then everything from 64 on is fully at one side. Reading the channel registers for known numbers will tell | the same |
 | Between two samples | nothing: each sample is held until the next | a curve through four samples. Most recordings have 11 or 22 kHz, and what the DS adds above half of that is noise |
 | New values | at once, once per frame of the sound driver | gliding within the step, which avoids clicks |
 | Voices | 16 channels | no limit |

@@ -141,6 +141,30 @@ impl<'a> Widgets<'a> {
         }
     }
 
+    /// A slider that shows `now`, a whole number, with its unit. `name`: for screen readers.
+    pub fn slider<C: Into<Command>>(
+        &mut self,
+        now: f64,
+        range: std::ops::RangeInclusive<f64>,
+        unit: &str,
+        name: &str,
+        make: impl Fn(f64) -> C,
+    ) {
+        let mut to = now;
+        let slider = egui::Slider::new(&mut to, range.clone())
+            .integer()
+            .suffix(unit);
+        let r = self.ui.add_enabled(self.enabled, slider);
+        note(&r);
+        #[cfg(test)]
+        check::note_inside(self.ui.ctx(), r.rect);
+        r.widget_info(|| egui::WidgetInfo::slider(self.enabled, to, name));
+        if to != now {
+            self.studio
+                .send(make(to.clamp(*range.start(), *range.end())));
+        }
+    }
+
     pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {
         let button = egui::Button::selectable(c.chosen, c.text);
         let can = self.enabled && c.disabled.is_none();
@@ -290,6 +314,15 @@ pub mod check {
     /// This widget sends a command.
     pub fn note(r: &egui::Response) {
         NOTED.with(|n| n.borrow_mut().insert(r.id));
+    }
+
+    /// The same for one that egui makes of several, like a slider with its number.
+    pub fn note_inside(ctx: &egui::Context, place: egui::Rect) {
+        ctx.viewport(|v| {
+            let all = v.this_pass.widgets.layers().flat_map(|(_, w)| w);
+            let inside = all.filter(|w| place.contains_rect(w.rect)).map(|w| w.id);
+            NOTED.with(|n| n.borrow_mut().extend(inside));
+        });
     }
 
     /// The widgets of the last pass that react to clicks or drags inside `place` and have not been noted. Not only those with a

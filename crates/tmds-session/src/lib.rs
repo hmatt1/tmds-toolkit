@@ -31,6 +31,8 @@ mod own;
 mod race;
 mod registry;
 mod session;
+#[cfg(test)]
+mod sound_tests;
 mod sounds;
 mod studio;
 #[cfg(test)]
@@ -54,7 +56,9 @@ pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, 
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
 pub use registry::{CommandKind, FieldSpec, Spec};
 pub use session::{Behind, Session, Stage, State};
-pub use sounds::{Effect, EffectChange, ForWhom, Listening, Loudness, Preset, Switch, Turn, die};
+pub use sounds::{
+    Effect, EffectChange, Eyes, ForWhom, How, Listening, Loudness, Preset, Switch, Turn, die,
+};
 pub use studio::{Grounds, Picture, Reader, Report, Shell, Studio};
 /// What the keys of whoever drives press, how the drive stands, and what it is driven on.
 pub use tmds_sim::{Buttons, Status, World};

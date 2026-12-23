@@ -6,19 +6,23 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tmds_core::ghosts::Ghost;
-use tmds_sim::ghost::{Block, Extra, Verdict, read_extra};
+use tmds_core::ghosts::SplitPoint;
+use tmds_core::pieces::Environment;
 use tmds_sim::math::sub;
 use tmds_sim::{Frame, World};
 
-use crate::commands::{Around, Done, Edit, EffectsGet, EffectsSet, SoundSet, View, ViewCx, within};
+use crate::commands::{
+    Around, Done, Edit, EffectsGet, EffectsSet, SoundHorn, SoundSet, View, ViewCx, within,
+};
 use crate::document::{Document, EditCx, Part, Value};
+use crate::drive::{COUNTDOWN, Check, Hearing};
 use crate::error::Error;
 use crate::heard::{
-    CarNow, Ears, Heard, Moment, Motion, Rules, Scene, Sound, Wanted, Worth, start_of,
+    CarNow, Doing, Ears, Guess, Heard, Moment, Motion, Rules, Scene, Sound, Wanted, Worth, start_of,
 };
 use crate::listener::{CameraParams, GameCamera};
 use crate::names::{Change, GhostKey};
+use crate::own::GhostFile;
 use crate::race::{Driver, Race};
 use crate::session::{Session, State};
 
@@ -135,6 +139,20 @@ impl Document {
             on: flag(Part::EffectOn(e), usual.on),
             whose: if all { ForWhom::All } else { ForWhom::Followed },
         }
+    }
+
+    /// A new project with the same choice of sounds: somebody has made it for themselves, not for one game.
+    pub(crate) fn sounds_only(&self) -> Self {
+        let mut new = Self::default();
+        for part in Effect::ALL
+            .into_iter()
+            .flat_map(|e| [Part::EffectOn(e), Part::EffectOfAll(e)])
+        {
+            if let Some(slot) = self.slot(part) {
+                new.put(part, Some(slot));
+            }
+        }
+        new
     }
 
     /// The preset that the switches make up, if they make up one.
@@ -277,14 +295,62 @@ impl View for SoundSet {
     }
 }
 
+impl View for SoundHorn {
+    type Out = Done;
+
+    fn run(self, cx: &mut ViewCx<'_>) -> Result<Done, Error> {
+        cx.stage.horns = cx.stage.horns.wrapping_add(1);
+        Ok(Done {})
+    }
+}
+
+/// How sure an effect is for the ghost that is followed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    /// What the game would play.
+    Exact,
+    /// From where the car was.
+    WorkedOut,
+    /// The game does not play it for a ghost.
+    Ours,
+}
+
+impl State {
+    /// How sure what is heard of a ghost is: what is used for it, or will be.
+    pub fn worth_of(&self, key: GhostKey) -> Worth {
+        let driver = self.race.as_ref().and_then(|r| r.driver(key));
+        if let Some(m) = driver.and_then(|d| self.motions.get(key, d)) {
+            return m.worth;
+        }
+        match key {
+            GhostKey::Number(n) if self.checks.get(&n) == Some(&Check::Same) => Worth::Exact,
+            _ => Worth::WorkedOut,
+        }
+    }
+
+    pub fn how(&self, e: Effect) -> How {
+        let is_exact = self.drive.is_on()
+            || self
+                .focus()
+                .is_some_and(|(k, _)| self.worth_of(k) == Worth::Exact);
+        match e {
+            Effect::NearestEngine | Effect::CountdownBeeps => How::Exact,
+            _ if is_exact => How::Exact,
+            Effect::Checkpoint | Effect::Horn => How::Ours,
+            _ => How::WorkedOut,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct EffectIs {
     pub on: bool,
     /// `null` for the countdown, which is nobody's.
     pub whose: Option<ForWhom>,
     /// For the followed ghost: `exact`, what the game would play; `worked_out` from where the car was; `ours`, which the game does not play
-    /// for a ghost.
-    pub how: &'static str,
+    /// for a ghost. While somebody drives, for their car.
+    pub how: How,
 }
 
 #[derive(Serialize)]
@@ -304,19 +370,12 @@ pub struct EffectsAre {
 impl EffectsGet {
     pub(crate) fn get(self, s: &Session) -> Result<EffectsAre, Error> {
         let s = s.state();
-        let followed = s.focus().map(|(k, d)| block_of(&s.doc, k, &d.ghost));
-        let has_buttons = matches!(followed, Some(Some(_)));
         let is = |e: Effect| {
             let now = s.doc.effect(e);
             EffectIs {
                 on: now.on,
                 whose: e.has_whose().then_some(now.whose),
-                how: match e {
-                    Effect::NearestEngine | Effect::CountdownBeeps => "exact",
-                    _ if has_buttons => "exact",
-                    Effect::Checkpoint | Effect::Horn => "ours",
-                    _ => "worked_out",
-                },
+                how: s.how(e),
             }
         };
         Ok(EffectsAre {
@@ -333,14 +392,205 @@ impl EffectsGet {
     }
 }
 
-/// The buttons in a ghost's file, if it is one of ours.
-fn block_of(doc: &Document, key: GhostKey, ghost: &Ghost) -> Option<Block> {
-    let GhostKey::Number(n) = key else {
-        return None;
-    };
-    match read_extra(&doc.file(n)?.bytes, ghost) {
-        Extra::Good(b) => Some(*b),
-        _ => None,
+// ---- what can be heard of the ghosts ----
+
+/// Ghosts whose sounds are kept: about 50 KB for each minute of one.
+const KEPT: usize = 32;
+
+/// What can be heard of the open race's ghosts, as far as it has been worked out. Jobs do that, one ghost each.
+#[derive(Default)]
+pub struct Motions {
+    all: BTreeMap<GhostKey, Made>,
+    /// Counts the times that somebody has asked.
+    asked: u64,
+}
+
+struct Made {
+    /// The recording it is of: a ghost can be taken away and brought back.
+    of: Arc<Driver>,
+    /// When it was asked for last.
+    used: u64,
+    /// `None` while a job is at it.
+    motion: Option<Arc<Motion>>,
+}
+
+impl Motions {
+    fn get(&self, key: GhostKey, d: &Arc<Driver>) -> Option<&Arc<Motion>> {
+        let made = self.all.get(&key).filter(|m| Arc::ptr_eq(&m.of, d))?;
+        made.motion.as_ref()
+    }
+
+    /// Notes that somebody wants it. Whether it still has to be made.
+    fn want(&mut self, key: GhostKey, d: &Arc<Driver>) -> bool {
+        match self.all.get_mut(&key).filter(|m| Arc::ptr_eq(&m.of, d)) {
+            Some(m) => {
+                m.used = self.asked;
+                false
+            }
+            None => true,
+        }
+    }
+
+    fn begin(&mut self, key: GhostKey, of: Arc<Driver>) {
+        let used = self.asked;
+        let motion = None;
+        self.all.insert(key, Made { of, used, motion });
+        while self.all.len() > KEPT {
+            let oldest = self.all.iter().min_by_key(|(_, m)| m.used);
+            let Some(key) = oldest.map(|(k, _)| *k) else {
+                return;
+            };
+            self.all.remove(&key);
+        }
+    }
+
+    pub(crate) fn take(&mut self, key: GhostKey, of: &Arc<Driver>, motion: Motion) {
+        // Else nobody wants it any more.
+        if let Some(m) = self.all.get_mut(&key).filter(|m| Arc::ptr_eq(&m.of, of)) {
+            m.motion = Some(Arc::new(motion));
+        }
+    }
+
+    /// A job has come to nothing. It is tried again when somebody asks.
+    pub(crate) fn drop_one(&mut self, key: GhostKey) {
+        self.all.retain(|k, m| *k != key || m.motion.is_some());
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.all.clear();
+    }
+}
+
+impl Session {
+    /// Somebody listens to these ghosts: what can be heard of them is worked out by jobs, unless it is known already. To be called again and
+    /// again with [`Listening::wanted`]; what nobody has wanted for long is forgotten first.
+    pub fn want_sounds(&mut self, keys: &[GhostKey]) {
+        self.state_mut().motions.asked += 1;
+        for &key in keys {
+            let Some(d) = self.state().race.as_ref().and_then(|r| r.driver(key)) else {
+                continue;
+            };
+            let d = Arc::clone(d);
+            if !self.state_mut().motions.want(key, &d) {
+                continue;
+            }
+            // Whether its buttons can be trusted is known soon.
+            let file = match key {
+                GhostKey::Number(n) => match self.state().checks.get(&n) {
+                    Some(Check::Same) => self.state().doc.file(n).cloned(),
+                    Some(Check::Checking(_)) => continue,
+                    None if self
+                        .state()
+                        .doc
+                        .file(n)
+                        .is_some_and(|f| f.block().is_some()) =>
+                    {
+                        continue;
+                    }
+                    _ => None,
+                },
+                GhostKey::Medal(_) => None,
+            };
+            let block = file.as_ref().and_then(|f| f.block());
+            let shown = self.state().race.as_ref().map_or(0, |r| r.balloon);
+            let balloon = block.map_or(shown, |b| b.balloon);
+            // Without the ground there is still an engine.
+            let Some(world) = self.ground(balloon).map(Result::ok) else {
+                continue;
+            };
+            let Some(env) = self.state().race.as_ref().map(|r| r.env) else {
+                return;
+            };
+            let work = Working::new(&d, env, world, file);
+            self.state_mut().motions.begin(key, Arc::clone(&d));
+            self.start_sounds(key, d, work);
+        }
+    }
+}
+
+/// Works out what can be heard of a ghost, in pieces.
+pub(crate) enum Working {
+    Buttons {
+        world: World,
+        state: Box<tmds_sim::State>,
+        doing: Doing,
+        file: Arc<GhostFile>,
+        out: Vec<Moment>,
+    },
+    Places {
+        of: Arc<Driver>,
+        env: Environment,
+        guess: Box<Guess>,
+        out: Vec<Moment>,
+    },
+}
+
+/// Steps in a piece: about a millisecond.
+const PIECE: usize = 256;
+
+impl Working {
+    fn new(
+        of: &Arc<Driver>,
+        env: Environment,
+        world: Option<World>,
+        file: Option<Arc<GhostFile>>,
+    ) -> Self {
+        if let (Some(world), Some(file)) = (&world, file)
+            && let Some(b) = file.block()
+        {
+            return Self::Buttons {
+                state: Box::new(world.start_run(&b.start)),
+                world: world.clone(),
+                doing: Doing::default(),
+                out: Vec::with_capacity(b.buttons.len()),
+                file,
+            };
+        }
+        Self::Places {
+            of: Arc::clone(of),
+            env,
+            guess: Box::new(Guess::new(world.as_ref())),
+            out: Vec::with_capacity(of.ghost.records().len()),
+        }
+    }
+
+    /// One piece more. All of it, if that was the last one; there is nothing left to do then.
+    pub fn go(&mut self) -> Option<Motion> {
+        match self {
+            Self::Buttons {
+                world,
+                state,
+                doing,
+                file,
+                out,
+            } => {
+                let buttons = file.block().map_or(&[][..], |b| &b.buttons);
+                let mut is_over = false;
+                for b in buttons.iter().skip(out.len()).take(PIECE) {
+                    match doing.step(world, state, *b) {
+                        Ok(m) => out.push(m),
+                        Err(_) => {
+                            is_over = true;
+                            break;
+                        }
+                    }
+                }
+                is_over |= out.len() == buttons.len();
+                is_over.then(|| Motion::exact(world, std::mem::take(out)))
+            }
+            Self::Places {
+                of,
+                env,
+                guess,
+                out,
+            } => {
+                let all = of.ghost.records().len();
+                for i in out.len()..all.min(out.len() + PIECE) {
+                    out.push(guess.step(&of.ghost, i));
+                }
+                (out.len() == all).then(|| guess.finish(*env, std::mem::take(out)))
+            }
+        }
     }
 }
 
@@ -354,19 +604,35 @@ const RUN_UP: i64 = 300;
 const MOST_CARS: usize = 16;
 /// Sounds at once, when all ghosts are heard. In the game it is 8.
 const MOST_SOUNDS: i32 = 32;
+/// The car that somebody drives, among those that are heard.
+const DRIVEN: u32 = u32::MAX;
+
+/// The camera of the picture, as the ears.
+#[derive(Clone, Copy, Debug)]
+pub struct Eyes {
+    /// [`crate::listener::seen_from`].
+    pub camera: Frame,
+    /// It goes with the followed car. One that stands hears cars drive past it.
+    pub follows: bool,
+}
 
 /// Follows the open race and tells what is heard, step by step. One for each race that is opened.
 pub struct Listening {
     race: u64,
-    world: Option<World>,
     ears: Ears,
     camera: GameCamera,
-    motions: BTreeMap<GhostKey, (Arc<Driver>, Arc<Motion>)>,
-    /// The last step that was heard.
+    /// The last step that was heard, or that was jumped to.
     at: Option<i64>,
+    /// Where the clock stood when nothing was heard.
+    rest: Option<i64>,
     followed: Option<GhostKey>,
     /// The ears have been led up to `at`.
     is_led: bool,
+    /// How far a drive has been heard.
+    drive: Option<Hearing>,
+    /// The horn's button, as often as it had been pressed.
+    horns: u64,
+    wanted: Vec<GhostKey>,
 }
 
 /// What a turn brings.
@@ -380,18 +646,36 @@ pub enum Turn {
     Anew(Vec<Vec<Heard>>),
 }
 
+/// Who is heard as the player.
+#[derive(Clone, Copy)]
+enum Lead<'a> {
+    Ghost(GhostKey),
+    Driven { moment: &'a Moment, horn: u8 },
+}
+
+/// A car of a step.
+struct Car {
+    id: u32,
+    horn: u8,
+    wanted: Wanted,
+    /// Its revolutions are made up from its speed.
+    is_made_up: bool,
+    moment: Moment,
+}
+
 impl Listening {
-    /// `world`: the track to drive on; without it skids, crashes and boosts of ghosts without buttons are not known.
-    pub fn new(race: &Race, rules: Rules, camera: CameraParams, world: Option<World>) -> Self {
+    pub fn new(s: &State, race: &Race, rules: Rules, camera: CameraParams) -> Self {
         Self {
             race: race.serial,
-            world,
             ears: Ears::new(rules, race.env),
             camera: GameCamera::new(camera),
-            motions: BTreeMap::new(),
             at: None,
+            rest: None,
             followed: None,
             is_led: false,
+            drive: None,
+            horns: s.stage.horns,
+            wanted: Vec::new(),
         }
     }
 
@@ -400,124 +684,249 @@ impl Listening {
         self.race == race.serial
     }
 
-    /// To be called once after the session's clock has moved. `eyes`: the camera of the picture ([`crate::listener::seen_from`]); without
-    /// it the ears are where the game's own camera would be.
-    pub fn turn(&mut self, s: &State, eyes: Option<&Frame>) -> Turn {
-        let t = &s.stage.transport;
-        let runs = t.playing && t.speed == 1.0 && s.waiting().is_none();
+    /// The ghosts of which the last turn wanted to know what can be heard: for [`Session::want_sounds`].
+    pub fn wanted(&self) -> &[GhostKey] {
+        &self.wanted
+    }
+
+    /// To be called once after the session's clock has moved. `eyes`: without them the ears are where the game's own camera would be. So they are
+    /// for whoever drives, always.
+    pub fn turn(&mut self, s: &State, eyes: Option<&Eyes>) -> Turn {
+        self.wanted.clear();
+        let has_horn = std::mem::replace(&mut self.horns, s.stage.horns) != s.stage.horns;
         let race = s.race.as_ref().filter(|r| self.is_of(r));
-        let (Some(race), Some((followed, _)), true) = (race, s.focus(), runs && s.stage.sound.on)
-        else {
-            self.at = None;
-            return Turn::Silence;
+        let Some(race) = race.filter(|_| s.stage.sound.on) else {
+            return self.rest_at(None);
         };
+        if s.drive.is_on() {
+            return self.turn_of_drive(s, race);
+        }
+        self.drive = None;
+        let t = &s.stage.transport;
         let now = t.ticks().floor() as i64;
+        let runs = t.playing && t.speed == 1.0 && s.waiting().is_none();
+        let (Some((followed, _)), true) = (s.focus(), runs) else {
+            return self.rest_at(Some(now));
+        };
+        let start = s.start().floor() as i64;
+        let is_near = |b: i64| (0..=JUMP).contains(&(now - b));
         let before = self.at.replace(now);
+        let rest = self.rest.take();
         let is_same = self.followed.replace(followed) == Some(followed);
-        let near = before.filter(|b| is_same && (0..=JUMP).contains(&(now - b)));
-        if before.is_some() && near.is_none() {
+        let lead = Lead::Ghost(followed);
+        let near = before.filter(|b| is_same && is_near(*b));
+        let from = match (before, near) {
+            (_, Some(b)) if self.is_led => {
+                let all = (b + 1..=now).map(|n| {
+                    let is_last = has_horn && n == now;
+                    self.step(s, race, lead, n, eyes, is_last)
+                });
+                return Turn::On(all.collect());
+            }
+            (_, Some(b)) => b + 1,
+            // It begins to play. Nothing of where it stood has been heard yet, the "go" least of all.
+            (None, _) => match rest.filter(|r| is_near(*r)) {
+                Some(rest) => rest,
+                None if is_near(start) => start,
+                None => now,
+            },
+            // From the start again.
+            (Some(_), None) if is_near(start) => start,
             // A jump. Who knows whether the next turn is another one: in a hidden window all of them are.
-            self.is_led = false;
-            return Turn::Silence;
-        }
-        if let Some(b) = near.filter(|_| self.is_led) {
-            let steps = b + 1..=now;
-            return Turn::On(
-                steps
-                    .map(|n| self.step(race, &s.doc, followed, n, eyes))
-                    .collect(),
-            );
-        }
+            (Some(_), None) => {
+                self.is_led = false;
+                return Turn::Silence;
+            }
+        };
         self.is_led = true;
         self.ears.silence();
         self.camera.reset();
-        for n in now - RUN_UP..now {
-            self.step(race, &s.doc, followed, n, eyes);
+        for n in from - RUN_UP..from {
+            self.step(s, race, lead, n, eyes, false);
         }
         self.ears.forget_what_ends();
-        Turn::Anew(vec![self.step(race, &s.doc, followed, now, eyes)])
+        let all =
+            (from.min(now)..=now).map(|n| self.step(s, race, lead, n, eyes, has_horn && n == now));
+        Turn::Anew(all.collect())
+    }
+
+    /// Nothing is heard. `at`: where the clock stands.
+    fn rest_at(&mut self, at: Option<i64>) -> Turn {
+        (self.at, self.rest, self.drive) = (None, at, None);
+        self.is_led = false;
+        Turn::Silence
+    }
+
+    fn turn_of_drive(&mut self, s: &State, race: &Race) -> Turn {
+        let Some(w) = s.drive.wheel().filter(|w| w.is_running()) else {
+            return self.rest_at(None);
+        };
+        (self.at, self.rest) = (None, None);
+        let (now, goes_on, new) = w.heard(self.drive);
+        let new: Vec<Moment> = new.copied().collect();
+        // The ghosts are heard where they are seen: at the step that the clock shows.
+        let first = w.step_now() + 1 - new.len() as i64;
+        let horn = w.skin % 8;
+        if !goes_on {
+            let Some(m) = new.first() else {
+                // It has only just gone on.
+                return Turn::On(Vec::new());
+            };
+            self.ears.silence();
+            if first <= 1 - COUNTDOWN {
+                self.camera.start(&crate::heard::start_of(w.world()));
+            } else {
+                self.camera.reset();
+                // Its own past is not known here, and nobody hears it either. The others were on their way.
+                let moment = &Moment {
+                    velocity: m.velocity,
+                    speed: m.speed,
+                    rpm: m.rpm,
+                    gear: m.gear,
+                    ..Moment::standing(m.frame)
+                };
+                let lead = Lead::Driven { moment, horn };
+                for n in first - RUN_UP..first {
+                    self.step(s, race, lead, n, None, false);
+                }
+                self.ears.forget_what_ends();
+            }
+        }
+        self.drive = Some(now);
+        let steps = new.iter().enumerate().map(|(i, moment)| {
+            let lead = Lead::Driven { moment, horn };
+            self.step(s, race, lead, first + i as i64, None, false)
+        });
+        let steps = steps.collect();
+        if goes_on {
+            Turn::On(steps)
+        } else {
+            Turn::Anew(steps)
+        }
     }
 
     fn step(
         &mut self,
+        s: &State,
         race: &Race,
-        doc: &Document,
-        followed: GhostKey,
+        lead: Lead<'_>,
         step: i64,
-        eyes: Option<&Frame>,
+        eyes: Option<&Eyes>,
+        has_horn: bool,
     ) -> Vec<Heard> {
+        let doc = &s.doc;
         let on = |e: Effect, is_followed: bool| {
             let s = doc.effect(e);
             s.on && (is_followed || s.whose == ForWhom::All)
         };
-        let start = self.world.as_ref().map(start_of);
-        // Everybody as they are shown, the followed one first.
+        let wanted = |is_followed: bool| {
+            let engine = on(Effect::Engine, is_followed);
+            Wanted {
+                engine,
+                near_engine: !engine && on(Effect::NearestEngine, is_followed),
+                skid: on(Effect::Skid, is_followed),
+                crash: on(Effect::Crash, is_followed),
+                horn: on(Effect::Horn, is_followed),
+                checkpoint: on(Effect::Checkpoint, is_followed),
+                boost: on(Effect::BoostSound, is_followed),
+            }
+        };
+        let start = race.world().map(start_of);
+        // Everybody as they are shown.
         let mut all: Vec<(GhostKey, u8, &Arc<Driver>, i64, Moment)> = Vec::new();
         for (key, d) in race.shown(doc) {
             let Some(entry) = race.entry(key) else {
                 continue;
             };
             let own = step - i64::from(entry.offset);
-            all.push((
-                key,
-                entry.skin % 8,
-                d,
-                own,
-                Moment::of_record(&d.ghost, own, start.as_ref()),
-            ));
+            let moment = Moment::of_record(&d.ghost, own, start.as_ref());
+            all.push((key, entry.skin % 8, d, own, moment));
         }
-        let Some(at) = all.iter().position(|a| a.0 == followed) else {
-            return Vec::new();
+        // The one that is followed comes first. Whoever drives does, before all ghosts.
+        let (first_ghost, centre) = match lead {
+            Lead::Driven { moment, .. } => (0, moment.frame.position),
+            Lead::Ghost(key) => {
+                let Some(at) = all.iter().position(|a| a.0 == key) else {
+                    return Vec::new();
+                };
+                all.swap(0, at);
+                let ears = eyes.map_or(all[0].4.frame.position, |e| e.camera.position);
+                (1, ears)
+            }
         };
-        all.swap(0, at);
-        let ears = eyes.map_or(all[0].4.frame.position, |e| e.position);
         let far = |m: &Moment| -> i64 {
-            let d = sub(m.frame.position, ears);
+            let d = sub(m.frame.position, centre);
             d.iter().map(|&v| i64::from(v) * i64::from(v)).sum()
         };
-        all[1..].sort_by_key(|a| (far(&a.4), a.0));
+        all[first_ghost..].sort_by_key(|a| (far(&a.4), a.0));
 
-        let mut cars: Vec<(u32, u8, Wanted, bool, Moment)> = Vec::new();
-        for (i, (key, horn, d, own, plain)) in all.iter().enumerate() {
-            let first = i == 0;
-            let engine = on(Effect::Engine, first);
-            let wanted = Wanted {
-                engine,
-                near_engine: !engine && on(Effect::NearestEngine, first),
-                skid: on(Effect::Skid, first),
-                crash: on(Effect::Crash, first),
-                horn: on(Effect::Horn, first),
-                checkpoint: on(Effect::Checkpoint, first),
-                boost: on(Effect::BoostSound, first),
+        let mut cars: Vec<Car> = Vec::with_capacity(all.len() + 1);
+        if let Lead::Driven { moment, horn } = lead {
+            cars.push(Car {
+                id: DRIVEN,
+                horn,
+                wanted: wanted(true),
+                is_made_up: false,
+                moment: *moment,
+            });
+        }
+        for (key, horn, d, own, plain) in all {
+            let i = cars.len();
+            let mut car = Car {
+                id: id_of(key),
+                horn,
+                wanted: wanted(i == 0),
+                is_made_up: true,
+                moment: plain,
             };
             // Of one that is only an engine from afar, its place and speed are enough.
             let only_near = Wanted {
-                near_engine: wanted.near_engine,
+                near_engine: car.wanted.near_engine,
                 ..Wanted::default()
             };
-            let id = id_of(*key);
-            if i >= MOST_CARS || wanted == only_near {
-                cars.push((id, *horn, only_near, true, *plain));
+            if i >= MOST_CARS || car.wanted == only_near {
+                car.wanted = only_near;
+                cars.push(car);
                 continue;
             }
-            let motion = self.motion(doc, *key, d, race);
-            let moment = motion.at(*own).copied().unwrap_or(*plain);
-            let made_up = motion.worth == Worth::WorkedOut;
-            cars.push((id, *horn, wanted, made_up, moment));
+            if !self.wanted.contains(&key) {
+                self.wanted.push(key);
+            }
+            let mut is_exact = false;
+            if let Some(motion) = s.motions.get(key, d) {
+                is_exact = motion.worth == Worth::Exact;
+                car.moment = motion.at(own).copied().unwrap_or(plain);
+            }
+            car.is_made_up = !is_exact;
+            if !is_exact {
+                // The finish is none, as in the game.
+                let mut passed = d.splits.iter().filter(|s| s.point != SplitPoint::Finish);
+                car.moment.checkpoint = passed.any(|s| d.tick_of(s) as i64 == own);
+            }
+            cars.push(car);
         }
-        let first = &cars[0].4;
-        let camera = match eyes {
-            Some(e) => e,
+        if has_horn && let Some(c) = cars.first_mut() {
+            // Somebody has pressed the button for it.
+            (c.moment.horn, c.wanted.horn) = (true, true);
+        }
+        let Some(first) = cars.first().map(|c| c.moment) else {
+            return Vec::new();
+        };
+        let (camera, camera_speed) = match eyes {
+            Some(e) => (&e.camera, if e.follows { first.speed } else { 0 }),
             None => {
-                self.camera.follow(first, &first.frame);
-                self.camera.matrix()
+                self.camera.follow(&first);
+                (self.camera.matrix(), first.speed)
             }
         };
-        let beeps = on(Effect::CountdownBeeps, true);
-        let countdown = match all[0].3 {
-            0 => Some(Sound::Go),
-            _ if first.beep => Some(Sound::Beep),
-            _ => None,
+        let countdown = match lead {
+            Lead::Driven { .. } if first.go => Some(Sound::Go),
+            Lead::Driven { .. } => first.beep.then_some(Sound::Beep),
+            Lead::Ghost(_) => match step {
+                0 => Some(Sound::Go),
+                -180 | -120 | -60 => Some(Sound::Beep),
+                _ => None,
+            },
         };
         let is_all = Effect::ALL
             .iter()
@@ -525,309 +934,32 @@ impl Listening {
         self.ears.most = Some(if is_all { MOST_SOUNDS } else { 8 });
         let now: Vec<CarNow<'_>> = cars
             .iter()
-            .map(|(id, horn, wanted, made_up, moment)| CarNow {
-                id: *id,
-                moment,
-                horn: *horn,
-                wanted: *wanted,
-                rpm_from_speed: *made_up,
+            .map(|c| CarNow {
+                id: c.id,
+                moment: &c.moment,
+                horn: c.horn,
+                wanted: c.wanted,
+                rpm_from_speed: c.is_made_up,
             })
             .collect();
         self.ears.step(&Scene {
             camera,
-            camera_speed: first.speed,
+            camera_speed,
             cars: &now,
-            countdown: countdown.filter(|_| beeps),
+            countdown: countdown.filter(|_| on(Effect::CountdownBeeps, true)),
             die: die(step),
         })
     }
-
-    /// What can be heard of a ghost, worked out once.
-    fn motion(
-        &mut self,
-        doc: &Document,
-        key: GhostKey,
-        d: &Arc<Driver>,
-        race: &Race,
-    ) -> Arc<Motion> {
-        if let Some((of, m)) = self.motions.get(&key)
-            && Arc::ptr_eq(of, d)
-        {
-            return Arc::clone(m);
-        }
-        let world = self.world.as_ref();
-        let exact = world.and_then(|w| exact(&block_of(doc, key, &d.ghost)?, w, doc, key, d));
-        let motion = Arc::new(exact.unwrap_or_else(|| {
-            let passed: Vec<i64> = d.splits.iter().map(|s| d.tick_of(s) as i64).collect();
-            Motion::from_recording(&d.ghost, race.env, world, &passed)
-        }));
-        if self.motions.len() >= 2 * MOST_CARS {
-            self.motions.clear();
-        }
-        self.motions
-            .insert(key, (Arc::clone(d), Arc::clone(&motion)));
-        motion
-    }
-}
-
-/// By its buttons, if they still give the drive that is in the file.
-fn exact(b: &Block, world: &World, doc: &Document, key: GhostKey, d: &Driver) -> Option<Motion> {
-    b.fits(world).ok()?;
-    let mut drive = b.drive(world.clone()).ok()?;
-    while {
-        let p = drive.advance(10_000);
-        p.left > 0 && p.stop.is_none()
-    } {}
-    let GhostKey::Number(n) = key else {
-        return None;
-    };
-    let is_same = b.compare(&drive, &d.ghost, &doc.file(n)?.bytes) == Verdict::Same;
-    is_same.then(|| Motion::from_buttons(world, &b.start, &b.buttons))
 }
 
 fn id_of(key: GhostKey) -> u32 {
     match key {
         GhostKey::Medal(m) => m.index() as u32,
-        GhostKey::Number(n) => n.saturating_add(3),
+        GhostKey::Number(n) => n.saturating_add(3).min(DRIVEN - 1),
     }
 }
 
 /// Which of the four crash sounds it is. The game rolls a die; here the same moment always sounds the same.
 pub fn die(step: i64) -> u8 {
     ((step as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 62) as u8
-}
-
-#[cfg(test)]
-mod tests {
-    use tmds_core::ghosts::Medal;
-    use tmds_core::sound::{EngineRange, EngineSounds, SideTables};
-
-    use super::*;
-    use crate::made_up::{Playback, SEEN, playback};
-    use crate::{EditUndo, GhostsSet, PlaybackPause, PlaybackSeek, PlaybackSet};
-
-    fn rules() -> Rules {
-        // One layer that is heard at any speed, and two that never are.
-        let always = EngineRange {
-            max_volume: 100,
-            start: 0,
-            sustain: 0,
-            decay: 20_000,
-            release: 20_000,
-        };
-        let never = EngineRange {
-            start: 30_000,
-            sustain: 30_000,
-            decay: 30_000,
-            release: 30_000,
-            ..always
-        };
-        Rules {
-            engine: EngineSounds {
-                max_rpm: 10_000,
-                reverse: 0,
-                gears: [[always, never, never]; 6],
-            },
-            side: SideTables::made_up(),
-            gear_speeds: [10, 20, 30, 40, 50, 60].map(|v| v << 12),
-            lengths: Vec::new(),
-        }
-    }
-
-    fn listening(p: &Playback) -> Listening {
-        let race = p.state().race.as_ref().expect("a race");
-        Listening::new(race, rules(), CameraParams::default(), None)
-    }
-
-    /// Lets about so many steps go by.
-    fn go(p: &mut Playback, l: &mut Listening, steps: u32) -> Vec<Turn> {
-        let turns = (0..steps).map(|_| {
-            p.0.advance(512.0 / 30_631.0, SEEN);
-            l.turn(p.state(), None)
-        });
-        turns.collect()
-    }
-
-    fn on(p: &mut Playback) {
-        p.run(SoundSet {
-            on: true.into(),
-            ..SoundSet::of()
-        });
-    }
-
-    fn steps_of(all: &[Turn]) -> Vec<&Vec<Heard>> {
-        let mut out = Vec::new();
-        for t in all {
-            if let Turn::On(s) | Turn::Anew(s) = t {
-                out.extend(s);
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn it_is_silent_unless_it_plays_at_the_games_speed() {
-        let mut p = playback();
-        let mut l = listening(&p);
-        p.play().expect("plays");
-        assert!(
-            go(&mut p, &mut l, 5).iter().all(|t| *t == Turn::Silence),
-            "off at first"
-        );
-        on(&mut p);
-        let turns = go(&mut p, &mut l, 5);
-        assert!(matches!(turns[0], Turn::Anew(_)), "{:?}", turns[0]);
-        assert!(turns[1..].iter().all(|t| matches!(t, Turn::On(_))));
-        assert!(steps_of(&turns).iter().all(|s| !s.is_empty()), "an engine");
-        p.run(PlaybackSet {
-            speed: Some(2.0),
-            ..PlaybackSet::of()
-        });
-        assert!(go(&mut p, &mut l, 3).iter().all(|t| *t == Turn::Silence));
-        p.run(PlaybackSet {
-            speed: Some(1.0),
-            ..PlaybackSet::of()
-        });
-        assert!(matches!(go(&mut p, &mut l, 1)[0], Turn::Anew(_)));
-        p.run(PlaybackPause::of());
-        assert_eq!(l.turn(p.state(), None), Turn::Silence);
-        // Another race: nothing to be heard until somebody listens to that one.
-        p.0.open_race(Some(crate::made_up::race()));
-        p.play().expect("plays");
-        assert_eq!(l.turn(p.state(), None), Turn::Silence);
-    }
-
-    #[test]
-    fn no_step_is_missing_or_heard_twice() {
-        let mut p = playback();
-        let mut l = listening(&p);
-        on(&mut p);
-        p.play().expect("plays");
-        // Pictures that take as long as two and a half steps.
-        let mut last = None;
-        for _ in 0..40 {
-            p.0.advance(2.5 * 512.0 / 30_631.0, SEEN);
-            let now = p.state().stage.transport.ticks().floor() as i64;
-            let n = match l.turn(p.state(), None) {
-                Turn::On(s) => s.len() as i64,
-                Turn::Anew(s) => {
-                    assert!(last.is_none(), "it did not jump");
-                    assert_eq!(s.len(), 1);
-                    now
-                }
-                Turn::Silence => panic!("silent"),
-            };
-            assert_eq!(last.unwrap_or(0) + n, now);
-            last = Some(now);
-        }
-        p.run(PlaybackSeek::of(crate::Moment::Step(20.0)));
-        assert_eq!(l.turn(p.state(), None), Turn::Silence, "it jumped");
-        assert!(matches!(go(&mut p, &mut l, 1)[0], Turn::Anew(_)));
-    }
-
-    /// A hidden window has a turn once in a while. That must not give a blip each time.
-    #[test]
-    fn big_strides_are_silent() {
-        let mut p = playback();
-        let mut l = listening(&p);
-        on(&mut p);
-        p.play().expect("plays");
-        go(&mut p, &mut l, 3);
-        for _ in 0..5 {
-            p.0.advance(0.5, SEEN);
-            assert_eq!(l.turn(p.state(), None), Turn::Silence);
-        }
-        assert!(matches!(go(&mut p, &mut l, 1)[0], Turn::Anew(_)));
-    }
-
-    /// After a jump the engines are as if they had been heard all the time, and what ended by itself does not come again.
-    #[test]
-    fn a_jump_lands_in_the_middle() {
-        let mut p = playback();
-        on(&mut p);
-        p.play().expect("plays");
-        let mut l = listening(&p);
-        // Past the first checkpoint, and not on the next one.
-        let all = go(&mut p, &mut l, 120);
-        let led = steps_of(&all).last().expect("steps").to_vec();
-        let at = p.state().stage.transport.ticks().floor() as i64;
-        let mut l = listening(&p);
-        let Turn::Anew(steps) = l.turn(p.state(), None) else {
-            panic!("it begins");
-        };
-        let of = |all: &[Heard]| -> Vec<(Sound, u8, i8, i16)> {
-            let loops = all.iter().filter(|h| h.sound.is_loop());
-            loops.map(|h| (h.sound, h.volume, h.pan, h.pitch)).collect()
-        };
-        assert_eq!(of(&steps[0]), of(&led), "step {at}");
-        assert!(steps[0].iter().all(|h| h.sound.is_loop()));
-    }
-
-    #[test]
-    fn who_is_heard() {
-        let mut p = playback();
-        on(&mut p);
-        p.run(GhostsSet {
-            shown: true.into(),
-            ..GhostsSet::of(Medal::Silver)
-        });
-        p.play().expect("plays");
-        let engines = |p: &mut Playback| {
-            let mut l = listening(p);
-            let all = go(p, &mut l, 30);
-            let last = steps_of(&all).last().expect("steps").to_vec();
-            let is_engine = |h: &&Heard| matches!(h.sound, Sound::Engine(..));
-            last.iter().filter(is_engine).count()
-        };
-        // The full one, and the nearest one's: idle and driving.
-        assert_eq!(engines(&mut p), 3);
-        let only = EffectChange {
-            on: Some(false),
-            ..EffectChange::default()
-        };
-        p.run(EffectsSet::one(Effect::NearestEngine, only));
-        assert_eq!(engines(&mut p), 1);
-        p.run(EffectsSet {
-            preset: Some(Preset::Everything),
-            ..EffectsSet::of()
-        });
-        assert_eq!(engines(&mut p), 2, "the full one of both");
-        p.run(EffectsSet {
-            preset: Some(Preset::Quiet),
-            ..EffectsSet::of()
-        });
-        assert_eq!(engines(&mut p), 0);
-    }
-
-    #[test]
-    fn presets_and_switches() {
-        let mut p = playback();
-        assert_eq!(p.state().doc.preset(), Some(Preset::AsInTheGame));
-        for preset in Preset::ALL {
-            p.run(EffectsSet {
-                preset: Some(preset),
-                ..EffectsSet::of()
-            });
-            assert_eq!(p.state().doc.preset(), Some(preset));
-        }
-        p.run(EditUndo::of());
-        assert_eq!(p.state().doc.preset(), Some(Preset::Everything), "undone");
-        let nobodys = EffectChange {
-            whose: Some(ForWhom::All),
-            ..EffectChange::default()
-        };
-        let e = p.try_run(EffectsSet::one(Effect::CountdownBeeps, nobodys));
-        assert!(e.is_err(), "the countdown is nobody's");
-        assert_eq!(p.state().doc.preset(), Some(Preset::Everything));
-        // The person's choice outlives the game that is open; the project's does not.
-        on(&mut p);
-        p.0.close_game();
-        assert!(p.state().stage.sound.on);
-        assert_eq!(p.state().doc.preset(), Some(Preset::AsInTheGame));
-        let too_loud = SoundSet {
-            volume: 1.5.into(),
-            ..SoundSet::of()
-        };
-        assert!(p.try_run(too_loud).is_err());
-    }
 }

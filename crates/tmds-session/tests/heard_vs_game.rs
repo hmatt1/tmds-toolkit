@@ -180,7 +180,7 @@ fn the_real_games_sounds() {
         let ghosts: Vec<Motion> = load_medals(&game.vfs, &source)
             .unwrap()
             .iter()
-            .map(|g| Motion::from_recording(g, env, Some(&world), &[]))
+            .map(|g| Motion::from_recording(g, env, Some(&world)))
             .collect();
         let waiting = Moment::standing(own.start);
 
@@ -212,7 +212,7 @@ fn the_real_games_sounds() {
         let mut ours: Vec<Vec<Heard>> = Vec::new();
         for (i, m) in own.moments.iter().enumerate() {
             let step = i as i64 - first as i64;
-            camera.follow(m, &own.start);
+            camera.follow(m);
             // A ghost shows record 0 in the update after the "go".
             let record = i as i64 - 181;
             let shown: Vec<Moment> = ghosts
@@ -318,6 +318,30 @@ fn the_real_games_sounds() {
                 format!("step {at} to {last}"),
             );
         }
+        // Nothing of ours ends before the game's does: one that repeats goes on until it is stopped, and to any other nothing more happens.
+        let mut lasts: HashMap<u32, i64> = HashMap::new();
+        for (i, step) in ours.iter().enumerate() {
+            let at = i as i64 - first as i64;
+            lasts.extend(step.iter().map(|h| (h.play, at)));
+        }
+        for (play, theirs) in &pairs {
+            let last = lasts[play];
+            let sound = &log.sounds[theirs].0;
+            let until = match log.stops.get(theirs) {
+                Some(stop) => *stop - 1,
+                None if sound.contains("car_") || sound.contains("skid") => end - 1,
+                None => log
+                    .after
+                    .get(theirs)
+                    .map_or(last, |a| *a.keys().next_back().unwrap()),
+            };
+            if last < until.min(end - 1) {
+                note(
+                    format!("ends too early: {sound}"),
+                    format!("step {last}, not {until}"),
+                );
+            }
+        }
         let (mut compared, mut same) = (0u64, 0u64);
         for (i, step) in ours.iter().enumerate().skip(first) {
             let at = i as i64 - first as i64;
@@ -353,19 +377,6 @@ fn the_real_games_sounds() {
                             format!("step {at}: ours {a}, the game {b}"),
                         );
                     }
-                }
-            }
-            // Whatever the game stopped here has to have ended here.
-            for (play, _) in log.stops.iter().filter(|s| *s.1 == at) {
-                let ours_play = pairs.iter().find(|p| p.1 == play).map(|p| *p.0);
-                let before = i.checked_sub(1).map(|b| &ours[b]);
-                if let (Some(p), Some(before)) = (ours_play, before)
-                    && !before.iter().any(|h| h.play == p)
-                {
-                    note(
-                        format!("ends early: {}", log.sounds[play].0),
-                        format!("step {at}"),
-                    );
                 }
             }
         }
@@ -411,8 +422,16 @@ fn guesses_against_the_truth() {
         while drive.advance(1000).left > 0 && drive.progress().stop.is_none() {}
         let from = drive.first_record_update().unwrap();
         let ghost = Ghost::decode(&drive.header().to_file(drive.records())).unwrap();
-        let guess = Motion::from_recording(&ghost, env, Some(&world), &[]);
-        let truth = &exact.moments[from..from + drive.record_count()];
+        let guess = Motion::from_recording(&ghost, env, Some(&world));
+        // A record is written before the car moves on, so record 0 is the car after the update before that.
+        let truth = &exact.moments[from - 1..from - 1 + drive.record_count()];
+        for (r, m) in truth.iter().enumerate().step_by(97) {
+            assert_eq!(
+                Moment::of_record(&ghost, r as i64, None).frame.position,
+                m.frame.position
+            );
+            assert_eq!(exact.at(r as i64), Some(m));
+        }
         let guess = &guess.moments[..truth.len()];
         let mut count = |kind, right: usize, more: usize, missed: usize| {
             let f = found.entry((env.name(), kind)).or_default();
@@ -429,6 +448,23 @@ fn guesses_against_the_truth() {
                 is(t.slides && !g.slides),
             );
         }
+        // How loud the squealing is, which rises and falls by 18 of 127 a step: what is heard of all that.
+        let squeal = |all: &[Moment]| -> Vec<usize> {
+            let mut v = 0i32;
+            let next = |m: &Moment| {
+                v = (v + if m.slides { 18 } else { -18 }).clamp(0, 127);
+                v as usize
+            };
+            all.iter().map(next).collect()
+        };
+        for (t, g) in squeal(truth).into_iter().zip(squeal(guess)) {
+            count(
+                "squealing",
+                t.min(g),
+                g.saturating_sub(t),
+                t.saturating_sub(g),
+            );
+        }
         // An event is found if there is one within a tenth of a second.
         let mut events = |kind, there: &dyn Fn(&Moment) -> bool| {
             let steps = |all: &[Moment]| -> Vec<usize> {
@@ -442,6 +478,7 @@ fn guesses_against_the_truth() {
         };
         events("crashes", &|m| m.crash.is_some());
         events("boosts", &|m| m.boost);
+        events("hits of the edge", &|m| m.crash.is_some_and(|c| c.at_edge));
         for (i, t) in truth.iter().enumerate() {
             let near = &guess[i.saturating_sub(6)..(i + 7).min(guess.len())];
             if let (Some(t), Some(g)) = (t.crash, near.iter().find_map(|g| g.crash)) {
@@ -451,18 +488,6 @@ fn guesses_against_the_truth() {
     }
     loudness.sort_unstable();
     for ((env, kind), [right, more, missed]) in &found {
-        let share = |part: usize| part * 100 / (right + missed).max(1);
-        let (least, most) = match *kind {
-            "boosts" => (100, 0),
-            "crashes" => (95, 15),
-            _ => (80, 50),
-        };
-        assert!(
-            share(*right) >= least && share(*more) <= most,
-            "{env} {kind}"
-        );
-    }
-    for ((env, kind), [right, more, missed]) in &found {
         println!("{env} {kind}: {right} right, {more} too many, {missed} missed");
     }
     let at = |share: usize| loudness[loudness.len() * share / 100];
@@ -471,4 +496,23 @@ fn guesses_against_the_truth() {
         at(50),
         at(90)
     );
+    // In parts of a hundred of what is really there, a little below what it was on 2026-12-23.
+    for ((env, kind), [right, more, missed]) in &found {
+        if right + missed == 0 {
+            assert_eq!(*more, 0, "{env} {kind}");
+            continue;
+        }
+        let share = |part: usize| part as f64 * 100.0 / (right + missed) as f64;
+        let (least, most) = match *kind {
+            "boosts" => (100.0, 0.0),
+            "crashes" => (99.0, 15.0),
+            "hits of the edge" => (100.0, 13.0),
+            _ => (86.0, 10.5),
+        };
+        assert!(
+            share(*right) >= least && share(*more) <= most,
+            "{env} {kind}"
+        );
+    }
+    assert!(at(50) == 0 && at(90) <= 6);
 }

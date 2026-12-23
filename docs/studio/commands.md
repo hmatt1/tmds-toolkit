@@ -4,7 +4,7 @@ What today's app and `tmds` do, as commands (§2), and the planned groups for R1
 [session.md](session.md). **This page is a map, not a list of work:** a command is built with the milestone that needs it, and not before.
 
 Built so far: `playback.play`, `.pause`, `.seek`, `.step`, `.set`, `.get`; `camera.set` for the camera behind the car; `ghosts.set` with `shown`, `name`, `skin` and
-`offset_steps`; `ghosts.import`, `.export`, `.remove`, `.follow`, `.list`, `.get`; all of `drive.*` below; `edit.undo`; `jobs.get`; `effects.set`, `effects.get` for the sounds, and `sound.set`.
+`offset_steps`; `ghosts.import`, `.export`, `.remove`, `.follow`, `.list`, `.get`; all of `drive.*` below; `edit.undo`; `jobs.get`; `effects.set`, `effects.get` for the sounds, `sound.set` and `sound.horn`.
 
 ## 1. Style
 
@@ -225,6 +225,8 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | `effects.get` | Q | | each effect: on, whose, and `exact`, `worked_out` or `ours` for the followed ghost |
 | `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset`; `effects_on` | so far the sounds: `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps` |
 | `sound.set` | V ⌂ | `on`?, `volume`? | a preference; a project never switches sound on |
+| `sound.horn` | V ⌂ | | the followed ghost's horn, now and once |
+| `playback.set` | V | `countdown`? | the timeline begins with it, at step -181. A preference |
 | `ghosts.add_horn`, `ghosts.remove_horn` | E | `ghost`, `from_step`, `to_step` | for ghosts without buttons; else it is a press |
 | `camera.set` | V | more modes: `bumper`, `near`, `far`, `finish`, `on_board` | `behaviours`? for each part of R2.11 |
 

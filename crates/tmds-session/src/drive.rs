@@ -3,6 +3,7 @@
 //!
 //! While somebody drives, the race's clock follows the car: every ghost is shown at the same step.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -19,6 +20,7 @@ use crate::commands::{
     resolve, step_of, still_read, within,
 };
 use crate::error::{Error, Kind};
+use crate::heard::{Doing, Moment as HeardMoment};
 use crate::history::{By, Caller};
 use crate::jobs::JobId;
 use crate::names::{Change, GhostKey};
@@ -117,6 +119,13 @@ impl Driving {
     }
 }
 
+/// How far somebody has listened to a drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Hearing {
+    begun: u32,
+    count: u64,
+}
+
 /// What cannot be worked out from the car alone, for each update: going back has to give the same picture.
 #[derive(Clone, Copy)]
 struct Past {
@@ -156,9 +165,44 @@ pub struct Wheel {
     pub touched: bool,
     /// It has just gone on: the time until then is nobody's.
     just_resumed: bool,
+    noise: Noise,
     /// Updates that came too late, in the last second and in the one before.
     late: [u32; 2],
     since: f64,
+}
+
+/// Updates that whoever listens may be behind.
+const HEARD: usize = 16;
+
+/// What can be heard of the car that is driven.
+#[derive(Clone)]
+struct Noise {
+    doing: Doing,
+    /// The last updates, the newest at the end.
+    last: VecDeque<HeardMoment>,
+    /// All updates so far.
+    count: u64,
+    /// Grows with every jump and pause: what is heard after it does not go on from what was heard before.
+    begun: u32,
+}
+
+impl Noise {
+    fn new(sim: &Sim) -> Self {
+        Self {
+            doing: doing(sim),
+            last: VecDeque::with_capacity(HEARD),
+            count: 0,
+            begun: 0,
+        }
+    }
+}
+
+fn doing(sim: &Sim) -> Doing {
+    if sim.step() <= -COUNTDOWN {
+        Doing::default()
+    } else {
+        Doing::from_here(sim.state())
+    }
 }
 
 impl Wheel {
@@ -169,6 +213,7 @@ impl Wheel {
     }
 
     fn with(p: &Preparing, sim: Sim, chase: Chase1Params, past: Vec<Past>) -> Self {
+        let noise = Noise::new(&sim);
         Self {
             who: p.who,
             skin: p.skin,
@@ -185,6 +230,7 @@ impl Wheel {
             held: Buttons::NONE,
             touched: false,
             just_resumed: false,
+            noise,
             late: [0; 2],
             since: 0.0,
         }
@@ -212,6 +258,49 @@ impl Wheel {
     fn jumped(&mut self) {
         self.owed = 0.0;
         self.was = None;
+        self.noise.begun = self.noise.begun.wrapping_add(1);
+        self.noise.last.clear();
+    }
+
+    /// Works out what could be heard of the last update, by driving it once more from the state before it.
+    fn listen(&mut self, mut before: tmds_sim::State) {
+        let drive = self.sim.drive();
+        let button = drive.buttons().get(drive.progress().driven.wrapping_sub(1));
+        let Some(&button) = button else { return };
+        let n = &mut self.noise;
+        n.count += 1;
+        if let Ok(m) = n.doing.step(drive.world(), &mut before, button) {
+            debug_assert!(before.car == self.sim.state().car, "the same update");
+            if n.last.len() == HEARD {
+                n.last.pop_front();
+            }
+            n.last.push_back(m);
+        }
+    }
+
+    /// What can be heard of the car since the update `after`, and the number of the last one. `after`: as this gave it the last time. `None` if
+    /// something came between, so that it begins anew: then it is only the last update.
+    pub(crate) fn heard(
+        &self,
+        after: Option<Hearing>,
+    ) -> (Hearing, bool, impl Iterator<Item = &HeardMoment>) {
+        let n = &self.noise;
+        let now = Hearing {
+            begun: n.begun,
+            count: n.count,
+        };
+        let new = after
+            .filter(|a| a.begun == now.begun)
+            .and_then(|a| usize::try_from(now.count - a.count).ok())
+            .filter(|new| *new <= n.last.len());
+        // From the very start on nothing is left out.
+        let all = n
+            .last
+            .len()
+            .min(usize::try_from(self.step_now() + COUNTDOWN).unwrap_or(0));
+        let is_start = self.step_now() + COUNTDOWN <= HEARD as i64 && all == n.last.len();
+        let count = new.unwrap_or(if is_start { all } else { all.min(1) });
+        (now, new.is_some(), n.last.iter().skip(n.last.len() - count))
     }
 
     /// After each update.
@@ -255,9 +344,11 @@ impl Wheel {
             left -= piece;
             let before = self.sim.drive().progress().driven;
             let was = self.pose();
+            let state = *self.state();
             let turn = self.sim.turn(piece);
             if let Some(e) = turn.events().first() {
                 self.remember(was, e);
+                self.listen(state);
                 driven += 1;
             } else if self.sim.status() != Status::Driving {
                 debug_assert_eq!(before, self.sim.drive().progress().driven);
@@ -319,6 +410,7 @@ impl Wheel {
     fn restart(&mut self) {
         let ran = !self.began || self.is_running();
         self.sim.restart();
+        self.noise.doing = doing(&self.sim);
         let start = first(&self.sim, &self.chase);
         self.past.clear();
         self.past.push(start);
@@ -347,6 +439,7 @@ impl Wheel {
             self.remember(was, &e);
             driven += 1;
         }
+        self.noise.doing = doing(&self.sim);
         self.jumped();
         driven
     }
@@ -354,6 +447,7 @@ impl Wheel {
     fn back(&mut self, updates: usize) -> i32 {
         let before = self.sim.drive().progress().driven;
         self.sim.back(updates);
+        self.noise.doing = doing(&self.sim);
         let driven = self.sim.drive().progress().driven;
         self.past.truncate(driven + 1);
         self.is_kept = false;
