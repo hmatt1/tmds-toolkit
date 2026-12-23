@@ -120,7 +120,7 @@ of cameras makes room for the picture while the timeline is open.
 
 ## 4. In the picture
 
-- The run's line is drawn in full and the original's faintly, whether lines are switched on or not. Other ghosts keep their own choice.
+- The run's line is drawn in full and the original's faintly, whether lines are switched on or not, and also if trails are chosen. Other ghosts keep their own choice.
 - Where the two part there is a ring with "Not the same from here".
 - The line is uploaded again in the frame of the change.
 

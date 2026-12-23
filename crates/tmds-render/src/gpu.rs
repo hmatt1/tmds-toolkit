@@ -1206,6 +1206,44 @@ impl Renderer {
         }
     }
 
+    /// An empty ribbon that grows ([`Renderer::grow`]) and has room for its last `most` points: afterwards nothing is allocated for it any more.
+    ///
+    /// # Errors
+    /// [`RenderError::BufferTooLarge`] past the device's buffer limit.
+    pub fn growing_ribbon(&mut self, most: usize) -> Result<GpuOverlay, RenderError> {
+        let most = most.clamp(1, crate::overlay::limits::MAX_OVERLAY_LINES);
+        let [bytes, _] = ribbon::growing_bytes(most);
+        buffer_bytes(
+            "growing ribbon buffer",
+            1,
+            bytes,
+            self.device.limits().max_buffer_size,
+        )?;
+        self.uploads_made += 1;
+        let scopes = ErrorScopes::push(&self.device);
+        let mut out = GpuOverlay {
+            buffer: None,
+            vertices: 0,
+            ribbon: Some(ribbon::growing(&self.device, most)),
+            draw: Cell::new(crate::overlay::plain(&LineOverlay::new())),
+            work: GpuWork::default(),
+        };
+        out.work = scopes.pop(&mut self.errors);
+        Ok(out)
+    }
+
+    /// Adds points to a ribbon that grows. `anew`: it has no others then. For one that was uploaded whole it does nothing.
+    pub fn grow(
+        &mut self,
+        overlay: &mut GpuOverlay,
+        anew: bool,
+        points: impl Iterator<Item = ribbon::RibbonPoint>,
+    ) {
+        if let Some(r) = &mut overlay.ribbon {
+            r.grow(&self.queue, anew, points);
+        }
+    }
+
     /// For tests: how many bytes of ribbons' looks have been written to the GPU so far.
     #[doc(hidden)]
     #[must_use]

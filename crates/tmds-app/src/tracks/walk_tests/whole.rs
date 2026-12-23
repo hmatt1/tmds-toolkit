@@ -212,7 +212,7 @@ fn options(a: &mut Whole) {
             "Show lines through the track",
             "Outline every polygon",
             "Distance haze",
-            "Driven lines",
+            "Lines",
         ] {
             // Lines are uploaded with their first use, one per frame.
             a.must_click(option, true);

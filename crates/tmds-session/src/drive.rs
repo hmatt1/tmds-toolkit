@@ -134,6 +134,20 @@ struct Past {
     distance: f64,
     at: [i32; 3],
     kmh: i32,
+    /// For the trail behind the car: its way up and ahead, and whether it was put here, so that no way leads here from the place before.
+    up: [i32; 3],
+    ahead: [i32; 3],
+    is_put: bool,
+}
+
+/// Where the car was after an update, raw.
+#[derive(Clone, Copy)]
+pub(crate) struct Place {
+    pub at: [i32; 3],
+    pub up: [i32; 3],
+    pub ahead: [i32; 3],
+    /// It did not drive here from the place before.
+    pub is_put: bool,
 }
 
 /// Somebody at the wheel.
@@ -147,6 +161,10 @@ pub struct Wheel {
     chase: Chase1Params,
     /// Before the first update, and after each one.
     past: Vec<Past>,
+    /// The job that has brought it here: every drive has its own.
+    job: JobId,
+    /// Updates that have been driven, whatever was taken back of them.
+    updates: u64,
     /// The race has begun: before that it waits until the picture is there. Only for a person; a program begins when it says so.
     began: bool,
     /// It is to wait once it has begun: somebody has paused it already.
@@ -218,6 +236,7 @@ impl Wheel {
 
     fn with(p: &Preparing, sim: Sim, chase: Chase1Params, past: Vec<Past>) -> Self {
         let noise = Noise::new(&sim);
+        let updates = past.len() as u64;
         Self {
             who: p.who,
             skin: p.skin,
@@ -225,6 +244,8 @@ impl Wheel {
             sim,
             chase,
             past,
+            job: p.job,
+            updates,
             began: p.who != Caller::Person,
             waits: false,
             is_kept: false,
@@ -314,6 +335,7 @@ impl Wheel {
         self.was = e.put_back.is_none().then_some(was);
         let next = after(&self.sim, &self.chase, self.here(), e);
         self.past.push(next);
+        self.updates += 1;
         // The simulation forgets earlier attempts when there is no more room.
         let kept = self.sim.drive().progress().driven + 1;
         let too_many = self.past.len().saturating_sub(kept);
@@ -551,6 +573,28 @@ impl Wheel {
         self.late[1]
     }
 
+    /// For [`Wheel::passed`]: which drive it is, a number that changes whenever the car does not go on from where it was, and the number of the
+    /// last update.
+    pub(crate) fn way(&self) -> (JobId, u32, u64) {
+        (self.job, self.noise.begun, self.updates)
+    }
+
+    /// How many places are known.
+    pub(crate) fn places(&self) -> usize {
+        self.past.len()
+    }
+
+    /// Where the car was so many updates ago, if that is known.
+    pub(crate) fn place(&self, ago: usize) -> Option<Place> {
+        let p = self.past.get(self.past.len().checked_sub(ago + 1)?)?;
+        Some(Place {
+            at: p.at,
+            up: p.up,
+            ahead: p.ahead,
+            is_put: p.is_put,
+        })
+    }
+
     /// Where the car is, in u.
     pub fn position(&self) -> [f32; 3] {
         self.shown().matrix.m[3].map(|v| fx::to_f64(v) as f32)
@@ -703,11 +747,15 @@ fn at_rest(drive: &tmds_sim::Drive, chase: &Chase1Params) -> Past {
 
 fn standing(state: &tmds_sim::State, chase: &Chase1Params) -> Past {
     let shown = state.race.shown;
+    let matrix: fx::Mtx43 = shown.into();
     Past {
         chase: LiveChase::behind(chase, shown.into()),
         distance: 0.0,
         at: shown.position,
         kmh: 0,
+        up: matrix.m[1],
+        ahead: matrix.m[2],
+        is_put: true,
     }
 }
 
@@ -726,11 +774,15 @@ fn next(state: &tmds_sim::State, chase: &Chase1Params, before: &Past, e: &Events
         0
     };
     let apart = |k: usize| (fx::to_f64(shown.position[k]) - fx::to_f64(before.at[k])).powi(2);
+    let matrix: fx::Mtx43 = shown.into();
     Past {
         chase: before.chase.led(chase, shown.into()),
         distance: before.distance + (apart(0) + apart(1) + apart(2)).sqrt(),
         at: shown.position,
         kmh: kmh_of(raw),
+        up: matrix.m[1],
+        ahead: matrix.m[2],
+        is_put: false,
     }
 }
 

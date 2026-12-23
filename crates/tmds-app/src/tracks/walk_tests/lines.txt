@@ -1,6 +1,9 @@
 # start
 +Ghosts
 +Driven lines
++Off
++Lines
++Trails
 +Detailed cars
 +Gold against
 +silver
@@ -61,7 +64,7 @@
 +Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 +No graphics device: the track cannot be drawn.
 +Gold
-# click Driven lines 0
+# click Lines 0
 +Thickness
 +3.0
 +pt
@@ -135,7 +138,7 @@
 +Lap 2 of 2
 +-0:00.74
 # timeline: let go
-# click Driven lines 0
+# click Off 0
 -Thickness
 -3.0
 -pt
@@ -143,7 +146,7 @@
 -By speed
 -More
 # click Silver 0
-# click Driven lines 0
+# click Lines 0
 +Thickness
 +3.0
 +pt
@@ -163,6 +166,22 @@
 -0:04.68
 +Play
 +0:04.73
+# click Trails 0
+-3.0
+-pt
++0.70
++m
++Length
++2.5
++s
+# click Lines 0
+-0.70
+-m
+-Length
+-2.5
+-s
++3.0
++pt
 # click By speed 0
 +Green to red
 +Blue to yellow
@@ -179,9 +198,12 @@
 # click Purple to yellow 0
 # click More 0
 -More
+-0:01.24
+--0:00.24
 -End of lap 1
 -0:02.49
 --0:00.49
+-Checkpoint 1
 -0:03.73
 -Finish
 -0:04.98
@@ -206,6 +228,7 @@
 +All
 +So far
 +Ahead
++Trail
 +Kind
 +Line
 +Ribbon on the road
@@ -234,9 +257,6 @@
 +m
 # click Full 0
 # click Ahead 0
--0:01.24
---0:00.24
--Checkpoint 1
 +Seconds
 +3.0
 +s
@@ -261,6 +281,7 @@
 +≥ 5
 # click Each one 0
 # click My own 0
+-Detailed cars
 -Gold against
 -silver
 -bronze
@@ -271,17 +292,17 @@
 +°
 +°
 # click Add a colour 0
+-Add a colour
+-Take one away
 -Show the scale
--Detailed cars
-+Colour 3
 +4
 +°
 # click Silver 0
 -≤ 0
 -Slide, °
 -≥ 5
--Add a colour
--Take one away
+-4
+-°
 -≤ 0
 -Slide, °
 -≥ 5
@@ -312,9 +333,6 @@
 -°
 -Colour 2
 -3
--°
--Colour 3
--4
 -°
 +Colour
 +Each ghost has its own.
@@ -386,9 +404,6 @@
 +Colour 2
 +3
 +°
-+Colour 3
-+4
-+°
 # click All 0
 -The line of silver
 -Show this line
@@ -396,8 +411,8 @@
 +≤ 0
 +Slide, °
 +≥ 5
-+Add a colour
-+Take one away
++4
++°
 +≤ 0
 +Slide, °
 +≥ 5
@@ -416,6 +431,7 @@
 -All
 -So far
 -Ahead
+-Trail
 -Seconds
 -3.0
 -s
@@ -440,11 +456,8 @@
 -Colour 2
 -3
 -°
--Colour 3
 -4
 -°
--Add a colour
--Take one away
 -Gold
 -Silver
 -Bronze
@@ -469,7 +482,7 @@
 +Names over the ghosts
 +Checkpoint 1
 +-0:00.74
-# click Driven lines 0
+# click Off 0
 -Thickness
 -0.50
 -m

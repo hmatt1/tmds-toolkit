@@ -743,6 +743,34 @@ fn editing_changes_the_lines_and_leaves_them() {
     assert!(!d.w.text.contains("Speed, km/h"));
 }
 
+/// The run and its original are drawn in full also if trails are chosen, shown or not, and as thick and strong as lines are: else nobody would see
+/// where a change leads.
+#[test]
+fn editing_shows_whole_lines_beside_trails() {
+    let Some(shared) = gpu("editing_shows_whole_lines_beside_trails") else {
+        return;
+    };
+    let mut d = desk(Some(&shared), [1280, 800]);
+    d.call("ghosts.set", json!({ "ghosts": "gold", "shown": false }));
+    d.call("lines.set", json!({ "shown": true, "width": 5 }));
+    d.click("Edit");
+    d.rest();
+    let picture = |d: &Desk| crate::tracks::view_tests::picture(&d.v).rgba;
+    let whole = picture(&d);
+    for part in ["trail", "driven", "next"] {
+        for shown in [true, false] {
+            d.call("lines.set", json!({ "shown": shown, "part": part }));
+            d.rest();
+            assert!(picture(&d) == whole, "{part}, {shown}");
+        }
+    }
+    // Closed, they are trails again.
+    d.call("lines.set", json!({ "shown": true, "part": "trail" }));
+    d.click("Close");
+    d.rest();
+    assert!(picture(&d) != whole);
+}
+
 /// What a drag changes is driven, and its line is on the graphics card, in the frame in which the mouse moves.
 #[test]
 fn a_change_is_seen_in_the_same_frame() {

@@ -5,16 +5,16 @@ commands and undo work is in [session.md](session.md); this page says what is sp
 
 ## What it does
 
-**Driven lines** in the details beside the picture switches them on. Then there are the thickness, **One colour** or **By speed** with ready-made
+**Driven lines** in the details beside the picture is **Off**, **Lines** or **Trails**. Then there are the thickness, for trails the length, **One colour** or **By speed** with ready-made
 colours, the colours themselves to click on, and the scale in km/h. Everything else is under **More**:
 
 | Choice | Values | Default |
 |---|---|---|
 | Change | all lines, or those of one ghost | all |
-| Strength | 5 to 100 % | 100 % |
+| Strength | 5 to 100 % | 100 %, a trail 65 % |
 | Behind things | hidden, faint, full (in front of everything) | faint |
-| Show | all, so far (behind the car), ahead (the next 0.5 to 60 s) | all |
-| Kind | a line, 0.5 to 40 points everywhere; or a ribbon that lies on the road, 0.05 to 8 m | a line of 3 points |
+| Show | all, so far (behind the car), ahead (the next 0.5 to 60 s), trail (the last 0.5 to 60 s) | all |
+| Kind | a line, 0.5 to 40 points everywhere; or a ribbon that lies on the road, 0.05 to 8 m | a line of 3 points; a trail is a ribbon of 0.7 m |
 | Colour by | speed, speed-up, slide, height | speed |
 | Numbers from | all shown ghosts, each one, my own | all shown ghosts |
 | Colours | 2 to 8, each at its place on the scale | green, yellow, red |
@@ -30,6 +30,22 @@ Lines are off at first, and each has the colour of its ghost, as before.
 - **How all lines look is there the next time** ([library.md](library.md) 7.4). What a single ghost has of its own is not.
 - **A slider changes nothing by showing it**, also what a program has chosen beyond its ends or with more decimals.
 
+## Trails
+
+A trail is a part of a line like the others (`"part": "trail"`, `trail_s`), so everything a line can have it can have, too. In the panel it is a
+choice of its own, since that is how people think of it.
+
+- **It ends at the car**, at the same moment as the car is drawn at, so also between two steps. Towards its other end it gets thinner evenly, and
+  fainter by the square: strong for most of its length, then nothing.
+- **The usual look** was chosen from pictures: 2.5 s, on the road, 0.7 m, 65 %. On the screen it would lie over the car's back in the view from behind.
+  Far away it stays 3 points thick, or nobody would see it from above.
+- **Thickness and strength are its own.** Lines and trails each keep what was chosen for them, so neither is carried over: a trail of 1.2 m does not
+  become a line of 1.2 m on the road. Everything else, as the colours, is the same for both.
+- **Beside the editor** the run and its original are whole lines, also if trails are chosen.
+- **After a return** to a checkpoint the old piece stays where it was driven and fades; no way leads to where the car is put.
+- **The car that somebody drives** has one if trails are chosen for all, white while each ghost has its own colour. Its range of values is that of the
+  ghosts beside it, and without any 0 to 300 km/h. The acceleration is the one of the last 12 steps: a ghost knows also what comes after.
+
 ## Commands
 
 `lines.set` (an edit), `lines.get` and `lines.get_legend` (queries). Their documentation is in `commands.rs`. All that `lines.get`
@@ -44,11 +60,15 @@ tells can be given to `lines.set` as it is, and changes nothing then.
 - `own` in the answer says whether a ghost has any choice of its own. Given to `lines.set`, `false` first lets the ghost go with all others. With either
   value only what differs from the present look becomes a choice; else a look that was read and given back would tie the ghost to it for good.
 - What holds for all is the project's, on every track. A medal's own look is that of one track, as its paint is.
-- **Seven parts** of a look are changed and undone each by itself: shown, width, opacity, through, part, colour, legend. A person who drags the
-  thickness and a program that changes the opacity do not get into each other's way.
+- **`width`, `width_in` and `opacity` are those of what is shown**: a trail's if `part` is `trail`, by the same command or already, and else those that
+  all other parts have together. `lines.get` tells the same ones. So `{ "part": "trail", "width": 1.2 }` and then `{ "part": "whole" }` leaves the
+  lines as thick as they were.
+- **Eleven parts** of a look are changed and undone each by itself. A person who drags the thickness and a program that changes the opacity do not get
+  into each other's way, and the length of one ghost's trail does not tie it to trails. In the document (`LineField`): `Shown`, `Width`, `Opacity`,
+  `Through`, `Part`, `Colour`, `Legend` (only for all), `NextMs`, `TrailMs`, `TrailWidth`, `TrailOpacity`.
 - `width_in` without a width begins with the usual width of that kind: 20 points are not 20 m.
-- **Project files** (session.md §10) will need these seven for all and for each ghost. Everything is kept in whole numbers, so it is the same after
-  saving. The forms above are the ones to write.
+- **Project files** (session.md §10) will need these eleven for all and for each ghost: `lines.get` alone tells only the thickness and the strength that
+  are in use. Everything is kept in whole numbers, so it is the same after saving. The forms above are the ones to write.
 
 ## Colours
 
@@ -85,12 +105,20 @@ about overlays has changed.
 - **Order.** After everything else: what is hidden, faintly; the opaque ribbons, which write depth, so the nearer strand of a loop is seen; the
   translucent ones, depth first. A number in the stencil's lower 6 bits sees to it that a ribbon covers a pixel once, or every bend would be darker.
   Of two translucent ribbons that cross, the one drawn later does not shine through the earlier one where that is nearer.
+- **A trail** is drawn like the translucent ones, but leaves no depth: else its end that is nearly gone would hide what is behind it. Where it crosses
+  itself the newer part is seen: it is drawn in pieces, the newest first. A piece ends where the line has turned by about 84 degrees since the piece
+  began, so none can cross itself; and since that is the line's alone, a crossing does not flicker while the trail moves on. It is cut exactly at
+  its two moments, not at the next point.
+- **Only the stretches of the part that is shown are drawn**, which makes up for a trail's pieces.
 - **Not faintly on cars.** Their pixels have a bit in the stencil, for the shadows. A line that shone through its own car would look like paint.
 - **No fog and no lighting**, as other overlays.
 - **What a change costs.** Points are uploaded once. A look is 368 bytes per line, written when it changes. The clock is one number per frame, so a line
   that grows behind the car writes nothing. Another value is 4 bytes per point. The looks are worked out again only if a shown ghost, its start or its
   look has changed, and not for every other change of the session; the range that all have together once for each value, however many lines there are.
-- **While somebody drives** nothing is uploaded: the race waits for the lines before it begins, and what is added later waits until it is over.
+- **While somebody drives** no line is uploaded: the race waits for the lines before it begins, and what is added later waits until it is over.
+- **The driver's own trail** is a ribbon that grows (`Renderer::growing_ribbon`): room for the last 60 s, 200 KB, asked for once in a drive before the
+  race begins, then 52 to 80 bytes for each step. After going back or a restart it is written anew, a few KB. The session says where the car has been
+  (`Wheel::passed`).
 
 ## Measured
 
@@ -102,6 +130,19 @@ frames until the graphics card is done, median (95 % under), behind the car:
 | 1 | 0.40 ms (0.69) | 0.43 (0.72) | 0.43 (0.70) | 0.47 (0.76) | 0.48 (0.77) |
 | 10 | 0.53 ms (0.81) | 0.58 (0.84) | 0.61 (0.89) | 0.56 (0.89) | 0.63 (0.89) |
 | 100 | 1.15 ms (1.59) | 1.44 (2.01) | 1.65 (2.13) | 1.74 (2.28) | 2.56 (2.99) |
+
+**Trails**, the same day and computer but at 54 to 86 % other load, 100 ghosts, all looks in turns, medians until the picture is drawn: behind the car 2.15 ms
+without lines, 2.63 with lines, 2.83 with trails; in the overview 2.33, 3.05 and 2.95.
+
+**In Chrome** 159 (WebGPU, 1280 x 900, 240 pictures a second), five drives of 8 s each in turns with none, lines and trails: the app works on a frame for
+0.7, 0.6 and 0.6 ms (median), and under 1.6 ms for 99 % in all three. Frames are 4.2 ms apart in all three.
+
+**Driving** beside three ghosts with trails, 2000 pictures each without and with one's own trail, in turns within one drive (`how_long_a_trail_takes_while_driving`):
+
+| Own trail | median | 95 % under | 99 % under |
+|---|---|---|---|
+| none | 0.575 ms | 0.942 | 1.220 |
+| 2.5 s | 0.580 ms | 0.965 | 1.223 |
 
 The most expensive picture was 100 half-strong lines in the overview: 2.16 ms (2.61). 60 pictures per second leave 16.7 ms. To repeat:
 `cargo test -p tmds-app --release -- --ignored --nocapture how_long_lines_take`. Not measured in a browser or on a weak graphics card.

@@ -89,8 +89,13 @@ impl Part {
             Self::Shown(n) => format!("whether ghost g{n} is shown"),
             Self::Skin(w) => format!("the skin of {}", w.words()),
             Self::Offset(w) => format!("the start of {}", w.words()),
-            Self::Line(Some(w), f) => format!("{} of the line of {}", f.words(), w.words()),
-            Self::Line(None, f) => format!("{} of the lines", f.words()),
+            Self::Line(w, f) => {
+                let line = if f.is_of_a_trail() { "trail" } else { "line" };
+                match w {
+                    Some(w) => format!("{} of the {line} of {}", f.words(), w.words()),
+                    None => format!("{} of the {line}s", f.words()),
+                }
+            }
             Self::EffectOn(e) if !e.is_sound() => format!("\"{}\"", e.title()),
             Self::EffectOn(e) => format!("the sound \"{}\"", e.title()),
             Self::EffectOfAll(e) => format!("whose sound \"{}\" is", e.title()),
