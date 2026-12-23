@@ -164,6 +164,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `tracks/scene.rs` | Its view model without a GPU: models and draws, overlays, labels, texts, puzzle stock.     |
 | `tracks/order.rs` | The order the pieces are drawn in, which shows where see-through surfaces overlap.          |
 | `tracks/camera.rs` | Overview framing, free flight and the start camera.                                       |
+| `tracks/camera_menu.rs` | The list of the game's cameras behind "Behind the car", and what they do by themselves ([formats/cameras.md](formats/cameras.md)). |
 | `tracks/ghosts.rs` | What the view reads of the race in the session, and the ghosts' options that are still its own. |
 | `tracks/ghost_bar.rs` | The bar: play, the timeline, which ghosts. It only reads the session and sends commands.       |
 | `tracks/drive.rs` | Driving: the button, the bar, time and speed over the picture, the cards for keys and results, what can be done with a kept drive. |

@@ -5,7 +5,7 @@ use eframe::egui::{Event, Key, Modifiers};
 use serde_json::{Value as Json, json};
 use tmds_core::ghosts::{Ghost, Medal};
 use tmds_session::made_up;
-use tmds_session::{Buttons, Caller, Check, Does, GhostKey, Status, World};
+use tmds_session::{Buttons, Caller, CarCamera, Check, Does, GhostKey, Status, World};
 use tmds_sim::ghost::{About, Extra, Verdict, read_extra, write_ghost};
 
 use super::TracksView;
@@ -527,6 +527,56 @@ fn a_key_can_be_chosen() {
     h.click("Start");
     h.frames(5);
     assert!(h.wheel(|w| w.has_begun()));
+    h.no_problems();
+}
+
+/// What the camera does by itself while somebody drives is in the card with the keys, whatever it does for whoever watches.
+#[test]
+fn the_card_has_the_camera_of_whoever_drives() {
+    for size in [[1280, 800], [390, 780]] {
+        let mut h = Hall::made_up();
+        h.w.size = size;
+        h.frames(3);
+        h.click("Drive");
+        h.wait("the keys", |h| h.w.text.contains("How to drive"));
+        h.frames(3);
+        let line = |h: &Hall, text: &str| h.w.find(text).expect("in the card");
+        let button = line(&h, "Behind the car");
+        assert!((button.center().y - line(&h, "Smoother picture").center().y).abs() < 6.0);
+        assert!(button.right() <= size[0] as f32);
+        h.click("Behind the car");
+        h.click("Stays at the finish");
+        h.click("Far behind");
+        h.frames(2);
+        let c = h.v.playback.state().stage.cameras;
+        assert!(!c.driving.finish && c.driving.loops && c.camera == CarCamera::Far);
+        assert_eq!(c.watching, tmds_session::Habits::WATCHING);
+        h.no_problems();
+    }
+}
+
+/// F is the console's SELECT. On the bumper the own car is not drawn, and everybody else's is.
+#[test]
+fn a_key_changes_the_camera() {
+    let mut h = Hall::made_up();
+    h.drive();
+    h.until(30);
+    let look = |h: &mut Hall| {
+        let eye = h.v.camera().eye;
+        let near = h.wheel(|w| w.position());
+        let others = h.v.ghost_cars().len();
+        (eye.map(|x| x.to_bits()), near, h.v.on_board, others)
+    };
+    let one = look(&mut h);
+    assert!(!one.2);
+    let mut seen = Vec::new();
+    for on_board in [true, false, false] {
+        h.tap(Key::F);
+        let now = look(&mut h);
+        assert_eq!((now.2, now.3), (on_board, one.3));
+        seen.push(h.v.playback.state().stage.cameras.camera);
+    }
+    assert_eq!(seen, [CarCamera::Bumper, CarCamera::Far, CarCamera::Near]);
     h.no_problems();
 }
 

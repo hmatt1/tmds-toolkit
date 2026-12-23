@@ -265,6 +265,22 @@ impl<'a> Widgets<'a> {
         }
     }
 
+    /// The button of what is chosen among others: it opens a list, which stays until somebody clicks beside it. Opening it is this window's own
+    /// business. It is no wider than a button with that text alone, so that nothing moves when a button becomes one of these.
+    pub fn chosen_list(&mut self, text: &str, hover: &str, add: impl FnOnce(&mut Widgets<'_>)) {
+        let arrow = egui::RichText::new("\u{23f7}").size(8.0);
+        let before = self.ui.spacing().clone();
+        let wide = before.button_padding.x;
+        let s = self.ui.spacing_mut();
+        (s.button_padding.x, s.icon_spacing) = (wide * 0.375, wide * 0.25);
+        let r = self.add(egui::Button::selectable(true, (text, arrow)), hover);
+        *self.ui.spacing_mut() = before;
+        let studio = self.studio;
+        egui::Popup::menu(&r)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| add(&mut Widgets::new(ui, studio)));
+    }
+
     pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {
         let button = egui::Button::selectable(c.chosen, c.text);
         let can = self.enabled && c.disabled.is_none();

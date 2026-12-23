@@ -13,6 +13,9 @@
 //! how in [`picture`], and its place in the window in [`screen`].
 
 pub mod camera;
+mod camera_menu;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod camera_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod draw_log;
 mod drive;
@@ -64,7 +67,7 @@ use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
 use tmds_render::Camera;
-use tmds_session::{Picture, Placed, Studio};
+use tmds_session::{Picture, Placed, Studio, When};
 use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
@@ -209,6 +212,8 @@ struct TracksView {
     /// What of the session the last picture showed, and how often playing had begun by then.
     drawn: (u64, u64),
     went_behind: u64,
+    /// The camera is on the bumper of its car, which is not drawn then.
+    on_board: bool,
     /// The picture's id, to know whether it has the keyboard.
     view_id: Option<egui::Id>,
 }
@@ -276,6 +281,7 @@ impl TracksView {
             above: camera::above(),
             drawn: (0, 0),
             went_behind,
+            on_board: false,
             view_id: None,
         }
     }
@@ -445,6 +451,7 @@ impl TracksView {
                 self.open_error = None;
                 if keep.is_none() {
                     self.open_ghosts();
+                    self.bring_cameras();
                 } else {
                     // Perhaps with another balloon.
                     self.bring_grounds();
@@ -510,16 +517,16 @@ impl TracksView {
             }
             .camera_for(self.aspect);
         }
-        if let (Mode::Follow, Some(car), Some((view, fov))) =
-            (self.mode, car, self.playback.chase())
-        {
+        self.on_board = false;
+        if let (Mode::Follow, Some(car), Some(seen)) = (self.mode, car, self.playback.chase()) {
+            self.on_board = seen.on_board;
             // While driving it is the game's camera, however somebody has turned it to look at a ghost.
             let turned = if self.is_driving() {
                 camera::behind()
             } else {
                 self.playback.behind()
             };
-            return camera::follow(&view, fov, car, &turned, self.aspect);
+            return camera::follow(&seen, car, &turned, self.aspect);
         }
         let start = || {
             let s = self.opened.as_ref()?.track.start.as_ref()?;
@@ -683,7 +690,17 @@ impl TracksView {
                     Mode::Start => has_start,
                     Mode::Follow | Mode::Above => ghosts || self.mode == m,
                 };
-                let button = egui::Button::selectable(mode == m, m.label());
+                if m == Mode::Follow && self.mode == m {
+                    camera_menu::camera_menu(ui, &self.playback.studio, When::Watching);
+                    continue;
+                }
+                let label = match m {
+                    Mode::Follow => {
+                        camera_menu::words(self.playback.state().stage.cameras.camera).0
+                    }
+                    _ => m.label(),
+                };
+                let button = egui::Button::selectable(mode == m, label);
                 let r = ui.add_enabled(possible, button).on_hover_text(m.hover());
                 if r.clicked() {
                     mode = m;
@@ -888,7 +905,7 @@ impl TracksView {
         // A drag may have turned the start camera into a flying one: its picture fills the view.
         let rect = if self.mode == Mode::Start { rect } else { view };
         let camera = self.camera();
-        let cars = self.ghost_cars();
+        let cars = self.cars_in_view();
         self.draw(ui, rect, camera, &cars);
         self.tell_picture();
         self.sound_turn(ui.ctx(), &camera);
@@ -949,7 +966,7 @@ impl TracksView {
     fn draw(&mut self, ui: &egui::Ui, rect: egui::Rect, camera: Camera, cars: &[Placed]) {
         // Of cars with the same rank the last of the list comes first, so that the best medal lies over the others.
         let mut cars: Vec<Car> = cars.iter().rev().map(Car::from).collect();
-        cars.extend(self.drivers_car());
+        cars.extend(self.drivers_car().filter(|_| !self.on_board));
         let lines = self.ghost_lines();
         let over = self.start_over();
         // Whoever drives sees what the game shows.

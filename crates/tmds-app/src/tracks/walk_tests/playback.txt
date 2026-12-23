@@ -71,6 +71,7 @@
 -Gold
 +Pause
 +0:00.04
++⏷
 +Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
 # 20 frames
 -0:00.04

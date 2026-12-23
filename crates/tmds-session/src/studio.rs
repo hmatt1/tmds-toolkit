@@ -3,6 +3,7 @@
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
+use crate::cameras::Cameras;
 use crate::commands::Command;
 use crate::error::Error;
 use crate::history::{By, Caller};
@@ -179,6 +180,13 @@ impl Studio {
         }
         if grounds.is_some() {
             *self.0.grounds.borrow_mut() = grounds;
+        }
+    }
+
+    /// What `config/cameras` says about the car of the open race.
+    pub fn bring_cameras(&self, cameras: Cameras) {
+        if let Some(race) = self.0.session.borrow_mut().race_to_change() {
+            race.cameras = cameras;
         }
     }
 

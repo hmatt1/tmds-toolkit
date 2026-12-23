@@ -10,6 +10,7 @@ use tmds_core::pieces::Environment;
 use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource};
 use tmds_sim::World;
 
+use crate::cameras::Cameras;
 use crate::document::{Document, Whose};
 use crate::drive::COUNTDOWN;
 use crate::jobs::JobId;
@@ -298,6 +299,8 @@ pub struct Race {
     pub env: Environment,
     pub ghosts: Vec<Entry>,
     pub chase: Chase1Params,
+    /// All cameras of its car. Whoever has the game's files sets them; without that only the close one is the game's.
+    pub cameras: Cameras,
     /// Tells this race from every other one that was open, also from the same track opened again.
     pub serial: u64,
     pub(crate) track: Option<Arc<Track>>,
@@ -326,6 +329,7 @@ impl Race {
             env,
             ghosts: Medal::ALL.into_iter().rev().map(entry).collect(),
             chase,
+            cameras: chase.into(),
             serial: 0,
             track,
             balloon: 0,

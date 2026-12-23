@@ -8,8 +8,8 @@ use tmds_core::cars::CarRig;
 use tmds_core::ghosts::{Interpolation, Medal};
 use tmds_core::pieces::Environment;
 use tmds_session::{
-    Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, State, Studio,
-    View, WhichCamera,
+    Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, Seen, State,
+    Studio, WhichCamera,
 };
 
 use crate::model_view::camera::Orbit;
@@ -174,27 +174,32 @@ impl Playback {
         tmds_session::cars(&self.studio.read(), rig, options, painted)
     }
 
-    /// The game's camera behind the car that is driven, or else behind [`Playback::focus`], and its vertical field of view on the DS
-    /// screen.
-    pub fn chase(&self) -> Option<(View, f32)> {
+    /// What the chosen camera of the game sees with the car that is driven, or else with [`Playback::focus`].
+    pub fn chase(&self) -> Option<Seen> {
         let s = self.studio.read();
         let (race, t) = (s.race.as_ref()?, &s.stage.transport);
+        let choice = s.stage.cameras;
         if let Some(w) = s.drive.wheel() {
-            return Some((w.view(), Chase::new(race.chase).fov_y()));
+            return Some(w.seen(choice.camera));
         }
-        let (key, d) = s.focus()?;
+        let (key, _) = s.focus()?;
+        let watched = s.watched(key)?;
         let mut chase = self.chase.borrow_mut();
-        if chase
-            .as_ref()
-            .is_none_or(|(serial, _)| *serial != race.serial)
-        {
-            *chase = Some((race.serial, Chase::new(race.chase)));
+        let is_its =
+            |(serial, c): &(u64, Chase)| *serial == race.serial && *c.cameras() == race.cameras;
+        if !chase.as_ref().is_some_and(is_its) {
+            *chase = Some((race.serial, Chase::new(race.cameras)));
         }
         let (_, chase) = chase.as_mut()?;
         // The camera goes as the cars do, or they would tremble in front of it.
         let smooth = t.interpolation() == Interpolation::Linear;
-        let view = chase.view(key, &d.ghost, s.own_ticks(key), smooth)?;
-        Some((view, chase.fov_y()))
+        let seen = chase.view(&watched, &choice, s.own_ticks(key), smooth);
+        drop(s);
+        if choice.watching.need_the_ground() {
+            // The same as for the sounds: what its wheels stood on.
+            self.studio.want_sounds(&[key]);
+        }
+        seen
     }
 
     /// How the view behind the car has been turned by hand.
@@ -390,7 +395,7 @@ mod tests {
             let at = |ticks: f64| {
                 p.seek(ticks);
                 let car = p.focus_position().expect("a car");
-                (car, p.chase().expect("a view").0.eye)
+                (car, p.chase().expect("a view").view.eye)
             };
             let (from, half, to) = (at(200.0), at(200.5), at(201.0));
             let share = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {

@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cameras;
 mod chase;
 mod clock;
 mod commands;
@@ -43,7 +44,8 @@ mod studio;
 mod tests;
 mod vec3;
 
-pub use chase::{Chase, View, turn};
+pub use cameras::{CameraChoice, Cameras, CarCamera, Far, Habits, Met, Rig, Seen, Shot};
+pub use chase::{Chase, View, Watched, turn};
 pub use clock::{SPEEDS, Transport, WhenHidden};
 pub use commands::*;
 pub use document::{Document, EditCx, Part, Value, Whose};

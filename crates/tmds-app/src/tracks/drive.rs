@@ -12,8 +12,8 @@ use tmds_core::tracks::HudTime;
 use tmds_session::{
     Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
     DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, GhostsRemove, GhostsSet,
-    Grade, Moment, PlaybackSeek, PlaybackSet, StartSign, Status, Stored, Wheel, Wish, World, gap,
-    point_name,
+    Grade, Moment, PlaybackSeek, PlaybackSet, StartSign, Status, Stored, Wheel, When, Wish, World,
+    gap, point_name,
 };
 use tmds_sim::{CarModel, SetupError, TrackMap};
 
@@ -179,6 +179,7 @@ fn words(d: Does) -> (&'static str, &'static str) {
             "Undoes a mistake. What was driven since is gone.",
         ),
         Does::Pause => ("Pause", GOES_ON),
+        Does::Camera => ("Next camera", "SELECT on the console: near, bumper, far"),
     }
 }
 
@@ -772,12 +773,17 @@ impl TracksView {
             };
             ui.weak(format!("Letters go by their place on the keyboard. {last}"));
             ui.weak(format!("{PAD}{PAD_LIMIT}"));
-            let w = &mut Widgets::new(ui, studio);
             let hover = "The car glides from step to step on screens that show more than 60 pictures a second. You see it a sixtieth of a second later \
                          then. The drive itself stays the same.";
-            w.checkbox_with(smooth, "Smoother picture".into(), hover, |on| PlaybackSet {
-                smooth: Some(on),
-                ..PlaybackSet::of()
+            ui.horizontal_wrapped(|ui| {
+                let w = &mut Widgets::new(ui, studio);
+                w.checkbox_with(smooth, "Smoother picture".into(), hover, |on| PlaybackSet {
+                    smooth: Some(on),
+                    ..PlaybackSet::of()
+                });
+                ui.separator();
+                ui.label("Camera");
+                super::camera_menu::camera_menu(ui, studio, When::Driving);
             });
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {

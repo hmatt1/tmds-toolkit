@@ -71,6 +71,7 @@
 # click Behind the car 0
 -Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 -Gold
++⏷
 +Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
 # behind: press
 # behind: 1
@@ -101,6 +102,7 @@
 +0:00.26
 # click Reset view 0
 # click Above the car 0
+-⏷
 -Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
 +Drag to turn, wheel or pinch to zoom, double-click to look straight down again. After a click, the arrow keys and + and - do the same.
 +Gold
@@ -120,6 +122,7 @@
 # click Behind the car 0
 -Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 -Gold
++⏷
 +Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
 # click › 0
 -0:00.31

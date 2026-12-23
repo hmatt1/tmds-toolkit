@@ -4,9 +4,9 @@
 
 use eframe::egui::{self, Key, Modifiers};
 use tmds_session::{
-    Buttons, Caller, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume, Driving,
-    EditRedo, EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session, Status, Studio,
-    Wheel, WhenHidden,
+    Buttons, Caller, CameraChoose, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume,
+    Driving, EditRedo, EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session,
+    Status, Studio, Wheel, WhenHidden, WhichCar,
 };
 
 use crate::host::pads::{Pad, Pads};
@@ -352,7 +352,16 @@ fn command(s: &mut Session, does: Does) {
         (Does::Pause, Status::Paused) if !refused => run(DriveResume {}.into()),
         (Does::Restart, _) => again().into_iter().for_each(run),
         (Does::Back, _) => back().into_iter().for_each(run),
+        (Does::Camera, _) => run(next_camera().into()),
         _ => {}
+    }
+}
+
+/// What the game's SELECT does.
+fn next_camera() -> CameraChoose {
+    CameraChoose {
+        camera: Some(WhichCar::Next),
+        ..CameraChoose::of()
     }
 }
 

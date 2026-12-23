@@ -448,7 +448,7 @@ struct Made {
 }
 
 impl Motions {
-    fn get(&self, key: GhostKey, d: &Arc<Driver>) -> Option<&Arc<Motion>> {
+    pub(crate) fn get(&self, key: GhostKey, d: &Arc<Driver>) -> Option<&Arc<Motion>> {
         let made = self.all.get(&key).filter(|m| Arc::ptr_eq(&m.of, d))?;
         made.motion.as_ref()
     }

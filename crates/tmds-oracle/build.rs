@@ -2646,6 +2646,97 @@ fn build_sim(src: &Path, manifest: &Path, out_dir: &Path) {
     build.compile("tmds_oracle_sim");
 }
 
+/// Game files the cameras' glue `#include`s whole from the checkout (tracked so that edits trigger a rebuild).
+const CAMERA_WHOLE_FILES: &[&str] = &[
+    "collision/fx_vec3.h",
+    "collision/fx_vec3_impl.h",
+    "collision/matrix_math.cpp",
+    "overlay2/ov002_camera_manager.h",
+    "overlay2/ov002_car_mounted_camera.cpp",
+    "race/camera_controller.cpp",
+    "race/camera_controller.h",
+    "race/chase1_camera.cpp",
+    "race/chase2_camera.cpp",
+    "race/pull_back_camera.cpp",
+];
+
+/// Of the game's camera manager what a race needs: the order of the cameras, switching, fading, blending and the field of view.
+fn camera_extracts() -> Vec<M3Extract> {
+    use Cut::One;
+    vec![M3Extract {
+        include: "cameras_manager.inc",
+        file: "overlay2/ov002_camera_manager.cpp",
+        cuts: vec![
+            One("static const s32 cameraSwitchCycle[3]"),
+            One("void cameraManagerUpdate(CameraManager* self, const CameraTarget* target"),
+            One("void cameraManagerActivate(CameraManager* self, s32 kind, BOOL instant"),
+            One("void cameraManagerSwitchTo(CameraManager* self, s32 kind, BOOL reset) {"),
+            One("void cameraManagerFadeTo(CameraManager* self, s32 kind, fx32 speed) {"),
+            One("void cameraManagerUpdateFov(CameraManager* self, fx32 defaultFov) {"),
+        ],
+        edits: Vec::new(),
+    }]
+}
+
+/// Builds the cameras of a race into the static library `tmds_oracle_cameras` (C++): the camera classes included from the checkout, the
+/// manager's functions cut into `$OUT_DIR/cameras/`, and our glue, in the namespace `tmds_cameras`. Include order and compiler settings as
+/// for M5, whose fixed-point library it uses. Nothing is written into this repository.
+fn build_cameras(src: &Path, manifest: &Path, out_dir: &Path) {
+    let sets = [
+        (camera_extracts(), "cameras"),
+        (m5_extracts(), "m5"),
+        (m4_extracts(), "m4"),
+    ];
+    let missing: Vec<String> = sets
+        .iter()
+        .flat_map(|(extracts, _)| extracts.iter().map(|e| e.file))
+        .chain(CAMERA_WHOLE_FILES.iter().copied())
+        .filter(|p| !src.join(p).exists())
+        .map(|p| src.join(p).display().to_string())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "TMDS_DECOMP_DIR is set but these paths of the cameras are missing: {}",
+        missing.join(", ")
+    );
+    for file in CAMERA_WHOLE_FILES {
+        println!("cargo::rerun-if-changed={}", src.join(file).display());
+    }
+    let mut build = cc::Build::new();
+    build.cpp(true);
+    for shim in ["shim/cars", "shim/tracks", "shim/g3d", "shim", "cpp"] {
+        build.include(manifest.join(shim));
+    }
+    for (extracts, name) in &sets {
+        let dir = out_dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("creating {}: {e}", dir.display()));
+        write_extracts(extracts, src, &dir);
+        build.include(dir);
+    }
+    for d in M5_INCLUDE_DIRS {
+        build.include(src.join(d));
+    }
+    build
+        .include(src.join(SDK_INCLUDE_DIR))
+        .define("SDK_FROM_TOOL", None)
+        .file(manifest.join("cpp/cameras_harness.cpp"))
+        .file(manifest.join("cpp/cameras_math.cpp"))
+        .warnings(false);
+    if build.get_compiler().is_like_msvc() {
+        build
+            .flag("/EHs")
+            .define("_CRT_SECURE_NO_WARNINGS", None)
+            .define("NOMINMAX", None);
+    } else {
+        build
+            .flag("-fsigned-char")
+            .flag("-fwrapv")
+            .flag("-fno-strict-aliasing")
+            .flag_if_supported("-fpermissive");
+    }
+    build.compile("tmds_oracle_cameras");
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(tmds_oracle_game)");
     println!("cargo::rerun-if-env-changed=TMDS_DECOMP_DIR");
@@ -2721,6 +2812,8 @@ fn main() {
     // race uses the car glue. The texts, pictures and sounds use the fixed-point library, the name tables and Lua.
     // The saves use only the entry points' fault text of those.
     // The whole race update uses the car glue, the ghosts' fixed-point library and `normalizePath`.
+    // The cameras use the car glue's fixed-point library.
+    build_cameras(&src, &manifest, &out_dir);
     build_sim(&src, &manifest, &out_dir);
     build_m8(&src, &manifest, &out_dir);
     build_m7(&src, &manifest, &out_dir);

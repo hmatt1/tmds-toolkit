@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 
+use crate::cameras::{CameraChoice, CarCamera, Habits};
 use crate::clock::{Sight, WhenHidden};
 use crate::document::{Document, EditCx, Part, StepId, Value, Whose};
 use crate::drive::{COUNTDOWN, Driving, why_no_buttons};
@@ -217,6 +218,26 @@ commands! {
         pitch_deg: Change<f64>,
         /// How far away, as a share of the game's distance; from 0.5 to 8.
         distance: Change<f64>,
+    }
+
+    /// Chooses which of the game's cameras goes with the car, for whoever watches and whoever drives, and what it does by itself. Fields that are
+    /// left out stay. A preference: it stays when another game is opened.
+    View CameraChoose = "camera.choose" {} optional {
+        /// `near` the car, on its `bumper`, `far` behind it, or `next`: the one that comes after it with the game's SELECT.
+        camera: Option<WhichCar>,
+        /// For which of the two the rest is: `driving`, which is meant if it is left out, or `watching` a ghost. As in the game all of it is on
+        /// for driving, and only `reversing` for watching, as in its replay.
+        when: Option<When>,
+        /// Goes on board in loops.
+        loops: Change<bool>,
+        /// Keeps its direction in jumps, and rises in long ones.
+        jumps: Change<bool>,
+        /// The view gets wider on boost pads.
+        boosts: Change<bool>,
+        /// Stops at the finish and draws back.
+        finish: Change<bool>,
+        /// Swings round a car that reverses.
+        reversing: Change<bool>,
     }
 
     /// Changes ghosts. Fields that are left out stay, `null` puts one back to its default.
@@ -817,6 +838,66 @@ impl View for CameraSet {
             pitch_deg: f64::from(b.pitch).to_degrees(),
             distance: f64::from(b.distance),
         })
+    }
+}
+
+/// A camera of the car, or the next one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhichCar {
+    Near,
+    Bumper,
+    Far,
+    Next,
+}
+
+impl From<CarCamera> for WhichCar {
+    fn from(c: CarCamera) -> Self {
+        match c {
+            CarCamera::Near => Self::Near,
+            CarCamera::Bumper => Self::Bumper,
+            CarCamera::Far => Self::Far,
+        }
+    }
+}
+
+/// When a camera does something by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    Driving,
+    Watching,
+}
+
+impl View for CameraChoose {
+    type Out = CameraChoice;
+    fn run(self, cx: &mut ViewCx<'_>) -> Result<CameraChoice, Error> {
+        let c = &mut cx.stage.cameras;
+        c.camera = match self.camera {
+            None => c.camera,
+            Some(WhichCar::Near) => CarCamera::Near,
+            Some(WhichCar::Bumper) => CarCamera::Bumper,
+            Some(WhichCar::Far) => CarCamera::Far,
+            Some(WhichCar::Next) => c.camera.next(),
+        };
+        let (habits, usual) = match self.when {
+            None | Some(When::Driving) => (&mut c.driving, Habits::DRIVING),
+            Some(When::Watching) => (&mut c.watching, Habits::WATCHING),
+        };
+        for (now, usual, change) in [
+            (&mut habits.loops, usual.loops, self.loops),
+            (&mut habits.jumps, usual.jumps, self.jumps),
+            (&mut habits.boosts, usual.boosts, self.boosts),
+            (&mut habits.finish, usual.finish, self.finish),
+            (&mut habits.reversing, usual.reversing, self.reversing),
+        ] {
+            *now = match change {
+                Change::Keep => *now,
+                Change::Reset => usual,
+                Change::To(on) => on,
+            };
+        }
+        Ok(*c)
     }
 }
 
