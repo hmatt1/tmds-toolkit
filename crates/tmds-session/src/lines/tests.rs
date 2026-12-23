@@ -1,7 +1,7 @@
 //! The lines of ghosts: where they run, what the colours say, and the commands.
 
 use serde_json::{Value as Json, json};
-use tmds_core::ghosts::{CarSample, Ghost, Medal, RecordWriter, TICK};
+use tmds_core::ghosts::{CarSample, Ghost, Interpolation, Medal, RecordWriter, TICK};
 use tmds_core::tracks::Mtx43;
 
 use super::*;
@@ -657,4 +657,93 @@ fn a_made_up_ghost_has_a_line() {
     assert!(path.len() > 20, "{}", path.len());
     let on_the_circle = |p: [f32; 3]| near((p[0] - 320.0).hypot(p[2] - 320.0), 60.0, 0.01);
     assert!(path.iter().all(|s| on_the_circle(s.b)));
+}
+
+// --- trails -------------------------------------------------------------------------------------------------
+
+/// Between two steps, too, the line is where the car is shown: that is where a trail ends.
+#[test]
+fn a_line_goes_through_the_car_between_the_steps() {
+    for drive in [Drive::Straight, Drive::Circle] {
+        let d = Driver::new(ghost(drive, 200), None);
+        let path = d.path();
+        for i in 0..790 {
+            let ticks = f64::from(i) * 0.25;
+            let pose = d.ghost.pose_at(ticks, Interpolation::Linear);
+            let m = pose.expect("a car").matrix.m;
+            let f = |v: i32| v as f32 / 4096.0;
+            let car: V = std::array::from_fn(|k| f(m[3][k]) + f(m[1][k]) * LINE_HEIGHT);
+            let is_here = |s: &&Segment| s.steps[0] as f64 <= ticks && ticks <= s.steps[1] as f64;
+            // Where the car stands there is no line.
+            let Some(s) = path.iter().find(is_here) else {
+                continue;
+            };
+            let t = (ticks - s.steps[0] as f64) / (s.steps[1] - s.steps[0]) as f64;
+            let off = length(sub(mix(s.a, s.b, t as f32), car));
+            assert!(off < EARLY + 0.05, "{ticks}: {off}");
+        }
+    }
+}
+
+/// What a trail is if nobody says anything, and that everything said about it can be read and given back.
+#[test]
+fn a_trail_has_a_length_and_a_usual_look() {
+    let mut p = playback();
+    call(&mut p, SCRIPT, "lines.set", json!({ "shown": true })).expect("sets");
+    let whole = is(&mut p, None);
+    assert_eq!(p.state().doc.line(None).steps(), None);
+    call(&mut p, SCRIPT, "lines.set", json!({ "part": "trail" })).expect("sets");
+    let usual = is(&mut p, None);
+    let of = |l: &Json| {
+        (
+            l["width"].clone(),
+            l["width_in"].clone(),
+            l["opacity"].clone(),
+        )
+    };
+    assert_eq!(of(&usual), (json!(0.7), json!("world"), json!(0.65)));
+    assert_eq!(of(&whole), (json!(3.0), json!("screen"), json!(1.0)));
+    assert_eq!(usual["trail_s"], 2.5);
+    let steps = p.state().doc.line(None).steps().expect("a part");
+    assert!(
+        (steps[0] + 2.5 * 59.83).abs() < 0.2 && steps[1] == 0.0,
+        "{steps:?}"
+    );
+    // Both lengths are kept apart.
+    let both = json!({ "trail_s": 4.5, "next_s": 7 });
+    call(&mut p, SCRIPT, "lines.set", both).expect("sets");
+    call(&mut p, SCRIPT, "lines.set", json!({ "part": "next" })).expect("sets");
+    assert!((p.state().doc.line(None).steps().expect("a part")[1] - 7.0 * 59.83).abs() < 0.2);
+    call(
+        &mut p,
+        SCRIPT,
+        "lines.set",
+        json!({ "part": "trail", "next_s": null }),
+    )
+    .expect("sets");
+    let l = is(&mut p, None);
+    assert_eq!((&l["trail_s"], &l["next_s"]), (&json!(4.5), &json!(3.0)));
+    // Another kind of width begins with what is usual for a trail.
+    call(&mut p, SCRIPT, "lines.set", json!({ "width_in": "screen" })).expect("sets");
+    assert_eq!(of(&is(&mut p, None)).0, 10.0);
+    // A whole look given to a ghost that has another part: it looks the same then, also in what is usual for only one of them.
+    for (all, one) in [("trail", "whole"), ("whole", "trail")] {
+        let reset = json!({ "width": null, "width_in": null, "opacity": null, "part": all });
+        call(&mut p, SCRIPT, "lines.set", reset).expect("sets");
+        let gold = json!({ "ghosts": "gold", "own": false, "part": one });
+        call(&mut p, SCRIPT, "lines.set", gold).expect("sets");
+        let mut look = is(&mut p, None);
+        assert_ne!(of(&look), of(&is(&mut p, Some("gold"))));
+        look["ghosts"] = json!("gold");
+        call(&mut p, SCRIPT, "lines.set", look.clone()).expect("takes what was told");
+        look.as_object_mut().expect("an object").remove("ghosts");
+        assert_eq!(is(&mut p, Some("gold")), look, "{one} becomes {all}");
+    }
+    let e = call(&mut p, SCRIPT, "lines.set", json!({ "trail_s": 61 }));
+    assert_eq!(e.expect_err("too long").kind, Kind::Invalid);
+    let words = |p: &Playback| p.0.history().words().last().map(|(_, w)| w.to_owned());
+    let show = json!({ "shown": true, "part": "trail" });
+    call(&mut p, SCRIPT, "lines.set", json!({ "shown": false })).expect("sets");
+    call(&mut p, Caller::Person, "lines.set", show).expect("sets");
+    assert_eq!(words(&p).as_deref(), Some("Show the trails"));
 }

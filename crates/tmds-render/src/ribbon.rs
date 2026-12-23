@@ -10,9 +10,14 @@
 //! 1. what is hidden behind the model, of every ribbon that shows through ([`RibbonLook::hidden`]), but not on a car, which would look painted;
 //! 2. the opaque ribbons, which write depth, so that of two strands the nearer one is seen, as in a loop;
 //! 3. the translucent ones, each in two steps: first only its depth, then the colours of what is nearest. The stencil sees to it that a
-//!    ribbon covers a pixel once, however many of its stretches overlap there: else every bend would be darker.
+//!    ribbon covers a pixel once, however many of its stretches overlap there: else every bend would be darker. One that fades
+//!    ([`RibbonLook::fades`]) leaves no depth, or its end that is nearly gone would hide what is behind it; where it crosses itself its later
+//!    part is seen.
+//!
+//! **A ribbon that grows** ([`crate::Renderer::growing_ribbon`]) has room for so many points from the beginning, and gets a few at a time.
 
 use std::num::NonZeroU64;
+use std::ops::Range;
 
 use crate::math::{Mat4, mul4};
 use crate::overlay::{LineOverlay, OverlayDraw};
@@ -25,6 +30,13 @@ const LEAST_WIDTH: f32 = 1.0;
 pub const FLAT_NEAR_BY: f32 = 0.3;
 /// From this opacity on it is drawn as an opaque one: the picture has 8 bits.
 const OPAQUE: f32 = 0.998;
+/// Points of a growing ribbon that are nearer to each other than this are one (u).
+const NEARER: f32 = 0.2;
+/// One that fades and may cross itself is drawn in so many pieces at most, the last one first, each of so many stretches at least.
+const PIECES: u32 = 8;
+const LEAST_IN_A_PIECE: u32 = 16;
+/// A line that has turned less than half round cannot cross itself. A little less, for what the camera makes of it (radians).
+const CAN_CROSS: f32 = 2.5;
 
 /// What a line of a ribbon knows besides its ends: each a pair, for its start and its end.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +63,8 @@ pub enum RibbonWidth {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RibbonLook {
     pub width: RibbonWidth,
+    /// Never thinner than this on the screen (pixels), at least a hair line.
+    pub least: f32,
     /// 0 to 1.
     pub opacity: f32,
     /// How much of the opacity is left where something is in front of it: 0 hides it there, 1 shows it over everything. Below 1 nothing of it is
@@ -58,6 +72,8 @@ pub struct RibbonLook {
     pub hidden: f32,
     /// The part that is shown, in steps before (below 0) and after the clock ([`crate::GpuOverlay::set_clock`]); `None` for all of it.
     pub part: Option<[f32; 2]>,
+    /// It gets thinner and fainter towards the beginning of `part`, where nothing is left of it. Not without a part.
+    pub fades: bool,
     /// The clock at step 0 of the ribbon.
     pub start: f32,
     /// The values of the first and of the last colour.
@@ -71,9 +87,11 @@ impl Default for RibbonLook {
     fn default() -> Self {
         Self {
             width: RibbonWidth::Screen(LEAST_WIDTH),
+            least: LEAST_WIDTH,
             opacity: 1.0,
             hidden: 0.0,
             part: None,
+            fades: false,
             start: 0.0,
             range: [0.0, 1.0],
             colors: [[255; 3]; RAMP],
@@ -114,13 +132,38 @@ enum Became {
     Start,
 }
 
+/// A place on a ribbon that grows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RibbonPoint {
+    pub at: [f32; 3],
+    pub up: [f32; 3],
+    /// Never less than the one before.
+    pub step: f32,
+    pub value: f32,
+    /// The line comes here from the point before; else it begins here.
+    pub joined: bool,
+}
+
+/// What a growing ribbon has, as it is on the GPU: with one more point at each end.
+struct Growing {
+    /// So many points stay.
+    most: usize,
+    points: Vec<Point>,
+    values: Vec<f32>,
+}
+
 /// A ribbon's points on the GPU.
 pub(crate) struct GpuRibbon {
     points: wgpu::Buffer,
     values: wgpu::Buffer,
-    /// Stretches between points, with the ones that nobody has driven.
-    stretches: u32,
+    /// Of each point, for finding the stretches of a part. Between two points is a stretch, also where nobody has driven.
+    steps: Vec<f32>,
+    /// How much it has turned on the way to each point, in radians ([`turned`]).
+    turns: Vec<f32>,
+    /// The steps only grow.
+    is_ordered: bool,
     lines: Vec<Became>,
+    growing: Option<Growing>,
 }
 
 impl Drop for GpuRibbon {
@@ -166,6 +209,21 @@ fn points_of(o: &LineOverlay) -> (Vec<Point>, Vec<Became>) {
     (points, became)
 }
 
+/// How much the line has turned when it comes to the last of these points, if it was `before` when it came to the one before that. Where it begins
+/// elsewhere it may cross anything.
+fn turned(before: f32, points: &[Point]) -> f32 {
+    let [.., a, b, c] = points else { return before };
+    if b.joined == 0 || c.joined == 0 {
+        return before + if c.joined == 0 { CAN_CROSS } else { 0.0 };
+    }
+    let way = |a: &Point, b: &Point| -> [f32; 3] { std::array::from_fn(|k| b.pos[k] - a.pos[k]) };
+    let (u, v) = (way(a, b), way(b, c));
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let long = (dot(u, u) * dot(v, v)).sqrt();
+    let cos = if long > 0.0 { dot(u, v) / long } else { 1.0 };
+    before + cos.clamp(-1.0, 1.0).acos()
+}
+
 /// The values at the points, without the two at the ends.
 fn values_of(lines: &[Became], values: impl Iterator<Item = [f32; 2]>) -> Vec<f32> {
     let mut out = Vec::with_capacity(lines.len() + 1);
@@ -187,7 +245,14 @@ pub(crate) fn upload(
 ) -> Option<GpuRibbon> {
     let (points, lines) = points_of(overlay);
     // Two points and the two at the ends.
-    let stretches = points.len().checked_sub(3)?;
+    let steps = points.get(1..points.len().checked_sub(1)?)?;
+    let steps: Vec<f32> = steps.iter().map(|p| p.step).collect();
+    let mut turns = Vec::with_capacity(steps.len());
+    for i in 0..steps.len() {
+        let before = turns.last().copied().unwrap_or(0.0);
+        // Without the one at the beginning.
+        turns.push(turned(before, &points[1..i + 2]));
+    }
     let values = values_of(&lines, overlay.along.iter().map(|a| a.value));
     let buffer = |label, bytes: &[u8]| {
         crate::gpu::filled_buffer(device, queue, label, wgpu::BufferUsages::VERTEX, bytes)
@@ -195,13 +260,152 @@ pub(crate) fn upload(
     Some(GpuRibbon {
         points: buffer("tmds-render ribbon points", bytemuck::cast_slice(&points)),
         values: buffer("tmds-render ribbon values", bytemuck::cast_slice(&values)),
-        // At most 2 * MAX_OVERLAY_LINES.
-        stretches: stretches as u32,
+        is_ordered: steps.is_sorted(),
+        steps,
+        turns,
         lines,
+        growing: None,
     })
 }
 
+/// How large the buffers of a growing ribbon are: it is moved to their beginning again once half of it is old.
+pub(crate) fn growing_bytes(most: usize) -> [u64; 2] {
+    let points = 2 * most as u64;
+    [(points + 2) * POINT_SIZE, points * VALUE_SIZE]
+}
+
+/// An empty ribbon that can hold `most` points and grows.
+pub(crate) fn growing(device: &wgpu::Device, most: usize) -> GpuRibbon {
+    let [points, values] = growing_bytes(most);
+    let buffer = |label, size| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    GpuRibbon {
+        points: buffer("tmds-render growing ribbon points", points),
+        values: buffer("tmds-render growing ribbon values", values),
+        steps: Vec::with_capacity(2 * most),
+        turns: Vec::with_capacity(2 * most),
+        is_ordered: true,
+        lines: Vec::new(),
+        growing: Some(Growing {
+            most,
+            points: Vec::with_capacity(2 * most + 2),
+            values: Vec::with_capacity(2 * most),
+        }),
+    }
+}
+
+impl Growing {
+    /// Adds a point. The first one that is another now, counted without the one at the end.
+    fn push(&mut self, steps: &mut Vec<f32>, turns: &mut Vec<f32>, p: &RibbonPoint) -> usize {
+        let point = Point {
+            pos: p.at,
+            step: p.step,
+            up: p.up.map(snorm),
+            joined: if p.joined && !steps.is_empty() {
+                i16::MAX
+            } else {
+                0
+            },
+        };
+        // The one at the end is made anew.
+        self.points.pop();
+        let mut changed = steps.len();
+        // A car that stands, or nearly, would make many points of one place.
+        if let [.., before, last] = &self.points[..]
+            && steps.len() > 1
+            && last.joined > 0
+            && point.joined > 0
+            && (0..3)
+                .map(|k| (before.pos[k] - point.pos[k]).powi(2))
+                .sum::<f32>()
+                < NEARER * NEARER
+        {
+            self.points.pop();
+            self.values.pop();
+            steps.pop();
+            turns.pop();
+            changed -= 1;
+        } else if steps.len() == 2 * self.most {
+            let old = steps.len() - self.most;
+            self.points.drain(1..=old);
+            self.values.drain(..old);
+            steps.drain(..old);
+            turns.drain(..old);
+            self.points[1].joined = 0;
+            self.points[0] = self.points[1];
+            changed = 0;
+        }
+        if self.points.is_empty() {
+            self.points.push(Point { joined: 0, ..point });
+        }
+        self.points.push(point);
+        turns.push(turned(
+            turns.last().copied().unwrap_or(0.0),
+            &self.points[1..],
+        ));
+        self.points.push(Point { joined: 0, ..point });
+        self.values.push(p.value);
+        steps.push(p.step);
+        changed
+    }
+}
+
 impl GpuRibbon {
+    /// Adds points to a ribbon that grows, and forgets the oldest if there is no more room. `anew`: these are all there are.
+    pub fn grow(
+        &mut self,
+        queue: &wgpu::Queue,
+        anew: bool,
+        points: impl Iterator<Item = RibbonPoint>,
+    ) {
+        let Some(g) = &mut self.growing else { return };
+        if anew {
+            g.points.clear();
+            g.values.clear();
+            self.steps.clear();
+            self.turns.clear();
+        }
+        let mut changed = usize::MAX;
+        for p in points {
+            changed = changed.min(g.push(&mut self.steps, &mut self.turns, &p));
+        }
+        if changed == usize::MAX {
+            return;
+        }
+        // Before the first there is one more.
+        let from = if changed == 0 { 0 } else { changed + 1 };
+        let write = |to, at: u64, bytes: &[u8]| queue.write_buffer(to, at, bytes);
+        let bytes = bytemuck::cast_slice(&g.points[from..]);
+        write(&self.points, from as u64 * POINT_SIZE, bytes);
+        let bytes = bytemuck::cast_slice(&g.values[changed..]);
+        write(&self.values, changed as u64 * VALUE_SIZE, bytes);
+    }
+
+    /// Whether these stretches may cross each other.
+    fn can_cross(&self, stretches: &Range<u32>) -> bool {
+        let at = |i: u32| self.turns.get(i as usize).copied().unwrap_or(0.0);
+        at(stretches.end) - at(stretches.start) > CAN_CROSS
+    }
+
+    /// The stretches that have something of the steps from `first` to `last`.
+    fn stretches(&self, first: f32, last: f32) -> Range<u32> {
+        let all = self.steps.len().saturating_sub(1);
+        if !self.is_ordered {
+            return 0..all as u32;
+        }
+        // One more on both sides: the shader reckons with other roundings.
+        let from = self.steps.partition_point(|s| *s < first);
+        let to = self.steps.partition_point(|s| *s <= last);
+        // At most 2 * MAX_OVERLAY_LINES.
+        from.saturating_sub(2).min(all) as u32..(to + 1).min(all) as u32
+    }
+
     /// Other values in the same places.
     pub fn set_values(&self, queue: &wgpu::Queue, values: impl Iterator<Item = [f32; 2]>) {
         let values = values_of(&self.lines, values);
@@ -239,7 +443,7 @@ struct LookUniform {
     low: f32,
     per_value: f32,
     near_by: f32,
-    pad: f32,
+    fade: f32,
     colors: [[u8; 4]; RAMP],
 }
 
@@ -263,7 +467,7 @@ impl LookUniform {
             model,
             half_width,
             on_screen,
-            least: LEAST_WIDTH / 2.0,
+            least: l.least.max(LEAST_WIDTH) / 2.0,
             lift,
             first_step,
             last_step,
@@ -276,7 +480,11 @@ impl LookUniform {
             low,
             per_value: if long.abs() > 1.0e-6 { 1.0 / long } else { 0.0 },
             near_by: if on_screen > 0.0 { 0.0 } else { FLAT_NEAR_BY },
-            pad: 0.0,
+            fade: if l.fades && last_step - first_step < EVER {
+                1.0 / (last_step - first_step).max(1.0e-3)
+            } else {
+                0.0
+            },
             colors: l.colors.map(|[r, g, b]| [r, g, b, 255]),
         }
     }
@@ -294,16 +502,18 @@ enum Step {
     Opaque,
     Depth,
     Nearest,
+    Fading,
 }
 
 impl Step {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Wipe,
         Self::Hidden,
         Self::InFront,
         Self::Opaque,
         Self::Depth,
         Self::Nearest,
+        Self::Fading,
     ];
 }
 
@@ -327,7 +537,7 @@ pub(crate) struct Over<'a> {
 
 /// Pipelines and uniforms, created on first use.
 pub(crate) struct RibbonGpu {
-    pipelines: [wgpu::RenderPipeline; 6],
+    pipelines: [wgpu::RenderPipeline; Step::ALL.len()],
     layout: wgpu::BindGroupLayout,
     frame: wgpu::Buffer,
     looks: wgpu::Buffer,
@@ -482,44 +692,65 @@ impl RibbonGpu {
         let mut pass = begin(encoder, over);
         // Each ribbon has a number of its own in the stencil, higher than those before it.
         let mut number = 0;
-        let mut draw = |step: Step, new_number: bool, i: usize, r: &GpuRibbon| {
-            pass.set_bind_group(0, &self.bind_group, &[(i * self.stride) as u32]);
-            if new_number && (number == 0 || number == NUMBERS) {
-                number = 0;
-                pass.set_pipeline(&self.pipelines[Step::Wipe as usize]);
-                pass.set_stencil_reference(0);
-                pass.draw(0..3, 0..1);
-            }
-            number += u32::from(new_number);
-            pass.set_pipeline(&self.pipelines[step as usize]);
-            pass.set_stencil_reference(number);
-            for slot in 0..4u32 {
-                pass.set_vertex_buffer(slot, r.points.slice(u64::from(slot) * POINT_SIZE..));
-            }
-            pass.set_vertex_buffer(4, r.values.slice(..));
-            pass.set_vertex_buffer(5, r.values.slice(VALUE_SIZE..));
-            pass.draw(0..4, 0..r.stretches);
-        };
+        let mut draw =
+            |step: Step, new_number: bool, i: usize, (r, d): (&GpuRibbon, &RibbonDraw)| {
+                // The same steps as in its look.
+                let l = &d.look;
+                let shown = l
+                    .part
+                    .map_or([-EVER, EVER], |p| p.map(|s| s + d.clock - l.start));
+                let stretches = r.stretches(shown[0], shown[1]);
+                if stretches.is_empty() {
+                    return;
+                }
+                pass.set_bind_group(0, &self.bind_group, &[(i * self.stride) as u32]);
+                if new_number && (number == 0 || number == NUMBERS) {
+                    number = 0;
+                    pass.set_pipeline(&self.pipelines[Step::Wipe as usize]);
+                    pass.set_stencil_reference(0);
+                    pass.draw(0..3, 0..1);
+                }
+                number += u32::from(new_number);
+                pass.set_pipeline(&self.pipelines[step as usize]);
+                pass.set_stencil_reference(number);
+                for slot in 0..4u32 {
+                    pass.set_vertex_buffer(slot, r.points.slice(u64::from(slot) * POINT_SIZE..));
+                }
+                pass.set_vertex_buffer(4, r.values.slice(..));
+                pass.set_vertex_buffer(5, r.values.slice(VALUE_SIZE..));
+                if !l.fades || !r.can_cross(&stretches) {
+                    pass.draw(0..4, stretches);
+                    return;
+                }
+                let count = stretches.len() as u32;
+                let in_one = count.div_ceil(PIECES).max(LEAST_IN_A_PIECE);
+                for piece in (0..count.div_ceil(in_one)).rev() {
+                    let from = stretches.start + piece * in_one;
+                    pass.draw(0..4, from..(from + in_one).min(stretches.end));
+                }
+            };
         let is_seen = |d: &RibbonDraw| d.look.opacity > 0.0;
         for (i, (o, r, d)) in ribbons() {
             if !is_seen(&d) {
                 continue;
             }
             if !o.depth_test || d.look.hidden >= OPAQUE {
-                draw(Step::InFront, true, i, r);
+                draw(Step::InFront, true, i, (r, &d));
             } else if d.look.hidden > 0.0 {
-                draw(Step::Hidden, true, i, r);
+                draw(Step::Hidden, true, i, (r, &d));
             }
         }
         for (i, (_, r, d)) in ribbons() {
-            if d.look.opacity >= OPAQUE {
-                draw(Step::Opaque, false, i, r);
+            if d.look.opacity >= OPAQUE && !d.look.fades {
+                draw(Step::Opaque, false, i, (r, &d));
             }
         }
         for (i, (_, r, d)) in ribbons() {
-            if is_seen(&d) && d.look.opacity < OPAQUE {
-                draw(Step::Depth, true, i, r);
-                draw(Step::Nearest, false, i, r);
+            if d.look.fades {
+                draw(Step::Fading, true, i, (r, &d));
+            } else if is_seen(&d) && d.look.opacity < OPAQUE {
+                draw(Step::Depth, true, i, (r, &d));
+                draw(Step::Nearest, false, i, (r, &d));
             }
         }
     }
@@ -576,6 +807,7 @@ fn create_pipeline(
         Step::InFront => (Greater, false, (NotEqual, NUMBERS)),
         Step::Opaque | Step::Depth => (LessEqual, true, (Always, 0)),
         Step::Nearest => (Equal, false, (NotEqual, NUMBERS)),
+        Step::Fading => (LessEqual, false, (NotEqual, NUMBERS)),
     };
     let numbers = !matches!(step, Step::Opaque | Step::Depth);
     let face = wgpu::StencilFaceState {
@@ -788,6 +1020,108 @@ mod tests {
         assert_eq!(values.len() + 2, points.len());
         // Nothing at all.
         assert!(points_of(&overlay(&[(p(1.0), p(1.0))])).0.is_empty());
+    }
+
+    /// A growing ribbon has the points of one that is uploaded whole, with one more at each end, whatever it has forgotten.
+    #[test]
+    fn a_growing_ribbon_has_the_same_points() {
+        const MOST: usize = 5;
+        let mut g = Growing {
+            most: MOST,
+            points: Vec::new(),
+            values: Vec::new(),
+        };
+        let (mut steps, mut turns) = (Vec::new(), Vec::new());
+        let point = |i: usize, x: f32| RibbonPoint {
+            at: [x, 0.0, 0.0],
+            up: UP,
+            step: i as f32,
+            value: 10.0 * i as f32,
+            // One gap.
+            joined: i != 7,
+        };
+        for i in 0..40 {
+            let changed = g.push(&mut steps, &mut turns, &point(i, i as f32));
+            let n = steps.len();
+            assert!(n <= 2 * MOST && n > i.min(MOST - 1), "{i}: {n}");
+            assert!(changed == n - 1 || (changed == 0 && n == MOST + 1), "{i}");
+            let last: Vec<f32> = (i + 1 - n..=i).map(|k| k as f32).collect();
+            assert_eq!(steps, last);
+            assert_eq!(turns.len(), n);
+            assert_eq!(g.values, last.iter().map(|s| s * 10.0).collect::<Vec<_>>());
+            let x: Vec<f32> = g.points.iter().map(|p| p.pos[0]).collect();
+            let around = [&last[..1], &last[..], &last[n - 1..]].concat();
+            assert_eq!(x, around);
+            let joined = |k: usize| g.points[k].joined > 0;
+            assert!(!joined(0) && !joined(1) && !joined(n + 1), "{i}: its ends");
+            for k in 2..=n {
+                assert_eq!(joined(k), last[k - 1] != 7.0, "{i}");
+            }
+        }
+        // A car that stands is one place, from when it came to when it goes; and not across a gap.
+        g.push(&mut steps, &mut turns, &point(40, 39.01));
+        let n = steps.len();
+        for i in 41..50 {
+            let changed = g.push(
+                &mut steps,
+                &mut turns,
+                &point(i, 39.0 + (i - 39) as f32 * 0.01),
+            );
+            assert_eq!((changed, steps.len()), (n - 1, n));
+        }
+        assert_eq!(steps[n - 2..], [39.0, 49.0]);
+        g.push(&mut steps, &mut turns, &point(50, 41.0));
+        let put = RibbonPoint {
+            joined: false,
+            ..point(51, 41.0)
+        };
+        g.push(&mut steps, &mut turns, &put);
+        assert_eq!(steps.last(), Some(&51.0));
+        assert_eq!(g.points[g.points.len() - 2].joined, 0);
+    }
+
+    /// How much a line has turned says whether it can cross itself, however it got its points.
+    #[test]
+    fn only_a_line_that_turns_can_cross_itself() {
+        let circle = |i: usize| -> [f32; 3] {
+            // Straight on for ten points, then round in 24.
+            let a = i.saturating_sub(10) as f32 / 24.0 * std::f32::consts::TAU;
+            let ahead = i.min(10) as f32;
+            [ahead + 4.0 * a.sin(), 0.0, 4.0 - 4.0 * a.cos()]
+        };
+        let mut o = LineOverlay::new();
+        let mut g = Growing {
+            most: 100,
+            points: Vec::new(),
+            values: Vec::new(),
+        };
+        let (mut steps, mut turns) = (Vec::new(), Vec::new());
+        for i in 0..40 {
+            let along = Along {
+                up: [UP; 2],
+                step: [i as f32, i as f32 + 1.0],
+                value: [0.0; 2],
+            };
+            o.push_along(circle(i), circle(i + 1), [255; 4], along);
+            let point = RibbonPoint {
+                at: circle(i),
+                up: UP,
+                step: i as f32,
+                value: 0.0,
+                joined: true,
+            };
+            g.push(&mut steps, &mut turns, &point);
+        }
+        let (points, _) = points_of(&o);
+        let mut whole = Vec::new();
+        for i in 0..40 {
+            let before = whole.last().copied().unwrap_or(0.0);
+            whole.push(turned(before, &points[1..i + 2]));
+        }
+        assert_eq!(whole, turns);
+        assert!(turns[10] < 0.01);
+        let half = turns[22] - turns[10];
+        assert!((half - std::f32::consts::PI).abs() < 0.2, "{half}");
     }
 
     /// While the clock runs nothing of a look changes, so nothing is written: the clock is the frame's.

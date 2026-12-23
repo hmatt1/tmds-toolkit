@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use tmds_render::{GpuOverlay, LineOverlay, OverlayDraw, Renderer, RibbonLook};
+use tmds_render::{GpuOverlay, LineOverlay, OverlayDraw, Renderer, RibbonLook, RibbonPoint};
 
 /// Names a line for as long as it is held. Whoever puts it there chooses the number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -40,6 +40,30 @@ impl HeldLines {
                 self.changes += 1;
             }
             Err(e) => self.fail(&e.to_string()),
+        }
+    }
+
+    /// Holds a line from now on that has nothing yet and grows ([`HeldLines::grow`]), with room for its last `most` points.
+    pub fn put_growing(&mut self, renderer: &mut Renderer, id: LineId, most: usize) {
+        match renderer.growing_ribbon(most) {
+            Ok(line) => {
+                self.held.insert(id, line);
+                self.changes += 1;
+            }
+            Err(e) => self.fail(&e.to_string()),
+        }
+    }
+
+    /// See [`Renderer::grow`].
+    pub fn grow(
+        &mut self,
+        renderer: &mut Renderer,
+        id: LineId,
+        anew: bool,
+        points: impl Iterator<Item = RibbonPoint>,
+    ) {
+        if let Some(line) = self.held.get_mut(&id) {
+            renderer.grow(line, anew, points);
         }
     }
 

@@ -56,8 +56,8 @@ pub use kept::{LastDrive, Stored, drive_number};
 pub use keys::{Does, Keys, is_modifier};
 pub use lines::{
     Fixed, Gradient, LINE_HEIGHT, Legend, LineBy, LineColour, LineLook, LinePart, LinePreset,
-    LineRange, LineWidth, NEXT_S, OPACITIES, PRESETS, RAMP, RANGES, Rgb, STOPS, Segment, Spreads,
-    Stop, Through, WidthIn,
+    LineRange, LineWidth, NEXT_S, OPACITIES, PRESETS, Passed, RAMP, RANGES, Rgb, STOPS, Segment,
+    Spreads, Stop, TRAIL_S, Through, Way, WidthIn,
 };
 pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
 pub use over::{StartLamp, StartSign};

@@ -277,10 +277,14 @@ commands! {
         opacity: Change<f64>,
         /// What is seen of it behind the track and the cars: `hidden`, `faint` or `full`, which puts it in front of everything.
         through: Change<Through>,
-        /// Which part is shown: `whole`, `driven` (up to where the ghost is) or `next` (where it will be soon).
+        /// Which part is shown: `whole`, `driven` (up to where the ghost is), `next` (where it will be soon) or `trail` (where it was just now,
+        /// thinner and fainter the longer ago). With `trail` for all, the car that somebody drives has one, too. If nobody says, a trail is a ribbon in
+        /// the world, 0.7 u broad and 0.65 strong; other lines are 3 points on the screen and 1.
         part: Change<LinePart>,
         /// How many seconds `next` shows, from 0.5 to 60. Kept for later while another part is shown.
         next_s: Change<f64>,
+        /// How many seconds a `trail` goes back, from 0.5 to 60; usually 2.5. Kept for later, too.
+        trail_s: Change<f64>,
         /// `own`, which tells each ghost from the others, one colour like `#ff8800`, or colours by a value: `{ "by": "speed", "stops": [{ "at": 0, "colour": "#28be46" }, ...],
         /// "range": "shown" }`. `by` is `speed` (km/h), `acceleration` (km/h per second), `slide` (degrees) or `height` (m). 2 to 8 stops,
         /// each at a place from 0 to 1 in the range; without them green, yellow and red. `range` is what the `shown` ghosts have

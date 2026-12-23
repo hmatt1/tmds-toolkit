@@ -307,7 +307,7 @@ Built and described in [lines.md](lines.md): what a look is made of, what the co
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `lines.set` | E | `ghosts`? (without: for all that have no choice of their own), `shown`?, `width`?, `width_in`? (`screen`, `world`), `opacity`?, `through`? (`hidden`, `faint`, `full`), `part`? (`whole`, `driven`, `next`), `next_s`?, `colour`?, `legend`? | `colour`: `own`, one like `#ff8800`, or `{ by, stops, range }` |
+| `lines.set` | E | `ghosts`? (without: for all that have no choice of their own), `shown`?, `width`?, `width_in`? (`screen`, `world`), `opacity`?, `through`? (`hidden`, `faint`, `full`), `part`? (`whole`, `driven`, `next`, `trail`), `next_s`?, `trail_s`?, `colour`?, `legend`? | `colour`: `own`, one like `#ff8800`, or `{ by, stops, range }` |
 | `lines.get` | Q | `ghost`? | as `lines.set` takes it |
 | `lines.get_legend` | Q | `ghost`? | what the colours stand for, and their unit |
 

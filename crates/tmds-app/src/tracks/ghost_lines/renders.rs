@@ -343,6 +343,229 @@ fn write_line_review_renders() {
     }
 }
 
+/// Trails: behind the car on three grounds, in a loop, in a jump, after a respawn, of several ghosts, from other cameras, and behind the car
+/// that is driven.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_trail_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_trail_review_renders") else {
+        return;
+    };
+    let w = Window::new(Some(&shared), [1280, 800]);
+    let v = rom_view(&w);
+    let mut a = Show {
+        w,
+        v,
+        gpu: &shared,
+        dir,
+    };
+    let looks = [
+        ("own", json!({ "colour": null })),
+        ("speed", json!({ "colour": { "by": "speed" } })),
+        (
+            "screen",
+            json!({ "colour": { "by": "speed" }, "width": null, "width_in": "screen" }),
+        ),
+    ];
+    let alone = Some(Panels {
+        list: false,
+        info: false,
+    });
+    a.call("lines.set", json!({ "shown": true, "part": "trail" }));
+    let views = |a: &mut Show<'_>, name: &str, looks: &[(&str, serde_json::Value)]| {
+        for (look, set) in looks {
+            a.call("lines.set", json!({ "width": null, "width_in": null }));
+            a.call("lines.set", set.clone());
+            for (view, yaw, pitch, distance) in [
+                ("behind", None, 0.0, 0.0),
+                ("side", Some(1.3), 0.25, 3.0),
+                ("front", Some(2.6), 0.3, 2.5),
+            ] {
+                a.v.set_mode(Mode::Follow);
+                match yaw {
+                    None => a.v.playback.reset_behind(),
+                    Some(yaw) => {
+                        a.v.playback
+                            .turn_behind(|o| (o.yaw, o.pitch, o.distance) = (yaw, pitch, distance))
+                    }
+                }
+                a.save(&format!("trail_{name}_{look}_{view}"));
+            }
+        }
+        a.v.playback.reset_behind();
+    };
+    for (track, name) in [
+        ("sta/easy/0", "stadium"),
+        ("ral/easy/1", "rally"),
+        ("des/easy/1", "desert"),
+    ] {
+        a.v.select(track).expect("selects");
+        a.v.panels = alone;
+        a.v.playback.show([false, false, true]);
+        a.settle();
+        a.v.playback.seek(700.0);
+        views(&mut a, name, &looks);
+        a.v.playback.show([true; 3]);
+        a.call(
+            "lines.set",
+            json!({ "width": null, "width_in": null, "colour": null }),
+        );
+        a.settle();
+        for (camera, mode) in [("above", Mode::Above), ("overview", Mode::Overview)] {
+            a.v.set_mode(mode);
+            a.save(&format!("trail_{name}_three_{camera}"));
+        }
+        a.v.set_mode(Mode::Follow);
+        a.save(&format!("trail_{name}_three_behind"));
+    }
+
+    // The first of each there is: upside down, long in the air, put back to a checkpoint.
+    use tmds_core::ghosts::{Ghost, GhostRecord};
+    let upside_down = |g: &Ghost| {
+        let is = |r: &GhostRecord| r.matrix().m[1][1] < -3000;
+        g.records().iter().position(is)
+    };
+    // Falling freely for half a second: each step it falls faster than in the one before.
+    let in_the_air = |g: &Ghost| {
+        let y: Vec<i32> = g.positions().map(|p| p[1]).collect();
+        let falls: Vec<bool> = y
+            .windows(3)
+            .map(|w| (w[2] - w[1]) - (w[1] - w[0]) < -8)
+            .collect();
+        falls
+            .windows(40)
+            .position(|w| w.iter().all(|f| *f))
+            .map(|i| i + 38)
+    };
+    type Find<'a> = &'a dyn Fn(&Ghost) -> Option<usize>;
+    let kinds: [(&str, Find<'_>); 2] = [("loop", &upside_down), ("jump", &in_the_air)];
+    for (name, find) in kinds {
+        let mut found = false;
+        'tracks: for track in races() {
+            a.v.select(&track).expect("selects");
+            a.settle();
+            for medal in [Medal::Gold, Medal::Silver, Medal::Bronze] {
+                let Some(at) = a.v.playback.driver(medal).and_then(|d| find(&d.ghost)) else {
+                    continue;
+                };
+                println!("{name}: {track}, {medal:?} at step {at}");
+                a.v.playback.show(Medal::ALL.map(|m| m == medal));
+                a.v.playback.set_focus(medal);
+                a.settle();
+                a.v.playback
+                    .seek(at as f64 + if name == "loop" { 25.0 } else { 0.0 });
+                views(&mut a, name, &looks[1..]);
+                found = true;
+                break 'tracks;
+            }
+        }
+        println!("{name}: {found}");
+        a.v.playback.show([true; 3]);
+        a.v.playback.set_focus(Medal::Gold);
+    }
+
+    // No medal goes back to a checkpoint. So somebody does, on the first track with one that can be reached with the gas alone: as they drive, and
+    // as the ghost of that.
+    let wheel = |a: &mut Show<'_>| {
+        a.call("drive.start", json!({}));
+        let patience = Patience::new();
+        while a.v.playback.state().drive.wheel().is_none() {
+            let v = &mut a.v;
+            a.w.frame(Vec::new(), |ui| v.ui(ui));
+            patience.check("the wheel");
+        }
+        a.call("drive.hold", json!({ "accelerate": true }));
+    };
+    a.call(
+        "lines.set",
+        json!({ "width": null, "width_in": null, "colour": { "by": "speed" } }),
+    );
+    let mut found = false;
+    for track in races() {
+        a.v.select(&track).expect("selects");
+        a.v.playback.show([false; 3]);
+        a.settle();
+        wheel(&mut a);
+        let passed = |a: &Show<'_>| {
+            let s = a.v.playback.state();
+            let w = s.drive.wheel().expect("somebody drives");
+            w.last_split().map(|(_, step)| step)
+        };
+        for _ in 0..30 {
+            if passed(&a).is_none() {
+                a.call("playback.step", json!({ "steps": 25 }));
+            }
+        }
+        if passed(&a).is_none() {
+            a.call("drive.stop", json!({ "keep": false }));
+            continue;
+        }
+        println!("a return on {track}");
+        a.call("playback.step", json!({ "steps": 60 }));
+        let save = |a: &mut Show<'_>, name: &str| {
+            for (view, yaw, pitch, distance) in
+                [("behind", 0.0, 0.0, 1.0), ("front", 2.6, 0.5, 5.0)]
+            {
+                a.v.playback
+                    .turn_behind(|o| (o.yaw, o.pitch, o.distance) = (yaw, pitch, distance));
+                a.save(&format!("trail_respawn_{name}_{view}"));
+            }
+            a.v.playback.reset_behind();
+        };
+        save(&mut a, "1_before");
+        a.call("drive.hold", json!({ "respawn": true }));
+        a.call("playback.step", json!({ "steps": 3 }));
+        a.call("drive.hold", json!({ "respawn": false }));
+        save(&mut a, "2_right_after");
+        a.call("playback.step", json!({ "steps": 90 }));
+        save(&mut a, "3_later");
+        a.call("drive.stop", json!({ "keep": true, "name": "Back" }));
+        a.settle();
+        let d = a.v.playback.driver(tmds_session::GhostKey::Number(1));
+        let d = d.expect("kept");
+        let n = d.ghost.records().len();
+        let at = (1..n).find(|i| d.ghost.is_jump(*i)).expect("a return");
+        a.v.playback.seek(at as f64 + 30.0);
+        a.v.set_mode(Mode::Follow);
+        save(&mut a, "4_ghost");
+        a.call("ghosts.remove", json!({ "ghosts": "g1" }));
+        found = true;
+        break;
+    }
+    assert!(found, "no track with a checkpoint straight ahead");
+    a.v.playback.show([true; 3]);
+
+    // Somebody drives, beside the ghosts' trails.
+    a.v.select("sta/easy/0").expect("selects");
+    a.v.panels = alone;
+    a.settle();
+    for (look, set) in &looks {
+        a.call("lines.set", json!({ "width": null, "width_in": null }));
+        a.call("lines.set", set.clone());
+        wheel(&mut a);
+        a.call("playback.step", json!({ "steps": 420 }));
+        a.save(&format!("trail_driven_{look}"));
+        a.save_window(&format!("trail_driven_{look}"));
+        a.call("drive.stop", json!({ "keep": false }));
+        a.settle();
+    }
+    // The panel, on a desktop and on a phone.
+    a.call("lines.set", json!({ "width": null, "width_in": null }));
+    for (name, size) in [("desktop", [1280, 1000]), ("phone", [390, 1500])] {
+        a.w.size = size;
+        a.settle();
+        a.v.panels = Some(Panels {
+            list: false,
+            info: true,
+        });
+        a.settle();
+        a.v.playback.seek(900.0);
+        a.v.set_mode(Mode::Follow);
+        a.save_window(&format!("trail_{name}"));
+    }
+}
+
 /// The bar under the picture, and the editor in its place, in three windows: with the medals alone, with one ghost of one's own and with five that
 /// have long names.
 #[test]

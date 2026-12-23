@@ -553,7 +553,7 @@ trigger positions are in a collapsed **Technical details** section.
   Until another look, light or skin is loaded, the cars stay as they were. Of cars in one place one is drawn,
   the followed one or the lower medal, and shadows near the followed car are left out (ghosts.md §5.5); **More options** switches
   that off.
-- **Driven lines**: each shown ghost's path through the middle of the car, in its medal's colour.
+- **Driven lines**: each shown ghost's path through the middle of the car, in its medal's colour; or a trail behind each car, also behind your own.
 - **Sound** (beside Play, and in the bar while driving; [studio/sound.md](studio/sound.md)). Off until somebody clicks it. The followed ghost then sounds like the player's car in the
   game: engine, skids, crashes, boost pads, checkpoints; the nearest other car has its engine. There is sound only while the race plays at 1x. **Volume** opens a card over the picture with the
   volume, the presets **As in the game** (without its music), **Everything** and **Signals only**, a switch for each sound, for the countdown's pictures and for the start's lamps, and the countdown before the start. The card says which sounds of this

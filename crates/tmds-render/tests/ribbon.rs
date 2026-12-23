@@ -10,7 +10,7 @@ use tmds_render::math::{look_at, mul4, perspective, transform_point, translate4}
 use tmds_render::ribbon::RAMP;
 use tmds_render::{
     Along, Camera, GpuOverlay, LineOverlay, Material, Mesh, OverlayDraw, Primitive, PrimitiveKind,
-    RenderModel, Renderer, Rgb5, RgbaImage, RibbonLook, RibbonWidth, Vertex, presets,
+    RenderModel, Renderer, Rgb5, RgbaImage, RibbonLook, RibbonPoint, RibbonWidth, Vertex, presets,
 };
 
 const SIZE: u32 = 256;
@@ -788,4 +788,238 @@ fn a_line_that_is_cut_beside_the_camera_keeps_its_colours() {
 
 fn thickness_of_row(img: &RgbaImage, y: u32) -> usize {
     (0..SIZE).filter(|x| rgb(img, *x, y) != BLACK).count()
+}
+
+/// Ten steps to the right through the middle of the picture, 0.3 u each.
+fn across() -> Vec<P> {
+    (0..=10)
+        .map(|i| [-1.5 + 0.3 * i as f32, 0.0, 0.0])
+        .collect()
+}
+
+fn trail(px: f32, steps: f32) -> RibbonLook {
+    RibbonLook {
+        part: Some([-steps, 0.0]),
+        fades: true,
+        ..colored([255; 3], RibbonWidth::Screen(px))
+    }
+}
+
+/// A trail ends where the clock is, also between two steps, gets thinner and fainter evenly towards its other end, and is the same whether it
+/// has many points or few.
+#[test]
+fn a_trail_thins_and_fades_towards_its_end() {
+    let Some(gpu) = gpu("a_trail_thins_and_fades_towards_its_end") else {
+        return;
+    };
+    let mut s = Studio::new(&gpu, &RenderModel::default());
+    let points = across();
+    let fine = s.r.upload_overlay(&path(&points, UP)).expect("upload");
+    // The same in one stretch.
+    let mut one = path(&[points[0], points[10]], UP);
+    one.along[0].step = [0.0, 10.0];
+    let one = s.r.upload_overlay(&one).expect("upload");
+    let column = |step: f32| project(&front(), [-1.5 + 0.3 * step, 0.0, 0.0]).0;
+    let (px, steps) = (24.0, 6.0);
+    // The middle is between two rows, and its end is a row thick.
+    let light_at = |img: &RgbaImage, x| {
+        let [a, b] = [SIZE / 2 - 1, SIZE / 2].map(|y| rgb(img, x, y)[0]);
+        a.max(b)
+    };
+    let mut heads = Vec::new();
+    for clock in [6.0, 7.0, 7.25, 7.5, 7.75, 8.0, 10.0] {
+        let [a, b] =
+            [&fine, &one].map(|l| s.picture(front(), &[draw_at(l, trail(px, steps), clock)]));
+        for x in 0..SIZE {
+            let step = (x as f32 + 0.5 - column(0.0)) / (column(10.0) - column(0.0)) * 10.0;
+            let left = 1.0 - (clock - step) / steps;
+            let light = light_at(&a, x);
+            let what = format!("clock {clock}, step {step}");
+            if step > clock + 0.05 || left < -0.01 {
+                assert_eq!(thickness(&a, x), 0, "{what}: nothing beyond its ends");
+                continue;
+            }
+            if step > clock - 0.05 || left < 0.02 {
+                continue;
+            }
+            assert!(light.abs_diff(light_at(&b, x)) <= 2, "{what}: few points");
+            let expected = (1.0 - (1.0 - left).powi(2)) * 255.0;
+            assert!(
+                (f32::from(light) - expected).abs() < 5.0,
+                "{what}: {light} for {expected}"
+            );
+            let thick = thickness(&a, x) as f32;
+            // What is as dark as the ground cannot be counted.
+            if light > 8 {
+                assert!(
+                    (thick - (px * left).max(1.0)).abs() <= 1.5,
+                    "{what}: {thick}"
+                );
+                // Its middle is between two rows, so that it grows by two at a time.
+                assert!(
+                    (thick - thickness(&b, x) as f32).abs() <= 2.0,
+                    "{what}: {thick} with few points {}",
+                    thickness(&b, x)
+                );
+            }
+        }
+        let head = (0..SIZE).rev().find(|x| light_at(&a, *x) > 0);
+        heads.push(head.expect("shown") as f32 + 1.0);
+        assert!(
+            (heads[heads.len() - 1] - column(clock)).abs() <= 1.0,
+            "at the car: clock {clock}, {heads:?} for {}",
+            column(clock)
+        );
+    }
+    assert!(
+        heads.is_sorted() && heads[1] < heads[2] && heads[2] < heads[3],
+        "{heads:?}"
+    );
+    // One that lies in the world, seen from far above: as thick as asked, but for its end, and not less than was asked for on the screen.
+    let high = Camera {
+        eye: [0.0, 40.0, 0.0],
+        ..above()
+    };
+    let look = RibbonLook {
+        least: 6.0,
+        width: RibbonWidth::World {
+            width: 0.1,
+            lift: 0.0,
+        },
+        ..trail(0.0, steps)
+    };
+    let img = s.picture(high, &[draw_at(&fine, look, 10.0)]);
+    let most = (0..SIZE).map(|x| thickness(&img, x)).max();
+    assert!(most.is_some_and(|t| (5..=7).contains(&t)), "{most:?}");
+    let x = |step: f32| project(&high, [-1.5 + 0.3 * step, 0.0, 0.0]).0 as u32;
+    let near_its_end = thickness(&img, x(5.2));
+    assert!((1..=2).contains(&near_its_end), "{near_its_end}");
+}
+
+/// The end of a trail that is nearly gone hides nothing behind it; and where a trail crosses itself, its newer part is seen.
+#[test]
+fn a_faint_end_hides_nothing() {
+    let Some(gpu) = gpu("a_faint_end_hides_nothing") else {
+        return;
+    };
+    let mut s = Studio::new(&gpu, &RenderModel::default());
+    // The first one is nearer and is drawn first; the other one crosses its end behind it.
+    let near = s.r.upload_overlay(&path(&across(), UP)).expect("upload");
+    let x = -1.35;
+    let behind: Vec<P> = (0..=10)
+        .map(|i| [x * 1.25, -1.5 + 0.3 * i as f32, -1.0])
+        .collect();
+    let behind = s.r.upload_overlay(&path(&behind, UP)).expect("upload");
+    let green = RibbonLook {
+        colors: [GREEN; RAMP],
+        ..trail(20.0, 200.0)
+    };
+    let red = RibbonLook {
+        colors: [RED; RAMP],
+        ..trail(20.0, 10.0)
+    };
+    let img = s.picture(
+        front(),
+        &[draw_at(&near, red, 10.0), draw_at(&behind, green, 10.0)],
+    );
+    let [r, g, _] = at(&img, &front(), [x, 0.0, 0.0]);
+    assert!(g > 200 && r < 40, "{r} {g}");
+    // Along, up, back and down through its own beginning: the crossing is as strong as the newer part. Drawn in several pieces.
+    let mut crossing: Vec<P> = Vec::new();
+    let corners = [
+        [-1.2, -0.3],
+        [0.9, -0.3],
+        [0.9, 0.9],
+        [-0.6, 0.9],
+        [-0.6, -1.2],
+    ];
+    for w in corners.windows(2) {
+        crossing.extend((0..40).map(|i| {
+            let t = i as f32 / 40.0;
+            let k = |k: usize| w[0][k] + (w[1][k] - w[0][k]) * t;
+            [k(0), k(1), 0.0]
+        }));
+    }
+    let n = crossing.len() as f32 - 1.0;
+    let line = s.r.upload_overlay(&path(&crossing, UP)).expect("upload");
+    let img = s.picture(front(), &[draw_at(&line, trail(12.0, n), n)]);
+    let [here, before, old] =
+        [[-0.6, -0.3], [-0.6, 0.0], [-0.9, -0.3]].map(|[x, y]| at(&img, &front(), [x, y, 0.0])[0]);
+    assert!(
+        here >= before && before > 200 && old < 80,
+        "{here} {before} {old}"
+    );
+}
+
+/// One that grows is, at every length, the picture of one that is uploaded whole; and growing uploads no overlay and writes no look.
+#[test]
+fn a_growing_ribbon_is_as_one_uploaded_whole() {
+    let Some(gpu) = gpu("a_growing_ribbon_is_as_one_uploaded_whole") else {
+        return;
+    };
+    let mut s = Studio::new(&gpu, &RenderModel::default());
+    let mut grown = s.r.growing_ribbon(12).expect("room");
+    let img = s.picture(front(), &[draw_at(&grown, trail(9.0, 8.0), 0.0)]);
+    assert_eq!(count(&img, |c| c != BLACK), 0, "nothing yet");
+    let place = |i: usize| -> P {
+        let a = i as f32 * 0.25;
+        // After a return to a checkpoint it goes on elsewhere.
+        let r = if i < 30 { 1.1 } else { 0.85 };
+        [a.sin() * r, a.cos() * r, 0.0]
+    };
+    let is_put = |i: usize| i == 30;
+    let mut uploads = s.r.uploads_made();
+    for i in 0..60 {
+        let point = RibbonPoint {
+            at: place(i),
+            up: UP,
+            step: i as f32,
+            value: i as f32,
+            joined: !is_put(i),
+        };
+        s.r.grow(&mut grown, false, [point].into_iter());
+        assert_eq!(s.r.uploads_made(), uploads);
+        if i < 9 || i % 3 > 0 {
+            continue;
+        }
+        let points: Vec<P> = (0..=i).map(place).collect();
+        let mut whole = path(&points, UP);
+        let gone: Vec<usize> = (0..i).filter(|k| is_put(k + 1)).collect();
+        for k in gone {
+            whole.lines.remove(k);
+            whole.along.remove(k);
+        }
+        let whole = s.r.upload_overlay(&whole).expect("upload");
+        uploads += 1;
+        for clock in [i as f32, i as f32 - 0.4] {
+            let look = RibbonLook {
+                range: [0.0, 60.0],
+                ..trail(9.0, 8.0)
+            };
+            let [a, b] = [&grown, &whole].map(|l| s.picture(front(), &[draw_at(l, look, clock)]));
+            assert!(count(&a, |c| c != BLACK) > 100, "{i}");
+            let other = (0..SIZE).flat_map(|y| (0..SIZE).map(move |x| (x, y)));
+            let other = other.filter(|(x, y)| {
+                let (a, b) = (rgb(&a, *x, *y), rgb(&b, *x, *y));
+                a[0].abs_diff(b[0]) > 2
+            });
+            assert_eq!(other.count(), 0, "{i} at {clock}");
+        }
+    }
+    // Begun anew it has nothing of before.
+    let again = (0..2).map(|i| RibbonPoint {
+        at: [i as f32 * 0.5, 0.0, 0.0],
+        up: UP,
+        step: i as f32,
+        value: 0.0,
+        joined: true,
+    });
+    s.r.grow(&mut grown, true, again);
+    let img = s.picture(front(), &[draw_at(&grown, trail(9.0, 8.0), 1.0)]);
+    assert!(at(&img, &front(), [0.25, 0.0, 0.0]) != BLACK);
+    let elsewhere = count(&img, |c| c != BLACK);
+    assert!(
+        elsewhere as f32 <= 11.0 * 0.55 * pixels_per_u(4.0),
+        "{elsewhere}"
+    );
 }

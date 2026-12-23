@@ -160,7 +160,7 @@ fn the_panel_begins_with_one_switch() {
     for text in ["Thickness", "One colour", "By speed", "More", "Low"] {
         assert!(!d.w.text.contains(text), "{text}:\n{}", d.w.text);
     }
-    d.click("Driven lines");
+    d.click("Lines");
     assert!(d.v.lines.on && d.v.playback.state().doc.lines_shown());
     d.place("Thickness");
     assert!(!d.w.text.contains("Low"), "one colour has no scale");
@@ -193,6 +193,54 @@ fn the_panel_begins_with_one_switch() {
     assert!(!d.w.text.contains("Thickness"));
 }
 
+/// Trails are beside the lines, without opening anything, and each choice is one step. Off and back, and lines and back, bring what was there.
+#[test]
+fn trails_are_found_beside_the_lines() {
+    let mut d = Desk::new(None);
+    let shown = |d: &Desk| {
+        let s = d.v.playback.state();
+        (s.doc.lines_shown(), s.doc.line(None).part)
+    };
+    d.click("Trails");
+    assert_eq!((shown(&d), d.steps()), ((true, LinePart::Trail), 1));
+    d.place("2.5");
+    d.place("0.70");
+    // As long as the slider says, in one step.
+    let rail = d.slider("Length");
+    d.press(rail.center(), true);
+    d.frame(vec![Event::PointerMoved(rail.right_center())]);
+    d.press(rail.right_center(), false);
+    d.settle();
+    assert!(d.look().trail_s > 10.0 && d.steps() == 2);
+    d.undo();
+    assert_eq!(d.look().trail_s, 2.5);
+    d.click("Off");
+    assert!(!shown(&d).0 && !d.w.text.contains("Length"));
+    d.click("Trails");
+    assert_eq!(shown(&d), (true, LinePart::Trail));
+    d.click("Lines");
+    assert_eq!(shown(&d), (true, LinePart::Whole));
+    assert!(!d.w.text.contains("Length"));
+    // Another part of the lines comes back, too, and is not lost by switching them off.
+    d.click("More");
+    d.click("So far");
+    d.click("Off");
+    d.click("Lines");
+    assert_eq!(shown(&d), (true, LinePart::Driven));
+    d.click("Trails");
+    d.click("Lines");
+    assert_eq!(shown(&d), (true, LinePart::Driven));
+    // One ghost alone.
+    d.click("Silver");
+    d.click("Trail");
+    let silver = d.v.playback.state().line(Medal::Silver.into());
+    assert_eq!(
+        (silver.part, shown(&d).1),
+        (LinePart::Trail, LinePart::Driven)
+    );
+    d.place("Length");
+}
+
 /// The colours are taken from the picture: it shows what was chosen, in the frame in which it was chosen, and nothing is uploaded for it.
 #[test]
 fn looks_change_at_once_and_upload_nothing() {
@@ -200,7 +248,7 @@ fn looks_change_at_once_and_upload_nothing() {
         return;
     };
     let mut d = Desk::new(Some(&gpu));
-    d.click("Driven lines");
+    d.click("Lines");
     let uploads = d.cost().0;
     let gold = color(Medal::Gold.into());
     assert!(d.has_colour(gold), "each its own");
@@ -267,7 +315,7 @@ fn a_ghost_can_have_a_look_of_its_own() {
     };
     let mut d = Desk::new(Some(&gpu));
     d.call("ghosts.set", json!({ "ghosts": "all", "shown": true }));
-    d.click("Driven lines");
+    d.click("Lines");
     d.click("More");
     let held = d.v.screen.picture.lines.len();
     assert_eq!((held, d.v.ghost_lines().len()), (3, 3));
@@ -301,7 +349,7 @@ fn a_ghost_can_have_a_look_of_its_own() {
     assert_eq!(d.v.ghost_lines().len(), 2);
     d.click("Show this line");
     assert_eq!(line(&d, Medal::Silver).shown, None);
-    d.click("Driven lines");
+    d.click("Off");
     assert_eq!(d.v.ghost_lines().len(), 0);
     assert!(!d.w.text.contains("still shown"));
     // A program can have the line of one ghost alone. The panel says so, and what to do about it.
@@ -324,7 +372,7 @@ fn a_ghost_can_have_a_look_of_its_own() {
     }
     // The ghost of the panel can go.
     d.v.lines.whose = Some(GhostKey::Number(9));
-    d.click("Driven lines");
+    d.click("Lines");
     assert_eq!(d.v.line_target(), None);
 }
 
@@ -403,6 +451,189 @@ fn playing_and_driving_cost_the_lines_nothing() {
     assert_no_gpu_errors(&d.v);
 }
 
+/// Only a trail fades, and one that lies on the road stays thick enough on a screen with more pixels, too.
+#[test]
+fn a_trail_is_dressed_as_one() {
+    let d = Desk::new(None);
+    let dressed = |set: Json, pixels: f32| {
+        d.call("lines.set", set);
+        look(&d.look(), [1, 2, 3], [0.0, 1.0], 7, pixels, Through::Faint)
+    };
+    let whole = dressed(json!({ "shown": true }), 2.0);
+    assert_eq!((whole.fades, whole.least, whole.part), (false, 0.0, None));
+    let trail = dressed(json!({ "part": "trail", "trail_s": 2 }), 2.0);
+    assert!(trail.fades && trail.least == 2.0 * LEAST_TRAIL);
+    let part = trail.part.expect("a part");
+    assert!((part[0] + 2.0 * 59.83).abs() < 0.2 && part[1] == 0.0);
+    assert!(matches!(trail.width, RibbonWidth::World { width, .. } if width == 0.7));
+    // One on the screen is as thin as somebody wants it.
+    let thin = dressed(json!({ "width_in": "screen", "width": 1.5 }), 2.0);
+    assert_eq!((thin.least, thin.width), (3.0, RibbonWidth::Screen(3.0)));
+    assert!(!dressed(json!({ "part": "driven" }), 1.0).fades);
+}
+
+/// Somebody drives, and the car has a trail: room for it once, then a point for each step and nothing else. The ghosts beside it have theirs. It is
+/// gone with the drive, and nothing leads across a return to the start.
+#[test]
+fn the_car_that_is_driven_has_a_trail() {
+    let Some(gpu) = gpu("the_car_that_is_driven_has_a_trail") else {
+        return;
+    };
+    let mut d = Desk::new(Some(&gpu));
+    d.call("ghosts.set", json!({ "ghosts": "gold", "shown": true }));
+    // A colour that nothing else has.
+    let set = json!({ "shown": true, "part": "trail", "width": 12, "width_in": "screen", "opacity": 1, "through": "full", "colour": "#ff00ff" });
+    d.call("lines.set", set);
+    d.call(
+        "lines.set",
+        json!({ "ghosts": "gold", "colour": "#00ffff" }),
+    );
+    d.settle();
+    let gold = line_id(Medal::Gold.into());
+    let ids = |d: &Desk| d.v.ghost_lines().iter().map(|l| l.id).collect::<Vec<_>>();
+    assert_eq!(ids(&d), [gold]);
+    // How much of the picture has nearly this colour.
+    let painted = |d: &Desk, near: [u8; 3]| {
+        let img = picture(&d.v);
+        let px = img.rgba.as_chunks::<4>().0;
+        let is = |p: &&[u8; 4]| (0..3).all(|k| p[k].abs_diff(near[k]) < 60);
+        px.iter().filter(is).count()
+    };
+    let own = |d: &Desk| painted(d, [255, 0, 255]);
+    d.call("drive.start", json!({}));
+    let patience = Patience::new();
+    while d.v.playback.state().drive.wheel().is_none() {
+        d.frame(Vec::new());
+        patience.check("the wheel");
+    }
+    // While the race waits for the person: room for the trail is asked for once.
+    for _ in 0..5 {
+        d.frame(Vec::new());
+    }
+    let uploads = d.cost().0;
+    for _ in 0..5 {
+        d.frame(Vec::new());
+        assert!(d.v.screen.picture.lines.holds(DRIVEN));
+    }
+    assert_eq!(d.cost().0, uploads, "once");
+    let step = |d: &Desk| {
+        let s = d.v.playback.state();
+        s.drive
+            .wheel()
+            .filter(|w| w.has_begun())
+            .map(|w| w.step_now())
+    };
+    let gas = Event::Key {
+        key: egui::Key::ArrowUp,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    d.frame(vec![gas]);
+    while step(&d).is_none() {
+        d.frame(Vec::new());
+        patience.check("the start");
+    }
+    d.v.set_mode(crate::tracks::camera::Mode::Overview);
+    d.frame(Vec::new());
+    assert_eq!(ids(&d), [DRIVEN, gold]);
+    assert_eq!(own(&d), 0, "it has not come from anywhere yet");
+    let (cost, lines) = (d.cost(), d.v.ghost_lines());
+    let mut most = 0;
+    while step(&d).is_some_and(|s| s < 200) {
+        d.frame(Vec::new());
+        assert_eq!(d.cost(), cost, "no upload and no look");
+        assert!(Rc::ptr_eq(&d.v.ghost_lines(), &lines));
+        // It is where the car is, in the frame that shows it.
+        let way = d.v.playback.state().drive.wheel().map(|w| w.trail());
+        assert_eq!(d.v.lines.trail.map(|t| t.way), way);
+        most = most.max(own(&d));
+    }
+    assert!(most > 100, "{most}");
+    // Other colours stand for other values: 50 km/h are above this range, and a height of 5 is below it.
+    let stops = json!([{ "at": 0, "colour": "#0000ff" }, { "at": 1, "colour": "#ff0000" }]);
+    for (by, expected, other) in [
+        ("speed", [255, 0, 0], [0, 0, 255]),
+        ("height", [0, 0, 255], [255, 0, 0]),
+    ] {
+        let range = json!({ "min": 20, "max": 25 });
+        let colour = json!({ "by": by, "stops": stops, "range": range });
+        d.call("lines.set", json!({ "colour": colour }));
+        d.frame(Vec::new());
+        let seen = [expected, other].map(|c| painted(&d, c));
+        assert!(seen[0] > 20 && seen[1] < 5, "{by}: {seen:?}");
+    }
+    // Before the first checkpoint it is put to the start, far from there: the way in between is not painted.
+    d.call("lines.set", json!({ "colour": "#ff00ff", "trail_s": 1 }));
+    d.frame(Vec::new());
+    d.call("drive.hold", json!({ "respawn": true }));
+    let mut before = own(&d);
+    let was_put = |d: &Desk| {
+        let s = d.v.playback.state();
+        let w = s.drive.wheel().expect("somebody drives");
+        w.passed(w.trail().last - 3, LineBy::Speed)
+            .any(|p| p.is_put)
+    };
+    while !was_put(&d) {
+        before = own(&d);
+        d.frame(Vec::new());
+        patience.check("the return");
+    }
+    d.frame(Vec::new());
+    let after = own(&d);
+    // The piece from before has a round end now. The way back would be twice as long as all of it.
+    assert!(
+        before > 20 && after > 20 && after > 20 && after <= before + 120,
+        "a streak: {after} after {before}"
+    );
+    // Off and on again in the middle of it.
+    d.call("lines.set", json!({ "part": "whole" }));
+    d.frame(Vec::new());
+    assert!(!ids(&d).contains(&DRIVEN) && !d.v.screen.picture.lines.holds(DRIVEN));
+    d.call("lines.set", json!({ "part": "trail" }));
+    d.frame(Vec::new());
+    assert!(ids(&d).contains(&DRIVEN));
+    d.call("drive.stop", json!({}));
+    d.settle();
+    assert_eq!(ids(&d), [gold]);
+    assert_eq!(d.v.screen.picture.lines.len(), 1);
+    assert_no_gpu_errors(&d.v);
+}
+
+/// While somebody drives alone, the colours of the trail have a scale, too.
+#[test]
+fn a_trail_has_a_scale_without_ghosts() {
+    let mut d = Desk::new(None);
+    d.call("ghosts.set", json!({ "ghosts": "all", "shown": false }));
+    d.call(
+        "lines.set",
+        json!({ "shown": true, "part": "trail", "colour": { "by": "speed" } }),
+    );
+    d.settle();
+    assert!(d.v.lines_scale().is_none(), "nobody drives");
+    d.call("drive.start", json!({}));
+    let patience = Patience::new();
+    while d.v.playback.state().drive.wheel().is_none() {
+        d.frame(Vec::new());
+        patience.check("the wheel");
+    }
+    d.frame(Vec::new());
+    let scale = d.v.lines_scale().expect("one's own");
+    assert_eq!((scale.whose, scale.legend.range), (None, [0.0, 300.0]));
+    // Beside ghosts it is theirs, and holds for all.
+    d.call("ghosts.set", json!({ "ghosts": "gold", "shown": true }));
+    d.frame(Vec::new());
+    let scale = d.v.lines_scale().expect("everybody's");
+    assert_eq!((scale.whose, scale.legend.range), (None, [100.0, 110.0]));
+    d.call("lines.set", json!({ "colour": null }));
+    let by_height = json!({ "ghosts": "gold", "colour": { "by": "height" } });
+    d.call("lines.set", by_height);
+    d.frame(Vec::new());
+    let scale = d.v.lines_scale().expect("gold's");
+    assert_eq!(scale.whose, Some(Medal::Gold.into()));
+}
+
 /// The part up to the ghost ends where its car is, whatever its offset.
 #[test]
 fn the_driven_part_ends_at_the_car() {
@@ -460,6 +691,7 @@ fn showing_a_value_does_not_change_it() {
         json!({ "width": 0.055, "width_in": "world" }),
         json!({ "opacity": 0.07 }),
         json!({ "part": "next", "next_s": 0.555 }),
+        json!({ "part": "trail", "trail_s": 0.555, "width": 0.123, "width_in": "world" }),
         range("speed", 100.0, 700.0),
         range("speed", -50.0, 99.5),
         range("height", -1000.0, 0.25),
@@ -638,7 +870,7 @@ fn the_scale_says_whose_it_is() {
 #[test]
 fn both_kinds_of_colours_are_remembered() {
     let mut d = Desk::new(None);
-    d.click("Driven lines");
+    d.click("Lines");
     d.click("More");
     d.click("By speed");
     d.click("Slide");
@@ -689,7 +921,7 @@ fn what_does_not_fit_is_tried_again_only_when_asked() {
     };
     let mut d = Desk::new(Some(&gpu));
     d.call("lines.set", json!({ "ghosts": "gold", "shown": true }));
-    d.click("Driven lines");
+    d.click("Lines");
     let id = line_id(Medal::Gold.into());
     let line = d.v.screen.picture.lines.get(id).expect("gold's line");
     line.work().fail("no memory".into());
@@ -699,9 +931,9 @@ fn what_does_not_fit_is_tried_again_only_when_asked() {
     d.settle();
     assert!(d.w.text.contains("cannot be shown: no memory"));
     assert_eq!((d.cost().0, d.v.screen.picture.lines.len()), (uploads, 0));
-    d.click("Driven lines");
+    d.click("Off");
     assert!(!d.w.text.contains("cannot be shown"));
-    d.click("Driven lines");
+    d.click("Lines");
     assert_eq!(d.v.screen.picture.lines.len(), 1);
 }
 
@@ -726,8 +958,14 @@ fn everything_fits_a_phone_and_sends_commands() {
     v.lines.is_open = true;
     for set in [
         json!({ "shown": true, "part": "next", "width_in": "world" }),
-        json!({ "colour": colour }),
+        json!({ "part": "trail" }),
+        json!({ "part": "next", "colour": colour }),
     ] {
+        let seconds = if set["part"] == "trail" {
+            "Length"
+        } else {
+            "Seconds"
+        };
         call(&w, set);
         for whose in [None, Some(GhostKey::from(Medal::Silver))] {
             v.lines.whose = whose;
@@ -743,7 +981,7 @@ fn everything_fits_a_phone_and_sends_commands() {
             assert_eq!(outside.count(), 0, "{}", w.text);
             let found = strangers(&w.ctx, place, &w.painted);
             assert!(found.is_empty(), "without a command: {found:#?}");
-            for text in ["Seconds", "Strength", "Behind things", "Less"] {
+            for text in ["Trails", seconds, "Strength", "Behind things", "Less"] {
                 assert!(w.text.contains(text), "{text}:\n{}", w.text);
             }
         }
@@ -835,7 +1073,14 @@ fn how_long_lines_take() {
                 "ribbons of 2 m",
                 json!({ "opacity": null, "width": 2, "width_in": "world" }),
             ),
-            ("dragging the slider", json!({ "width": null })),
+            (
+                "trails",
+                json!({ "part": "trail", "width": null, "width_in": null }),
+            ),
+            (
+                "dragging the slider",
+                json!({ "part": null, "width": null }),
+            ),
         ];
         for (what, look) in looks {
             call(&w, "lines.set", look);
@@ -868,6 +1113,101 @@ fn how_long_lines_take() {
                 println!(
                     "{n:3} lines, {mode:?}, {what}: handed over median {:?}, 95 % under {:?}; drawn median {:?}, 95 % under {:?}",
                     handed[100], handed[190], drawn[100], drawn[190]
+                );
+            }
+        }
+    }
+}
+
+/// Prints how long a picture of 1920 x 1080 takes while somebody drives a real track beside three ghosts, with their own trail and without it, in turns
+/// within one drive. The ghosts' lines are the same in both: only what the driver's trail costs differs. As above.
+#[test]
+#[ignore = "needs TMDS_ROM, prints times, checks nothing"]
+fn how_long_a_trail_takes_while_driving() {
+    use crate::viewers::SourceView;
+
+    let Some(shared) = gpu("how_long_a_trail_takes_while_driving") else {
+        return;
+    };
+    let mut w = Window::new(Some(&shared), [1920, 1080]);
+    let mut v = crate::tracks::ghost_tests::rom_view(&w);
+    v.select("sta/easy/0").expect("selects");
+    let call = |w: &Window, name: &str, params| {
+        let done = w.host.shell().session().call(Caller::Person, name, params);
+        done.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    let frame = |w: &mut Window, v: &mut TracksView, events| {
+        w.frame(events, |ui| v.ui(ui));
+    };
+    let patience = Patience::new();
+    let look = json!({ "shown": true, "part": "trail", "colour": { "by": "speed" } });
+    call(&w, "ghosts.set", json!({ "ghosts": "all", "shown": true }));
+    call(&w, "lines.set", look);
+    while v.screen.picture.lines.len() < 3 {
+        frame(&mut w, &mut v, Vec::new());
+        patience.check("the lines");
+    }
+    for ghost in ["gold", "silver", "bronze"] {
+        call(&w, "lines.set", json!({ "ghosts": ghost, "part": "trail" }));
+    }
+    call(&w, "drive.start", json!({}));
+    let gas = Event::Key {
+        key: egui::Key::ArrowUp,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut w, &mut v, vec![gas]);
+    let begun = |v: &TracksView| {
+        let s = v.playback.state();
+        s.drive.wheel().is_some_and(|w| w.has_begun())
+    };
+    while !begun(&v) {
+        frame(&mut w, &mut v, Vec::new());
+        patience.check("the start");
+    }
+    for _ in 0..300 {
+        frame(&mut w, &mut v, Vec::new());
+    }
+    for seconds in [2.5, 60.0] {
+        // Handed over and drawn, without and with.
+        let mut times: [[Vec<Duration>; 2]; 2] = Default::default();
+        for round in 0..40 {
+            let on = round % 2;
+            let part = ["whole", "trail"][on];
+            call(&w, "lines.set", json!({ "part": part, "trail_s": seconds }));
+            for i in 0..110 {
+                let start = std::time::Instant::now();
+                frame(&mut w, &mut v, Vec::new());
+                let handed = start.elapsed();
+                let all = wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                };
+                shared.device.poll(all).expect("the device");
+                let drawn = start.elapsed();
+                assert_eq!(v.screen.picture.lines.holds(DRIVEN), on == 1);
+                // The room for it is asked for before the race.
+                if i >= 10 {
+                    times[on][0].push(handed);
+                    times[on][1].push(drawn);
+                }
+            }
+        }
+        assert!(v.is_driving());
+        assert_no_gpu_errors(&v);
+        for (on, of) in times.iter_mut().enumerate() {
+            for (what, all) in ["handed over", "drawn"].into_iter().zip(of) {
+                all.sort();
+                let at = |share: f32| all[((all.len() - 1) as f32 * share) as usize];
+                let trail = ["without", "with"][on];
+                println!(
+                    "{trail} a trail of {seconds} s, {what}: median {:?}, 95 % under {:?}, 99 % under {:?}, most {:?}",
+                    at(0.5),
+                    at(0.95),
+                    at(0.99),
+                    at(1.0)
                 );
             }
         }

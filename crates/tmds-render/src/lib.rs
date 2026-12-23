@@ -52,7 +52,7 @@ pub use model::{
 pub use over::{DS_SCREEN, OverDraw, OverFit};
 pub use overlay::{GpuOverlay, Line, LineOverlay, OverlayDraw, surface_color, validate_overlay};
 pub use presets::Preset;
-pub use ribbon::{Along, RibbonLook, RibbonWidth};
+pub use ribbon::{Along, RibbonLook, RibbonPoint, RibbonWidth};
 pub use scene::{Camera, Fog, Light, ModelTransform, Scene, ToonShading, ViewMode, Wireframe};
 
 /// Re-export of the wgpu this crate is built against.

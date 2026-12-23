@@ -1137,3 +1137,125 @@ fn a_call_has_room_for_the_largest_ghost() {
     let call = json!({ "from": { "bytes": largest }, "name": "x".repeat(64) });
     assert!(call.to_string().len() + 1000 < MAX_CALL);
 }
+
+/// What the trail of the car that is driven is made of: where it is shown, each update once, and the same values as those of the ghost it becomes.
+#[test]
+fn a_drive_tells_the_way_it_has_come() {
+    let mut s = session();
+    call(&mut s, SCRIPT, "drive.start", json!({}));
+    let hold = json!({ "accelerate": true, "left": true });
+    call(&mut s, SCRIPT, "drive.hold", hold);
+    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 481 }));
+    let all = |s: &Session, by| wheel(s).passed(0, by).collect::<Vec<Passed>>();
+    let ways = LineBy::ALL.map(|by| all(&s, by));
+    let last = wheel(&s).trail().last;
+    let numbers: Vec<u64> = ways[0].iter().map(|p| p.number).collect();
+    assert_eq!(numbers, (last - 481..=last).collect::<Vec<_>>());
+    assert!(ways[0][0].is_put && ways[0][1..].iter().all(|p| !p.is_put));
+    // Only what is new.
+    let some: Vec<Passed> = wheel(&s).passed(last - 3, LineBy::Speed).collect();
+    assert_eq!(some, ways[0][479..]);
+    assert_eq!(wheel(&s).passed(last, LineBy::Speed).count(), 0);
+
+    call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
+    let race = s.state().race.as_ref().expect("a race");
+    let d = race.driver(GhostKey::Number(1)).expect("kept");
+    let n = d.ghost.records().len();
+    assert!(n > 290, "{n}");
+    for (by, way) in LineBy::ALL.into_iter().zip(&ways) {
+        let values = d.values(by);
+        // The ghost has not the last update. Nobody knew at the end how it would go on.
+        let way = &way[way.len() - n - 1..];
+        for i in 20..n - 20 {
+            // A drive knows the speed's change until now, a ghost the one around each moment: the same six steps later.
+            let late = if by == LineBy::Acceleration { 6 } else { 0 };
+            let (a, b) = (way[i].value, values[i - late]);
+            let near = match by {
+                // A ghost's places are rounded.
+                LineBy::Speed => 0.5,
+                LineBy::Acceleration => 1.0,
+                LineBy::Slide => 0.5,
+                LineBy::Height => 0.01,
+            };
+            assert!((a - b).abs() <= near, "{by:?} at {i}: {a} for {b}");
+        }
+    }
+    let most = ways[0].iter().map(|p| p.value).fold(0.0, f32::max);
+    assert!(most > 50.0, "{most}");
+    for s in d.path() {
+        let p = &ways[0][ways[0].len() - n - 1 + s.steps[0]];
+        assert!((0..3).all(|k| (p.at[k] - s.a[k]).abs() < 0.01), "{p:?}");
+    }
+}
+
+/// After going back, a restart and a return to a checkpoint: nothing of before counts any more, or no way leads to where the car is put.
+#[test]
+fn a_drive_that_jumps_leaves_no_way_across() {
+    let mut s = driving();
+    until(&mut s, 200);
+    let before = wheel(&s).trail();
+    s.advance(FRAME * 3.0, SEEN);
+    assert!(wheel(&s).trail().goes_on_from(&before));
+    call(&mut s, ME, "drive.back", json!({ "steps": 60 }));
+    let back = wheel(&s).trail();
+    assert!(!back.goes_on_from(&before));
+    call(&mut s, ME, "drive.resume", json!({}));
+    until(&mut s, 200);
+    // A return, which before the first checkpoint puts the car to the start.
+    s.press(Buttons::RESPAWN);
+    s.advance(FRAME * 6.0, SEEN);
+    s.release(Buttons::RESPAWN);
+    s.advance(FRAME * 60.0, SEEN);
+    let way: Vec<Passed> = wheel(&s).passed(0, LineBy::Speed).collect();
+    let far = |w: &[Passed]| {
+        (0..3)
+            .map(|k| (w[1].at[k] - w[0].at[k]).powi(2))
+            .sum::<f32>()
+    };
+    let puts: Vec<usize> = (1..way.len()).filter(|i| way[*i].is_put).collect();
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert!(far(&way[puts[0] - 1..]) > 25.0, "it is put far away");
+    for (i, w) in way.windows(2).enumerate() {
+        assert!(far(w) < 9.0 || w[1].is_put, "{i}: a streak");
+    }
+    let before = wheel(&s).trail();
+    call(&mut s, ME, "drive.restart", json!({}));
+    assert!(!wheel(&s).trail().goes_on_from(&before));
+    assert!(wheel(&s).passed(0, LineBy::Speed).count() < 5);
+    // Another drive is another one, even if it has got farther and all else is the same.
+    let mut one = |step| {
+        call(&mut s, ME, "drive.stop", json!({ "keep": false }));
+        start(&mut s, json!({}));
+        until(&mut s, step);
+        wheel(&s).trail()
+    };
+    let (first, second) = (one(50), one(80));
+    assert!(second.last > first.last && second.begun == first.begun);
+    assert!(!second.goes_on_from(&first));
+}
+
+/// Between two updates the car is shown on the straight way from one place to the next: there the trail ends.
+#[test]
+fn the_way_leads_through_the_car_between_the_updates() {
+    let mut s = driving();
+    call(&mut s, ME, "playback.set", json!({ "smooth": true }));
+    until(&mut s, 100);
+    let mut between = 0;
+    for _ in 0..200 {
+        s.advance(FRAME, SEEN);
+        let w = wheel(&s);
+        let last: Vec<Passed> = w.passed(w.trail().last - 2, LineBy::Height).collect();
+        let t = w.to_go() as f32;
+        between += usize::from(t > 0.05 && t < 0.95);
+        let car = w.position();
+        for (k, car) in car.into_iter().enumerate() {
+            let at = last[1].at[k] + (last[0].at[k] - last[1].at[k]) * t;
+            let up = last[1].up[k] * LINE_HEIGHT;
+            assert!((at - up - car).abs() < 0.02, "{k}: {at} for {car}");
+        }
+        // And the clock says so.
+        let clock = s.state().stage.transport.moment();
+        assert!((clock - (w.step_now() as f64 - w.to_go())).abs() < 1.0e-9);
+    }
+    assert!(between > 100, "{between}");
+}

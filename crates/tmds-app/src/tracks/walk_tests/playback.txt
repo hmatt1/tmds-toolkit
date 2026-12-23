@@ -1,6 +1,9 @@
 # start
 +Ghosts
 +Driven lines
++Off
++Lines
++Trails
 +Detailed cars
 +Gold against
 +silver
