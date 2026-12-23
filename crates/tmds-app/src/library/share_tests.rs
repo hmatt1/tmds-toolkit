@@ -194,13 +194,15 @@ fn an_import_keeps_nothing_against_the_box() {
     let zip = dir.file("carried.zip", &a.export(&[]));
     for case in ["the box", "refused", "the command line"] {
         let memory = Memory::default();
+        let always = (case == "refused").then_some(Trouble::Refused);
+        memory.0.lock().expect("the memory").always = always;
         let mut b = App::with([1280, 1400], Box::new(memory.clone()));
         match case {
             "the box" => {
                 b.load();
                 b.app.desk.library.choose(false);
             }
-            "refused" => memory.0.lock().expect("the memory").always = Some(Trouble::Refused),
+            "refused" => {}
             _ => {
                 let args = [zip.clone().into_os_string()];
                 let (first, startup) = Startup::from_args(args.into_iter()).expect("arguments");
@@ -366,7 +368,7 @@ fn ghosts_are_kept_and_listed() {
         .map(|(i, (drive, finish))| dir.file(&format!("Lap {i}.bin"), &ghost(drive, finish)))
         .collect();
         a.drop_files(&files);
-        a.says("Your 3 ghosts are kept on this device. Ghosts can't be watched here yet.");
+        a.says("Your 3 ghosts are kept on this device.");
         assert_eq!(a.app.desk.notices.len(), 1);
         assert!(a.app.desk.ghosts.is_empty(), "not in memory as well");
         a.open(&files[0]);
@@ -383,7 +385,7 @@ fn ghosts_are_kept_and_listed() {
         // One is forgotten, and comes back.
         a.press("Forget");
         a.load();
-        a.says("Forgotten. Your own file is still where it was.");
+        a.says("Forgotten. If you have it as a file, that stays.");
         assert_eq!(a.kept().len(), 2);
         a.press("Undo");
         a.load();
@@ -434,10 +436,10 @@ fn ghosts_that_are_not_to_be_kept_are_not() {
     // Without the box, and where nothing can be kept.
     for refused in [false, true] {
         let memory = Memory::default();
+        // Before anything asks for it.
+        memory.0.lock().expect("the memory").always = refused.then_some(Trouble::Refused);
         let mut a = App::with([1280, 1400], Box::new(memory.clone()));
-        if refused {
-            memory.0.lock().expect("the memory").always = Some(Trouble::Refused);
-        } else {
+        if !refused {
             a.load();
             a.app.desk.library.choose(false);
         }

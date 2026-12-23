@@ -3,24 +3,24 @@
 Design for R1 ([requirements](requirements.md)), milestone M12.
 
 **Built so far: steps 1 to 4 of §12, and ghosts.** The game, saves and a single file are open side by side. The game, saves and ghosts are remembered,
-single files with **Keep it**. All of it can be exported to one file and added again. Ghosts can't be watched yet. What differs from the first design is in §14. How the code works today is in
+single files with **Keep it**. All of it can be exported to one file and added again. Kept drives are ghosts in the library, and ghosts are watched on their track. What differs from the first design is in §14. How the code works today is in
 [app.md](../app.md#files-and-the-library).
 
 ## 1. In short
 
 - **Add your game once.** After that the toolkit opens straight into Tracks.
 - **One button, + Add file, takes every file** (only `+` on a phone), and so does dropping it anywhere. The toolkit says what it did with the file.
-- **Library** is one page: your game, your saves, single files, how much room they take, and how to forget them.
+- **Library** is one page: your game, your saves, your ghosts, single files, how much room they take, and how to forget them.
 - **There is no "active save".** *Your tracks* lists the tracks of every save under that save's name.
 - **A single file opens on top** of the game, with **Back**. It never closes anything.
-- **The game and saves are kept** (a ticked box says so), without a question. A message says at once that a save is kept and holds player names,
+- **The game, saves and drives are kept** (a ticked box says so), without a question. A message says at once that a save is kept and holds player names,
   with **Don't keep it** beside it. A single file is kept with **Keep it**.
 - **Web:** IndexedDB. **Desktop:** a folder of our own. The same index and rules for both, no new service, one new dependency.
 
 ### What changes in the rules
 
 Until now nothing was stored between visits. These stay: nothing leaves the device; the user's own files are never changed; no name in a
-log or an error text. New: the game and saves are there next time, unless the box is unticked, and what they are called is shown where it belongs (§6.2).
+log or an error text. New: the game, saves and drives are there next time, unless the box is unticked, and what they are called is shown where it belongs (§6.2).
 
 ## 2. Three ways to do it
 
@@ -65,7 +65,7 @@ A message, until it is dismissed   [its buttons]                           only 
 
 ### 3.2 Step by step
 
-1. **First visit.** One big button, **Add your game…**, and below it a ticked box, **Keep my game and saves for next time**. The button
+1. **First visit.** One big button, **Add your game…**, and below it a ticked box, **Keep my game, saves and drives for next time**. The button
    takes any file: somebody who starts with a save or a model is not sent away.
 2. **Game added.** Tracks opens, with one message (§8). With the box unticked, the message says that the game is open for now.
 3. **Next visit.** Tracks. No message, no question.
@@ -179,7 +179,7 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 - **Import** is **+ Add file**, or dropping the file. It is recognised by its first entry, `library.json`. Other zip files are refused as before.
 - Import **adds**. What is already here is skipped, a taken name gets a number, nothing is replaced or deleted. Afterwards one message says
   how many things came back, how many were here already, and how many were left out and why. Saves in it are kept without asking again: that was the point of the file.
-- **The box still decides.** With *Keep my game and saves* unticked, where nothing can be kept, and for a file on the command line, the things are only opened until the window is
+- **The box still decides.** With *Keep my game, saves and drives* unticked, where nothing can be kept, and for a file on the command line, the things are only opened until the window is
   closed. Models and scripts are left out then, as only one can be open, and that is said.
 - **It may come from a stranger**, so reading is strict (`library/bundle.rs`). The file has to be laid out exactly as we write it: entries one behind the other without gaps or
   overlaps, nothing compressed, both headers of an entry the same, check values right, no name but `library.json` and `files/<sha1>`, each once. Anything else is
@@ -192,17 +192,28 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 
 - A **ghost file** of the game ([ghosts.md](../formats/ghosts.md)) is a kind of its own. It is kept like a save, by the same box, with **Don't keep it**. Ghosts that come together
   get one message. The whole file is kept, also what lies behind the game's part, which is not looked at: that is where our own block is (`docs/formats/studio-ghost.md`).
-- *Your ghosts* lists them with name, finish time (or *not finished*), size, and, if the game is open, the race they fit: *0:42.10 · fits Desert B2 · 31 KB*.
-- **Which race** is told by laps, checkpoints and the place where the car stands at the start, compared with the game's own gold ghosts (27 ms for all 90, once).
+- *Your ghosts* lists them with name, finish time (or *not finished*), size, and, if the game is open, their race: *0:42.10 · fits Desert B2 · 31 KB*. Without *fits* it is sure. If its buttons
+  were tried, the line says what came of it: *its buttons give exactly this drive*. **Watch it** opens the race, puts the ghost there and plays it.
+- **Which race** is told by the fingerprint of the track, if our block is behind the ghost ([studio-ghost.md](../formats/studio-ghost.md) §2.5), and nothing else counts then. Without one it is told by laps, checkpoints and the place where the car stands at the start, compared with the game's own gold ghosts (27 ms for all 90, once).
   Medal ghosts of one track begin less than 0.01 u apart, and other tracks with as many laps and checkpoints at least 1 u away, except for Stadium E4 and E5, which begin alike: both are named
-  then. "Fits none of the game's races" means a platform or puzzle track, or one that somebody has built.
+  then, **Watch it** asks which, and the answer is remembered (`on`, 7.4). "Fits none of the game's races" means a platform or puzzle track, or one that somebody has built.
 - **A ghost has no mark at its beginning**, so everything has to fit: version 4; at most 255 laps and checkpoints; times that the game's clock can show; every record exactly as the game would
   have written it, up to the size the header names; and a drive in it, which means at least 60 records, 30 of them with a movement, and a first one with a place on the map. A shorter drive, given up right after the start, is only told by our own block behind it: its mark, its length and its SHA-1 of the whole file have to be right.
   Zeros alone are valid records in which
   nothing happens, so a header and zeros pass the game's own check, but not this one. A ghost whose drive breaks off before the finish is refused as damaged.
 - The format has no check value. A wrong byte in the middle can leave a ghost that is as good as any, with a car a little beside its way.
-- **They can't be watched yet.** The messages say so, and there is no button for it. It comes with the ghost list of the session, whose `ghosts.import` takes the bytes; the place for it is
-  `ghost_out_of_library` in `flow.rs`.
+- **A ghost file that fits the open race** goes there at once. For another race there is **Watch it**: nobody is taken away from a track unasked.
+
+**Kept drives** (`library/on_track.rs`). A drive that somebody keeps is a ghost like the others:
+
+- It is stored at once, by the box and with the same words as a save, but under the picture and not in the bar above, so that it is said once. **Don't keep it** takes it out of the library, and it stays on
+  its track until the window is closed. **Keep it on this device** is there when the box is unticked.
+- **One ghost, one truth.** Whatever is done in one place counts in the other: a new name, **Forget** in the library, **Forget it** on the track, Ctrl+Z and **Bring it back**. Forgetting in the library is a step on
+  the track; its **Undo** takes that step back if nothing was done since, and else brings the ghost back as a new one.
+- **When its track is opened,** the newest five ghosts of it are there and shown. The others stay in the library, a line in the details says how many, and **Watch it** brings one. Which ones were switched off is not remembered.
+- **Names.** "Drive 7" goes on from the highest number that is in the library or on a track. Two ghosts may have one name.
+- **Warnings** name only drives that are stored nowhere and that nobody has saved as a file. They wait for the game if it is closed, until the window is closed, too.
+- Another window: what is kept there comes here at the next look. What is forgotten there stays on the track here, as only open.
 
 ## 6. Privacy
 
@@ -211,6 +222,7 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 | | Kept |
 |---|---|
 | Game | yes, unless the box is unticked |
+| Drives, and ghost files | yes, unless the box is unticked or **Don't keep it** is clicked. A drive holds its buttons, its paint and the day, and no name of anybody |
 | Save | yes, unless the box is unticked or **Don't keep it** is clicked. As the whole file, because it is checked and read again by the same code. It holds player names and what is left of deleted tracks |
 | Single file | only after **Keep it** |
 | Name given to a thing | with the thing |
@@ -335,10 +347,11 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`gone`** (only while it is not empty): files that are forgotten and still have to be removed (§7.3).
 - **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
-- **`ghost`** (only for ghosts): finish time, laps, checkpoints and where the car starts, so that the page need not read them all. It is read from the file again whenever that comes in.
+- **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, and the fingerprint of its track if it has one (`track`), so that the page need not read them all. It is read from the file again whenever that comes in.
+- **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
 - **Kinds** later: `project`. Kinds and fields that this version doesn't know are kept as they are and not shown.
 - **Settings** are a record of their own (`settings.json`, or the entry `settings` beside the list), so that a damaged setting never costs a file. So far: whether
-  the game and saves are kept (`keep`), written when somebody changes the box. It says nothing of anybody, so it is stored even if nothing else is, and outlives
+  the game, saves and drives are kept (`keep`), written when somebody changes the box; the keys for driving that are not the usual ones (`keys`); and **Smoother picture** (`smooth`). It says nothing of anybody, so it is stored even if nothing else is, and outlives
   *Forget everything*: on a shared computer the box stays unticked. As long as it is not known, or if it is damaged, nothing is kept without a click. Later: the last
   view, and which headings are open.
 - **Newer `version`:** we read nothing and change nothing, and ask for a reload (web) or an update (desktop). Older ones are converted when read.
@@ -371,7 +384,7 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 
 | When | Text | Buttons |
 |---|---|---|
-| Start | **Add your game…** · or drop the file anywhere on this page · ☑ Keep my game and saves for next time · Untick this on a shared computer. · You need the game file of TrackMania DS (USA). It usually ends in .nds. Everything stays on this device: nothing is uploaded. | |
+| Start | **Add your game…** · or drop the file anywhere on this page · ☑ Keep my game, saves and drives for next time · Untick this on a shared computer. · You need the game file of TrackMania DS (USA). It usually ends in .nds. Everything stays on this device: nothing is uploaded. | |
 | Files gone | Browsers sometimes clear what pages have kept. Add your game and your saves again, or a library that you have exported: the button above takes all of them. | |
 | Game added | Your game is ready. It is kept in this browser and opens by itself next time. *(Desktop: on this computer)* | OK |
 | …not kept | Your game is ready. It is open until you close this tab. | Keep it · OK |
@@ -400,10 +413,14 @@ One sentence says what happened, a second what it means or what to do. "Game", n
 | No answer | This browser's storage doesn't answer, so nothing can be kept now. Everything works until you close this tab. | OK |
 | Not forgotten | It is off the list, but the copy is still on this device, because another program is using it. The toolkit removes it as soon as it can. *(Or the other reasons: changed by another window, no room at all, library in use, not allowed.)* | Open the library · OK |
 | Forgotten | Forgotten. Your own file is still where it was. | Undo · OK |
-| Forget everything | Forget the game, 1 save and 1 file, and close everything? | Yes, forget everything · Keep them |
-| Ghost added | Your ghost is kept on this device. Ghosts can't be watched here yet. | Don't keep it · Open the library · OK |
-| …several | Your 3 ghosts are kept on this device. Ghosts can't be watched here yet. | Don't keep them · Open the library · OK |
-| …not kept | Your ghost is open until you close this tab. Ghosts can't be watched here yet. | Keep it · OK |
+| Forgotten, a ghost | Forgotten. If you have it as a file, that stays. | Undo · OK |
+| Forget everything | Forget the game, 1 save and 1 file, and close everything? *(With kept ghosts also: Drives that you have not saved as files are gone for good then.)* | Yes, forget everything · Keep them |
+| Ghost added | Your ghost is kept on this device. It fits Stadium A1. *(Or: It was driven on Stadium A1. Or: It fits Stadium E4 or Stadium E5.)* | Don't keep it · Watch it · Open the library · OK |
+| …several | Your 3 ghosts are kept on this device. | Don't keep them · Open the library · OK |
+| …not kept | Your ghost is open until you close this tab. It fits Stadium A1. | Keep it · Watch it · OK |
+| …which one | This ghost fits more than one track: they begin alike. On which one was it driven? | Stadium E4 · Stadium E5 · OK |
+| Drive kept | **Drive 1 is kept on this device.** You find it on this track the next time, and in the library. *(Under the picture)* | Watch it · Drive again · Save as a file · Don't keep it · OK |
+| …not kept | **Drive 1 is a ghost now, and not kept on this device.** It stays until you close this page. Save it as a file: "Add file" opens it again. | Watch it · Drive again · Save as a file · Keep it on this device · OK |
 | Half a ghost | This ghost is damaged: its drive breaks off in the middle. | OK |
 | Exported | Saved as TMDS library 2026-12-22.zip. It has your saves in it, with the player names: give it only to people who may see them. | OK |
 | Imported | Your library is back: the game, 2 saves and 1 file. Saves hold player names; anyone who uses this browser can see them. | Open the library · OK |
@@ -464,7 +481,7 @@ forgotten save.
   A script has to tell a full disk from a lost GPU, so `failed` needs a `why` in M11's table, too. Texts hold no name and no path.
 - **Ids:** what is kept has the library's (`s2`, `f3`, `game1`). What is only open now has one with an `x` (`s1x`), so the two never collide. When it is kept, it
   gets the library's; the answer of `library.keep` says which.
-- The box *Keep my game and saves* is the `keep` of the next `files.open`, not a hidden setting.
+- The box *Keep my game, saves and drives* is the `keep` of the next `files.open`, not a hidden setting.
 
 ## 10. Code
 
@@ -479,6 +496,7 @@ library/web.rs      the browser's store
 library/mod.rs      Library: sends jobs to the store, one after the other and off the UI's way, and has the last known index
 library/pages.rs    the start page and the Library page: they draw, and say what was clicked
 library/flow.rs     what happens with a file, the bars and the messages. A part of app.rs
+library/on_track.rs one ghost in the library and on its track. A part of flow.rs
 files.rs            the file browser: one for the game, one for a single file
 ```
 
@@ -546,7 +564,7 @@ Android and iOS, where the dialog may hide files with unknown endings.
    All three steps go live together.
 4. **Export and import.** Built, with ghosts as a kind of their own.
 5. **Commands**, when M11 is there: the page's buttons already call the functions behind them, one for each command of §9.
-6. Later, each on its own: working offline with a Home Screen icon; *Follow this file* on the desktop; watching ghosts; projects.
+6. Later, each on its own: working offline with a Home Screen icon; *Follow this file* on the desktop; projects. Watching ghosts and keeping drives is built (5.2).
 
 ## 13. Open questions
 
@@ -575,6 +593,7 @@ Android and iOS, where the dialog may hide files with unknown endings.
 | The empty window until the game is there | As long as the game or the list is being read; from 0.7 s on it says **Opening your game…**, after 4 s **Your game is still being opened**. A storage that does not answer is given up after 10 s |
 | The box decides | Files on the command line are never kept, whatever the box says |
 | *Forget everything* forgets | It closes saves and single files as well: afterwards the window is as on a first visit |
+| *Forget* undoes itself in the library alone | For a ghost that is on its track, too (5.2) |
 | An import keeps what is in the file | Only if the box is ticked and the file was not given on the command line; else it is only opened |
 | Import with the reader of `tmds-core` | With one of our own that only takes what we write: the other one is made for the game's zip, and takes compressed entries and searches for the directory |
 | Bytes read as `Blob` | Written as `Blob`, read into our memory at once: they are checked and parsed there |

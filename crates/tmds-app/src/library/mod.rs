@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use web_time::{Duration, Instant};
 
-use index::{Edit, Index, Item};
+use index::{Driving, Edit, Index, Item, Setting};
 use store::{Answer, Before, Found, Trouble};
 
 /// Bytes on their way into the store. In a browser they are out of our memory at once.
@@ -47,7 +47,7 @@ enum Job {
     Read(Item),
     /// The bytes are there when it has some to store.
     Change(Edit, Option<Bytes>),
-    Choose(bool),
+    Choose(Setting),
     /// This list with all its files as one.
     Export(Index),
     Clear,
@@ -84,6 +84,8 @@ struct Reply {
     index: Option<Index>,
     /// Whether games and saves are to be kept, where that has been read or stored.
     keep: Option<bool>,
+    /// How somebody drives, where that has been read.
+    driving: Option<Driving>,
 }
 
 /// How long the app stops for a file that is still being written when it is closed.
@@ -111,6 +113,7 @@ pub struct Library {
     /// The same as it has been chosen in this window, until it is stored.
     chosen: Option<bool>,
     trouble: Option<Trouble>,
+    driving: Option<Driving>,
     /// Whom to wake when an answer comes. Not known yet while the window is being made.
     ctx: Arc<Mutex<Option<egui::Context>>>,
 }
@@ -165,6 +168,7 @@ impl Library {
             keep: true,
             chosen: None,
             trouble: None,
+            driving: None,
             ctx,
         };
         library.ask(Job::Load);
@@ -219,7 +223,18 @@ impl Library {
     /// Whether games and saves are to be kept: the box. It counts at once.
     pub fn choose(&mut self, keep: bool) {
         self.chosen = Some(keep);
-        self.ask(Job::Choose(keep));
+        self.ask(Job::Choose(Setting::Keep(keep)));
+    }
+
+    /// How somebody drives, as it is stored. `None`: that has not been read.
+    pub fn driving(&self) -> Option<&Driving> {
+        self.driving.as_ref()
+    }
+
+    /// Remembers it.
+    pub fn choose_driving(&mut self, driving: Driving) {
+        self.driving = Some(driving.clone());
+        self.ask(Job::Choose(Setting::Driving(driving)));
     }
 
     pub fn keeps(&self) -> bool {
@@ -262,12 +277,21 @@ impl Library {
 
     /// The next answer, in the order of the jobs.
     pub fn poll(&mut self) -> Option<Done> {
-        let Ok(Reply { done, index, keep }) = self.rx.try_recv() else {
+        let Ok(Reply {
+            done,
+            index,
+            keep,
+            driving,
+        }) = self.rx.try_recv()
+        else {
             return self.is_out_of_patience().then_some(Done::Silent);
         };
         self.open = self.open.saturating_sub(1);
         self.since = Instant::now();
         self.silent = false;
+        if driving.is_some() {
+            self.driving = driving;
+        }
         if let Some(keep) = keep {
             self.keep = keep;
             // Stored now; or the window has not chosen anything.
@@ -351,13 +375,14 @@ fn work(store: &mut dyn store::Store, job: Job) -> Reply {
                 done: Done::Read(item, bytes, start.elapsed()),
                 index: None,
                 keep: None,
+                driving: None,
             }
         }
         Job::Change(edit, bytes) => {
             let answer = store.change(&edit, bytes.as_deref().unwrap_or(&[]));
             changed(answer, |a| Done::Changed(edit, a))
         }
-        Job::Choose(keep) => chosen(keep, store.choose(keep)),
+        Job::Choose(choice) => chosen(&choice, store.choose(&choice)),
         Job::Export(index) => {
             let read = |i: &Item| store.read(&i.file, i.len);
             let files = index.items.iter().map(read).collect();
@@ -370,10 +395,12 @@ fn work(store: &mut dyn store::Store, job: Job) -> Reply {
 fn loaded(found: Answer<Found>) -> Reply {
     let what = found.as_ref().map(|f| (f.remade, f.before)).map_err(|e| *e);
     let keep = found.as_ref().ok().map(|f| f.keep);
+    let driving = found.as_ref().ok().map(|f| f.driving.clone());
     Reply {
         done: Done::Loaded(what),
         index: found.ok().map(|f| f.index),
         keep,
+        driving,
     }
 }
 
@@ -393,12 +420,18 @@ fn exported(index: Index, files: Vec<Answer<Vec<u8>>>) -> Reply {
         done: Done::Exported(Box::new(done)),
         index: None,
         keep: None,
+        driving: None,
     }
 }
 
-fn chosen(keep: bool, answer: Answer<()>) -> Reply {
+fn chosen(choice: &Setting, answer: Answer<()>) -> Reply {
+    let keep = match choice {
+        Setting::Keep(keep) => Some(*keep),
+        Setting::Driving(_) => None,
+    };
     Reply {
-        keep: answer.is_ok().then_some(keep),
+        keep: keep.filter(|_| answer.is_ok()),
+        driving: None,
         done: Done::Chosen(answer),
         index: None,
     }
@@ -409,5 +442,6 @@ fn changed(index: Answer<Index>, done: impl FnOnce(Answer<()>) -> Done) -> Reply
         done: done(index.as_ref().map(|_| ()).map_err(|e| *e)),
         index: index.ok(),
         keep: None,
+        driving: None,
     }
 }

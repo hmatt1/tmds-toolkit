@@ -93,6 +93,8 @@ pub trait SourceView {
     fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
         Err("only the Tracks view has ghosts".to_owned())
     }
+    /// Opens this track, if it is a view of tracks, reading what it needs at once.
+    fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) {}
     /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.
     fn set_saves(&mut self, _saves: &[OpenSave], _arrived: Option<u32>) -> bool {
         false

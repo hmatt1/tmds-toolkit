@@ -62,6 +62,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
             state: *state,
             can_show: c.game.is_some_and(|g| g != State::Damaged),
             can_rename: true,
+            is_ghost: false,
         });
         let mut shown = Shown {
             place: c.place,
@@ -72,6 +73,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                 state,
                 can_show: true,
                 can_rename: false,
+                is_ghost: false,
             }),
             saves: saves.collect(),
             ghosts: Vec::new(),
@@ -84,6 +86,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                     state,
                     can_show: true,
                     can_rename: state == State::Kept,
+                    is_ghost: false,
                 })
                 .into_iter()
                 .collect(),
@@ -634,7 +637,7 @@ fn the_start_page_has_one_thing_to_do() {
                 "TrackMania DS toolkit",
                 "Add your game…",
                 "or drop the file anywhere",
-                "Keep my game and saves for next time",
+                "Keep my game, saves and drives for next time",
                 "Untick this on a shared computer.",
                 "It usually ends in .nds",
             ] {
@@ -652,7 +655,7 @@ fn the_start_page_has_one_thing_to_do() {
                 Some(Act::Add)
             );
             // The box can be unticked.
-            first(&mut w, &mut f, Some("Keep my game and saves"));
+            first(&mut w, &mut f, Some("Keep my game, saves and drives"));
             assert!(!f.keep);
             // Only a browser clears anything by itself.
             let link = "Been here before, and your files are gone?";

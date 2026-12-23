@@ -286,6 +286,7 @@ fn a_race_is_known_by_its_start() {
             laps,
             checkpoints: 2,
             start: [x, 0, 0],
+            track: None,
         };
         (TrackSource::parse(name).expect("a race"), facts)
     };
@@ -296,18 +297,56 @@ fn a_race_is_known_by_its_start() {
         race("sta/extreme/3", 9000, 1),
         race("sta/extreme/4", 9000, 1),
     ];
-    let races = Races(all.to_vec());
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counts = std::rc::Rc::clone(&asked);
+    // The fingerprint of a race is its number here.
+    let print = |t: &TrackSource| Print([t.number + 1; 20]);
+    let prints = move |t: &TrackSource| {
+        counts.set(counts.get() + 1);
+        (t.number != 1).then(|| Print([t.number + 1; 20]))
+    };
+    let races = Races::new(all.to_vec(), Box::new(prints));
     let ghost = |x, laps| race("sta/practice/0", x, laps).1;
-    for (ghost, said) in [
-        (ghost(22, 1), "fits Stadium A1"),
-        (ghost(4096 - 200, 1), "fits Desert B2"),
-        (ghost(2048, 1), "fits none of the game's races"),
-        (ghost(0, 3), "fits Rally D3"),
-        (ghost(0, 2), "fits none of the game's races"),
-        (ghost(9000, 1), "fits Stadium E4 or Stadium E5"),
-        (ghost(i32::MIN, 1), "fits none of the game's races"),
+    for (ghost, fits) in [
+        (ghost(22, 1), "Stadium A1"),
+        (ghost(4096 - 200, 1), "Desert B2"),
+        (ghost(2048, 1), ""),
+        (ghost(0, 3), "Rally D3"),
+        (ghost(0, 2), ""),
+        (ghost(9000, 1), "Stadium E4 or Stadium E5"),
+        (ghost(i32::MIN, 1), ""),
     ] {
-        assert_eq!(races.text(&ghost), said);
+        assert_eq!(names(&races.places(&ghost)), fits);
+    }
+    assert_eq!(asked.get(), 0, "only when it is needed");
+    // With a fingerprint there is no doubt, and no other track is taken for it.
+    let driven = |x, laps, by: Print| Facts {
+        track: Some(by),
+        ..ghost(x, laps)
+    };
+    for _ in 0..3 {
+        let on = |i: usize| all[i].0;
+        assert_eq!(races.places(&driven(9000, 1, print(&on(4)))), [on(4)]);
+        assert_eq!(races.places(&driven(9000, 1, print(&on(3)))), [on(3)]);
+        assert!(races.places(&driven(9000, 1, print(&on(2)))).is_empty());
+        // One that cannot be placed is nobody's.
+        assert!(races.places(&driven(4096, 1, print(&on(1)))).is_empty());
+    }
+    assert_eq!(asked.get(), 3, "each once");
+}
+
+#[test]
+fn a_fingerprint_is_forty_digits() {
+    let print = Print([0xA7; 20]);
+    let text = serde_json::to_string(&print).expect("writes");
+    assert_eq!(text, format!("\"{}\"", "a7".repeat(20)));
+    assert_eq!(serde_json::from_str::<Print>(&text).ok(), Some(print));
+    for bad in ["\"\"", "7", "\"a7\"", &text.to_uppercase()] {
+        assert!(serde_json::from_str::<Print>(bad).is_err(), "{bad}");
+    }
+    assert!(race("sta/extreme/4").is_some());
+    for no_race in ["pla/easy/1", "slot 3", "../sta/easy/0", ""] {
+        assert!(race(no_race).is_none(), "{no_race}");
     }
 }
 
@@ -319,8 +358,8 @@ fn the_games_ghosts_and_nothing_else_of_it() {
     let bytes = std::fs::read(path).expect("reading TMDS_ROM");
     let rom = Rom::open(&bytes).expect("the ROM");
     let vfs = Vfs::from_rom(&rom).expect("its files");
-    let races = Races::read(&vfs);
-    assert_eq!(races.0.len(), 90);
+    let races = Races::read(&vfs, Box::new(|_| None));
+    assert_eq!(races.all.len(), 90);
     let mut medals = std::collections::HashSet::new();
     let (mut two, mut damaged) = (0, Vec::new());
     for g in MedalGhost::all() {
@@ -329,8 +368,8 @@ fn the_games_ghosts_and_nothing_else_of_it() {
         medals.insert(vfs.find(&path).expect("it is there"));
         match look(&file) {
             Look::Ghost(facts) => {
-                let fits = races.of(&facts);
-                assert!(fits.contains(&&g.source), "{path}: {fits:?}");
+                let fits = races.places(&facts);
+                assert!(fits.contains(&g.source), "{path}: {fits:?}");
                 two += usize::from(fits.len() > 1);
                 assert!(fits.len() <= 2 && facts.time > 0, "{path}");
             }

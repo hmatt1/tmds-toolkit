@@ -20,7 +20,9 @@ use web_sys::{
 };
 use web_time::Instant;
 
-use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash, keeps, settings_with};
+use super::index::{
+    Driving, Edit, Index, MAX_INDEX_LEN, Setting, Unusable, driving, is_hash, keeps, settings_with,
+};
 use super::store::{Answer, Before, Found, Trouble, now};
 use super::{Done, Job, Reply, changed, chosen, exported, loaded};
 
@@ -99,6 +101,7 @@ async fn work(job: Job) -> Reply {
                 done: Done::Read(item, bytes, start.elapsed()),
                 index: None,
                 keep: None,
+                driving: None,
             }
         }
         Job::Change(edit, bytes) => {
@@ -112,7 +115,10 @@ async fn work(job: Job) -> Reply {
             }
             exported(index, files)
         }
-        Job::Choose(keep) => chosen(keep, choose(keep).await),
+        Job::Choose(choice) => {
+            let answer = choose(&choice).await;
+            chosen(&choice, answer)
+        }
         Job::Clear => changed(clear().await.map(|()| Index::default()), Done::Cleared),
     }
 }
@@ -335,12 +341,14 @@ pub async fn load() -> Answer<Found> {
                 before: Before::Lost,
                 remade: false,
                 keep: true,
+                driving: Driving::default(),
             });
         }
         db => db?,
     };
     let change = Change::begin(&db.0, IdbTransactionMode::Readonly)?;
-    let keep = keeps(change.settings().await?.as_deref());
+    let settings = change.settings().await?;
+    let own = (keeps(settings.as_deref()), driving(settings.as_deref()));
     let list = change.list().await;
     match list {
         Ok(index) => {
@@ -354,17 +362,19 @@ pub async fn load() -> Answer<Found> {
                 index,
                 before,
                 remade: false,
-                keep,
+                keep: own.0,
+                driving: own.1,
             })
         }
-        Err(Trouble::Damaged) => remake(&db.0, keep).await,
+        Err(Trouble::Damaged) => remake(&db.0, own).await,
         Err(e) => Err(e),
     }
 }
 
 /// The list is damaged: a new one, made of the files. Reading them ends a transaction, so what they are is found out first. It is
 /// written only if the list is still damaged then and the files are the same: another tab may have been faster.
-async fn remake(db: &IdbDatabase, keep: bool) -> Answer<Found> {
+/// `own`: the settings.
+async fn remake(db: &IdbDatabase, own: (bool, Driving)) -> Answer<Found> {
     for _ in 0..3 {
         let names = Change::begin(db, IdbTransactionMode::Readonly)?
             .files()
@@ -387,7 +397,8 @@ async fn remake(db: &IdbDatabase, keep: bool) -> Answer<Found> {
                     index,
                     before: Before::There,
                     remade: false,
-                    keep,
+                    keep: own.0,
+                    driving: own.1,
                 });
             }
             Err(e) => return Err(e),
@@ -402,7 +413,8 @@ async fn remake(db: &IdbDatabase, keep: bool) -> Answer<Found> {
             index,
             before: Before::There,
             remade: true,
-            keep,
+            keep: own.0,
+            driving: own.1,
         });
     }
     // Another tab goes on adding things without a list, which none does.
@@ -488,15 +500,15 @@ pub async fn change(edit: &Edit, bytes: Option<&Blob>) -> Answer<Index> {
     Ok(index)
 }
 
-/// Remembers whether games and saves are to be kept.
-pub async fn choose(keep: bool) -> Answer<()> {
+/// Remembers whether games and saves are to be kept, or how somebody drives.
+pub async fn choose(choice: &Setting) -> Answer<()> {
     let db = open().await?;
     let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
     if let Err(Trouble::Newer) = change.list().await {
         return Err(Trouble::Newer);
     }
     let old = change.settings().await?;
-    change.put_text(SETTINGS, settings_with(old.as_deref(), keep))?;
+    change.put_text(SETTINGS, settings_with(old.as_deref(), choice))?;
     change.done().await
 }
 

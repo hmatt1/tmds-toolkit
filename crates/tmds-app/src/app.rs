@@ -24,12 +24,82 @@ mod drives;
 #[path = "library/flow.rs"]
 mod flow;
 
-/// wgpu setup.
-///
-/// Native: egui-wgpu's defaults (the platform's primary backend, e.g. Vulkan or DX12).
+/// With what a start tries to draw.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
-    egui_wgpu::WgpuConfiguration::default()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Graphics {
+    /// Vulkan and nothing else, on a real graphics card. That takes half as long as [`Graphics::Any`].
+    Vulkan,
+    /// Whatever there is: everything is started and compared (on Windows Vulkan, DirectX 12 and OpenGL).
+    Any,
+}
+
+/// wgpu setup. [`Graphics::Any`] are egui-wgpu's defaults, which also go by the variables `WGPU_...`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn wgpu_options(graphics: Graphics) -> egui_wgpu::WgpuConfiguration {
+    use std::sync::Arc;
+
+    let mut options = egui_wgpu::WgpuConfiguration::default();
+    if let (Graphics::Vulkan, egui_wgpu::WgpuSetup::CreateNew(setup)) =
+        (graphics, &mut options.wgpu_setup)
+    {
+        setup.instance_descriptor.backends = wgpu::Backends::VULKAN;
+        setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+            let can_show = |a: &&wgpu::Adapter| surface.is_none_or(|s| a.is_surface_supported(s));
+            let all = adapters.iter().filter(can_show);
+            let ranked = all.filter_map(|a| Some((rank(a.get_info().device_type)?, a)));
+            // The first of the best, as the system lists them.
+            let best = ranked.min_by_key(|(rank, _)| *rank);
+            best.map(|(_, a)| a.clone())
+                .ok_or_else(|| "no graphics card with Vulkan".to_owned())
+        }));
+    }
+    options
+}
+
+/// Which one is taken: a card of its own first. `None`: not with Vulkan alone. A processor that draws is the last resort, and with something
+/// else there may be a real card.
+#[cfg(not(target_arch = "wasm32"))]
+fn rank(kind: wgpu::DeviceType) -> Option<u8> {
+    match kind {
+        wgpu::DeviceType::DiscreteGpu => Some(0),
+        wgpu::DeviceType::IntegratedGpu => Some(1),
+        wgpu::DeviceType::VirtualGpu => Some(2),
+        wgpu::DeviceType::Other => Some(3),
+        wgpu::DeviceType::Cpu => None,
+    }
+}
+
+/// Starts with Vulkan, and with everything if that cannot be. `has_begun`: the app was there, so whatever ended it is no matter of the start.
+/// `is_chosen`: somebody has said with what to draw.
+///
+/// # Errors
+/// What the last try has said.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn start_with<E>(
+    is_chosen: bool,
+    has_begun: impl Fn() -> bool,
+    mut run: impl FnMut(Graphics) -> Result<(), E>,
+) -> Result<(), E> {
+    // Elsewhere there is only one to choose from.
+    if is_chosen || !cfg!(any(windows, target_os = "linux")) {
+        return run(Graphics::Any);
+    }
+    match run(Graphics::Vulkan) {
+        Err(_) if !has_begun() => {
+            say("there is no Vulkan here that can be used: trying everything else");
+            run(Graphics::Any)
+        }
+        done => done,
+    }
+}
+
+/// Whether one of wgpu's own variables says with what to draw.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn graphics_are_chosen() -> bool {
+    ["WGPU_BACKEND", "WGPU_POWER_PREF", "WGPU_ADAPTER_NAME"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some())
 }
 
 /// wgpu setup.
@@ -569,6 +639,43 @@ mod tests {
         // Until both threads have ended.
         let said: Vec<&str> = rx.iter().collect();
         assert_eq!(said, ["slow"]);
+    }
+
+    /// Without Vulkan the app starts all the same, once; and it is never started again after it has run.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_computer_without_vulkan_starts_with_something_else() {
+        use Graphics::{Any, Vulkan};
+        let tries = |is_chosen, works: &[Graphics], begins: bool| {
+            let tried = std::cell::RefCell::new(Vec::new());
+            let done = start_with(
+                is_chosen,
+                || begins,
+                |g| {
+                    tried.borrow_mut().push(g);
+                    works.contains(&g).then_some(()).ok_or(g)
+                },
+            );
+            (tried.into_inner(), done)
+        };
+        if cfg!(any(windows, target_os = "linux")) {
+            assert_eq!(tries(false, &[Vulkan, Any], false), (vec![Vulkan], Ok(())));
+            assert_eq!(tries(false, &[Any], false), (vec![Vulkan, Any], Ok(())));
+            assert_eq!(tries(false, &[], false), (vec![Vulkan, Any], Err(Any)));
+            assert_eq!(tries(false, &[], true), (vec![Vulkan], Err(Vulkan)));
+        }
+        assert_eq!(tries(true, &[Vulkan, Any], false), (vec![Any], Ok(())));
+        // A processor that draws is not taken for a card.
+        assert_eq!(rank(wgpu::DeviceType::Cpu), None);
+        assert!(rank(wgpu::DeviceType::DiscreteGpu) < rank(wgpu::DeviceType::IntegratedGpu));
+        let backends = |g| match wgpu_options(g).wgpu_setup {
+            egui_wgpu::WgpuSetup::CreateNew(s) => s.instance_descriptor.backends,
+            egui_wgpu::WgpuSetup::Existing(_) => wgpu::Backends::empty(),
+        };
+        assert_eq!(backends(Vulkan), wgpu::Backends::VULKAN);
+        if !graphics_are_chosen() {
+            assert!(backends(Any).contains(wgpu::Backends::DX12 | wgpu::Backends::GL));
+        }
     }
 
     #[test]

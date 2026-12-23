@@ -148,7 +148,7 @@ impl Place {
         } else {
             (format!("Your {n} ghosts"), "are")
         };
-        format!("{your} {are} kept on this device. Ghosts can't be watched here yet.")
+        format!("{your} {are} kept on this device.")
     }
 
     /// Ghosts have not been kept, or are not any more.
@@ -162,7 +162,7 @@ impl Place {
         if was_kept {
             format!("{your} {is} no longer kept. {it} open {closing}.")
         } else {
-            format!("{your} {is} open {closing}. Ghosts can't be watched here yet.")
+            format!("{your} {is} open {closing}.")
         }
     }
 
@@ -257,7 +257,7 @@ impl Place {
 }
 
 /// The box, on both pages. A new visitor has not chosen yet.
-const KEEP: &str = "Keep my game and saves for next time";
+const KEEP: &str = "Keep my game, saves and drives for next time";
 const SHARED: &str = "Untick this on a shared computer.";
 
 /// Another window holds the library.
@@ -308,7 +308,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
             let below = if s.save_waits {
                 "Your save is here. Your tracks are built from the blocks in the game."
             } else {
-                "See the tracks, cars and sounds in your own copy of the game."
+                "Drive on the tracks in your own copy of the game, and look at everything that is in it."
             };
             ui.label(egui::RichText::new(below).size(15.0));
             ui.add_space(24.0);
@@ -399,6 +399,8 @@ pub struct Row<'a> {
     /// Whether there is something to be seen.
     pub can_show: bool,
     pub can_rename: bool,
+    /// It is watched, not looked at.
+    pub is_ghost: bool,
 }
 
 pub struct Shown<'a> {
@@ -465,7 +467,9 @@ impl Row<'_> {
                 self.thing,
                 Thing::Single | Thing::Ghost(_) | Thing::Stored(_)
             );
-            let (label, hover) = if is_file {
+            let (label, hover) = if self.is_ghost {
+                ("Watch it", "Opens its track, where it drives")
+            } else if is_file {
                 ("Open", "Look at it")
             } else {
                 ("Show tracks", "Go to its tracks")
@@ -684,7 +688,13 @@ fn question(s: &Shown<'_>) -> String {
     } else {
         format!("{} and {last}", all.join(", "))
     };
-    format!("Forget {list}, and close everything?")
+    // A drive is nowhere else, unless somebody has saved it. Those that are not kept are asked about by name.
+    let gone = if kept(&s.ghosts) == 0 {
+        ""
+    } else {
+        " Drives that you have not saved as files are gone for good then."
+    };
+    format!("Forget {list}, and close everything?{gone}")
 }
 
 /// First what is to be in the file, then the button that makes it.

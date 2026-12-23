@@ -1,4 +1,5 @@
-//! The browser's own question before a page is left, for as long as something would be lost: kept drives that are in no file. What it says is the
+//! The browser's own question before a page is left, for as long as something would be lost: drives that are kept nowhere, and
+//! what is just being written into the library. What it says is the
 //! browser's; it shows it only to somebody who has clicked or pressed something on the page.
 
 use std::cell::Cell;
@@ -25,7 +26,7 @@ impl Leave {
             if asks.get() {
                 e.prevent_default();
                 // Older browsers go by this.
-                e.set_return_value("Your drives are not saved.");
+                e.set_return_value("Something of yours is not kept yet.");
             }
         };
         let listener = Closure::<dyn FnMut(_)>::new(ask);

@@ -1,7 +1,7 @@
 //! The folder, alone and as the app's worker uses it: interrupted anywhere, by several windows at once, and beside files of others.
 
-use super::super::index::NewItem;
 use super::super::index::{GAME, OTHER, SAVE};
+use super::super::index::{NewItem, Setting};
 use super::super::store::Memory;
 use super::*;
 
@@ -53,6 +53,7 @@ fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
         len: bytes.len() as u64,
         source: None,
         ghost: None,
+        on: None,
     }
 }
 
@@ -139,11 +140,11 @@ fn behaves(store: &mut dyn Store, again: &mut dyn FnMut() -> Box<dyn Store>) {
 
     // The choice is there for the others, and outlives what is forgotten.
     assert!(ok(next.load()).keep);
-    ok(store.choose(false));
+    ok(store.choose(&Setting::Keep(false)));
     assert!(!ok(next.load()).keep);
     ok(store.clear());
     assert!(!ok(again().load()).keep);
-    ok(store.choose(true));
+    ok(store.choose(&Setting::Keep(true)));
     assert!(ok(again().load()).keep);
     assert!(ok(again().load()).index.items.is_empty());
     assert_eq!(store.read(&b.file, b.len), Err(Trouble::Damaged));
@@ -168,7 +169,7 @@ fn nothing_is_made_before_something_is_kept() {
     ok(f.load());
     ok(f.clear());
     // As it is without a choice.
-    ok(f.choose(true));
+    ok(f.choose(&Setting::Keep(true)));
     assert!(!place.0.exists());
     ok(f.keep(&thing(GAME, b"x"), b"x"));
     ok(f.clear());
@@ -518,7 +519,7 @@ fn a_newer_library_is_left_alone() {
         Err(Trouble::Newer)
     );
     assert_eq!(f.clear(), Err(Trouble::Newer));
-    assert_eq!(f.choose(false), Err(Trouble::Newer));
+    assert_eq!(f.choose(&Setting::Keep(false)), Err(Trouble::Newer));
     assert_eq!(place.files(), before);
     assert_eq!(fs::read_to_string(f.list()).expect("the list"), newer);
 }
@@ -569,7 +570,7 @@ fn the_folder_of_somebody_else_is_left_alone() {
         let hash = hash_of(b"theirs");
         assert_eq!(f.forget("s1", &hash).map(drop), Err(Trouble::Refused));
         assert_eq!(f.clear(), Err(Trouble::Refused));
-        assert_eq!(f.choose(false), Err(Trouble::Refused));
+        assert_eq!(f.choose(&Setting::Keep(false)), Err(Trouble::Refused));
         assert_eq!(place.files(), [theirs], "nor is anything of ours there");
         assert_eq!(
             fs::read_to_string(place.0.join(theirs)).expect("theirs"),

@@ -34,11 +34,11 @@ fn question(names: &[String], for_good: bool) -> String {
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     let all: String = first.chain(letters).collect();
     if for_good {
-        return format!("{all} {are} not saved as a file. {they} for good.");
+        return format!("{all} {are} not kept on this device. {they} for good.");
     }
     let come = if names.len() == 1 { "comes" } else { "come" };
     format!(
-        "{all} {are} not saved as a file. {they} with the game, and {come} back if you open it again {END}."
+        "{all} {are} not kept on this device. {they} with the game, and {come} back if you open it again {END}."
     )
 }
 
@@ -83,12 +83,12 @@ mod tests {
         let one = question(&names(&["your last drive"]), true);
         assert_eq!(
             one,
-            "Your last drive is not saved as a file. It goes for good."
+            "Your last drive is not kept on this device. It goes for good."
         );
         let some = question(&names(&["Drive 1", "Mine", "your last drive"]), false);
         assert!(
             some.starts_with(
-                "Drive 1, Mine and your last drive are not saved as a file. They go with the game"
+                "Drive 1, Mine and your last drive are not kept on this device. They go with the game"
             ),
             "{some}"
         );

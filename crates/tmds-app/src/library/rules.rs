@@ -22,6 +22,7 @@ pub fn game() -> NewItem {
         len: SUPPORTED_SIZE as u64,
         source: None,
         ghost: None,
+        on: None,
     }
 }
 
@@ -250,6 +251,7 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
         len: bytes.len() as u64,
         source: None,
         ghost: facts,
+        on: None,
     }
 }
 

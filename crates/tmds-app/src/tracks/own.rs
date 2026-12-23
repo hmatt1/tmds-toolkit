@@ -229,7 +229,6 @@ impl Own {
     }
 
     /// Another list is shown, and no track of the save opens by itself.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn leave(&mut self) {
         (self.listed, self.arrived) = (false, None);
     }

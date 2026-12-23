@@ -1,10 +1,13 @@
 //! Ghost files in the library: what one is told by, what is said about it, and which races it fits (`docs/studio/library.md` 5.2). Only
 //! the game's own part is read (`docs/formats/ghosts.md`); what lies behind it is kept with the file. Of our own block there, only what every
-//! version of it has is looked at (`docs/formats/studio-ghost.md` 2.1). Pure.
+//! version of it has is looked at, and the track's fingerprint (`docs/formats/studio-ghost.md` 2.1, 2.2). Pure.
 
-use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tmds_core::ghosts::{Ghost, Medal, MedalGhost, StreamEnd, TICK, flags, load_ghost};
-use tmds_core::tracks::{HUD_MAX_TIME, HudTime, TrackSource};
+use tmds_core::tracks::{HUD_MAX_TIME, HudTime, TrackKind, TrackSource};
 use tmds_core::vfs::Vfs;
 
 /// Four times as much as the longest drive that anything of ours records (30 minutes).
@@ -39,6 +42,39 @@ fn has_our_block(file: &[u8], at: usize) -> bool {
         && sha1_smol::Sha1::from(rest).digest().bytes() == check
 }
 
+/// The fingerprint of a track: the SHA-1 of its layout (`docs/formats/studio-ghost.md` 2.5). Written as 40 digits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Print(pub [u8; 20]);
+
+impl Serialize for Print {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let text: String = self.0.iter().map(|b| format!("{b:02x}")).collect();
+        s.serialize_str(&text)
+    }
+}
+
+impl<'de> Deserialize<'de> for Print {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        let bad = || serde::de::Error::custom("no fingerprint");
+        if !super::index::is_hash(&text) {
+            return Err(bad());
+        }
+        let mut print = [0; 20];
+        for (i, b) in print.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
+        }
+        Ok(Self(print))
+    }
+}
+
+/// Where the first version of our block has the fingerprint.
+fn print_of(block: &[u8]) -> Option<Print> {
+    let is_known = block.get(8..10) == Some(&[1, 0]);
+    let print = block.get(16..36).filter(|_| is_known)?;
+    Some(Print(print.try_into().ok()?))
+}
+
 /// What the list says about a ghost. All of it can be read from its file again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
@@ -49,6 +85,9 @@ pub struct Facts {
     pub checkpoints: u32,
     /// Where the car stands when the clock starts, raw.
     pub start: [i32; 3],
+    /// Which track it was driven on. With it, the file has the buttons as well. Only ghosts that were driven in the toolkit have that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<Print>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +152,7 @@ pub fn look(file: &[u8]) -> Look {
         laps: h.lap_count,
         checkpoints: h.checkpoint_count,
         start,
+        track: is_ours.then(|| print_of(&file[behind..])).flatten(),
     })
 }
 
@@ -127,12 +167,19 @@ impl Facts {
     }
 }
 
+/// Finds out the fingerprint of a race. That takes some milliseconds: it is placed for that.
+pub type Prints = Box<dyn Fn(&TrackSource) -> Option<Print>>;
+
 /// Where the game's 90 races begin, with their laps and checkpoints: as its own ghosts have them.
-pub struct Races(Vec<(TrackSource, Facts)>);
+pub struct Races {
+    all: Vec<(TrackSource, Facts)>,
+    prints: Prints,
+    known: RefCell<HashMap<TrackSource, Option<Print>>>,
+}
 
 impl Races {
     /// Reads the gold ghosts, 27 ms for all.
-    pub fn read(vfs: &Vfs<'_>) -> Self {
+    pub fn read(vfs: &Vfs<'_>, prints: Prints) -> Self {
         let gold = MedalGhost::all().into_iter();
         let gold = gold.filter(|g| g.medal == Medal::Gold);
         let races = gold.filter_map(|g| {
@@ -143,36 +190,54 @@ impl Races {
                 laps: h.lap_count,
                 checkpoints: h.checkpoint_count,
                 start: first.position(),
+                track: None,
             };
             Some((g.source, facts))
         });
-        Self(races.collect())
+        Self::new(races.collect(), prints)
     }
 
-    /// The races that a ghost can be of. Nearly always one; two of the 90 have the same start, laps and checkpoints. None: it is of a
-    /// platform track, a puzzle or a track that somebody has built, or it was made up.
-    pub fn of(&self, ghost: &Facts) -> Vec<&TrackSource> {
+    fn new(all: Vec<(TrackSource, Facts)>, prints: Prints) -> Self {
+        Self {
+            all,
+            prints,
+            known: RefCell::default(),
+        }
+    }
+
+    /// The races that a ghost can be of. Nearly always one; two of the 90 have the same start, laps and checkpoints, and only a fingerprint
+    /// tells them apart. None: it is of a platform track, a puzzle or a track that somebody has built, or it was made up.
+    pub fn places(&self, ghost: &Facts) -> Vec<TrackSource> {
         let fits = |f: &Facts| {
             let near = |(a, b): (&i32, &i32)| a.abs_diff(*b) <= SAME_START;
             (f.laps, f.checkpoints) == (ghost.laps, ghost.checkpoints)
                 && f.start.iter().zip(&ghost.start).all(near)
         };
-        let all = self.0.iter().filter(|(_, f)| fits(f));
-        all.map(|(t, _)| t).collect()
-    }
-
-    /// "fits Stadium B1".
-    pub fn text(&self, ghost: &Facts) -> String {
-        let names: Vec<String> = self.of(ghost).into_iter().map(race_name).collect();
-        if names.is_empty() {
-            return "fits none of the game's races".into();
-        }
-        format!("fits {}", names.join(" or "))
+        let is_it = |t: &TrackSource| {
+            let Some(print) = ghost.track else {
+                return true;
+            };
+            let mut known = self.known.borrow_mut();
+            *known.entry(*t).or_insert_with(|| (self.prints)(t)) == Some(print)
+        };
+        let all = self.all.iter().filter(|(_, f)| fits(f));
+        all.map(|(t, _)| *t).filter(is_it).collect()
     }
 }
 
+/// The race with this name in the files.
+pub fn race(name: &str) -> Option<TrackSource> {
+    TrackSource::parse(name).filter(|t| t.kind == TrackKind::Race && t.as_custom().is_none())
+}
+
+/// "Stadium E4 or Stadium E5"
+pub fn names(places: &[TrackSource]) -> String {
+    let names: Vec<String> = places.iter().map(race_name).collect();
+    names.join(" or ")
+}
+
 /// As the list of tracks calls it in English.
-fn race_name(t: &TrackSource) -> String {
+pub fn race_name(t: &TrackSource) -> String {
     let suffix = t.display_suffix().unwrap_or_default();
     let place = t.folder_environment.map_or("", |e| e.name());
     format!("{place} {suffix}")

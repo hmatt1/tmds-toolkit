@@ -44,6 +44,8 @@ pub struct Host {
     pub pads: pads::Pads,
     /// The person has been told which drives go with the game that is closed next.
     pub drives_may_go: bool,
+    /// Something is being written into the library, and would be lost with the page.
+    pub keeping: bool,
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
@@ -83,6 +85,7 @@ impl Host {
             hands: Hands::default(),
             pads: pads::Pads::default(),
             drives_may_go: false,
+            keeping: false,
             #[cfg(target_arch = "wasm32")]
             leave: leave::Leave::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -132,7 +135,8 @@ impl Host {
             session.advance(seconds, seen);
             session.set_today(today());
             #[cfg(target_arch = "wasm32")]
-            self.leave.asks(session.state().has_unsaved());
+            self.leave
+                .asks(self.keeping || session.state().has_unsaved());
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.door

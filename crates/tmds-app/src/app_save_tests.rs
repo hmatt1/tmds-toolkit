@@ -21,6 +21,9 @@ use crate::test_ui::{Files, Window};
 /// Opening, keeping, forgetting: the library in the whole app.
 #[path = "library/flow_tests.rs"]
 mod flow_tests;
+/// One ghost in the library and on its track.
+#[path = "library/on_track_tests.rs"]
+mod on_track_tests;
 /// Exporting and importing it, and ghosts in it.
 #[path = "library/share_tests.rs"]
 mod share_tests;
@@ -1286,6 +1289,10 @@ fn drives_do_not_go_with_the_game_unasked() {
     use serde_json::json;
     let mut a = App::new([1280, 800]);
     a.app.show_game(Rc::new(rom()));
+    // Else they are in the library, and nobody has to ask.
+    a.load();
+    a.app.desk.library.choose(false);
+    a.load();
     let has_drive = |a: &App| a.app.host.studio().read().doc.has(1);
     let ready = |a: &mut App| {
         let patience = crate::test_ui::Patience::new();
@@ -1311,7 +1318,7 @@ fn drives_do_not_go_with_the_game_unasked() {
     a.frames(2);
     a.click("Close");
     a.frames(2);
-    a.says("My best is not saved as a file. It goes with the game, and comes back if you open it again");
+    a.says("My best is not kept on this device. It goes with the game, and comes back if you open it again");
     assert!(
         a.app.desk.game.is_some() && has_drive(&a),
         "nothing has happened yet"

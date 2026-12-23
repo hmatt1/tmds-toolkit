@@ -7,8 +7,8 @@ use eframe::egui::{self, Align2, Color32, FontId};
 use tmds_core::tracks::HudTime;
 use tmds_session::{
     Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
-    DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, Grade, Moment,
-    PlaybackSeek, PlaybackSet, Status, Wheel, gap, point_name,
+    DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, GhostsRemove, GhostsSet,
+    Grade, Moment, PlaybackSeek, PlaybackSet, Status, Stored, Wheel, Wish, gap, point_name,
 };
 
 use super::camera::Mode;
@@ -51,10 +51,15 @@ pub struct DriveView {
     dismissed: [Option<usize>; 2],
     /// The kept drive that is being saved as a file.
     saving: Option<u32>,
+    /// The followed ghost is being given another name: which one, and what has been typed.
+    renaming: Option<(GhostKey, Option<String>)>,
     /// Ctrl or the like was pressed for this.
     refused_key: bool,
     pub saver: Saver,
 }
+
+/// Letters of a name, as the library takes them.
+const NAME: usize = crate::library::rules::MAX_NAME;
 
 /// What a finish is worth, in words, and how much was missing for more.
 fn result(time: i32, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Option<String>) {
@@ -74,14 +79,14 @@ fn result(time: i32, won: Option<Grade>, goals: &[(Grade, u32)]) -> (String, Opt
     (title.to_owned(), more)
 }
 
-/// Where a drive is kept, said plainly: nobody should lose one by surprise.
-const KEPT_UNTIL: &str = if cfg!(target_arch = "wasm32") {
+/// What becomes of a drive that is only here, said plainly: nobody should lose one by surprise.
+const ONLY_HERE: &str = if cfg!(target_arch = "wasm32") {
     "It stays until you close this page. Save it as a file: \"Add file\" opens it again."
 } else {
     "It stays until you close the program. Save it as a file: \"Add file\" opens it again."
 };
 
-/// How long chosen keys last.
+/// How long chosen keys last if they cannot be stored.
 const KEYS_LAST: &str = if cfg!(target_arch = "wasm32") {
     "Keys you choose last until you close this page."
 } else {
@@ -621,6 +626,7 @@ impl TracksView {
     fn keys_card(&mut self, ui: &egui::Ui, rect: egui::Rect) {
         let keys = self.playback.state().keys.clone();
         let smooth = self.playback.state().stage.transport.smooth;
+        let keys_last = self.playback.state().keys_last;
         let changing = &mut self.driving.changing;
         let refused_key = &mut self.driving.refused_key;
         let studio = &self.playback.studio;
@@ -684,9 +690,12 @@ impl TracksView {
                             }
                         });
                 });
-            ui.weak(format!(
-                "Letters go by their place on the keyboard. {KEYS_LAST}"
-            ));
+            let last = if keys_last {
+                "Keys you choose are kept on this device."
+            } else {
+                KEYS_LAST
+            };
+            ui.weak(format!("Letters go by their place on the keyboard. {last}"));
             ui.weak(format!("{PAD}{PAD_LIMIT}"));
             let w = &mut Widgets::new(ui, studio);
             let hover = "The car glides from step to step on screens that show more than 60 pictures a second. You see it a sixtieth of a second later \
@@ -743,12 +752,24 @@ impl TracksView {
             return;
         }
         let name = self.playback.name(key);
+        let stored = self.playback.state().stored(n);
         let mut close = false;
         egui::Panel::bottom("tracks_kept").show(ui, |ui| {
             ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("Kept as {name}."));
-                ui.label(KEPT_UNTIL);
+            ui.horizontal_wrapped(|ui| match stored {
+                Some(Stored::Kept) => {
+                    ui.strong(format!("{name} is kept on this device."));
+                    ui.label("You find it on this track the next time, and in the library.");
+                }
+                Some(Stored::Waits) => {
+                    ui.strong(format!("{name} is a ghost now."));
+                }
+                Some(Stored::Open { .. }) | None => {
+                    ui.strong(format!(
+                        "{name} is a ghost now, and not kept on this device."
+                    ));
+                    ui.label(ONLY_HERE);
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, &self.playback.studio);
@@ -763,6 +784,7 @@ impl TracksView {
                     ..DriveStart::of()
                 });
                 self.save_button(ui, n, &name);
+                self.keep_button(ui, n, stored);
                 let w = &mut Widgets::new(ui, &self.playback.studio);
                 close = w.button_here(egui::Button::new("OK"), "Hides this line; the ghost stays");
             });
@@ -844,7 +866,29 @@ impl TracksView {
         }
     }
 
-    /// In the details: what can be done with the followed ghost if it is one of the project's.
+    /// Whether it is there the next time is the library's matter: only the app can do that.
+    fn keep_button(&self, ui: &mut egui::Ui, number: u32, stored: Option<Stored>) {
+        let studio = &self.playback.studio;
+        let w = &mut Widgets::new(ui, studio);
+        let (text, hover, wish) = match stored {
+            Some(Stored::Kept) => (
+                "Don't keep it",
+                "It stays here until you leave, and is not there the next time",
+                Wish::DontKeep(number),
+            ),
+            Some(Stored::Open { can: true }) => (
+                "Keep it on this device",
+                "Then it is on this track the next time, too",
+                Wish::Keep(number),
+            ),
+            _ => return,
+        };
+        if w.button_here(egui::Button::new(text), hover) {
+            studio.wish(wish);
+        }
+    }
+
+    /// Above the details: what can be done with the followed ghost if it is one of the project's.
     pub(super) fn own_ghost(&mut self, ui: &mut egui::Ui) {
         let Some((key @ GhostKey::Number(n), _)) = self.playback.focus() else {
             return;
@@ -873,11 +917,11 @@ impl TracksView {
         };
         let said = match &check {
             _ if !has_buttons => {
-                "This ghost has no buttons: it can be watched, not driven on.".to_owned()
+                "This ghost has no buttons in it. You can watch it and race against it, but not take the wheel.".to_owned()
             }
             None | Some(Check::Checking(_)) => "Trying its buttons.".to_owned(),
             Some(Check::Same) => {
-                "Its buttons are in it, and they give exactly this drive.".to_owned()
+                "Checked: its buttons give exactly this drive.".to_owned()
             }
             Some(Check::Differs { to_step, what, .. }) => {
                 let at = f64::from(tmds_core::ghosts::TICK) * *to_step as f64 / 4096.0;
@@ -886,7 +930,7 @@ impl TracksView {
             }
             Some(Check::NotChecked(why)) => format!("Its buttons could not be tried: {why}."),
         };
-        ui.add_space(4.0);
+        ui.strong(self.playback.name(key));
         ui.label(said);
         if has_buttons {
             // What goes along with it when somebody passes the file on.
@@ -916,9 +960,40 @@ impl TracksView {
             let name = self.playback.name(key);
             self.save_button(ui, n, &name);
         });
+        let stored = self.playback.state().stored(n);
+        ui.horizontal_wrapped(|ui| {
+            // Of this ghost only.
+            let (of, typed) = self.driving.renaming.get_or_insert((key, None));
+            if *of != key {
+                (*of, *typed) = (key, None);
+            }
+            let name = self.playback.name(key);
+            let w = &mut Widgets::new(ui, &self.playback.studio);
+            w.rename(typed, &name, NAME, |name| GhostsSet {
+                name: name.into(),
+                ..GhostsSet::of(key)
+            });
+            if typed.is_some() {
+                return;
+            }
+            self.keep_button(ui, n, stored);
+            let w = &mut Widgets::new(ui, &self.playback.studio);
+            let (text, hover) = match stored {
+                Some(Stored::Kept) => (
+                    "Forget it",
+                    "Takes it off this track and out of the library. Ctrl+Z brings it back.",
+                ),
+                _ => (
+                    "Remove it",
+                    "Takes it off this track. Ctrl+Z brings it back.",
+                ),
+            };
+            w.button(egui::Button::new(text), hover, || GhostsRemove::of(key));
+        });
         if self.driving.kept.is_none() {
             self.driving.saver.show_message(ui);
         }
+        ui.separator();
     }
 
     /// Tells the session how the open track can be driven on, with the balloons it is shown with.

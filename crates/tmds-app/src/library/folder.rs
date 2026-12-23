@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash, keeps, settings_with};
+use super::index::{
+    Driving, Edit, Index, MAX_INDEX_LEN, Setting, Unusable, driving, is_hash, keeps, settings_with,
+};
 use super::rules;
 use super::store::{Answer, Before, Found, Store, Trouble, now};
 
@@ -40,7 +42,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// How our mark begins. The rest is for people who come across it.
 const MARK_BEGINS: &str = "The library of the TrackMania DS toolkit";
 const MARK_SAYS: &str = "
-The toolkit keeps copies of your game and your saves here, so that they are there the next time. Your own files are somewhere else.
+The toolkit keeps copies of your game, your saves and your ghosts here, so that they are there the next time. Your own files are somewhere else.
 To remove the copies, use \"Forget\" on the toolkit's page \"Library\", or delete this folder.
 ";
 
@@ -299,6 +301,11 @@ impl Folder {
         self.text(SETTINGS).is_ok_and(|s| keeps(s.as_deref()))
     }
 
+    fn driving(&self) -> Driving {
+        let settings = self.text(SETTINGS).ok().flatten();
+        driving(settings.as_deref())
+    }
+
     /// The list as it is now, or one made of the files if it is damaged or missing. Only for a folder that is ours ([`Whose`]).
     fn read_list(&self) -> Answer<Found> {
         // Without a list, keeping the first thing was interrupted: its bytes are there.
@@ -310,12 +317,14 @@ impl Folder {
                 before: Before::There,
                 remade: false,
                 keep: self.keeps(),
+                driving: self.driving(),
             }),
             None | Some(Err(Unusable::Damaged)) => Ok(Found {
                 index: self.list_of_files()?,
                 before: Before::There,
                 remade: parsed.is_some(),
                 keep: self.keeps(),
+                driving: self.driving(),
             }),
         }
     }
@@ -481,6 +490,7 @@ impl Store for Folder {
                 before: Before::None,
                 remade: false,
                 keep: true,
+                driving: Driving::default(),
             });
         }
         // Nor where a newer version is at home.
@@ -552,9 +562,12 @@ impl Store for Folder {
         Ok(index)
     }
 
-    fn choose(&mut self, keep: bool) -> Answer<()> {
+    fn choose(&mut self, choice: &Setting) -> Answer<()> {
         if self.whose()? == Whose::Free {
-            if keep {
+            let is_usual = |d: &Driving| *d == Driving::default();
+            if matches!(choice, Setting::Keep(true))
+                || matches!(choice, Setting::Driving(d) if is_usual(d))
+            {
                 // As it is without a choice: nothing has to be made for that.
                 return Ok(());
             }
@@ -565,7 +578,7 @@ impl Store for Folder {
         let old = self.text(SETTINGS)?;
         self.put(
             &self.root.join(SETTINGS),
-            &settings_with(old.as_deref(), keep),
+            &settings_with(old.as_deref(), choice),
         )
     }
 

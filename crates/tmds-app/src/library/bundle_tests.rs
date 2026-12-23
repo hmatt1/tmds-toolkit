@@ -345,6 +345,24 @@ fn a_thing_is_what_its_bytes_are() {
         assert_eq!(got.things[0].new.name, comes);
         assert!(got.things.iter().all(|t| t.new.source.is_none()));
     }
+    // Which race a ghost is on: the name of a race, and only for a ghost.
+    for (on, comes) in [
+        ("sta/easy/0", Some("sta/easy/0")),
+        ("pla/easy/0", None),
+        ("../sta/easy/0", None),
+        ("C:/Users/somebody", None),
+        ("", None),
+    ] {
+        let mut list = text.clone();
+        for name in ["One", "Two"] {
+            let named = format!("\"name\": \"{name}\"");
+            assert!(list.contains(&named));
+            list = list.replace(&named, &format!("{named}, \"on\": \"{on}\""));
+        }
+        let got = read(&list, &both);
+        assert_eq!(got.things[0].new.on, None);
+        assert_eq!(got.things[1].new.on.as_deref(), comes, "{on}");
+    }
 }
 
 #[test]

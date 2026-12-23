@@ -64,7 +64,7 @@ impl App {
     }
 
     /// Frame by frame until the game is there; gives back everything that was painted before.
-    fn until_the_game(&mut self) -> String {
+    pub(super) fn until_the_game(&mut self) -> String {
         let mut painted = String::new();
         for i in 0..20_000 {
             self.frames(1);
@@ -98,7 +98,7 @@ impl App {
     }
 
     /// Another window has been looked at in the meantime.
-    fn comes_back(&mut self) {
+    pub(super) fn comes_back(&mut self) {
         for focused in [false, true] {
             self.w.unfocused = !focused;
             self.frames(1);
@@ -207,7 +207,7 @@ fn a_game_that_is_not_to_be_kept_is_not() {
     let place = Place::new("not-kept");
     let mut a = App::with([1280, 900], place.open());
     a.load();
-    a.click("Keep my game and saves");
+    a.click("Keep my game, saves and drives");
     a.click("Add your game…");
     a.pick(&rom_path());
     assert_eq!(a.view(), "Tracks");
@@ -557,7 +557,7 @@ fn without_the_box_no_save_is_kept() {
     let dir = Folder::new("no-box-files");
     let mut a = App::with([1280, 900], place.open());
     a.load();
-    a.click("Keep my game and saves");
+    a.click("Keep my game, saves and drives");
     a.click("Add your game…");
     a.pick(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
     a.says("Your save is open until you close this window.");
@@ -758,7 +758,7 @@ fn a_refusal_counts_for_the_whole_visit() {
 /// The choice is there on the next visit, on both pages, in every window, and after everything has been forgotten.
 #[test]
 fn the_box_is_remembered() {
-    const BOX: &str = "Keep my game and saves";
+    const BOX: &str = "Keep my game, saves and drives";
     let place = Place::new("box");
     let dir = Folder::new("box-files");
     let mut a = App::with([390, 844], place.open());
@@ -804,7 +804,8 @@ fn nothing_is_kept_before_the_choice_is_known() {
     let dir = Folder::new("unknown-files");
     let save = dir.file("a.sav", &with_tracks(&["ONE"]));
     let memory = Memory::default();
-    let off = crate::library::index::settings_with(None, false);
+    let off =
+        crate::library::index::settings_with(None, &crate::library::index::Setting::Keep(false));
     {
         let mut m = memory.0.lock().expect("the memory");
         m.settings = Some(off);
@@ -1268,7 +1269,7 @@ fn storage_that_never_answers_is_given_up() {
     assert_eq!(a.saves(), ["s1x Summer open"]);
     // Asked again when the window is looked at, it would have twice as much to do.
     a.comes_back();
-    while !a.w.text.contains("Keep my game and saves") {
+    while !a.w.text.contains("Keep my game, saves and drives") {
         a.frames(1);
         assert!(start.elapsed().as_secs() < 5, "{}", a.w.text);
         std::thread::sleep(std::time::Duration::from_millis(5));

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::index::{GAME, Index, MAX_INDEX_LEN, NewItem, OTHER, Unusable, is_hash};
+use super::index::{GAME, GHOST, Index, MAX_INDEX_LEN, NewItem, OTHER, Unusable, is_hash};
 use super::rules;
 
 /// The largest file that is read, and so the largest that is written.
@@ -204,6 +204,9 @@ impl Bundle {
             if new.kind != GAME {
                 new.name = rules::accepted(&item.name, &[]).unwrap_or(new.name);
                 new.source = item.source.clone().filter(|s| rules::is_source(s));
+                // Nothing but the name of a race.
+                let on = item.on.as_deref().filter(|_| new.kind == GHOST);
+                new.on = on.and_then(super::ghost::race).map(|t| t.name());
             }
             things.push(Thing { new, at });
         }

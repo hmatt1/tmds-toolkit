@@ -3,7 +3,7 @@
 
 use wasm_bindgen::prelude::*;
 
-use super::index::{Edit, Index, NewItem, SAVE};
+use super::index::{Driving, Edit, Index, NewItem, SAVE, Setting};
 use super::store::{Answer, Trouble};
 use super::web;
 
@@ -48,6 +48,7 @@ fn save(bytes: &[u8]) -> NewItem {
         len: bytes.len() as u64,
         source: None,
         ghost: None,
+        on: None,
     }
 }
 
@@ -96,7 +97,7 @@ pub fn library_database() -> String {
 /// Whether games and saves are to be kept, once it is stored.
 #[wasm_bindgen]
 pub async fn library_choose(keep: bool) -> String {
-    web::choose(keep)
+    web::choose(&Setting::Keep(keep))
         .await
         .map_or_else(trouble, |()| "chosen".to_owned())
 }
@@ -106,4 +107,26 @@ pub async fn library_keeps() -> String {
     web::load()
         .await
         .map_or_else(trouble, |f| f.keep.to_string())
+}
+
+/// Remembers a key for the horn, and nothing else about driving.
+#[wasm_bindgen]
+pub async fn library_choose_horn(key: String) -> String {
+    let keys = serde_json::json!({ "horn": [key] });
+    let keys = keys.as_object().cloned().unwrap_or_default();
+    let driving = Driving {
+        keys,
+        smooth: false,
+    };
+    web::choose(&Setting::Driving(driving))
+        .await
+        .map_or_else(trouble, |()| "chosen".to_owned())
+}
+
+#[wasm_bindgen]
+pub async fn library_horn() -> String {
+    web::load().await.map_or_else(trouble, |f| {
+        let horn = f.driving.keys.get("horn");
+        horn.map_or_else(|| "usual".to_owned(), ToString::to_string)
+    })
 }

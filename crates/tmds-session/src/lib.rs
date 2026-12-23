@@ -43,7 +43,7 @@ pub use error::{Error, Kind};
 pub use frame::{CarOptions, Placed, cars};
 pub use history::{By, Caller, History};
 pub use jobs::{Ask, JobId, JobState, Slice};
-pub use kept::LastDrive;
+pub use kept::{LastDrive, Stored, drive_number};
 pub use keys::{Does, Keys, is_modifier};
 pub use lines::Segment;
 pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
@@ -51,6 +51,6 @@ pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, 
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
 pub use registry::{CommandKind, FieldSpec, Spec};
 pub use session::{Behind, Session, Stage, State};
-pub use studio::{Grounds, Picture, Reader, Report, Shell, Studio};
+pub use studio::{Grounds, Picture, Reader, Report, Shell, Studio, Wish};
 /// What the keys of whoever drives press, how the drive stands, and what it is driven on.
 pub use tmds_sim::{Buttons, Status, World};

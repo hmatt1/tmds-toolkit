@@ -112,6 +112,48 @@ impl<'a> Widgets<'a> {
         self.add(button, hover).clicked()
     }
 
+    /// Another name for something: a button, and then a field with `typed` in it, at first `now`. Enter or the button beside it sends what
+    /// is there; Escape leaves it as it was.
+    pub fn rename<C: Into<Command>>(
+        &mut self,
+        typed: &mut Option<String>,
+        now: &str,
+        most: usize,
+        make: impl Fn(String) -> C,
+    ) {
+        let Some(text) = typed else {
+            if self.add(egui::Button::new("Rename"), "").clicked() {
+                *typed = Some(now.to_owned());
+            }
+            return;
+        };
+        let is_new = text == now;
+        let edit = egui::TextEdit::singleline(text)
+            .char_limit(most)
+            .desired_width(180.0);
+        let r = self.ui.add(edit);
+        note(&r);
+        if is_new && !r.has_focus() && !r.lost_focus() {
+            r.request_focus();
+        }
+        let key = |k| self.ui.input(|i| i.key_pressed(k));
+        let (enter, escape) = (key(egui::Key::Enter), key(egui::Key::Escape));
+        let entered = r.lost_focus() && enter;
+        let has_name = !text.trim().is_empty();
+        let save = self
+            .ui
+            .add_enabled(has_name, egui::Button::new("Save name"));
+        note(&save);
+        let cancel = self.ui.button("Cancel");
+        note(&cancel);
+        if has_name && (entered || save.clicked()) {
+            self.studio.send(make(text.clone()));
+            *typed = None;
+        } else if cancel.clicked() || escape {
+            *typed = None;
+        }
+    }
+
     /// A checkbox that shows `now`.
     pub fn checkbox<C: Into<Command>>(
         &mut self,

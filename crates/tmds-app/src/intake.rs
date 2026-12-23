@@ -20,7 +20,7 @@ pub enum Intake {
     /// A single file of the game that has a viewer.
     Single(LoadedFile),
     /// A recorded drive.
-    Ghost(Box<GhostFile>),
+    Ghost(Box<WholeGhost>),
     /// A library that was exported.
     Library(Box<Bundle>),
     /// Nothing is opened, and what was open stays. The reason holds neither the file's name nor anything from it.
@@ -37,9 +37,10 @@ pub struct Save {
     pub sha1: String,
 }
 
-/// A ghost with the whole of its file: behind the game's part there can be more.
+/// A ghost as a file, with all of its bytes: behind the game's part there can be more. The session has its own ghosts, which are decoded and
+/// belong to a track (`tmds_session::GhostFile`).
 #[derive(Clone)]
-pub struct GhostFile {
+pub struct WholeGhost {
     pub facts: Facts,
     pub name: String,
     pub bytes: Vec<u8>,
@@ -122,7 +123,7 @@ pub fn sort(file: LoadedFile) -> Intake {
     match ghost::look(bytes) {
         Look::Ghost(facts) => {
             let (name, bytes, sha1) = file.into_parts();
-            return Intake::Ghost(Box::new(GhostFile {
+            return Intake::Ghost(Box::new(WholeGhost {
                 facts,
                 name,
                 bytes,

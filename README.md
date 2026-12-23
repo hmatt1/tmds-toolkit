@@ -1,9 +1,9 @@
 # TrackMania DS Toolkit
 
-**Look inside TrackMania DS.** Open your copy of the game, watch its medal ghosts race, fly around its tracks, look at
-its cars and blocks, and see how it all works, in your web browser or on your desktop.
+**Drive TrackMania DS in your browser, and look inside it.** Open your copy of the game, race against its gold ghosts, keep and
+share your best drives, fly around the tracks, look at the cars and blocks, and see how it all works. On the desktop, too.
 
-![The gold medal ghost driving on a Stadium track, seen from behind the car, with a play bar below and its lead over the silver ghost on the right](docs/images/ghosts.png)
+![Driving a blue car on a Stadium track at sunset, side by side with the red car of the gold medal ghost, with the race time and the speed in the corners](docs/images/drive.png)
 
 **[Open the toolkit in your browser →](https://hmatt1.github.io/tmds-toolkit/)**
 
@@ -17,7 +17,7 @@ Nothing to install. Your game file never leaves your computer.
 small cars on tracks built from blocks, and you can build your own tracks in an editor.
 
 Everything in the game is stored in one file, the **ROM** (see [Words you might meet](#words-you-might-meet)). This
-toolkit reads that file and shows what is inside, the same way the game itself reads it:
+toolkit reads that file, lets you **drive** on the 90 races in it, and shows what else is inside, the same way the game itself reads it:
 
 - the **tracks**: every built-in track in 3D, with its checkpoints, laps and medal times;
 - the **ghosts**: the recorded bronze, silver and gold runs, driving on their tracks;
@@ -29,18 +29,19 @@ toolkit reads that file and shows what is inside, the same way the game itself r
 - the game's **pictures**, **sound effects** and **texts**, in all six languages;
 - **your own tracks**, the ones you built in the game's editor, from your save file.
 
-It is a read-only viewer: it never changes your game file or your save.
+It never changes your game file or your save. Medals and best times in the game stay as they are, too: your drives are kept by the toolkit.
 
 ## How to use it
 
 1. Open **[the toolkit](https://hmatt1.github.io/tmds-toolkit/)** in a recent Chrome, Edge, Firefox or Safari. It
    needs **WebGPU**, which the page checks for. If your browser doesn't have it, the page tells you.
 2. Click **Add your game…** (or drag your ROM onto the page). You need your own copy of **TrackMania DS (USA)**. The
-   toolkit doesn't include the game. It remembers yours in your browser, on your device only, so next time it opens by itself.
+   toolkit doesn't include the game. It remembers yours in your browser, on your device only, so next time it opens by itself, with your drives.
    Untick the box if you don't want it to keep your files.
 3. Explore:
    - **Tracks** opens first. Pick a track on the left, then turn it, fly around it, or see it from the start line. You
-     can switch between sunrise, day and sunset. On a race, press **Play** to watch its medal ghosts drive.
+     can switch between sunrise, day and sunset. On a race, press **Play** to watch its medal ghosts, or **Drive** to race them yourself
+     ([how to drive](#how-to-drive)).
    - **Your tracks**, inside Tracks, shows the tracks you built. Add your **save file** with **+ Add file**. Emulators
      keep it beside the ROM or in a folder called Battery or Saves. It has the ROM's name and ends in `.sav` or `.dsv`.
      A copy of the save is kept on your device, too, unless you click **Don't keep it**. Saves hold player names, and
@@ -48,12 +49,44 @@ It is a read-only viewer: it never changes your game file or your save.
    - **Cars** shows the three cars with all their skins, and compares them.
    - **Library** shows what is open and what is kept. **Forget** removes the toolkit's copy; your own file stays as it is.
      **Export my library…** saves all of it as one file, to put away or to take to another computer: add it there like any other file.
-     Ghost files of the game can be kept here, too, but not watched yet.
+     Your drives are here as well: **Watch it** opens one on its track.
    - **Game files** lists everything inside the game. Click a file to see it: models appear in 3D, and scripts appear
      as readable tables.
    - **Blocks** lists every track block of the three environments (Stadium, Desert, Rally), with a search. **Folders**
      sorts them the way the track editor does.
    - **Pictures**, **Sounds** and **Texts** hold everything else you see, hear and read in the game.
+
+## How to drive
+
+Open a race in **Tracks** and press **Drive**. The first time, a card shows the keys. After the countdown, off you go, with the gold ghost beside you.
+
+| Key | What it does |
+|---|---|
+| **Left** and **Right**, or A and D | Steer |
+| **Up**, or W or X | Accelerate |
+| **Down**, or S or C | Brake, and drive backwards |
+| **Backspace** | Back to the last checkpoint |
+| **R** | Start again |
+| **B** | Go back 2 seconds and try that bit again |
+| **Esc**, or P | Pause |
+
+You can change every key under **Keys**, and your choice is kept. A gamepad works as well (on the desktop not under Linux). A phone has no
+buttons to drive with yet.
+
+**At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: it is there the next time you
+come, with its name, its paint and its time. You can watch it from any side, drive against it, or take the wheel in the middle of it with
+**Drive from here** and do the rest better.
+
+**To share a drive,** click **Save as a file** and send the file to a friend. They drop it on the toolkit and click **Watch it**: it opens
+on the right track, and they can race it, with their own copy of the game. The file holds the day of the drive, but no name. It also holds the
+buttons you pressed, so the toolkit can drive it again and say whether **its buttons give exactly this drive**.
+
+**Is it the real thing?** The car is moved by the same calculations as in the game, written anew after the game's own code and compared with
+the game number by number. As far as we tested, there is no difference: not on any of the 123 built-in tracks against the game's own code, and not in 40
+drives recorded with the original game in an emulator. Those 40 had no speed trap, no half loop and no race of several laps in them, and
+nobody has compared it with a real Nintendo DS yet. The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
+
+## Looking around
 
 In the 3D view, **drag** to turn the model, **right-drag** to move it, use the **mouse wheel** to zoom, and
 **double-click** to reset.
@@ -62,6 +95,7 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 
 | View | What it shows |
 |---|---|
+| **Drive** | All 90 races, with the physics of the game, against the medal ghosts and your own: checkpoint times, medals, pause, going back 2 seconds. Keep your drives, watch them, and pass them on as files |
 | **Tracks** | All 123 built-in tracks: 90 races, 15 platform tracks, 15 puzzles and the 3 starter tracks of the editor, with start, checkpoints, finish, laps and medal goals |
 | **Your tracks** | The tracks you built yourself, from your save file: in 3D, with their goals and what an unfinished one still needs. The save is only read, never changed |
 | **Ghosts** | The bronze, silver and gold runs of all 90 races, alone or together, in the Tracks view: play, pause, slow motion, a camera behind or above the car, speed, checkpoint times and the gap between medals |
@@ -75,6 +109,22 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 | **Texts** | Everything the game says, in six languages side by side, with a search |
 
 <table>
+<tr>
+<td width="50%"><img src="docs/images/drive-finish.png" alt="A card after the finish: Gold medal, the time, how much slower than the author it was, and the buttons Keep it, Drive again, Watch it and Leave"></td>
+<td width="50%"><img src="docs/images/library.png" alt="The Library page, with the game, a save and three drives, each with its time, its track and buttons such as Watch it, Rename and Forget"></td>
+</tr>
+<tr>
+<td align="center">The <b>finish</b>. One click keeps the drive.</td>
+<td align="center">The <b>Library</b>: your drives and what else the toolkit keeps for you, and how to be rid of it. The save is made up.</td>
+</tr>
+<tr>
+<td><img src="docs/images/ghosts.png" alt="The gold medal ghost driving on a Stadium track, seen from behind the car, with a play bar below and its lead over the silver ghost on the right"></td>
+<td><img src="docs/images/your-tracks.png" alt="A list of tracks from a save file on the left, one of them in 3D in the Desert, and its medal goals on the right"></td>
+</tr>
+<tr>
+<td align="center">Watching the medal <b>ghosts</b>.</td>
+<td align="center"><b>Your tracks</b>, from a save file. This one is made up for the picture.</td>
+</tr>
 <tr>
 <td width="50%"><img src="docs/images/tracks.png" alt="The Stadium B1 track seen from above at sunset, with numbered checkpoints, and its medal times on the right"></td>
 <td width="50%"><img src="docs/images/tracks-desert.png" alt="A Desert track from above, with a loop, a jump and five numbered checkpoints"></td>
@@ -99,17 +149,10 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 <td align="center">The <b>pictures</b> behind the main menu, on both DS screens.</td>
 <td align="center">One of the car <b>horns</b>. Press Play to hear it.</td>
 </tr>
-<tr>
-<td><img src="docs/images/your-tracks.png" alt="A list of tracks from a save file on the left, one of them in 3D in the Desert, and its medal goals on the right"></td>
-<td><img src="docs/images/library.png" alt="The Library page, with the game, three saves and a single model, each with buttons such as Rename and Forget, and how much is kept on this device"></td>
-</tr>
-<tr>
-<td align="center"><b>Your tracks</b>, from a save file. This one is made up for the picture.</td>
-<td align="center">The <b>Library</b>: what the toolkit keeps for you, and how to be rid of it. These saves are made up, too.</td>
-</tr>
 </table>
 
-**Not here yet:** the game's four pieces of music, which are stored as notes instead of recordings. See the
+**Not here yet:** sound while you drive, driving on a phone, driving on platform tracks, puzzles and your own tracks, and the game's four pieces of
+music, which are stored as notes instead of recordings. See the
 [roadmap](ROADMAP.md) for what was planned and what may come later.
 
 ## Words you might meet
@@ -122,7 +165,7 @@ In the 3D view, **drag** to turn the model, **right-drag** to move it, use the *
 | **Environment** | One of the game's three worlds: **Stadium**, **Desert** and **Rally**. Each has its own blocks, car and sky. |
 | **Collision shape** | An invisible, simpler copy of a block that the game uses to work out where the car touches the road. It isn't drawn while you play. |
 | **Checkpoint** | An invisible line on the track that you must pass through for the lap to count. |
-| **Ghost** | A recorded run that the game replays as another car on the track, such as the medal runs you race against. |
+| **Ghost** | A recorded run that is shown as another car on the track, such as the medal runs you race against. A drive that you keep is one, too. |
 | **Script** | A small program or table of settings the game reads, written in a language called **Lua**. TrackMania DS stores its tracks this way too. |
 | **NSBMD** | The Nintendo DS file format for 3D models. |
 | **WebGPU** | The modern way for web pages to use your graphics card. The toolkit needs it to draw 3D. |
@@ -196,11 +239,13 @@ One Rust codebase builds the website (WebAssembly), the desktop app and the comm
 |---|---|
 | `tmds-core` | Reads the game's file formats into plain data. No file access, so it runs the same on the desktop and in the browser |
 | `tmds-render` | Draws DS models the way the DS does, using `wgpu` (WebGPU in the browser) |
+| `tmds-sim` | The driving: the game's physics, step by step, in whole numbers, without a picture |
+| `tmds-session` | Playing, driving, ghosts and undo as commands, without a window |
 | `tmds-app` | The viewer app (desktop and web), built with `egui` |
 | `tmds-cli` | The `tmds` command-line tool |
 | `tmds-oracle` | Test-only: compiles the game's own code from a local decompilation and checks the toolkit against it |
 
-Useful reading: [ROADMAP.md](ROADMAP.md), [docs/app.md](docs/app.md), [docs/render.md](docs/render.md),
+Useful reading: [ROADMAP.md](ROADMAP.md), [docs/app.md](docs/app.md), [docs/studio/driving.md](docs/studio/driving.md), [docs/render.md](docs/render.md),
 [docs/oracle.md](docs/oracle.md).
 
 ## Licence

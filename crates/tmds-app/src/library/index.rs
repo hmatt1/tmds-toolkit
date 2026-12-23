@@ -47,6 +47,10 @@ pub struct Item {
     /// What there is to say about a ghost, so that the list does not have to read them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost: Option<Facts>,
+    /// The race a ghost is on, by its name in the files (`sta/easy/0`), if that is known. It only decides between races that fit
+    /// ([`super::ghost::Races::places`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
     /// What a newer version has written there.
     #[serde(flatten)]
     more: Map<String, Value>,
@@ -64,6 +68,8 @@ pub struct NewItem {
     pub source: Option<String>,
     /// As [`Item::ghost`].
     pub ghost: Option<Facts>,
+    /// As [`Item::on`].
+    pub on: Option<String>,
 }
 
 /// One change to the library. Things that are there are meant by their id **and** their bytes, so that a window that has not noticed
@@ -81,6 +87,12 @@ pub enum Edit {
         id: String,
         file: String,
         name: String,
+    },
+    /// A ghost belongs on this race: somebody has said so.
+    Place {
+        id: String,
+        file: String,
+        on: String,
     },
     Forget {
         id: String,
@@ -100,7 +112,7 @@ impl Edit {
     pub fn new_item(&self) -> Option<&NewItem> {
         match self {
             Self::Keep(new) | Self::Replace { new, .. } => Some(new),
-            Self::Rename { .. } | Self::Forget { .. } => None,
+            Self::Rename { .. } | Self::Place { .. } | Self::Forget { .. } => None,
         }
     }
 }
@@ -142,13 +154,60 @@ pub fn keeps(settings: Option<&[u8]>) -> bool {
     }
 }
 
+/// How somebody likes to drive: the keys that are not the usual ones, as `tmds_session::Keys::chosen` has them, and the smoother picture.
+/// Whoever uses the keys checks them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Driving {
+    pub keys: Map<String, Value>,
+    pub smooth: bool,
+}
+
+/// What the settings say about that. What cannot be read is as if nobody had chosen.
+pub fn driving(settings: Option<&[u8]>) -> Driving {
+    let all = settings.and_then(|json| serde_json::from_slice::<Map<String, Value>>(json).ok());
+    let all = all.unwrap_or_default();
+    let keys = all.get("keys").and_then(Value::as_object);
+    Driving {
+        keys: keys.cloned().unwrap_or_default(),
+        smooth: all.get("smooth") == Some(&Value::Bool(true)),
+    }
+}
+
+/// A choice that is remembered.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Setting {
+    Keep(bool),
+    Driving(Driving),
+}
+
 /// The settings with this choice. What a newer version has written there stays.
-pub fn settings_with(old: Option<&[u8]>, keep: bool) -> Vec<u8> {
-    let old = old.and_then(|json| serde_json::from_slice(json).ok());
-    let mut all: Map<String, Value> = old.unwrap_or_default();
+pub fn settings_with(old: Option<&[u8]>, choice: &Setting) -> Vec<u8> {
+    // Of damaged ones nobody knows whether something is to be kept. It is not, until somebody says so.
+    let was_kept = keeps(old);
+    let old = old.map(|json| serde_json::from_slice::<Map<String, Value>>(json).ok());
+    let is_damaged = matches!(old, Some(None));
+    let mut all = old.flatten().unwrap_or_default();
+    if is_damaged {
+        all.insert("keep".into(), was_kept.into());
+    }
     all.entry("version").or_insert_with(|| 1.into());
     all.insert("format".into(), "tmds-settings".into());
-    all.insert("keep".into(), keep.into());
+    match choice {
+        Setting::Keep(keep) => {
+            all.insert("keep".into(), (*keep).into());
+        }
+        // As usual: nothing has to be said.
+        Setting::Driving(d) => {
+            all.remove("keys");
+            all.remove("smooth");
+            if !d.keys.is_empty() {
+                all.insert("keys".into(), d.keys.clone().into());
+            }
+            if d.smooth {
+                all.insert("smooth".into(), true.into());
+            }
+        }
+    }
     serde_json::to_vec_pretty(&all).unwrap_or_default()
 }
 
@@ -256,6 +315,10 @@ impl Index {
                 self.meant(id, file)?.name.clone_from(name);
                 self.changed(now);
             }
+            Edit::Place { id, file, on } => {
+                self.meant(id, file)?.on = Some(on.clone());
+                self.changed(now);
+            }
             Edit::Forget { id, file } => {
                 let before = self.items.len();
                 self.items.retain(|i| !(i.id == *id && i.file == *file));
@@ -304,6 +367,7 @@ impl Index {
             updated: None,
             source: new.source.clone(),
             ghost: new.ghost,
+            on: new.on.clone(),
             more: Map::new(),
         });
     }
@@ -355,6 +419,7 @@ mod tests {
             len: 5,
             source: None,
             ghost: None,
+            on: None,
         }
     }
 
@@ -453,16 +518,50 @@ mod tests {
         assert!(back == i);
     }
 
+    /// The keys and the box do not disturb each other, and damaged settings never keep anything.
+    #[test]
+    fn how_somebody_drives_is_kept_beside_it() {
+        let mine = Driving {
+            keys: Map::from_iter([("horn".to_owned(), serde_json::json!(["Q"]))]),
+            smooth: true,
+        };
+        let set =
+            |old: Option<&[u8]>, d: &Driving| settings_with(old, &Setting::Driving(d.clone()));
+        let both = set(Some(&settings_with(None, &Setting::Keep(false))), &mine);
+        assert!(!keeps(Some(&both)) && driving(Some(&both)) == mine);
+        let kept = settings_with(Some(&both), &Setting::Keep(true));
+        assert!(keeps(Some(&kept)) && driving(Some(&kept)) == mine);
+        // Without a choice about keeping, there is still none.
+        let only = set(None, &mine);
+        assert!(keeps(Some(&only)) && !String::from_utf8_lossy(&only).contains("keep"));
+        // As usual again: nothing of it is left.
+        let usual = set(Some(&only), &Driving::default());
+        assert_eq!(driving(Some(&usual)), Driving::default());
+        assert!(!String::from_utf8_lossy(&usual).contains("horn"));
+        for bad in ["", "{", "[]", r#"{"keep":"perhaps"}"#] {
+            assert_eq!(driving(Some(bad.as_bytes())), Driving::default());
+            let now = set(Some(bad.as_bytes()), &mine);
+            assert!(!keeps(Some(&now)) && driving(Some(&now)) == mine, "{bad:?}");
+        }
+        assert_eq!(
+            driving(Some(br#"{"keys":7,"smooth":"yes"}"#)),
+            Driving::default()
+        );
+    }
+
     #[test]
     fn the_choice_is_kept_beside_the_list() {
         assert!(keeps(None), "ticked before anybody has chosen");
-        let off = settings_with(None, false);
+        let off = settings_with(None, &Setting::Keep(false));
         assert!(!keeps(Some(&off)));
         assert_eq!(
             String::from_utf8_lossy(&off),
             "{\n  \"format\": \"tmds-settings\",\n  \"keep\": false,\n  \"version\": 1\n}"
         );
-        assert!(keeps(Some(&settings_with(Some(&off), true))));
+        assert!(keeps(Some(&settings_with(
+            Some(&off),
+            &Setting::Keep(true)
+        ))));
         // Damaged: somebody has chosen, and nobody chooses what is there already.
         for bad in ["", "{", "[]", "\0\0", r#"{"keep":"perhaps"}"#] {
             assert!(!keeps(Some(bad.as_bytes())), "{bad:?}");
@@ -470,7 +569,7 @@ mod tests {
         // What a newer version has put there stays.
         let newer = br#"{"format":"tmds-settings","version":2,"view":"Cars"}"#;
         assert!(keeps(Some(newer)));
-        let off = settings_with(Some(newer), false);
+        let off = settings_with(Some(newer), &Setting::Keep(false));
         let back: Value = serde_json::from_slice(&off).expect("JSON");
         assert_eq!(
             (&back["view"], &back["version"]),

@@ -16,11 +16,11 @@ use crate::drive::{Check, Driving, Ended, Preparing, UpTo, Wheel};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller, History};
 use crate::jobs::{Ask, Import, JobId, JobState, Jobs, Outcome, Over, Slice, Target, What, gone};
-use crate::kept::{Drives, LastDrive};
+use crate::kept::{Drives, LastDrive, Stored};
 use crate::keys::Keys;
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
-use crate::race::{Driver, Ground, Race, Recording};
+use crate::race::{Driver, Ground, Origin, Race, Recording};
 use crate::studio::Report;
 
 /// What the undo steps may take, in bytes; less on the web, where all memory is that of one page.
@@ -98,6 +98,18 @@ pub struct State {
     /// The numbers of kept drives, and which of them are nowhere but here.
     pub(crate) drives: BTreeSet<u32>,
     pub(crate) unsaved: BTreeSet<u32>,
+    /// Those that the person has as a file.
+    pub(crate) saved: BTreeSet<u32>,
+    /// See [`State::stored`].
+    pub(crate) stored: BTreeMap<u32, Stored>,
+    /// The numbers of ghosts that the host has brought out of its storage ([`Session::bring_ghost`]).
+    pub(crate) brought: BTreeSet<u32>,
+    /// See [`Session::drives_are_named`].
+    pub(crate) named: u32,
+    /// Ghosts of the open track that are only in the host's storage: there are too many to show them all.
+    pub older: usize,
+    /// Chosen keys are there the next time, too.
+    pub keys_last: bool,
     /// See [`Session::set_today`].
     pub(crate) today: Option<u32>,
     /// Grows with every change but the running clock.
@@ -393,6 +405,9 @@ impl Session {
         self.jobs.give_up(Over::Game);
         self.state.coming.clear();
         self.state.checks.clear();
+        self.state.stored.clear();
+        self.state.brought.clear();
+        self.state.older = 0;
         self.fresh.clear();
         self.open_race(None);
         // A view tells a new wish by this number, so it never goes back.
@@ -701,15 +716,51 @@ impl Session {
         Ok(())
     }
 
-    /// Drives that were kept since the last call, for a host that can store them for longer than the project lives. From then on they are the
-    /// host's to look after: [`State::unsaved`] does not name them any more.
+    /// Drives that were kept since the last call, for a host that can store them for longer than the project lives. [`State::unsaved`] names
+    /// them until it has done so ([`Session::set_stored`]).
     pub fn take_kept(&mut self) -> Vec<(GhostKey, Arc<GhostFile>)> {
         let all = std::mem::take(&mut self.fresh);
-        self.state.unsaved.retain(|n| !all.contains(n));
         let there = all
             .into_iter()
             .filter_map(|n| Some((GhostKey::Number(n), self.state.doc.file(n)?.clone())));
         there.collect()
+    }
+
+    /// Puts a ghost on the open track that the host has in its storage, or that somebody has brought as a file. That is how things are, and no
+    /// step of anybody: Ctrl+Z does not take it away. Its number.
+    ///
+    /// # Errors
+    /// No race is open, it is no ghost, it does not belong to this track, or there are too many.
+    pub fn bring_ghost(&mut self, name: &str, file: &[u8]) -> Result<u32, Error> {
+        let race = self.state.race.as_ref();
+        let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
+        let ghost = crate::own::decode(file)?;
+        let driver = match &race.track {
+            Some(t) => Driver::on_track(ghost, t, Origin::Brought).map_err(|_| {
+                let text =
+                    "This ghost was not driven on this track: its laps or checkpoints are others.";
+                Error::new(Kind::RefusedFile, text).with("why", "another_track")
+            })?,
+            None => Driver::from(ghost, None, Origin::Brought),
+        };
+        let track = race.source;
+        let number = self.next_ghost();
+        let name = crate::own::clean_name(name)?;
+        let by = Caller::Start.into();
+        self.add_ghost(by, "Ghosts", number, name, file, track, driver, None, &[])?;
+        self.ghosts = number;
+        self.state.brought.insert(number);
+        Ok(number)
+    }
+
+    /// The keys that the person has chosen another time.
+    pub fn set_keys(&mut self, keys: Keys) {
+        self.state.keys = keys;
+    }
+
+    /// Whether keys that are chosen now are there the next time.
+    pub fn keys_last(&mut self, yes: bool) {
+        self.state.keys_last = yes;
     }
 
     pub(crate) fn take_troubles(&mut self) -> Vec<Error> {
@@ -883,7 +934,7 @@ impl Session {
         let key = GhostKey::Number(number);
         let file = GhostFile::new(track, file, &driver.ghost);
         let skin = skin.or(file.block().and_then(|b| b.about.skin));
-        let is_full = self.state.doc.shown_on(track) - hide.len() >= MAX_SHOWN;
+        let is_full = self.state.doc.shown_on(track) >= MAX_SHOWN + hide.len();
         // Whether there is room is checked with the edit: others may have come in since it began.
         let add = |cx: &mut EditCx| {
             cx.set(Part::Name(number), Some(Value::Text(name)));
