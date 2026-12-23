@@ -263,17 +263,25 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 
 ### R5 Input editor (M16)
 
-All need buttons, else `needs_buttons`. `run` is the version being edited.
+Designed in [editor.md](editor.md). A run is a ghost whose buttons can change, with a number like `g13`: `ghosts.*`, `lines.*` and `drive.take_over` work for it, and `ghosts.get_buttons` tells its presses. **All of this group but the
+last two rows is built.** Steps are the run's own, with the countdown from -181 on.
 
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
-| `runs.new` | E | `ghost`? or `beside`?, `name`? | `beside` a medal ghost starts an empty run |
-| `runs.get_presses` | Q | `run`, `from_step`?, `to_step`? | each with `button`, `from_step`, `to_step`; and the buttons held before the reset |
-| `runs.set_presses` | E | `run`, `from_step`, `to_step`, `buttons`?, `presses` | replaces what these buttons do in this stretch. Drawing, moving, stretching, copying and pasting are all this |
-| `runs.insert_steps`, `runs.delete_steps` | E | `run`, `at_step`, `steps` | everything behind it moves |
-| `runs.branch` | E | `run`, `name`? | |
-| `runs.use_branch`, `runs.remove_branch`, `runs.rename_branch` | E | `run`, `branch` | |
-| `runs.get_result` | Q | `run`, `against`? | time, splits, differences, how far it is simulated |
+| `timeline.open` | V | `ghost` | its buttons, or the steering of one without. The clock, the camera and the details follow it; with buttons the race begins with its countdown |
+| `timeline.close` | R | | a run in which nothing was changed goes with it, without a step |
+| `runs.edit` | R | `ghost`, `name`? | makes a run beside the ghost, answers with `run`, and opens its timeline. Of a run it only opens it. `needs_buttons` unless they are `same`, `not_ready` while they are tried. At most 20 |
+| `runs.set_presses` | E | `run`, `from_step`, `to_step`, `presses`, `buttons`? | replaces what these buttons do in this stretch. Drawing, stretching, deleting and pasting are all this. A press is `{ button, from_step, to_step }`. No `restart`: a run begins once |
+| `runs.move_presses` | E | `run`, `from_step`, `to_step`, `by_steps`, `buttons`? | to a later or an earlier time, in place of what they did there |
+| `runs.insert_steps` | E | `run`, `at_step`, `steps` | what is behind it happens later |
+| `runs.delete_steps` | E | `run`, `from_step`, `to_step` | what is behind it happens earlier |
+| `runs.keep` | R | `run`, `name`? | an ordinary ghost with the same number. Undo makes it a run again |
+| `runs.discard` | R | `run` | undo brings it back |
+| `runs.get` | Q | `run` | `state` (`driving`, `finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`, `waiting`), `changed_from_step` (the buttons), `differs_from_step` (the car), finish and splits with gaps to the original, `missed`, `driven_to_step` |
+| `runs.try` | Q | `run`, `variants`, `until_step`? | later: thousands of variants for a script, without touching the document (editor.md 6) |
+| `runs.duplicate` | E | `run`, `name`? | later: a branch is a run beside another one |
+
+`R`: a step that is undone like an edit, but needs more than the document to be made. `drive.stop { keep }` after taking over a run puts the drive into that run.
 
 ### R6 and R11 Scripting (M18)
 

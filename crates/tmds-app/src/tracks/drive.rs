@@ -560,6 +560,7 @@ impl TracksView {
         let can_keep = w.drive().record_count() > 0;
         let can_go_on = w.status() == Status::Paused;
         let finished = w.finish_raw().is_some();
+        let is_run = w.run.is_some();
         drop(s);
         let mut go_on = false;
         card(ui, rect, "tracks_drive_end", |ui| {
@@ -582,7 +583,8 @@ impl TracksView {
                 w.enabled = can_keep;
                 let hover =
                     "Makes a ghost of this drive, with its buttons. Ctrl+Z takes it away again.";
-                w.button(button("Keep it"), hover, || DriveStop {
+                let keep = if is_run { "Put it into the run" } else { "Keep it" };
+                w.button(button(keep), hover, || DriveStop {
                     keep: true,
                     ..DriveStop::of()
                 });
@@ -764,6 +766,7 @@ impl TracksView {
                 });
                 self.save_button(ui, n, &name);
                 let w = &mut Widgets::new(ui, &self.playback.studio);
+                self.edit_button(w, key);
                 close = w.button_here(egui::Button::new("OK"), "Hides this line; the ghost stays");
             });
             self.driving.saver.show_message(ui);
@@ -871,7 +874,9 @@ impl TracksView {
                 step,
             )
         };
+        let is_run = self.playback.state().doc.run(n).is_some();
         let said = match &check {
+            _ if is_run => "Its buttons can be changed.".to_owned(),
             _ if !has_buttons => {
                 "This ghost has no buttons: it can be watched, not driven on.".to_owned()
             }

@@ -7,6 +7,7 @@ mod edit;
 mod ghosts;
 mod lines;
 mod playback;
+mod runs;
 
 use serde_json::{Value as Json, json};
 use tmds_core::ghosts::Medal;
@@ -15,7 +16,8 @@ use crate::registry::CommandKind;
 use crate::tests::started;
 use crate::*;
 
-/// A name and parameters for a command, run after the ones before it, and what must be true then.
+/// A name and parameters for a command, run after the ones before it, and what must be true then. With a `+` before the name it is no example, but
+/// what the next one needs.
 pub type Example = (&'static str, Json, fn(&Json, &State) -> bool);
 
 /// Examples that build on each other. A race is open, and its three ghosts have been read by the jobs 1 to 3.
@@ -33,6 +35,7 @@ fn areas() -> Vec<Area> {
         drive::over_area(),
         drive::last_area(),
         ghosts::area(),
+        runs::area(),
         lines::area(),
         edit::area(),
     ]
@@ -55,6 +58,11 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
         made_up::hold_drives(&mut s);
     }
     for (name, params, holds) in area.examples {
+        if let Some(name) = name.strip_prefix('+') {
+            s.call(who, name, params)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            continue;
+        }
         // Theirs alone.
         let who = if name == "drive.set_keys" {
             Caller::Person
@@ -81,7 +89,7 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
             CommandKind::Query => assert_eq!(s.state().revision, before.1, "{name}"),
             CommandKind::View => assert!(!changed, "{name}: changes the document"),
             // What it makes is a ghost, if anything.
-            CommandKind::Undo | CommandKind::Drive => {}
+            CommandKind::Undo | CommandKind::Drive | CommandKind::Run => {}
             // Its result comes when the work is done.
             CommandKind::Job => {
                 assert!(!changed, "{name}: not at once");

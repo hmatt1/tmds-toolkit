@@ -17,6 +17,7 @@ use crate::names::{Change, GhostKey, GhostRef, Ghosts, Moment, TrackName, Which,
 use crate::own::{FileFrom, MAX_FILE, MAX_GHOSTS, MAX_MEMORY, MAX_OFFSET, SKINS, clean_name};
 use crate::race::{Driver, Race, Recording};
 use crate::registry::{Spec, commands, queries};
+use crate::runs::{Press, RunButton};
 use crate::session::{Behind, Session, Stage};
 
 /// What an edit is told besides the document.
@@ -372,6 +373,92 @@ commands! {
         keys: Change<Vec<String>>,
     } optional {}
 
+    /// Opens the timeline of a ghost: its buttons, or the steering of one that has none. The clock, the camera and the details follow it, and with
+    /// buttons the race begins with its countdown.
+    View TimelineOpen = "timeline.open" {
+        /// Whose, like `g12` or `gold`.
+        ghost: GhostRef,
+    } optional {}
+
+    /// Closes the timeline. A run in which nothing was changed goes with it; every other one stays in the list of ghosts.
+    Run TimelineClose = "timeline.close" {} optional {}
+
+    /// Makes a run of a ghost: a copy whose buttons can be changed, beside the ghost, which stays as it is. Only for one whose buttons give exactly
+    /// its drive. Its timeline opens. Of a run it only opens the timeline. At most 20 runs.
+    Run RunsEdit = "runs.edit" {
+        /// Which one, like `g12`.
+        ghost: GhostRef,
+    } optional {
+        /// What the run is called, in 1 to 64 letters.
+        name: Option<String>,
+    }
+
+    /// Replaces what some buttons of a run do in a stretch of time: drawing, stretching, deleting and pasting are all this. The run is driven again
+    /// at once. Left and right cannot be held together, nor up and down: of two presses in one step the later one of the list counts.
+    Edit RunsSetPresses = "runs.set_presses" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+        /// The first step of the stretch. The countdown is -181 to -1.
+        from_step: i32,
+        /// The end of the stretch, which is not included. Behind the end of the run it makes the run longer.
+        to_step: i32,
+        /// What is held then: `{ "button": "left", "from_step": 12, "to_step": 45 }`, each within the stretch.
+        presses: Vec<Press>,
+    } optional {
+        /// The buttons that this is about: `left`, `right`, `accelerate`, `brake`, `down`, `up`, `respawn`, `horn`. All of them, if it is left out.
+        buttons: Option<Vec<RunButton>>,
+    }
+
+    /// Moves what some buttons of a run do in a stretch of time to a later or an earlier one. It replaces what they did there.
+    Edit RunsMovePresses = "runs.move_presses" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+        /// The first step of the stretch.
+        from_step: i32,
+        /// The end of the stretch, which is not included.
+        to_step: i32,
+        /// How many steps later; below 0 is earlier.
+        by_steps: i32,
+    } optional {
+        /// The buttons that this is about, as in `runs.set_presses`.
+        buttons: Option<Vec<RunButton>>,
+    }
+
+    /// Puts more time into a run. What is behind it happens later; a button that is held on both sides of the place stays held.
+    Edit RunsInsertSteps = "runs.insert_steps" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+        /// The new steps come before this one.
+        at_step: i32,
+        /// How many.
+        steps: i32,
+    } optional {}
+
+    /// Takes time out of a run, with everything that is pressed in it. What is behind it happens earlier.
+    Edit RunsDeleteSteps = "runs.delete_steps" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+        /// The first step that goes.
+        from_step: i32,
+        /// The first one that stays again.
+        to_step: i32,
+    } optional {}
+
+    /// Makes an ordinary ghost of a run, with the same number. Undo makes it a run again.
+    Run RunsKeep = "runs.keep" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+    } optional {
+        /// What the ghost is called, in 1 to 64 letters. As the run, if it is left out.
+        name: Option<String>,
+    }
+
+    /// Takes a run away. Undo brings it back.
+    Run RunsDiscard = "runs.discard" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+    } optional {}
+
     /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens.
     Undo EditUndo = "edit.undo" {} optional {}
 }
@@ -412,6 +499,12 @@ queries! {
         /// Only up to this one, which is not included.
         to_step: Option<i32>,
     }
+
+    /// Tells what a run comes to: how it ends, its times against those of the ghost it was copied from, and from which step on it is another drive.
+    Query RunsGet = "runs.get" {
+        /// Which run, like `g13`.
+        run: GhostRef,
+    } optional {}
 
     /// Tells how lines look, as `lines.set` takes it.
     Query LinesGet = "lines.get" {} optional {
@@ -653,9 +746,9 @@ pub(crate) fn resolve(sight: &Sight<'_>, g: GhostRef) -> Result<GhostKey, Error>
         // Whether medals are shown can be chosen before there is a race.
         GhostKey::Medal(_) => Ok(g.key),
         GhostKey::Number(_) if is_here => Ok(g.key),
-        GhostKey::Number(n) => Err(match (sight.coming.get(&n), sight.doc.file(n)) {
+        GhostKey::Number(n) => Err(match (sight.coming.get(&n), sight.doc.track_of(n)) {
             (Some(job), _) => still_read(*job),
-            (_, Some(file)) => elsewhere().with("track", file.track.name()),
+            (_, Some(track)) => elsewhere().with("track", track.name()),
             (None, None) => Error::new(Kind::NotFound, "there is no such ghost"),
         }),
     }
@@ -1036,7 +1129,8 @@ pub struct GhostIs {
 /// What is known of a ghost's buttons.
 #[derive(Serialize)]
 pub struct ButtonsAre {
-    /// Without any: `medal`, `plain_file`, `damaged`, `newer`. With: `not_yet`, `checking`, `same`, `differs`, `not_checked`.
+    /// Without any: `medal`, `plain_file`, `damaged`, `newer`. With: `not_yet`, `checking`, `same`, `differs`, `not_checked`; and
+    /// `run`, whose buttons can be changed.
     pub state: &'static str,
     /// While it is checking.
     pub job: Option<String>,
@@ -1067,6 +1161,10 @@ fn buttons_of(s: &crate::session::State, key: GhostKey) -> ButtonsAre {
         out.state = "medal";
         return out;
     };
+    if s.doc.run(n).is_some() {
+        (out.state, out.sim_version) = ("run", Some(tmds_sim::SIM_VERSION));
+        return out;
+    }
     if let Some(none) = why_no_buttons(s.doc.file(n).map(|f| &f.extra)) {
         out.state = none;
         return out;
@@ -1119,7 +1217,7 @@ impl GhostsExport {
         Ok(Exported {
             ghost: self.ghost.key.to_string(),
             bytes: crate::own::to_base64(&bytes),
-            buttons: s.doc.file(n).is_some_and(|f| f.block().is_some()),
+            buttons: s.buttons(self.ghost.key).is_some(),
         })
     }
 }
@@ -1164,16 +1262,16 @@ impl GhostsGetButtons {
             GhostKey::Number(n) => match (s.doc.file(n), s.coming.get(&n)) {
                 (Some(f), _) => Some(f),
                 (None, Some(job)) => return Err(still_read(*job)),
+                (None, None) if s.doc.run(n).is_some() => None,
                 (None, None) => return Err(Error::new(Kind::NotFound, "there is no such ghost")),
             },
             GhostKey::Medal(_) => None,
         };
-        let Some(block) = file.and_then(|f| f.block()) else {
+        let Some(held) = s.buttons(key) else {
             let why = why_no_buttons(file.map(|f| &f.extra)).unwrap_or("medal");
             let e = Error::new(Kind::NeedsButtons, "this ghost has no buttons");
             return Err(e.with("ghost", key.to_string()).with("why", why));
         };
-        let held = &block.buttons;
         let index = |step: Option<i32>, else_: usize| {
             step.map_or(else_, |v| {
                 usize::try_from(i64::from(v) + COUNTDOWN)
@@ -1254,6 +1352,23 @@ impl GhostsList {
         }
         if self.all_tracks {
             let open = s.race.as_ref().map(|r| r.source);
+            let runs = s.doc.runs().filter(|(_, r)| Some(r.track) != open);
+            ghosts.extend(runs.map(|(n, run)| {
+                let d = s.driven(n).and_then(|d| d.result());
+                GhostIs {
+                    ghost: GhostKey::Number(n).to_string(),
+                    track: run.track.name(),
+                    name: name(GhostKey::Number(n)),
+                    time_raw: d.and_then(|d| d.time_raw()),
+                    shown: s.doc.shown(n),
+                    skin: s.doc.skin(Whose::Own(n)).unwrap_or(0),
+                    offset_steps: s.doc.offset(Whose::Own(n)),
+                    state: "elsewhere",
+                    job: None,
+                    why: None,
+                    buttons: "run",
+                }
+            }));
             let others = s.doc.own_ghosts().filter(|(_, f)| Some(f.track) != open);
             ghosts.extend(others.map(|(n, file)| GhostIs {
                 ghost: GhostKey::Number(n).to_string(),

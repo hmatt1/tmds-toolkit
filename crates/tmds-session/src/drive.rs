@@ -144,6 +144,8 @@ pub struct Wheel {
     waits: bool,
     /// What it has come to so far is a ghost already.
     pub is_kept: bool,
+    /// The run it was taken over from: kept, it becomes that one.
+    pub run: Option<u32>,
     /// Pictures between the last two updates are asked for; see [`Wheel::to_go`].
     pub(crate) smooth: bool,
     /// How much of the next update's time has gone by, from 0 to 1.
@@ -179,6 +181,7 @@ impl Wheel {
             began: p.who != Caller::Person,
             waits: false,
             is_kept: false,
+            run: None,
             smooth: false,
             owed: 0.0,
             was: None,
@@ -643,12 +646,17 @@ impl UpTo {
     ) -> Result<Self, Error> {
         let drive = block.drive(world);
         let drive = drive.map_err(|e| Error::new(Kind::Failed, format!("{e}.")))?;
-        Ok(Self {
+        Ok(Self::of(drive, until, chase))
+    }
+
+    /// Of a drive that has its buttons and is not driven yet.
+    pub fn of(drive: tmds_sim::Drive, until: usize, chase: Chase1Params) -> Self {
+        Self {
             drive,
             until,
             past: Vec::with_capacity(until + ROOM),
             chase,
-        })
+        }
     }
 
     /// Goes on for as long as `more` says yes. The simulation at the wheel's place, when it is there.
@@ -852,6 +860,9 @@ pub(crate) fn file_of(w: &Wheel, today: Option<u32>) -> Result<Vec<u8>, Error> {
 impl State {
     /// A ghost of the project as a file, with the paint it wears now.
     pub fn file_of(&self, number: u32) -> Option<Vec<u8>> {
+        if self.doc.run(number).is_some() {
+            return self.run_file(number);
+        }
         let file = self.doc.file(number)?;
         let Some(block) = file.block() else {
             return Some(file.bytes.to_vec());
@@ -896,6 +907,12 @@ impl State {
         let GhostKey::Number(n) = key else {
             return Err(needs("medal"));
         };
+        if self.doc.run(n).is_some() {
+            // It is made of its buttons.
+            let there = self.driven(n).is_some_and(crate::Driven::is_done);
+            let e = || Error::new(Kind::NotReady, "this run is still being driven");
+            return there.then_some(n).ok_or_else(e);
+        }
         let file = self.doc.file(n);
         if let Some(why) = why_no_buttons(file.map(|f| &f.extra)) {
             return Err(needs(why));
@@ -974,8 +991,10 @@ impl DriveTakeOver {
         let entry = entry.ok_or_else(|| Error::new(Kind::NotFound, "there is no such ghost"))?;
         // Its own steps, with its countdown.
         let step = entry.own_ticks(step_of(&state.sight(), self.at)?).floor();
-        let block = state.doc.file(n).and_then(|f| f.block());
-        let updates = block.map_or(0, |b| b.buttons.len()) as f64;
+        let updates = match state.driven(n) {
+            Some(d) => (d.last_step() + 1 + COUNTDOWN) as f64,
+            None => state.buttons(key).map_or(0, <[_]>::len) as f64,
+        };
         let from = -(COUNTDOWN as f64);
         let mut last = updates + from;
         if let Some(finish) = state.finish_step(key) {
@@ -1095,6 +1114,8 @@ impl DriveStop {
         if let Some(key) = ghost {
             // The camera stays where it is.
             state.stage.followed = key;
+            // It is about this drive now, not about the ghost that was looked at before.
+            state.stage.timeline = state.stage.timeline.filter(|open| *open == key);
         }
         s.turned();
         let ghost = ghost.map(|g| g.to_string());

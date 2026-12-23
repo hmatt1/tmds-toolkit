@@ -72,6 +72,57 @@ pub fn race(ctx: &egui::Context, studio: &Studio, timeline: egui::Id, picture: O
     }
 }
 
+/// What a key does in the editor of a run, besides those of [`race`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorKey {
+    Delete,
+    Copy,
+    Cut,
+    /// With what is in the clipboard.
+    Paste(String),
+    /// Everything is chosen, or nothing.
+    All,
+    Nothing,
+}
+
+/// The editor's keys: Delete, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A, Escape. Not while a text field, a button or a list has the keyboard.
+pub fn editor(
+    ctx: &egui::Context,
+    timeline: egui::Id,
+    picture: Option<egui::Id>,
+) -> Vec<EditorKey> {
+    let focused = ctx.memory(|m| m.focused());
+    let elsewhere = focused.is_some_and(|f| f != timeline && Some(f) != picture);
+    if ctx.text_edit_focused() || elsewhere {
+        return Vec::new();
+    }
+    let mut keys = Vec::new();
+    ctx.input_mut(|i| {
+        i.events.retain(|e| {
+            let key = match e {
+                egui::Event::Copy => EditorKey::Copy,
+                egui::Event::Cut => EditorKey::Cut,
+                egui::Event::Paste(text) => EditorKey::Paste(text.clone()),
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers: m,
+                    ..
+                } => match key {
+                    Key::Delete | Key::Backspace if m.is_none() => EditorKey::Delete,
+                    Key::Escape if m.is_none() => EditorKey::Nothing,
+                    Key::A if m.matches_exact(Modifiers::COMMAND) => EditorKey::All,
+                    _ => return true,
+                },
+                _ => return true,
+            };
+            keys.push(key);
+            false
+        });
+    });
+    keys
+}
+
 /// How often Ctrl+Z was pressed, and nothing else with it: AltGr is Ctrl+Alt, and Ctrl+Shift+Z is redo. That does not exist yet, but it
 /// must not undo, and nobody else gets it either.
 fn undo_presses(ctx: &egui::Context) -> usize {

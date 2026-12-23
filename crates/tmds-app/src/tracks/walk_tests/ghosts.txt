@@ -23,6 +23,7 @@
 +Names over the ghosts
 +Play
 +Drive
++Steering
 +Restart
 +‹
 +›

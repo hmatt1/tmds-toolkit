@@ -79,16 +79,18 @@ pub(crate) struct Drives {
 }
 
 impl State {
-    /// What would be gone with this window, in words: kept drives that are in no file and in no library, and a finished one that nobody has
+    /// What would be gone with this window, in words: kept drives that are in no file and in no library, runs that were changed, and a finished one that nobody has
     /// decided about.
     pub fn unsaved(&self) -> Vec<String> {
         let kept = self.unsaved.iter().filter(|n| self.doc.has(**n));
-        let name = |n: &u32| {
-            let key = GhostKey::Number(*n);
+        let changed = self.changed_runs();
+        let kept: BTreeSet<u32> = kept.copied().chain(changed).collect();
+        let name = |n: u32| {
+            let key = GhostKey::Number(n);
             let name = self.doc.name(key).map(str::to_owned);
             name.unwrap_or_else(|| key.to_string())
         };
-        let mut all: Vec<String> = kept.map(name).collect();
+        let mut all: Vec<String> = kept.into_iter().map(name).collect();
         let waits = self.last.as_ref().is_some_and(|l| !l.declined);
         let is_over = self.persons_finish().is_some();
         if waits || is_over {
@@ -101,6 +103,7 @@ impl State {
     pub fn has_unsaved(&self) -> bool {
         let last = self.last.as_ref();
         self.unsaved.iter().any(|n| self.doc.has(*n))
+            || self.changed_runs().next().is_some()
             || last.is_some_and(|l| !l.declined)
             || self.persons_finish().is_some()
     }
@@ -108,7 +111,7 @@ impl State {
     /// The newest kept drive that is there.
     pub fn newest_drive(&self) -> Option<u32> {
         let mut all = self.drives.iter().rev();
-        all.find(|n| self.doc.has(**n)).copied()
+        all.find(|n| self.doc.file(**n).is_some()).copied()
     }
 
     /// The person is at the wheel, has finished, and has not kept it.
@@ -156,6 +159,13 @@ impl Session {
         let Driving::At(w) = &self.state().drive else {
             return Err(Error::needs("drive", "nobody is driving"));
         };
+        if let Some(n) = w.run.filter(|n| self.state().doc.run(*n).is_some()) {
+            let key = self.keep_in_run(by, n, name)?;
+            if let Driving::At(w) = &mut self.state_mut().drive {
+                w.is_kept = true;
+            }
+            return Ok(key);
+        }
         let race = self.state().race.as_ref();
         let race = race.ok_or_else(|| Error::needs("track", "no track with ghosts is open"))?;
         let drive = LastDrive {
@@ -225,15 +235,20 @@ impl Session {
             Some(drive.skin),
             &hide,
         )?;
+        self.has_drive(number);
+        Ok(key)
+    }
+
+    /// A drive or a run has become the ghost with this number.
+    pub(crate) fn has_drive(&mut self, number: u32) {
         self.has_ghost(number);
         let s = self.state_mut();
         s.drives.insert(number);
         s.unsaved.insert(number);
-        Ok(key)
     }
 
     /// The kept drives of this track that are switched off when one more comes: the oldest.
-    fn too_many(&self, track: TrackSource) -> Vec<u32> {
+    pub(crate) fn too_many(&self, track: TrackSource) -> Vec<u32> {
         let s = self.state();
         let shown = |n: &&u32| {
             let here = s.doc.file(**n).is_some_and(|f| f.track == track);
@@ -280,9 +295,34 @@ impl Session {
                 parts: parts.collect(),
             }
         };
-        let there = s.drives.iter().filter(|n| s.doc.has(**n));
+        let there = s.drives.iter().filter(|n| s.doc.file(**n).is_some());
         let mut all: Vec<Parked> = there.map(parked).collect();
+        // Of a run what it comes to: a ghost with these buttons, from which it can be edited again.
+        let runs: Vec<Parked> = s
+            .changed_runs()
+            .filter_map(|n| self.parked_run(n))
+            .collect();
+        let numbers: Vec<u32> = runs.iter().map(|r| r.number).collect();
+        all.extend(runs);
         self.drives.parked.append(&mut all);
+        let s = self.state_mut();
+        s.drives.extend(&numbers);
+        s.unsaved.extend(&numbers);
+    }
+
+    fn parked_run(&self, number: u32) -> Option<Parked> {
+        let file = self.run_as_ghost(number)?;
+        let doc = &self.state().doc;
+        let parts = doc.parts_of(number).filter_map(|p| {
+            let value = match p {
+                Part::Run(_) => return None,
+                _ => doc.get(p)?.clone(),
+            };
+            Some((p, value))
+        });
+        let mut parts: Vec<(Part, Value)> = parts.collect();
+        parts.push((Part::File(number), Value::Ghost(file.into())));
+        Some(Parked { number, parts })
     }
 
     /// A game is open again: the drives that were set aside are back. No step of anybody: Ctrl+Z does not take them away.
@@ -325,9 +365,10 @@ impl Session {
         });
         let mut all: Vec<String> = parked.collect();
         let s = self.state();
-        let there = s.drives.iter().filter(|n| s.doc.has(**n));
-        let names = there.map(|n| {
-            let key = GhostKey::Number(*n);
+        let there = s.drives.iter().filter(|n| s.doc.has(**n)).copied();
+        let there: BTreeSet<u32> = there.chain(s.changed_runs()).collect();
+        let names = there.into_iter().map(|n| {
+            let key = GhostKey::Number(n);
             s.doc
                 .name(key)
                 .map_or_else(|| key.to_string(), str::to_owned)

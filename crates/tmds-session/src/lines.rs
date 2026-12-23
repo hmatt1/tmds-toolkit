@@ -425,37 +425,37 @@ impl Default for Gradient {
 }
 
 /// Ready-made colours: a name, and the colours from the lowest value to the highest, evenly apart.
-pub struct Preset {
+pub struct LinePreset {
     pub name: &'static str,
     /// Whether people who see red and green alike can read it: it gets brighter all the way.
     pub for_all_eyes: bool,
     colours: &'static [[u8; 3]],
 }
 
-pub const PRESETS: [Preset; 4] = [
-    Preset {
+pub const PRESETS: [LinePreset; 4] = [
+    LinePreset {
         name: "Green to red",
         for_all_eyes: false,
         colours: &[[40, 190, 70], [250, 220, 40], [230, 40, 40]],
     },
-    Preset {
+    LinePreset {
         name: "Blue to yellow",
         for_all_eyes: true,
         colours: &[[30, 80, 190], [130, 150, 165], [255, 230, 60]],
     },
-    Preset {
+    LinePreset {
         name: "Purple to yellow",
         for_all_eyes: true,
         colours: &[[95, 25, 150], [215, 75, 110], [252, 235, 90]],
     },
-    Preset {
+    LinePreset {
         name: "Dark to bright",
         for_all_eyes: true,
         colours: &[[70, 70, 80], [250, 250, 250]],
     },
 ];
 
-impl Preset {
+impl LinePreset {
     pub fn stops(&self) -> Vec<Stop> {
         let last = self.colours.len() - 1;
         let stop = |(i, c): (usize, &[u8; 3])| Stop {

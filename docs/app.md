@@ -127,6 +127,7 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `rom_source.rs`  | `RomSource`: the supported ROM through tmds-core (NitroFS files and the game's VFS files). |
 | `loader.rs`      | Reading picked or dropped files off the UI thread, one at a time, and the SHA-1 computed in time slices. |
 | `host.rs`        | The session's link to the world: real time, a thread for its jobs, calls from other threads.   |
+| `tracks/editor/`  | The input editor under the picture: a ghost's buttons on a timeline ([design](studio/editor.md)). |
 | `host/pace.rs`   | Even time out of the trembling moments at which pictures are asked for.                      |
 | `host/leave.rs`  | Web: the browser's question before a page with unsaved drives is left.                      |
 | `drives.rs`      | A part of `app.rs`: kept drives are named before a game is closed or forgotten.              |
@@ -541,6 +542,9 @@ trigger positions are in a collapsed **Technical details** section.
     the desktop nothing asks yet when the window is closed). A save that is dropped on the window waits until nobody drives.
   - **In the details** of such a ghost: whether its buttons give exactly this drive, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
   - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
+  - **Edit** (in the bar and beside a kept drive) opens the buttons of a ghost on a timeline, as a copy that can be changed: draw a press by dragging, pull its ends, move it, type its steps, select a stretch, copy, paste, delete, put time in or
+    take it out. The car drives it again at once: the new line is drawn in full, the old one faintly, with a ring where they part, and the time won or lost at every checkpoint and at the finish. **Drive from here** goes on by hand from the
+    white line, in the same run. **Keep as a ghost** makes an ordinary ghost of it. Ctrl+Z undoes every change. A medal shows its **Steering** instead, since the game does not record buttons. The copy lives as long as a kept drive does.
   - **Smoother picture** (on the card with the keys; for watching it is *Glide between the recorded moments* under **More options**): pictures between the steps, off at first. Measured with Chrome's own moments over a
     minute: at 60 pictures a second 33 did not have exactly one step, now 11, of which 10 cannot be avoided; at 120 and 240 there were 15 and 38 uneven ones, now none. At 144 each step is shown
     for two or three pictures, which only this option evens out.

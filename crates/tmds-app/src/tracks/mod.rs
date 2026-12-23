@@ -18,6 +18,7 @@ mod draw_log;
 mod drive;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod drive_tests;
+mod editor;
 mod fit;
 mod garage;
 mod ghost_bar;
@@ -187,6 +188,7 @@ struct TracksView {
     playback: Playback,
     driving: drive::DriveView,
     lines: GhostLines,
+    editor: editor::Editor,
     /// The cars' measures by environment, read with the first ghost.
     rigs: Option<Result<[CarRig; 3], String>>,
     /// How the camera of [`Mode::Above`] has been turned by hand. That of [`Mode::Follow`] is in the session.
@@ -253,6 +255,7 @@ impl TracksView {
             playback: Playback::new(studio),
             driving: drive::DriveView::default(),
             lines: GhostLines::default(),
+            editor: editor::Editor::default(),
             rigs: None,
             above: camera::above(),
             drawn: (0, 0),
@@ -862,6 +865,7 @@ impl TracksView {
         }
         widgets::before_the_picture(ui, &self.playback.studio);
         self.follow_the_session();
+        self.renew_lines();
         if self.moving_sky {
             self.screen.turn_sky(ui);
         }
@@ -879,6 +883,7 @@ impl TracksView {
             taken = draw_labels(ui, rect, &camera, &o.labels);
         }
         self.ghost_names(ui, rect, &camera, &cars, &mut taken);
+        self.editor_marks(ui, rect, &camera);
         if (self.mode == Mode::Overview || self.mode.needs_ghost()) && !self.is_driving() {
             focus_ring(ui, rect, &response);
         }

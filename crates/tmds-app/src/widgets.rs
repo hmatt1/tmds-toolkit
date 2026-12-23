@@ -50,6 +50,34 @@ impl Rail {
     }
 }
 
+/// How far a press on a surface is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Down,
+    Moved,
+    Up,
+}
+
+/// The mouse or a finger on a surface.
+#[derive(Clone, Copy, Debug)]
+pub struct Touch {
+    pub at: egui::Pos2,
+    pub phase: Phase,
+    /// With the end: it has not moved on the way.
+    pub clicked: bool,
+    pub shift: bool,
+}
+
+/// What else is done on a surface.
+pub struct On {
+    /// Where the pointer is.
+    pub pointer: Option<egui::Pos2>,
+    /// The wheel: 1 is nothing, more is nearer; and how many points to go along.
+    pub zoom: f32,
+    pub along: f32,
+    pub focused: bool,
+}
+
 /// The room at both ends of a timeline, for its knob.
 const KNOB: f32 = 9.0;
 
@@ -206,6 +234,98 @@ impl<'a> Widgets<'a> {
             look: *self.ui.style().interact(&r),
             response: r,
         }
+    }
+
+    /// A place that somebody draws on with the mouse or a finger. `touch` is told what they do, and what comes of that is to be sent with
+    /// [`Studio::send_drag`]: all of it from the press until it is let go is one undo step. The clock is held meanwhile. While it has the
+    /// keyboard, the arrow keys are its own (`keys.rs`).
+    pub fn surface(
+        &mut self,
+        (id, rect): (egui::Id, egui::Rect),
+        name: &str,
+        mut touch: impl FnMut(Touch),
+    ) -> On {
+        let r = self.ui.interact(rect, id, egui::Sense::click_and_drag());
+        note(&r);
+        let is_down = r.is_pointer_button_down_on();
+        let is_up = r.drag_stopped() || r.clicked();
+        if is_down || is_up {
+            self.held();
+            let with_shift = |e: &egui::Event| matches!(e, egui::Event::PointerButton { modifiers, .. } if modifiers.shift);
+            let input = |i: &egui::InputState| {
+                let shift = i.modifiers.shift || i.events.iter().any(with_shift);
+                (i.pointer.any_pressed(), shift)
+            };
+            let (pressed, shift) = self.ui.input(input);
+            if let Some(at) = r.interact_pointer_pos() {
+                let phase = match (is_up, pressed) {
+                    (true, _) => Phase::Up,
+                    (_, true) => Phase::Down,
+                    _ => Phase::Moved,
+                };
+                touch(Touch {
+                    at,
+                    phase,
+                    clicked: r.clicked(),
+                    shift,
+                });
+            }
+        }
+        if is_down {
+            self.studio.tell_held();
+            r.request_focus();
+        }
+        if r.has_focus() {
+            let filter = egui::EventFilter {
+                horizontal_arrows: true,
+                escape: true,
+                ..Default::default()
+            };
+            self.ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+        }
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, name));
+        let pointer = r.hover_pos();
+        let (scrolled, zoomed) = match pointer {
+            Some(_) => self.ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta())),
+            None => (egui::Vec2::ZERO, 1.0),
+        };
+        On {
+            pointer,
+            // Shift makes egui turn the wheel sideways.
+            zoom: zoomed * (scrolled.y * 0.006).exp(),
+            along: scrolled.x,
+            focused: r.has_focus(),
+        }
+    }
+
+    /// A whole number that is typed or pulled: the new one, if it is another. What is to come of it is sent with
+    /// [`Studio::send_drag`], as for [`Widgets::surface`]. A number outside its limits is shown as it is and stays until somebody changes it:
+    /// showing something is no edit.
+    pub fn step_field(
+        &mut self,
+        name: &str,
+        hover: &str,
+        now: i32,
+        (least, most): (i32, i32),
+    ) -> Option<i32> {
+        let label = self.ui.add(egui::Label::new(name).selectable(false));
+        let mut v = now;
+        let field = egui::DragValue::new(&mut v)
+            .range(least..=most.max(least))
+            .clamp_existing_to_range(false)
+            .speed(0.2)
+            .update_while_editing(false);
+        let r = self.ui.add(field).labelled_by(label.id);
+        let r = r.on_hover_text(hover);
+        note(&r);
+        let is_new = r.changed() && v != now;
+        if r.is_pointer_button_down_on() || r.drag_stopped() {
+            self.held();
+        } else if is_new {
+            // Typed: a step by itself.
+            self.studio.begin_drag();
+        }
+        is_new.then_some(v)
     }
 
     /// Turns a camera that goes round something, by dragging `response`, the wheel and the arrow keys. It starts from how the camera is

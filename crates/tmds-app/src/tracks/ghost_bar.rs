@@ -148,6 +148,7 @@ impl TracksView {
         play_symbol(w.ui, at, (playing, anyone));
         w.enabled = true;
         self.drive_button(w);
+        self.editor_button(w);
         w.enabled = anyone;
         let restart = egui::Button::new("Restart");
         w.button(restart, "Back to the start", || {

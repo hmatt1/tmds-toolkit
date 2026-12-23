@@ -28,6 +28,9 @@ mod names;
 mod own;
 mod race;
 mod registry;
+mod runs;
+#[cfg(test)]
+mod runs_tests;
 mod session;
 mod studio;
 #[cfg(test)]
@@ -46,14 +49,18 @@ pub use jobs::{Ask, JobId, JobState, Slice};
 pub use kept::LastDrive;
 pub use keys::{Does, Keys, is_modifier};
 pub use lines::{
-    Fixed, Gradient, LINE_HEIGHT, Legend, LineBy, LineColour, LineLook, LinePart, LineRange,
-    LineWidth, NEXT_S, OPACITIES, PRESETS, Preset, RAMP, RANGES, Rgb, STOPS, Segment, Spreads,
+    Fixed, Gradient, LINE_HEIGHT, Legend, LineBy, LineColour, LineLook, LinePart, LinePreset,
+    LineRange, LineWidth, NEXT_S, OPACITIES, PRESETS, RAMP, RANGES, Rgb, STOPS, Segment, Spreads,
     Stop, Through, WidthIn,
 };
 pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which};
 pub use own::{FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_OFFSET, MAX_SHOWN, SKINS};
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
 pub use registry::{CommandKind, FieldSpec, Spec};
+pub use runs::{
+    Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton, presses_of,
+    to_make,
+};
 pub use session::{Behind, Session, Stage, State};
 pub use studio::{Grounds, Picture, Reader, Report, Shell, Studio};
 /// What the keys of whoever drives press, how the drive stands, and what it is driven on.

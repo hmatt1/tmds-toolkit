@@ -1,0 +1,623 @@
+//! Runs by commands: what a change does to the buttons, that what comes out is what these buttons give from the start, undo, keeping, and going
+//! on by hand.
+
+use serde_json::{Value as Json, json};
+use tmds_sim::Drive;
+
+use crate::made_up::{self, SEEN, finish_jobs};
+use crate::*;
+
+const ME: Caller = Caller::Person;
+const SCRIPT: Caller = Caller::Connection(1);
+const A: Buttons = Buttons::ACCELERATE;
+const L: Buttons = Buttons::LEFT;
+const R: Buttons = Buttons::RIGHT;
+const N: Buttons = Buttons::NONE;
+
+fn call(s: &mut Session, who: Caller, name: &str, params: Json) -> Json {
+    let r = s.call(who, name, params.clone());
+    r.unwrap_or_else(|e| panic!("{name} {params}: {e}"))
+}
+
+fn refused(s: &mut Session, name: &str, params: Json) -> Error {
+    s.call(ME, name, params).expect_err("refused")
+}
+
+/// With `g1`, a finished drive with the gas held all the time, its buttons tried, and `g2`, a run of it.
+fn editing_on(race: Race) -> Session {
+    let mut s = Session::default();
+    s.open_race(Some(race));
+    call(&mut s, ME, "drive.start", json!({}));
+    s.advance(0.001, SEEN);
+    s.advance(0.001, SEEN);
+    s.start_jobs();
+    call(&mut s, ME, "drive.hold", json!({ "accelerate": true }));
+    for _ in 0..40 {
+        call(&mut s, ME, "playback.step", json!({ "steps": 100 }));
+    }
+    call(
+        &mut s,
+        ME,
+        "drive.stop",
+        json!({ "keep": true, "name": "Mine" }),
+    );
+    finish_jobs(&mut s);
+    let run = call(&mut s, ME, "runs.edit", json!({ "ghost": "g1" }));
+    assert_eq!(run["run"], "g2");
+    s
+}
+
+fn editing() -> Session {
+    editing_on(made_up::race())
+}
+
+fn get(s: &mut Session) -> Json {
+    call(s, ME, "runs.get", json!({ "run": "g2" }))
+}
+
+/// Holds one button from a step to another, for that button alone.
+fn hold(s: &mut Session, button: &str, from: i32, to: i32) {
+    let press = json!([{ "button": button, "from_step": from, "to_step": to }]);
+    let set = json!({ "run": "g2", "from_step": from, "to_step": to, "buttons": [button], "presses": press });
+    call(s, ME, "runs.set_presses", set);
+}
+
+/// What was driven piece by piece is, to the last bit, what the buttons give when all of them are driven from the start.
+fn is_as_from_the_start(s: &Session) {
+    let run = s.state().doc.run(2).expect("a run");
+    let mut d = Drive::new(made_up::ground(), run.start);
+    d.extend(&run.buttons).expect("possible");
+    d.advance(usize::MAX);
+    if d.attempts().len() > 1 {
+        let first = d.attempts()[1].first;
+        d.change_from(first, &[]).expect("there");
+        d.advance(usize::MAX);
+    }
+    let now = crate::own::decode(&s.state().file_of(2).expect("a file")).expect("a ghost");
+    let plain = tmds_sim::ghost::write_plain(&d).expect("a drive");
+    let whole = tmds_core::ghosts::Ghost::decode(&plain).expect("a ghost");
+    assert!(now.records() == whole.records());
+    assert_eq!(now.splits(), whole.splits());
+    let shown = s.state().race.as_ref().expect("a race");
+    let shown = shown.driver(GhostKey::Number(2)).expect("shown");
+    assert!(shown.ghost.records() == whole.records());
+}
+
+#[test]
+fn changes_do_what_they_say() {
+    let set = |from, to, buttons, presses: &[(Buttons, usize, usize)]| Rewrite::Set {
+        from,
+        to,
+        buttons,
+        presses: presses.to_vec(),
+    };
+    let before = [A, A | L, A | L, A, N];
+    // One button; the others stay. What cannot be held with it is let go, there only.
+    assert_eq!(
+        set(1, 4, R, &[(R, 2, 4)]).apply(&before),
+        [A, A | L, A | R, A | R, N]
+    );
+    assert_eq!(set(1, 3, L, &[]).apply(&before), [A, A, A, A, N]);
+    // Behind the end it grows, with nothing in between.
+    assert_eq!(
+        set(6, 7, A, &[(A, 6, 7)]).apply(&before),
+        [A, A | L, A | L, A, N, N, A]
+    );
+    let moved = |by, buttons| {
+        Rewrite::Move {
+            from: 1,
+            to: 3,
+            by,
+            buttons,
+        }
+        .apply(&before)
+    };
+    assert_eq!(moved(1, L), [A, A, A | L, A | L, N]);
+    assert_eq!(moved(-1, L), [A | L, A | L, A, A, N]);
+    assert_eq!(moved(4, OF_A_RUN), [A, N, N, A, N, A | L, A | L]);
+    // Held on both sides it stays held, but a press for X is one press.
+    let insert = |at, b: &[Buttons]| Rewrite::Insert { at, steps: 2 }.apply(b);
+    assert_eq!(insert(2, &before), [A, A | L, A | L, A | L, A | L, A, N]);
+    assert_eq!(insert(1, &before), [A, A, A, A | L, A | L, A, N]);
+    assert_eq!(insert(5, &before), [A, A | L, A | L, A, N, N, N]);
+    let x = Buttons::RESPAWN;
+    assert_eq!(insert(1, &[A | x, A | x]), [A | x, A, A, A | x]);
+    assert_eq!(Rewrite::Delete { from: 1, to: 3 }.apply(&before), [A, A, N]);
+    // The Y that a run began with stays at its beginning.
+    let y = Buttons::RESTART;
+    assert_eq!(insert(0, &[y, A]), [y, N, N, A]);
+    assert_eq!(Rewrite::Delete { from: 0, to: 2 }.apply(&[y, A, L]), [y, L]);
+}
+
+/// A gesture knows how the buttons were when it began and how they shall be; what it sends makes the one into the other.
+#[test]
+fn any_buttons_can_be_made_out_of_any_others() {
+    let mut seed = 7u32;
+    let mut random = move |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as usize % n
+    };
+    let all = [N, A, L, R, A | L, A | R, Buttons::BRAKE, Buttons::HORN | A];
+    for _ in 0..500 {
+        let list = |n: usize, r: &mut dyn FnMut(usize) -> usize| -> Vec<Buttons> {
+            let mut now = N;
+            let mut one = || {
+                if r(4) == 0 {
+                    now = all[r(all.len())];
+                }
+                now
+            };
+            (0..n).map(|_| one()).collect()
+        };
+        let (n, m) = (190 + random(9), 190 + random(9));
+        let (now, want) = (list(n, &mut random), list(m, &mut random));
+        let (set, cut) = to_make(GhostKey::Number(2), &now, &want);
+        let mut made = now.clone();
+        let update = |step: i32| (step + COUNTDOWN as i32) as usize;
+        if let Some(set) = set {
+            let presses = set.presses.iter().map(|p| {
+                let named = serde_json::to_value(p.button).expect("a name");
+                let b = match named.as_str() {
+                    Some("left") => L,
+                    Some("right") => R,
+                    Some("accelerate") => A,
+                    Some("brake") => Buttons::BRAKE,
+                    _ => Buttons::HORN,
+                };
+                (b, update(p.from_step), update(p.to_step))
+            });
+            let set = Rewrite::Set {
+                from: update(set.from_step),
+                to: update(set.to_step),
+                buttons: OF_A_RUN,
+                presses: presses.collect(),
+            };
+            made = set.apply(&made);
+        }
+        if let Some(cut) = cut {
+            let (from, to) = (update(cut.from_step), update(cut.to_step));
+            made = Rewrite::Delete { from, to }.apply(&made);
+        }
+        assert_eq!(made, want);
+    }
+    let same = [A; 200];
+    assert!(matches!(
+        to_make(GhostKey::Number(2), &same, &same),
+        (None, None)
+    ));
+}
+
+#[test]
+fn a_copy_is_the_same_drive() {
+    let mut s = editing();
+    let is = get(&mut s);
+    assert_eq!(is["state"], "finished", "{is}");
+    assert_eq!(is["name"], "Mine, edited");
+    assert_eq!(is["of"], "g1");
+    assert!(is["changed_from_step"].is_null() && is["differs_from_step"].is_null());
+    assert_eq!(is["finish_gap_raw"], 0);
+    is_as_from_the_start(&s);
+    // It is followed, wears another paint, and the race begins with the countdown now.
+    let state = s.state();
+    assert_eq!(state.focus().map(|f| f.0), Some(GhostKey::Number(2)));
+    let skin = |n| {
+        state
+            .race
+            .as_ref()
+            .and_then(|r| r.entry(GhostKey::Number(n)))
+            .map(|e| e.skin)
+    };
+    assert_ne!(skin(1), skin(2));
+    assert_eq!(state.start(), -181.0);
+    call(
+        &mut s,
+        ME,
+        "playback.seek",
+        json!({ "at": { "step": -100 } }),
+    );
+    let buttons = call(&mut s, ME, "ghosts.get_buttons", json!({ "ghost": "g2" }));
+    let of = call(&mut s, ME, "ghosts.get_buttons", json!({ "ghost": "g1" }));
+    assert_eq!(buttons["presses"], of["presses"]);
+    let list = call(&mut s, ME, "ghosts.list", json!({}));
+    assert_eq!(list["ghosts"][4]["buttons"], "run");
+    // Nothing was done with it: it leaves nothing behind, no step either.
+    let steps = s.history().len();
+    call(&mut s, ME, "timeline.close", json!({}));
+    assert!(!s.state().doc.has(2) && s.state().runs.is_empty());
+    assert_eq!(s.history().len(), steps - 1);
+    assert_eq!(s.state().focus().map(|f| f.0), Some(GhostKey::Number(1)));
+    assert_eq!(s.state().start(), 0.0);
+    assert!(s.state().stage.transport.ticks() >= 0.0);
+}
+
+/// Every change, wherever it is, gives what the buttons give from the start; so do undo and a second change before the first.
+#[test]
+fn a_change_is_driven_from_where_it_is() {
+    let mut s = editing();
+    let first = get(&mut s)["finish_time_raw"].as_i64().expect("a time");
+    hold(&mut s, "brake", 60, 90);
+    is_as_from_the_start(&s);
+    let is = get(&mut s);
+    assert_eq!(is["changed_from_step"], 60);
+    let parted = is["differs_from_step"].as_i64().expect("another drive");
+    assert!((60..=62).contains(&parted), "{is}");
+    let slower = is["finish_time_raw"].as_i64().expect("a time");
+    assert!(slower > first, "{is}");
+    assert_eq!(is["finish_gap_raw"], slower - first);
+    hold(&mut s, "left", 30, 33);
+    is_as_from_the_start(&s);
+    hold(&mut s, "right", -100, -40);
+    is_as_from_the_start(&s);
+    // Back one after the other.
+    for _ in 0..2 {
+        call(&mut s, ME, "edit.undo", json!({}));
+        is_as_from_the_start(&s);
+    }
+    assert_eq!(get(&mut s)["finish_time_raw"], slower);
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert!(get(&mut s)["differs_from_step"].is_null());
+    // The horn changes nothing in the drive, and is said to be a change all the same.
+    hold(&mut s, "horn", 50, 60);
+    let is = get(&mut s);
+    assert_eq!(is["changed_from_step"], 50);
+    assert!(is["differs_from_step"].is_null(), "{is}");
+}
+
+/// A finish that is gone, one that comes earlier, and more time at the end.
+#[test]
+fn the_end_can_be_somewhere_else() {
+    let mut s = editing();
+    let first = get(&mut s);
+    let end = first["last_step"].as_i64().expect("a step") as i32 + 1;
+    let finish = first["finish_time_raw"].as_i64().expect("a time");
+    // Without gas for the most part it never gets there.
+    let cut = json!({ "run": "g2", "from_step": 100, "to_step": end, "presses": [] });
+    call(&mut s, ME, "runs.set_presses", cut);
+    let is = get(&mut s);
+    assert_eq!(is["state"], "no_more_buttons", "{is}");
+    assert!(is["finish_time_raw"].is_null() && is["finish_gap_raw"].is_null());
+    let missed = is["missed"].as_array().expect("a list");
+    assert_eq!(missed.last(), Some(&json!({ "kind": "finish" })));
+    assert_eq!(is["driven_to_step"], end - 1);
+    is_as_from_the_start(&s);
+    // The race may be shorter now: the clock is on it.
+    call(&mut s, ME, "edit.undo", json!({}));
+    let shorter = json!({ "run": "g2", "from_step": -181, "to_step": -21 });
+    call(&mut s, ME, "runs.delete_steps", shorter);
+    is_as_from_the_start(&s);
+    let is = get(&mut s);
+    assert!(is["finish_time_raw"].as_i64() < Some(finish) || is["state"] == "finished");
+    call(&mut s, ME, "edit.undo", json!({}));
+    // Drawn far behind the end, it is longer.
+    hold(&mut s, "accelerate", end + 100, end + 200);
+    let is = get(&mut s);
+    assert_eq!(is["last_step"], end + 199);
+    assert_eq!(is["finish_time_raw"], finish, "the race is over by then");
+}
+
+/// X before the first checkpoint, and before the race has begun.
+#[test]
+fn going_back_to_the_start_ends_a_run() {
+    let mut s = editing();
+    hold(&mut s, "respawn", 80, 82);
+    let is = get(&mut s);
+    assert_eq!(is["state"], "back_to_start", "{is}");
+    assert_eq!(is["driven_to_step"], 79);
+    is_as_from_the_start(&s);
+    // A change before it is driven to there, and one behind it changes nothing.
+    hold(&mut s, "left", 40, 50);
+    assert_eq!(get(&mut s)["driven_to_step"], 79);
+    hold(&mut s, "left", 200, 210);
+    is_as_from_the_start(&s);
+    call(&mut s, ME, "edit.undo", json!({}));
+    call(&mut s, ME, "edit.undo", json!({}));
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert_eq!(get(&mut s)["state"], "finished");
+    // In the countdown the race has not begun: whatever comes of it, nothing breaks.
+    hold(&mut s, "respawn", -100, -90);
+    let is = get(&mut s);
+    println!("X in the countdown: {is}");
+    assert!(s.state().is_ready());
+    call(&mut s, ME, "timeline.close", json!({}));
+    call(&mut s, ME, "timeline.open", json!({ "ghost": "g2" }));
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert_eq!(get(&mut s)["state"], "finished");
+}
+
+/// Where the simulation cannot go on, the run ends, and says so.
+#[test]
+fn a_sixth_near_piece_ends_a_run() {
+    let mut s = Session::default();
+    s.open_race(Some(made_up::crowded_race()));
+    call(&mut s, ME, "drive.start", json!({}));
+    s.advance(0.001, SEEN);
+    s.advance(0.001, SEEN);
+    s.start_jobs();
+    call(&mut s, ME, "playback.step", json!({ "steps": 400 }));
+    call(&mut s, ME, "drive.stop", json!({ "keep": true }));
+    finish_jobs(&mut s);
+    call(&mut s, ME, "runs.edit", json!({ "ghost": "g1" }));
+    assert_eq!(get(&mut s)["state"], "no_more_buttons");
+    hold(&mut s, "accelerate", 0, 1500);
+    let is = get(&mut s);
+    assert_eq!(is["state"], "too_many_pieces", "{is}");
+    let end = is["driven_to_step"].as_i64().expect("a step");
+    let shown = s
+        .state()
+        .driven(2)
+        .and_then(Driven::result)
+        .expect("a drive");
+    assert!(end < 1499 && shown.ghost.last_tick() == end as f64, "{is}");
+    // Shorter gas, and it goes on.
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert_eq!(get(&mut s)["state"], "no_more_buttons");
+}
+
+/// All that a drag sends is one step, also if it goes back on the way; back where it began, it is none.
+#[test]
+fn a_drag_is_one_step() {
+    let mut s = editing();
+    let steps = s.history().len();
+    hold(&mut s, "left", 60, 80);
+    let steps_with = s.history().len();
+    assert_eq!(steps_with, steps + 1);
+    let held = s
+        .state()
+        .buttons(GhostKey::Number(2))
+        .expect("a run")
+        .to_vec();
+    let drag = |s: &mut Session, by: isize| {
+        let want = Rewrite::Move {
+            from: 241,
+            to: 261,
+            by,
+            buttons: L,
+        }
+        .apply(&held);
+        let now = s
+            .state()
+            .buttons(GhostKey::Number(2))
+            .expect("a run")
+            .to_vec();
+        let (set, cut) = to_make(GhostKey::Number(2), &now, &want);
+        let by = By {
+            who: ME,
+            drag: Some(9),
+        };
+        for c in set
+            .map(Command::from)
+            .into_iter()
+            .chain(cut.map(Command::from))
+        {
+            s.run(by, c).expect("works");
+        }
+        assert_eq!(s.state().buttons(GhostKey::Number(2)), Some(&*want));
+    };
+    for by in [3, 40, 9000, -20] {
+        drag(&mut s, by);
+    }
+    assert_eq!(s.history().len(), steps_with + 1);
+    is_as_from_the_start(&s);
+    drag(&mut s, 0);
+    assert_eq!(s.history().len(), steps_with, "back where it began");
+}
+
+/// A long run is driven in portions, one in each turn, and comes to the same.
+#[test]
+fn a_long_run_goes_on_in_the_next_turns() {
+    let mut s = editing();
+    let end = get(&mut s)["last_step"].as_i64().expect("a step") as i32 + 1;
+    // It stands still for five minutes, then more.
+    let still = json!({ "run": "g2", "from_step": 0, "to_step": end, "presses": [] });
+    call(&mut s, ME, "runs.set_presses", still);
+    hold(&mut s, "horn", 18_000, 18_010);
+    assert_eq!(get(&mut s)["state"], "driving");
+    assert!(s.has_work());
+    let e = refused(
+        &mut s,
+        "drive.take_over",
+        json!({ "ghost": "g2", "at": { "step": 60 } }),
+    );
+    assert_eq!(e.kind, Kind::NotReady);
+    finish_jobs(&mut s);
+    assert!(!s.has_work());
+    assert_eq!(get(&mut s)["driven_to_step"], 18_009);
+    is_as_from_the_start(&s);
+    // A change while it is still being driven.
+    hold(&mut s, "left", 10, 20);
+    hold(&mut s, "left", 5, 10);
+    finish_jobs(&mut s);
+    is_as_from_the_start(&s);
+}
+
+#[test]
+fn a_kept_run_is_a_ghost_with_its_number() {
+    let mut s = editing();
+    hold(&mut s, "brake", 60, 70);
+    assert_eq!(s.state().unsaved(), ["Mine", "Mine, edited"]);
+    let time = get(&mut s)["finish_time_raw"].clone();
+    call(
+        &mut s,
+        ME,
+        "runs.keep",
+        json!({ "run": "g2", "name": "Better" }),
+    );
+    finish_jobs(&mut s);
+    let is = call(&mut s, ME, "ghosts.get", json!({ "ghost": "g2" }));
+    assert_eq!(
+        (&is["time_raw"], &is["buttons"]["state"]),
+        (&time, &json!("same"))
+    );
+    assert_eq!(s.state().stage.timeline, None);
+    assert_eq!(s.state().newest_drive(), Some(2));
+    let kept: Vec<GhostKey> = s.take_kept().into_iter().map(|k| k.0).collect();
+    assert_eq!(kept, [GhostKey::Number(1), GhostKey::Number(2)]);
+    // A run again, with the buttons it had; other buttons, kept again, are tried again.
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert_eq!(get(&mut s)["name"], "Mine, edited");
+    is_as_from_the_start(&s);
+    hold(&mut s, "brake", 60, 90);
+    call(&mut s, ME, "runs.keep", json!({ "run": "g2" }));
+    assert!(!s.state().checks.contains_key(&2));
+    finish_jobs(&mut s);
+    let is = call(&mut s, ME, "ghosts.get", json!({ "ghost": "g2" }));
+    assert_eq!(is["buttons"]["state"], "same");
+    assert_ne!(is["time_raw"], time);
+    // The one that was edited can be edited again.
+    assert_eq!(
+        call(&mut s, ME, "runs.edit", json!({ "ghost": "g2" }))["run"],
+        "g3"
+    );
+}
+
+#[test]
+fn a_discarded_run_comes_back() {
+    let mut s = editing();
+    hold(&mut s, "brake", 60, 70);
+    call(&mut s, ME, "runs.discard", json!({ "run": "g2" }));
+    assert!(s.state().stage.timeline.is_none() && !s.state().doc.has(2));
+    assert_eq!(s.state().focus().map(|f| f.0), Some(GhostKey::Number(1)));
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert_eq!(get(&mut s)["changed_from_step"], 60);
+    is_as_from_the_start(&s);
+    // Closed, it stays in the list, and can be opened by its number.
+    call(&mut s, ME, "timeline.open", json!({ "ghost": "g2" }));
+    call(&mut s, ME, "timeline.close", json!({}));
+    assert!(s.state().doc.has(2));
+    assert_eq!(
+        call(&mut s, ME, "runs.edit", json!({ "ghost": "g2" }))["run"],
+        "g2"
+    );
+    assert_eq!(s.state().stage.timeline, Some(GhostKey::Number(2)));
+}
+
+/// Another track, and the same one again: the run is there as it was. With the game it becomes a ghost that is not lost.
+#[test]
+fn a_run_outlives_its_track_and_its_game() {
+    let mut s = editing();
+    hold(&mut s, "brake", 60, 70);
+    let is = get(&mut s);
+    s.open_race(None);
+    assert_eq!(get(&mut s)["finish_time_raw"], is["finish_time_raw"]);
+    let list = call(&mut s, ME, "ghosts.list", json!({ "all_tracks": true }));
+    assert_eq!(list["ghosts"].as_array().map(Vec::len), Some(2));
+    let e = refused(&mut s, "timeline.open", json!({ "ghost": "g2" }));
+    assert_eq!(e.kind.name(), Error::needs("track", "").kind.name());
+    s.open_race(Some(made_up::race()));
+    finish_jobs(&mut s);
+    assert_eq!(get(&mut s), is);
+    is_as_from_the_start(&s);
+    // Undone and brought back while its ground is not there yet.
+    call(&mut s, ME, "runs.discard", json!({ "run": "g2" }));
+    let mut fresh = made_up::race();
+    fresh.grounds = Default::default();
+    s.open_race(Some(fresh));
+    call(&mut s, ME, "edit.undo", json!({}));
+    assert_eq!(get(&mut s)["state"], "waiting");
+    finish_jobs(&mut s);
+    assert_eq!(get(&mut s)["finish_time_raw"], is["finish_time_raw"]);
+
+    assert_eq!(s.drive_names(), ["Mine", "Mine, edited"]);
+    s.close_game();
+    assert!(s.state().runs.is_empty() && s.state().doc.runs().next().is_none());
+    s.bring_drives_back();
+    s.open_race(Some(made_up::race()));
+    finish_jobs(&mut s);
+    let back = call(&mut s, ME, "ghosts.get", json!({ "ghost": "g2" }));
+    assert_eq!(
+        (&back["time_raw"], &back["buttons"]["state"]),
+        (&is["finish_time_raw"], &json!("same"))
+    );
+    assert_eq!(s.state().unsaved(), ["Mine", "Mine, edited"]);
+}
+
+/// From the middle of a run somebody drives on by hand, and it is the same run.
+#[test]
+fn driving_on_changes_the_run() {
+    let mut s = editing();
+    hold(&mut s, "left", 30, 33);
+    let steps = s.history().len();
+    let over = json!({ "ghost": "g2", "at": { "step": 120 } });
+    call(&mut s, SCRIPT, "drive.take_over", over.clone());
+    finish_jobs(&mut s);
+    let e = refused(&mut s, "runs.edit", json!({ "ghost": "g1" }));
+    assert_eq!(e.kind, Kind::Busy);
+    assert_eq!(s.state().drive.wheel().and_then(|w| w.run), Some(2));
+    call(&mut s, SCRIPT, "drive.hold", json!({ "brake": true }));
+    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 50 }));
+    let kept = call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
+    assert_eq!(kept["ghost"], "g2");
+    assert_eq!(s.history().len(), steps + 1);
+    let is = get(&mut s);
+    assert_eq!(
+        (&is["last_step"], &is["changed_from_step"]),
+        (&json!(169), &json!(30))
+    );
+    is_as_from_the_start(&s);
+    assert_eq!(
+        s.state().stage.timeline,
+        Some(GhostKey::Number(2)),
+        "still open"
+    );
+    // Left without keeping it: as before.
+    call(&mut s, SCRIPT, "edit.undo", json!({}));
+    let whole = get(&mut s);
+    assert_eq!(whole["state"], "finished");
+    call(&mut s, ME, "drive.take_over", over);
+    // The person is told first that something is being prepared.
+    s.advance(0.001, SEEN);
+    s.advance(0.001, SEEN);
+    finish_jobs(&mut s);
+    call(&mut s, ME, "playback.step", json!({ "steps": 50 }));
+    call(&mut s, ME, "drive.stop", json!({}));
+    assert_eq!(get(&mut s), whole);
+}
+
+#[test]
+fn what_does_not_work_says_why() {
+    let mut s = editing();
+    let kind = |s: &mut Session, name: &str, params: Json| refused(s, name, params).kind;
+    let medal = refused(&mut s, "runs.edit", json!({ "ghost": "gold" }));
+    assert_eq!(
+        (
+            medal.kind,
+            &serde_json::to_value(&medal).expect("json")["data"]["why"]
+        ),
+        (Kind::NeedsButtons, &json!("medal"))
+    );
+    let steps = json!({ "run": "g1", "at_step": 0, "steps": 5 });
+    assert_eq!(
+        kind(&mut s, "runs.insert_steps", steps),
+        Error::needs("run", "").kind
+    );
+    let steps = |n: i64| json!({ "run": "g2", "at_step": 0, "steps": n });
+    for n in [0, -5, 200_000] {
+        assert_eq!(kind(&mut s, "runs.insert_steps", steps(n)), Kind::Invalid);
+    }
+    let all = json!({ "run": "g2", "from_step": -181, "to_step": 0 });
+    call(&mut s, ME, "runs.delete_steps", all);
+    let rest = get(&mut s)["last_step"].as_i64().expect("a step");
+    let most = json!({ "run": "g2", "from_step": -181, "to_step": rest });
+    assert_eq!(kind(&mut s, "runs.delete_steps", most), Kind::Invalid);
+    let set = |button: &str, from: i32| {
+        json!({ "run": "g2", "from_step": 10, "to_step": 20, "buttons": ["left"],
+            "presses": [{ "button": button, "from_step": from, "to_step": 15 }] })
+    };
+    for (button, from) in [("left", 5), ("left", 15), ("right", 12), ("restart", 12)] {
+        assert_eq!(
+            kind(&mut s, "runs.set_presses", set(button, from)),
+            Kind::Invalid
+        );
+    }
+    call(&mut s, ME, "runs.set_presses", set("left", 12));
+    let far = json!({ "run": "g2", "from_step": 0, "to_step": 10, "by_steps": -182 });
+    assert_eq!(kind(&mut s, "runs.move_presses", far), Kind::Invalid);
+    // No more than there is room for.
+    for _ in 0..MAX_RUNS - 1 {
+        call(&mut s, ME, "runs.edit", json!({ "ghost": "g1" }));
+    }
+    assert_eq!(
+        kind(&mut s, "runs.edit", json!({ "ghost": "g1" })),
+        Kind::TooLarge
+    );
+}

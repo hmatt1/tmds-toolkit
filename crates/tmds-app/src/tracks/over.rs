@@ -14,7 +14,7 @@ use super::scene::Label;
 const NAME_HEIGHT: f32 = 2.4;
 
 /// Where a world point is in the view, `None` behind the camera or outside the view.
-fn project(rect: egui::Rect, c: &Camera, p: [f32; 3]) -> Option<egui::Pos2> {
+pub(super) fn project(rect: egui::Rect, c: &Camera, p: [f32; 3]) -> Option<egui::Pos2> {
     let view = math::look_at(c.eye, c.target, c.up);
     let aspect = rect.width() / rect.height().max(1.0);
     // Only x, y and w are used, so any clip planes do.
@@ -55,7 +55,7 @@ fn free_place(want: egui::Rect, taken: &[egui::Rect], view: egui::Rect) -> Optio
 
 /// A text on a dark ground at a place in the view, or beside it where `taken` leaves room. The place it takes; `None` when
 /// there is no room for it.
-fn draw_label(
+pub(super) fn draw_label(
     ui: &egui::Ui,
     rect: egui::Rect,
     at: egui::Pos2,

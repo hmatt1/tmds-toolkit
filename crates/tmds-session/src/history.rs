@@ -280,6 +280,12 @@ impl History {
         Some(self.steps[self.newest_of(who)?].id)
     }
 
+    /// Whether the newest step of `who` has made this thing.
+    pub(crate) fn has_just_made(&self, who: Caller, thing: u32) -> bool {
+        let step = self.newest_of(who).map(|at| &self.steps[at]);
+        step.is_some_and(|s| s.comings_and_goings().any(|n| n == thing))
+    }
+
     fn newest_of(&self, who: Caller) -> Option<usize> {
         self.steps.iter().rposition(|s| s.who == who)
     }

@@ -21,6 +21,7 @@ use crate::keys::Keys;
 use crate::names::GhostKey;
 use crate::own::{GhostFile, MAX_SHOWN};
 use crate::race::{Driver, Ground, Race, Recording};
+use crate::runs::Driven;
 use crate::studio::Report;
 
 /// What the undo steps may take, in bytes; less on the web, where all memory is that of one page.
@@ -62,6 +63,8 @@ pub struct Stage {
     /// The ghost the clock, the details and the camera are about; see [`State::focus`].
     pub followed: GhostKey,
     pub behind: Behind,
+    /// The ghost whose timeline is open, with its buttons or its steering.
+    pub timeline: Option<GhostKey>,
 }
 
 impl Default for Stage {
@@ -70,6 +73,7 @@ impl Default for Stage {
             transport: Transport::default(),
             followed: GhostKey::Medal(Medal::Gold),
             behind: Behind::default(),
+            timeline: None,
         }
     }
 }
@@ -85,6 +89,8 @@ pub struct State {
     pub coming: BTreeMap<u32, JobId>,
     /// What is known of the buttons of the project's ghosts, by their numbers. A ghost's file never changes, so neither does this.
     pub checks: BTreeMap<u32, Check>,
+    /// What the runs of the document come to, by their numbers.
+    pub(crate) runs: BTreeMap<u32, Driven>,
     /// Who drives, if somebody does.
     pub drive: Driving,
     /// What the last drive has come to, until the next one or until somebody has seen it.
@@ -243,6 +249,11 @@ impl Session {
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
     fn settle(&mut self) {
+        if let Some(race) = &mut self.state.race {
+            race.sync(&self.state.doc);
+        }
+        self.state.sync_runs();
+        self.state.sync_timeline();
         let State {
             doc,
             race,
@@ -251,9 +262,6 @@ impl Session {
             drive,
             ..
         } = &mut self.state;
-        if let Some(race) = race {
-            race.sync(doc);
-        }
         if let Some(w) = drive.wheel() {
             stage.transport.follow(w.step_now(), w.to_go());
             self.state.revision += 1;
@@ -378,6 +386,8 @@ impl Session {
         if let Some(race) = &mut self.state.race {
             race.sync(&self.state.doc);
         }
+        self.state.stage.timeline = None;
+        self.state.sync_runs();
         let start = self.state.start();
         self.state.stage.transport.rewind(start);
         self.state.revision += 1;
@@ -401,6 +411,7 @@ impl Session {
         // How somebody likes to look at things is not the game's.
         self.state.stage.transport.smooth = old.smooth;
         self.state.doc = Document::default();
+        self.state.runs.clear();
         self.history.clear();
     }
 
@@ -471,6 +482,7 @@ impl Session {
         }
         self.get_to_the_wheel();
         self.start_checks();
+        self.drive_runs();
     }
 
     /// What a car drives on with these balloons, if it is known. Else it is asked for.
@@ -503,6 +515,9 @@ impl Session {
                 Ok(w) => Ground::Ready(w),
                 Err(e) => Ground::Failed(e),
             };
+            if self.state.doc.runs().next().is_some() {
+                self.settle();
+            }
         }
         self.get_to_the_wheel();
     }
@@ -519,7 +534,9 @@ impl Session {
         let file = p.over.and_then(|(n, _)| self.state.doc.file(n).cloned());
         let shown = self.state.race.as_ref().map_or(0, |r| r.balloon);
         let block = file.as_ref().and_then(|f| f.block());
-        let balloon = block.map_or(shown, |b| b.balloon);
+        let run = p.over.and_then(|(n, _)| self.state.doc.run(n));
+        let balloon = run.map(|r| r.balloon).or(block.map(|b| b.balloon));
+        let balloon = balloon.unwrap_or(shown);
         let Some(ground) = self.ground(balloon) else {
             return;
         };
@@ -528,8 +545,14 @@ impl Session {
         };
         let start = ground
             .map_err(|e| Error::new(Kind::Failed, format!("This track cannot be driven: {e}.")));
+        let driven = p.over.and_then(|(n, _)| self.state.driven(n));
         let start = start.and_then(|world| match (p.over, block) {
             (None, _) => Ok(Ok(world)),
+            (Some((_, until)), _) if driven.is_some() => {
+                let drive = driven.map(Driven::again);
+                let drive = drive.ok_or_else(|| gone("the run has been removed"))?;
+                Ok(Err(UpTo::of(drive, until, chase)))
+            }
             (Some((_, until)), Some(b)) => UpTo::new(b, world, until, chase).map(Err),
             (Some(_), None) => Err(crate::jobs::gone("the ghost has been removed")),
         });
@@ -547,7 +570,13 @@ impl Session {
         }
     }
 
-    fn sit_down(&mut self, wheel: Wheel) {
+    fn sit_down(&mut self, mut wheel: Wheel) {
+        let run = match self.state.drive {
+            Driving::Preparing(p) => p.over.map(|(n, _)| n),
+            _ => None,
+        };
+        let run = run.filter(|n| self.state.doc.run(*n).is_some());
+        wheel.run = run;
         self.state.ended = None;
         self.state.drive = Driving::At(Box::new(wheel));
         self.settle();
@@ -683,10 +712,27 @@ impl Session {
         self.ghosts + 1
     }
 
+    /// Something else than a ghost has this number now.
+    pub(crate) fn took_number(&mut self, number: u32) {
+        self.ghosts = self.ghosts.max(number);
+    }
+
     /// A drive has become the ghost with this number.
     pub(crate) fn has_ghost(&mut self, number: u32) {
-        self.ghosts = self.ghosts.max(number);
+        self.took_number(number);
         self.fresh.push(number);
+    }
+
+    /// An edit that needed more than the document to be made.
+    pub(crate) fn edit_as(
+        &mut self,
+        by: By,
+        words: &str,
+        run: impl FnOnce(&mut EditCx) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.history.edit(&mut self.state.doc, by, words, run)?;
+        self.settle();
+        Ok(())
     }
 
     /// An edit that belongs to how things begin.
@@ -745,6 +791,7 @@ impl Session {
         let to_drive = matches!(self.state.drive, Driving::Preparing(p) if !p.begun);
         race.is_some_and(|r| !r.waiting(&self.state.doc).is_empty())
             || to_drive
+            || self.state.has_undriven()
             || !self.unchecked().is_empty()
     }
 

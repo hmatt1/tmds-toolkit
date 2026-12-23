@@ -312,7 +312,7 @@ fn colours_change_evenly() {
 /// a quarter apart look the same. The first preset is not one of them, and does not say so.
 #[test]
 fn presets_for_all_eyes_can_be_read_by_all() {
-    let reads = |p: &Preset, without_green| {
+    let reads = |p: &LinePreset, without_green| {
         let g = Gradient {
             stops: p.stops(),
             ..Gradient::default()

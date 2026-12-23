@@ -12,6 +12,7 @@ mod panel;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::{Arc, Weak};
 
 use tmds_render::{Along, LineOverlay, RibbonLook, RibbonWidth};
 use tmds_session::{
@@ -24,6 +25,8 @@ use super::held_lines::{LineDraw, LineId};
 
 /// What is left of a line behind something where it is to be seen faintly.
 const FAINT: f32 = 0.22;
+/// How much there is of the line of an original beside that of the run that is edited.
+const ORIGINAL: f32 = 0.4;
 /// How high a ribbon that lies on the track is above it (u): over what is painted there, under the car.
 const ABOVE_THE_ROAD: f32 = 0.12;
 
@@ -42,6 +45,8 @@ pub struct GhostLines {
     /// All that is wanted is there, as long as this is so.
     complete: Option<(u64, u64, bool)>,
     drawn: RefCell<Drawn>,
+    /// What the lines of runs were made of: those change.
+    pub(super) runs: BTreeMap<LineId, Weak<Driver>>,
 }
 
 impl Default for GhostLines {
@@ -54,6 +59,7 @@ impl Default for GhostLines {
             pixels: Cell::new(1.0),
             complete: None,
             drawn: RefCell::default(),
+            runs: BTreeMap::new(),
         }
     }
 }
@@ -145,6 +151,7 @@ impl TracksView {
     /// Before a drive begins it waits for all of them; once it has begun nothing is uploaded any more.
     pub(super) fn step_lines(&mut self) -> bool {
         self.follow_the_choice();
+        let edited = self.edited();
         let next = {
             let s = self.playback.state();
             let held = &mut self.screen.picture.lines;
@@ -158,7 +165,8 @@ impl TracksView {
                 let ghosts = || race.into_iter().flat_map(|r| &r.ghosts);
                 held.keep(|id| ghosts().any(|e| line_id(e.key) == id));
             }
-            let wanted = |key| s.line(key).shown.unwrap_or(self.lines.on);
+            let compared = |key| edited.is_some_and(|(run, of)| key == run || key == of);
+            let wanted = |key| compared(key) || s.line(key).shown.unwrap_or(self.lines.on);
             let mut shown = race.into_iter().flat_map(|r| r.shown(&s.doc));
             let next = shown.find(|(k, _)| !held.holds(line_id(*k)) && wanted(*k));
             // What does not fit is not tried again and again.
@@ -172,10 +180,43 @@ impl TracksView {
         let Some((k, d)) = next else {
             return false;
         };
+        self.put(k, &d)
+    }
+
+    fn put(&mut self, k: GhostKey, d: &Arc<Driver>) -> bool {
         self.lines.drawn.borrow_mut().by.remove(&line_id(k));
-        let put = self.screen.put_line(line_id(k), &line(&d, color(k)));
+        if let GhostKey::Number(n) = k
+            && self.playback.state().doc.run(n).is_some()
+        {
+            self.lines.runs.insert(line_id(k), Arc::downgrade(d));
+        }
+        let put = self.screen.put_line(line_id(k), &line(d, color(k)));
         self.stop_what_failed();
         put
+    }
+
+    /// The lines of runs that have been driven again since they were uploaded, in the frame in which that happened.
+    pub(super) fn renew_lines(&mut self) {
+        if self.lines.runs.is_empty() || self.is_driving() {
+            return;
+        }
+        let old: Vec<(GhostKey, Arc<Driver>)> = {
+            let s = self.playback.state();
+            let held = &self.screen.picture.lines;
+            let race = s.race.as_ref();
+            let shown = race.into_iter().flat_map(|r| r.shown(&s.doc));
+            let is_old = |(k, d): &(GhostKey, &Arc<Driver>)| {
+                let was = self.lines.runs.get(&line_id(*k));
+                held.holds(line_id(*k)) && was.is_some_and(|w| w.as_ptr() != Arc::as_ptr(d))
+            };
+            shown
+                .filter(is_old)
+                .map(|(k, d)| (k, Arc::clone(d)))
+                .collect()
+        };
+        for (k, d) in old {
+            self.put(k, &d);
+        }
     }
 
     /// The driven lines of this frame, the first of the list over the others.
@@ -209,13 +250,22 @@ impl TracksView {
             Through::Hidden
         };
         let race = s.race.as_ref();
+        let edited = self.edited();
         let shown = race.into_iter().flat_map(|r| {
             let start = |k| r.entry(k).map_or(0, |e| e.offset);
             r.shown(&s.doc).map(move |(k, d)| (k, d, start(k)))
         });
         let mut all = Vec::new();
         for (key, d, start) in shown {
-            let l = s.line(key);
+            let mut l = s.line(key);
+            // The run that is edited is always seen, and what it was made of faintly beside it.
+            match edited {
+                Some((run, _)) if key == run => l.shown = Some(true),
+                Some((_, of)) if key == of => {
+                    (l.shown, l.opacity) = (Some(true), l.opacity * ORIGINAL);
+                }
+                _ => {}
+            }
             if !l.shown.unwrap_or(self.lines.on) {
                 continue;
             }

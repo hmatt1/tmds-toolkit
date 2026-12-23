@@ -11,6 +11,7 @@ use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource};
 use tmds_sim::World;
 
 use crate::document::{Document, Whose};
+use crate::drive::COUNTDOWN;
 use crate::jobs::JobId;
 use crate::names::GhostKey;
 
@@ -303,6 +304,8 @@ pub struct Race {
     pub balloon: u8,
     /// By balloon.
     pub(crate) grounds: [Ground; 3],
+    /// The ghost whose timeline is open, if it has buttons: they begin with the countdown, and so does the race then.
+    pub(crate) countdown_of: Option<GhostKey>,
 }
 
 impl Race {
@@ -324,6 +327,7 @@ impl Race {
             track,
             balloon: 0,
             grounds: Default::default(),
+            countdown_of: None,
         })
     }
 
@@ -338,8 +342,8 @@ impl Race {
                 false
             }
         });
-        for (n, file) in doc.own_ghosts() {
-            if file.track == self.source {
+        for (n, track) in doc.numbers() {
+            if track == self.source {
                 let known = own.remove(&n);
                 let e = known.unwrap_or_else(|| Entry::new(GhostKey::Number(n), 0));
                 self.ghosts.push(e);
@@ -418,8 +422,11 @@ impl Race {
     /// Where the timeline begins: with the first ghost that starts, or at 0 if none starts before that. So step 0, where the race clock
     /// starts, is always on it.
     pub fn start(&self, doc: &Document) -> f64 {
-        let offsets = self.on(doc).map(|e| f64::from(e.offset));
-        offsets.fold(0.0, f64::min)
+        let start = |e: &Entry| {
+            let counted = self.countdown_of == Some(e.key);
+            f64::from(e.offset) - if counted { COUNTDOWN as f64 } else { 0.0 }
+        };
+        self.on(doc).map(start).fold(0.0, f64::min)
     }
 
     /// Where the last recording shown ends.
