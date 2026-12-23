@@ -73,7 +73,8 @@ async function first() {
   await makeOthers();
   const a = await instance('one'), b = await instance('two');
   same('it has the name that is documented', a.library_database(), NAME);
-  same('empty at first', list(await a.library_load()), []);
+  same('there was none before', await a.library_before(), 'None');
+  same('now there is one, though empty', [await a.library_before(), list(await a.library_load())], ['There', []]);
 
   // As large as the game.
   const big = made(GAME, 1), bigHash = await sha1(big);
@@ -158,6 +159,22 @@ async function first() {
     same('from the files', files(await b.library_load()), [bigHash]);
   }
 
+  // The list is gone, and the files are there.
+  await ours('lists', (s) => s.delete('library'));
+  same('a missing list is made again', await b.library_load_remade(), 'true');
+  same('from the files, too', files(await b.library_load()), [bigHash]);
+  // One of them cannot be read just then: it is not left out for good.
+  await a.library_keep(small);
+  const good = await ours('lists', (s) => s.get('library'));
+  await ours('lists', (s) => s.put('{', 'library'));
+  let nth = 0;
+  Blob.prototype.arrayBuffer = function () { return nth++ ? Promise.reject(new DOMException('made up', 'NotReadableError')) : read.call(this); };
+  same('without one of the files no list is made', await b.library_load(), 'Busy');
+  same('it is still damaged', await ours('lists', (s) => s.get('library')), '{');
+  Blob.prototype.arrayBuffer = read;
+  same('the next time it is', files(await b.library_load()).sort(), files(good).sort());
+  await a.library_forget(list(await a.library_load()).find((i) => i.file === hash).id, hash);
+
   // Two tabs find it at the same time: one makes it again, and what the other adds then is not lost.
   await ours('lists', (s) => s.put('{', 'library'));
   const found = await Promise.all([a.library_load_remade(), b.library_load_remade(), a.library_load_remade()]);
@@ -230,12 +247,31 @@ async function first() {
     db.close();
   }
 
-  // Everything is forgotten, and used again.
+  // Something has removed our database, and nobody has forgotten anything.
   await remove(NAME);
+  same('what is lost is noticed', await a.library_before(), 'Lost');
+  same('also the next time', await b.library_before(), 'Lost');
+  // Without a look at the list in between.
+  await a.library_clear();
+  await a.library_keep(small);
+  await remove(NAME);
+  same('what has just been kept, too', await a.library_before(), 'Lost');
+  // The only thing is forgotten: then nothing is lost.
+  await a.library_forget(list(await a.library_keep(small))[0].id, hash);
+  await remove(NAME);
+  same('what was forgotten is not lost', await a.library_before(), 'None');
+  // Everything was forgotten, and the browser killed before the mark was off its disk: nothing is lost.
+  await a.library_keep(small);
+  await a.library_clear();
+  localStorage.setItem('tmds-toolkit.library-kept', '1');
+  same('an old mark means nothing', await a.library_before(), 'There');
+  same('and is removed', localStorage.getItem('tmds-toolkit.library-kept'), null);
+  // Everything is forgotten, and used again.
   await a.library_keep(big);
   await a.library_keep(small);
   same('everything is forgotten', await b.library_clear(), 'cleared');
   same('nothing is there', list(await a.library_load()), []);
+  same('and nothing is lost', await a.library_before(), 'There');
   same('no file either', await ours('files', (s) => s.getAllKeys()), []);
   same('and no list', await ours('lists', (s) => s.getAllKeys()), []);
   // What another tab keeps right after that stays.
@@ -248,6 +284,7 @@ async function first() {
     same(`kept right after "Forget everything" (${i})`, files(await a.library_load()), [hash]);
   }
   await a.library_clear();
+  same('nothing of ours is left beside the database', Object.keys(localStorage), ['other']);
   await othersAreThere('after forgetting everything');
   // The choice, for the other tab as well. It outlives what is forgotten, and a list that is made again.
   same('without a choice things are kept', await b.library_keeps(), 'true');
@@ -255,11 +292,18 @@ async function first() {
   await a.library_keep(small);
   await ours('lists', (s) => s.put('{', 'library'));
   same('a list that is made again', [await b.library_load_remade(), await b.library_keeps()], ['true', 'false']);
+  // How somebody drives is in the same record, and neither takes the other along.
+  same('the usual keys at first', await b.library_horn(), 'usual');
+  same('a chosen key', [await a.library_choose_horn('Q'), await b.library_horn(), await b.library_keeps()], ['chosen', '["Q"]', 'false']);
+  same('the box beside it', [await b.library_choose(false), await a.library_horn()], ['chosen', '["Q"]']);
   await a.library_clear();
+  same('the key outlives what is forgotten', await b.library_horn(), '["Q"]');
   same('nothing but the choice is left', [await b.library_keeps(), await ours('lists', (s) => s.getAllKeys()), await ours('files', (s) => s.getAllKeys())], ['false', ['settings'], []]);
   await ours('lists', (s) => s.put(5, 'settings'));
   same('a damaged choice keeps nothing', await b.library_keeps(), 'false');
+  same('and the keys are the usual ones', await b.library_horn(), 'usual');
   same('it can be taken back', [await b.library_choose(true), await a.library_keeps()], ['chosen', 'true']);
+  await a.library_choose_horn('M');
 
   // Storage that is refused: a page without an address of its own.
   const refused = await new Promise((ok) => {
@@ -280,6 +324,7 @@ async function second() {
   const kept = list(await timed('list, next visit', () => a.library_load()));
   same('it is still there', kept.length, 1);
   same('and whole', await timed('read 32 MB, next visit', () => a.library_read(kept[0].file, GAME)), await sha1(made(GAME, 1)));
+  same('and so is the chosen key', await a.library_horn(), '["M"]');
   same('everything is forgotten', await a.library_clear(), 'cleared');
   await new Promise((r) => setTimeout(r, 300));
   if (indexedDB.databases) {

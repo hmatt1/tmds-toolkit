@@ -16,6 +16,7 @@ pub enum Kind {
     Ghost,
     Png,
     Wav,
+    Zip,
 }
 
 impl Kind {
@@ -24,6 +25,7 @@ impl Kind {
             Self::Ghost => "ghost",
             Self::Png => "png",
             Self::Wav => "wav",
+            Self::Zip => "zip",
         }
     }
 
@@ -33,6 +35,7 @@ impl Kind {
             Self::Ghost => "Ghost of TrackMania DS",
             Self::Png => "PNG picture",
             Self::Wav => "WAV sound",
+            Self::Zip => "Library of the toolkit",
         }
     }
 
@@ -42,6 +45,7 @@ impl Kind {
             Self::Ghost => "application/octet-stream",
             Self::Png => "image/png",
             Self::Wav => "audio/wav",
+            Self::Zip => "application/zip",
         }
     }
 }
@@ -76,7 +80,12 @@ pub struct Saver {
 impl Saver {
     /// Saves `bytes`, asking the user where (in a browser: into its downloads). `name` is without the extension.
     pub fn start(&mut self, ctx: &egui::Context, name: &str, kind: Kind, bytes: Vec<u8>) {
-        let file = format!("{}.{}", safe_name(name), kind.extension());
+        let name = match kind {
+            // No name of the game's or of a person: we have made it, with spaces.
+            Kind::Zip => name.to_owned(),
+            Kind::Ghost | Kind::Png | Kind::Wav => safe_name(name),
+        };
+        let file = format!("{name}.{}", kind.extension());
         self.message = None;
         self.deliver(ctx, file, kind, bytes);
     }
@@ -121,13 +130,30 @@ impl Saver {
         self.message = None;
     }
 
+    /// Forgets the last file as well: a browser holds it for its download.
+    pub fn forget(&mut self) {
+        self.message = None;
+        #[cfg(all(not(test), target_arch = "wasm32"))]
+        web::forget();
+    }
+
+    /// Whether a dialog is open or a file is being written.
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// What became of the last file, once. The text can have the name in it that somebody has typed.
+    pub fn take_message(&mut self) -> Option<Result<String, String>> {
+        self.poll();
+        self.message.take()
+    }
+
     /// Whether the last file has arrived where it was to go.
     pub fn is_saved(&self) -> bool {
         matches!(self.message, Some(Ok(_)))
     }
 
-    /// The button. Returns whether it was clicked.
-    pub fn button(&mut self, ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
+    fn poll(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         while let Ok(outcome) = self.channel.1.try_recv() {
             self.busy = false;
@@ -135,6 +161,11 @@ impl Saver {
                 .map(|p| p.map(|p| format!("Saved as {p}.")))
                 .transpose();
         }
+    }
+
+    /// The button. Returns whether it was clicked.
+    pub fn button(&mut self, ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
+        self.poll();
         ui.add_enabled(enabled && !self.busy, egui::Button::new(text))
             .clicked()
     }
@@ -217,6 +248,13 @@ mod web {
         /// The last download's address. The browser may still read from it after the click, so it is let go of when the
         /// next file is saved.
         static LAST: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Lets go of the last file.
+    pub fn forget() {
+        if let Some(old) = LAST.with(|l| l.borrow_mut().take()) {
+            let _ = Url::revoke_object_url(&old);
+        }
     }
 
     /// Has the browser download `bytes` as a file: a link to them is made and clicked.

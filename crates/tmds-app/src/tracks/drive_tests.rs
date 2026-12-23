@@ -25,7 +25,10 @@ fn ui(v: &mut TracksView, ui: &mut eframe::egui::Ui) {
         return;
     }
     v.screen.load(super::LOAD_BUDGET);
-    eframe::egui::Panel::right("details").show(ui, |ui| v.ghost_info(ui));
+    eframe::egui::Panel::right("details").show(ui, |ui| {
+        v.own_ghost(ui);
+        v.ghost_info(ui);
+    });
     v.ghost_frame(ui);
     v.viewport(ui);
 }
@@ -237,13 +240,13 @@ fn from_drive_to_a_file() {
     h.click("Keep it");
     h.up(Key::ArrowUp);
     h.frames(3);
-    h.says("Kept as Drive 1.");
+    h.says("Drive 1 is a ghost now, and not kept on this device.");
     h.says("until you close");
     assert!(!h.v.is_driving());
     // Its buttons are tried, and it says so.
     h.wait("the check", Hall::is_checked);
     h.frames(2);
-    h.says("they give exactly this drive");
+    h.says("its buttons give exactly this drive");
     assert_eq!(verdict(&h.file(1), made_up::ground()), Verdict::Same);
     h.click("Save as a file");
     let (name, bytes) = h.v.driving.saver.saved.pop().expect("saved");
@@ -631,10 +634,10 @@ fn the_last_drive_can_still_be_kept() {
     h.click("Leave");
     h.frames(2);
     h.says("is not kept.");
-    h.says("Kept as Drive 1.");
+    h.says("Drive 1 is a ghost now");
     h.click("Keep the last drive");
     h.frames(3);
-    h.says("Kept as Drive 2.");
+    h.says("Drive 2 is a ghost now");
     assert!(!h.w.text.contains("is not kept."));
     h.wait("the check", |h| {
         h.v.playback.state().checks.get(&2) == Some(&Check::Same)
@@ -658,7 +661,7 @@ fn the_last_drive_can_still_be_kept() {
     h.click("Bring it back");
     h.frames(3);
     assert_eq!(there(&h), [true, true]);
-    h.says("Kept as Drive 2.");
+    h.says("Drive 2 is a ghost now");
     assert!(!h.w.text.contains("was undone"));
     // Saved as a file, it need not be named any more.
     assert_eq!(h.v.playback.state().unsaved(), ["Drive 1", "Drive 2"]);
@@ -1099,7 +1102,7 @@ fn a_real_race_through_the_ui() {
     h.click("Keep it");
     h.wait("the check", Hall::is_checked);
     h.frames(2);
-    h.says("they give exactly this drive");
+    h.says("its buttons give exactly this drive");
     let file = h.file(1);
     assert_eq!(verdict(&file, ground), Verdict::Same);
     if let Some(dir) = std::env::var_os("TMDS_RENDER_DIR") {

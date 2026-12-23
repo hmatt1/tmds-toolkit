@@ -7,6 +7,8 @@
 mod app;
 #[allow(clippy::disallowed_methods)]
 mod blocks;
+#[cfg(all(feature = "browser-tests", target_arch = "wasm32"))]
+mod browser_eyes;
 #[allow(clippy::disallowed_methods)]
 mod cars;
 mod data_source;
@@ -50,6 +52,9 @@ mod widgets;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use eframe::egui;
 
     // Optional file to open at start (handy for testing large files), then what to show once it has loaded.
@@ -64,24 +69,34 @@ fn main() -> eframe::Result {
     // At once, beside the making of the window: the game may be there before it.
     let library = library::Library::of_this_user();
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("TrackMania DS toolkit")
-            .with_inner_size([1280.0, 800.0])
-            .with_drag_and_drop(true),
-        renderer: eframe::Renderer::Wgpu,
-        wgpu_options: app::wgpu_options(),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "tmds-app",
-        options,
-        Box::new(move |cc| {
-            let app =
-                app::TmdsApp::new(cc, library).with_initial_file(&cc.egui_ctx, initial, startup);
-            Ok(Box::new(app))
-        }),
-    )
+    let graphics = app::say_if_slow(app::SLOW_START);
+    // Taken by the app when it begins. A start that does not get so far leaves them for the next try.
+    let waiting = Rc::new(RefCell::new(Some((library, initial, startup, graphics))));
+    let has_begun = || waiting.borrow().is_none();
+    app::start_with(app::graphics_are_chosen(), has_begun, |with| {
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("TrackMania DS toolkit")
+                .with_inner_size([1280.0, 800.0])
+                .with_drag_and_drop(true),
+            renderer: eframe::Renderer::Wgpu,
+            wgpu_options: app::wgpu_options(with),
+            ..Default::default()
+        };
+        let waiting = Rc::clone(&waiting);
+        eframe::run_native(
+            "tmds-app",
+            options,
+            Box::new(move |cc| {
+                let taken = waiting.borrow_mut().take();
+                let (library, initial, startup, graphics) = taken.ok_or("the app begins once")?;
+                drop(graphics);
+                let app = app::TmdsApp::new(cc, library);
+                let app = app.with_initial_file(&cc.egui_ctx, initial, startup);
+                Ok(Box::new(app))
+            }),
+        )
+    })
 }
 
 /// Web: nothing happens on module load. `index.html` first checks that the browser has WebGPU,
@@ -129,6 +144,8 @@ mod web {
                 canvas,
                 web_options,
                 Box::new(|cc| {
+                    #[cfg(feature = "browser-tests")]
+                    crate::browser_eyes::open(&cc.egui_ctx);
                     let library = crate::library::Library::of_this_user();
                     Ok(Box::new(crate::app::TmdsApp::new(cc, library)))
                 }),

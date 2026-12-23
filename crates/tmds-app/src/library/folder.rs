@@ -22,9 +22,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::index::{Edit, Index, MAX_INDEX_LEN, Unusable, is_hash, keeps, settings_with};
+use super::index::{
+    Driving, Edit, Index, MAX_INDEX_LEN, Setting, Unusable, driving, is_hash, keeps, settings_with,
+};
 use super::rules;
-use super::store::{Answer, Found, Store, Trouble, now};
+use super::store::{Answer, Before, Found, Store, Trouble, now};
 
 /// Chooses another place, for tests and to carry the app around. The library is in a folder of its own there ([`OWN`]).
 const PLACE: &str = "TMDS_LIBRARY_DIR";
@@ -40,7 +42,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// How our mark begins. The rest is for people who come across it.
 const MARK_BEGINS: &str = "The library of the TrackMania DS toolkit";
 const MARK_SAYS: &str = "
-The toolkit keeps copies of your game and your saves here, so that they are there the next time. Your own files are somewhere else.
+The toolkit keeps copies of your game, your saves and your ghosts here, so that they are there the next time. Your own files are somewhere else.
 To remove the copies, use \"Forget\" on the toolkit's page \"Library\", or delete this folder.
 ";
 
@@ -299,6 +301,11 @@ impl Folder {
         self.text(SETTINGS).is_ok_and(|s| keeps(s.as_deref()))
     }
 
+    fn driving(&self) -> Driving {
+        let settings = self.text(SETTINGS).ok().flatten();
+        driving(settings.as_deref())
+    }
+
     /// The list as it is now, or one made of the files if it is damaged or missing. Only for a folder that is ours ([`Whose`]).
     fn read_list(&self) -> Answer<Found> {
         // Without a list, keeping the first thing was interrupted: its bytes are there.
@@ -307,27 +314,38 @@ impl Folder {
             Some(Err(Unusable::Newer)) => Err(Trouble::Newer),
             Some(Ok(index)) => Ok(Found {
                 index,
+                before: Before::There,
                 remade: false,
                 keep: self.keeps(),
+                driving: self.driving(),
             }),
             None | Some(Err(Unusable::Damaged)) => Ok(Found {
-                index: self.list_of_files(),
+                index: self.list_of_files()?,
+                before: Before::There,
                 remade: parsed.is_some(),
                 keep: self.keeps(),
+                driving: self.driving(),
             }),
         }
     }
 
-    /// Made of every file that is whole, that is, named after its contents.
-    fn list_of_files(&self) -> Index {
-        let mut names = names_in(&self.root.join(FILES));
-        names.retain(|n| is_hash(n));
+    /// Made of every file that is whole, that is, named after its contents. If one cannot be read just now, there is no list: without it, it
+    /// would be tidied away as something that nobody knows.
+    fn list_of_files(&self) -> Answer<Index> {
+        let files = self.root.join(FILES);
+        let mut names = names_in(&files);
+        names.retain(|n| is_hash(n) && !files.join(n).is_dir());
         names.sort();
-        let whole = names.iter().filter_map(|n| {
-            let bytes = self.bytes(n).ok()?;
-            Some(rules::recognise(n, &bytes))
-        });
-        Index::of(whole, now())
+        let mut whole = Vec::new();
+        for name in &names {
+            match self.bytes(name) {
+                Ok(bytes) => whole.push(rules::recognise(name, &bytes)),
+                // Not what it was: of no use to anybody.
+                Err(Trouble::Damaged) => {}
+                Err(_) => return Err(Trouble::Busy),
+            }
+        }
+        Ok(Index::of(whole, now()))
     }
 
     fn bytes(&self, hash: &str) -> Answer<Vec<u8>> {
@@ -469,8 +487,10 @@ impl Store for Folder {
         if self.whose()? == Whose::Free {
             return Ok(Found {
                 index: Index::default(),
+                before: Before::None,
                 remade: false,
                 keep: true,
+                driving: Driving::default(),
             });
         }
         // Nor where a newer version is at home.
@@ -542,9 +562,12 @@ impl Store for Folder {
         Ok(index)
     }
 
-    fn choose(&mut self, keep: bool) -> Answer<()> {
+    fn choose(&mut self, choice: &Setting) -> Answer<()> {
         if self.whose()? == Whose::Free {
-            if keep {
+            let is_usual = |d: &Driving| *d == Driving::default();
+            if matches!(choice, Setting::Keep(true))
+                || matches!(choice, Setting::Driving(d) if is_usual(d))
+            {
                 // As it is without a choice: nothing has to be made for that.
                 return Ok(());
             }
@@ -555,7 +578,7 @@ impl Store for Folder {
         let old = self.text(SETTINGS)?;
         self.put(
             &self.root.join(SETTINGS),
-            &settings_with(old.as_deref(), keep),
+            &settings_with(old.as_deref(), choice),
         )
     }
 

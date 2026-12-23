@@ -9,6 +9,8 @@ use tmds_core::nsbmd::Nsbmd;
 use tmds_core::save::{IMAGE_LEN, SaveError, SaveFile};
 
 use crate::data_source::{DataSource, LoadedFile};
+use crate::library::bundle::{self, Bad, Bundle};
+use crate::library::ghost::{self, Facts, Look};
 use crate::rom_source::RomSource;
 use crate::viewers::extension;
 
@@ -17,6 +19,10 @@ pub enum Intake {
     Save(Box<Save>),
     /// A single file of the game that has a viewer.
     Single(LoadedFile),
+    /// A recorded drive.
+    Ghost(Box<WholeGhost>),
+    /// A library that was exported.
+    Library(Box<Bundle>),
     /// Nothing is opened, and what was open stays. The reason holds neither the file's name nor anything from it.
     Refused(String),
     /// The same for a DS game that is not the supported one.
@@ -26,6 +32,16 @@ pub enum Intake {
 /// A save, and what its file is called, which is where its first name comes from.
 pub struct Save {
     pub save: SaveFile,
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub sha1: String,
+}
+
+/// A ghost as a file, with all of its bytes: behind the game's part there can be more. The session has its own ghosts, which are decoded and
+/// belong to a track (`tmds_session::GhostFile`).
+#[derive(Clone)]
+pub struct WholeGhost {
+    pub facts: Facts,
     pub name: String,
     pub bytes: Vec<u8>,
     pub sha1: String,
@@ -60,6 +76,18 @@ fn was_meant_as_a_save(name: &str, bytes: &[u8], why: &SaveError) -> bool {
         || SAVE_LENS.contains(&bytes.len())
 }
 
+fn no_library(why: Bad) -> &'static str {
+    match why {
+        Bad::Layout => {
+            "This library can't be read. It is damaged, or another program has packed it anew: take the file as the toolkit made it."
+        }
+        Bad::Newer => {
+            "This library was made by a newer version of the toolkit. Use that version to add it."
+        }
+        Bad::TooMany => "This library has more things in it than the toolkit takes.",
+    }
+}
+
 /// Tells by the contents what a file is; its name decides at most what is said about a file that is refused.
 pub fn sort(file: LoadedFile) -> Intake {
     // Why tmds-core did not take the file for the ROM is not repeated: that text has the header's title and the hash in it.
@@ -67,6 +95,13 @@ pub fn sort(file: LoadedFile) -> Intake {
         Ok(rom) => return Intake::Rom(Box::new(rom)),
         Err((file, _)) => file,
     };
+    if bundle::is_one(file.bytes()) {
+        let (_, bytes, _) = file.into_parts();
+        return match Bundle::read(bytes) {
+            Ok(library) => Intake::Library(Box::new(library)),
+            Err(why) => Intake::Refused(no_library(why).to_owned()),
+        };
+    }
     let no_save = match SaveFile::parse(file.bytes()) {
         Ok(save) => {
             let (name, bytes, sha1) = file.into_parts();
@@ -85,6 +120,22 @@ pub fn sort(file: LoadedFile) -> Intake {
     if Nsbmd::parse(bytes).is_ok() || Chunk::parse(bytes).is_ok() {
         return Intake::Single(file);
     }
+    match ghost::look(bytes) {
+        Look::Ghost(facts) => {
+            let (name, bytes, sha1) = file.into_parts();
+            return Intake::Ghost(Box::new(WholeGhost {
+                facts,
+                name,
+                bytes,
+                sha1,
+            }));
+        }
+        Look::Damaged => {
+            let why = "This ghost is damaged: its drive breaks off in the middle.";
+            return Intake::Refused(why.to_owned());
+        }
+        Look::No => {}
+    }
     if PACKED.iter().any(|p| bytes.starts_with(p)) {
         let why = "This file is packed, as a zip file is. Unpack it first, then add the file that is inside.";
         Intake::Refused(why.to_owned())
@@ -95,7 +146,7 @@ pub fn sort(file: LoadedFile) -> Intake {
                    changed copies.";
         Intake::WrongGame(why.to_owned())
     } else {
-        let why = "The toolkit can't open this file. It takes your game, saves of it, and single models and scripts from it.";
+        let why = "The toolkit can't open this file. It takes your game, saves and ghosts of it, and single models and scripts from it.";
         Intake::Refused(why.to_owned())
     }
 }
@@ -183,7 +234,7 @@ mod tests {
             "x.bin",
         ] {
             let why = refusal(name, b"Dear diary");
-            assert!(why.contains("It takes your game, saves of it, and single models"));
+            assert!(why.contains("It takes your game, saves and ghosts of it, and single models"));
             assert!(!why.contains("diary") && !why.contains(name), "{why}");
         }
     }

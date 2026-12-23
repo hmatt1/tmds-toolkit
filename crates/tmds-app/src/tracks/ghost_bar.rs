@@ -86,8 +86,14 @@ impl TracksView {
     /// the width alone, or a click would miss the button that has just moved, and the picture would change its size.
     pub(super) fn ghost_bar(&self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        // In one row where there is room for all of it, else each in its own, which may wrap.
-        if ui.available_width() >= ONE_ROW {
+        // In one row where there is room for all of it, else each in its own, which may wrap. More ghosts than the medals need room of their
+        // own at any width: whoever is out of sight cannot be followed.
+        let only_medals = self.playback.list().iter().all(|k| k.medal().is_some());
+        if !only_medals {
+            ui.horizontal_wrapped(|ui| self.transport(ui, true));
+            ui.horizontal_wrapped(|ui| self.medals(ui));
+            ui.horizontal_wrapped(|ui| self.follow(ui));
+        } else if ui.available_width() >= ONE_ROW {
             ui.horizontal(|ui| {
                 self.transport(ui, true);
                 ui.separator();

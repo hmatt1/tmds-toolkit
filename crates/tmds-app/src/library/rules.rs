@@ -5,11 +5,13 @@ use tmds_core::nsbmd::Nsbmd;
 use tmds_core::rom::{SUPPORTED_SHA1_HEX, SUPPORTED_SIZE};
 use tmds_core::save::SaveFile;
 
-use super::index::{GAME, MODEL, NewItem, OTHER, SAVE, SCRIPT};
+use super::ghost::{self, Look};
+use super::index::{GAME, GHOST, MODEL, NewItem, OTHER, SAVE, SCRIPT};
 
 /// What the game is called, whatever its file is.
 pub const GAME_NAME: &str = "TrackMania DS (USA)";
 pub const MAX_NAME: usize = 40;
+const SOURCE_LEN: usize = 16;
 
 /// The game as an item to keep.
 pub fn game() -> NewItem {
@@ -19,6 +21,8 @@ pub fn game() -> NewItem {
         file: SUPPORTED_SHA1_HEX.to_ascii_lowercase(),
         len: SUPPORTED_SIZE as u64,
         source: None,
+        ghost: None,
+        on: None,
     }
 }
 
@@ -26,7 +30,13 @@ pub fn game() -> NewItem {
 /// second name that nobody sees.
 pub fn source(file: &str) -> String {
     let hash = sha1_smol::Sha1::from(file).digest().to_string();
-    hash.chars().take(16).collect()
+    hash.chars().take(SOURCE_LEN).collect()
+}
+
+/// Whether this has the form of a [`source`].
+pub fn is_source(text: &str) -> bool {
+    let digit = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    text.len() == SOURCE_LEN && text.bytes().all(digit)
 }
 
 /// A name for a save, from its file's (`docs/studio/library.md` §4.1). Emulators call a save like the game's file, which would give
@@ -49,7 +59,10 @@ pub fn save_name(file: &str, taken: &[&str]) -> String {
 }
 
 fn clean(name: &str) -> String {
-    let clean: String = name.chars().filter(|c| !c.is_control()).collect();
+    // Nor what turns the direction of a text round, or cannot be seen: a name can come from a stranger.
+    let is_hidden = |c: char| matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
+    let shown = name.chars().filter(|c| !c.is_control() && !is_hidden(*c));
+    let clean: String = shown.collect();
     let short: String = clean.trim().chars().take(MAX_NAME).collect();
     short.trim_end().to_owned()
 }
@@ -74,6 +87,13 @@ pub fn accepted(typed: &str, taken: &[&str]) -> Option<String> {
     std::iter::once(name.clone())
         .chain(numbered)
         .find(|n| is_free(n, taken))
+}
+
+/// A name for a ghost, from its file's.
+pub fn ghost_name(file: &str, taken: &[&str]) -> String {
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let name = accepted(stem, taken).or_else(|| accepted("A ghost", taken));
+    name.unwrap_or_else(|| "A ghost".into())
 }
 
 /// How a save that comes resembles one that is there (`docs/studio/library.md` 4.3).
@@ -211,12 +231,16 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
     if file == game.file && bytes.len() as u64 == game.len {
         return game;
     }
+    let mut facts = None;
     let (kind, name) = if SaveFile::parse(bytes).is_ok() {
         (SAVE, "A save")
     } else if Nsbmd::parse(bytes).is_ok() {
         (MODEL, "A model")
     } else if Chunk::parse(bytes).is_ok() {
         (SCRIPT, "A script")
+    } else if let Look::Ghost(f) = ghost::look(bytes) {
+        facts = Some(f);
+        (GHOST, "A ghost")
     } else {
         (OTHER, "A file")
     };
@@ -226,7 +250,33 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
         file: file.into(),
         len: bytes.len() as u64,
         source: None,
+        ghost: facts,
+        on: None,
     }
+}
+
+/// "the game, 2 saves and 1 file"
+pub fn list_of(kinds: &[&str]) -> String {
+    let count = |of: &[&str]| kinds.iter().filter(|k| of.contains(k)).count();
+    let mut all = Vec::new();
+    if count(&[GAME]) > 0 {
+        all.push("the game".to_owned());
+    }
+    for (n, one) in [
+        (count(&[SAVE]), "save"),
+        (count(&[GHOST]), "ghost"),
+        (count(&[MODEL, SCRIPT, OTHER]), "file"),
+    ] {
+        if n > 0 {
+            let s = if n == 1 { "" } else { "s" };
+            all.push(format!("{n} {one}{s}"));
+        }
+    }
+    let last = all.pop().unwrap_or_else(|| "nothing".into());
+    if all.is_empty() {
+        return last;
+    }
+    format!("{} and {last}", all.join(", "))
 }
 
 /// `33554432` -> `32 MB`: for people, who don't ask which kind of megabyte.
@@ -261,6 +311,7 @@ mod tests {
             (".sav", &[], "My save"),
             ("", &[], "My save"),
             (" \u{7}\n .sav", &[], "My save"),
+            ("\u{202E}vas.\u{200B}exe.sav", &[], "vas.exe"),
             ("a\u{0}b\r\nc.sav", &[], "abc"),
         ] {
             assert_eq!(save_name(file, taken), name, "{file:?}");
@@ -400,6 +451,26 @@ mod tests {
             news(&old, &save(&[(0, "A")])).short(),
             "1 same, 2 different"
         );
+    }
+
+    #[test]
+    fn lists_for_people() {
+        for (kinds, said) in [
+            (&[][..], "nothing"),
+            (&[GAME], "the game"),
+            (&[SAVE, GAME], "the game and 1 save"),
+            (&[GAME, SAVE, SAVE, MODEL], "the game, 2 saves and 1 file"),
+            (
+                &[GHOST, SCRIPT, MODEL, GHOST, SAVE],
+                "1 save, 2 ghosts and 2 files",
+            ),
+        ] {
+            assert_eq!(list_of(kinds), said);
+        }
+        assert!(is_source(&source("a.sav")));
+        for other in ["", "a.sav", "0123456789ABCDEF", "0123456789abcdef0"] {
+            assert!(!is_source(other), "{other}");
+        }
     }
 
     #[test]

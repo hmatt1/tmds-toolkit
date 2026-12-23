@@ -28,6 +28,8 @@ pub enum Thing {
     Save(u32),
     /// The single file that is open.
     Single,
+    /// A ghost that is only open now, by its number in this run.
+    Ghost(u32),
     /// Something in the library that is not open, by its id there.
     Stored(String),
 }
@@ -43,11 +45,21 @@ pub enum Act {
     Rename(Thing),
     /// What could not be read.
     TryAgain,
+    /// Of the library, as one file.
+    Export(Export),
     ForgetEverything,
     /// Of the browser: that it does not clear our storage.
     AskToKeep,
     OpenFolder,
     Reload,
+}
+
+/// What is to be part of an exported library. Ghosts and single files always are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Export {
+    pub saves: bool,
+    /// Not by itself: a file is easily passed on, and the game must not be.
+    pub game: bool,
 }
 
 /// What came of asking the browser.
@@ -70,7 +82,7 @@ pub enum Saves {
 
 impl Place {
     /// "until you close ..."
-    fn closing(self) -> &'static str {
+    pub fn closing(self) -> &'static str {
         match self {
             Self::Browser => "until you close this tab",
             Self::Computer => "until you close this window",
@@ -116,6 +128,41 @@ impl Place {
             }
             Saves::Open => format!("{your} {are} open {closing}."),
             Saves::NotKept => format!("{your} {are} no longer kept. {they} open {closing}."),
+        }
+    }
+
+    /// After saves have been added without a question.
+    pub fn who_sees_saves(self) -> &'static str {
+        match self {
+            Self::Browser => "Saves hold player names; anyone who uses this browser can see them.",
+            Self::Computer => {
+                "Saves hold player names; anyone who uses this computer account can see them."
+            }
+        }
+    }
+
+    /// Ghosts have been kept.
+    pub fn ghosts_kept(self, n: usize) -> String {
+        let (your, are) = if n == 1 {
+            ("Your ghost".to_owned(), "is")
+        } else {
+            (format!("Your {n} ghosts"), "are")
+        };
+        format!("{your} {are} kept on this device.")
+    }
+
+    /// Ghosts have not been kept, or are not any more.
+    pub fn ghosts_open(self, n: usize, was_kept: bool) -> String {
+        let closing = self.closing();
+        let (your, is, it) = if n == 1 {
+            ("Your ghost".to_owned(), "is", "It is")
+        } else {
+            (format!("Your {n} ghosts"), "are", "They are")
+        };
+        if was_kept {
+            format!("{your} {is} no longer kept. {it} open {closing}.")
+        } else {
+            format!("{your} {is} open {closing}.")
         }
     }
 
@@ -197,7 +244,7 @@ impl Place {
                  hold player names and what is left of deleted tracks.",
                 "Your browser may clear that storage: when the device runs out of room, when you clear your browsing data, \
                  in Safari after a week without a visit, and in a private window when you close it. So keep your original \
-                 files.",
+                 files, or export your library.",
                 "The other pages at hmatt1.github.io, by the same author, share this storage and could technically read it.",
             ],
             Self::Computer => &[
@@ -210,12 +257,13 @@ impl Place {
 }
 
 /// The box, on both pages. A new visitor has not chosen yet.
-const KEEP: &str = "Keep my game and saves for next time";
+const KEEP: &str = "Keep my game, saves and drives for next time";
 const SHARED: &str = "Untick this on a shared computer.";
 
 /// Another window holds the library.
+const LOST: &str = "You have kept files in this browser before, and they are not here any more.";
 const UNREAD: &str =
-    "What you have kept can't be read just now, because another window is using it.";
+    "What you have kept can't be read just now. Another window or program may be using it.";
 
 // --- the start page -----------------------------------------------------------------------------------------
 
@@ -230,6 +278,8 @@ pub struct Start<'a> {
     pub busy: bool,
     /// Whether the game and saves shall be kept.
     pub keep: &'a mut bool,
+    /// Something was kept here, and is gone: nobody new.
+    pub lost: bool,
     /// Whether it is explained why files may be gone.
     pub gone: &'a mut bool,
 }
@@ -258,7 +308,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
             let below = if s.save_waits {
                 "Your save is here. Your tracks are built from the blocks in the game."
             } else {
-                "See the tracks, cars and sounds in your own copy of the game."
+                "Drive on the tracks in your own copy of the game, and look at everything that is in it."
             };
             ui.label(egui::RichText::new(below).size(15.0));
             ui.add_space(24.0);
@@ -302,9 +352,13 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
             // On a computer nobody clears it.
             if s.place == Place::Browser && s.trouble.is_none() && !s.unread {
                 ui.add_space(8.0);
-                if *s.gone {
+                if s.lost {
+                    ui.colored_label(ui.visuals().warn_fg_color, LOST);
+                }
+                if *s.gone || s.lost {
                     ui.label(
-                        "Browsers sometimes clear what pages have kept. Add your game and your saves again: the button above takes both.",
+                        "Browsers sometimes clear what pages have kept. Add your game and your saves again, or a library that you have exported: the button \
+                         above takes all of them.",
                     );
                 } else if ui.link("Been here before, and your files are gone?").clicked() {
                     *s.gone = true;
@@ -345,12 +399,15 @@ pub struct Row<'a> {
     /// Whether there is something to be seen.
     pub can_show: bool,
     pub can_rename: bool,
+    /// It is watched, not looked at.
+    pub is_ghost: bool,
 }
 
 pub struct Shown<'a> {
     pub place: Place,
     pub game: Option<Row<'a>>,
     pub saves: Vec<Row<'a>>,
+    pub ghosts: Vec<Row<'a>>,
     pub singles: Vec<Row<'a>>,
     /// Bytes of ours in the storage. `None`: that cannot be told, as the list has not been read.
     pub kept: Option<u64>,
@@ -370,6 +427,10 @@ pub struct Shown<'a> {
     pub confirm: &'a mut bool,
     /// Whether the game and saves that are added are kept.
     pub keep: &'a mut bool,
+    /// What is to be exported, while that is being chosen.
+    pub export: &'a mut Option<Export>,
+    /// The file is being made or saved.
+    pub exporting: bool,
     /// The thing that is being given another name, and what has been typed so far.
     pub renaming: &'a mut Option<(Thing, String)>,
 }
@@ -402,8 +463,13 @@ impl Row<'_> {
         let mut all = Vec::new();
         let is_whole = matches!(self.state, State::Kept | State::Open);
         if is_whole && self.can_show {
-            let is_file = matches!(self.thing, Thing::Single | Thing::Stored(_));
-            let (label, hover) = if is_file {
+            let is_file = matches!(
+                self.thing,
+                Thing::Single | Thing::Ghost(_) | Thing::Stored(_)
+            );
+            let (label, hover) = if self.is_ghost {
+                ("Watch it", "Opens its track, where it drives")
+            } else if is_file {
                 ("Open", "Look at it")
             } else {
                 ("Show tracks", "Go to its tracks")
@@ -566,6 +632,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     for (title, rows) in [
         ("", s.game.as_slice()),
         ("Your saves", &s.saves),
+        ("Your ghosts", &s.ghosts),
         ("Single files", &s.singles),
     ] {
         if !title.is_empty() && !rows.is_empty() {
@@ -587,7 +654,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         {
             act = Some(Act::Add);
         }
-        ui.weak("or drop files anywhere: your game, saves of it, single models and scripts");
+        ui.weak("or drop files anywhere: your game, saves and ghosts of it, single models and scripts, or an exported library");
     });
     if s.trouble.is_none() {
         ui.add_space(10.0);
@@ -607,6 +674,7 @@ fn question(s: &Shown<'_>) -> String {
     }
     for (n, one, many) in [
         (kept(&s.saves), "save", "saves"),
+        (kept(&s.ghosts), "ghost", "ghosts"),
         (kept(&s.singles), "file", "files"),
         (s.others, "other thing", "other things"),
     ] {
@@ -620,7 +688,66 @@ fn question(s: &Shown<'_>) -> String {
     } else {
         format!("{} and {last}", all.join(", "))
     };
-    format!("Forget {list}, and close everything?")
+    // A drive is nowhere else, unless somebody has saved it. Those that are not kept are asked about by name.
+    let gone = if kept(&s.ghosts) == 0 {
+        ""
+    } else {
+        " Drives that you have not saved as files are gone for good then."
+    };
+    format!("Forget {list}, and close everything?{gone}")
+}
+
+/// First what is to be in the file, then the button that makes it.
+fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
+    let kept = |rows: &[Row<'_>]| rows.iter().any(|r| r.state.is_kept());
+    let (game, saves) = (kept(s.game.as_slice()), kept(&s.saves));
+    let rest = kept(&s.ghosts) || kept(&s.singles);
+    let Some(what) = s.export else {
+        let button = egui::Button::new("Export my library…");
+        let hover = "One file with everything in it, to put away or to use elsewhere";
+        let clicked = ui.add_enabled(!s.exporting, button).on_hover_text(hover);
+        if clicked.clicked() {
+            *s.export = Some(Export {
+                saves: true,
+                game: false,
+            });
+        }
+        return None;
+    };
+    let mut act = None;
+    let mut done = false;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.strong("Export my library");
+        ui.label("One zip file. Add it like any other file, and what is in it is back.");
+        if saves {
+            ui.checkbox(&mut what.saves, "Saves");
+            ui.weak("They hold player names and what is left of deleted tracks.");
+        }
+        if s.others > 0 {
+            ui.weak("What a newer version of the toolkit has added is not in it. Use that version to export it.");
+        }
+        if game {
+            ui.checkbox(&mut what.game, "The game, too (32 MB)");
+            ui.weak("For yourself only: it must not be passed on.");
+        }
+        if rest {
+            ui.weak("Ghosts and single files are always in it. A ghost can hold the name of its driver.");
+        }
+        let any = rest || saves && what.saves || game && what.game;
+        ui.horizontal_wrapped(|ui| {
+            let make = egui::Button::new("Save the file…");
+            if ui.add_enabled(any && !s.exporting, make).clicked() {
+                act = Some(Act::Export(*what));
+                done = true;
+            }
+            done |= ui.button("Not now").clicked();
+        });
+    });
+    if done {
+        *s.export = None;
+    }
+    act
 }
 
 /// How much is kept, and how to be rid of it.
@@ -643,7 +770,12 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         }
         return act;
     };
-    let rows = s.game.iter().chain(&s.saves).chain(&s.singles);
+    let rows = s
+        .game
+        .iter()
+        .chain(&s.saves)
+        .chain(&s.ghosts)
+        .chain(&s.singles);
     let is_empty = !rows.into_iter().any(|r| r.state.is_kept()) && s.others == 0 && !s.left;
     ui.horizontal_wrapped(|ui| {
         if is_empty {
@@ -669,6 +801,9 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             *s.confirm = false;
         }
     });
+    if !is_empty {
+        act = act.or(export(ui, s));
+    }
     ui.add_enabled(!s.changing, egui::Checkbox::new(s.keep, KEEP));
     ui.weak(format!(
         "{SHARED} What is kept already stays until you forget it."

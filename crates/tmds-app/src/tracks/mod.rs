@@ -998,6 +998,8 @@ impl TracksView {
             .id_salt("tracks_info")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // First, or its buttons would be out of sight below the track's own facts.
+                self.own_ghost(ui);
                 self.about(ui);
                 self.ghost_info(ui);
                 ui.add_space(8.0);
@@ -1368,6 +1370,15 @@ impl SourceView for TracksView {
     #[cfg(not(target_arch = "wasm32"))]
     fn ghosts(&mut self, medals: Option<&str>, seconds: Option<f64>) -> Result<(), String> {
         self.show_ghosts(medals, seconds)
+    }
+
+    fn open_track(&mut self, track: TrackSource) {
+        if matches!(self.state, DataState::NotRead | DataState::Reading) {
+            self.read_data();
+        }
+        self.own.leave();
+        self.open(track);
+        self.reveal = true;
     }
 
     fn set_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) -> bool {

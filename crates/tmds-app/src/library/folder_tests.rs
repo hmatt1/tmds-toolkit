@@ -1,7 +1,7 @@
 //! The folder, alone and as the app's worker uses it: interrupted anywhere, by several windows at once, and beside files of others.
 
-use super::super::index::NewItem;
 use super::super::index::{GAME, OTHER, SAVE};
+use super::super::index::{NewItem, Setting};
 use super::super::store::Memory;
 use super::*;
 
@@ -52,6 +52,8 @@ fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
         file: hash_of(bytes),
         len: bytes.len() as u64,
         source: None,
+        ghost: None,
+        on: None,
     }
 }
 
@@ -138,11 +140,11 @@ fn behaves(store: &mut dyn Store, again: &mut dyn FnMut() -> Box<dyn Store>) {
 
     // The choice is there for the others, and outlives what is forgotten.
     assert!(ok(next.load()).keep);
-    ok(store.choose(false));
+    ok(store.choose(&Setting::Keep(false)));
     assert!(!ok(next.load()).keep);
     ok(store.clear());
     assert!(!ok(again().load()).keep);
-    ok(store.choose(true));
+    ok(store.choose(&Setting::Keep(true)));
     assert!(ok(again().load()).keep);
     assert!(ok(again().load()).index.items.is_empty());
     assert_eq!(store.read(&b.file, b.len), Err(Trouble::Damaged));
@@ -167,7 +169,7 @@ fn nothing_is_made_before_something_is_kept() {
     ok(f.load());
     ok(f.clear());
     // As it is without a choice.
-    ok(f.choose(true));
+    ok(f.choose(&Setting::Keep(true)));
     assert!(!place.0.exists());
     ok(f.keep(&thing(GAME, b"x"), b"x"));
     ok(f.clear());
@@ -328,6 +330,32 @@ fn what_cannot_be_read_is_not_called_damaged() {
     fs::remove_file(&path).expect("removes");
     fs::create_dir(&path).expect("a folder");
     assert_eq!(f.read(&item.file, item.len), Err(Trouble::Refused));
+}
+
+/// The list is damaged or missing, and one of the files cannot be read just then: another program has it. Then no list is made without it, and
+/// above all it is not tidied away as something that nobody knows.
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_in_use_is_not_left_out_of_a_new_list() {
+    for damage in [Some(&b"{"[..]), None] {
+        let place = Place::new("in-use");
+        let mut f = place.open();
+        let item = ok(f.keep(&thing(SAVE, b"a save"), b"a save")).items[0].clone();
+        ok(f.keep(&thing(OTHER, b"something"), b"something"));
+        match damage {
+            Some(bytes) => fs::write(f.list(), bytes).expect("writes"),
+            None => fs::remove_file(f.list()).expect("removes"),
+        }
+        let path = ok(f.file(&item.file));
+        let other = File::options().write(true).open(&path).expect("opens");
+        other.lock().expect("locks");
+        let before = place.files();
+        assert_eq!(f.load().map(drop), Err(Trouble::Busy));
+        assert_eq!(place.files(), before, "nothing is removed or written");
+        drop(other);
+        assert_eq!(ok(f.load()).index.items.len(), 2);
+        assert_eq!(ok(f.read(&item.file, item.len)), b"a save");
+    }
 }
 
 /// Files of others stay, whatever is forgotten, also where they look a little like ours.
@@ -491,7 +519,7 @@ fn a_newer_library_is_left_alone() {
         Err(Trouble::Newer)
     );
     assert_eq!(f.clear(), Err(Trouble::Newer));
-    assert_eq!(f.choose(false), Err(Trouble::Newer));
+    assert_eq!(f.choose(&Setting::Keep(false)), Err(Trouble::Newer));
     assert_eq!(place.files(), before);
     assert_eq!(fs::read_to_string(f.list()).expect("the list"), newer);
 }
@@ -542,7 +570,7 @@ fn the_folder_of_somebody_else_is_left_alone() {
         let hash = hash_of(b"theirs");
         assert_eq!(f.forget("s1", &hash).map(drop), Err(Trouble::Refused));
         assert_eq!(f.clear(), Err(Trouble::Refused));
-        assert_eq!(f.choose(false), Err(Trouble::Refused));
+        assert_eq!(f.choose(&Setting::Keep(false)), Err(Trouble::Refused));
         assert_eq!(place.files(), [theirs], "nor is anything of ours there");
         assert_eq!(
             fs::read_to_string(place.0.join(theirs)).expect("theirs"),

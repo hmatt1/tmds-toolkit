@@ -45,8 +45,11 @@ Anything not found becomes the error line
 and is printed to stderr, without repeating what was typed: it can be a path in the wrong place.
 They make documentation screenshots reproducible: `docs/images/` was captured this way.
 
-wgpu uses egui-wgpu's default backend choice (on Windows: Vulkan, or DX12). Set `WGPU_BACKEND=dx12` (or
-`vulkan`, `gl`) to force one. The active backend is shown in the status bar and printed to stderr at start
+On Windows and Linux the app first tries Vulkan alone, on a real graphics card (`app::start_with`). If there is none, it starts everything there is and lets wgpu choose, as it always did before; on
+Windows that is Vulkan, DX12 and OpenGL. Set `WGPU_BACKEND=dx12` (or `vulkan`, `gl`) to force one; then, and with `WGPU_POWER_PREF` or `WGPU_ADAPTER_NAME`, Vulkan is not tried first.
+Until the game was open it took 560 to 740 ms with Vulkan, 910 to 1,170 ms with everything at once, and 730 to 910 ms without Vulkan (five starts each in turn, on a computer that was not quite idle).
+There is no window before that is done. Normally that is about a second; while another program keeps the graphics card busy (a CUDA experiment, many programs that start at once)
+it has taken more than a minute. After 3 s the terminal therefore says "Starting the graphics…". The active backend is shown in the status bar and printed to stderr at start
 (`tmds-app: wgpu backend Vulkan (...)`).
 
 Linux needs no extra dev packages to build: winit loads X11 and Wayland libraries at run time.
@@ -116,11 +119,16 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `files.rs`       | The file browser: tree, filter, information, tabs. One for the game, one for a single file. |
 | `library/flow.rs` | A part of `app.rs`: what happens with files that come in, the bars, pages and messages.  |
 | `library/pages.rs` | The start page and the Library page. They draw, and say what was clicked.               |
+| `library/on_track.rs` | A part of `flow.rs`: one ghost in two places. Compares the library with the session in every frame, stores what is driven, and puts stored ghosts on their track. |
 | `library/mod.rs` | `Library`: gives jobs to the store, away from the UI, and has the last known list.        |
 | `library/index.rs`, `rules.rs` | The list of what is kept, as JSON; names, sizes, and whether a save is a newer version. Pure. |
+| `library/bundle.rs` | The library as one file: writes it, and reads it with limits, as it may come from a stranger. Pure. |
+| `library/ghost.rs` | What a ghost file is known by, its time, the fingerprint of its track, and which of the game's races it is of or fits. Pure. |
 | `library/store.rs`, `folder.rs`, `web.rs` | What a store does; the desktop's folder; the browser's IndexedDB. |
 | `library/{folder,pages,flow}_tests.rs` | Interrupted writes, several windows, files of others; the pages at three widths; the whole app. |
-| `library/browser_tests.rs`, `../tests/browser/` | The browser's store in real browsers ([below](#the-library-in-real-browsers)). |
+| `library/{bundle,ghost,share}_tests.rs` | Hostile library files; what is no ghost; exporting, importing and ghosts in the whole app. |
+| `library/on_track_tests.rs` | Drives and ghosts in the whole app: kept, back the next time, undone, renamed and forgotten in both places (needs a ROM). |
+| `library/browser_tests.rs`, `browser_eyes.rs`, `../tests/browser/` | The browser's store, and a visitor's way through the whole app, in real browsers ([below](#the-library-in-real-browsers)). |
 | `intake.rs`      | What an opened file is: the ROM, a save, a single file of the game, or something we don't open, and why. |
 | `app_save_tests.rs` | The whole app with made-up saves: any order, wrong files, a phone's width, the marker tests. |
 | `data_source.rs` | The `DataSource` seam, and `LoadedFile` (a single file of the game, shown as one entry).    |
@@ -129,8 +137,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `host.rs`        | The session's link to the world: real time, a thread for its jobs, calls from other threads.   |
 | `tracks/editor/`  | The input editor under the picture: a ghost's buttons on a timeline ([design](studio/editor.md)). |
 | `host/pace.rs`   | Even time out of the trembling moments at which pictures are asked for.                      |
-| `host/leave.rs`  | Web: the browser's question before a page with unsaved drives is left.                      |
-| `drives.rs`      | A part of `app.rs`: kept drives are named before a game is closed or forgotten.              |
+| `host/leave.rs`  | Web: the browser's question before a page is left with drives that are kept nowhere, or while something is being kept. |
+| `drives.rs`      | A part of `app.rs`: drives that are kept nowhere are named before a game is closed or forgotten. |
 | `host/pads.rs`   | Gamepads: the browser's interface, `gilrs` on Windows and macOS, none on Linux.             |
 | `widgets.rs`, `keys.rs` | The widgets and keys of views that have moved to the session: each sends a command. The keys for driving go to the session directly. |
 | `hex_view.rs`    | The virtualized hex view.                                                                 |
@@ -206,8 +214,11 @@ update of egui, Clippy may warn that something "does not refer to a reachable fu
 **Whoever drops the views of a game calls `Host::close_game`**, also when the same file is opened again. Else the old game stays in memory, and the next one starts with
 the settings of the last. The jobs run on one thread (on the web between frames). A panic there ends its job, not the app.
 
-**The project's own ghosts** (`ghosts.import`) appear in the bar, the details and the picture like the medals. Only a program could bring one in so far, and there is
-no way in for programs yet. What a visitor sees of them are the drives they have kept.
+**The project's own ghosts** appear in the bar, the details and the picture like the medals: kept drives, and what comes out of the library (`Session::bring_ghost`, which is no step of
+anybody, so Ctrl+Z does not take it away). A program could bring in others with `ghosts.import`, but there is no way in for programs yet.
+
+**Storing is the app's matter.** The session only says what was kept (`take_kept`), and is told where each ghost is (`set_stored`: being written, kept, only open). A view asks for more with
+a `Wish`. `State::unsaved` names what is stored nowhere and is in no file that we know of.
 
 ### Checking what is drawn without a graphics card
 
@@ -256,13 +267,16 @@ Two sources exist, and both can be open at once. When a load finishes, `TmdsApp:
   its hex view. Its ending does not count, nor do its first four bytes alone: other programs' Lua scripts begin like the game's and
   hold the path of their source. They have another header (the game's numbers are 4-byte integers). It opens on top of the game with a
   file browser of its own, closes nothing, and **Back to …** leads to where the visitor was. Another one takes its place.
+- **A ghost file** (`library/ghost.rs`) is kept in the library, and put on its track (below). It has no mark at its beginning, so its records have to be
+  exactly as the game writes them, up to the size its header names, with a drive in them.
+- **An exported library** (`library/bundle.rs`) is known by its first entry, and what is in it is added.
 - **Everything else is refused**, whatever is open, and nothing of it is shown: it can be a save in a wrapping that nobody expects, or a
   private file that was dropped by mistake. A message says what the app opens, or, if that can be told, what is wrong: a
   packed file has to be unpacked first, other versions of the ROM and trimmed or changed copies cannot be opened, a save is damaged or
   empty. tmds-core's own text about an unsupported ROM is not repeated, since it has the header's title and the hash in it.
 
 The loader (`loader.rs`) reads one file at a time, in the order of asking, and refuses files over 64 MiB unread: by their metadata,
-in a browser by `File.size`. In a browser it reads the `File` itself, because rfd's reading never returns when the browser fails.
+in a browser by `File.size`. One that begins as an exported library does may have 256 MiB. In a browser it reads the `File` itself, because rfd's reading never returns when the browser fails.
 No file's name is in its messages ("Reading the file…", "The file cannot be read"). Requests are numbered: a save that was asked for
 before the same one was closed is left out, and so is every file asked for before **Forget everything**. A read that never ends (a network drive, a file that is still in the
 cloud) is given up with **Cancel** beside "Reading the file…": the next file is read, and what still comes of the old one is dropped.
@@ -272,23 +286,33 @@ The ROM goes to `TmdsApp::show_game`, a single file to `show_single`.
 ## Files and the library
 
 The design, with its reasons, is in [studio/library.md](studio/library.md); this is what is there today. The game, up to 20 saves and one single
-file are open side by side. **The game and saves are kept, a single file only with Keep it.**
+file are open side by side. **The game, saves and ghosts are kept, a single file only with Keep it.**
 
-- **First visit.** The start page has one button, **Add your game…**, and a ticked box, **Keep my game and saves for next time**. It takes any
+- **First visit.** The start page has one button, **Add your game…**, and a ticked box, **Keep my game, saves and drives for next time**. It takes any
   file: a save waits there for the game.
 - **Next visit.** The list and the game are read while the window is made, and Tracks opens; the saves follow. Until then the window is empty
-  rather than showing the start page for a moment. After 0.7 s it says so, and after 4 s, counted from the first painted frame, the start page is
-  shown all the same.
+  rather than showing the start page, which would look as if the game were gone. After 0.7 s it says what it waits for, after 4 s that this takes longer than usual.
+  The game is usable a moment before it is kept (about 0.1 s): who leaves the page in that moment has to add it again. The message comes when it is on the disk.
+- **When something is missing,** the log says what was found: `read the library: 3 things`, `there was none before` (another browser, another profile, `localhost` in place of
+  `127.0.0.1`, or cleared by the browser), or `it is empty, although something was kept here`.
 - **A save** is kept at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
   unchanged tracks as different and missing ones, is a newer version and takes its place, with **Undo**; where only something points to that, the app asks, with
   the numbers (`rules::verdict`).
 - **Library** lists what is open and what is kept. **Forget** is for what is kept (with **Undo**, out of memory), **Close** and **Keep it** for what is only
   open now, **Rename** for saves and kept files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
   for how long. In a browser it can also ask for lasting storage, which is never done without that click.
+- **Ghosts** are listed with their finish time and, with the game open, their race. **Watch it** opens that race and plays the ghost. Its race is known by the fingerprint of the track, if the file has
+  our block, and else by laps, checkpoints and the starting place; of Stadium E4 and E5, which begin alike, the app asks which. One that fits the open race is put there at once.
+- **Kept drives** (`library/on_track.rs`) go into the library as soon as they are kept, by the same box, and the line under the picture says so, with **Don't keep it**. When their track is opened, the newest
+  five are there, with name, paint and time; the older ones stay in the library until **Watch it**. A new name, Ctrl+Z, **Bring it back**, **Forget** and **Forget it** on the track are the same in both places.
+  Finding out whose track it is takes about 30 ms once for a game, and then half a millisecond for each race.
+- **Export my library…** makes one zip file of what is kept, the saves only if they are ticked (they are), the game only if it is (it is not). Added like any other file, it
+  brings back what is not here already; nothing is replaced. Nothing is kept against the box. What it may look like is strict ([library.md](studio/library.md#51-export-and-import-r19)).
 - **When nothing can be kept** (refused, a folder that cannot be written to, a newer version's library, storage that does not answer for 10 s)
   everything else works. The start page and Library say why. A full disk or quota is said when it happens.
 - **The box** is on the Library page, too, and is remembered in a record of its own, which also outlives **Forget everything**. Until it is known, nothing is
   kept without a click.
+  The keys for driving that somebody has chosen, and **Smoother picture**, are in the same record: not the usual ones, only what differs. They last whatever the box says.
 - **Checks.** Length and SHA-1 every time something comes out of the store, then the same recognition as for an added file. Only what was read whole
   and is not what it was is called damaged; for the rest there is **Try again**. A damaged thing is repaired by adding it again.
 - **One change after the other.** `Library` hands jobs to the store in order; buttons that change something are grey until the last one is done.
@@ -309,8 +333,8 @@ that has other files in it. So nothing is listed, opened or removed but by our o
 
 **Privacy.** The list holds a name for each thing (for the game always "TrackMania DS (USA)", never that of its file), size, hash and dates; for a
 save also the first 16 digits of a hash of its file's name, by which a newer version is known. No path, and no names out of saves; but a save's own
-bytes hold those, and the app says so. Names of saves and single files are shown on the Library page, beside a save's tracks, over the single file,
-and on the button of the question about a newer version. They are never logged, nor in a message.
+bytes hold those, and the app says so. Of a ghost it also has time, laps, checkpoints and starting place. Names of saves and single files are shown on the Library page, beside a save's tracks, over the single file,
+and on the button of the question about a newer version. They are never logged, nor in a message. An exported library holds the same list, without the dates, and the files.
 
 **Tests.** They use folders of their own. `Folder::new` panics in a test that would use the real one, and a test makes sure that it does.
 
@@ -319,8 +343,13 @@ and on the button of the question about a newer version. They are never logged, 
 `crates/tmds-app/tests/browser/run.py` tries the store in Chrome, Edge and Firefox, as far as they are installed: without windows, muted, with
 throwaway profiles and made-up data, from 127.0.0.1. Its head says how to run it. Run it before a release that changes `library/web.rs`. It checks
 keeping, reading after a restart, forgetting, damaged bytes, writing that is interrupted, two tabs, a newer version, refused and full storage, a private
-window, and that other databases at the same address survive **Forget everything**. With `--app` and a ROM (and `--save` with a made-up save), it also adds them to
-the real app, starts the browser again and measures; it fails if they do not come back. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
+window, chosen keys, and that other databases at the same address survive **Forget everything**. With `--app` and a ROM (and `--save` with a made-up save), it also adds them to
+the real app, starts the browser again and measures; it fails if they do not come back. In a private window it adds a library with that save in it, written by
+the script itself, and twice: the second time nothing may be added.
+
+With a ROM a visitor also goes the whole way (`walk.js`), with clicks and keys: adds the game, drives, keeps two drives, chooses a key, comes back after the browser was closed, watches one, races against it, saves it as a file, and opens
+that file in a browser that has never seen it, where its buttons have to give exactly the same drive. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
+`browser-tests`, never in the published one. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
 ## Viewers
@@ -535,19 +564,19 @@ trigger positions are in a collapsed **Technical details** section.
   The race waits until everything is loaded, so nothing is loaded on the way, except lines that grow.
   - **Keys:** arrows or A and D steer; Up, W or X accelerates; Down, S or C is the console's B: it brakes and reverses, and in the air it slows the car. V is the console's Down, which slows
     the car in the air only, for landing without braking; nothing the console can do is missing. Backspace goes back to the last checkpoint, R restarts, B goes back 2 seconds, Esc or P
-    pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice lasts as long as the page or program.
+    pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored, lasts as long as the page or program, and the card says which.
     Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
     key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, Back restarts,
     the left shoulder button goes back 2 seconds, Start pauses. Unplugging the one that is driven with pauses, too. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
     0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
   - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
-    plays it. A kept drive lasts until the page or program is closed, which the line above the bar says, with **Save as a file** (`.ghost`: the game's format with the buttons behind it, the paint and the
+    plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is only here. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
     day in UTC, but no name; the details say so).
   - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars. Ctrl+Z takes a kept drive away, once however long it
-    is held, and **Bring it back** undoes that. Before the game is closed or forgotten, unsaved drives are named; they are back when it is opened again. In a browser the page asks before it is left (on
+    is held, and **Bring it back** undoes that. Before the game is closed or forgotten, drives that are kept nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
     the desktop nothing asks yet when the window is closed). A save that is dropped on the window waits until nobody drives.
-  - **In the details** of such a ghost: whether its buttons give exactly this drive, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
+  - **Above the details**, when such a ghost is followed: whether its buttons give exactly this drive, **Save as a file**, **Rename**, **Don't keep it**, **Forget it**, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
   - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
   - **Edit** (in the bar and beside a kept drive) opens the buttons of a ghost on a timeline, as a copy that can be changed: draw a press by dragging, pull its ends, move it, type its steps, press it for one step with a click, select a stretch, copy, paste, delete, put time in or
     take it out. **New variant** makes another try beside it, each with a name and its finish. The car drives it again at once: the new line is drawn in full, the old one faintly, with a ring where they part, and the time won or lost at every checkpoint and at the finish. **Drive from here** goes on by hand from the
@@ -806,6 +835,8 @@ M8 (your tracks), with M7's views and Files on a phone: wasm 6,175,524 B raw, 2,
 
 M11, trial of the session: wasm 6,275,302 B raw, 2,580,846 B gzip.
 
+M12 and M15, the library and driving, with kept drives: wasm 7,316,541 B raw, 3,015,938 B gzip.
+
 M11, the trial put right after its reviews: wasm 6,302,024 B raw, 2,592,676 B gzip.
 
 M12 (library): wasm 6,639,615 B raw, 2,726,707 B gzip. With the game kept, Chrome and Edge (headless, WebGPU, page from this computer) had it
@@ -816,6 +847,8 @@ after it in the browsers.
 Session and library together: wasm 6,537,475 B raw, 2,689,847 B gzip. After `TrackPicture` and the ghosts as a list: 6,558,424 B raw, 2,699,642 B gzip. With
 the project's own ghosts: 6,633,212 B raw, 2,728,432 B gzip. After what their review
 asked for: 6,675,316 B raw, 2,748,957 B gzip.
+
+M12, step 4 and ghosts: wasm 6,730,942 B raw, 2,763,168 B gzip.
 
 ## Known limits
 

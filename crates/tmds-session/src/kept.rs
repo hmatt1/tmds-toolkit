@@ -6,7 +6,7 @@
 //! - Kept drives that are nowhere but here have to be named before they go ([`State::unsaved`]). When a game is closed they are set aside, and they are
 //!   back as soon as a game is open again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use tmds_core::ghosts::Ghost;
@@ -23,6 +23,25 @@ use crate::session::{Session, State};
 
 /// Kept drives of one track that stay shown. Of more, the oldest are switched off: they would fill the track, and the list still has them.
 const SHOWN: usize = 5;
+
+/// Where the host has a ghost of the project ([`Session::set_stored`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    /// It is being written.
+    Waits,
+    /// It is there the next time.
+    Kept,
+    /// Only here. `can`: it could be kept.
+    Open { can: bool },
+}
+
+/// What a drive is called if nobody says: `Drive 7`.
+const DRIVE: &str = "Drive ";
+
+/// The number in such a name.
+pub fn drive_number(name: &str) -> Option<u32> {
+    name.strip_prefix(DRIVE)?.parse().ok()
+}
 
 /// A drive that is over and is no ghost.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +126,11 @@ impl State {
             || self.unsaved_runs().next().is_some()
             || last.is_some_and(|l| !l.declined)
             || self.persons_finish().is_some()
+    }
+
+    /// Where the host has this ghost, if it looks after it.
+    pub fn stored(&self, number: u32) -> Option<Stored> {
+        self.stored.get(&number).copied()
     }
 
     /// The newest kept drive that is there.
@@ -223,7 +247,7 @@ impl Session {
         };
         let words = format!("Keep {}", GhostKey::Number(number));
         let name = name.or(old_name);
-        let name = name.unwrap_or_else(|| format!("Drive {number}").into());
+        let name = name.unwrap_or_else(|| format!("{DRIVE}{}", self.next_name()).into());
         let hide = self.too_many(drive.track);
         let key = self.add_ghost(
             by,
@@ -248,6 +272,21 @@ impl Session {
         s.unsaved.insert(number);
     }
 
+    /// One more than the highest number that a drive has in its name, here or in the host's storage.
+    fn next_name(&self) -> u32 {
+        let s = self.state();
+        let here = s.doc.own_ghosts().filter_map(|(n, _)| {
+            let name = s.doc.name(GhostKey::Number(n))?;
+            drive_number(name)
+        });
+        here.max().unwrap_or(0).max(s.named).saturating_add(1)
+    }
+
+    /// The host has drives with names up to this number in its storage.
+    pub fn drives_are_named(&mut self, up_to: u32) {
+        self.state_mut().named = up_to;
+    }
+
     /// The kept drives of this track that are switched off when one more comes: the oldest.
     pub(crate) fn too_many(&self, track: TrackSource) -> Vec<u32> {
         let s = self.state();
@@ -255,7 +294,8 @@ impl Session {
             let here = s.doc.file(**n).is_some_and(|f| f.track == track);
             here && s.doc.shown(**n)
         };
-        let shown: Vec<u32> = s.drives.iter().filter(shown).copied().collect();
+        let all: BTreeSet<u32> = s.drives.union(&s.brought).copied().collect();
+        let shown: Vec<u32> = all.iter().filter(shown).copied().collect();
         shown[..(shown.len() + 1).saturating_sub(SHOWN)].to_vec()
     }
 
@@ -282,7 +322,9 @@ impl Session {
 
     /// The person has it as a file now.
     pub fn mark_saved(&mut self, number: u32) {
-        self.state_mut().unsaved.remove(&number);
+        let s = self.state_mut();
+        s.saved.insert(number);
+        s.unsaved.remove(&number);
     }
 
     /// The person has a run as a file now, as it was when they asked for that. What the file does not hold, the buttons behind an early end, is still
@@ -294,7 +336,23 @@ impl Session {
         }
     }
 
-    /// The game is closed: its kept drives are set aside.
+    /// The host tells where it has a ghost. `is_only_one`: if it is not kept, there is no other copy of it that anybody knows of.
+    pub fn set_stored(&mut self, number: u32, stored: Stored, is_only_one: bool) {
+        let s = self.state_mut();
+        s.stored.insert(number, stored);
+        if stored != Stored::Kept && is_only_one && !s.saved.contains(&number) {
+            s.unsaved.insert(number);
+        } else {
+            s.unsaved.remove(&number);
+        }
+    }
+
+    /// How many ghosts of the open track the host has besides those that are here.
+    pub fn set_older(&mut self, count: usize) {
+        self.state_mut().older = count;
+    }
+
+    /// The game is closed: its kept drives are set aside, but for those that the host has stored and brings again.
     pub(crate) fn park(&mut self) {
         let s = self.state();
         let parked = |n: &u32| {
@@ -306,6 +364,7 @@ impl Session {
             }
         };
         let there = s.drives.iter().filter(|n| s.doc.file(**n).is_some());
+        let there = there.filter(|n| s.stored(**n) != Some(Stored::Kept));
         let mut all: Vec<Parked> = there.map(parked).collect();
         // A run as it is, with buttons that are not driven, too: it may end early now, and that is just what somebody is about to change.
         all.extend(s.changed_runs().map(|n| parked(&n)));
@@ -329,6 +388,10 @@ impl Session {
         if let Err(e) = self.edit_at_start("Drives", back) {
             debug_assert!(false, "they were sound: {e}");
         }
+        // The host looks after them again.
+        for p in &parked {
+            self.has_ghost(p.number);
+        }
     }
 
     /// Everything is to be forgotten, drives as well.
@@ -339,6 +402,10 @@ impl Session {
         s.undone = None;
         s.drives = BTreeSet::new();
         s.unsaved = BTreeSet::new();
+        s.saved = BTreeSet::new();
+        s.stored = BTreeMap::new();
+        s.brought = BTreeSet::new();
+        s.named = 0;
     }
 
     /// The kept drives that wait for a game, and those of the open one.

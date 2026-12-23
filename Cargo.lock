@@ -3632,6 +3632,7 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "cpal",
+ "crc32fast",
  "eframe",
  "gilrs",
  "log",

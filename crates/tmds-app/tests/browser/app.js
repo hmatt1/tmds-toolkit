@@ -58,6 +58,15 @@ window.tmdsRun = (async () => {
   } else if (run === 'next') {
     out.game_ms = await until('opened the game out of the library');
     if ((await fetch('/save')).ok) out.save_ms = await until('opened a save out of the library');
+  } else if (run === 'library') {
+    await wait(500);
+    const library = await (await fetch('/library')).blob();
+    const t = performance.now();
+    drop(new File([library], 'PERSONAL NAME.zip'));
+    out.import_ms = await since('Your library is back: 1 save.', t);
+    out.save_ms = await since('opened a save out of the library', t);
+    drop(new File([library], 'PERSONAL NAME.zip'));
+    out.again_ms = await since('Nothing new is in this library. 1 thing was here already.', t);
   } else if (run === 'without') {
     await wait(500);
   }

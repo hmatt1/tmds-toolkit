@@ -688,6 +688,56 @@ fn kept_drives_outlive_their_game() {
     assert!(s.drive_names().is_empty() && !s.state().doc.has(1));
 }
 
+/// A host with a storage: what it has stored is nobody's worry, and what it brings is how things are.
+#[test]
+fn a_host_that_stores_drives() {
+    let mut s = driving();
+    s.drives_are_named(6);
+    call(&mut s, ME, "drive.stop", json!({ "keep": true }));
+    let kept = s.take_kept();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        s.state().unsaved(),
+        ["Drive 7"],
+        "until the host has done it"
+    );
+    s.set_stored(1, Stored::Waits, true);
+    assert_eq!(s.state().unsaved(), ["Drive 7"]);
+    s.set_stored(1, Stored::Kept, true);
+    assert_eq!(
+        (s.state().unsaved().len(), s.state().stored(1)),
+        (0, Some(Stored::Kept))
+    );
+    s.set_stored(1, Stored::Open { can: true }, true);
+    assert_eq!(s.state().unsaved(), ["Drive 7"], "not any more");
+    // One that somebody has as a file is not lost with the project.
+    s.set_stored(1, Stored::Open { can: true }, false);
+    assert!(s.state().unsaved().is_empty());
+    s.set_stored(1, Stored::Open { can: true }, true);
+    s.mark_saved(1);
+    s.set_stored(1, Stored::Open { can: false }, true);
+    assert!(s.state().unsaved().is_empty(), "it stays saved");
+
+    // What is stored does not wait for the next game: the host brings it.
+    s.set_stored(1, Stored::Kept, true);
+    let file = s.state().file_of(1).expect("a file");
+    s.close_game();
+    assert!(s.drive_names().is_empty());
+    let e = s.bring_ghost("Mine", &file).expect_err("no race is open");
+    assert_eq!(e.kind, Kind::NotNow);
+    s.open_race(Some(made_up::race()));
+    assert!(s.bring_ghost("Mine", &file[..40]).is_err());
+    let n = s.bring_ghost("Mine", &file).expect("fits");
+    assert!(n > 1, "a number is never used twice");
+    assert_eq!(s.state().doc.name(GhostKey::Number(n)), Some("Mine"));
+    assert_eq!(s.state().file_of(n), Some(file.clone()));
+    assert!(s.take_kept().is_empty() && s.state().unsaved().is_empty());
+    let undone = call(&mut s, ME, "edit.undo", json!({}));
+    assert!(undone["undone"].is_null() && s.state().doc.has(n));
+    finish_jobs(&mut s);
+    assert_eq!(s.state().checks.get(&n), Some(&Check::Same));
+}
+
 /// More than a few would fill the track.
 #[test]
 fn only_the_newest_kept_drives_stay_shown() {

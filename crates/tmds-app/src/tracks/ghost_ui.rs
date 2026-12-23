@@ -231,7 +231,13 @@ impl TracksView {
                  pressed.",
             );
         }
-        self.own_ghost(ui);
+        let older = self.playback.state().older;
+        if older > 0 {
+            let (s, are) = if older == 1 { ("", "is") } else { ("s", "are") };
+            ui.weak(format!(
+                "{older} older ghost{s} of this track {are} in the library: \"Watch it\" there brings one here."
+            ));
+        }
     }
 
     fn splits(&mut self, ui: &mut egui::Ui) {

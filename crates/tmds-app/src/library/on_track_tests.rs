@@ -1,0 +1,736 @@
+//! Drives and other ghosts in the whole app: kept, there again the next time, and the same in the library and on their track. There are only
+//! tracks with the game, so these need the ROM.
+
+use serde_json::{Value as Json, json};
+use tmds_core::ghosts::{Medal, MedalGhost};
+use tmds_core::tracks::TrackSource;
+use tmds_session::{Caller, Does, GhostKey, GhostsFollow, Stored};
+
+use super::flow_tests::Place;
+use super::*;
+use crate::library::index::{GHOST, Item};
+use crate::library::store::Trouble;
+use crate::test_ui::Patience;
+
+const DRIVEN: &str = "is kept on this device.";
+
+impl App {
+    /// A frame with a turn of the session before it, as the real window has them.
+    fn turns(&mut self, n: usize) {
+        for _ in 0..n {
+            self.app.host.turn_by(&self.w.ctx, 0.0);
+            self.frames(1);
+        }
+    }
+
+    fn turn_until(&mut self, what: &str, is_so: impl Fn(&Self) -> bool) {
+        let patience = Patience::new();
+        while !is_so(self) {
+            self.turns(1);
+            patience.check(what);
+        }
+        self.turns(3);
+    }
+
+    /// Until the library, the track and its ghosts are at rest.
+    fn rest(&mut self) {
+        // What has just been done is only noticed in the next turn, and what follows from that in the one after.
+        for _ in 0..2 {
+            self.turns(2);
+            self.settle();
+        }
+    }
+
+    fn settle(&mut self) {
+        self.turn_until("rest", |a| {
+            let studio = a.app.host.studio();
+            let ready = studio.read().race.is_none() || studio.read().is_ready();
+            ready && a.is_idle() && !a.app.host.shell().session().is_busy()
+        });
+    }
+
+    fn call(&self, name: &str, params: Json) -> Json {
+        let r = self
+            .app
+            .host
+            .shell()
+            .session()
+            .call(Caller::Person, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn track(&mut self, name: &str) {
+        let track = TrackSource::parse(name).expect("a track");
+        self.app
+            .source_views
+            .iter_mut()
+            .for_each(|v| v.open_track(track));
+        self.rest();
+    }
+
+    /// Drives with the gas held for so many steps after the "go", and keeps it.
+    fn drive(&mut self, steps: usize) {
+        self.call("drive.start", json!({}));
+        self.turn_until("the wheel", |a| {
+            a.app.host.studio().read().drive.wheel().is_some()
+        });
+        self.call("drive.hold", json!({ "accelerate": true }));
+        self.call("playback.step", json!({ "steps": 181 + steps }));
+        self.call("drive.stop", json!({ "keep": true }));
+        self.rest();
+    }
+
+    /// The ghosts of the open track besides the medals: number, name, and whether they are shown.
+    fn on_track(&self) -> Vec<(u32, String, bool)> {
+        let studio = self.app.host.studio();
+        let s = studio.read();
+        let all = s.race.iter().flat_map(|r| &r.ghosts);
+        let own = all.filter_map(|e| match e.key {
+            GhostKey::Number(n) => Some((
+                n,
+                s.doc.name(e.key).unwrap_or("?").to_owned(),
+                s.doc.shown(n),
+            )),
+            GhostKey::Medal(_) => None,
+        });
+        own.collect()
+    }
+
+    fn names_there(&self) -> Vec<String> {
+        self.on_track()
+            .into_iter()
+            .map(|(_, name, _)| name)
+            .collect()
+    }
+
+    fn items(&self) -> Vec<Item> {
+        let index = self.app.desk.library.index();
+        let all = index.into_iter().flat_map(|i| &i.items);
+        all.filter(|i| i.kind == GHOST).cloned().collect()
+    }
+
+    fn names_kept(&self) -> Vec<String> {
+        self.items().into_iter().map(|i| i.name).collect()
+    }
+
+    fn unsaved(&self) -> Vec<String> {
+        self.app.host.studio().read().unsaved()
+    }
+
+    fn undo_key(&mut self) {
+        self.call("edit.undo", json!({}));
+        self.rest();
+    }
+
+    fn go_to_library(&mut self) {
+        self.app.desk.notices.clear();
+        self.frames(1);
+        self.press("Library");
+        self.turns(3);
+    }
+
+    fn watched(&self) -> Option<String> {
+        let studio = self.app.host.studio();
+        let s = studio.read();
+        let (key, _) = s.focus()?;
+        s.doc.name(key).map(str::to_owned)
+    }
+
+    fn open_race(&self) -> String {
+        let studio = self.app.host.studio();
+        let s = studio.read();
+        s.race.as_ref().expect("a race").source.name()
+    }
+}
+
+/// With the game in the library, open on the first track.
+fn with_game(memory: &Memory) -> App {
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    if memory.0.lock().expect("the memory").index.is_some() {
+        a.until_the_game();
+    } else {
+        a.open(&rom_path());
+    }
+    a.app.desk.notices.clear();
+    a.rest();
+    a
+}
+
+/// A medal's ghost as a file, for one that somebody has got from elsewhere.
+fn medal(name: &str, medal: Medal) -> Vec<u8> {
+    let source = TrackSource::parse(name).expect("a race");
+    let path = MedalGhost { source, medal }.path().expect("a path");
+    let read = rom().with_views(|_, vfs| vfs.read_path(&path).expect("reads").into_owned());
+    read.expect("its files")
+}
+
+/// Keep it, close, come back: it is there, and nobody has been warned of anything.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_is_there_the_next_time() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(300);
+    a.says(&format!("Drive 1 {DRIVEN}"));
+    assert!(
+        a.sees("Don't keep it") && a.app.desk.notices.is_empty(),
+        "said once"
+    );
+    assert_eq!(a.unsaved(), Vec::<String>::new());
+    let item = &a.items()[0];
+    assert_eq!(
+        (item.name.as_str(), item.on.as_deref()),
+        ("Drive 1", Some("sta/practice/0"))
+    );
+    assert!(item.ghost.is_some_and(|g| g.track.is_some() && g.time == 0));
+    a.drive(200);
+    assert_eq!(a.names_kept(), ["Drive 1", "Drive 2"]);
+    // Nothing is asked when the game is closed, and it all comes back.
+    a.go_to_library();
+    a.says("Stadium A1");
+    drop(a);
+
+    let mut a = with_game(&memory);
+    assert_eq!(
+        a.on_track(),
+        [(1, "Drive 1".into(), true), (2, "Drive 2".into(), true)]
+    );
+    assert!(a.app.desk.notices.is_empty() && !a.w.text.contains(DRIVEN));
+    assert_eq!(a.unsaved(), Vec::<String>::new());
+    // It is no step of anybody.
+    a.undo_key();
+    assert_eq!(a.names_there().len(), 2);
+    a.drive(100);
+    assert_eq!(a.names_kept(), ["Drive 1", "Drive 2", "Drive 3"]);
+    // On another track there are others.
+    a.track("des/easy/1");
+    assert!(a.on_track().is_empty());
+    a.drive(150);
+    assert_eq!(a.names_there(), ["Drive 4"]);
+    a.track("sta/practice/0");
+    assert_eq!(a.names_there(), ["Drive 1", "Drive 2", "Drive 3"]);
+    a.go_to_library();
+    a.says("Desert B2");
+    drop(a);
+
+    // Names go on where the library is, not where this visit is.
+    let mut a = with_game(&memory);
+    a.track("ral/easy/0");
+    a.drive(80);
+    assert_eq!(a.names_there(), ["Drive 5"]);
+}
+
+/// The same on the desktop's own store, with files on the disk.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_is_there_the_next_time_on_the_disk() {
+    let place = Place::new("drives");
+    let mut a = App::with([1280, 1000], place.open());
+    a.open(&rom_path());
+    a.rest();
+    a.drive(150);
+    a.call("drive.set_keys", json!({ "does": "horn", "keys": ["Q"] }));
+    a.rest();
+    let file = a.app.host.studio().read().file_of(1).expect("a file");
+    drop(a);
+    assert!(place.files().iter().any(|(_, bytes)| *bytes == file));
+
+    let mut a = App::with([1280, 1000], place.open());
+    a.until_the_game();
+    a.rest();
+    assert_eq!(a.names_there(), ["Drive 1"]);
+    let studio = a.app.host.studio();
+    assert_eq!(studio.read().file_of(1), Some(file));
+    assert_eq!(studio.read().keys.of(Does::Horn), ["Q"]);
+}
+
+/// Of many, the newest are there, and the others when they are wanted.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn many_drives_do_not_fill_the_track() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    for i in 0..13 {
+        a.drive(60 + i);
+    }
+    let shown = |a: &App| {
+        let all = a.on_track().into_iter().filter(|g| g.2);
+        all.map(|g| g.1).collect::<Vec<_>>()
+    };
+    let newest = ["Drive 9", "Drive 10", "Drive 11", "Drive 12", "Drive 13"];
+    assert_eq!(shown(&a), newest);
+    drop(a);
+    let mut a = with_game(&memory);
+    assert_eq!((a.on_track().len(), a.names_kept().len()), (5, 13));
+    assert_eq!(shown(&a), newest);
+    a.says("8 older ghosts of this track are in the library");
+    // One of the oldest is wanted.
+    let id = a.items()[0].id.clone();
+    a.app
+        .act(&pages::Act::Show(pages::Thing::Stored(id)), &a.w.ctx);
+    a.rest();
+    assert_eq!(a.watched().as_deref(), Some("Drive 1"));
+    assert!(a.app.host.studio().read().stage.transport.playing);
+    a.says("7 older ghosts");
+    // As many as there may be, and not one more by itself.
+    a.track("sta/practice/1");
+    a.track("sta/practice/0");
+    assert_eq!(a.on_track().len(), 6);
+}
+
+/// Undo, bringing back, forgetting and removing are the same thing in both places.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn one_ghost_one_truth() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(120);
+    // Ctrl+Z on the track.
+    a.undo_key();
+    assert!(a.items().is_empty() && a.on_track().is_empty());
+    assert!(
+        a.app.desk.notices.is_empty(),
+        "it is said under the picture"
+    );
+    a.says("Drive 1 was undone.");
+    a.press("Bring it back");
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), a.names_there()),
+        (vec!["Drive 1".into()], vec!["Drive 1".into()])
+    );
+    assert_eq!(a.unsaved(), Vec::<String>::new());
+
+    // Forgotten in the library: off the track, too. Undo brings the same one back.
+    a.go_to_library();
+    let id = a.items()[0].id.clone();
+    a.app.forget(&pages::Thing::Stored(id));
+    a.rest();
+    assert!(a.items().is_empty() && a.on_track().is_empty());
+    a.says("Forgotten.");
+    a.press("Undo");
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1"]);
+    assert_eq!(
+        a.on_track(),
+        [(1, "Drive 1".into(), true)],
+        "the same number"
+    );
+
+    // Removed on the track: out of the library, with a way back in both.
+    a.app.desk.page = Page::Views;
+    a.app.desk.notices.clear();
+    a.app
+        .host
+        .studio()
+        .send(GhostsFollow::of(GhostKey::Number(1)));
+    a.turns(3);
+    a.press("Forget it");
+    a.rest();
+    assert!(a.items().is_empty() && a.on_track().is_empty());
+    a.says("Forgotten.");
+    a.undo_key();
+    assert_eq!(
+        (a.names_kept(), a.names_there()),
+        (vec!["Drive 1".into()], vec!["Drive 1".into()])
+    );
+    // After something else has been done, it comes back as another one, but it does.
+    a.call("ghosts.set", json!({ "ghosts": "silver", "shown": true }));
+    let id = a.items()[0].id.clone();
+    a.app.desk.notices.clear();
+    a.app.forget(&pages::Thing::Stored(id));
+    a.rest();
+    a.call("ghosts.set", json!({ "ghosts": "silver", "shown": false }));
+    a.press("Undo");
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), a.names_there()),
+        (vec!["Drive 1".into()], vec!["Drive 1".into()])
+    );
+    // The next time it is there once.
+    drop(a);
+    let a = with_game(&memory);
+    assert_eq!((a.names_kept().len(), a.on_track().len()), (1, 1));
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_name_is_the_same_in_both_places() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(120);
+    a.call("ghosts.set", json!({ "ghosts": "g1", "name": "First try" }));
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), a.names_there()),
+        (vec!["First try".into()], vec!["First try".into()])
+    );
+    // In the library, by typing.
+    let thing = pages::Thing::Stored(a.items()[0].id.clone());
+    a.app.desk.renaming = Some((thing.clone(), "Sunday".into()));
+    a.app.act(&pages::Act::Rename(thing), &a.w.ctx);
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), a.names_there()),
+        (vec!["Sunday".into()], vec!["Sunday".into()])
+    );
+    // Undone on the track, and undone in the library with it, as often as one likes.
+    a.undo_key();
+    assert_eq!(
+        (a.names_kept(), a.names_there()),
+        (vec!["First try".into()], vec!["First try".into()])
+    );
+    a.undo_key();
+    assert_eq!(
+        (a.names_kept(), a.names_there()),
+        (vec!["Drive 1".into()], vec!["Drive 1".into()])
+    );
+    // On the track, by typing: the field is in the details.
+    a.press("Rename");
+    a.turns(2);
+    let text = |t: &str| egui::Event::Text(t.into());
+    let app = &mut a.app;
+    a.w.frame(vec![text(" again")], |ui| {
+        eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+    });
+    a.press("Save name");
+    a.rest();
+    assert_eq!(a.names_kept(), a.names_there());
+    assert!(a.names_kept()[0].contains(" again") && a.names_kept()[0].contains("Drive 1"));
+    // A name that is too long for the library stays as it is on the track, and neither side goes on about it.
+    let long = "x".repeat(60);
+    a.call("ghosts.set", json!({ "ghosts": "g1", "name": long }));
+    a.rest();
+    a.turns(20);
+    assert_eq!(
+        (a.names_kept()[0].len(), a.names_there()[0].len()),
+        (40, 60)
+    );
+}
+
+/// The box counts for drives as for saves; and only what is really not stored is warned of.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn drives_go_by_the_box() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.drive(120);
+    assert!(a.items().is_empty());
+    a.says("Drive 1 is a ghost now, and not kept on this device.");
+    assert_eq!(a.unsaved(), ["Drive 1"]);
+    a.go_to_library();
+    a.says("only open now");
+    a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+    a.turns(2);
+    a.says("Drive 1 is not kept on this device.");
+    assert!(a.app.desk.game.is_some(), "it is asked first");
+    a.app.desk.notices.clear();
+    a.app.desk.page = Page::Views;
+    a.turns(2);
+    a.press("Keep it on this device");
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), a.unsaved()),
+        (vec!["Drive 1".into()], vec![])
+    );
+    a.says(&format!("Drive 1 {DRIVEN}"));
+    // And the other way.
+    a.press("Don't keep it");
+    a.rest();
+    assert!(a.items().is_empty() && a.names_there() == ["Drive 1"]);
+    assert_eq!(a.unsaved(), ["Drive 1"]);
+    assert!(a.app.desk.notices.is_empty(), "said once");
+    // Saved as a file, there is nothing to warn of.
+    a.app.host.studio().tell_saved(1);
+    a.turns(3);
+    assert_eq!(a.unsaved(), Vec::<String>::new());
+    // Closed on the page, which is not for good.
+    a.go_to_library();
+    a.press("Close");
+    a.rest();
+    if a.app.desk.game.is_none() {
+        panic!("that was the game's");
+    }
+}
+
+/// No room, or no storage at all: the drive is there, it is said that it is not kept, and closing asks.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_that_cannot_be_stored_is_spoken_of() {
+    for trouble in [Trouble::Full, Trouble::Refused] {
+        let memory = Memory::default();
+        let mut a = with_game(&memory);
+        memory.0.lock().expect("the memory").on_keep = Some(trouble);
+        a.drive(120);
+        assert!(
+            a.items().is_empty() && a.names_there() == ["Drive 1"],
+            "{trouble:?}"
+        );
+        assert_eq!(a.unsaved(), ["Drive 1"]);
+        a.says("not kept on this device");
+        assert_eq!(a.app.desk.notices.len(), 1, "and why");
+        // The game goes and comes back, with the drive.
+        a.app.host.drives_may_go = true;
+        a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+        a.turns(2);
+        memory.0.lock().expect("the memory").on_keep = None;
+        a.app.show_game(Rc::new(rom()));
+        a.rest();
+        assert_eq!(a.names_there(), ["Drive 1"]);
+    }
+}
+
+/// Another window has forgotten it: here it stays, but nobody says that it is kept. And what another window keeps comes here.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn two_windows_with_the_same_drives() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(120);
+    let mut b = with_game(&memory);
+    assert_eq!(b.names_there(), ["Drive 1"]);
+    b.drive(90);
+    a.comes_back();
+    a.rest();
+    assert_eq!(a.names_there(), ["Drive 1", "Drive 2"]);
+    let id = b.items()[0].id.clone();
+    b.app.forget(&pages::Thing::Stored(id));
+    b.rest();
+    a.comes_back();
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), a.names_there()),
+        (
+            vec!["Drive 2".into()],
+            vec!["Drive 1".into(), "Drive 2".into()]
+        )
+    );
+    assert_eq!(
+        a.app.host.studio().read().stored(1),
+        Some(Stored::Open { can: true })
+    );
+    assert_eq!(a.unsaved(), ["Drive 1"]);
+}
+
+/// Files of ghosts: onto the open track if they fit, else with a button that opens theirs; and a question where only a person knows.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_ghost_file_finds_its_track() {
+    let dir = Folder::new("on-track");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.open(&dir.file("Mine.bin", &medal("sta/practice/0", Medal::Silver)));
+    a.rest();
+    a.says("Your ghost is kept on this device. It fits Stadium A1.");
+    assert_eq!(
+        (a.names_there(), a.watched().as_deref()),
+        (vec!["Mine".into()], Some("Mine"))
+    );
+    assert_eq!(a.unsaved(), Vec::<String>::new(), "there is a file of it");
+    a.says("This ghost has no buttons in it.");
+
+    a.app.desk.notices.clear();
+    a.open(&dir.file("Dunes.bin", &medal("des/easy/1", Medal::Gold)));
+    a.rest();
+    a.says("It fits Desert B2.");
+    assert_eq!(
+        a.open_race(),
+        "sta/practice/0",
+        "nobody is taken elsewhere unasked"
+    );
+    a.press("Watch it");
+    a.rest();
+    assert_eq!(
+        (a.open_race().as_str(), a.watched().as_deref()),
+        ("des/easy/1", Some("Dunes"))
+    );
+    assert!(a.app.host.studio().read().stage.transport.playing);
+
+    // Two races begin alike.
+    a.app.desk.notices.clear();
+    a.open(&dir.file("Which.bin", &medal("sta/extreme/4", Medal::Bronze)));
+    a.rest();
+    a.says("It fits Stadium E4 or Stadium E5.");
+    a.press("Watch it");
+    a.turns(2);
+    a.says("On which one was it driven?");
+    a.press("Stadium E5");
+    a.rest();
+    assert_eq!(
+        (a.open_race().as_str(), a.watched().as_deref()),
+        ("sta/extreme/4", Some("Which"))
+    );
+    let which = a
+        .items()
+        .into_iter()
+        .find(|i| i.name == "Which")
+        .expect("kept");
+    assert_eq!(which.on.as_deref(), Some("sta/extreme/4"));
+    // The next time nobody asks, and it is not on the other one.
+    drop(a);
+    let mut a = with_game(&memory);
+    a.track("sta/extreme/3");
+    assert!(a.on_track().is_empty());
+    a.track("sta/extreme/4");
+    assert_eq!(a.names_there(), ["Which"]);
+
+    // Of no race.
+    a.app.desk.notices.clear();
+    let made_up = tmds_session::made_up::file(tmds_session::made_up::Drive::Circle, 300);
+    a.open(&dir.file("Odd.bin", &made_up));
+    a.rest();
+    a.says("It fits none of the game's 90 races");
+    assert!(!a.sees("Watch it"));
+}
+
+/// A drive goes through a file into another browser: name, buttons and all, and it says that they give exactly this drive.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_as_a_file_elsewhere() {
+    let dir = Folder::new("elsewhere");
+    let mut a = with_game(&Memory::default());
+    a.drive(240);
+    let file = a.app.host.studio().read().file_of(1).expect("a file");
+    let mut b = with_game(&Memory::default());
+    b.track("ral/hard/2");
+    b.open(&dir.file("Anna.ghost", &file));
+    b.rest();
+    b.says("Your ghost is kept on this device. It was driven on Stadium A1.");
+    b.press("Watch it");
+    b.rest();
+    assert_eq!(
+        (b.open_race().as_str(), b.watched().as_deref()),
+        ("sta/practice/0", Some("Anna"))
+    );
+    b.says("Checked: its buttons give exactly this drive.");
+    b.go_to_library();
+    b.says("its buttons give exactly this drive");
+    // Through an exported library as well.
+    b.press("Export my library\u{2026}");
+    b.turns(2);
+    b.press("Save the file\u{2026}");
+    b.rest();
+    let (_, zip) = b.app.desk.saver.saved.pop().expect("a file");
+    let mut c = with_game(&Memory::default());
+    c.open(&dir.file("all.zip", &zip));
+    c.rest();
+    assert_eq!(
+        (c.names_kept(), c.names_there()),
+        (vec!["Anna".into()], vec!["Anna".into()])
+    );
+    assert_eq!(c.items()[0].on, b.items()[0].on);
+}
+
+/// The keys and the smoother picture are there the next time, whatever the box says, and after "Forget everything".
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn chosen_keys_last() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.app.desk.library.choose(false);
+    a.call("drive.set_keys", json!({ "does": "horn", "keys": ["Q"] }));
+    a.call("playback.set", json!({ "smooth": true }));
+    a.rest();
+    assert!(a.app.host.studio().read().keys_last);
+    a.app.desk.library.clear();
+    a.rest();
+    let chosen = |a: &App| {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        (s.keys.of(Does::Horn).to_vec(), s.stage.transport.smooth)
+    };
+    let mine = (vec!["Q".to_owned()], true);
+    assert_eq!(chosen(&a), mine);
+    // Another window sees them when it is looked at.
+    let mut b = App::with([1280, 800], Box::new(memory.clone()));
+    b.rest();
+    assert_eq!(chosen(&b), mine);
+    b.call("drive.set_keys", json!({ "does": "horn", "keys": null }));
+    b.rest();
+    a.comes_back();
+    a.rest();
+    assert_eq!(chosen(&a), (vec!["H".to_owned(), "Space".to_owned()], true));
+    // Without storage they last until the end, and the card says so.
+    let memory = Memory::default();
+    memory.0.lock().expect("the memory").always = Some(Trouble::Refused);
+    let mut c = App::with([1280, 800], Box::new(memory));
+    c.rest();
+    assert!(!c.app.host.studio().read().keys_last);
+}
+
+/// "Forget everything" takes the drives along, and nothing of them comes back with the game.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn forgetting_everything_takes_the_drives() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(120);
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.drive(90);
+    a.app.desk.library.choose(true);
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1"]);
+    a.go_to_library();
+    a.click("Forget everything");
+    a.turns(2);
+    a.says("Forget the game and 1 ghost, and close everything?");
+    a.says("Drives that you have not saved as files are gone for good then.");
+    a.click("Yes, forget everything");
+    a.turns(2);
+    // The one that is nowhere is asked about by its name.
+    a.says("Drive 2 is not kept on this device. It goes for good.");
+    assert_eq!(a.names_kept(), ["Drive 1"]);
+    a.press("Forget anyway");
+    a.rest();
+    a.says("Everything is forgotten.");
+    assert!(memory.0.lock().expect("the memory").files.is_empty());
+    a.open(&rom_path());
+    a.rest();
+    assert!(a.items().is_empty() && a.on_track().is_empty());
+    assert_eq!(a.unsaved(), Vec::<String>::new());
+    a.drive(60);
+    assert_eq!(a.names_kept(), ["Drive 1"], "counted anew");
+}
+
+/// What a ghost is called is for the person's eyes, and not for the log.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn no_ghosts_name_is_logged() {
+    let read = {
+        start_logging();
+        logged().len()
+    };
+    let dir = Folder::new("on-track-log");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(120);
+    a.call("ghosts.set", json!({ "ghosts": "g1", "name": FILE }));
+    a.rest();
+    a.open(&dir.file(&format!("{FILE}.bin"), &medal("des/easy/1", Medal::Gold)));
+    a.rest();
+    a.press("Watch it");
+    a.rest();
+    a.track("sta/practice/0");
+    memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);
+    a.drive(70);
+    a.call(
+        "ghosts.set",
+        json!({ "ghosts": "g1", "name": format!("{FILE} 2") }),
+    );
+    a.rest();
+    a.go_to_library();
+    let ids: Vec<_> = a.items().into_iter().map(|i| i.id).collect();
+    for id in ids {
+        a.app.forget(&pages::Thing::Stored(id));
+        a.rest();
+    }
+    drop(a);
+    let log = logged();
+    let log = &log[read..];
+    for word in [FILE, FOLDER, "on-track-log"] {
+        assert!(!log.contains(word), "{word}: {log}");
+    }
+}

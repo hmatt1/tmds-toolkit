@@ -24,6 +24,7 @@ struct Case {
     promise: Option<Promise>,
     confirm: bool,
     keep: bool,
+    export: Option<Export>,
     renaming: Option<(Thing, String)>,
 }
 
@@ -41,6 +42,7 @@ fn full(place: Place) -> Case {
         promise: None,
         confirm: false,
         keep: true,
+        export: None,
         renaming: None,
     }
 }
@@ -60,6 +62,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
             state: *state,
             can_show: c.game.is_some_and(|g| g != State::Damaged),
             can_rename: true,
+            is_ghost: false,
         });
         let mut shown = Shown {
             place: c.place,
@@ -70,8 +73,10 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                 state,
                 can_show: true,
                 can_rename: false,
+                is_ghost: false,
             }),
             saves: saves.collect(),
+            ghosts: Vec::new(),
             singles: c
                 .single
                 .map(|state| Row {
@@ -81,6 +86,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                     state,
                     can_show: true,
                     can_rename: state == State::Kept,
+                    is_ghost: false,
                 })
                 .into_iter()
                 .collect(),
@@ -94,6 +100,8 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
             promise: c.promise,
             confirm: &mut c.confirm,
             keep: &mut c.keep,
+            export: &mut c.export,
+            exporting: false,
             renaming: &mut c.renaming,
         };
         if let Some(act) = library(ui, &mut shown) {
@@ -383,6 +391,106 @@ fn everything_is_forgotten_only_after_a_question() {
     }
 }
 
+/// The saves are ticked and the game is not; what is not kept is not offered, and an empty file neither.
+#[test]
+fn what_is_exported_is_chosen_first() {
+    let (kept, open) = (State::Kept, State::Open);
+    for size in SIZES {
+        for place in PLACES {
+            let mut w = Window::new(None, [size[0], 1600]);
+            let mut c = full(place);
+            frames(&mut w, &mut c);
+            assert!(!w.text.contains("The game, too"));
+            assert_eq!(click(&mut w, &mut c, "Export my library…"), None);
+            let first = Export {
+                saves: true,
+                game: false,
+            };
+            assert_eq!(c.export, Some(first));
+            frames(&mut w, &mut c);
+            assert!(
+                w.text
+                    .contains("They hold player names and what is left of deleted tracks.")
+            );
+            assert!(w.text.contains("it must not be passed on"));
+            let act = click(&mut w, &mut c, "Save the file…");
+            assert_eq!((act, c.export), (Some(Act::Export(first)), None));
+
+            click(&mut w, &mut c, "Export my library…");
+            frames(&mut w, &mut c);
+            click(&mut w, &mut c, "The game, too (32 MB)");
+            click(&mut w, &mut c, "Saves");
+            let act = click(&mut w, &mut c, "Save the file…");
+            let only_the_game = Export {
+                saves: false,
+                game: true,
+            };
+            assert_eq!(act, Some(Act::Export(only_the_game)));
+
+            click(&mut w, &mut c, "Export my library…");
+            frames(&mut w, &mut c);
+            assert_eq!(c.export, Some(first), "as if for the first time");
+            click(&mut w, &mut c, "Saves");
+            // Neither a save nor the game: the single file is only open.
+            assert_eq!(click(&mut w, &mut c, "Save the file…"), None);
+            assert!(c.export.is_some());
+            assert_eq!(click(&mut w, &mut c, "Not now"), None);
+            assert!(c.export.is_none());
+        }
+    }
+    let mut w = Window::new(None, [1280, 1200]);
+    for (game, saves, single, others, texts) in [
+        (Some(open), vec![open], Some(open), 0, None),
+        (
+            Some(open),
+            vec![kept],
+            None,
+            0,
+            Some((true, false, false, false)),
+        ),
+        (
+            Some(kept),
+            vec![open],
+            None,
+            1,
+            Some((false, true, false, true)),
+        ),
+        (
+            None,
+            vec![],
+            Some(kept),
+            0,
+            Some((false, false, true, false)),
+        ),
+    ] {
+        let mut c = Case {
+            game,
+            saves,
+            single,
+            others,
+            ..full(Place::Browser)
+        };
+        frames(&mut w, &mut c);
+        assert_eq!(
+            how_many(&w, "Export my library…"),
+            usize::from(texts.is_some())
+        );
+        let Some((saves, game, rest, newer)) = texts else {
+            continue;
+        };
+        click(&mut w, &mut c, "Export my library…");
+        frames(&mut w, &mut c);
+        assert_eq!(how_many(&w, "Saves") == 1, saves);
+        assert_eq!(how_many(&w, "The game, too (32 MB)") == 1, game);
+        assert_eq!(w.text.contains("single files are always in it"), rest);
+        assert_eq!(
+            w.text
+                .contains("a newer version of the toolkit has added is not in it"),
+            newer
+        );
+    }
+}
+
 #[test]
 fn it_is_said_where_the_files_are() {
     for place in PLACES {
@@ -412,8 +520,8 @@ fn it_is_said_where_the_files_are() {
             assert_eq!(w.text.contains(said), browser, "{said}");
         }
         assert!(w.text.contains("Saves hold player names"));
-        // Not there yet.
-        assert!(!w.text.contains("export"));
+        // A folder on a computer can be copied without us.
+        assert_eq!(w.text.contains("or export your library"), browser);
         if browser {
             let act = click(&mut w, &mut c, "Ask my browser to keep them");
             assert_eq!(act, Some(Act::AskToKeep));
@@ -481,6 +589,7 @@ struct First {
     unread: bool,
     keep: bool,
     gone: bool,
+    lost: bool,
 }
 
 fn first(w: &mut Window, f: &mut First, text: Option<&str>) -> Option<Act> {
@@ -494,6 +603,7 @@ fn first(w: &mut Window, f: &mut First, text: Option<&str>) -> Option<Act> {
             busy: false,
             keep: &mut f.keep,
             gone: &mut f.gone,
+            lost: f.lost,
         };
         act = start(ui, &mut s).or(act.take());
     };
@@ -520,13 +630,14 @@ fn the_start_page_has_one_thing_to_do() {
                 unread: false,
                 keep: true,
                 gone: false,
+                lost: false,
             };
             first(&mut w, &mut f, None);
             for said in [
                 "TrackMania DS toolkit",
                 "Add your game…",
                 "or drop the file anywhere",
-                "Keep my game and saves for next time",
+                "Keep my game, saves and drives for next time",
                 "Untick this on a shared computer.",
                 "It usually ends in .nds",
             ] {
@@ -544,7 +655,7 @@ fn the_start_page_has_one_thing_to_do() {
                 Some(Act::Add)
             );
             // The box can be unticked.
-            first(&mut w, &mut f, Some("Keep my game and saves"));
+            first(&mut w, &mut f, Some("Keep my game, saves and drives"));
             assert!(!f.keep);
             // Only a browser clears anything by itself.
             let link = "Been here before, and your files are gone?";
@@ -561,6 +672,30 @@ fn the_start_page_has_one_thing_to_do() {
     }
 }
 
+/// Somebody whose files are gone is told so, without having to ask.
+#[test]
+fn the_start_page_says_when_something_is_gone() {
+    for size in SIZES {
+        let mut w = Window::new(None, size);
+        let mut f = First {
+            place: Place::Browser,
+            save_waits: false,
+            trouble: None,
+            unread: false,
+            keep: true,
+            gone: false,
+            lost: true,
+        };
+        first(&mut w, &mut f, None);
+        assert!(w.text.contains(LOST) && !w.text.contains("Been here before"));
+        assert!(
+            w.text
+                .contains("Browsers sometimes clear what pages have kept.")
+        );
+        assert!(w.find("Add your game…").is_some());
+    }
+}
+
 /// A box that could not keep its promise is not there; the reason is.
 #[test]
 fn the_start_page_promises_nothing_without_storage() {
@@ -574,6 +709,7 @@ fn the_start_page_promises_nothing_without_storage() {
                 unread: false,
                 keep: true,
                 gone: false,
+                lost: false,
             };
             first(&mut w, &mut f, None);
             assert!(!w.text.contains("for next time") && !w.text.contains("Been here before"));
@@ -594,6 +730,7 @@ fn the_start_page_says_when_the_library_is_in_use() {
         unread: true,
         keep: true,
         gone: false,
+        lost: false,
     };
     first(&mut w, &mut f, None);
     assert!(w.text.contains(UNREAD) && !w.text.contains("for next time"));

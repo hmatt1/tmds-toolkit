@@ -39,6 +39,15 @@ pub type Build = Box<dyn FnOnce() -> Result<tmds_sim::World, String> + Send>;
 /// Reads a medal's file.
 pub type Reader = Box<dyn Fn(&tmds_core::ghosts::MedalGhost) -> Result<Vec<u8>, String>>;
 
+/// What a view asks the app to do with a ghost of the project, by its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// Keep it on this device.
+    Keep(u32),
+    /// Do not, or not any more. It stays on its track.
+    DontKeep(u32),
+}
+
 #[derive(Default)]
 struct Inner {
     session: RefCell<Session>,
@@ -46,6 +55,7 @@ struct Inner {
     /// Drags of the person so far. The last one's number is its own.
     drags: Cell<u64>,
     problems: RefCell<Vec<Error>>,
+    wishes: RefCell<Vec<Wish>>,
     report: Cell<Report>,
     reader: RefCell<Option<Reader>>,
     grounds: RefCell<Option<Grounds>>,
@@ -137,6 +147,11 @@ impl Studio {
         self.0.report.set(r);
     }
 
+    /// For the app, which has the storage.
+    pub fn wish(&self, w: Wish) {
+        self.0.wishes.borrow_mut().push(w);
+    }
+
     /// The person has this kept drive as a file now.
     pub fn tell_saved(&self, number: u32) {
         self.0.session.borrow_mut().mark_saved(number);
@@ -214,6 +229,11 @@ impl Shell {
     /// The same without taking it.
     pub fn report(&self) -> Report {
         self.0.report.get()
+    }
+
+    /// What the views have asked for since the last call.
+    pub fn take_wishes(&self) -> Vec<Wish> {
+        std::mem::take(&mut *self.0.wishes.borrow_mut())
     }
 
     /// Commands of the person that did not work.

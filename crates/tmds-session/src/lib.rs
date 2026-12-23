@@ -52,7 +52,7 @@ pub use error::{Error, Kind};
 pub use frame::{CarOptions, Placed, cars};
 pub use history::{By, Caller, History};
 pub use jobs::{Ask, JobId, JobState, Slice};
-pub use kept::LastDrive;
+pub use kept::{LastDrive, Stored, drive_number};
 pub use keys::{Does, Keys, is_modifier};
 pub use lines::{
     Fixed, Gradient, LINE_HEIGHT, Legend, LineBy, LineColour, LineLook, LinePart, LinePreset,
@@ -72,6 +72,6 @@ pub use session::{Behind, Session, Stage, State};
 pub use sounds::{
     Effect, EffectChange, Eyes, ForWhom, How, Listening, Loudness, Preset, Switch, Turn, die,
 };
-pub use studio::{Build, Grounds, Picture, Reader, Report, Shell, Studio};
+pub use studio::{Build, Grounds, Picture, Reader, Report, Shell, Studio, Wish};
 /// What the keys of whoever drives press, how the drive stands, and what it is driven on.
 pub use tmds_sim::{Buttons, Status, World};
