@@ -230,7 +230,7 @@ held together too; and RallyD3's balloon, landed on.
 
 All agree with `tmds-sim` in every compared field of every step ([oracle.md](../oracle.md), M10): 162 traces, 367 834 steps.
 
-On 2026-12-24 **all 15 platform tracks to the finish**, 14 with retries, with the button files of `tmds-oracle/tests/drives`; one of them with Y after two retries; and StadiumC2 with X at the ring that is its first checkpoint; and **seven puzzles as they are given**, nothing placed. With these 186 traces, 635 516 steps, no difference. The new ones have the game's own `retries`, `laps_left`
+On 2026-12-24 **all 15 platform tracks to the finish**, 14 with retries, with the button files of `tmds-oracle/tests/drives`; one of them with Y after two retries; and StadiumC2 with X at the ring that is its first checkpoint; and **seven puzzles as they are given**, nothing placed. With these 186 traces, 635 516 steps, no difference. Then **14 own tracks** out of made-up saves, in the folder `own`, the track itself in the header: 200 traces, 652 895 steps, no difference. The new ones have the game's own `retries`, `laps_left`
 and `checkpoints` in every step, and the pictures of `PlatformA1-finish` have them beside them.
 
 **Buttons for one update.** Where much is to be drawn the game makes two updates in one picture, and reads the buttons once for each picture. So `-:1 x:1` can lose its empty update, and X is then not pressed anew, or `x:1` can count for two. In

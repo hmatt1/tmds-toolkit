@@ -491,7 +491,7 @@ fn built_in(v: &TracksView) -> Vec<TrackSource> {
 }
 
 /// A built-in track as its author would have saved it.
-pub(crate) fn saved(t: &Track, name_of_it: &str) -> Packed {
+pub fn saved(t: &Track, name_of_it: &str) -> Packed {
     let author = t.table.author_time.unwrap_or(0).max(1 << 12);
     let step = 1 << 12;
     Packed {
@@ -577,7 +577,7 @@ fn every_table_is_shown_as_a_custom_track() {
                 format!("NUMBER {slot}"),
                 "by NOBODY".into(),
                 "It has everything that a race to the end needs.".into(),
-                "There are none: a save doesn't keep any drives".into(),
+                "A save doesn't keep any drives".into(),
                 format!("{slot} (of 0 to 59)"),
             ];
             if kind == TrackKind::Platform {

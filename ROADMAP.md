@@ -8,7 +8,7 @@ against that code before any decoder is written (see [docs/verification.md](docs
 sharing drives, many ghosts at once, the race as the game shows and sounds it, editing a drive, the physics lab, and scripts. You can try all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
 What is still open:
 
-- **Side-by-side comparison of the pictures** with the game running in an emulator. The driving has been compared that way, with 162 recorded
+- **Side-by-side comparison of the pictures** with the game running in an emulator. The driving has been compared that way, with 200 recorded
   drives; what is drawn, only in part.
 - **A real save:** the code that reads your tracks agrees with the game's own save code, but it has not been tried on tracks
   somebody built in the game.
@@ -66,7 +66,7 @@ What is still open:
 
 ## M10 to M20: TMDS Studio
 **There today:**
-- Driving on the 90 races and the 15 platform tracks with the game's physics, by keyboard and gamepad, and drives that are kept as ghosts, with their buttons (M10, M15).
+- Driving on the 90 races, the 15 platform tracks and your own tracks with the game's physics, by keyboard and gamepad, and drives that are kept as ghosts, with their buttons (M10, M15).
 - A library that remembers the game, saves, drives and settings, and can save your files as one (M12). What is removed goes to a recycle bin, and only you can empty that.
 - As many ghosts as you like, with looks, offsets, tags and a table; driven lines and trails, coloured by speed and other values (M13).
 - The race as in the game: its sound, countdown, display, smoke, lights and cameras, each with a switch (M14).
@@ -75,7 +75,7 @@ What is still open:
 - Save a race as a video, with its sound, on Windows and in the browser (M19).
 - Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool (the first part of M18).
 
-**Still plans:** storing every finished drive by itself, driving on puzzles and your own tracks, buttons for the finger,
+**Still plans:** storing every finished drive by itself, driving on puzzles, buttons for the finger,
 scripts that join the app while it runs, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks

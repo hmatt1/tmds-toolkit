@@ -282,6 +282,7 @@ impl TracksView {
             view_id: _,
             films: _,
             film_card: _,
+            no_drive: _,
         } = self;
         let gpu = screen.gpu.as_ref().filter(|_| !screen.device_lost());
         let gpu = gpu.ok_or_else(|| {

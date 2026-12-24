@@ -101,7 +101,7 @@ table, "refuse" means: do not draw the track, list it with its reason.
 | Rotation | 2 bits: always valid | |
 | Environment 3 | indexes past every 3-entry table (`pieceYOffsetByEnvironment`, folder names) | refuse |
 | Time of day 3 | the same: no such sky | refuse to draw as stored; offer the three real ones |
-| `lapCount` 0 | a multilap race never ends, since the laps left count down from 0 (`RaceState::onFinishLine`, `src/race/race_state.cpp:350-353`); no effect on other tracks | show, "0 laps: cannot be finished" |
+| `lapCount` 0 | a multilap race never ends, since the laps left count down from 0 (`RaceState::onFinishLine`, `src/race/race_state.cpp:350-353`); the times of its laps find no room in the recording's table and are left out (`car_recording.cpp:461-469`); no effect on other tracks | show, "0 laps: cannot be finished"; it can be driven |
 | `lapCount` ≠ 1 with an ordinary start | sets `multilap`, but the finish line follows the start piece (tracks.md §2.6) | show as one lap, note it |
 | Difficulty 5..15 | not used in a race | show "unknown" |
 | Names without an end | cut at 11 characters by `parseInfo` (`saved_tracks.cpp:234-235`) | §4 |
@@ -388,6 +388,34 @@ author retries ≠ 0xFF. Say "The author has not finished this track yet".
   reading, `race_state.cpp:316-332`). So a viewer tests both.
 
 The game does not test whether the checkpoints can be reached or the blocks connect. A viewer should not claim it.
+
+### 5.1 Tracks that the game cannot load
+
+Nothing in the game looks whether a track is too much for it. Two things are:
+
+**Too many different blocks: it hangs while loading.** (measured, 2026-12-24, in an emulator) Of 15 made-up tracks 13 were loaded, and two hang the game for good
+behind the turning circle. They are exactly the two with the most to load, counted as the files of all models and low models, each once, and of all collision shapes, once for
+each collision variant (`Placement::bytes_to_load`):
+
+| | Blocks | Different models | To load |
+|---|---|---|---|
+| the game's own 123 tracks | up to 126 | up to 54 | 32 to 554 KB |
+| the largest that was loaded | 109 | 65 | 904 KB |
+| **hangs** (Stadium) | 107 | 68 | 1023 KB |
+| **hangs** (Desert) | 108 | 70 | 1096 KB |
+
+- **It is not the number of blocks:** tracks with 109 and 110 are loaded. Nor how many of one kind there are: one more of a kind costs nearly nothing, one more *kind* about 15 KB.
+- **Why, by reading:** all memory comes from one block. When that is used up, the function that hands it out (`func_02077218`, `src/core/game_allocator.cpp`) goes on handing out what
+  lies behind it, without a check. That fits, but nobody has watched it happen: **the cause is likely, not proven.**
+- **Where the limit is** between 904 and 1023 KB is not known. Whatever else is loaded, such as the car, counts as well.
+- The editor's second meter (`envCost`, 310, 300 or 290) would have stopped them earlier, but it ends once everything is unlocked. It is no measure of this: the game loaded a track with
+  494, and hangs on one with 458.
+- **Whoever builds should be told** above 900 KB (`LOADS_SURELY`): *This track has so many different blocks that the game may not be able to load it.* This toolkit itself has no trouble with
+  such tracks, so they can be driven here.
+
+**More than nine variants of one kind: it fails when the car comes near.** Each block gets a collision variant that no neighbour of its kind has, out of nine. If all are taken it gets
+none, and switching it on reads through a null pointer ([collision.md](collision.md) 10). That takes more than nine of one kind around one block. In 24 003 dense heaps of a single kind, in each
+other, it did not happen once, and the ninth variant was needed once. It is refused here, and needs no warning of its own.
 
 ## 6. A shared track
 

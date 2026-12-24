@@ -196,6 +196,15 @@ impl CustomTrack {
     }
 }
 
+impl PackedTrack {
+    /// What it will be known by once it is placed ([`Track::identity`]): quick enough for a list. `None` without a known environment.
+    pub fn identity(&self) -> Option<TrackSource> {
+        let layout = CustomSource::Layout(TrackLayout::of_packed(self)?.fingerprint());
+        let h = &self.header;
+        Some(TrackSource::custom(layout, h.environment?, h.is_platform))
+    }
+}
+
 impl Track {
     /// Which track it is, for whoever drives on it and for the ghosts there: one of the game by its name, and one that somebody has built by its layout,
     /// wherever it lies.

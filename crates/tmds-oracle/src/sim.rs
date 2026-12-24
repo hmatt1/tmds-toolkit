@@ -234,7 +234,7 @@ mod session {
         ) -> Result<GameEnd, OracleError> {
             let rejected = |why: &str| Err(OracleError::SimRejected(why.into()));
             let n = t.pieces.len();
-            if t.environment > 2 || !(1..=126).contains(&n) || t.laps == 0 {
+            if t.environment > 2 || !(1..=126).contains(&n) {
                 return rejected("the track's numbers");
             }
             if t.pieces

@@ -658,7 +658,7 @@ finish.
 |---|---|
 | Start piece not multilap | The lap count is ignored. The finish counts once **all** checkpoints were passed; without checkpoints, at the first crossing |
 | Multilap start, n laps | n crossings after the skipped first one, each with all checkpoints |
-| Multilap start, 0 laps | Never ends. tmds-core refuses built-in tables like that; for custom tracks see [custom-tracks.md](custom-tracks.md) |
+| Multilap start, 0 laps | Never ends: the laps left go 0, -1, -2. Only a file can have that; the editor sets 2 at least |
 | No start piece | No respawn point and no start; the finish does nothing. Refuse, or drive without a race |
 | Several start pieces | The first counts |
 | Several finish lines | Any of them |
@@ -757,10 +757,12 @@ That is the game's state after the ghost menu closes (`GhostSelectScreen::leave`
 `src/menus/ghost_select_screen.cpp:69-101`), except for leaks from the menu's own updates and the buttons. After Y in a race, only
 `current` differs.
 
-One of these leaks can move the car: a second piece that the menu's updates switched on ([collision.md](collision.md) §7) is still
-there when the car settles. **(measured)** On all 131 built-in tables the car stands exactly as at the defined start. Of 160 made-up
-layouts, 3 had such a second piece, and on one of them the car then stood a few raw units differently: a drive from
-there is not one from the defined start. Y does not always switch the piece off, because no slot holds it any more: it did on one of the three. Of 240 layouts of any blocks anywhere (`odd_tracks_agree`) 15 had one, all with blocks in each other; on 10 the car stood differently, and after Y it stood as at the defined start on 14. Platform tracks have no such menu and none of this.
+One of these leaks could move the car: a second piece that the menu's updates switched on ([collision.md](collision.md) 7) is still
+there when the car settles. **(measured)** On all 131 built-in tables the car stands exactly as at the defined start.
+
+**Own tracks have no ghost menu:** `RaceModeRace::enter` leads them straight into the race (`src/overlay2/ov002_race_mode_race.cpp:73`, difficulty 6), as platform tracks and
+puzzles are. So they begin at the defined start, whatever lies beside it: 400 made-up layouts, 240 of them with blocks in each other, and 14 recordings of the real game. (Led through the menu all the same,
+the car stood a few raw units elsewhere on 10 of the 240.)
 
 ### 9.5 Falling off
 

@@ -902,7 +902,11 @@ fn moments(
                 rng.range(0, 0x40000)
             };
             s.race.skip_first_crossing = rng.chance(3);
-            s.race.laps_left = rng.range(1, start.race.laps_left.max(1));
+            s.race.laps_left = match start.race.laps_left {
+                // They only ever count down from there.
+                0 => rng.range(-9, 0),
+                laps => rng.range(1, laps),
+            };
             let checkpoints: Vec<u8> = (0..map.pieces.len() as u8)
                 .filter(|&p| p != map.start && map.pieces[usize::from(p)].respawn.is_some())
                 .collect();
@@ -1196,6 +1200,46 @@ fn own_tracks_agree() {
         ("laps", 5),
         ("respawns", 100),
     ]);
+}
+
+/// 0 laps on a track with laps, as only a file can have them: the editor sets 2 at least. The game drives it, counts its laps, and never lets it end.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn a_track_with_0_laps_never_ends() {
+    use tmds_core::custom::{CustomTrack, PackedTrack};
+    use tmds_core::tracks::{CustomSource, PlaceOptions};
+    let mut g = open_game();
+    let mut n = Counts::default();
+    for from in courses(|_| true) {
+        let table = &from.track.table;
+        if table.lap_count < 2 {
+            continue;
+        }
+        let pieces = table.pieces.iter();
+        let packed = custom::Packed {
+            laps: 0,
+            environment: table.environment.index() as u8,
+            pieces: pieces
+                .map(|p| [p.id, p.rotation, p.cell[0], p.cell[1], p.cell[2]])
+                .collect(),
+            ..custom::Packed::race()
+        };
+        let packed = PackedTrack::decode(&packed.pack()).unwrap();
+        let (source, options) = (CustomSource::PackedFile, PlaceOptions::default());
+        let own = CustomTrack::load(tracks(), vfs(), source, &packed, None, options).unwrap();
+        let course = Course::of(own.track, format!("{} with 0 laps", from.name));
+        begin_own(&course, &mut g);
+        let mut driver = Driver::new(5, medal_line(&from));
+        race_begun(&course, &mut driver, 12_000, &mut g, &mut n);
+        moments(vec![course], 150, 5, &mut g, &mut n);
+        n.add("tracks");
+    }
+    n.print("0 laps:");
+    n.at_least(&[("tracks", 10), ("updates", 200_000), ("laps", 20)]);
+    assert_eq!(
+        (count_of(&n, "finishes"), count_of(&n, "races over")),
+        (0, 0)
+    );
 }
 
 /// The game's other race states, each on the tracks it is made for and on races: quick races, platform tracks, a puzzle's drive and

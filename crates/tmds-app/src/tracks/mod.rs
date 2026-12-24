@@ -54,6 +54,8 @@ mod over;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod over_rom_tests;
 mod own;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use own::tests::saved;
 mod physics;
 mod picture;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -197,6 +199,8 @@ struct TracksView {
     reveal: bool,
     opened: Option<Opened>,
     open_error: Option<String>,
+    /// Why nobody can drive on the open track.
+    no_drive: Option<String>,
     options: PlaceOptions,
     time_of_day: TimeOfDay,
     /// Another one than the track's own, for every track, until somebody chooses the own one of a track again.
@@ -313,6 +317,7 @@ impl TracksView {
             reveal: false,
             opened: None,
             open_error: None,
+            no_drive: None,
             options: PlaceOptions::default(),
             time_of_day: TimeOfDay::Day,
             time_chosen: None,
@@ -1703,6 +1708,9 @@ impl SourceView for TracksView {
     fn open_track(&mut self, track: TrackSource) {
         if matches!(self.state, DataState::NotRead | DataState::Reading) {
             self.read_data();
+        }
+        if track.layout.is_some() {
+            return self.open_layout(track);
         }
         self.own.leave();
         self.open(track);

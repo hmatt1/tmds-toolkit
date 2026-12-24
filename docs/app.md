@@ -546,7 +546,7 @@ trigger positions are in a collapsed **Technical details** section.
   size or the loaded models changed (while flying or with moving clouds: every frame).
 - **Not shown.** The low-detail models and the pieces' editor arrows.
 
-**Ghosts** (the 90 races; on the 15 platform tracks only one's own, since the game has none there; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
+**Ghosts** (the 90 races; on the 15 platform tracks and on your own tracks only one's own, since the game has none there; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
 `tracks/ghost_bar.rs`, `ghost_ui.rs`, `garage.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
 
 - **Clock.** One clock in ticks for all ghosts, 59.83 per second at 1x (1/4x to 4x). Each car stands exactly where its record
@@ -592,7 +592,7 @@ trigger positions are in a collapsed **Technical details** section.
 - **Physics** (under **More options**, and in the bar while driving; not on a phone; [studio/physics-lab.md](studio/physics-lab.md)). What happened to the followed ghost's car, or to your own, in the step that led to the picture: arrows for each cause, wheel contacts, a bar for the
   grip, and on wish the collision shapes, surfaces and checkpoint planes; beside the picture in sentences. Behind "What the game works out" are the step's ten parts, their rules, and formulas with this step's numbers. On and back by a step or by a part. Your own drive is only looked into: it waits at its end and goes on from there, unless you press "Drive on from here". Exact for your own drive and for ghosts
   with buttons; of the medals only place, speed and steering are known, and it says so.
-- **Drive** (beside Play, on the 90 races and the 15 platform tracks; [studio/driving.md](studio/driving.md), [studio/more-tracks.md](studio/more-tracks.md)). On a platform track the retries count: they are in the display instead of the clock, on the card at the finish, and decide which drive is the best; the game has no ghosts there, so one's own are the first. While somebody drives, the picture has all the room: no list, no details, no lines of the
+- **Drive** (beside Play, on the 90 races, the 15 platform tracks and your own; [studio/driving.md](studio/driving.md), [studio/more-tracks.md](studio/more-tracks.md)). On a platform track the retries count: they are in the display instead of the clock, on the card at the finish, and decide which drive is the best; the game has no ghosts there, so one's own are the first. While somebody drives, the picture has all the room: no list, no details, no lines of the
   track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys** and **Sound**. Over the picture are the game's own signs of the countdown and its race display ([formats/race-display.md](formats/race-display.md)): race time and lap in the lower left corner, speed in the lower right one, and
   for two seconds each checkpoint with the gap to the ghost that was followed. With "The game's race display" switched off (on the card beside **Sound**), the app says the same in words instead; never both. While a ghost is watched from behind or above, the game's display shows its numbers, too, against the ghost that is chosen for the comparison.
   A drive goes to white at its end, as in the game, a race that is watched comes from white at its start, the sky turns by day, tyres smoke, brake and reverse lamps light up ([formats/car-effects.md](formats/car-effects.md)); ghosts have the same. Each has its switch on the card beside **Sound**. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
@@ -651,8 +651,11 @@ The tracks a visitor built in the game, out of their save files (specs `docs/for
 - **A track** is placed as in a race and shown with everything the built-in ones have: cameras, times of day, markers, collision. One
   without a valid time of day is shown by day, and the details say so. **Details** has the author, what it still needs for a race to
   the end, laps as they are driven, difficulty and date, the goals **as stored** (a missing one is *not set*, and
-  without any that is said; a platform author's best is no medal), oddities, how its slot was read ("read from the second copy"), and its blocks from the shop. It has no
-  ghosts, and that is explained.
+  without any that is said; a platform author's best is no medal), oddities, how its slot was read ("read from the second copy"), and its blocks from the shop. The game
+  has no ghosts there, and that is explained.
+- **Driving on it** works as on the game's tracks, with the goals it has. Everything with a start can be driven; what it lacks is said before, in the bar and in the details (*This track has no finish: you can
+  drive, but not arrive*), and where nobody can drive, why. What is driven belongs to the track's **layout** and not to its slot: it is there again after a restart, and in another save that has the same
+  track ([studio/more-tracks.md](studio/more-tracks.md) 2).
 - **Damage** is explained as save.md §6 says: a damaged save, a damaged or cut off list of tracks (then none is listed), damaged slots,
   and tracks with values that cannot be drawn.
 - **Privacy.** Only the track's and author's names of used slots are shown, only here. Names behind a name's end, deleted tracks, the

@@ -89,8 +89,8 @@ impl TracksView {
     /// The ghosts of a track that has just been opened, waiting at the start. The session reads them.
     pub(super) fn open_ghosts(&mut self) {
         let track = self.opened.as_ref().map(|o| Arc::clone(&o.track));
-        // Why there is no race is said where the track is described.
-        let _ = track.map_or_else(|| self.no_race(), |t| self.drive_on(t));
+        let race = track.map_or_else(|| self.no_race(), |t| self.drive_on(t));
+        self.no_drive = race.err().map(|e| e.message);
         self.screen.picture.lines.clear();
         self.screen.picture.garage.retry();
     }

@@ -145,6 +145,10 @@ impl Tracks for &'static Game {
     }
 
     fn open(&self, source: TrackSource, balloon: u8) -> Result<Opened, Error> {
+        if source.as_custom().is_some() {
+            let text = "a track that somebody has built is in a save, and saves are only opened in the app";
+            return Err(Error::unavailable("own_track", text));
+        }
         if !can_drive(&source) {
             let text = "only races and platform tracks can be opened here; in tracks.list they have can_drive";
             return Err(Error::unavailable("no_race", text));
