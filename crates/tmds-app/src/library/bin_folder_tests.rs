@@ -1,7 +1,7 @@
 //! The recycle bin in the folder: the program ends after each single write, the disk is full at each of them, two windows are at it, and the version of
 //! the site without a bin (`live`) opens the same folder before and after. Whatever happens, no bytes are lost that anybody has not deleted.
 
-use super::super::index::{GAME, GHOST, Item, Meant, SAVE, bin_name, how};
+use super::super::index::{GAME, GHOST, Item, Meant, SAVE, bin_name, by, how};
 use super::super::live;
 use super::super::store::Memory;
 use super::tests::{Place, ok, thing};
@@ -25,8 +25,8 @@ fn keep(f: &mut dyn Store, name: &str, bytes: &[u8]) -> Answer<Index> {
 }
 
 fn to_bin(f: &mut dyn Store, items: Vec<Meant>) -> Answer<Index> {
-    let how = how::MOVED;
-    f.change(&Edit::Move { items, how }, &[])
+    let (how, by) = (how::MOVED, by::PERSON);
+    f.change(&Edit::Move { items, how, by }, &[])
 }
 
 fn put_back(f: &mut dyn Store, items: Vec<Meant>) -> Answer<Index> {
@@ -35,6 +35,12 @@ fn put_back(f: &mut dyn Store, items: Vec<Meant>) -> Answer<Index> {
 
 fn delete(f: &mut dyn Store, items: Vec<Meant>) -> Answer<Index> {
     f.change(&Edit::Delete(items), &[])
+}
+
+/// A newer version in its place. Which kind of thing it is does not matter to the store.
+fn replace(f: &mut dyn Store, (id, file): Meant, bytes: &[u8]) -> Answer<Index> {
+    let (new, how) = (ghost("A", bytes), how::UPDATED);
+    f.change(&Edit::Replace { id, file, new, how }, bytes)
 }
 
 fn meant(index: &Index, id: &str) -> Meant {
@@ -56,6 +62,10 @@ fn is_whole(place: &Place, what: &str) -> Vec<Item> {
     assert_eq!(stored(place), want, "{what}");
     assert!(index.gone.is_empty(), "{what}");
     index.items
+}
+
+fn unmarked(items: &[Item]) -> Vec<Item> {
+    items.iter().map(Item::unmarked).collect()
 }
 
 /// The names of the stored files.
@@ -100,7 +110,7 @@ fn begin(place: &Place, shared: bool) -> Index {
 type Call = fn(&mut Folder, &Index) -> Answer<Index>;
 
 /// What can be done, with how many entries there are afterwards, and whether both ghosts still have to be there.
-const CALLS: [(&str, bool, Call, bool); 9] = [
+const CALLS: [(&str, bool, Call, bool); 11] = [
     ("move", false, |f, i| to_bin(f, vec![meant(i, "gf1")]), true),
     (
         "put back",
@@ -137,6 +147,19 @@ const CALLS: [(&str, bool, Call, bool); 9] = [
         "delete one of two",
         true,
         |f, i| delete(f, vec![meant(i, "gf1")]),
+        true,
+    ),
+    // What is replaced goes into the bin.
+    (
+        "replace",
+        false,
+        |f, i| replace(f, meant(i, "gf1"), NEW),
+        true,
+    ),
+    (
+        "several versions",
+        false,
+        |f, i| replace(f, meant(i, "gf1"), NEW).and_then(|i| replace(f, meant(&i, "gf1"), A)),
         true,
     ),
     (
@@ -179,7 +202,7 @@ fn interrupted_anywhere_nothing_is_lost() {
                     let mut f = place.open();
                     f.has_no_links = no_links;
                     f.dies_after = Some(steps);
-                    let done = call(&mut f, &index).is_ok();
+                    let done = call(&mut f, &index).is_ok() && !f.is_dead;
                     // Before anybody has looked: whatever the list says is there, is there.
                     let list = ok(place.open().read_list()).index;
                     for i in &list.items {
@@ -197,7 +220,7 @@ fn interrupted_anywhere_nothing_is_lost() {
                     let items = is_whole(&place, &what);
                     let now = seen(&items);
                     assert!(
-                        now == before || now == after || label == "several at once",
+                        now == before || now == after || label.starts_with("several"),
                         "{what}: {now:?}"
                     );
                     assert!(!keeps_both || has_both(&items), "{what}");
@@ -249,7 +272,7 @@ fn a_full_disk_loses_nothing() {
                     Err(why) => {
                         assert_eq!(why, Trouble::Full, "{what}");
                         assert!(
-                            label == "several at once" || seen(&items) == before,
+                            label.starts_with("several") || seen(&items) == before,
                             "{what}"
                         );
                     }
@@ -280,6 +303,132 @@ fn a_full_disk_loses_nothing() {
     assert_eq!(seen(&is_whole(&place, "deleted")), [("A".into(), false)]);
 }
 
+/// The files on the disk that no list names.
+fn strays(place: &Place) -> Vec<String> {
+    let index = ok(place.open().read_list()).index;
+    let is_known = |n: &String| index.with_file(n).is_some() || index.gone.contains(n);
+    let mut all = stored(place);
+    all.retain(|n| !is_known(n));
+    all
+}
+
+/// Deletes everything on the list for good, and starts anew: then nothing is there, whatever has happened before.
+fn all_can_be_deleted(place: &Place, what: &str) {
+    // No start in between: that would tidy up.
+    let mut f = place.open();
+    let index = ok(f.read_list()).index;
+    ok(delete(
+        &mut f,
+        index.items.iter().map(Item::meant).collect(),
+    ));
+    let items = ok(place.open().load()).index.items;
+    assert!(items.is_empty(), "{what}: {:?} came back", seen(&items));
+    assert_eq!(stored(place), [""; 0], "{what}");
+}
+
+/// The disk says no to one of the files, and not because it is full: it is done, or nothing has happened, and which of both is said. No second name is left
+/// over that would bring a thing back that has been deleted since.
+#[test]
+fn a_disk_that_says_no_leaves_nothing_behind() {
+    for no_links in [false, true] {
+        for (label, shared, call, _) in CALLS {
+            let mut went_wrong = 0;
+            for fits in 0..8 {
+                let place = Place::new(&format!("bin-no-{no_links}"));
+                let index = begin(&place, shared);
+                let before = seen(&index.items);
+                let mut f = place.open();
+                (f.has_no_links, f.room_for, f.says) = (no_links, Some(fits), Trouble::Refused);
+                let done = call(&mut f, &index);
+                let what = format!("{label}, no links {no_links}, room for {fits}");
+                assert_eq!(strays(&place), [""; 0], "{what}");
+                let now = seen(&ok(place.open().read_list()).index.items);
+                match done {
+                    Ok(index) => assert_eq!(now, seen(&index.items), "{what}"),
+                    Err(why) => {
+                        went_wrong += 1;
+                        assert_eq!(why, Trouble::Refused, "{what}");
+                        assert!(label.starts_with("several") || now == before, "{what}");
+                    }
+                }
+                all_can_be_deleted(&place, &what);
+            }
+            assert!((1..8).contains(&went_wrong), "{label}: {went_wrong}");
+        }
+    }
+}
+
+/// The start finds something that is still to be removed, and the disk says no when that is to be written down: the library is there all the same.
+#[test]
+fn what_cannot_be_tidied_up_stops_nobody() {
+    let place = Place::new("bin-untidy");
+    begin(&place, false);
+    let mut f = place.open();
+    let mut index = ok(f.read_list()).index;
+    index.gone = vec![hash_of(NEW)];
+    fs::write(f.list(), index.to_json()).expect("writes");
+    fs::write(place.0.join(FILES).join(hash_of(NEW)), NEW).expect("writes");
+    (f.room_for, f.says) = (Some(1), Trouble::Refused);
+    let found = ok(f.load()).index;
+    assert!(found.items == index.items && !stored(&place).contains(&hash_of(NEW)));
+    is_whole(&place, "the next time");
+}
+
+/// A window is gone in the middle of moving something, there or back. Another one, which has been open all the time, deletes it for good: it does not come
+/// back with the next start.
+#[test]
+fn what_is_deleted_after_a_crash_stays_deleted() {
+    for no_links in [false, true] {
+        for (label, shared, call, _) in CALLS {
+            for steps in 0.. {
+                let place = Place::new(&format!("bin-crash-{no_links}"));
+                let index = begin(&place, shared);
+                let mut f = place.open();
+                (f.has_no_links, f.dies_after) = (no_links, Some(steps));
+                let _ = call(&mut f, &index);
+                let is_dead = f.is_dead;
+                // "Keep" has bytes on the disk that are on no list yet: those are named after themselves, and go with the next start.
+                all_can_be_deleted(&place, &format!("{label}, no links {no_links}, {steps}"));
+                if !is_dead {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// One damaged thing among several does not stop the others, in both directions. A version that nobody can read is not put into the bin.
+#[test]
+fn a_damaged_one_does_not_stop_the_others() {
+    let place = Place::new("bin-some-damaged");
+    let mut f = place.open();
+    for (name, bytes) in [("A", A), ("B", B), ("C", b"c")] {
+        ok(keep(&mut f, name, bytes));
+    }
+    let break_it = |file: &str| {
+        fs::write(place.0.join(FILES).join(file), b"something else").expect("writes");
+    };
+    let index = ok(f.load()).index;
+    let all: Vec<Meant> = index.items.iter().map(Item::meant).collect();
+    break_it(&all[1].1);
+    let index = ok(to_bin(&mut f, all.clone()));
+    let is_binned = |i: &Index| i.items.iter().map(Item::is_in_bin).collect::<Vec<_>>();
+    assert_eq!(is_binned(&index), [true, false, true]);
+    ok(keep(&mut f, "B", B));
+    let index = ok(to_bin(&mut f, vec![all[1].clone()]));
+    break_it(&index.items[2].file);
+    let index = ok(put_back(
+        &mut f,
+        index.items.iter().map(Item::meant).collect(),
+    ));
+    assert_eq!(is_binned(&index), [false, false, true]);
+    // Replaced, there is nothing of it that could be put back.
+    break_it(&all[0].1);
+    let index = ok(replace(&mut f, all[0].clone(), NEW));
+    assert_eq!(is_binned(&index), [false, false, true]);
+    assert_eq!(ok(f.read(&hash_of(NEW), NEW.len() as u64)), NEW);
+}
+
 /// Everything that a thing had is there again: its name, its looks, its track, when it was added, and its place on the list.
 #[test]
 fn both_stores_have_the_same_bin() {
@@ -299,7 +448,8 @@ fn both_stores_have_the_same_bin() {
             store.read(&hash_of(B), B.len() as u64),
             Err(Trouble::Damaged)
         );
-        assert!(ok(put_back(store, vec![moved.items[1].meant()])).items == before);
+        let back = ok(put_back(store, vec![moved.items[1].meant()])).items;
+        assert!(back[1].put_back.is_some() && unmarked(&back) == before);
         assert_eq!(ok(store.read(&hash_of(B), B.len() as u64)), B);
         // Several at once, and deleted for good: one after the other, in whichever order.
         let index = ok(to_bin(store, before.iter().map(Item::meant).collect()));
@@ -622,7 +772,7 @@ fn the_live_version_comes_in_between() {
                 let mut f = place.open();
                 f.has_no_links = no_links;
                 f.dies_after = Some(steps);
-                let done = call(&mut f, &index).is_ok();
+                let done = call(&mut f, &index).is_ok() && !f.is_dead;
                 old(&place).load().map(drop).expect("reads");
                 let what = format!("{label}, no links {no_links}, {steps} steps");
                 let items = is_whole(&place, &what);

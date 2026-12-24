@@ -4,12 +4,15 @@
 //! **Only the person at the window deletes a stored thing for good,** and only after a question that says what it is and that nobody can bring it back.
 //! There is no command for that. A program that takes a ghost off its track changes nothing here (`on_track.rs`).
 //!
+//! **What has not worked is only said after another look at the list** ([`TmdsApp::has_failed`]): some of it may have happened all the same, and another
+//! window may have done something, too.
+//!
 //! Messages here name things. So they are not logged like the others.
 
 use tmds_core::ghosts::TICK;
 
 use super::*;
-use crate::library::index::{Index, MAX_KEPT, Meant, bin_name, how};
+use crate::library::index::{Index, MAX_KEPT, Meant, bin_name, by as whom, how};
 
 /// What becomes of something in the window when it has gone into the bin.
 pub enum Leaving {
@@ -20,7 +23,7 @@ pub enum Leaving {
     /// The same for a ghost, which has not been open until now.
     StayGhost(Held),
     /// Ctrl+Z has taken this ghost of the project away. Under the picture there is a way back already.
-    Undone(u32),
+    Undone,
     Quiet,
 }
 
@@ -34,6 +37,24 @@ struct Deleting {
     was_in_bin: bool,
 }
 
+/// A change that the store has said no to.
+struct Failed {
+    edit: Edit,
+    why: Trouble,
+    /// What its things were called, by their ids. Those that are gone by now cannot be asked any more.
+    names: HashMap<String, String>,
+    /// There was something in the library.
+    had: bool,
+}
+
+/// Where something is now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Where {
+    Library,
+    Bin,
+    Gone,
+}
+
 /// What is on its way, and how the page is.
 #[derive(Default)]
 pub struct Bin {
@@ -42,6 +63,8 @@ pub struct Bin {
     /// Out of it, and whether that is said elsewhere.
     coming_back: HashMap<String, bool>,
     deleting: Vec<Deleting>,
+    /// Until the list has been read again.
+    failed: Vec<Failed>,
     /// Saves that nobody has had here before they were added just now, by their ids: "Don't keep it" in that very message deletes them.
     pub just_added: HashSet<String>,
     /// How many more rows of the page somebody has asked for.
@@ -60,6 +83,11 @@ impl Bin {
     pub fn is_coming_back(&self, id: &str) -> bool {
         self.coming_back.contains_key(id)
     }
+
+    /// Nothing is on its way there.
+    pub fn is_still(&self) -> bool {
+        self.leaving.is_empty()
+    }
 }
 
 /// "Stadium A1, Stadium B2 and Desert C3", or how many there are.
@@ -70,6 +98,24 @@ fn tracks_of(tracks: &[TrackSource]) -> String {
         [some @ .., last] if some.len() < 3 => format!("{} and {last}", some.join(", ")),
         all => format!("{} tracks", all.len()),
     }
+}
+
+/// "\"Lap\" and \"Dash\"", or how many there are.
+fn named(names: &[String]) -> String {
+    let quoted = |n: &String| format!("\"{n}\"");
+    match names {
+        [one] => quoted(one),
+        [some @ .., last] if some.len() < 3 => {
+            let some: Vec<String> = some.iter().map(quoted).collect();
+            format!("{} and {}", some.join(", "), quoted(last))
+        }
+        all => format!("{} things", all.len()),
+    }
+}
+
+/// One word or the other, for one or for several.
+fn of<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 { one } else { many }
 }
 
 /// How long ago, for people. The clock's own time would need the time zone, which nobody tells us on a desktop.
@@ -93,6 +139,8 @@ fn by(item: &Item) -> &'static str {
         how::CLOSED => "closed before it was kept",
         how::REPLACED => "kept again with other buttons",
         how::FOUND => "found again, without its name",
+        how::UPDATED => "an older version, replaced by a newer one",
+        how::TAKEN_BACK => "a newer version, taken back",
         "tidied" => "tidied up",
         _ => "",
     }
@@ -135,7 +183,18 @@ impl TmdsApp {
         let items = all.iter().map(|(i, _)| i.meant()).collect();
         let leaving = all.into_iter().map(|(i, l)| (i.id, l));
         self.desk.bin.leaving.extend(leaving);
-        self.desk.library.change(Edit::Move { items, how }, None);
+        let by = whom::PERSON;
+        let edit = Edit::Move { items, how, by };
+        self.desk.library.change(edit, None);
+    }
+
+    /// What was put back goes there again: "Undo".
+    pub(super) fn move_back(&mut self, items: &[Meant]) {
+        let index = self.desk.library.index();
+        let find = |(id, file): &Meant| index?.item(id).filter(|i| i.file == *file);
+        let all = items.iter().filter_map(find);
+        let all = all.map(|i| (i.clone(), Leaving::Close)).collect();
+        self.move_to_bin(all, how::MOVED);
     }
 
     fn take_leaving(&mut self, id: &str) -> Option<Leaving> {
@@ -144,32 +203,66 @@ impl TmdsApp {
         Some(leaving.remove(at).1)
     }
 
+    /// Where these are, as far as the list says.
+    fn where_are(&self, items: &[Meant]) -> Vec<(Meant, Where)> {
+        let index = self.desk.library.index();
+        let all = index.into_iter().flat_map(|i| &i.items);
+        let all: HashMap<&str, &Item> = all.map(|i| (i.id.as_str(), i)).collect();
+        let one = |m: &Meant| {
+            let place = match all.get(m.0.as_str()) {
+                Some(i) if i.is_in_bin() => Where::Bin,
+                Some(_) => Where::Library,
+                None => Where::Gone,
+            };
+            (m.clone(), place)
+        };
+        items.iter().map(one).collect()
+    }
+
+    /// The store has done it. What is damaged is where it was: nobody could put it back.
     pub(super) fn has_moved(&mut self, items: &[Meant]) {
-        let mut moved = Vec::new();
-        for (id, file) in items {
-            self.desk.unread.remove(id);
-            self.desk.bin.just_added.remove(id);
-            match self.take_leaving(id) {
+        let (mut moved, mut stays) = (Vec::new(), Vec::new());
+        for ((id, file), place) in self.where_are(items) {
+            let leaving = self.take_leaving(&id);
+            if place != Where::Bin {
+                self.desk.links.was_quiet(&file);
+                stays.push((id, file));
+                continue;
+            }
+            self.desk.unread.remove(&id);
+            self.desk.bin.just_added.remove(&id);
+            match leaving {
                 Some(Leaving::Stay(save)) => self.tell_of_save(Saves::InBin, save),
                 Some(Leaving::StayGhost(held)) => {
-                    let is_quiet = self.desk.links.was_quiet(file);
+                    let is_quiet = self.desk.links.was_quiet(&file);
                     let ghost = self.push_ghost(held);
                     if !is_quiet {
                         self.tell_of_open_ghost(ghost, true);
                     }
                 }
-                Some(Leaving::Undone(number)) => {
-                    self.desk.links.binned.insert(number, file.clone());
-                    say("a drive that was undone is in the recycle bin");
-                }
+                Some(Leaving::Undone) => say("a drive that was undone is in the recycle bin"),
                 Some(Leaving::Quiet) => say("a ghost that was replaced is in the recycle bin"),
                 Some(Leaving::Close) | None => {
-                    self.close_thing(file);
-                    moved.push((id.clone(), bin_name(file)));
+                    self.close_thing(&file);
+                    moved.push((id, bin_name(&file)));
                 }
             }
         }
         self.tell_of_moved(moved);
+        if !stays.is_empty() {
+            let index = self.desk.library.index();
+            let names = stays.iter().filter_map(|m| Some(&index?.entry(&m.0)?.name));
+            let names: Vec<String> = names.cloned().collect();
+            let n = stays.len();
+            let text = format!(
+                "{} {} damaged, so {} not moved to the recycle bin: nobody could put {} back.",
+                named(&names),
+                of(n, "is", "are"),
+                of(n, "it was", "they were"),
+                of(n, "it", "them"),
+            );
+            self.name_it(text, true, vec![Do::AskDelete(stays)]);
+        }
     }
 
     /// Whatever in the window shows the thing with this file.
@@ -185,19 +278,12 @@ impl TmdsApp {
         self.take_off_track(file);
     }
 
-    pub(super) fn has_not_moved(&mut self, items: Vec<Meant>, why: Trouble) {
-        for (id, file) in &items {
-            self.take_leaving(id);
-            self.desk.links.was_quiet(file);
-        }
-        let text = HERE.not_done(why, "moved to the recycle bin");
-        let text = format!("{text} It is still in your library.");
-        // Deleting makes room where there is none at all.
-        let what = match why {
-            Trouble::Full | Trouble::TooMany | Trouble::Damaged => Do::AskDelete(items),
-            _ => Do::OpenLibrary,
-        };
-        self.warn(text, Some(what));
+    fn is_shown(&self, file: &str) -> bool {
+        let desk = &self.desk;
+        let single = desk.single.as_ref().and_then(|s| s.file.as_ref());
+        desk.saves.iter().any(|s| s.sha1 == file)
+            || single.is_some_and(|f| f.sha1_hex() == file)
+            || desk.ghosts.iter().any(|g| g.held.file.sha1 == file)
     }
 
     // --- out of it ------------------------------------------------------------------------------------------
@@ -212,21 +298,42 @@ impl TmdsApp {
         self.desk.library.change(Edit::PutBack(items), None);
     }
 
+    /// The store has done as much of it as it could. What is still in the bin has a reason to be there.
     pub(super) fn has_put_back(&mut self, items: &[Meant]) {
-        let (mut back, mut there, mut missing) = (Vec::new(), 0, 0);
+        let mut back = Vec::new();
+        let (mut twice, mut no_room, mut damaged) = (0, Vec::new(), Vec::new());
+        let mut missing = 0;
+        let index = self.desk.library.index();
+        let all = index.into_iter().flat_map(|i| &i.items);
+        let mut all: HashMap<String, Item> = {
+            let ids: HashSet<&String> = items.iter().map(|m| &m.0).collect();
+            let its = all.filter(|i| ids.contains(&i.id));
+            its.map(|i| (i.id.clone(), i.clone())).collect()
+        };
+        let kept = |kind: Option<&str>| {
+            let kept = index.into_iter().flat_map(Index::kept);
+            kept.filter(|i| kind.is_none_or(|k| i.kind == k)).count()
+        };
+        let (is_full, has_all_saves) = (kept(None) >= MAX_KEPT, kept(Some(SAVE)) >= MAX_SAVES);
         for (id, _) in items {
             let is_quiet = self.desk.bin.coming_back.remove(id) == Some(true);
-            let index = self.desk.library.index();
-            let Some(item) = index.and_then(|i| i.entry(id)).cloned() else {
+            let Some(item) = all.remove(id) else {
                 missing += 1;
                 continue;
             };
             if item.is_in_bin() {
-                there += 1;
+                if self.desk.library.with_file(item.own_file()).is_some() {
+                    twice += 1;
+                } else if is_full || has_all_saves && item.own_kind() == SAVE {
+                    no_room.push(item);
+                } else {
+                    damaged.push(item);
+                }
                 continue;
             }
             self.desk.unread.remove(id);
             self.desk.refused.remove(&item.file);
+            self.nothing_undoes(&item.file);
             if item.kind == GHOST {
                 // It need not be in memory as well.
                 self.desk.ghosts.retain(|g| g.held.file.sha1 != item.file);
@@ -241,47 +348,69 @@ impl TmdsApp {
             [one] => format!("\"{}\" is back.", one.name),
             all => format!("{} are back.", rules::list_of(&kinds(all))),
         };
-        if there > 0 {
-            text.push_str(match there {
-                1 => " It is in your library already, so the one in the recycle bin stays there.",
-                _ => " Some are in your library already, so those in the recycle bin stay there.",
-            });
+        match (twice, back.len()) {
+            (0, _) => {}
+            (1, 0) => text.push_str(
+                "It is in your library already, so the one in the recycle bin stays there.",
+            ),
+            (n, _) => text.push_str(&format!(
+                " {n} {} in your library already, so {} in the recycle bin.",
+                of(n, "is", "are"),
+                of(n, "that one stays", "those stay"),
+            )),
+        }
+        let names = |of: &[Item]| named(&of.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
+        if !no_room.is_empty() {
+            let why = if is_full {
+                format!("your library is full, with {MAX_KEPT} things")
+            } else {
+                format!("there can't be more than {MAX_SAVES} saves")
+            };
+            let stay = of(no_room.len(), "stays", "stay");
+            let all = names(&no_room);
+            text.push_str(&format!(" {all} {stay} in the recycle bin: {why}."));
+        }
+        if !damaged.is_empty() {
+            text.push_str(&format!(
+                " {} {} damaged and {} in the recycle bin.",
+                names(&damaged),
+                of(damaged.len(), "is", "are"),
+                of(damaged.len(), "stays", "stay"),
+            ));
         }
         if missing > 0 {
             text.push_str(&format!(
                 " {missing} {} not in the recycle bin any more.",
-                if missing == 1 { "is" } else { "are" }
+                of(missing, "is", "are")
             ));
         }
+        say("things came back out of the recycle bin");
         if text.is_empty() {
-            return say("something came back out of the recycle bin");
+            return;
         }
         let places = |i: &Item| self.places(&i.file, i.on.as_deref());
-        let watch = match &back[..] {
-            [one] if one.kind == GHOST && !places(one).is_empty() => {
-                Some(Do::Watch(one.file.clone()))
+        let mut what = Vec::new();
+        match &back[..] {
+            [] => {}
+            [one] => {
+                if one.kind == GHOST && !places(one).is_empty() {
+                    what.push(Do::Watch(one.file.clone()));
+                }
             }
-            _ => None,
-        };
-        say("things came back out of the recycle bin");
-        self.name_it(
-            text.trim_start().to_owned(),
-            false,
-            watch.into_iter().collect(),
-        );
+            all => what.push(Do::MoveBack(all.iter().map(Item::meant).collect())),
+        }
+        if !damaged.is_empty() {
+            what.push(Do::AskDelete(damaged.iter().map(Item::meant).collect()));
+        }
+        self.name_it(text.trim_start().to_owned(), back.is_empty(), what);
     }
 
-    pub(super) fn has_not_put_back(&mut self, items: &[Meant], why: Trouble) {
-        for (id, _) in items {
-            self.desk.bin.coming_back.remove(id);
+    /// The bytes with this SHA-1 are a thing of their own, or gone for good: no message brings them back in the place of another version of a save.
+    fn nothing_undoes(&mut self, file: &str) {
+        for n in &mut self.desk.notices {
+            n.what
+                .retain(|d| !matches!(d, Do::Undo(Back::Version(_, v)) if v.sha1 == file));
         }
-        if why == Trouble::Changed {
-            let text = "Another window has changed the recycle bin. Look at it again.";
-            return self.warn(text.into(), Some(Do::OpenBin));
-        }
-        let text = HERE.not_done(why, "put back");
-        let text = format!("{text} It is still in the recycle bin.");
-        self.warn(text, Some(Do::OpenBin));
     }
 
     // --- for good -------------------------------------------------------------------------------------------
@@ -289,11 +418,8 @@ impl TmdsApp {
     /// First the question, whatever button it was.
     pub(super) fn ask_delete(&mut self, items: &[Meant]) {
         // One question at a time.
-        let asks = |n: &Notice| matches!(n.what.first(), Some(Do::Delete(_)));
-        self.desk.notices.retain(|n| !asks(n));
-        let index = self.desk.library.index();
-        let find = |(id, file): &Meant| index?.entry(id).filter(|i| i.file == *file);
-        let items: Vec<Item> = items.iter().filter_map(find).cloned().collect();
+        self.desk.notices.retain(|n| !n.asks_to_delete());
+        let items = self.still_there(items, false);
         if items.is_empty() {
             return;
         }
@@ -306,6 +432,18 @@ impl TmdsApp {
         if let Some(meant) = self.item_of(thing).map(Item::meant) {
             self.ask_delete(&[meant]);
         }
+    }
+
+    /// Those of them that are as they were meant. `in_bin`: and in the bin.
+    fn still_there(&self, items: &[Meant], in_bin: bool) -> Vec<Item> {
+        let index = self.desk.library.index();
+        let all = index.into_iter().flat_map(|i| &i.items);
+        let all: HashMap<&str, &Item> = all.map(|i| (i.id.as_str(), i)).collect();
+        let find = |(id, file): &Meant| {
+            let i = all.get(id.as_str()).filter(|i| i.file == *file)?;
+            (i.is_in_bin() || !in_bin).then(|| (*i).clone())
+        };
+        items.iter().filter_map(find).collect()
     }
 
     fn delete_question(&self, items: &[Item]) -> String {
@@ -323,7 +461,7 @@ impl TmdsApp {
             };
             let fastest = match fastest[..] {
                 [] => "",
-                _ => " None of your other ghosts there is faster.",
+                _ => " None that you keep there is faster.",
             };
             return format!(
                 "Delete \"{}\" for good?{about}{fastest} Nobody can bring it back after that.",
@@ -369,8 +507,9 @@ impl TmdsApp {
                 None => best.push((t, facts)),
             }
         }
-        let is_another = |i: &&Item| !items.iter().any(|g| g.id == i.id);
-        let others = index.into_iter().flat_map(Index::kept).filter(is_another);
+        let these: HashSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        let others = index.into_iter().flat_map(Index::kept);
+        let others = others.filter(|i| !these.contains(i.id.as_str()));
         let others: Vec<(TrackSource, Facts)> = others.filter_map(finish).collect();
         best.retain(|(t, facts)| {
             let mut there = others.iter().filter(|o| o.0 == *t).peekable();
@@ -382,53 +521,39 @@ impl TmdsApp {
 
     /// The person has said yes.
     pub(super) fn delete(&mut self, items: Vec<Meant>) {
-        let index = self.desk.library.index();
-        for (id, file) in &items {
-            let item = index.and_then(|i| i.entry(id));
-            if let Some(i) = item.filter(|i| i.file == *file) {
-                self.desk.bin.deleting.push(Deleting {
-                    id: id.clone(),
-                    name: i.name.clone(),
-                    kind: i.own_kind().to_owned(),
-                    file: i.own_file().to_owned(),
-                    was_in_bin: i.is_in_bin(),
-                });
-            }
-        }
+        let there = self.still_there(&items, false).into_iter();
+        let deleting = there.map(|i| Deleting {
+            kind: i.own_kind().to_owned(),
+            file: i.own_file().to_owned(),
+            was_in_bin: i.is_in_bin(),
+            id: i.id,
+            name: i.name,
+        });
+        self.desk.bin.deleting.extend(deleting);
         self.desk.library.change(Edit::Delete(items), None);
     }
 
-    pub(super) fn has_deleted(&mut self, items: &[Meant], answer: Answer<()>) {
-        let is_it = |d: &Deleting| items.iter().any(|(id, _)| *id == d.id);
+    /// `is_left`: they are off the list, but a copy could not be removed yet.
+    pub(super) fn has_deleted(&mut self, items: &[Meant], is_left: bool) {
+        let ids: HashSet<&String> = items.iter().map(|m| &m.0).collect();
         let all = std::mem::take(&mut self.desk.bin.deleting);
-        let (mine, others) = all.into_iter().partition(is_it);
+        let (mine, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|d| ids.contains(&d.id));
         self.desk.bin.deleting = others;
-        // `Left`: they are off the list, and the rest is tried again.
-        if let Err(why) = answer
-            && why != Trouble::Left
-        {
-            return self.warn(
-                HERE.not_done(why, "deleted").into_owned(),
-                Some(Do::OpenLibrary),
-            );
-        }
-        let is_there = |d: &Deleting| {
-            let index = self.desk.library.index();
-            answer.is_ok() && index.is_some_and(|i| i.entry(&d.id).is_some())
-        };
-        let (still, gone): (Vec<Deleting>, Vec<Deleting>) = mine.into_iter().partition(is_there);
+        let index = self.desk.library.index().filter(|_| !is_left);
+        let there = index.into_iter().flat_map(|i| &i.items);
+        let there: HashSet<String> = there.map(|i| i.id.clone()).collect();
+        let (still, gone): (Vec<_>, Vec<_>) = mine.into_iter().partition(|d| there.contains(&d.id));
+        let mut open = 0;
         for d in &gone {
             self.is_deleted(d);
+            open += usize::from(self.is_shown(&d.file));
         }
         say("deleted things for good");
-        if answer.is_err() {
-            return self.warn(
-                HERE.not_done(Trouble::Left, "deleted").into_owned(),
-                Some(Do::OpenLibrary),
-            );
+        if is_left {
+            let text = HERE.not_done(gone.len().max(1), Trouble::Left, "deleted");
+            return self.warn(text.into_owned(), Some(Do::OpenLibrary));
         }
-        let left = self.desk.library.index();
-        let left = left.map_or(0, |i| i.binned().count());
+        let left = self.desk.library.bin().map_or(0, |b| b.all.len());
         let mut text = match &gone[..] {
             [] => "Nothing was deleted.".to_owned(),
             all if left == 0 && all.iter().all(|d| d.was_in_bin) && all.len() > 1 => {
@@ -440,35 +565,197 @@ impl TmdsApp {
                 format!("Deleted: {}.", rules::list_of(&kinds))
             }
         };
+        if open > 0 {
+            let who = match (gone.len(), open) {
+                (1, _) => "It is".to_owned(),
+                (_, 1) => "1 of them is".into(),
+                (_, n) => format!("{n} of them are"),
+            };
+            text.push_str(&format!(" {who} still open {}.", HERE.closing()));
+        }
         if !still.is_empty() {
             text.push_str(&format!(
                 " {} had been put back by another window, and {} still there.",
                 still.len(),
-                if still.len() == 1 { "is" } else { "are" }
+                of(still.len(), "is", "are")
             ));
         }
         if left > 0 && gone.len() > 1 {
-            let is = if left == 1 { "is" } else { "are" };
+            let is = of(left, "is", "are");
             text.push_str(&format!(" {left} {is} still in the recycle bin."));
         }
         self.name_it(text, false, Vec::new());
     }
 
-    /// Nothing in the window brings it back. A ghost that is on its track without being kept stays there: the line about it says so from now on.
+    /// Nothing in the window brings it back. What is open without being kept stays there: from now on it is only that.
     fn is_deleted(&mut self, d: &Deleting) {
         self.desk.unread.remove(&d.id);
         if !d.was_in_bin {
             self.close_thing(&d.file);
         }
-        let index = self.desk.library.index();
-        let has_it = |i: &Item| i.own_file() == d.file;
         // The same bytes can be there as another thing.
-        if index.is_some_and(|i| i.items.iter().any(has_it)) {
+        let library = &self.desk.library;
+        let another = library.with_file(&d.file).or(library.binned_with(&d.file));
+        if another.is_some_and(|i| i.id != d.id) {
             return;
         }
+        self.nothing_undoes(&d.file);
+        self.is_only_open(&d.file);
         for number in self.desk.links.let_go_of(&d.file) {
             self.host.shell().session().is_gone_for_good(number);
         }
+    }
+
+    /// Messages that say of this open save or ghost that it is in the bin.
+    fn is_only_open(&mut self, file: &str) {
+        let saves = self.desk.saves.iter().filter(|s| s.sha1 == file);
+        let saves: Vec<u32> = saves.map(|s| s.id).collect();
+        let ghosts = self.desk.ghosts.iter();
+        let ghosts = ghosts.filter(|g| g.held.file.sha1 == file);
+        let ghosts: Vec<u32> = ghosts.map(|g| g.id).collect();
+        self.desk.notices.retain_mut(|n| {
+            if let Some((how @ Saves::InBin, ids)) = &mut n.saves {
+                ids.retain(|id| !saves.contains(id));
+                n.text = HERE.saves(*how, ids.len());
+                return !ids.is_empty();
+            }
+            if let Some((true, ids)) = &mut n.ghosts {
+                ids.retain(|id| !ghosts.contains(id));
+                n.text = HERE.ghosts_open(ids.len(), true);
+                return !ids.is_empty();
+            }
+            true
+        });
+    }
+
+    // --- what has not worked --------------------------------------------------------------------------------
+
+    /// The list is read again before anything is said about it.
+    pub(super) fn has_failed(&mut self, edit: Edit, why: Trouble) {
+        let index = self.desk.library.index();
+        let all = index.into_iter().flat_map(|i| &i.items);
+        let failed = Failed {
+            edit,
+            why,
+            names: all.map(|i| (i.id.clone(), i.name.clone())).collect(),
+            had: index.is_some_and(|i| !i.items.is_empty()),
+        };
+        self.desk.bin.failed.push(failed);
+        self.desk.library.load();
+    }
+
+    /// `is_read`: the list is as it is now.
+    pub(super) fn look_at_failures(&mut self, is_read: bool) {
+        for f in std::mem::take(&mut self.desk.bin.failed) {
+            // One that nobody has written: everything was forgotten, or the browser has cleared our storage.
+            let is_new = |i: &Index| i.items.is_empty() && i.generation == 0;
+            let is_wiped = is_read && f.had && self.desk.library.index().is_some_and(is_new);
+            self.has_really_failed(f, is_read, is_wiped);
+            if is_wiped {
+                self.warn(HERE.all_gone().into(), None);
+            }
+        }
+    }
+
+    fn has_really_failed(&mut self, f: Failed, is_read: bool, is_wiped: bool) {
+        let Failed { why, names, .. } = f;
+        let split = |app: &Self, items: &[Meant]| {
+            let mut all = [Vec::new(), Vec::new(), Vec::new()];
+            for (m, place) in app.where_are(items) {
+                all[place as usize].push(m);
+            }
+            all
+        };
+        match f.edit {
+            Edit::Move { items, .. } => {
+                let [still, moved, gone] = split(self, &items);
+                if !moved.is_empty() {
+                    self.has_moved(&moved);
+                }
+                for (id, file) in still.iter().chain(&gone) {
+                    self.take_leaving(id);
+                    self.desk.links.was_quiet(file);
+                }
+                self.say_gone(&gone, &names, is_wiped);
+                if still.is_empty() {
+                    return;
+                }
+                let n = still.len();
+                let mut text = HERE
+                    .not_done(n, why, "moved to the recycle bin")
+                    .into_owned();
+                if is_read {
+                    let are = of(n, "It is", "They are");
+                    text.push_str(&format!(" {are} still in your library."));
+                }
+                // Deleting makes room where there is none at all.
+                let what = match why {
+                    Trouble::Full | Trouble::TooMany | Trouble::Damaged => Do::AskDelete(still),
+                    _ => Do::OpenLibrary,
+                };
+                self.warn(text, Some(what));
+            }
+            Edit::PutBack(items) => {
+                let [back, still, gone] = split(self, &items);
+                if !back.is_empty() {
+                    self.has_put_back(&back);
+                }
+                for (id, _) in still.iter().chain(&gone) {
+                    self.desk.bin.coming_back.remove(id);
+                }
+                self.say_gone(&gone, &names, is_wiped);
+                if still.is_empty() {
+                    return;
+                }
+                let n = still.len();
+                let mut text = HERE.not_done(n, why, "put back").into_owned();
+                if is_read {
+                    let are = of(n, "It is", "They are");
+                    text.push_str(&format!(" {are} still in the recycle bin."));
+                }
+                self.warn(text, Some(Do::OpenBin));
+            }
+            Edit::Delete(items) => {
+                let [kept, binned, gone] = split(self, &items);
+                let still: Vec<Meant> = kept.into_iter().chain(binned).collect();
+                if !still.is_empty() {
+                    let ids: HashSet<&String> = still.iter().map(|m| &m.0).collect();
+                    self.desk.bin.deleting.retain(|d| !ids.contains(&d.id));
+                    let text = HERE.not_done(still.len(), why, "deleted");
+                    self.warn(text.into_owned(), Some(Do::OpenLibrary));
+                }
+                if !gone.is_empty() && is_read {
+                    self.has_deleted(&gone, false);
+                }
+            }
+            Edit::Forget { id, file } => {
+                let [kept, ..] = split(self, &[(id.clone(), file)]);
+                if is_read && kept.is_empty() {
+                    return self.has_forgotten(&id);
+                }
+                self.desk.parting.retain(|(p, _)| *p != id);
+                self.not_forgotten(why);
+            }
+            _ => {}
+        }
+    }
+
+    /// Another window has deleted them. With everything gone that is said once.
+    fn say_gone(&mut self, gone: &[Meant], names: &HashMap<String, String>, is_wiped: bool) {
+        if gone.is_empty() || is_wiped {
+            return;
+        }
+        let names: Vec<String> = gone
+            .iter()
+            .filter_map(|m| names.get(&m.0).cloned())
+            .collect();
+        let text = format!(
+            "{} {} not there any more: another window has deleted {} for good.",
+            named(&names),
+            of(gone.len(), "is", "are"),
+            of(gone.len(), "it", "them"),
+        );
+        self.name_it(text, true, vec![Do::OpenLibrary]);
     }
 
     // --- messages -------------------------------------------------------------------------------------------
@@ -476,45 +763,29 @@ impl TmdsApp {
     /// A message with the name of a thing in it. What is logged says nothing of that.
     fn name_it(&mut self, text: String, warn: bool, what: Vec<Do>) {
         self.desk.notices.retain(|n| n.text != text);
-        self.desk.notices.push(Notice {
-            text,
-            warn,
-            what,
-            saves: None,
-            ghosts: None,
-        });
+        self.desk.notices.push(Notice::new(text, warn, what));
     }
 
-    /// Several that go one after the other have one message together, and one Undo.
+    /// What somebody has just done, whether with one thing or with many. Its **Undo** takes back that, and nothing that was done before: for the rest there
+    /// is the bin.
     pub(super) fn tell_of_moved(&mut self, new: Vec<Meant>) {
         if new.is_empty() {
             return;
         }
         say(&format!("moved {} into the recycle bin", new.len()));
-        let mut all = Vec::new();
-        self.desk.notices.retain_mut(|n| {
-            let Some(Do::PutBack(before)) = n.what.first_mut() else {
-                return true;
-            };
-            all.append(before);
-            false
-        });
-        all.retain(|m| !new.contains(m));
-        all.extend(new);
-        self.say_moved(&all);
+        let is_older = |n: &Notice| matches!(n.what.first(), Some(Do::PutBack(_)));
+        self.desk.notices.retain(|n| !is_older(n));
+        let items = self.still_there(&new, true);
+        if !items.is_empty() {
+            let (text, what) = self.moved_says(&items);
+            self.name_it(text, false, what);
+        }
     }
 
-    fn say_moved(&mut self, all: &[Meant]) {
-        let index = self.desk.library.index();
-        let find = |(id, file): &Meant| index?.entry(id).filter(|i| i.file == *file);
-        let items: Vec<Item> = all.iter().filter_map(find).cloned().collect();
-        let saves: Vec<Meant> = items
-            .iter()
-            .filter(|i| i.own_kind() == SAVE)
-            .map(Item::meant)
-            .collect();
-        let mut text = match &items[..] {
-            [] => return,
+    fn moved_says(&self, items: &[Item]) -> (String, Vec<Do>) {
+        let saves = items.iter().filter(|i| i.own_kind() == SAVE);
+        let saves: Vec<Meant> = saves.map(Item::meant).collect();
+        let mut text = match items {
             [one] => format!("\"{}\" is in the recycle bin.", one.name),
             all => format!("{} are in the recycle bin.", rules::list_of(&kinds(all))),
         };
@@ -523,7 +794,7 @@ impl TmdsApp {
             (1, 1) => text.push_str(" It still holds player names there."),
             _ => text.push_str(" Saves still hold player names there."),
         }
-        let fastest = self.fastest_of(&items, true);
+        let fastest = self.fastest_of(items, true);
         let tracks: Vec<TrackSource> = fastest.iter().map(|f| f.0).collect();
         match (&tracks[..], items.len()) {
             ([], _) => {}
@@ -534,38 +805,49 @@ impl TmdsApp {
         if !saves.is_empty() {
             what.push(Do::AskDelete(saves));
         }
-        self.name_it(text, false, what);
+        let all = self.desk.library.bin().map_or(0, |b| b.all.len());
+        if all > items.len() {
+            what.push(Do::OpenBin);
+        }
+        (text, what)
     }
 
-    /// What messages offer may not be there any more: another window, or Ctrl+Z, has been faster.
+    /// What messages say and offer may not be so any more: another window, or Ctrl+Z, has been faster, or something else is the fastest now.
     pub(super) fn review_bin(&mut self) {
-        let index = self.desk.library.index();
-        let is_there = |(id, file): &Meant, in_bin: bool| {
-            let item = index.and_then(|i| i.entry(id));
-            item.is_some_and(|i| i.file == *file && (!in_bin || i.is_in_bin()))
-        };
-        let (mut moved, mut asked) = (None, None);
-        self.desk.notices.retain_mut(|n| {
-            let (all, in_bin) = match n.what.first_mut() {
-                Some(Do::PutBack(all)) => (all, true),
-                Some(Do::Delete(all)) => (all, false),
+        let mut notices = std::mem::take(&mut self.desk.notices);
+        notices.retain_mut(|n| {
+            let (items, asks) = match n.what.first() {
+                Some(Do::PutBack(all)) => (self.still_there(all, true), false),
+                Some(Do::Delete(all)) => (self.still_there(all, false), true),
+                Some(Do::MoveBack(all)) => {
+                    let left = self.still_there(all, false);
+                    n.what.remove(0);
+                    if !left.is_empty() {
+                        let left = left.iter().map(Item::meant).collect();
+                        n.what.insert(0, Do::MoveBack(left));
+                    }
+                    return true;
+                }
                 _ => return true,
             };
-            let before = all.len();
-            all.retain(|m| is_there(m, in_bin));
-            if all.len() == before {
-                return true;
+            if items.is_empty() {
+                return false;
             }
-            let left = if in_bin { &mut moved } else { &mut asked };
-            *left = Some(std::mem::take(all));
-            false
+            let (text, what) = if asks {
+                let meant = items.iter().map(Item::meant).collect();
+                (self.delete_question(&items), vec![Do::Delete(meant)])
+            } else {
+                self.moved_says(&items)
+            };
+            if text == n.text {
+                n.what = what;
+            } else {
+                // Another question, which nobody has read yet.
+                *n = Notice::new(text, asks, what);
+            }
+            true
         });
-        if let Some(all) = moved {
-            self.say_moved(&all);
-        }
-        if let Some(all) = asked {
-            self.ask_delete(&all);
-        }
+        self.desk.notices = notices;
     }
 
     /// Why nothing more can be kept, if the list is full.
@@ -599,8 +881,7 @@ impl TmdsApp {
 
     /// There is no room on the device. What the bin holds is said, and nothing of it is touched.
     pub(super) fn no_room(&mut self, mut text: String) {
-        let index = self.desk.library.index();
-        let binned = index.map_or(0, |i| Index::len_of(i.binned()));
+        let binned = self.desk.library.bin().map_or(0, |b| b.len);
         let mut what = Do::OpenLibrary;
         if binned > 0 {
             text.push_str(&format!(" The recycle bin holds {}.", rules::size(binned)));
@@ -612,12 +893,14 @@ impl TmdsApp {
     // --- the page -------------------------------------------------------------------------------------------
 
     pub(super) fn bin_page(&mut self, ui: &mut egui::Ui) -> Option<Act> {
-        let index = self.desk.library.index();
-        let mut items: Vec<&Item> = index.into_iter().flat_map(Index::binned).collect();
-        items.sort_by_key(|i| std::cmp::Reverse(i.binned_at()));
+        let nothing = crate::library::InBin::default();
+        let library = &self.desk.library;
+        let bin = library.bin().unwrap_or(&nothing);
         let now = now();
         let most = ROWS + self.desk.bin.more;
-        let rows = items.iter().take(most).map(|i| {
+        let rows = bin.order.iter().take(most);
+        let rows = rows.filter_map(|at| library.index()?.items.get(*at));
+        let rows = rows.map(|i| {
             let on = i.on.as_deref();
             let what = match i.own_kind() {
                 GHOST => self.ghost_text(i.own_file(), i.ghost, on, i.len),
@@ -638,13 +921,13 @@ impl TmdsApp {
             }
         });
         let shown = pages::BinShown {
-            what: rules::list_of(&items.iter().map(|i| i.own_kind()).collect::<Vec<_>>()),
-            len: Index::len_of(items.iter().copied()),
-            left_out: items.len().saturating_sub(most),
+            what: &bin.what,
+            len: bin.len,
+            left_out: bin.all.len().saturating_sub(most),
             rows: rows.collect(),
-            all: items.iter().map(|i| i.meant()).collect(),
-            changing: self.desk.library.is_changing(),
-            trouble: self.desk.library.trouble(),
+            all: &bin.all,
+            changing: library.is_changing(),
+            trouble: library.trouble(),
             place: HERE,
         };
         pages::bin(ui, &shown)

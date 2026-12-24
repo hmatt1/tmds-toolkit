@@ -148,6 +148,10 @@ pub struct Kept {
     pub on_choose: Option<Trouble>,
     /// How long every call takes.
     pub takes: std::time::Duration,
+    /// It makes a change, and says this all the same.
+    pub does_and_says: Option<Trouble>,
+    /// How many changes it has made.
+    pub changes: usize,
     /// While it is shut, every call waits ([`Memory::shut`]).
     gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     /// Something was kept, and is gone.
@@ -228,7 +232,14 @@ impl Store for Memory {
         };
         fails.map_or(Ok(()), Err)?;
         let mut index = kept.index.clone().unwrap_or_default();
-        let second = index.make(edit, now())?;
+        let mut damaged = index.renamed_by(edit);
+        damaged.retain(|name| {
+            let hash = |b: &Vec<u8>| sha1_smol::Sha1::from(b).digest().to_string();
+            let own = kept.files.get(name).map(hash);
+            !own.is_some_and(|own| own == *name || bin_name(&own) == *name)
+        });
+        let second = index.make_with(edit, now(), &damaged)?;
+        kept.changes += 1;
         if let Some(new) = new {
             kept.files.insert(new.file.clone(), bytes.to_vec());
         }
@@ -240,7 +251,7 @@ impl Store for Memory {
             kept.files.remove(&gone);
         }
         kept.index = Some(index.clone());
-        Ok(index)
+        kept.does_and_says.map_or(Ok(index), Err)
     }
     fn choose(&mut self, choice: &Setting) -> Answer<()> {
         let mut kept = self.kept()?;

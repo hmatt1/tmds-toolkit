@@ -1353,8 +1353,8 @@ impl TracksView {
                     "Takes it off this track, into the library's recycle bin. Ctrl+Z brings it back.",
                 ),
                 _ => (
-                    "Remove it",
-                    "Takes it off this track. Ctrl+Z brings it back.",
+                    "Remove",
+                    "Takes it off this track. It is not kept: Undo in the message brings it back, and so does Ctrl+Z.",
                 ),
             };
             w.button(egui::Button::new(text), hover, || GhostsRemove::of(key));

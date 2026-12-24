@@ -36,6 +36,8 @@ pub struct Link {
     names: [String; 2],
     /// It is not on the track any more, and does not come back by itself.
     gone: bool,
+    /// Only of one that is [`REPLACED`]: a program has kept the run again.
+    by_program: bool,
     /// How it looks, as the library has it. `None` while that is not known: it is not kept, or was not until now.
     look: Option<GhostLook>,
 }
@@ -72,8 +74,10 @@ pub struct Links {
     looks_at: (u64, u64),
     /// They could not be stored: when to try again.
     looks_again: Option<Instant>,
-    /// Drives that Ctrl+Z has taken into the recycle bin: their numbers and files. Also while the game is closed.
-    pub binned: BTreeMap<u32, String>,
+    /// Drives that Ctrl+Z has taken off their track: their numbers and files. Also while the game is closed.
+    undone: BTreeMap<u32, String>,
+    /// The list in which it is known where all ghosts belong ([`crate::library::Library::lists`]).
+    places_in: Option<u64>,
 }
 
 /// What the person has done with ghosts on the track, for the library to follow: all of one frame together.
@@ -81,6 +85,10 @@ pub struct Links {
 struct Follows {
     goes: Vec<(Item, Leaving, &'static str)>,
     back: Vec<Meant>,
+    /// Those that were only open. There may be no other copy.
+    closed: Vec<Held>,
+    /// The same, but they are in the recycle bin.
+    binned: Vec<Meant>,
 }
 
 #[cfg(test)]
@@ -99,6 +107,7 @@ impl Links {
         let there = self.all.drain(..).filter(|l| !l.gone);
         self.waiting.extend(there.map(|l| (l.number, l.file)));
         self.places.clear();
+        self.places_in = None;
         self.watch = None;
     }
 
@@ -121,9 +130,9 @@ impl Links {
         let is_gone = |l: &&Link| l.gone && l.file == file;
         let mut numbers: Vec<u32> = self.all.iter().filter(is_gone).map(|l| l.number).collect();
         self.all.retain(|l| !(l.gone && l.file == file));
-        let undone = self.binned.iter().filter(|(_, f)| *f == file);
+        let undone = self.undone.iter().filter(|(_, f)| *f == file);
         numbers.extend(undone.map(|(n, _)| *n));
-        self.binned.retain(|_, f| f != file);
+        self.undone.retain(|_, f| f != file);
         numbers
     }
 }
@@ -173,26 +182,32 @@ impl TmdsApp {
         self.follow_settings(ctx);
         self.compare_both();
         self.host.only_open = self.only_open();
-        let index = self.desk.library.index();
-        let binned = self.desk.links.binned.iter();
-        let there = |f: &str| index.is_some_and(|i| i.binned_with(f).is_some());
-        let binned = binned.filter(|(_, f)| there(f)).map(|(n, _)| *n);
-        let binned = binned.collect();
-        self.host.shell().session().set_binned(binned);
+        let library = &self.desk.library;
+        let those = |is_there: &dyn Fn(&str) -> bool| {
+            let undone = self.desk.links.undone.iter();
+            let there = undone.filter(|(_, f)| is_there(f));
+            there.map(|(n, _)| *n).collect()
+        };
+        let binned = those(&|f| library.binned_with(f).is_some());
+        // On its way into the bin, or it could not be moved: it is not lost either.
+        let kept = those(&|f| library.with_file(f).is_some());
+        self.host.shell().session().set_safe(binned, kept);
     }
 
     /// Drives that are nowhere but here, and that the session does not have: closed in the library, for instance, and brought back while
     /// another track is open. A ghost with our block was driven in the toolkit, and nobody has given us a file of it.
     fn only_open(&self) -> Vec<String> {
         let desk = &self.desk;
-        let index = desk.library.index();
         let is_only_open = |file: &str| {
             let links = &desk.links;
             let has_link = links.of(file).is_some_and(|l| !l.gone);
             let waits = links.waiting.iter().any(|w| w.1 == file);
             // Kept, or in the recycle bin.
-            let is_stored =
-                index.is_some_and(|i| i.with_file(file).or(i.binned_with(file)).is_some());
+            let library = &desk.library;
+            let is_stored = library
+                .with_file(file)
+                .or(library.binned_with(file))
+                .is_some();
             !(has_link || waits || is_stored || links.have_files.contains(file))
         };
         let open = desk.ghosts.iter().map(|g| &g.held);
@@ -221,6 +236,11 @@ impl TmdsApp {
             self.move_to_bin(goes, why);
         }
         self.put_back(follows.back, true);
+        self.tell_of_gone_ghosts(follows.closed);
+        // Of those that go there just now is said more in a moment.
+        if self.desk.bin.is_still() {
+            self.tell_of_moved(follows.binned);
+        }
         self.bring_ghosts();
         self.watch_on();
     }
@@ -233,11 +253,10 @@ impl TmdsApp {
         }
         let mut session = self.host.shell().session();
         for (number, file) in &desk.links.waiting {
-            let index = desk.library.index();
-            let is_binned = index.is_some_and(|i| i.binned_with(file).is_some());
+            let is_binned = desk.library.binned_with(file).is_some();
             let stored = if desk.keeping.contains_key(file) {
                 Some(Stored::Waits)
-            } else if index.is_some_and(|i| i.with_file(file).is_some()) {
+            } else if desk.library.with_file(file).is_some() {
                 Some(Stored::Kept)
             } else {
                 let is_open = desk.ghosts.iter().any(|g| g.held.file.sha1 == *file);
@@ -256,21 +275,20 @@ impl TmdsApp {
 
     /// The next drive gets a number that none has yet, here or in the library.
     fn name_drives(&mut self) {
-        let items = self.desk.library.index().into_iter().flat_map(|i| &i.items);
-        // Those in the recycle bin, too: they can come back.
-        let stored = items.filter(|i| i.own_kind() == GHOST);
-        let stored = stored.map(|i| i.name.as_str());
         let open = self.desk.ghosts.iter().map(|g| g.held.name.as_str());
-        let highest = stored.chain(open).filter_map(drive_number).max();
-        let mut session = self.host.shell().session();
-        session.drives_are_named(highest.unwrap_or(0));
+        let highest = open.filter_map(drive_number).max().unwrap_or(0);
+        let highest = highest.max(self.desk.library.highest_drive());
+        self.host.shell().session().drives_are_named(highest);
     }
 
     // --- which race it is ----------------------------------------------------------------------------------
 
     /// Finds out where the ghosts belong that have come since.
     fn know_places(&mut self) {
-        let items = self.desk.library.index().into_iter().flat_map(|i| &i.items);
+        let lists = self.desk.library.lists;
+        let is_new = self.desk.links.places_in.replace(lists) != Some(lists);
+        let index = self.desk.library.index().filter(|_| is_new);
+        let items = index.into_iter().flat_map(|i| &i.items);
         let stored = items.filter(|i| i.own_kind() == GHOST);
         let stored = stored.filter_map(|i| Some((i.own_file(), i.ghost?)));
         let open = self.desk.ghosts.iter();
@@ -340,11 +358,12 @@ impl TmdsApp {
                 log::warn!("a kept drive is no ghost that the library takes");
                 continue;
             };
-            // A run can be kept again with other buttons. What it was kept as before goes, if undo has not seen to that yet.
+            // A run can be kept again with other buttons. What it was kept as before goes, if undo has not seen to that yet, and if no program has done it.
+            let by_program = is_program(self.host.shell().session().hands(number).moved);
             let all = &mut self.desk.links.all;
             for l in all.iter_mut().filter(|l| l.number == number && !l.gone) {
                 if l.file != whole.sha1 {
-                    l.number = REPLACED;
+                    (l.number, l.by_program) = (REPLACED, by_program);
                 }
             }
             let is_done = |l: &Link| l.gone || l.file == whole.sha1;
@@ -369,12 +388,12 @@ impl TmdsApp {
             file: hash.clone(),
             names: [name, in_library.clone()],
             gone: false,
+            by_program: false,
             look: None,
         });
         let places = &mut self.desk.links.places;
         places.entry(hash.clone()).or_insert_with(|| vec![on]);
-        let index = self.desk.library.index();
-        if index.is_some_and(|i| i.with_file(&hash).is_some()) {
+        if self.desk.library.with_file(&hash).is_some() {
             return;
         }
         let there = self.desk.ghosts.iter().find(|g| g.held.file.sha1 == hash);
@@ -396,7 +415,7 @@ impl TmdsApp {
 
     /// Whether a ghost that comes now is kept without a question.
     pub(super) fn keeps_ghosts(&self) -> bool {
-        self.desk.library.keeps_new() && !index_is_full(self.desk.library.index())
+        self.desk.library.keeps_new() && !self.desk.library.is_full()
     }
 
     fn keep_quietly(&mut self, file: &str, id: u32) {
@@ -425,8 +444,7 @@ impl TmdsApp {
             }
             return;
         }
-        let index = self.desk.library.index();
-        if let Some(id) = index.and_then(|i| i.with_file(&file)).map(|i| i.id.clone()) {
+        if let Some(id) = self.desk.library.with_file(&file).map(|i| i.id.clone()) {
             self.desk.links.quiet.insert(file);
             self.want(id, Want::LetGo);
         }
@@ -437,6 +455,8 @@ impl TmdsApp {
     fn compare_ghost(&mut self, at: usize, follows: &mut Follows) {
         let link = &self.desk.links.all[at];
         let (number, file, gone) = (link.number, link.file.clone(), link.gone);
+        // Nobody has a hand on the number of one that has none any more.
+        let is_replaced = (number == REPLACED).then_some(link.by_program);
         let (there, is_run, was_undone, by_program) = {
             let session = self.host.shell().session();
             let s = session.state();
@@ -447,14 +467,12 @@ impl TmdsApp {
                 s.doc.file(number).is_some(),
                 is_run,
                 undone.any(|w| w.0 == number),
-                is_program(session.hands(number).moved),
+                is_replaced.unwrap_or_else(|| is_program(session.hands(number).moved)),
             )
         };
         let desk = &self.desk;
-        let index = desk.library.index();
-        let item = index.and_then(|i| i.with_file(&file)).cloned();
-        let binned = index.and_then(|i| i.binned_with(&file));
-        let binned = binned.map(Item::meant);
+        let item = desk.library.with_file(&file).cloned();
+        let binned = desk.library.binned_with(&file).map(Item::meant);
         let open = desk.ghosts.iter().find(|g| g.held.file.sha1 == file);
         let open = open.map(|g| g.id);
         let is_back = |m: &Meant| desk.bin.is_coming_back(&m.0);
@@ -472,12 +490,25 @@ impl TmdsApp {
                     return;
                 }
                 self.desk.links.all[at].gone = true;
+                if was_undone {
+                    self.desk.links.undone.insert(number, file.clone());
+                }
                 if by_program {
                     // It stays kept, or open: only the person decides about that.
                     return;
                 }
                 let Some(item) = item else {
-                    self.desk.ghosts.retain(|g| Some(g.id) != open);
+                    let at = self.desk.ghosts.iter().position(|g| Some(g.id) == open);
+                    let held = at.map(|at| self.desk.ghosts.remove(at).held);
+                    // Another line speaks of an undone one. A run is still here, and has all of it.
+                    if let Some(held) = held.filter(|_| !was_undone && !is_run)
+                        && number != REPLACED
+                    {
+                        match binned {
+                            Some(there) => follows.binned.push(there),
+                            None => follows.closed.push(held),
+                        }
+                    }
                     return;
                 };
                 follows.goes.push(if number == REPLACED {
@@ -485,7 +516,7 @@ impl TmdsApp {
                 } else if is_run {
                     (item, Leaving::Quiet, how::UNDONE)
                 } else if was_undone {
-                    (item, Leaving::Undone(number), how::UNDONE)
+                    (item, Leaving::Undone, how::UNDONE)
                 } else {
                     (item, Leaving::Close, how::MOVED)
                 });
@@ -496,7 +527,7 @@ impl TmdsApp {
                     return;
                 }
                 self.desk.links.all[at].gone = false;
-                self.desk.links.binned.remove(&number);
+                self.desk.links.undone.remove(&number);
                 match (item, open) {
                     (Some(_), _) => {}
                     // Whatever the box says: it was kept before.
@@ -513,7 +544,7 @@ impl TmdsApp {
                     // Another window has forgotten it. Here it stays, as a save does.
                     return self.hold_again(at);
                 }
-                let can = self.desk.can_keep() && !index_is_full(self.desk.library.index());
+                let can = self.desk.can_keep() && !self.desk.library.is_full();
                 let stored = match (&item, comes || goes) {
                     (_, true) => Stored::Waits,
                     (Some(_), _) => Stored::Kept,
@@ -619,10 +650,16 @@ impl TmdsApp {
         for l in &mut links.all {
             let session = shell.session();
             let is_there = !l.gone && session.state().doc.file(l.number).is_some();
-            let item = index.and_then(|i| i.with_file(&l.file));
+            let item = self.desk.library.with_file(&l.file);
             let Some(item) = item.filter(|_| is_there) else {
                 // When it is kept again, the library's own word counts.
                 l.look = None;
+                // One that is only open has no other place to keep it, and may be wanted back.
+                let mut open = self.desk.ghosts.iter_mut();
+                if let Some(g) = open.find(|g| is_there && g.held.file.sha1 == l.file) {
+                    let look = session.state().look_of(l.number);
+                    g.held.look = look.write_over(&GhostLook::default(), None);
+                }
                 continue;
             };
             let kept = item.look.as_ref();
@@ -819,6 +856,7 @@ impl TmdsApp {
                     file: file.sha1.clone(),
                     names: [name.clone(), name.clone()],
                     gone: false,
+                    by_program: false,
                     look: is_kept.then_some(look),
                 });
             }

@@ -86,9 +86,15 @@ pub struct Folder {
     /// For tests: after so many steps the program is gone.
     #[cfg(test)]
     dies_after: Option<usize>,
+    /// And it is.
+    #[cfg(test)]
+    is_dead: bool,
     /// For tests: so many files still fit, until something has been removed.
     #[cfg(test)]
     room_for: Option<usize>,
+    /// And what is said when there is none.
+    #[cfg(test)]
+    says: Trouble,
     /// For tests: a file system where a file has one name.
     #[cfg(test)]
     has_no_links: bool,
@@ -186,7 +192,11 @@ impl Folder {
             #[cfg(test)]
             dies_after: None,
             #[cfg(test)]
+            is_dead: false,
+            #[cfg(test)]
             room_for: None,
+            #[cfg(test)]
+            says: Trouble::Full,
             #[cfg(test)]
             has_no_links: false,
         }
@@ -210,7 +220,9 @@ impl Folder {
     fn step(&mut self) -> Answer<()> {
         #[cfg(test)]
         if let Some(n) = &mut self.dies_after {
-            *n = n.checked_sub(1).ok_or(Trouble::Busy)?;
+            let left = n.checked_sub(1);
+            self.is_dead |= left.is_none();
+            *n = left.ok_or(Trouble::Busy)?;
         }
         Ok(())
     }
@@ -428,7 +440,7 @@ impl Folder {
         self.step()?;
         #[cfg(test)]
         if let Some(n) = &mut self.room_for {
-            *n = n.checked_sub(1).ok_or(Trouble::Full)?;
+            *n = n.checked_sub(1).ok_or(self.says)?;
         }
         // Never one that is there already.
         let mut file = writing()
@@ -460,13 +472,12 @@ impl Folder {
         }
     }
 
-    /// Gives stored bytes a second name, beside the one they have. `false`: they had it already. Only when the bytes can really be read under it is the
-    /// other one to be given up.
-    fn second_name(&mut self, from: &str, to: &str) -> Answer<bool> {
+    /// Gives stored bytes a second name, beside the one they have. Only when the bytes can really be read under it is the other one to be given up.
+    fn second_name(&mut self, from: &str, to: &str) -> Answer<()> {
         let (old, new) = (self.file(from)?, self.file(to)?);
         self.step()?;
         match self.bytes(to) {
-            Ok(_) => return Ok(false),
+            Ok(_) => return Ok(()),
             // Nothing is there, or nothing of use.
             Err(Trouble::Damaged) => drop(fs::remove_file(&new)),
             Err(e) => return Err(e),
@@ -486,14 +497,38 @@ impl Folder {
             let _ = fs::remove_file(&new);
             return Err(e);
         }
-        Ok(true)
+        Ok(())
     }
 
-    /// Nothing has come of a change: its second names go again. The next start would see to that as well.
-    fn take_back(&mut self, made: &[String]) {
-        // Whoever is gone does nothing any more.
-        if self.step().is_ok() {
-            for file in made.iter().filter_map(|name| self.file(name).ok()) {
+    /// What a change needs before it is on the list, and then the list. As [`Folder::put_list_and_remove`].
+    fn bring(
+        &mut self,
+        new: Option<(&str, &[u8])>,
+        second: &[(String, String)],
+        index: &mut Index,
+    ) -> Answer<bool> {
+        if let Some((file, bytes)) = new {
+            Self::make_folder(&self.root.join(FILES))?;
+            self.put(&self.file(file)?, bytes)?;
+        }
+        for (from, to) in second {
+            self.second_name(from, to)?;
+        }
+        // Then nothing goes before the list knows where it is.
+        self.put_list_and_remove(index, new.is_some() || !second.is_empty())
+    }
+
+    /// Whether this very list is stored.
+    fn has_stored(&self, index: &Index) -> Answer<bool> {
+        let there = self.json()?.map(|json| Index::parse(&json));
+        Ok(matches!(there, Some(Ok(i)) if i.generation == index.generation))
+    }
+
+    /// Nothing has come of a change: the names that it has given go again, if the list, which is as it was, does not have them. One that stayed would come
+    /// back as something that was lost, once its thing is deleted.
+    fn take_back(&mut self, names: impl Iterator<Item = String>, list: &Index) {
+        for name in names.filter(|n| list.with_file(n).is_none()) {
+            if let Ok(file) = self.file(&name) {
                 let _ = fs::remove_file(file);
             }
         }
@@ -501,6 +536,9 @@ impl Folder {
 
     /// Writes the list, then removes what it says is to go. Whether all of it is gone; what is not stays in the list, for the next
     /// time. `brings`: the change has stored new bytes. Then nothing goes before the list knows them.
+    ///
+    /// # Errors
+    /// The list could not be written: nothing has happened. Whatever goes wrong after that is only not tidied up yet.
     fn put_list_and_remove(&mut self, index: &mut Index, brings: bool) -> Answer<bool> {
         match self.put(&self.list(), &index.to_json()) {
             // What is to go makes the room to say so.
@@ -515,15 +553,9 @@ impl Folder {
             }
             put => put?,
         }
-        if index.gone.is_empty() {
-            return Ok(true);
-        }
-        self.remove_gone(index)?;
-        // Its hash goes as well: by it, one could tell which file it was.
-        match self.put(&self.list(), &index.to_json()) {
-            // Only that is left for the next time.
-            Err(Trouble::Full) => {}
-            put => put?,
+        if !index.gone.is_empty() && self.remove_gone(index).is_ok() {
+            // Its hash goes as well: by it, one could tell which file it was. If not now, the next time.
+            let _ = self.put(&self.list(), &index.to_json());
         }
         Ok(index.gone.is_empty())
     }
@@ -534,14 +566,14 @@ impl Folder {
             if index.with_file(&hash).is_some() {
                 continue;
             }
-            match fs::remove_file(self.file(&hash)?) {
+            let Ok(file) = self.file(&hash) else {
+                continue;
+            };
+            match fs::remove_file(file) {
                 Err(e) if e.kind() != ErrorKind::NotFound => index.gone.push(hash),
-                _ => {
-                    #[cfg(test)]
-                    {
-                        self.room_for = None;
-                    }
-                }
+                #[cfg(test)]
+                Ok(()) if self.says == Trouble::Full => self.room_for = None,
+                _ => {}
             }
             self.step()?;
         }
@@ -730,35 +762,28 @@ impl Store for Folder {
             self.read_list()?;
         }
         let _lock = self.begin()?;
-        let mut index = self.read_list()?.index;
-        let was_there = new.is_some_and(|n| index.with_file(&n.file).is_some());
-        let second = index.make(edit, now())?;
-        if let Some(new) = new {
-            Self::make_folder(&self.root.join(FILES))?;
-            self.put(&self.file(&new.file)?, bytes)?;
-        }
-        let mut made = Vec::new();
-        for (from, to) in &second {
-            match self.second_name(from, to) {
-                Ok(true) => made.push(to.clone()),
-                Ok(false) => {}
-                Err(e) => {
-                    self.take_back(&made);
-                    return Err(e);
+        let before = self.read_list()?.index;
+        let mut index = before.clone();
+        let mut damaged = index.renamed_by(edit);
+        damaged.retain(|name| self.bytes(name) == Err(Trouble::Damaged));
+        let second = index.make_with(edit, now(), &damaged)?;
+        let put = self.bring(new.map(|n| (n.file.as_str(), bytes)), &second, &mut index);
+        let all_gone = match put {
+            Ok(all_gone) => all_gone,
+            Err(why) => {
+                // Whoever is gone does nothing any more.
+                self.step()?;
+                if self.has_stored(&index)? {
+                    // Some network folders say no and do it.
+                    index.gone.is_empty()
+                } else {
+                    let names = new.map(|n| n.file.clone());
+                    let names = names.into_iter().chain(second.into_iter().map(|s| s.1));
+                    self.take_back(names, &before);
+                    return Err(why);
                 }
             }
-        }
-        // Then nothing goes before the list knows where it is.
-        let brings = new.is_some() || !second.is_empty();
-        let put = self.put_list_and_remove(&mut index, brings);
-        if put == Err(Trouble::Full) {
-            self.take_back(&made);
-        }
-        if let (Err(Trouble::Full), Some(new), false) = (&put, new, was_there) {
-            // It fitted, but not the list with it. The next start would remove it, too; but there is no room now.
-            let _ = fs::remove_file(self.file(&new.file)?);
-        }
-        let all_gone = put?;
+        };
         // An old version or name that is still there is said on the page; that something is deleted must be true.
         if !all_gone && edit.deletes() {
             return Err(Trouble::Left);
@@ -801,10 +826,15 @@ impl Store for Folder {
             },
         }
         index.forget_all(now());
-        let all_gone = self.put_list_and_remove(&mut index, false)?;
-        // Also what was in the recycle bin and is on no list: everything goes.
-        for lost in self.tidy(&index, &lock) {
-            let _ = fs::remove_file(self.file(&bin_name(&lost.file))?);
+        let mut all_gone = self.put_list_and_remove(&mut index, false)?;
+        self.tidy(&index, &lock);
+        // And whatever else has a name of ours: what was in the recycle bin and is on no list, and what is damaged. Everything goes. Without a real lock
+        // another window may just be bringing something.
+        let files = self.root.join(FILES);
+        let mut left = names_in(&files);
+        left.retain(|n| lock.is_real && is_hash(n) && !index.gone.contains(n));
+        for name in left {
+            all_gone &= fs::remove_file(files.join(name)).is_ok();
         }
         if !all_gone {
             // The list stays, and with it they are removed the next time.

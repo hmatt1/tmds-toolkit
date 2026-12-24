@@ -4,7 +4,9 @@ use tmds_session::made_up::{Drive, file as ghost};
 
 use super::super::flow_tests::with_tracks;
 use super::*;
-use crate::library::index::{Index, MAX_ITEMS, MAX_KEPT, Meant, NewItem, bin_name, how};
+use crate::library::index::{
+    Index, LOOKED_THROUGH, MAX_ITEMS, MAX_KEPT, Meant, NewItem, bin_name, by, how,
+};
 use crate::library::rules;
 
 const SCRIPT: Caller = Caller::Connection(7);
@@ -48,6 +50,56 @@ impl App {
         self.load();
     }
 
+    fn frame_with(&mut self, events: Vec<egui::Event>) {
+        let app = &mut self.app;
+        self.w.frame(events, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    fn key(&mut self, key: egui::Key, pressed: bool) {
+        self.frame_with(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+
+    fn place(&self, text: &str) -> egui::Rect {
+        let place = self.w.places.iter().rfind(|p| p.0 == text);
+        place
+            .unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text))
+            .1
+    }
+
+    fn has_focus(&self, text: &str) -> bool {
+        let focused = self.w.ctx.memory(egui::Memory::focused);
+        let response = focused.and_then(|id| self.w.ctx.read_response(id));
+        response.is_some_and(|r| r.rect.contains(self.place(text).center()))
+    }
+
+    /// With the Tab key, as somebody without a mouse gets there.
+    fn go_with_tab_to(&mut self, text: &str) {
+        for _ in 0..100 {
+            if self.has_focus(text) {
+                return;
+            }
+            self.key(egui::Key::Tab, true);
+            self.key(egui::Key::Tab, false);
+        }
+        panic!("Tab does not lead to {text}");
+    }
+
+    /// At once, wherever it is by now: without waiting as [`App::press`] does.
+    fn click_now(&mut self, at: egui::Pos2) {
+        let app = &mut self.app;
+        self.w.click_at(at, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
     fn buttons(&self, text: &str) -> usize {
         self.w.places.iter().filter(|(t, _)| t == text).count()
     }
@@ -82,7 +134,8 @@ fn the_bin_has_a_page() {
             a.says("in the recycle bin.");
             assert_eq!(a.binned().len(), n + 1);
         }
-        a.says("1 save, 1 ghost and 1 file are in the recycle bin. Saves still hold player names there.");
+        a.says("\"car.nsbmd\" is in the recycle bin.");
+        assert!(!a.w.text.contains("Summer"), "each of them was one action");
         assert!(a.saves().is_empty() && a.app.desk.single.is_none());
         // Its line in the library, and its page.
         a.page_of(&pages::Act::OpenLibrary);
@@ -108,10 +161,8 @@ fn the_bin_has_a_page() {
         assert_eq!(a.binned().len(), 2);
         a.press("Put all back");
         a.load();
-        assert!(
-            stored(&memory).0 == before.0,
-            "just as they were, and in their places"
-        );
+        let now: Vec<Item> = stored(&memory).0.iter().map(Item::unmarked).collect();
+        assert!(now == before.0, "just as they were, and in their places");
         assert!(stored(&memory).1 == before.1);
         assert_eq!(a.saves(), ["s3 Summer kept"]);
         a.says("Nothing is in it.");
@@ -203,6 +254,512 @@ fn a_message_asks_as_well() {
     a.load();
     assert_eq!(a.kept_names(), ["Dash", "car.nsbmd"]);
     assert_eq!(a.binned(), ["Summer"]);
+}
+
+/// Nobody says yes by accident: with Enter held on the button before, with a second click, or because another message has pushed the button under the
+/// pointer.
+#[test]
+fn nobody_says_yes_by_accident() {
+    let dir = Folder::new("bin-accident");
+    let memory = Memory::default();
+    let mut a = some(Box::new(memory.clone()), [1280, 900], &dir);
+    let before = stored(&memory);
+    let yes = "Delete it for good";
+    // The button of this message is where the first one of the question will be.
+    let fails = |why| memory.0.lock().expect("the memory").on_forget = why;
+    fails(Some(Trouble::Damaged));
+    a.move_named("Lap");
+    fails(None);
+    a.go_with_tab_to("Delete for good…");
+    // Enter, held for two seconds: egui takes each repetition for a click.
+    for _ in 0..120 {
+        a.key(egui::Key::Enter, true);
+    }
+    a.says("Delete \"Lap\" for good?");
+    assert!(stored(&memory) == before && a.has_focus("Not now"));
+    a.key(egui::Key::Enter, false);
+    a.load();
+    assert!(stored(&memory) == before && a.buttons(yes) == 1);
+    // Pressed anew it is an answer, and the harmless one.
+    a.key(egui::Key::Enter, true);
+    a.key(egui::Key::Enter, false);
+    a.load();
+    assert!(stored(&memory) == before && a.buttons(yes) == 0);
+
+    // Clicked, and at once again where the button has come up.
+    a.move_named("Lap");
+    let before = stored(&memory);
+    a.page_of(&pages::Act::OpenBin);
+    let ask = a.place("Delete for good…").center();
+    a.click_now(ask);
+    let at = a.place(yes).center();
+    a.click_now(at);
+    a.load();
+    assert!(stored(&memory) == before && a.buttons(yes) == 1, "too soon");
+    // With the button held down it does not get ready either.
+    a.frame_with(vec![egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    a.frames(60);
+    a.frame_with(vec![egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    a.load();
+    assert!(stored(&memory) == before && a.buttons(yes) == 1, "held");
+    // It is ready. Then another message comes above it, and it is somewhere else.
+    a.frames(35);
+    a.app
+        .notice("Something else has happened.".into(), true, None);
+    a.app.desk.notices.rotate_right(1);
+    a.frames(2);
+    let moved = a.place(yes).center();
+    assert!((moved - at).length() > 5.0);
+    a.click_now(moved);
+    a.load();
+    assert!(stored(&memory) == before && a.buttons(yes) == 1, "moved");
+    // Whoever means it waits half a second, with the mouse or with the keys.
+    a.go_with_tab_to("Not now");
+    a.frames(35);
+    a.go_with_tab_to(yes);
+    a.key(egui::Key::Enter, true);
+    a.key(egui::Key::Enter, false);
+    a.load();
+    assert_eq!((a.binned().len(), stored(&memory).1.len()), (0, 3));
+}
+
+/// Enter held on "OK" is for that message, and not for the one that takes its place.
+#[test]
+fn a_held_key_presses_one_button() {
+    let mut a = App::new([1280, 900]);
+    a.load();
+    for text in ["The first.", "The second."] {
+        a.app.notice(text.into(), false, None);
+    }
+    a.frames(2);
+    a.key(egui::Key::Tab, true);
+    a.key(egui::Key::Tab, false);
+    let first = a.w.places.iter().find(|p| p.0 == "OK").expect("a button").1;
+    for _ in 0..100 {
+        let focused = a.w.ctx.memory(egui::Memory::focused);
+        let at = focused.and_then(|id| a.w.ctx.read_response(id));
+        if at.is_some_and(|r| r.rect.contains(first.center())) {
+            break;
+        }
+        a.key(egui::Key::Tab, true);
+        a.key(egui::Key::Tab, false);
+    }
+    for _ in 0..60 {
+        a.key(egui::Key::Enter, true);
+    }
+    assert!(!a.w.text.contains("The first."), "{}", a.w.text);
+    a.says("The second.");
+}
+
+/// Three removed one after the other are three actions: Undo takes back the last, and the message shows the way to the rest. Many at once are one.
+#[test]
+fn undo_takes_back_the_last_action() {
+    let dir = Folder::new("bin-last");
+    let memory = Memory::default();
+    let mut a = some(Box::new(memory.clone()), [1280, 900], &dir);
+    a.move_named("Lap");
+    assert_eq!(
+        a.buttons("Open the recycle bin"),
+        0,
+        "there is nothing else"
+    );
+    a.move_named("Dash");
+    a.move_named("Summer");
+    a.says("\"Summer\" is in the recycle bin. It still holds player names there.");
+    assert_eq!(
+        (a.buttons("Undo"), a.buttons("Open the recycle bin")),
+        (1, 1)
+    );
+    a.press("Undo");
+    a.load();
+    assert_eq!(a.binned(), ["Lap", "Dash"]);
+    a.move_named("Summer");
+    a.press("Open the recycle bin");
+    a.frames(2);
+    assert_eq!(a.app.desk.page, Page::Bin);
+    a.app.desk.notices.clear();
+    a.frames(2);
+    // All of them back, and that can be undone as well.
+    a.press("Put all back");
+    a.load();
+    a.says("1 save and 2 ghosts are back.");
+    assert!(a.binned().is_empty());
+    a.press("Undo");
+    a.load();
+    a.says("1 save and 2 ghosts are in the recycle bin.");
+    assert_eq!(a.binned(), ["Lap", "Dash", "Summer"]);
+    assert_eq!(a.buttons("Open the recycle bin"), 0, "these are all");
+    a.press("Undo");
+    a.load();
+    assert_eq!(a.kept_names(), ["Lap", "Dash", "Summer", "car.nsbmd"]);
+}
+
+/// A newer version takes the old one's place, and that goes into the bin: also when the message has long gone, it can be put back.
+#[test]
+fn what_an_update_replaces_is_in_the_bin() {
+    let dir = Folder::new("bin-update");
+    let memory = Memory::default();
+    let mut a = App::with([1280, 900], Box::new(memory.clone()));
+    let open = |a: &mut App, tracks: &[&str]| {
+        a.open(&dir.file("Summer.sav", &with_tracks(tracks)));
+    };
+    open(&mut a, &["ONE", "TWO"]);
+    open(&mut a, &["ONE", "", "NEW"]);
+    a.says("Your save was updated: 1 new track, 1 is gone. The version before it is in the recycle bin");
+    a.page_of(&pages::Act::OpenBin);
+    a.says("Summer");
+    a.says("holds player names · an older version, replaced by a newer one just now");
+    a.press("Put back");
+    a.load();
+    // Both are there now, each with its own tracks.
+    assert_eq!(a.saves(), ["s1 Summer kept", "s2 Summer kept"]);
+    assert_eq!(
+        (a.tracks("s1"), a.tracks("s2")),
+        (
+            vec!["ONE".into(), "NEW".into()],
+            vec!["ONE".into(), "TWO".into()]
+        )
+    );
+    // Undone at once, it is the other way round: nothing that was stored is gone.
+    let memory = Memory::default();
+    let mut a = App::with([1280, 900], Box::new(memory.clone()));
+    open(&mut a, &["ONE"]);
+    open(&mut a, &["ONE", "TWO"]);
+    a.press("Undo");
+    a.load();
+    a.says("Your save is as it was before. The newer version is in the recycle bin.");
+    a.page_of(&pages::Act::OpenBin);
+    a.says("a newer version, taken back just now");
+    assert_eq!((a.kept_names().len(), a.binned().len()), (1, 1));
+    // Deleted there, no message brings it back.
+    open(&mut a, &["ONE", "TWO", "MORE"]);
+    assert_eq!(a.buttons("Undo"), 1);
+    a.empty_the_bin();
+    a.says("Your save was updated");
+    assert_eq!(a.buttons("Undo"), 0, "{}", a.w.text);
+    assert_eq!(stored(&memory).1.len(), 1);
+}
+
+/// The store says no although it has done it: after another look at the list that is what counts, and nothing false is said.
+#[test]
+fn what_has_happened_all_the_same_is_said() {
+    let dir = Folder::new("bin-all-the-same");
+    let memory = Memory::default();
+    let mut a = some(Box::new(memory.clone()), [1280, 900], &dir);
+    memory.0.lock().expect("the memory").does_and_says = Some(Trouble::Busy);
+    let is_true = |a: &App, said: &str| {
+        a.says(said);
+        for never in [
+            "was not",
+            "still in your library",
+            "still in the recycle bin",
+        ] {
+            assert!(!a.w.text.contains(never), "{never}\n{}", a.w.text);
+        }
+    };
+    a.move_named("Lap");
+    is_true(&a, "\"Lap\" is in the recycle bin.");
+    a.press("Undo");
+    a.load();
+    is_true(&a, "\"Lap\" is back.");
+    a.move_named("Lap");
+    a.page_of(&pages::Act::OpenBin);
+    a.press("Delete for good…");
+    a.frames(2);
+    a.press("Delete it for good");
+    a.load();
+    is_true(&a, "\"Lap\" is deleted.");
+}
+
+/// Something has been deleted by another window, or all of it has gone: then it is not "still in your library".
+#[test]
+fn what_is_not_there_any_more_is_said_to_be_gone() {
+    let place = Place::new("bin-gone");
+    let dir = Folder::new("bin-gone-files");
+    let mut a = some(place.open(), [1280, 900], &dir);
+    let mut b = App::with([1280, 900], place.open());
+    b.load();
+    let delete = |a: &mut App, name: &str| {
+        let item = a.index().kept().find(|i| i.name == name).expect("kept");
+        let ask = pages::Act::AskDelete(vec![item.meant()]);
+        a.app.act(&ask, &a.w.ctx);
+        a.frames(2);
+        a.press("Delete it for good");
+        a.load();
+    };
+    delete(&mut a, "Dash");
+    b.move_named("Dash");
+    b.says("\"Dash\" is not there any more: another window has deleted it for good.");
+    assert!(!b.w.text.contains("still in your library"));
+
+    // A browser has cleared our storage, or another window has forgotten everything.
+    let memory = Memory::default();
+    let mut a = some(Box::new(memory.clone()), [1280, 900], &dir);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        (kept.index, kept.files) = Default::default();
+    }
+    a.move_named("Lap");
+    a.says("What you had kept is not on this computer any more");
+    assert!(!a.w.text.contains("still in your library"), "{}", a.w.text);
+    // What was open is so still, and can be kept anew.
+    assert_eq!(a.saves(), ["s1x Summer open"]);
+}
+
+/// Of several, one is damaged: the others go and come all the same, and its name is said.
+#[test]
+fn a_damaged_one_is_named() {
+    let dir = Folder::new("bin-damaged");
+    let memory = Memory::default();
+    let mut a = some(Box::new(memory.clone()), [1280, 900], &dir);
+    for name in ["Lap", "Dash", "Summer"] {
+        a.move_named(name);
+    }
+    let file = a.index().binned().nth(1).expect("in the bin").file.clone();
+    memory
+        .0
+        .lock()
+        .expect("the memory")
+        .files
+        .insert(file, b"something else".to_vec());
+    a.page_of(&pages::Act::OpenBin);
+    a.press("Put all back");
+    a.load();
+    a.says("1 save and 1 ghost are back. \"Dash\" is damaged and stays in the recycle bin.");
+    assert_eq!((a.binned().len(), a.kept_names().len()), (1, 3));
+    a.press("Delete for good…");
+    a.frames(2);
+    a.says("Delete \"Dash\" for good?");
+}
+
+/// "Put all back" stops where the library is full, and says of which things.
+#[test]
+fn putting_back_stops_where_it_is_full() {
+    let dir = Folder::new("bin-put-full");
+    let memory = Memory::default();
+    let mut a = some(Box::new(memory.clone()), [1280, 900], &dir);
+    a.move_named("Lap");
+    a.move_named("Dash");
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let index = kept.index.as_mut().expect("a list");
+        let more = many(MAX_KEPT - 3, 0).items.into_iter();
+        for mut i in more {
+            i.id = format!("x{}", i.id);
+            index.items.push(i);
+        }
+    }
+    a.app.desk.library.load();
+    a.load();
+    a.page_of(&pages::Act::OpenBin);
+    a.press("Put all back");
+    a.load();
+    assert_eq!(a.binned().len(), 1);
+    let left = a.binned()[0].clone();
+    a.says(&format!(
+        "\"{left}\" stays in the recycle bin: your library is full, with 1000 things."
+    ));
+}
+
+/// Deleted out of the bin while it is still open: that is said, and nothing goes on saying that it is in the bin.
+#[test]
+fn a_deleted_save_can_still_be_open() {
+    let dir = Folder::new("bin-still-open");
+    let mut a = App::with([1280, 900], Box::new(Memory::default()));
+    a.open(&dir.file("Summer.sav", &with_tracks(&["ONE"])));
+    a.app.desk.library.choose(false);
+    a.load();
+    a.open(&dir.file("Summer.sav", &with_tracks(&["ONE", "TWO"])));
+    a.press("Don't keep it");
+    a.load();
+    a.says("Your save is in the recycle bin, and open until you close this window.");
+    let newest = a.index().binned().find(|i| i.how() == how::NOT_KEPT);
+    let newest = newest.expect("in the bin").meant();
+    a.app.act(&pages::Act::AskDelete(vec![newest]), &a.w.ctx);
+    a.frames(2);
+    a.press("Delete it for good");
+    a.load();
+    a.says("\"Summer\" is deleted. It is still open until you close this window.");
+    assert!(
+        !a.w.text.contains("is in the recycle bin, and open"),
+        "{}",
+        a.w.text
+    );
+    assert_eq!(a.saves(), ["s1x Summer open"]);
+}
+
+/// Ghosts that are only open are closed when somebody takes them off their track, with the message and the way back that Close has. The list of ghosts speaks
+/// of the bin only where something goes there.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn ghosts_that_are_only_open_come_back_from_the_track() {
+    let mut a = with_game(&Memory::default());
+    a.drive(120);
+    a.drive(130);
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.drive(140);
+    let look = json!({ "ghosts": "g3", "skin": 5, "colour": "#40c0ff", "name": "Mine" });
+    a.call("ghosts.set", look);
+    a.rest();
+    a.go_to_ghosts();
+    let say = |a: &mut App, ghosts: Json, words: &str| {
+        a.call("ghosts.select", json!({ "ghosts": ghosts }));
+        a.rest();
+        assert_eq!(a.buttons(words), 1, "{words}\n{}", a.w.text);
+    };
+    say(&mut a, json!(["g1", "g2"]), "Move to the bin");
+    say(
+        &mut a,
+        json!(["g1", "g2", "gold"]),
+        "Move 2 of them to the bin",
+    );
+    say(
+        &mut a,
+        json!(["g1", "g2", "g3"]),
+        "Move 2 to the bin, remove 1",
+    );
+    // Both kinds at once: each has its message.
+    a.press("Move 2 to the bin, remove 1");
+    a.rest();
+    a.says("2 ghosts are in the recycle bin.");
+    a.says("Closed. It was not kept.");
+    assert!(a.on_track().is_empty() && a.app.desk.ghosts.is_empty());
+    assert_eq!(a.binned(), ["Drive 1", "Drive 2"]);
+    a.undo_key();
+    assert_eq!(a.names_there(), ["Drive 1", "Drive 2", "Mine"]);
+    assert!(!a.w.text.contains("Closed.") && a.binned().is_empty());
+
+    // Alone, and with the message's own Undo, while its track is not open any more: as it was, with its looks.
+    let was = a.app.host.studio().read().look_of(3);
+    a.call("ghosts.remove", json!({ "ghosts": "g3" }));
+    a.rest();
+    a.says("Closed. It was not kept.");
+    assert!(!a.w.text.contains("in the recycle bin."), "{}", a.w.text);
+    a.track("des/easy/1");
+    a.press("Undo");
+    a.rest();
+    a.track("sta/practice/0");
+    assert_eq!(a.names_there(), ["Drive 1", "Drive 2", "Mine"]);
+    let number = a.on_track()[2].0;
+    assert_eq!(a.app.host.studio().read().look_of(number), was);
+    assert_eq!(a.unsaved(), ["Mine"]);
+}
+
+/// A program keeps a run of the person's, and undoes that, or keeps it once more with other buttons: what is stored stays as it is, each time.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_program_that_keeps_a_run_takes_nothing_away() {
+    let mut a = with_game(&Memory::default());
+    a.drive(300);
+    a.call("runs.add", json!({ "of": "g1", "open": true }));
+    a.rest();
+    let press = |from: i32| {
+        json!({ "run": "g2", "from_step": 0, "to_step": 200, "buttons": ["left"],
+            "presses": [{ "button": "left", "from_step": from, "to_step": from + 20 }] })
+    };
+    a.call("runs.set_presses", press(60));
+    a.rest();
+    let by = |a: &App, who: Caller, name: &str, params: Json| {
+        let done = a.app.host.shell().session().call(who, name, params);
+        done.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    let keep = || json!({ "run": "g2" });
+    // Undone, changed and kept again, all before the library has a turn: then it has to do with two files at once.
+    let again = |a: &mut App, who: Caller, from: i32| {
+        by(a, who, "edit.undo", json!({}));
+        by(a, who, "runs.set_presses", press(from));
+        by(a, who, "runs.keep", keep());
+        a.rest();
+    };
+    by(&a, SCRIPT, "runs.keep", keep());
+    a.rest();
+    assert_eq!((a.names_kept().len(), a.binned().len()), (2, 0));
+    let first = a.items()[1].file.clone();
+    let has = |a: &App, file: &str| a.items().iter().any(|i| i.file == file);
+    by(&a, SCRIPT, "edit.undo", json!({}));
+    a.rest();
+    assert!(has(&a, &first) && a.binned().is_empty(), "undone");
+    by(&a, SCRIPT, "edit.redo", json!({}));
+    a.rest();
+    again(&mut a, SCRIPT, 100);
+    assert!(has(&a, &first) && a.binned().is_empty(), "kept again");
+    // The person does the same: then the one before goes into the bin, which says why.
+    by(&a, SCRIPT, "edit.undo", json!({}));
+    a.rest();
+    by(&a, Caller::Person, "runs.keep", keep());
+    a.rest();
+    let kept = a.items().len();
+    again(&mut a, Caller::Person, 140);
+    let how: Vec<&str> = a.index().binned().map(Item::how).collect();
+    assert_eq!((how, a.items().len()), (vec![how::REPLACED], kept));
+    assert!(has(&a, &first), "that was not the one before");
+}
+
+/// Ctrl+Z, and the library says no to the way into the bin: the drive is kept there still, so nobody warns that it is lost.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_could_not_be_moved_is_not_called_lost() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive(120);
+    memory.0.lock().expect("the memory").on_forget = Some(Trouble::Busy);
+    a.undo_key();
+    a.says("Drive 1 was undone. Still in your library.");
+    assert_eq!(
+        (a.names_kept(), a.unsaved()),
+        (vec!["Drive 1".into()], vec![])
+    );
+    assert_eq!(
+        a.app.host.unsaved(),
+        Vec::<String>::new(),
+        "closing the window asks nothing"
+    );
+    // The same for one that a program has undone, which goes nowhere.
+    memory.0.lock().expect("the memory").on_forget = None;
+    a.press("Bring it back");
+    a.rest();
+    assert_eq!(
+        (a.names_kept(), a.names_there()),
+        (vec!["Drive 1".into()], vec!["Drive 1".into()])
+    );
+}
+
+/// With thousands of things nobody goes through the list in every picture, neither on a track nor on the page of the bin.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_long_list_is_not_gone_through_in_every_frame() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    for i in 0..4 {
+        a.drive(80 + i);
+    }
+    a.undo_key();
+    a.app.desk.notices.clear();
+    a.app.desk.page = Page::Views;
+    a.rest();
+    let count = |a: &mut App| {
+        a.turns(3);
+        LOOKED_THROUGH.with(|n| n.set(0));
+        a.turns(20);
+        LOOKED_THROUGH.with(std::cell::Cell::get)
+    };
+    assert_eq!(count(&mut a), 0, "on the track");
+    a.app.act(&pages::Act::OpenBin, &a.w.ctx);
+    assert_eq!(count(&mut a), 0, "on the page of the bin");
+    let lists = a.app.desk.library.lists;
+    a.turns(20);
+    assert_eq!(a.app.desk.library.lists, lists, "nor is it read again");
 }
 
 /// Out of the library at once, without the bin: also only after the question. The save is closed with it.
@@ -434,7 +991,8 @@ fn deleting_does_not_reach_what_is_still_open() {
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn the_box_does_not_change_the_bin() {
-    let mut a = with_game(&Memory::default());
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
     for i in 0..3 {
         a.drive(80 + i);
     }
@@ -442,14 +1000,17 @@ fn the_box_does_not_change_the_bin() {
     a.app.desk.library.choose(false);
     a.rest();
     // All at once is one step, one message, and one change of the list.
-    let generation = a.index().generation;
+    let changes = || memory.0.lock().expect("the memory").changes;
+    let so_far = changes();
     a.call("ghosts.remove", json!({ "ghosts": "own" }));
     a.rest();
     a.says("3 ghosts are in the recycle bin.");
-    assert!(a.items().is_empty() && a.index().generation == generation.max(a.index().generation));
+    assert!(a.items().is_empty());
+    assert_eq!(changes(), so_far + 1);
     assert_eq!(a.unsaved(), Vec::<String>::new());
     a.undo_key();
-    assert!(a.items() == before && a.on_track().len() == 3);
+    let now: Vec<Item> = a.items().iter().map(Item::unmarked).collect();
+    assert!(now == before && a.on_track().len() == 3);
     assert!(!a.w.text.contains("in the recycle bin"));
     // Tidied away, another track, and back out of the bin: they are there when their track is opened.
     a.call("ghosts.remove", json!({ "ghosts": "own" }));
@@ -496,8 +1057,31 @@ fn the_fastest_is_spoken_of() {
     a.turns(2);
     a.press("Delete for good…");
     a.turns(2);
-    a.says("on Stadium A1. None of your other ghosts there is faster. Nobody can bring it back after that.");
+    a.says(
+        "on Stadium A1. None that you keep there is faster. Nobody can bring it back after that.",
+    );
+    // A faster one is there again: then that is not so any more, and nobody says it.
+    a.app.desk.notices.clear();
+    let fast = a.index().binned().next().expect("in the bin").meant();
+    a.app
+        .act(&pages::Act::PutBack(vec![fast.clone()]), &a.w.ctx);
+    a.rest();
     bin(&mut a, "Slow");
+    a.app.desk.notices.clear();
+    let slow = a.index().binned().next().expect("in the bin").meant();
+    a.app.act(&pages::Act::AskDelete(vec![slow]), &a.w.ctx);
+    a.turns(2);
+    a.says("Delete \"Slow\" for good? 0:18.44 on Stadium A1. Nobody can bring it back after that.");
+    let fast = a.items()[0].id.clone();
+    let how = crate::library::index::how::MOVED;
+    let by = crate::library::index::by::PERSON;
+    let items = vec![(fast, a.items()[0].file.clone())];
+    a.app
+        .desk
+        .library
+        .change(Edit::Move { items, how, by }, None);
+    a.rest();
+    a.says("Delete \"Slow\" for good? 0:18.44 on Stadium A1. None that you keep there is faster.");
     a.app.desk.notices.clear();
     a.turns(2);
     a.press("Empty the bin…");
@@ -556,7 +1140,7 @@ fn two_windows_at_the_bin() {
     a.empty_the_bin();
     b.press("Put back");
     b.load();
-    b.says("Another window has changed the recycle bin. Look at it again.");
+    b.says("\"Summer\" is not there any more: another window has deleted it for good.");
     assert!(b.binned().is_empty() && b.kept_names().is_empty());
 }
 
@@ -674,8 +1258,9 @@ fn many(kept: usize, binned: usize) -> Index {
     };
     let mut index = Index::of((0..kept + binned).map(new), 1);
     let items = index.items[..binned].iter().map(Item::meant).collect();
-    let how = how::MOVED;
-    index.apply(&Edit::Move { items, how }, 2).expect("moves");
+    let (how, by) = (how::MOVED, by::PERSON);
+    let edit = Edit::Move { items, how, by };
+    index.apply(&edit, 2).expect("moves");
     index.gone.clear();
     index
 }
@@ -747,8 +1332,6 @@ fn only_what_has_just_come_is_deleted_at_once() {
     assert!(stored(&memory).1.is_empty() && a.binned().is_empty());
     a.press("Keep it");
     a.load();
-    // Seconds are what the list counts in.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
     a.move_named("Summer");
     a.app.desk.notices.clear();
     a.open(&save);

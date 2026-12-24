@@ -23,7 +23,7 @@ rows of ghosts in the bar are gone, whatever their number, and one row says whom
  Select several  [ Select none ]
  ----------------------------------
  Drive 2
- Drive from here  Save as a file  Rename  Remove it
+ Drive from here  Save as a file  Rename  Remove
  Compare with it
  Looks   paint, colour, see-through, name over the car, its driven line
  Tags

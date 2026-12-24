@@ -727,9 +727,13 @@ fn a_binned_drive_is_safe_until_it_is_deleted() {
     call(&mut s, ME, "edit.undo", json!({}));
     assert_eq!((s.hands(1).moved, s.state().undone.len()), (Some(ME), 1));
     assert_eq!(s.unsaved(), ["Drive 1"]);
-    s.set_binned([1].into());
+    s.set_safe([1].into(), [].into());
     assert!(s.unsaved().is_empty() && !s.has_unsaved() && s.state().is_binned(1));
-    s.set_binned([].into());
+    // It could not be moved there: still in the library, it is not lost either.
+    s.set_safe([].into(), [1].into());
+    assert!(s.unsaved().is_empty() && !s.has_unsaved());
+    assert!(s.state().is_still_kept(1) && !s.state().is_binned(1));
+    s.set_safe([].into(), [].into());
     assert_eq!(s.unsaved(), ["Drive 1"]);
     s.is_gone_for_good(1);
     assert!(s.state().undone.is_empty() && !s.state().can_redo);

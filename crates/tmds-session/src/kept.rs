@@ -155,11 +155,18 @@ impl State {
     /// The names of undone drives that the person does not have as files.
     fn undone_only_here(&self) -> impl Iterator<Item = &str> {
         let was = self.undone.iter().filter_map(|u| u.was.as_ref());
-        was.filter(|(n, _)| !self.saved.contains(n) && !self.is_binned(*n))
+        let is_safe =
+            |n: &u32| self.saved.contains(n) || self.is_binned(*n) || self.still_kept.contains(n);
+        was.filter(move |(n, _)| !is_safe(n))
             .map(|(_, name)| &**name)
     }
 
-    /// Whether this undone drive is in the host's recycle bin ([`Session::set_binned`]).
+    /// Whether the host still has this undone drive in its library: it could not move it, or a program has undone it.
+    pub fn is_still_kept(&self, number: u32) -> bool {
+        self.still_kept.contains(&number)
+    }
+
+    /// Whether this undone drive is in the host's recycle bin ([`Session::set_safe`]).
     pub fn is_binned(&self, number: u32) -> bool {
         self.binned.contains(&number)
     }
@@ -340,9 +347,10 @@ impl Session {
         self.state_mut().undone.retain(|u| *u.file != *file);
     }
 
-    /// The host has these undone drives in its recycle bin: they are not lost, and nobody is asked about them.
-    pub fn set_binned(&mut self, numbers: BTreeSet<u32>) {
-        self.state_mut().binned = numbers;
+    /// The host has these undone drives in its recycle bin, or still in its library: they are not lost, and nobody is asked about them.
+    pub fn set_safe(&mut self, binned: BTreeSet<u32>, still_kept: BTreeSet<u32>) {
+        let s = self.state_mut();
+        (s.binned, s.still_kept) = (binned, still_kept);
     }
 
     /// The host has deleted a ghost for good, as the person wanted. If it is still in the project it stays there. If not, neither undo nor anything
@@ -559,6 +567,7 @@ impl Session {
         s.saved = BTreeSet::new();
         s.stored = BTreeMap::new();
         s.binned = BTreeSet::new();
+        s.still_kept = BTreeSet::new();
         s.brought = BTreeSet::new();
         s.named = 0;
     }

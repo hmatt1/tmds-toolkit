@@ -11,6 +11,7 @@
 //! under the old one, and writes the list, all in one transaction.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 
@@ -591,18 +592,25 @@ pub async fn change(edit: &Edit, bytes: Option<&Blob>) -> Answer<Index> {
     let db = open().await?;
     let change = Change::begin(&db.0, IdbTransactionMode::Readwrite)?;
     let mut index = change.list().await?;
-    let second = index.make(edit, now())?;
     let files = change.store(FILES)?;
+    // Whether they are what they were would take longer than a transaction waits: that they are there has to do.
+    let (mut there, mut damaged) = (HashMap::new(), Vec::new());
+    for name in index.renamed_by(edit) {
+        // As long as each request is made while another one is answered, it is still the same transaction.
+        let bytes = files.get(&name.as_str().into()).map_err(refused)?;
+        match answer(&bytes).await?.dyn_into::<Blob>() {
+            Ok(bytes) => drop(there.insert(name, bytes)),
+            Err(_) => damaged.push(name),
+        }
+    }
+    let second = index.make_with(edit, now(), &damaged)?;
     if let Some((new, bytes)) = new {
         let put = files.put_with_key(bytes, &new.file.as_str().into());
         put.map_err(refused)?;
     }
     for (from, to) in second {
-        // As long as each request is made while another one is answered, it is still the same transaction.
-        let there = files.get(&from.as_str().into()).map_err(refused)?;
-        let there: Result<Blob, _> = answer(&there).await?.dyn_into();
-        let bytes = there.map_err(|_| Trouble::Damaged)?;
-        let put = files.put_with_key(&bytes, &to.as_str().into());
+        let bytes = there.get(&from).ok_or(Trouble::Damaged)?;
+        let put = files.put_with_key(bytes, &to.as_str().into());
         put.map_err(refused)?;
     }
     // Both at once: nothing is left to be removed later.

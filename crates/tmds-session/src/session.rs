@@ -144,6 +144,8 @@ pub struct State {
     pub(crate) stored: BTreeMap<u32, Stored>,
     /// See [`State::is_binned`].
     pub(crate) binned: BTreeSet<u32>,
+    /// See [`State::is_still_kept`].
+    pub(crate) still_kept: BTreeSet<u32>,
     /// The numbers of ghosts that the host has brought out of its storage ([`Session::bring_ghost`]).
     pub(crate) brought: BTreeSet<u32>,
     /// See [`Session::drives_are_named`].

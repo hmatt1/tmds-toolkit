@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::library::folder::{self, Folder as Disk};
-use crate::library::index::Index;
+use crate::library::index::{Index, Item};
 use crate::library::store::Trouble;
 
 /// A library folder of its own, inside a [`Folder`].
@@ -50,6 +50,7 @@ impl Place {
 impl App {
     /// Clicks the last text that is exactly this: a button, not a sentence that begins like it.
     pub(super) fn press(&mut self, text: &str) {
+        self.until_it_can_be(text);
         let last = self.w.places.iter().rfind(|(t, _)| t == text);
         let at = last.unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text));
         let (at, app) = (at.1.center(), &mut self.app);
@@ -600,17 +601,25 @@ fn a_newer_version_takes_its_place() {
     a.says("Your save was updated: 2 new tracks, 1 is gone.");
     assert_eq!(a.saves(), ["s1 Summer kept"]);
     assert_eq!(a.tracks("s1"), ["ONE", "NEW", "NEWER"]);
-    // The old one holds deleted tracks: it is not stored any more.
+    // The old one is in the recycle bin.
+    a.says("The version before it is in the recycle bin, with its player names.");
     let stored = |place: &Place| {
         let files = place.files().into_iter().filter(|f| f.0.len() == 40);
-        files.map(|f| f.1).collect::<Vec<_>>()
+        let mut files: Vec<_> = files.map(|f| f.1).collect();
+        files.sort();
+        files
     };
-    assert_eq!(stored(&place), [with_tracks(&["ONE", "", "NEW", "NEWER"])]);
+    let mut both = vec![
+        with_tracks(&["ONE", "", "NEW", "NEWER"]),
+        with_tracks(&["ONE", "TWO"]),
+    ];
+    both.sort();
+    assert!(stored(&place) == both);
     a.press("Undo");
     a.load();
-    a.says("Your save is as it was before.");
+    a.says("Your save is as it was before. The newer version is in the recycle bin.");
     assert_eq!(a.tracks("s1"), ["ONE", "TWO"]);
-    assert_eq!(stored(&place), [with_tracks(&["ONE", "TWO"])]);
+    assert!(stored(&place) == both);
 
     // The same name, nothing in common: perhaps somebody else's. Nothing happens before the answer, and it does not get lost.
     let other = dir.file("Summer.sav", &with_tracks(&["OTHER"]));
@@ -621,14 +630,14 @@ fn a_newer_version_takes_its_place() {
     a.says("can't open this file");
     a.press("No, it's another one");
     a.load();
-    assert_eq!(a.saves(), ["s1 Summer kept", "s2 My save kept"]);
+    assert_eq!(a.saves(), ["s1 Summer kept", "s4 My save kept"]);
     // Another name, a track in common: perhaps a copy.
     a.open(&dir.file("copy.sav", &with_tracks(&["OTHER", "LAST"])));
     assert!(!a.w.text.contains("update \"Summer\""));
     a.press("Yes, update \"My save\"");
     a.load();
     a.says("Your save was updated: 1 new track.");
-    assert_eq!(a.tracks("s2"), ["OTHER", "LAST"]);
+    assert_eq!(a.tracks("s4"), ["OTHER", "LAST"]);
     // Nothing in common at all: another save.
     a.open(&dir.file("new.sav", &with_tracks(&["", "", "", "", "FRESH"])));
     assert_eq!(a.saves().len(), 3);
@@ -655,8 +664,8 @@ fn a_question_that_is_settled_goes() {
     a.says(ASKS);
     a.bin_save(1);
     assert!(!a.w.text.contains(ASKS), "{}", a.w.text);
-    assert_eq!(a.saves(), ["s2 Summer kept"]);
-    assert_eq!(a.tracks("s2"), ["OTHER"]);
+    assert_eq!(a.saves(), ["s3 Summer kept"]);
+    assert_eq!(a.tracks("s3"), ["OTHER"]);
 }
 
 /// The same file name and one track in common prove little: it can be another person's save, or an old copy of one's own. Nothing is
@@ -839,9 +848,8 @@ fn an_update_against_the_box_is_said() {
     a.app.desk.library.choose(false);
     a.load();
     a.open(&dir.file("Summer.sav", &with_tracks(&["ONE", "TWO"])));
-    a.says(
-        "Your save was updated: 1 new track. It is kept on this device, as the old version was.",
-    );
+    a.says("Your save was updated: 1 new track. The version before it is in the recycle bin");
+    a.says("The new one is kept on this device, as the old one was.");
     for button in ["Undo", "Don't keep it", "OK"] {
         assert!(a.sees(button), "{button}\n{}", a.w.text);
     }
@@ -1001,10 +1009,11 @@ fn two_windows_with_the_same_saves() {
     a.press("Delete it for good");
     a.load();
     a.open(&dir.file("b.sav", &with_tracks(&["b", "B2", "B3"])));
-    assert_eq!(a.saves(), ["s3 b kept"]);
+    assert_eq!(a.saves(), ["s8 b kept"]);
     b.bin_save(2);
-    b.says("It was not moved to the recycle bin, because another window has just changed it.");
-    assert_eq!(b.saves(), ["s3 b kept", "s1x a open"]);
+    b.says("\"b\" is not there any more: another window has deleted it for good.");
+    assert!(!b.w.text.contains("still in your library"));
+    assert_eq!(b.saves(), ["s8 b kept", "s1x a open"]);
 }
 
 /// After "Forget everything" ids begin anew. A window that still has the old `s1` does not take the new one for a newer version of it.
@@ -1381,7 +1390,13 @@ fn an_answer_that_comes_late_is_put_right() {
             vec!["ONE", "TWO"]
         };
         assert_eq!(a.tracks("s1"), left);
-        assert_eq!(stored(&memory), [with_tracks(&left)]);
+        // The other one is in the recycle bin, whichever it is.
+        let mut both = [with_tracks(&["ONE"]), with_tracks(&["ONE", "TWO"])];
+        both.sort();
+        assert!(stored(&memory) == both);
+        let index = a.app.desk.library.index().expect("a list");
+        let how: Vec<&str> = index.binned().map(Item::how).collect();
+        assert_eq!(how, [if closed { "closed" } else { "updated" }]);
         assert_eq!(a.w.text.contains("is kept after all."), !closed);
     }
 }

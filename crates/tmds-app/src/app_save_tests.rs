@@ -122,7 +122,20 @@ impl App {
         }
     }
 
+    /// Nobody can say yes to a question about what is deleted for good before half a second has gone by.
+    fn until_it_can_be(&mut self, clicked: &str) {
+        let yes = [
+            "Delete it for good",
+            "Delete them for good",
+            "Yes, forget everything",
+        ];
+        if yes.contains(&clicked) {
+            self.frames(35);
+        }
+    }
+
     fn click(&mut self, text: &str) {
+        self.until_it_can_be(text);
         let app = &mut self.app;
         self.w.click(text, |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());

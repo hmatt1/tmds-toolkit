@@ -237,8 +237,12 @@ const walks = {
     await until('is in the recycle bin.');
     await wait(300);
     await click('Move to the bin');
-    await until('2 ghosts are in the recycle bin.');
-    await click('Undo');
+    // Undo is for the last one, and the bin has both.
+    await click('Open the recycle bin');
+    await until('2 ghosts, ');
+    await click('Put all back');
+    await until('2 ghosts are back.');
+    await click('Back to the library');
     await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
     step('two that were moved to the bin are back');
     await click('Move to the bin');
@@ -265,6 +269,8 @@ const walks = {
     await click('Library');
     await click('Open the bin');
     await click('Empty the bin…');
+    // Nobody can say that at once.
+    await wait(700);
     await click('Delete it for good');
     await until('is deleted.');
     await click('Tracks');
@@ -307,6 +313,8 @@ const walks = {
     await safe(true, 'it is in the recycle bin');
     await click('Open the bin');
     await click('Empty the bin…');
+    // Nobody can say that at once.
+    await wait(700);
     await click('Delete it for good');
     await until('is deleted.');
     await click('Back to the library');
@@ -407,6 +415,8 @@ const walks = {
     await click('Library');
     await click('Forget everything…');
     await until('Your settings are as in the beginning then.');
+    // Nobody can say that at once.
+    await wait(700);
     await click('Yes, forget everything');
     await until('Everything is forgotten.');
     await wait(500);

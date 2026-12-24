@@ -253,9 +253,14 @@ pub fn undone(s: &tmds_session::State) -> Option<(String, [&'static str; 3])> {
         let on = elsewhere.map(|t| format!(" ({})", race_name(&t)));
         Some(format!("{name}{}", on.unwrap_or_default()))
     });
-    let mut numbers = s.undone.iter().filter_map(|u| u.was.as_ref());
-    let is_safe = numbers.all(|w| s.is_binned(w.0));
-    let more = if is_safe { " In the recycle bin." } else { "" };
+    let numbers = || s.undone.iter().filter_map(|u| u.was.as_ref()).map(|w| w.0);
+    let is_safe = numbers().all(|n| s.is_binned(n) || s.is_still_kept(n));
+    let more = match (is_safe, numbers().any(|n| s.is_still_kept(n))) {
+        (true, false) => " In the recycle bin.",
+        (true, true) if s.undone.len() == 1 => " Still in your library.",
+        (true, true) => " None of them is lost.",
+        (false, _) => "",
+    };
     let (go, hover) = match is_safe {
         true => (["OK"; 2], "Hides this line"),
         false => (

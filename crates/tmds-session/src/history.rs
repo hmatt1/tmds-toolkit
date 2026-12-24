@@ -77,7 +77,7 @@ impl Step {
 /// Who was the last to do something with a ghost of the project, whatever way: a command, undo, or doing again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hands {
-    /// Made it come or go.
+    /// Made it, or its recording, come or go: a run gets one when it is kept, and another one when it is kept again.
     pub moved: Option<Caller>,
     /// Gave it another name.
     pub named: Option<Caller>,
@@ -86,9 +86,12 @@ pub struct Hands {
 /// Which way the changes go does not matter.
 fn note(hands: &mut BTreeMap<u32, Hands>, who: Caller, changes: &BTreeMap<Part, (Kept, Kept)>) {
     for (part, (a, b)) in changes {
-        let Part::Name(n) = part else { continue };
+        let (Part::Name(n) | Part::File(n)) = part else {
+            continue;
+        };
         let of = hands.entry(*n).or_default();
-        if value(a).is_some() == value(b).is_some() {
+        let is_there = value(a).is_some() && value(b).is_some();
+        if is_there && matches!(part, Part::Name(_)) {
             of.named = Some(who);
         } else {
             of.moved = Some(who);

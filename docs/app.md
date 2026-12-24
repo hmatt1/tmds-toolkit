@@ -302,9 +302,9 @@ file are open side by side. **The game, saves and ghosts are kept, a single file
 - **When something is missing,** the log says what was found: `read the library: 3 things`, `there was none before` (another browser, another profile, `localhost` in place of
   `127.0.0.1`, or cleared by the browser), or `it is empty, although something was kept here`.
 - **A save** is kept at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
-  unchanged tracks as different and missing ones, is a newer version and takes its place, with **Undo**; where only something points to that, the app asks, with
+  unchanged tracks as different and missing ones, is a newer version and takes its place, with **Undo**; the version before goes into the recycle bin; where only something points to that, the app asks, with
   the numbers (`rules::verdict`).
-- **Library** lists what is open and what is kept. **Move to the bin** is for what is kept (with **Undo**; the game has **Forget**), **Close** and **Keep it** for what is only
+- **Library** lists what is open and what is kept. **Move to the bin** is for what is kept (with **Undo** for the last action; the game has **Forget**), **Close** and **Keep it** for what is only
   open now, **Rename** for saves and kept files. **Forget everything** asks first, and closes everything. *Where are my files* says where they are and
   for how long. In a browser it can also ask for lasting storage, which is never done without that click.
 - **The recycle bin** ([library.md](studio/library.md#15-the-recycle-bin)) has everything but the game that has left the library, whichever way, until the person deletes it: name, looks and place come back with **Put back**. Nothing empties it by itself, and no command can.

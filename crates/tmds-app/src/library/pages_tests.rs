@@ -1,7 +1,8 @@
 //! The start page and the Library page by themselves, in both places and at every width: what is said, what is offered, and that every
 //! button is within reach.
 
-use super::super::rules::GAME_NAME;
+use super::super::InBin;
+use super::super::rules::{GAME_NAME, list_of};
 use super::*;
 use crate::test_ui::Window;
 
@@ -97,6 +98,12 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
             can_rename: true,
             is_ghost: false,
         });
+        let bin = InBin {
+            what: list_of(&c.bin),
+            len: 20_480 * c.bin.len() as u64,
+            has_ghosts: c.bin.contains(&"ghost"),
+            ..InBin::default()
+        };
         let mut shown = Shown {
             place: c.place,
             game: c.game.map(|state| Row {
@@ -125,8 +132,7 @@ fn draw(c: &mut Case, clicked: &mut Option<Act>) -> impl FnMut(&mut egui::Ui) {
                 .collect(),
             kept: c.known.then_some(GAME_LEN),
             left: c.left,
-            bin: c.bin.clone(),
-            bin_len: 20_480 * c.bin.len() as u64,
+            bin: (!c.bin.is_empty()).then_some(&bin),
             choices: c.choices,
             own_settings: c.choices,
             others: c.others,
@@ -160,6 +166,10 @@ fn frames(w: &mut Window, c: &mut Case) {
 }
 
 fn click(w: &mut Window, c: &mut Case, text: &str) -> Option<Act> {
+    if text == "Yes, forget everything" {
+        // Nobody can say that at once.
+        (0..12).for_each(|_| frames(w, c));
+    }
     let mut clicked = None;
     let mut ui = draw(c, &mut clicked);
     // The button, not a sentence with the word in it.

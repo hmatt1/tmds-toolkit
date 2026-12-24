@@ -474,7 +474,7 @@ fn ones_own_ghost_does_not_begin_with_everything() {
     for text in seldom {
         assert!(d.w.find(text).is_none(), "{text}:\n{}", d.w.text);
     }
-    for text in ["Rename", "Remove it", "Looks", "Tags", "More"] {
+    for text in ["Rename", "Remove", "Looks", "Tags", "More"] {
         assert!(d.w.find(text).is_some(), "{text}:\n{}", d.w.text);
     }
     d.click("More");

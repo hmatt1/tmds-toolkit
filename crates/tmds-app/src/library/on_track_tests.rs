@@ -441,8 +441,19 @@ fn the_messages_undo_brings_looks_along() {
             a.call("ghosts.set", json!({ "ghosts": "g3", "name": "Other" }));
             a.rest();
         }
-        a.says("2 ghosts are in the recycle bin.");
-        a.press("Undo");
+        if locked {
+            // Two actions: the way back for both is in the bin.
+            a.says("\"Drive 2\" is in the recycle bin.");
+            a.press("Open the recycle bin");
+            a.turns(2);
+            a.press("Put all back");
+            a.rest();
+            a.app.desk.page = Page::Views;
+            a.app.desk.notices.clear();
+        } else {
+            a.says("2 ghosts are in the recycle bin.");
+            a.press("Undo");
+        }
         a.rest();
         let numbers: Vec<u32> = a.on_track().iter().map(|g| g.0).collect();
         assert_eq!(numbers, [1, 2, 3], "{what}");
@@ -770,7 +781,9 @@ fn ghosts_that_go_have_one_message() {
     }
     let all = ["Drive 1", "Drive 2", "Drive 3"];
     bin(&mut a, 2);
-    a.says("2 ghosts are in the recycle bin.");
+    // One after the other are two actions. The message is about the last one, and shows the way to the others.
+    a.says("\"Drive 2\" is in the recycle bin.");
+    assert!(a.sees("Open the recycle bin") && !a.w.text.contains("\"Drive 1\""));
     assert_eq!(
         (a.names_kept(), a.names_there()),
         (vec!["Drive 3".into()], vec!["Drive 3".into()])
@@ -778,7 +791,7 @@ fn ghosts_that_go_have_one_message() {
     // Something new begins, and the message goes. They are in the bin all the same.
     a.drop_files(&[dir.file("Dunes.bin", &medal("des/easy/1", Medal::Gold))]);
     a.rest();
-    assert!(!a.w.text.contains("2 ghosts are in the recycle bin."));
+    assert!(!a.w.text.contains("in the recycle bin."));
     a.app.act(&pages::Act::OpenBin, &a.w.ctx);
     a.turns(2);
     a.press("Put all back");
@@ -798,7 +811,8 @@ fn ghosts_that_go_have_one_message() {
         a.app.host.studio().read().file_of(number?.0)
     };
     let bytes = file(&a, &first).expect("on this track");
-    bin(&mut a, 2);
+    a.call("ghosts.remove", json!({ "ghosts": ["g1", "g2"] }));
+    a.rest();
     a.says("2 ghosts are in the recycle bin.");
     // As a file, without the window having begun something new.
     a.app

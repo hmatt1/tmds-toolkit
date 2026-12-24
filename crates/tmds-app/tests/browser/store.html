@@ -97,15 +97,17 @@ async function first() {
   same('and still there', await a.library_read(hash, 1000), hash);
   // A newer version, and another name.
   const newer1 = made(1200, 3), newerHash = await sha1(newer1);
-  same('a newer version', files(await a.library_replace('s3', hash, newer1)), [bigHash, newerHash]);
+  const [smallBin, newerBin] = [hash, newerHash].map((h) => a.library_bin_name(h));
+  same('a newer version, and the old one in the bin', files(await a.library_replace('s3', hash, newer1)), [bigHash, newerHash, smallBin]);
   same('it is the same thing', list(await b.library_load())[1].id, 's3');
-  same('the old bytes are gone', await b.library_read(hash, 1000), 'Damaged');
+  same('the old bytes are only there', [await b.library_read(hash, 1000), await b.library_read(smallBin, 1000)], ['Damaged', hash]);
   same('the new ones are there', await b.library_read(newerHash, 1200), newerHash);
   same('not of what it is not any more', await b.library_replace('s3', hash, small), 'Changed');
-  same('and nothing is left of that', (await ours('files', (s) => s.getAllKeys())).sort(), [bigHash, newerHash].sort());
+  same('and nothing is left of that', (await ours('files', (s) => s.getAllKeys())).sort(), [bigHash, newerHash, smallBin].sort());
   same('another name', list(await b.library_rename('s3', newerHash, 'Summer'))[1].name, 'Summer');
-  await a.library_replace('s3', newerHash, small);
-  same('it is forgotten', files(await a.library_forget('s3', hash)), [bigHash]);
+  same('the old one again: it is out of the bin, and the newer one is in it', files(await a.library_replace('s3', newerHash, small)), [bigHash, hash, newerBin]);
+  same('it is forgotten', files(await a.library_forget('s3', hash)), [bigHash, newerBin]);
+  await binDelete(a, inBin(await a.library_load()));
   same('its bytes are gone', await b.library_read(hash, 1000), 'Damaged');
   same('and its key', await ours('files', (s) => s.getAllKeys()), [bigHash]);
   const left = JSON.stringify([await ours('lists', (s) => s.getAll()), await ours('lists', (s) => s.getAllKeys())]);
@@ -262,6 +264,12 @@ async function first() {
   await a.library_forget(list(await a.library_keep(small))[0].id, hash);
   await remove(NAME);
   same('what was forgotten is not lost', await a.library_before(), 'None');
+  // The browser has cleared our storage while the page was open: what is meant is not there, and the list says so.
+  const meant = list(await a.library_keep(small))[0];
+  await remove(NAME);
+  same('cleared: it is not moved', await a.library_move(meant.id, hash), 'Changed');
+  same('cleared: nor is it there', files(await a.library_load()), []);
+  same('cleared: nobody has written that list', JSON.parse(await a.library_load()).generation, 0);
   // Everything was forgotten, and the browser killed before the mark was off its disk: nothing is lost.
   await a.library_keep(small);
   await a.library_clear();
@@ -333,6 +341,7 @@ async function recycleBin(a, b) {
   const before = await theList(), had = await keys();
   const one = made(3000, 71), hash = await sha1(one), bin = a.library_bin_name(hash);
   const two = made(4000, 72), hash2 = await sha1(two), bin2 = a.library_bin_name(hash2);
+  const three = made(4500, 73), hash3 = await sha1(three);
   same('its name in the bin', bin, await sha1(new TextEncoder().encode('tmds-toolkit bin ' + hash)));
   await a.library_keep(one);
   const kept = list(await a.library_load()).find((i) => i.file === hash);
@@ -341,7 +350,8 @@ async function recycleBin(a, b) {
   same('its bytes are there under that name alone', await keys(), [...had, bin].sort());
   same('and whole', [await b.library_read(bin, 3000), await b.library_read(hash, 3000)], [hash, 'Damaged']);
   const back = await b.library_put_back(kept.id, bin);
-  same('put back it is as it was', list(back).find((i) => i.id === kept.id), kept);
+  const { put_back: marked, ...asItWas } = list(back).find((i) => i.id === kept.id);
+  same('put back it is as it was, with a mark', [asItWas, marked > 0], [kept, true]);
   same('and so are its bytes', [await keys(), await a.library_read(hash, 3000)], [[...had, hash].sort(), hash]);
   same('it is not there any more to be put back or deleted', [(await a.library_put_back(kept.id, bin)).slice(0, 1), files(await binDelete(a, [{ id: kept.id, file: bin }])).includes(hash)], ['{', true]);
 
@@ -378,6 +388,7 @@ async function recycleBin(a, b) {
     'putting back': () => a.library_put_back(other.id, bin2),
     'deleting': () => binDelete(a, [{ id: other.id, file: bin2 }]),
     'keeping what is in the bin': () => a.library_keep(two),
+    'replacing': () => a.library_replace(again.id, hash, three),
   };
   for (const [name, call] of Object.entries(calls)) {
     const [was, there] = [await theList(), await keys()];
@@ -399,7 +410,7 @@ async function recycleBin(a, b) {
       same(`${name}: and nothing has happened`, [await theList(), await keys()], [was, there]);
     }
     same(`${name}: there were some writes`, writes >= 2 && stopped === writes, true);
-    for (const i of list(await b.library_load())) if (i.len < 5000) same(`${name}: ${i.id} is whole`, [hash, hash2].includes(await b.library_read(i.file, i.len)), true);
+    for (const i of list(await b.library_load())) if (i.len < 5000) same(`${name}: ${i.id} is whole`, [hash, hash2, hash3].includes(await b.library_read(i.file, i.len)), true);
     // As it was, for the next one.
     await ours('lists', (s) => s.put(was, 'library'));
     for (const k of await keys()) if (!there.includes(k)) await ours('files', (s) => s.delete(k));

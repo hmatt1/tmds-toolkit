@@ -62,7 +62,8 @@ pub async fn library_keep(bytes: Vec<u8>) -> String {
 #[wasm_bindgen]
 pub async fn library_replace(id: String, file: String, bytes: Vec<u8>) -> String {
     let new = save(&bytes);
-    let edit = Edit::Replace { id, file, new };
+    let how = super::index::how::UPDATED;
+    let edit = Edit::Replace { id, file, new, how };
     said(web::change(&edit, Some(&web::blob(&bytes))).await)
 }
 
@@ -87,8 +88,8 @@ pub async fn library_forget(id: String, file: String) -> String {
 #[wasm_bindgen]
 pub async fn library_move(id: String, file: String) -> String {
     let items = vec![(id, file)];
-    let how = super::index::how::MOVED;
-    said(web::change(&Edit::Move { items, how }, None).await)
+    let (how, by) = (super::index::how::MOVED, super::index::by::PERSON);
+    said(web::change(&Edit::Move { items, how, by }, None).await)
 }
 
 #[wasm_bindgen]
