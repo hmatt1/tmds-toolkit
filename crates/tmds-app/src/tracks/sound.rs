@@ -12,16 +12,26 @@ use super::camera::Mode;
 use super::drive::{card, plain_start_sign};
 use crate::widgets::Widgets;
 
-/// What the button says that opens the card.
-pub const VOLUME: &str = "How loud it is, which sounds are heard, and whose";
+/// Words in the upper left corner of the picture, on a dark ground.
+pub(super) fn words_in(ui: &egui::Ui, rect: egui::Rect, words: String) {
+    let p = ui.painter().with_clip_rect(rect);
+    let font = egui::FontId::proportional(14.0);
+    let place = rect.shrink(10.0);
+    let wide = (place.width() - 16.0).min(640.0);
+    let text = p.layout(words, font, egui::Color32::WHITE, wide);
+    let size = text.size() + egui::vec2(16.0, 12.0);
+    let ground = egui::Rect::from_min_size(place.min, size);
+    p.rect_filled(ground, 4.0, egui::Color32::from_black_alpha(190));
+    let at = ground.min + egui::vec2(8.0, 6.0);
+    p.galley(at, text, egui::Color32::WHITE);
+}
 
 impl TracksView {
-    /// Once in every pass that shows the race, after the picture.
-    pub(super) fn sound_turn(&mut self, ctx: &egui::Context, camera: &Camera) {
+    /// Where the race is heard with this camera; `None`: where the chosen camera of the game is.
+    pub(super) fn ears(&self, camera: &Camera) -> Option<Eyes> {
         let turned = self.playback.state().stage.behind != Behind::default();
-        let eyes = match self.mode {
-            // From up there nothing would be heard. So the ears are behind the car, where the game has them, as they are if nobody has
-            // turned the camera there.
+        match self.mode {
+            // From up there nothing would be heard. So the ears are where the chosen camera of the game is, as they are if nobody has turned it.
             Mode::Overview => None,
             Mode::Follow if !turned => None,
             Mode::Fly | Mode::Start | Mode::Follow | Mode::Above => Some(Eyes {
@@ -32,8 +42,17 @@ impl TracksView {
                 }),
                 follows: self.mode.needs_ghost(),
             }),
-        };
+        }
+    }
+
+    /// Once in every pass that shows the race, after the picture.
+    pub(super) fn sound_turn(&mut self, ctx: &egui::Context, camera: &Camera) {
+        let eyes = self.ears(camera);
         let studio = self.playback.studio.clone();
+        if !crate::sounds::has_clicked(ctx) {
+            return self.sound.wait_for_a_click(&studio);
+        }
+        self.sound.wake_by(ctx);
         let again = self.sound.turn(&studio, self.rom.as_ref(), eyes.as_ref());
         if let Some(later) = again {
             ctx.request_repaint_after(later);
@@ -59,17 +78,7 @@ impl TracksView {
         let Some(why) = why.or_else(|| or().map(str::to_owned)) else {
             return;
         };
-        let p = ui.painter().with_clip_rect(rect);
-        let font = egui::FontId::proportional(14.0);
-        let place = rect.shrink(10.0);
-        let text = p.layout(why, font, egui::Color32::WHITE, place.width() - 16.0);
-        let ground = egui::Rect::from_min_size(place.min, text.size() + egui::vec2(16.0, 12.0));
-        p.rect_filled(ground, 4.0, egui::Color32::from_black_alpha(190));
-        p.galley(
-            ground.min + egui::vec2(8.0, 6.0),
-            text,
-            egui::Color32::WHITE,
-        );
+        words_in(ui, rect, why);
     }
 
     /// `rect`: the picture, over which the card lies. Where that is low, as on a phone, it may lie over the bars as well.
@@ -80,20 +89,19 @@ impl TracksView {
         } else {
             rect
         };
-        let has_horn = !self.is_driving() && rect.width() < 640.0;
         let trouble = self.sound.trouble();
         let studio = &self.playback.studio;
         let mut close = false;
         card(ui, rect, "tracks_sound", |ui| {
-            ui.label(egui::RichText::new("What you hear").size(20.0).strong());
+            ui.label(
+                egui::RichText::new("What you hear and see")
+                    .size(20.0)
+                    .strong(),
+            );
             egui::ScrollArea::vertical()
                 .max_height((rect.height() - 110.0).max(60.0))
                 .show(ui, |ui| {
                     crate::sounds::panel::panel(ui, studio, trouble.as_ref());
-                    if has_horn {
-                        let w = &mut Widgets::new(ui, studio);
-                        crate::sounds::panel::horn(w, studio);
-                    }
                 });
             ui.add_space(6.0);
             let w = &mut Widgets::new(ui, studio);

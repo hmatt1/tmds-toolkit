@@ -317,6 +317,7 @@ fn open_view(render_state: Option<eframe::egui_wgpu::RenderState>) -> super::Blo
         source,
         render_state,
         studio: tmds_session::Shell::default().studio(),
+        films: Default::default(),
     })
 }
 

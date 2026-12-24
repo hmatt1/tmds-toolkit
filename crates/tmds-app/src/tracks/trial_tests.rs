@@ -192,7 +192,7 @@ fn only_ctrl_z_undoes() {
         frame(&mut w, &mut v, Vec::new());
     }
     let show_silver = |w: &mut Window, v: &mut TracksView| {
-        w.click("Silver", |u| {
+        w.click_at(w.box_of(tmds_core::ghosts::Medal::Silver), |u| {
             v.ghost_frame(u);
             v.viewport(u);
         });
@@ -273,11 +273,24 @@ fn a_held_timeline_is_silent() {
     for _ in 0..10 {
         frame(&mut w, &mut v, Vec::new());
     }
+    // What is still worked out beside the picture is something new, too.
+    let patience = crate::test_ui::Patience::new();
+    while w.host.shell().session().is_busy() {
+        frame(&mut w, &mut v, Vec::new());
+        patience.check("the jobs");
+    }
     v.playback.play();
     let rail = w.ctx.read_response(super::ghost_bar::timeline_id());
     let at = rail.expect("shown").rect.center();
     frame(&mut w, &mut v, vec![Event::PointerMoved(at)]);
     frame(&mut w, &mut v, vec![press(at, true)]);
+    // Playing may have begun another job, which tells of itself when it is done: only then it is silent.
+    let patience = crate::test_ui::Patience::new();
+    while w.host.shell().session().is_busy() {
+        frame(&mut w, &mut v, Vec::new());
+        patience.check("the jobs");
+    }
+    frame(&mut w, &mut v, Vec::new());
     let held = (v.playback.ticks(), v.playback.state().revision);
     for _ in 0..5 {
         frame(&mut w, &mut v, Vec::new());
@@ -326,7 +339,9 @@ fn ctrl_z_undoes_the_persons_own() {
     }
     v.playback.show([true; 3]);
     frame(&mut w, &mut v, Vec::new());
-    w.click("Silver", |u| ui(&mut v, u));
+    w.click_at(w.box_of(tmds_core::ghosts::Medal::Silver), |u| {
+        ui(&mut v, u)
+    });
     assert_eq!(v.playback.on(), [true, false, true]);
     program(
         &mut w,
@@ -339,7 +354,9 @@ fn ctrl_z_undoes_the_persons_own() {
     assert_eq!(w.problems, Vec::<String>::new());
 
     // Of the same ghost: nothing happens, and the person is told.
-    w.click("Silver", |u| ui(&mut v, u));
+    w.click_at(w.box_of(tmds_core::ghosts::Medal::Silver), |u| {
+        ui(&mut v, u)
+    });
     program(&mut w, &mut v, json!({ "ghosts": "silver", "shown": true }));
     ctrl_z(&mut w, &mut v);
     assert_eq!(v.playback.on(), [false, true, true]);

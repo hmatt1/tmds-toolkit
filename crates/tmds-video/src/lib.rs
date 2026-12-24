@@ -26,7 +26,8 @@ pub mod working;
 pub use clock::{Clock, Moment, Ratio, SAMPLE_RATE, UPDATES};
 pub use colour::Pixels;
 pub use film::{
-    BLOCK, Cancel, Encoder, Film, Picture, PictureSource, Progress, SoundSource, Stage, Turn,
+    BLOCK, Cancel, Encoder, Filled, Film, Picture, PictureSource, Progress, SoundSource, Stage,
+    Turn,
 };
 pub use settings::{Quality, Settings};
 
@@ -73,6 +74,13 @@ impl Offer {
         }
         self
     }
+}
+
+/// Nobody has said that it may be replaced.
+#[cfg(not(target_arch = "wasm32"))]
+fn there_already() -> Error {
+    let why = "there is something with this name already";
+    std::io::Error::new(std::io::ErrorKind::AlreadyExists, why).into()
 }
 
 /// A size for people.

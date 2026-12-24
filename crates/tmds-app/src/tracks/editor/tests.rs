@@ -158,7 +158,7 @@ impl Desk {
             patience.check("the wheel");
         }
         self.call("drive.hold", json!({ "accelerate": true }));
-        self.call("playback.step", json!({ "steps": steps }));
+        self.call("drive.step", json!({ "steps": steps }));
         self.call("drive.stop", json!({ "keep": true, "name": "Mine" }));
         while self
             .v
@@ -254,6 +254,41 @@ fn a_press_is_drawn_and_changed() {
     assert!(d.v.playback.state().doc.file(2).is_some());
     // Undone it is a run again, and nothing says that a ghost has been kept.
     d.tap(Key::Z, Modifiers::COMMAND);
+    d.rest();
+    assert!(!d.w.text.contains("is a ghost now"), "{}", d.w.text);
+    d.no_problems();
+}
+
+/// A run is made, then a drive is kept, then the run: the line under the picture is about what was kept last, whatever its number.
+#[test]
+fn the_line_is_about_what_was_kept_last() {
+    let mut d = editing(None);
+    d.drag(
+        &[d.at(Buttons::BRAKE, 60), d.at(Buttons::BRAKE, 80)],
+        Modifiers::NONE,
+    );
+    d.call("timeline.close", json!({}));
+    d.call("drive.start", json!({}));
+    let patience = Patience::new();
+    while d.v.playback.state().drive.wheel().is_none() {
+        d.frame(Vec::new());
+        patience.check("the wheel");
+    }
+    d.call("drive.step", json!({ "steps": 300 }));
+    d.call("drive.stop", json!({ "keep": true, "name": "Later" }));
+    d.rest();
+    d.says("Later is a ghost now");
+    d.call("runs.keep", json!({ "run": "g2" }));
+    d.rest();
+    d.says("Mine, edited is a ghost now");
+    // Undone and done again, it is there again. Another run kept later is told of, too.
+    d.call("edit.undo", json!({}));
+    d.rest();
+    assert!(!d.w.text.contains("is a ghost now"), "{}", d.w.text);
+    d.call("edit.redo", json!({}));
+    d.rest();
+    d.says("Mine, edited is a ghost now");
+    d.click("OK");
     d.rest();
     assert!(!d.w.text.contains("is a ghost now"), "{}", d.w.text);
     d.no_problems();
@@ -708,6 +743,34 @@ fn editing_changes_the_lines_and_leaves_them() {
     assert!(!d.w.text.contains("Speed, km/h"));
 }
 
+/// The run and its original are drawn in full also if trails are chosen, shown or not, and as thick and strong as lines are: else nobody would see
+/// where a change leads.
+#[test]
+fn editing_shows_whole_lines_beside_trails() {
+    let Some(shared) = gpu("editing_shows_whole_lines_beside_trails") else {
+        return;
+    };
+    let mut d = desk(Some(&shared), [1280, 800]);
+    d.call("ghosts.set", json!({ "ghosts": "gold", "shown": false }));
+    d.call("lines.set", json!({ "shown": true, "width": 5 }));
+    d.click("Edit");
+    d.rest();
+    let picture = |d: &Desk| crate::tracks::view_tests::picture(&d.v).rgba;
+    let whole = picture(&d);
+    for part in ["trail", "driven", "next"] {
+        for shown in [true, false] {
+            d.call("lines.set", json!({ "shown": shown, "part": part }));
+            d.rest();
+            assert!(picture(&d) == whole, "{part}, {shown}");
+        }
+    }
+    // Closed, they are trails again.
+    d.call("lines.set", json!({ "shown": true, "part": "trail" }));
+    d.click("Close");
+    d.rest();
+    assert!(picture(&d) != whole);
+}
+
 /// What a drag changes is driven, and its line is on the graphics card, in the frame in which the mouse moves.
 #[test]
 fn a_change_is_seen_in_the_same_frame() {
@@ -802,7 +865,9 @@ fn a_medal_shows_its_steering() {
     let mut d = desk(None, [1280, 800]);
     d.v.playback.set_focus(Medal::Gold);
     d.rest();
-    d.click("Steering");
+    // The bar has no button for that, but the page of the ghosts has.
+    assert!(d.w.find("Steering").is_none(), "{}", d.w.text);
+    d.call("timeline.open", json!({ "ghost": "gold" }));
     d.rest();
     d.says("How Gold was steered. The game does not record which buttons were pressed");
     assert!(!d.w.text.contains("Accelerate") && !d.w.text.contains("Keep as a ghost"));
@@ -822,7 +887,7 @@ fn a_medal_shows_its_steering() {
     }
     // A driving key: whoever presses one has read what they do.
     d.tap(Key::ArrowUp, Modifiers::NONE);
-    d.call("playback.step", json!({ "steps": 300 }));
+    d.call("drive.step", json!({ "steps": 300 }));
     d.frame(Vec::new());
     d.click("Stop");
     d.click("Keep it");
@@ -878,7 +943,9 @@ fn the_sound_is_there_while_editing() {
                 d.w.text
             );
         }
-        d.click("Volume");
+        let arrow = d.w.sound_arrow().expect("the arrow");
+        let (v, whole) = (&mut d.v, d.whole);
+        d.w.click_at(arrow, |u| ui(v, whole, u));
         d.rest();
         d.says("What you hear");
         d.says("The sound is off.");

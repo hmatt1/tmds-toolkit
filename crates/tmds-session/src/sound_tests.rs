@@ -3,8 +3,9 @@
 use tmds_core::ghosts::Medal;
 use tmds_core::sound::{EngineRange, EngineSounds, SideTables};
 
-use crate::heard::{Heard, Rules, Sound, Worth};
-use crate::listener::CameraParams;
+use std::sync::Arc;
+
+use crate::heard::{Heard, Moment, Motion, Rules, Sound, Worth};
 use crate::made_up::{Playback, SEEN, finish_jobs, playback};
 use crate::*;
 
@@ -38,7 +39,7 @@ fn rules() -> Rules {
 
 fn listening(p: &Playback) -> Listening {
     let race = p.state().race.as_ref().expect("a race");
-    Listening::new(p.state(), race, rules(), CameraParams::default())
+    Listening::new(p.state(), race, rules())
 }
 
 /// Lets about so many steps go by.
@@ -126,6 +127,54 @@ fn no_step_is_missing_or_heard_twice() {
     p.seek(200.0);
     assert_eq!(l.turn(p.state(), None), Turn::Silence, "it jumped");
     assert!(matches!(go(&mut p, &mut l, 1)[0], Turn::Anew(_)));
+}
+
+/// A film hears what whoever watches hears, step by step: from the start, and from the middle as after a jump there.
+#[test]
+fn a_film_sounds_like_the_race() {
+    let mut p = crate::made_up::crowd(4);
+    on(&mut p);
+    // Everybody's sounds, and every one is worked out.
+    p.run(EffectsSet {
+        preset: Some(Preset::Everything),
+        ..EffectsSet::of()
+    });
+    for from in [0, 150] {
+        let mut l = listening(&p);
+        l.turn(p.state(), None);
+        p.seek(from as f64);
+        p.play().expect("plays");
+        for _ in 0..3 {
+            let keys: Vec<GhostKey> = p
+                .state()
+                .race
+                .iter()
+                .flat_map(|r| &r.ghosts)
+                .map(|e| e.key)
+                .collect();
+            p.0.want_sounds(&keys);
+            finish_jobs(&mut p.0);
+        }
+        let mut live = Vec::new();
+        while live.len() < 60 {
+            live.extend(steps_of(&go(&mut p, &mut l, 1)).into_iter().cloned());
+        }
+        p.run(PlaybackPause::of());
+        let first = p.state().stage.transport.ticks().floor() as i64 - live.len() as i64 + 1;
+        let mut film = p.0.for_film(false).expect("a film");
+        let race = film.state().race.clone().expect("a race");
+        let mut heard = Listening::new(film.state(), &race, rules());
+        assert!(film.prepare_sounds(first, None), "known already");
+        heard.begin_film(film.state(), first, None);
+        for (step, live) in (first..).zip(&live) {
+            // Where its clock stands does not matter.
+            film.show_moment(7.0);
+            assert!(film.prepare_sounds(step, None));
+            let now = heard.film_step(film.state(), step, None);
+            assert!(!now.is_empty());
+            assert_eq!(&now, live, "step {step}");
+        }
+    }
 }
 
 /// A hidden window has a turn once in a while. That must not give a blip each time.
@@ -574,7 +623,7 @@ fn a_kept_drive_is_exact() {
     p.0.press(Buttons::ACCELERATE);
     p.0.call(
         Caller::Person,
-        "playback.step",
+        "drive.step",
         serde_json::json!({ "steps": 700 }),
     )
     .expect("drives");
@@ -596,6 +645,171 @@ fn a_kept_drive_is_exact() {
     assert_eq!(p.state().how(Effect::Checkpoint), How::Exact);
 }
 
+/// With a drive of the person's, `g1`, and `g2`, a run of it that is open in the editor.
+fn with_a_run() -> Playback {
+    let mut p = playback();
+    for (name, params) in [
+        ("drive.start", serde_json::json!({})),
+        ("drive.step", serde_json::json!({ "steps": 1 })),
+        ("drive.hold", serde_json::json!({ "accelerate": true })),
+        ("drive.step", serde_json::json!({ "steps": 700 })),
+        ("drive.stop", serde_json::json!({ "keep": true })),
+        ("runs.add", serde_json::json!({ "of": "g1", "open": true })),
+    ] {
+        p.0.call(Caller::Person, name, params).expect(name);
+        for _ in 0..3 {
+            p.0.advance(0.0, SEEN);
+            host(&mut p);
+        }
+        if !p.state().drive.is_on() {
+            finish_jobs(&mut p.0);
+        }
+    }
+    p
+}
+
+/// Holds a button of the run from one step to another, and nothing else of that button there.
+fn hold(p: &mut Playback, button: &str, from: i32, to: i32) {
+    let press = serde_json::json!([{ "button": button, "from_step": from, "to_step": to }]);
+    let set = serde_json::json!({ "run": "g2", "from_step": from, "to_step": to, "buttons": [button], "presses": press });
+    p.0.call(Caller::Person, "runs.set_presses", set)
+        .expect("changes");
+}
+
+/// Somebody listens to it for a few turns. What is known of it then.
+fn listen_to(p: &mut Playback, key: GhostKey) -> Arc<Motion> {
+    for _ in 0..3 {
+        p.0.want_sounds(&[key]);
+        finish_jobs(&mut p.0);
+    }
+    let s = p.state();
+    let d = s.race.as_ref().and_then(|r| r.driver(key)).expect("driven");
+    Arc::clone(s.motions.get(key, d).expect("worked out"))
+}
+
+/// The steps, from the "go" on, of which something is so.
+fn when(m: &Motion, is: impl Fn(&Moment) -> bool) -> Vec<i64> {
+    let all = m.moments.iter().zip(m.first..);
+    all.filter(|(m, _)| is(m)).map(|(_, step)| step).collect()
+}
+
+/// A run is heard from its buttons, whatever becomes of them, and also when it is a ghost afterwards.
+#[test]
+fn a_run_is_heard_from_its_buttons() {
+    let mut p = with_a_run();
+    let run = GhostKey::Number(2);
+    assert_eq!(p.state().worth_of(run), Worth::Exact, "even before");
+    let as_it_is = |p: &Playback, m: &Motion| {
+        let run = p.state().doc.run(2).expect("a run");
+        let whole = Motion::from_buttons(&crate::made_up::ground(), &run.start, &run.buttons);
+        assert_eq!(m.worth, Worth::Exact);
+        assert_eq!((m.first, &m.moments), (whole.first, &whole.moments));
+    };
+    let before = listen_to(&mut p, run);
+    as_it_is(&p, &before);
+    assert_eq!(when(&before, |m| m.horn), [0; 0]);
+    let crashes = when(&before, |m| m.crash.is_some());
+
+    // Another horn, and another way that does not end in the same crashes.
+    hold(&mut p, "horn", 50, 60);
+    let m = listen_to(&mut p, run);
+    as_it_is(&p, &m);
+    let horns = when(&m, |m| m.horn);
+    assert_eq!(horns.len(), 1, "{horns:?}");
+    hold(&mut p, "left", 100, 260);
+    let m = listen_to(&mut p, run);
+    as_it_is(&p, &m);
+    assert_ne!(when(&m, |m| m.crash.is_some()), crashes);
+    assert_eq!(p.state().how(Effect::Horn), How::Exact);
+    p.run(EditUndo::of());
+    let m = listen_to(&mut p, run);
+    assert_eq!(when(&m, |m| m.crash.is_some()), crashes);
+
+    // It is heard where it is pressed.
+    on(&mut p);
+    let mut l = listening(&p);
+    p.seek(30.0);
+    p.play().expect("plays");
+    let turns = go(&mut p, &mut l, 60);
+    assert_eq!(l.wanted(), [run]);
+    let heard = begins(&turns, |s| matches!(s, Sound::Horn(_)));
+    assert_eq!(heard.len(), 1, "{heard:?}");
+
+    // Kept, it is what it was, at once and after its file has been tried. Undone, too.
+    p.0.call(
+        Caller::Person,
+        "runs.keep",
+        serde_json::json!({ "run": "g2" }),
+    )
+    .expect("keeps");
+    assert_eq!(p.state().worth_of(run), Worth::Exact);
+    let m = listen_to(&mut p, run);
+    assert_eq!((m.worth, when(&m, |m| m.horn)), (Worth::Exact, horns));
+    p.run(EditUndo::of());
+    let m = listen_to(&mut p, run);
+    as_it_is(&p, &m);
+}
+
+/// A run that nobody has listened to before it was kept.
+#[test]
+fn a_run_that_is_kept_unheard_is_exact() {
+    let mut p = with_a_run();
+    hold(&mut p, "horn", 50, 60);
+    p.0.call(
+        Caller::Person,
+        "runs.keep",
+        serde_json::json!({ "run": "g2" }),
+    )
+    .expect("keeps");
+    let m = listen_to(&mut p, GhostKey::Number(2));
+    assert_eq!((m.worth, when(&m, |m| m.horn).len()), (Worth::Exact, 1));
+}
+
+/// While somebody drags a press, the run is another one in every picture: none of them is worked out, and no work is left behind.
+#[test]
+fn a_run_that_is_being_dragged_is_not_worked_out() {
+    let mut p = with_a_run();
+    let run = GhostKey::Number(2);
+    for i in 0..40 {
+        hold(&mut p, "horn", 50 + i, 60 + i);
+        p.0.want_sounds(&[run]);
+        assert!(p.0.next_slice().is_none(), "at {i}");
+    }
+    // It has stopped for a moment: work, which the next change makes needless.
+    p.0.want_sounds(&[run]);
+    let mut slice = p.0.next_slice().expect("a job");
+    let job = slice.job;
+    slice.go(|| false);
+    p.0.give_back(slice);
+    hold(&mut p, "horn", 20, 25);
+    p.0.want_sounds(&[run]);
+    assert!(matches!(p.0.job(job), Some(JobState::Failed(_))));
+    assert!(p.0.next_slice().is_none());
+    let m = listen_to(&mut p, run);
+    assert_eq!(when(&m, |m| m.horn).len(), 2, "the dragged one, and this");
+    // One that nobody listens to is no work at all.
+    hold(&mut p, "horn", 30, 35);
+    finish_jobs(&mut p.0);
+    assert!(p.0.next_slice().is_none());
+}
+
+/// A run that is longer than one portion waits until all of it is driven.
+#[test]
+fn a_long_run_is_heard_when_it_is_driven() {
+    let mut p = with_a_run();
+    let run = GhostKey::Number(2);
+    let still = serde_json::json!({ "run": "g2", "from_step": 0, "to_step": 700, "presses": [] });
+    p.0.call(Caller::Person, "runs.set_presses", still)
+        .expect("stands");
+    hold(&mut p, "horn", 18_000, 18_010);
+    for _ in 0..3 {
+        p.0.want_sounds(&[run]);
+        assert!(p.0.next_slice().is_none(), "it is still being driven");
+    }
+    let m = listen_to(&mut p, run);
+    assert_eq!(when(&m, |m| m.horn).len(), 1);
+}
+
 /// Somebody has chosen their sounds for themselves, not for one game.
 #[test]
 fn the_choice_of_sounds_outlives_the_game() {
@@ -610,7 +824,7 @@ fn the_choice_of_sounds_outlives_the_game() {
     });
     p.0.close_game();
     assert_eq!(p.state().doc.preset(), Some(Preset::Quiet));
-    assert!(p.state().doc.medal_shown(Medal::Gold), "nothing else does");
+    assert!(!p.state().doc.medal_shown(Medal::Gold), "and so has this");
     // There is nothing to undo in the new project.
     p.run(EditUndo::of());
     assert_eq!(p.state().doc.preset(), Some(Preset::Quiet));
@@ -690,4 +904,123 @@ fn the_ground_is_made_by_a_job() {
         }
     }
     assert_eq!((asked, p.state().drive.is_on()), (1, false));
+}
+
+/// The physics lab has its camera behind the car, and so the ears are there: on board it sounds as with the near camera.
+#[test]
+fn the_ears_go_with_the_labs_camera() {
+    let heard = |camera: CarCamera, has_lab: bool, room: bool| {
+        let mut p = playback();
+        finish_jobs(&mut p.0);
+        on(&mut p);
+        p.run(CameraChoose {
+            camera: Some(camera.into()),
+            ..CameraChoose::of()
+        });
+        if has_lab {
+            p.0.call(Caller::Person, "physics.open", serde_json::json!({}))
+                .expect("opens");
+        }
+        p.play().expect("plays");
+        let seen = Report {
+            no_room_for_the_lab: !room,
+            ..SEEN
+        };
+        let mut l = listening(&p);
+        let mut all = Vec::new();
+        for _ in 0..200 {
+            p.0.advance(512.0 / 30_631.0, seen);
+            if let Turn::On(steps) | Turn::Anew(steps) = l.turn(p.state(), None) {
+                all.extend(steps);
+            }
+        }
+        assert!(all.len() > 100);
+        all
+    };
+    let (near, bumper) = (CarCamera::Near, CarCamera::Bumper);
+    let plain = heard(bumper, false, true);
+    assert!(plain != heard(near, false, true));
+    assert!(heard(bumper, true, true) == heard(near, false, true));
+    assert!(heard(bumper, true, false) == plain, "a phone has no lab");
+}
+
+/// The same for whoever drives.
+#[test]
+fn a_drivers_ears_go_with_the_labs_camera() {
+    let heard = |camera: CarCamera, has_lab: bool| {
+        let mut p = playback();
+        on(&mut p);
+        p.run(CameraChoose {
+            camera: Some(camera.into()),
+            ..CameraChoose::of()
+        });
+        if has_lab {
+            p.0.call(Caller::Person, "physics.open", serde_json::json!({}))
+                .expect("opens");
+        }
+        p.run(DriveStart::of());
+        let mut l = listening(&p);
+        let mut all = Vec::new();
+        for i in 0..1500 {
+            p.0.advance(1.0 / 144.0, SEEN);
+            host(&mut p);
+            if i == 20 {
+                p.0.press(Buttons::ACCELERATE);
+            }
+            if let Turn::On(steps) | Turn::Anew(steps) = l.turn(p.state(), None) {
+                all.extend(steps);
+            }
+        }
+        assert!(all.len() > 300, "{}", all.len());
+        all
+    };
+    let (near, bumper) = (CarCamera::Near, CarCamera::Bumper);
+    let in_the_lab = heard(bumper, true);
+    assert!(in_the_lab == heard(near, true), "it is behind the car");
+    // The near camera goes on board in the loop of this drive, and the lab's does not.
+    assert!(in_the_lab != heard(near, false));
+    assert!(in_the_lab != heard(bumper, false));
+}
+
+/// The ears are where the chosen camera of the game is, for whoever watches and for whoever drives. As it is seen, so it is heard.
+#[test]
+fn the_ears_are_at_the_chosen_camera() {
+    use crate::{CarCamera, Chase};
+    let mut heard = Vec::new();
+    for camera in CarCamera::ALL {
+        let mut p = playback();
+        finish_jobs(&mut p.0);
+        // Without the game's files it is as near as the near one.
+        p.0.race_mut().expect("a race").cameras.far.distance *= 4;
+        on(&mut p);
+        p.run(CameraChoose {
+            camera: Some(camera.into()),
+            ..CameraChoose::of()
+        });
+        p.play().expect("plays");
+        let (mut own, mut told) = (listening(&p), listening(&p));
+        let mut chase = Chase::new(p.state().race.as_ref().expect("a race").cameras);
+        let mut all = Vec::new();
+        for _ in 0..200 {
+            p.0.advance(512.0 / 30_631.0, SEEN);
+            let s = p.state();
+            let (key, _) = s.focus().expect("somebody");
+            let watched = s.watched(key).expect("there");
+            let step = s.own_ticks(key).floor() as i64;
+            let shot = chase.shot(&watched, &s.cameras(), step);
+            let eyes = Eyes {
+                camera: shot.expect("records").matrix,
+                follows: true,
+            };
+            let (a, b) = (own.turn(s, None), told.turn(s, Some(&eyes)));
+            // One step at a time, so that both ears are there in each.
+            if let (Turn::On(a), Turn::On(b)) = (a, b) {
+                assert_eq!(a, b, "{camera:?} {step}");
+                all.extend(a);
+            }
+        }
+        assert!(all.len() > 100);
+        heard.push(all);
+    }
+    assert!(heard[0] != heard[1] && heard[1] != heard[2] && heard[0] != heard[2]);
 }

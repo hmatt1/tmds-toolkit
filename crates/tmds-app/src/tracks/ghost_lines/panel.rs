@@ -1,4 +1,4 @@
-//! What can be chosen for the driven lines, beside the picture: a switch, how thick, and the colours; everything else under **More**. It reads
+//! What can be chosen for the driven lines, beside the picture: none, lines or trails, how thick, and the colours; everything else under **More**. It reads
 //! the session's state and sends `lines.set`, and does nothing else. Whose line it changes and whether **More** is open is this window's.
 
 #![forbid(clippy::disallowed_methods)]
@@ -8,11 +8,11 @@ use std::sync::Arc;
 use eframe::egui::{self, Align2, Color32, FontId};
 use tmds_session::{
     Change, Fixed, GhostKey, Ghosts, Gradient, LineBy, LineColour, LineLook, LinePart, LineRange,
-    LinesSet, NEXT_S, OPACITIES, PRESETS, Rgb, STOPS, Studio, Through, Which, Whose, WidthIn,
+    LinesSet, NEXT_S, OPACITIES, PRESETS, Rgb, STOPS, Studio, TRAIL_S, Through, Which, Whose,
+    WidthIn,
 };
 
 use super::super::TracksView;
-use super::super::ghost_ui::color;
 use super::{Before, LinesScale};
 use crate::widgets::{Choice, Scale, Widgets};
 
@@ -161,12 +161,8 @@ impl TracksView {
         self.follow_the_choice();
         self.measure(ui.ctx());
         let on = self.playback.state().doc.lines_shown();
-        let text = "Driven lines".to_owned();
         let studio = self.playback.studio.clone();
-        Widgets::new(ui, &studio).checkbox(on, text, |on| LinesSet {
-            shown: on.into(),
-            ..LinesSet::of()
-        });
+        self.lines_or_trails(ui, &studio, on);
         if !on {
             self.still_shown(ui, &studio);
             return;
@@ -188,6 +184,9 @@ impl TracksView {
                 ui.strong(format!("The line of {}", self.playback.name_inside(key)));
             }
             thickness(ui, &studio, &target);
+            if target.look.part == LinePart::Trail {
+                length(ui, &studio, &target);
+            }
             self.colours(ui, &studio, &target);
             let is_open = self.lines.is_open;
             let text = if is_open { "Less" } else { "More" };
@@ -199,6 +198,45 @@ impl TracksView {
             if is_open {
                 self.more(ui, &studio, &target, &list);
             }
+        });
+    }
+
+    /// What all have: nothing, lines, or trails.
+    fn lines_or_trails(&mut self, ui: &mut egui::Ui, studio: &Studio, on: bool) {
+        let look = self.playback.state().doc.line(None);
+        let before = self.remember(None, &look);
+        let is_trail = look.part == LinePart::Trail;
+        let shown = |part| LinesSet {
+            shown: true.into(),
+            part,
+            ..LinesSet::of()
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Driven lines");
+            let w = &mut Widgets::new(ui, studio);
+            let mut choice = |text, chosen, hover, set: LinesSet| {
+                let choice = Choice {
+                    text,
+                    chosen,
+                    disabled: None,
+                    hover: Some(hover),
+                };
+                w.choice(choice, || set.clone());
+            };
+            let off = LinesSet {
+                shown: false.into(),
+                ..LinesSet::of()
+            };
+            choice("Off", !on, "Nothing shows where the cars drive", off);
+            let part = if is_trail {
+                before.part.into()
+            } else {
+                Change::Keep
+            };
+            let hover = "The way each ghost takes, from the start to the end";
+            choice("Lines", on && !is_trail, hover, shown(part));
+            let hover = "A ribbon behind each car that thins and fades out. Your own car has one, too, when you drive.";
+            choice("Trails", on && is_trail, hover, shown(LinePart::Trail.into()));
         });
     }
 
@@ -228,7 +266,7 @@ impl TracksView {
         });
     }
 
-    /// Keeps the colours that a line has now, and tells which ones of the other kind it had last. A ghost that never had any goes with all.
+    /// Keeps the colours and the part that a line has now, and tells which ones of the other kind it had last. A ghost that never had any goes with all.
     fn remember(&mut self, whose: Option<GhostKey>, look: &LineLook) -> Before {
         let source = self.playback.state().race.as_ref().map(|r| r.source);
         let id = whose.and_then(|k| source.map(|s| Whose::of(s, k)));
@@ -238,6 +276,9 @@ impl TracksView {
             LineColour::By(g) => b.gradient = Some(Arc::clone(g)),
             LineColour::One(c) => b.one = Some(*c),
             LineColour::Own => b.one = None,
+        }
+        if look.part != LinePart::Trail {
+            b.part = look.part;
         }
         b.clone()
     }
@@ -382,6 +423,11 @@ impl TracksView {
             (LinePart::Whole, "All", "From the start to the end"),
             (LinePart::Driven, "So far", "It grows behind the car"),
             (LinePart::Next, "Ahead", "It runs ahead of the car"),
+            (
+                LinePart::Trail,
+                "Trail",
+                "Only the last seconds behind the car",
+            ),
         ];
         choices(ui, studio, "Show", t.look.part, &parts, |v| LinesSet {
             part: v.into(),
@@ -424,7 +470,12 @@ impl TracksView {
     fn whose_line(&mut self, ui: &mut egui::Ui, studio: &Studio, t: &Target, list: &[GhostKey]) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Change");
-            let names = list.iter().map(|k| (Some(*k), self.playback.name(*k)));
+            // Of many, the one that is changed and the one that is followed; every other one from the list.
+            let followed = self.playback.focus().map(|f| f.0);
+            let is_long = list.len() > super::super::ghost_list::FEW;
+            let near = |k: &&GhostKey| !is_long || Some(**k) == t.whose || Some(**k) == followed;
+            let names = list.iter().filter(near);
+            let names = names.map(|k| (Some(*k), self.playback.name(*k)));
             let all = std::iter::once((None, "All".to_owned())).chain(names);
             for (key, name) in all {
                 let button = egui::Button::selectable(t.whose == key, name);
@@ -449,14 +500,7 @@ impl TracksView {
             w.enabled = whose.is_some_and(|w| s.doc.has_own_line(w));
             let hover = "Forgets what was chosen for this ghost alone";
             w.button(egui::Button::new("Same as all"), hover, || LinesSet {
-                shown: Change::Reset,
-                width: Change::Reset,
-                width_in: Change::Reset,
-                opacity: Change::Reset,
-                through: Change::Reset,
-                part: Change::Reset,
-                next_s: Change::Reset,
-                colour: Change::Reset,
+                as_all_others: true.into(),
                 ..t.set()
             });
         });
@@ -470,7 +514,10 @@ impl TracksView {
                 _ => None,
             };
             let followed = self.playback.focus().map(|f| f.0);
-            let own = t.whose.or(followed).map_or([255; 3], color);
+            let own = t
+                .whose
+                .or(followed)
+                .map_or([255; 3], |k| self.playback.color(k));
             let hover = "Click to choose a colour";
             Widgets::new(ui, studio).colour(hover, chosen.unwrap_or(own), |c| LinesSet {
                 colour: LineColour::One(Rgb(c)).into(),
@@ -666,6 +713,20 @@ fn thickness(ui: &mut egui::Ui, studio: &Studio, t: &Target) {
             width: v.into(),
             ..t.set()
         }
+    });
+}
+
+fn length(ui: &mut egui::Ui, studio: &Studio, t: &Target) {
+    let seconds = Scale {
+        limits: TRAIL_S,
+        logarithmic: true,
+        decimals: 1,
+        unit: " s",
+    };
+    let hover = "How long ago the car was where its trail ends";
+    Widgets::new(ui, studio).slider(("Length", hover), t.look.trail_s, &seconds, |v| LinesSet {
+        trail_s: v.into(),
+        ..t.set()
     });
 }
 

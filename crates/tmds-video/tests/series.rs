@@ -7,7 +7,7 @@ mod made_up;
 use std::io::Read;
 
 use made_up::{Beeper, Painter, paint};
-use tmds_video::series::{Folder, Series, Shelf, Zip, wav};
+use tmds_video::series::{Folder, Series, Shelf, Wav, Zip};
 use tmds_video::{Encoder, Error, Film, Quality, Ratio, Settings, SoundSource};
 
 /// Odd sides are fine for pictures.
@@ -79,7 +79,16 @@ fn a_folder_with_every_picture_and_the_sound() {
         let want: Vec<u8> = want.chunks(4).flat_map(|p| p[..3].to_vec()).collect();
         assert!(unpack(&png) == (s.size, want), "{name}");
     }
-    let alone = wav(&clock, &mut Beeper { clock }).expect("the sound alone");
+    let mut turns = 0;
+    let mut alone = Wav::new(&clock);
+    let alone = loop {
+        turns += 1;
+        let done = alone.go(&mut Beeper { clock }, &mut || false);
+        if let Some(file) = done.expect("the sound alone") {
+            break file;
+        }
+    };
+    assert!(turns > 1, "it gives way");
     let wav = std::fs::read(made.join("sound.wav")).expect("the sound");
     assert!(wav == alone, "the same as beside a silent film");
     let samples = clock.samples() as usize;

@@ -55,6 +55,8 @@ pub struct OverDraw<'a> {
     pub at: [i32; 2],
     /// See [`OverFit::new`].
     pub room: [f32; 2],
+    /// The colour in the middle of the part covers the whole frame, whatever its shape: for a fade. `at` and `room` do not matter then.
+    pub fills: bool,
 }
 
 impl<'a> OverDraw<'a> {
@@ -67,6 +69,7 @@ impl<'a> OverDraw<'a> {
             part: [0, 0, width, height],
             at,
             room: [0.5, 0.5],
+            fills: false,
         }
     }
 }
@@ -108,6 +111,20 @@ fn quad(frame: [u32; 2], part: [u32; 4], at: [i32; 2], room: [f32; 2]) -> [OverV
     [a, b, c, c, b, d]
 }
 
+/// Two triangles over all of the frame, in one colour.
+fn cover(part: [u32; 4]) -> [OverVertex; 6] {
+    let [left, top, width, height] = part.map(|v| v as f32);
+    let corner = |x: f32, y: f32| OverVertex {
+        pos: [x, y],
+        at: [left + width / 2.0, top + height / 2.0],
+        part: [left, top, left + width, top + height],
+        scale: 1.0,
+    };
+    let (a, b) = (corner(-1.0, 1.0), corner(1.0, 1.0));
+    let (c, d) = (corner(-1.0, -1.0), corner(1.0, -1.0));
+    [a, b, c, c, b, d]
+}
+
 /// The corners of all draws, six for each.
 ///
 /// # Errors
@@ -123,7 +140,13 @@ pub(crate) fn vertices(
             max: limits::MAX_OVER_DRAWS,
         });
     }
-    let quads = draws.iter().map(|d| quad(frame, d.part, d.at, d.room));
+    let quads = draws.iter().map(|d| {
+        if d.fills {
+            cover(d.part)
+        } else {
+            quad(frame, d.part, d.at, d.room)
+        }
+    });
     Ok(quads.flatten().collect())
 }
 

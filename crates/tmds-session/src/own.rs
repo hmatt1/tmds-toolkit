@@ -50,6 +50,15 @@ pub struct GhostFile {
     pub splits: Arc<[Split]>,
     /// The buttons and what belongs to them.
     pub extra: Extra,
+    /// See [`lasting_id`]. Of the drive alone, so another paint in the file makes no other ghost of it.
+    pub id: Arc<str>,
+}
+
+/// What names a drive for longer than a visit: some digits of its hash, with a letter before them, or a spreadsheet would make a number of `1e25`.
+pub fn lasting_id(bytes: &[u8]) -> Arc<str> {
+    let hash = tmds_core::rom::sha1(bytes);
+    let digits: String = hash[..5].iter().map(|b| format!("{b:02x}")).collect();
+    format!("x{digits}").into()
 }
 
 /// No bytes: they are long, and somebody else's.
@@ -72,6 +81,7 @@ impl GhostFile {
         Self {
             track,
             bytes: file[..end].into(),
+            id: lasting_id(&file[..end_of(ghost).min(file.len())]),
             extra,
             records: ghost.records().len(),
             splits: ghost.splits().into(),
@@ -136,17 +146,37 @@ pub fn decode(file: &[u8]) -> Result<Ghost, Error> {
     }
 }
 
-/// A name as it is kept: without control characters and those that turn the direction of text, and without spaces around it.
+/// Whether a character has no place in any text of ours: control characters, and what turns the direction of text or cannot be seen. That is the list of
+/// `docs/formats/studio-ghost.md` 2.2, which does not change, and more that shows nothing: soft hyphens, fillers and the second lot of variation selectors.
+/// Joiners stay, since Persian, Indic names and emoji need them. **The one place for this**, for names, tags, tables and the app's library.
+pub(crate) fn is_never_text(c: char) -> bool {
+    matches!(c, '\0'..='\u{1F}' | '\u{7F}'..='\u{9F}' | '\u{61C}' | '\u{200B}' | '\u{200E}' | '\u{200F}')
+        || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+        || matches!(c, '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}' | '\u{AD}' | '\u{34F}')
+        || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}')
+}
+
+/// Spaces and joiners, which cannot be at either end of a name (the same page).
+fn is_never_at_an_end(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200D}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+    )
+}
+
+/// A text without what cannot be seen in it, for whoever reads it.
+pub fn clean_text(text: &str) -> String {
+    let kept: String = text.chars().filter(|c| !is_never_text(*c)).collect();
+    kept.trim_matches(is_never_at_an_end).to_owned()
+}
+
+/// A name as it is kept: [`clean_text`].
 ///
 /// # Errors
 /// `invalid` if nothing is left, or too much.
 pub fn clean_name(name: &str) -> Result<Arc<str>, Error> {
-    let turns = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    let kept: String = name
-        .chars()
-        .filter(|c| !c.is_control() && !turns(*c))
-        .collect();
-    let kept = kept.trim();
+    let kept = clean_text(name);
     if (1..=MAX_NAME).contains(&kept.chars().count()) {
         Ok(kept.into())
     } else {
@@ -158,7 +188,8 @@ pub fn clean_name(name: &str) -> Result<Arc<str>, Error> {
     }
 }
 
-/// Where a file comes from. So far only `{ "bytes": "..." }`, in base64: paths and dialogs need rights and a host (session.md §15).
+/// Where a file comes from. The session knows only `{ "bytes": "..." }`, in base64: whoever has files puts the bytes in place of a path or of what is stored
+/// ([`crate::Needs`]).
 #[derive(Clone)]
 pub struct FileFrom(pub Arc<[u8]>);
 
@@ -183,7 +214,7 @@ impl<'de> Deserialize<'de> for FileFrom {
 }
 
 /// [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648#section-4) §4, with or without the padding at the end.
-fn from_base64(text: &str) -> Option<Vec<u8>> {
+pub fn from_base64(text: &str) -> Option<Vec<u8>> {
     let digits = text.trim_end_matches('=').as_bytes();
     let padding = text.len() - digits.len();
     if padding > 2 || padding > 0 && !text.len().is_multiple_of(4) || digits.len() % 4 == 1 {
@@ -266,6 +297,35 @@ mod tests {
         let name = |s: &str| clean_name(s).map(|n| n.to_string());
         assert_eq!(name("  Anna \n"), Ok("Anna".into()));
         assert_eq!(name("a\u{202e}b\u{7}c"), Ok("abc".into()));
+        // What cannot be seen could hide a sentence, or make two names look the same.
+        for hidden in [
+            '\u{200b}',
+            '\u{2060}',
+            '\u{feff}',
+            '\u{e0000}',
+            '\u{e0041}',
+            '\u{e007f}',
+            '\u{2028}',
+            '\u{e0100}',
+            '\u{e01ef}',
+            '\u{ad}',
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{ffa0}',
+        ] {
+            assert_eq!(name(&format!("a{hidden}b")), Ok("ab".into()), "{hidden:?}");
+        }
+        assert_eq!(name("\u{3000}\u{200d}Anna\u{a0}"), Ok("Anna".into()));
+        // Within a word a joiner belongs to it.
+        assert_eq!(name("a\u{200d}b"), Ok("a\u{200d}b".into()));
+        for text in ["Anna", "a\u{200d}b", "x\u{3000}y"] {
+            assert!(
+                tmds_sim::ghost::is_name(&clean_text(text)),
+                "as the format has it"
+            );
+        }
         assert_eq!(
             name("Zo\u{eb} \u{65e5}\u{672c}"),
             Ok("Zo\u{eb} \u{65e5}\u{672c}".into())

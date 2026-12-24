@@ -20,6 +20,16 @@ pub enum Picture {
     Rgba(Vec<u8>),
     /// On the GPU: `Rgba8Unorm`, with `TEXTURE_BINDING` and `COPY_SRC`. The same one can be drawn into again for the next picture.
     Texture(wgpu::Texture),
+    /// Something for it is still being worked out. The same one is asked for again: in a browser nobody may wait.
+    NotYet,
+}
+
+/// Whether the samples that were asked for are there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filled {
+    Yes,
+    /// Something for them is still being worked out. The same ones are asked for again, and what is in `out` now does not count.
+    NotYet,
 }
 
 /// Draws the film's pictures.
@@ -47,7 +57,7 @@ pub trait SoundSource {
     ///
     /// # Errors
     /// As for [`PictureSource::draw`].
-    fn fill(&mut self, first: u64, out: &mut [[f32; 2]]) -> Result<(), String>;
+    fn fill(&mut self, first: u64, out: &mut [[f32; 2]]) -> Result<Filled, String>;
 }
 
 /// Takes pictures and sound and makes a film of them. None of this waits.
@@ -195,6 +205,8 @@ pub struct Film<P, S, E: Encoder> {
     drawn: u64,
     given: u64,
     heard: u64,
+    /// How often a source has said that it is not there yet.
+    not_yet: u64,
     /// The encoder knows that all pictures, all of the sound were there.
     ended: [bool; 2],
     over: bool,
@@ -237,6 +249,7 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
             drawn: 0,
             given: 0,
             heard: 0,
+            not_yet: 0,
             ended: [false; 2],
             over: false,
             cancel: Cancel::default(),
@@ -297,7 +310,8 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
         };
         let saved = self.saving.map_or(0, |s| s.0);
         let done = [
-            self.drawn,
+            // Whoever draws works meanwhile, too.
+            self.drawn + self.not_yet,
             self.given,
             self.heard,
             self.ended.iter().map(|e| u64::from(*e)).sum(),
@@ -322,6 +336,7 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
             if self.cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
+            let not_yet = self.not_yet;
             // Each of them, or one that is always ready would keep the others from their turn.
             let sound = self.next_sound()?;
             let given = self.give_picture()?;
@@ -341,7 +356,7 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
                 }
                 return Ok(Turn::Done(made));
             }
-            if !(sound || given || drawn) {
+            if !(sound || given || drawn || self.not_yet > not_yet) {
                 return Ok(Turn::Waiting);
             }
             if !more() {
@@ -360,7 +375,10 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
         }
         let mut block = [[0.0; 2]; BLOCK];
         let block = &mut block[..left.min(BLOCK as u64) as usize];
-        sound.fill(self.heard, block).map_err(Error::Source)?;
+        if sound.fill(self.heard, block).map_err(Error::Source)? == Filled::NotYet {
+            self.not_yet += 1;
+            return Ok(false);
+        }
         self.encoder.sound(block)?;
         self.heard += block.len() as u64;
         Ok(true)
@@ -395,6 +413,10 @@ impl<P: PictureSource, S: SoundSource, E: Encoder> Film<P, S, E> {
         let n = self.drawn;
         let drawn = self.pictures.draw(n, self.clock.picture(n));
         match drawn.map_err(Error::Source)? {
+            Picture::NotYet => {
+                self.not_yet += 1;
+                return Ok(false);
+            }
             Picture::Rgba(rgba) => {
                 let pixels = self.encoder.pixels();
                 let mut out = Vec::new();

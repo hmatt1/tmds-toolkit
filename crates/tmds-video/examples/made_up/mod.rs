@@ -6,7 +6,7 @@
 // Not every user needs all of it.
 #![allow(dead_code)]
 
-use tmds_video::{Clock, Moment, Picture, PictureSource, SoundSource};
+use tmds_video::{Clock, Filled, Moment, Picture, PictureSource, SoundSource};
 
 /// Every so many steps there is a beep and a flash.
 pub const EVERY: i64 = 60;
@@ -181,7 +181,7 @@ pub struct Beeper {
 }
 
 impl SoundSource for Beeper {
-    fn fill(&mut self, first: u64, out: &mut [[f32; 2]]) -> Result<(), String> {
+    fn fill(&mut self, first: u64, out: &mut [[f32; 2]]) -> Result<Filled, String> {
         for (k, o) in (first..).zip(out) {
             let step = self.clock.sample(k).step;
             let begin = step - step.rem_euclid(EVERY);
@@ -193,6 +193,6 @@ impl SoundSource for Beeper {
             };
             *o = [v, v / 2.0];
         }
-        Ok(())
+        Ok(Filled::Yes)
     }
 }

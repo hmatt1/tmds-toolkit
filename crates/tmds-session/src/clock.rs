@@ -3,7 +3,7 @@
 //!
 //! Real time comes from outside, in [`Transport::advance`]. The same calls give the same state.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use tmds_core::ghosts::{Interpolation, advance_ticks};
@@ -42,6 +42,7 @@ pub(crate) struct Sight<'a> {
     pub race: Option<&'a Race>,
     pub doc: &'a Document,
     pub followed: GhostKey,
+    pub selected: &'a BTreeSet<GhostKey>,
     /// The numbers of ghosts that are being imported, each with its job.
     pub coming: &'a BTreeMap<u32, JobId>,
 }
@@ -79,6 +80,8 @@ pub struct Transport {
     /// The timeline begins with the countdown, [`crate::COUNTDOWN`] steps before the race clock.
     pub countdown: bool,
     ticks: f64,
+    /// It has come here by playing from the start, and not by a step or a jump. A pause changes nothing.
+    pub(crate) from_start: bool,
     pub when_hidden: WhenHidden,
     /// How often playing has begun with the wish to go behind the car. The camera's part of the view compares it.
     pub went_behind: u64,
@@ -92,6 +95,7 @@ impl Default for Transport {
             smooth: false,
             countdown: false,
             ticks: 0.0,
+            from_start: false,
             when_hidden: WhenHidden::Run,
             went_behind: 0,
         }
@@ -115,6 +119,11 @@ impl Transport {
         self.ticks
     }
 
+    /// For a film: it is there now, and nothing has played.
+    pub(crate) fn place(&mut self, ticks: f64) {
+        self.ticks = ticks;
+    }
+
     /// Between the records in slow motion or if somebody has asked for it, an addition of this viewer; else as the game.
     pub fn interpolation(&self) -> Interpolation {
         if self.speed < 1.0 || self.smooth {
@@ -135,6 +144,11 @@ impl Transport {
     /// Goes to a moment, as far as there is one. The ghosts may not be there yet. While none is shown, the clock stays where it is:
     /// the next one that is switched on goes on from there.
     pub(crate) fn seek(&mut self, see: Sight<'_>, ticks: f64) {
+        self.from_start = false;
+        self.stay_within(see, ticks);
+    }
+
+    fn stay_within(&mut self, see: Sight<'_>, ticks: f64) {
         let ready = see.is_ready();
         if ready && !see.anyone() {
             return;
@@ -162,7 +176,7 @@ impl Transport {
     pub(crate) fn settle(&mut self, see: Sight<'_>) {
         self.playing &= see.any_on() && (see.anyone() || !see.is_ready());
         if see.race.is_some() {
-            self.seek(see, self.ticks);
+            self.stay_within(see, self.ticks);
         }
     }
 
@@ -192,6 +206,7 @@ impl Transport {
             WhenHidden::Run => LONGEST_HIDDEN,
         };
         let before = self.moment();
+        self.from_start |= self.ticks <= see.start();
         let end = see.end();
         self.ticks = advance_ticks(
             self.ticks,

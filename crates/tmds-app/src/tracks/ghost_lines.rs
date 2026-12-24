@@ -5,6 +5,9 @@
 //! **What a change costs.** A line's places are uploaded once, when it is first shown. Its thickness, colours, strength and the part of it
 //! that is seen are a few numbers for each line, written when they change; what the colours stand for is a number for each point. While
 //! nothing changes, playing and driving neither upload anything nor ask for memory here.
+//!
+//! **A trail** is the part of a line that ends at the car, so it costs a ghost nothing more. The car that somebody drives has no line yet: its
+//! trail is a small one that grows by a point for each step, in room that it gets before the race begins ([`TracksView::grow_trail`]).
 
 mod panel;
 
@@ -13,14 +16,15 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-use tmds_render::{Along, LineOverlay, RibbonLook, RibbonWidth};
+use tmds_core::ghosts::RECORDS_PER_SECOND;
+use tmds_render::{Along, LineOverlay, RibbonLook, RibbonPoint, RibbonWidth};
 use tmds_session::{
-    Driver, GhostKey, Gradient, LINE_HEIGHT, Legend, LineBy, LineColour, LineLook, Rgb, Spreads,
-    State, Through, Whose, WidthIn,
+    Driver, GhostKey, Gradient, LINE_HEIGHT, Legend, LineBy, LineColour, LineLook, LinePart, Rgb,
+    Spreads, State, TRAIL_S, Through, Way, Wheel, Whose, WidthIn,
 };
 
 use super::TracksView;
-use super::ghost_ui::color;
+use super::ghosts::color_in;
 use super::held_lines::{LineDraw, LineId};
 
 /// What is left of a line behind something where it is to be seen faintly.
@@ -30,12 +34,21 @@ const ORIGINAL: f32 = 0.4;
 /// How high a ribbon that lies on the track is above it (u): over what is painted there, under the car.
 const ABOVE_THE_ROAD: f32 = 0.12;
 
+/// A trail that lies on the road is thicker than this on the screen, however far away it is (points): else nobody would see it from above.
+const LEAST_TRAIL: f32 = 3.0;
+/// The trail of the car that somebody drives. Ghosts have the numbers below ([`line_id`]).
+const DRIVEN: LineId = LineId(2 << 32);
+/// Its colour while each has its own: no ghost has this one.
+const DRIVEN_COLOR: [u8; 3] = [255; 3];
+
 pub struct GhostLines {
     /// Whether they are drawn. It follows the document, but for one case: once they have turned out not to fit, they stay off until they
     /// are switched off and on again.
     pub on: bool,
     /// What the document said last.
     wanted: bool,
+    /// A film without lines, whatever the document says.
+    none: bool,
     /// Whose line the panel changes; `None` for all that have no choice of their own.
     whose: Option<GhostKey>,
     /// The panel shows everything there is.
@@ -51,6 +64,16 @@ pub struct GhostLines {
     drawn: RefCell<Drawn>,
     /// What the lines of runs were made of: those change.
     pub(super) runs: BTreeMap<LineId, Weak<Driver>>,
+    /// What the trail of the car that is driven has of its way.
+    trail: Option<Trail>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Trail {
+    way: Way,
+    /// What its colours stand for, and how many steps back it goes.
+    by: LineBy,
+    steps: u64,
 }
 
 impl Default for GhostLines {
@@ -58,6 +81,7 @@ impl Default for GhostLines {
         Self {
             on: false,
             wanted: false,
+            none: false,
             whose: None,
             is_open: false,
             before: BTreeMap::new(),
@@ -66,15 +90,36 @@ impl Default for GhostLines {
             complete: None,
             drawn: RefCell::default(),
             runs: BTreeMap::new(),
+            trail: None,
         }
     }
 }
 
-/// The last colours by a value, and the last single one; `None` for the ghost's own.
+impl GhostLines {
+    /// The same choices for a film. `pixels`: in a point of it. `shown`: whether there are any lines at all.
+    pub fn for_film(&self, pixels: f32, shown: bool) -> Self {
+        Self {
+            on: self.on && shown,
+            wanted: self.wanted,
+            whose: self.whose,
+            none: !shown,
+            pixels: Cell::new(pixels),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a line with this look is drawn.
+    fn shows(&self, look: &LineLook) -> bool {
+        !self.none && look.shown.unwrap_or(self.on)
+    }
+}
+
+/// The last colours by a value, and the last single one; `None` for the ghost's own. The last part that was no trail.
 #[derive(Clone, Default)]
 struct Before {
     gradient: Option<Arc<Gradient>>,
     one: Option<Rgb>,
+    part: LinePart,
 }
 
 /// What is worked out once for each state of the session, whose line the panel changes, and whether lines are on.
@@ -94,6 +139,7 @@ struct Source {
     driver: Weak<Driver>,
     start: i32,
     look: LineLook,
+    color: [u8; 3],
 }
 
 /// What the lines looked like in the last picture. It is worked out again only when something has changed.
@@ -101,10 +147,13 @@ struct Source {
 struct Drawn {
     /// The session's state.
     revision: u64,
-    /// The lines that are held, whether they are on, whether lines show through the track, pixels in a point.
-    of: Option<(u64, bool, bool, u32)>,
+    /// The lines that are held, whether they are on, whether lines show through the track, pixels in a point; and for whoever drives the clock at
+    /// step 0 of their trail. The game itself can put them back to the start, which is no change of the session.
+    of: Option<(u64, bool, bool, u32, Option<i32>)>,
     /// All shown ghosts, also those without a line: what the colours stand for depends on them, too.
     from: Vec<Source>,
+    /// The look of the trail of the car that is driven, and the clock at its step 0.
+    trail: Option<(LineLook, i32)>,
     lines: Rc<[LineDraw]>,
     /// What the values on the GPU are, where it is not the speed.
     by: BTreeMap<LineId, LineBy>,
@@ -154,6 +203,14 @@ fn look(
                 lift: ABOVE_THE_ROAD - LINE_HEIGHT,
             },
         },
+        least: if l.part == LinePart::Trail {
+            (LEAST_TRAIL * pixels).min(match l.width.of {
+                WidthIn::Screen => width * pixels,
+                WidthIn::World => f32::MAX,
+            })
+        } else {
+            0.0
+        },
         opacity: l.opacity,
         hidden: match l.through.unwrap_or(through) {
             Through::Hidden => 0.0,
@@ -161,6 +218,7 @@ fn look(
             Through::Full => 1.0,
         },
         part: l.steps(),
+        fades: l.part == LinePart::Trail,
         start: start as f32,
         range,
         colors: match &l.colour {
@@ -169,6 +227,11 @@ fn look(
             LineColour::By(g) => g.ramp(),
         },
     }
+}
+
+/// The clock at step 0 of the trail of whoever drives, whose steps are counted through the whole drive.
+fn trail_start(w: &Wheel) -> i32 {
+    (w.step_now() - w.trail().last as i64) as i32
 }
 
 impl TracksView {
@@ -183,17 +246,20 @@ impl TracksView {
         }
     }
 
-    /// The look that a line is drawn with: the run that is edited is always seen, and what it was made of faintly beside it. `edited`: those two.
+    /// The look that a line is drawn with: the run that is edited is always seen, and what it was made of faintly beside it. Both of them
+    /// whole, or nobody would see where a change leads. `edited`: those two.
     fn drawn_as(s: &State, edited: Option<(GhostKey, GhostKey)>, key: GhostKey) -> LineLook {
-        let mut l = s.line(key);
-        match edited {
-            Some((run, _)) if key == run => l.shown = Some(true),
-            Some((_, of)) if key == of => {
-                (l.shown, l.opacity) = (Some(true), l.opacity * ORIGINAL);
-            }
-            _ => {}
+        let strength = match edited {
+            Some((run, _)) if key == run => 1.0,
+            Some((_, of)) if key == of => ORIGINAL,
+            _ => return s.line(key),
+        };
+        let l = s.whole_line(key);
+        LineLook {
+            shown: Some(true),
+            opacity: l.opacity * strength,
+            ..l
         }
-        l
     }
 
     /// Whose line the panel changes, as long as there is such a ghost; `None` for all.
@@ -202,6 +268,64 @@ impl TracksView {
         let race = s.race.as_ref();
         let is_there = |k: &GhostKey| race.is_some_and(|r| r.entry(*k).is_some());
         self.lines.whose.filter(is_there)
+    }
+
+    /// How the trail of the car that is driven looks: as those of all ghosts that have no choice of their own, if these are trails. And the
+    /// clock at its step 0.
+    fn driven_trail(&self, s: &State) -> Option<(LineLook, i32)> {
+        let w = s.drive.wheel().filter(|_| self.lines.on)?;
+        let look = s.doc.line(None);
+        (look.part == LinePart::Trail).then(|| (look, trail_start(w)))
+    }
+
+    /// Brings the trail of the car that is driven to where the car is: mostly one more point. All of it anew if the car does not go on from
+    /// where it was. The room for it is asked for once in a drive, before the race begins.
+    fn grow_trail(&mut self) {
+        let s = self.playback.state();
+        let held = &mut self.screen.picture.lines;
+        let wheel = s.drive.wheel().filter(|_| self.lines.on);
+        let look = s.doc.line(None);
+        let Some(w) = wheel.filter(|_| look.part == LinePart::Trail) else {
+            if self.lines.trail.take().is_some() {
+                held.keep(|id| id != DRIVEN);
+            }
+            return;
+        };
+        let Some(gpu) = &self.screen.gpu else { return };
+        let renderer = &mut gpu.shared.renderer.borrow_mut();
+        let steps = |seconds: f64| (seconds * RECORDS_PER_SECOND).ceil() as u64 + 2;
+        if !held.holds(DRIVEN) {
+            self.lines.trail = None;
+            held.put_growing(renderer, DRIVEN, steps(TRAIL_S.1) as usize);
+            self.screen.render_needed = true;
+        }
+        let now = Trail {
+            way: w.trail(),
+            by: look.gradient().map_or(LineBy::Speed, |g| g.by),
+            steps: steps(look.trail_s),
+        };
+        let was = self.lines.trail.replace(now);
+        if was == Some(now) {
+            return;
+        }
+        let goes_on =
+            |t: &Trail| now.way.goes_on_from(&t.way) && (now.by, now.steps) == (t.by, t.steps);
+        let was = was.filter(goes_on);
+        let oldest = now.way.last.saturating_sub(now.steps);
+        let after = was.map_or(oldest, |t| t.way.last.max(oldest));
+        let points = w.passed(after, now.by).map(|p| RibbonPoint {
+            at: p.at,
+            up: p.up,
+            step: p.number as f32,
+            value: p.value,
+            joined: !p.is_put,
+        });
+        held.grow(renderer, DRIVEN, was.is_none(), points);
+    }
+
+    /// Whether there is a scale in the upper right corner of the picture.
+    pub(super) fn has_lines_scale(&self) -> bool {
+        self.lines_scale().is_some()
     }
 
     /// The scale of the colours that the panel changes. If those are of all lines and there are none, that of a line which has some. `None`
@@ -217,14 +341,16 @@ impl TracksView {
         }
         let spreads = &mut self.lines.drawn.borrow_mut().spreads;
         let mut find = || {
-            let is_drawn = |k: &GhostKey| {
-                Self::drawn_as(&s, edited, *k)
-                    .shown
-                    .unwrap_or(self.lines.on)
-            };
+            let is_drawn = |k: &GhostKey| self.lines.shows(&Self::drawn_as(&s, edited, *k));
             let race = s.race.as_ref().filter(|_| s.doc.legend_shown())?;
             let drawn = || race.shown(&s.doc).map(|(k, _)| k).filter(is_drawn);
             let common = s.doc.line(None);
+            // The trail of whoever drives, and its scale if it has one.
+            let trail = self.driven_trail(&s).map(|(l, _)| {
+                let gradient = l.gradient()?.clone();
+                let range = s.driven_range(&gradient, spreads);
+                Some(Legend { gradient, range })
+            });
             // The followed ghost before the others.
             let mut all = s.focus().map(|f| f.0).into_iter().chain(drawn());
             let key = all.find(|k| {
@@ -236,9 +362,18 @@ impl TracksView {
                     (None, None) => true,
                 };
                 fits && g.is_some() && is_drawn(k)
-            })?;
+            });
+            let Some(key) = key else {
+                let legend = trail.flatten().filter(|_| target.is_none())?;
+                return Some(LinesScale {
+                    legend,
+                    whose: None,
+                });
+            };
             let legend = s.legend(key, spreads)?;
-            let is_common = drawn().all(|k| s.legend(k, spreads).as_ref() == Some(&legend));
+            let is_same = |l: Option<&Legend>| l == Some(&legend);
+            let is_common = trail.is_none_or(|l| is_same(l.as_ref()))
+                && drawn().all(|k| is_same(s.legend(k, spreads).as_ref()));
             let whose = (!is_common).then_some(key);
             Some(LinesScale { legend, whose })
         };
@@ -263,13 +398,9 @@ impl TracksView {
             let race = s.race.as_ref();
             if !held.is_empty() {
                 let ghosts = || race.into_iter().flat_map(|r| &r.ghosts);
-                held.keep(|id| ghosts().any(|e| line_id(e.key) == id));
+                held.keep(|id| id == DRIVEN || ghosts().any(|e| line_id(e.key) == id));
             }
-            let wanted = |key| {
-                Self::drawn_as(&s, edited, key)
-                    .shown
-                    .unwrap_or(self.lines.on)
-            };
+            let wanted = |key| self.lines.shows(&Self::drawn_as(&s, edited, key));
             let mut shown = race.into_iter().flat_map(|r| r.shown(&s.doc));
             let next = shown.find(|(k, _)| !held.holds(line_id(*k)) && wanted(*k));
             // What does not fit is not tried again and again.
@@ -293,13 +424,18 @@ impl TracksView {
         {
             self.lines.runs.insert(line_id(k), Arc::downgrade(d));
         }
-        let put = self.screen.put_line(line_id(k), &line(d, color(k)));
+        let put = self
+            .screen
+            .put_line(line_id(k), &line(d, self.playback.color(k)));
         self.stop_what_failed();
         put
     }
 
-    /// The lines of runs that have been driven again since they were uploaded, in the frame in which that happened.
+    /// The lines that are others now than when they were uploaded, in the frame in which that happened: the trail of the car that is driven, and
+    /// those of runs that have been driven again.
     pub(super) fn renew_lines(&mut self) {
+        self.grow_trail();
+        self.stop_what_failed();
         if self.lines.runs.is_empty() || self.is_driving() {
             return;
         }
@@ -322,12 +458,18 @@ impl TracksView {
         }
     }
 
-    /// The driven lines of this frame, the first of the list over the others.
+    /// The driven lines of this frame, in the order in which they are painted.
     pub(super) fn ghost_lines(&self) -> Rc<[LineDraw]> {
         let s = self.playback.state();
         let held = &self.screen.picture.lines;
         let pixels = self.lines.pixels.get();
-        let of = (held.changes(), self.lines.on, self.on_top, pixels.to_bits());
+        let of = (
+            held.changes(),
+            self.lines.on,
+            self.on_top,
+            pixels.to_bits(),
+            s.drive.wheel().map(trail_start),
+        );
         // The same moment as the cars'.
         held.set_clock(s.stage.transport.moment() as f32);
         let mut drawn = self.lines.drawn.borrow_mut();
@@ -335,6 +477,7 @@ impl TracksView {
             revision,
             of: last,
             from,
+            trail,
             lines,
             by,
             spreads,
@@ -362,8 +505,12 @@ impl TracksView {
         // Most of what changes a session has nothing to do with lines, such as a pause.
         let fits = |((key, d, start), f): ((GhostKey, &Arc<Driver>, i32), &Source)| {
             let same = f.key == key && f.start == start;
-            same && std::ptr::eq(f.driver.as_ptr(), Arc::as_ptr(d)) && f.look == drawn_as(key)
+            same && std::ptr::eq(f.driver.as_ptr(), Arc::as_ptr(d))
+                && f.look == drawn_as(key)
+                && f.color == color_in(&s, key)
         };
+        let driven = self.driven_trail(&s).filter(|_| held.holds(DRIVEN));
+        let is_same = is_same && driven == *trail;
         if is_same && shown().count() == from.len() && shown().zip(&*from).all(fits) {
             return Rc::clone(lines);
         }
@@ -376,8 +523,9 @@ impl TracksView {
                 driver: Arc::downgrade(d),
                 start,
                 look: l.clone(),
+                color: color_in(&s, key),
             });
-            if !l.shown.unwrap_or(self.lines.on) {
+            if !self.lines.shows(&l) {
                 continue;
             }
             let id = line_id(key);
@@ -398,19 +546,36 @@ impl TracksView {
                     by.insert(id, g.by);
                 }
             }
-            held.dress(id, look(&l, color(key), range, start, pixels, through));
+            held.dress(
+                id,
+                look(&l, color_in(&s, key), range, start, pixels, through),
+            );
             all.push(LineDraw {
                 id,
                 through: l.through == Some(Through::Full),
             });
         }
+        // The first of the list over the others, and one's own over all.
         all.reverse();
+        if let Some((l, start)) = &driven {
+            let range = l.gradient().map(|g| s.driven_range(g, spreads));
+            let range = range.unwrap_or([0.0, 1.0]);
+            held.dress(
+                DRIVEN,
+                look(l, DRIVEN_COLOR, range, *start, pixels, through),
+            );
+            all.push(LineDraw {
+                id: DRIVEN,
+                through: l.through == Some(Through::Full),
+            });
+        }
+        *trail = driven;
         *lines = all.into();
         Rc::clone(lines)
     }
 }
 
 #[cfg(all(test, feature = "review-renders", not(target_arch = "wasm32")))]
-mod renders;
+pub mod renders;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

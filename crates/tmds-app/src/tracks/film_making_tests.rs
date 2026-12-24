@@ -1,0 +1,612 @@
+//! Films from the first click to the finished file. Without a ROM they are numbered pictures of made-up ghosts, which need no encoder; against the ROM they
+//! are .mp4 files, looked at picture by picture with `ffmpeg`, which knows nothing of us. Skipped loudly without a GPU adapter.
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+use serde_json::{Value as Json, json};
+use tmds_core::ghosts::Medal;
+use tmds_session::{Caller, GhostsFollow, JobState, Kind, PlaybackSeek};
+
+use super::TracksView;
+use super::camera::Mode;
+use super::film_tests::draws;
+#[cfg(windows)]
+use super::film_tests::{pixels, settle_whole};
+#[cfg(windows)]
+use super::ghost_tests::rom_view;
+use super::ghost_tests::{frame, settle, view};
+use crate::films::{Films, To};
+use crate::sounds::output::output;
+use crate::sounds::race::RaceSound;
+use crate::test_gpu::{Gpu, gpu};
+use crate::test_ui::{Patience, Window};
+#[cfg(windows)]
+use crate::viewers::SourceView;
+
+/// A folder of its own, which goes at the end.
+struct Place(PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let n = std::process::id();
+        let at = std::env::temp_dir().join(format!("tmds-app-film-{name}-{n}"));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).expect("a folder");
+        Self(at)
+    }
+
+    /// The names of what is in it.
+    fn names(&self) -> Vec<String> {
+        names(&self.0)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let all = std::fs::read_dir(folder).expect("a folder").flatten();
+    let mut all: Vec<String> = all.map(|f| f.file_name().display().to_string()).collect();
+    all.sort();
+    all
+}
+
+/// The view with three made-up ghosts, all there, and with sounds.
+fn made_up(gpu: &Gpu) -> (Window, TracksView, Films) {
+    let mut w = Window::new(Some(gpu), [1000, 700]);
+    let mut v = view(&w);
+    v.sound = RaceSound::made_up(output());
+    settle(&mut w, &mut v);
+    v.set_mode(Mode::Follow);
+    let films = v.films.clone();
+    (w, v, films)
+}
+
+/// Numbered pictures, small and few.
+fn small() -> Json {
+    json!({ "kind": "pictures", "size_px": [96, 64], "rate": 30, "from_step": 20, "to_step": 40 })
+}
+
+fn path(path: &Path) -> To {
+    To::Path {
+        path: path.into(),
+        overwrite: false,
+    }
+}
+
+fn begin(w: &Window, v: &TracksView, films: &Films, with: Json, to: To) -> Json {
+    let begun = films.export(&w.ctx, &w.host, v, with, to);
+    begun.unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A turn of the app: the film's, then a pass of the UI.
+fn turn(w: &mut Window, v: &mut TracksView, films: &Films) {
+    films.turn(&w.ctx, &w.host);
+    frame(w, v, Vec::new());
+}
+
+fn finish(w: &mut Window, v: &mut TracksView, films: &Films) -> (String, bool) {
+    let patience = Patience::new();
+    while films.is_busy() {
+        turn(w, v, films);
+        patience.check("the end of the film");
+    }
+    films.told().expect("a word about it")
+}
+
+/// Every file in a folder, with what is in it.
+fn all_of(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let read = |n: String| {
+        let bytes = std::fs::read(folder.join(&n)).expect("reads");
+        (n, bytes)
+    };
+    names(folder).into_iter().map(read).collect()
+}
+
+/// The same race gives the same film, whether the race stands on the screen or the visitor plays, drives and looks elsewhere meanwhile.
+#[test]
+fn nothing_that_happens_meanwhile_gets_into_a_film() {
+    let Some(gpu) = gpu("nothing_that_happens_meanwhile_gets_into_a_film") else {
+        return;
+    };
+    let place = Place::new("meanwhile");
+    let (mut w, mut v, films) = made_up(&gpu);
+    let to = place.0.join("quiet");
+    let answer = begin(&w, &v, &films, small(), path(&to));
+    // 20 steps are a third of a second.
+    assert_eq!(answer["pictures"], 11);
+    assert_eq!(answer["sound"], true);
+    let job = answer["job"].as_str().expect("a job").to_owned();
+    let (text, is_error) = finish(&mut w, &mut v, &films);
+    assert_eq!((text.as_str(), is_error), ("Saved as quiet.", false));
+    let got = w
+        .host
+        .shell()
+        .session()
+        .call(Caller::Person, "jobs.get", json!({ "job": job }));
+    assert_eq!(got.expect("known")["state"], "done");
+    let quiet = all_of(&to);
+    let mut want: Vec<String> = (0..11).map(|n| format!("picture-{n:06}.png")).collect();
+    want.push("sound.wav".into());
+    assert_eq!(quiet.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), want);
+    // 11 pictures of 1600 samples, each 4 bytes.
+    assert_eq!(quiet[11].1.len(), 44 + 11 * 1600 * 4);
+    assert!(quiet[11].1[44..].iter().any(|b| *b != 0), "it is heard");
+
+    let to = place.0.join("busy");
+    begin(&w, &v, &films, small(), path(&to));
+    // The film waits for whoever drives. They begin before its first turn, or a fast computer would be done with it.
+    let call = |w: &Window, name: &str| {
+        let done = w
+            .host
+            .shell()
+            .session()
+            .call(Caller::Person, name, json!({}));
+        done.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    call(&w, "drive.start");
+    turn(&mut w, &mut v, &films);
+    for _ in 0..20 {
+        turn(&mut w, &mut v, &films);
+    }
+    assert_eq!(names(&to), Vec::<String>::new());
+    w.frame(Vec::new(), |ui| films.line(ui));
+    assert!(
+        w.text.contains("The video waits while you drive."),
+        "{}",
+        w.text
+    );
+    assert!(films.is_busy());
+    call(&w, "drive.stop");
+    // Another ghost, another camera, and in the end no race at all.
+    v.playback.run(GhostsFollow::of(Medal::Bronze));
+    v.set_mode(Mode::Overview);
+    v.playback.play();
+    turn(&mut w, &mut v, &films);
+    v.playback.open(None);
+    assert!(!finish(&mut w, &mut v, &films).1);
+    let busy = all_of(&to);
+    assert!(quiet == busy, "it is another film");
+    if draws(&gpu) {
+        assert!(quiet[0].1 != quiet[10].1, "nothing moves");
+    }
+}
+
+#[test]
+fn a_cancelled_film_leaves_nothing() {
+    let Some(gpu) = gpu("a_cancelled_film_leaves_nothing") else {
+        return;
+    };
+    let place = Place::new("cancelled");
+    let (mut w, mut v, films) = made_up(&gpu);
+    let mut long = small();
+    long["to_step"] = 300.into();
+    let answer = begin(&w, &v, &films, long.clone(), path(&place.0.join("a")));
+    let patience = Patience::new();
+    let pictures = |place: &Place| match place.0.join("a") {
+        a if a.exists() => names(&a).len(),
+        _ => 0,
+    };
+    while pictures(&place) == 0 {
+        turn(&mut w, &mut v, &films);
+        patience.check("the first picture");
+    }
+    // A second one has to wait.
+    let e = films.export(&w.ctx, &w.host, &v, long, path(&place.0.join("b")));
+    assert_eq!(e.expect_err("busy").kind, Kind::Busy);
+    w.frame(Vec::new(), |ui| films.line(ui));
+    assert!(w.text.contains("Saving a video"), "{}", w.text);
+    w.click("Cancel", |ui| films.line(ui));
+    let (text, is_error) = finish(&mut w, &mut v, &films);
+    assert!(text.contains("cancelled") && !is_error, "{text}");
+    assert_eq!(place.names(), Vec::<String>::new());
+    let job = answer["job"].as_str().and_then(|j| j[1..].parse().ok());
+    let session = w.host.shell().session();
+    let state = session.job(tmds_session::JobId(job.expect("a job")));
+    let Some(JobState::Failed(e)) = state else {
+        panic!("{state:?}");
+    };
+    assert_eq!(e.kind, Kind::Cancelled);
+    drop(session);
+    // Its line goes when somebody has read it.
+    w.frame(Vec::new(), |ui| films.line(ui));
+    w.click("OK", |ui| films.line(ui));
+    assert_eq!(films.told(), None);
+
+    // The window closes in the middle.
+    begin(&w, &v, &films, small(), path(&place.0.join("c")));
+    films.turn(&w.ctx, &w.host);
+    drop((v, films));
+    assert_eq!(place.names(), Vec::<String>::new());
+}
+
+#[test]
+fn what_cannot_be_is_refused_before_anything_is_written() {
+    let Some(gpu) = gpu("what_cannot_be_is_refused_before_anything_is_written") else {
+        return;
+    };
+    let place = Place::new("refused");
+    let (mut w, mut v, films) = made_up(&gpu);
+    let with = |more: Json| {
+        let mut p = small();
+        for (k, v) in more.as_object().expect("an object") {
+            p[k] = v.clone();
+        }
+        p
+    };
+    for (more, field) in [
+        (json!({ "size_px": [97, 63], "kind": "mp4" }), "size"),
+        (json!({ "size_px": [8000, 64] }), "size_px"),
+        (json!({ "size_px": [10, 10] }), "size"),
+        (json!({ "from_step": -500 }), "from_step"),
+        (json!({ "to_step": 20 }), "to_step"),
+        (json!({ "to_step": 99_999 }), "to_step"),
+        (json!({ "rate": 1000 }), "rate"),
+        (json!({ "speed": 0.0 }), "speed"),
+        (json!({ "speed": -1.0 }), "speed"),
+        (json!({ "speed": 0.5, "sound": true }), "sound"),
+    ] {
+        let e = films
+            .export(
+                &w.ctx,
+                &w.host,
+                &v,
+                with(more.clone()),
+                path(&place.0.join("a")),
+            )
+            .expect_err("refused");
+        assert_eq!(e.kind, Kind::Invalid, "{more}: {e}");
+        assert!(e.data.contains(&("field", json!(field))), "{more}: {e}");
+    }
+    // The plan is the same without a file.
+    let plan = |more: Json| films.get_plan(&w.ctx, &w.host, with(more));
+    // The limits are those of the schema.
+    let schema = tmds_session::spec("video.export").expect("there").schema();
+    for (field, step) in [("rate", 1.0), ("speed", 0.01)] {
+        let of = &schema["properties"][field];
+        let limit = |name: &str| of[name].as_f64().expect("a limit");
+        let number = |v: f64| match field {
+            "rate" => json!(v as i64),
+            _ => json!(v),
+        };
+        for (inside, outside) in [
+            (limit("minimum"), limit("minimum") - step),
+            (limit("maximum"), limit("maximum") + step),
+        ] {
+            plan(json!({ field: number(inside) })).unwrap_or_else(|e| panic!("{field}: {e}"));
+            let e = plan(json!({ field: number(outside) })).expect_err("outside");
+            assert_eq!(e.kind, Kind::Invalid, "{field} {outside}");
+        }
+    }
+    let p = plan(json!({ "speed": 0.25 })).expect("a plan");
+    assert_eq!((&p["pictures"], &p["sound"]), (&json!(41), &json!(false)));
+    let p = plan(json!({ "from_step": null, "to_step": null })).expect("a plan");
+    // Gold, which is alone, takes 300 steps, and its recording is 50 longer.
+    assert_eq!((&p["from_step"], &p["to_step"]), (&json!(0), &json!(350)));
+    assert_eq!(p["possible"], true);
+    assert!(plan(json!({ "nonsense": 1 })).is_err());
+
+    // A folder that is there is nobody's to fill.
+    let there = place.0.join("there");
+    std::fs::create_dir(&there).expect("a folder");
+    begin(&w, &v, &films, small(), path(&there));
+    let (text, is_error) = finish(&mut w, &mut v, &films);
+    assert!(
+        is_error && text.starts_with("No video was saved."),
+        "{text}"
+    );
+    assert_eq!(names(&there), Vec::<String>::new());
+    // Without a ghost there is nothing to see.
+    v.playback.show([false; 3]);
+    let e = films.export(&w.ctx, &w.host, &v, small(), path(&there));
+    assert_eq!(e.expect_err("nobody").why(), Some("no_ghost"));
+    v.playback.open(None);
+    let e = films.export(&w.ctx, &w.host, &v, small(), path(&there));
+    assert_eq!(e.expect_err("no race").why(), Some("no_track"));
+}
+
+/// The button, the card, a choice, and the film is there.
+#[test]
+fn a_film_by_hand() {
+    let Some(gpu) = gpu("a_film_by_hand") else {
+        return;
+    };
+    let place = Place::new("by-hand");
+    let (mut w, mut v, films) = made_up(&gpu);
+    films.choose_next(Some(place.0.join("by hand")));
+    let show = |ui: &mut egui::Ui, v: &mut TracksView| {
+        v.ghost_frame(ui);
+        let rect = ui.available_rect_before_wrap();
+        v.viewport(ui);
+        v.film_over(ui, rect);
+    };
+    v.playback
+        .run(PlaybackSeek::of(tmds_session::Moment::Step(330.0)));
+    v.playback.play();
+    w.click("Save as video", |ui| show(ui, &mut v));
+    assert!(!v.playback.playing(), "it stands while somebody chooses");
+    for said in [
+        "the start",
+        "the finish",
+        "1920 x 1080",
+        "With sound",
+        "Close",
+    ] {
+        assert!(w.text.contains(said), "{said}: {}", w.text);
+    }
+    w.click("More", |ui| show(ui, &mut v));
+    for _ in 0..30 {
+        w.frame(Vec::new(), |ui| show(ui, &mut v));
+    }
+    w.click("Numbered pictures instead", |ui| show(ui, &mut v));
+    w.click("the start", |ui| show(ui, &mut v));
+    w.click("here, where", |ui| show(ui, &mut v));
+    w.click("1920 x 1080", |ui| show(ui, &mut v));
+    w.click("1280 x 720", |ui| show(ui, &mut v));
+    assert!(
+        w.text
+            .contains("pictures, seen with the camera you have now"),
+        "{}",
+        w.text
+    );
+    assert!(w.text.contains("0:00 long"), "{}", w.text);
+    w.click("Save video", |ui| show(ui, &mut v));
+    assert!(
+        !w.text.contains("With sound"),
+        "the card is closed: {}",
+        w.text
+    );
+    let (text, is_error) = finish(&mut w, &mut v, &films);
+    assert_eq!((text.as_str(), is_error), ("Saved as by hand.", false));
+    // From step 330 or a little later to the end of the recording, at 350.
+    let all = names(&place.0.join("by hand"));
+    assert!((5..25).contains(&all.len()), "{} files", all.len());
+    assert!(all.contains(&"sound.wav".to_owned()));
+
+    // Whoever changes their mind in the dialog gets no film, and no reproach.
+    films.choose_next(None);
+    w.frame(Vec::new(), |ui| films.line(ui));
+    w.click("OK", |ui| films.line(ui));
+    w.frame(Vec::new(), |ui| show(ui, &mut v));
+    w.click("Save as video", |ui| show(ui, &mut v));
+    w.click("Save video", |ui| show(ui, &mut v));
+    let patience = Patience::new();
+    while films.is_busy() {
+        turn(&mut w, &mut v, &films);
+        patience.check("the dialog's end");
+    }
+    assert_eq!(films.told(), None);
+    assert_eq!(place.names(), ["by hand"]);
+}
+
+// --- against the ROM ----------------------------------------------------------------------------------------
+
+/// What `ffmpeg` reads out of a film.
+#[cfg(windows)]
+fn read_back(film: &Path, args: &[&str]) -> Vec<u8> {
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(film)
+        .args(args)
+        .output()
+        .expect("this test needs ffmpeg");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "ffmpeg: {said}");
+    out.stdout
+}
+
+/// How far apart two pictures are on average, in steps of 255.
+#[cfg(windows)]
+fn apart(rgba: &[u8], rgb: &[u8]) -> f64 {
+    let pairs = rgba.as_chunks::<4>().0.iter().zip(rgb.as_chunks::<3>().0);
+    let off = pairs.map(|(a, b)| (0..3).map(|k| u64::from(a[k].abs_diff(b[k]))).sum::<u64>());
+    off.sum::<u64>() as f64 / rgb.len() as f64
+}
+
+/// A real race as an .mp4 from Windows' own encoder: every picture is the one that belongs there, and the sound begins to the sample. With
+/// `TMDS_RENDER_DIR` the film stays there, outside the repository, to be looked at.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs TMDS_ROM and ffmpeg"]
+fn a_real_race_as_mp4() {
+    use tmds_video::{Clock, Filled, Ratio, SoundSource};
+
+    let Some(gpu) = gpu("a_real_race_as_mp4") else {
+        return;
+    };
+    let place = Place::new("real");
+    let mut w = Window::new(Some(&gpu), [1200, 800]);
+    let mut v = rom_view(&w);
+    v.select("sta/easy/0").expect("a track");
+    settle_whole(&mut w, &mut v);
+    v.playback.run(tmds_session::LinesSet {
+        shown: true.into(),
+        ..tmds_session::LinesSet::of()
+    });
+    v.set_mode(Mode::Follow);
+    settle_whole(&mut w, &mut v);
+    let films = v.films.clone();
+    let size = (1280_u32, 720_u32);
+    let (from, to) = (-181_i64, 420_i64);
+    let with = json!({ "size_px": [size.0, size.1], "from_step": from, "to_step": to });
+    let file = place.0.join("race.mp4");
+    let patience = Patience::new();
+    let answer = loop {
+        match films.export(&w.ctx, &w.host, &v, with.clone(), path(&file)) {
+            Ok(a) => break a,
+            Err(e) if e.kind == Kind::NotReady => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            Err(e) => panic!("{e}"),
+        }
+        patience.check("the encoder's answer");
+    };
+    // The same race again, to compare with.
+    let order = super::film::FilmOrder {
+        size,
+        countdown: true,
+        shown: super::film::Shown::default(),
+    };
+    let again = v.race_film(&w.ctx, &order).expect("a race");
+    let start = std::time::Instant::now();
+    let patience = Patience::new();
+    let mut turns = Vec::new();
+    while films.is_busy() {
+        let turn = std::time::Instant::now();
+        films.turn(&w.ctx, &w.host);
+        turns.push(turn.elapsed());
+        w.host.turn_by(&w.ctx, 0.0);
+        patience.check("the film");
+    }
+    let took = start.elapsed();
+    // So long nobody can click.
+    turns.sort();
+    let late = turns.iter().filter(|t| t.as_millis() >= 20).count();
+    println!(
+        "{} turns, half of them {:.1?} or less, {late} of 20 ms or more, the longest ones {:.0?}",
+        turns.len(),
+        turns[turns.len() / 2],
+        &turns[turns.len().saturating_sub(5)..]
+    );
+    let told = films.told().expect("a word");
+    assert_eq!(told, ("Saved as race.mp4.".into(), false));
+    assert_eq!(place.names(), ["race.mp4"], "nothing else is left");
+    let rate = Ratio { num: 60, den: 1 };
+    let clock = Clock::new(from, to, rate, Ratio::ONE);
+    assert_eq!(answer["pictures"], clock.pictures());
+    let bytes = std::fs::metadata(&file).expect("the film").len();
+    println!(
+        "{} pictures in {took:.1?}, {bytes} bytes, {} expected",
+        clock.pictures(),
+        answer["about_bytes"]
+    );
+
+    // Its pictures, one after the other.
+    let args = [
+        "-vf",
+        "scale=in_color_matrix=bt709:in_range=tv,format=rgb24",
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "rawvideo",
+        "-",
+    ];
+    let all = read_back(&file, &args);
+    let one = 3 * (size.0 * size.1) as usize;
+    assert_eq!(all.len(), one * clock.pictures() as usize);
+    let (mut worst, mut nearer, mut told_apart) = ((0.0_f64, 0), Vec::new(), 0);
+    let mut sum = 0.0;
+    let mut before: Option<Vec<u8>> = None;
+    for (n, got) in (0..).zip(all.chunks_exact(one)) {
+        let want = pixels(&gpu, &again, n, clock.picture(n));
+        let off = apart(&want, got);
+        sum += off;
+        if off > worst.0 {
+            worst = (off, n);
+        }
+        if let Some(b) = &before {
+            let other = apart(b, got);
+            // Where nothing moves nobody can tell.
+            if apart(b, &drop_alpha(&want)) > 1.0 {
+                told_apart += 1;
+                if other <= off {
+                    nearer.push(n);
+                }
+            }
+        }
+        before = Some(want);
+    }
+    let mean = sum / clock.pictures() as f64;
+    println!(
+        "off by {mean:.2} of 255, at most by {:.2} in picture {}; {told_apart} pictures differ from the one before",
+        worst.0, worst.1
+    );
+    assert!(worst.0 < 9.0 && mean < 4.0, "{worst:?} {mean}");
+    assert!(told_apart > 300, "{told_apart}");
+    assert_eq!(
+        nearer,
+        Vec::<u64>::new(),
+        "these look like the picture before"
+    );
+
+    // Its sound, against the mixer's own.
+    let raw = read_back(&file, &["-map", "0:a", "-f", "f32le", "-"]);
+    let got: Vec<f32> = raw
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        .collect();
+    let mut sound = again.sound(clock).expect("a sound");
+    let mut want = vec![[0.0_f32; 2]; clock.samples() as usize];
+    let patience = Patience::new();
+    while sound.fill(0, &mut want).expect("a sound") == Filled::NotYet {
+        patience.check("the sound");
+    }
+    let peak = want
+        .iter()
+        .map(|s| s[0].abs().max(s[1].abs()))
+        .fold(0.0, f32::max);
+    println!("the loudest sample: {peak:.2}");
+    assert!((0.05..0.95).contains(&peak), "{peak}");
+    // The first beep, the "go", and a place in the race.
+    for step in [-180, 0, 300] {
+        let at = clock.first_sample_of(step) as usize;
+        let piece: Vec<f32> = want[at..at + 4800].iter().map(|s| s[0]).collect();
+        let fits = |shift: isize| -> f32 {
+            let pairs = piece.iter().enumerate();
+            pairs
+                .map(|(i, s)| s * got[(at + i).saturating_add_signed(shift)])
+                .sum()
+        };
+        let best = (-30..=30).max_by(|a, b| fits(*a).total_cmp(&fits(*b)));
+        assert_eq!(best, Some(0), "the sound of step {step}");
+    }
+    if let Some(keep) = std::env::var_os("TMDS_RENDER_DIR") {
+        std::fs::copy(&file, Path::new(&keep).join("race.mp4")).expect("a copy");
+    }
+}
+
+/// The film that `tests/browser/films.py` compares the browsers' with: what their visitor saves, from Windows' encoder.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_the_browsers_film() {
+    let to = std::env::var_os("TMDS_RENDER_DIR").expect("TMDS_RENDER_DIR says where it goes");
+    let to = PathBuf::from(to).join("native.mp4");
+    let gpu = gpu("write_the_browsers_film").expect("a GPU");
+    let mut w = Window::new(Some(&gpu), [1200, 800]);
+    let mut v = rom_view(&w);
+    v.select("sta/practice/0").expect("a track");
+    v.set_mode(Mode::Follow);
+    settle_whole(&mut w, &mut v);
+    let films = v.films.clone();
+    let with = json!({ "size_px": [1280, 720] });
+    let patience = Patience::new();
+    loop {
+        let to = To::Path {
+            path: to.clone(),
+            overwrite: true,
+        };
+        match films.export(&w.ctx, &w.host, &v, with.clone(), to) {
+            Ok(_) => break,
+            Err(e) if e.kind == Kind::NotReady => patience.check("the encoder's answer"),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    while films.is_busy() {
+        films.turn(&w.ctx, &w.host);
+        patience.check("the film");
+    }
+    assert_eq!(films.told(), Some(("Saved as native.mp4.".into(), false)));
+}
+
+#[cfg(windows)]
+fn drop_alpha(rgba: &[u8]) -> Vec<u8> {
+    let all = rgba.as_chunks::<4>().0;
+    all.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
+}

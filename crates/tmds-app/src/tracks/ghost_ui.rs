@@ -8,7 +8,7 @@ use tmds_core::cars::{CarLibrary, CarRig};
 use tmds_core::ghosts::{Medal, MedalGhost, StreamEnd};
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{Medals, Track};
-use tmds_session::{GhostKey, Placed, Race, Recording, gap, point_name};
+use tmds_session::{GhostKey, Placed, Race, Recording, point_name};
 
 use super::garage::Car;
 use super::picture::TrackPicture;
@@ -18,8 +18,8 @@ use super::{Opened, TracksView, scene};
 const AHEAD: egui::Color32 = egui::Color32::from_rgb(80, 205, 225);
 const BEHIND: egui::Color32 = egui::Color32::from_rgb(235, 120, 100);
 
-/// The colour of a ghost's line, name and marks. The project's own take turns until they have a colour of their own (R4.2).
-pub fn color(key: GhostKey) -> [u8; 3] {
+/// The colour of a ghost's line, name and marks while nobody has chosen one ([`super::ghosts::Playback::color`]). The project's own take turns.
+pub fn usual_color(key: GhostKey) -> [u8; 3] {
     const OWN: [[u8; 3]; 6] = [
         [120, 190, 255],
         [255, 140, 200],
@@ -68,6 +68,8 @@ impl From<&Placed> for Car {
             skin: p.skin,
             parts: p.parts,
             shadow: p.shadow,
+            lamps: None,
+            solid: p.solid,
         }
     }
 }
@@ -199,13 +201,19 @@ impl TracksView {
         ctx.request_repaint();
     }
 
-    /// Beside the picture: the followed ghost's checkpoints, what is odd about the ghosts, and what can be switched on.
+    /// This part of the ghosts' page alone, as the recorded walks have it.
+    #[cfg(test)]
     pub(super) fn ghost_info(&mut self, ui: &mut egui::Ui) {
         if !self.playback.has_race() {
             return;
         }
         ui.add_space(6.0);
         ui.strong("Ghosts");
+        self.ghost_more(ui);
+    }
+
+    /// The driven lines, how the cars look, what is odd about the ghosts, and the followed ghost's checkpoints.
+    pub(super) fn ghost_more(&mut self, ui: &mut egui::Ui) {
         self.lines_option(ui);
         let before = self.playback.detailed;
         ui.checkbox(&mut self.playback.detailed, "Detailed cars")
@@ -231,13 +239,6 @@ impl TracksView {
                  pressed.",
             );
         }
-        let older = self.playback.state().older;
-        if older > 0 {
-            let (s, are) = if older == 1 { ("", "is") } else { ("s", "are") };
-            ui.weak(format!(
-                "{older} older ghost{s} of this track {are} in the library: \"Watch it\" there brings one here."
-            ));
-        }
     }
 
     fn splits(&mut self, ui: &mut egui::Ui) {
@@ -248,17 +249,36 @@ impl TracksView {
         let mut chosen = versus;
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("{} against", self.playback.name(focus)));
-            let others = self.playback.list().into_iter().filter(|k| *k != focus);
+            // Of many, those that somebody would look for here; every other one can be compared from the list.
+            let all = self.playback.list();
+            let is_long = all.len() > super::ghost_list::FEW;
+            let others = all
+                .into_iter()
+                .filter(|k| *k != focus && (!is_long || k.medal().is_some() || Some(*k) == versus));
             for k in others {
                 ui.selectable_value(&mut chosen, Some(k), self.playback.name_inside(k));
             }
         });
         if let Some(m) = chosen.filter(|_| chosen != versus) {
             self.playback.versus = m;
+            self.screen.render_needed = true;
         }
         let (Some((k, d)), other) = (self.playback.focus(), self.playback.versus()) else {
             return;
         };
+        let other = other.map(|(o, _)| o);
+        if other.is_some_and(|o| self.playback.state().start_apart(k, o)) {
+            // Only then the two are not the same.
+            ui.horizontal_wrapped(|ui| {
+                let p = &mut self.playback;
+                ui.selectable_value(&mut p.on_the_timeline, false, "Race time")
+                    .on_hover_text("Who drives faster: each counted from its own start");
+                ui.selectable_value(&mut p.on_the_timeline, true, "On the timeline")
+                    .on_hover_text(
+                        "Who is there first when you watch both, though they do not start together",
+                    );
+            });
+        }
         let passed = d.live(self.playback.ticks_of(k)).passed;
         egui::Grid::new("tracks_splits")
             .num_columns(3)
@@ -272,7 +292,7 @@ impl TracksView {
                     ui.label(text(point_name(s.point)))
                         .on_hover_text("The number is the one on the track's markers.");
                     ui.label(text(raw_time(s.time_raw)).monospace());
-                    match other.as_ref().and_then(|(_, o)| gap(s, o)) {
+                    match other.and_then(|o| self.playback.gap(s, k, o)) {
                         Some(g) => gap_text(ui, &g),
                         None => {
                             ui.label("");

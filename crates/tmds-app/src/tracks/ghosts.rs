@@ -5,11 +5,11 @@ use std::cell::{Ref, RefCell};
 use std::sync::Arc;
 
 use tmds_core::cars::CarRig;
-use tmds_core::ghosts::Medal;
+use tmds_core::ghosts::{Interpolation, Medal, Split};
 use tmds_core::pieces::Environment;
 use tmds_session::{
-    Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, State, Studio,
-    View, WhichCamera,
+    Behind, CameraSet, CarOptions, Chase, Driver, GhostKey, Placed, Race, Recording, SeenView,
+    State, Studio, WhichCamera,
 };
 
 use crate::model_view::camera::Orbit;
@@ -24,6 +24,8 @@ pub struct Playback {
     /// The near model with its wheels, as in the game's replay of the last race; else the one it draws for other cars.
     pub detailed: bool,
     pub names: bool,
+    /// Whether two ghosts that do not start together are compared as they are seen, and not each from its own start.
+    pub on_the_timeline: bool,
     /// The camera behind the car of the race with this serial number.
     chase: RefCell<Option<(u64, Chase)>>,
 }
@@ -36,8 +38,18 @@ impl Playback {
             hide_overlaps: true,
             detailed: true,
             names: true,
+            on_the_timeline: false,
             chase: RefCell::new(None),
         }
+    }
+
+    /// Shows the race as another one does.
+    pub fn like(&mut self, other: &Self) {
+        self.versus = other.versus;
+        self.hide_overlaps = other.hide_overlaps;
+        self.detailed = other.detailed;
+        self.names = other.names;
+        self.on_the_timeline = other.on_the_timeline;
     }
 
     pub fn state(&self) -> Ref<'_, State> {
@@ -101,6 +113,20 @@ impl Playback {
             skins.insert(0, own);
         }
         skins
+    }
+
+    /// The colour that tells a ghost from the others.
+    pub fn color(&self, key: GhostKey) -> [u8; 3] {
+        color_in(&self.studio.read(), key)
+    }
+
+    /// How far a ghost is behind another one at a place, as the race display writes it.
+    pub fn gap(&self, at: &Split, key: GhostKey, other: GhostKey) -> Option<String> {
+        let gap = self
+            .studio
+            .read()
+            .gap(at, (key, other), self.on_the_timeline)?;
+        Some(gap.to_string())
     }
 
     /// What a ghost is called, at the start of a line.
@@ -174,26 +200,26 @@ impl Playback {
         tmds_session::cars(&self.studio.read(), rig, options, painted)
     }
 
-    /// The game's camera behind the car that is driven, or else behind [`Playback::focus`], and its vertical field of view on the DS
-    /// screen.
-    pub fn chase(&self) -> Option<(View, f32)> {
+    /// What the chosen camera of the game sees with the car that is driven, or else with [`Playback::focus`].
+    pub fn chase(&self) -> Option<SeenView> {
         let s = self.studio.read();
         let (race, t) = (s.race.as_ref()?, &s.stage.transport);
-        if let Some(w) = s.drive.wheel() {
-            return Some((w.view(), Chase::new(race.chase).fov_y()));
+        if s.drive.wheel().is_some() {
+            return s.driver_sees();
         }
-        let (key, d) = s.focus()?;
+        let choice = s.cameras();
+        let (key, _) = s.focus()?;
+        let watched = s.watched(key)?;
         let mut chase = self.chase.borrow_mut();
-        if chase
-            .as_ref()
-            .is_none_or(|(serial, _)| *serial != race.serial)
-        {
-            *chase = Some((race.serial, Chase::new(race.chase)));
+        let is_its =
+            |(serial, c): &(u64, Chase)| *serial == race.serial && *c.cameras() == race.cameras;
+        if !chase.as_ref().is_some_and(is_its) {
+            *chase = Some((race.serial, Chase::new(race.cameras)));
         }
         let (_, chase) = chase.as_mut()?;
-        let smooth = t.speed < 1.0;
-        let view = chase.view(key, &d.ghost, s.own_ticks(key), smooth)?;
-        Some((view, chase.fov_y()))
+        // The camera goes as the cars do, or they would tremble in front of it.
+        let smooth = t.interpolation() == Interpolation::Linear;
+        chase.view(&watched, &choice, s.own_ticks(key), smooth)
     }
 
     /// How the view behind the car has been turned by hand.
@@ -206,6 +232,12 @@ impl Playback {
             ..super::camera::behind()
         }
     }
+}
+
+/// [`Playback::color`] for whoever reads the state already.
+pub fn color_in(s: &State, key: GhostKey) -> [u8; 3] {
+    let chosen = s.whose(key).and_then(|w| s.doc.colour(w));
+    chosen.map_or_else(|| super::ghost_ui::usual_color(key), |c| c.0)
 }
 
 /// Tests set the scene with the same commands, applied at once.
@@ -371,6 +403,42 @@ mod tests {
         assert_eq!(names(&p), (key(Medal::Silver), None), "nobody is left");
         p.show([false; 3]);
         assert_eq!(names(&p), (None, None));
+    }
+
+    /// Whenever the car glides between two records, so does the camera behind it, at every speed. Else the car trembles in the picture.
+    #[test]
+    fn the_camera_glides_with_the_car() {
+        let shell = Shell::default();
+        let p = Playback::new(shell.studio());
+        p.open(Some(race()));
+        for (speed, smooth, glides) in [(1.0, true, true), (0.5, false, true), (1.0, false, false)]
+        {
+            p.set_speed(speed);
+            p.run(tmds_session::PlaybackSet {
+                smooth: Some(smooth),
+                ..tmds_session::PlaybackSet::of()
+            });
+            let at = |ticks: f64| {
+                p.seek(ticks);
+                let car = p.focus_position().expect("a car");
+                (car, p.chase().expect("a view").view.eye)
+            };
+            let (from, half, to) = (at(200.0), at(200.5), at(201.0));
+            let share = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+                let i = (0..3).max_by(|i, j| {
+                    let far = |k: usize| (c[k] - a[k]).abs();
+                    far(*i).total_cmp(&far(*j))
+                });
+                let i = i.expect("three");
+                assert!((c[i] - a[i]).abs() > 1e-3, "it drives");
+                (b[i] - a[i]) / (c[i] - a[i])
+            };
+            let car = share(from.0, half.0, to.0);
+            let eye = share(from.1, half.1, to.1);
+            let expected = if glides { 0.5 } else { 0.0 };
+            assert!((car - expected).abs() < 0.05, "{speed} {smooth}: car {car}");
+            assert!((eye - expected).abs() < 0.05, "{speed} {smooth}: eye {eye}");
+        }
     }
 
     /// Degrees and back turn the camera by nothing.

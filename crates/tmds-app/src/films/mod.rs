@@ -1,0 +1,517 @@
+//! Films of the race that are made while the app goes on (`docs/studio/video.md`, part 2). The race is a copy of what was on the screen
+//! ([`crate::tracks::film`]); the encoder is the system's or the browser's (`tmds-video`).
+//!
+//! [`Films::turn`] runs before every pass of the UI, for about 10 ms. So the app can be used meanwhile, on the web as on the desktop. While somebody
+//! drives, the film waits: that needs the computer.
+
+#[cfg(not(target_arch = "wasm32"))]
+mod command;
+mod making;
+mod offers;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use eframe::egui;
+use tmds_session::{Error, JobId, Kind, State};
+use tmds_video::{Offer, Quality, Ratio, Settings, Stage, Turn};
+use web_time::{Duration, Instant};
+
+use crate::host::Host;
+use crate::tracks::film::{FilmOrder, RaceFilm, Shown};
+use crate::widgets::button_here;
+use making::{Finished, Made, Making};
+use offers::Offers;
+
+/// What a turn takes between two pictures of the window. One that is hidden has about ten turns a second, and nothing else to do.
+const SEEN: Duration = Duration::from_millis(10);
+#[cfg(not(target_arch = "wasm32"))]
+const HIDDEN: Duration = Duration::from_millis(90);
+/// The race goes on for so many steps after the finish: a second and a half.
+const AFTER_THE_FINISH: f64 = 90.0;
+/// The longest side: the pictures of the app are not larger either.
+const LONGEST: u32 = 4096;
+
+/// What somebody has chosen for a film.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Order {
+    /// The first step, and the one after the last.
+    pub from: i64,
+    pub to: i64,
+    pub size: (u32, u32),
+    pub rate: Ratio,
+    pub quality: Quality,
+    pub speed: Ratio,
+    pub sound: bool,
+    pub shown: Shown,
+    /// Numbered pictures and the sound as a file, and no .mp4.
+    pub as_pictures: bool,
+}
+
+impl Order {
+    pub fn settings(&self) -> Settings {
+        Settings {
+            size: self.size,
+            rate: self.rate,
+            quality: self.quality,
+            from_step: self.from,
+            to_step: self.to,
+            speed: self.speed,
+            sound: self.sound,
+        }
+    }
+
+    /// Only a film that begins before the race has the countdown in it.
+    fn film(&self) -> FilmOrder {
+        FilmOrder {
+            size: self.size,
+            countdown: self.from < 0,
+            shown: self.shown,
+        }
+    }
+
+    /// # Errors
+    /// What cannot be, before anything is asked of an encoder.
+    pub fn check(&self) -> Result<(), Error> {
+        let (w, h) = self.size;
+        if w.max(h) > LONGEST {
+            let text = format!("a film can have {LONGEST} pixels on its longer side at most");
+            return Err(Error::invalid(text).with("field", "size_px"));
+        }
+        let settings = Settings {
+            sound: self.sound && self.settings().can_be_heard(),
+            ..self.settings()
+        };
+        let checked = if self.as_pictures {
+            settings.check_pictures()
+        } else {
+            settings.check()
+        };
+        checked.map_err(|e| match e {
+            tmds_video::Error::Invalid { field, why } => Error::invalid(why).with("field", field),
+            e => Error::new(Kind::Failed, e.to_string()),
+        })
+    }
+}
+
+/// Where a race can be filmed: its first step, a moment after the followed ghost has finished, and its end. The ends are excluded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ends {
+    pub start: i64,
+    pub finish: i64,
+    pub end: i64,
+}
+
+impl Ends {
+    pub fn of(s: &State) -> Self {
+        let end = s.end().floor() as i64 + 1;
+        let finish = s.focus().and_then(|(key, d)| {
+            let split = d.splits.last().filter(|_| d.time_raw().is_some())?;
+            let offset = s.race.as_ref()?.entry(key)?.offset;
+            Some((d.tick_of(split) + f64::from(offset) + AFTER_THE_FINISH).floor() as i64)
+        });
+        let start = s.race.as_ref().map_or(0.0, |r| {
+            // With or without the countdown on the visitor's own timeline.
+            r.on(&s.doc)
+                .map(|e| f64::from(e.offset))
+                .fold(0.0, f64::min)
+        });
+        Self {
+            start: start.floor() as i64,
+            finish: finish.unwrap_or(end).min(end),
+            end,
+        }
+    }
+
+    /// The first step there can be: with the countdown before the race.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn first(&self) -> i64 {
+        self.start.min(-tmds_session::COUNTDOWN)
+    }
+}
+
+/// Where a film goes.
+#[derive(Clone, Debug)]
+pub enum To {
+    /// Somebody is asked for the place; in a browser it is a download. The name is without an ending.
+    Ask(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    Path {
+        path: std::path::PathBuf,
+        overwrite: bool,
+    },
+}
+
+/// What became of the last film.
+struct Told {
+    text: String,
+    is_error: bool,
+    made: Vec<Made>,
+    #[cfg(windows)]
+    left: Vec<tmds_video::working::Leftover>,
+}
+
+struct Wanted {
+    race: RaceFilm,
+    order: Order,
+    job: Option<JobId>,
+}
+
+#[derive(Default)]
+struct Inner {
+    offers: Offers,
+    /// Somebody chooses a place for this one.
+    #[cfg(not(target_arch = "wasm32"))]
+    asking: Option<(
+        Wanted,
+        std::sync::mpsc::Receiver<Option<std::path::PathBuf>>,
+    )>,
+    /// One that has its place, until it is known whether it can be made.
+    waiting: Option<(Wanted, To)>,
+    making: Option<(Making, Option<JobId>)>,
+    waits_for_a_drive: bool,
+    told: Option<Told>,
+    /// For tests, where no dialog opens: what somebody would choose there.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    chosen: Option<std::path::PathBuf>,
+}
+
+/// The film that is being made, if there is one. The app and the view with the race have the same.
+#[derive(Clone, Default)]
+pub struct Films(Rc<RefCell<Inner>>);
+
+impl Films {
+    /// Whether one is being made, or about to be.
+    pub fn is_busy(&self) -> bool {
+        let s = self.0.borrow();
+        #[cfg(not(target_arch = "wasm32"))]
+        let asks = s.asking.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let asks = false;
+        asks || s.waiting.is_some() || s.making.is_some()
+    }
+
+    /// What this computer can do for such a film. `None`: not known yet; it is being tried.
+    pub fn offer(&self, ctx: &egui::Context, order: &Order) -> Option<Offer> {
+        if order.as_pictures {
+            return Some(Offer {
+                video: true,
+                sound: order.sound && order.settings().can_be_heard(),
+                why: None,
+            });
+        }
+        let mut s = self.0.borrow_mut();
+        let found = s.offers.of(ctx, &order.settings())?;
+        Some(offers::in_short(&found))
+    }
+
+    /// Begins with a film. `make`: gets its race from the view, for what was chosen.
+    ///
+    /// # Errors
+    /// One is being made already, or this one cannot be.
+    pub fn begin(
+        &self,
+        ctx: &egui::Context,
+        order: Order,
+        to: To,
+        job: Option<JobId>,
+        make: impl FnOnce(&FilmOrder) -> Result<RaceFilm, Error>,
+    ) -> Result<(), Error> {
+        if self.is_busy() {
+            let text = "a video is being saved already: wait for it, or cancel it";
+            return Err(Error::new(Kind::Busy, text));
+        }
+        order.check()?;
+        let race = make(&order.film())?;
+        let mut s = self.0.borrow_mut();
+        s.told = None;
+        let to = match to {
+            To::Ask(name) if !order.as_pictures => To::Ask(format!("{name}.mp4")),
+            to => to,
+        };
+        let wanted = Wanted { race, order, job };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let To::Ask(name) = to {
+            #[cfg(test)]
+            let place = s.chosen.clone();
+            #[cfg(not(test))]
+            let place = making::ask;
+            s.asking = Some((wanted, making::ask_for(ctx, place, name)));
+            return Ok(());
+        }
+        s.waiting = Some((wanted, to));
+        ctx.request_repaint();
+        Ok(())
+    }
+
+    /// What somebody chooses in the next dialog.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn choose_next(&self, place: Option<std::path::PathBuf>) {
+        self.0.borrow_mut().chosen = place;
+    }
+
+    /// Ends the film. Nothing of it stays.
+    pub fn cancel(&self) {
+        let s = self.0.borrow();
+        if let Some((m, _)) = &s.making {
+            m.cancel();
+        }
+        drop(s);
+        // One that has not begun just does not.
+        let mut s = self.0.borrow_mut();
+        s.waiting = None;
+    }
+
+    /// Goes on with the film. Once before every pass of the UI, and also while the window is hidden.
+    pub fn turn(&self, ctx: &egui::Context, host: &Host) {
+        let mut s = self.0.borrow_mut();
+        s.offers.poll();
+        s.begin_what_waits(ctx, host);
+        let Some((making, _)) = &mut s.making else {
+            return;
+        };
+        let drives = host.studio().read().drive.is_on();
+        if drives && !making.is_cancelled() {
+            // The drive draws the next frame.
+            s.waits_for_a_drive = true;
+            return;
+        }
+        let start = Instant::now();
+        #[cfg(not(target_arch = "wasm32"))]
+        let is_hidden = crate::widgets::window_is_hidden(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let budget = if is_hidden { HIDDEN } else { SEEN };
+        #[cfg(target_arch = "wasm32")]
+        let budget = SEEN;
+        let mut more = || start.elapsed() < budget;
+        let turn = making.go(&mut more);
+        // Nobody waits for the next picture of a hidden window, and it comes late.
+        #[cfg(not(target_arch = "wasm32"))]
+        let turn = {
+            let mut turn = turn;
+            while is_hidden && matches!(turn, Ok(Turn::Waiting)) && more() {
+                std::thread::sleep(Duration::from_millis(1));
+                turn = making.go(&mut more);
+            }
+            turn
+        };
+        let end = match turn {
+            Ok(Turn::Working | Turn::Waiting) => None,
+            Ok(Turn::Done(made)) => Some(Ok(made)),
+            Err(e) => Some(Err(e)),
+        };
+        s.waits_for_a_drive = false;
+        ctx.request_repaint();
+        if let Some(end) = end {
+            s.has_ended(host, end);
+        }
+    }
+
+    /// The line about the film at the bottom of every page. Nothing without one.
+    pub fn line(&self, ui: &mut egui::Ui) {
+        let mut cancels = false;
+        let mut s = self.0.borrow_mut();
+        if let Some((making, _)) = &s.making {
+            ui.spinner();
+            // Before the words, which are too long for a phone.
+            let hover = "Stop saving this video. Nothing of it stays.";
+            cancels = button_here(ui, "Cancel", hover);
+            let text = if s.waits_for_a_drive {
+                "The video waits while you drive.".to_owned()
+            } else {
+                making.words()
+            };
+            ui.label(text);
+            if let Some(w) = making.warning() {
+                ui.colored_label(ui.visuals().warn_fg_color, w);
+            }
+            if cfg!(target_arch = "wasm32") {
+                ui.weak("Keep this tab in front.");
+            }
+            ui.separator();
+        } else if s.waiting.is_some() {
+            ui.spinner();
+            ui.label("Getting ready to save the video\u{2026}");
+            ui.separator();
+        }
+        if s.told.as_mut().is_some_and(|t| t.show(ui)) {
+            s.told = None;
+        }
+        drop(s);
+        if cancels {
+            self.cancel();
+        }
+    }
+
+    /// What became of the last film, and whether something went wrong.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn told(&self) -> Option<(String, bool)> {
+        let s = self.0.borrow();
+        s.told.as_ref().map(|t| (t.text.clone(), t.is_error))
+    }
+}
+
+impl Inner {
+    /// A place has been chosen, or it is known now what this computer can do.
+    fn begin_what_waits(&mut self, ctx: &egui::Context, host: &Host) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, answer)) = &self.asking {
+            use std::sync::mpsc::TryRecvError;
+            match answer.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(Some(path)) => {
+                    let wanted = self.asking.take().map(|(w, _)| w);
+                    // Whoever has chosen a file that is there was asked by the dialog.
+                    let overwrite = true;
+                    self.waiting = wanted.map(|w| (w, To::Path { path, overwrite }));
+                }
+                // They changed their mind.
+                Ok(None) | Err(TryRecvError::Disconnected) => {
+                    self.asking = None;
+                    return;
+                }
+            }
+        }
+        let Some((wanted, _)) = &self.waiting else {
+            return;
+        };
+        let found = if wanted.order.as_pictures {
+            None
+        } else {
+            match self.offers.of(ctx, &wanted.order.settings()) {
+                None => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                    return;
+                }
+                found => found,
+            }
+        };
+        let Some((wanted, to)) = self.waiting.take() else {
+            return;
+        };
+        let job = wanted.job;
+        match Making::new(wanted.race, &wanted.order, found, to) {
+            Ok(m) => {
+                self.making = Some((m, job));
+                ctx.request_repaint();
+            }
+            Err(e) => self.tell(host, job, Err(e)),
+        }
+    }
+
+    fn has_ended(&mut self, host: &Host, end: Result<Finished, tmds_video::Error>) {
+        let job = self.making.take().and_then(|(_, job)| job);
+        self.tell(host, job, end);
+    }
+
+    fn tell(&mut self, host: &Host, job: Option<JobId>, end: Result<Finished, tmds_video::Error>) {
+        if let Some(job) = job {
+            let result = end.as_ref().map(|_| ()).map_err(as_command_error);
+            host.shell().session().end_job(job, result);
+        }
+        self.told = Some(match end {
+            Ok(made) => Told::done(made),
+            Err(e) => Told {
+                is_error: !matches!(e, tmds_video::Error::Cancelled),
+                text: match e {
+                    tmds_video::Error::Cancelled => {
+                        "The video was cancelled. Nothing of it was kept.".into()
+                    }
+                    e => format!("No video was saved. {e}"),
+                },
+                made: Vec::new(),
+                #[cfg(windows)]
+                left: Vec::new(),
+            },
+        });
+    }
+}
+
+/// The same for whoever has called a command.
+fn as_command_error(e: &tmds_video::Error) -> Error {
+    let kind = match e {
+        tmds_video::Error::Cancelled => Kind::Cancelled,
+        tmds_video::Error::Invalid { .. } => Kind::Invalid,
+        tmds_video::Error::NoEncoder(_) => Kind::Unavailable,
+        tmds_video::Error::File(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Kind::Exists,
+        _ => Kind::Failed,
+    };
+    Error::new(kind, e.to_string())
+}
+
+impl Told {
+    fn done(Finished { made, trouble }: Finished) -> Self {
+        let text: Vec<String> = made.iter().map(Made::words).chain(trouble).collect();
+        Self {
+            text: text.join(" "),
+            is_error: false,
+            #[cfg(windows)]
+            left: made.first().map(Made::left_beside_it).unwrap_or_default(),
+            made,
+        }
+    }
+
+    /// Whether somebody has seen it.
+    fn show(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.is_error {
+            ui.colored_label(ui.visuals().error_fg_color, &self.text);
+        } else {
+            ui.label(&self.text);
+        }
+        for (i, m) in self.made.iter().enumerate() {
+            m.button(ui, i == 0);
+        }
+        #[cfg(windows)]
+        self.offer_to_clean_up(ui);
+        let ok = button_here(ui, "OK", "Hide this line");
+        ui.separator();
+        ok
+    }
+
+    /// What was left in the same folder when the program was ended in the middle of a film.
+    #[cfg(windows)]
+    fn offer_to_clean_up(&mut self, ui: &mut egui::Ui) {
+        let bytes: u64 = self.left.iter().map(|l| l.bytes).sum();
+        if self.left.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label(format!(
+            "An earlier video in this folder was not finished. It takes {}.",
+            crate::data_source::human_size(bytes)
+        ));
+        if button_here(ui, "Remove it", "") {
+            // What cannot be removed stays, and is offered again the next time.
+            for l in self.left.drain(..) {
+                let _ = l.remove();
+            }
+        }
+    }
+}
+
+/// A length for people: `1:12`.
+pub fn length(seconds: f64) -> String {
+    let all = seconds.round() as u64;
+    format!("{}:{:02}", all / 60, all % 60)
+}
+
+/// How far a film is, for people. `left`: how long it will still take, if that is known.
+fn progress(p: &tmds_video::Progress, left: Option<Duration>) -> String {
+    match p.stage {
+        Stage::Pictures => {
+            let left = left.map_or_else(String::new, |l| {
+                let s = l.as_secs();
+                match s {
+                    0..=90 => format!(", about {} seconds left", s.max(1)),
+                    _ => format!(", about {} minutes left", (s + 30) / 60),
+                }
+            });
+            format!("Saving a video: {} of {} pictures{left}", p.pictures, p.of)
+        }
+        Stage::Encoding => "Saving a video: the last pictures".into(),
+        Stage::Saving { bytes, of } => {
+            let part = 100 * bytes / of.max(1);
+            format!("Saving a video: putting the file together, {part} %")
+        }
+    }
+}

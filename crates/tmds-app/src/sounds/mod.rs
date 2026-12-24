@@ -7,12 +7,12 @@
 // In a browser only the length of its fades is used, and without a device nothing at all.
 #[cfg_attr(not(any(test, windows, target_os = "macos")), allow(dead_code))]
 mod feed;
-// Without a device there is nothing to mix for, until there is video.
+// Without a device there are only films to mix for.
 #[cfg_attr(
     not(any(windows, target_os = "macos", target_arch = "wasm32")),
     allow(dead_code)
 )]
-mod mixer;
+pub mod mixer;
 pub mod output;
 pub mod panel;
 mod player;
@@ -52,6 +52,28 @@ const MUSIC: &str = "The game's four pieces of music are not here yet: they are 
 
 pub fn open(cx: &SourceContext) -> Box<dyn SourceView> {
     Box::new(SoundsView::new(Rc::clone(&cx.source), player::player()))
+}
+
+/// Whether somebody has clicked, touched or pressed a key in this window yet. Before that no sound begins, even if it was on the last time. To be
+/// asked in every picture, whatever is shown.
+pub fn has_clicked(ctx: &egui::Context) -> bool {
+    let id = egui::Id::unique("somebody_has_clicked");
+    if ctx.data(|d| d.get_temp(id).unwrap_or(false)) {
+        return true;
+    }
+    let is_one = |e: &egui::Event| {
+        matches!(
+            e,
+            egui::Event::PointerButton { pressed: true, .. }
+                | egui::Event::Key { pressed: true, .. }
+                | egui::Event::Touch { .. }
+        )
+    };
+    let clicks = ctx.input(|i| i.events.iter().any(is_one));
+    if clicks {
+        ctx.data_mut(|d| d.insert_temp(id, true));
+    }
+    clicks
 }
 
 /// The archive's path in the source.
@@ -589,6 +611,11 @@ fn play_button(ui: &mut egui::Ui, playing: bool, title: &str) -> egui::Response 
 }
 
 impl SourceView for SoundsView {
+    fn choices(&mut self, s: &mut crate::stays::Stays<'_>) {
+        let panels = [Some("sounds.list"), Some("sounds.details")];
+        s.panels(panels, &mut self.panels, &mut self.width);
+    }
+
     fn title(&self) -> &str {
         "Sounds"
     }

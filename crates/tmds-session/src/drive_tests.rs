@@ -109,7 +109,7 @@ fn a_script_drives_to_the_finish() {
     );
     call(&mut s, SCRIPT, "drive.hold", json!({ "accelerate": true }));
     // Its clock is everybody's: the ghosts are at the same step.
-    let at = call(&mut s, SCRIPT, "playback.step", json!({ "steps": 281 }));
+    let at = call(&mut s, SCRIPT, "drive.step", json!({ "steps": 281 }));
     assert_eq!(at["step"], 100.0);
     let clock = call(&mut s, SCRIPT, "playback.get", json!({}));
     assert_eq!(
@@ -120,7 +120,7 @@ fn a_script_drives_to_the_finish() {
     assert_eq!(now["state"], "paused");
     assert!(now["kmh"].as_i64() > Some(10), "{now}");
     while get(&mut s)["state"] != "over" {
-        call(&mut s, SCRIPT, "playback.step", json!({ "steps": 50 }));
+        call(&mut s, SCRIPT, "drive.step", json!({ "steps": 50 }));
     }
     let now = get(&mut s);
     let finish = now["finish_time_raw"].as_i64().expect("a time");
@@ -130,7 +130,7 @@ fn a_script_drives_to_the_finish() {
     assert_eq!(kinds.first(), Some(&"started"));
     let last = events.last().expect("the finish");
     assert_eq!(
-        (&last["at"], &last["time_raw"]),
+        (&last["place"], &last["time_raw"]),
         (&json!({ "kind": "finish" }), &json!(finish))
     );
 
@@ -145,7 +145,7 @@ fn a_script_drives_to_the_finish() {
     let list = call(&mut s, SCRIPT, "ghosts.list", json!({}));
     let own = &list["ghosts"][3];
     assert_eq!(
-        (&own["name"], &own["skin"], &own["time_raw"]),
+        (&own["name"], &own["skin"], &own["finish_time_raw"]),
         (&json!("Mine"), &json!(5), &json!(finish))
     );
     // Its buttons are driven again.
@@ -166,7 +166,7 @@ fn a_script_drives_to_the_finish() {
     );
     let to = json!({ "ghost": "g1", "to": "return" });
     let file = call(&mut s, SCRIPT, "ghosts.export", to);
-    assert_eq!(file["buttons"], true);
+    assert_eq!(file["has_buttons"], true);
     let from = json!({ "from": { "bytes": file["bytes"] } });
     call(&mut s, SCRIPT, "ghosts.import", from);
     finish_jobs(&mut s);
@@ -308,7 +308,13 @@ fn pausing_going_back_and_beginning_anew() {
     let look = |s: &Session| {
         let w = wheel(s);
         let car = w.car(&made_up::rig()).expect("a car");
-        (w.step_now(), w.view(), w.kmh(), w.position(), car)
+        (
+            w.step_now(),
+            w.seen(CarCamera::Near, false),
+            w.kmh(),
+            w.position(),
+            car,
+        )
     };
     let mut seen = std::collections::BTreeMap::new();
     while wheel(&s).step_now() < 260 {
@@ -353,7 +359,7 @@ fn others_wait_until_the_drive_is_over() {
     for (name, params) in [
         ("playback.seek", json!({ "at": { "step": 5 } })),
         ("playback.play", json!({})),
-        ("playback.step", json!({ "steps": 1 })),
+        ("drive.step", json!({ "steps": 1 })),
         ("drive.start", json!({})),
         ("drive.hold", json!({ "left": true })),
         ("drive.stop", json!({})),
@@ -447,7 +453,7 @@ fn what_cannot_be_kept_is_not_lost() {
     let kept = call(&mut s, ME, "drive.stop", json!({ "keep": true }));
     assert_eq!(kept["ghost"], "g1", "no number was lost");
     let is = call(&mut s, ME, "ghosts.get", json!({ "ghost": "g1" }));
-    assert!(is["time_raw"].is_null());
+    assert!(is["finish_time_raw"].is_null());
     let ended = s.state().ended.clone().expect("a drive");
     assert_eq!((ended.time_raw, ended.won), (None, None));
     assert_eq!(s.state().focus().map(|f| f.0), ended.ghost);
@@ -601,7 +607,7 @@ fn a_finished_drive_is_never_lost() {
         // Who has left it on purpose is not warned.
         let names = if what == "leave" { 0 } else { 1 };
         assert_eq!(s.state().unsaved().len(), names, "{what}");
-        assert_eq!(get(&mut s)["last"]["time_raw"], time);
+        assert_eq!(get(&mut s)["last"]["finish_time_raw"], time);
         let kept = call(&mut s, ME, "drive.keep_last", json!({}));
         assert_eq!(kept["ghost"], "g1", "{what}");
         assert!(s.state().last.is_none());
@@ -652,6 +658,10 @@ fn an_undone_drive_comes_back() {
     // And once more.
     call(&mut s, ME, "edit.undo", json!({}));
     assert_eq!(s.state().undone.len(), 1);
+    // The host has the same one after all: then nobody has to bring it back.
+    let file = file.expect("a file");
+    s.bring_ghost("Mine", &file).expect("fits");
+    assert!(s.state().undone.is_empty() && !s.has_unsaved());
 }
 
 /// Each of several undone drives can come back, from any track and after the game was closed, and is spoken of until somebody lets it go.
@@ -816,7 +826,7 @@ fn a_programs_drive_waits_for_it() {
     );
     call(&mut s, SCRIPT, "drive.hold", json!({ "accelerate": true }));
     think(&mut s);
-    call(&mut s, SCRIPT, "playback.step", json!({ "steps": 200 }));
+    call(&mut s, SCRIPT, "drive.step", json!({ "steps": 200 }));
     call(&mut s, SCRIPT, "drive.restart", json!({}));
     think(&mut s);
     assert_eq!(wheel(&s).step_now(), -181, "a restart starts no clock");
@@ -837,7 +847,7 @@ fn a_programs_drive_waits_for_it() {
     let is = call(&mut s, ME, "drive.start", json!({}));
     for (name, params) in [
         ("drive.pause", json!({})),
-        ("playback.step", json!({ "steps": 1 })),
+        ("drive.step", json!({ "steps": 1 })),
     ] {
         let e = refused(&mut s, ME, name, params);
         assert_eq!(
@@ -877,11 +887,11 @@ fn a_step_tells_how_far_it_got() {
         "drive.hold",
         json!({ "accelerate": true, "up": true }),
     );
-    let on = call(&mut s, SCRIPT, "playback.step", json!({ "steps": 10_000 }));
+    let on = call(&mut s, SCRIPT, "drive.step", json!({ "steps": 10_000 }));
     assert_eq!(on["state"], "over");
     let driven = on["driven"].as_i64().expect("a number");
     assert_eq!(on["step"], (driven - 181) as f64);
-    let back = call(&mut s, SCRIPT, "playback.step", json!({ "steps": -10_000 }));
+    let back = call(&mut s, SCRIPT, "drive.step", json!({ "steps": -10_000 }));
     assert_eq!(
         (&back["driven"], &back["state"]),
         (&json!(-driven), &json!("paused"))
@@ -890,7 +900,7 @@ fn a_step_tells_how_far_it_got() {
     s.open_race(Some(made_up::crowded_race()));
     call(&mut s, SCRIPT, "drive.start", json!({}));
     call(&mut s, SCRIPT, "drive.hold", json!({ "accelerate": true }));
-    let on = call(&mut s, SCRIPT, "playback.step", json!({ "steps": 10_000 }));
+    let on = call(&mut s, SCRIPT, "drive.step", json!({ "steps": 10_000 }));
     assert_eq!(on["state"], "refused");
     assert!(get(&mut s)["refused_piece"].is_u64());
 }
@@ -908,7 +918,7 @@ fn nothing_counts_after_the_finish() {
             if done(wheel(s)) {
                 return;
             }
-            call(s, SCRIPT, "playback.step", json!({ "steps": 1 }));
+            call(s, SCRIPT, "drive.step", json!({ "steps": 1 }));
         }
         panic!("never gets there: {}", get(s));
     };
@@ -926,11 +936,11 @@ fn nothing_counts_after_the_finish() {
     let events = now["events"].as_array().expect("a list");
     let told: Vec<&Json> = events.iter().filter(|e| e["event"] == "split").collect();
     assert_eq!(
-        (told.len(), &told[2]["at"]),
+        (told.len(), &told[2]["place"]),
         (3, &json!({ "kind": "finish" })),
         "{now}"
     );
-    assert_eq!(now["last_split"]["at"], json!({ "kind": "finish" }));
+    assert_eq!(now["last_split"]["place"], json!({ "kind": "finish" }));
 }
 
 /// Pictures between the updates: the car glides, one update later, and the drive is the same.
@@ -948,7 +958,7 @@ fn a_smooth_picture_changes_no_drive() {
             let w = wheel(&s);
             seen.push((
                 w.position()[2],
-                w.view().eye[2],
+                w.seen(CarCamera::Near, false).view.eye[2],
                 s.state().stage.transport.moment(),
             ));
             assert!(w.car(&made_up::rig()).is_some());
@@ -988,6 +998,188 @@ fn a_smooth_picture_changes_no_drive() {
     // At most one update behind.
     for ((_, _, now), (_, _, late)) in steps.iter().zip(&glides) {
         assert!((0.0..=1.0).contains(&(now - late)), "{now} {late}");
+    }
+}
+
+/// Seen from each camera the car never trembles: where the camera is, seen from the car, hardly changes from picture to picture while both move.
+#[test]
+fn every_camera_glides_with_the_car_that_is_driven() {
+    let mut s = session();
+    call(&mut s, ME, "playback.set", json!({ "smooth": true }));
+    start(&mut s, json!({}));
+    s.press(A | Buttons::LEFT);
+    until(&mut s, 60);
+    for camera in CarCamera::ALL {
+        let mut before: Option<([f32; 3], [f32; 3])> = None;
+        for _ in 0..60 {
+            s.advance(FRAME, SEEN);
+            let w = wheel(&s);
+            let (car, eye) = (w.position(), w.seen(camera, false).view.eye);
+            let from: [f32; 3] = std::array::from_fn(|k| eye[k] - car[k]);
+            if let Some((c, f)) = before.replace((car, from)) {
+                let far = |a: [f32; 3], b: [f32; 3]| {
+                    let sum: f32 = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum();
+                    sum.sqrt()
+                };
+                let (moved, trembled) = (far(car, c), far(from, f));
+                assert!(moved > 0.01, "it drives: {moved}");
+                assert!(trembled < moved * 0.6, "{camera:?}: {trembled} of {moved}");
+            }
+        }
+    }
+}
+
+/// In the physics lab nobody looks from the bumper. So "next" leaves it out there, and nobody is on it when the lab is closed.
+#[test]
+fn the_next_camera_in_the_lab_is_never_the_bumper() {
+    use CarCamera::{Bumper, Far, Near};
+    let mut s = driving();
+    until(&mut s, 60);
+    let next = |s: &mut Session| {
+        let before = s.state().driver_sees().expect("a car");
+        call(s, ME, "camera.choose", json!({ "camera": "next" }));
+        assert_ne!(s.state().driver_sees(), Some(before), "it does something");
+        s.state().stage.cameras.camera
+    };
+    call(&mut s, ME, "physics.open", json!({}));
+    assert_eq!([(); 3].map(|()| next(&mut s)), [Far, Near, Far]);
+    call(&mut s, ME, "physics.close", json!({}));
+    assert_eq!([(); 3].map(|()| next(&mut s)), [Near, Bumper, Far]);
+    // Chosen before, it stays chosen until somebody asks for the next one.
+    call(&mut s, ME, "camera.choose", json!({ "camera": "bumper" }));
+    call(&mut s, ME, "physics.open", json!({}));
+    assert_eq!(s.state().stage.cameras.camera, Bumper);
+    assert_eq!(next(&mut s), Far);
+}
+
+/// Another camera is there at once, also while the car waits, and it is where it would have been all along. The drive does not notice.
+#[test]
+fn a_camera_can_be_changed_at_any_time() {
+    let drive = |changes: bool| {
+        let mut s = driving();
+        for step in [40, 80, 120, 150] {
+            until(&mut s, step);
+            if changes {
+                call(&mut s, ME, "camera.choose", json!({ "camera": "next" }));
+            }
+        }
+        call(&mut s, ME, "drive.pause", json!({}));
+        let over = wheel(&s).step_now() - 150;
+        if over > 0 {
+            call(&mut s, ME, "drive.back", json!({ "steps": over }));
+        }
+        s
+    };
+    let (mut a, b) = (drive(true), drive(false));
+    assert_eq!(a.state().stage.cameras.camera, CarCamera::Bumper);
+    assert_eq!(b.state().stage.cameras.camera, CarCamera::Near);
+    let all = |s: &Session| CarCamera::ALL.map(|c| wheel(s).seen(c, false));
+    assert_eq!(all(&a), all(&b));
+    let [near, bumper, far] = all(&a);
+    assert!(near != bumper && bumper != far && bumper.on_board && !far.on_board);
+    // Going back needs no step either.
+    call(&mut a, ME, "drive.back", json!({ "steps": 60 }));
+    assert_ne!(all(&a), all(&b));
+    // What it does by itself is for whoever drives, unless somebody says else.
+    let is = call(
+        &mut a,
+        ME,
+        "camera.choose",
+        json!({ "when": "driving", "finish": false, "jumps": false }),
+    );
+    assert_eq!(
+        (&is["driving"]["finish"], &is["watching"]["reversing"]),
+        (&json!(false), &json!(true))
+    );
+    let is = call(
+        &mut a,
+        ME,
+        "camera.choose",
+        json!({ "when": "driving", "finish": null }),
+    );
+    assert_eq!(
+        (&is["driving"]["finish"], &is["driving"]["jumps"]),
+        (&json!(true), &json!(false))
+    );
+}
+
+/// What was chosen holds from the first step on, also for the steps that a ghost was driven before somebody took it over.
+#[test]
+fn the_choice_holds_from_the_first_step_on() {
+    let mut s = session();
+    call(
+        &mut s,
+        ME,
+        "camera.choose",
+        json!({ "when": "driving", "jumps": false }),
+    );
+    call(&mut s, ME, "drive.start", json!({}));
+    while s.state().drive.wheel().is_none() {
+        s.advance(FRAME, SEEN);
+        s.start_jobs();
+    }
+    let habits = wheel(&s).following.habits;
+    assert_eq!(habits, s.state().stage.cameras.driving);
+    assert!(!habits.jumps && habits.loops);
+    // A program without a window goes step by step, and no time goes by between its calls.
+    let set = json!({ "when": "driving", "jumps": true, "boosts": false });
+    call(&mut s, ME, "camera.choose", set);
+    call(&mut s, ME, "drive.step", json!({ "steps": 1 }));
+    let habits = wheel(&s).following.habits;
+    assert_eq!(habits, s.state().stage.cameras.driving);
+    assert!(habits.jumps && !habits.boosts);
+}
+
+/// What is heard of a step comes with the cameras of that step.
+#[test]
+fn the_cameras_go_with_what_is_heard() {
+    let mut s = driving();
+    until(&mut s, 60);
+    let mut after = None;
+    let mut all = 0;
+    for _ in 0..60 {
+        s.advance(1.0 / 20.0, SEEN);
+        let w = wheel(&s);
+        let (now, _, new) = w.heard(after);
+        let new: Vec<_> = new.collect();
+        for (m, rig) in &new {
+            let near = w.following.cameras.near;
+            let far = rig
+                .of(false)
+                .shot(&w.following.cameras, CarCamera::Near)
+                .matrix
+                .position;
+            let apart = tmds_sim::math::length(tmds_sim::math::sub(far, m.frame.position));
+            assert!(apart < near.distance * 2, "{apart}");
+        }
+        let (m, rig) = new.last().expect("some");
+        assert_eq!(rig.of(false), w.rig(false));
+        // The last one is of the car as it stands there now.
+        assert_eq!(m.frame.position, w.place(0).expect("here").at);
+        all += new.len();
+        after = Some(now);
+    }
+    assert!(all > 150, "{all}");
+}
+
+/// At the finish the camera stays, unless it is told not to.
+#[test]
+fn the_camera_stays_at_the_finish() {
+    for stays in [true, false] {
+        let mut s = session();
+        call(
+            &mut s,
+            ME,
+            "camera.choose",
+            json!({ "when": "driving", "finish": stays }),
+        );
+        start(&mut s, json!({}));
+        to_the_finish(&mut s);
+        // The car has rolled out since.
+        let w = wheel(&s);
+        let (car, eye) = (w.position(), w.seen(CarCamera::Near, false).view.eye);
+        let far = (0..3).map(|k| (car[k] - eye[k]).powi(2)).sum::<f32>();
+        assert_eq!(far.sqrt() > 20.0, stays, "{}", far.sqrt());
     }
 }
 
@@ -1132,4 +1324,126 @@ fn a_call_has_room_for_the_largest_ghost() {
     let largest = to_base64(&vec![0; crate::own::MAX_FILE]);
     let call = json!({ "from": { "bytes": largest }, "name": "x".repeat(64) });
     assert!(call.to_string().len() + 1000 < MAX_CALL);
+}
+
+/// What the trail of the car that is driven is made of: where it is shown, each update once, and the same values as those of the ghost it becomes.
+#[test]
+fn a_drive_tells_the_way_it_has_come() {
+    let mut s = session();
+    call(&mut s, SCRIPT, "drive.start", json!({}));
+    let hold = json!({ "accelerate": true, "left": true });
+    call(&mut s, SCRIPT, "drive.hold", hold);
+    call(&mut s, SCRIPT, "drive.step", json!({ "steps": 481 }));
+    let all = |s: &Session, by| wheel(s).passed(0, by).collect::<Vec<Passed>>();
+    let ways = LineBy::ALL.map(|by| all(&s, by));
+    let last = wheel(&s).trail().last;
+    let numbers: Vec<u64> = ways[0].iter().map(|p| p.number).collect();
+    assert_eq!(numbers, (last - 481..=last).collect::<Vec<_>>());
+    assert!(ways[0][0].is_put && ways[0][1..].iter().all(|p| !p.is_put));
+    // Only what is new.
+    let some: Vec<Passed> = wheel(&s).passed(last - 3, LineBy::Speed).collect();
+    assert_eq!(some, ways[0][479..]);
+    assert_eq!(wheel(&s).passed(last, LineBy::Speed).count(), 0);
+
+    call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
+    let race = s.state().race.as_ref().expect("a race");
+    let d = race.driver(GhostKey::Number(1)).expect("kept");
+    let n = d.ghost.records().len();
+    assert!(n > 290, "{n}");
+    for (by, way) in LineBy::ALL.into_iter().zip(&ways) {
+        let values = d.values(by);
+        // The ghost has not the last update. Nobody knew at the end how it would go on.
+        let way = &way[way.len() - n - 1..];
+        for i in 20..n - 20 {
+            // A drive knows the speed's change until now, a ghost the one around each moment: the same six steps later.
+            let late = if by == LineBy::Acceleration { 6 } else { 0 };
+            let (a, b) = (way[i].value, values[i - late]);
+            let near = match by {
+                // A ghost's places are rounded.
+                LineBy::Speed => 0.5,
+                LineBy::Acceleration => 1.0,
+                LineBy::Slide => 0.5,
+                LineBy::Height => 0.01,
+            };
+            assert!((a - b).abs() <= near, "{by:?} at {i}: {a} for {b}");
+        }
+    }
+    let most = ways[0].iter().map(|p| p.value).fold(0.0, f32::max);
+    assert!(most > 50.0, "{most}");
+    for s in d.path() {
+        let p = &ways[0][ways[0].len() - n - 1 + s.steps[0]];
+        assert!((0..3).all(|k| (p.at[k] - s.a[k]).abs() < 0.01), "{p:?}");
+    }
+}
+
+/// After going back, a restart and a return to a checkpoint: nothing of before counts any more, or no way leads to where the car is put.
+#[test]
+fn a_drive_that_jumps_leaves_no_way_across() {
+    let mut s = driving();
+    until(&mut s, 200);
+    let before = wheel(&s).trail();
+    s.advance(FRAME * 3.0, SEEN);
+    assert!(wheel(&s).trail().goes_on_from(&before));
+    call(&mut s, ME, "drive.back", json!({ "steps": 60 }));
+    let back = wheel(&s).trail();
+    assert!(!back.goes_on_from(&before));
+    call(&mut s, ME, "drive.resume", json!({}));
+    until(&mut s, 200);
+    // A return, which before the first checkpoint puts the car to the start.
+    s.press(Buttons::RESPAWN);
+    s.advance(FRAME * 6.0, SEEN);
+    s.release(Buttons::RESPAWN);
+    s.advance(FRAME * 60.0, SEEN);
+    let way: Vec<Passed> = wheel(&s).passed(0, LineBy::Speed).collect();
+    let far = |w: &[Passed]| {
+        (0..3)
+            .map(|k| (w[1].at[k] - w[0].at[k]).powi(2))
+            .sum::<f32>()
+    };
+    let puts: Vec<usize> = (1..way.len()).filter(|i| way[*i].is_put).collect();
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert!(far(&way[puts[0] - 1..]) > 25.0, "it is put far away");
+    for (i, w) in way.windows(2).enumerate() {
+        assert!(far(w) < 9.0 || w[1].is_put, "{i}: a streak");
+    }
+    let before = wheel(&s).trail();
+    call(&mut s, ME, "drive.restart", json!({}));
+    assert!(!wheel(&s).trail().goes_on_from(&before));
+    assert!(wheel(&s).passed(0, LineBy::Speed).count() < 5);
+    // Another drive is another one, even if it has got farther and all else is the same.
+    let mut one = |step| {
+        call(&mut s, ME, "drive.stop", json!({ "keep": false }));
+        start(&mut s, json!({}));
+        until(&mut s, step);
+        wheel(&s).trail()
+    };
+    let (first, second) = (one(50), one(80));
+    assert!(second.last > first.last && second.begun == first.begun);
+    assert!(!second.goes_on_from(&first));
+}
+
+/// Between two updates the car is shown on the straight way from one place to the next: there the trail ends.
+#[test]
+fn the_way_leads_through_the_car_between_the_updates() {
+    let mut s = driving();
+    call(&mut s, ME, "playback.set", json!({ "smooth": true }));
+    until(&mut s, 100);
+    let mut between = 0;
+    for _ in 0..200 {
+        s.advance(FRAME, SEEN);
+        let w = wheel(&s);
+        let last: Vec<Passed> = w.passed(w.trail().last - 2, LineBy::Height).collect();
+        let t = w.to_go() as f32;
+        between += usize::from(t > 0.05 && t < 0.95);
+        let car = w.position();
+        for (k, car) in car.into_iter().enumerate() {
+            let at = last[1].at[k] + (last[0].at[k] - last[1].at[k]) * t;
+            let up = last[1].up[k] * LINE_HEIGHT;
+            assert!((at - up - car).abs() < 0.02, "{k}: {at} for {car}");
+        }
+        // And the clock says so.
+        let clock = s.state().stage.transport.moment();
+        assert!((clock - (w.step_now() as f64 - w.to_go())).abs() < 1.0e-9);
+    }
+    assert!(between > 100, "{between}");
 }

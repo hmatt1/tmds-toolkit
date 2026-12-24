@@ -12,8 +12,8 @@ use std::time::Duration;
 use made_up::{Beeper, Painter, paint};
 use tmds_video::colour::to_nv12;
 use tmds_video::{
-    BLOCK, Clock, Encoder, Error, Film, Moment, Picture, PictureSource, Pixels, Quality, Ratio,
-    Settings, SoundSource, Stage, Turn,
+    BLOCK, Clock, Encoder, Error, Filled, Film, Moment, Picture, PictureSource, Pixels, Quality,
+    Ratio, Settings, SoundSource, Stage, Turn,
 };
 
 /// What it was given.
@@ -276,6 +276,68 @@ fn what_goes_wrong_is_said() {
     assert!(matches!(f, Err(Error::Invalid { field: "size", .. })));
 }
 
+/// Is ready only the third time it is asked for the same.
+struct Slow<T>(T, u32);
+
+impl<T> Slow<T> {
+    fn is_ready(&mut self) -> bool {
+        self.1 += 1;
+        self.1.is_multiple_of(3)
+    }
+}
+
+impl PictureSource for Slow<Painter> {
+    fn draw(&mut self, number: u64, at: Moment) -> Result<Picture, String> {
+        if self.is_ready() {
+            self.0.draw(number, at)
+        } else {
+            Ok(Picture::NotYet)
+        }
+    }
+}
+
+impl SoundSource for Slow<Beeper> {
+    fn fill(&mut self, first: u64, out: &mut [[f32; 2]]) -> Result<Filled, String> {
+        if self.is_ready() {
+            return self.0.fill(first, out);
+        }
+        out.fill([1.0; 2]);
+        Ok(Filled::NotYet)
+    }
+}
+
+/// Pictures and sound that take their time come out the same, and nobody blames the encoder.
+#[test]
+fn what_is_not_there_yet_is_asked_for_again() {
+    let s = settings();
+    let (mut plain, want) = film(&s, false);
+    finish(&mut plain, u32::MAX);
+    let (encoder, got) = Moody::new(false, false);
+    let sound = Slow(Beeper { clock: s.clock() }, 0);
+    let film = Film::new(
+        &s,
+        Slow(Painter::new(s.size), 0),
+        Some(sound),
+        encoder,
+        None,
+    );
+    let mut now = 0;
+    let time = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&time);
+    let time_of = move || Duration::from_secs(clock.load(Ordering::Relaxed));
+    let mut film = film.expect("a film").with_time(time_of);
+    loop {
+        now += 1;
+        time.store(now, Ordering::Relaxed);
+        match film.go(&mut || false).expect("it goes on") {
+            Turn::Done(_) => break,
+            Turn::Working | Turn::Waiting => {}
+        }
+        assert_eq!(film.progress().warning, None);
+    }
+    assert!(*got.borrow() == *want.borrow());
+}
+
 /// Has sound for the film's steps and nothing after them, and notes for which moments it was asked.
 struct Ends {
     clock: Clock,
@@ -284,7 +346,7 @@ struct Ends {
 }
 
 impl SoundSource for Ends {
-    fn fill(&mut self, first: u64, out: &mut [[f32; 2]]) -> Result<(), String> {
+    fn fill(&mut self, first: u64, out: &mut [[f32; 2]]) -> Result<Filled, String> {
         for (k, o) in (first..).zip(out) {
             let at = self.clock.sample(k);
             *self.last.borrow_mut() = at.steps();
@@ -292,7 +354,7 @@ impl SoundSource for Ends {
                 *o = [0.5, -0.5];
             }
         }
-        Ok(())
+        Ok(Filled::Yes)
     }
 }
 

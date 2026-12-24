@@ -12,12 +12,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use tmds_core::ghosts::RECORDS_PER_SECOND;
+use tmds_core::ghosts::{RECORDS_PER_SECOND, speed_between};
 
-use crate::commands::{Around, Done, Edit, LinesGet, LinesGetLegend, LinesSet, given, within};
+use crate::commands::{Around, Edit, LinesGet, LinesGetLegend, LinesSet, given, within};
 use crate::commands::{meant, names, resolve};
 use crate::document::{Document, EditCx, Part, Value, Whose};
+use crate::drive::{Place, Wheel};
 use crate::error::Error;
+use crate::jobs::JobId;
 use crate::names::{Change, GhostKey, GhostRef};
 use crate::race::Driver;
 use crate::session::{Session, State};
@@ -116,6 +118,89 @@ impl Driver {
     }
 }
 
+/// A place that a car which somebody drives has come through, for the trail behind it. It lies as high in the car as a ghost's line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Passed {
+    /// Which update it was. They are one apart.
+    pub number: u64,
+    pub at: [f32; 3],
+    pub up: [f32; 3],
+    pub value: f32,
+    /// The car was put here, after a return to a checkpoint: no way leads here from the place before.
+    pub is_put: bool,
+}
+
+/// How far a drive has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Way {
+    drive: JobId,
+    /// Another number: what is known of the way so far does not count any more, as after going back.
+    pub begun: u32,
+    /// The number of the last update.
+    pub last: u64,
+}
+
+impl Way {
+    /// Whether all that was known then still counts, so that only the updates since are new.
+    pub fn goes_on_from(&self, was: &Self) -> bool {
+        (self.drive, self.begun) == (was.drive, was.begun) && self.last >= was.last
+    }
+}
+
+impl Wheel {
+    pub fn trail(&self) -> Way {
+        let (drive, begun, last) = self.way();
+        Way { drive, begun, last }
+    }
+
+    /// The places after the update `after`, the oldest first, as far back as the drive is known.
+    pub fn passed(&self, after: u64, by: LineBy) -> impl Iterator<Item = Passed> + '_ {
+        let last = self.trail().last;
+        let new = usize::try_from(last.saturating_sub(after)).unwrap_or(usize::MAX);
+        (0..new.min(self.places())).rev().filter_map(move |ago| {
+            let p = self.place(ago)?;
+            let up = p.up.map(|v| v as f32 / 4096.0);
+            Some(Passed {
+                number: last - ago as u64,
+                at: std::array::from_fn(|k| p.at[k] as f32 / 4096.0 + up[k] * LINE_HEIGHT),
+                up,
+                value: self.value(ago, by),
+                is_put: p.is_put,
+            })
+        })
+    }
+
+    /// The speed of the update so long ago, in km/h. Where the car was put, the one after it.
+    fn speed(&self, ago: usize) -> f32 {
+        let speed = |ago: usize| {
+            let (a, b) = (self.place(ago + 1)?, self.place(ago)?);
+            (!b.is_put).then(|| speed_between(a.at, b.at) as f32 / 4096.0 * 3.6)
+        };
+        speed(ago)
+            .or_else(|| speed(ago.checked_sub(1)?))
+            .unwrap_or(0.0)
+    }
+
+    /// As [`Driver::values`], but that nobody knows yet how fast the car will be: the speed's change is the one until now.
+    fn value(&self, ago: usize, by: LineBy) -> f32 {
+        let place = |ago| self.place(ago);
+        match by {
+            LineBy::Speed => self.speed(ago),
+            LineBy::Acceleration => {
+                let on = |n: &usize| place(ago + n).is_some_and(|p| !p.is_put);
+                let steps = (0..=2 * SMOOTH).take_while(on).count().saturating_sub(1);
+                let change = self.speed(ago) - self.speed(ago + steps);
+                (f64::from(change) / steps.max(1) as f64 * RECORDS_PER_SECOND) as f32
+            }
+            LineBy::Slide => match (place(ago + 1), place(ago)) {
+                (Some(a), Some(b)) if !b.is_put => slide_of(a.at, &b),
+                _ => 0.0,
+            },
+            LineBy::Height => place(ago).map_or(0.0, |p| p.at[1] as f32 / 4096.0),
+        }
+    }
+}
+
 // --- what its colours stand for -----------------------------------------------------------------------------
 
 /// What the colours of a line can stand for. Time against another ghost can become one more.
@@ -147,6 +232,16 @@ impl LineBy {
         }
     }
 
+    /// What a drive usually has, for a range as long as there is nobody to find one by.
+    fn usual(self) -> [f32; 2] {
+        match self {
+            Self::Speed => [0.0, 300.0],
+            Self::Acceleration => [-100.0, 100.0],
+            Self::Slide => [0.0, 30.0],
+            Self::Height => [0.0, 40.0],
+        }
+    }
+
     /// What the ends of a range that is found by itself are multiples of.
     fn round_to(self) -> f32 {
         match self {
@@ -157,10 +252,35 @@ impl LineBy {
     }
 }
 
+impl LineBy {
+    /// Numbers that can be read, and never none in between.
+    fn rounded(self, [low, high]: [f32; 2]) -> [f32; 2] {
+        let to = self.round_to();
+        let low = (low / to).floor() * to;
+        [low, ((high / to).ceil() * to).max(low + to)]
+    }
+}
+
 /// Steps before and after a moment over which the speed's change is taken: one alone jumps by what the positions are rounded to.
 const SMOOTH: usize = 6;
 /// Slower than this a car has no direction to speak of (u per step).
 const CREEPS: f32 = 0.05;
+
+/// How far a car that has come from one place to another looks to the side of that, in degrees.
+fn slide_of(from: [i32; 3], to: &Place) -> f32 {
+    let f = |v: [i32; 3]| v.map(|v| v as f32 / 4096.0);
+    let way = sub(f(to.at), f(from));
+    let up = normalize(f(to.up));
+    // Along the ground under the car: falling is no sliding.
+    let way = sub(way, up.map(|v| v * dot(way, up)));
+    let ahead = normalize(f(to.ahead));
+    if length(way) < CREEPS {
+        return 0.0;
+    }
+    let (along, across) = (dot(way, ahead), dot(way, cross(up, ahead)));
+    // Backwards is not sideways.
+    across.abs().atan2(along.abs()).to_degrees()
+}
 
 impl Driver {
     /// The speed at each record, in km/h. Where the recording jumps, the one before.
@@ -185,19 +305,14 @@ impl Driver {
         if self.ghost.is_jump(i) {
             return 0.0;
         }
-        let f = |v: [i32; 3]| v.map(|v| v as f32 / 4096.0);
         let m = b.matrix().m;
-        let way = sub(f(b.position()), f(a.position()));
-        let up = normalize(f(m[1]));
-        // Along the ground under the car: falling is no sliding.
-        let way = sub(way, up.map(|v| v * dot(way, up)));
-        let ahead = normalize(f(m[2]));
-        if length(way) < CREEPS {
-            return 0.0;
-        }
-        let (along, across) = (dot(way, ahead), dot(way, cross(up, ahead)));
-        // Backwards is not sideways.
-        across.abs().atan2(along.abs()).to_degrees()
+        let here = Place {
+            at: b.position(),
+            up: m[1],
+            ahead: m[2],
+            is_put: false,
+        };
+        slide_of(a.position(), &here)
     }
 
     /// A value for each record.
@@ -287,7 +402,7 @@ impl Spreads {
 pub struct Rgb(pub [u8; 3]);
 
 impl Rgb {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         let digits = s.strip_prefix('#')?;
         let is_hex = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
         let all = u32::from_str_radix(digits, 16).ok().filter(|_| is_hex)?;
@@ -362,7 +477,12 @@ impl<'de> Deserialize<'de> for Rgb {
 #[serde(deny_unknown_fields)]
 pub struct Stop {
     /// Its place in the range, from 0 to 1. Kept in thousandths.
-    #[serde(serialize_with = "share", deserialize_with = "thousandths")]
+    #[serde(
+        rename = "share",
+        alias = "at",
+        serialize_with = "share",
+        deserialize_with = "thousandths"
+    )]
     pub at: u16,
     pub colour: Rgb,
 }
@@ -375,7 +495,7 @@ fn thousandths<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
     let at = f64::deserialize(d)?;
     let fits = (0.0..=1.0).contains(&at);
     fits.then_some((at * 1000.0).round() as u16)
-        .ok_or_else(|| serde::de::Error::custom("the place of a colour is from 0 to 1"))
+        .ok_or_else(|| serde::de::Error::custom("the share of a colour is from 0 to 1"))
 }
 
 /// Which values the first and the last colour stand for.
@@ -397,6 +517,12 @@ pub enum LineRange {
 pub struct Fixed {
     pub min: i32,
     pub max: i32,
+}
+
+impl Fixed {
+    fn values(self) -> [f32; 2] {
+        [self.min, self.max].map(|v| v as f32 / 100.0)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -667,16 +793,62 @@ pub enum LinePart {
     Driven,
     /// Where it will be in the next seconds.
     Next,
+    /// Where it was in the last seconds, thinner and fainter the longer ago. The car that somebody drives has one, too.
+    Trail,
 }
 
 /// Seconds that [`LinePart::Next`] can show, and how many if nobody says.
 pub const NEXT_S: (f64, f64) = (0.5, 60.0);
 const USUAL_NEXT_MS: u32 = 3000;
+/// The same for [`LinePart::Trail`].
+pub const TRAIL_S: (f64, f64) = (0.5, 60.0);
+const USUAL_TRAIL_MS: u32 = 2500;
+
+impl LinePart {
+    /// What its width is in if nobody says. A trail comes out from under the car: on the screen it would lie over the car's back.
+    fn usual_kind(self) -> WidthIn {
+        if self == Self::Trail {
+            WidthIn::World
+        } else {
+            WidthIn::Screen
+        }
+    }
+
+    /// How thick such a part is if nobody says: a trail is something to look at, and a line something to look along.
+    fn usual_width(self, of: WidthIn) -> LineWidth {
+        match (self, of) {
+            (Self::Trail, WidthIn::Screen) => LineWidth {
+                thousandths: 10_000,
+                of,
+            },
+            (Self::Trail, WidthIn::World) => LineWidth {
+                thousandths: 700,
+                of,
+            },
+            _ => of.usual(),
+        }
+    }
+
+    /// How strong it is if nobody says.
+    fn usual_opacity(self) -> f32 {
+        if self == Self::Trail { 0.65 } else { 1.0 }
+    }
+
+    /// Where its thickness and its strength are kept: a trail has its own, so that neither is carried over from a line or to one.
+    fn fields(self) -> [LineField; 2] {
+        if self == Self::Trail {
+            [LineField::TrailWidth, LineField::TrailOpacity]
+        } else {
+            [LineField::Width, LineField::Opacity]
+        }
+    }
+}
 
 /// A part of a line's look, which is changed and undone by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LineField {
     Shown,
+    /// Of every part but a trail.
     Width,
     Opacity,
     Through,
@@ -684,39 +856,67 @@ pub enum LineField {
     Colour,
     /// Whether the scale of the colours is shown. Only for all.
     Legend,
+    /// The milliseconds of [`LinePart::Next`] and of [`LinePart::Trail`].
+    NextMs,
+    TrailMs,
+    TrailWidth,
+    TrailOpacity,
 }
 
 impl LineField {
-    /// All that a ghost can have by itself.
-    const OF_A_GHOST: [Self; 6] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Shown,
         Self::Width,
         Self::Opacity,
         Self::Through,
         Self::Part,
         Self::Colour,
+        Self::Legend,
+        Self::NextMs,
+        Self::TrailMs,
+        Self::TrailWidth,
+        Self::TrailOpacity,
+    ];
+    /// All that a ghost can have by itself.
+    pub(crate) const OF_A_GHOST: [Self; 10] = [
+        Self::Shown,
+        Self::Width,
+        Self::Opacity,
+        Self::Through,
+        Self::Part,
+        Self::Colour,
+        Self::NextMs,
+        Self::TrailMs,
+        Self::TrailWidth,
+        Self::TrailOpacity,
     ];
 
     pub(crate) fn words(self) -> &'static str {
         match self {
             Self::Shown => "whether it is shown",
-            Self::Width => "the thickness",
-            Self::Opacity => "how strong it is",
+            Self::Width | Self::TrailWidth => "the thickness",
+            Self::Opacity | Self::TrailOpacity => "how strong it is",
             Self::Through => "what is seen of it behind the track",
             Self::Part => "the part that is shown",
             Self::Colour => "the colour",
             Self::Legend => "whether the scale is shown",
+            Self::NextMs => "how far ahead it goes",
+            Self::TrailMs => "the length",
         }
+    }
+
+    /// Whether only trails have it.
+    pub(crate) fn is_of_a_trail(self) -> bool {
+        matches!(self, Self::TrailMs | Self::TrailWidth | Self::TrailOpacity)
     }
 }
 
-/// What the document holds of a look. Shown and legend are flags, the opacity a number of hundredths.
+/// What the document holds of a look. Shown and legend are flags, the opacities numbers of hundredths, and the lengths of milliseconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LineValue {
     Width(LineWidth),
     Through(Through),
-    /// With the milliseconds of [`LinePart::Next`].
-    Part(LinePart, u32),
+    Part(LinePart),
     Colour(LineColour),
 }
 
@@ -744,6 +944,8 @@ pub struct LineLook {
     pub part: LinePart,
     /// For [`LinePart::Next`].
     pub next_s: f64,
+    /// For [`LinePart::Trail`].
+    pub trail_s: f64,
     pub colour: LineColour,
 }
 
@@ -762,6 +964,7 @@ impl LineLook {
             // Further back than any drive.
             LinePart::Driven => Some([-1.0e6, 0.0]),
             LinePart::Next => Some([0.0, (self.next_s * RECORDS_PER_SECOND) as f32]),
+            LinePart::Trail => Some([-(self.trail_s * RECORDS_PER_SECOND) as f32, 0.0]),
         }
     }
 }
@@ -775,26 +978,39 @@ impl Document {
 
     /// The look of a ghost's line, or without one that of all who have none of their own.
     pub fn line(&self, whose: Option<Whose>) -> LineLook {
+        let part = match self.line_value(whose, LineField::Part) {
+            Some(Value::Line(LineValue::Part(p))) => *p,
+            _ => LinePart::Whole,
+        };
+        self.line_as(whose, part)
+    }
+
+    /// The same if this part of it were shown, with the thickness and the strength that go with that.
+    pub(crate) fn line_as(&self, whose: Option<Whose>, part: LinePart) -> LineLook {
         let get = |field| self.line_value(whose, field);
         let shown = match self.get(Part::Line(whose, LineField::Shown)) {
             Some(Value::Flag(on)) => Some(*on),
             _ => None,
         };
-        let width = match get(LineField::Width) {
-            Some(Value::Line(LineValue::Width(w))) => *w,
-            _ => WidthIn::Screen.usual(),
+        let seconds = |field, usual: u32| {
+            let ms = match get(field) {
+                Some(Value::Number(ms)) => *ms,
+                _ => usual as i32,
+            };
+            f64::from(ms) / 1000.0
         };
-        let opacity = match get(LineField::Opacity) {
+        let [width, opacity] = part.fields();
+        let width = match get(width) {
+            Some(Value::Line(LineValue::Width(w))) => *w,
+            _ => part.usual_width(part.usual_kind()),
+        };
+        let opacity = match get(opacity) {
             Some(Value::Number(n)) => *n as f32 / 100.0,
-            _ => 1.0,
+            _ => part.usual_opacity(),
         };
         let through = match get(LineField::Through) {
             Some(Value::Line(LineValue::Through(t))) => Some(*t),
             _ => None,
-        };
-        let (part, ms) = match get(LineField::Part) {
-            Some(Value::Line(LineValue::Part(p, ms))) => (*p, *ms),
-            _ => (LinePart::Whole, USUAL_NEXT_MS),
         };
         let colour = match get(LineField::Colour) {
             Some(Value::Line(LineValue::Colour(c))) => c.clone(),
@@ -806,7 +1022,8 @@ impl Document {
             opacity,
             through,
             part,
-            next_s: f64::from(ms) / 1000.0,
+            next_s: seconds(LineField::NextMs, USUAL_NEXT_MS),
+            trail_s: seconds(LineField::TrailMs, USUAL_TRAIL_MS),
             colour,
         }
     }
@@ -825,13 +1042,19 @@ impl Document {
     /// One part of a look as it is now, also where nobody has chosen.
     fn line_now(&self, whose: Option<Whose>, field: LineField) -> Value {
         let l = self.line(whose);
+        let ms = |s: f64| Value::Number((s * 1000.0).round() as i32);
         Value::Line(match field {
             LineField::Shown => return Value::Flag(l.shown.unwrap_or(self.lines_shown())),
             LineField::Legend => return Value::Flag(self.legend_shown()),
-            LineField::Opacity => return Value::Number((l.opacity * 100.0).round() as i32),
-            LineField::Width => LineValue::Width(l.width),
+            LineField::NextMs => return ms(l.next_s),
+            LineField::TrailMs => return ms(l.trail_s),
+            // Asked for with the part that is shown, so it is the one of that.
+            LineField::Opacity | LineField::TrailOpacity => {
+                return Value::Number((l.opacity * 100.0).round() as i32);
+            }
+            LineField::Width | LineField::TrailWidth => LineValue::Width(l.width),
             LineField::Through => LineValue::Through(l.through.unwrap_or_default()),
-            LineField::Part => LineValue::Part(l.part, (l.next_s * 1000.0).round() as u32),
+            LineField::Part => LineValue::Part(l.part),
             LineField::Colour => LineValue::Colour(l.colour),
         })
     }
@@ -858,21 +1081,33 @@ impl State {
         self.doc.line(source.map(|s| Whose::of(s, key)))
     }
 
+    /// The same if all of the line were shown, whatever part somebody has chosen.
+    pub fn whole_line(&self, key: GhostKey) -> LineLook {
+        let source = self.race.as_ref().map(|r| r.source);
+        let whose = source.map(|s| Whose::of(s, key));
+        self.doc.line_as(whose, LinePart::Whole)
+    }
+
     /// The values that the first and the last colour of a ghost's line stand for.
     pub fn line_range(&self, key: GhostKey, g: &Gradient, spreads: &mut Spreads) -> [f32; 2] {
         let spread = match g.range {
-            LineRange::Fixed(f) => return [f.min, f.max].map(|v| v as f32 / 100.0),
+            LineRange::Fixed(f) => return f.values(),
             LineRange::Ghost => {
                 let d = self.race.as_ref().and_then(|r| r.driver(key));
                 d.map(|d| spreads.of(key, d, g.by))
             }
             LineRange::Shown => spreads.of_shown(self, g.by),
         };
-        let [low, high] = spread.unwrap_or([0.0, 100.0]);
-        // Numbers that can be read, and never none in between.
-        let to = g.by.round_to();
-        let low = (low / to).floor() * to;
-        [low, ((high / to).ceil() * to).max(low + to)]
+        g.by.rounded(spread.unwrap_or([0.0, 100.0]))
+    }
+
+    /// The same for the trail of whoever drives: what the ghosts beside them have, since nobody knows yet what this drive will have.
+    pub fn driven_range(&self, g: &Gradient, spreads: &mut Spreads) -> [f32; 2] {
+        if let LineRange::Fixed(f) = g.range {
+            return f.values();
+        }
+        let shown = spreads.of_shown(self, g.by);
+        g.by.rounded(shown.unwrap_or(g.by.usual()))
     }
 
     /// The scale of a ghost's line. `None` if it has one colour.
@@ -889,54 +1124,77 @@ impl State {
 pub const OPACITIES: (f64, f64) = (0.05, 1.0);
 
 impl LinesSet {
-    fn width(&self, now: LineWidth) -> Result<Option<Option<Value>>, Error> {
+    fn width(&self, look: &LineLook) -> Result<Option<Option<Value>>, Error> {
+        let now = look.width;
         let of = match (self.width, self.width_in) {
             (Change::Keep, Change::Keep) => return Ok(None),
             (Change::Keep | Change::Reset, Change::Keep | Change::Reset) => return Ok(Some(None)),
             (_, Change::To(of)) => of,
             (_, Change::Keep) => now.of,
-            (_, Change::Reset) => WidthIn::default(),
+            (_, Change::Reset) => look.part.usual_kind(),
         };
         // Three points are not three u: another kind of width begins with its usual one.
-        let mut width = of.usual();
+        let mut width = look.part.usual_width(of);
         if let Change::To(v) = self.width {
             width.thousandths = (within("width", v, of.limits())? * 1000.0).round() as u32;
         }
         Ok(Some(Some(Value::Line(LineValue::Width(width)))))
     }
 
-    fn part(&self, now: &LineLook) -> Result<Option<Option<Value>>, Error> {
-        let part = match (self.part, self.next_s) {
-            (Change::Keep, Change::Keep) => return Ok(None),
-            (Change::Reset, Change::Keep | Change::Reset) => return Ok(Some(None)),
-            (Change::Keep, _) => now.part,
-            (Change::Reset, _) => LinePart::Whole,
-            (Change::To(p), _) => p,
-        };
-        // The seconds are kept for later while another part is shown.
-        let ms = match self.next_s {
-            Change::To(s) => (within("next_s", s, NEXT_S)? * 1000.0).round() as u32,
-            Change::Reset => USUAL_NEXT_MS,
-            Change::Keep => (now.next_s * 1000.0).round() as u32,
-        };
-        Ok(Some(Some(Value::Line(LineValue::Part(part, ms)))))
+    /// Whether it says how long a trail is, and nothing else.
+    fn is_length(&self) -> bool {
+        use Change::Keep;
+        matches!(
+            self,
+            Self {
+                ghosts: _,
+                shown: Keep,
+                width: Keep,
+                width_in: Keep,
+                opacity: Keep,
+                through: Keep,
+                part: Keep,
+                next_s: Keep,
+                trail_s: Change::To(_) | Change::Reset,
+                colour: Keep,
+                legend: Keep,
+                as_all_others: Keep,
+            }
+        )
     }
 }
 
+/// How many ghosts it was about; `null` for all that have no choice of their own.
+#[derive(Serialize)]
+pub struct LinesMeant {
+    pub count: Option<usize>,
+}
+
 impl Edit for LinesSet {
-    type Out = Done;
+    type Out = LinesMeant;
 
     fn words(&self) -> String {
         let whose = self.ghosts.as_ref().map(names);
-        let what = whose.map_or("the lines".to_owned(), |w| format!("the line of {w}"));
+        let (all, one) = if self.part == Change::To(LinePart::Trail) {
+            ("the trails", "the trail")
+        } else {
+            ("the lines", "the line")
+        };
+        let what = whose
+            .as_ref()
+            .map_or(all.to_owned(), |w| format!("{one} of {w}"));
         match self.shown {
             Change::To(true) => format!("Show {what}"),
             Change::To(false) => format!("Hide {what}"),
+            _ if self.is_length() => {
+                let whose = whose.map_or("the trails".to_owned(), |w| format!("the trail of {w}"));
+                format!("Change the length of {whose}")
+            }
             _ => format!("Change {what}"),
         }
     }
 
-    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<LinesMeant, Error> {
         let sight = &around.0;
         let targets: Vec<Option<Whose>> = match &self.ghosts {
             None => vec![None],
@@ -950,6 +1208,7 @@ impl Edit for LinesSet {
                 keys.into_iter().map(whose).collect::<Result<_, _>>()?
             }
         };
+        let count = self.ghosts.as_ref().map(|_| targets.len());
         let shown = given(self.shown, |on| Ok(Value::Flag(on)))?;
         let legend = given(self.legend, |on| Ok(Value::Flag(on)))?;
         let opacity = given(self.opacity, |v| {
@@ -957,14 +1216,23 @@ impl Edit for LinesSet {
             Ok(Value::Number((v * 100.0).round() as i32))
         })?;
         let through = given(self.through, |t| Ok(Value::Line(LineValue::Through(t))))?;
+        let part = given(self.part, |p| Ok(Value::Line(LineValue::Part(p))))?;
+        let ms = |field, limits| {
+            move |s| {
+                let s = within(field, s, limits)?;
+                Ok(Value::Number((s * 1000.0).round() as i32))
+            }
+        };
+        let next = given(self.next_s, ms("next_s", NEXT_S))?;
+        let trail = given(self.trail_s, ms("trail_s", TRAIL_S))?;
         let colour = given(self.colour.clone(), |c| {
             if let LineColour::By(g) = &c {
                 g.check()?;
             }
             Ok(Value::Line(LineValue::Colour(c)))
         })?;
-        // Whoever says `own` tells a whole look: what is so already is no choice then.
-        let is_told = self.own != Change::Keep;
+        // Whoever says `as_all_others` tells a whole look: what is so already is no choice then.
+        let is_told = self.as_all_others != Change::Keep;
         let set = |cx: &mut EditCx, whose, field, value: Option<Option<Value>>| {
             if let Some(v) = value
                 && !(is_told && v == Some(cx.doc().line_now(whose, field)))
@@ -974,25 +1242,29 @@ impl Edit for LinesSet {
         };
         set(cx, None, LineField::Legend, legend);
         for whose in targets {
-            if whose.is_some() && self.own == Change::To(false) {
+            if whose.is_some() && self.as_all_others == Change::To(true) {
                 for field in LineField::OF_A_GHOST {
                     cx.set(Part::Line(whose, field), None);
                 }
             }
+            // The part first: the thickness and the strength are those of what is shown then.
+            set(cx, whose, LineField::Part, part.clone());
             let now = cx.doc().line(whose);
+            let [width, strength] = now.part.fields();
             let fields = [
                 (LineField::Shown, shown.clone()),
-                (LineField::Width, self.width(now.width)?),
-                (LineField::Opacity, opacity.clone()),
+                (LineField::NextMs, next.clone()),
+                (LineField::TrailMs, trail.clone()),
+                (width, self.width(&now)?),
+                (strength, opacity.clone()),
                 (LineField::Through, through.clone()),
-                (LineField::Part, self.part(&now)?),
                 (LineField::Colour, colour.clone()),
             ];
             for (field, value) in fields {
                 set(cx, whose, field, value);
             }
         }
-        Ok(Done {})
+        Ok(LinesMeant { count })
     }
 }
 
@@ -1007,9 +1279,10 @@ pub struct LineIs {
     pub through: Through,
     pub part: LinePart,
     pub next_s: f64,
+    pub trail_s: f64,
     pub colour: LineColour,
-    /// Whether the ghost differs from what holds for all.
-    pub own: bool,
+    /// Whether the ghost has no choice of its own.
+    pub as_all_others: bool,
     pub legend: bool,
 }
 
@@ -1038,8 +1311,9 @@ impl LinesGet {
             through: look.through.unwrap_or_default(),
             part: look.part,
             next_s: look.next_s,
+            trail_s: look.trail_s,
             colour: look.colour,
-            own: whose.is_some_and(|w| s.doc.has_own_line(w)),
+            as_all_others: !whose.is_some_and(|w| s.doc.has_own_line(w)),
             legend: s.doc.legend_shown(),
         })
     }

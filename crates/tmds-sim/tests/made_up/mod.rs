@@ -346,6 +346,18 @@ fn buttons(scene: Scene, i: u32) -> Buttons {
 
 pub const UPDATES: u32 = 1200;
 
+/// Every state of a scene, and the buttons of the update after it.
+pub fn moments(world: &World, scene: Scene, mut see: impl FnMut(&State, Buttons)) {
+    let mut s = begin(world, scene);
+    for i in 0..UPDATES {
+        let held = buttons(scene, i);
+        see(&s, held);
+        if step(world, &mut s, held, &mut ()).is_err() {
+            break;
+        }
+    }
+}
+
 /// Drives a scene and gives its check values, one after every 100 updates.
 pub fn drive(world: &World, scene: Scene, trace: &mut impl Trace) -> Vec<u64> {
     let mut s = begin(world, scene);
@@ -397,6 +409,16 @@ impl Rng {
 
 /// Many cars in made-up moments, often exactly at a limit of the rules, each driven for two updates. One number for all of them.
 pub fn single_steps(world: &World, seed: u64, count: usize) -> u64 {
+    single_steps_seen(world, seed, count, |_, _| ())
+}
+
+/// [`single_steps`], with a look at every moment and the buttons of the update after it.
+pub fn single_steps_seen(
+    world: &World,
+    seed: u64,
+    count: usize,
+    mut see: impl FnMut(&State, Buttons),
+) -> u64 {
     use tmds_sim::math::{cross, length, scale, unit};
     let mut rng = Rng(seed);
     let track = &world.track;
@@ -527,6 +549,7 @@ pub fn single_steps(world: &World, seed: u64, count: usize) -> u64 {
         assert_eq!(world.check(&s), Ok(()));
         for _ in 0..2 {
             let b = Buttons::from_pad(Buttons(rng.next() as u16 & 0xF3), Buttons::NONE);
+            see(&s, b);
             if step(world, &mut s, b, &mut ()).is_err() {
                 break;
             }

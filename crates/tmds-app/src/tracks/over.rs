@@ -8,7 +8,7 @@ use tmds_session::{Placed, StartLamp, StartSign};
 
 use super::TracksView;
 use super::camera::Mode;
-use super::ghost_ui::color;
+use super::foreground::Holder;
 use super::held_over::{PictureDraw, PictureId};
 use super::scene::{Label, Lamp};
 
@@ -30,6 +30,40 @@ pub enum Signs {
     Ready([[i32; 2]; 4]),
     /// They cannot be shown: plain numbers do it as well.
     Failed,
+}
+
+impl Signs {
+    /// One of them. They are read when the first one is needed.
+    pub fn draw(&mut self, sign: StartSign, held: &mut dyn Holder) -> Option<PictureDraw> {
+        if matches!(self, Self::NotRead) {
+            *self = Self::load(held).map_or(Self::Failed, Self::Ready);
+        }
+        if held.has_failed() {
+            *self = Self::Failed;
+        }
+        let Self::Ready(places) = self else {
+            return None;
+        };
+        Some(PictureDraw {
+            id: PictureId(sign as u32),
+            part: None,
+            at: places[sign as usize],
+            room: SIGN_ROOM,
+            fills: false,
+        })
+    }
+
+    fn load(held: &mut dyn Holder) -> Option<[[i32; 2]; 4]> {
+        let signs = read_signs(&|path| held.read(path)).ok()?;
+        let mut places = [[0; 2]; 4];
+        for ((i, (image, at)), place) in (0u32..).zip(signs).zip(&mut places) {
+            if !held.hold(PictureId(i), &image) {
+                return None;
+            }
+            *place = at;
+        }
+        Some(places)
+    }
 }
 
 /// The number of a sign's cell (`CountdownDisplay::update`).
@@ -148,45 +182,6 @@ pub fn draw_labels(
 }
 
 impl TracksView {
-    /// The game's sign for this moment, for the frame.
-    pub(super) fn start_over(&mut self) -> Vec<PictureDraw> {
-        let sign = self.playback.state().start_sign();
-        let Some(sign) = sign else { return Vec::new() };
-        if matches!(self.signs, Signs::NotRead) {
-            self.signs = self.load_signs().map_or(Signs::Failed, Signs::Ready);
-        }
-        if self.screen.picture.over.error.is_some() {
-            self.signs = Signs::Failed;
-        }
-        let Signs::Ready(places) = &self.signs else {
-            return Vec::new();
-        };
-        vec![PictureDraw {
-            id: PictureId(sign as u32),
-            at: places[sign as usize],
-            room: SIGN_ROOM,
-        }]
-    }
-
-    fn load_signs(&mut self) -> Option<[[i32; 2]; 4]> {
-        let library = &self.library;
-        let signs = read_signs(&|path| library.read(path)).ok()?;
-        let mut places = [[0; 2]; 4];
-        for ((i, (image, at)), place) in (0u32..).zip(signs).zip(&mut places) {
-            if !self.screen.put_picture(PictureId(i), &image) {
-                return None;
-            }
-            *place = at;
-        }
-        Some(places)
-    }
-
-    /// The same in plain numbers, if the game's own pictures cannot be shown: whoever drives has to know when to go.
-    pub(super) fn plain_sign(&self) -> Option<StartSign> {
-        let sign = self.playback.state().start_sign();
-        sign.filter(|_| matches!(self.signs, Signs::Failed))
-    }
-
     /// The lamp at the start, for the frame.
     pub(super) fn start_lamp(&self) -> Lamp {
         match self.playback.state().start_lamp() {
@@ -213,14 +208,21 @@ impl TracksView {
         let followed = self.playback.focus().filter(|_| !self.is_driving());
         let followed = followed.map(|(m, _)| m);
         for c in cars {
-            if self.mode == Mode::Follow && followed == Some(c.key) {
+            if !c.name_tag || self.mode == Mode::Follow && followed == Some(c.key) {
                 continue;
             }
             let mut at = c.parts.body.m[3].map(|v| v as f32 / 4096.0);
             at[1] += NAME_HEIGHT;
             if let Some(p) = project(rect, camera, at) {
                 let name = self.playback.name(c.key);
-                taken.extend(draw_label(ui, rect, p, &name, color(c.key), taken));
+                taken.extend(draw_label(
+                    ui,
+                    rect,
+                    p,
+                    &name,
+                    self.playback.color(c.key),
+                    taken,
+                ));
             }
         }
     }

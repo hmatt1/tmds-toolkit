@@ -18,6 +18,7 @@ pub struct Pad {
     pub right_trigger: bool,
     pub select: bool,
     pub start: bool,
+    pub up: bool,
     pub down: bool,
     pub left: bool,
     pub right: bool,
@@ -48,7 +49,8 @@ impl Pad {
             ),
             (self.down, Buttons::DOWN),
             (self.north, Buttons::RESPAWN),
-            (self.right_shoulder, Buttons::HORN),
+            // On the console it is R, which restarts here. Up does nothing there.
+            (self.up, Buttons::HORN),
         ] {
             if on {
                 out = out | b;
@@ -61,10 +63,25 @@ impl Pad {
     pub fn commands(&self, before: &Self) -> impl Iterator<Item = Does> + use<> {
         let new = [
             (self.start && !before.start, Does::Pause),
-            (self.select && !before.select, Does::Restart),
+            // As on the console.
+            (self.select && !before.select, Does::Camera),
             (self.left_shoulder && !before.left_shoulder, Does::Back),
+            (self.right_shoulder && !before.right_shoulder, Does::Restart),
         ];
         new.into_iter().filter(|(on, _)| *on).map(|(_, d)| d)
+    }
+
+    /// What is printed on the button that does this, on a pad like the Xbox's, with the older name where people know that. Of what is no button
+    /// of the race, and the checkpoint. The list of keys and `docs/app.md` have the same names.
+    pub fn name(d: Does) -> Option<&'static str> {
+        match d {
+            Does::Respawn => Some("Y"),
+            Does::Pause => Some("Menu (Start)"),
+            Does::Camera => Some("View (Select)"),
+            Does::Restart => Some("RB"),
+            Does::Back => Some("LB"),
+            _ => None,
+        }
     }
 
     /// Two pads at once are one.
@@ -84,6 +101,7 @@ impl Pad {
             right_trigger: self.right_trigger || o.right_trigger,
             select: self.select || o.select,
             start: self.start || o.start,
+            up: self.up || o.up,
             down: self.down || o.down,
             left: self.left || o.left,
             right: self.right || o.right,
@@ -144,6 +162,7 @@ impl Pads {
                 right_trigger: far(Button::RightTrigger2),
                 select: on(Button::Select),
                 start: on(Button::Start),
+                up: on(Button::DPadUp),
                 down: on(Button::DPadDown),
                 left: on(Button::DPadLeft),
                 right: on(Button::DPadRight),
@@ -179,6 +198,7 @@ impl Pads {
                 right_trigger: on(7),
                 select: on(8),
                 start: on(9),
+                up: on(12),
                 down: on(13),
                 left: on(14),
                 right: on(15),
@@ -226,7 +246,7 @@ mod tests {
             right_trigger: true,
             east: true,
             north: true,
-            right_shoulder: true,
+            up: true,
             down: true,
             left: true,
             stick: 1.0,
@@ -238,10 +258,60 @@ mod tests {
             start: true,
             select: true,
             left_shoulder: true,
+            right_shoulder: true,
             ..Pad::default()
         };
+        assert_eq!(now.buttons(Buttons::NONE), Buttons::NONE, "nothing else");
         let did: Vec<Does> = now.commands(&Pad::default()).collect();
-        assert_eq!(did, [Does::Pause, Does::Restart, Does::Back]);
+        assert_eq!(did, [Does::Pause, Does::Camera, Does::Back, Does::Restart]);
         assert_eq!(now.commands(&now).count(), 0, "held is not pressed again");
+    }
+
+    /// The names are those of the buttons that really do it.
+    #[test]
+    fn the_names_are_right() {
+        let none = Pad::default();
+        for (name, pad) in [
+            (
+                "Y",
+                Pad {
+                    north: true,
+                    ..none
+                },
+            ),
+            (
+                "Menu (Start)",
+                Pad {
+                    start: true,
+                    ..none
+                },
+            ),
+            (
+                "View (Select)",
+                Pad {
+                    select: true,
+                    ..none
+                },
+            ),
+            (
+                "LB",
+                Pad {
+                    left_shoulder: true,
+                    ..none
+                },
+            ),
+            (
+                "RB",
+                Pad {
+                    right_shoulder: true,
+                    ..none
+                },
+            ),
+        ] {
+            let respawns = pad.buttons(Buttons::NONE).has(Buttons::RESPAWN);
+            let does = pad.commands(&none).next();
+            let does = does.or(respawns.then_some(Does::Respawn));
+            assert_eq!(does.and_then(Pad::name), Some(name));
+        }
     }
 }

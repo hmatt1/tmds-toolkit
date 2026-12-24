@@ -3645,6 +3645,7 @@ dependencies = [
  "tmds-render",
  "tmds-session",
  "tmds-sim",
+ "tmds-video",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3658,7 +3659,10 @@ name = "tmds-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "serde_json",
  "tmds-core",
+ "tmds-rpc",
+ "tmds-session",
  "tmds-sim",
 ]
 
@@ -3680,6 +3684,7 @@ dependencies = [
  "cc",
  "sha1_smol",
  "tmds-core",
+ "tmds-session",
  "tmds-sim",
  "unicorn-engine",
 ]
@@ -3693,6 +3698,18 @@ dependencies = [
  "pollster",
  "thiserror 2.0.21",
  "wgpu",
+]
+
+[[package]]
+name = "tmds-rpc"
+version = "0.0.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+ "tmds-core",
+ "tmds-session",
+ "tmds-sim",
 ]
 
 [[package]]

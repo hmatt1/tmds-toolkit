@@ -5,7 +5,8 @@
 //!    depth+stencil, and each pixel's view distance W into a second target;
 //! 2. copy that W target to a sampled texture;
 //! 3. pass B: depth-equal opaque meshes (tested against the copy with a tolerance), translucent
-//!    pixels in submission order (alpha blending, the polygon-ID rule in the stencil), wireframe.
+//!    pixels in submission order (alpha blending, the polygon-ID rule in the stencil), wireframe;
+//! 4. pass C: line overlays; pass D: ribbons, before them the depth of what hides them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,7 +27,7 @@ use crate::model::{Material, PolygonMode, RenderModel, RgbaTexture, TexGen, limi
 use crate::over::{OverDraw, OverGpu};
 use crate::overlay::{
     GpuOverlay, LINE_VERTEX_SIZE, LineOverlay, OverlayDraw, OverlayGpu, OverlayUniform,
-    line_vertices, overlay_slots, upload_vertices, validate_overlay,
+    filled_vertices, line_vertices, overlay_slots, upload_vertices, validate_overlay,
 };
 use crate::ribbon::{self, RibbonGpu};
 use crate::scene::{ModelTransform, Scene, ViewMode, Wireframe};
@@ -53,7 +54,8 @@ const SHADOW_POLYGON_ID: u8 = 2;
 /// Stencil bits 0-5: the polygon ID + 1 of the last translucent pixel, 0 for none. (IDs 62 and 63 share a value; the
 /// game uses neither for polygons.)
 const STENCIL_TRANSLUCENT: u32 = 0x3F;
-/// Bit 6: the pixel has polygon ID 2, by an opaque polygon or a shadow already drawn there.
+/// Bit 6: the pixel has polygon ID 2, by the last polygon that was drawn there before the last shadow, or by a shadow. After the last shadow: it is
+/// one of a car or of a shadow.
 const STENCIL_SHADOW_ID: u32 = 0x40;
 /// Bit 7: the shadow mask, the pixel's surface is in front of the volume's back.
 const STENCIL_SHADOW_MASK: u32 = 0x80;
@@ -339,6 +341,9 @@ pub struct DrawInstance<'a> {
     /// what is inside it, except what has polygon ID 2 (every part of a car). Its materials only decide about fog.
     /// It takes its place among the translucent draws, by the list's order.
     pub shadow: bool,
+    /// Its translucent pixels write their depth after all else is drawn, just before the ribbons: those behind it are not painted over it. What is drawn
+    /// before that is seen through it as always.
+    pub hides_ribbons: bool,
 }
 
 impl<'a> DrawInstance<'a> {
@@ -351,6 +356,7 @@ impl<'a> DrawInstance<'a> {
             materials: None,
             texture: None,
             shadow: false,
+            hides_ribbons: false,
         }
     }
 }
@@ -435,6 +441,7 @@ struct Inst<'a> {
     materials: &'a [Material],
     texture: Option<(usize, &'a GpuImage)>,
     shadow: bool,
+    hides_ribbons: bool,
 }
 
 impl<'a> Inst<'a> {
@@ -528,6 +535,16 @@ enum PipeKind {
     Translucent {
         depth_equal: bool,
         depth_write: bool,
+        /// A shadow is still to come, and goes by this polygon's ID.
+        before_shadow: bool,
+    },
+    /// What is translucent on a car once more, after the last shadow and without colours: the ribbons have to know that it is one.
+    CarMark {
+        depth_equal: bool,
+    },
+    /// The depth of what is translucent, once everything but the ribbons is drawn ([`DrawInstance::hides_ribbons`]).
+    Depth {
+        depth_equal: bool,
     },
     Wire {
         depth_test: bool,
@@ -1163,6 +1180,12 @@ impl Renderer {
             2 * LINE_VERTEX_SIZE,
             self.device.limits().max_buffer_size,
         )?;
+        buffer_bytes(
+            "overlay triangle buffer",
+            overlay.filled.len(),
+            3 * LINE_VERTEX_SIZE,
+            self.device.limits().max_buffer_size,
+        )?;
         let is_ribbon = !overlay.along.is_empty();
         if is_ribbon {
             buffer_bytes(
@@ -1179,11 +1202,14 @@ impl Renderer {
         } else {
             line_vertices(overlay)
         };
+        let filled = filled_vertices(overlay);
         let ribbon = is_ribbon.then(|| ribbon::upload(&self.device, &self.queue, overlay));
         let mut out = GpuOverlay {
             buffer: upload_vertices(&self.device, &self.queue, &vertices),
             // ≤ 2 · MAX_OVERLAY_LINES, far below u32::MAX.
             vertices: 2 * lines as u32,
+            filled: upload_vertices(&self.device, &self.queue, &filled)
+                .map(|b| (b, filled.len() as u32)),
             ribbon: ribbon.flatten(),
             draw: Cell::new(crate::overlay::plain(overlay)),
             work: GpuWork::default(),
@@ -1203,6 +1229,45 @@ impl Renderer {
             && values.len() == overlay.line_count() as usize
         {
             r.set_values(&self.queue, values);
+        }
+    }
+
+    /// An empty ribbon that grows ([`Renderer::grow`]) and has room for its last `most` points: afterwards nothing is allocated for it any more.
+    ///
+    /// # Errors
+    /// [`RenderError::BufferTooLarge`] past the device's buffer limit.
+    pub fn growing_ribbon(&mut self, most: usize) -> Result<GpuOverlay, RenderError> {
+        let most = most.clamp(1, crate::overlay::limits::MAX_OVERLAY_LINES);
+        let [bytes, _] = ribbon::growing_bytes(most);
+        buffer_bytes(
+            "growing ribbon buffer",
+            1,
+            bytes,
+            self.device.limits().max_buffer_size,
+        )?;
+        self.uploads_made += 1;
+        let scopes = ErrorScopes::push(&self.device);
+        let mut out = GpuOverlay {
+            buffer: None,
+            vertices: 0,
+            filled: None,
+            ribbon: Some(ribbon::growing(&self.device, most)),
+            draw: Cell::new(crate::overlay::plain(&LineOverlay::new())),
+            work: GpuWork::default(),
+        };
+        out.work = scopes.pop(&mut self.errors);
+        Ok(out)
+    }
+
+    /// Adds points to a ribbon that grows. `anew`: it has no others then. For one that was uploaded whole it does nothing.
+    pub fn grow(
+        &mut self,
+        overlay: &mut GpuOverlay,
+        anew: bool,
+        points: impl Iterator<Item = ribbon::RibbonPoint>,
+    ) {
+        if let Some(r) = &mut overlay.ribbon {
+            r.grow(&self.queue, anew, points);
         }
     }
 
@@ -1310,7 +1375,9 @@ impl Renderer {
             }),
         };
         let color_writes = match kind {
-            PipeKind::Shadow(ShadowStep::Mask | ShadowStep::Clear) => wgpu::ColorWrites::empty(),
+            PipeKind::Shadow(ShadowStep::Mask | ShadowStep::Clear)
+            | PipeKind::CarMark { .. }
+            | PipeKind::Depth { .. } => wgpu::ColorWrites::empty(),
             _ => wgpu::ColorWrites::ALL,
         };
         let w_writes = match kind {
@@ -1329,6 +1396,7 @@ impl Renderer {
             PipeKind::Translucent {
                 depth_equal,
                 depth_write,
+                ..
             } => (
                 if depth_equal {
                     wgpu::CompareFunction::Always
@@ -1336,6 +1404,23 @@ impl Renderer {
                     wgpu::CompareFunction::Less
                 },
                 depth_write,
+            ),
+            // It may have written its own depth.
+            PipeKind::CarMark { depth_equal } => (
+                if depth_equal {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::LessEqual
+                },
+                false,
+            ),
+            PipeKind::Depth { depth_equal } => (
+                if depth_equal {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::Less
+                },
+                true,
             ),
             PipeKind::Wire { depth_test } => (
                 if depth_test {
@@ -1360,12 +1445,19 @@ impl Renderer {
         let (stencil_face, read_mask, write_mask) = match kind {
             // Whether the topmost opaque pixel has the shadow's polygon ID.
             PipeKind::Opaque { .. } => (face(always, Keep, Replace), 0, STENCIL_SHADOW_ID),
-            // A translucent pixel is not drawn over a translucent pixel with the same polygon ID.
-            PipeKind::Translucent { .. } => (
+            // A translucent pixel is not drawn over a translucent pixel with the same polygon ID. From then on it is its own ID that a shadow
+            // goes by, not that of what is behind it: a lamp over the body of its car is darkened. After the last shadow the bit stays as it is:
+            // the ribbons take it for what is a car, also behind smoke and leaves.
+            PipeKind::Translucent { before_shadow, .. } => (
                 face(wgpu::CompareFunction::NotEqual, Keep, Replace),
                 STENCIL_TRANSLUCENT,
-                STENCIL_TRANSLUCENT,
+                if before_shadow {
+                    STENCIL_TRANSLUCENT | STENCIL_SHADOW_ID
+                } else {
+                    STENCIL_TRANSLUCENT
+                },
             ),
+            PipeKind::CarMark { .. } => (face(always, Keep, Replace), 0, STENCIL_SHADOW_ID),
             PipeKind::Shadow(ShadowStep::Mask) => {
                 (face(always, Replace, Keep), 0, STENCIL_SHADOW_MASK)
             }
@@ -1378,7 +1470,9 @@ impl Renderer {
             PipeKind::Shadow(ShadowStep::Clear) => {
                 (face(always, Zero, Zero), 0, STENCIL_SHADOW_MASK)
             }
-            PipeKind::Wire { .. } => (wgpu::StencilFaceState::IGNORE, 0, 0),
+            PipeKind::Wire { .. } | PipeKind::Depth { .. } => {
+                (wgpu::StencilFaceState::IGNORE, 0, 0)
+            }
         };
         let cull_mode = match cull {
             Cull::None => None,
@@ -1530,6 +1624,7 @@ impl Renderer {
             materials: &model.materials,
             texture: None,
             shadow: false,
+            hides_ribbons: false,
         }];
         let base = transform_matrix(&scene.model);
         self.render_scoped(target, &inst, scene, overlays, &base)
@@ -1568,6 +1663,7 @@ impl Renderer {
                 materials: i.materials.unwrap_or(&i.model.materials),
                 texture: i.texture,
                 shadow: i.shadow,
+                hides_ribbons: i.hides_ribbons,
             })
             .collect();
         self.render_scoped(target, &insts, scene, overlays, &IDENTITY4)
@@ -1626,7 +1722,7 @@ impl Renderer {
         self.staging = bytes;
 
         // Make sure every pipeline exists before the passes borrow `self`.
-        for d in plan.pass_a.iter().chain(&plan.pass_b) {
+        for d in plan.pass_a.iter().chain(&plan.pass_b).chain(&plan.depths) {
             self.pipeline(d.kind, d.cull);
         }
 
@@ -1696,43 +1792,7 @@ impl Renderer {
             },
         );
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("tmds-render pass B"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &target.color_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &target.w_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                ],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &target.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = go_on(&mut encoder, target, "tmds-render pass B");
             self.encode_draws(&mut pass, target, instances, &plan.pass_b);
         }
         if overlays.iter().any(|d| d.overlay.ribbon.is_none()) {
@@ -1741,6 +1801,11 @@ impl Renderer {
         }
         // Pass D: the ribbons, over the hair lines.
         if overlays.iter().any(|d| d.overlay.ribbon.is_some()) {
+            if !plan.depths.is_empty() {
+                let label = "tmds-render pass D (depth before the ribbons)";
+                let mut pass = go_on(&mut encoder, target, label);
+                self.encode_draws(&mut pass, target, instances, &plan.depths);
+            }
             let device = &self.device;
             let make = || RibbonGpu::new(device, DEPTH_FORMAT, COLOR_FORMAT);
             let over = ribbon::Over {
@@ -1791,7 +1856,13 @@ impl Renderer {
         }
         self.queue.write_buffer(&ov.buffer, 0, &bytes);
         for d in overlays {
-            ov.pipeline(device, d.depth_test, DEPTH_FORMAT, COLOR_FORMAT);
+            for fills in [false, true] {
+                // Most overlays have no triangles, and need no pipeline for them.
+                if !fills || d.overlay.filled.is_some() {
+                    let kind = (d.depth_test, fills);
+                    ov.pipeline(device, kind, DEPTH_FORMAT, COLOR_FORMAT);
+                }
+            }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tmds-render pass C (overlays)"),
@@ -1822,17 +1893,23 @@ impl Renderer {
         // State that is set already is not set again: of hundreds of lines only the buffers differ.
         let (mut last_pipeline, mut last_slot) = (None, None);
         for (d, slot) in overlays.iter().zip(slots) {
-            let (Some(buffer), Some(pipeline)) = (&d.overlay.buffer, ov.get(d.depth_test)) else {
-                continue;
-            };
-            if last_pipeline.replace(d.depth_test) != Some(d.depth_test) {
-                pass.set_pipeline(pipeline);
+            let filled = d.overlay.filled.as_ref().map(|(b, n)| (b, *n, true));
+            let lines = d.overlay.buffer.as_ref();
+            let lines = lines.map(|b| (b, d.overlay.vertices, false));
+            for (buffer, vertices, fills) in filled.into_iter().chain(lines) {
+                let kind = (d.depth_test, fills);
+                let Some(pipeline) = ov.get(kind) else {
+                    continue;
+                };
+                if last_pipeline.replace(kind) != Some(kind) {
+                    pass.set_pipeline(pipeline);
+                }
+                if last_slot.replace(slot) != Some(slot) {
+                    pass.set_bind_group(0, &ov.bind_group, &[(slot * stride) as u32]);
+                }
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..vertices, 0..1);
             }
-            if last_slot.replace(slot) != Some(slot) {
-                pass.set_bind_group(0, &ov.bind_group, &[(slot * stride) as u32]);
-            }
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..d.overlay.vertices, 0..1);
         }
     }
 
@@ -2422,6 +2499,51 @@ fn frame_uniform(scene: &Scene, proj: &Mat4, view_rot: &Mat3, far: f32) -> Frame
     }
 }
 
+/// A pass that goes on where the last one has stopped.
+fn go_on<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    target: &OffscreenTarget,
+    label: &'static str,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[
+            Some(wgpu::RenderPassColorAttachment {
+                view: &target.color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &target.w_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            }),
+        ],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &target.depth_view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
 struct DrawCall {
     instance: usize,
     mesh: usize,
@@ -2436,6 +2558,8 @@ struct DrawPlan {
     uniforms: Vec<DrawUniform>,
     pass_a: Vec<DrawCall>,
     pass_b: Vec<DrawCall>,
+    /// Before the ribbons, if there are any.
+    depths: Vec<DrawCall>,
 }
 
 fn cull_of(m: &Material, swap: bool) -> Option<Cull> {
@@ -2456,6 +2580,7 @@ fn plan_draws(instances: &[Inst<'_>], scene: &Scene, view: &Mat4, view_rot: &Mat
         uniforms: Vec::new(),
         pass_a: Vec::new(),
         pass_b: Vec::new(),
+        depths: Vec::new(),
     };
     let mut translucent: Vec<DrawCall> = Vec::new();
     let mut wires: Vec<DrawCall> = Vec::new();
@@ -2471,8 +2596,48 @@ fn plan_draws(instances: &[Inst<'_>], scene: &Scene, view: &Mat4, view_rot: &Mat
             &mut wires,
         );
     }
+    for d in &translucent {
+        if let PipeKind::Translucent { depth_equal, .. } = d.kind
+            && instances[d.instance].hides_ribbons
+        {
+            plan.depths.push(DrawCall {
+                kind: PipeKind::Depth { depth_equal },
+                ..*d
+            });
+        }
+    }
     // In submission order, as the game: it sorts by hand (`GX_SORTMODE_MANUAL`).
+    let is_shadow = |d: &DrawCall| matches!(d.kind, PipeKind::Shadow(_));
+    let last = translucent.iter().rposition(is_shadow).unwrap_or(0);
+    let mut marks = Vec::new();
+    for d in &mut translucent[..last] {
+        let PipeKind::Translucent {
+            depth_equal,
+            before_shadow,
+            ..
+        } = &mut d.kind
+        else {
+            continue;
+        };
+        *before_shadow = true;
+        // A lamp has taken the mark away from the car's pixels, and only where its shadow falls is it there again.
+        let of_a_car = |m: &Material| m.polygon_id == SHADOW_POLYGON_ID;
+        if d.stencil & STENCIL_SHADOW_ID == 0
+            && instances[d.instance].materials.iter().any(of_a_car)
+        {
+            marks.push(DrawCall {
+                kind: PipeKind::CarMark {
+                    depth_equal: *depth_equal,
+                },
+                stencil: STENCIL_SHADOW_ID,
+                ..*d
+            });
+        }
+    }
+    let after = translucent.split_off((last + 1).min(translucent.len()));
     plan.pass_b.extend(translucent);
+    plan.pass_b.extend(marks);
+    plan.pass_b.extend(after);
     plan.pass_b.extend(wires);
     plan
 }
@@ -2627,6 +2792,11 @@ fn plan_instance(
             });
         }
         let Some(cull) = drawn else { continue };
+        let shadow_id = if mat.polygon_id == SHADOW_POLYGON_ID {
+            STENCIL_SHADOW_ID
+        } else {
+            0
+        };
         let opaque = DrawCall {
             instance,
             mesh: index,
@@ -2636,11 +2806,7 @@ fn plan_instance(
             cull,
             uniform: opaque_slot,
             texture,
-            stencil: if mat.polygon_id == SHADOW_POLYGON_ID {
-                STENCIL_SHADOW_ID
-            } else {
-                0
-            },
+            stencil: shadow_id,
         };
         if mat.depth_equal {
             plan.pass_b.push(opaque);
@@ -2662,11 +2828,12 @@ fn plan_instance(
                 kind: PipeKind::Translucent {
                     depth_equal: mat.depth_equal,
                     depth_write: mat.translucent_depth_update,
+                    before_shadow: false,
                 },
                 cull,
                 uniform: translucent_slot,
                 texture,
-                stencil: (u32::from(mat.polygon_id & 63) + 1).min(STENCIL_TRANSLUCENT),
+                stencil: (u32::from(mat.polygon_id & 63) + 1).min(STENCIL_TRANSLUCENT) | shadow_id,
             });
         }
     }

@@ -528,10 +528,14 @@ fn a_script_is_told_what_the_bar_shows() {
     assert!(is["last_split"].is_null());
     let is = at(230);
     let split = json!({
-        "at": { "kind": "checkpoint", "number": 1, "lap": 2 },
+        "place": { "kind": "checkpoint", "number": 1, "lap": 2 },
         "time_raw": 225 * TICK,
+        "time_s": f64::from(225 * TICK) / 4096.0,
         // Silver's checkpoint is at 270, bronze's at 300.
-        "gaps": [{ "to": "silver", "gap_raw": -45 * TICK }, { "to": "bronze", "gap_raw": -75 * TICK }],
+        "gaps": [
+            { "to": "silver", "gap_raw": -45 * TICK, "gap_s": f64::from(-45 * TICK) / 4096.0 },
+            { "to": "bronze", "gap_raw": -75 * TICK, "gap_s": f64::from(-75 * TICK) / 4096.0 },
+        ],
     });
     assert_eq!((&is["lap"], &is["last_split"]), (&json!(2), &split));
     let is = at(320);
@@ -708,8 +712,8 @@ fn a_ghost_stays_with_its_track() {
     call(&mut s, SCRIPT, "ghosts.set", name).expect("renames");
     let e = call(&mut s, SCRIPT, "ghosts.follow", json!({ "ghost": "g1" })).expect_err("not here");
     assert_eq!(
-        (e.kind, &e.data[1]),
-        (Kind::NotNow, &("track", json!("sta/practice/0")))
+        (e.kind, e.data.last()),
+        (Kind::NotNow, Some(&("track", json!("sta/practice/0"))))
     );
     // A medal's skin and offset are those of one track.
     let gold = json!({ "ghosts": "gold", "skin": 3, "offset_steps": 10 });
@@ -758,7 +762,10 @@ fn what_cannot_be_imported_says_why() {
         (with("track", json!("nowhere")), Kind::Invalid),
         (with("name", json!("x".repeat(65))), Kind::Invalid),
         (with("name", json!("\u{202e}")), Kind::Invalid),
-        (with("from", json!({ "path": "C:/PRIVATE" })), Kind::Invalid),
+        (
+            with("from", json!({ "path": "C:/PRIVATE" })),
+            Kind::Unavailable,
+        ),
         (with("from", json!({ "bytes": "PRIVATE!" })), Kind::Invalid),
         (
             with("from", json!({ "bytes": "AAAA".repeat(1_500_000) })),
@@ -912,9 +919,11 @@ fn another_game_starts_afresh() {
     assert!(gone.upgrade().is_none(), "the old game is let go");
     assert!(!shell.apply(), "nor is anything left to do for it");
     let s = studio.read();
-    assert!(s.race.is_none() && s.doc == Document::default());
+    assert!(s.race.is_none());
     let t = &s.stage.transport;
-    assert_eq!((t.playing, t.speed, s.stage.followed), (false, 1.0, GOLD));
+    assert_eq!((t.playing, s.stage.followed), (false, GOLD));
+    // What the person has chosen for themselves is no matter of the game.
+    assert!(t.speed == 0.5 && s.doc.medal_shown(Medal::Bronze));
     assert_eq!(t.went_behind, 1, "a number that only grows");
     drop(s);
     assert!(shell.session().history().is_empty());
@@ -948,6 +957,8 @@ fn calls_from_outside_are_checked() {
         ("camera.set", json!({ "of": "behind", "distance": 8.1 })),
         ("camera.set", json!({ "of": "behind", "pitch_deg": -90 })),
         ("camera.set", json!({ "mode": "behind" })),
+        ("camera.choose", json!({ "camera": "near", "loops": true })),
+        ("camera.choose", json!({ "jumps": null })),
         ("playback.play", json!({ "when_hidden": "PRIVATE" })),
         ("playback.play", json!([1])),
         ("jobs.get", json!({ "job": 7 })),
@@ -1275,11 +1286,11 @@ fn a_ghost_without_a_finish_has_no_time() {
     };
     let get = |s: &mut Session| call(s, SCRIPT, "ghosts.get", json!({ "ghost": "g1" }));
     let is = get(&mut s).expect("there");
-    assert!(is["time_raw"].is_null() && row(&mut s)["time_raw"].is_null());
+    assert!(is["finish_time_raw"].is_null() && row(&mut s)["finish_time_raw"].is_null());
     assert_eq!(is["splits"].as_array().map(Vec::len), Some(3), "no finish");
     s.open_race(None);
     let is = get(&mut s).expect("elsewhere");
-    assert!(is["time_raw"].is_null() && row(&mut s)["time_raw"].is_null());
+    assert!(is["finish_time_raw"].is_null() && row(&mut s)["finish_time_raw"].is_null());
     // Its clock runs to the end, though the car crosses the line.
     let run = TrackRun {
         crossings: vec![Crossing {

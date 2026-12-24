@@ -4,9 +4,9 @@
 
 use eframe::egui::{self, Key, Modifiers};
 use tmds_session::{
-    Buttons, Caller, Command, Does, DriveBack, DrivePause, DriveRestart, DriveResume, Driving,
-    EditRedo, EditUndo, PlaybackPause, PlaybackPlay, PlaybackStep, Report, Session, Status, Studio,
-    Wheel, WhenHidden,
+    Buttons, Caller, CameraChoose, Command, Does, DriveBack, DriveHold, DrivePause, DriveRestart,
+    DriveResume, Driving, EditRedo, EditUndo, PhysicsStep, PlaybackPause, PlaybackPlay,
+    PlaybackStep, Report, Session, Status, Studio, Wheel, WhenHidden, WhichCar,
 };
 
 use crate::host::pads::{Pad, Pads};
@@ -222,6 +222,10 @@ impl Hands {
         }
         let pad = pads.read();
         let before = std::mem::replace(&mut self.pad, pad);
+        if pad.is_none() && is_with_pad(ctx) {
+            // It is gone, and so are the names of its buttons.
+            ctx.data_mut(|d| d.insert_temp(pad_id(), false));
+        }
         let pad_before = self.pad_holds;
         self.pad_holds = pad.unwrap_or_default().buttons(pad_before);
         let is_here = ctx.input(|i| i.focused) && seen.picture.is_some();
@@ -233,6 +237,7 @@ impl Hands {
             return is_here;
         }
 
+        let closes = closes_with_escape(ctx);
         // Taken away from everybody else, or the arrows would also move from button to button, and Space would press one.
         let mut changes = [None; MOST];
         let mut free = changes.iter_mut();
@@ -260,6 +265,9 @@ impl Hands {
                     }
                     return false;
                 }
+                if *key == Key::Escape && closes {
+                    return true;
+                }
                 let Some(does) = does(keys, *key, *physical_key) else {
                     return true;
                 };
@@ -280,7 +288,7 @@ impl Hands {
         });
         let down = self.down.iter().filter_map(|(_, d)| d.button());
         let holds = down.fold(self.pad_holds, |a, b| a | b);
-        for (does, pressed) in changes.into_iter().flatten() {
+        for (does, pressed) in changes.iter().copied().flatten() {
             match (does.button(), pressed) {
                 (Some(b), true) => s.press(b),
                 // Not while another key for the same thing is held.
@@ -291,6 +299,13 @@ impl Hands {
         }
         press(s, self.pad_holds.without(pad_before));
         self.pad_drives |= self.pad_holds != Buttons::NONE;
+        let on_pad = self.pad_holds.without(pad_before) != Buttons::NONE
+            || pad.is_some_and(|p| p.commands(&before.unwrap_or_default()).next().is_some());
+        if on_pad {
+            ctx.data_mut(|d| d.insert_temp(pad_id(), true));
+        } else if changes.iter().flatten().any(|(_, pressed)| *pressed) {
+            ctx.data_mut(|d| d.insert_temp(pad_id(), false));
+        }
         match (&pad, before) {
             (Some(now), before) => {
                 for does in now.commands(&before.unwrap_or_default()) {
@@ -300,7 +315,7 @@ impl Hands {
             // It has been unplugged, or its battery is empty.
             (None, Some(_)) if self.pad_drives => {
                 self.pad_drives = false;
-                command(s, Does::Pause);
+                pause(s);
             }
             _ => {}
         }
@@ -333,6 +348,15 @@ fn release(s: &mut Session, b: Buttons) {
     }
 }
 
+/// Holds the race if it goes on: whoever has lost their pad cannot drive. Never the other way round, as the key for it does.
+fn pause(s: &mut Session) {
+    let wheel = s.state().drive.wheel();
+    let runs = wheel.is_some_and(|w| w.has_begun() && w.status() == Status::Driving);
+    if runs && let Err(e) = s.run(Caller::Person, DrivePause {}.into()) {
+        log::warn!("the race did not stop: {e}");
+    }
+}
+
 /// What a key does that is no button of the console.
 fn command(s: &mut Session, does: Does) {
     let status = {
@@ -342,6 +366,8 @@ fn command(s: &mut Session, does: Does) {
     let Some((status, refused)) = status else {
         return;
     };
+    let can_change = s.state().can_change_camera();
+    let looks_back = looks_back(s.state());
     let mut run = |c: Command| {
         if let Err(e) = s.run(Caller::Person, c) {
             log::warn!("a driving key did nothing: {e}");
@@ -351,8 +377,18 @@ fn command(s: &mut Session, does: Does) {
         (Does::Pause, Status::Driving) => run(DrivePause {}.into()),
         (Does::Pause, Status::Paused) if !refused => run(DriveResume {}.into()),
         (Does::Restart, _) => again().into_iter().for_each(run),
-        (Does::Back, _) => back().into_iter().for_each(run),
+        (Does::Back, _) => back(looks_back).into_iter().for_each(run),
+        // As in the game, not in a loop, where the camera is on board anyway, nor when it stands still after the finish.
+        (Does::Camera, _) if can_change => run(next_camera().into()),
         _ => {}
+    }
+}
+
+/// What the game's SELECT does.
+fn next_camera() -> CameraChoose {
+    CameraChoose {
+        camera: Some(WhichCar::Next),
+        ..CameraChoose::of()
     }
 }
 
@@ -364,9 +400,20 @@ pub fn again() -> [Command; 2] {
 /// What goes on after a pause.
 pub const GOES_ON: &str = "Steer, accelerate or brake to go on.";
 
-/// Goes back two seconds and waits there: nobody is ready for what comes the moment they have pressed that.
-pub fn back() -> [Command; 2] {
-    [DrivePause {}.into(), DriveBack { steps: BACK }.into()]
+/// Goes back two seconds and waits there: nobody is ready for what comes the moment they have pressed that. Whoever looks back in the physics lab only looks
+/// further back: the drive stays whole.
+pub fn back(looks_back: bool) -> [Command; 2] {
+    let back = if looks_back {
+        PhysicsStep { steps: -BACK }.into()
+    } else {
+        DriveBack { steps: BACK }.into()
+    };
+    [DrivePause {}.into(), back]
+}
+
+pub fn looks_back(s: &tmds_session::State) -> bool {
+    let wheel = s.drive.wheel();
+    wheel.is_some_and(|w| w.looks_back().is_some())
 }
 
 /// Whether the drive waits for the person.
@@ -387,6 +434,29 @@ fn choose(ctx: &egui::Context) {
 fn is_choosing(ctx: &egui::Context) -> bool {
     let last = ctx.data(|d| d.get_temp::<u64>(choosing_id()));
     last.is_some_and(|last| ctx.cumulative_pass_nr() <= last + 1)
+}
+
+fn card_id() -> egui::Id {
+    egui::Id::unique("a card lies over the race")
+}
+
+/// A card lies over the race of whoever drives: Escape closes it and does nothing else. To be called at the end of every pass in which that is so.
+pub fn card_is_open(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(card_id(), pass));
+}
+
+/// Whether Escape is for a list or a card, not for driving.
+fn closes_with_escape(ctx: &egui::Context) -> bool {
+    let last = ctx.data(|d| d.get_temp::<u64>(card_id()));
+    let has_card = last.is_some_and(|last| ctx.cumulative_pass_nr() <= last + 1);
+    has_card || egui::Popup::is_any_open(ctx)
+}
+
+/// Escape was pressed for the card that lies over the race. An open list comes first, and closes by itself. To be called before anything is drawn.
+pub fn leaves_card(ctx: &egui::Context) -> bool {
+    let list_is_open = egui::Popup::is_any_open(ctx);
+    !list_is_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
 }
 
 /// A key that somebody was asked to press.
@@ -452,6 +522,35 @@ fn learn(ctx: &egui::Context, key: Key, place: Option<Key>) {
     });
 }
 
+/// What is known of the letters on this keyboard that are elsewhere than on an American one: for the keys that are used for driving.
+pub fn printed(
+    ctx: &egui::Context,
+    keys: &tmds_session::Keys,
+) -> std::collections::BTreeMap<String, String> {
+    let known = ctx.data(|d| d.get_temp::<Printed>(printed_id()));
+    let known = known.into_iter().flat_map(|k| (*k).clone());
+    known
+        .filter(|(place, letter)| place != letter && keys.does(place).is_some())
+        .map(|(place, letter)| (place.to_owned(), letter.to_owned()))
+        .collect()
+}
+
+/// The same from another time. What has been pressed since counts more. Only letters and digits: anything else is no key of ours.
+pub fn remember_printed<'a>(ctx: &egui::Context, all: impl Iterator<Item = (&'a str, &'a str)>) {
+    let key = |name: &str| {
+        let key = Key::from_name(name).filter(|k| k.name().len() == 1);
+        key.map(Key::name)
+    };
+    for (place, letter) in all.filter_map(|(p, l)| Some((key(p)?, key(l)?))) {
+        ctx.data_mut(|d| {
+            let known = d.get_temp_mut_or_default::<Printed>(printed_id());
+            if !known.contains_key(place) {
+                std::sync::Arc::make_mut(known).insert(place, letter);
+            }
+        });
+    }
+}
+
 /// Learns from every key that is pressed.
 pub fn learn_all(ctx: &egui::Context) {
     let mut pressed = [None; 4];
@@ -473,6 +572,31 @@ pub fn learn_all(ctx: &egui::Context) {
     for (key, place) in pressed.into_iter().flatten() {
         learn(ctx, key, place);
     }
+}
+
+fn pad_id() -> egui::Id {
+    egui::Id::unique("driven with a pad")
+}
+
+fn is_with_pad(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(pad_id())).unwrap_or(false)
+}
+
+/// What somebody has to press for this, in the words of what they drive with: the pad, if that was used last, else the first key they have for it.
+pub fn shown(ctx: &egui::Context, keys: &tmds_session::Keys, d: Does) -> Option<String> {
+    if is_with_pad(ctx) {
+        return Pad::name(d).map(str::to_owned);
+    }
+    keys.of(d).first().map(|key| label(ctx, key))
+}
+
+/// Back to the last checkpoint: the game's button, pressed for a moment.
+pub fn checkpoint() -> [Command; 2] {
+    let hold = |on| DriveHold {
+        respawn: Some(on),
+        ..DriveHold::of()
+    };
+    [hold(true).into(), hold(false).into()]
 }
 
 /// What a key is called on the screen: by what is printed on it, as far as that is known.

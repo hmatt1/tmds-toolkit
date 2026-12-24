@@ -157,6 +157,70 @@ fn overlay_lines_draw_hide_and_move() {
     assert!(near(&img, [0.5, 1.0, 0.0], green) > 0);
 }
 
+/// Filled triangles are seen from both sides, hide behind the model or lie over it as lines do, blend, and are drawn in their order below the lines.
+#[test]
+fn overlay_triangles_are_filled() {
+    let Some(shared) = gpu("overlay_triangles_are_filled") else {
+        return;
+    };
+    let mut r = Renderer::new(&shared.device, &shared.queue);
+    let target = r.create_target(SIZE, SIZE).expect("target");
+    let mut scene = presets::neutral(camera());
+    scene.clear_color = Rgb5::BLACK;
+    let empty = r.upload(&RenderModel::default()).expect("empty model");
+    let quad = r.upload(&occluder()).expect("quad");
+    let corners = |z: f32| [[-0.4, -0.4, z], [0.4, -0.4, z], [0.0, 0.4, z]];
+    let mut draw = |o: &LineOverlay, hides: bool, depth_test: bool| {
+        let gpu = r.upload_overlay(o).expect("upload");
+        let one = OverlayDraw {
+            depth_test,
+            ..OverlayDraw::new(&gpu)
+        };
+        let model = if hides { &quad } else { &empty };
+        r.render_with_overlays(&target, model, &scene, &[one])
+            .expect("render");
+        let img = pollster::block_on(r.read_rgba(&target)).expect("readback");
+        assert_eq!(r.take_error(), None, "GPU error during the frame");
+        let (x, y) = project([0.0; 3]);
+        let [r, g, b, _] = img.pixel(x, y).expect("in the picture");
+        [r, g, b]
+    };
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    let of = |all: &[([[f32; 3]; 3], [u8; 4])]| {
+        let mut o = LineOverlay::new();
+        for (corners, color) in all {
+            o.fill(*corners, *color);
+        }
+        o
+    };
+    let one = of(&[(corners(0.0), [255, 0, 0, 255])]);
+    assert_eq!(draw(&one, false, true), red);
+    let [a, b, c] = corners(0.0);
+    let turned = of(&[([a, c, b], [255, 0, 0, 255])]);
+    assert_eq!(draw(&turned, false, true), red, "from behind");
+    assert_eq!(draw(&one, true, true), [255; 3], "behind the model");
+    assert_eq!(draw(&one, true, false), red, "over the model");
+    // The later one is on top, wherever it is.
+    let two = of(&[
+        (corners(0.2), [255, 0, 0, 255]),
+        (corners(0.0), [0, 0, 255, 255]),
+    ]);
+    assert_eq!(draw(&two, false, true), blue);
+    let half = of(&[
+        (corners(0.2), [255, 0, 0, 255]),
+        (corners(0.0), [0, 0, 255, 128]),
+    ]);
+    let [r1, _, b1] = draw(&half, false, true);
+    assert!(r1.abs_diff(127) < 3 && b1.abs_diff(128) < 3, "{r1} {b1}");
+    // Lines are over them.
+    let mut lined = one.clone();
+    for i in -4..=4 {
+        let y = i as f32 * 0.005;
+        lined.push([-0.3, y, 0.0], [0.3, y, 0.0], [0, 0, 255, 255]);
+    }
+    assert_eq!(draw(&lined, false, true), blue);
+}
+
 #[test]
 fn overlay_errors_are_typed() {
     let Some(shared) = gpu("overlay_errors_are_typed") else {

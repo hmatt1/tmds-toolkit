@@ -6,12 +6,11 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use eframe::egui;
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Environment;
 use tmds_core::sound::{EngineSounds, SOUND_DATA_PATH, SideTables, SoundLibrary};
-use tmds_core::tracks::Chase1Params;
 use tmds_session::heard::{Heard, Rules, Sound};
-use tmds_session::listener::CameraParams;
 use tmds_session::{Eyes, Listening, Studio, Turn};
 use web_time::{Duration, Instant};
 
@@ -30,19 +29,15 @@ const LETS_GO: Duration = Duration::from_secs(10);
 const TRIAL: usize = 24;
 
 /// What the game's files give for the sounds of one kind of car.
+#[derive(Clone)]
 pub(super) struct Kit {
     env: Environment,
     rules: Rules,
-    camera: CameraParams,
     pub(super) bank: Arc<Bank>,
 }
 
 impl Kit {
-    pub(super) fn read(
-        rom: &RomSource,
-        env: Environment,
-        chase: Chase1Params,
-    ) -> Result<Self, String> {
+    pub(super) fn read(rom: &RomSource, env: Environment) -> Result<Self, String> {
         rom.with_views(|rom, vfs| -> Result<Self, String> {
             let archive = rom
                 .file(SOUND_DATA_PATH)
@@ -61,7 +56,6 @@ impl Kit {
             Ok(Self {
                 env,
                 rules,
-                camera: CameraParams::from_vfs(vfs, chase, env)?,
                 bank: Arc::new(bank),
             })
         })?
@@ -88,6 +82,7 @@ pub struct RaceSound {
     next_try: Option<Instant>,
     /// Why there is no sound, until it is switched off.
     error: Option<String>,
+    has_wake: bool,
 }
 
 struct Trial {
@@ -117,7 +112,31 @@ impl RaceSound {
             lost: Vec::new(),
             next_try: None,
             error: None,
+            has_wake: false,
         }
+    }
+
+    /// Another one, silent, with what this one has read.
+    pub fn like(&self) -> Self {
+        let mut like = Self::default();
+        like.kit.clone_from(&self.kit);
+        like
+    }
+
+    /// What the sounds of a race are made of, for whoever mixes them without a device.
+    ///
+    /// # Errors
+    /// The game's files cannot be read.
+    pub fn kit(
+        &self,
+        rom: Option<&Rc<RomSource>>,
+        env: Environment,
+    ) -> Result<(Rules, Arc<Bank>), String> {
+        let kit = match self.kit.as_ref().filter(|k| k.env == env) {
+            Some(k) => k.clone(),
+            None => Kit::read(rom.ok_or("no game is open")?, env)?,
+        };
+        Ok((kit.rules, kit.bank))
     }
 
     /// Why nothing is heard although the sound is on, and whether that is a fault.
@@ -143,7 +162,7 @@ impl RaceSound {
         self.rest();
     }
 
-    /// Once in every pass, after the clock has moved. `eyes`: the picture's camera; without it the ears are where the game's camera is. The
+    /// Once in every pass, after the clock has moved. `eyes`: the picture's camera; without it the ears are where the chosen camera of the game is. The
     /// answer: how long from now there has to be another turn, even if nothing else moves.
     pub fn turn(
         &mut self,
@@ -169,11 +188,28 @@ impl RaceSound {
         if self.error.is_some() {
             return None;
         }
-        self.try_turn(studio, rom, eyes).unwrap_or_else(|e| {
+        let later = self.try_turn(studio, rom, eyes).unwrap_or_else(|e| {
             self.rest();
             self.error = Some(e);
             None
-        })
+        });
+        let look = self.output.looks_again().filter(|_| self.is_open);
+        later.into_iter().chain(look).min()
+    }
+
+    /// Whoever draws the pictures: a device can fail while nothing moves.
+    pub fn wake_by(&mut self, ctx: &egui::Context) {
+        if !std::mem::replace(&mut self.has_wake, true) {
+            let ctx = ctx.clone();
+            self.output.wake_by(Arc::new(move || ctx.request_repaint()));
+        }
+    }
+
+    /// The sound is on from another time, and nobody has clicked yet: until then nothing is opened. In a browser that click is what lets it be
+    /// heard.
+    pub fn wait_for_a_click(&mut self, studio: &Studio) {
+        self.rest();
+        about_to_play(studio.read().stage.sound.on);
     }
 
     /// A device is gone, or there is none. Whether it is worth another try.
@@ -239,7 +275,7 @@ impl RaceSound {
             // Another kind of car has other recordings: the old ones fade first.
             self.rest();
             let rom = rom.ok_or("no game is open")?;
-            self.kit = Some(Kit::read(rom, race.env, race.chase)?);
+            self.kit = Some(Kit::read(rom, race.env)?);
         }
         // It is heard about as loud as the slider stands high.
         let volume = s.stage.sound.volume.powi(2);
@@ -261,7 +297,7 @@ impl RaceSound {
             return Ok(None);
         };
         if self.listening.as_ref().is_none_or(|l| !l.is_of(race)) {
-            self.listening = Some(Listening::new(&s, race, kit.rules.clone(), kit.camera));
+            self.listening = Some(Listening::new(&s, race, kit.rules.clone()));
         }
         let Some(listening) = &mut self.listening else {
             return Ok(None);
@@ -385,7 +421,6 @@ impl RaceSound {
                 gear_speeds: [10, 20, 30, 40, 50, 60].map(|v| v << 12),
                 lengths: Vec::new(),
             },
-            camera: CameraParams::default(),
             bank: Arc::new(Bank::waves(Environment::Stadium)),
         };
         let mut sound = Self::on(output);

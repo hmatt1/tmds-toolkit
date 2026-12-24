@@ -3,6 +3,7 @@
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
+use crate::cameras::Cameras;
 use crate::commands::Command;
 use crate::error::Error;
 use crate::history::{By, Caller};
@@ -28,6 +29,8 @@ pub struct Report {
     pub held: bool,
     /// All there is for somebody to drive: the car, its paint, and nobody reading what the keys are.
     pub ready_to_drive: bool,
+    /// The physics lab cannot be shown, however open it is: on a phone.
+    pub no_room_for_the_lab: bool,
 }
 
 /// Makes what a car drives on, with one of the three balloons.
@@ -46,6 +49,8 @@ pub enum Wish {
     Keep(u32),
     /// Do not, or not any more. It stays on its track.
     DontKeep(u32),
+    /// Bring all ghosts of the open track that the host has in its storage.
+    Older,
 }
 
 #[derive(Default)]
@@ -96,6 +101,15 @@ impl Studio {
         Ref::map(self.0.session.borrow(), Session::state)
     }
 
+    /// The race as it is now, for a film ([`Session::for_film`]).
+    ///
+    /// # Errors
+    /// There is nothing to film.
+    pub fn for_film(&self, countdown: bool) -> Result<Shell, Error> {
+        let film = self.0.session.borrow().for_film(countdown)?;
+        Ok(Shell::around(film))
+    }
+
     /// Runs a command for the person at the app, before the picture is drawn or at the end of this pass of the UI.
     pub fn send(&self, command: impl Into<Command>) {
         self.0.send(Caller::Person, command.into());
@@ -113,6 +127,20 @@ impl Studio {
             drag: Some(self.0.drags.get()),
         };
         self.0.send(by, command.into());
+    }
+
+    /// For tests: a command by its name, at once.
+    ///
+    /// # Panics
+    /// If it does not work.
+    #[cfg(any(test, feature = "made-up"))]
+    pub fn call_for_tests(&self, name: &str, params: serde_json::Value) {
+        let r = self
+            .0
+            .session
+            .borrow_mut()
+            .call(Caller::Person, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 
     /// For the options the app was started with: Ctrl+Z does not take them back.
@@ -144,6 +172,13 @@ impl Studio {
     pub fn tell_ready_to_drive(&self) {
         let mut r = self.0.report.get();
         r.ready_to_drive = true;
+        self.0.report.set(r);
+    }
+
+    /// The window is too small for the physics lab.
+    pub fn tell_no_room_for_the_lab(&self) {
+        let mut r = self.0.report.get();
+        r.no_room_for_the_lab = true;
         self.0.report.set(r);
     }
 
@@ -182,6 +217,13 @@ impl Studio {
         }
     }
 
+    /// What `config/cameras` says about the car of the open race.
+    pub fn bring_cameras(&self, cameras: Cameras) {
+        if let Some(race) = self.0.session.borrow_mut().race_to_change() {
+            race.cameras = cameras;
+        }
+    }
+
     /// Another track is open. Until tracks are opened by a command, the view that opens them says so here, and nobody else.
     pub fn bring_race(&self, race: Option<Race>, reader: Option<Reader>) {
         *self.0.reader.borrow_mut() = reader;
@@ -202,6 +244,14 @@ impl Default for Shell {
 }
 
 impl Shell {
+    /// Around a session that is there already, such as a film's ([`Session::for_film`]).
+    pub fn around(session: Session) -> Self {
+        Self(Rc::new(Inner {
+            session: RefCell::new(session),
+            ..Inner::default()
+        }))
+    }
+
     /// The end for the views.
     pub fn studio(&self) -> Studio {
         Studio(Rc::clone(&self.0))

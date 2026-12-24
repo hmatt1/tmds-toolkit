@@ -91,6 +91,31 @@ fn slow_and_fast_motion() {
     }
 }
 
+/// `fs::canonicalize` gives paths in Windows' long form, and so do other programs.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_path_in_the_long_form() {
+    let place = Place::new("long form");
+    let long = std::fs::canonicalize(&place.0).expect("the folder");
+    assert!(long.to_str().is_some_and(|p| p.starts_with(r"\\?\")));
+    let s = settings((640, 360), 30, 0..60);
+    let made = film(&s, &long.join("film.mp4"), false).run();
+    assert_eq!(made.expect("the film").why, None);
+    assert_eq!(place.files(), ["film.mp4"]);
+    judge(&place.0.join("film.mp4"), &s);
+    // What Windows does not take is said in words that help, and leaves nothing.
+    let name = "a".repeat(200);
+    let deep = place.0.join(&name).join(&name);
+    if std::fs::create_dir_all(&deep).is_ok() {
+        let to = deep.join("film.mp4");
+        let made = MediaFoundation::new(&s, &to, false);
+        let said = made.err().map(|e| e.to_string());
+        println!("{said:?}");
+        assert!(said.is_none_or(|e| e.contains("shorter")));
+        assert_eq!(std::fs::read_dir(&deep).expect("there").count(), 0);
+    }
+}
+
 #[test]
 #[ignore = "needs ffmpeg"]
 fn one_picture() {

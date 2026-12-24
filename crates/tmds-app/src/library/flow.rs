@@ -20,7 +20,9 @@ use crate::files::Files;
 use crate::intake::{self, Intake, WholeGhost};
 use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
-use crate::library::index::{Edit, GAME, GHOST, Item, MODEL, NewItem, OTHER, SAVE, SCRIPT};
+use crate::library::index::{
+    Edit, GAME, GHOST, Item, MODEL, NewItem, OTHER, SAVE, SCRIPT, Setting,
+};
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
 use crate::library::{Done, Exported, Library, bytes_to_keep, rules};
@@ -33,7 +35,11 @@ use crate::viewers::{self, OpenSave, SaveRequest, SourceContext, extension};
 #[path = "on_track.rs"]
 mod on_track;
 
+#[path = "remembered.rs"]
+mod remembered;
+
 use on_track::Links;
+use remembered::Remembered;
 
 /// Files taken from one drop: a ROM, a save, and some more to explain. The others are only counted.
 const MAX_DROPPED: usize = 4;
@@ -105,6 +111,8 @@ pub struct Held {
     pub name: String,
     /// The race it is on, as [`Item::on`] has it.
     pub on: Option<String>,
+    /// How it looked when it was here, as [`Item::look`] has it.
+    pub look: Option<serde_json::Value>,
 }
 
 /// A ghost that is only open now: not kept, or not yet.
@@ -176,6 +184,8 @@ pub enum Do {
     /// Kept drives go with it (`drives.rs`).
     Anyway(Act),
     Reopen(Rc<RomSource>),
+    /// Everything that was chosen before "Usual settings".
+    Settings(tmds_session::choices::Choices),
     /// The same with the window.
     #[cfg(not(target_arch = "wasm32"))]
     CloseWindow,
@@ -214,7 +224,7 @@ impl Do {
             Self::Reload => "Reload",
             Self::Anyway(Act::Close(_)) => "Close it anyway",
             Self::Anyway(_) => "Forget anyway",
-            Self::Reopen(_) => "Undo",
+            Self::Reopen(_) | Self::Settings(_) => "Undo",
             #[cfg(not(target_arch = "wasm32"))]
             Self::CloseWindow => "Close anyway",
         };
@@ -347,6 +357,7 @@ pub struct Desk {
     races: Option<Races>,
     /// Which of the ghosts are on their track.
     pub links: Links,
+    pub remembered: Remembered,
     /// What is to be exported, while that is being chosen.
     export: Option<Export>,
     /// The library is being made into a file.
@@ -416,6 +427,7 @@ impl Desk {
             importing: None,
             races: None,
             links: Links::default(),
+            remembered: Remembered::default(),
             export: None,
             is_exporting: false,
             exported: None,
@@ -536,6 +548,7 @@ fn item_of(name: &str, v: &Version) -> NewItem {
         source: v.source.clone(),
         ghost: None,
         on: None,
+        look: None,
     }
 }
 
@@ -549,6 +562,8 @@ impl TmdsApp {
 
     /// Shows the game: its files, and the whole-ROM views ([`viewers::SOURCE_VIEWS`]), opening on [`FIRST_VIEW`].
     pub fn show_game(&mut self, rom: Rc<RomSource>) {
+        // What was done just now with drives that wait counts, too.
+        self.follow_waiting();
         // The old ones and their GPU resources go first.
         self.close_game();
         let source: Rc<dyn DataSource> = rom.clone();
@@ -557,11 +572,11 @@ impl TmdsApp {
             source: Rc::clone(&source),
             render_state: self.render_state.clone(),
             studio: self.host.studio(),
+            films: self.films.clone(),
         });
         self.files = Some(Files::new(source, self.render_state.clone()));
         self.host.bring_drives_back();
-        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
-        self.mode = view_named(&titles, FIRST_VIEW);
+        self.mode = self.views_as_before();
         self.desk.game = Some(rom);
         // A save that has waited for the game is what is wanted; those that are only kept are not.
         let arrived = self.desk.arrived.take();
@@ -570,6 +585,7 @@ impl TmdsApp {
 
     fn close_game(&mut self) {
         self.source_views.clear();
+        self.hold_looks();
         self.host.close_game();
         self.files = None;
         self.mode = None;
@@ -652,12 +668,18 @@ impl TmdsApp {
                     source: None,
                     ghost: None,
                     on: None,
+                    look: None,
                 };
                 (new, bytes_to_keep(file.bytes()))
             }
             Thing::Ghost(id) => match self.desk.ghosts.iter().find(|g| g.id == *id) {
                 Some(g) => {
-                    let Held { file, name, on } = &g.held;
+                    let Held {
+                        file,
+                        name,
+                        on,
+                        look,
+                    } = &g.held;
                     let new = NewItem {
                         kind: GHOST,
                         name: name.clone(),
@@ -666,6 +688,7 @@ impl TmdsApp {
                         source: None,
                         ghost: Some(file.facts),
                         on: on.clone(),
+                        look: look.clone(),
                     };
                     (new, bytes_to_keep(&file.bytes))
                 }
@@ -932,8 +955,7 @@ impl TmdsApp {
             let id = self.push_ghost(held);
             keep.extend(was_kept.then_some(Thing::Ghost(id)));
         }
-        // The last one first, as with Ctrl+Z.
-        files.iter().rev().for_each(|f| self.back_on_track(f));
+        files.iter().for_each(|f| self.back_on_track(f));
         keep.iter().for_each(|thing| self.keep(thing));
     }
 
@@ -976,9 +998,12 @@ impl TmdsApp {
     /// Closes a ghost that is only open. There may be no other one, so it can come back.
     fn close_ghost(&mut self, id: u32) {
         let at = self.desk.ghosts.iter().position(|g| g.id == id);
-        let Some(held) = at.map(|at| self.desk.ghosts.remove(at).held) else {
+        let Some(mut held) = at.map(|at| self.desk.ghosts.remove(at).held) else {
             return;
         };
+        if let Some(now) = self.look_now(&held.file.sha1) {
+            held.look = now;
+        }
         self.take_off_track(&held.file.sha1);
         self.tell_of_gone_ghosts(vec![(held, false)]);
     }
@@ -1011,6 +1036,7 @@ impl TmdsApp {
                 self.tell("You already have this file.".into(), Some(what));
                 continue;
             }
+            self.host.shell().session().came_back(&file.bytes);
             let items = index.into_iter().flat_map(|i| &i.items);
             let taken: Vec<&str> = items
                 .filter(|i| i.kind == GHOST)
@@ -1023,10 +1049,11 @@ impl TmdsApp {
                 file: Rc::new(file),
                 name,
                 on: here.map(|t| t.name()),
+                look: None,
             });
+            // It may have been taken off its track before.
+            self.back_on_track(&hash);
             if let Some(on) = here {
-                // It may have been taken off this track before.
-                self.back_on_track(&hash);
                 self.show_there(&hash, on, false);
             }
             if by_hand && self.keeps_ghosts() && !self.desk.refused.contains(&hash) {
@@ -1172,6 +1199,11 @@ impl TmdsApp {
                 }
                 new.name = rules::accepted(&new.name, &taken).unwrap_or(new.name);
             }
+            if new.kind == GHOST {
+                let bytes = im.bundle.bytes(thing);
+                self.host.shell().session().came_back(bytes);
+                self.desk.links.comes_again(&new.file);
+            }
             if im.keep {
                 let bytes = bytes_to_keep(im.bundle.bytes(thing));
                 im.current = Some((new.file.clone(), new.kind));
@@ -1226,6 +1258,7 @@ impl TmdsApp {
                     file: Rc::new(file),
                     name: new.name.clone(),
                     on: new.on.clone(),
+                    look: new.look.clone(),
                 });
                 true
             }
@@ -1887,6 +1920,7 @@ impl TmdsApp {
                 self.host.drives_may_go = true;
                 self.act(&act, ui.ctx());
             }
+            Some(Do::Settings(before)) => drop(self.set_settings(&before)),
             Some(Do::Reopen(rom)) => {
                 if self.desk.game.is_none() {
                     self.show_game(rom);
@@ -1951,11 +1985,12 @@ impl TmdsApp {
             None => {}
         }
         self.poll_library(ctx);
-        self.after_loading();
+        self.after_loading(ctx);
     }
 
     /// Applies the startup options once the last of the files is there, or has been given up.
-    pub fn after_loading(&mut self) {
+    #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
+    pub fn after_loading(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.loader.is_busy()
             && self.desk.waiting.is_empty()
@@ -1963,7 +1998,7 @@ impl TmdsApp {
             && self.is_settled()
             && let Some(startup) = self.startup.take()
         {
-            self.apply_startup(&startup);
+            self.only_this_time(ctx, |app| app.apply_startup(&startup));
         }
     }
 
@@ -2021,7 +2056,10 @@ impl TmdsApp {
         self.take_ghosts();
         self.take_bundles();
         self.save_exported(ctx);
-        self.follow_ghosts();
+        self.follow_ghosts(ctx);
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.keep_looks();
+        }
         self.take_waiting(ctx);
         if let Some(item) = self.next_read() {
             self.desk.reading = item.kind == GAME;
@@ -2174,8 +2212,16 @@ impl TmdsApp {
                 self.has_read(&item, bytes, took);
             }
             Done::Changed(edit, answer) => self.has_changed(edit, answer),
-            Done::Chosen(Ok(())) => say("remembered whether to keep files"),
-            Done::Chosen(Err(why)) => {
+            Done::Chosen(Setting::Keep(_), Ok(())) => say("remembered whether to keep files"),
+            Done::Chosen(Setting::Choices(c), Ok(())) => {
+                self.desk.remembered.has_stored(&c, true);
+            }
+            // They count until the window is closed, and nobody has asked for more just now.
+            Done::Chosen(Setting::Choices(c), Err(why)) => {
+                say(&format!("settings cannot be stored: {why:?}"));
+                self.desk.remembered.has_stored(&c, false);
+            }
+            Done::Chosen(Setting::Keep(_), Err(why)) => {
                 say(&format!("the choice cannot be stored: {why:?}"));
                 let text = "Your choice could not be stored. It counts until you leave.";
                 self.warn(text.into(), None);
@@ -2230,6 +2276,8 @@ impl TmdsApp {
             }
             (Edit::Rename { .. }, Ok(())) => say("renamed something"),
             (Edit::Place { .. }, Ok(())) => say("remembered which track a ghost is on"),
+            (Edit::Look(looks), Ok(())) => self.has_kept_looks(&looks),
+            (Edit::Look(_), Err(_)) => self.has_not_kept_looks(),
             (Edit::Place { .. }, Err(_)) => {
                 self.stop_watching();
                 self.warn("Its track could not be remembered just now.".into(), None);
@@ -2292,6 +2340,7 @@ impl TmdsApp {
             file: Rc::new(file),
             name: item.name.clone(),
             on: item.on.clone(),
+            look: item.look.clone(),
         };
         match want {
             Want::Forget => self.part(item, Parting::Close(Some(Back::Ghosts(vec![(held, true)])))),
@@ -2299,7 +2348,7 @@ impl TmdsApp {
                 self.desk.refused.insert(item.file.clone());
                 self.part(item, Parting::StayGhost(held));
             }
-            Want::Track => self.put_on_track(&held.file, &held.name),
+            Want::Track => self.put_on_track(&held),
             Want::Show => {}
         }
     }
@@ -2383,6 +2432,7 @@ impl TmdsApp {
     fn start_anew(&mut self) {
         self.close_game();
         self.host.forget_drives();
+        self.forget_settings();
         let desk = &mut self.desk;
         desk.saves.clear();
         desk.waiting.clear();
@@ -2522,6 +2572,7 @@ impl TmdsApp {
                 self.desk.bundles.clear();
                 self.desk.library.clear();
             }
+            Act::UsualSettings => self.usual_settings(),
             Act::AskToKeep => self.ask_to_keep(ctx),
             Act::OpenFolder => open_folder(),
             Act::Reload => reload(),
@@ -2572,6 +2623,7 @@ impl TmdsApp {
         if !self.desk.notices.is_empty() {
             egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui));
         }
+        self.undone_bar(ui);
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -2804,7 +2856,7 @@ impl TmdsApp {
             is_ghost: true,
         };
         let open = desk.ghosts.iter().map(|g| {
-            let Held { file, name, on } = &g.held;
+            let Held { file, name, on, .. } = &g.held;
             let len = file.bytes.len() as u64;
             let what = self.ghost_text(&file.sha1, Some(file.facts), on.as_deref(), len);
             row(
@@ -2832,6 +2884,8 @@ impl TmdsApp {
             singles: single.into_iter().chain(singles).collect(),
             kept: index.map(|i| i.len()),
             left: index.is_some_and(|i| !i.gone.is_empty()),
+            choices: desk.library.has_choices(),
+            own_settings: self.has_own_settings(),
             others: items()
                 .filter(|i| !known.contains(&i.kind.as_str()))
                 .count(),

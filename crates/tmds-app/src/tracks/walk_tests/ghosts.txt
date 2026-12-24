@@ -1,6 +1,9 @@
 # start
 +Ghosts
 +Driven lines
++Off
++Lines
++Trails
 +Detailed cars
 +Gold against
 +silver
@@ -23,23 +26,12 @@
 +Names over the ghosts
 +Play
 +Drive
-+Steering
 +Sound
-+Volume
-+Horn
++Save as video…
 +Restart
++1x
 +‹
 +›
-+1/4x
-+1/2x
-+1x
-+2x
-+4x
-+Ghosts
-+Gold
-+Silver
-+Bronze
-+Follow
 +Gold
 +Silver
 +Bronze
@@ -52,33 +44,31 @@
 +Start line
 +Behind the car
 +Above the car
-+Reset view
-+Time of day
-+Sunrise
-+Day
-+Sunset
-+Start, checkpoints, finish
-+Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 +No graphics device: the track cannot be drawn.
 +Gold
++Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 # click Play 0
 -Play
+-‹
+-›
 -0:00.00
--Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 -Gold
+-Drag to turn, right-drag to move, wheel or pinch to zoom, double-click to see the whole track again. After a click, the arrow keys and + and - do the same. The sky is drawn larger than in the game so it doesn't hide the scenery.
 +Pause
 +0:00.04
-+Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
 # click Pause 0
 -Pause
 -0:00.04
 -0 km/h
 +Play
++‹
++›
 +0:00.43
 +107 km/h
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click the box of Silver
+# click the box of Bronze
 # click Silver 0
-# click Bronze 0
-# click Silver 1
 -Gold against
 -silver
 -0:01.24
@@ -99,7 +89,7 @@
 ++0:00.74
 +0:05.97
 ++0:00.99
-# click Bronze 1
+# click Bronze 0
 -Silver against
 -bronze
 -0:01.49
@@ -128,26 +118,50 @@
 ++0:00.83
 ++0:01.24
 ++0:01.66
-# click Gold 0
-# click Gold 0
-# click Gold 1
+# click the box of Gold
+# click the box of Gold
+# click the box of Silver
+# click Silver 0
 -Bronze against
--gold
+-silver
 -0:01.66
 -+0:00.41
 -0:03.32
 -+0:00.83
+-0:04.98
 -+0:01.24
 -0:06.64
 -+0:01.66
-+Gold against
++Silver against
 +bronze
++0:01.49
+++0:00.24
++0:02.98
+++0:00.49
++0:04.48
+++0:00.74
++0:05.97
+++0:00.99
+# click Gold 0
+-Silver against
+-gold
+-0:01.49
+-+0:00.24
+-0:02.98
+-+0:00.49
+-0:04.48
+-+0:00.74
+-0:05.97
+-+0:00.99
++Gold against
++silver
 +0:01.24
 +-0:00.24
 +0:02.49
 +-0:00.49
 +0:03.73
 +-0:00.74
++0:04.98
 +-0:00.99
 # click Detailed cars 0
 # click Names over the ghosts 0
@@ -161,35 +175,115 @@
 -Bronze
 # click Play 0
 -Play
+-‹
+-›
 -0:00.43
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
 +Pause
 +0:00.49
 # 10 frames
 -0:00.49
 +0:00.66
-# click Gold 0
+# click the box of Gold
+-Gold against
+-silver
+-0:01.24
+--0:00.24
+-0:02.49
+--0:00.49
+-0:03.73
+--0:00.74
+-0:04.98
+--0:00.99
 -0:00.66
++Silver against
++gold
++0:01.49
+++0:00.24
++0:02.98
+++0:00.49
++0:04.48
+++0:00.74
++0:05.97
+++0:00.99
 +0:00.78
-# click Silver 0
+# click the box of Silver
+-Silver against
+-bronze
+-0:01.49
+-+0:00.24
+-0:02.98
+-+0:00.49
+-0:04.48
+-+0:00.74
+-0:05.97
+-+0:00.99
 -0:00.78
++Bronze against
++silver
++0:01.66
+++0:00.41
++0:03.32
+++0:00.83
++0:04.98
+++0:01.24
++0:06.64
+++0:01.66
 +0:00.89
-# click Bronze 0
--0:00.89
-+0:01.01
-# click Pause 0
+# click the box of Bronze
+-Bronze against
+-gold
+-silver
+-Checkpoint 1
+-0:01.66
+-+0:00.41
+-End of lap 1
+-0:03.32
+-+0:00.83
+-Checkpoint 1
+-0:04.98
+-+0:01.24
+-Finish
+-0:06.64
+-+0:01.66
 -Pause
--0:01.01
+-0:00.89
+-107 km/h
+-Lap 1 of 2
 +Play
-+0:01.06
-# click Bronze 0
++‹
++›
++No ghost is shown.
++Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
+# click Play 0
+# click the box of Bronze
+-No ghost is shown.
++Bronze against
++gold
++silver
++Checkpoint 1
++0:01.66
+++0:00.41
++End of lap 1
++0:03.32
+++0:00.83
++Checkpoint 1
++0:04.98
+++0:01.24
++Finish
++0:06.64
+++0:01.66
++0:00.94
++107 km/h
++Lap 1 of 2
 # click Play 0
 -Play
--0:01.06
+-‹
+-›
+-0:00.94
+-Drag to look at the car from another side, wheel or pinch to go closer or farther, double-click to go back behind it. After a click, the arrow keys and + and - do the same.
 +Pause
-+0:01.12
++0:01.01
 # 10 frames
--0:01.12
-+0:01.29
-+Checkpoint 1
-+-0:00.24
-+to silver
+-0:01.01
++0:01.17

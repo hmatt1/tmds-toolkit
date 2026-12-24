@@ -1,7 +1,7 @@
 //! The lines of ghosts: where they run, what the colours say, and the commands.
 
 use serde_json::{Value as Json, json};
-use tmds_core::ghosts::{CarSample, Ghost, Medal, RecordWriter, TICK};
+use tmds_core::ghosts::{CarSample, Ghost, Interpolation, Medal, RecordWriter, TICK};
 use tmds_core::tracks::Mtx43;
 
 use super::*;
@@ -388,18 +388,18 @@ fn a_ghost_goes_with_all_others_but_where_it_differs() {
         json!({ "ghosts": ["g1", "gold"], "colour": "#ff8800", "width": 9 }),
     );
     set(&mut p, json!({ "opacity": 0.5 }));
-    for (ghost, width, colour, own) in [
-        (None, 6.0, json!("own"), false),
-        (Some("silver"), 6.0, json!("own"), false),
-        (Some("gold"), 9.0, json!("#ff8800"), true),
-        (Some("g1"), 9.0, json!("#ff8800"), true),
+    for (ghost, width, colour, as_all_others) in [
+        (None, 6.0, json!("own"), true),
+        (Some("silver"), 6.0, json!("own"), true),
+        (Some("gold"), 9.0, json!("#ff8800"), false),
+        (Some("g1"), 9.0, json!("#ff8800"), false),
     ] {
         let l = is(&mut p, ghost);
         let got = (&l["shown"], &l["width"], &l["opacity"]);
         assert_eq!(got, (&json!(true), &json!(width), &json!(0.5)), "{ghost:?}");
         assert_eq!(
-            (&l["colour"], &l["own"]),
-            (&colour, &json!(own)),
+            (&l["colour"], &l["as_all_others"]),
+            (&colour, &json!(as_all_others)),
             "{ghost:?}"
         );
     }
@@ -409,7 +409,10 @@ fn a_ghost_goes_with_all_others_but_where_it_differs() {
         json!({ "ghosts": "gold", "colour": null, "width": null }),
     );
     let gold = is(&mut p, Some("gold"));
-    assert_eq!((&gold["own"], &gold["width"]), (&json!(false), &json!(6.0)));
+    assert_eq!(
+        (&gold["as_all_others"], &gold["width"]),
+        (&json!(true), &json!(6.0))
+    );
     // Its own colour again, though all others have a gradient.
     set(&mut p, json!({ "colour": { "by": "speed" } }));
     assert_eq!(is(&mut p, Some("gold"))["colour"]["by"], "speed");
@@ -433,7 +436,7 @@ fn a_ghost_goes_with_all_others_but_where_it_differs() {
 #[test]
 fn what_is_told_can_be_set() {
     let mut p = playback();
-    let stops = json!([{ "at": 0.0, "colour": "#0000ff" }, { "at": 0.25, "colour": "#00ff00" }, { "at": 1.0, "colour": "#ffffff" }]);
+    let stops = json!([{ "share": 0.0, "colour": "#0000ff" }, { "share": 0.25, "colour": "#00ff00" }, { "share": 1.0, "colour": "#ffffff" }]);
     for range in [
         json!("shown"),
         json!("ghost"),
@@ -466,14 +469,14 @@ fn what_is_told_can_be_set() {
             &mut p,
             SCRIPT,
             "lines.set",
-            json!({ "ghosts": "gold", "own": false }),
+            json!({ "ghosts": "gold", "as_all_others": true }),
         )
         .expect("joins");
         let mut set = own.clone();
         set["ghosts"] = json!("gold");
         call(&mut p, SCRIPT, "lines.set", set).expect("sets");
         let first = is(&mut p, Some("gold"));
-        assert_eq!(first["own"], own != json!({}));
+        assert_eq!(first["as_all_others"], own == json!({}));
         let mut again = first.clone();
         again["ghosts"] = json!("gold");
         let before = p.state().doc.clone();
@@ -487,10 +490,10 @@ fn what_is_told_can_be_set() {
             &mut p,
             SCRIPT,
             "lines.set",
-            json!({ "ghosts": "silver", "own": false }),
+            json!({ "ghosts": "silver", "as_all_others": true }),
         )
         .expect("joins");
-        assert_eq!(is(&mut p, Some("silver"))["own"], false);
+        assert_eq!(is(&mut p, Some("silver"))["as_all_others"], true);
     }
     // The least that has to be said.
     let least = json!({ "colour": { "by": "speed" } });
@@ -657,4 +660,235 @@ fn a_made_up_ghost_has_a_line() {
     assert!(path.len() > 20, "{}", path.len());
     let on_the_circle = |p: [f32; 3]| near((p[0] - 320.0).hypot(p[2] - 320.0), 60.0, 0.01);
     assert!(path.iter().all(|s| on_the_circle(s.b)));
+}
+
+// --- trails -------------------------------------------------------------------------------------------------
+
+/// Between two steps, too, the line is where the car is shown: that is where a trail ends.
+#[test]
+fn a_line_goes_through_the_car_between_the_steps() {
+    for drive in [Drive::Straight, Drive::Circle] {
+        let d = Driver::new(ghost(drive, 200), None);
+        let path = d.path();
+        for i in 0..790 {
+            let ticks = f64::from(i) * 0.25;
+            let pose = d.ghost.pose_at(ticks, Interpolation::Linear);
+            let m = pose.expect("a car").matrix.m;
+            let f = |v: i32| v as f32 / 4096.0;
+            let car: V = std::array::from_fn(|k| f(m[3][k]) + f(m[1][k]) * LINE_HEIGHT);
+            let is_here = |s: &&Segment| s.steps[0] as f64 <= ticks && ticks <= s.steps[1] as f64;
+            // Where the car stands there is no line.
+            let Some(s) = path.iter().find(is_here) else {
+                continue;
+            };
+            let t = (ticks - s.steps[0] as f64) / (s.steps[1] - s.steps[0]) as f64;
+            let off = length(sub(mix(s.a, s.b, t as f32), car));
+            assert!(off < EARLY + 0.05, "{ticks}: {off}");
+        }
+    }
+}
+
+/// What a trail is if nobody says anything, and that everything said about it can be read and given back.
+#[test]
+fn a_trail_has_a_length_and_a_usual_look() {
+    let mut p = playback();
+    call(&mut p, SCRIPT, "lines.set", json!({ "shown": true })).expect("sets");
+    let whole = is(&mut p, None);
+    assert_eq!(p.state().doc.line(None).steps(), None);
+    call(&mut p, SCRIPT, "lines.set", json!({ "part": "trail" })).expect("sets");
+    let usual = is(&mut p, None);
+    let of = |l: &Json| {
+        (
+            l["width"].clone(),
+            l["width_in"].clone(),
+            l["opacity"].clone(),
+        )
+    };
+    assert_eq!(of(&usual), (json!(0.7), json!("world"), json!(0.65)));
+    assert_eq!(of(&whole), (json!(3.0), json!("screen"), json!(1.0)));
+    assert_eq!(usual["trail_s"], 2.5);
+    let steps = p.state().doc.line(None).steps().expect("a part");
+    assert!(
+        (steps[0] + 2.5 * 59.83).abs() < 0.2 && steps[1] == 0.0,
+        "{steps:?}"
+    );
+    // Both lengths are kept apart.
+    let both = json!({ "trail_s": 4.5, "next_s": 7 });
+    call(&mut p, SCRIPT, "lines.set", both).expect("sets");
+    call(&mut p, SCRIPT, "lines.set", json!({ "part": "next" })).expect("sets");
+    assert!((p.state().doc.line(None).steps().expect("a part")[1] - 7.0 * 59.83).abs() < 0.2);
+    call(
+        &mut p,
+        SCRIPT,
+        "lines.set",
+        json!({ "part": "trail", "next_s": null }),
+    )
+    .expect("sets");
+    let l = is(&mut p, None);
+    assert_eq!((&l["trail_s"], &l["next_s"]), (&json!(4.5), &json!(3.0)));
+    // Another kind of width begins with what is usual for a trail.
+    call(&mut p, SCRIPT, "lines.set", json!({ "width_in": "screen" })).expect("sets");
+    assert_eq!(of(&is(&mut p, None)).0, 10.0);
+    // A whole look given to a ghost that has another part: it looks the same then, also in what is usual for only one of them.
+    for (all, one) in [("trail", "whole"), ("whole", "trail")] {
+        let reset = json!({ "width": null, "width_in": null, "opacity": null, "part": all });
+        call(&mut p, SCRIPT, "lines.set", reset).expect("sets");
+        let gold = json!({ "ghosts": "gold", "as_all_others": true, "part": one });
+        call(&mut p, SCRIPT, "lines.set", gold).expect("sets");
+        let mut look = is(&mut p, None);
+        assert_ne!(of(&look), of(&is(&mut p, Some("gold"))));
+        look["ghosts"] = json!("gold");
+        call(&mut p, SCRIPT, "lines.set", look.clone()).expect("takes what was told");
+        look.as_object_mut().expect("an object").remove("ghosts");
+        assert_eq!(is(&mut p, Some("gold")), look, "{one} becomes {all}");
+    }
+    let e = call(&mut p, SCRIPT, "lines.set", json!({ "trail_s": 61 }));
+    assert_eq!(e.expect_err("too long").kind, Kind::Invalid);
+    // Nothing but the part goes with it, and nothing but the length is the length.
+    let words = |p: &Playback| p.0.history().words().last().map(|(_, w)| w.to_owned());
+    for (set, said) in [
+        (json!({ "trail_s": 5 }), "Change the length of the trails"),
+        (
+            json!({ "ghosts": "gold", "trail_s": 5 }),
+            "Change the length of the trail of gold",
+        ),
+        (json!({ "trail_s": 6, "opacity": 0.5 }), "Change the lines"),
+    ] {
+        call(&mut p, Caller::Person, "lines.set", set).expect("sets");
+        assert_eq!(words(&p).as_deref(), Some(said));
+    }
+    let show = json!({ "shown": true, "part": "trail" });
+    call(&mut p, SCRIPT, "lines.set", json!({ "shown": false })).expect("sets");
+    call(&mut p, Caller::Person, "lines.set", show).expect("sets");
+    assert_eq!(words(&p).as_deref(), Some("Show the trails"));
+}
+
+/// A trail and the other parts each have a thickness and a strength of their own, for all and for one ghost: what is chosen for the one is not
+/// carried over to the other, and is there again when it comes back.
+#[test]
+fn a_trail_has_its_own_thickness_and_strength() {
+    let mut p = playback();
+    let mut set = |params: Json| {
+        call(&mut p, SCRIPT, "lines.set", params).expect("sets");
+        ["gold", "silver"].map(|g| {
+            let l = is(&mut p, Some(g));
+            let of = |k: &str| l[k].as_f64().expect("a number");
+            (of("width"), l["width_in"] == "world", of("opacity"))
+        })
+    };
+    let (line, trail) = ((3.0, false, 1.0), (0.7, true, 0.65));
+    assert_eq!(set(json!({ "shown": true })), [line; 2]);
+    let thick = (6.0, false, 0.9);
+    assert_eq!(set(json!({ "width": 6, "opacity": 0.9 })), [thick; 2]);
+    assert_eq!(set(json!({ "part": "trail" })), [trail; 2], "as usual");
+    let broad = (1.2, true, 0.4);
+    assert_eq!(set(json!({ "width": 1.2, "opacity": 0.4 })), [broad; 2]);
+    for part in ["whole", "driven", "next"] {
+        assert_eq!(set(json!({ "part": part })), [thick; 2], "{part}");
+    }
+    assert_eq!(set(json!({ "part": "trail" })), [broad; 2], "and back");
+    // In one command they are those of the part it chooses.
+    let both = json!({ "part": "whole", "width": 5 });
+    assert_eq!(set(both), [(5.0, false, 0.9); 2]);
+    // One ghost with a trail, all others with lines: each has what was chosen for its own kind.
+    let one = set(json!({ "ghosts": "gold", "part": "trail" }));
+    assert_eq!(one, [broad, (5.0, false, 0.9)]);
+    let all = json!({ "ghosts": ["gold", "silver"], "opacity": 0.3 });
+    assert_eq!(set(all), [(1.2, true, 0.3), (5.0, false, 0.3)]);
+    let gone = set(json!({ "ghosts": ["gold", "silver"], "as_all_others": true }));
+    assert_eq!(gone, [(5.0, false, 0.9); 2]);
+    assert_eq!(
+        set(json!({ "part": "trail" })),
+        [broad; 2],
+        "nothing is left"
+    );
+    // Each back to what is usual.
+    let reset = json!({ "width": null, "width_in": null, "opacity": null });
+    assert_eq!(set(reset), [trail; 2]);
+    assert_eq!(set(json!({ "part": null })), [(5.0, false, 0.9); 2]);
+}
+
+/// The length of one ghost's trail does not tie it to trails, and another part leaves the lengths alone.
+#[test]
+fn a_length_chooses_no_part() {
+    let mut p = playback();
+    let mut set = |params: Json| {
+        call(&mut p, SCRIPT, "lines.set", params).expect("sets");
+        [None, Some("gold")].map(|g| {
+            let l = is(&mut p, g);
+            let of = |k: &str| l[k].as_f64().expect("a number");
+            (l["part"].clone(), of("next_s"), of("trail_s"))
+        })
+    };
+    set(json!({ "shown": true, "part": "trail" }));
+    let longer = set(json!({ "ghosts": "gold", "trail_s": 9 }));
+    assert_eq!(longer[1], (json!("trail"), 3.0, 9.0));
+    // It goes with all others, and has its length again when trails come back.
+    let lines = set(json!({ "part": "whole" }));
+    assert_eq!(
+        lines,
+        [(json!("whole"), 3.0, 2.5), (json!("whole"), 3.0, 9.0)]
+    );
+    set(json!({ "next_s": 7, "trail_s": 4 }));
+    let usual = set(json!({ "part": null }));
+    assert_eq!(usual[0], (json!("whole"), 7.0, 4.0));
+    let reset = set(json!({ "ghosts": "gold", "trail_s": null }));
+    assert_eq!(reset[1].2, 4.0);
+    assert_eq!(
+        set(json!({ "trail_s": null }))[0],
+        (json!("whole"), 7.0, 2.5)
+    );
+}
+
+/// All of a line, whatever part is chosen, has the thickness and the strength of a line.
+#[test]
+fn all_of_a_line_can_be_asked_for() {
+    let mut p = playback();
+    let look = json!({ "shown": true, "width": 4, "opacity": 0.8 });
+    call(&mut p, SCRIPT, "lines.set", look).expect("sets");
+    let line = p.state().line(GOLD);
+    let trail = json!({ "part": "trail", "width": 1.5, "opacity": 0.2 });
+    call(&mut p, SCRIPT, "lines.set", trail).expect("sets");
+    assert_ne!(p.state().line(GOLD), line);
+    assert_eq!(p.state().whole_line(GOLD), line);
+}
+
+/// Whatever a ghost has of its own, for whichever part: nothing is left once it goes with the others again.
+#[test]
+fn a_ghost_that_joins_the_others_keeps_nothing() {
+    let mut p = playback();
+    let mut set = |params: Json| {
+        call(&mut p, SCRIPT, "lines.set", params).expect("sets");
+    };
+    let look = json!({ "ghosts": "gold", "shown": false, "width": 5, "opacity": 0.4, "through": "full", "part": "next", "next_s": 9, "trail_s": 9, "colour": "#123456" });
+    set(look);
+    let trail = json!({ "ghosts": "gold", "part": "trail", "width": 5, "opacity": 0.4 });
+    set(trail);
+    use LineField::*;
+    let all = [
+        Shown,
+        Width,
+        Opacity,
+        Through,
+        Part,
+        Colour,
+        NextMs,
+        TrailMs,
+        TrailWidth,
+        TrailOpacity,
+    ];
+    let own = |p: &Playback| {
+        let s = p.state();
+        let whose = Whose::of(s.race.as_ref().expect("a race").source, GOLD);
+        let has = |f: &LineField| {
+            let part = crate::document::Part::Line(Some(whose), *f);
+            s.doc.get(part).is_some()
+        };
+        assert_eq!(s.doc.has_own_line(whose), all.iter().any(has));
+        all.iter().filter(|f| has(f)).count()
+    };
+    assert_eq!(own(&p), all.len());
+    let join = json!({ "ghosts": "gold", "as_all_others": true });
+    call(&mut p, SCRIPT, "lines.set", join).expect("joins");
+    assert_eq!(own(&p), 0);
 }

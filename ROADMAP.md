@@ -4,11 +4,12 @@ Read-only viewing and rendering first. Each milestone ships something you can op
 browser. Every format goes through a spec gate first: its spec is written from the game's code and reviewed
 against that code before any decoder is written (see [docs/verification.md](docs/verification.md)).
 
-**Status, December 2026:** M0 to M9 are done. You can try all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
+**Status, December 2026:** M0 to M9 are done, and so is a good part of [TMDS Studio](#m10-to-m20-tmds-studio): driving, keeping and
+sharing drives, many ghosts at once, the race as the game shows and sounds it, editing a drive, the physics lab, and scripts. You can try all of it [in your browser](https://hmatt1.github.io/tmds-toolkit/).
 What is still open:
 
-- **Side-by-side comparison with the game** running in an emulator. So far the toolkit is checked against the game's own
-  code and by eye.
+- **Side-by-side comparison of the pictures** with the game running in an emulator. The driving has been compared that way, with 162 recorded
+  drives; what is drawn, only in part.
 - **A real save:** the code that reads your tracks agrees with the game's own save code, but it has not been tried on tracks
   somebody built in the game.
 - **Music:** the game stores its four pieces as notes for its own instruments, so playing them needs a small synthesizer.
@@ -64,8 +65,22 @@ What is still open:
 - Publish the web build as a static site (GitHub Pages).
 
 ## M10 to M20: TMDS Studio
-Drive and record ghosts, direct replays with sound and effects, edit inputs, look inside the physics, export videos,
-script everything, and train AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+**There today:**
+- Driving on the 90 races with the game's physics, by keyboard and gamepad, and drives that are kept as ghosts, with their buttons (M10, M15).
+- A library that remembers the game, saves, drives and settings, and can save your files as one (M12).
+- As many ghosts as you like, with looks, offsets, tags and a table; driven lines and trails, coloured by speed and other values (M13).
+- The race as in the game: its sound, countdown, display, smoke, lights and cameras, each with a switch (M14).
+- The input editor: change a button press and see at once how the rest of the drive changes (M16).
+- The physics lab: one step of the race, in arrows, sentences and numbers (M17).
+- Save a race as a video, with its sound, on Windows and in the browser (M19).
+- Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool (the first part of M18).
+
+**Still plans:** a recycle bin and storing every finished drive by itself, driving on platform tracks, puzzles and your own tracks, buttons for the finger,
+scripts that join the app while it runs, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
+
+## M21 to M25: build your own tracks and blocks
+A track builder, 3D models out and in, a block editor, a converter for tracks from other TrackMania games, and all of it on a real DS.
+Nothing of it is built yet: [docs/studio/tracks-and-blocks.md](docs/studio/tracks-and-blocks.md).
 
 ## Later
 Tools that write: track export and editing, save editing, conversions. These come with their own safety rules

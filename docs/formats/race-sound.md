@@ -1,7 +1,7 @@
 # The sound of a race
 
 Which sounds a race makes, when, how loud, how high and from which side, in the game's own whole numbers. The recordings themselves are in
-[sound.md](sound.md). Our code: `tmds-session/src/heard.rs` (sections 1 to 4 and 6), `listener.rs` (5), `tmds-core/src/sound/race.rs` (the
+[sound.md](sound.md). Our code: `tmds-session/src/heard.rs` (sections 1 to 4 and 6), `listener.rs` and `cameras.rs` (5), `tmds-core/src/sound/race.rs` (the
 game's tables), `tmds-app/src/sounds/mixer.rs` (7).
 
 **How sure this is.** Sections 1 to 6 are compared with logs of the real game: five drives (DesertC3, DesertD4, RallyB5, StadiumA1,
@@ -143,6 +143,8 @@ A new sound is set to 126 and then, in the same step, to its volume. One that is
 by, at its last volume.
 
 ## 5. Where the ears are
+
+With us the ears are at the camera that was chosen, near, on board or far, for whoever drives and for whoever watches; all of them: [cameras.md](cameras.md).
 
 At the race's camera, `carAudioUpdate`'s argument. While driving that is camera 1 (`src/race/chase1_camera.cpp`), whose rules are in [tracks.md](tracks.md) as far
 as a camera at rest goes. While driving, in this order:

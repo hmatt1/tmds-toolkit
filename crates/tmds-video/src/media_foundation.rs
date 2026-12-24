@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows::Foundation::{TimeSpan, TypedEventHandler};
@@ -41,7 +41,7 @@ use crate::mp4::write::PACKET;
 use crate::mp4::{Index, Kind, find_index, read_index};
 use crate::settings::SOUND_BITS;
 use crate::working::{Kind as Working, Part, Saved, free_room};
-use crate::{Encoder, Error, Offer, Pixels, Settings, avc};
+use crate::{Encoder, Error, Offer, Pixels, Settings, avc, there_already};
 
 /// Pictures that wait for Windows. Each has 3 MB at 1920 x 1080.
 const PICTURES: usize = 4;
@@ -119,6 +119,11 @@ fn give(
 fn said(e: &windows::core::Error) -> Error {
     match e.code().0 as u32 {
         0x8007_0070 | 0x8007_0027 => Error::File(io::ErrorKind::StorageFull.into()),
+        // A name that it does not take, or that is too long for it.
+        0x8007_007B | 0x8007_00A1 | 0x8007_00CE => {
+            let why = "Windows cannot save a film under this path. Choose a shorter or simpler one";
+            Error::File(io::Error::new(io::ErrorKind::InvalidFilename, why))
+        }
         // No such class, no such codec, no such encoder.
         0x8004_0154 | 0xC00D_5212 | 0xC00D_A412 => Error::NoEncoder(
             "Windows has none. The editions with an N in their name need Microsoft's free Media Feature Pack"
@@ -126,6 +131,29 @@ fn said(e: &windows::core::Error) -> Error {
         ),
         code => Error::Encoder(format!("{} ({code:08X})", e.message())),
     }
+}
+
+/// The same path without the long form (`\\?\C:\film.mp4`), which other programs and `fs::canonicalize` give, and which this part of Windows does not know.
+fn plain(path: PathBuf) -> PathBuf {
+    let mut parts = path.components();
+    let Some(Component::Prefix(p)) = parts.next() else {
+        return path;
+    };
+    let mut plain = std::ffi::OsString::new();
+    match p.kind() {
+        Prefix::VerbatimDisk(letter) => plain.push(format!("{}:\\", letter as char)),
+        Prefix::VerbatimUNC(server, share) => {
+            plain.push("\\\\");
+            plain.push(server);
+            plain.push("\\");
+            plain.push(share);
+            plain.push("\\");
+        }
+        _ => return path,
+    }
+    let mut plain = PathBuf::from(plain);
+    plain.extend(parts.filter(|c| !matches!(c, Component::RootDir)));
+    plain
 }
 
 type Preparing = windows_future::IAsyncOperation<PrepareTranscodeResult>;
@@ -281,9 +309,9 @@ impl MediaFoundation {
     /// `to` cannot be written, or it is there already and `overwrite` is not set, or there may not be enough room ([`Error::NoRoom`]).
     pub fn new(settings: &Settings, to: &Path, overwrite: bool) -> Result<Self, Error> {
         settings.check()?;
-        let to = std::path::absolute(to)?;
+        let to = plain(std::path::absolute(to)?);
         if !overwrite && to.exists() {
-            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+            return Err(there_already());
         }
         // Windows may not say how much there is, as for some network drives. Then it is tried.
         if let Some(free) = to.parent().and_then(free_room) {
@@ -576,6 +604,16 @@ impl Encoder for MediaFoundation {
 mod tests {
     use super::*;
     use crate::settings::tests::some;
+
+    #[test]
+    fn paths_lose_their_long_form() {
+        let is = |long: &str, short: &str| assert_eq!(plain(long.into()), PathBuf::from(short));
+        is(r"\\?\C:\a b\film.mp4", r"C:\a b\film.mp4");
+        is(r"\\?\UNC\server\share\film.mp4", r"\\server\share\film.mp4");
+        for same in [r"C:\film.mp4", r"\\server\share\film.mp4", "film.mp4"] {
+            is(same, same);
+        }
+    }
 
     #[test]
     fn a_film_that_may_not_fit_is_refused_with_both_numbers() {

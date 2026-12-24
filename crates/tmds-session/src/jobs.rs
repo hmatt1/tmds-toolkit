@@ -90,6 +90,8 @@ pub(crate) enum What {
     Sounds(GhostKey, Arc<Driver>),
     /// Makes what cars drive on, with these balloons.
     Ground(u8),
+    /// The host makes a film. It has all it needs, whatever is opened meanwhile.
+    Film,
 }
 
 impl What {
@@ -102,6 +104,7 @@ impl What {
             Self::Drive => 2,
             Self::Sounds(..) => 3,
             Self::Ground(_) => 4,
+            Self::Film => 5,
         }
     }
 }
@@ -381,8 +384,16 @@ impl Jobs {
         Some(id)
     }
 
+    /// Whether somebody is still at that.
+    pub fn is_at_sounds_of(&self, key: GhostKey) -> bool {
+        let is = |j: &Job| {
+            j.state == JobState::Running && matches!(&j.what, What::Sounds(k, _) if *k == key)
+        };
+        self.list.values().any(is)
+    }
+
     /// Works out what can be heard of a ghost.
-    pub fn sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) {
+    pub fn sounds(&mut self, key: GhostKey, of: Arc<Driver>, work: Working) -> JobId {
         let id = self.add(What::Sounds(key, of));
         self.slices.push_back(Slice {
             job: id,
@@ -391,6 +402,7 @@ impl Jobs {
             is_new: false,
             stage: Stage::Sounds(Box::new(work)),
         });
+        id
     }
 
     /// Makes what cars drive on, of files that have been read.
@@ -408,6 +420,11 @@ impl Jobs {
     /// Somebody wants to the wheel. What it needs is not known yet.
     pub fn drive(&mut self) -> JobId {
         self.add(What::Drive)
+    }
+
+    /// The host makes a film, and says when it is done.
+    pub fn film(&mut self) -> JobId {
+        self.add(What::Film)
     }
 
     /// The work for [`Jobs::drive`] that takes over a ghost. Before all others: somebody waits for it.
@@ -565,8 +582,10 @@ impl Jobs {
     /// What they were for is gone: nothing waits for them any more, and what still comes of them is dropped.
     pub fn give_up(&mut self, over: Over) {
         let ends = |id: &&JobId| {
-            let import = self.list.get(id).and_then(Job::import);
-            over == Over::Game || import.is_none()
+            let job = self.list.get(id);
+            let is_film = job.is_some_and(|j| matches!(j.what, What::Film));
+            let import = job.and_then(Job::import);
+            !is_film && (over == Over::Game || import.is_none())
         };
         let all: Vec<JobId> = self.open.iter().filter(ends).copied().collect();
         let why = match over {

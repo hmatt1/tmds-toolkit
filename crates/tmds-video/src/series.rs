@@ -1,7 +1,7 @@
 //! Where there is no encoder: every picture as a numbered PNG, and the sound as a WAV file. Any program that cuts films takes them.
 
 use crate::clock::SAMPLE_RATE;
-use crate::{BLOCK, Clock, Encoder, Error, Pixels, Settings, SoundSource, in_words};
+use crate::{BLOCK, Clock, Encoder, Error, Filled, Pixels, Settings, SoundSource, in_words};
 
 /// Where the files go.
 pub trait Shelf {
@@ -137,21 +137,46 @@ impl<S: Shelf> Encoder for Series<S> {
 }
 
 /// The film's sound alone, as a WAV file: to go beside a film that has to be silent.
-///
-/// # Errors
-/// What the source says, or it is longer than a WAV file can be (6 hours).
-pub fn wav(clock: &Clock, sound: &mut impl SoundSource) -> Result<Vec<u8>, Error> {
-    let mut all = Vec::new();
-    let mut first = 0;
-    while first < clock.samples() {
-        let mut block = [[0.0; 2]; BLOCK];
-        let left = clock.samples() - first;
-        let block = &mut block[..left.min(BLOCK as u64) as usize];
-        sound.fill(first, block).map_err(Error::Source)?;
-        add_whole(&mut all, block);
-        first += block.len() as u64;
+pub struct Wav {
+    /// How many samples there will be.
+    of: u64,
+    first: u64,
+    samples: Vec<u8>,
+}
+
+impl Wav {
+    #[must_use]
+    pub fn new(clock: &Clock) -> Self {
+        Self {
+            of: clock.samples(),
+            first: 0,
+            samples: Vec::new(),
+        }
     }
-    wav_file(&all)
+
+    /// Goes on for as long as `more` says so. The file, when it is done.
+    ///
+    /// # Errors
+    /// What the source says, or it is longer than a WAV file can be (6 hours).
+    pub fn go(
+        &mut self,
+        sound: &mut impl SoundSource,
+        more: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        while self.first < self.of {
+            let mut block = [[0.0; 2]; BLOCK];
+            let left = self.of - self.first;
+            let block = &mut block[..left.min(BLOCK as u64) as usize];
+            if sound.fill(self.first, block).map_err(Error::Source)? == Filled::Yes {
+                add_whole(&mut self.samples, block);
+                self.first += block.len() as u64;
+            }
+            if self.first < self.of && !more() {
+                return Ok(None);
+            }
+        }
+        wav_file(&self.samples).map(Some)
+    }
 }
 
 /// Samples in 16 bits.
@@ -234,7 +259,10 @@ impl Folder {
     /// # Errors
     /// It cannot be made, or is there already: nobody wants thousands of pictures among their files.
     pub fn new(path: &std::path::Path) -> Result<Self, Error> {
-        std::fs::create_dir(path)?;
+        std::fs::create_dir(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => crate::there_already(),
+            _ => e.into(),
+        })?;
         Ok(Self {
             path: path.to_owned(),
             made: Vec::new(),

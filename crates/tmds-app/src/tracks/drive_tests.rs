@@ -5,7 +5,7 @@ use eframe::egui::{Event, Key, Modifiers};
 use serde_json::{Value as Json, json};
 use tmds_core::ghosts::{Ghost, Medal};
 use tmds_session::made_up;
-use tmds_session::{Buttons, Caller, Check, Does, GhostKey, Status, World};
+use tmds_session::{Buttons, Caller, CarCamera, Check, Does, GhostKey, Status, World};
 use tmds_sim::ghost::{About, Extra, Verdict, read_extra, write_ghost};
 
 use super::TracksView;
@@ -21,6 +21,7 @@ const SCRIPT: Caller = Caller::Connection(1);
 
 /// The race's part of the view, as `ui` has it, without the ROM that all of it needs.
 fn ui(v: &mut TracksView, ui: &mut eframe::egui::Ui) {
+    v.begin_lab(ui);
     if v.drive_ui(ui) {
         return;
     }
@@ -166,6 +167,16 @@ impl Hall {
         r.unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 
+    fn call_person(&mut self, name: &str, params: Json) {
+        let r = self
+            .w
+            .host
+            .shell()
+            .session()
+            .call(Caller::Person, name, params);
+        r.unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+
     fn file(&self, number: u32) -> Vec<u8> {
         self.v.playback.state().file_of(number).expect("kept")
     }
@@ -202,7 +213,7 @@ fn from_drive_to_a_file() {
     }
     h.frames(200);
     assert!(!h.wheel(|w| w.has_begun()));
-    assert!(!h.w.text.contains("Follow"), "nothing for watchers");
+    assert!(h.w.find("Play").is_none(), "nothing for watchers");
     h.down(Key::ArrowUp);
     h.frames(3);
     assert!(!h.w.text.contains("How to drive"));
@@ -352,7 +363,7 @@ fn the_rate_of_pictures_changes_nothing() {
                 h.w.host
                     .shell()
                     .session()
-                    .call(Caller::Person, "playback.step", steps);
+                    .call(Caller::Person, "drive.step", steps);
             r.expect("goes back");
         }
         h.click("Stop");
@@ -486,8 +497,502 @@ fn the_small_bar() {
     h.click("Leave");
     h.frames(2);
     assert!(!h.v.is_driving());
-    assert!(h.w.text.contains("Follow") && !h.w.text.contains("Kept"));
+    assert!(h.w.find("Gold").is_some() && !h.w.text.contains("Kept"));
     assert!(!h.w.text.contains("last drive"), "it had no finish");
+    h.no_problems();
+}
+
+impl Hall {
+    /// The heights of the rows in which these are.
+    fn rows(&self, words: &[&str]) -> Vec<i32> {
+        let y = |t: &&str| {
+            let at = self.w.find(t);
+            at.unwrap_or_else(|| panic!("no {t}:\n{}", self.w.text))
+                .center()
+                .y
+        };
+        let mut all: Vec<i32> = words.iter().map(|t| y(t).round() as i32 / 8).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// The mouse comes from elsewhere and rests on it.
+    fn points_at(&mut self, text: &str) {
+        let at = self.w.find(text).expect("there").center();
+        for at in [eframe::egui::pos2(600.0, 300.0), at] {
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frames(60);
+        }
+    }
+
+    fn bar_says(&self, key: &str) -> bool {
+        // In the lowest part of the window, where the buttons are.
+        let low = self.w.size[1] as f32 - 170.0;
+        self.w
+            .places
+            .iter()
+            .any(|(t, r)| t.trim() == key && r.top() > low)
+    }
+}
+
+const BAR: [&str; 6] = ["Pause", "Restart", "Back 2 s", "Stop", "Keys", "Sound"];
+
+/// The key is beside the word: the one somebody has chosen, as it is printed, or the pad's. No button goes into another row for it.
+#[test]
+fn the_keys_are_on_the_buttons() {
+    let mut h = Hall::made_up();
+    h.drive();
+    h.until(20);
+    for size in [[1280, 800], [1000, 700]] {
+        h.w.size = size;
+        h.frames(3);
+        let all: Vec<&str> = BAR.into_iter().chain(["Physics"]).collect();
+        assert_eq!(h.rows(&all).len(), 1, "{size:?}");
+        for key in ["Esc", "R", "Backspace", "B"] {
+            assert!(h.bar_says(key), "{key} at {size:?}");
+        }
+    }
+    // Also with the last drive beside them.
+    h.wait("the finish", |h| h.status() == Status::Over);
+    h.tap(Key::R);
+    h.frames(3);
+    let last =
+        h.w.places
+            .iter()
+            .find(|(t, _)| t.starts_with("Keep the last"));
+    let last = last.expect("offered").0.clone();
+    let all: Vec<&str> = BAR.iter().copied().chain([last.as_str()]).collect();
+    assert_eq!(h.rows(&all).len(), 1);
+    // As narrow as a phone there is no key too many: as many rows as without.
+    h.w.size = [390, 844];
+    h.frames(3);
+    let rows = h.rows(&all).len();
+    assert!(rows <= 3, "{rows} rows");
+    assert!(h.w.find("Restart").is_some() && h.w.find("To the start").is_some());
+    assert!(
+        h.bar_says("R"),
+        "the one that somebody looks for in a hurry"
+    );
+    // Another key, which is printed elsewhere on this keyboard.
+    h.w.size = [1280, 800];
+    h.call_person(
+        "drive.set_keys",
+        json!({ "does": "restart", "keys": ["Q", "T"] }),
+    );
+    h.frame(vec![Event::Key {
+        key: Key::A,
+        physical_key: Some(Key::Q),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    h.frames(3);
+    assert!(h.bar_says("A") && !h.bar_says("R"));
+    // The pad's, as soon as it is used, and the keyboard's again.
+    let gas = Pad {
+        south: true,
+        ..Pad::default()
+    };
+    h.w.host.pads.made_up = Some(gas);
+    h.frames(3);
+    for key in ["Menu (Start)", "RB", "Y", "LB"] {
+        assert!(h.bar_says(key), "{key}");
+    }
+    assert!(!h.bar_says("View (Select)"), "the camera has no button");
+    assert!(!h.bar_says("Backspace"));
+    h.w.size = [1000, 700];
+    h.frames(3);
+    assert_eq!(h.rows(&all).len(), 1, "with the long names, too");
+    assert!(h.bar_says("RB"));
+    h.w.size = [1280, 800];
+    // Unplugged: its names go with it, though no key has been pressed. Also if that happened between two drives.
+    h.w.host.pads.made_up = None;
+    h.frames(3);
+    assert!(h.bar_says("Backspace") && !h.bar_says("LB"));
+    h.w.host.pads.made_up = Some(gas);
+    h.frames(3);
+    assert!(h.bar_says("LB"));
+    h.click("Stop");
+    h.click("Leave");
+    h.w.host.pads.made_up = None;
+    h.frames(3);
+    h.drive_again();
+    h.frames(3);
+    assert!(h.bar_says("Backspace") && !h.bar_says("LB"));
+    h.w.host.pads.made_up = Some(gas);
+    h.frames(3);
+    h.down(Key::ArrowLeft);
+    h.frames(2);
+    assert!(h.bar_says("Backspace") && !h.bar_says("LB"));
+    // None at all: only the word.
+    h.call_person("drive.set_keys", json!({ "does": "respawn", "keys": [] }));
+    h.frames(2);
+    assert!(!h.bar_says("Backspace") && h.w.find("To the start").is_some());
+    h.no_problems();
+}
+
+/// The button for the last checkpoint does what the game's X does, and says where it goes.
+#[test]
+fn back_to_the_checkpoint_by_button() {
+    let mut h = Hall::made_up();
+    h.v.playback.open(Some(made_up::laps_race()));
+    h.drive();
+    assert!(h.w.find("To the start").is_some());
+    h.until(60);
+    h.click("To the start");
+    h.frames(3);
+    assert!(
+        h.step() < -150 && h.status() == Status::Driving,
+        "{}",
+        h.step()
+    );
+    let passed = |h: &Hall| h.wheel(|w| w.drive().state().race.checkpoints_passed);
+    h.wait("a checkpoint", |h| passed(h) > 0);
+    h.frames(20);
+    let (step, kmh) = (h.step(), h.wheel(|w| w.kmh()));
+    h.click("Checkpoint");
+    h.frames(2);
+    assert_eq!(h.wheel(|w| w.respawns()), 1);
+    assert!(
+        h.step() > step && h.wheel(|w| w.kmh()) < kmh / 2,
+        "the clock runs on"
+    );
+    // Paused it waits for somebody, and behind the finish the game does nothing with it. It says so.
+    h.tap(Key::Escape);
+    h.click("Checkpoint");
+    h.points_at("Checkpoint");
+    h.says("Drive on first.");
+    h.tap(Key::Escape);
+    h.frames(5);
+    assert_eq!(h.wheel(|w| w.respawns()), 1);
+    h.no_problems();
+    let mut h = Hall::made_up();
+    h.drive();
+    h.wait("the finish", |h| h.wheel(|w| w.finish_raw()).is_some());
+    let step = h.step();
+    h.click("Checkpoint");
+    h.frames(5);
+    assert!(h.wheel(|w| w.finish_raw()).is_some() && h.step() > step);
+    // So does the key.
+    let (step, time) = (h.step(), h.wheel(|w| w.finish_raw()));
+    h.tap(Key::Backspace);
+    h.frames(5);
+    assert!(h.step() > step && h.wheel(|w| w.finish_raw()) == time);
+    assert_eq!(h.wheel(|w| w.respawns()), 0);
+    h.points_at("Checkpoint");
+    h.says("The race is over.");
+    h.no_problems();
+}
+
+/// R begins again whatever is on the screen, and a finished drive that nobody has decided about is held.
+#[test]
+fn the_race_begins_again_from_anywhere() {
+    let mut h = Hall::made_up();
+    h.drive();
+    let again = |h: &mut Hall, what: &str| {
+        h.tap(Key::R);
+        h.frames(3);
+        assert!(h.step() < -160 && h.status() == Status::Driving, "{what}");
+        for card in ["Drive again", "How to drive", "What you hear"] {
+            assert!(!h.w.text.contains(card), "{what}: {card}");
+        }
+        h.until(40);
+    };
+    h.until(40);
+    again(&mut h, "underway");
+    h.tap(Key::Escape);
+    again(&mut h, "paused");
+    h.click("Back 2 s");
+    again(&mut h, "gone back");
+    h.click("Stop");
+    h.says("Stopped before the finish");
+    again(&mut h, "stopped");
+    h.click("Keys");
+    h.frames(2);
+    h.says("How to drive");
+    again(&mut h, "the keys");
+    let arrow = h.w.sound_arrow().expect("the arrow");
+    h.w.click_at(arrow, |u| ui(&mut h.v, u));
+    h.frames(2);
+    h.says("What you hear");
+    again(&mut h, "the sounds");
+    let held = |h: &Hall| h.v.playback.state().last.as_ref().and_then(|l| l.time_raw);
+    assert_eq!(held(&h), None);
+    h.wait("the line", |h| h.wheel(|w| w.finish_raw()).is_some());
+    let time = h.wheel(|w| w.finish_raw());
+    again(&mut h, "just behind the line");
+    assert_eq!(held(&h), time);
+    h.wait("the card", |h| h.w.text.contains("Drive again"));
+    let time = h.wheel(|w| w.finish_raw());
+    let card = h.w.places.iter().find(|(t, _)| t.trim() == "Drive again");
+    let card = card.expect("the card").1;
+    let beside = |(t, r): &(String, eframe::egui::Rect)| {
+        t.trim() == "R" && (r.center().y - card.center().y).abs() < 6.0 && r.left() > card.right()
+    };
+    assert!(h.w.places.iter().any(beside), "its key is on it");
+    again(&mut h, "the card");
+    assert_eq!(held(&h), time);
+    // With the pad, too.
+    h.wait("the card", |h| h.w.text.contains("Drive again"));
+    h.w.host.pads.made_up = Some(Pad::default());
+    h.frames(2);
+    h.w.host.pads.made_up = Some(Pad {
+        right_shoulder: true,
+        ..Pad::default()
+    });
+    h.frames(3);
+    assert!(h.step() < -160 && h.status() == Status::Driving);
+    h.no_problems();
+}
+
+/// The quiet line: when, how often, what takes it away, and where it is.
+#[test]
+fn a_quiet_line_says_which_key_helps() {
+    const LINE: &str = "R: restart";
+    let mut h = Hall::made_up();
+    let shows = |h: &Hall| h.w.text.contains(LINE);
+    // Stands still, long enough that nobody means to.
+    let crash = |h: &mut Hall| {
+        h.up(Key::ArrowUp);
+        h.until(1);
+        h.down(Key::ArrowUp);
+        h.wait("speed", |h| h.wheel(|w| w.kmh()) > 40);
+        h.up(Key::ArrowUp);
+        h.down(Key::ArrowDown);
+        h.wait("standing", |h| h.wheel(|w| w.kmh()) < 5);
+        h.up(Key::ArrowDown);
+    };
+    h.drive();
+    h.up(Key::ArrowUp);
+    h.until(150);
+    assert!(!shows(&h), "whoever has not begun yet has not crashed");
+    crash(&mut h);
+    assert!(!shows(&h), "not at once");
+    h.frames(110);
+    assert!(shows(&h), "{}", h.w.text);
+    assert!(!h.w.text.contains("last checkpoint"), "there is none yet");
+    // Between the clock and the speed, below the car.
+    let (at, _) = {
+        let found = h.w.places.iter().find(|(t, _)| t.contains(LINE));
+        let r = found.expect("in the window").1;
+        (r, 0)
+    };
+    assert!(
+        at.top() > 690.0 && at.left() > 400.0 && at.right() < 880.0,
+        "{at:?}"
+    );
+    // Whoever is stuck tries one key after the other: it stays.
+    for k in [Key::ArrowLeft, Key::ArrowRight, Key::H, Key::ArrowDown] {
+        h.tap(k);
+        h.frames(10);
+        assert!(shows(&h), "{k:?}");
+    }
+    h.frames(400);
+    assert!(shows(&h), "nor does it go by itself");
+    // Driving on takes it away, and in this try it does not come again.
+    h.down(Key::ArrowUp);
+    h.wait("speed", |h| h.wheel(|w| w.kmh()) > 40);
+    h.frames(2);
+    assert!(!shows(&h));
+    h.up(Key::ArrowUp);
+    h.down(Key::ArrowDown);
+    h.wait("standing", |h| h.wheel(|w| w.kmh()) < 5);
+    h.up(Key::ArrowDown);
+    h.frames(200);
+    assert!(!shows(&h));
+    // In the next one it does; three times in all.
+    for n in 2..=4 {
+        h.tap(Key::R);
+        crash(&mut h);
+        h.frames(110);
+        assert_eq!(shows(&h), n <= 3, "try {n}");
+        if n == 2 {
+            // Off again at once: it can still be read for three seconds.
+            h.down(Key::ArrowUp);
+            h.wait("speed", |h| h.wheel(|w| w.kmh()) > 40);
+            assert!(shows(&h));
+            h.up(Key::ArrowUp);
+        }
+    }
+    h.v.driving.hint = Default::default();
+    h.tap(Key::R);
+    crash(&mut h);
+    h.frames(110);
+    assert!(shows(&h));
+    h.tap(Key::B);
+    h.frames(2);
+    assert!(!shows(&h), "going back takes it away at once");
+    // Off the track. In a new window, as it were.
+    h.v.driving.hint = Default::default();
+    h.tap(Key::R);
+    h.until(1);
+    h.down(Key::ArrowUp);
+    h.until(80);
+    h.down(Key::ArrowLeft);
+    h.frames(20);
+    h.up(Key::ArrowLeft);
+    h.wait("the ground beside the road", |h| {
+        h.wheel(|w| w.drive().state().near.current == tmds_sim::NO_PIECE)
+    });
+    assert!(!shows(&h));
+    h.wait("the line", shows);
+    // Switched off.
+    h.v.driving.hint = Default::default();
+    h.click("Keys");
+    h.frames(2);
+    h.click("Remind me of the keys after a crash");
+    assert!(h.v.driving.hint.off);
+    h.tap(Key::R);
+    crash(&mut h);
+    h.frames(120);
+    assert!(!shows(&h));
+    // In the physics lab somebody stops wherever they like.
+    h.v.driving.hint = Default::default();
+    h.tap(Key::R);
+    h.click("Physics");
+    crash(&mut h);
+    h.frames(200);
+    assert!(h.v.has_lab() && !shows(&h));
+    h.click("Physics");
+    h.frames(110);
+    assert!(!h.v.has_lab() && shows(&h), "nor has it been used up there");
+    // Whoever has used the key knows it.
+    h.v.driving.hint = Default::default();
+    h.v.playback.open(Some(made_up::laps_race()));
+    h.frames(3);
+    h.drive_again();
+    h.down(Key::ArrowUp);
+    h.wait("a checkpoint", |h| {
+        h.wheel(|w| w.drive().state().race.checkpoints_passed) > 0
+    });
+    h.up(Key::ArrowUp);
+    h.down(Key::ArrowDown);
+    h.wait("standing", |h| h.wheel(|w| w.kmh()) < 5);
+    h.up(Key::ArrowDown);
+    h.frames(110);
+    h.says("Backspace: last checkpoint  ·  R: restart");
+    h.tap(Key::Backspace);
+    h.frames(3);
+    assert!(!shows(&h));
+    h.tap(Key::R);
+    crash(&mut h);
+    h.frames(120);
+    assert!(!shows(&h));
+    h.no_problems();
+}
+
+/// A ghost that has gone back to a checkpoint is taken over: that was not whoever drives now, so they are told.
+#[test]
+fn the_returns_of_a_ghost_are_not_mine() {
+    let mut h = Hall::made_up();
+    h.v.playback.open(Some(made_up::laps_race()));
+    h.drive();
+    h.wait("a checkpoint", |h| {
+        h.wheel(|w| w.drive().state().race.checkpoints_passed) > 0
+    });
+    h.tap(Key::Backspace);
+    h.frames(60);
+    assert_eq!(h.wheel(|w| w.respawns()), 1);
+    let step = h.step();
+    h.click("Stop");
+    h.click("Keep it");
+    h.up(Key::ArrowUp);
+    h.wait("the check", Hall::is_checked);
+    // As if the window were new.
+    h.v.driving.hint = Default::default();
+    h.call_person(
+        "drive.take_over",
+        json!({ "ghost": "g1", "at": { "step": step - 5 } }),
+    );
+    h.wait("the wheel", Hall::has_begun);
+    h.down(Key::ArrowUp);
+    h.wait("speed", |h| h.wheel(|w| w.kmh()) > 40);
+    assert_eq!(h.wheel(|w| w.respawns()), 1, "the ghost's");
+    h.up(Key::ArrowUp);
+    h.down(Key::ArrowDown);
+    h.wait("standing", |h| h.wheel(|w| w.kmh()) < 5);
+    h.up(Key::ArrowDown);
+    h.frames(110);
+    h.says("Backspace: last checkpoint");
+    // One's own counts.
+    h.tap(Key::Backspace);
+    h.frames(3);
+    assert!(!h.w.text.contains("last checkpoint"));
+    h.no_problems();
+}
+
+/// Two finishes in a row: the last one and the faster one are held, and the bar and the card say so.
+#[test]
+fn a_slower_finish_does_not_replace_a_faster_one() {
+    // `waits`: so many steps are lost before the gas.
+    let finish = |h: &mut Hall, waits: i64| {
+        h.up(Key::ArrowUp);
+        h.until(waits);
+        h.down(Key::ArrowUp);
+        h.wait("the finish", |h| h.wheel(|w| w.finish_raw()).is_some());
+        h.wheel(|w| w.finish_raw()).expect("a time")
+    };
+    let held = |h: &Hall| {
+        let s = h.v.playback.state();
+        let (last, fastest) = s.held();
+        let of = |d: &tmds_session::LastDrive| (d.time_raw.expect("a time"), d.id());
+        (last.map(of).expect("held"), fastest.map(of))
+    };
+    let named = |raw| tmds_core::tracks::HudTime::from_raw(raw).to_string();
+    let mut h = Hall::made_up();
+    h.drive();
+    let fast = finish(&mut h, 1);
+    h.wait("the card", |h| h.w.text.contains("Drive again"));
+    h.points_at("Drive again");
+    h.says("You can still keep this drive then: ");
+    h.tap(Key::R);
+    h.frames(2);
+    let (first, None) = held(&h) else {
+        panic!("one is both")
+    };
+    let slow = finish(&mut h, 90);
+    assert!(first.0 == fast && slow > fast, "{slow} {fast}");
+    h.wait("the card", |h| h.w.text.contains("Drive again"));
+    h.points_at("Drive again");
+    h.says(&format!("and your fastest, {}, too", named(fast)));
+    h.tap(Key::R);
+    h.frames(2);
+    let (last, best) = held(&h);
+    assert_eq!((last.0, best), (slow, Some(first)));
+    // Both are in the bar, and there is still room for the keys.
+    let both = [("last", slow), ("fastest", fast)];
+    let both = both.map(|(which, t)| format!("Keep the {which} drive ({})", named(t)));
+    let row: Vec<&str> = BAR.into_iter().chain(both.iter().map(|t| &**t)).collect();
+    assert_eq!(h.rows(&row).len(), 1);
+    assert!(h.bar_says("R") && h.bar_says("Backspace"));
+    // The same time once more is one drive less.
+    assert_eq!(finish(&mut h, 1), fast);
+    h.tap(Key::R);
+    h.frames(2);
+    let (first, None) = held(&h) else {
+        panic!("one is both")
+    };
+    assert_eq!(first.0, fast);
+    // Going back over the line is a way out, too.
+    finish(&mut h, 90);
+    h.tap(Key::B);
+    h.tap(Key::R);
+    h.frames(2);
+    let (last, best) = held(&h);
+    assert_eq!((last.0, best), (slow, Some(first)));
+    // The other way round only the new one is held.
+    let mut h = Hall::made_up();
+    h.drive();
+    let slow = finish(&mut h, 90);
+    h.tap(Key::R);
+    h.frames(2);
+    assert_eq!(held(&h).0.0, slow);
+    let fast = finish(&mut h, 1);
+    h.tap(Key::R);
+    h.frames(2);
+    let (last, best) = held(&h);
+    assert_eq!((last.0, best), (fast, None));
     h.no_problems();
 }
 
@@ -497,6 +1002,12 @@ fn a_key_can_be_chosen() {
     let mut h = Hall::made_up();
     h.click("Drive");
     h.frames(5);
+    // The pad's buttons are called the same here as in the bar.
+    if cfg!(any(windows, target_os = "macos")) {
+        for name in Does::ALL.into_iter().filter_map(Pad::name) {
+            h.says(name);
+        }
+    }
     h.click("Change");
     h.says("press a key");
     // Ctrl would be part of every shortcut.
@@ -527,6 +1038,108 @@ fn a_key_can_be_chosen() {
     h.click("Start");
     h.frames(5);
     assert!(h.wheel(|w| w.has_begun()));
+    h.no_problems();
+}
+
+/// What the camera does by itself while somebody drives is in the card with the keys, whatever it does for whoever watches.
+#[test]
+fn the_card_has_the_camera_of_whoever_drives() {
+    for size in [[1280, 800], [390, 780]] {
+        let mut h = Hall::made_up();
+        h.w.size = size;
+        h.frames(3);
+        h.click("Drive");
+        h.wait("the keys", |h| h.w.text.contains("How to drive"));
+        h.frames(3);
+        let line = |h: &Hall, text: &str| h.w.find(text).expect("in the card");
+        let button = line(&h, "Behind the car");
+        assert!((button.center().y - line(&h, "Smoother picture").center().y).abs() < 6.0);
+        assert!(button.right() <= size[0] as f32);
+        h.click("Behind the car");
+        h.click("Stays at the finish");
+        h.click("Far behind");
+        h.frames(2);
+        let c = h.v.playback.state().stage.cameras;
+        assert!(!c.driving.finish && c.driving.loops && c.camera == CarCamera::Far);
+        assert_eq!(c.watching, tmds_session::Habits::WATCHING);
+        h.no_problems();
+    }
+}
+
+/// Select on a pad is the console's: the drive goes on. The right shoulder button restarts, and up is the horn.
+#[test]
+fn a_pads_select_changes_the_camera() {
+    let mut h = Hall::made_up();
+    h.w.host.pads.made_up = Some(Pad::default());
+    h.drive();
+    h.until(40);
+    let camera = |h: &Hall| h.v.playback.state().stage.cameras.camera;
+    let press = |h: &mut Hall, pad: Pad| {
+        h.w.host.pads.made_up = Some(pad);
+        h.frames(2);
+    };
+    let none = Pad::default();
+    press(
+        &mut h,
+        Pad {
+            select: true,
+            ..none
+        },
+    );
+    assert_eq!(camera(&h), CarCamera::Bumper);
+    press(&mut h, none);
+    assert!(h.step() >= 40, "nothing is lost");
+    press(&mut h, Pad { up: true, ..none });
+    assert!(h.last().has(Buttons::HORN) && h.step() >= 40);
+    press(
+        &mut h,
+        Pad {
+            right_shoulder: true,
+            ..none
+        },
+    );
+    assert!(h.step() < 0);
+    assert_eq!(camera(&h), CarCamera::Bumper);
+    h.no_problems();
+}
+
+/// As in the game F does nothing after the finish: the camera stands still, and the next drive begins with the one that was chosen.
+#[test]
+fn a_key_changes_no_camera_after_the_finish() {
+    let mut h = Hall::made_up();
+    h.drive();
+    h.until(30);
+    let camera = |h: &Hall| h.v.playback.state().stage.cameras.camera;
+    h.tap(Key::F);
+    assert_eq!(camera(&h), CarCamera::Bumper);
+    h.wait("the finish", |h| h.wheel(|w| w.finish_raw().is_some()));
+    h.tap(Key::F);
+    assert_eq!(camera(&h), CarCamera::Bumper);
+    h.no_problems();
+}
+
+/// F is the console's SELECT. On the bumper the own car is not drawn, and everybody else's is.
+#[test]
+fn a_key_changes_the_camera() {
+    let mut h = Hall::made_up();
+    h.drive();
+    h.until(30);
+    let look = |h: &mut Hall| {
+        let eye = h.v.camera().eye;
+        let near = h.wheel(|w| w.position());
+        let others = h.v.ghost_cars().len();
+        (eye.map(|x| x.to_bits()), near, h.v.on_board, others)
+    };
+    let one = look(&mut h);
+    assert!(!one.2);
+    let mut seen = Vec::new();
+    for on_board in [true, false, false] {
+        h.tap(Key::F);
+        let now = look(&mut h);
+        assert_eq!((now.2, now.3), (on_board, one.3));
+        seen.push(h.v.playback.state().stage.cameras.camera);
+    }
+    assert_eq!(seen, [CarCamera::Bumper, CarCamera::Far, CarCamera::Near]);
     h.no_problems();
 }
 
@@ -582,6 +1195,132 @@ fn a_gamepad_drives() {
     h.w.host.pads.made_up = None;
     h.frames(3);
     assert_eq!(h.status(), Status::Driving);
+    h.no_problems();
+}
+
+/// Whoever loses their pad cannot drive: that holds the race, and never lets it go on.
+#[test]
+fn a_pad_that_goes_to_sleep_only_pauses() {
+    let mut h = Hall::made_up();
+    let gas = Pad {
+        south: true,
+        ..Pad::default()
+    };
+    let start = Pad {
+        start: true,
+        ..Pad::default()
+    };
+    let pad = |h: &mut Hall, pad: Option<Pad>| {
+        h.w.host.pads.made_up = pad;
+        h.frames(5);
+    };
+    pad(&mut h, Some(Pad::default()));
+    h.click("Drive");
+    h.frames(5);
+    pad(&mut h, Some(gas));
+    h.until(40);
+    // While it drives.
+    pad(&mut h, None);
+    assert_eq!(h.status(), Status::Paused);
+    // While somebody has paused.
+    pad(&mut h, Some(gas));
+    assert_eq!(h.status(), Status::Driving);
+    pad(&mut h, Some(start));
+    pad(&mut h, Some(Pad::default()));
+    assert_eq!(h.status(), Status::Paused);
+    let at = h.step();
+    pad(&mut h, None);
+    h.frames(20);
+    assert_eq!((h.status(), h.step()), (Status::Paused, at));
+    // On the card after the finish.
+    pad(&mut h, Some(gas));
+    h.wait("the card", |h| h.status() == Status::Over);
+    h.frames(2);
+    h.says("Keep it");
+    let at = h.step();
+    pad(&mut h, None);
+    h.frames(20);
+    assert_eq!((h.status(), h.step()), (Status::Over, at));
+    h.says("Keep it");
+    h.no_problems();
+}
+
+/// Escape closes what lies over the race, the list before the card that it is in, and the race goes on waiting. Then it is the key for going on again.
+#[test]
+fn escape_closes_what_is_open_and_nothing_else() {
+    let mut h = Hall::made_up();
+    h.click("Drive");
+    h.wait("the keys", |h| h.w.text.contains("How to drive"));
+    // Before the race has begun closing the card would begin it.
+    h.tap(Key::Escape);
+    h.frames(30);
+    h.says("How to drive");
+    assert!(!h.has_begun());
+    h.click("Behind the car");
+    h.says("Stays at the finish");
+    h.tap(Key::Escape);
+    h.frames(3);
+    assert!(!h.w.text.contains("Stays at the finish"), "{}", h.w.text);
+    h.says("How to drive");
+    h.down(Key::ArrowUp);
+    h.wait("the start", Hall::has_begun);
+    h.up(Key::ArrowUp);
+    h.until(40);
+
+    let waits = |h: &mut Hall, at: i64, what: &str| {
+        h.frames(10);
+        assert_eq!((h.status(), h.step()), (Status::Paused, at), "{what}");
+    };
+    h.click("Keys");
+    let at = h.step();
+    h.click("Behind the car");
+    h.says("Stays at the finish");
+    h.tap(Key::Escape);
+    waits(&mut h, at, "the list");
+    assert!(!h.w.text.contains("Stays at the finish"));
+    h.says("How to drive");
+    h.tap(Key::Escape);
+    waits(&mut h, at, "the keys");
+    assert!(!h.w.text.contains("How to drive"));
+    h.says("Paused");
+    let arrow = h.w.sound_arrow().expect("the arrow");
+    h.w.click_at(arrow, |u| ui(&mut h.v, u));
+    h.frames(2);
+    h.says("What you hear");
+    h.tap(Key::Escape);
+    waits(&mut h, at, "the sounds");
+    assert!(!h.w.text.contains("What you hear"));
+    h.click("Stop");
+    h.says("Stopped before the finish");
+    h.tap(Key::Escape);
+    waits(&mut h, at, "what is to become of it");
+    assert!(!h.w.text.contains("Stopped before the finish"));
+    h.tap(Key::Escape);
+    h.frames(5);
+    assert!(h.status() == Status::Driving && h.step() > at);
+    h.no_problems();
+}
+
+/// With the physics lab open each press of the key shows another camera, and none is on the bumper when it is closed.
+#[test]
+fn a_key_leaves_the_bumper_out_in_the_lab() {
+    let mut h = Hall::made_up();
+    h.drive();
+    h.until(60);
+    h.tap(Key::Escape);
+    h.click("Physics");
+    h.frames(3);
+    assert!(h.v.has_lab());
+    for want in [CarCamera::Far, CarCamera::Near, CarCamera::Far] {
+        let before = h.v.camera().eye;
+        h.tap(Key::F);
+        h.frames(2);
+        assert_eq!(h.v.playback.state().stage.cameras.camera, want);
+        assert_ne!(h.v.camera().eye, before);
+    }
+    h.click("Physics");
+    h.frames(3);
+    assert!(!h.v.has_lab() && !h.v.on_board);
     h.no_problems();
 }
 
@@ -669,6 +1408,50 @@ fn the_last_drive_can_still_be_kept() {
     h.click("Save as a file");
     h.frames(2);
     assert_eq!(h.v.playback.state().unsaved(), ["Drive 1"]);
+    h.no_problems();
+}
+
+/// Three finishes, the newest one left on purpose: it is what is offered as the last, beside the fastest. And whoever has hidden the line for some is told
+/// of each later one.
+#[test]
+fn leave_offers_the_drive_that_was_left() {
+    let finish = |h: &mut Hall, waits: i64| {
+        h.up(Key::ArrowUp);
+        h.until(waits);
+        h.down(Key::ArrowUp);
+        h.wait("the card", |h| h.w.text.contains("Leave"));
+        let time = h.wheel(|w| w.finish_raw()).expect("a time");
+        tmds_core::tracks::HudTime::from_raw(time).to_string()
+    };
+    let mut h = Hall::made_up();
+    h.drive();
+    let fast = finish(&mut h, 1);
+    h.tap(Key::R);
+    finish(&mut h, 120);
+    h.tap(Key::R);
+    let middle = finish(&mut h, 60);
+    h.click("Leave");
+    h.frames(2);
+    h.says(&format!(
+        "Your last drive, {middle}, and your fastest, {fast}, are not kept."
+    ));
+    for (i, waits) in [90, 60, 120, 90, 60, 120].into_iter().enumerate() {
+        // Every other time nobody hides it.
+        if i % 2 == 0 {
+            h.click("OK");
+            h.frames(2);
+            assert!(!h.w.text.contains("are not kept."));
+        }
+        h.up(Key::ArrowUp);
+        h.click("Drive");
+        h.wait("the start", Hall::has_begun);
+        let last = finish(&mut h, waits);
+        h.click("Leave");
+        h.frames(2);
+        h.says(&format!(
+            "Your last drive, {last}, and your fastest, {fast},"
+        ));
+    }
     h.no_problems();
 }
 
@@ -763,7 +1546,7 @@ fn the_track_goes_away() {
     h.until(20);
     h.v.playback.open(Some(made_up::race()));
     h.frames(3);
-    assert!(!h.v.is_driving() && h.w.text.contains("Follow"));
+    assert!(!h.v.is_driving() && h.w.find("Play").is_some());
     assert_eq!(h.v.playback.ticks(), 0.0);
     h.drive_again();
     h.until(20);
@@ -814,6 +1597,61 @@ fn alone_and_on_a_phone() {
     h.no_problems();
 }
 
+/// The card with the keys fits into every window: on a phone the keys are under the names, and each can still be changed.
+#[test]
+fn the_keys_fit_a_phone() {
+    for width in [340, 390, 519, 560, 1000] {
+        let mut h = Hall::made_up();
+        h.w.size = [width, 800];
+        h.frames(3);
+        h.click("Drive");
+        h.wait("the keys", |h| h.w.text.contains("How to drive"));
+        h.frames(10);
+        let place = |text: &str| h.w.find(text).unwrap_or_else(|| panic!("{width}: {text}"));
+        let (name, keys) = (place("Steer left"), place("Left arrow"));
+        assert!(
+            name.left() >= 0.0 && place("How to drive").left() >= 0.0,
+            "{width}"
+        );
+        assert_eq!(keys.top() > name.bottom() - 4.0, width < 520, "{width}");
+        let changes = || h.w.places.iter().filter(|(t, _)| t == "Change");
+        assert_eq!(
+            changes().count(),
+            Does::ALL.len(),
+            "{width}:
+{}",
+            h.w.text
+        );
+        assert!(changes().all(|(_, r)| r.right() <= width as f32));
+        for text in [
+            "Smoother picture",
+            "Remind me of the keys after a crash",
+            "Start",
+            "Not now",
+        ] {
+            assert!(place(text).right() <= width as f32, "{width}: {text}");
+        }
+        h.click("Change");
+        h.frames(1);
+        h.says("press a key");
+        h.no_problems();
+    }
+}
+
+/// Without the lab the picture says that somebody looks back, at the top.
+#[test]
+fn looking_back_is_said_at_the_top() {
+    let mut h = Hall::made_up();
+    h.drive();
+    h.until(200);
+    h.click("Pause");
+    h.call_person("physics.step", json!({ "steps": -30 }));
+    h.frames(2);
+    let said = h.w.find("Looking back. Your drive waits at its end.");
+    assert!(said.expect("said").bottom() < 200.0);
+    h.no_problems();
+}
+
 /// The driven car is in the picture, and a ghost in the same place is not. Everything that is loaded is loaded before the countdown.
 #[test]
 fn the_drivers_car_is_drawn() {
@@ -847,6 +1685,16 @@ fn the_drivers_car_is_drawn() {
         held,
         "nothing is loaded on the way"
     );
+    // On board nobody sees their own car.
+    for (camera, is_drawn) in [("bumper", false), ("near", true)] {
+        let mut s = h.w.host.shell().session();
+        let choose = serde_json::json!({ "camera": camera });
+        s.call(Caller::Person, "camera.choose", choose)
+            .expect("chosen");
+        drop(s);
+        h.frames(1);
+        assert_eq!(h.v.drivers_car_in_view().is_some(), is_drawn, "{camera}");
+    }
     assert_no_gpu_errors(&h.v);
     h.no_problems();
 }
@@ -946,7 +1794,7 @@ fn the_six_cases_by_commands() {
         h.call("drive.start", json!({ "skin": 0 }));
         h.frame(Vec::new());
         // Nothing is held until the file begins, in the middle of the countdown.
-        h.call("playback.step", json!({ "steps": count - 17 }));
+        h.call("drive.step", json!({ "steps": count - 17 }));
         let mut from = 0;
         while from < keys.len() {
             let now = &keys[from];
@@ -957,7 +1805,7 @@ fn the_six_cases_by_commands() {
                 "right": on("right"), "respawn": on("x"), "restart": on("y"),
             });
             h.call("drive.hold", held);
-            h.call("playback.step", json!({ "steps": run }));
+            h.call("drive.step", json!({ "steps": run }));
             from += run;
         }
         let is = h.call("drive.get", json!({}));
@@ -1044,6 +1892,7 @@ fn a_race_by_keys_to_the_finish() {
         let changes = names.iter().filter(|(b, _)| has(&held, b) != has(&now, b));
         let events = changes.map(|(b, k)| key(*k, has(&now, b))).collect();
         h.frame(events);
+        assert!(!h.w.text.contains("R: restart"), "nobody needs help here");
         held = now;
         h.w.seconds = UPDATE;
     }
@@ -1059,6 +1908,40 @@ fn a_race_by_keys_to_the_finish() {
     ] {
         h.says(said);
     }
+    h.no_problems();
+}
+
+/// Into the wall beside the start: the car stands, and the line comes.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_real_crash_brings_the_line() {
+    let mut h = rom_hall(None);
+    h.select("sta/practice/0");
+    h.drive();
+    h.until(5);
+    h.down(Key::ArrowRight);
+    for _ in 0..900 {
+        if h.w.text.contains("R: restart") {
+            break;
+        }
+        h.frame(Vec::new());
+    }
+    h.says("R: restart");
+    let how = h.wheel(|w| {
+        let s = w.drive().state();
+        (
+            w.kmh(),
+            w.step_now(),
+            s.car.upside_down,
+            s.car.on_ground,
+            s.near.current,
+        )
+    });
+    let (kmh, step, ..) = how;
+    assert!(
+        kmh < 40 && step < 300,
+        "against the wall, not later on the grass: {how:?}"
+    );
     h.no_problems();
 }
 
@@ -1088,6 +1971,7 @@ fn a_real_race_through_the_ui() {
     };
     let mut h = rom_hall(Some(&shared));
     h.select("sta/practice/0");
+    h.v.turn_to_ghosts();
     h.frames(30);
     h.drive();
     h.until(150);
@@ -1111,7 +1995,11 @@ fn a_real_race_through_the_ui() {
         let path = std::path::Path::new(&dir).join("driven.ghost");
         std::fs::write(path, &file).expect("writes");
     }
-    h.says("Besides the drive, its file holds its buttons, its paint, the day of the drive (2");
+    let about = "Besides the drive, its file holds its buttons, its paint, the day of the drive (2";
+    assert!(!h.w.text.contains(about), "where the file is made");
+    h.click("Save as a file");
+    h.frames(2);
+    h.says(about);
     // From here on somebody else.
     h.v.playback.seek(200.0);
     h.frames(2);
@@ -1161,7 +2049,7 @@ fn a_drive_belongs_to_its_track() {
     let drive = |h: &mut Hall| {
         h.call("drive.start", json!({}));
         h.frame(Vec::new());
-        h.call("playback.step", json!({ "steps": 260 }));
+        h.call("drive.step", json!({ "steps": 260 }));
         h.call("drive.stop", json!({ "keep": true }));
     };
     h.select("sta/practice/0");

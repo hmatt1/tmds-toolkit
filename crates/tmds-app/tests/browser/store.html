@@ -292,12 +292,14 @@ async function first() {
   await a.library_keep(small);
   await ours('lists', (s) => s.put('{', 'library'));
   same('a list that is made again', [await b.library_load_remade(), await b.library_keeps()], ['true', 'false']);
-  // How somebody drives is in the same record, and neither takes the other along.
+  // What somebody has chosen for themselves is in the same record. It stays only with the box.
   same('the usual keys at first', await b.library_horn(), 'usual');
   same('a chosen key', [await a.library_choose_horn('Q'), await b.library_horn(), await b.library_keeps()], ['chosen', '["Q"]', 'false']);
-  same('the box beside it', [await b.library_choose(false), await a.library_horn()], ['chosen', '["Q"]']);
+  same('the box beside it', [await b.library_choose(true), await a.library_horn()], ['chosen', '["Q"]']);
+  same('unticked, it takes the key along', [await b.library_choose(false), await a.library_horn()], ['chosen', 'usual']);
+  await a.library_choose_horn('Q');
   await a.library_clear();
-  same('the key outlives what is forgotten', await b.library_horn(), '["Q"]');
+  same('the key is forgotten with the rest', await b.library_horn(), 'usual');
   same('nothing but the choice is left', [await b.library_keeps(), await ours('lists', (s) => s.getAllKeys()), await ours('files', (s) => s.getAllKeys())], ['false', ['settings'], []]);
   await ours('lists', (s) => s.put(5, 'settings'));
   same('a damaged choice keeps nothing', await b.library_keeps(), 'false');
@@ -326,6 +328,7 @@ async function second() {
   same('and whole', await timed('read 32 MB, next visit', () => a.library_read(kept[0].file, GAME)), await sha1(made(GAME, 1)));
   same('and so is the chosen key', await a.library_horn(), '["M"]');
   same('everything is forgotten', await a.library_clear(), 'cleared');
+  same('the key, too', await a.library_horn(), 'usual');
   await new Promise((r) => setTimeout(r, 300));
   if (indexedDB.databases) {
     const names = (await indexedDB.databases()).map((d) => d.name).sort();

@@ -22,7 +22,7 @@ struct Look {
     // In pixels if `on_screen` is not 0, else in u.
     half_width: f32,
     on_screen: f32,
-    // Never thinner than this on the screen: half of it, in pixels.
+    // Never thinner than this on the screen: half of it, in pixels. Where it fades that gets less, too, down to a hair line.
     least: f32,
     // Moved this far along the way up (u).
     lift: f32,
@@ -37,7 +37,8 @@ struct Look {
     per_value: f32,
     // It is seen though something is in front of it by less than this (u).
     near_by: f32,
-    pad0: f32,
+    // Not 0: it gets thinner and fainter towards the first step that is shown. 1 / the steps that are shown.
+    fade: f32,
     // 64 colours, RGBA8.
     colors: array<vec4<u32>, 16>,
 };
@@ -103,13 +104,34 @@ struct End {
     way: f32,
 };
 
+// A place on the line.
+struct Place {
+    p: vec3<f32>,
+    up: vec4<f32>,
+    // Counted from the clock.
+    step: f32,
+    value: f32,
+};
+
+fn between(a: Place, b: Place, t: f32) -> Place {
+    return Place(mix(a.p, b.p, t), mix(a.up, b.up, t), mix(a.step, b.step, t), mix(a.value, b.value, t));
+}
+
+// How much is left at a step of what fades: 0 at the first one that is shown, 1 at the last.
+fn left_at(step: f32) -> f32 {
+    return select(1.0, clamp((step - look.first_step) * look.fade, 0.0, 1.0), look.fade > 0.0);
+}
+
 // One end of a stretch that goes `along`. `other`: the way of the stretch it meets there, if it meets one. Both of them get the same edge:
 // nothing here depends on which of the two asks.
-fn end_at(p: vec3<f32>, up: vec4<f32>, along: vec3<f32>, other: vec3<f32>, meets: bool) -> End {
+fn end_at(at: Place, along: vec3<f32>, other: vec3<f32>, meets: bool) -> End {
+    let p = at.p;
+    let left = left_at(at.step);
+    let half_width = look.half_width * left;
     let ray = direction(p - frame.eye, vec3<f32>(0.0, 0.0, 1.0));
     var facing = ray;
     if look.on_screen == 0.0 {
-        facing = direction((look.model * vec4<f32>(up.xyz, 0.0)).xyz, vec3<f32>(0.0, 1.0, 0.0));
+        facing = direction((look.model * vec4<f32>(at.up.xyz, 0.0)).xyz, vec3<f32>(0.0, 1.0, 0.0));
     }
     let own = side(along, facing);
     var out: End;
@@ -128,11 +150,11 @@ fn end_at(p: vec3<f32>, up: vec4<f32>, along: vec3<f32>, other: vec3<f32>, meets
     }
     let across = side(middle, ray);
     let pixel = max(dot(p - frame.eye, frame.forward), 0.0) * frame.pixel;
-    let least = look.least * pixel;
+    let least = max(look.least * left, min(look.least, 0.5)) * pixel;
     if look.on_screen != 0.0 {
-        out.half_width = max(look.half_width * pixel, least);
+        out.half_width = max(half_width * pixel, least);
     } else {
-        out.half_width = max(look.half_width, least);
+        out.half_width = max(half_width, least);
     }
     out.offset *= out.half_width;
     let seen = dot(out.offset, across);
@@ -147,52 +169,52 @@ fn end_at(p: vec3<f32>, up: vec4<f32>, along: vec3<f32>, other: vec3<f32>, meets
 @vertex
 fn vs_ribbon(v: Corner, @builtin(vertex_index) corner: u32) -> Ribbon {
     var out: Ribbon;
-    var a_step = v.a.w - frame.clock;
-    var b_step = v.b.w - frame.clock;
-    if v.b_up.w < 0.5 || b_step < look.first_step || a_step > look.last_step {
+    var a = Place(world(v.a, v.a_up), v.a_up, v.a.w - frame.clock, v.a_value);
+    var b = Place(world(v.b, v.b_up), v.b_up, v.b.w - frame.clock, v.b_value);
+    if v.b_up.w < 0.5 || b.step < look.first_step || a.step > look.last_step || all(v.a.xyz == v.b.xyz) {
         // Nothing is driven here, or it is not shown: outside of what is drawn, all four at one place.
         out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         return out;
     }
-    var a = world(v.a, v.a_up);
-    var b = world(v.b, v.b_up);
-    let along = direction(b - a, vec3<f32>(0.0, 0.0, 1.0));
-    let come = direction(a - world(v.before, v.before_up), along);
-    let go = direction(world(v.after, v.after_up) - b, along);
+    let along = direction(b.p - a.p, vec3<f32>(0.0, 0.0, 1.0));
+    let come = direction(a.p - world(v.before, v.before_up), along);
+    let go = direction(world(v.after, v.after_up) - b.p, along);
+    var cut_a = false;
+    var cut_b = false;
+    if look.fade > 0.0 {
+        // It is as thin as it should be only if it ends exactly where the steps do, and not at the next point.
+        let whole_a = a;
+        let whole_b = b;
+        let steps = max(b.step - a.step, 1.0e-6);
+        // Also at the very step, or it would have a round end there and a straight one in the next moment.
+        cut_a = a.step <= look.first_step;
+        cut_b = b.step >= look.last_step;
+        if cut_a {
+            a = between(whole_a, whole_b, (look.first_step - whole_a.step) / steps);
+        }
+        if cut_b {
+            b = between(whole_a, whole_b, (look.last_step - whole_a.step) / steps);
+        }
+    }
     // A width on the screen has no meaning behind the camera. So what cannot be seen is cut off first, with its step and its value.
-    var a_up = v.a_up;
-    var b_up = v.b_up;
-    var a_value = v.a_value;
-    var b_value = v.b_value;
-    let a_far = dot(a - frame.eye, frame.forward) - frame.near;
-    let b_far = dot(b - frame.eye, frame.forward) - frame.near;
+    let a_far = dot(a.p - frame.eye, frame.forward) - frame.near;
+    let b_far = dot(b.p - frame.eye, frame.forward) - frame.near;
     if a_far <= 0.0 && b_far <= 0.0 {
         out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         return out;
     }
-    let cut = a_far / (a_far - b_far);
-    let cut_a = a_far < 0.0;
-    let cut_b = b_far < 0.0;
-    if cut_a || cut_b {
-        let p = mix(a, b, cut);
-        let up = mix(a_up, b_up, cut);
-        let step = mix(a_step, b_step, cut);
-        let value = mix(a_value, b_value, cut);
-        if cut_a {
-            a = p;
-            a_up = up;
-            a_step = step;
-            a_value = value;
-        } else {
-            b = p;
-            b_up = up;
-            b_step = step;
-            b_value = value;
-        }
+    let near = between(a, b, a_far / (a_far - b_far));
+    if a_far < 0.0 {
+        a = near;
+        cut_a = true;
     }
-    let long = length(b - a);
-    var start = end_at(a, a_up, along, come, v.a_up.w > 0.5 && !cut_a);
-    var stop = end_at(b, b_up, along, go, v.after_up.w > 0.5 && !cut_b);
+    if b_far < 0.0 {
+        b = near;
+        cut_b = true;
+    }
+    let long = length(b.p - a.p);
+    var start = end_at(a, along, come, v.a_up.w > 0.5 && !cut_a);
+    var stop = end_at(b, along, go, v.after_up.w > 0.5 && !cut_b);
     start.is_round = start.is_round && !cut_a;
     stop.is_round = stop.is_round && !cut_b;
     if (start.is_turned || stop.is_turned) && start.way != stop.way {
@@ -206,15 +228,15 @@ fn vs_ribbon(v: Corner, @builtin(vertex_index) corner: u32) -> Ribbon {
     let across = select(-1.0, 1.0, (corner & 1u) == 1u);
     var p: vec3<f32>;
     if corner < 2u {
-        p = a - along * a_cap + start.offset * across;
+        p = a.p - along * a_cap + start.offset * across;
         out.outside = vec2<f32>(a_cap / a_unit, -(long + a_cap) / b_unit);
-        out.at_step = a_step;
-        out.value = a_value;
+        out.at_step = a.step;
+        out.value = a.value;
     } else {
-        p = b + along * b_cap + stop.offset * across;
+        p = b.p + along * b_cap + stop.offset * across;
         out.outside = vec2<f32>(-(long + b_cap) / a_unit, b_cap / b_unit);
-        out.at_step = b_step;
-        out.value = b_value;
+        out.at_step = b.step;
+        out.value = b.value;
     }
     out.clip = frame.view_proj * vec4<f32>(p, 1.0);
     let ray = p - frame.eye;
@@ -260,13 +282,18 @@ fn painted(v: Ribbon) -> vec3<f32> {
     return mix(color_at(i), color_at(min(i + 1u, 63u)), fract(at));
 }
 
+fn opacity_at(v: Ribbon) -> f32 {
+    let gone = 1.0 - left_at(v.at_step);
+    return look.opacity * (1.0 - gone * gone);
+}
+
 @fragment
 fn fs_ribbon(v: Ribbon) -> @location(0) vec4<f32> {
-    return vec4<f32>(painted(v), look.opacity);
+    return vec4<f32>(painted(v), opacity_at(v));
 }
 
 // The part that is behind something.
 @fragment
 fn fs_hidden(v: Ribbon) -> @location(0) vec4<f32> {
-    return vec4<f32>(painted(v), look.opacity * look.hidden);
+    return vec4<f32>(painted(v), opacity_at(v) * look.hidden);
 }

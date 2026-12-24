@@ -1,5 +1,5 @@
-//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [rom [save]] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS] [--open PATH]
-//! [--tab N]`.
+//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [rom [save]] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS]
+//! [--film FILE [--film-with JSON]] [--open PATH] [--tab N]`.
 //! Web: `trunk serve` in this crate's directory. See `docs/app.md`.
 
 // The views that have not moved to the session yet may use egui's own widgets and input (clippy.toml). A test keeps this list.
@@ -14,6 +14,7 @@ mod cars;
 mod data_source;
 #[allow(clippy::disallowed_methods)]
 mod files;
+mod films;
 #[allow(clippy::disallowed_methods)]
 mod hex_view;
 mod host;
@@ -31,6 +32,9 @@ mod rom_source;
 mod save;
 #[allow(clippy::disallowed_methods)]
 mod sounds;
+mod stays;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod stays_tests;
 /// The one GPU device the ROM tests share (see there for why).
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../../tmds-render/tests/common/mod.rs"]
@@ -69,15 +73,17 @@ fn main() -> eframe::Result {
     // At once, beside the making of the window: the game may be there before it.
     let library = library::Library::of_this_user();
 
+    let window = library::folder::window();
     let graphics = app::say_if_slow(app::SLOW_START);
     // Taken by the app when it begins. A start that does not get so far leaves them for the next try.
     let waiting = Rc::new(RefCell::new(Some((library, initial, startup, graphics))));
     let has_begun = || waiting.borrow().is_none();
-    app::start_with(app::graphics_are_chosen(), has_begun, |with| {
+    let ended = app::start_with(app::graphics_are_chosen(), has_begun, |with| {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title("TrackMania DS toolkit")
-                .with_inner_size([1280.0, 800.0])
+                .with_inner_size(window.0)
+                .with_maximized(window.1)
                 .with_drag_and_drop(true),
             renderer: eframe::Renderer::Wgpu,
             wgpu_options: app::wgpu_options(with),
@@ -96,7 +102,11 @@ fn main() -> eframe::Result {
                 Ok(Box::new(app))
             }),
         )
-    })
+    });
+    if app::film_has_failed() {
+        std::process::exit(1);
+    }
+    ended
 }
 
 /// Web: nothing happens on module load. `index.html` first checks that the browser has WebGPU,

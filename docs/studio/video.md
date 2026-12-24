@@ -1,7 +1,7 @@
 # Films as .mp4 (M19, R7)
 
-How a race becomes a film. The first part is built: `crates/tmds-video`, a library without buttons that knows nothing of the game. Drawing the real race, the
-commands `video.get_plan` and `video.export`, and the panel are designed [at the end](#part-2-the-real-race-designed-only).
+How a race becomes a film. First `crates/tmds-video`, a library without buttons that knows nothing of the game; then [the real race](#part-2-the-real-race), its
+commands and its card in the app.
 
 ```
 Clock --> PictureSource --> texture --> Reader --> NV12 ----> Encoder --> .mp4
@@ -120,7 +120,7 @@ first time that can take Windows several seconds.
 | | |
 |---|---|
 | All is well | the length, the size *or less*, *with sound* |
-| No AAC | "This browser cannot put sound into an .mp4, so the film will be silent. Chrome and Edge can, on Windows or a Mac. The sound can be saved beside it as a WAV file." (`series::wav`) |
+| No AAC | "This browser cannot put sound into an .mp4, so the film will be silent. Chrome and Edge can, on Windows or a Mac. The sound can be saved beside it as a WAV file." (`series::Wav`) |
 | Slow motion | "Films have sound only at normal speed for now, so this one will be silent." |
 | No H.264 | "This browser cannot make videos." Then: numbered pictures and the sound, in a folder, or in a browser as one zip file of up to 4 GB. After five pictures it is worked out whether all of them will fit, and said if not |
 
@@ -146,7 +146,7 @@ So a film takes less time than it lasts, before the real race is drawn.
 | Chrome | 33 minutes at 30 a second | 4 938 482 561 bytes | 100 % | 4.0 GB for the whole browser |
 
 **In-between pictures.** At 30 a second and with noise all over the lower half, Windows' encoder, which Firefox uses too, copied some of the pictures between two others from their neighbours, so that they showed the moment before or after. With half as much noise none was
-wrong. It can be told to make no such pictures (`CODECAPI_AVEncMPVDefaultBPictureCount` = 0 among the video's properties, tried once), but then those films were a quarter larger than the estimate. To be decided with a real race.
+wrong. It can be told to make no such pictures (`CODECAPI_AVEncMPVDefaultBPictureCount` = 0 among the video's properties, tried once), but then those films were a quarter larger than the estimate. With real races it was not needed (see *Checked with real races*).
 
 At the limit for browsers, 13 minutes of the same with 2.0 GB, Chrome had 3.4 GB of memory in use and Firefox 8.7, with the page that tests it.
 
@@ -164,51 +164,57 @@ At the limit for browsers, 13 minutes of the same with 2.0 GB, Chrome had 3.4 GB
 
 `ffmpeg` is only for these tests. The program and CI never need it.
 
-## Part 2: the real race (designed only)
+## Part 2: the real race
 
-**A film has a session of its own.** `Session::for_film` takes over the document, the open race and what is known of the ghosts: all of that is in `Arc`s, so it is cheap. Nobody else sends it commands, so the visitor can go on watching, driving
-or changing things while the film is made, and nothing of that gets into it. Its clock is only ever put somewhere, and always shows what lies between two steps (`smooth`).
+**Save as video.** beside the playback bar opens a card: from, to, size, with sound, and the rest under **More**. While the film is made a line at the bottom of every page says how far it is, with **Cancel**. The same by command: `video.export`, and `--film` for the desktop app.
 
-**One picture**, in `FilmRace`, the `PictureSource` in the app:
+| Part | What it does |
+|---|---|
+| `Session::for_film` (`tmds-session/src/film.rs`) | a copy of the session with the open race, whose clock is only ever put somewhere |
+| `Listening::begin_film`, `film_step` (`sounds.rs`) | what is heard, step by step, without a clock |
+| `tracks/film.rs` in the app | the race as `PictureSource` and `SoundSource` |
+| `tracks/film_card.rs` | the button and the card |
+| `films/` | the film that is being made: which encoder, where it goes, progress, the end; `command.rs` answers the commands, `at_start.rs` does `--film` |
 
-1. The session's clock goes to `at`. `Session::prepare_looks` says whether lamps, smoke and the wider view of that moment are known. If not, a slice of its jobs runs and the source answers **`NotYet`**, which `Picture` gets as a third kind: in a browser nobody may wait.
-2. The camera: `Chase::view(.., smooth)` gives the same view for a moment however it was reached, so a film needs no run-up. Other cameras are a fixed place or go round the car.
-3. The cars come from `tmds_session::cars`, moved on between the steps. What the game itself has only in steps stays so: lamps, smoke, signs, display, sky. In slow motion the smoke therefore jumps; that is a later refinement.
-4. `Foreground::draws` gets `State::over(.., Audience::Film)`: race display, signs, and the white at the start.
-5. All of it becomes a `Frame`, which a `TrackPicture` of the film's own draws into a target of the film's size. Its colour texture goes to `Film`. The track is on the GPU twice while a film is made; how much that is has to be measured first.
+**A film has a view of its own.** The first plan was to move everything that draws out of `TracksView`, step by step. Instead a film has a second `TracksView`, with the copied session and without a window: an egui that nobody sees draws it into a
+texture of the film's size, as `test_ui.rs` does. So cars, lines, names, labels, the legend and the game's display are those of the screen by construction (R7.5): it is the same code, and nothing can be forgotten. What is there for whoever has a mouse is left out,
+and so is the physics lab. What the view needed for that: `Screen`'s renderer is shared by both views, and `TracksView::audience` says who looks.
 
-**The sound** needs no clock: `Listening` goes from step to step, with a `Chase` of its own for the ears, and begins 300 steps earlier in silence, as after a jump. `Mixer::step` gets the number of samples from outside (`Clock::first_sample_of` of the next step less that of this one) instead of counting them itself.
+- **The visitor goes on** watching, driving, opening other tracks. Nothing of that gets into the film: a test makes the same film twice, once with all of that in between, and compares the files.
+- **The track is on the graphics card once.** Both views share its models (`Stage::shared`). Only the cars are there twice.
+- **A picture is asked for again** (`Picture::NotYet`, `Filled::NotYet`) while something for it is worked out: what the ghosts' tyres and lamps do, a paint, a line. In a browser nobody may wait. The first picture is drawn twice, because there the graphics card tells only later whether all of it fitted.
+- **A film's shorter side has 720 points,** whatever its size in pixels and that of the window. So names and lines take the same part of the picture in every film, about as in a window on a desktop.
+- **Between the steps** cars, camera and smoke glide. What the game has only in steps stays so: signs, display, sky.
+- **The sound** is that of the race, to the sample: a test compares every step with what is heard live, from the start and after a jump. It is mixed at half of what the mixer could do, as loud as the app usually is; the loudest sample of a race was 0.48.
+- **It runs on the page's own thread,** about 10 ms between two pictures of the window; 90 ms while the window is hidden. In 7 seconds of filming 6 turns took 20 ms or more, the longest 0.1 s, once. While somebody drives, the film waits.
+- **Closing the window or the page asks first,** and leaves nothing behind. Closing the game does not end a film.
+- **A silent film** (no AAC, as in Firefox) gets its sound as a WAV file beside it, which is said before it begins. In a browser that is a second download, for which somebody has to click.
+- **No name gets into a film** but those over the cars, which can be switched off. The file is called like the track.
 
-**What still sits in `TracksView`,** and the order in which it moves out. Each is a step of its own, after which the screen shows the same pictures as before, to the byte (`draw_log`, `picture_tests.rs`):
+**The commands.** `Films::get_plan` and `Films::export` answer them in the app. Whoever lets other programs in takes `to` and `overwrite` out of the parameters, looks at their rights, and gives the path; for `dry_run` they ask for the plan. An answer `not_ready` means: ask again in a moment. A studio without
+a window cannot draw and says `needs_app`. The film's job goes on whatever is opened (`Session::begin_film`).
 
-| | What | Becomes |
+### Checked with real races
+
+| | |
+|---|---|
+| `cargo test -p tmds-app film` | everywhere, with made-up ghosts: the film's pictures are the screen's to the last bit, with three cameras; the same film twice; names and lines left out; refusals, cancelling, the card by hand. Needs a GPU, or says loudly that it was skipped |
+| the same with `TMDS_ROM` and `--include-ignored` | three real tracks against the screen, to the last bit; an .mp4 from Windows' encoder, which `ffmpeg` reads back: every picture is nearer to the one that belongs there than to the one before it, and beeps and engine are where they belong to the sample; `--film` from the command line to the end of the app |
+| `crates/tmds-app/tests/browser/films.py` | the whole way of a visitor in Chrome and Edge, without windows and muted: all 1150 pictures and the sound are those of the desktop's film. Once more with the browser's AAC taken away |
+
+| 1280 x 720, 60 a second, with sound, RTX 5070 Ti | Pictures | Time |
 |---|---|---|
-| 1 | `cars_and_smoke` (`looks.rs`), `start_lamp`, `sky_angle` | functions of the session's `State` and the car's measures |
-| 2 | `camera`, `order_origin`, `close`, `clears_black`, haze by camera | a `Shot`: which camera, turned how. The view makes one from its mode and the mouse, a film keeps the one it began with |
-| 3 | `over`, with the rule that the display is only there when the camera goes with a car | a function of `State`, `Shot` and `Audience`; the `Holder` for a `TrackPicture` with its renderer, and no more for `Screen` |
-| 4 | what `draw` puts together | `Scene::of(state, shot, ..)`, which owns cars, smoke, lines and pictures and lends a `Frame`. View and film both call it: **from here on there are films, without lines and names** |
-| 5 | driven lines and trails (`ghost_lines.rs`) | what holds, dresses and renews them, without the panel. A *point* becomes a part of the picture's height, so that a line is as thick in the film as on the screen |
-| 6 | names over cars, checkpoint labels, the legend | they are egui's. An egui without a window draws them with the same code into the film's texture, as `test_ui.rs` does today. So they look the same (R7.5), and there is no second way to write text |
+| Windows | 603 | 6 to 8 s |
+| Chrome | 1150 | 5 s |
+| Edge | 1150 | 5 to 16 s |
 
-Until 5 and 6 are done the panel says that lines and names are left out.
+**In-between pictures** (see *Speed*): in a real race Windows copied none from its neighbours, so its encoder keeps them. The estimate of the size was 12 % too high with a car on a detailed track, and is always "or less".
 
-**Where it runs.** On the page's own thread, between frames, for about 10 ms each: the same on the web and on the desktop, whose renderer belongs to that thread. If that proves too slow on the desktop, a thread with a renderer of its own comes later. While somebody drives, the film waits.
+The web version grows by 120 KB, packed (3 %).
 
-**The panel.** A button **Save as video…** beside the playback bar, not while driving. It opens a card:
+### Still open
 
-```
-  Save as video
-  From  [ the start  v ]   To  [ the finish  v ]      (or: here, where the race stands)
-  Size  [ 1920 x 1080 v ]                             (1280 x 720, tall for phones, square)
-  [x] With sound
-  1:12 long, 110 MB or less, seen through the camera you have now
-  > More                                              [ Save video ]
-```
-
-- **More:** pictures a second (60, 30), quality, speed (1/4, 1/2, 1, 2), with the countdown, what lies over the picture (race display, names, lines), and *numbered pictures instead*.
-- **What `look` says** stands where it matters: beside *With sound*, which is then off and grey, with the WAV file offered.
-- **While it is made** a line at the bottom of every page: *Saving a video: 1203 of 4320 pictures, about 20 seconds left*, **Cancel**, on the web *Keep this tab in front*. Closing the program or page asks first.
-- **Done:** *Saved as film.mp4*, with **Show in folder**; on the web the download starts. If it got another name, why.
-- When the card opens and there are leftovers in the folder used last: *An earlier video was not finished. It takes 3.2 GB.* **Remove it**.
-
-**Order of work:** 1 to 4, then `FilmRace` with pictures only and a film compared with screenshots of the same moments; the sound, compared with the mixer's own output; the commands (`video.get_plan`, `video.export` as a job of the host); the panel; 5; 6.
+- **Firefox** offers no graphics adapter without a window here, so nobody has seen the app's own film there. The library's films were tested in it, and the way of a silent film in Chrome.
+- **Linux:** the person's `ffmpeg` (see above) is not built. The desktop app offers numbered pictures there, and on a Mac.
+- Safari, phones, and computers with little graphics memory have not been tried.
+- In slow motion a film is silent.

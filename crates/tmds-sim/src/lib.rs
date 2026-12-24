@@ -48,6 +48,7 @@ mod near;
 mod physics;
 mod race;
 mod rays;
+pub mod record;
 mod state;
 pub mod trace;
 mod words;

@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
 
+use tmds_core::ghosts::Medal;
+
 use super::{button, wheel};
 use crate::test_gpu::gpu;
 use crate::test_ui::{Patience, Window};
@@ -212,21 +214,23 @@ fn options(a: &mut Whole) {
             "Show lines through the track",
             "Outline every polygon",
             "Distance haze",
-            "Driven lines",
         ] {
-            // Lines are uploaded with their first use, one per frame.
             a.must_click(option, true);
         }
-        for medal in ["Silver", "Bronze"] {
-            let text = a.w.places.iter().find(|(t, _)| t.trim().starts_with(medal));
-            let text = text.expect("shown").0.trim().to_owned();
-            a.must_click(&text, true);
+        // Lines and cars have another page. Lines are uploaded with their first use, one per frame.
+        a.must_click("Ghosts (3)", false);
+        a.must_click("Lines", true);
+        for medal in [Medal::Silver, Medal::Bronze] {
+            let at = a.w.box_of(medal);
+            a.frame(vec![Event::PointerMoved(at)]);
+            a.frame(vec![button(at, PointerButton::Primary, true)]);
+            a.frame(vec![button(at, PointerButton::Primary, false)]);
+            a.settle();
+            a.note(&format!("the box of {medal:?}"), 0, true);
         }
-        for option in [
-            "Detailed cars",
-            "Hide ghosts that overlap",
-            "Names over the ghosts",
-        ] {
+        a.must_click("Detailed cars", true);
+        a.must_click("Track", false);
+        for option in ["Hide ghosts that overlap", "Names over the ghosts"] {
             a.must_click(option, true);
         }
     }

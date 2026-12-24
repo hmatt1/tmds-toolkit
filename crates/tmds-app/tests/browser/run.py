@@ -15,7 +15,8 @@ same with a made-up save, and adds a library with that save in it, in a private 
 
 With `--rom`, a visitor goes the whole way, with clicks and keys (`walk.js`, in the build for tests): adds the game, drives, keeps it, comes back, races
 against it, saves it as a file, and opens that in a browser that has never seen it. In another profile everything that takes a drive away is tried: undone, from
-another track, forgotten, and a download that nobody can vouch for.
+another track, forgotten, and a download that nobody can vouch for. In a last one somebody hears the race, colours the lines by speed and edits a drive, and
+finds all of it again after the browser was started anew. At the end the app stops soon after it has opened what was looked at last, which must happen only once.
 
 Only Python's own library is needed. Nothing leaves this computer.
 """
@@ -181,9 +182,10 @@ def visit(name, program, profile, path, private=False, seconds=150):
 def walk(name, program):
     """The way of a visitor, in profiles of its own. How many steps have failed."""
     failed = 0
-    mine, other, third = (tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(3))
+    profiles = [tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(6)]
+    mine, other, third, fourth, fifth, sixth = profiles
     try:
-        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third)):
+        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("runs", sixth)):
             got = visit(name, program, profile, f"/walk/?run={run}", seconds=120)
             if got and "home" in got:
                 print(f"{name} cannot show the app here, so nobody has walked through it")
@@ -195,7 +197,7 @@ def walk(name, program):
                 print("  FAILED", json.dumps(got, indent=1, ensure_ascii=False))
                 break
     finally:
-        for profile in (mine, other, third):
+        for profile in profiles:
             shutil.rmtree(profile, ignore_errors=True)
     return failed
 
@@ -208,6 +210,8 @@ def main():
     p.add_argument("--save", help="a made-up save, never a real one")
     p.add_argument("--only", help="one browser")
     a = p.parse_args()
+    # What the app has painted holds characters that a Windows console does not know.
+    sys.stdout.reconfigure(encoding="utf-8")
     server(a.store, a.app, a.rom, a.save)
     failed = 0
     for name, program in browsers():
