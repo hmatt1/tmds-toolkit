@@ -213,7 +213,7 @@ First what is quickly useful, while the physics is being built; then driving, an
 | 1 | M12 Library (R1) | Game, several saves, single files, remembered | Working offline |
 | 1 | M13 Lines and ghosts (R4, R8) | Medals and imported ghosts, looks, offsets, bulk changes, CSV, speed gradient | Other gradients |
 | 1 | M14 Sound and effects (R2) | Countdown, checkpoint sound, cameras, engine, race display, sky, fades, horn | Exact skids, smoke, crashes, lights and engine from inputs |
-| 1 | M10 Physics (R9.1, R9.8) | The 90 races, with the hook that explains each stage | Platform, puzzle and own tracks |
+| 1 | M10 Physics (R9.1, R9.8) | The 90 races, with the hook that explains each stage | Platform tracks (*done*, [more-tracks.md](more-tracks.md)), puzzle and own tracks |
 | 2 | M15 Driving and recording (R3) | Keyboard and gamepad, race your own ghost | Touch |
 | 3 | M16 Input editor (R5) | Edit with an instant line, compare | Branches |
 | 3 | M17 Physics lab (R9) | Stepping, forces, collisions, explained equations | Graphs, try-it, lessons |

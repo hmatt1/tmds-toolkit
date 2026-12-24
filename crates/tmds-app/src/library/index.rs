@@ -243,6 +243,9 @@ pub enum Edit {
     Delete(Vec<Meant>),
     /// How ghosts look now, by the hash of their files. What is not there any more is left out.
     Look(Vec<(String, Option<Value>)>),
+    /// The retries of drives on platform tracks, as they are in the files with these hashes, where the list does not have them: an older version has
+    /// written it anew.
+    Retries(Vec<(String, u32)>),
 }
 
 impl Edit {
@@ -263,7 +266,8 @@ impl Edit {
             | Self::Move { .. }
             | Self::PutBack(_)
             | Self::Delete(_)
-            | Self::Look(_) => None,
+            | Self::Look(_)
+            | Self::Retries(_) => None,
         }
     }
 
@@ -821,6 +825,16 @@ impl Index {
                 }
                 self.changed(now);
             }
+            Edit::Retries(all) => {
+                for i in &mut self.items {
+                    let known = all.iter().find(|(file, _)| file == i.own_file());
+                    let known = known.map(|(_, n)| *n);
+                    if let Some(facts) = i.ghost.as_mut().filter(|g| g.retries.is_none()) {
+                        facts.retries = known;
+                    }
+                }
+                self.changed(now);
+            }
             Edit::Forget { id, file } => {
                 let before = self.items.len();
                 self.items.retain(|i| !(i.id == *id && i.file == *file));
@@ -959,7 +973,7 @@ impl Index {
             added: now,
             updated: None,
             source: new.source.clone(),
-            ghost: new.ghost,
+            ghost: new.ghost.clone(),
             on: new.on.clone(),
             look: new.look.clone(),
             bin: None,

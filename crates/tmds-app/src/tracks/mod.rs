@@ -24,7 +24,7 @@ mod draw_log;
 mod drive;
 mod drive_hint;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod drive_tests;
+pub(crate) mod drive_tests;
 mod editor;
 mod fade;
 pub mod film;
@@ -632,9 +632,7 @@ impl TracksView {
             Mode::Overview => true,
             Mode::Fly => false,
             Mode::Start => has_start,
-            Mode::Follow | Mode::Above => {
-                source.kind == TrackKind::Race && source.as_custom().is_none()
-            }
+            Mode::Follow | Mode::Above => tmds_session::can_drive(&source),
         }
     }
 

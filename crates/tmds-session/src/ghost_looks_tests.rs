@@ -442,7 +442,7 @@ fn a_table_that_comes_back_changes_nothing() {
     );
     let text = call(&mut s, "ghosts.export_csv", json!({ "to": "return" }))["text"].clone();
     let text = text.as_str().expect("a text").to_owned();
-    assert!(text.starts_with("\u{feff}ghost,track,id,name,kind,time,"));
+    assert!(text.starts_with("\u{feff}ghost,track,id,name,kind,time,retries,"));
     assert!(
         text.contains("\"'=1+1\"") && text.contains(",-30,"),
         "{text}"
@@ -506,7 +506,7 @@ fn a_table_of_another_day_finds_its_ghosts() {
     // What the spreadsheet makes of it, and what somebody has changed.
     let text = text
         .replace(",007,", ",7,")
-        .replace(",Carl,file,0:03.65,yes,0,", ",Carl,file,0:03.65,yes,9,");
+        .replace(",Carl,file,0:03.65,,yes,0,", ",Carl,file,0:03.65,,yes,9,");
     // The next day Anna is gone, and somebody else has come before the others.
     let mut s = visit(&[("New", 230), ("Carl", 220), ("007", 210)]);
     let is = call(&mut s, "ghosts.preview_csv", table(&text));

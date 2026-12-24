@@ -7,7 +7,7 @@ mod draw;
 pub mod held;
 mod panel;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod rom_tests;
+pub(super) mod rom_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
