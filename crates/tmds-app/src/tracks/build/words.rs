@@ -75,6 +75,8 @@ pub fn from_here(has_laps: bool, is_platform: bool, between: &str) -> String {
 pub const BUILD_ON: &str = "Build on it";
 /// From a track that is not one's own.
 pub const BUILD_ON_A_COPY: &str = "Build on this track";
+/// The same beside a puzzle, whose blocks and goals the copy does not go by.
+pub const COPY_OF_A_PUZZLE: &str = "Copy as a track of your own";
 
 /// Beside a place where many blocks are close together.
 pub const CROWDED: &str = "Many blocks are close together at one place. If 6 of them are near the car at once, the game goes wrong, and a test drive stops there.";

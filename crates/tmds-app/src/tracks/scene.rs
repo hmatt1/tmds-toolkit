@@ -7,37 +7,34 @@
 //!   ([`super::order`]). Each
 //!   distinct model is converted and uploaded once ([`Spec`]); pieces share it.
 //! - **Lamps** (§5.4): only the start piece has the lamp shader, so its model is a separate [`Spec`] when another
-//!   piece uses the same file. It is red at first, then amber, then green ([`Converted::lit`]).
+//!   piece uses the same file. It is red at first, then amber, then green ([`tmds_models::Converted::lit`]).
 //! - **Units**: tmds-core's fx32 values become `f32` here (raw / 4096), after all of the game's arithmetic.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use tmds_core::custom::{RetryGoals, TimeGoals, TrackHeader};
 use tmds_core::hzc::Hzc;
-use tmds_core::lua::{Evaluated, TableId, Value};
-use tmds_core::nsbmd::{Nsbmd, bind};
-use tmds_core::pieces::{CodeTables, Environment, Role, collision_file, model_file, parse_id};
+use tmds_core::pieces::{CodeTables, Environment, Role, collision_file, model_file};
 use tmds_core::tracks::{
-    self as core, Difficulty, HudTime, Medals, Mtx43, TimeOfDay, Track, TrackKind, TrackSource,
+    self as core, Difficulty, HudTime, Medals, TimeOfDay, Track, TrackKind, TrackSource,
     TrackTable, TriggerKind,
 };
 use tmds_render::overlay::{LineOverlay, surface_color};
-use tmds_render::presets::{Lamps, Preset, RaceConfig, SlotColors, apply_lamps, is_lamp_material};
-use tmds_render::{self as tr, ModelTransform, Rgb5, track as rt};
+use tmds_render::presets::RaceConfig;
+use tmds_render::{self as tr, ModelTransform, Rgb5};
 
 use crate::blocks::scene::{CELL, CHECKPOINT_COLOR, FINISH_COLOR, OCCUPIED_COLOR};
-use crate::model_view::adapter::{self, AdaptCache, LampRule, ModelFiles};
 
 use super::order::{NoCull, Order, Rated};
+
+pub use tmds_models::{
+    Bounds, Converter, Spec, Use, apply, corners, extend_box, race_colours, race_config, transform,
+};
 
 /// Colour of the start marker.
 pub const START_COLOR: [u8; 4] = [90, 230, 90, 255];
 /// Colour of a grid cell that more than one block fills.
 pub const OVERLAP_COLOR: [u8; 4] = [255, 80, 60, 255];
-
-/// World bounds (min, max).
-pub type Bounds = ([f32; 3], [f32; 3]);
 
 fn fx(v: i32) -> f32 {
     v as f32 / 4096.0
@@ -47,101 +44,7 @@ fn fx3(v: [i32; 3]) -> [f32; 3] {
     v.map(fx)
 }
 
-/// A game matrix as the renderer's transform (rows 0-2, then the translation; scale 1).
-pub fn transform(m: &Mtx43) -> ModelTransform {
-    ModelTransform {
-        rotation: [fx3(m.m[0]), fx3(m.m[1]), fx3(m.m[2])],
-        translation: fx3(m.m[3]),
-        scale: [1.0; 3],
-        swap_culling: false,
-    }
-}
-
-/// `v · Scale · R + t`.
-pub fn apply(t: &ModelTransform, v: [f32; 3]) -> [f32; 3] {
-    let v: [f32; 3] = std::array::from_fn(|k| v[k] * t.scale[k]);
-    crate::blocks::scene::apply(t, v)
-}
-
-fn extend(b: &mut Option<Bounds>, p: [f32; 3]) {
-    let (lo, hi) = b.get_or_insert((p, p));
-    for k in 0..3 {
-        lo[k] = lo[k].min(p[k]);
-        hi[k] = hi[k].max(p[k]);
-    }
-}
-
-/// The eight corners of a box.
-pub fn corners((lo, hi): Bounds) -> [[f32; 3]; 8] {
-    std::array::from_fn(|i| std::array::from_fn(|k| if i >> k & 1 != 0 { hi[k] } else { lo[k] }))
-}
-
-/// Adds a model's box, moved by `t`, to `b`.
-pub fn extend_box(b: &mut Option<Bounds>, model: Bounds, t: &ModelTransform) {
-    for c in corners(model) {
-        extend(b, apply(t, c));
-    }
-}
-
 // --- what is drawn ------------------------------------------------------------------------------------------
-
-/// The race's colours for an environment and time of day (`config/tracks`, §4.2) as the renderer's preset input.
-pub fn race_config(p: &core::ScenePreset) -> RaceConfig {
-    let c = |v: [i32; 3]| Rgb5::from_fx(v[0], v[1], v[2]);
-    RaceConfig {
-        car_slot: SlotColors {
-            ambient: c(p.material0_ambient),
-            diffuse: c(p.material0_diffuse),
-            specular: c(p.material0_specular),
-            light_mask: core::SLOT0_LIGHT_MASK,
-        },
-        track_slot: SlotColors {
-            ambient: c(p.material1_ambient),
-            diffuse: c(p.material1_diffuse),
-            specular: c(p.material1_specular),
-            light_mask: core::SLOT1_LIGHT_MASK,
-        },
-        fog_color: c(p.fog_color),
-    }
-}
-
-/// The race's colours of each environment by day, for showing single models and blocks. `read` gives a game file's
-/// bytes by game path.
-///
-/// # Errors
-/// `config/tracks` is missing or cannot be read.
-pub fn race_colours(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<[RaceConfig; 3], String> {
-    let path = core::TRACKS_CONFIG_PATH;
-    let bytes = read(path).ok_or_else(|| format!("{path}: not in the game's files"))?;
-    let ev = core::evaluate_chunk(path, &bytes).map_err(|e| e.to_string())?;
-    let mut out = [RaceConfig::default(); 3];
-    for env in Environment::ALL {
-        let p = core::read_preset(&ev, env, TimeOfDay::Day).map_err(|e| e.to_string())?;
-        out[env.index()] = race_config(&p);
-    }
-    Ok(out)
-}
-
-/// How a model file is used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Use {
-    /// The sky.
-    Sky,
-    /// Only the file's widest texture, on the code-drawn ground (§4.4).
-    Ground,
-    /// Surroundings, pieces, pillars.
-    Model,
-    /// The start piece, with its lamps (§5.4).
-    StartGate,
-}
-
-/// A model to convert and upload once.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Spec {
-    /// The `.nsbmd` game path, lower case.
-    pub path: String,
-    pub usage: Use,
-}
 
 /// Where a draw goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -175,6 +78,13 @@ pub struct Plan {
     /// The sky's angle at the start and its turn per frame (fx32 radians).
     pub sky_angle: i32,
     pub sky_spin: i32,
+}
+
+impl Plan {
+    /// What its models are converted with.
+    pub fn colours(&self) -> (RaceConfig, Rgb5) {
+        (self.config, self.ground_color)
+    }
 }
 
 /// Lists a track's models and draws for a scene (environment and time of day). `code` and `no_cull`: the game's piece
@@ -267,159 +177,6 @@ pub enum Lamp {
     Red,
     Amber,
     Green,
-}
-
-/// The start's lamps before the countdown and in its first two seconds, in the last one, and once the cars may go
-/// (`RaceState::updateCountdown`).
-const RED: Lamps = Lamps {
-    lamp0: 13,
-    lamp1: 0,
-    lamp2: 0,
-};
-const AMBER: Lamps = Lamps {
-    lamp0: 0,
-    lamp1: 13,
-    lamp2: 0,
-};
-const GREEN: Lamps = Lamps {
-    lamp0: 0,
-    lamp1: 0,
-    lamp2: 13,
-};
-
-/// A converted model, ready to upload.
-pub struct Converted {
-    pub model: tr::RenderModel,
-    /// A start piece with lamps (not every one has them): the model's materials with the amber lamp, and with the green one. The model
-    /// itself has the red one.
-    pub lit: Option<[Vec<tr::Material>; 2]>,
-    /// Bounds in model space.
-    pub bounds: Option<Bounds>,
-    /// Problems worth showing (a shape that cannot be decoded, a texture not found, ...).
-    pub problems: Vec<String>,
-}
-
-/// Parsed files of a load context, by name.
-type Context = Rc<Vec<(String, Nsbmd)>>;
-
-/// Converts models, keeping the parsed load-context files (an environment's texture batch) between them: every
-/// piece of a track needs the same one.
-#[derive(Default)]
-pub struct Converter {
-    contexts: HashMap<Vec<String>, Context>,
-}
-
-impl Converter {
-    fn context(
-        &mut self,
-        path: &str,
-        read: &dyn Fn(&str) -> Option<Vec<u8>>,
-    ) -> Result<Context, String> {
-        let names = bind::game_load_context(path);
-        if let Some(c) = self.contexts.get(&names) {
-            return Ok(Rc::clone(c));
-        }
-        let mut files = Vec::with_capacity(names.len());
-        for n in &names {
-            let p = format!("graphics/{n}.nsbmd");
-            let bytes = read(&p).ok_or_else(|| format!("{p}: not in the game's files"))?;
-            files.push((
-                n.clone(),
-                Nsbmd::parse(&bytes).map_err(|e| format!("{p}: {e}"))?,
-            ));
-        }
-        // One environment's batch at a time: another track's environment replaces it.
-        if !names.is_empty() {
-            self.contexts.retain(|k, _| k.is_empty());
-        }
-        let c = Rc::new(files);
-        self.contexts.insert(names, Rc::clone(&c));
-        Ok(c)
-    }
-
-    /// Converts one model of a plan. `read` gives a game file's bytes by game path.
-    ///
-    /// # Errors
-    /// A missing or unreadable file, or a model the renderer refuses.
-    pub fn convert(
-        &mut self,
-        plan: &Plan,
-        spec: &Spec,
-        read: &dyn Fn(&str) -> Option<Vec<u8>>,
-    ) -> Result<Converted, String> {
-        let path = spec.path.as_str();
-        let fail = |e: String| format!("{path}: {e}");
-        let bytes = read(path).ok_or_else(|| fail("not in the game's files".into()))?;
-        let file = Nsbmd::parse(&bytes).map_err(|e| fail(e.to_string()))?;
-        let context = self.context(path, read)?;
-        let lamps = if spec.usage == Use::StartGate {
-            LampRule::StartGate
-        } else {
-            LampRule::None
-        };
-        let adapted = adapter::adapt_with(
-            &ModelFiles {
-                name: path,
-                file: &file,
-                context: context.as_slice(),
-            },
-            &Preset::Race(plan.config),
-            lamps,
-            &HashMap::new(),
-            &mut AdaptCache::default(),
-        )
-        .map_err(|e| fail(e.to_string()))?;
-        let mut lit = None;
-        let mut model = adapted.model;
-        let lamps = model.materials.iter().any(|m| is_lamp_material(&m.name));
-        if spec.usage == Use::StartGate && lamps {
-            lit = Some([AMBER, GREEN].map(|lamps| {
-                let mut all = model.materials.clone();
-                apply_lamps(&lamps, &mut all);
-                all
-            }));
-            apply_lamps(&RED, &mut model.materials);
-        }
-        let mut problems: Vec<String> = adapted.errors.iter().map(|e| fail(e.clone())).collect();
-        if adapted.errors_suppressed > 0 {
-            problems.push(fail(format!("{} more errors", adapted.errors_suppressed)));
-        }
-        for t in &adapted.unresolved {
-            problems.push(fail(format!("texture {} not found", t.to_text())));
-        }
-        if spec.usage != Use::Ground {
-            return Ok(Converted {
-                model,
-                lit,
-                bounds: adapted.bounds,
-                problems,
-            });
-        }
-        // The game takes the model's widest bound texture (`particleContextFindTexture`) and draws its own quads.
-        let mut widest: Option<tr::RgbaTexture> = None;
-        for t in model.textures {
-            if widest.as_ref().is_none_or(|w| t.width > w.width) {
-                widest = Some(t);
-            }
-        }
-        if widest.is_none() {
-            problems.push(fail("no texture for the ground".into()));
-        }
-        let model = rt::ground_model(widest, plan.ground_color);
-        let mut bounds = None;
-        for m in &model.meshes {
-            for v in m.primitives.iter().flat_map(|p| &p.vertices) {
-                let q = tr::math::transform_point(v.position, &m.matrix);
-                extend(&mut bounds, [q[0], q[1], q[2]]);
-            }
-        }
-        Ok(Converted {
-            model,
-            lit,
-            bounds,
-            problems,
-        })
-    }
 }
 
 /// The track's box in world units, from its grid cells (a cell is 32 × 8 × 32, centred on its x and z), so the
@@ -718,11 +475,14 @@ pub fn kind_hint(k: TrackKind) -> &'static str {
         TrackKind::Race => "Drive from the start to the finish as fast as you can.",
         TrackKind::Platform => "Reach the finish with as few retries as possible.",
         TrackKind::Puzzle | TrackKind::PuzzleLayout => {
-            "Only part of the track is here: you build the rest yourself, then race it."
+            "Only part of the track is here. The game lets you build the missing blocks first. That comes with the track builder."
         }
         TrackKind::Prebuild => "The small track the editor gives you when you start a new one.",
     }
 }
+
+/// What is said before somebody drives on a puzzle.
+pub const PUZZLE_AS_GIVEN: &str = "The game lets you build the missing blocks first. That comes with the track builder. Without them you may not get to the finish.";
 
 /// A track's name as the game builds it (§1.3), from the text of its key, with a space before the letter and
 /// number. Without the text (a language file that cannot be read): the English word.
@@ -971,89 +731,6 @@ impl Header {
     }
 }
 
-// --- a puzzle's blocks --------------------------------------------------------------------------------------
-
-/// A block a puzzle gives the player, and how many.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stock {
-    pub id: u8,
-    pub count: i32,
-}
-
-/// Folder entries visited at most in a puzzle layout (as tmds-core's catalog walk).
-const MAX_STOCK_ENTRIES: usize = tmds_core::pieces::MAX_ENTRY_VISITS;
-
-/// The blocks of a puzzle's `-Layout` chunk (§1.4): its `TopFolder` walked depth first, entries
-/// `{slot, block table or folder name, stock}` (track-pieces.md §1.2), `slot >> 12` and `stock >> 12`. Entries with
-/// a negative slot or no stock are placeholders the editor bar never shows and are left out. The same block in two
-/// places would be listed twice, as the editor keeps a stock per slot; none of the ROM's layouts has that (asserted in
-/// `rom_tests`).
-///
-/// # Errors
-/// No `TopFolder`, a malformed entry, or more folders or entries than the limits.
-pub fn puzzle_stock(ev: &Evaluated) -> Result<Vec<Stock>, String> {
-    let folder = |name: &[u8]| -> Option<TableId> {
-        match ev.global(name) {
-            Some(Value::Table(t)) => Some(t),
-            _ => None,
-        }
-    };
-    let top = folder(b"TopFolder").ok_or("no TopFolder table")?;
-    let mut out = Vec::new();
-    let mut stack = vec![(ev.entries(top), 0usize)];
-    let mut visits = 0usize;
-    while let Some((it, depth)) = stack.last_mut() {
-        let depth = *depth;
-        let Some((_, v)) = it.next() else {
-            stack.pop();
-            continue;
-        };
-        visits += 1;
-        if visits > MAX_STOCK_ENTRIES {
-            return Err(format!("more than {MAX_STOCK_ENTRIES} entries"));
-        }
-        let Value::Table(entry) = v else {
-            return Err(format!("a folder entry is a {}", v.type_name()));
-        };
-        let field = |i: i32| {
-            ev.entries(entry)
-                .find(|(k, _)| *k == Value::Number(i << 12))
-                .map_or(Value::Nil, |(_, v)| v)
-        };
-        match field(2) {
-            Value::String(name) => {
-                if depth >= tmds_core::pieces::MAX_FOLDER_DEPTH {
-                    return Err("folders nested too deeply".into());
-                }
-                if let Some(t) = folder(ev.str(name)) {
-                    stack.push((ev.entries(t), depth + 1));
-                }
-            }
-            Value::Table(piece) => {
-                let id = ev
-                    .entries(piece)
-                    .find(|(k, _)| *k == Value::Number(1 << 12));
-                let Some((_, Value::String(id))) = id else {
-                    return Err("a block entry has no id".into());
-                };
-                let id = parse_id(ev.str(id))?;
-                let id = u8::try_from(id).map_err(|_| format!("block id {id} is over 255"))?;
-                let (Value::Number(slot), Value::Number(stock)) = (field(1), field(3)) else {
-                    return Err(format!("block 0x{id:02x} has no slot or stock"));
-                };
-                if slot >> 12 >= 0 && stock >> 12 > 0 {
-                    out.push(Stock {
-                        id,
-                        count: stock >> 12,
-                    });
-                }
-            }
-            other => return Err(format!("a folder entry holds a {}", other.type_name())),
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1070,7 +747,7 @@ mod tests {
         extend_box(&mut b, ([-1.0; 3], [1.0; 3]), &t);
         assert_eq!(b, Some(([8.0, -1.0, -1.0], [12.0, 1.0, 1.0])));
         // The table's quarter turn, not an exact one: (sin, cos) = (4096, 6).
-        let m = Mtx43::rot_y(4096, 6);
+        let m = core::Mtx43::rot_y(4096, 6);
         assert_eq!(transform(&m).rotation[0], [6.0 / 4096.0, 0.0, -1.0]);
         assert_eq!(
             transform(&m).rotation,

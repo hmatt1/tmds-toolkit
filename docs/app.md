@@ -157,7 +157,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `viewers/mod.rs` | The viewer registries: per file (`Viewer`, `REGISTRY`, `viewers_for`) and whole-ROM (`SourceView`, `SOURCE_VIEWS`). |
 | `viewers/lua.rs` | The Lua chunk viewer: value tree and disassembly (tmds-core `lua`).                       |
 | `model_view/mod.rs` | The model viewer (`.nsbmd`): load context, presets, orbit view, side panel, gallery.   |
-| `model_view/adapter.rs` | tmds-core `nsbmd` → tmds-render input (draw list, materials, textures, game edits). |
+| `../../tmds-models/` | tmds-core's models as tmds-render's input (`adapter.rs`), put together as blocks, cars and tracks, and written as `.glb` files ([design](studio/models.md)). Shared with `tmds`. |
+| `model_view/save_card.rs` | **Save as 3D model…**: the button and its card. Each view has a `save_model` that says what it shows (`blocks/`, `cars/`, `tracks/save_model.rs`). |
 | `model_view/library.rs` | The game's files by their names, and a model with the files it is loaded with. No egui. |
 | `model_view/camera.rs` | The orbit camera, and the mouse and touch input over a 3D view.                      |
 | `model_view/rom_tests.rs` | ROM tests: all models through the adapter, headless renders, review PNGs.        |
@@ -549,7 +550,7 @@ trigger positions are in a collapsed **Technical details** section.
   size or the loaded models changed (while flying or with moving clouds: every frame).
 - **Not shown.** The low-detail models and the pieces' editor arrows.
 
-**Ghosts** (the 90 races; on the 15 platform tracks and on your own tracks only one's own, since the game has none there; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
+**Ghosts** (the 90 races; on the 15 platform tracks, in the puzzles and on your own tracks only one's own, since the game has none there; spec `docs/formats/ghosts.md`, from `tmds_core::ghosts`; code `tmds-session` and
 `tracks/ghost_bar.rs`, `ghost_ui.rs`, `garage.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
 
 - **Clock.** One clock in ticks for all ghosts, 59.83 per second at 1x (1/4x to 4x). Each car stands exactly where its record
@@ -595,7 +596,7 @@ trigger positions are in a collapsed **Technical details** section.
 - **Physics** (under **More options**, and in the bar while driving; not on a phone; [studio/physics-lab.md](studio/physics-lab.md)). What happened to the followed ghost's car, or to your own, in the step that led to the picture: arrows for each cause, wheel contacts, a bar for the
   grip, and on wish the collision shapes, surfaces and checkpoint planes; beside the picture in sentences. Behind "What the game works out" are the step's ten parts, their rules, and formulas with this step's numbers. On and back by a step or by a part. Your own drive is only looked into: it waits at its end and goes on from there, unless you press "Drive on from here". Exact for your own drive and for ghosts
   with buttons; of the medals only place, speed and steering are known, and it says so.
-- **Drive** (beside Play, on the 90 races, the 15 platform tracks and your own; [studio/driving.md](studio/driving.md), [studio/more-tracks.md](studio/more-tracks.md)). On a platform track the retries count: they are in the display instead of the clock, on the card at the finish, and decide which drive is the best; the game has no ghosts there, so one's own are the first. While somebody drives, the picture has all the room: no list, no details, no lines of the
+- **Drive** (beside Play, on the 90 races, the 15 platform tracks, the 15 puzzles as they are given and your own; [studio/driving.md](studio/driving.md), [studio/more-tracks.md](studio/more-tracks.md)). On a platform track the retries count: they are in the display instead of the clock, on the card at the finish, and decide which drive is the best; the game has no ghosts there, so one's own are the first. While somebody drives, the picture has all the room: no list, no details, no lines of the
   track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys** and **Sound**. Over the picture are the game's own signs of the countdown and its race display ([formats/race-display.md](formats/race-display.md)): race time and lap in the lower left corner, speed in the lower right one, and
   for two seconds each checkpoint with the gap to the ghost that was followed. With "The game's race display" switched off (on the card beside **Sound**), the app says the same in words instead; never both. While a ghost is watched from behind or above, the game's display shows its numbers, too, against the ghost that is chosen for the comparison.
   A drive goes to white at its end, as in the game, a race that is watched comes from white at its start, the sky turns by day, tyres smoke, brake and reverse lamps light up ([formats/car-effects.md](formats/car-effects.md)); ghosts have the same. Each has its switch on the card beside **Sound**. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
@@ -658,7 +659,7 @@ The tracks a visitor built in the game, out of their save files (specs `docs/for
   the end, laps as they are driven, difficulty and date, the goals **as stored** (a missing one is *not set*, and
   without any that is said; a platform author's best is no medal), oddities, how its slot was read ("read from the second copy"), and its blocks from the shop. The game
   has no ghosts there, and that is explained.
-- **Driving on it** works as on the game's tracks, with the goals it has. Everything with a start can be driven; what it lacks is said before, in the bar and in the details (*This track has no finish: you can
+- **Driving on it** works as on the game's tracks, with the goals it has. Everything with a start can be driven; what it lacks is said before, in a line above the bar that stays, and in the details (*This track has no finish: you can
   drive, but not arrive*), and where nobody can drive, why. What is driven belongs to the track's **layout** and not to its slot: it is there again after a restart, and in another save that has the same
   track ([studio/more-tracks.md](studio/more-tracks.md) 2).
 - **Damage** is explained as save.md §6 says: a damaged save, a damaged or cut off list of tracks (then none is listed), damaged slots,
@@ -905,6 +906,8 @@ M12, step 4 and ghosts: wasm 6,730,942 B raw, 2,763,168 B gzip.
 The music: wasm 9,554,178 B raw, 3,904,096 B gzip; without it, the same day, 9,503,191 B and 3,880,382 B. So it adds 24 KB to the download. In Chrome and Edge
 (headless, WebGPU, muted) a piece played in real time past its end, and its 501 parts lay end to end; the four saved files were byte for byte those of the
 native `tmds sounds export`.
+
+M22 (models as files): wasm 10,068,555 B raw, 4,125,170 B gzip; without it, the same day, 9,896,485 B and 4,053,722 B. So it adds 71 KB to the download.
 
 ## Known limits
 

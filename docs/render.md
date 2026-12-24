@@ -5,6 +5,9 @@
 uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU only, no WebGL2). It does not depend on
 `tmds-core`: its input types are its own, and an adapter converts decoded NSBMD data into them.
 
+**Without a GPU.** Everything that draws is behind the feature `gpu`, which is on unless somebody says `default-features = false`. What is left are the types, the presets, the formulas and the checks, without wgpu:
+that is what `tmds-models` and `tmds` need.
+
 ## Using it
 
 - **Input** (`model.rs`): `RenderModel { meshes, materials, textures }`.
@@ -101,7 +104,7 @@ uses) and runs natively (Vulkan, DX12, Metal, GL) and in the browser (WebGPU onl
 - **CPU-side checks**: `validate_model(&RenderModel)` runs the upload's checks without a GPU and counts meshes,
   vertices, DS polygons, triangles, wireframe edges and texels, in closed form per primitive and checking each limit
   as the counts grow. Primitive assembly (`formula::polygon_iter`) yields fixed-size polygons without allocating.
-- **Adapter**: tmds-core's `nsbmd` → these types lives in the app (`crates/tmds-app/src/model_view/adapter.rs`),
+- **Adapter**: tmds-core's `nsbmd` → these types lives beside it (`crates/tmds-models/src/adapter.rs`),
   so this crate stays free of tmds-core. It binds textures in the game's load context and writes the bound
   `texImageParam`, `magW`, `magH` onto the material data (`bindTextures`), applies the preset's load-time material
   edits and, in the race, the lamps to that data before running the SBC (so the MAT masks and alpha test act as in

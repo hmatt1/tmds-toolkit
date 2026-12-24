@@ -1951,7 +1951,11 @@ fn a_track_of_the_game_is_built_on() {
                 .table
                 .pieces
                 .len();
-        s.press("Build on this track");
+        // A puzzle is not solved by that.
+        s.press(match name.starts_with("puz/") {
+            true => "Copy as a track of your own",
+            false => "Build on this track",
+        });
         s.frames(3);
         assert!(s.says(title), "{}", s.w.text);
         assert_eq!(s.blocks().len(), there, "{name}");
@@ -2293,15 +2297,28 @@ fn a_block_that_only_the_game_puts_there_stays() {
 #[ignore = "needs TMDS_ROM"]
 fn an_unchanged_copy_is_opened_again() {
     // This one has a copy with other laps than the track.
-    for name in ["sta/practice/0", "ral/hard/1"] {
+    for name in ["sta/practice/0", "ral/hard/1", "puz/easy/0"] {
         let w = Window::new(None, DESKTOP);
         let mut s = Site { v: rom_view(&w), w };
         s.v.select(name).expect("a track");
         s.frames(3);
         let copy = |s: &mut Site| {
-            s.press("Build on this track");
+            s.press(match name.starts_with("puz/") {
+                true => "Copy as a track of your own",
+                false => "Build on this track",
+            });
             s.frames(3);
             let number = s.work().number;
+            {
+                // That of a puzzle, too, is a race, and solves nothing.
+                let state = s.v.playback.state();
+                let kit = state.building.kit().expect("the game");
+                let record = state.building.record(number).expect("its record");
+                let track = state.doc.built(number).expect("a track");
+                let packed = kit.packed(track, record).expect("packs");
+                let kind = packed.identity().expect("a layout").kind;
+                assert_eq!(kind, tmds_core::tracks::TrackKind::Race);
+            }
             assert!(s.says("Copy of "), "{}", s.w.text);
             number
         };

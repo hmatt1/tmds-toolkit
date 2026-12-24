@@ -67,6 +67,7 @@ mod race_display;
 mod race_display_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;
+mod save_model;
 pub mod scene;
 mod screen;
 mod smoke;
@@ -169,7 +170,7 @@ struct Opened {
     points: Vec<[f32; 3]>,
     labels: Vec<Label>,
     /// A puzzle's blocks for the player.
-    stock: Option<Result<Vec<scene::Stock>, String>>,
+    stock: Option<Result<Vec<core::Stock>, String>>,
     /// A track of the visitor's own.
     own: Option<OwnTrack>,
 }
@@ -206,6 +207,8 @@ struct TracksView {
     open_error: Option<String>,
     /// Why nobody can drive on the open track.
     no_drive: Option<String>,
+    /// The track that is driven on, and its balloons. Mostly the open one, but whoever builds drives on theirs ([`TracksView::drive_on`]).
+    driven: std::cell::RefCell<Option<(Arc<Track>, u8)>>,
     options: PlaceOptions,
     time_of_day: TimeOfDay,
     /// Another one than the track's own, for every track, until somebody chooses the own one of a track again.
@@ -270,6 +273,7 @@ struct TracksView {
     audience: Audience,
     films: Films,
     film_card: film_card::FilmCard,
+    save_card: crate::model_view::save_card::SaveCard,
 }
 
 impl TracksView {
@@ -324,6 +328,7 @@ impl TracksView {
             opened: None,
             open_error: None,
             no_drive: None,
+            driven: Default::default(),
             options: PlaceOptions::default(),
             time_of_day: TimeOfDay::Day,
             time_chosen: None,
@@ -364,6 +369,7 @@ impl TracksView {
             audience: Audience::Person,
             films: Films::default(),
             film_card: film_card::FilmCard::default(),
+            save_card: Default::default(),
         }
     }
 
@@ -479,16 +485,8 @@ impl TracksView {
                     .load(vfs, &source, options)
                     .map_err(|e| e.to_string())?;
                 let stock = (source.kind == TrackKind::Puzzle).then(|| {
-                    let name = TrackSource {
-                        kind: TrackKind::PuzzleLayout,
-                        ..source
-                    }
-                    .name();
-                    let path = core::resolve_script(vfs, &name)
-                        .ok_or_else(|| format!("{name}: not in the game's files"))?;
-                    let bytes = vfs.read_path(&path).map_err(|e| e.to_string())?;
-                    let ev = core::evaluate_chunk(&path, &bytes).map_err(|e| e.to_string())?;
-                    scene::puzzle_stock(&ev).map_err(|e| format!("{path}: {e}"))
+                    let stock = data.library.puzzle_stock(vfs, &source);
+                    stock.map_err(|e| e.to_string())
                 });
                 Ok::<_, String>((track, stock, None))
             })
@@ -1440,6 +1438,7 @@ impl TracksView {
                          picks one at random.",
                     );
                 }
+                self.save_model(ui);
             });
         if tod != self.time_of_day {
             let own = self.opened.as_ref().map(|o| o.track.table.time_of_day);
@@ -1749,7 +1748,7 @@ impl SourceView for TracksView {
         self.race_film(ctx, order)
     }
 
-    fn open_track(&mut self, track: TrackSource) {
+    fn open_track(&mut self, track: TrackSource) -> bool {
         if matches!(self.state, DataState::NotRead | DataState::Reading) {
             self.read_data();
         }
@@ -1761,6 +1760,7 @@ impl SourceView for TracksView {
         self.own.leave();
         self.open(track);
         self.reveal = true;
+        true
     }
 
     fn set_saves(&mut self, saves: &[OpenSave], arrived: Option<u32>) -> bool {

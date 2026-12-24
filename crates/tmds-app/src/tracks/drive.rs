@@ -1501,23 +1501,37 @@ impl TracksView {
         ui.separator();
     }
 
-    /// Tells the session how the open track can be driven on, with the balloons it is shown with.
+    /// Tells the session how its track can be driven on, with the balloons it is shown with. The open track may have been placed anew. If it is not the one that is
+    /// driven on, that one stays as it is.
     pub(super) fn bring_grounds(&self) {
-        let balloon = self.options.balloon_variant;
+        if let Some(o) = &self.opened {
+            let is_it = |d: &(Arc<Track>, u8)| d.0.identity() == o.track.identity();
+            let mut driven = self.driven.borrow_mut();
+            if let Some(d) = driven.as_mut().filter(|d| is_it(d)) {
+                *d = (Arc::clone(&o.track), self.options.balloon_variant);
+            }
+        }
+        let balloon = self.driven.borrow().as_ref().map(|d| d.1);
+        let Some(balloon) = balloon else { return };
         self.playback.studio.bring_grounds(balloon, self.grounds());
     }
 
+    /// The ground of the track that is driven on.
     pub(super) fn grounds(&self) -> Option<tmds_session::Grounds> {
-        self.ground_of(Arc::clone(&self.opened.as_ref()?.track))
+        let (track, balloon) = self.driven.borrow().clone()?;
+        self.ground_of(track, balloon)
     }
 
     /// What a car drives on. `shown`: a track placed with the balloons that are shown; they decide a collision shape on some tracks.
-    pub(super) fn ground_of(&self, shown: Arc<Track>) -> Option<tmds_session::Grounds> {
+    pub(super) fn ground_of(
+        &self,
+        shown: Arc<Track>,
+        shown_with: u8,
+    ) -> Option<tmds_session::Grounds> {
         let (Some(rom), super::DataState::Ready(data)) = (self.rom.clone(), &self.state) else {
             return None;
         };
         let library = Arc::clone(&data.library);
-        let shown_with = self.options.balloon_variant;
         Some(Box::new(move |balloon_variant| {
             let read = rom.with_views(|_, vfs| {
                 let track = if balloon_variant == shown_with {
@@ -1547,7 +1561,8 @@ impl TracksView {
                     Hzc::parse(bytes).map_err(|e| fail(e.to_string()))
                 });
                 let map = map.map_err(|e| e.to_string())?;
-                Ok(World::new(Arc::new(map), Arc::new(car)))
+                let world = World::new(Arc::new(map), Arc::new(car));
+                Ok(world.with_rules(tmds_sim::Rules::of(&track)))
             }))
         }))
     }

@@ -19,7 +19,7 @@ small cars on tracks built from blocks, and you can build your own tracks in an 
 Everything in the game is stored in one file, the **ROM** (see [Words you might meet](#words-you-might-meet)). This toolkit reads that file, the same
 way the game itself reads it. With it you can:
 
-- **drive** the game's 90 races, its 15 platform tracks and the tracks you built yourself, by keyboard or gamepad, with the game's own physics;
+- **drive** the game's 90 races, its 15 platform tracks, its 15 puzzles as they are given and the tracks you built yourself, by keyboard, gamepad or touch, with the game's own physics;
 - **race and compare ghosts**: the bronze, silver and gold ones of the game, your own, and those of friends, as many as you like;
 - **build your own tracks** out of the game's blocks, and drive them at once;
 - **change a drive afterwards**, one button press at a time;
@@ -129,6 +129,14 @@ Why did it slide there? **Physics**, under **More options** or in the bar while 
 car, what each wheel touches, how much grip there is and how much the car needs. Beside it the same is said in sentences, and if you want to know it exactly, with the game's
 formulas and this step's numbers. The invisible shapes that the car really drives on can be shown, too. It isn't there on a phone.
 
+## Take a model into Blender
+
+**Save as 3D model…** is beside every block and car, with a track under **More options**, and beside the models under **Game files**. It saves a `.glb` file. We have tried it with Blender, Godot and three.js. It looks as in the game right away, or you choose
+**Light of the other program** and set up lamps of your own. A track comes with each block as an object of its own, and a car with wheels you can turn. If you tick them, you also get the shapes that
+cars really drive on, the game's simple models for the distance, and a track's sky, ground and surroundings.
+
+The models belong to the makers of the game. Bringing your own models in isn't possible yet.
+
 ## For programs and AI assistants
 
 With the command-line tool `tmds`, a script, a program or an AI assistant can drive, compare and edit ghosts, and try thousands of variants of a drive in a second or two. The guide,
@@ -144,7 +152,7 @@ They work on their own, without a window, and reach only the folders you allow. 
 
 | | |
 |---|---|
-| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 200 drives recorded with the original game in an emulator, all 90 races and all 15 platform tracks to the finish among them, and 14 on tracks built by hand. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. All but 2 of the 10,651 notes of the music are played when, as high, as loud and on the side where the game plays them: we compared all four pieces with recordings of the original game in an emulator, from beginning to end. In the Stadium piece 625 notes are on another sound channel than there, so now and then another old note is cut short for a new one. The reason is 17 moments that can go either way. |
+| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 205 drives recorded with the original game in an emulator, all 90 races and all 15 platform tracks to the finish among them, and 19 on tracks that are not in the game: one built in its editor, 18 made up. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. All but 2 of the 10,651 notes of the music are played when, as high, as loud and on the side where the game plays them: we compared all four pieces with recordings of the original game in an emulator, from beginning to end. In the Stadium piece 625 notes are on another sound channel than there, so now and then another old note is cut short for a new one. The reason is 17 moments that can go either way. |
 | **Estimated** | What the game doesn't store about its medal ghosts: which buttons were pressed. Their skidding, their smoke and what their wheels touch are worked out from how they move, and the toolkit says so. When they brake is only a guess, so that is off at first. |
 | **Ours** | What the game doesn't have: lines and trails, going back 2 seconds, slow motion, the editor, the lab's words and arrows, and smoke and lights on ghosts, which the game shows only on your own car. |
 | **Not compared** | A real Nintendo DS. Nobody has tried that yet. |
@@ -207,7 +215,7 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 </tr>
 </table>
 
-**Not here yet:** driving on puzzles. See the
+**Not here yet:** building the missing blocks of a puzzle. See the
 [roadmap](ROADMAP.md) for what is planned.
 
 ## Words you might meet

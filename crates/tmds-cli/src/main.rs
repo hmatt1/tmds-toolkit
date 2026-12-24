@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 mod lua_cmd;
 mod model_cmd;
+mod model_export;
 // W-data (M3).
 mod hzc_cmd;
 mod strings_cmd;
@@ -64,7 +65,8 @@ enum Command {
         #[command(subcommand)]
         command: LuaCommand,
     },
-    /// 3D models in the VFS (`graphics/**/*.nsbmd`).
+    /// 3D models in the VFS (`graphics/**/*.nsbmd`), and models, blocks, cars and tracks as files for Blender.
+    #[command(visible_alias = "models")]
     Model {
         #[command(subcommand)]
         command: ModelCommand,
@@ -494,6 +496,13 @@ enum ModelCommand {
         #[arg(long)]
         force: bool,
     },
+    /// Save a model, a block, a car or a whole track as a .glb file (glTF 2.0) for Blender and other 3D programs.
+    ///
+    /// WHAT is a block like `sta/0x07`, a car like `desert/3` or `desert/3/shop` (skins 1 to 16; race, others, shop, choose), a track like
+    /// `sta/easy/0` or "Stadium B1", or a model like `graphics/tracks/sta/road.nsbmd`. One unit is a metre, up is Y.
+    ///
+    /// The models belong to the makers of the game.
+    Export(model_export::ExportArgs),
 }
 
 #[derive(Subcommand)]
@@ -609,6 +618,9 @@ fn main() -> ExitCode {
                     force,
                 },
         } => model_textures(&rom, &path, &outdir, force),
+        Command::Model {
+            command: ModelCommand::Export(a),
+        } => model_export::export(&a),
         Command::Hzc {
             command: HzcCommand::Info { rom, path },
         } => hzc_info(&rom, &path),
@@ -835,15 +847,19 @@ fn tracks_show(rom_path: &Path, name: &str, json: bool, balloon: u8, lang: &str)
         balloon_variant: balloon,
     };
     let track = lib.load(&vfs, &source, options)?;
+    let is_puzzle = source.kind == tmds_core::tracks::TrackKind::Puzzle;
+    let stock = is_puzzle
+        .then(|| lib.puzzle_stock(&vfs, &source))
+        .transpose()?;
     let texts = strings_cmd::load(&vfs, language)?;
     let display = match source.display_key() {
         Some(k) => source.display_name(texts.get(k.as_bytes())),
         None => source.display_name(b""),
     };
     let text = if json {
-        tracks_cmd::show_json(&lib, &track, &display)?
+        tracks_cmd::show_json(&lib, &track, &display, stock.as_deref())?
     } else {
-        tracks_cmd::show_text(&lib, &track, &display)?
+        tracks_cmd::show_text(&lib, &track, &display, stock.as_deref())?
     };
     write_stdout(text.as_bytes())
 }

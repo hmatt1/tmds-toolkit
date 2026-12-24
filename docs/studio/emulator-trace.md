@@ -262,8 +262,10 @@ is named wrongly, the first checkpoint there is no ring); Y after two retries. A
 
 **Own tracks**, the same day, with scripts of their own (`state` doesn't know their menu): one track built, driven and saved in the game's editor, and 13 made-up
 ones with blocks in each other, first attempt and after Y. Later five more: three with the 24 blocks that no track of
-the game has, one without a finish and one with 0 laps (the laps left go to -4). All 19 agree from the defined start on, 44 941 steps. The game shows **no menu of ghosts** before a race on an own
+the game has, one without a finish and one with 0 laps (the laps left go to -4). All 19 agree from the defined start on, 44 941 steps: with them 205 traces, 680 457 steps, no difference. They lie in the folder `own`, each with the track itself in its header. The game shows **no menu of ghosts** before a race on an own
 track, so nothing beside the start can be left on by it.
+
+The traces of 2026-12-24 have the game's own `retries`, `laps_left` and `checkpoints` in every step, and the pictures of `PlatformA1-finish` have them beside them.
 
 **Buttons for one update.** Where much is to be drawn the game makes two updates in one picture, and reads the buttons once for each picture. So `-:1 x:1` can lose its empty update, and X is then not pressed anew, or `x:1` can count for two. In
 `pla-easy-0` that was so at update 7370; without the empty update before it the drive is the same in the simulation and in the game. X and Y belong right behind other buttons.

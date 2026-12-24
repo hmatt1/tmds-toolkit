@@ -15,6 +15,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p tmds-app --target wasm32-unknown-unknown -- -D warnings   # the app's web-only code
 cargo clippy -p tmds-video --target wasm32-unknown-unknown -- -D warnings # the browser's video encoder
+cargo clippy -p tmds-models -- -D warnings  # alone, so without wgpu
 cargo test --workspace
 cargo build -p tmds-core --target wasm32-unknown-unknown
 ```
@@ -88,6 +89,7 @@ cargo run -p tmds-cli -- saves add-track --help             # a copy of a save w
 cargo run -p tmds-cli -- vfs ls    "C:\path\to\TrackMania DS (U).nds" Scripts/config
 cargo run -p tmds-cli -- vfs cat   "C:\path\to\TrackMania DS (U).nds" Scripts/config/vehicles.luac > vehicles.luac
 cargo run -p tmds-cli -- vfs extract "C:\path\to\TrackMania DS (U).nds" out\vfs   # --force to reuse a non-empty dir
+cargo run -p tmds-cli -- models export "C:\path\to\TrackMania DS (U).nds" sta/easy/0 out\track.glb   # for Blender; also a block, a car, a model
 ```
 
 VFS paths are matched as the game matches them: case-insensitive, `/` or `\` separators. Note that PowerShell 5's

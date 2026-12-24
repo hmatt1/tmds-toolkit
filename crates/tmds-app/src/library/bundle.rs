@@ -206,7 +206,12 @@ impl Bundle {
                 new.source = item.source.clone().filter(|s| rules::is_source(s));
                 // Nothing but the name of a race.
                 let on = item.on.as_deref().filter(|_| new.kind == GHOST);
-                new.on = on.and_then(super::ghost::race).map(|t| t.name());
+                new.on = on
+                    .and_then(|n| {
+                        super::ghost::race(n)
+                            .or_else(|| tmds_core::tracks::TrackSource::parse_own(n))
+                    })
+                    .map(|t| t.name());
             }
             things.push(Thing { new, at });
         }

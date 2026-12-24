@@ -8,7 +8,7 @@ R3.1: first the 90 races, then platform tracks, puzzles and the tracks somebody 
 |---|---|---|---|---|
 | **Platform** (15) | yes, to the end | retries: fewer is better | none in the game | |
 | **Own tracks** from a save | every track with a start, finished or not | the goals the author stored: time, or retries | none in the game | tracks without a start |
-| **Puzzles** (15) | yes, **as they are given** | time, by the game's own goals | none in the game | placing blocks: that is the track builder's (M21) |
+| **Puzzles** (15) | yes, **as they are given** | time, by the game's own goals | none in the game | placing the missing blocks: that is the track builder's (M21), and all it needs is in 3 |
 
 The car, the collisions, checkpoints, X and Y are the same code on all of them ([physics.md](../formats/physics.md) 8.4). What differs is what counts, what the display shows, and what a person has to be told.
 
@@ -59,6 +59,7 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 | No finish | *Drive*, and before it: *This track has no finish: you can drive, but not arrive.* Such a drive can be kept |
 | 0 laps on a multilap track | the same: *This track is set to 0 laps: you can drive, but not arrive.* |
 | More than one start | *This track has more than one start. You begin at the one that comes first in the save.* As in the game |
+| A multilap start and a finish | *Here a lap ends at the start and at the finish, whichever you cross.* As in the game (`RaceState::onFinishLine` does not ask which line it was) |
 | No start | *This track has no start, so there is nowhere to put the car.* No *Drive* |
 | More than 64 finish lines and checkpoints | *This track has 66 checkpoints and finish lines. With more than 64 it can't be driven here.* 64 is our own limit |
 | A block without a shape | *More than nine blocks of one kind stand close together on this track. The game itself fails there, so it can't be driven here.* ([custom-tracks.md](../formats/custom-tracks.md) 5.1). No track is known that has one |
@@ -66,11 +67,11 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 
 - **0 laps on a multilap track** are counted down from 0, so the race never ends. So it is here, too: on 26 tracks with laps, set to 0, both sides count 108 laps in 818 913 updates and never finish (`a_track_with_0_laps_never_ends`).
 - **The start is exact.** An own track has no ghost menu before the race (`RaceModeRace::enter`, `src/overlay2/ov002_race_mode_race.cpp:73`), so nothing beside the start can be switched on by it (4).
-- **Which track is it?** A slot is no name: slot 3 of another save is another track, and the same track can lie in two slots. So a ghost on an own track belongs to the **layout**: `TrackLayout::fingerprint()`, which our part of a ghost's file has already. Another number of laps, or one block turned, is another track.
+- **Which track is it?** A slot is no name: slot 3 of another save is another track, and the same track can lie in two slots. So a ghost on an own track belongs to the **layout**: `TrackLayout::fingerprint()`, which our part of a ghost's file has already. Another number of laps, one block turned, or the same blocks in another order is another track: the order decides which start counts and how the checkpoints are numbered. The details say so.
   - In the session the race is known as `own/race/stadium/<fingerprint>` (`Track::identity`, `CustomSource::Layout`). Race and platform are two, since they are rated otherwise.
   - **After a restart** the library knows by the fingerprint where a stored drive belongs: it goes through the tracks of all open saves (`know_own_tracks`, `library/on_track.rs`). It is there again when the track is opened, from whichever save and slot, and *Watch it* opens the track.
   - Is no open save the one that has it, the library says: *It was driven on a track that somebody has built. Open the save which has that track to watch it.* It does not say *another version of this track*: from a save nobody can tell what a slot had before. The track builder can (its document, 5.4).
-  - **A track that is laid out exactly like one of the game's** has the same fingerprint. A drive stays on the one it was driven on (`on` in the library's list); a file from elsewhere is taken to be of the game's.
+  - **Two tracks with one layout** have one fingerprint: somebody's track that is laid out exactly like one of the game's, or a race and a platform track. A drive stays on the one it was driven on (`on` in the library's list). If that one can't be opened now, the drive is on none, and never counts as one of the other's. A file from elsewhere, which has no `on`, is taken to be of the game's, and else of the one that is rated like it.
   - The list of the library and a ghost's file have the fingerprint, and never what the track or its author is called.
 - **Any layout can be driven, wherever it comes from:** `Race::of` for the session, `TracksView::drive_on` in the app, `Headless::open_own` without a window. They take a placed track, or one as a save has it, and never ask where it is from.
 - **A ghost does not take the track with it** unless somebody ticks that: the track is the author's, and may have his name. Without it the file can only be tried where the track is.
@@ -78,20 +79,171 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 
 ## 3. Puzzles
 
-**In the game** (`TrackEditor` with `isPuzzle`, `PuzzleTestDrive`; race mode 7):
+**In the game** (`TrackEditor` with `isPuzzle`, `PuzzleTestDrive`; race mode 7) a puzzle is the track editor with some blocks that stand there already and a few to build with. Then the player
+drives. `editor` below is `src/editor/track_editor.cpp`, `grid` and `ui` are `src/overlay2/ov002_editor_grid.cpp` and `ov002_editor_ui.cpp`.
 
-- **How they are defined:** `puz/<difficulty>/<n>` has the given blocks, 2 to 47 of them, which cannot be moved or covered. `puz/<difficulty>/<n>-Layout` has the palette with a **stock**: how many of each block there are. Placing takes one, removing gives it back.
-- **What counts as solved:** crossing the finish line after all checkpoints, in the test drive. **Nothing looks at the blocks.** Nobody has to use them all, or any.
-- **Goals are times** (`PuzzleProgression`); the time has to be less. One lap always. The editor opens first; touching the flag starts the countdown at once. After the finish 100 updates follow instead of 99, then the results, without a replay.
-- **The game never stores a solution.** In a puzzle the editor has no buttons for saving, loading and clearing (`editorUiBuild`, `src/overlay2/ov002_editor_ui.cpp:818`), and the save has only the best time, the medal and the number of finishes ([save.md](../formats/save.md)). **So there is no solution that somebody made in the game and saved,** and none can be read from a save.
-- The drive can be started with nothing placed. The given blocks then stand there, and below them is grass or sand, which a car can cross.
+### 3.1 With us: as they are given
 
-**With us**
+- **A puzzle can be driven as it is given,** with the game's own rules and goals. Before the drive, in a line that stays: *The game lets you build the missing blocks first. That comes with the track builder. Without them you may not get to the finish.*
+  That is the game's own behaviour, no invention: there the drive can be started with nothing placed, and below the given blocks is grass or sand, which a car can cross. **At least 7 of the 15 can be
+  finished so** (3.2, 4).
+- **Medals** by the game's goals: the time has to be **less**. **The display** has the clock and no times at the checkpoints, as in the game (`raceHudOnCheckpoint`); the line under the timeline has them. The game's lower screen also has *Best* and, as the target, gold (`src/overlay2/ov002_race_hud.cpp:1038`). We leave
+  both out of the picture, as on a race: goals and best drive are in the app's own panels.
+- **At the finish** the game notes it one update later than in a race, and 100 updates follow instead of 99. **The engine and all other sounds of the car fade away** in 32 updates (`carAudioFadeOut`, `src/race/puzzle_test_drive.cpp:130`), which no race does; here too, at the wheel, for whoever watches, and in a film. Then it goes to white and to the results. No replay runs behind them, as one does after a race;
+  *View replay* is a button there. Here the card comes, as after every drive, and *Watch it* is on it.
+- **What is kept** is a ghost like others: kind 2 in our part of its file, by the puzzle's fingerprint in the library, there again the next time.
+- **A solution that somebody has built as a track of their own** in the game's free editor can be driven as that. It is then an own track with that one's goals, and no solved puzzle.
+- **The game never stores a solution.** In a puzzle its editor has no buttons for saving and loading (`ui:818`), and the save has only the best time, the medal and the number of finishes
+  ([save.md](../formats/save.md)). So none can be read from a save.
 
-- **At once:** a puzzle can be driven **as it is given**, with the game's own rules and goals: *Without blocks of your own: they come with the track builder. Some puzzles can be finished over the grass all the same.* That is the game's own behaviour, no invention: **at least 7 of the 15** can be, each driven to the finish in the game's own code (4).
-- **A way for today:** who has built a solution as a track of their own in the game's free editor can drive it as that. It is then an own track, with that one's goals, and is not called a solved puzzle.
-- **Waits for M21:** placing blocks from the stock, keeping a solution, and with it a ghost on a solved puzzle. The physics is ready for that: the editor hands its blocks over in the same way.
-- **One difference to know:** a test drive works on the editor's grid, a race on its own. On two arrangements of Rally pieces 45 and 57 they can differ ([custom-tracks.md](../formats/custom-tracks.md) 2.3). On the 15 puzzles as given they are the same.
+### 3.2 What each of the 15 gives
+
+All of it is read from the person's own game, and nothing of it lies in this repository but these counts. **For the blocks themselves:** `TrackLibrary::load` with `puz/easy/0` gives those that stand there, with their
+cells and the goals (`Track::medals`), and `TrackLibrary::puzzle_stock` those to build with, each with its number and its slot, in the order of the game's bar (`editorUiReadFolder`, `ui:1158`). To look at them: `tmds tracks show GAME puz/easy/0`, with `--json`
+for programs, or `tracks.get`, where they are `to_build_with`.
+
+| | | Stand there | Checkpoints | To build with: kinds, blocks | Finished as given |
+|---|---|---|---|---|---|
+| **A1** | Stadium | 2 | 0 | 2, 16 | 24.9 s |
+| **A2** | Desert | 4 | 0 | 4, 6 | yes |
+| **A3** | Rally | 31 | 1 | 3, 14 | |
+| **B1** | Stadium | 6 | 4 | 4, 15 | 47.2 s |
+| **B2** | Desert | 10 | 4 | 3, 28 | |
+| **B3** | Rally | 47 | 2 | 3, 22 | yes |
+| **C1** | Stadium | 10 | 3 | 4, 36 | |
+| **C2** | Desert | 14 | 4 | 5, 76 | yes |
+| **C3** | Rally | 36 | 6 | 4, 76 | yes |
+| **D1** | Stadium | 28 | 6 | 3, 23 | |
+| **D2** | Desert | 19 | 5 | 4, 78 | |
+| **D3** | Rally | 8 | 6 | 3, 76 | yes |
+| **E1** | Stadium | 9 | 5 | 5, 76 | |
+| **E2** | Desert | 10 | 8 | 3, 104 | |
+| **E3** | Rally | 12 | 10 | 6, 21 | |
+
+- **The start and the finish always stand there already,** one of each, and every checkpoint. No multilap block; one lap.
+- **No block is in the stock twice**, so one number for each id is enough. No file has a stock over 104, or a track over 114 blocks with all of them placed: the limit of 126 is never met.
+- **The table is held to the game's files** by a test (`the_puzzles_are_as_the_document_says`), and so is what stands here below it.
+- As given none is fast enough for a medal in the drives we have. An empty field means that a search of four minutes found no way, not that there is none.
+
+### 3.3 Where one may build
+
+| Rule | Where |
+|---|---|
+| Anywhere in the grid of 20 x 20 x 20 where the whole footprint fits, as in the free editor, with its rules about height | `editorGridFits`, `grid:583` |
+| **Not on a given block:** neither in a cell of it nor in one of its pillars. For a new block with pillars the whole column below it counts as well. Then nothing is placed. This goes before the exception for 45 over 57 (`grid:632`), so not even a raised 45 may stand over a given 57; no puzzle has one | `editorGridOverlapsFixed`, `grid:653`; `placeNewPiece`, `editor:1357`; `commitMove`, `editor:1718` |
+| What lies under a new block and is one's own is taken away and goes back into the stock, in the same step of undo | `editor:1373-1386` |
+| A given block cannot be picked, moved, turned or deleted | `editor:987-999`, `:1140` |
+| Placing takes one from the stock, taking away gives it back, undo and redo as well. Moving and turning cost nothing. At 0 the block cannot be chosen any more | `ui:525`, `:1088`, `:1113` |
+| **One button clears everything** (13), after a question: one's own blocks go and are in the stock again, the given ones stay. Undo and redo are empty then | `ui:826`, `:393`; `editor:549`; `editorGridClear`, `grid:478-508` |
+| No cost and no second meter, and nothing has to be bought: the locks of the shop do not count here. Only the 126 blocks | `editorGridIsFull`, `grid:691`; `ui:535` |
+| No drawing of roads, no loading, no saving, no track settings: those buttons are not made | `ui:788`, `:818` |
+| Undo keeps 34 entries, as in the free editor. Placing a block takes one, and one more for each block that goes for it; moving takes two. So of 34 moves only the last 17 can be taken back | `editorGridPushUndo`, `grid:710` |
+
+### 3.4 What counts as solved
+
+- **Crossing the finish line after all checkpoints, in the drive.** Nothing else is looked at: not whether the blocks connect, not whether all of them were used, or any. Then the time decides about the medal.
+- The flag begins the drive at once. The check that a free track has to pass (start, finish, checkpoints) is not made; it would always pass.
+- The result has *Next puzzle*, *Modify puzzle*, which leads back to the blocks as they stand, *Change track* and *View replay* (`PuzzleResultScreen`, `src/menus/race_result_screens.cpp:958`).
+
+### 3.5 Solving them in the builder: the plan
+
+**On paper only** (2026-12-24); nothing of 3.5 to 3.9 is built but function 6. For after the merge of the track builder: names such as `Layout`, `Block`, `Rules`, `BlockKit` and `Record` are its own, and *4.6* and the like are the sections of its document, `track-builder.md`.
+
+**What a person does.** Beside a puzzle stands *Build the missing blocks*, and *Go on building* once there is something. The given blocks are there and cannot be picked. The bar has the puzzle's blocks and how many of each are left. *Drive* starts at the start block. At the finish the
+card has the time, the medal, *Back to building* and *Next puzzle*.
+
+- **What is built there is called a solution** here, finished or not. It is a track of the builder with three things of its own: which puzzle it is for, its rules, its goals.
+- **Our button for a copy stays something else:** a free one, with every block, a race's rules and goals of one's own. Elsewhere it is *Build on this track*, and beside a puzzle it says so: *Copy as a track of your own* (**built**).
+- **What one hears while building** is the race's music of the environment, and none of the builder's sounds: by the game's code a puzzle is not the track editor there ([sound.md](../formats/sound.md) 2, 5.7). Blocks are put down in silence, unless we say that ours do sound.
+- **What is left is never stored, but counted:** the stock less one's own blocks on the field. The game keeps a number and changes it at every step (`ui:1088`, `:1113`). Counted, it is right after any undo, going back and opening, and nobody can write a wrong one into a file.
+
+**Functions.** The first five are ours to write, once `Block` is there; the sixth is built.
+
+| | Function | For |
+|---|---|---|
+| **1** | `TrackLibrary::puzzle(vfs, puzzle) -> Puzzle`: `source`, `environment`, `time_of_day`, `given: Vec<Block>`, `stock: Vec<Stock>`, `medals` | everything of 3.2 in one, read once. `puzzle_stock` stays under it |
+| **2** | `Puzzle::left(&Layout) -> Result<Vec<Stock>, NotThis>`: `Given` (one is missing, moved or not in its place), `NotInStock(id)`, `TooMany(id)` | **the only place that says whether a layout is a solution.** For the bar, before a drive, after a file was read, and for whoever builds by command |
+| **3** | `Puzzle::is_given(place) -> bool` | the hand, moving and deleting. The given blocks come first and never go, so theirs are always the first places |
+| **4** | `TrackLibrary::solution(vfs, &Puzzle, &Layout, options) -> Track` | the track to drive on: its blocks placed, its `source` as in 3.7, the puzzle's `medals`. Rules, goals, display and sound then follow by themselves, since they ask for the kind |
+| **5** | `CustomSource::Solution`, `TrackSource::puzzle()`, and `track_named` reads the name (3.7) | whoever stores a name or shows one |
+| **6** | `Facts::kind` in the library, and comparing by it (3.7): **built** | telling the three apart |
+| **7** | `Rules::place` with the number of given blocks, and `Cannot::Given`. In `core/build` | the rule below |
+| **8** | `Fits::offers`, less what is not left. In `core/build` | *what fits* offers nothing that is used up |
+| **9** | `State::tested_by` compares with the solution's name, not with `CustomSource::Layout`; `BestTime` has a kind instead of `is_platform`. In `session/build` | otherwise a drive on a solution is no test drive, and its time is lost |
+
+**The rule of 7, as the game has it** (`editorGridOverlapsFixed`, asked before anything is taken away): take the cells of the new block, and if pillars go down from it the same cells in **every row below, down to the ground**. If one of them belongs to a given block **or to its pillars**, the block is
+refused and nothing changes. So a raised block with pillars can never stand above a given one. Moving asks the same. Only then is one's own taken away as in the free editor. *It can't stand on a block that belongs to the puzzle.*
+
+**What cannot happen here:** a full track (114 blocks at most), a second start or finish, a wrong number of checkpoints, laps.
+
+**No difference between the drive in the editor and a race.** The game's own test drive works on the editor's grid, and that can differ from a race's where a Rally block 45 stands over a 57 ([custom-tracks.md](../formats/custom-tracks.md) 2.3). **No puzzle has a 57**, neither given nor to build with (a test looks at all 15).
+So the order *every 57 first* does not matter here either, and the layout as raced is the one the game drives on.
+
+### 3.6 What counts as solved, with us
+
+| | Counts |
+|---|---|
+| **Solved** | the finish line, after all checkpoints, in a drive with `Rules::Puzzle` on a layout that `Puzzle::left` accepts. Nothing else, as in the game: not all blocks need to be used, and nothing asks whether they connect |
+| **As given, nothing placed** | solved as well. The game makes no difference either |
+| **The medal** | by the time alone, which has to be less than the goal |
+| **Not driven in one go** (went back in time, step by step) | the time stays with its remark, but is no solution and wins no medal, as such a time cannot become an author's time |
+| **By X back to a checkpoint** | counts, and the clock runs on, as in the game |
+| **The best** | the fastest of all solutions of this puzzle and of the drives as given |
+| **A layout that breaks a rule** (a file from elsewhere, or changed by hand) | no solution. It is not refused, but opened as a track of one's own, and it says why: *This has more blocks than Puzzle B1 gives.* |
+
+**The game's own record** (best time, medal, how often finished) lies in the person's save, and there it stays. We write nothing into it, and what is driven here is not shown as if it came from there.
+
+### 3.7 A name of its own
+
+**`puz/easy/0/<fingerprint>`:** the puzzle, then the fingerprint of the whole layout in hex, the given blocks included.
+
+- **Not `own/puzzle/stadium/<fingerprint>`,** as this page had it until now. That does not say which puzzle it is, and without the solution at hand nobody could find out its goals or say *Puzzle B1*.
+- **In `TrackSource`** it needs no new field: `kind` puzzle, `difficulty` and `number` of the puzzle, `layout` the fingerprint. `as_custom()` has to answer `Some(CustomSource::Solution(..))`. If it said `None`, everything would take it for a track of the game, and its name would go into a ghost's file as one.
+- **Nothing placed is no solution:** the layout is then the puzzle's own, and the name is `puz/easy/0`. `TrackLibrary::solution` sees to that.
+- **`Track::identity` has to be changed first:** as it is, it makes `own/race/...` of everything built that is no platform track, so also of this.
+- An older version does not know such a name in the library's list (`on`), and says that the track is not open. Nothing is lost.
+
+**How the library tells the three apart.** They can have the very same blocks, and then the same fingerprint; that alone is not enough.
+
+| | A track of one's own | A puzzle as given | A solution |
+|---|---|---|---|
+| Name, and `on` of a ghost | `own/race/stadium/...` | `puz/easy/0` | `puz/easy/0/...` |
+| `kind` in our part of a ghost's file | 0 or 1 | 2 | 2 |
+| Rules, goals | a race's, its author's | the puzzle's | the puzzle's |
+| The track itself | a save, or `.tmdstrack` | the game | `.tmdstrack` with `solves` |
+| Where it is listed | *Your tracks* | *Puzzles* | under its puzzle: *Your solution, 14 blocks, 9.84 s, bronze*. Not in *Your tracks* |
+| A ghost whose track is not here | *It was driven on a track that somebody has built...* | cannot be | *It was driven on a solution of Puzzle B1 that isn't here. Open the file of that solution to watch it.* |
+
+- **A ghost without `on`,** from somebody else: kind 2 and one of the 15 fingerprints is the puzzle as given; kind 2 and any other is a solution. **Which puzzle, its start says:** the start block is given and cannot be moved, and all 15 cars stand somewhere else (compared). `Facts::start` has that already. So **the ghost's file stays as it is.**
+- **The library knows the kind since 2026-12-24** (`Facts::kind`, on its list `kind`): a drive in a puzzle is on no race that somebody has built with the same blocks, and the other way round. What is left to add is the third column.
+- **Lists of earlier versions do not have it.** A drive that was *kept* there has its `on`, and that comes first. One that *came as a file* has none, since those versions knew no track for it: it is found by its fingerprint now, and if a puzzle and a race of
+  one's own share that, it goes to the puzzle, as the game's come first. If that is wrong, the page *Ghosts* says so once it is followed: *Its buttons could not be tried: it was driven by other rules.* Opening its file once more changes nothing of that.
+- **An unchanged free copy of a puzzle** is such a case: a race with the puzzle's fingerprint. A drive on it is none in the puzzle, and the other way round.
+
+### 3.8 Its file
+
+`.tmdstrack` as it is (4.5), with `"kind": "puzzle"`, `"solves": "puz/easy/0"`, `"laps": 1` and **`"needs": 2`**.
+
+- **`needs` 2, only for these:** a version that does not know them would let somebody move the given blocks, drive by a race's rules and keep that time as a race's. It has to refuse them, as it does by itself. All other tracks stay at 1.
+- **When it is read,** `Puzzle::left` decides, not `solves`. That only says which puzzle to ask.
+- **`times`** have `"kind": "puzzle"`. **`goals`** stay null: they are the game's.
+- **Shared** (4.6), the given blocks do not go along: they are the game's. The form for that is there already: `from` the puzzle, one run for the given blocks, then one's own. **One rule there needs an exception:** *fewer than 5 blocks of one's own can't be shared*. A solution may have one.
+- **Into the game's save it cannot go:** the game has no place for it. As a copy of one's own it can, like any other track. So nothing about the original game's memory is said while somebody solves a puzzle.
+
+### 3.9 How it would be checked, and what to decide
+
+| | Against |
+|---|---|
+| Placing, moving, taking away, undo and what is left, at random, in all 15 | the game's own `TrackEditor` with `isPuzzle`, as `build_vs_game.rs` does it for the free editor; after each step the blocks, the cells and the stock |
+| Driving on random solutions | `PuzzleTestDrive`, as `puzzles_as_given_agree_to_the_finish` does it |
+| The real game | **one recording is missing:** any puzzle with blocks placed, driven to the finish. A1 is the smallest: 16 blocks, no checkpoint |
+| `Puzzle::left` | without the game's files: each given block missing, moved, turned, in another place; one block too many of each kind; an unknown one |
+
+**For the owner,** each with what we would do:
+
+1. **Several solutions of one puzzle?** One to begin with, and *Make a copy*, which is there, for another. *Take all my blocks away*, as the game has it, but as a step that undo can take back.
+2. **Does the drive from the builder count, or only *Race it*?** It counts: in the game that drive is the puzzle. It leaves its best time and its buttons with the solution, as test drives do. *Race it* is for ghosts.
+3. **A time that was not driven in one go** wins no medal (3.6).
 
 ## 4. What is proven
 
@@ -106,11 +258,12 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 | Rally | 86 | 110 | 7 | 4: among them a finish on the high road |
 
 - **All 71 shapes are now driven on both sides**, turned each way, with a car thrown at them from everywhere: 17 040 moments, 2 213 358 updates, no difference.
-- **Odd tracks, too:** 240 layouts of any blocks anywhere, in each other, without a finish (72), without a checkpoint (62), with several starts and laps: 1 347 988 updates, no difference from the defined start on.
+- **Odd tracks, too:** 240 layouts of any blocks anywhere, in each other, without a finish (72), without a checkpoint (62), with several starts and laps: 1 347 988 updates, no difference from the defined start on. None of these drives came near a sixth block, for which the game has no room.
+- **And 150 that begin with a multilap block** (`odd_tracks_with_laps_agree`), since there the rules have most to decide: 119 with a finish of its own beside it, 79 without a checkpoint, 28 with 0 laps, some with a second such start: 1 138 716 updates, 1891 laps ended at a start and 1710 at a finish, no difference.
 - **Every block of the editor:** `every_block_agrees` drives all 469 shapes turned each way, 1876, and fails if one of them was not touched by a wheel and by a corner of the body: 2 928 939 updates, no difference. So **every block's collision is proven** against the game's code, not only those of the races.
 - **No difference at the start either.** Until 2026-12-24 this page had one: on 10 of the 240 odd tracks the car stood a few raw units elsewhere. That was our own test, which had led own tracks through the game's ghost menu. The game leads them past it, straight into the race. Without the menu all 240 begin alike, and the 13 recordings of such tracks say the same.
 - **The 24 blocks in one go:** `blocks_in_no_track_are_driven_over_in_one_go` drives over every one of them, on three tracks of ours and with one file of buttons each (`drives/own-*.txt`): 19 201 updates, no difference. The same files are for the emulator.
-- **Two of 15 odd tracks make the real game hang** while it loads them: [custom-tracks.md](../formats/custom-tracks.md) 5.1.
+- **Two of 15 odd tracks make the real game hang** while it loads them, for want of memory: [custom-tracks.md](../formats/custom-tracks.md) 5.1.
 
 **Platform to the end.** There are no medal ghosts to follow there, so `tmds-sim/examples/find_drive.rs` looks for a way by trying. The drives it found are only buttons, ours, and lie in `tmds-oracle/tests/drives`. `platform_tracks_agree_to_the_finish` drives them on both sides, with X where they have it, and compares every number of every update, the retries among them.
 
@@ -122,20 +275,21 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 
 **All 15 to the finish, 220 514 updates, no difference**, and each is good for bronze at least. **The real game in an emulator drives them the same**, all 15 in every one of 220 514 recorded steps, with the same number of retries, laps and checkpoints in its memory in each (2026-12-24). Beside them are a drive with Y after two retries (`pla-practice-0-y`) and one with X at the first ring (`sta-medium-1-ring`, a race), both recorded as well. They are no good drives: a search finds a way, not a line.
 
-**Puzzles as given:** the same search, four minutes for each, found a way for seven: A1 (24.9 s), A2, B1, B3, C2, C3 and D3. `puzzles_as_given_agree_to_the_finish` drives them with the puzzle's own rules in the game's code: 39 528 updates, no difference; and the real game in an emulator drives all seven the same, 39 294 recorded steps. Those are 234 fewer: six of the recordings stop 60 steps after the finish, so the last 39 of the run-out's 99, in which the car only rolls on, are proven by the host build only. That of A1 goes to the end. For the other eight it found none; that does not prove that there is none. None of the seven is fast enough for a medal: B1 takes 47.2 s, and bronze is under 17 s.
+**Puzzles as given:** the same search, four minutes for each, found a way for seven: A1 (24.9 s), A2, B1, B3, C2, C3 and D3. `puzzles_as_given_agree_to_the_finish` drives them with the puzzle's own rules in the game's code: 39 528 updates, no difference; and the real game in an emulator drives all seven the same, 39 294 recorded steps. Those are 234 fewer: six of the recordings stop 60 steps after the finish, so the last 39 of the run-out's 99, in which the car only rolls on, are proven by the host build only. That of A1 goes to the end. For the other eight it found none; that does not prove that there is none. None of the seven is fast enough for a medal.
 
-**Own tracks in the emulator** (2026-12-24): 14 recordings, one of a track that was built in the game's editor and driven to the finish, 13 of odd ones; 17 379 steps, no difference.
+**Own tracks in the emulator** (2026-12-24): 19 recordings, 44 941 steps, no difference. One is of a track that was built in the game's editor and driven to the finish, 13 are of odd ones (the first drive agrees at once, without Y before it), three go over the
+24 blocks below (19 801 steps), one is of a track without a finish, where the drive simply goes on, and one of a track with 0 laps, four times around: the game counts to -1, -2, -3, -4 and never ends it.
 
-**Still only the host build, no real game in an emulator:** the 24 blocks below, a track without a finish, one with 0 laps, and puzzles with blocks placed. The recordings that were asked for:
+**Still only the host build, no real game in an emulator:** puzzles with blocks placed. The recordings that were asked for:
 
 | | What | Why |
 |---|---|---|
 | 1, **done** | Each platform track to the finish, with the 15 files `tmds-oracle/tests/drives/pla-*.txt`: same form as `tools/emulator-trace/cases`, from update 0 of the countdown on, buttons for each update. If time is short: `pla-practice-0` (2 retries), `pla-practice-1` (none) and `pla-extreme-1` (6) | the acceptance of this milestone; 14 of them have retries |
 | 2, **done** | One of them with X at the first ring of a Stadium track, one with Y after two retries | the count goes back to 0 |
 | 3, **done** | The lower screen at the finish of a platform track, in pictures, 60 steps before to 200 after | how the number blinks |
-| 4, **save made** | `new-blocks.sav`: three tracks of ours, one per environment, on which the 24 blocks stand that no track has; driven over each with `drives/own-stadium.txt`, `own-desert.txt`, `own-rally.txt` | blocks nobody has seen in the real game's physics |
-| 5, **save made** | `no-end.sav`: one own track without a finish, and one with 0 laps, four times around | whether the race loads as the code says, and never ends |
-| 7, **save made** | `loads.sav`: the two tracks that hang the game, with ever fewer blocks: which of them load? | where the limit is (custom-tracks.md 5.1) |
+| 4, **done** | `new-blocks.sav`: three tracks of ours, one per environment, on which the 24 blocks stand that no track has; driven over each with `drives/own-stadium.txt`, `own-desert.txt`, `own-rally.txt` | blocks nobody has seen in the real game's physics |
+| 5, **done** | `no-end.sav`: one own track without a finish, and one with 0 laps, four times around | whether the race loads as the code says, and never ends |
+| 7, **done** | `loads.sav`: the two tracks that hang the game, with ever fewer blocks, and how much memory they take | why they hang, and where the limit is (custom-tracks.md 5.1) |
 | 6, **done**, with the other six | `puz/practice/0` (`puz-practice-0.txt`) over the grass to the finish, nothing placed | the puzzle's rules: one more update, and that nothing has to be placed |
 
 The saves are made up and lie beside the recordings, outside the repository, with a text that says what to do.
@@ -160,8 +314,11 @@ The saves are made up and lie beside the recordings, outside the repository, wit
 
 1. **Platform** (*built*): goals and grades by retries, `Race` without medals, display, card, what is held; the search and its drives; tests.
 2. **Own tracks** (*built*): ghosts by layout; the sentences of 2; 0 laps; the save files for the emulator.
+   - **What is said before the drive** is a line above the bar, and stays there when somebody has driven.
+   - **Names of tracks:** `tmds_session::track_named` reads both kinds, `sta/easy/0` and `own/race/stadium/<fingerprint>`. Whoever takes a name out of a session, a table or a stored list (hunting, scripts that join the app) has to ask it; `TrackSource::parse` knows the game's only.
+   - **The builder's track and the open one:** `TracksView::drive_on` remembers the track it was given. Other balloons or another time of day of the open track no longer put that one's ground under it.
    - **From the track builder** (*built*): the library knows the layouts of the tracks that are built here beside those of the saves (`know_built_tracks`), and `TracksView::open_layout` opens such a track if no save has the layout (`tracks/build/shown.rs`). It is shown like any other race, with *Build on it*. If the track is another one by now, the library says that the drive is from an earlier state of it: it knows those layouts from the track's file (`before`, `times`). The name stands on the page only, never in a message, which goes into the log.
-3. **Puzzles as given:** goals by time, the sentence, one lap.
+3. **Puzzles as given** (*built*): goals by time, the sentence, one lap, no times at the checkpoints; what the game gives and allows is in 3.2 to 3.4, and the plan for solving them in the builder in 3.5 to 3.9.
 
 **Where:** goals and what is better in `tmds-session/src/score.rs`, a file of its own; the others only ask it.
 
@@ -169,4 +326,4 @@ The saves are made up and lie beside the recordings, outside the repository, wit
 
 1. Of the same number of retries the faster drive is better. The game only counts retries.
 2. Tracks without a finish can be driven, and it says so before.
-3. Puzzles as given now, clearly labelled: *The game lets you build the missing blocks first. That comes with the track builder.*
+3. Puzzles as given now, clearly labelled: *The game lets you build the missing blocks first. That comes with the track builder.* After the review it goes on: *Without them you may not get to the finish.*

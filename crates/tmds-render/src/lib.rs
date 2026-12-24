@@ -14,50 +14,70 @@
 //! - Output: an [`OffscreenTarget`] (colour + depth) the app can show as a texture, or an
 //!   [`RgbaImage`] through [`render_to_rgba`] (headless).
 //!
+//! Without the feature `gpu` only what needs no graphics card is there: the types, the formulas and presets, a track's sky and
+//! ground, and [`validate_model`].
+//!
 //! Every formula has a CPU reference in [`formula`] that the shader mirrors. Deviations from the
 //! hardware are listed in `docs/render.md`.
 
+mod check;
+#[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "gpu")]
 mod headless;
+#[cfg(feature = "gpu")]
+mod health;
 // The shared test device is written against the public API, as the integration tests use it.
 #[cfg(test)]
 extern crate self as tmds_render;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "gpu", not(target_arch = "wasm32")))]
 #[path = "../tests/common/mod.rs"]
 mod test_gpu;
 
 pub mod formula;
 pub mod math;
 pub mod model;
+#[cfg(feature = "gpu")]
 pub mod over;
+#[cfg(feature = "gpu")]
 pub mod overlay;
 pub mod presets;
+#[cfg(feature = "gpu")]
 pub mod ribbon;
 pub mod scene;
+mod surface;
 pub mod track;
 
+pub use check::{ModelStats, validate_model};
+#[cfg(feature = "gpu")]
 pub use gpu::{
     COLOR_FORMAT, DEPTH_EQUAL_TOLERANCE, DrawInstance, GpuImage, GpuModel, GpuWork,
-    MAX_TARGET_SIDE, ModelStats, OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba,
-    validate_instances, validate_model,
+    MAX_TARGET_SIDE, OffscreenTarget, Renderer, RgbaImage, SceneStats, png_rgba,
+    validate_instances,
 };
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 pub use headless::render_to_rgba_blocking;
+#[cfg(feature = "gpu")]
 pub use headless::{HeadlessGpu, create_device, create_gpu, render_to_rgba};
+#[cfg(feature = "gpu")]
+pub use health::{GpuHealth, MAX_KEPT_GPU_ERRORS};
 pub use model::limits;
 pub use model::{
     Material, MaterialTexture, Mesh, PolygonMode, Primitive, PrimitiveKind, RenderModel, Rgb5,
     RgbaTexture, TexGen, Vertex,
 };
+#[cfg(feature = "gpu")]
 pub use over::{DS_SCREEN, OverDraw, OverFit};
-pub use overlay::{
-    Filled, GpuOverlay, Line, LineOverlay, OverlayDraw, surface_color, validate_overlay,
-};
+#[cfg(feature = "gpu")]
+pub use overlay::{Filled, GpuOverlay, Line, LineOverlay, OverlayDraw, validate_overlay};
 pub use presets::Preset;
+#[cfg(feature = "gpu")]
 pub use ribbon::{Along, RibbonLook, RibbonPoint, RibbonWidth};
 pub use scene::{Camera, Fog, Light, ModelTransform, Scene, ToonShading, ViewMode, Wireframe};
+pub use surface::surface_color;
 
 /// Re-export of the wgpu this crate is built against.
+#[cfg(feature = "gpu")]
 pub use wgpu;
 
 /// Errors from uploading, rendering and reading back.
@@ -183,124 +203,4 @@ pub enum RenderError {
         /// The device's `max_buffer_size`.
         max: u64,
     },
-}
-
-/// Device-wide GPU failures, recorded instead of panicking: errors no error scope caught (wgpu's
-/// default handler panics on native) and the loss of the device. Install once per device
-/// ([`GpuHealth::install`]); the app shows what it records.
-#[derive(Clone, Default)]
-pub struct GpuHealth {
-    inner: std::sync::Arc<std::sync::Mutex<HealthState>>,
-    /// Called after something is recorded (an app requests a repaint, so the failure shows even when
-    /// nothing else redraws; on the web these callbacks arrive asynchronously).
-    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-}
-
-impl std::fmt::Debug for GpuHealth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GpuHealth")
-            .field("inner", &self.inner)
-            .field("wake", &self.wake.is_some())
-            .finish()
-    }
-}
-
-#[derive(Debug, Default)]
-struct HealthState {
-    lost: Option<String>,
-    errors: Vec<String>,
-    suppressed: usize,
-}
-
-/// Uncaptured errors kept until read ([`GpuHealth::take_errors`]); later ones are only counted.
-pub const MAX_KEPT_GPU_ERRORS: usize = 16;
-
-impl GpuHealth {
-    /// Installs the uncaptured-error handler and the device-lost callback on `device` (replacing
-    /// any installed before). Install it before creating anything on the device, so no error can
-    /// reach wgpu's default (panicking) handler first.
-    pub fn install(device: &wgpu::Device) -> Self {
-        Self::install_waking(device, None)
-    }
-
-    /// For tests: as if the device were lost now, without taking it from whoever shares it.
-    pub fn simulate_loss(&self) {
-        self.with(|s| s.lost = Some("simulated".into()));
-        self.wake();
-    }
-
-    /// [`GpuHealth::install`], and `wake` is called after every recorded error or device loss. It runs
-    /// inside wgpu's callback: keep it short and non-blocking (requesting a repaint is right), and it
-    /// must not panic.
-    pub fn install_waking(
-        device: &wgpu::Device,
-        wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-    ) -> Self {
-        let health = Self {
-            wake,
-            ..Self::default()
-        };
-        let h = health.clone();
-        device.on_uncaptured_error(std::sync::Arc::new(move |e: wgpu::Error| {
-            h.record_error(e.to_string());
-            h.wake();
-        }));
-        let h = health.clone();
-        device.set_device_lost_callback(move |reason, message| {
-            // `Destroyed` is an explicit `Device::destroy`, not a failure.
-            if reason != wgpu::DeviceLostReason::Destroyed {
-                h.with(|s| s.lost = Some(format!("{reason:?}: {message}")));
-                h.wake();
-            }
-        });
-        health
-    }
-
-    fn wake(&self) {
-        if let Some(w) = &self.wake {
-            w();
-        }
-    }
-
-    fn with<R>(&self, f: impl FnOnce(&mut HealthState) -> R) -> R {
-        let mut s = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(&mut s)
-    }
-
-    fn record_error(&self, e: String) {
-        self.with(|s| {
-            if s.errors.len() < MAX_KEPT_GPU_ERRORS {
-                s.errors.push(e);
-            } else {
-                s.suppressed += 1;
-            }
-        });
-    }
-
-    /// Why the device was lost, if it was. Nothing can be drawn on it afterwards.
-    #[must_use]
-    pub fn device_lost(&self) -> Option<String> {
-        self.with(|s| s.lost.clone())
-    }
-
-    /// Records the loss of the device as the callback would, for code that learns of it another way (and tests, which
-    /// cannot lose a device they share).
-    pub fn mark_lost(&self, reason: &str) {
-        self.with(|s| s.lost = Some(reason.to_owned()));
-        self.wake();
-    }
-
-    /// The uncaptured errors recorded since the last call, and how many more were dropped.
-    #[must_use]
-    pub fn take_errors(&self) -> (Vec<String>, usize) {
-        self.with(|s| {
-            (
-                std::mem::take(&mut s.errors),
-                std::mem::take(&mut s.suppressed),
-            )
-        })
-    }
 }

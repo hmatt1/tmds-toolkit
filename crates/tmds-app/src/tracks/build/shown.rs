@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use tmds_core::custom::{CustomTrack, PackedTrack};
-use tmds_core::tracks::{CustomSource, TimeOfDay, Track, TrackLibrary, TrackSource};
+use tmds_core::tracks::{CustomSource, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource};
 
 use tmds_session::build::BuiltTrack;
 use tmds_session::{BuildCopy, MAX_NAME, TrackName};
@@ -46,11 +46,20 @@ impl TracksView {
         self.open_built(track);
     }
 
-    /// Below what is said of a track that is not built here: a copy of it goes into the builder.
+    /// Below what is said of a track that is not built here: a copy of it goes into the builder. That of a puzzle is a race, and no way to solve it.
     pub(in crate::tracks) fn copy_button(&self, ui: &mut egui::Ui, o: &Opened) {
         let mut w = Widgets::new(ui, &self.playback.studio);
-        let hover = "Makes a copy with the same blocks, which is yours to change. This track stays as it is.";
-        if !w.button_here(egui::Button::new(words::BUILD_ON_A_COPY), hover) {
+        let (text, hover) = match o.track.source.kind {
+            TrackKind::Puzzle => (
+                words::COPY_OF_A_PUZZLE,
+                "Makes a race with the same blocks, which is yours to change with any block of the game. The puzzle stays as it is.",
+            ),
+            _ => (
+                words::BUILD_ON_A_COPY,
+                "Makes a copy with the same blocks, which is yours to change. This track stays as it is.",
+            ),
+        };
+        if !w.button_here(egui::Button::new(text), hover) {
             return;
         }
         let (of, base) = (o.track.identity(), self.copy_base(o));
@@ -86,15 +95,16 @@ impl TracksView {
         }
     }
 
-    /// Shows the track with this layout, if one is built here.
-    pub(in crate::tracks) fn open_built(&mut self, track: TrackSource) {
+    /// Shows the track with this layout, if one is built here. Whether there is one.
+    pub(in crate::tracks) fn open_built(&mut self, track: TrackSource) -> bool {
         if self.built_as(track).is_none() {
-            return;
+            return false;
         }
         self.own.leave();
         self.own.listed = true;
         self.open(track);
         self.reveal = false;
+        true
     }
 
     /// Places it for [`TracksView::open`].

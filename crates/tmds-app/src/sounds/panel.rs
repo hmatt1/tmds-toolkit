@@ -138,6 +138,7 @@ struct Scene {
     /// A track that somebody has built.
     own_track: bool,
     platform: bool,
+    puzzle: bool,
     /// Whoever drives is compared with a ghost that is no medal.
     against_own: bool,
     /// Other cars smoke or have their lamps lit, too.
@@ -152,6 +153,7 @@ impl Scene {
             driving: s.drive.is_on(),
             own_track: track.is_some_and(|t| t.as_custom().is_some()),
             platform: track.is_some_and(|t| t.kind == TrackKind::Platform),
+            puzzle: track.is_some_and(|t| t.kind == TrackKind::Puzzle),
             against_own: against.is_some_and(|k| k.medal().is_none()),
             adds_to_others: Effect::sights().any(|e| s.doc.effect(e).on && s.is_of_others(e)),
         }
@@ -197,6 +199,10 @@ fn words(e: Effect, how: How, now: Scene, of_others: bool) -> Option<(&'static s
              still with the race, and begins anew after a long pause.",
         ),
         (_, Effect::RaceDisplay) => ("partly ours", about_display(now)),
+        (_, Effect::Fades) if now.driving && now.puzzle => (
+            "partly ours",
+            "After your drive the picture goes to white as in the game. There it comes back with the results, here with your last picture.",
+        ),
         (_, Effect::Fades) if now.driving => (
             "partly ours",
             "After your race the picture goes to white as in the game. There it comes back with a replay behind the results, here with your last picture.",
@@ -222,11 +228,15 @@ fn words(e: Effect, how: How, now: Scene, of_others: bool) -> Option<(&'static s
                 " On a platform track the game counts your retries instead of the time.",
             ),
             (
+                now.puzzle,
+                " In a puzzle the game shows no times at the checkpoints.",
+            ),
+            (
                 now.own_track,
                 " On a track of somebody's own the game shows no difference to a ghost at the checkpoints; here you see it.",
             ),
             (
-                now.against_own && !now.own_track,
+                now.against_own && !now.own_track && !now.puzzle,
                 " The game compares you with a medal's ghost only, not with one of your own.",
             ),
         ] {

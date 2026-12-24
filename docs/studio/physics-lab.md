@@ -65,14 +65,14 @@ New is one module, `tmds-sim/src/record/`: `rules.rs` is a table with a line for
   game, a button, or another equation), and the result that the simulation had.
 - **`Equation::recompute()`** works the result out from the inputs alone, with the game's rounding.
 
-**Tests** (`tmds-session/tests/record_vs_game.rs`, `tmds-sim/tests/record.rs`): in every step of all 200 traces of the real game (655 953 steps, 44 million equations of 105 rules), and of made-up drives and moments without a ROM, which have the other two rules, too: each
+**Tests** (`tmds-session/tests/record_vs_game.rs`, `tmds-sim/tests/record.rs`): in every step of all 205 traces of the real game (683 515 steps, 46 million equations of 105 rules), and of made-up drives and moments without a ROM, which have the other two rules, too: each
 equation recomputed gives the simulation's number; an input that comes from another equation is that one's result; all changes of the velocity and of the turning add up to the whole change; every part of the car that rules use is explained
 (`StepRecord::unexplained` is empty); and the record ends in the same state as the step, to the last bit.
 
 **The formula that people read is tested by itself.** Recomputing says nothing about the text beside it. So the formulas have a fixed notation (`Equation::formula`), and `tmds-sim/tests/shown` reads them as text and works them out in plain
 numbers, together with how far off the game's rounding can be. `tests/formulas.rs` and `record_vs_game.rs` hold against it:
 
-- the formula of every equation, in all 200 traces and in the made-up moments, gives the simulation's number;
+- the formula of every equation, in all 205 traces and in the made-up moments, gives the simulation's number;
 - the reasons (*because speed is below 2*) are true;
 - one input after the other is changed, and the formula goes along with the calculation. An input that never matters is a mistake, or is named in the test with its reason;
 - every case of every rule is counted. Cases that change nothing have no equation in a record; they are reached by changed inputs;

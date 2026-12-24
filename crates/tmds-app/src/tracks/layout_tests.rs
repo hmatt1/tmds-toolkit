@@ -188,8 +188,16 @@ fn it_is_said_what_a_track_lacks_for_a_drive() {
     let finish = *lines.pieces.iter().find(line).expect("a finish");
     lines.pieces.truncate(61);
     lines.pieces.extend([finish; 65]);
+    let mut second = endless.clone();
+    second.laps = 2;
+    second.pieces.push([finish[0], 0, 1, 0, 1]);
     let cases = [
         (whole.clone(), true, "Nobody has driven here yet."),
+        (
+            second,
+            true,
+            "Here a lap ends at the start and at the finish, whichever you cross.",
+        ),
         (
             without(Role::Finish),
             true,
@@ -223,6 +231,13 @@ fn it_is_said_what_a_track_lacks_for_a_drive() {
             let (time, _) = h.drive_with(&[(400, vec!["a".to_owned()])], true);
             assert_eq!(time, -1, "{says}: there is a time");
             assert_eq!(h.there().0.len(), 1, "{says}: kept without a finish");
+            // And it is still said when somebody has driven.
+            h.frames(3);
+            assert_eq!(
+                h.w.text.contains(says),
+                !says.starts_with("Nobody"),
+                "{says}"
+            );
         }
     }
     // The tenth of one kind beside each other: nobody has built that yet.
@@ -230,5 +245,44 @@ fn it_is_said_what_a_track_lacks_for_a_drive() {
     track.placement.pieces[3].dup.outcome = tmds_core::tracks::DupOutcome::Exhausted;
     let e = h.v.drive_on(Arc::new(track)).expect_err("no shape");
     assert!(e.message.contains("More than nine blocks of one kind"));
+    h.no_problems();
+}
+
+/// Whoever builds drives on a track that is not the open one. What is changed about the open one, its balloons or the time of day, does not put its ground under
+/// the car.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_built_track_keeps_its_ground() {
+    let mut h = rom_hall(None);
+    h.select("ral/practice/0");
+    let track = Arc::clone(&h.v.opened.as_ref().expect("open").track);
+    let mut p = saved(&track, "MINE");
+    p.pieces.pop();
+    let own = Arc::new(h.placed(&p));
+    let is = own.identity();
+    h.v.drive_on(own).expect("can be driven");
+    let layout = |h: &Hall, balloon| {
+        let build = h.v.grounds().expect("a ground")(balloon).expect("read");
+        let world = build().expect("a world");
+        let id = world.track.id.as_ref().expect("a track");
+        id.layout.fingerprint()
+    };
+    let open = h.v.selected.expect("a track");
+    for balloon in [1, 2, 0] {
+        h.v.options.balloon_variant = balloon;
+        h.v.place(open, Some(tmds_core::tracks::TimeOfDay::Set));
+        assert_eq!(h.v.playback.race().map(|r| r.source), Some(is));
+        assert_eq!(Some(layout(&h, balloon)), is.layout, "balloon {balloon}");
+    }
+    h.call_person("drive.start", json!({}));
+    h.wait("the car", |h| h.v.playback.state().drive.wheel().is_some());
+    let id = h.ground().track.id.clone().expect("a track");
+    assert_eq!(Some(id.layout.fingerprint()), is.layout);
+    // The open one again: it gets its own, with the balloons that are chosen now.
+    h.call_person("drive.stop", json!({}));
+    h.v.open_ghosts();
+    h.v.options.balloon_variant = 2;
+    h.v.place(open, Some(tmds_core::tracks::TimeOfDay::Day));
+    assert_eq!(layout(&h, 2), tmds_core::ghosts::track_layout(&track));
     h.no_problems();
 }

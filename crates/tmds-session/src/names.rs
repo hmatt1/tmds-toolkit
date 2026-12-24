@@ -96,8 +96,9 @@ impl<'de> Deserialize<'de> for GhostRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrackName(pub TrackSource);
 
-/// A track by its name in the files, or a layout by its fingerprint.
-pub(crate) fn track_named(name: &str) -> Option<TrackSource> {
+/// A track by its name in the files, or a layout by its fingerprint (`own/race/stadium/...`). Whoever reads a track's name that a session has given asks this:
+/// [`TrackSource::parse`] knows the game's only.
+pub fn track_named(name: &str) -> Option<TrackSource> {
     TrackSource::parse(name).or_else(|| TrackSource::parse_own(name))
 }
 
@@ -112,7 +113,8 @@ pub fn track_title(t: &TrackSource) -> String {
 }
 
 impl TrackName {
-    fn parse(text: &str) -> Option<Self> {
+    /// Reads `sta/easy/0`, or its name in the app, like `Stadium B1`.
+    pub fn parse(text: &str) -> Option<Self> {
         let plain = |s: &str| s.replace(char::is_whitespace, "").to_lowercase();
         let wanted = plain(text);
         let by_title = || {

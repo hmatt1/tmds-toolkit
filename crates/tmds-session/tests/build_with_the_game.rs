@@ -265,8 +265,8 @@ fn a_track_made_in_the_game_is_built_again() {
     assert_eq!(theirs, MADE_IN_DS);
 }
 
-/// Every track of the game can be built on: the copy is laid out exactly like it, so that a drive on one is a drive on the other, and is a track of one's own from then
-/// on. It has a hint where it is from, and nothing else of the game's.
+/// Every track of the game can be built on: the copy is laid out exactly like it, and is a track of one's own. On that of a race or a platform track the same rules
+/// hold; that of a puzzle is a race. It has a hint where it is from, and nothing else of the game's.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn every_track_of_the_game_can_be_built_on() {

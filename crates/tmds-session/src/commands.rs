@@ -1077,13 +1077,39 @@ of_the_host! {
         track: Option<TrackName>,
     }
 
-    /// Opens a race, with its medal ghosts and the project's own, or a platform track, which has only the project's. Whoever drives on the one before does not any more; the ghosts stay in the project.
+    /// Opens a race, with its medal ghosts and the project's own, or a platform track or a puzzle as it is given, which have only the project's. Whoever drives on the one before does not any more; the ghosts stay in the project.
     Job TracksOpen = "tracks.open" {
         /// Which one, like `sta/easy/0`, or by its name in the app, like `Stadium B1`.
         track: TrackName,
     } optional {
         /// Which balloons it has, from 0 to 2: the game picks them at random, and on eight tracks cars can hit them. 0, if it is left out.
         balloon: Option<u32>,
+    }
+
+    /// Saves something of the game as a 3D model for Blender and other programs: a model, a block, a car or a whole track, as one `.glb` file (glTF 2.0). One
+    /// unit is a metre, up is Y. Light and reflections stand still, as seen from in front of it. The models belong to the makers of the game.
+    Query ModelsExport = "models.export" {
+        /// What: a block like `sta/0x07`, a car like `desert/3` or `desert/3/shop` (its skin from 1 to 16; then `race`, `others`, `shop` or `choose`), a track
+        /// like `sta/easy/0` or `Stadium B1`, one that is built here like `t4` or `last`, one that somebody has built by the name it has while it is open, or the
+        /// path of a model like `graphics/tracks/sta/road.nsbmd`.
+        what: String,
+        /// Where it goes: a file ending in `.glb`. With `return` the answer has the `bytes`, in base64; a track can have a megabyte.
+        to: Target,
+    } optional {
+        /// Whose light it has. `game`, if it is left out.
+        light: ModelLight,
+        /// A block or a track: also what cars really drive on, in a scene of its own, which most programs don't show at first.
+        collision: bool,
+        /// Also the simpler models that the game shows from far away, in a scene of their own. Not every block has one; of cars only the one of a race.
+        distance: bool,
+        /// A track: also its ground, its sky and what stands around it. They are far larger than the track.
+        landscape: bool,
+        /// A block as it is above the ground.
+        raised: bool,
+        /// Only for a track. Its own, if it is left out.
+        time_of_day: Option<TimeOfDayName>,
+        /// Whether a file that is there already is replaced.
+        overwrite: Overwrite,
     }
 
     /// Tells about a video of the race as it is on the screen now, without making it: how long and about how big it gets, and whether this computer can make it.
@@ -1168,6 +1194,36 @@ impl<'de> Deserialize<'de> for CallId {
 impl crate::shape::Shape for CallId {
     fn schema() -> Json {
         serde_json::json!({ "type": ["string", "integer"] })
+    }
+}
+
+/// Whose light a saved model has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelLight {
+    /// The game's, in the colours: it looks as in the game everywhere.
+    #[default]
+    Game,
+    /// That of the program that opens it, for a scene with lamps of its own.
+    Program,
+}
+
+/// A time of day, as the game's files call it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeOfDayName {
+    Rise,
+    Day,
+    Set,
+}
+
+impl From<TimeOfDayName> for tmds_core::tracks::TimeOfDay {
+    fn from(t: TimeOfDayName) -> Self {
+        match t {
+            TimeOfDayName::Rise => Self::Rise,
+            TimeOfDayName::Day => Self::Day,
+            TimeOfDayName::Set => Self::Set,
+        }
     }
 }
 

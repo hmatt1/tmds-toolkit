@@ -87,7 +87,7 @@ pub const HELP: &[Help] = &[
     row(
         "tracks.get",
         r#"{ "track": "sta/practice/0" }"#,
-        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, or on a platform track the `respawns` that are still enough, `start_m`, `open`.",
+        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, or on a platform track the `respawns` that are still enough, `to_build_with` (a puzzle: which `block` it gives, the `count`, and its `slot` in the game's bar; else `null`), `start_m`, `open`.",
     ),
     row(
         "tracks.open",
@@ -412,6 +412,11 @@ pub const HELP: &[Help] = &[
             r#"{ "to": { "path": "ghosts/race.mp4" }, "without": ["names"] }"#,
             "All of `video.get_plan`, and `job`, `state`.",
         ),
+    ),
+    row(
+        "models.export",
+        r#"{ "what": "sta/0x07", "to": { "path": "ghosts/finish.glb" }, "collision": true }"#,
+        "`name`, `triangles`, `lost`: in sentences what of it other programs cannot show. With `return` the file as `bytes`, in base64; with a path `path`, `size`, `replaced`.",
     ),
     row("ghosts.remove", r#"{ "ghosts": "g1" }"#, COUNT),
     // `g5` is another run.

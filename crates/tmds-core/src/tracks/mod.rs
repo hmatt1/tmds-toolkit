@@ -35,6 +35,7 @@ pub mod fx;
 mod medals;
 mod memory;
 mod place;
+mod puzzle;
 mod scene;
 mod source;
 mod start;
@@ -53,6 +54,7 @@ pub use place::{
     Placement, RAISED_ABOVE, RALLY_FIRST_ID, RALLY_PILLAR_STOP_ID, ROTATION_ANGLES_ADDR,
     TILTED_CHECKPOINT_ID, TrackCode, TriggerBox, TriggerKind, Y_OFFSETS_ADDR, place,
 };
+pub use puzzle::{Stock, puzzle_stock};
 pub use scene::{
     COLOR_DIVISOR, FAR_CLIP, FOG_OFFSET, FOG_SLOPE, GROUND_ALPHA, GROUND_TEXCOORD, Ground,
     GroundQuad, NEAR_CLIP, PRESET_NUMBERS, SKY_SCALE, SLOT0_LIGHT_MASK, SLOT1_LIGHT_MASK, Scene,

@@ -16,7 +16,7 @@ pub struct Loaded {
     /// Not shown at all: it could not be read, converted or uploaded (`problems` says why).
     pub failed: bool,
     pub gpu: Option<tr::GpuModel>,
-    /// The start piece's materials with the other lamps ([`scene::Converted::lit`]).
+    /// The start piece's materials with the other lamps ([`tmds_models::Converted::lit`]).
     pub lit: Option<[Vec<tr::Material>; 2]>,
     pub bounds: Option<Bounds>,
     pub problems: Vec<String>,
@@ -163,7 +163,7 @@ impl Stage {
                 problems: Vec::new(),
                 stats: tr::ModelStats::default(),
             };
-            match converter.convert(&self.plan, spec, read) {
+            match converter.convert(self.plan.colours(), spec, read) {
                 Ok(c) => {
                     loaded.bounds = c.bounds;
                     loaded.lit = c.lit;

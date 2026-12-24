@@ -355,7 +355,13 @@ fn a_thing_is_what_its_bytes_are() {
     for (on, comes) in [
         ("sta/easy/0", Some("sta/easy/0")),
         ("pla/easy/0", Some("pla/easy/0")),
-        ("puz/easy/0", None),
+        ("puz/easy/0", Some("puz/easy/0")),
+        ("tracks/prebuild0", None),
+        (
+            "own/race/desert/0123456789012345678901234567890123456789",
+            Some("own/race/desert/0123456789012345678901234567890123456789"),
+        ),
+        ("own/race/desert/C:/Users/somebody", None),
         ("../sta/easy/0", None),
         ("C:/Users/somebody", None),
         ("", None),

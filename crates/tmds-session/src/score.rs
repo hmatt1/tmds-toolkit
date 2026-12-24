@@ -158,6 +158,11 @@ impl Race {
         self.source.kind == TrackKind::Platform
     }
 
+    /// Whether the game shows the time at a checkpoint: neither on a platform track nor in a puzzle (`raceHudOnCheckpoint`).
+    pub fn has_times_at_checkpoints(&self) -> bool {
+        self.source.kind == TrackKind::Race
+    }
+
     /// What a finish would have won, by the game's rule: a time has to be less than the goal, retries as few.
     pub fn grade_of(&self, score: Score) -> Option<Grade> {
         if score.retries == Retries::DontCount {

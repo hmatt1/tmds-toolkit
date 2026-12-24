@@ -189,6 +189,15 @@ impl Trace for Touched<'_> {
     }
 }
 
+/// The race is over, or the car is near a sixth piece, for which the game has no room.
+fn how_it_ended(s: &State) -> &'static str {
+    if s.race.over {
+        "races over"
+    } else {
+        "sixth pieces"
+    }
+}
+
 /// Short drives beside one piece, from made-up moments, compared in every update. How often the car has touched it.
 fn beside(
     course: &Course,
@@ -236,7 +245,7 @@ fn beside(
             match step_both(course, &mut s, raw, g, &mut touched) {
                 Ok(true) => seen(n, &before, &s),
                 Ok(false) => {
-                    n.add("ends");
+                    n.add(how_it_ended(&s));
                     g.track(&course.game, 0).unwrap();
                     break;
                 }
@@ -340,15 +349,15 @@ fn every_block_agrees() {
 }
 
 /// Tracks as nobody would build them: any blocks anywhere, in each other, without a finish or a checkpoint, with several starts.
-#[test]
-#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
-fn odd_tracks_agree() {
+/// `with_laps`: the first block is a multilap start, where the rules have most to decide: a finish of its own beside it, a second such start, no checkpoint, 0 laps;
+/// and the car is thrown through the lines.
+fn odd_tracks(seed: u64, count: usize, with_laps: bool) -> Counts {
     let mut g = open_game();
-    let mut rng = Rng(0x0DD_7AC5);
+    let mut rng = Rng(seed);
     let mut n = Counts::default();
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
     let mut made = 0;
-    while made < 240 {
+    while made < count {
         let env = Environment::ALL[made % 3];
         let ids: Vec<u8> = tracks()
             .catalog
@@ -360,6 +369,7 @@ fn odd_tracks_agree() {
             .collect();
         let [starts, finishes, checkpoints] =
             [Role::Start, Role::Finish, Role::Checkpoint].map(|r| with_role(env, r));
+        let multilap = with_role(env, Role::Multilap);
         let count = rng.pick(&[1, 3, 10, 40, 80, 110]);
         let cell = |id: u8, rng: &mut Rng| {
             [
@@ -370,7 +380,20 @@ fn odd_tracks_agree() {
                 rng.range(0, 17) as u8,
             ]
         };
-        let mut pieces = vec![cell(rng.pick(&starts), &mut rng)];
+        let mut pieces = Vec::new();
+        let mut has_checkpoints = true;
+        if with_laps {
+            pieces.push(cell(rng.pick(&multilap), &mut rng));
+            has_checkpoints = !rng.chance(3);
+            if rng.chance(2) {
+                pieces.push(cell(rng.pick(&finishes), &mut rng));
+            }
+            if rng.chance(3) {
+                pieces.push(cell(rng.pick(&multilap), &mut rng));
+            }
+        } else {
+            pieces.push(cell(rng.pick(&starts), &mut rng));
+        }
         for _ in 0..count {
             let id = match rng.below(12) {
                 0 => rng.pick(&finishes),
@@ -378,9 +401,15 @@ fn odd_tracks_agree() {
                 2 if rng.chance(4) => rng.pick(&starts),
                 _ => rng.pick(&ids),
             };
-            pieces.push(cell(id, &mut rng));
+            if has_checkpoints || !checkpoints.contains(&id) {
+                pieces.push(cell(id, &mut rng));
+            }
         }
-        let laps = rng.pick(&[1, 1, 2, 3, 9]);
+        let laps = rng.pick(if with_laps {
+            &[0, 1, 2, 3, 9]
+        } else {
+            &[1, 1, 2, 3, 9]
+        });
         // Whatever sticks out of the grid is taken out again, as the editor would not have allowed it.
         let track = loop {
             match own(env, pieces.clone(), laps, rng.chance(3)) {
@@ -410,9 +439,14 @@ fn odd_tracks_agree() {
         let p = &track.placement;
         for (what, is) in [
             ("without a finish", p.finish.is_empty()),
-            ("without a checkpoint", p.checkpoint_count == 0),
+            ("without a checkpoint", p.checkpoints.is_empty()),
             ("with blocks in each other", !p.overlaps.is_empty()),
             ("with laps", track.table.lap_count > 1),
+            ("with 0 laps", track.table.lap_count == 0),
+            ("with a finish beside the multilap start", {
+                let is_multilap = |i: &usize| p.pieces[*i].has_role(Role::Multilap);
+                p.start.as_ref().is_some_and(is_multilap) && !p.finish.iter().all(is_multilap)
+            }),
         ] {
             if is {
                 n.add(format!("tracks {what}"));
@@ -434,17 +468,16 @@ fn odd_tracks_agree() {
             match step_both(&course, &mut s, raw, &mut g, &mut ()) {
                 Ok(true) => seen(&mut n, &before, &s),
                 Ok(false) => {
-                    n.add(if s.race.over {
-                        "races over"
-                    } else {
-                        "sixth pieces"
-                    });
+                    n.add(how_it_ended(&s));
                     break;
                 }
                 Err(e) => panic!("{}, update {u}: {e}", course.name),
             }
         }
         g.track(&course.game, 0).unwrap();
+        if with_laps {
+            through_the_lines(&course, 40, &mut g, &mut rng, &mut n);
+        }
         for _ in 0..12 {
             let piece = rng.below(course.world.track.pieces.len() as u64) as u8;
             beside(&course, piece, 2, &mut g, &mut rng, &mut n);
@@ -452,6 +485,96 @@ fn odd_tracks_agree() {
     }
     eprintln!("refused: {refused:#?}");
     n.print("odd tracks:");
+    assert!(refused.is_empty());
+    n
+}
+
+/// With all checkpoints passed or none, just before a checkpoint, a start or a finish and through it, forwards or backwards.
+fn through_the_lines(
+    course: &Course,
+    count: usize,
+    g: &mut SimGame<'_>,
+    rng: &mut Rng,
+    n: &mut Counts,
+) {
+    use tmds_sim::math::{add, cross, scale, unit};
+    let map = &course.world.track;
+    let start = course.world.start(Buttons::NONE);
+    for _ in 0..count {
+        let line = rng.pick(&map.triggers);
+        let mut s = start;
+        let way = scale(line.normal, rng.pick(&[0x1000, -0x1000]));
+        s.car.body = tmds_sim::Frame {
+            left: unit(cross([0, 0x1000, 0], way)),
+            up: [0, 0x1000, 0],
+            forward: way,
+            position: add(line.centre, scale(way, rng.range(-0x8000, -0x800))),
+        };
+        s.car.velocity = scale(way, rng.range(0x4000, 0x30000));
+        s.near = near_of(map, &[line.piece], NO_PIECE);
+        s.race.shown = s.car.body;
+        (
+            s.race.waiting_for_start,
+            s.race.counting_down,
+            s.race.started,
+        ) = (false, false, true);
+        s.race.clock = rng.range(0, 0x40000);
+        s.race.skip_first_crossing = rng.chance(5);
+        let all = !rng.chance(4);
+        let at = s.race.shown.position;
+        for (line, is) in map.triggers.iter().zip(s.race.triggers_mut(map)) {
+            is.side = line.side(at);
+            is.armed &= !all;
+        }
+        set_game(&course.world, &s, g);
+        same_state(&course.world, &s, g)
+            .unwrap_or_else(|e| panic!("{}: the state: {e}", course.name));
+        for u in 0..60 {
+            let before = s;
+            match step_both(course, &mut s, Buttons::ACCELERATE, g, &mut ()) {
+                Ok(true) => {
+                    seen(n, &before, &s);
+                    let ended = before.race.laps_left != s.race.laps_left;
+                    if ended && !map.pieces[usize::from(line.piece)].bodies.is_empty() {
+                        let id = map.pieces[usize::from(line.piece)].id;
+                        let roles = tracks().catalog.env(map.environment).roles_of(id);
+                        let which = if roles.contains(&Role::Multilap) {
+                            "laps ended at a start"
+                        } else {
+                            "laps ended at a finish"
+                        };
+                        n.add(which);
+                    }
+                }
+                Ok(false) => {
+                    n.add(how_it_ended(&s));
+                    g.track(&course.game, 0).unwrap();
+                    break;
+                }
+                Err(e) => panic!("{}, a line, update {u}: {e}", course.name),
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn odd_tracks_with_laps_agree() {
+    let n = odd_tracks(0x1AB5, 150, true);
+    n.at_least(&[
+        ("tracks with 0 laps", 15),
+        ("tracks without a checkpoint", 30),
+        ("tracks with a finish beside the multilap start", 60),
+        ("laps ended at a start", 300),
+        ("laps ended at a finish", 100),
+        ("updates", 500_000),
+    ]);
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn odd_tracks_agree() {
+    let n = odd_tracks(0x0DD_7AC5, 240, false);
     n.at_least(&[
         ("updates", 1_200_000),
         ("checkpoints", 400),
@@ -462,7 +585,8 @@ fn odd_tracks_agree() {
         ("tracks with blocks in each other", 100),
         ("tracks with laps", 120),
     ]);
-    assert!(refused.is_empty());
+    // Every one of them went on to its end.
+    n.none_of(&["sixth pieces"]);
 }
 
 /// The 24 blocks that no track of the game has in any form, on three tracks of ours, one for each environment: from a start high up onto one of them after the

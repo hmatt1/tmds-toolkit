@@ -7,8 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value as Json, json};
+use tmds_core::pieces::Environment;
 use tmds_core::tracks::TrackSource;
-use tmds_session::{Error, Needs, Options, made_up, specs, to_base64};
+use tmds_models::wanted::{Refused, What, Wishes};
+use tmds_models::{Thing, synth, things};
+use tmds_render::presets::Preset;
+use tmds_session::{Error, Kind, Needs, Options, made_up, specs, to_base64};
 
 use crate::folders::tests::Room;
 use crate::help::{HELP, Place, VISIT, help};
@@ -44,6 +48,121 @@ impl Tracks for MadeUp {
     fn blocks(&self) -> Option<Arc<tmds_session::build::BlockKit>> {
         Some(Arc::new(tmds_session::build::made_up::kit()))
     }
+
+    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, Refused> {
+        if wishes.raised {
+            return Err(Refused::Wish("it looks the same above the ground".into()));
+        }
+        if *what == What::Block(Environment::Stadium, 0xff) {
+            return Err(Refused::NotFound("there is no such block".into()));
+        }
+        let bytes = synth::Spec::new(2).with_tex0().build();
+        let read = |_: &str| Some(bytes.clone());
+        let made = things::model("graphics/a.nsbmd", Preset::Neutral, &read);
+        let mut out = made.map_err(Refused::Unreadable)?;
+        out.name = format!("{what:?}");
+        Ok(out)
+    }
+
+    fn model_of_own(
+        &self,
+        track: &tmds_core::custom::PackedTrack,
+        wishes: &Wishes,
+    ) -> Result<Thing, Refused> {
+        let mut out = self.model(&What::Model("own".into()), wishes)?;
+        out.name = format!("{} blocks", track.pieces.len());
+        Ok(out)
+    }
+}
+
+/// A track that is built here is a model as well: by its number, as the last one, and by the name it has when it is open.
+#[test]
+fn a_track_that_is_built_becomes_a_model() {
+    let room = Room::new();
+    let mut d = desk(&room);
+    let new = json!({ "environment": "stadium" });
+    let made = call(&mut d, "build.new", new).expect("a track");
+    let key = made["track"].as_str().expect("its name").to_owned();
+    let named = {
+        let s = d.host.session();
+        let own = s.own_track(&key, tmds_session::Caller::Connection(1));
+        let own = own.expect("a track's name").expect("there");
+        own.identity().expect("an environment").name()
+    };
+    for what in [key.as_str(), "last", named.as_str()] {
+        let one = json!({ "what": what, "to": "return" });
+        let said = call(&mut d, "models.export", one).expect("a model");
+        assert_eq!(said["name"], "1 blocks", "{what}");
+    }
+    // Without the last digit there is no such name, and with another one no such track.
+    let kind = |r: Result<Json, Error>| r.expect_err("refused").kind;
+    let other = format!(
+        "{}{}",
+        &named[..named.len() - 1],
+        if named.ends_with('0') { 1 } else { 0 }
+    );
+    for (what, why) in [
+        ("t99", Kind::NotFound),
+        (other.as_str(), Kind::NotFound),
+        ("t", Kind::Invalid),
+    ] {
+        let one = json!({ "what": what, "to": "return" });
+        assert_eq!(kind(call(&mut d, "models.export", one)), why, "{what}");
+    }
+}
+
+/// A model is written like a ghost: only where that is allowed, only as `.glb`, and nothing is replaced unasked.
+#[test]
+fn a_model_becomes_a_file() {
+    let room = Room::new();
+    let mut d = desk(&room);
+    let to = |path: &str| json!({ "what": "sta/0x07", "to": { "path": path } });
+    let kind = |r: Result<Json, Error>| r.expect_err("refused").kind;
+    let dry = Options {
+        dry_run: true,
+        ..Options::default()
+    };
+    let file = room.0.join("ghosts/a.glb");
+    let said = d.call("models.export", to("ghosts/a.glb"), &dry, &never);
+    assert_eq!(said.expect("tried")["would_replace"], false);
+    assert!(!file.exists());
+    let said = call(&mut d, "models.export", to("ghosts/a.glb")).expect("written");
+    let bytes = std::fs::read(&file).expect("there");
+    assert_eq!(said["size"], bytes.len());
+    assert!(said["bytes"].is_null() && said["triangles"] == 4, "{said}");
+    tmds_models::read(&bytes, tmds_models::Reading::Others).expect("a model");
+    // The same in the answer.
+    let back = json!({ "what": "sta/0x07", "to": "return" });
+    let said = call(&mut d, "models.export", back.clone()).expect("given");
+    assert_eq!(said["bytes"], to_base64(&bytes));
+
+    let again = call(&mut d, "models.export", to("ghosts/a.glb"));
+    assert_eq!(kind(again), Kind::Exists);
+    let ghost = call(&mut d, "models.export", to("ghosts/a.ghost"));
+    assert_eq!(kind(ghost), Kind::Invalid);
+    let none = json!({ "what": "sta/0xff", "to": "return" });
+    assert_eq!(kind(call(&mut d, "models.export", none)), Kind::NotFound);
+    // A track also as every other command knows it.
+    for track in ["sta/easy/0", "Stadium B1", "stadium b1"] {
+        let one = json!({ "what": track, "to": "return" });
+        let said = call(&mut d, "models.export", one).expect("a track");
+        let name = said["name"].as_str().expect("a name");
+        assert!(name.starts_with("Track("), "{name}");
+    }
+    for bad in [
+        json!({ "what": "nothing", "to": "return" }),
+        json!({ "what": "sta/0x07", "to": "return", "raised": true }),
+        json!({ "what": "sta/0x07", "to": "return", "light": "sun" }),
+    ] {
+        assert_eq!(kind(call(&mut d, "models.export", bad)), Kind::Invalid);
+    }
+    let mut d = poor();
+    let refused = call(&mut d, "models.export", to("ghosts/b.glb"));
+    assert_eq!(kind(refused), Kind::NotAllowed);
+    call(&mut d, "models.export", back).expect("no file, no right");
+    let mut d = Desk::new(Headless::new(None), Rights::default());
+    let none = json!({ "what": "sta/0x07", "to": "return" });
+    assert_eq!(kind(call(&mut d, "models.export", none)), Kind::NotNow);
 }
 
 pub fn ghost() -> Vec<u8> {
@@ -508,11 +627,7 @@ fn without_rights_there_are_no_files() {
             }
         }
     }
-    assert_eq!(
-        tried,
-        3 * 2 + 3 + 3,
-        "three from, three to, three overwrite"
-    );
+    assert_eq!(tried, 3 * 2 + 4 + 4, "three from, four to, four overwrite");
     let e = call(&mut d, "library.list", json!({})).expect_err("not allowed");
     assert_eq!(e.why(), Some("no_right"));
     // The rest of it works.
@@ -838,6 +953,9 @@ fn a_mistake_of_ours_ends_it() {
         fn about(&self, _: TrackSource) -> Result<Json, Error> {
             unreachable!()
         }
+        fn model(&self, _: &What, _: &Wishes) -> Result<Thing, Refused> {
+            unreachable!()
+        }
     }
     let mut d = Desk::new(Headless::new(Some(Arc::new(Breaks))), Rights::default());
     let one =
@@ -1059,6 +1177,45 @@ fn more_is_tried_where_nobody_looks() {
 }
 
 /// Without a window: a layout is opened as somebody has just built it, and driven like the game's own track that it is a copy of.
+/// Of the real game: a copy that is built here has the same blocks as its model, and so has the track that is open. Neither says what somebody has called it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_of_ones_own_is_a_model_like_the_games() {
+    let rom = std::env::var("TMDS_ROM").expect("TMDS_ROM must name the game's file");
+    let game = crate::Game::open(std::path::Path::new(&rom)).expect("the game");
+    let mut d = Desk::new(Headless::new(Some(Arc::new(game))), Rights::default());
+    let export = |d: &mut Desk, what: &str| {
+        let one = json!({ "what": what, "to": "return", "collision": true });
+        call(d, "models.export", one).unwrap_or_else(|e| panic!("{what}: {e}"))
+    };
+    let theirs = export(&mut d, "des/easy/1");
+    assert_eq!(theirs["name"], "Desert B2");
+    let copy = json!({ "of": "des/easy/1", "name": "Annas Berg" });
+    let copy = call(&mut d, "build.copy", copy).expect("a copy");
+    let copy = copy["track"].as_str().expect("its name").to_owned();
+    let packed = {
+        let s = d.host.session();
+        let own = s.own_track(&copy, tmds_session::Caller::Person);
+        own.expect("a track's name").expect("there")
+    };
+    d.host.open_own(&packed, 0).expect("opens");
+    assert!(d.host.finish(&never));
+    let open = packed.identity().expect("a layout").name();
+    for what in [&copy, &open] {
+        let own = export(&mut d, what);
+        assert_eq!(own["name"], "Desert track", "{what}");
+        assert_eq!(own["triangles"], theirs["triangles"], "{what}");
+        let file = tmds_session::from_base64(own["bytes"].as_str().expect("a file"));
+        let file = file.expect("bytes");
+        for word in [&b"Annas"[..], b"easy", open.as_bytes()] {
+            assert!(!file.windows(word.len()).any(|w| w == word), "{what}");
+        }
+    }
+    // The missing blocks of a puzzle are missing.
+    let puzzle = export(&mut d, "Puzzle B1");
+    assert_eq!(puzzle["name"], "Puzzle B1");
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn a_layout_can_be_opened_without_a_window() {

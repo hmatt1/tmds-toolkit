@@ -88,7 +88,8 @@ pub use lines::{
 };
 pub use looks::{CarLamps, Looks, PUFFS, Puff, Seen};
 pub use names::{
-    Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, TrackName, Which, track_title,
+    Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, TrackName, Which, track_named,
+    track_title,
 };
 pub use over::{Audience, Over, StartLamp, StartSign};
 pub use own::{

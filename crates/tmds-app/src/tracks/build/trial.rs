@@ -178,8 +178,9 @@ impl TracksView {
     /// Where on this block the car is put down. It is tried on the track as it is.
     fn where_on(&self, track: &Arc<Track>, block: Block, ahead: [f32; 2]) -> Option<PlaceAt> {
         let kit = &self.builder.work.as_ref()?.kit;
-        let ground = self.ground_of(Arc::clone(track))?;
-        let world = ground(self.options.balloon_variant).ok()?().ok()?;
+        let balloon = self.options.balloon_variant;
+        let ground = self.ground_of(Arc::clone(track), balloon)?;
+        let world = ground(balloon).ok()?().ok()?;
         let all = hand::from_here(kit, track.table.environment, block, ahead);
         let place = hand::stands_there(&world, block, &all)?;
         Some(PlaceAt {
