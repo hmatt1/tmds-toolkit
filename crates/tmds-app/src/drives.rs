@@ -14,6 +14,10 @@ fn list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
+        // More than anybody reads.
+        [first, second, third, rest @ ..] if rest.len() > 1 => {
+            format!("{first}, {second}, {third} and {} more", rest.len())
+        }
         [some @ .., last] => format!("{} and {last}", some.join(", ")),
     }
 }
@@ -118,8 +122,16 @@ impl TmdsApp {
     /// asks (`host/leave.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn asks_before_closing(&mut self, ctx: &egui::Context) {
+        if self.can_close_now() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if self.host.window_may_close || !ctx.input(|i| i.viewport().close_requested()) {
             return;
+        }
+        if self.waits_for_finished() {
+            // Only for a moment: it closes by itself.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return ctx.request_repaint();
         }
         let unsaved = self.host.unsaved();
         if unsaved.is_empty() {

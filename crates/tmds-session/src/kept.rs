@@ -38,7 +38,7 @@ pub enum Stored {
 }
 
 /// What a drive is called if nobody says: `Drive 7`.
-const DRIVE: &str = "Drive ";
+pub(crate) const DRIVE: &str = "Drive ";
 
 /// The number in such a name.
 pub fn drive_number(name: &str) -> Option<u32> {
@@ -57,8 +57,8 @@ pub struct LastDrive {
     /// Its driver has seen its end and left it without keeping it.
     pub declined: bool,
     /// See [`LastDrive::id`].
-    id: u64,
-    file: Arc<[u8]>,
+    pub(crate) id: u64,
+    pub(crate) file: Arc<[u8]>,
 }
 
 /// For tests.
@@ -158,6 +158,11 @@ impl State {
                 all.push(format!("your fastest drive on {}", called(track)));
             }
         }
+        match self.finished_only_here() {
+            0 => {}
+            1 => all.push("a finished drive".into()),
+            n => all.push(format!("{n} finished drives")),
+        }
         all
     }
 
@@ -168,6 +173,7 @@ impl State {
             || self.finishes().iter().any(|f| f.open)
             || self.undone_only_here().next().is_some()
             || self.lone_copies().next().is_some()
+            || self.finished_only_here() > 0
     }
 
     /// The names of undone drives that the person does not have as files.
@@ -264,7 +270,7 @@ fn offered(all: &[Finish], track: TrackSource) -> (Option<usize>, Option<usize>)
 }
 
 /// Holds one more finished drive. Of each track those stay that can be offered.
-fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, new: LastDrive) {
+pub(crate) fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, new: LastDrive) {
     let track = new.track;
     earlier.extend(last.take());
     earlier.push(new);
@@ -279,7 +285,7 @@ fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, new: LastDri
 }
 
 fn persons_finish(w: &Wheel) -> Option<i32> {
-    let open = w.who == Caller::Person && !w.is_kept;
+    let open = w.who == Caller::Person && !w.is_kept && !w.is_handed;
     open.then(|| w.finish_raw()).flatten()
 }
 
@@ -314,11 +320,26 @@ impl Session {
         }
     }
 
-    pub(crate) fn hold(&mut self, mut new: LastDrive) {
+    /// Its number. Whoever stores them by themselves holds all of them.
+    pub(crate) fn hold(&mut self, new: LastDrive) -> u64 {
+        let new = self.numbered(new);
+        let id = new.id;
+        if self.state().stores_finished() {
+            self.wait_to_be_written(new);
+        } else {
+            let s = self.state_mut();
+            hold(&mut s.last, &mut s.earlier, new);
+        }
+        id
+    }
+
+    pub(crate) fn numbered(&mut self, new: LastDrive) -> LastDrive {
         let s = self.state_mut();
         s.held_so_far += 1;
-        new.id = s.held_so_far;
-        hold(&mut s.last, &mut s.earlier, new);
+        LastDrive {
+            id: s.held_so_far,
+            ..new
+        }
     }
 
     pub(crate) fn finished(&self, declined: bool) -> Option<LastDrive> {
@@ -332,6 +353,8 @@ impl Session {
             return Err(Error::needs("drive", "nobody is driving"));
         };
         if let Some(n) = w.run.filter(|n| self.state().doc.run(*n).is_some()) {
+            // What goes into the run is the run's. The finished drive is stored besides.
+            self.hand_over();
             let key = self.keep_in_run(by, n, name)?;
             if let Driving::At(w) = &mut self.state_mut().drive {
                 w.is_kept = true;
@@ -460,7 +483,7 @@ impl Session {
     }
 
     /// One more than the highest number that a drive has in its name, here or in the host's storage.
-    fn next_name(&self) -> u32 {
+    pub(crate) fn next_name(&self) -> u32 {
         let s = self.state();
         let here = s.doc.own_ghosts().filter_map(|(n, _)| {
             let name = s.doc.name(GhostKey::Number(n))?;
@@ -633,6 +656,7 @@ impl Session {
         let s = self.state_mut();
         s.last = None;
         s.earlier.clear();
+        s.finished.forget();
         s.undone = Vec::new();
         s.drives = BTreeSet::new();
         s.unsaved = BTreeSet::new();

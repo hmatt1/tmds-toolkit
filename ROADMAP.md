@@ -74,7 +74,7 @@ What is still open:
 - The physics lab: one step of the race, in arrows, sentences and numbers (M17).
 - Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool (the first part of M18).
 
-**Still plans:** storing every finished drive by itself, driving on platform tracks, puzzles and your own tracks, buttons for the finger,
+**Still plans:** racing your own best time, driving on platform tracks, puzzles and your own tracks, buttons for the finger,
 scripts that join the app while it runs, videos, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks

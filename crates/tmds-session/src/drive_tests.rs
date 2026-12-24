@@ -213,12 +213,10 @@ fn the_rate_of_pictures_changes_nothing() {
             pictures += 1;
             assert!(pictures < 20_000, "{rate}");
         }
-        // Exactly as far as the others.
-        let over = wheel(&s).step_now() - 260;
+        // Exactly as far as the others, and all of them by going back, which their files say.
+        let over = wheel(&s).step_now() - 259;
         call(&mut s, ME, "drive.pause", json!({}));
-        if over > 0 {
-            call(&mut s, ME, "drive.back", json!({ "steps": over }));
-        }
+        call(&mut s, ME, "drive.back", json!({ "steps": over }));
         call(&mut s, ME, "drive.stop", json!({ "keep": true }));
         s.state().file_of(1).expect("kept")
     };

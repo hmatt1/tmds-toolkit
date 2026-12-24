@@ -51,6 +51,8 @@ pub enum Wish {
     DontKeep(u32),
     /// Bring all ghosts of the open track that the host has in its storage.
     Older,
+    /// Watch the drive that was finished last. The host has it, whether it is written or not.
+    Watch,
 }
 
 #[derive(Default)]
@@ -191,6 +193,22 @@ impl Studio {
     /// Somebody listens to these ghosts: see [`Session::want_sounds`].
     pub fn want_sounds(&self, keys: &[crate::names::GhostKey]) {
         self.0.session.borrow_mut().want_sounds(keys);
+    }
+
+    /// Whether the person wants finished drives to be stored by themselves.
+    pub fn want_finished_stored(&self, yes: bool) {
+        self.0.session.borrow_mut().want_finished_stored(yes);
+    }
+
+    /// The window goes, or nobody can see it any more: a finished drive at the wheel is handed over, and here are all that are not written yet, the oldest
+    /// first. `None`: something is at work just now.
+    pub fn before_it_goes(&self) -> Option<Vec<crate::LastDrive>> {
+        let mut s = self.0.session.try_borrow_mut().ok()?;
+        s.hand_over();
+        // With the box unticked nothing is written anywhere.
+        let may = s.state().stores_finished();
+        let all = s.finished_not_written().filter(|_| may);
+        Some(all.cloned().collect())
     }
 
     /// The person does not want the undone drives back.

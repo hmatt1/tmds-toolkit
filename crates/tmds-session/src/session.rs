@@ -133,6 +133,8 @@ pub struct State {
     pub(crate) earlier: Vec<LastDrive>,
     /// How many have been held in this window ([`LastDrive::id`]).
     pub(crate) held_so_far: u64,
+    /// Those that the host stores by itself.
+    pub(crate) finished: crate::finished::Finished,
     /// The kept drives that undo has taken away, the last one at the end. They are nowhere else.
     pub undone: Vec<LastDrive>,
     /// The numbers of kept drives, and which of them are nowhere but here.
@@ -738,8 +740,14 @@ impl Session {
             let moved = w.advance(seconds, seen);
             w.smooth = self.state.stage.transport.smooth;
             let (step, to_go) = (w.step_shown(), w.to_go());
+            let goes_on = moved || w.smooth && w.is_running();
+            let is_over = w.status() == tmds_sim::Status::Over;
             self.state.stage.transport.follow(step, to_go);
-            return moved || w.smooth && w.is_running();
+            if is_over {
+                // It has rolled out: nothing more comes to it.
+                self.hand_over();
+            }
+            return goes_on;
         }
         let State {
             doc,
@@ -906,6 +914,15 @@ impl Session {
         };
         let run = run.filter(|n| self.state.doc.run(*n).is_some());
         wheel.run = run;
+        if let Driving::Preparing(Preparing {
+            over: Some((n, _)), ..
+        }) = self.state.drive
+        {
+            // What it goes on from may have been put together already.
+            let block = self.state.doc.file(n).and_then(|f| f.block());
+            let bits = block.and_then(tmds_sim::ghost::Block::not_in_one_go);
+            wheel.not_in_one_go |= bits.unwrap_or(0);
+        }
         self.state.ended = None;
         self.state.drive = Driving::At(Box::new(wheel));
         self.settle();

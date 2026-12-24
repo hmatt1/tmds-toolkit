@@ -20,6 +20,7 @@ use tmds_session::{
 
 use super::*;
 use crate::library::ghost::{self, Facts, Look, Print, Prints};
+use crate::library::index::{DRIVE, PROGRAM};
 
 /// Ghosts out of the library that are on their track when it is opened: the newest. More would fill it, and the bar under the picture, which has
 /// two buttons for each.
@@ -82,6 +83,8 @@ pub struct Links {
     late_looks: BTreeMap<String, Option<serde_json::Value>>,
     /// The hashes of the files of copies, by their numbers.
     copies: HashMap<u32, String>,
+    /// Where ghosts are from that have come in this window, by the hashes of their files ([`Item::from`]).
+    from: HashMap<String, &'static str>,
 }
 
 /// What the person has done with ghosts on the track, for the library to follow: all of one frame together.
@@ -123,6 +126,23 @@ impl Links {
     /// Whether looks wait that could not be stored.
     pub fn looks_wait(&self) -> bool {
         self.looks_again.is_some() || !self.late_looks.is_empty()
+    }
+
+    /// Where this file is from. What was said first counts: the same drive can come once more by another way.
+    pub fn is_from(&mut self, file: &str, from: &'static str) {
+        self.from.entry(file.to_owned()).or_insert(from);
+    }
+
+    /// The same of one that was driven on this track.
+    pub fn is_of(&mut self, file: &str, on: TrackSource, from: &'static str) {
+        self.is_from(file, from);
+        self.places
+            .entry(file.to_owned())
+            .or_insert_with(|| vec![on]);
+    }
+
+    pub fn whence(&self, file: &str) -> Option<&'static str> {
+        self.from.get(file).copied()
     }
 
     /// Whether what has happened to this file has been said elsewhere.
@@ -306,7 +326,7 @@ impl TmdsApp {
     }
 
     /// The next drive gets a number that none has yet, here or in the library.
-    fn name_drives(&mut self) {
+    pub(super) fn name_drives(&mut self) {
         let open = self.desk.ghosts.iter().map(|g| g.held.name.as_str());
         let highest = open.filter_map(drive_number).max().unwrap_or(0);
         let highest = highest.max(self.desk.library.highest_drive());
@@ -423,8 +443,9 @@ impl TmdsApp {
             by_program: false,
             look: None,
         });
-        let places = &mut self.desk.links.places;
-        places.entry(hash.clone()).or_insert_with(|| vec![on]);
+        let by_program = is_program(self.host.shell().session().hands(number).moved);
+        let from = if by_program { PROGRAM } else { DRIVE };
+        self.desk.links.is_of(&hash, on, from);
         if self.desk.library.with_file(&hash).is_some() {
             return;
         }
@@ -450,7 +471,7 @@ impl TmdsApp {
         self.desk.library.keeps_new() && !self.desk.library.is_full()
     }
 
-    fn keep_quietly(&mut self, file: &str, id: u32) {
+    pub(super) fn keep_quietly(&mut self, file: &str, id: u32) {
         self.desk.links.quiet.insert(file.to_owned());
         self.keep(&Thing::Ghost(id));
     }
@@ -464,6 +485,7 @@ impl TmdsApp {
                 self.desk.links.all_of = self.open_race();
                 return;
             }
+            Wish::Watch => return self.desk.hunt.watch(),
         };
         let link = self.desk.links.all.iter().find(|l| l.number == number);
         let Some(file) = link.map(|l| l.file.clone()) else {
@@ -865,6 +887,7 @@ impl TmdsApp {
             return;
         };
         let all = self.ghosts_of(track);
+        self.send_older_back(track, &all);
         let links = &self.desk.links;
         let is_wanted = |k: &Known| links.watch.as_ref().is_some_and(|w| w.file == k.file);
         let is_left_out = |k: &Known| links.misfits.contains(&k.file);
@@ -903,6 +926,35 @@ impl TmdsApp {
                 }
             }
         }
+    }
+
+    /// Of those that were brought here, only the newest stay when newer ones come. **That is no removing:** nothing happens to them in the library, and nobody
+    /// has done it. So the link goes with it, or the next look at both would take it for that. Only one goes that is written there as it is here, and
+    /// that nobody has anything to do with ([`tmds_session::Session::send_back`]).
+    fn send_older_back(&mut self, track: TrackSource, all: &[Known]) {
+        let links = &self.desk.links;
+        if links.all_of == Some(track) || all.len() <= HERE_AT_MOST {
+            return;
+        }
+        let older = &all[..all.len() - HERE_AT_MOST];
+        let mut session = self.host.shell().session();
+        let mut gone = Vec::new();
+        for k in older.iter().filter(|k| k.stored.is_some()) {
+            let is_wanted = links.watch.as_ref().is_some_and(|w| w.file == k.file);
+            let Some(l) = links.of(&k.file).filter(|l| !l.gone && !is_wanted) else {
+                continue;
+            };
+            let item = self.desk.library.with_file(&k.file);
+            let look = session.state().look_of(l.number);
+            let is_same = item.is_some_and(|i| i.name == l.names[1])
+                && l.look.as_ref().is_some_and(|there| *there == look)
+                && !links.late_looks.contains_key(&k.file);
+            if is_same && session.send_back(l.number) {
+                gone.push(l.number);
+            }
+        }
+        drop(session);
+        self.desk.links.all.retain(|l| !gone.contains(&l.number));
     }
 
     /// Its bytes are there.

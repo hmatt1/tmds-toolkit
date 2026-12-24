@@ -16,6 +16,7 @@ fn ghost(name: &str, bytes: &[u8]) -> NewItem {
         name: name.into(),
         look: Some(serde_json::json!({ "skin": 3, "tags": [name] })),
         on: Some("sta/easy/0".into()),
+        from: Some(crate::library::index::DRIVE),
         ..thing(GHOST, bytes)
     }
 }
@@ -749,6 +750,9 @@ fn the_live_version_destroys_nothing_in_the_bin() {
     f.load().map(drop).expect("reads");
     let looks = |place: &Place| -> Vec<Option<serde_json::Value>> {
         let items = ok(place.open().load()).index.items;
+        // Where they are from is no matter of that version either, and stays.
+        let ours = items.iter().filter(|i| i.name != "B there");
+        assert!(ours.clone().all(|i| i.from.as_deref() == Some("drive")));
         items.into_iter().map(|i| i.look).collect()
     };
     let was = looks(&place);

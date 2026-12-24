@@ -39,6 +39,12 @@ pub const MODEL: &str = "model";
 pub const SCRIPT: &str = "script";
 /// Something that was in the storage when the list was lost, and is none of these.
 pub const OTHER: &str = "other";
+/// Where a ghost is from ([`Item::from`]): the person has driven it here.
+pub const DRIVE: &str = "drive";
+/// Somebody has added its file.
+pub const FILE: &str = "file";
+/// A program has made it.
+pub const PROGRAM: &str = "program";
 /// Before the kind of a thing that is in the recycle bin, whatever kind that is. Older versions know no such kind, and show it nowhere.
 const DELETED: &str = "deleted_";
 
@@ -100,6 +106,9 @@ pub struct Item {
     /// How a ghost looks on its track, if somebody has chosen anything (`docs/studio/ghost-list.md` 5). The session checks what is in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Value>,
+    /// Where a ghost is from: [`DRIVE`], [`FILE`] or [`PROGRAM`]. Without it nobody knows, as with all that were kept before there was this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// Only in the recycle bin: when it got there (`since`), [`how`], by whom ([`by`]), and what its file was called (`was`). An older version of a save
     /// has the id of that save, too (`of`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,6 +208,8 @@ pub struct NewItem {
     pub on: Option<String>,
     /// As [`Item::look`].
     pub look: Option<Value>,
+    /// As [`Item::from`].
+    pub from: Option<&'static str>,
 }
 
 /// One change to the library. Things that are there are meant by their id **and** their bytes, so that a window that has not noticed
@@ -962,6 +973,7 @@ impl Index {
             ghost: new.ghost,
             on: new.on.clone(),
             look: new.look.clone(),
+            from: new.from.map(str::to_owned),
             bin: None,
             put_back: None,
             more: Map::new(),
@@ -986,6 +998,7 @@ impl Index {
             added: 0,
             updated: None,
             look: None,
+            from: None,
             bin: None,
             put_back: None,
             more: Map::new(),
@@ -1027,6 +1040,7 @@ mod tests {
             ghost: None,
             on: None,
             look: None,
+            from: None,
         }
     }
 

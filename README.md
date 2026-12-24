@@ -61,8 +61,8 @@ Open a race in **Tracks** and press **Drive**. The first time, a card shows the 
 The keys are on the buttons under the picture, too, and you can change every one of them under **Keys**. Gamepads don't work in the desktop program on Linux yet. A phone has
 no buttons to drive with yet, but a keyboard or gamepad that is connected to it works.
 
-**At the finish** a card tells your time and which medal it is worth. **Keep it** turns the drive into a ghost: watch it from any side, drive against it, or take the wheel in the
-middle of it with **Drive from here** and do the rest better. If you go on without keeping it, your last and your fastest finish can still be kept for a while.
+**At the finish** you see your time and which medal it is worth, and **the drive is stored by itself**: press **R** and go again. Each one is a ghost: watch it from any side, drive against it, or take the
+wheel in the middle of it with **Drive from here** and do the rest better. If you would rather be asked every time, switch off *Store finished drives* under **Keys**.
 
 **To share a drive,** click **Save as a file** and send the file to a friend. They drop it on the toolkit and click **Watch it**: it opens
 on the right track, and they can race it, with their own copy of the game. The file holds the day of the drive, but no name. It also holds the
@@ -150,11 +150,11 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/drive-finish.png" alt="The red finish of a Stadium track, and over it a card: Gold medal, the time 0:16.71, how much slower than the author it was, and the buttons Keep it, Drive again, Watch it and Leave"></td>
+<td width="50%"><img src="docs/images/drive-finish.png" alt="The red finish of a Stadium track, and over it two lines: 0:16.70, gold medal, and Stored as Drive 1. Below are the buttons Watch it, Restart and others"></td>
 <td width="50%"><img src="docs/images/library.png" alt="The Library page, with the game, a save and three drives, each with its time, its track and buttons such as Watch it, Rename and Move to the bin, and the way into the recycle bin at the top"></td>
 </tr>
 <tr>
-<td align="center">The <b>finish</b>. One click keeps the drive.</td>
+<td align="center">The <b>finish</b>. The drive is stored already.</td>
 <td align="center">The <b>Library</b>: your drives and what else the toolkit keeps for you, with a recycle bin. The save is made up.</td>
 </tr>
 <tr>

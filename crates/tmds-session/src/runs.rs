@@ -11,7 +11,7 @@ use tmds_core::ghosts::{
     Ghost, GhostRecord, RECORDS_PER_SECOND, Split, speed_between, split_difference,
 };
 use tmds_core::tracks::{Track, TrackSource, fx};
-use tmds_sim::ghost::{About, write_ghost, write_plain};
+use tmds_sim::ghost::{About, BY_HAND, write_ghost_driven, write_plain};
 use tmds_sim::{Buttons, Drive, MAX_UPDATES, PutBack, RunStart, SAVE_EVERY, Stop, World};
 
 use crate::commands::{
@@ -787,7 +787,14 @@ impl Driven {
             date_utc: today,
             ..About::default()
         };
-        write_ghost(&self.drive, &about).map_err(|e| match e {
+        // As its original was driven, and changed. Where that does not say, only a change is known.
+        let original = self.run.original.block();
+        let original = original.and_then(tmds_sim::ghost::Block::not_in_one_go);
+        let driven = match self.run.changed_from() {
+            Some(_) => Some(original.unwrap_or(0) | BY_HAND),
+            None => original,
+        };
+        write_ghost_driven(&self.drive, &about, driven).map_err(|e| match e {
             tmds_sim::ghost::WriteError::NotStarted => Error::not_now(
                 "not_started",
                 "this run does not get past the countdown, so there is nothing to keep",

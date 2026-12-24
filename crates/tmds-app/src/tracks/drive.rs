@@ -19,6 +19,7 @@ use tmds_sim::{CarModel, SetupError, TrackMap};
 
 use super::camera::Mode;
 use super::drive_hint::{self, Hint};
+use super::finish_line::needs_no_card;
 use super::garage::Car;
 use super::ghost_ui::{gap_color, raw_time};
 use super::{Opened, TracksView};
@@ -311,7 +312,7 @@ fn own_lower_edge(width: f32, has_laps: bool) -> [f32; 3] {
 }
 
 /// Below this width of the picture there is no room for things beside each other.
-const NARROW: f32 = 520.0;
+pub(super) const NARROW: f32 = 520.0;
 
 /// The signs of the start in plain numbers, where the game's own pictures cannot be shown.
 pub(super) fn plain_start_sign(p: &egui::Painter, rect: egui::Rect, sign: StartSign) {
@@ -553,6 +554,8 @@ impl TracksView {
             )
         };
         let looks_back = crate::keys::looks_back(&self.playback.state());
+        // Nothing has to be decided then, and nothing is left to be paused.
+        let is_stored = needs_no_card(&self.playback.state());
         let held: Vec<(String, bool)> = self
             .held_here()
             .into_iter()
@@ -584,7 +587,10 @@ impl TracksView {
             let w = &mut Widgets::new(ui, &self.playback.studio);
             let button = |t: &str| fit.button(t, None);
             w.enabled = began && !over;
-            if paused {
+            if is_stored {
+                w.enabled = true;
+                self.watch_it(w, fit.button("Watch it", None));
+            } else if paused {
                 w.button(fit.button(pause, key(0)), "Drive on", || DriveResume {});
             } else {
                 w.button(fit.button(pause, key(0)), &hint(Does::Pause), || {
@@ -610,7 +616,11 @@ impl TracksView {
             };
             w.button_for_all(fit.button("Back 2 s", key(3)), &hover, back(looks_back));
             w.enabled = true;
-            let hover = "Stop driving, and choose what becomes of this drive";
+            let hover = if is_stored {
+                "Stop driving. This drive is stored."
+            } else {
+                "Stop driving, and choose what becomes of this drive"
+            };
             stop = w.button_here(button("Stop"), hover);
             open_keys = w.button_here(button("Keys"), "Which keys do what, and choosing others");
             let is_open = self.sound_open.get();
@@ -624,7 +634,7 @@ impl TracksView {
             }
         });
         if stop {
-            if began {
+            if began && !is_stored {
                 self.playback.studio.send(DrivePause {});
                 self.driving.stopping = true;
             } else {
@@ -702,6 +712,9 @@ impl TracksView {
         // Whoever looks back into a drive that is over wants to see that.
         let looks_back = crate::keys::looks_back(&self.playback.state());
         let is_over = matches!(status, Some(Status::Over | Status::Full)) && !looks_back;
+        self.finish_line(ui, rect);
+        // It says all there is to say.
+        let is_over = is_over && !needs_no_card(&self.playback.state());
         if is_over || self.driving.stopping {
             self.end_card(ui, rect);
         } else if refused && !looks_back {
@@ -839,15 +852,12 @@ impl TracksView {
                 big * 1.6,
                 Color32::WHITE,
             );
-            let at = middle + egui::vec2(0.0, big * 1.5);
-            say(
-                p,
-                at,
-                Align2::CENTER_CENTER,
-                &title,
-                mid * 1.2,
-                Color32::WHITE,
-            );
+            // The line that comes instead says that as well.
+            if !needs_no_card(&s) {
+                let at = middle + egui::vec2(0.0, big * 1.5);
+                let size = mid * 1.2;
+                say(p, at, Align2::CENTER_CENTER, &title, size, Color32::WHITE);
+            }
         }
     }
 
@@ -998,6 +1008,8 @@ impl TracksView {
         };
         let mut close = false;
         let mut remind = !self.driving.hint.off;
+        let was_stored = self.playback.state().wants_finished_stored();
+        let mut store = was_stored;
         // Beside each other they need more than a phone has.
         let is_narrow = rect.width() < NARROW;
         card(ui, rect, "tracks_keys", |ui| {
@@ -1008,7 +1020,7 @@ impl TracksView {
                 );
             }
             egui::ScrollArea::vertical()
-                .max_height((rect.height() - 190.0).max(60.0))
+                .max_height((rect.height() - 210.0).max(60.0))
                 .show(ui, |ui| {
                     egui::Grid::new("tracks_keys_grid")
                         .num_columns(if is_narrow { 1 } else { 3 })
@@ -1079,6 +1091,8 @@ impl TracksView {
                          when you have used the one for the last checkpoint.";
             let w = &mut Widgets::new(ui, studio);
             w.checkbox_here(&mut remind, "Remind me of the keys after a crash", hover);
+            let hover = "Every drive that you finish goes into your library, without a question. Switched off, you choose after each finish.";
+            w.checkbox_here(&mut store, "Store finished drives", hover);
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, studio);
@@ -1101,6 +1115,9 @@ impl TracksView {
             });
         });
         self.driving.hint.off = !remind;
+        if store != was_stored {
+            studio.want_finished_stored(store);
+        }
         if close {
             self.driving.keys_open = false;
             self.driving.changing = None;

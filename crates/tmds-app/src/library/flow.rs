@@ -21,8 +21,8 @@ use crate::intake::{self, Intake, WholeGhost};
 use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
-    Edit, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER, SAVE, SCRIPT, Setting,
-    how,
+    Edit, FILE, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER, SAVE, SCRIPT,
+    Setting, how,
 };
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
@@ -40,10 +40,15 @@ mod on_track;
 #[path = "bin.rs"]
 mod bin;
 
+/// Finished drives that are stored by themselves.
+#[path = "hunting.rs"]
+mod hunting;
+
 #[path = "remembered.rs"]
 mod remembered;
 
 use bin::{Bin, Leaving, Others};
+use hunting::Hunt;
 use on_track::Links;
 use remembered::Remembered;
 
@@ -199,6 +204,8 @@ pub enum Do {
     /// Kept drives go with it (`drives.rs`).
     Anyway(Act),
     Reopen(Rc<RomSource>),
+    /// Asks the browser not to clear what is kept.
+    AskToKeep,
     /// Everything that was chosen before "Usual settings".
     Settings(tmds_session::choices::Choices),
     /// The same with the window.
@@ -241,6 +248,7 @@ impl Do {
             Self::WhichFile => "Which file do I need?",
             Self::OpenLibrary => "Open the library",
             Self::Reload => "Reload",
+            Self::AskToKeep => "Ask my browser to keep them",
             Self::Anyway(Act::Close(_)) => "Close it anyway",
             Self::Anyway(_) => "Forget anyway",
             Self::Reopen(_) | Self::Settings(_) => "Undo",
@@ -259,6 +267,7 @@ impl Do {
                 | Self::OpenBin
                 | Self::AskDelete(_)
                 | Self::Reload
+                | Self::AskToKeep
                 | Self::Watch(_)
         )
     }
@@ -397,6 +406,7 @@ pub struct Desk {
     /// Which of the ghosts are on their track.
     pub links: Links,
     pub bin: Bin,
+    hunt: Hunt,
     pub remembered: Remembered,
     /// What is to be exported, while that is being chosen.
     export: Option<Export>,
@@ -468,6 +478,7 @@ impl Desk {
             races: None,
             links: Links::default(),
             bin: Bin::default(),
+            hunt: Hunt::default(),
             remembered: Remembered::default(),
             export: None,
             is_exporting: false,
@@ -590,6 +601,7 @@ fn item_of(name: &str, v: &Version) -> NewItem {
         ghost: None,
         on: None,
         look: None,
+        from: None,
     }
 }
 
@@ -704,6 +716,7 @@ impl TmdsApp {
                     ghost: None,
                     on: None,
                     look: None,
+                    from: None,
                 };
                 (new, bytes_to_keep(file.bytes()))
             }
@@ -724,6 +737,7 @@ impl TmdsApp {
                         ghost: Some(file.facts),
                         on: on.clone(),
                         look: look.clone(),
+                        from: self.desk.links.whence(&file.sha1),
                     };
                     (new, bytes_to_keep(&file.bytes))
                 }
@@ -752,6 +766,7 @@ impl TmdsApp {
 
     fn has_kept(&mut self, new: &NewItem) {
         let keeping = self.desk.keeping.remove(&new.file);
+        self.finished_was_tried(&new.file, Ok(()));
         let index = self.desk.library.index();
         // The store says whether it was here before, or in the recycle bin.
         let made = index.and_then(|i| i.made.clone());
@@ -795,6 +810,9 @@ impl TmdsApp {
     fn has_not_kept(&mut self, new: &NewItem, why: Trouble) {
         self.desk.keeping.remove(&new.file);
         self.desk.links.was_quiet(&new.file);
+        if self.finished_was_tried(&new.file, Err(why)) {
+            return;
+        }
         match why {
             Trouble::Full => self.no_room(HERE.full()),
             Trouble::TooMany => self.list_is_full(),
@@ -1008,6 +1026,7 @@ impl TmdsApp {
             let by_hand = number >= self.desk.by_hand_from;
             let (hash, places) = (file.sha1.clone(), self.places_for(&file.facts));
             self.has_file(&hash);
+            self.desk.links.is_from(&hash, FILE);
             // Where it can be seen at once.
             let here = self.open_race().filter(|t| places.contains(t));
             let index = self.desk.library.index();
@@ -1381,6 +1400,8 @@ impl TmdsApp {
             _ => false,
         });
         self.desk.is_exporting = true;
+        // The file that comes next is another one.
+        self.desk.hunt.take_file();
         self.desk.library.export(index);
     }
 
@@ -1414,6 +1435,11 @@ impl TmdsApp {
         let Some(message) = self.desk.saver.take_message() else {
             return;
         };
+        let files = self.desk.hunt.take_file();
+        if message.is_ok() && HERE == Place::Computer {
+            // In a browser nobody can say that ([`Saver::is_saved`]).
+            files.iter().for_each(|f| self.has_file(f));
+        }
         let remark = std::mem::take(&mut self.desk.remark);
         // Not logged: somebody has chosen the name in it.
         let (text, warn) = match message {
@@ -1943,6 +1969,7 @@ impl TmdsApp {
             }
             Some(Do::OpenLibrary) => self.desk.page = Page::Library,
             Some(Do::Reload) => reload(),
+            Some(Do::AskToKeep) => self.ask_to_keep(ui.ctx()),
             #[cfg(not(target_arch = "wasm32"))]
             Some(Do::CloseWindow) => {
                 self.host.window_may_close = true;
@@ -2048,6 +2075,7 @@ impl TmdsApp {
         let focus = ctx.input(|i| i.focused);
         if focus && !self.desk.had_focus && !self.desk.library.is_busy() {
             self.desk.library.load();
+            self.desk.hunt.try_again();
         }
         self.desk.had_focus = focus;
         while let Some(done) = self.desk.library.poll() {
@@ -2062,6 +2090,7 @@ impl TmdsApp {
         self.take_ghosts();
         self.take_bundles();
         self.save_exported(ctx);
+        self.follow_finished();
         self.follow_ghosts(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
@@ -2261,6 +2290,11 @@ impl TmdsApp {
     }
 
     fn has_changed(&mut self, edit: Edit, answer: Answer<()>) {
+        if let (Edit::Move { .. } | Edit::Delete(_) | Edit::Forget { .. }, Ok(())) = (&edit, answer)
+        {
+            // There may be room now.
+            self.desk.hunt.try_again();
+        }
         // The list here may be an old one, or something has happened all the same.
         match (&edit, answer) {
             (_, Ok(())) => {}
@@ -2468,6 +2502,9 @@ impl TmdsApp {
         desk.ghosts.clear();
         desk.links = Links::default();
         desk.bin = Bin::default();
+        desk.hunt = Hunt::default();
+        #[cfg(target_arch = "wasm32")]
+        self.host.goes.forget();
         desk.ghosts_waiting.clear();
         desk.bundles.clear();
         desk.importing = None;
@@ -2653,6 +2690,7 @@ impl TmdsApp {
         if !self.desk.notices.is_empty() {
             egui::Panel::top("notices").show(ui, |ui| self.notice_bar(ui));
         }
+        self.only_here_bar(ui);
         self.undone_bar(ui);
     }
 

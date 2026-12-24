@@ -208,6 +208,8 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 - The format has no check value. A wrong byte in the middle can leave a ghost that is as good as any, with a car a little beside its way.
 - **A ghost file that fits the open race** goes there at once. For another race there is **Watch it**: nobody is taken away from a track unasked.
 
+**Finished drives are stored by themselves** (`library/hunting.rs`, [hunting.md](hunting.md) 3), unless *Store finished drives* or the box is switched off. No message says so but the line under the finish; and as long as some can't be stored, one line in every view: *2 finished drives are only here: there is no room left on this device.* **Save them as a file** · **Empty the bin (38 MB)**.
+
 **Kept drives** (`library/on_track.rs`). A drive that somebody keeps is a ghost like the others:
 
 - It is stored at once, by the box and with the same words as a save, but under the picture and not in the bar above, so that it is said once. **Don't keep it** moves it to the recycle bin, and it stays on
@@ -362,6 +364,7 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
 - **`look`** (only for ghosts, and only if somebody has chosen anything): paint, colour, how solid, name tag, start, tags, lock, and whether its line is shown and its one colour ([ghost-list.md](ghost-list.md) 5). Each field is checked by itself when it is
   used, and what a newer version has written there stays. An exported library does not have it.
+- **`from`** (only for ghosts): `drive` if the person has driven it here, `file` if somebody has added it, `program` if a program has made it. Without it nobody knows: so it is with everything that was kept before there was this, and with what comes out of an exported library, which does not have it.
 - **`bin`** (only for things in the recycle bin, whose kind begins with `deleted_`): §15.2. **`put_back`**: when something came out of it.
 - **Kinds** later: `project`. Kinds and fields that this version doesn't know are kept as they are and not shown. At most 1,000 things are kept, and 5,000 with those in the bin (§15.5).
 - **Settings** are a record of their own (`settings.json`, or the entry `settings` beside the list), so that a damaged setting never costs a file. In it:
@@ -431,6 +434,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The balloon's picture | | no: the game picks one at random, and on some tracks it decides what a car drives into |
 | Detailed cars; Hide ghosts that overlap; Names over the ghosts | `tracks.detailed_cars`, `tracks.hide_overlaps`, `tracks.names` | yes |
 | Remind me of the keys after a crash | `tracks.drive_hints` | yes |
+| Store finished drives | `tracks.store_finished` | yes |
 | Which medals' ghosts are shown | `medals.*` | yes |
 | The medal that is compared with | `tracks.against` | yes. A ghost of one's own is another one on every track |
 | The ghost that is followed | | no: it is one of this race. Which one it is to be at first comes with hunting a track |

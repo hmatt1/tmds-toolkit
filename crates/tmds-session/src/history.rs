@@ -360,6 +360,12 @@ impl History {
         self.take_out(&its);
     }
 
+    /// Whether any step is about this thing, also one that was undone and can be done again.
+    pub(crate) fn is_about(&self, thing: u32) -> bool {
+        let mut steps = self.steps.iter().chain(self.undone.values().flatten());
+        steps.any(|s| s.changes.keys().any(|p| p.thing() == Some(thing)))
+    }
+
     pub(crate) fn hands(&self, thing: u32) -> Hands {
         self.hands.get(&thing).copied().unwrap_or_default()
     }

@@ -227,7 +227,10 @@ impl TracksView {
                 w.button(egui::Button::new("To the end"), hover, || PhysicsStep {
                     steps,
                 });
-                let held = if has_finish {
+                let is_stored = self.playback.state().stores_finished();
+                let held = if has_finish && is_stored {
+                    " The finished drive is stored."
+                } else if has_finish {
                     " You can still keep the finished drive: \"Keep the last drive\"."
                 } else {
                     ""

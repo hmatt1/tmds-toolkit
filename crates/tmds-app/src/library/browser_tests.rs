@@ -50,6 +50,7 @@ fn save(bytes: &[u8]) -> NewItem {
         ghost: None,
         on: None,
         look: None,
+        from: None,
     }
 }
 

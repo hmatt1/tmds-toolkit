@@ -818,7 +818,7 @@ impl TmdsApp {
     // --- messages -------------------------------------------------------------------------------------------
 
     /// A message with the name of a thing in it. What is logged says nothing of that.
-    fn name_it(&mut self, text: String, warn: bool, what: Vec<Do>) {
+    pub(super) fn name_it(&mut self, text: String, warn: bool, what: Vec<Do>) {
         self.desk.notices.retain(|n| n.text != text);
         self.desk.notices.push(Notice::new(text, warn, what));
     }

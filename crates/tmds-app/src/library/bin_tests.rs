@@ -1468,6 +1468,7 @@ fn many(kept: usize, binned: usize) -> Index {
         ghost: None,
         on: None,
         look: None,
+        from: None,
     };
     let mut index = Index::of((0..kept + binned).map(new), 1);
     let items = index.items[..binned].iter().map(Item::meant).collect();

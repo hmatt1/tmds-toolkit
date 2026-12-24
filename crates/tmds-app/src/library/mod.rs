@@ -14,6 +14,8 @@ pub mod bundle;
 pub mod folder;
 pub mod ghost;
 pub mod index;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub mod left;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod live;
 pub mod pages;

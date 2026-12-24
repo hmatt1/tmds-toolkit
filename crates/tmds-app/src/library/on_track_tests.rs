@@ -20,6 +20,10 @@ const DRIVEN: &str = "is kept on this device.";
 #[path = "bin_tests.rs"]
 mod bin_tests;
 
+/// Drives that are stored by themselves.
+#[path = "hunting_tests.rs"]
+mod hunting_tests;
+
 impl App {
     /// A frame with a turn of the session before it, as the real window has them.
     fn turns(&mut self, n: usize) {

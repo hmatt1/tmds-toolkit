@@ -24,6 +24,7 @@ pub fn game() -> NewItem {
         ghost: None,
         on: None,
         look: None,
+        from: None,
     }
 }
 
@@ -254,6 +255,7 @@ pub fn recognise(file: &str, bytes: &[u8]) -> NewItem {
         ghost: facts,
         on: None,
         look: None,
+        from: None,
     }
 }
 

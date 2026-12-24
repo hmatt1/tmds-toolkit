@@ -6,7 +6,7 @@ use serde_json::{Value as Json, json};
 use tmds_core::ghosts::{Ghost, Medal};
 use tmds_session::made_up;
 use tmds_session::{Buttons, Caller, CarCamera, Check, Does, GhostKey, Status, World};
-use tmds_sim::ghost::{About, Extra, Verdict, read_extra, write_ghost};
+use tmds_sim::ghost::{About, Extra, Verdict, read_extra, write_ghost_driven};
 
 use super::TracksView;
 use super::camera::Mode;
@@ -1853,7 +1853,9 @@ fn the_six_cases_by_commands() {
             ..About::default()
         };
         assert!(about.date_utc > Some(20_000), "the day is in it");
-        assert!(file == write_ghost(&d, &about).expect("a file"), "{name}");
+        // In one go: nobody has gone back.
+        let again = write_ghost_driven(&d, &about, Some(0));
+        assert!(file == again.expect("a file"), "{name}");
         println!("{name} on {track}: {is}");
     }
     assert_eq!(h.w.problems, Vec::<String>::new());

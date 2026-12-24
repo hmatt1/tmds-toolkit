@@ -26,6 +26,7 @@ mod drive_hint;
 mod drive_tests;
 mod editor;
 mod fade;
+mod finish_line;
 mod fit;
 mod foreground;
 mod garage;
@@ -1647,6 +1648,9 @@ impl SourceView for TracksView {
         let mut hints = !self.driving.hint.off;
         s.flag("tracks.drive_hints", &mut hints, true);
         self.driving.hint.off = !hints;
+        let mut stores = p.state().wants_finished_stored();
+        s.flag("tracks.store_finished", &mut stores, true);
+        p.studio.want_finished_stored(stores);
         if matches!(p.versus, GhostKey::Medal(_)) {
             s.one_of("tracks.against", &mut p.versus, MEDALS[1].1, &MEDALS);
         } else {

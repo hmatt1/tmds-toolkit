@@ -188,6 +188,42 @@ pub fn hold_drives(s: &mut Session) {
     (state.last, state.undone) = (last, undone.into_iter().collect());
 }
 
+/// Drives of the person that are finished one after the other, each a little later than the one before, as the host is told of them.
+pub fn finished(s: &mut Session, n: usize) -> Vec<crate::LastDrive> {
+    let call = |s: &mut Session, name: &str, params: serde_json::Value| {
+        let done = s.call(crate::Caller::Person, name, params);
+        done.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    s.open_race(Some(race()));
+    call(s, "drive.start", serde_json::json!({}));
+    for _ in 0..10 {
+        s.advance(1.0 / 144.0, SEEN);
+        s.start_jobs();
+    }
+    for late in 0..n {
+        call(s, "drive.pause", serde_json::json!({}));
+        call(s, "drive.restart", serde_json::json!({}));
+        call(s, "drive.hold", serde_json::json!({ "accelerate": false }));
+        call(
+            s,
+            "drive.step",
+            serde_json::json!({ "steps": 181 + 3 * late }),
+        );
+        call(s, "drive.hold", serde_json::json!({ "accelerate": true }));
+        while s
+            .state()
+            .drive
+            .wheel()
+            .and_then(crate::Wheel::finish_raw)
+            .is_none()
+        {
+            call(s, "drive.step", serde_json::json!({ "steps": 50 }));
+        }
+        s.hand_over();
+    }
+    s.take_finished()
+}
+
 /// Three made-up ghosts on a race.
 pub fn race() -> Race {
     let mut r = unread_race();
