@@ -5,7 +5,8 @@
 //!    depth+stencil, and each pixel's view distance W into a second target;
 //! 2. copy that W target to a sampled texture;
 //! 3. pass B: depth-equal opaque meshes (tested against the copy with a tolerance), translucent
-//!    pixels in submission order (alpha blending, the polygon-ID rule in the stencil), wireframe.
+//!    pixels in submission order (alpha blending, the polygon-ID rule in the stencil), wireframe;
+//! 4. pass C: line overlays; pass D: ribbons, before them the depth of what hides them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -340,6 +341,9 @@ pub struct DrawInstance<'a> {
     /// what is inside it, except what has polygon ID 2 (every part of a car). Its materials only decide about fog.
     /// It takes its place among the translucent draws, by the list's order.
     pub shadow: bool,
+    /// Its translucent pixels write their depth after all else is drawn, just before the ribbons: those behind it are not painted over it. What is drawn
+    /// before that is seen through it as always.
+    pub hides_ribbons: bool,
 }
 
 impl<'a> DrawInstance<'a> {
@@ -352,6 +356,7 @@ impl<'a> DrawInstance<'a> {
             materials: None,
             texture: None,
             shadow: false,
+            hides_ribbons: false,
         }
     }
 }
@@ -436,6 +441,7 @@ struct Inst<'a> {
     materials: &'a [Material],
     texture: Option<(usize, &'a GpuImage)>,
     shadow: bool,
+    hides_ribbons: bool,
 }
 
 impl<'a> Inst<'a> {
@@ -534,6 +540,10 @@ enum PipeKind {
     },
     /// What is translucent on a car once more, after the last shadow and without colours: the ribbons have to know that it is one.
     CarMark {
+        depth_equal: bool,
+    },
+    /// The depth of what is translucent, once everything but the ribbons is drawn ([`DrawInstance::hides_ribbons`]).
+    Depth {
         depth_equal: bool,
     },
     Wire {
@@ -1365,9 +1375,9 @@ impl Renderer {
             }),
         };
         let color_writes = match kind {
-            PipeKind::Shadow(ShadowStep::Mask | ShadowStep::Clear) | PipeKind::CarMark { .. } => {
-                wgpu::ColorWrites::empty()
-            }
+            PipeKind::Shadow(ShadowStep::Mask | ShadowStep::Clear)
+            | PipeKind::CarMark { .. }
+            | PipeKind::Depth { .. } => wgpu::ColorWrites::empty(),
             _ => wgpu::ColorWrites::ALL,
         };
         let w_writes = match kind {
@@ -1403,6 +1413,14 @@ impl Renderer {
                     wgpu::CompareFunction::LessEqual
                 },
                 false,
+            ),
+            PipeKind::Depth { depth_equal } => (
+                if depth_equal {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::Less
+                },
+                true,
             ),
             PipeKind::Wire { depth_test } => (
                 if depth_test {
@@ -1452,7 +1470,9 @@ impl Renderer {
             PipeKind::Shadow(ShadowStep::Clear) => {
                 (face(always, Zero, Zero), 0, STENCIL_SHADOW_MASK)
             }
-            PipeKind::Wire { .. } => (wgpu::StencilFaceState::IGNORE, 0, 0),
+            PipeKind::Wire { .. } | PipeKind::Depth { .. } => {
+                (wgpu::StencilFaceState::IGNORE, 0, 0)
+            }
         };
         let cull_mode = match cull {
             Cull::None => None,
@@ -1604,6 +1624,7 @@ impl Renderer {
             materials: &model.materials,
             texture: None,
             shadow: false,
+            hides_ribbons: false,
         }];
         let base = transform_matrix(&scene.model);
         self.render_scoped(target, &inst, scene, overlays, &base)
@@ -1642,6 +1663,7 @@ impl Renderer {
                 materials: i.materials.unwrap_or(&i.model.materials),
                 texture: i.texture,
                 shadow: i.shadow,
+                hides_ribbons: i.hides_ribbons,
             })
             .collect();
         self.render_scoped(target, &insts, scene, overlays, &IDENTITY4)
@@ -1700,7 +1722,7 @@ impl Renderer {
         self.staging = bytes;
 
         // Make sure every pipeline exists before the passes borrow `self`.
-        for d in plan.pass_a.iter().chain(&plan.pass_b) {
+        for d in plan.pass_a.iter().chain(&plan.pass_b).chain(&plan.depths) {
             self.pipeline(d.kind, d.cull);
         }
 
@@ -1770,43 +1792,7 @@ impl Renderer {
             },
         );
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("tmds-render pass B"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &target.color_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &target.w_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                ],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &target.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = go_on(&mut encoder, target, "tmds-render pass B");
             self.encode_draws(&mut pass, target, instances, &plan.pass_b);
         }
         if overlays.iter().any(|d| d.overlay.ribbon.is_none()) {
@@ -1815,6 +1801,11 @@ impl Renderer {
         }
         // Pass D: the ribbons, over the hair lines.
         if overlays.iter().any(|d| d.overlay.ribbon.is_some()) {
+            if !plan.depths.is_empty() {
+                let label = "tmds-render pass D (depth before the ribbons)";
+                let mut pass = go_on(&mut encoder, target, label);
+                self.encode_draws(&mut pass, target, instances, &plan.depths);
+            }
             let device = &self.device;
             let make = || RibbonGpu::new(device, DEPTH_FORMAT, COLOR_FORMAT);
             let over = ribbon::Over {
@@ -2508,6 +2499,51 @@ fn frame_uniform(scene: &Scene, proj: &Mat4, view_rot: &Mat3, far: f32) -> Frame
     }
 }
 
+/// A pass that goes on where the last one has stopped.
+fn go_on<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    target: &OffscreenTarget,
+    label: &'static str,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[
+            Some(wgpu::RenderPassColorAttachment {
+                view: &target.color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: &target.w_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            }),
+        ],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &target.depth_view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
 struct DrawCall {
     instance: usize,
     mesh: usize,
@@ -2522,6 +2558,8 @@ struct DrawPlan {
     uniforms: Vec<DrawUniform>,
     pass_a: Vec<DrawCall>,
     pass_b: Vec<DrawCall>,
+    /// Before the ribbons, if there are any.
+    depths: Vec<DrawCall>,
 }
 
 fn cull_of(m: &Material, swap: bool) -> Option<Cull> {
@@ -2542,6 +2580,7 @@ fn plan_draws(instances: &[Inst<'_>], scene: &Scene, view: &Mat4, view_rot: &Mat
         uniforms: Vec::new(),
         pass_a: Vec::new(),
         pass_b: Vec::new(),
+        depths: Vec::new(),
     };
     let mut translucent: Vec<DrawCall> = Vec::new();
     let mut wires: Vec<DrawCall> = Vec::new();
@@ -2556,6 +2595,16 @@ fn plan_draws(instances: &[Inst<'_>], scene: &Scene, view: &Mat4, view_rot: &Mat
             &mut translucent,
             &mut wires,
         );
+    }
+    for d in &translucent {
+        if let PipeKind::Translucent { depth_equal, .. } = d.kind
+            && instances[d.instance].hides_ribbons
+        {
+            plan.depths.push(DrawCall {
+                kind: PipeKind::Depth { depth_equal },
+                ..*d
+            });
+        }
     }
     // In submission order, as the game: it sorts by hand (`GX_SORTMODE_MANUAL`).
     let is_shadow = |d: &DrawCall| matches!(d.kind, PipeKind::Shadow(_));

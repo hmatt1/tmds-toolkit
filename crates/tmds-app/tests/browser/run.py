@@ -218,6 +218,8 @@ def main():
     p.add_argument("--live", help="a build for tests of the version on the site")
     p.add_argument("--only", help="one browser")
     a = p.parse_args()
+    # What the app has painted holds characters that a Windows console does not know.
+    sys.stdout.reconfigure(encoding="utf-8")
     server(a.store, a.app, a.rom, a.save, a.live)
     failed = 0
     for name, program in browsers():

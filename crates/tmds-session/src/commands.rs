@@ -50,6 +50,8 @@ pub struct ViewCx<'a> {
     pub(crate) stage: &'a mut Stage,
     pub(crate) drive: &'a mut Driving,
     pub(crate) by: Caller,
+    /// See [`crate::State::is_in_the_lab`].
+    pub(crate) in_the_lab: bool,
     /// An edit to run right after it, as a step of its own.
     pub(crate) then: Option<GhostsSet>,
 }
@@ -252,7 +254,8 @@ commands! {
     /// out stay. A preference: it stays when another game is opened. While the physics lab is open its arrows need a car: the view is behind it then, near
     /// or far, also in loops and after the finish, whatever is chosen here.
     View CameraChoose = "camera.choose" {} optional {
-        /// `near` the car, on its `bumper`, `far` behind it, or `next`: the one that comes after it with the game's SELECT.
+        /// `near` the car, on its `bumper`, `far` behind it, or `next`: the one that comes after it with the game's SELECT, in the physics lab
+        /// without the bumper.
         camera: Option<WhichCar>,
         /// For which of the two the rest is: `driving`, or `watching` a ghost. The rest needs it. As in the game all of it is on for driving, and only
         /// `reversing` for watching, as in its replay. `null` puts one back to that.
@@ -542,7 +545,7 @@ commands! {
     /// Makes a ghost of the person's last finished drive that they have not kept: after a restart, on another track, whenever. Of the open track, if there
     /// is one, or else of the track that was driven last.
     Drive DriveKeepLast = "drive.keep_last" {} optional {
-        /// The fastest finished drive there that nobody has decided about, instead of the last one.
+        /// The fastest finished drive there that is not kept, instead of the last one.
         fastest: bool,
         /// What that ghost is called, in 1 to 64 letters.
         name: Option<String>,
@@ -1217,6 +1220,7 @@ impl View for CameraChoose {
             Some(WhichCar::Near) => CarCamera::Near,
             Some(WhichCar::Bumper) => CarCamera::Bumper,
             Some(WhichCar::Far) => CarCamera::Far,
+            Some(WhichCar::Next) if cx.in_the_lab => c.camera.next_in_the_lab(),
             Some(WhichCar::Next) => c.camera.next(),
         };
         let (habits, usual) = match self.when {

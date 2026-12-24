@@ -98,6 +98,9 @@ pub struct Folder {
     /// For tests: a file system where a file has one name.
     #[cfg(test)]
     has_no_links: bool,
+    /// For tests: one without locks.
+    #[cfg(test)]
+    has_no_locks: bool,
 }
 
 /// Whose folder it is.
@@ -199,6 +202,8 @@ impl Folder {
             says: Trouble::Full,
             #[cfg(test)]
             has_no_links: false,
+            #[cfg(test)]
+            has_no_locks: false,
         }
     }
 
@@ -311,6 +316,8 @@ impl Folder {
                 Err(fs::TryLockError::Error(_)) => break false,
             }
         };
+        #[cfg(test)]
+        let is_real = is_real && !self.has_no_locks;
         Ok(Lock {
             _file: file,
             is_real,
@@ -525,8 +532,12 @@ impl Folder {
     }
 
     /// Nothing has come of a change: the names that it has given go again, if the list, which is as it was, does not have them. One that stayed would come
-    /// back as something that was lost, once its thing is deleted.
-    fn take_back(&mut self, names: impl Iterator<Item = String>, list: &Index) {
+    /// back as something that was lost, once its thing is deleted. Without a real lock another window may have written since that it has one of them: then
+    /// they stay, and a start with a lock sees to them.
+    fn take_back(&mut self, names: impl Iterator<Item = String>, list: &Index, lock: &Lock) {
+        if !lock.is_real {
+            return;
+        }
         for name in names.filter(|n| list.with_file(n).is_none()) {
             if let Ok(file) = self.file(&name) {
                 let _ = fs::remove_file(file);
@@ -761,7 +772,7 @@ impl Store for Folder {
         } else {
             self.read_list()?;
         }
-        let _lock = self.begin()?;
+        let lock = self.begin()?;
         let before = self.read_list()?.index;
         let mut index = before.clone();
         let mut damaged = index.renamed_by(edit);
@@ -779,7 +790,7 @@ impl Store for Folder {
                 } else {
                     let names = new.map(|n| n.file.clone());
                     let names = names.into_iter().chain(second.into_iter().map(|s| s.1));
-                    self.take_back(names, &before);
+                    self.take_back(names, &before, &lock);
                     return Err(why);
                 }
             }
@@ -826,17 +837,25 @@ impl Store for Folder {
             },
         }
         index.forget_all(now());
-        let mut all_gone = self.put_list_and_remove(&mut index, false)?;
+        self.put_list_and_remove(&mut index, false)?;
         self.tidy(&index, &lock);
         // And whatever else has a name of ours: what was in the recycle bin and is on no list, and what is damaged. Everything goes. Without a real lock
         // another window may just be bringing something.
         let files = self.root.join(FILES);
         let mut left = names_in(&files);
         left.retain(|n| lock.is_real && is_hash(n) && !index.gone.contains(n));
+        let listed = index.gone.len();
         for name in left {
-            all_gone &= fs::remove_file(files.join(name)).is_ok();
+            let done = fs::remove_file(files.join(&name));
+            if done.is_err_and(|e| e.kind() != ErrorKind::NotFound) {
+                index.gone.push(name);
+            }
         }
-        if !all_gone {
+        if index.gone.len() > listed {
+            // Nobody would know a damaged one again by what is in it. If that cannot be written, what is said is still true: a copy is there.
+            let _ = self.put(&self.list(), &index.to_json());
+        }
+        if !index.gone.is_empty() {
             // The list stays, and with it they are removed the next time.
             return Err(Trouble::Left);
         }

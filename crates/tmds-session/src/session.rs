@@ -131,6 +131,8 @@ pub struct State {
     pub last: Option<LastDrive>,
     /// Those before it that are held, too ([`State::held`]).
     pub(crate) earlier: Vec<LastDrive>,
+    /// How many have been held in this window ([`LastDrive::id`]).
+    pub(crate) held_so_far: u64,
     /// The kept drives that undo has taken away, the last one at the end. They are nowhere else.
     pub undone: Vec<LastDrive>,
     /// The numbers of kept drives, and which of them are nowhere but here.
@@ -148,6 +150,8 @@ pub struct State {
     pub(crate) still_kept: BTreeSet<u32>,
     /// The numbers of ghosts that the host has brought out of its storage ([`Session::bring_ghost`]).
     pub(crate) brought: BTreeSet<u32>,
+    /// The numbers of copies of ghosts, and whether anybody outside this session has the file ([`Session::set_copy_known`]).
+    pub(crate) copies: BTreeMap<u32, bool>,
     /// See [`Session::drives_are_named`].
     pub(crate) named: u32,
     /// Ghosts of the open track that are only in the host's storage: there are too many to show them all.
@@ -563,6 +567,7 @@ impl Session {
     }
 
     pub(crate) fn run_view<V: View>(&mut self, v: V, by: By) -> Result<V::Out, Error> {
+        let in_the_lab = self.state.is_in_the_lab();
         let State {
             doc,
             race,
@@ -583,6 +588,7 @@ impl Session {
             stage,
             drive,
             by: by.who,
+            in_the_lab,
             then: None,
         };
         let out = v.run(&mut cx)?;

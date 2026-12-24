@@ -865,7 +865,9 @@ fn a_medal_shows_its_steering() {
     let mut d = desk(None, [1280, 800]);
     d.v.playback.set_focus(Medal::Gold);
     d.rest();
-    d.click("Steering");
+    // The bar has no button for that, but the page of the ghosts has.
+    assert!(d.w.find("Steering").is_none(), "{}", d.w.text);
+    d.call("timeline.open", json!({ "ghost": "gold" }));
     d.rest();
     d.says("How Gold was steered. The game does not record which buttons were pressed");
     assert!(!d.w.text.contains("Accelerate") && !d.w.text.contains("Keep as a ghost"));
@@ -941,7 +943,9 @@ fn the_sound_is_there_while_editing() {
                 d.w.text
             );
         }
-        d.click("Volume");
+        let arrow = d.w.sound_arrow().expect("the arrow");
+        let (v, whole) = (&mut d.v, d.whole);
+        d.w.click_at(arrow, |u| ui(v, whole, u));
         d.rest();
         d.says("What you hear");
         d.says("The sound is off.");

@@ -645,11 +645,12 @@ impl GhostsDuplicate {
             }
             let is_same = matches!(key, GhostKey::Number(n) if matches!(state.checks.get(&n), Some(Check::Same)));
             let is_run = matches!(key, GhostKey::Number(n) if doc.run(n).is_some());
+            let is_saved = matches!(key, GhostKey::Number(n) if state.saved.contains(&n));
             let recording = entry.map(|e| &e.recording).and_then(|r| match r {
                 Recording::Ready(d) if !is_run => Some(Arc::clone(d)),
                 _ => None,
             });
-            known.push((number, recording, is_same));
+            known.push((number, recording, is_same, is_saved));
             number += 1;
         }
         s.edit_as(by, &format!("Copy {}", names(&self.ghosts)), |cx| {
@@ -659,7 +660,13 @@ impl GhostsDuplicate {
             Ok(())
         })?;
         s.took_number(number - 1);
-        for (n, recording, is_same) in &known {
+        for (n, recording, is_same, is_saved) in &known {
+            let state = s.state_mut();
+            if state.doc.file(*n).is_some() {
+                state.copies.insert(*n, false);
+                // A file of that one is a file of this one.
+                state.saved.extend(is_saved.then_some(*n));
+            }
             if *is_same {
                 s.state_mut().checks.insert(*n, Check::Same);
             }

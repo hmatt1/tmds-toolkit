@@ -43,7 +43,7 @@ mod bin;
 #[path = "remembered.rs"]
 mod remembered;
 
-use bin::{Bin, Leaving};
+use bin::{Bin, Leaving, Others};
 use on_track::Links;
 use remembered::Remembered;
 
@@ -168,8 +168,8 @@ pub enum Back {
 /// What can be done about a message.
 pub enum Do {
     Undo(Back),
-    /// Out of the recycle bin again.
-    PutBack(Vec<Meant>),
+    /// Out of the recycle bin again. With them ghosts that were only open, and that somebody has taken off their track at the same time.
+    PutBack(Vec<Meant>, Vec<Held>),
     /// Into it again: they have just been put back.
     MoveBack(Vec<Meant>),
     /// Asks whether these are to be deleted for good.
@@ -210,7 +210,7 @@ impl Do {
     /// `many`: there are several saves to choose from.
     fn label(&self, saves: &[OpenSave], many: bool) -> String {
         let label = match self {
-            Self::Undo(_) | Self::PutBack(_) | Self::MoveBack(_) => "Undo",
+            Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) => "Undo",
             Self::AskDelete(_) => "Delete for good…",
             Self::Delete(all) if all.len() > 1 => "Delete them for good",
             Self::Delete(_) => "Delete it for good",
@@ -307,7 +307,11 @@ impl Notice {
 
     /// It has ghosts that are nowhere else.
     fn holds_ghosts(&self) -> bool {
-        let holds = |d: &Do| matches!(d, Do::Undo(Back::Ghosts(_)));
+        let holds = |d: &Do| match d {
+            Do::Undo(Back::Ghosts(_)) => true,
+            Do::PutBack(_, closed) => !closed.is_empty(),
+            _ => false,
+        };
         self.what.iter().any(holds)
     }
 
@@ -616,6 +620,7 @@ impl TmdsApp {
 
     fn close_game(&mut self) {
         self.source_views.clear();
+        self.hold_looks();
         self.host.close_game();
         self.files = None;
         self.mode = None;
@@ -926,7 +931,14 @@ impl TmdsApp {
     /// It is there again in another way: its message has it no more.
     fn is_no_longer_gone(&mut self, file: &str) {
         let mut left = Vec::new();
+        let mut is_said = false;
         self.desk.notices.retain_mut(|n| {
+            if let Some(Do::PutBack(_, closed)) = n.what.first_mut() {
+                let before = closed.len();
+                closed.retain(|g| g.file.sha1 != file);
+                is_said |= closed.len() < before;
+                return true;
+            }
             let Some(Do::Undo(Back::Ghosts(all))) = n.what.first_mut() else {
                 return true;
             };
@@ -940,6 +952,10 @@ impl TmdsApp {
         });
         if !left.is_empty() {
             self.tell_of_gone_ghosts(left);
+        }
+        if is_said {
+            // It speaks of one less.
+            self.review_bin();
         }
     }
 
@@ -965,11 +981,13 @@ impl TmdsApp {
         let Some(mut held) = at.map(|at| self.desk.ghosts.remove(at).held) else {
             return;
         };
-        held.look = self.look_now(&held.file.sha1).or(held.look);
+        if let Some(now) = self.look_now(&held.file.sha1) {
+            held.look = now;
+        }
         self.take_off_track(&held.file.sha1);
         let there = self.desk.library.binned_with(&held.file.sha1);
         if let Some(there) = there.map(Item::meant) {
-            return self.tell_of_moved(vec![there]);
+            return self.tell_of_moved(vec![there], Vec::new());
         }
         self.tell_of_gone_ghosts(vec![held]);
     }
@@ -1885,7 +1903,11 @@ impl TmdsApp {
                 }
             }
             Some(Do::DontKeep(ids, at_once)) => self.dont_keep(&ids, at_once),
-            Some(Do::PutBack(items)) => self.put_back(items, false),
+            Some(Do::PutBack(items, closed)) => {
+                // Whoever sees all of them come back needs no message about some.
+                self.put_back(items, !closed.is_empty());
+                self.bring_ghosts_back(closed);
+            }
             Some(Do::MoveBack(items)) => self.move_back(&items),
             Some(Do::AskDelete(items)) => self.ask_delete(&items),
             Some(Do::Delete(items)) => self.delete(items),
@@ -2030,6 +2052,9 @@ impl TmdsApp {
         self.desk.had_focus = focus;
         while let Some(done) = self.desk.library.poll() {
             self.library_done(done);
+            if std::mem::take(&mut self.desk.library.has_lost_all) {
+                self.warn(HERE.all_gone().into(), None);
+            }
             self.compare_notes();
             self.review_bin();
         }

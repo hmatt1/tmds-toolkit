@@ -207,7 +207,8 @@ fn the_row_gets_no_longer() {
             for _ in 0..3 {
                 w.frame(Vec::new(), |u| ui(v, u));
             }
-            w.find("Time of day").expect("the next row").top()
+            let picture = w.ctx.read_response(v.view_id.expect("shown"));
+            picture.expect("shown").rect.top()
         };
         let without = time(&mut w, &mut v, Mode::Above);
         for camera in ["near", "bumper", "far"] {
@@ -215,6 +216,11 @@ fn the_row_gets_no_longer() {
             let with = time(&mut w, &mut v, Mode::Follow);
             assert!(with <= without, "{width}, {camera}: {with}, not {without}");
         }
+        // Once it is turned, the button that comes has its place already.
+        call(&w, "camera.choose", json!({ "camera": "near" }));
+        let before = time(&mut w, &mut v, Mode::Follow);
+        call(&w, "camera.set", json!({ "of": "behind", "yaw_deg": 40 }));
+        assert_eq!(time(&mut w, &mut v, Mode::Follow), before, "{width}");
         let reset = w.find("Reset view").expect("the last button");
         assert!(reset.right() <= width as f32);
     }

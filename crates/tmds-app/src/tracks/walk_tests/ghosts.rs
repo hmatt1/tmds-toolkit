@@ -1,5 +1,7 @@
 //! Which ghosts are shown, followed and compared, and how their cars look.
 
+use tmds_core::ghosts::Medal;
+
 use super::{Walk, check};
 
 #[test]
@@ -12,16 +14,18 @@ fn walk(a: &mut Walk) {
     a.click("Play", 0);
     a.frames(20);
     a.click("Pause", 0);
-    // The ghosts: the boxes come first, then the choices of whom to follow.
+    // The ghosts: a box shows one, its name follows it, and one that is hidden is shown then.
+    a.click_box(Medal::Silver);
+    a.click_box(Medal::Bronze);
     a.click("Silver", 0);
     a.click("Bronze", 0);
-    a.click("Silver", 1);
-    a.click("Bronze", 1);
     a.click("silver", 0);
     a.click("gold", 0);
+    a.click_box(Medal::Gold);
+    a.click_box(Medal::Gold);
+    a.click_box(Medal::Silver);
+    a.click("Silver", 0);
     a.click("Gold", 0);
-    a.click("Gold", 0);
-    a.click("Gold", 1);
     for option in [
         "Detailed cars",
         "Names over the ghosts",
@@ -36,11 +40,11 @@ fn walk(a: &mut Walk) {
     a.space();
     a.frames(10);
     a.note("10 frames");
-    for m in ["Gold", "Silver", "Bronze"] {
-        a.click(m, 0);
+    for m in [Medal::Gold, Medal::Silver, Medal::Bronze] {
+        a.click_box(m);
     }
     a.space();
-    a.click("Bronze", 0);
+    a.click_box(Medal::Bronze);
     a.click("Play", 0);
     a.frames(10);
     a.note("10 frames");

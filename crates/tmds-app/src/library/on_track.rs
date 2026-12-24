@@ -78,6 +78,10 @@ pub struct Links {
     undone: BTreeMap<u32, String>,
     /// The list in which it is known where all ghosts belong ([`crate::library::Library::lists`]).
     places_in: Option<u64>,
+    /// Looks that were not stored yet when the game was closed, by the ghosts' files.
+    late_looks: BTreeMap<String, Option<serde_json::Value>>,
+    /// The hashes of the files of copies, by their numbers.
+    copies: HashMap<u32, String>,
 }
 
 /// What the person has done with ghosts on the track, for the library to follow: all of one frame together.
@@ -114,6 +118,11 @@ impl Links {
     /// One that was taken off its track is wanted there again.
     pub fn comes_again(&mut self, file: &str) {
         self.all.retain(|l| l.file != file || !l.gone);
+    }
+
+    /// Whether looks wait that could not be stored.
+    pub fn looks_wait(&self) -> bool {
+        self.looks_again.is_some() || !self.late_looks.is_empty()
     }
 
     /// Whether what has happened to this file has been said elsewhere.
@@ -181,6 +190,7 @@ impl TmdsApp {
         self.host.keeping = self.desk.library.is_changing();
         self.follow_settings(ctx);
         self.compare_both();
+        self.know_copies();
         self.host.only_open = self.only_open();
         let library = &self.desk.library;
         let those = |is_there: &dyn Fn(&str) -> bool| {
@@ -192,6 +202,24 @@ impl TmdsApp {
         // On its way into the bin, or it could not be moved: it is not lost either.
         let kept = those(&|f| library.with_file(f).is_some());
         self.host.shell().session().set_safe(binned, kept);
+        self.host.looks_wait = self.desk.links.looks_wait();
+    }
+
+    /// Tells the session whether the files of its copies are known here.
+    fn know_copies(&mut self) {
+        let desk = &mut self.desk;
+        let mut session = self.host.shell().session();
+        for (number, file) in session.copies() {
+            let hash = || sha1_smol::Sha1::from(&file[..]).digest().to_string();
+            let hash = desk.links.copies.entry(number).or_insert_with(hash);
+            // In the recycle bin it is not lost either.
+            let library = &desk.library;
+            let is_known = library.with_file(hash).is_some()
+                || library.binned_with(hash).is_some()
+                || desk.links.have_files.contains(hash)
+                || desk.ghosts.iter().any(|g| g.held.file.sha1 == *hash);
+            session.set_copy_known(number, is_known);
+        }
     }
 
     /// Drives that are nowhere but here, and that the session does not have: closed in the library, for instance, and brought back while
@@ -230,17 +258,21 @@ impl TmdsApp {
         for i in 0..self.desk.links.all.len() {
             self.compare_ghost(i, &mut follows);
         }
+        // One removal has one message, and one way back for all of it.
+        let mut others = Others {
+            closed: follows.closed,
+            binned: follows.binned,
+        };
+        if follows.goes.iter().any(|g| g.2 == how::MOVED) {
+            self.desk.bin.go_with_them(std::mem::take(&mut others));
+        }
         for why in [how::UNDONE, how::MOVED, how::REPLACED] {
             let goes = follows.goes.extract_if(.., |g| g.2 == why);
             let goes = goes.map(|(item, leaving, _)| (item, leaving)).collect();
             self.move_to_bin(goes, why);
         }
         self.put_back(follows.back, true);
-        self.tell_of_gone_ghosts(follows.closed);
-        // Of those that go there just now is said more in a moment.
-        if self.desk.bin.is_still() {
-            self.tell_of_moved(follows.binned);
-        }
+        self.tell_of_others(others);
         self.bring_ghosts();
         self.watch_on();
     }
@@ -635,6 +667,34 @@ impl TmdsApp {
         }
     }
 
+    /// Before the game is closed: what the library does not know yet of how ghosts look stays here.
+    pub(super) fn hold_looks(&mut self) {
+        let desk = &mut self.desk;
+        let session = self.host.shell().session();
+        let s = session.state();
+        for l in desk.links.all.iter().filter(|l| !l.gone) {
+            if s.doc.file(l.number).is_none() {
+                continue;
+            }
+            let now = s.look_of(l.number);
+            if let Some(item) = desk.library.with_file(&l.file) {
+                let kept = item.look.as_ref();
+                let read = || kept.map(GhostLook::read).unwrap_or_default();
+                let before = l.look.clone().unwrap_or_else(read);
+                if now != before {
+                    let look = now.write_over(&before, kept);
+                    desk.links.late_looks.insert(l.file.clone(), look);
+                    desk.links.looks_at = (u64::MAX, 0);
+                }
+            } else {
+                let mut open = desk.ghosts.iter_mut().map(|g| &mut g.held);
+                if let Some(held) = open.find(|h| h.file.sha1 == l.file) {
+                    held.look = now.write_over(&GhostLook::default(), None);
+                }
+            }
+        }
+    }
+
     /// How ghosts look goes into the library when somebody has changed it: all of them at once, and not while a slider is being pulled.
     pub(super) fn keep_looks(&mut self) {
         let links = &mut self.desk.links;
@@ -662,6 +722,8 @@ impl TmdsApp {
                 }
                 continue;
             };
+            // It is on its track again, with them.
+            links.late_looks.remove(&l.file);
             let kept = item.look.as_ref();
             let read = || kept.map(GhostLook::read).unwrap_or_default();
             let before = l.look.get_or_insert_with(read);
@@ -670,8 +732,21 @@ impl TmdsApp {
                 looks.push((l.file.clone(), now.write_over(before, kept)));
             }
         }
+        // Until it is known what there is, all of them wait.
+        let library = &self.desk.library;
+        links.late_looks.retain(|file, look| {
+            let item = library.with_file(file).or(library.binned_with(file));
+            index.is_none() || item.is_some_and(|i| i.look != *look)
+        });
+        if index.is_some() {
+            let late = links.late_looks.iter();
+            looks.extend(late.map(|(f, l)| (f.clone(), l.clone())));
+        }
         links.looks_at = at;
-        if !looks.is_empty() {
+        if looks.is_empty() {
+            // Nothing is left to be tried again.
+            links.looks_again = None;
+        } else {
             self.desk.library.change(Edit::Look(looks), None);
         }
     }
@@ -681,6 +756,8 @@ impl TmdsApp {
         let links = &mut self.desk.links;
         links.looks_again = None;
         for (file, look) in looks {
+            // They may have been changed since.
+            links.late_looks.retain(|f, l| f != file || l != look);
             let mut all = links.all.iter_mut();
             if let Some(l) = all.find(|l| l.file == *file && l.look.is_some()) {
                 l.look = Some(look.as_ref().map(GhostLook::read).unwrap_or_default());
@@ -703,16 +780,14 @@ impl TmdsApp {
         }
     }
 
-    /// How a ghost looks that is on its track now, for one that is about to leave it.
-    pub(super) fn look_now(&self, file: &str) -> Option<serde_json::Value> {
+    /// How a ghost looks that is on its track now, for one that is about to leave it. `None`: it is on none.
+    pub(super) fn look_now(&self, file: &str) -> Option<Option<serde_json::Value>> {
         let link = self.desk.links.of(file).filter(|l| !l.gone)?;
         let session = self.host.shell().session();
         session.state().doc.file(link.number)?;
         let usual = GhostLook::default();
-        session
-            .state()
-            .look_of(link.number)
-            .write_over(&usual, None)
+        let look = session.state().look_of(link.number);
+        Some(look.write_over(&usual, None))
     }
 
     /// Something that the person has done in the library, on the track. A lock is against what is done by mistake there, not here, and stays.
@@ -850,7 +925,11 @@ impl TmdsApp {
                 let is_kept = item.is_some();
                 let kept = item.and_then(|i| i.look.as_ref()).or(held.look.as_ref());
                 let look = kept.map(GhostLook::read).unwrap_or_default();
-                self.host.shell().session().bring_look(number, &look);
+                // The library has not heard of these yet: it will, as they are others than its own.
+                let late = self.desk.links.late_looks.get(&file.sha1);
+                let late = late.map(|l| l.as_ref().map(GhostLook::read).unwrap_or_default());
+                let now = late.as_ref().unwrap_or(&look);
+                self.host.shell().session().bring_look(number, now);
                 self.desk.links.all.push(Link {
                     number,
                     file: file.sha1.clone(),

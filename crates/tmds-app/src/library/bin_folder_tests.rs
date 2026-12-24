@@ -97,6 +97,7 @@ fn begin(place: &Place, shared: bool) -> Index {
             source: None,
             ghost: None,
             on: None,
+            look: None,
         };
         let edit = live::index::Edit::Keep(new);
         live::store::Store::change(&mut old, &edit, A).unwrap_or_else(|e| panic!("{e:?}"));
@@ -358,6 +359,50 @@ fn a_disk_that_says_no_leaves_nothing_behind() {
     }
 }
 
+/// A folder without real locks: another window may have written meanwhile that it has the very name that this one has given for nothing. So it stays, and
+/// the next start with a lock sees to it.
+#[test]
+fn without_a_real_lock_nothing_is_taken_back() {
+    let place = Place::new("bin-lockless");
+    let index = begin(&place, false);
+    let mut f = place.open();
+    (f.has_no_locks, f.room_for, f.says) = (true, Some(0), Trouble::Refused);
+    let done = to_bin(&mut f, vec![meant(&index, "gf1")]);
+    assert_eq!(done.map(drop), Err(Trouble::Refused));
+    assert_eq!(strays(&place), [bin_name(&hash_of(A))]);
+    let items = is_whole(&place, "the next start");
+    assert_eq!(seen(&items), seen(&index.items));
+}
+
+/// Something damaged, on no list, and another program has it open while everything is forgotten. That is said, and the next start removes it: by what is in it
+/// nobody would know it again.
+#[cfg(windows)]
+#[test]
+fn a_damaged_file_in_use_goes_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let place = Place::new("bin-damaged-in-use");
+    begin(&place, false);
+    let path = place.0.join(FILES).join("a".repeat(40));
+    fs::write(&path, b"half of a save").expect("writes");
+    let mut f = place.open();
+    let scanner = File::options().read(true).share_mode(1).open(&path);
+    let scanner = scanner.expect("opens");
+    assert_eq!(f.clear(), Err(Trouble::Left));
+    assert_eq!(stored(&place), ["a".repeat(40)]);
+    drop(scanner);
+    assert!(ok(f.load()).index.items.is_empty());
+    assert!(!path.exists());
+    // Not even that can be written down: everything is off the list all the same, and a copy is what is left.
+    ok(keep(&mut f, "A", A));
+    fs::write(&path, b"half of a save").expect("writes");
+    let scanner = File::options().read(true).share_mode(1).open(&path);
+    let scanner = scanner.expect("opens");
+    (f.room_for, f.says) = (Some(2), Trouble::Refused);
+    assert_eq!(f.clear(), Err(Trouble::Left));
+    drop(scanner);
+    assert!(ok(place.open().load()).index.items.is_empty());
+}
+
 /// The start finds something that is still to be removed, and the disk says no when that is to be written down: the library is there all the same.
 #[test]
 fn what_cannot_be_tidied_up_stops_nobody() {
@@ -607,6 +652,7 @@ fn old_item(name: &str, bytes: &[u8]) -> live::index::NewItem {
         source: None,
         ghost: None,
         on: Some("sta/easy/0".into()),
+        look: Some(serde_json::json!({ "skin": 1 })),
     }
 }
 
@@ -620,6 +666,7 @@ fn a_library_of_the_live_version_opens_unchanged() {
         kind: SAVE,
         source: Some("0123456789abcdef".into()),
         on: None,
+        look: None,
         ..old_item("Summer", b"a save")
     };
     let game = live::index::NewItem {
@@ -657,8 +704,8 @@ fn a_library_of_the_live_version_opens_unchanged() {
     assert_eq!(json.as_bytes(), theirs.1);
 }
 
-/// The live version opens a folder with a full bin and does everything there that it can. The bin has the same things after each of it. It does not know
-/// how ghosts look, either: that stays, too.
+/// The live version opens a folder with a full bin and does everything there that it can. The bin has the same things after each of it, and
+/// they look as they did.
 #[test]
 fn the_live_version_destroys_nothing_in_the_bin() {
     use live::index::Edit as Old;
@@ -704,7 +751,16 @@ fn the_live_version_destroys_nothing_in_the_bin() {
         let items = ok(place.open().load()).index.items;
         items.into_iter().map(|i| i.look).collect()
     };
-    assert!(looks(&place).iter().all(Option::is_some));
+    let was = looks(&place);
+    assert!(was.len() == 2 && was.iter().all(Option::is_some));
+    let paint = |skin: u8| {
+        Old::Look(vec![(
+            file.clone(),
+            Some(serde_json::json!({ "skin": skin })),
+        )])
+    };
+    f.change(&paint(7), &[]).map(drop).expect("leaves it out");
+    assert_eq!(looks(&place), was, "that of the bin has its own looks");
     assert_eq!(bin(&place), before);
     // It keeps the same file as something new, and forgets that for good. Ctrl+Z of keeping it is the same.
     let index = f
@@ -712,6 +768,10 @@ fn the_live_version_destroys_nothing_in_the_bin() {
         .expect("keeps");
     assert_eq!(index.items.len(), 3);
     assert_eq!(bin(&place), before);
+    f.change(&paint(7), &[]).map(drop).expect("paints");
+    let now = looks(&place);
+    assert_eq!(now[..2], was, "only the one in the library is painted");
+    assert_eq!(now[2], Some(serde_json::json!({ "skin": 7 })));
     let new = index.items.last().expect("the new one").clone();
     // Moved here, too: both rows stay, and deleting one leaves the other whole, in both orders.
     for first in [0, 1] {

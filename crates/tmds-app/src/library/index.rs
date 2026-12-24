@@ -173,9 +173,13 @@ impl Item {
         }
     }
 
-    /// Whether it is another version of the save with this id.
+    /// Of which save it is another version, by its id.
+    pub fn version_of(&self) -> Option<&str> {
+        self.in_bin("of")?.as_str()
+    }
+
     fn is_version_of(&self, id: &str) -> bool {
-        self.in_bin("of").is_some_and(|of| of == id)
+        self.version_of() == Some(id)
     }
 }
 
@@ -233,7 +237,7 @@ pub enum Edit {
         by: &'static str,
     },
     /// Out of the bin again, just as they were, as many as there is room for. One whose bytes are in the library already stays in the bin, and so does a
-    /// damaged one.
+    /// damaged one. Of several at once also those that are another version of a save that is there: whoever wants one of these takes it by itself.
     PutBack(Vec<Meant>),
     /// For good, out of the bin or out of the library. Whatever is not as it was meant stays.
     Delete(Vec<Meant>),
@@ -590,6 +594,11 @@ impl Index {
         one.fold(0, |sum, i| sum.saturating_add(i.len))
     }
 
+    /// Whether the last change was the first that there ever was to this list: it has had no number before.
+    pub fn was_new(&self) -> bool {
+        self.next == 1 + u64::from(self.made.is_some())
+    }
+
     fn changed(&mut self, now: u64) {
         // By the clock, so that a list made anew after "Forget everything" is not taken for an older one.
         self.generation = (self.generation + 1).max(now.saturating_mul(1000));
@@ -803,7 +812,10 @@ impl Index {
             }
             Edit::Look(looks) => {
                 for (file, look) in looks {
-                    if let Some(i) = self.items.iter_mut().find(|i| i.file == *file) {
+                    // One that has gone into the recycle bin before they could be stored comes back with them.
+                    let id = self.with_file(file).or(self.binned_with(file));
+                    let id = id.map(|i| i.id.clone());
+                    if let Some(i) = self.items.iter_mut().find(|i| Some(&i.id) == id.as_ref()) {
                         i.look.clone_from(look);
                     }
                 }
@@ -843,7 +855,15 @@ impl Index {
                 let (mut any, mut moved, mut is_forged) = (false, false, false);
                 let mut kept = self.kept().count();
                 let mut saves = self.kept().filter(|i| i.kind == SAVE).count();
-                for (id, file) in items {
+                // The versions behind the saves: one of those may be about to come back.
+                let is_version = |(id, _): &&Meant| {
+                    let i = self.entry(id);
+                    i.is_some_and(|i| i.version_of().is_some())
+                };
+                let (versions, rest): (Vec<&Meant>, Vec<&Meant>) =
+                    items.iter().partition(is_version);
+                let is_alone = items.len() == 1;
+                for (id, file) in rest.into_iter().chain(versions) {
                     let is_it = |i: &Item| i.id == *id && i.file == *file && i.is_in_bin();
                     let Some(at) = self.items.iter().position(is_it) else {
                         // It is back already, by another window.
@@ -857,7 +877,9 @@ impl Index {
                         continue;
                     };
                     let has_room = kept < MAX_KEPT && !(is_save && saves >= MAX_SAVES);
-                    if has_room && self.with_file(was).is_none() {
+                    let of = self.items[at].version_of();
+                    let is_there = of.is_some_and(|of| self.item(of).is_some());
+                    if has_room && (is_alone || !is_there) && self.with_file(was).is_none() {
                         self.out_of_bin(at, now);
                         moved = true;
                         kept += 1;
@@ -1581,6 +1603,19 @@ mod tests {
         i.make(&delete, 2).expect("always");
         // What is written is always a list for the versions before this one, too.
         const { assert!((MAX_TO_CHANGE as u64) < MAX_INDEX_LEN) };
+    }
+
+    /// How a ghost looks could not be stored in time, and it is in the bin by now: it comes back with that all the same.
+    #[test]
+    fn late_looks_reach_the_bin() {
+        let mut i = Index::of([new(GHOST, 'a')], 1);
+        move_to_bin(&mut i, 0, 2).expect("moves");
+        let look = Some(serde_json::json!({ "skin": 3 }));
+        let edit = Edit::Look(vec![(hash('a'), look.clone())]);
+        i.make(&edit, 3).expect("looks");
+        i.make(&Edit::PutBack(vec![i.items[0].meant()]), 4)
+            .expect("back");
+        assert!(i.items[0].look == look && !i.items[0].is_in_bin());
     }
 
     #[test]

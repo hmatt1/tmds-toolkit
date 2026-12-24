@@ -43,7 +43,8 @@ text's name or else words to search for. Case does not matter. On a race, `--gho
 (`gold,silver`; the camera is behind the first) and `--time <seconds>` puts them at a race time, paused (`SourceView::ghosts`).
 Anything not found becomes the error line
 and is printed to stderr, without repeating what was typed: it can be a path in the wrong place.
-They make documentation screenshots reproducible: `docs/images/` was captured this way.
+They make documentation screenshots reproducible: several in `docs/images/` were captured this way. Those with drives and many ghosts are painted by the app
+without a window, as `app_review_renders.rs` does it.
 
 On Windows and Linux the app first tries Vulkan alone, on a real graphics card (`app::start_with`). If there is none, it starts everything there is and lets wgpu choose, as it always did before; on
 Windows that is Vulkan, DX12 and OpenGL. Set `WGPU_BACKEND=dx12` (or `vulkan`, `gl`) to force one; then, and with `WGPU_POWER_PREF` or `WGPU_ADAPTER_NAME`, Vulkan is not tried first.
@@ -221,7 +222,7 @@ update of egui, Clippy may warn that something "does not refer to a reachable fu
 the settings of the last. The jobs run on one thread (on the web between frames). A panic there ends its job, not the app.
 
 **The project's own ghosts** appear in the bar, the details and the picture like the medals: kept drives, and what comes out of the library (`Session::bring_ghost`, which is no step of
-anybody, so Ctrl+Z does not take it away). A program could bring in others with `ghosts.import`, but there is no way in for programs yet.
+anybody, so Ctrl+Z does not take it away). A program can bring in others with `ghosts.import` in a studio of its own (`tmds`, [scripting.md](scripting.md)); there is no way into the running app yet.
 
 **Storing is the app's matter.** The session only says what was kept (`take_kept`), and is told where each ghost is (`set_stored`: being written, kept, only open). A view asks for more with
 a `Wish`. `State::unsaved` names what is stored nowhere and is in no file that we know of.
@@ -542,18 +543,19 @@ trigger positions are in a collapsed **Technical details** section.
 `tracks/ghost_bar.rs`, `ghost_ui.rs`, `garage.rs`). Bronze, silver and gold can each be shown; gold is, and waits at the start.
 
 - **Clock.** One clock in ticks for all ghosts, 59.83 per second at 1x (1/4x to 4x). Each car stands exactly where its record
-  says, as in the game; only in slow motion does it glide between records, which the speed buttons say is an addition. The race
+  says, as in the game; only in slow motion does it glide between records, which the list of speeds says is an addition. The race
   time is the HUD's: it stops at the followed ghost's finish while the car rolls out. A long frame moves the clock by at most
   0.25 s, so a hidden browser tab pauses the race; so do another view and a picture that cannot be shown. A frame is drawn only
   when another record is shown.
-- **Bar.** Play, restart, single moments, speeds, the ghosts with their times, and which one is followed. The timeline has a mark at
-  each checkpoint of the followed ghost, and its darker end is the car rolling out. Its height and
-  the places of its buttons depend on the width alone, whatever is ticked. At the bottom: race time, the game's speedometer (0 once the recording is over), lap, and the last checkpoint with the gap to
+- **Bar.** Always there: **Play**, **Drive**, **Sound** with an arrow for its card, **Restart**, the speed, which opens a list of the five, the ghosts, and the timeline. Single moments (‹ and ›) only while the race stands. Each medal has a box
+  that shows it, and its name with its time: a click on the name follows it, and shows it if it was hidden; the followed one is marked. The timeline has a mark at
+  each checkpoint of the followed ghost, and its darker end is the car rolling out. The bar's height and
+  the places of its buttons depend on the width alone: what comes and goes keeps its room. On a phone the buttons are smaller, so that they fit one row, too. At the bottom: race time, the game's speedometer (0 once the recording is over), lap, and the last checkpoint with the gap to
   another medal, written and coloured as the HUD does (− and cyan ahead, + and red behind). Play goes behind the car from the
   overview a track opens in, unless a camera was picked or the picture was turned or reset. Two recordings stop up to 16 records
   before their own time with the car across the line: they count as finished, in the official time.
-- **Many ghosts** ([studio/ghost-list.md](studio/ghost-list.md)). With more than the medals the bar has one row for all of them, and the page **Ghosts** of the details has the list: show, follow, select one or several, looks, tags,
-  lock, start, order, copies, and all of it as a CSV table. A car that is not wholly solid is drawn after the others, without a shadow.
+- **Many ghosts** ([studio/ghost-list.md](studio/ghost-list.md)). With more than the medals the bar has one row for all of them, with **Edit** at its end if the followed ghost has buttons, and the page **Ghosts** of the details has the list: show, follow, select one or several, looks, tags,
+  lock, start, order, copies, and all of it as a CSV table. A medal selected there has **Steering**. The looks of a medal last until the game is closed, and the page says so; those of other ghosts are kept with them, also of one that is only open. A copy is in no library: once no other ghost and no file has its drive, it is named before it goes. A car that is not wholly solid is drawn after the others, without a shadow.
 - **Keys.** Ctrl+Z brings back a ghost that was hidden or shown by mistake, Ctrl+Y or Ctrl+Shift+Z does that again; what `--ghosts` has set at the start stays. Space plays and pauses (once, however long it is held), comma and full stop step one record, everywhere in the view. The arrow keys step too (with
   Shift by a second) while nothing or the timeline has the keyboard; once the picture has been clicked they move the camera.
 - **Behind the car** is the camera of the game's replay of your last race: its default camera (`Chase1Camera`) with the
@@ -562,6 +564,7 @@ trigger positions are in a collapsed **Technical details** section.
   road all the time. While you drive yourself the camera also hardly turns in the air, rises on long jumps, widens on boost pads and
   goes on board in loops. Dragging and zooming turn the whole view round the car. **Above the car** is an orbit whose middle is
   the car.
+- **Cameras.** Each has a button above the picture. In a small window with both panels open there is no room for them in one row, so they are one list there, with the game's own in it. **Reset view** comes at the end of the row once the view has been turned. What the mouse and the keys do is written in the picture until the first drag, and not on a phone. The time of day, the lines at start, checkpoints and finish, and **Physics** are under **More options**.
 - **Names.** In the picture each ghost's name is at its car, but moves up or down where it would cover the track's labels or
   another name; one without room is left out.
 - **Cars.** `lod1` with its shadow, wheels, suspension and the recorded lean, as the game's replay of your last race shows it; in the skins
@@ -574,26 +577,26 @@ trigger positions are in a collapsed **Technical details** section.
   that off.
 - **Driven lines** ([studio/lines.md](studio/lines.md)): each shown ghost's path through the middle of the car, in the ghost's own colour, or **By speed** with a scale in km/h over the picture. Thickness and colours can be chosen; **More** has the
   rest. Or **Trails**: only the last seconds behind each car, also behind your own.
-- **Sound** (beside Play, and in the bar while driving; [studio/sound.md](studio/sound.md)). Off until somebody clicks it; the choice is there the next time, but then, too, nothing is heard before the first click or key in the window. The followed ghost then sounds like the player's car in the
-  game: engine, skids, crashes, boost pads, checkpoints; the nearest other car has its engine. There is sound only while the race plays at 1x. **Volume** opens a card over the picture with the
+- **Sound** (beside Drive, and in the bar while driving; [studio/sound.md](studio/sound.md)). Off until somebody clicks it; the choice is there the next time, but then, too, nothing is heard before the first click or key in the window. The followed ghost then sounds like the player's car in the
+  game: engine, skids, crashes, boost pads, checkpoints; the nearest other car has its engine. There is sound only while the race plays at 1x. The arrow beside it opens a card over the picture with the
   volume, the presets **As in the game** (without its music), **Everything** and **Signals only**, a switch for each sound, and the countdown before the start; its other side, **See**, has the presets **As in the game**, **Everything** and **Nothing extra** and a switch for everything that is seen. The card says which sounds of this
-  ghost are exact and which are estimated from its recording. **Horn** sounds the followed ghost's horn; in a narrow window it is in the card. If the sound is on and nothing can be heard,
+  ghost are exact and which are estimated from its recording. **Sound the horn**, in the card, does that with the followed ghost's. If the sound is on and nothing can be heard,
   the reason is over the picture, also when the computer's sound device does not answer for three seconds.
-- **Physics** (above the picture, and in the bar while driving; not on a phone; [studio/physics-lab.md](studio/physics-lab.md)). What happened to the followed ghost's car, or to your own, in the step that led to the picture: arrows for each cause, wheel contacts, a bar for the
+- **Physics** (under **More options**, and in the bar while driving; not on a phone; [studio/physics-lab.md](studio/physics-lab.md)). What happened to the followed ghost's car, or to your own, in the step that led to the picture: arrows for each cause, wheel contacts, a bar for the
   grip, and on wish the collision shapes, surfaces and checkpoint planes; beside the picture in sentences. Behind "What the game works out" are the step's ten parts, their rules, and formulas with this step's numbers. On and back by a step or by a part. Your own drive is only looked into: it waits at its end and goes on from there, unless you press "Drive on from here". Exact for your own drive and for ghosts
   with buttons; of the medals only place, speed and steering are known, and it says so.
 - **Drive** (beside Play, on the 90 races only; [studio/driving.md](studio/driving.md)). While somebody drives, the picture has all the room: no list, no details, no lines of the
-  track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys**, **Sound** and **Volume**. Over the picture are the game's own signs of the countdown and its race display ([formats/race-display.md](formats/race-display.md)): race time and lap in the lower left corner, speed in the lower right one, and
-  for two seconds each checkpoint with the gap to the ghost that was followed. With "The game's race display" switched off (Volume), the app says the same in words instead; never both. While a ghost is watched from behind or above, the game's display shows its numbers, too, against the ghost that is chosen for the comparison.
-  A drive goes to white at its end, as in the game, a race that is watched comes from white at its start, the sky turns by day, tyres smoke, brake and reverse lamps light up ([formats/car-effects.md](formats/car-effects.md)); ghosts have the same. Each has its switch behind "Volume". The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
+  track, the camera behind the car, and a small bar with **Pause**, **Restart**, **Back 2 s**, **Stop**, **Keys** and **Sound**. Over the picture are the game's own signs of the countdown and its race display ([formats/race-display.md](formats/race-display.md)): race time and lap in the lower left corner, speed in the lower right one, and
+  for two seconds each checkpoint with the gap to the ghost that was followed. With "The game's race display" switched off (on the card beside **Sound**), the app says the same in words instead; never both. While a ghost is watched from behind or above, the game's display shows its numbers, too, against the ghost that is chosen for the comparison.
+  A drive goes to white at its end, as in the game, a race that is watched comes from white at its start, the sky turns by day, tyres smoke, brake and reverse lamps light up ([formats/car-effects.md](formats/car-effects.md)); ghosts have the same. Each has its switch on the card beside **Sound**. The shown ghosts start at the same moment; one in the same place as the car is not drawn (the game's rule).
   The race waits until everything is loaded, so nothing is loaded on the way.
   - **Keys:** arrows or A and D steer; Up, W or X accelerates; Down, S or C is the console's B: it brakes and reverses, and in the air it slows the car. V is the console's Down, which slows
     the car in the air only, for landing without braking; nothing the console can do is missing. Backspace goes back to the last checkpoint, R restarts, B goes back 2 seconds, Esc or P
     pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored or the box is unticked, lasts as long as the page or program, and the card says which.
     Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
-    key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
+    key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys. While the list of cameras or a card is open, Esc closes only that, the list first.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, cross up the horn,
-    View (Select) the next camera as on the console, RB restarts, LB goes back 2 seconds, Menu (Start) pauses. Unplugging the one that is driven with pauses, too. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
+    View (Select) the next camera as on the console, RB restarts, LB goes back 2 seconds, Menu (Start) pauses. If the one that is driven with is unplugged or goes to sleep, that pauses, too, and never goes on. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
     0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
   - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
     plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is only here. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
@@ -601,18 +604,18 @@ trigger positions are in a collapsed **Technical details** section.
   - **The keys are on the buttons**, as somebody has chosen them and as they are printed on their keyboard, or the pad's if that was used last. As many as fit without another row. **Checkpoint** is the game's X (*To the start* until there is one).
     Restart works at any time while a drive is open, also on the card at the finish and in a pause.
   - **A quiet line** says which key helps (`tracks/drive_hint.rs`, with the limits and how often): after 1.5 seconds without getting anywhere, one on the roof, four in the air or off the track. Whoever is stuck tries keys, so those do not take it away: going back to the checkpoint, restarting and going back in time do, and driving on after three seconds. It is not there while the physics lab is open. **Remind me of the keys after a crash** in **Keys**.
-  - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars, and **Keep the fastest drive** if an earlier one was faster. That holds for each track by itself. One that you leave on purpose replaces none that waits. Ctrl+Z takes a kept drive away, once however long it
+  - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars, and **Keep the fastest drive** if an earlier one was faster. That holds for each track by itself. The newest finish is always the last one, also after **Leave**; but nobody is asked about one that they have left on purpose. Ctrl+Z takes a kept drive away, once however long it
     is held. All that were undone, of any track, are named until **Bring them back** or **Let them go**, and count as kept nowhere, unless they are in the recycle bin. Before the game is closed or forgotten, drives that are kept nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
     the desktop the window stays open and asks, but only for such a drive). A save that is dropped on the window waits until nobody drives.
   - **Above the details**, when such a ghost is followed: whether its buttons give exactly this drive, **Save as a file**, **Rename**, **Don't keep it**, **Move to the bin**, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
   - Where the simulation cannot go on ([studio/driving.md](studio/driving.md) 2), it says so and offers **Go back 2 seconds**.
   - **Edit** (in the bar and beside a kept drive) opens the buttons of a ghost on a timeline, as a copy that can be changed: draw a press by dragging, pull its ends, move it, type its steps, press it for one step with a click, select a stretch, copy, paste, delete, put time in or
     take it out. **New variant** makes another try beside it, each with a name and its finish. The car drives it again at once: the new line is drawn in full, the old one faintly, with a ring where they part, and the time won or lost at every checkpoint and at the finish. **Drive from here** goes on by hand from the
-    white line, in the same run. **Keep as a ghost** makes an ordinary ghost of it. Ctrl+Z undoes every change, and Ctrl+Y does it again. A medal shows its **Steering** instead, since the game does not record buttons. The copy itself is in no library: it is named before the game is closed, and comes back with it. As a ghost it is stored like a kept drive, until that is undone. **Volume** is in the editor, too, and what is heard of the copy follows from its buttons, as exactly as of a drive.
+    white line, in the same run. **Keep as a ghost** makes an ordinary ghost of it. Ctrl+Z undoes every change, and Ctrl+Y does it again. A medal has **Steering** instead (on the page **Ghosts**), since the game does not record buttons. The copy itself is in no library: it is named before the game is closed, and comes back with it. As a ghost it is stored like a kept drive, until that is undone. **Sound** with its card is in the editor, too, and what is heard of the copy follows from its buttons, as exactly as of a drive.
   - **Smoother picture** (on the card with the keys; for watching it is *Glide between the recorded moments* under **More options**): pictures between the steps, off at first. Measured with Chrome's own moments over a
     minute: at 60 pictures a second 33 did not have exactly one step, now 11, of which 10 cannot be avoided; at 120 and 240 there were 15 and 38 uneven ones, now none. At 144 each step is shown
     for two or three pictures, which only this option evens out.
-  - **Camera:** F, or Select on a pad, goes to the next one: near, on board, far. In a loop and after the finish that does nothing, as in the game. What the camera does by itself is on the card with the keys
+  - **Camera:** F, or Select on a pad, goes to the next one: near, on board, far; with **Physics** open only near and far. In a loop and after the finish that does nothing, as in the game. What the camera does by itself is on the card with the keys
     ([formats/cameras.md](formats/cameras.md)).
   - **Differences from the game:** no music. On a phone it says that a keyboard or a gamepad is needed.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one

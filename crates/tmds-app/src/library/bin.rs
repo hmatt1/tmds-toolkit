@@ -47,6 +47,15 @@ struct Failed {
     had: bool,
 }
 
+/// Ghosts that somebody has taken off their track together with kept ones.
+#[derive(Default)]
+pub struct Others {
+    /// They were only open: there may be no other copy.
+    pub closed: Vec<Held>,
+    /// The same, but they were in the recycle bin already.
+    pub binned: Vec<Meant>,
+}
+
 /// Where something is now.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Where {
@@ -60,6 +69,8 @@ enum Where {
 pub struct Bin {
     /// Into the bin, by their ids.
     leaving: Vec<(String, Leaving)>,
+    /// What the message about those that are leaving is to speak of as well.
+    others: Others,
     /// Out of it, and whether that is said elsewhere.
     coming_back: HashMap<String, bool>,
     deleting: Vec<Deleting>,
@@ -84,9 +95,10 @@ impl Bin {
         self.coming_back.contains_key(id)
     }
 
-    /// Nothing is on its way there.
-    pub fn is_still(&self) -> bool {
-        self.leaving.is_empty()
+    /// Those of an earlier removal may still wait, while the list is read again after a failure.
+    pub fn go_with_them(&mut self, others: Others) {
+        self.others.closed.extend(others.closed);
+        self.others.binned.extend(others.binned);
     }
 }
 
@@ -248,7 +260,14 @@ impl TmdsApp {
                 }
             }
         }
-        self.tell_of_moved(moved);
+        if !moved.is_empty() || !stays.is_empty() {
+            let Others { closed, binned } = std::mem::take(&mut self.desk.bin.others);
+            moved.extend(binned);
+            self.tell_of_others(Others {
+                closed,
+                binned: moved,
+            });
+        }
         if !stays.is_empty() {
             let index = self.desk.library.index();
             let names = stays.iter().filter_map(|m| Some(&index?.entry(&m.0)?.name));
@@ -262,6 +281,15 @@ impl TmdsApp {
                 of(n, "it", "them"),
             );
             self.name_it(text, true, vec![Do::AskDelete(stays)]);
+        }
+    }
+
+    /// Ghosts that are gone from their track without anything going into the bin with them.
+    pub(super) fn tell_of_others(&mut self, others: Others) {
+        if others.binned.is_empty() {
+            self.tell_of_gone_ghosts(others.closed);
+        } else {
+            self.tell_of_moved(others.binned, others.closed);
         }
     }
 
@@ -302,6 +330,7 @@ impl TmdsApp {
     pub(super) fn has_put_back(&mut self, items: &[Meant]) {
         let mut back = Vec::new();
         let (mut twice, mut no_room, mut damaged) = (0, Vec::new(), Vec::new());
+        let mut versions = 0;
         let mut missing = 0;
         let index = self.desk.library.index();
         let all = index.into_iter().flat_map(|i| &i.items);
@@ -315,6 +344,8 @@ impl TmdsApp {
             kept.filter(|i| kind.is_none_or(|k| i.kind == k)).count()
         };
         let (is_full, has_all_saves) = (kept(None) >= MAX_KEPT, kept(Some(SAVE)) >= MAX_SAVES);
+        let there = index.into_iter().flat_map(Index::kept);
+        let there: HashSet<String> = there.map(|i| i.id.clone()).collect();
         for (id, _) in items {
             let is_quiet = self.desk.bin.coming_back.remove(id) == Some(true);
             let Some(item) = all.remove(id) else {
@@ -324,6 +355,11 @@ impl TmdsApp {
             if item.is_in_bin() {
                 if self.desk.library.with_file(item.own_file()).is_some() {
                     twice += 1;
+                } else if items.len() > 1
+                    && let Some(of) = item.version_of()
+                    && there.contains(of)
+                {
+                    versions += 1;
                 } else if is_full || has_all_saves && item.own_kind() == SAVE {
                     no_room.push(item);
                 } else {
@@ -358,6 +394,16 @@ impl TmdsApp {
                 of(n, "is", "are"),
                 of(n, "that one stays", "those stay"),
             )),
+        }
+        if versions > 0 {
+            text.push_str(&format!(
+                " {versions} {} in the recycle bin.",
+                of(
+                    versions,
+                    "other version of a save stays",
+                    "other versions of saves stay"
+                ),
+            ));
         }
         let names = |of: &[Item]| named(&of.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
         if !no_room.is_empty() {
@@ -659,16 +705,20 @@ impl TmdsApp {
 
     fn has_really_failed(&mut self, f: Failed, is_read: bool, is_wiped: bool) {
         let Failed { why, names, .. } = f;
-        let split = |app: &Self, items: &[Meant]| {
+        // `was`: where they were. Without a list nobody knows better: a newer version may have it now, which this one does not read.
+        let split = |app: &Self, items: &[Meant], was: Where| {
             let mut all = [Vec::new(), Vec::new(), Vec::new()];
             for (m, place) in app.where_are(items) {
+                let place = if is_read { place } else { was };
                 all[place as usize].push(m);
             }
             all
         };
+        // That is said already, with the way to that version.
+        let is_said = why == Trouble::Newer;
         match f.edit {
             Edit::Move { items, .. } => {
-                let [still, moved, gone] = split(self, &items);
+                let [still, moved, gone] = split(self, &items, Where::Library);
                 if !moved.is_empty() {
                     self.has_moved(&moved);
                 }
@@ -676,8 +726,11 @@ impl TmdsApp {
                     self.take_leaving(id);
                     self.desk.links.was_quiet(file);
                 }
+                // Those that were only open are gone from their track all the same.
+                let others = std::mem::take(&mut self.desk.bin.others);
+                self.tell_of_others(others);
                 self.say_gone(&gone, &names, is_wiped);
-                if still.is_empty() {
+                if still.is_empty() || is_said {
                     return;
                 }
                 let n = still.len();
@@ -696,7 +749,7 @@ impl TmdsApp {
                 self.warn(text, Some(what));
             }
             Edit::PutBack(items) => {
-                let [back, still, gone] = split(self, &items);
+                let [back, still, gone] = split(self, &items, Where::Bin);
                 if !back.is_empty() {
                     self.has_put_back(&back);
                 }
@@ -704,7 +757,7 @@ impl TmdsApp {
                     self.desk.bin.coming_back.remove(id);
                 }
                 self.say_gone(&gone, &names, is_wiped);
-                if still.is_empty() {
+                if still.is_empty() || is_said {
                     return;
                 }
                 let n = still.len();
@@ -716,25 +769,29 @@ impl TmdsApp {
                 self.warn(text, Some(Do::OpenBin));
             }
             Edit::Delete(items) => {
-                let [kept, binned, gone] = split(self, &items);
+                let [kept, binned, gone] = split(self, &items, Where::Library);
                 let still: Vec<Meant> = kept.into_iter().chain(binned).collect();
                 if !still.is_empty() {
                     let ids: HashSet<&String> = still.iter().map(|m| &m.0).collect();
                     self.desk.bin.deleting.retain(|d| !ids.contains(&d.id));
-                    let text = HERE.not_done(still.len(), why, "deleted");
-                    self.warn(text.into_owned(), Some(Do::OpenLibrary));
+                    if !is_said {
+                        let text = HERE.not_done(still.len(), why, "deleted");
+                        self.warn(text.into_owned(), Some(Do::OpenLibrary));
+                    }
                 }
-                if !gone.is_empty() && is_read {
+                if !gone.is_empty() {
                     self.has_deleted(&gone, false);
                 }
             }
             Edit::Forget { id, file } => {
-                let [kept, ..] = split(self, &[(id.clone(), file)]);
-                if is_read && kept.is_empty() {
+                let [kept, ..] = split(self, &[(id.clone(), file)], Where::Library);
+                if kept.is_empty() {
                     return self.has_forgotten(&id);
                 }
                 self.desk.parting.retain(|(p, _)| *p != id);
-                self.not_forgotten(why);
+                if !is_said {
+                    self.not_forgotten(why);
+                }
             }
             _ => {}
         }
@@ -768,27 +825,42 @@ impl TmdsApp {
 
     /// What somebody has just done, whether with one thing or with many. Its **Undo** takes back that, and nothing that was done before: for the rest there
     /// is the bin.
-    pub(super) fn tell_of_moved(&mut self, new: Vec<Meant>) {
+    /// `closed`: ghosts that were only open and went with them.
+    pub(super) fn tell_of_moved(&mut self, new: Vec<Meant>, closed: Vec<Held>) {
         if new.is_empty() {
             return;
         }
         say(&format!("moved {} into the recycle bin", new.len()));
-        let is_older = |n: &Notice| matches!(n.what.first(), Some(Do::PutBack(_)));
-        self.desk.notices.retain(|n| !is_older(n));
+        // Those that are in no bin have only their message.
+        let mut before = Vec::new();
+        self.desk.notices.retain_mut(|n| {
+            if let Some(Do::PutBack(_, closed)) = n.what.first_mut() {
+                before.append(closed);
+                return false;
+            }
+            true
+        });
+        self.tell_of_gone_ghosts(before);
         let items = self.still_there(&new, true);
-        if !items.is_empty() {
-            let (text, what) = self.moved_says(&items);
-            self.name_it(text, false, what);
+        if items.is_empty() {
+            return self.tell_of_gone_ghosts(closed);
         }
+        let (text, what) = self.moved_says(&items, closed);
+        self.name_it(text, false, what);
     }
 
-    fn moved_says(&self, items: &[Item]) -> (String, Vec<Do>) {
+    fn moved_says(&self, items: &[Item], closed: Vec<Held>) -> (String, Vec<Do>) {
         let saves = items.iter().filter(|i| i.own_kind() == SAVE);
         let saves: Vec<Meant> = saves.map(Item::meant).collect();
         let mut text = match items {
-            [one] => format!("\"{}\" is in the recycle bin.", one.name),
-            all => format!("{} are in the recycle bin.", rules::list_of(&kinds(all))),
+            [one] => format!("\"{}\" is in the recycle bin", one.name),
+            all => format!("{} are in the recycle bin", rules::list_of(&kinds(all))),
         };
+        text.push_str(&match closed.len() {
+            0 => ".".to_owned(),
+            1 => ", and 1 ghost that was not kept is closed.".into(),
+            n => format!(", and {n} ghosts that were not kept are closed."),
+        });
         match (saves.len(), items.len()) {
             (0, _) => {}
             (1, 1) => text.push_str(" It still holds player names there."),
@@ -801,7 +873,8 @@ impl TmdsApp {
             (t, 1) => text.push_str(&format!(" It was your fastest on {}.", tracks_of(t))),
             (t, _) => text.push_str(&format!(" Your fastest on {} went, too.", tracks_of(t))),
         }
-        let mut what = vec![Do::PutBack(items.iter().map(Item::meant).collect())];
+        let meant = items.iter().map(Item::meant).collect();
+        let mut what = vec![Do::PutBack(meant, closed)];
         if !saves.is_empty() {
             what.push(Do::AskDelete(saves));
         }
@@ -815,9 +888,14 @@ impl TmdsApp {
     /// What messages say and offer may not be so any more: another window, or Ctrl+Z, has been faster, or something else is the fastest now.
     pub(super) fn review_bin(&mut self) {
         let mut notices = std::mem::take(&mut self.desk.notices);
+        let mut left = Vec::new();
         notices.retain_mut(|n| {
-            let (items, asks) = match n.what.first() {
-                Some(Do::PutBack(all)) => (self.still_there(all, true), false),
+            let mut closed = Vec::new();
+            let (items, asks) = match n.what.first_mut() {
+                Some(Do::PutBack(all, with_them)) => {
+                    closed.append(with_them);
+                    (self.still_there(all, true), false)
+                }
                 Some(Do::Delete(all)) => (self.still_there(all, false), true),
                 Some(Do::MoveBack(all)) => {
                     let left = self.still_there(all, false);
@@ -831,13 +909,14 @@ impl TmdsApp {
                 _ => return true,
             };
             if items.is_empty() {
+                left.append(&mut closed);
                 return false;
             }
             let (text, what) = if asks {
                 let meant = items.iter().map(Item::meant).collect();
                 (self.delete_question(&items), vec![Do::Delete(meant)])
             } else {
-                self.moved_says(&items)
+                self.moved_says(&items, closed)
             };
             if text == n.text {
                 n.what = what;
@@ -848,6 +927,8 @@ impl TmdsApp {
             true
         });
         self.desk.notices = notices;
+        // The others of that removal are back, or deleted. These are still only in a message.
+        self.tell_of_gone_ghosts(left);
     }
 
     /// Why nothing more can be kept, if the list is full.

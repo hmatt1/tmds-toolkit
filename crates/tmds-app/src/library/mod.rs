@@ -194,6 +194,8 @@ pub struct Library {
     index: Option<Listed>,
     /// How many lists have come: by that one knows whether it is another one.
     pub lists: u64,
+    /// There were things on the list, and what has just been changed was another one, as new as on a first visit.
+    pub has_lost_all: bool,
     /// Whether games and saves are to be kept, as it is stored.
     keep: bool,
     /// The same as it has been chosen in this window, until it is stored.
@@ -265,6 +267,7 @@ impl Library {
             patience: PATIENCE,
             index: None,
             lists: 0,
+            has_lost_all: false,
             keep: true,
             chosen: None,
             trouble: None,
@@ -476,6 +479,8 @@ impl Library {
         if self.trouble == Some(Trouble::Newer) {
             self.index = None;
         } else if let Some(index) = index {
+            let had = self.index().is_some_and(|i| !i.items.is_empty());
+            self.has_lost_all = had && matches!(done, Done::Changed(..)) && index.was_new();
             self.index = Some(Listed::new(index));
             self.lists += 1;
         }

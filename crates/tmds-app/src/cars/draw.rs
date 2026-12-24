@@ -583,13 +583,15 @@ pub fn draws<'a, 'p>(
             let whole = glass.map(|[whole, _]| whole);
             let own = whole.or(c.materials).and_then(|m| m.0.get(p.file));
             let materials = own.filter(|m| m.len() == gpu.materials().len());
+            let is_last = glass.is_some() && !shadow;
             let instance = DrawInstance {
                 materials: materials.map(Vec::as_slice),
                 texture: f.paint.zip(c.paint),
                 shadow,
+                // It has no depth of its own, and a trail behind it would be painted over it.
+                hides_ribbons: is_last,
                 ..DrawInstance::new(gpu, transform(c.parts.matrix(p.part)))
             };
-            let is_last = glass.is_some() && !shadow;
             out.push((if is_last { LAST } else { p.order }, instance));
         }
         for p in parts {

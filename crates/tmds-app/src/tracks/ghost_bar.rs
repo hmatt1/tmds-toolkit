@@ -11,7 +11,6 @@ use tmds_session::{
 };
 
 use super::ghost_ui::{gap_text, goal, raw_time};
-use super::sound::VOLUME;
 use super::{TracksView, scene};
 use crate::viewers::swatch;
 use crate::widgets::{Choice, Widgets};
@@ -21,10 +20,19 @@ pub fn timeline_id() -> egui::Id {
     egui::Id::unique("tracks_timeline")
 }
 
-/// The bar's width from which everything but the timeline fits one row, and from which the ghosts' buttons and the live line
-/// need one row each.
-const ONE_ROW: f32 = 1580.0;
+/// The box in the bar that shows a ghost.
+pub fn box_id(ghost: GhostKey) -> egui::Id {
+    egui::Id::unique(("tracks_shown", ghost))
+}
+
+/// The bar's width from which everything but the timeline fits one row, and from which the live line needs one row only.
+const ONE_ROW: f32 = 1040.0;
 const TWO_ROWS: f32 = 640.0;
+/// The room for the speed, whichever it is: on a phone and elsewhere. And for the box that shows a ghost.
+const SPEED: [f32; 2] = [40.0, 46.0];
+const SWITCH: f32 = 20.0;
+/// The room at the right end of the ghosts' line for **Edit**.
+const EDIT: f32 = 72.0;
 /// The timeline's height; higher where the bar is as narrow as on a phone, for a finger.
 const TIMELINE_HEIGHT: [f32; 2] = [24.0, 40.0];
 
@@ -38,12 +46,12 @@ enum LinePart {
 }
 
 /// The sign for play, or for pause, at the left of a button.
-fn play_symbol(ui: &egui::Ui, button: egui::Rect, (playing, enabled): (bool, bool)) {
+fn play_symbol(ui: &egui::Ui, button: egui::Rect, left: f32, (playing, enabled): (bool, bool)) {
     let mut color = ui.visuals().strong_text_color();
     if !enabled {
         color = ui.visuals().disable(color);
     }
-    let c = egui::pos2(button.left() + 20.0, button.center().y);
+    let c = egui::pos2(button.left() + left, button.center().y);
     let at = |x: f32, y: f32| egui::pos2(c.x + x, c.y + y);
     if playing {
         for x in [-6.0, 1.0] {
@@ -58,15 +66,16 @@ fn play_symbol(ui: &egui::Ui, button: egui::Rect, (playing, enabled): (bool, boo
     }
 }
 
-/// How wide a ghost's colour and its box with this text are beside each other.
-fn box_width(ui: &egui::Ui, text: &str) -> f32 {
+/// How wide a ghost's box, its colour and its name with this text are beside each other.
+fn ghost_width(ui: &egui::Ui, text: &str) -> f32 {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let white = egui::Color32::WHITE;
     let text = ui.painter().layout_no_wrap(text.to_owned(), font, white);
     let space = ui.spacing();
     // The square is not as high as a line.
     let square = ui.text_style_height(&egui::TextStyle::Body);
-    square + space.item_spacing.x + space.icon_width + space.icon_spacing + text.size().x + 1.0
+    let name = text.size().x + 2.0 * space.button_padding.x;
+    SWITCH + square + name + 2.0 * space.item_spacing.x + 1.0
 }
 
 /// What the timeline says at a place: a time that the followed ghost has there, or else the timeline's own. With an offset the two are not
@@ -95,31 +104,23 @@ impl TracksView {
     /// the width alone, or a click would miss the button that has just moved, and the picture would change its size.
     pub(super) fn ghost_bar(&self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        // In one row where there is room for all of it, else each in its own, which may wrap. More ghosts than the medals have a list of their
-        // own beside the picture, and only one row here, however many they are.
+        // In one row where there is room for all of it, else in two. More ghosts than the medals have a list of their own beside the picture, and only
+        // one row here, however many they are.
         let only_medals = self.playback.list().iter().all(|k| k.medal().is_some());
-        let has_room = ui.available_width() >= TWO_ROWS;
-        if !only_medals {
-            ui.horizontal_wrapped(|ui| self.transport(ui, has_room));
-            self.whom(ui);
-        } else if ui.available_width() >= ONE_ROW {
+        let whom = |ui: &mut egui::Ui| match only_medals {
+            true => self.medals(ui),
+            false => self.whom(ui),
+        };
+        if ui.available_width() >= ONE_ROW {
             ui.horizontal(|ui| {
                 self.transport(ui, true);
                 ui.separator();
-                self.medals(ui);
-                self.follow(ui);
+                whom(ui);
             });
         } else {
+            let has_room = ui.available_width() >= TWO_ROWS;
             ui.horizontal_wrapped(|ui| self.transport(ui, has_room));
-            if has_room {
-                ui.horizontal(|ui| {
-                    self.medals(ui);
-                    self.follow(ui);
-                });
-            } else {
-                ui.horizontal_wrapped(|ui| self.medals(ui));
-                ui.horizontal(|ui| self.follow(ui));
-            }
+            ui.horizontal_wrapped(whom);
         }
         self.timeline(ui);
         // What changes while a ghost drives never wraps. Where it is too long for one line it has two.
@@ -144,9 +145,9 @@ impl TracksView {
 
     fn transport(&self, ui: &mut egui::Ui, has_room: bool) {
         if !has_room {
-            // Two rows on a phone, and not one button alone in a third.
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().button_padding.x = 6.0;
+            // One row also on a phone.
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding.x = 4.0;
         }
         let w = &mut Widgets::new(ui, &self.playback.studio);
         // Without a ghost there is nothing to play, but there is a track to drive on.
@@ -159,49 +160,80 @@ impl TracksView {
         };
         let text = if playing { "Pause" } else { "Play" };
         // Room for the symbol, which egui's fonts do not have.
-        let text = egui::RichText::new(format!("      {text}")).size(18.0);
-        let play = egui::Button::new(text.strong()).min_size(egui::vec2(112.0, 30.0));
+        let (size, wide) = if has_room {
+            (18.0, 112.0)
+        } else {
+            (16.0, 72.0)
+        };
+        let room = if has_room { "      " } else { "     " };
+        let text = egui::RichText::new(format!("{room}{text}")).size(size);
+        let play = egui::Button::new(text.strong()).min_size(egui::vec2(wide, 30.0));
         let at = if playing {
             w.button(play, "Space", || PlaybackPause {})
         } else {
             w.button(play, "Space", crate::keys::play)
         };
-        play_symbol(w.ui, at, (playing, anyone));
+        let left = if has_room { 20.0 } else { 14.0 };
+        play_symbol(w.ui, at, left, (playing, anyone));
         w.enabled = true;
-        self.drive_button(w);
-        self.editor_button(w);
-        crate::sounds::panel::button(w, &self.playback.studio);
-        if w.button_here(egui::Button::new("Volume"), VOLUME) {
-            self.sound_open.set(!self.sound_open.get());
-        }
-        // Elsewhere it is in the card.
-        if has_room {
-            crate::sounds::panel::horn(w, &self.playback.studio);
-        }
+        self.drive_button(w, has_room);
+        self.sound_buttons(w, 30.0);
         w.enabled = anyone;
-        let restart = egui::Button::new("Restart");
+        let restart = egui::Button::new("Restart").min_size(egui::vec2(0.0, 30.0));
         w.button(restart, "Back to the start", || {
             PlaybackSeek::of(Moment::Step(start))
         });
+        self.speed_list(w, speed, SPEED[usize::from(has_room)]);
+        // Single moments are for whoever has stopped it. At the end, so that nothing comes after the room they leave.
         for (text, steps, hover) in [
             ("‹", -1, "One moment back (comma)"),
             ("›", 1, "One moment on (full stop)"),
         ] {
-            let button = egui::Button::new(text);
-            w.button(button, hover, || PlaybackStep { steps });
+            let button = egui::Button::new(text).min_size(egui::vec2(18.0, 30.0));
+            if playing {
+                w.room_for(button);
+            } else {
+                w.button(button, hover, || PlaybackStep { steps });
+            }
         }
-        for (each, text) in SPEEDS {
-            let slow = "Slow motion. The car glides from one recorded moment to the next, which this viewer adds.";
-            let choice = Choice {
-                text,
-                chosen: each == speed,
-                disabled: None,
-                hover: (each < 1.0).then_some(slow),
-            };
-            w.choice(choice, || PlaybackSet {
-                speed: Some(each),
-                ..PlaybackSet::of()
+    }
+
+    /// The speed there is, and behind it the others.
+    fn speed_list(&self, w: &mut Widgets<'_>, now: f64, room: f32) {
+        let studio = &self.playback.studio;
+        let enabled = w.enabled;
+        let size = egui::vec2(room, w.ui.spacing().interact_size.y);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        // Of one width, whichever it is.
+        w.ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_width(room);
+            let w = &mut Widgets::new(ui, studio);
+            w.enabled = enabled;
+            let text = SPEEDS.iter().find(|(s, _)| *s == now);
+            let text = text.map_or_else(|| format!("{now}x"), |(_, t)| (*t).to_owned());
+            w.chosen_list(&text, "How fast the race plays", |w| {
+                for (each, text) in SPEEDS {
+                    let slow = "Slow motion. The car glides from one recorded moment to the next, which this viewer adds.";
+                    let choice = Choice {
+                        text,
+                        chosen: each == now,
+                        disabled: None,
+                        hover: (each < 1.0).then_some(slow),
+                    };
+                    w.choice(choice, || PlaybackSet {
+                        speed: Some(each),
+                        ..PlaybackSet::of()
+                    });
+                }
             });
+        });
+    }
+
+    /// The sound's switch, and the arrow that opens the card.
+    pub(super) fn sound_buttons(&self, w: &mut Widgets<'_>, height: f32) {
+        let is_open = self.sound_open.get();
+        if crate::sounds::panel::button_with_card(w, &self.playback.studio, is_open, height) {
+            self.sound_open.set(!is_open);
         }
     }
 
@@ -341,13 +373,17 @@ impl TracksView {
         }
     }
 
-    /// Whom the clock and the camera are about, and the way to the list of all ghosts.
+    /// Whom the clock and the camera are about, the way to the list of all ghosts, and to the buttons of this one.
     fn whom(&self, ui: &mut egui::Ui) {
         let size = egui::vec2(ui.available_width(), 24.0);
         let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let layout = egui::Layout::left_to_right(egui::Align::Center);
-        let mut line = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
-        line.set_clip_rect(row.intersect(ui.clip_rect()));
+        let (rest, end) = row.split_left_right_at_x(row.right() - EDIT);
+        let place = |ui: &mut egui::Ui, rect: egui::Rect, layout| {
+            let mut line = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+            line.set_clip_rect(rect.intersect(ui.clip_rect()));
+            line
+        };
+        let mut line = place(ui, rest, egui::Layout::left_to_right(egui::Align::Center));
         let list = self.playback.list();
         let on = list.iter().filter(|k| self.playback.is_on(**k)).count();
         let text = format!("Ghosts: {on} of {} shown", list.len());
@@ -357,23 +393,29 @@ impl TracksView {
         if w.button_here(egui::Button::new(text), hover) {
             self.list.asked.set(true);
         }
-        if let Some((key, _)) = self.playback.focus() {
-            line.label("Following").on_hover_text(
-                "The ghost the camera, the clock and the details are about. The clock runs for all of them.",
-            );
-            swatch(&mut line, self.playback.color(key));
-            line.add(egui::Label::new(self.playback.name(key)).truncate());
+        let Some((key, _)) = self.playback.focus() else {
+            return;
+        };
+        line.label("Following").on_hover_text(
+            "The ghost the camera, the clock and the details are about. The clock runs for all of them.",
+        );
+        swatch(&mut line, self.playback.color(key));
+        line.add(egui::Label::new(self.playback.name(key)).truncate());
+        // At the end of the row, so that nothing moves when another one is followed.
+        if self.has_buttons(key) {
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            let mut line = place(ui, end, layout);
+            self.edit_button(&mut Widgets::new(&mut line, &self.playback.studio), key);
         }
     }
 
-    /// Which ghosts are shown.
+    /// The medals' ghosts: a box that shows each, and its name, which follows it.
     fn medals(&self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 4.0;
         // Of a whole row.
         let row = ui.available_width();
         let w = &mut Widgets::new(ui, &self.playback.studio);
-        w.ui.label("Ghosts").on_hover_text(
-            "The recorded drives that you race against in the game. Beat one to win its medal.",
-        );
+        let now = self.playback.focus().map(|(k, _)| k);
         for k in self.playback.list() {
             // A medal's is known before its ghost has been read.
             let time = match k {
@@ -383,38 +425,35 @@ impl TracksView {
                     ghost.map(|d| d.time_raw().map_or("not finished".into(), raw_time))
                 }
             };
-            let text = format!("{} {}", self.playback.name(k), time.unwrap_or_default());
-            // The colour and its box stay in one row.
-            if w.ui.available_size_before_wrap().x < box_width(w.ui, &text).min(row) {
+            let name = self.playback.name(k);
+            let text = format!("{name} {}", time.unwrap_or_default());
+            // What belongs to a ghost stays in one row.
+            if w.ui.available_size_before_wrap().x < ghost_width(w.ui, &text).min(row) {
                 w.ui.end_row();
                 w.ui.set_row_height(w.ui.spacing().interact_size.y);
             }
-            swatch(w.ui, self.playback.color(k));
             let on = self.playback.is_on(k);
-            w.checkbox(on, text, |on| GhostsSet {
-                shown: on.into(),
-                ..GhostsSet::of(k)
+            let size = egui::vec2(SWITCH, w.ui.spacing().interact_size.y);
+            let (place, _) = w.ui.allocate_exact_size(size, egui::Sense::hover());
+            w.switch((box_id(k), place), on, &format!("Show {name}"), |on| {
+                GhostsSet {
+                    shown: on.into(),
+                    ..GhostsSet::of(k)
+                }
             });
-        }
-    }
-
-    /// Which ghost is followed. All three choices are always there, so that nothing moves when a ghost is switched on.
-    fn follow(&self, ui: &mut egui::Ui) {
-        let w = &mut Widgets::new(ui, &self.playback.studio);
-        w.ui.add_space(4.0);
-        w.ui.label("Follow").on_hover_text(
-            "The ghost the camera, the clock and the details are about. The clock runs for all of them.",
-        );
-        let now = self.playback.focus().map(|(m, _)| m);
-        for k in self.playback.list() {
-            let off = "Switch this ghost on to follow it.";
+            swatch(w.ui, self.playback.color(k));
             let choice = Choice {
-                text: &self.playback.name(k),
+                text: &text,
                 chosen: now == Some(k),
-                disabled: (!self.playback.is_on(k)).then_some(off),
-                hover: None,
+                disabled: None,
+                hover: Some(if on {
+                    "Follow this ghost: the camera, the clock and the details are about it. The clock runs for all of them. In the game you race against these recorded drives, and win a medal if you beat its ghost."
+                } else {
+                    "Show this ghost and follow it"
+                }),
             };
             w.choice(choice, || GhostsFollow::of(k));
+            w.ui.add_space(6.0);
         }
     }
 }

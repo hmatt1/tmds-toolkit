@@ -11,7 +11,7 @@ use super::garage::Car;
 use super::{DataState, TracksView};
 use crate::widgets::{Choice, Widgets};
 
-/// Below the row, when the camera on board is chosen.
+/// In the picture, when the camera on board is chosen.
 pub(super) const ON_BOARD: &str =
     "The view from the car's bumper, as in the game. It can't be turned or moved.";
 
@@ -74,8 +74,15 @@ const HABITS: [Habit; 5] = [
 
 /// The button of the chosen camera, which opens the list. `when`: whose habits it shows.
 pub(super) fn camera_menu(ui: &mut egui::Ui, studio: &Studio, when: When) {
+    let (text, _) = words(studio.read().stage.cameras.camera);
+    let hover = "Choose another camera of the game, and what it does by itself";
+    Widgets::new(ui, studio).chosen_list(text, hover, |w| games_cameras(w, when));
+}
+
+/// What is in that list.
+pub(super) fn games_cameras(w: &mut Widgets<'_>, when: When) {
     let (now, in_the_lab) = {
-        let s = studio.read();
+        let s = w.studio().read();
         (s.stage.cameras, s.is_in_the_lab())
     };
     let (habits, usual) = match when {
@@ -85,39 +92,35 @@ pub(super) fn camera_menu(ui: &mut egui::Ui, studio: &Studio, when: When) {
             "The game does all of this while you drive, but in its replay only the last.",
         ),
     };
-    let (text, _) = words(now.camera);
-    let hover = "Choose another camera of the game, and what it does by itself";
-    Widgets::new(ui, studio).chosen_list(text, hover, |w| {
-        w.ui.set_max_width(250.0);
-        for c in CarCamera::ALL {
-            let (text, hover) = words(c);
-            let choice = Choice {
-                text,
-                chosen: now.camera == c,
-                disabled: None,
-                hover: Some(hover),
-            };
-            w.choice(choice, || CameraChoose {
-                camera: Some(c.into()),
+    w.ui.set_max_width(250.0);
+    for c in CarCamera::ALL {
+        let (text, hover) = words(c);
+        let choice = Choice {
+            text,
+            chosen: now.camera == c,
+            disabled: None,
+            hover: Some(hover),
+        };
+        w.choice(choice, || CameraChoose {
+            camera: Some(c.into()),
+            ..CameraChoose::of()
+        });
+    }
+    w.ui.separator();
+    for h in &HABITS {
+        w.checkbox_with((h.is_on)(&habits), h.text.into(), h.hover, |on| {
+            let mut set = CameraChoose {
+                when: Some(when),
                 ..CameraChoose::of()
-            });
-        }
-        w.ui.separator();
-        for h in &HABITS {
-            w.checkbox_with((h.is_on)(&habits), h.text.into(), h.hover, |on| {
-                let mut set = CameraChoose {
-                    when: Some(when),
-                    ..CameraChoose::of()
-                };
-                (h.set)(&mut set, on);
-                set
-            });
-        }
-        w.ui.weak(usual);
-        if in_the_lab {
-            w.ui.weak(IN_THE_LAB);
-        }
-    });
+            };
+            (h.set)(&mut set, on);
+            set
+        });
+    }
+    w.ui.weak(usual);
+    if in_the_lab {
+        w.ui.weak(IN_THE_LAB);
+    }
 }
 
 impl TracksView {

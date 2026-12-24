@@ -1,4 +1,4 @@
-//! The switches for what is heard and seen of a race: one button that is always there ([`button`]), and everything else ([`panel`]). Both only read
+//! The switches for what is heard and seen of a race: one button that is always there ([`button`], and [`button_with_card`] where the rest is one click away), and everything else ([`panel`]). Both only read
 //! the session's state and send commands, so they can be put wherever there is room.
 
 #![forbid(clippy::disallowed_methods)]
@@ -13,8 +13,8 @@ use tmds_session::{
 use super::output::about_to_play;
 use crate::widgets::{Choice, Scale, Widgets};
 
-/// Sound on or off: pressed while it is on. Of one width, so that nothing beside it moves.
-pub fn button(w: &mut Widgets<'_>, studio: &Studio) {
+/// Sound on or off: pressed while it is on.
+pub fn button(w: &mut Widgets<'_>, studio: &Studio, height: f32) {
     let on = studio.read().stage.sound.on;
     let does = if on {
         "The sound is on. Click to switch it off."
@@ -23,7 +23,7 @@ pub fn button(w: &mut Widgets<'_>, studio: &Studio) {
     };
     let button = egui::Button::new("Sound")
         .selected(on)
-        .min_size(egui::vec2(80.0, 30.0));
+        .min_size(egui::vec2(SWITCH, height));
     let is_near = w.button_near(button, does, || SoundSet {
         on: (!on).into(),
         ..SoundSet::of()
@@ -31,8 +31,28 @@ pub fn button(w: &mut Widgets<'_>, studio: &Studio) {
     about_to_play(is_near && !on);
 }
 
+/// The same with a small arrow at its right, for the card with everything else ([`panel`]). Whether that was pressed.
+pub fn button_with_card(w: &mut Widgets<'_>, studio: &Studio, is_open: bool, height: f32) -> bool {
+    let space = std::mem::replace(&mut w.ui.spacing_mut().item_spacing.x, 1.0);
+    button(w, studio, height);
+    w.ui.spacing_mut().item_spacing.x = space;
+    let hover = "How loud it is, the horn, what you hear and see, and of which cars";
+    let size = egui::vec2(ARROW, height);
+    w.arrow_here(size, is_open, "What you hear and see", hover)
+}
+
+/// How wide the switch and the arrow are.
+const SWITCH: f32 = 56.0;
+const ARROW: f32 = 16.0;
+/// Both beside each other ([`button_with_card`]).
+pub const WITH_CARD: f32 = SWITCH + 1.0 + ARROW;
+
+/// From the middle of the switch's text to the middle of the arrow.
+#[cfg(test)]
+pub const TO_THE_ARROW: f32 = SWITCH * 0.5 + 1.0 + ARROW * 0.5;
+
 /// The horn of the ghost that is followed.
-pub fn horn(w: &mut Widgets<'_>, studio: &Studio) {
+fn horn(w: &mut Widgets<'_>, studio: &Studio) {
     let can = {
         let s = studio.read();
         s.stage.sound.on && why_silent(&s).is_none()
@@ -40,7 +60,7 @@ pub fn horn(w: &mut Widgets<'_>, studio: &Studio) {
     let was = std::mem::replace(&mut w.enabled, can);
     let hover =
         "Sounds the horn of the ghost you follow. It works while the race plays with sound.";
-    w.button(egui::Button::new("Horn"), hover, SoundHorn::of);
+    w.button(egui::Button::new("Sound the horn"), hover, SoundHorn::of);
     w.enabled = was;
 }
 
@@ -246,7 +266,7 @@ pub fn panel(ui: &mut egui::Ui, studio: &Studio, trouble: Option<&(String, bool)
     ui.data_mut(|d| d.insert_temp(id, side));
     ui.separator();
     match side {
-        Side::Hear => hear(ui, studio, trouble, (sound, silent, preset)),
+        Side::Hear => hear(ui, studio, trouble, (sound, silent, preset), scene.driving),
         Side::See => see(ui, studio, seen, scene),
     }
     ui.add_space(4.0);
@@ -273,10 +293,11 @@ fn hear(
     studio: &Studio,
     trouble: Option<&(String, bool)>,
     (sound, silent, preset): (Loudness, Option<&str>, Option<Preset>),
+    is_driving: bool,
 ) {
     ui.horizontal_wrapped(|ui| {
         let w = &mut Widgets::new(ui, studio);
-        button(w, studio);
+        button(w, studio, 30.0);
         let percent = (sound.volume * 100.0).round();
         let scale = Scale {
             limits: (0.0, 100.0),
@@ -289,6 +310,10 @@ fn hear(
             volume: (to / 100.0).into(),
             ..SoundSet::of()
         });
+        // Whoever drives has a key for it.
+        if !is_driving {
+            horn(w, studio);
+        }
     });
     match trouble.filter(|_| sound.on) {
         Some((why, true)) => {

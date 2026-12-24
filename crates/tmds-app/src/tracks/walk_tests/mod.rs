@@ -20,6 +20,8 @@ use std::fmt::Write as _;
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
 
+use tmds_core::ghosts::Medal;
+
 use super::TracksView;
 use super::draw_log;
 use super::ghost_tests::view;
@@ -99,13 +101,30 @@ impl Walk {
         let mut found = self.w.places.iter().filter(|(t, _)| t.contains(text));
         let at = found.nth(nth).map(|(_, r)| r.center());
         let at = at.unwrap_or_else(|| panic!("no {text} {nth}:\n{}", self.w.text));
+        self.click_at(at, &format!("{text} {nth}"));
+    }
+
+    fn click_at(&mut self, at: egui::Pos2, what: &str) {
         self.frame(vec![Event::PointerMoved(at)]);
         self.frame(vec![button(at, PointerButton::Primary, true)]);
         self.frame(vec![button(at, PointerButton::Primary, false)]);
         // Away, so that no tooltip comes up.
         self.frame(vec![Event::PointerMoved(egui::pos2(500.0, 2.0))]);
         self.frames(3);
-        self.note(&format!("click {text} {nth}"));
+        self.note(&format!("click {what}"));
+    }
+
+    /// Clicks on what says exactly this, on the last one if there are several: a list lies over the rest.
+    fn click_exactly(&mut self, text: &str) {
+        let mut found = self.w.places.iter().rev();
+        let at = found.find(|(t, _)| t.trim() == text);
+        let at = at.unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text));
+        self.click_at(at.1.center(), text);
+    }
+
+    /// Clicks on the box that shows a medal's ghost.
+    fn click_box(&mut self, medal: Medal) {
+        self.click_at(self.w.box_of(medal), &format!("the box of {medal:?}"));
     }
 
     /// Presses a key without writing down what is painted.

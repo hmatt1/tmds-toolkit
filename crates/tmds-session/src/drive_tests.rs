@@ -1068,6 +1068,29 @@ fn every_camera_glides_with_the_car_that_is_driven() {
     }
 }
 
+/// In the physics lab nobody looks from the bumper. So "next" leaves it out there, and nobody is on it when the lab is closed.
+#[test]
+fn the_next_camera_in_the_lab_is_never_the_bumper() {
+    use CarCamera::{Bumper, Far, Near};
+    let mut s = driving();
+    until(&mut s, 60);
+    let next = |s: &mut Session| {
+        let before = s.state().driver_sees().expect("a car");
+        call(s, ME, "camera.choose", json!({ "camera": "next" }));
+        assert_ne!(s.state().driver_sees(), Some(before), "it does something");
+        s.state().stage.cameras.camera
+    };
+    call(&mut s, ME, "physics.open", json!({}));
+    assert_eq!([(); 3].map(|()| next(&mut s)), [Far, Near, Far]);
+    call(&mut s, ME, "physics.close", json!({}));
+    assert_eq!([(); 3].map(|()| next(&mut s)), [Near, Bumper, Far]);
+    // Chosen before, it stays chosen until somebody asks for the next one.
+    call(&mut s, ME, "camera.choose", json!({ "camera": "bumper" }));
+    call(&mut s, ME, "physics.open", json!({}));
+    assert_eq!(s.state().stage.cameras.camera, Bumper);
+    assert_eq!(next(&mut s), Far);
+}
+
 /// Another camera is there at once, also while the car waits, and it is where it would have been all along. The drive does not notice.
 #[test]
 fn a_camera_can_be_changed_at_any_time() {

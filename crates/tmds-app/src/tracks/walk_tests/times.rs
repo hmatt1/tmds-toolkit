@@ -22,6 +22,7 @@ fn frame_times() {
         "Bronze",
         "Hide ghosts that overlap",
         "Lines",
+        "1x",
         "1/4x",
         "Play",
     ] {

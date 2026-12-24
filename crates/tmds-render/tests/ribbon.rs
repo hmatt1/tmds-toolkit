@@ -560,6 +560,33 @@ fn what_is_behind_something_is_hidden_faint_or_shown() {
     }
     s.model = car;
 
+    // A translucent thing hides none, unless it is meant to: then none that is behind it, all that are before it, and nothing else.
+    let mut glass = wall(0.5);
+    (glass.materials[0].polygon_id, glass.materials[0].alpha) = (14, 15);
+    let glass = s.r.upload(&glass).expect("model");
+    let before = path(&[[-1.0, 0.6, 0.8], [1.0, 0.6, 0.8]], UP);
+    let before = s.r.upload_overlay(&before).expect("upload");
+    let mut last = None;
+    for (hides_ribbons, hidden) in [(false, 0.0), (true, 0.0), (true, 0.5)] {
+        let one = DrawInstance {
+            hides_ribbons,
+            ..own(&glass, false)
+        };
+        let look = RibbonLook { hidden, ..look };
+        let ribbons = [draw(&line, look), draw(&before, look)];
+        let drawn = s.r.render_scene(&s.target, &[one], &scene, &ribbons);
+        drawn.expect("render");
+        let img = pollster::block_on(s.r.read_rgba(&s.target)).expect("readback");
+        let got = at(&img, &front(), behind);
+        assert_eq!(got == RED, !hides_ribbons, "{got:?}");
+        assert_eq!(got[0] == got[1], hides_ribbons && hidden == 0.0, "{got:?}");
+        assert_eq!(at(&img, &front(), beside), RED);
+        assert_eq!(at(&img, &front(), [0.1, 0.6, 0.8]), RED, "before it");
+        // The thing itself is as it was.
+        let own = at(&img, &front(), [0.1, -0.3, 0.5]);
+        assert_eq!(*last.get_or_insert(own), own);
+    }
+
     // Lying on something that is a little uneven it is not hidden, but well behind it it is.
     for (z, is_seen) in [(0.4, true), (0.1, false)] {
         // Seen from the front, a ribbon whose way up is towards the camera lies on the wall.

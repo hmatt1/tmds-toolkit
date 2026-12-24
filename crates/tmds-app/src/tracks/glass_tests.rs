@@ -159,6 +159,38 @@ fn a_see_through_car_leaves_no_hole_in_a_shadow() {
     }
 }
 
+/// A driven line behind such a car is not painted over it, and one behind its shadow or its lamps is not hidden: those are no more than light.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn only_the_car_itself_hides_the_lines() {
+    let Some(shared) = gpu("only_the_car_itself_hides_the_lines") else {
+        return;
+    };
+    let mut s = show(&shared, Environment::Stadium);
+    let light = RaceConfig::default();
+    let eye = [0.0, 2.0, -7.0];
+    let hiding = |s: &mut Show, car: Car| {
+        s.garage.prepare(light, true, &[car]);
+        let all = s
+            .garage
+            .draws(Some(Environment::Stadium), light, true, (&[car], eye));
+        let hide = all.iter().filter(|(_, d)| d.hides_ribbons).count();
+        (hide, all.len())
+    };
+    let whole = s.car([0.0; 2], 100, None);
+    assert_eq!(hiding(&mut s, whole).0, 0, "it has a depth of its own");
+    let thin = s.car([0.0; 2], 50, None);
+    let (hide, all) = hiding(&mut s, thin);
+    assert!(hide > 0 && hide == all, "{hide} of {all}");
+    // With a shadow and lit lamps there is more to draw, but no more that hides.
+    let lit = Car {
+        shadow: true,
+        ..s.car([0.0; 2], 50, Some([31, 31]))
+    };
+    let (still, more) = hiding(&mut s, lit);
+    assert!(still == hide && more > all + 1, "{still} of {more}");
+}
+
 /// Two with the same polygon ID would hide each other, and a body its own lamps.
 #[test]
 #[ignore = "needs TMDS_ROM"]

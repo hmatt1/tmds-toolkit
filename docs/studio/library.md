@@ -92,7 +92,7 @@ A save without the game waits, with one button: **Add your game…**.
 | Refused by the browser, or no folder to write to | Everything works. Things are marked *only open now*, with **Close** and without **Keep it** or **Move to the bin**. Library says why, and so does the start page, in place of the box, which could not keep its word. No message pops up |
 | Full | The file is open anyway. A message says that it could not be kept. A newer version of a save is then open beside the old one, which is still kept. Deleting works all the same: the bytes go first. Moving to the bin never does that: if the list can't be written, nothing has moved (§15.3) |
 | It never answers | After 10 s it counts as refused, and a message says so. If it does answer after all, what is still open is kept, and that is said; what was closed since is forgotten again |
-| Something has failed, and everything that was kept is gone | "What you had kept is not in this browser any more: another tab has forgotten everything, or the browser has cleared its storage." What is open stays open |
+| Something has failed, and everything that was kept is gone | "What you had kept is not in this browser any more: another tab has forgotten everything, or the browser has cleared its storage." What is open stays open. It is said as well if the next thing works, because it finds a list as new as on a first visit |
 | Another window holds it (desktop) | "What you have kept can't be read just now", with **Try again**. Never "nothing is kept" |
 | Something can't be read this time | "Your game couldn't be opened just now", with **Try again**. Only bytes that were read whole and are not what they were are called damaged |
 | Something can't be removed | "It is deleted from your library, but the copy is still on this device". Never only "deleted". The next start, or the next look at the window, tries again |
@@ -219,6 +219,7 @@ Single files   car.nsbmd                    Model · 38 KB · kept         [Open
 - **Nothing goes for good unasked.** All drives that Ctrl+Z has taken away wait in the session, whatever track is open: *Drive 3 and Drive 2 were undone*, with **Bring them back** and **Let them go**. Those that were stored are in the recycle bin; that is said, and **OK** is in place of **Let them go**. Where no race is open, in other views and without the game a bar above says it. One that comes as a file, or in an
   exported library, is no longer undone. The message about ghosts that were
   moved to the bin is about the last action, and its **Undo** takes back that one. Those that were closed, in the library or on their track, have no other place: they wait together in one message with **Undo**, which only **OK** ends: another file or the dialog for one does not.
+  Several removed at once, some kept and some only open, are one action: one message, and its **Undo** brings all of them back. If another action takes its place, or the others are deleted for good, those that were only open keep a message of their own.
 - **With the game closed** the kept drives that are nowhere else wait for it, and the library shows them: **Keep it**, **Close**, **Move to the bin** and **Undo** there decide whether they come back with the game.
 - **Warnings** name only drives that are stored nowhere, not even in the bin, and that nobody has saved as a file: open ones, undone ones, and those that wait for a closed game. They come before the page is left, before the desktop window
   closes, and before *Forget everything*. In a browser a download that has begun is no proof of a file, so there the warning stays.
@@ -331,7 +332,7 @@ Sources: [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Stor
   built again only where that text is.
 - **Only what is ours is removed:** files the index names, files in `files` that are named after their own contents, and our own half-written ones. The last
   two only with a real lock: some network folders have none, and another window may be in the middle of something.
-- **Forget everything** also removes what has a hash for a name in `files` and is on no list, whatever is in it: it is most likely something of ours that was damaged, and can hold names. Nothing else does that.
+- **Forget everything** also removes what has a hash for a name in `files` and is on no list, whatever is in it: it is most likely something of ours that was damaged, and can hold names. Nothing else does that. One that another program holds open is written down under `gone`, and the next start removes it.
 - Files and folders are for this user only (0600 and 0700 on Unix).
 - **Several windows:** every change takes a lock on `library.lock` ([`File::lock`](https://doc.rust-lang.org/std/fs/struct.File.html#method.lock), in Rust since
   1.89; we use 1.99), reads the index again, changes it and writes it. The lock file is empty and stays after *Forget everything*: if it were
@@ -423,6 +424,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | How the camera behind the car is turned | `camera.yaw_deg`, `camera.pitch_deg`, `camera.distance` | yes |
 | How the camera above the car is turned | `tracks.above_*` | yes |
 | How the overview is turned, where somebody has flown to | | no: every track is framed anew when it is opened |
+| That somebody has dragged in the picture, which ends the help written there | | no: it is said once in every visit |
 | How fast one flies | `tracks.fly_speed` | yes |
 | Start, checkpoints, finish; Building grid; Collision shapes; Show lines through the track; Outline every polygon | `tracks.markers`, `tracks.grid`, `tracks.collision`, `tracks.lines_on_top`, `tracks.outlines` | yes |
 | Distance haze, for each camera; Moving clouds | `tracks.haze_*`, `tracks.moving_clouds` | yes |
@@ -436,7 +438,7 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The page beside the picture: Track or Ghosts | `tracks.page` | yes, as the panel itself |
 | How the list of ghosts is sorted and grouped | `tracks.ghost_sort`, `tracks.ghost_groups` | yes. **Find and sort** is unfolded then, so that nobody wonders about the order |
 | What somebody has looked for in the list (a part of a name, a kind, a tag); Select several; who is selected; the parts of the card below the list; As a table | | no: a search that stays would hide ghosts, and the rest is what somebody is doing |
-| Paint, colour, strength, name and line of a ghost of one's own | | yes, but with the ghost: they are kept with it in the library, not here. Those of a medal are the project's |
+| Paint, colour, strength, name and line of a ghost of one's own | | yes, but with the ghost: they are kept with it in the library, not here. Those of a medal are the project's, and end with the game: the page says so |
 | Which of one's own ghosts are shown | | no: the newest five of a track are, or the one that is watched |
 | The speed of playback; Smoother picture; Begin with the countdown | `speed`, `smooth`, `countdown` | yes |
 | Playing, the moment that is shown, a drive, a stretch or tool of the editor, an open card or question | | no: that is what somebody is doing, not how they like it |
@@ -711,7 +713,7 @@ Firefox without a window offers no graphics adapter here, so the page shows its 
 
 Whatever leaves the library goes to the bin and stays there until somebody empties it. Until it was built, *Forget* deleted at once, and only a message could bring a thing back.
 
-**Built: step 1 of 15.9.** What is not built yet is marked with *(step 2)* or *(later)*. Where it came out differently from the design is in 15.11. "Today's site" and "the old version" mean `a9c77b8`, the last one without a bin.
+**Built: step 1 of 15.9.** What is not built yet is marked with *(step 2)* or *(later)*. Where it came out differently from the design is in 15.11. "Today's site" and "the old version" mean `dbd3a66`, the last one without a bin.
 
 ### 15.1 States
 
@@ -763,7 +765,7 @@ Things are ghosts, saves and single files. The game is no thing of the bin: it h
 - **Put back** one of two: the bytes get their old name again, and keep the other one for the row that stays. If the same ghost is in the library, nothing happens, and it is said; both stay as they are.
 - In the library itself there is still one entry for the same bytes.
 
-**Why the other name.** The site of today knows a stored ghost by its bytes, whatever its kind is. Tried with it (`0528106`) and with the version after it (`4ef4352`), which behaves the same; the lines with \* also in Chrome with the real site:
+**Why the other name.** The site of today knows a stored ghost by its bytes, whatever its kind is. Tried with it (`0528106`) and with the versions after it (`4ef4352`, `a9c77b8`, `dbd3a66`), which behave the same; the lines with \* also in Chrome with the real site:
 
 | In an old tab that has the ghost on its track | Only another kind | **Another kind and name** |
 |---|---|---|
@@ -773,6 +775,7 @@ Things are ghosts, saves and single files. The game is no thing of the bin: it h
 | **Forget** on the page | **gone for good** | that message, once; still in the bin |
 | Ctrl+Z of keeping it \* | **gone for good** | *Drive 1 was undone*; still in the bin |
 | A new name | renames the one in the bin | only there |
+| Other looks | changes those of the one in the bin | only there |
 | The same file added again | *You already have this file*, and it is nowhere to be seen | kept as a new ghost, beside the one in the bin |
 | Its next start | not shown, not lost | the same |
 | It makes a damaged list again | the ghosts of the bin are back as *A ghost* | not in its list; the bytes stay, and the new version finds them (15.3) |
@@ -797,7 +800,7 @@ So the bin is in the list. The old version counts it into *34 MB kept* and into 
 So it is at each moment in the library or in the bin. Several things together are one change: step 1 for all, then one list.
 **Emptying** is what *Forget* was: the list first, with the names under `gone` that nobody needs any more, then the bytes.
 
-- Step 2 on a full disk must not do what forgetting does there, which is to remove what is `gone` **before** the list is written. Nothing goes before the list knows it. Whatever says no before the list is written, the new names are taken away again. **After the list is written it has happened,** whatever fails then: that is only not tidied up yet.
+- Step 2 on a full disk must not do what forgetting does there, which is to remove what is `gone` **before** the list is written. Nothing goes before the list knows it. Whatever says no before the list is written, the new names are taken away again, but only with a real lock: without one another window may need them by now, and a later start sees to it. **After the list is written it has happened,** whatever fails then: that is only not tidied up yet.
 - **Deleting takes both names,** the old one and that of the bin, if no entry has them. Else a window that was closed in the middle of moving something leaves a second name, and the next start would bring back what somebody has deleted for good.
 - **Damaged things stay where they are,** and don't stop the others: nobody could put them back. In a browser only a file that is missing is noticed, as a transaction doesn't wait for a hash.
 - **A stored file that no list knows,** and whose name is that of the bin: if its ghost is in the library, step 1 was interrupted, and it goes; else an old version has made the list again, and it comes back into the bin as *A ghost*.
@@ -808,6 +811,7 @@ So it is at each moment in the library or in the bin. Several things together ar
 
 - A change means a thing by its id **and** the name of its bytes, as today. If the other window was faster, the answer is *changed*, and nothing happens.
 - **After every failure the list is read again before anything is said.** What has happened all the same is said as done; *It is still in your library* only if it is; what another window has deleted is called that; and if everything is gone, that is said (3.3).
+- **Nothing is called deleted that nobody could look up.** If the list can't be read, nobody knows, and only the reason is said. In an old tab, when a newer version has the library by now, that is the message with **Reload** and nothing else.
 - **Emptying deletes the ids that were in the question,** and nothing that has come in since. That stays, and the message says how many.
 - A ghost that another window has moved to the bin stays on its track here. The line about it says: *It is in the recycle bin.* **Put back**. That is no loss, so nothing warns.
 - If the bin is emptied elsewhere, such a ghost is **only open** here from then on: the line says so, with **Keep it on this device**, and a warning comes before the window is closed.
@@ -834,6 +838,7 @@ So it is at each moment in the library or in the bin. Several things together ar
 | A row | **Drive 7** · 0:41.90 · Desert C3 · 20 KB · by Ctrl+Z 2 hours ago *(or: moved here · not kept · closed before it was kept · kept again with other buttons · an older version, replaced by a newer one · a newer version, taken back · found again, without its name · tidied up · by a program)* | Put back · Delete for good… |
 | A thing in the library | | Move to the bin · *and in its menu* Delete for good… |
 | Moved | "Drive 7" is in the recycle bin. *(30 ghosts are in the recycle bin.)* Always about the last action; many at once are one | Undo · Open the recycle bin *(if there is more in it)* · OK |
+| …some of them only open | 2 ghosts are in the recycle bin, and 1 ghost that was not kept is closed. | Undo · OK |
 | Removed on the track, only open | Closed. It was not kept. | Undo · OK |
 | …the fastest of several | "Drive 7" is in the recycle bin. It was your fastest on Desert C3. | Undo · OK |
 | …a save | "Summer" is in the recycle bin. **It still holds player names there.** | Undo · Delete for good… · OK |
@@ -842,6 +847,7 @@ So it is at each moment in the library or in the bin. Several things together ar
 | …several | 12 ghosts are back. | Undo · OK |
 | …damaged | … "Dash" is damaged and stays in the recycle bin. | Delete for good… |
 | …no room | … "Lap" stays in the recycle bin: your library is full, with 1000 things. *(Or: there can't be more than 20 saves.)* | |
+| …older versions, with **Put all back** | … 2 other versions of saves stay in the recycle bin. *(As long as their save is in the library. By itself each can be put back.)* | |
 | …there already | It is in your library already, so the one in the recycle bin stays there. | OK |
 | Empty the bin… | **Delete 1 save and 12 ghosts for good?** Ghosts of Stadium A1, Stadium B2 and Desert C3. *(From four on: Ghosts of 7 tracks.)* Your fastest on Desert C3, 0:41.90, is one of them. Nobody can bring them back after that. | Delete them for good · Not now *(step 2: Save them as a file first…)* |
 | …Save them first *(step 2)*, with a save in it | The file will hold player names, too: give it only to people who may see them. | Save the file… · Not now |
@@ -938,6 +944,7 @@ after (2), and tidying up last.
 | A damaged file | Can't be moved to the bin, only deleted: nobody could put it back |
 | *Drive 7 is in the recycle bin* | With the name in quotation marks, since a name can be a whole sentence |
 | Several that go one after the other have one message | Undo takes back the last action: with one message for all of them, nobody could tell what it would bring back |
+| Kept ghosts and some that were only open, removed at once, have a message each | One, with one **Undo** for all: it was one action (15.6) |
 | The older version of a save is only in memory | In the bin: with the message it was lost |
 | The question has two buttons | And waits for somebody to mean it (15.6) |
-| All of it is put back, or nothing | What is damaged, or has no room, stays and is named |
+| All of it is put back, or nothing | What is damaged, or has no room, stays and is named. Older versions of a save that is there stay as well, and are counted |
