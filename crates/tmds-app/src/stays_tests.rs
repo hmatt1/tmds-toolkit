@@ -31,7 +31,7 @@ const DECIDED: [(&str, usize); 21] = [
     ("library/pages.rs", 4),
     ("model_view/mod.rs", 11),
     ("pictures/mod.rs", 15),
-    ("sounds/mod.rs", 2),
+    ("sounds/mod.rs", 3),
     ("sounds/panel.rs", 7),
     ("texts/mod.rs", 6),
     ("tracks/camera_menu.rs", 2),

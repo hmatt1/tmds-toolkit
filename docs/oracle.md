@@ -12,8 +12,9 @@ Decision record for the M0 experiment "building one game function from the decom
    whose source the decompilation has, which is all of the game's own code.
 2. **ROM ARM code under Unicorn is a working second option**, behind the off-by-default cargo feature `unicorn`.
    The ROM's own `VEC_DotProduct` and `VEC_CrossProduct` run under Unicorn and agree with small Rust references
-   on boundary and random inputs. Use it for SDK/library leaf functions where the question is "what does the
-   shipped machine code do" (fixed-point rounding, overflow wrap), not for game logic. It has heavier build
+   on boundary and random inputs. Use it for SDK/library code where the question is "what does the
+   shipped machine code do" (fixed-point rounding, overflow wrap, or a library that the decompilation has no source for: the sound driver,
+   [The music](#the-music)), not for game logic. It has heavier build
    requirements (below) and is GPL-2.0, so it stays optional and test-only.
 3. Neither oracle runs in CI (no ROM, no decompilation there). CI builds the crate without them and runs its unit
    tests; the reference tests are `#[ignore]`d and run locally with `-- --include-ignored`. When included without
@@ -1263,14 +1264,15 @@ fail but `the_loop_points_count_words`, which runs no game code; without `TMDS_R
 
 - **ADPCM:** the sound hardware decodes it; the game has no code for it. tmds-core's `sound_corpus.rs` pins the samples' hash, which a
   separate decoder confirmed.
-- **Running a sequence:** the driver is an ARM7 program without source. That the four commands mean "this instrument, this note" is
-  tmds-core's reading; what they lead to is compared. `GetWaveData`, two lines of ARM7 code, is in the glue.
+- **Running an effect's sequence:** the driver is an ARM7 program without source. That the four commands mean "this instrument, this note" is
+  tmds-core's reading; what they lead to is compared. `GetWaveData`, two lines of ARM7 code, is in the glue. The music's sequences do run in the
+  driver itself: [The music](#the-music).
 - **The envelope:** attack and decay of 127 and "no release before the end" are taken for "no change" by reading; the code that
   applies them is the driver's. Only sustain goes into the loudness compared.
 - **Loop start and length in samples** (words x 8 - 8): the test and tmds-core both compute it our way. So are **`rate_hz` and the
   durations**, from a timer, a clock and a length that are compared.
-- **Pitch and loudness at other notes:** tmds-core plays none, so there is nothing to compare. One test shows that the host build
-  computes what the spec describes, for whoever adds the music.
+- **Pitch and loudness at other notes:** only the music has them ([The music](#the-music)). One test here shows that the host build
+  computes what the spec describes.
 - **Sounds while driving** (engine, skids, distance): not in tmds-core, which only labels them. **Which effects no code asks for:** by
   reading (sound.md 2.1).
 - **Too much hardware for what it would show:** `setLoadingSprites` (waits for the display, reads and writes palette memory; tmds-core
@@ -1799,6 +1801,7 @@ emulator. Our files hold no hot-seat or network drives.
   0x20, RAM address 0x28, size 0x2c). In this ROM the binary is uncompressed, so its bytes come straight from the
   user's ROM, and the test checks the ROM's SHA-1 first. `call` sets r0-r3, SP and LR to a stop address, with a
   100,000-instruction cap.
+- `RomSound` (`rom_sound.rs`) does the same with the ARM7 program ([The music](#the-music)).
 - Test `tests/rom_arm.rs`: 1024 boundary combinations (rounding edges ±0x7ff/0x800/0x801, ±0x1000, `i32::MIN`,
   `i32::MAX`, ...) plus 20,000 random vectors of mixed magnitude, compared with a Rust reference for each
   function. All 21,024 cases agree for both functions.
@@ -1875,6 +1878,41 @@ ROM code under Unicorn (leaf functions only):
 2. Add a constant and a typed wrapper to `src/rom_arm.rs` that writes arguments to scratch memory and calls it.
 3. Test it against a small Rust reference on boundary values and random inputs, and check the ROM's SHA-1 first
    (the addresses are pinned to the supported ROM). Overlay code also needs that overlay loaded at its address.
+
+## The music
+
+L2 for the music: [formats/sound.md](formats/sound.md) 5, implemented in `tmds_core::sound` (`Song`, `Synth`). The decompilation has the driver's sequencer and channels as headers
+only, so nothing can be compiled for the host. But the ROM has the whole driver, as machine code of its ARM7 program. `tmds_oracle::rom_sound` runs that under Unicorn, and
+`tests/music_vs_driver.rs` compares it with ours.
+
+**No difference (2026-12-24).** After every period, for each of the 16 sound channels: control register (busy bit, format, repeat mode, pan, divider, volume), timer, source, loop start,
+length, and how often it has been started.
+
+| Test | What | How much |
+|---|---|---|
+| `the_games_music_is_the_drivers` | the four pieces, until each has gone back twice | 186 079 periods, 21 556 notes, 9920 of them on a channel that still played; 10 601 recordings that came to their end |
+| `made_up_pieces_are_the_drivers` | 60 pieces of everything the reader takes, by chance: 1 to 16 tracks, changing tempos up to 1023, every bend and range, calls, notes that are their own rests; with other releases, pans and root notes in the game's banks | 460 740 periods, 161 714 notes, 114 582 on a channel that still played; 45 121 recordings that came to their end |
+| `the_tables_are_the_drivers` | our formulas against `SND_CalcTimer`, `SND_CalcChannelVolume` and `SNDi_DecibelSquareTable` | 20 000 timers, 1100 volumes, 128 decibels |
+| `a_wrong_volume_is_seen` | the control: a tenth of a decibel too much is found in the first note | |
+
+**How.** The program's parts are put where its own start code puts them. The sound thread's loop is ours: `SND_UpdateExChannel`, `SND_SeqMain`, `SND_ExChannelMain`, in the order of `SndThread` in
+`snd_main.c`. A piece is started with the driver's functions for the ARM9's commands (`SND_PrepareSeq`, `SND_SetTrackAllocatableChannel`, `SNDi_SetPlayerParam`, `SNDi_SetTrackParam`,
+`SND_StartPreparedSeq`), with the values of the archive and the game's volume. The addresses were found by the driver's tables and the thread's calls, and hold for the supported ROM only.
+
+**What is not the driver's in it:**
+
+- **The hardware.** The sound registers are plain memory. That a recording has ended, which the driver reads from a busy bit, both sides learn from our model of the hardware (GBATEK). If that is wrong by some
+  samples, both are wrong together.
+- **Two tables of the console's BIOS,** for pitch and volume. The cartridge does not have them. They are read at run time from the SDK's source, which has them for programs without that BIOS.
+- **What NitroSystem sends on the ARM9** (`NNS_SndArcPlayerStartSeq`): channels, priority and volume come from the archive by our reading. Its source is not in the decompilation.
+- The samples: how the hardware mixes is not compared with anything. ADPCM is confirmed by a separate decoder (above).
+
+**Still to be compared:** a recording of the real sound from an emulator, for the mixer and for what NitroSystem sends.
+
+```powershell
+# Needs the requirements for Unicorn, above. About a minute.
+cargo test --release -p tmds-oracle --features unicorn --test music_vs_driver -- --include-ignored --nocapture
+```
 
 ## The cameras of a race
 

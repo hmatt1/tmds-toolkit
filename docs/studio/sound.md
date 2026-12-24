@@ -13,6 +13,7 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 | `tmds-session/src/listener.rs` | How far and on which side a sound is. `seen_from`: a camera of ours as the ears. Else the ears are at the chosen camera of the game (`cameras.rs`) |
 | `tmds-session/src/sounds.rs` | the switches, the presets, `Listening`, and the commands `effects.set`, `effects.get`, `sound.set`, `sound.horn` |
 | `sounds/mixer.rs` | `Mixer`: one step in, that step's samples out, the same every time |
+| `sounds/music.rs` | `Stream`: the environment's music at the device's rate, made from its notes ([sound.md](../formats/sound.md) 5) |
 | `sounds/feed.rs` | `Feed`: the delay and the fades, for a device that asks for samples itself |
 | `sounds/output.rs` | the devices |
 | `sounds/race.rs` | `RaceSound`: reads the game's files, and leads all of it once per pass of the UI |
@@ -42,13 +43,16 @@ State --> Listening::turn --> steps of Heard --> Output --> Mixer --> samples
 - **The random crash sound** is chosen by the number of the step, so that the same moment always sounds the same.
 - **The ears** are at the picture's camera. In the view of the whole track they are behind the followed car, or nothing would be heard. While nobody has turned the camera behind the car, and always for
   whoever drives, they are at the game's own, with its behaviour in jumps and loops.
+- **The music** is that of the environment, as in the game ([sound.md](../formats/sound.md) 5.7). Every step says that it is heard (`Sound::Music`), and the mixer lets it go on from where it was. So it stands while the race does, and
+  is not touched by a restart or a jump. The game lets it go on while the race is paused, after the finish and in the replay, which the card says. When the device is let go, after 10 seconds without a sound, it is forgotten, and begins anew.
+  It belongs to nobody, so it has no *whose*.
 - **The countdown** is a preference of whoever watches: `playback.set { countdown }`. The timeline then begins at step -181. Its beeps, its pictures and the lamps of the start have a switch
   each; what is seen of it is in [race-display.md](../formats/race-display.md).
 
 | Preset | Effects |
 |---|---|
-| As in the game | all, of the followed ghost; the nearest other car's engine. The music is missing |
-| Everything | all, of all ghosts |
+| As in the game | the music; all of the followed ghost; the nearest other car's engine |
+| Everything | the music; all of all ghosts |
 | Signals only (`quiet`) | checkpoints and countdown |
 
 The switches also have effects that are not heard: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights` and `guessed_braking`. That the view widens on boost pads is the camera's (`camera.choose`, `boosts`). They have presets of their own

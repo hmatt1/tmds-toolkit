@@ -225,7 +225,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `effects.get` | Q | | each effect: on, whose, how sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours`, `ours`), and whether the game itself has it there (`in_the_game`); the presets `preset` and `seen` |
-| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset` for what is heard, `seen` for what is seen; `effects_on` | so far the sounds: `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`; and what is seen: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` |
+| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset` for what is heard, `seen` for what is seen; `effects_on` | so far the sounds: `music`, `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`; and what is seen: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` |
 | `sound.set` | V ⌂ | `on`?, `volume`? | a preference; a project never switches sound on |
 | `sound.horn` | V ⌂ | | the followed ghost's horn, now and once |
 | `playback.set` | V | `countdown`? | the timeline begins with it, at step -181. A preference |

@@ -1,7 +1,7 @@
 //! The effects and the music by name, and what the game does with them (`docs/formats/sound.md` 1, 2).
 
 use super::archive::EffectRecord;
-use super::{Pcm, SoundArchive, SoundError, Wave};
+use super::{Pcm, Song, SoundArchive, SoundError, Wave};
 use crate::pieces::Environment;
 
 /// All effect and music names start with this.
@@ -117,11 +117,33 @@ impl SoundEffect {
     }
 }
 
-/// A piece of music. It is stored as notes, not as sound.
+/// A piece of music. It is stored as notes, not as sound: [`super::Song`] reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Music {
+    /// The name in lower case, without its `SEQARC_`: `stadiummusic`.
+    pub id: String,
+    /// The game's name.
     pub name: String,
+    /// This tool's title.
     pub title: String,
+}
+
+impl Music {
+    /// Reads its notes and instruments. `archive` is the file the library was read from.
+    pub fn open(&self, archive: &[u8]) -> Result<Song, SoundError> {
+        Song::open(archive, &SoundArchive::parse(archive)?, &self.name)
+    }
+
+    /// When the game plays it (5.7).
+    pub fn played(&self) -> &'static str {
+        match self.id.as_str() {
+            "frontendmusic" => "in all menus",
+            "stadiummusic" => "on Stadium tracks",
+            "desertmusic" => "on Desert tracks",
+            "rallymusic" => "on Rally tracks",
+            _ => "unknown",
+        }
+    }
 }
 
 /// The effects and the music of an archive.
@@ -163,6 +185,7 @@ impl SoundLibrary {
             .sequences
             .iter()
             .map(|s| Music {
+                id: short(&s.name),
                 title: match short(&s.name).as_str() {
                     "frontendmusic" => "Menu music".to_owned(),
                     "stadiummusic" => "Stadium race music".to_owned(),
@@ -176,6 +199,11 @@ impl SoundLibrary {
         Ok(Self { effects, music })
     }
 
+    /// By [`Music::id`], in any case.
+    pub fn piece(&self, id: &str) -> Option<&Music> {
+        self.music.iter().find(|m| m.id.eq_ignore_ascii_case(id))
+    }
+
     /// By [`SoundEffect::id`], in any case.
     pub fn effect(&self, id: &str) -> Option<&SoundEffect> {
         self.effects.iter().find(|e| e.id.eq_ignore_ascii_case(id))
@@ -187,6 +215,11 @@ fn short(name: &str) -> String {
     name.strip_prefix(PREFIX)
         .unwrap_or(name)
         .to_ascii_lowercase()
+}
+
+/// The [`Music::id`] of an environment's race music (`audioManagerLoadRaceSounds`).
+pub fn race_music(env: Environment) -> String {
+    format!("{}music", env.name().to_ascii_lowercase())
 }
 
 /// The one recording behind an effect (4.2): exactly "instrument, note, priority, end", and nothing that would change

@@ -89,6 +89,7 @@ choice between **the followed ghost** and **all ghosts**.
 | R2.11 | Cameras: bumper, near and far chase, finish pull-back, on-board in loops, behaviour in jumps | as in the game | |
 | R2.12 | The game's race display: digits, panels, splits, blinking final time | as in the game | |
 | R2.13 | Slowly turning day sky (on by default); fades from and to white | as in the game | |
+| R2.18 | The environment's music, from the game's notes | as in the game; stands while the race does | |
 
 - R2.14 Sound starts off, with one visible button and a volume. Silent when paused, while jumping on the timeline, and at speeds other than 1x.
 - R2.16 Rows with several effects have a switch for each: the pictures, beeps and lights of the countdown; boost sound and widening view; each camera

@@ -1,4 +1,4 @@
-//! Playing one recording at a time.
+//! Playing one recording or one piece of music at a time.
 //!
 //! - Web: the browser's Web Audio. The context is made by the first click on a play button and closed when the view is
 //!   left; the browser fits the recording's rate to its own.
@@ -7,9 +7,13 @@
 //! - Other systems: no sound, said so ([`Player::play`] fails). On Linux `cpal` would need the ALSA development files for
 //!   every build of this app.
 //!
-//! Nothing here makes a sound before [`Player::play`], and without a sound device only that fails.
+//! A piece of music is no recording: it is made while it plays ([`super::music`]), for as long as somebody listens.
+//!
+//! Nothing here makes a sound before [`Player::play`] or [`Player::play_music`], and without a sound device only those fail.
 
 use std::sync::Arc;
+
+use tmds_core::sound::Song;
 
 /// A recording to play.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,10 +41,19 @@ pub trait Player {
     /// # Errors
     /// Why there is no sound, for people.
     fn play(&mut self, clip: Arc<Clip>, repeat: bool) -> Result<(), String>;
+    /// Stops what is playing and plays a piece of music from its beginning, until it is stopped.
+    ///
+    /// # Errors
+    /// Why there is no sound, for people.
+    fn play_music(&mut self, song: Arc<Song>) -> Result<(), String>;
+    /// Holds a piece of music, or lets it go on from there.
+    fn set_paused(&mut self, paused: bool);
+    /// Whether a piece is held. A browser's hidden tab does that, too.
+    fn is_paused(&self) -> bool;
     /// Whether what is playing goes on after its end.
     fn set_repeat(&mut self, repeat: bool);
     fn stop(&mut self);
-    /// The sample that is playing, `None` when it has ended or was stopped.
+    /// The sample that is playing, `None` when it has ended or was stopped. For music: the seconds it has played, however often it has gone back.
     fn position(&mut self) -> Option<f64>;
     /// What went wrong since the start, once.
     fn take_error(&mut self) -> Option<String>;
@@ -75,6 +88,13 @@ impl Player for Silent {
              the sound as a file."
                 .to_owned(),
         )
+    }
+    fn play_music(&mut self, _song: Arc<Song>) -> Result<(), String> {
+        self.play(Arc::new(Clip::new(&[], 1.0, 0)), false)
+    }
+    fn set_paused(&mut self, _paused: bool) {}
+    fn is_paused(&self) -> bool {
+        false
     }
     fn set_repeat(&mut self, _repeat: bool) {}
     fn stop(&mut self) {}
@@ -145,7 +165,10 @@ mod native {
 
     use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
     use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
+    use tmds_core::sound::Song;
 
+    use super::super::feed::FADE_S;
+    use super::super::music::Stream;
     use super::{Clip, Player, TAIL_S, Voice};
 
     /// Between the window and the sound thread.
@@ -154,6 +177,7 @@ mod native {
         /// The bits of an `f64`.
         at: AtomicU64,
         repeat: AtomicBool,
+        paused: AtomicBool,
         ended: AtomicBool,
         error: Mutex<Option<String>>,
     }
@@ -164,8 +188,82 @@ mod native {
         error: Option<String>,
     }
 
-    impl Player for Native {
-        fn play(&mut self, clip: Arc<Clip>, repeat: bool) -> Result<(), String> {
+    /// What is played.
+    enum Source {
+        Clip(Arc<Clip>),
+        Music(Arc<Song>),
+    }
+
+    /// Makes the samples, on the device's thread.
+    trait Maker: Send + 'static {
+        /// Fills one sample of every channel.
+        fn fill(&mut self, frame: &mut [f32], shared: &Shared);
+        /// See [`Player::position`].
+        fn at(&self) -> f64;
+        fn has_ended(&self) -> bool;
+    }
+
+    struct ClipMaker {
+        voice: Voice,
+        /// Samples of silence after the end.
+        tail: usize,
+    }
+
+    impl Maker for ClipMaker {
+        fn fill(&mut self, frame: &mut [f32], shared: &Shared) {
+            let sample = self.voice.next(shared.repeat.load(Relaxed));
+            frame.fill(sample.unwrap_or_else(|| {
+                self.tail = self.tail.saturating_sub(1);
+                0.0
+            }));
+        }
+        fn at(&self) -> f64 {
+            self.voice.at
+        }
+        fn has_ended(&self) -> bool {
+            self.tail == 0
+        }
+    }
+
+    struct MusicMaker {
+        stream: Stream,
+        /// It rises at the beginning and falls before a pause, so that nothing clicks.
+        gain: f32,
+        fade: f32,
+    }
+
+    impl Maker for MusicMaker {
+        fn fill(&mut self, frame: &mut [f32], shared: &Shared) {
+            let by = if shared.paused.load(Relaxed) {
+                -self.fade
+            } else {
+                self.fade
+            };
+            self.gain = (self.gain + by).clamp(0.0, 1.0);
+            let [l, r] = if self.gain > 0.0 {
+                self.stream.next().map(|s| s * self.gain)
+            } else {
+                [0.0; 2]
+            };
+            match frame {
+                [one] => *one = (l + r) / 2.0,
+                [left, right, others @ ..] => {
+                    (*left, *right) = (l, r);
+                    others.fill(0.0);
+                }
+                [] => {}
+            }
+        }
+        fn at(&self) -> f64 {
+            self.stream.played_s()
+        }
+        fn has_ended(&self) -> bool {
+            false
+        }
+    }
+
+    impl Native {
+        fn start(&mut self, source: Source, repeat: bool) -> Result<(), String> {
             self.stop();
             self.error = None;
             let device = cpal::default_host().default_output_device();
@@ -178,11 +276,23 @@ mod native {
             let shared = Arc::new(Shared::default());
             shared.repeat.store(repeat, Relaxed);
             let config = StreamConfig::from(config);
+            let rate = f64::from(config.sample_rate);
+            let maker: Box<dyn Maker> = match source {
+                Source::Clip(clip) => Box::new(ClipMaker {
+                    voice: Voice::new(clip, rate),
+                    tail: (rate * TAIL_S) as usize,
+                }),
+                Source::Music(song) => Box::new(MusicMaker {
+                    stream: Stream::new(song, rate),
+                    gain: 0.0,
+                    fade: (1.0 / (FADE_S * rate)) as f32,
+                }),
+            };
             let s = Arc::clone(&shared);
             let stream = match format {
-                SampleFormat::F32 => open::<f32>(&device, config, clip, s),
-                SampleFormat::I16 => open::<i16>(&device, config, clip, s),
-                SampleFormat::I32 => open::<i32>(&device, config, clip, s),
+                SampleFormat::F32 => open::<f32>(&device, config, maker, s),
+                SampleFormat::I16 => open::<i16>(&device, config, maker, s),
+                SampleFormat::I32 => open::<i32>(&device, config, maker, s),
                 other => {
                     return Err(format!(
                         "The sound device wants a format this app does not have ({other})."
@@ -193,6 +303,27 @@ mod native {
             stream.play().map_err(say)?;
             self.playing = Some((stream, shared));
             Ok(())
+        }
+    }
+
+    impl Player for Native {
+        fn play(&mut self, clip: Arc<Clip>, repeat: bool) -> Result<(), String> {
+            self.start(Source::Clip(clip), repeat)
+        }
+
+        fn play_music(&mut self, song: Arc<Song>) -> Result<(), String> {
+            self.start(Source::Music(song), true)
+        }
+
+        fn set_paused(&mut self, paused: bool) {
+            if let Some((_, s)) = &self.playing {
+                s.paused.store(paused, Relaxed);
+            }
+        }
+
+        fn is_paused(&self) -> bool {
+            let playing = self.playing.as_ref();
+            playing.is_some_and(|(_, s)| s.paused.load(Relaxed))
         }
 
         fn set_repeat(&mut self, repeat: bool) {
@@ -228,27 +359,23 @@ mod native {
     fn open<T: SizedSample + FromSample<f32>>(
         device: &cpal::Device,
         config: StreamConfig,
-        clip: Arc<Clip>,
+        mut maker: Box<dyn Maker>,
         shared: Arc<Shared>,
     ) -> Result<cpal::Stream, cpal::Error> {
-        let rate = f64::from(config.sample_rate);
         let channels = usize::from(config.channels).max(1);
-        let mut voice = Voice::new(clip, rate);
-        let mut tail = (rate * TAIL_S) as usize;
+        let mut now = vec![0.0; channels];
         let errors = Arc::clone(&shared);
         device.build_output_stream(
             config,
             move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
-                let repeat = shared.repeat.load(Relaxed);
                 for frame in out.chunks_mut(channels) {
-                    let sample = voice.next(repeat).unwrap_or_else(|| {
-                        tail = tail.saturating_sub(1);
-                        0.0
-                    });
-                    frame.fill(T::from_sample(sample));
+                    maker.fill(&mut now, &shared);
+                    for (to, s) in frame.iter_mut().zip(&now) {
+                        *to = T::from_sample(*s);
+                    }
                 }
-                shared.at.store(voice.at.to_bits(), Relaxed);
-                if tail == 0 {
+                shared.at.store(maker.at().to_bits(), Relaxed);
+                if maker.has_ended() {
                     shared.ended.store(true, Relaxed);
                 }
             },
@@ -355,12 +482,63 @@ impl Watch {
     }
 }
 
+/// Where the pieces of the music are put on a browser's clock, in whole samples, so that nothing is between two of them.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug)]
+struct Ahead {
+    rate_hz: f64,
+    /// Where the next piece begins.
+    end: u64,
+    /// Samples of music before that.
+    music: u64,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl Ahead {
+    /// So much is handed over at least: pictures, with which this goes on, may come late by as much.
+    const AHEAD_S: f64 = 1.0;
+    const PIECE_S: f64 = 0.25;
+    /// So late it begins, at first and after a gap.
+    const BEGINS_S: f64 = 0.05;
+
+    fn new(rate_hz: f64, now_s: f64) -> Self {
+        Self {
+            rate_hz,
+            end: ((now_s + Self::BEGINS_S) * rate_hz).ceil() as u64,
+            music: 0,
+        }
+    }
+
+    /// When the next piece begins, in seconds, and how many samples it has; `None` if enough is there already.
+    fn next(&mut self, now_s: f64) -> Option<(f64, u32)> {
+        if self.end as f64 / self.rate_hz >= now_s + Self::AHEAD_S {
+            return None;
+        }
+        if self.end as f64 / self.rate_hz < now_s {
+            // The page was busy for too long. The music goes on where it was.
+            self.end = ((now_s + Self::BEGINS_S) * self.rate_hz).ceil() as u64;
+        }
+        let begin = self.end as f64 / self.rate_hz;
+        let frames = (Self::PIECE_S * self.rate_hz) as u32;
+        self.end += u64::from(frames);
+        self.music += u64::from(frames);
+        Some((begin, frames))
+    }
+
+    /// Seconds of the music that have been heard by now.
+    fn played(&self, now_s: f64) -> f64 {
+        let waits = (self.end as f64 / self.rate_hz - now_s).max(0.0);
+        (self.music as f64 / self.rate_hz - waits).max(0.0)
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
 
+    use tmds_core::sound::Song;
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast as _, JsValue};
     use wasm_bindgen_futures::JsFuture;
@@ -368,7 +546,8 @@ mod web {
     use web_sys::{AudioBufferSourceNode, AudioContext, AudioContextState, Document};
     use web_time::Instant;
 
-    use super::{Clip, Clock, Player, Watch};
+    use super::super::music::Stream;
+    use super::{Ahead, Clip, Clock, Player, Watch};
 
     struct Playing {
         node: AudioBufferSourceNode,
@@ -377,11 +556,25 @@ mod web {
         clicked: Instant,
     }
 
+    /// A piece of music: it is handed to the browser in pieces, each of which begins on the very sample on which the one before ends.
+    struct Music {
+        stream: Stream,
+        ahead: Ahead,
+        nodes: Vec<(AudioBufferSourceNode, f64)>,
+        watch: Watch,
+        /// When it was started, or went on.
+        clicked: Instant,
+        /// The browser's clock at that moment.
+        since: f64,
+        paused: bool,
+    }
+
     /// What the page's own listener can stop, too: in a hidden tab the app draws no frames.
     #[derive(Default)]
     struct State {
         context: Option<AudioContext>,
         playing: Option<Playing>,
+        music: Option<Music>,
     }
 
     #[derive(Default)]
@@ -392,7 +585,7 @@ mod web {
         error: Option<String>,
     }
 
-    /// Stops the sound when the tab is hidden. Dropped, it leaves nothing at the page.
+    /// Stops the sound when the tab is hidden, and holds the music. Dropped, it leaves nothing at the page.
     struct WhenHidden {
         document: Document,
         listener: Closure<dyn FnMut()>,
@@ -409,7 +602,11 @@ mod web {
                     && let Some(state) = state.upgrade()
                     && let Ok(mut state) = state.try_borrow_mut()
                 {
-                    state.stop();
+                    if state.music.is_some() {
+                        state.set_paused(true);
+                    } else {
+                        state.stop();
+                    }
                 }
             });
             let f = listener.as_ref().unchecked_ref();
@@ -425,6 +622,11 @@ mod web {
         }
     }
 
+    fn say(e: &JsValue) -> String {
+        let e = e.as_string().unwrap_or_else(|| format!("{e:?}"));
+        format!("The browser cannot play this sound: {e}")
+    }
+
     /// Waits for a promise nobody needs the answer of, or the browser would report its failure as unhandled.
     fn forget(promise: Result<Promise, JsValue>) {
         if let Ok(p) = promise {
@@ -434,8 +636,36 @@ mod web {
         }
     }
 
+    impl Music {
+        /// Hands over what will be heard soon.
+        fn go_on(&mut self, context: &AudioContext) -> Result<(), JsValue> {
+            let now = context.current_time();
+            self.nodes.retain(|(_, end)| *end > now);
+            let rate = context.sample_rate();
+            while let Some((begin, frames)) = self.ahead.next(now) {
+                let mut both = [Vec::new(), Vec::new()];
+                for _ in 0..frames {
+                    let s = self.stream.next();
+                    both[0].push(s[0]);
+                    both[1].push(s[1]);
+                }
+                let buffer = context.create_buffer(2, frames, rate)?;
+                for (side, samples) in (0..).zip(&both) {
+                    buffer.copy_to_channel(samples, side)?;
+                }
+                let node = context.create_buffer_source()?;
+                node.set_buffer(Some(&buffer));
+                node.connect_with_audio_node(&context.destination())?;
+                node.start_with_when(begin)?;
+                let end = begin + f64::from(frames) / f64::from(rate);
+                self.nodes.push((node, end));
+            }
+            Ok(())
+        }
+    }
+
     impl State {
-        fn start(&mut self, clip: &Clip, repeat: bool) -> Result<(), JsValue> {
+        fn awake(&mut self) -> Result<AudioContext, JsValue> {
             let context = match &self.context {
                 Some(c) => c.clone(),
                 None => self.context.insert(AudioContext::new()?).clone(),
@@ -443,6 +673,55 @@ mod web {
             // It is asleep between two sounds (see `stop`), and at first unless it comes from a click, as here. Falling
             // asleep takes a moment in which it still says that it runs, so it is always woken.
             forget(context.resume());
+            Ok(context)
+        }
+
+        fn start_music(&mut self, song: Arc<Song>) -> Result<(), JsValue> {
+            let context = self.awake()?;
+            let rate = f64::from(context.sample_rate());
+            let mut music = Music {
+                stream: Stream::new(song, rate),
+                ahead: Ahead::new(rate, context.current_time()),
+                nodes: Vec::new(),
+                watch: Watch::default(),
+                clicked: Instant::now(),
+                since: context.current_time(),
+                paused: false,
+            };
+            music.go_on(&context)?;
+            self.music = Some(music);
+            Ok(())
+        }
+
+        /// While the context sleeps, its clock stands, and with it all that it has been handed.
+        fn set_paused(&mut self, paused: bool) {
+            if let (Some(m), Some(c)) = (&mut self.music, &self.context) {
+                m.paused = paused;
+                (m.watch, m.clicked) = (Watch::default(), Instant::now());
+                m.since = c.current_time();
+                forget(if paused { c.suspend() } else { c.resume() });
+            }
+        }
+
+        /// How far the music is. Why it does not play, if that is so.
+        fn music_at(&mut self) -> Option<Result<f64, String>> {
+            let (m, c) = (self.music.as_mut()?, self.context.as_ref()?);
+            let now = c.current_time();
+            if !m.paused {
+                let running = c.state() == AudioContextState::Running;
+                let since = m.clicked.elapsed().as_secs_f64();
+                if let Some(why) = m.watch.look(running, now - m.since, since) {
+                    return Some(Err(why.to_owned()));
+                }
+                if let Err(e) = m.go_on(c) {
+                    return Some(Err(say(&e)));
+                }
+            }
+            Some(Ok(m.ahead.played(now)))
+        }
+
+        fn start(&mut self, clip: &Clip, repeat: bool) -> Result<(), JsValue> {
+            let context = self.awake()?;
             let rate = clip.rate_hz as f32;
             let len = u32::try_from(clip.samples.len()).map_err(|_| "the sound is too long")?;
             let buffer = context.create_buffer(1, len, rate)?;
@@ -464,10 +743,15 @@ mod web {
         }
 
         fn stop(&mut self) {
-            if let Some(p) = self.playing.take() {
+            let music = self.music.take().map(|m| m.nodes).unwrap_or_default();
+            let nodes = self.playing.take().map(|p| p.node).into_iter();
+            let nodes: Vec<_> = nodes.chain(music.into_iter().map(|(n, _)| n)).collect();
+            for node in &nodes {
                 #[allow(deprecated)]
-                let _ = p.node.stop();
-                let _ = p.node.disconnect();
+                let _ = node.stop();
+                let _ = node.disconnect();
+            }
+            if !nodes.is_empty() {
                 // Or the device would be kept busy with silence.
                 if let Some(c) = &self.context {
                     forget(c.suspend());
@@ -484,10 +768,25 @@ mod web {
                 self.when_hidden = WhenHidden::new(&self.state);
             }
             let started = self.state.borrow_mut().start(&clip, repeat);
-            started.map_err(|e| {
-                let e = e.as_string().unwrap_or_else(|| format!("{e:?}"));
-                format!("The browser cannot play this sound: {e}")
-            })
+            started.map_err(|e| say(&e))
+        }
+
+        fn play_music(&mut self, song: Arc<Song>) -> Result<(), String> {
+            self.stop();
+            self.error = None;
+            if self.when_hidden.is_none() {
+                self.when_hidden = WhenHidden::new(&self.state);
+            }
+            let started = self.state.borrow_mut().start_music(song);
+            started.map_err(|e| say(&e))
+        }
+
+        fn set_paused(&mut self, paused: bool) {
+            self.state.borrow_mut().set_paused(paused);
+        }
+
+        fn is_paused(&self) -> bool {
+            self.state.borrow().music.as_ref().is_some_and(|m| m.paused)
         }
 
         fn set_repeat(&mut self, repeat: bool) {
@@ -504,6 +803,13 @@ mod web {
 
         fn position(&mut self) -> Option<f64> {
             let state = &mut *self.state.borrow_mut();
+            if let Some(at) = state.music_at() {
+                if let Err(why) = &at {
+                    self.error = Some(why.clone());
+                    state.stop();
+                }
+                return at.ok();
+            }
             let (p, c) = (state.playing.as_mut()?, state.context.as_ref()?);
             let now = c.current_time();
             let running = c.state() == AudioContextState::Running;
@@ -551,6 +857,8 @@ pub mod tests {
     #[derive(Default)]
     pub struct Heard {
         pub playing: Option<(Arc<Clip>, bool)>,
+        pub music: Option<Arc<Song>>,
+        pub paused: bool,
         pub plays: usize,
         pub released: usize,
         pub at: f64,
@@ -565,7 +873,7 @@ pub mod tests {
     impl Player for Fake {
         fn play(&mut self, clip: Arc<Clip>, repeat: bool) -> Result<(), String> {
             let mut h = self.0.borrow_mut();
-            h.playing = None;
+            (h.playing, h.music) = (None, None);
             if let Some(e) = &h.fault {
                 return Err(e.clone());
             }
@@ -574,16 +882,41 @@ pub mod tests {
             h.playing = Some((clip, repeat));
             Ok(())
         }
+        fn play_music(&mut self, song: Arc<Song>) -> Result<(), String> {
+            let mut h = self.0.borrow_mut();
+            (h.playing, h.music) = (None, None);
+            if let Some(e) = &h.fault {
+                return Err(e.clone());
+            }
+            h.plays += 1;
+            (h.at, h.paused) = (0.0, false);
+            h.music = Some(song);
+            Ok(())
+        }
+        fn set_paused(&mut self, paused: bool) {
+            self.0.borrow_mut().paused = paused;
+        }
+        fn is_paused(&self) -> bool {
+            let h = self.0.borrow();
+            h.paused && h.music.is_some()
+        }
         fn set_repeat(&mut self, repeat: bool) {
             if let Some(p) = &mut self.0.borrow_mut().playing {
                 p.1 = repeat;
             }
         }
         fn stop(&mut self) {
-            self.0.borrow_mut().playing = None;
+            let mut h = self.0.borrow_mut();
+            (h.playing, h.music) = (None, None);
         }
         fn position(&mut self) -> Option<f64> {
             let mut h = self.0.borrow_mut();
+            if h.error.is_some() {
+                h.music = None;
+            }
+            if h.music.is_some() {
+                return Some(h.at);
+            }
             let (clip, repeat) = h.playing.as_ref()?;
             let over = h.at >= clip.samples.len() as f64 && !repeat;
             if over || h.error.is_some() {
@@ -689,6 +1022,39 @@ pub mod tests {
         once.set_repeat(true, 10.1);
         assert_eq!(once.at(10.1), None);
         assert_eq!(Clock::new(&clip(&[], 10.0, 0), true, 0.0).at(1.0), None);
+    }
+
+    /// The pieces of the music lie end to end, whenever a picture comes, and the place in it is the one that is heard.
+    #[test]
+    fn music_is_handed_over_in_time() {
+        let rate = 44_100.0;
+        let mut a = Ahead::new(rate, 3.0);
+        assert_eq!(a.played(3.0), 0.0);
+        let mut end: Option<f64> = None;
+        let mut put = |a: &mut Ahead, now: f64| {
+            while let Some((begin, frames)) = a.next(now) {
+                assert!(begin >= now, "not in the past");
+                if let Some(end) = end {
+                    assert!((begin - end).abs() < 1e-9, "{begin} after {end}");
+                }
+                end = Some(begin + f64::from(frames) / rate);
+            }
+            assert!(end.is_some_and(|e| e >= now + Ahead::AHEAD_S));
+            assert!(end.is_some_and(|e| e < now + Ahead::AHEAD_S + Ahead::PIECE_S + 0.1));
+        };
+        let mut now = 3.0;
+        for i in 1..200 {
+            put(&mut a, now);
+            now += if i % 7 == 0 { 0.9 } else { 0.033 };
+        }
+        assert!((a.played(now) - (now - 3.0 - Ahead::BEGINS_S)).abs() < 0.001);
+        // After a gap nothing of the music is missing.
+        let all = a.music as f64 / rate;
+        assert!((a.played(now + 60.0) - all).abs() < 1e-9);
+        let mut b = a;
+        assert!(b.next(now + 60.0).is_some());
+        let begins = now + 60.0 + Ahead::BEGINS_S;
+        assert!((b.played(begins) - all).abs() < 0.001);
     }
 
     /// A browser that waits for permission is not one that was interrupted.

@@ -10,7 +10,7 @@
 use tmds_core::cars::CarParams;
 use tmds_core::ghosts::{Ghost, REFRESH_RATE};
 use tmds_core::pieces::Environment;
-use tmds_core::sound::{EngineSounds, SideTables};
+use tmds_core::sound::{EngineSounds, SideTables, race_music};
 use tmds_sim::math::{ONE, Vec3, add, div, dot, length, mul, scale, sub, unit};
 use tmds_sim::trace::VelocityCause;
 use tmds_sim::{
@@ -50,6 +50,8 @@ pub enum Sound {
     /// 3, 2, 1.
     Beep,
     Go,
+    /// The environment's piece. It is no recording, but played from its notes.
+    Music(Environment),
 }
 
 impl Sound {
@@ -70,6 +72,7 @@ impl Sound {
             Sound::Boost(e) => format!("{}/speedboost", env(e)),
             Sound::Beep => "driving/countdown_1".into(),
             Sound::Go => "driving/countdown_2".into(),
+            Sound::Music(e) => race_music(e),
         }
     }
 
@@ -77,7 +80,7 @@ impl Sound {
     pub fn is_loop(self) -> bool {
         matches!(
             self,
-            Sound::Engine(..) | Sound::SkidTarmac | Sound::SkidOther
+            Sound::Engine(..) | Sound::SkidTarmac | Sound::SkidOther | Sound::Music(_)
         )
     }
 

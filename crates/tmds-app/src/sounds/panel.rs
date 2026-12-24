@@ -170,6 +170,11 @@ fn words(e: Effect, how: How, now: Scene, of_others: bool) -> Option<(&'static s
             "estimated",
             "This ghost doesn't hold which buttons were pressed, so this is estimated from where the car was.",
         ),
+        (_, Effect::Music) => (
+            "partly ours",
+            "The game plays this piece in this environment, too. There it goes on while you pause, after the finish and in the replay. Here it stands \
+             still with the race, and begins anew after a long pause.",
+        ),
         (_, Effect::RaceDisplay) => ("partly ours", about_display(now)),
         (_, Effect::Fades) if now.driving => (
             "partly ours",
@@ -337,9 +342,9 @@ fn hear(
         for p in Preset::ALL {
             let hover = match p {
                 Preset::AsInTheGame => {
-                    "You hear the car you follow or drive, and of the others the nearest one's engine."
+                    "The music and the car you follow or drive, and of the others the nearest one's engine"
                 }
-                Preset::Everything => "Every sound of every ghost",
+                Preset::Everything => "The music, and every sound of every ghost",
                 Preset::Quiet => "Only the countdown and the checkpoints",
             };
             let choice = Choice {
@@ -354,9 +359,6 @@ fn hear(
             });
         }
     });
-    if preset == Some(Preset::AsInTheGame) {
-        ui.weak("The game's music is missing: this app can't play it yet.");
-    }
 }
 
 /// Above the switches of what is seen: its presets, and what the game has of it.

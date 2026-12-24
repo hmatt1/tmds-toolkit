@@ -1,4 +1,4 @@
-//! The sound archives of the user's own ROM: names, every wave, every byte (`docs/formats/sound.md` 1, 3, 4, 7).
+//! The sound archives of the user's own ROM: names, every wave, every byte (`docs/formats/sound.md` 1, 3, 4, 5, 8).
 //! Ignored by default; run with `TMDS_ROM=<rom> cargo test -p tmds-core --test sound_corpus -- --include-ignored`. When
 //! included and `TMDS_ROM` is missing they fail, never pass. No value read from the ROM is written here except the
 //! counts and names the spec states; the samples are covered by the SHA-1 of a text generated from the ROM.
@@ -8,13 +8,13 @@ mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use tmds_core::pieces::Environment;
 use tmds_core::rom::{Rom, sha1_hex};
 use tmds_core::sound::{
     BASE_CLOCK_HZ, NETWORK_SOUND_DATA_PATH, Pcm, Playback, SOUND_DATA_PATH, SoundArchive,
-    SoundGroup, SoundLibrary, Wave, WaveFormat, engine_sounds, horn_for_skin,
+    SoundGroup, SoundLibrary, Synth, Wave, WaveFormat, engine_sounds, horn_for_skin, race_music,
 };
 
 /// SHA-1 of [`wave_text`]. When it was pinned the text was byte for byte what a separate Python decoder made of the same
@@ -267,6 +267,65 @@ fn effects() {
     assert!(l.music.iter().all(|m| m.title.ends_with("music")));
     let named: BTreeSet<&str> = archive.sequences.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(named, music.into_iter().collect());
+}
+
+/// SHA-1 of a line per piece with the SHA-1 of its samples.
+const MUSIC_SHA1: &str = "8a3837a63be7dc69da261642d03feffc4bc6e36b";
+
+/// 1.2, 5: all four pieces can be read, are as long as the notes say, and go back to where they have been.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn music() {
+    let (bytes, _) = &archives()[0];
+    let l = library();
+    let mut text = String::new();
+    let mut seen = Vec::new();
+    for m in &l.music {
+        let song = Arc::new(m.open(bytes).unwrap_or_else(|e| panic!("{e}")));
+        let mut synth = Synth::new(Arc::clone(&song));
+        let (mut raw, mut loudest, mut cut) = (Vec::new(), 0, 0);
+        // Once, and as far into the second time.
+        while synth.played_s() < song.duration_s() + 20.0 {
+            for s in synth.next_sample() {
+                raw.extend(s.to_le_bytes());
+                loudest = loudest.max(s.unsigned_abs());
+                cut += usize::from(s == i16::MIN || s == i16::MAX);
+            }
+        }
+        let [tracks, notes, instruments] = song.counts();
+        let (length, back) = (song.duration_s(), song.loop_start_s());
+        writeln!(text, "{} {}", m.id, sha1_hex(&raw)).unwrap();
+        println!(
+            "{}: {length:.2} s, back to {back:.2} s, {} beats per minute, {tracks} tracks, {notes} note commands, \
+             {instruments} instruments, loudest sample {loudest}, {cut} of {} samples cut off",
+            m.title,
+            song.tempo(),
+            raw.len() / 2
+        );
+        assert!(loudest > 8000);
+        // The DS cuts off what is too loud, too. It is rare.
+        assert!(cut * 1000 < raw.len() / 2, "{cut}");
+        seen.push((
+            m.id.clone(),
+            [length.round() as u32, (back * 10.0).round() as u32],
+            [song.tempo().into(), tracks, song.channels() as usize],
+        ));
+    }
+    let want = |id: &str, times: [u32; 2], tempo: usize| (id.to_owned(), times, [tempo, 8, 8]);
+    assert_eq!(
+        seen,
+        [
+            want("frontendmusic", [110, 0], 122),
+            want("desertmusic", [124, 0], 124),
+            want("rallymusic", [121, 11], 112),
+            want("stadiummusic", [124, 73], 132),
+        ]
+    );
+    for env in Environment::ALL {
+        let m = l.piece(&race_music(env)).unwrap();
+        assert!(m.title.starts_with(env.name()) && m.played().contains(env.name()));
+    }
+    assert_pinned("music", &text, MUSIC_SHA1);
 }
 
 /// 1.1: Download Play's set is a part of the game's, with other skids.

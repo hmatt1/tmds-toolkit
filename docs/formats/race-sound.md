@@ -24,6 +24,7 @@ rounded, `(a·b + 0x800) >> 12`. A *step* is one update of the race, 512 / 30 63
 | Checkpoint, end of a lap | `CHECKPOINT` of the environment | the player | no | 3.4 |
 | Boost pad | `SPEEDBOOST` of the environment | the player | no | 3.4 |
 | Countdown | `COUNTDOWN_1`, `COUNTDOWN_2` | nobody | no | 3.4 |
+| Music | none: notes for the game's instruments | nobody | no | [sound.md](sound.md) 5 |
 
 So a ghost beside the player has an engine, and nothing else. A sound that is not placed plays at 127 (126 for the library, section 4),
 in the middle, as recorded.

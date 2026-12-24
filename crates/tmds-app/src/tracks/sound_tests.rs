@@ -118,8 +118,10 @@ fn sound_while_a_race_is_watched() {
     assert!(h.told.borrow().is_open && !h.told.borrow().driving);
     let steps = h.steps_in(60);
     assert!((58..=61).contains(&steps), "one for each step: {steps}");
-    let last = h.told.borrow().steps.last().cloned();
-    assert!(!last.expect("steps").is_empty(), "an engine");
+    let last = h.told.borrow().steps.last().cloned().expect("steps");
+    let has = |is: fn(Sound) -> bool| last.iter().any(|h| is(h.sound));
+    assert!(has(|s| matches!(s, Sound::Engine(..))), "an engine");
+    assert!(has(|s| matches!(s, Sound::Music(_))), "and the music");
 
     // A pause, another speed, a jump.
     let silences = |h: &Hall| h.told.borrow().silences;
@@ -373,13 +375,13 @@ fn the_card_works_in_small_windows_too() {
             "As in the game",
             "Everything",
             "Signals only",
+            "Music",
             "Engine",
             "estimated",
             "Begin with the countdown",
         ] {
             assert!(h.w.find(said).is_some(), "{size:?} {said}:\n{}", h.w.text);
         }
-        assert!(h.w.text.contains("music is missing"), "{}", h.w.text);
         // What is seen has a side of its own, with its own presets.
         assert!(h.w.find("Tyre smoke").is_none());
         h.click("See");

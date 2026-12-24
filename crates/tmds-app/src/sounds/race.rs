@@ -9,7 +9,7 @@ use std::sync::Arc;
 use eframe::egui;
 use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::Environment;
-use tmds_core::sound::{EngineSounds, SOUND_DATA_PATH, SideTables, SoundLibrary};
+use tmds_core::sound::{EngineSounds, SOUND_DATA_PATH, SideTables, SoundLibrary, race_music};
 use tmds_session::heard::{Heard, Rules, Sound};
 use tmds_session::{Eyes, Listening, Studio, Turn};
 use web_time::{Duration, Instant};
@@ -45,6 +45,10 @@ impl Kit {
             // Any ghost can have any horn.
             let sounds = (0..8).flat_map(|horn| Sound::of_a_race(env, horn));
             let bank = Bank::new(archive, &library, sounds)?;
+            let music = library
+                .piece(&race_music(env))
+                .ok_or("the race's music is missing")?;
+            let bank = bank.with_music(Arc::new(music.open(archive).map_err(|e| e.to_string())?));
             let cars = CarLibrary::from_vfs(vfs).map_err(|e| e.to_string())?;
             let engine = EngineSounds::from_vfs(vfs, env).map_err(|e| e.to_string())?;
             let side = SideTables::from_rom(rom).map_err(|e| e.to_string())?;

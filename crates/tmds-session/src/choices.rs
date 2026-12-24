@@ -127,6 +127,7 @@ fn word(of: impl serde::Serialize) -> String {
 /// As `effects.set` calls it.
 fn effect_name(e: Effect) -> &'static str {
     match e {
+        Effect::Music => "music",
         Effect::Engine => "engine",
         Effect::NearestEngine => "nearest_engine",
         Effect::Checkpoint => "checkpoint",

@@ -246,6 +246,47 @@ fn presets_and_switches() {
     assert!(p.try_run(too_loud).is_err());
 }
 
+/// The environment's piece is there in every step, always the same one, for whoever watches and whatever is jumped to. It is nobody's.
+#[test]
+fn music_goes_on_with_the_race() {
+    let mut p = playback();
+    on(&mut p);
+    let env = p.state().race.as_ref().expect("a race").env;
+    let mut l = listening(&p);
+    p.play().expect("plays");
+    let is_there = |all: &[Turn]| {
+        let steps = steps_of(all);
+        let has = |s: &&&Vec<Heard>| s.first().is_some_and(|h| h.sound == Sound::Music(env));
+        (steps.len(), steps.iter().filter(has).count())
+    };
+    let all = go(&mut p, &mut l, 20);
+    let (steps, with) = is_there(&all);
+    assert!(steps >= 20 && with == steps, "{with} of {steps}");
+    p.seek(50.0);
+    let after = go(&mut p, &mut l, 5);
+    let both: Vec<Turn> = all.into_iter().chain(after).collect();
+    let music = |s| matches!(s, Sound::Music(_));
+    assert_eq!(begins(&both, music).len(), 1, "it does not begin anew");
+
+    assert_eq!(p.state().how(Effect::Music), How::PartlyOurs);
+    assert!(p.state().in_the_game(Effect::Music));
+    let set = |p: &mut Playback, preset| {
+        p.run(EffectsSet {
+            preset: Some(preset),
+            ..EffectsSet::of()
+        });
+    };
+    set(&mut p, Preset::Quiet);
+    assert_eq!(is_there(&go(&mut p, &mut l, 5)).1, 0, "only signals");
+    set(&mut p, Preset::Everything);
+    assert!(is_there(&go(&mut p, &mut l, 5)).1 > 0);
+    let change = |on, whose| EffectsSet::one(Effect::Music, EffectChange { on, whose });
+    p.run(change(Some(false), None));
+    assert_eq!(p.state().doc.preset(), None);
+    assert_eq!(is_there(&go(&mut p, &mut l, 5)).1, 0);
+    assert!(p.try_run(change(None, Some(ForWhom::All))).is_err());
+}
+
 fn is(all: &[Heard], sound: impl Fn(Sound) -> bool) -> Option<Heard> {
     all.iter().find(|h| sound(h.sound)).copied()
 }

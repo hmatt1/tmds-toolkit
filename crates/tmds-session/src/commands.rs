@@ -415,6 +415,8 @@ commands! {
         /// without `guessed_braking`, and `nothing` leaves the pictures and lamps of the start. Without the game's race display whoever drives has
         /// the app's own.
         seen: Option<SeenPreset>,
+        /// The game's music for this environment. It goes on while the race does, and stands when that stands. It has no `whose`.
+        music: Change<EffectChange>,
         /// The full engine, by revolutions and gear: `{ "on": true, "whose": "all" }`. `whose` is `followed` or `all`; either can be left out.
         engine: Change<EffectChange>,
         /// The simple engine the game gives to the nearest other car. A car with the full one does not have this one, too.
