@@ -86,7 +86,7 @@ fn count(n: usize, one: &str, more: &str) -> String {
     }
 }
 
-fn names<'a>(all: impl IntoIterator<Item = &'a str>) -> String {
+pub(super) fn names<'a>(all: impl IntoIterator<Item = &'a str>) -> String {
     let all: Vec<&str> = all.into_iter().collect();
     let first = all[..all.len().min(NAMES)].join(", ");
     match all.len().saturating_sub(NAMES) {
@@ -609,7 +609,7 @@ fn is_another(old: &Opened, changed: &Opened, layer: Layer) -> bool {
 }
 
 /// Each picture once.
-fn pictures(d: &Document) -> Vec<&RgbaTexture> {
+pub(super) fn pictures(d: &Document) -> Vec<&RgbaTexture> {
     let mut known = HashSet::new();
     let models = of_layer(d, Layer::Seen).filter_map(|n| d.models.get(n.model?));
     let mut all: Vec<&RgbaTexture> = models.flat_map(|m| &m.textures).collect();
@@ -617,7 +617,7 @@ fn pictures(d: &Document) -> Vec<&RgbaTexture> {
     all
 }
 
-fn is_same(a: &RgbaTexture, b: &RgbaTexture) -> bool {
+pub(super) fn is_same(a: &RgbaTexture, b: &RgbaTexture) -> bool {
     // Of a pixel that cannot be seen the colour does not matter, and no program keeps it for certain.
     let pairs = a.rgba.as_chunks::<4>().0.iter();
     let mut pairs = pairs.zip(b.rgba.as_chunks::<4>().0);

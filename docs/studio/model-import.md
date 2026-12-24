@@ -21,7 +21,7 @@ can have a `Road`, too: a material or a picture has to be called like one of tha
 beside the original, in two pictures with one camera, both in the game's light: turning one turns the other. Beside them it is said what has changed: *106 corners have moved or are new. New material: Lawn. Another picture: photo.* Without a game open there is only the changed one, and a
 hint. A whole track has no original beside it yet.
 
-**A car of the game stands beside it,** drawn from the open game, or as a plain box of its size if there is none. *Is this the right size?* No rule can know that: glTF counts in metres, but many files are in centimetres. (Buttons that change the size come with step 3, when there is something that keeps it.)
+**A car of the game stands beside it,** drawn from the open game, or as a plain box of its size if there is none. *Is this the right size?* No rule can know that: glTF counts in metres, but many files are in centimetres. (Buttons that change the size come with step 4, when there is something that keeps it.)
 
 > **tree.glb**
 > 1,240 triangles, 2 pictures, 3.1 m high
@@ -133,7 +133,7 @@ Measured for every model, shown as in 2, and only a warning in the studio:
 - **Polygons and corners:** 2048 and 6144 for *everything in one frame*, and the game itself aims at 2000. **A square is one polygon there, and a file has only triangles,** so what is shown is *at most* so many percent. Nothing is called too much: the game's own largest model has 2714 polygons ([nsbmd.md](../formats/nsbmd.md)). For comparison: a Stadium bend has 132 triangles, the Desert's start 414.
 - **Pictures:** sides up to 1024, 256 colours or fewer in most formats. How much memory is left in a race is not known (tracks-and-blocks.md, *To find out first*, 4).
 
-**Not in the first version:** joining triangles to strips, and pictures in the DS's own formats with a palette (T2.4). They are of use only when something goes into the game (M25).
+**For the real game** there is less room than for the studio. What a block can have there is in 12.
 
 ## 7. What is driven on
 
@@ -157,7 +157,9 @@ step's first days those pairs are measured: how many triangles are left, how far
 
 ## 9. Where it is kept
 
-- **A kind of its own in the library,** `model`: the file as it came, byte for byte, and a few lines beside it: name, size, light, whose it is. So a better reader makes a better model out of it later. 8 MB each at most (?).
+- **A kind of its own in the library,** `model`: the file as it came, byte for byte, and a few lines beside it: name, size, light, whose it is, which block it is made from. So a better reader makes a better model out of it later.
+- **Name:** the file's, without `.glb`, by the library's rules (library.md 4.1). **Bin:** as everything else (library.md 15): moved there with one click, put back with its name and number, gone only by *Delete for good*. A model that a track or an own block uses can go there, too, and is said to be missing then.
+- **Limits:** 8 MB each, the same as in an own block (own-blocks.md 3), and 64 MB of models together, the bin included. The game's blocks have 62 KB on average, and 199 KB at most. Larger ones up to 64 MB can be looked at, but not kept, and that is said. The list holds only the few lines, below 1 KB for each.
 - **A newer version of a model works as with saves** (library.md): who drops a file that looks like one that is there is asked *Is this a newer version of tree?* A track that uses it goes on using the old one until somebody says otherwise, for all places at once or for none.
 - **A track holds for each thing on it:** the fingerprint of the file, place, turn, **size, light and `solid: false`**. Size and light belong to the thing on the track and not to the model, so the same tree can be there small and large. The builder's track file is JSON of at most 256 KB, so models are never
   inside of it. Whoever gets a track without its models sees a box of the right size there and the name.
@@ -168,15 +170,16 @@ The library and the track file are being worked on by others (`track-builder`). 
 
 ## 10. Commands and steps
 
-`tmds models check <file.glb>` says what a file is, what is different here, and what a DS would say. It needs no game. For programs `models.check` and `models.import` come with step 3, when something can be kept.
+`tmds models check <file.glb>` says what a file is, what is different here, and what a DS would say. It needs no game. For programs `models.check` and `models.import` come with step 4, when something can be kept.
 
 | | Step | Others are touched |
 |---|---|---|
 | **1** | **A block changed in Blender. Built:** the reader for our own files, unchanged and changed, with all limits; `tmds models check`; a dropped `.glb` opens beside the original | the list of files that can be opened |
 | **2** | **Models from elsewhere. Built** but for bones: the table of 4, JPEG, the car beside it, whose it is | nobody |
-| **3** | Keep it: the library's kind `model`, newer versions, another size | the library |
-| **4** | Scenery on a track, `solid: false` | the builder; only when it is merged |
-| **5** | Simple models for the distance (8), and with them scenery by the hundred | the builder's picture |
+| **3** | **On the track** in the place of the game's block (13), and what the real game can have of it (12). **Built** | the picture of a track |
+| **4** | Keep it: the library's kind `model`, newer versions, another size | the library |
+| **5** | Scenery on a track, `solid: false` | the builder; only when it is merged |
+| **6** | Simple models for the distance (8), and with them scenery by the hundred | the builder's picture |
 
 **Finished means:** every model of the game comes back out of our own file exactly, as today; a block saved by Blender without a change looks the same here as the original within what is said in 3; and each row of 4 has a test.
 
@@ -188,3 +191,65 @@ The library and the track file are being worked on by others (`track-builder`). 
 4. Two crates for pictures. JPEG was to be only for files from elsewhere; it turned out that ours have it, too (5).
 5. Scenery can be driven through at first. The track's file says `solid: false` from the beginning.
 6. Simple models by program belong to scenery, with the preview at the real distance.
+
+## 12. Into the real game: what the reader hands over
+
+Own blocks are for the real game, as a patch or mod. Their author writes the look as `.nsbmd` (own-blocks.md, real-ds.md, on the branch `blocks`). **What comes out of a `.glb`, and what the DS can have of it, is worked out here,** without a window and without a graphics card. How it is packed is the writer's: strips, commands,
+the box in the header, the list of textures.
+
+**Built** (`crates/tmds-models/src/open/ds.rs`):
+
+```rust
+// tmds_models::open
+pub fn for_the_ds(o: &Opened, block: &Subject, game: &Game, own: OwnPictures) -> Result<DsLook, String>;
+
+DsLook     { near: DsModel, far: Option<DsModel>, said: Vec<String> }   // said: what is different then, in sentences
+DsModel    { materials: Vec<DsMaterial>, pictures: Vec<DsPicture> }
+DsMaterial { name, is_the_games, polygon_attr: u32, picture: Option<usize>, wrap: [Wrap; 2], polygons: Vec<Vec<DsCorner>> }   // three or four corners each
+DsCorner   { at: [i32; 3], light: DsLight, on: [i32; 2] }               // 1/4096 m, seen from the block's own place; 1/16 pixel
+DsLight    = Normal([i16; 3]) | Colour(Rgb5) | Material                 // lit by the game; a colour of its own; the material's
+DsPicture  = Game { name, model } | Own { name, size, colours: Vec<Rgb5>, has_holes, texels: Vec<u8> }
+```
+
+- **Two triangles become one square** where they share an edge and all that belongs to its corners, lie in one plane to 1.6 cm, and have a picture that is not folded. **Measured with all 642 forms of the game's blocks and their 599 simple models:** 125,377 polygons, and the game has 123,736. Every corner is where the game has it to 1/2000 m, and all
+  materials and pictures are found to be the game's.
+- **Light:** what is lit has directions, and the game lights it at each time of day. What is painted, or has colours of its own, has those and no light. `Material`: neither is in the file, as in some of the game's.
+- **A material's colour is lost in the game,** which replaces it in every model of a track. So it is worked into the picture. Without a picture there is a new one of 8 x 8 in that colour, 32 bytes and one of 96 places: so light still falls on it.
+- **Names:** a material that the block had keeps its name, and what is not here can be taken from there, such as how it reflects. New ones begin with `own_`, since the game treats some names in a way of its own (`tracklight`, `shadowback`, `dunes` and others). At most 16 letters. The lamps of a start come from the game's block.
+- **Pictures:** one that is the same as one of the game's stays that one, by its name, and costs nothing; those of all other blocks of the environment are looked through as well. An own one is made smaller to 64 x 64 and 16 colours, or to what the writer asks for. **Its name is made out of what is in it,** so two blocks with the same picture share it, and no
+  others have one name. A hole is one of the colours. Half transparent pictures are not in it yet: what is more than half transparent is a hole, and that is said.
+- **The far model** is what has the role `distance` in the file. If there is none, `far` is `None`; an own block can have it in a file of its own (`ground-far.glb`), which goes through the same function as its near one. Making one is 8.
+- **Not handed over:** reflections of new materials, glow, bones, movement, and the collision shape, which goes its own way (`Shape::build`).
+- **Open the file as it is shown on a track** (`Opening::as_beside`, with the painted materials that `Opened::beside` tells): otherwise paint over the game's light is taken for light.
+
+**Nobody has seen it on a DS yet:** there is no writer. What was compared is the numbers.
+
+**The limits stand beside the model** on its page, quietly (`open/room.rs`): about 120 polygons near and 50 in the distance, own pictures of 64 x 64 in 16 colours, the game's for nothing (real-ds.md 3), and which colours would be lost.
+
+## 13. A changed block on the track
+
+**Built.** On the page of a changed block there is **Show it on the track.** Theirs is drawn wherever that block stands, in the track's own light and at each time of day.
+
+- **Which track:** the open one if the block is on it, or while somebody drives. Else the first of the game's that has it. The camera goes in front of the first of them, and **Next one** to the others.
+- **A quiet line above the picture:** *Your block is here 38 times. Only the look is yours: cars drive on the game's block, and times and medals stay.* **Show the game's** and **Show yours** compare, and **Take it away** ends it. Where somebody has moved what one drives on, it says so: *Cars still drive on the game's road, which is not drawn, and
+  go through what you have added.* That is measured (`Opened::road_has_moved`): places on the collision shape that had a surface within 0.5 m, and now have none that near, by 0.1 m.
+- **Only the look.** It is a matter of drawing: neither the placed track nor the simulation knows of it. The same buttons give the same drive with and without it, byte for byte, and the ghosts are in the same places (`a_changed_block_changes_no_drive`).
+- **One place says which pieces have the look** (`MyBlock::is_worn_by`). Once a placed track knows that itself (`Placement::own_look`, own-blocks.md), it is asked there.
+- **A block on the ground and the same above it** often are two models. Only the one that was saved is replaced, and the line says how many of the other there are. A balloon has three pictures, and a changed one stands for all of them. So it stays when another picture places the track anew.
+- **The start's lamps:** a saved start holds only the red one, so amber and green come from the game's block. Red, amber and green light up as they do there.
+- **A film has it as the window does.** **A track saved as a 3D model has the game's block,** and the card says so: the changed one is a file of its own already.
+- **Not for cars:** they stand beside their original, and that is all.
+- **It is only there until the window is closed,** or another block is shown (9).
+
+**Untouched blocks change no pixel:** 192 pictures, of blocks on the ground and above it and of all three starts, at each time of day, with each lamp, near and from afar.
+
+**What is too much?** Measured with 38 of one block on one track, whole pictures of 1920 x 1080:
+
+| Triangles in each | Together | Built-in graphics (a new AMD Radeon) | A graphics card (RTX 5070 Ti) |
+|---|---|---|---|
+| 2,000 | 0.08 million | 5 ms | 3 to 6 ms |
+| 10,000 | 0.4 million | 7 ms | 4 to 11 ms |
+| 30,000 | 1.1 million | 8 ms | 5 ms |
+| 170,000 (nearly the most in a file) | 6.5 million | 35 ms | 11 ms |
+
+60 pictures a second leave 16.7 ms for each. **From 2 million triangles on the line says that it can stutter.** Nothing is refused. Older built-in graphics and phones were not measured, and are slower.

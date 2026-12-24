@@ -267,7 +267,7 @@ fn cars_come_after_the_backdrop() {
         );
         let orders: Vec<u8> = draws.iter().map(|d| d.0).collect();
         let c = v.orbit.camera();
-        let all = s.instances(&c, None, 1.0, draws);
+        let all = s.instances(&c, None, 1.0, draws, None);
         (
             orders,
             all.len(),
@@ -1103,7 +1103,7 @@ fn the_start_light_turns_green() {
         v.screen.render_needed = true;
         frame(w, v, Vec::new());
         let s = v.screen.picture.shown.as_ref().expect("complete");
-        let all = s.instances(&v.orbit.camera(), None, 1.0, Vec::new());
+        let all = s.instances(&v.orbit.camera(), None, 1.0, Vec::new(), None);
         let model = s.models[0].as_ref().and_then(|m| m.gpu.as_ref());
         let own = model.expect("uploaded").materials();
         let materials = all[0].materials.unwrap_or(own);

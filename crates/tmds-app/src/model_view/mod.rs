@@ -16,7 +16,7 @@
 pub mod camera;
 pub mod glb_view;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod glb_view_tests;
+pub(crate) mod glb_view_tests;
 pub mod library;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rom_tests;

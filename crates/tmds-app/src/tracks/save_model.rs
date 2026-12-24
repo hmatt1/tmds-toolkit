@@ -17,7 +17,12 @@ impl TracksView {
                 collision: true,
                 distance: true,
                 landscape: true,
-                not_in_it: ", and haze, ghosts and lines are not in the file",
+                // It is a file of its own already, and what is made from the game's block is not to go on with a track.
+                not_in_it: if self.has_my_block() {
+                    ", and haze, ghosts and lines are not in the file. Neither is your own block: the game's is in its place"
+                } else {
+                    ", and haze, ghosts and lines are not in the file"
+                },
             };
             card.ui(ui, has, |c| {
                 let env = o.track.table.environment;

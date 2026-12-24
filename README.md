@@ -129,7 +129,7 @@ formulas and this step's numbers. The invisible shapes that the car really drive
 cars really drive on, the game's simple models for the distance, and a track's sky, ground and surroundings.
 
 **And back again:** change a block or a car in Blender, save it as `.glb`, and drop it on the toolkit. It stands beside the original in the game's light, and you read what has changed. Tick **Custom Properties** when you save in Blender, under *Include*: then the
-light goes along when you turn the view. Other `.glb` models open, too, with a car beside them to show how large they are. You can't keep them or put them on a track yet.
+light goes along when you turn the view. Click **Show it on the track** to see your block wherever the game has it. Only the look is yours: cars drive on the game's block, and times and medals stay. Other `.glb` models open, too, with a car beside them to show how large they are, but not on a track yet. Nothing of this is kept when you close the window.
 
 The models belong to the makers of the game.
 

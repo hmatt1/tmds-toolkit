@@ -28,6 +28,7 @@ use super::fit::{Fit, fit};
 use super::garage::{Car, Garage, far_first};
 use super::held_lines::{HeldLines, LineDraw};
 use super::held_over::{HeldOver, PictureDraw};
+use super::my_block::MyBlock;
 use super::physics::held::HeldLab;
 use super::scene::{self, Converter, Lamp};
 use super::smoke::{PuffDraw, Smoke};
@@ -105,6 +106,8 @@ pub struct TrackPicture {
     smoke: Smoke,
     pub lines: HeldLines,
     pub over: HeldOver,
+    /// A block of somebody's own in place of the game's.
+    pub my_block: Option<MyBlock>,
     /// What the physics lab shows of a step. Empty while it is closed.
     pub lab: HeldLab,
     pub errors: Errors,
@@ -125,6 +128,7 @@ impl TrackPicture {
             smoke: Smoke::default(),
             lines: HeldLines::default(),
             over: HeldOver::default(),
+            my_block: None,
             lab: HeldLab::default(),
             errors: Errors::default(),
             failed: [false; 3],
@@ -138,6 +142,8 @@ impl TrackPicture {
             library,
             shown,
             loading,
+            // As it is in the window.
+            my_block,
             track: _,
             converter: _,
             overlays: _,
@@ -151,6 +157,7 @@ impl TrackPicture {
         } = self;
         let mut new = Self::new(library.clone());
         new.shown = Some(shown.as_ref().filter(|_| loading.is_none())?.shared());
+        new.my_block.clone_from(my_block);
         Some(new)
     }
 
@@ -285,6 +292,7 @@ impl TrackPicture {
         for stage in self.shown.iter_mut().chain(&mut self.loading) {
             any |= stage.drop_failed();
         }
+        any |= self.my_block.as_mut().is_some_and(MyBlock::drop_failed);
         for (g, failed) in self.overlays.iter_mut().zip(&mut self.failed) {
             if let Some(e) = g.as_ref().and_then(|g| g.work().error()) {
                 *g = None;
@@ -316,7 +324,23 @@ impl TrackPicture {
         };
         stage.set_order(f.origin, f.close);
         stage.lamp = f.lamp;
-        let fit = fit(f.camera.eye, stage.world, stage.sky_radius, f.close);
+        let mut world = stage.world;
+        let mut places = Vec::new();
+        if let (Some(b), Some((track, _))) = (&mut self.my_block, &self.track) {
+            places = b.places(track, &stage.plan);
+            if !places.is_empty() {
+                let library = &self.library;
+                let read = |p: &str| library.read(p);
+                b.light(stage.plan.colours(), &mut self.converter, &read, renderer);
+                let mut specs = places.iter().map(|i| stage.plan.draws[*i].spec);
+                let gate = specs.find(|s| stage.plan.specs[*s].usage == scene::Use::StartGate);
+                b.prepare(gate.and_then(|s| stage.models[s].as_ref()));
+                b.extend(&mut world, &stage.plan, &places);
+            }
+        }
+        let mine = self.my_block.as_ref().filter(|b| b.is_drawn());
+        let mine = mine.map(|b| (b, places.as_slice()));
+        let fit = fit(f.camera.eye, world, stage.sky_radius, f.close);
         let s = frame_scene(stage, f.camera, fit, f.clears_black, f.haze, f.wireframe);
         let overlays = self.overlays.iter().zip(f.overlays);
         let overlays = overlays.filter_map(|(g, on)| g.as_ref().filter(|_| on));
@@ -335,7 +359,7 @@ impl TrackPicture {
         cars.extend(self.smoke.draws(&f.camera, f.smoke));
         // By their `drawOrder`: the smoke comes after the cars, but before those that can be seen through.
         cars.sort_by_key(|(order, _)| *order);
-        let instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars);
+        let instances = stage.instances(&f.camera, f.sky_angle, fit.sky, cars, mine);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         super::draw_log::note(target, &instances, &s, &draws, f.over);
         let drawn = renderer.render_scene(target, &instances, &s, &draws);

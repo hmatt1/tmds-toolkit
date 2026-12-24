@@ -92,6 +92,8 @@ struct Look {
     tint: [f64; 3],
     /// It is a stranger's and lit: one colour for all corners can become the material's.
     can_tint: bool,
+    /// What the material's colours were multiplied with.
+    by: Rgb5,
 }
 
 pub struct Maker<'f, 'a> {
@@ -111,6 +113,8 @@ pub struct Maker<'f, 'a> {
     pub colours: Vec<Vec<Vec<[u8; 3]>>>,
     /// The same of the shape that is being made.
     raw: Vec<[u8; 3]>,
+    /// For each model and each of its shapes the colour that somebody has given to its material, if it is not in the corners.
+    pub tints: Vec<Vec<Rgb5>>,
 }
 
 /// How many corners a shape has once each triangle has its own three, and how many pieces, those without a surface as well.
@@ -180,6 +184,7 @@ impl<'f, 'a> Maker<'f, 'a> {
             is_seen: true,
             colours: Vec::new(),
             raw: Vec::new(),
+            tints: Vec::new(),
         }
     }
 
@@ -196,6 +201,7 @@ impl<'f, 'a> Maker<'f, 'a> {
         self.said.moves |= all.any(|p| p.get("targets").is_some());
         let mut out = RenderModel::default();
         let mut colours = Vec::new();
+        let mut tints = Vec::new();
         let mut used: Vec<(usize, Clear, usize)> = Vec::new();
         // Blender has one set of colours for all of a shape. If some of it says that they are the light, they are so under a new material, too.
         let mut light_is_in = false;
@@ -248,6 +254,10 @@ impl<'f, 'a> Maker<'f, 'a> {
                 continue;
             };
             colours.push(std::mem::take(&mut self.raw));
+            tints.push(match look.colour {
+                Colour::Own => Rgb5::WHITE,
+                Colour::Light | Colour::Material => look.by,
+            });
             let mut material = look.material;
             material.texture = look.on.map(|on| on.texture);
             out.meshes.push(Mesh {
@@ -267,6 +277,7 @@ impl<'f, 'a> Maker<'f, 'a> {
             return Ok(None);
         }
         self.colours.push(colours);
+        self.tints.push(tints);
         Ok(Some(out))
     }
 
@@ -373,6 +384,7 @@ impl<'f, 'a> Maker<'f, 'a> {
             tint,
             // Saved for the light of another program, and somebody has painted it: there is no light in that.
             can_tint: has_colours && !is_unlit && colour == Colour::Light,
+            by,
         })
     }
 
@@ -430,6 +442,7 @@ impl<'f, 'a> Maker<'f, 'a> {
             colour: if is_unlit { Colour::Own } else { Colour::Light },
             tint,
             can_tint: has_colours && !is_unlit,
+            by,
         })
     }
 
@@ -622,6 +635,7 @@ impl<'f, 'a> Maker<'f, 'a> {
                 let by = shown(first);
                 look.material.diffuse = over(look.material.diffuse, by);
                 look.material.ambient = over(look.material.ambient, by);
+                look.by = over(look.by, by);
             } else {
                 look.colour = Colour::Own;
                 look.material.light_mask = 0;

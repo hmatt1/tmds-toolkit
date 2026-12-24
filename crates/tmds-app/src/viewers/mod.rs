@@ -16,6 +16,7 @@ use tmds_core::save::SaveFile;
 
 use crate::data_source::DataSource;
 use crate::stays::Stays;
+use crate::tracks::my_block::ChangedBlock;
 
 /// One tab of the centre panel for the selected file.
 pub trait Viewer {
@@ -25,6 +26,10 @@ pub trait Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, bytes: &[u8]);
     /// Something else is shown (called in every frame while it is): let go of what only the shown picture needs.
     fn hide(&mut self) {}
+    /// A changed block that somebody wants to see on a track, since the last call.
+    fn wants_on_track(&mut self) -> Option<Rc<ChangedBlock>> {
+        None
+    }
 }
 
 /// The tabs a registration builds for one file.
@@ -101,6 +106,8 @@ pub trait SourceView {
     fn ghosts(&mut self, _medals: Option<&str>, _seconds: Option<f64>) -> Result<(), String> {
         Err("only the Tracks view has ghosts".to_owned())
     }
+    /// Shows this block in place of the game's, if it is a view of tracks.
+    fn show_block(&mut self, _block: &Rc<ChangedBlock>) {}
     /// Opens this track, if it is a view of tracks, reading what it needs at once.
     fn open_track(&mut self, _track: tmds_core::tracks::TrackSource) {}
     /// These saves are open now. `arrived`: one that is to be shown. Whether this view shows the tracks in them.

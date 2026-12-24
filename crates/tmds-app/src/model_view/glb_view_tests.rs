@@ -23,6 +23,7 @@ use crate::viewers::{OpenContext, Viewer};
 
 const CAR: &str = "A car for its size";
 const LEAVE: &str = "Leave its colours as they are";
+const ON_TRACK: &str = "Show it on the track";
 
 fn viewer(w: &Window, bytes: &[u8], game: Option<&Rc<RomSource>>) -> Box<dyn Viewer> {
     let cx = OpenContext {
@@ -98,7 +99,7 @@ fn game() -> Rc<RomSource> {
     Rc::new(rom.map_err(|(_, r)| r).expect("the supported ROM opens"))
 }
 
-fn thing(game: &RomSource, name: &str) -> Thing {
+pub(crate) fn thing(game: &RomSource, name: &str) -> Thing {
     let made = game.with_views(|rom, vfs| {
         let library = TrackLibrary::from_rom(rom, vfs).expect("tracks");
         let cars = CarLibrary::from_vfs(vfs).expect("cars");
@@ -142,13 +143,32 @@ fn a_thing_of_the_game_stands_beside_its_original() {
             assert!(w.text.contains(says), "{name}, {says}:\n{}", w.text);
         }
         // A car needs none beside it.
-        assert_eq!(w.text.contains(CAR), name != "rally/3");
+        let is_block = name != "rally/3";
+        assert_eq!(w.text.contains(CAR), is_block);
+        // What the real game has room for, and the way to the track, are for blocks.
+        for says in [
+            "As a block in the real game",
+            "This one has about 1",
+            "the game's own has 141. It has no model of its own for the distance.",
+            "Its pictures are the game's",
+            ON_TRACK,
+        ] {
+            assert_eq!(w.text.contains(says), is_block, "{says}:\n{}", w.text);
+        }
+        if is_block {
+            assert!(v.wants_on_track().is_none());
+            w.click(ON_TRACK, |ui| v.ui(ui, &bytes));
+            let wanted = v.wants_on_track().expect("it is wanted");
+            assert!(wanted.bytes == bytes && !wanted.leaves_colours);
+            assert!(v.wants_on_track().is_none(), "only once");
+        }
         shoot(&mut w, &gpu, v.as_mut(), &bytes, &name.replace('/', "_"));
         // Without the game it stands alone, and it is said how it would not.
         let mut v = viewer(&w, &bytes, None);
         frames(&mut w, v.as_mut(), &bytes);
         assert!(!w.text.contains("Compared"), "{}", w.text);
         assert!(w.text.contains("Add your game"), "{}", w.text);
+        assert!(!w.text.contains(ON_TRACK), "{}", w.text);
         // On a phone the details are behind a button.
         w.size = [390, 700];
         frames(&mut w, v.as_mut(), &bytes);

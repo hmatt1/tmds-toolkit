@@ -525,6 +525,21 @@ impl TmdsApp {
         }
     }
 
+    /// Somebody has asked for it on the page of a changed block.
+    fn show_block_on_track(&mut self, ctx: &egui::Context) {
+        let single = self.desk.single.as_mut();
+        let Some(block) = single.and_then(|s| s.files.wants_on_track()) else {
+            return;
+        };
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = view_named(&titles, flow::FIRST_VIEW);
+        self.desk.page = flow::Page::Views;
+        for v in &mut self.source_views {
+            v.show_block(&block);
+        }
+        ctx.request_repaint();
+    }
+
     /// Whether the line at the bottom says more than how things are.
     fn has_something_to_say(&self) -> bool {
         let of_files = self.files.as_ref().and_then(|f| f.error.as_ref());
@@ -675,6 +690,7 @@ impl eframe::App for TmdsApp {
             egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         }
         self.page(ui);
+        self.show_block_on_track(&ctx);
         for problem in self.host.after_ui(&ctx) {
             self.notice(problem, true, None);
         }

@@ -17,7 +17,7 @@ use tmds_core::rom::Rom;
 use tmds_core::tracks::{TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_models::adapter::model_kind;
-use tmds_models::open::{ByName, Opening, Subject, open};
+use tmds_models::open::{ByName, DsPicture, Opening, OwnPictures, Subject, for_the_ds, open};
 use tmds_models::wanted::{Refused, What, Wishes, make};
 use tmds_models::{Document, Layer, Light, Reading, Thing, bounds, read, things};
 use tmds_render::formula::polygon_iter;
@@ -831,6 +831,120 @@ fn told(
     o: &tmds_models::open::Opened,
 ) -> tmds_models::open::Told {
     tmds_models::open::compare(&|light| subject.as_saved(game, light), o)
+}
+
+/// Every block of the game, on the ground and above it, as another program leaves it, and then for the DS: the corners that the game has, to 1/4096 m, its materials
+/// and its pictures, and as many polygons. Prints where that is another number.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn every_block_for_the_ds() {
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let begun = Instant::now();
+    let (mut blocks, mut far, mut more, mut fewer) = (0, 0, 0, 0);
+    let (mut sum, mut sum_there) = (0, 0);
+    let mut worst = (0.0, String::new());
+    let mut own_names = std::collections::BTreeSet::new();
+    for environment in Environment::ALL {
+        for (id, piece) in &g.library.catalog.env(environment).pieces {
+            let ground = piece.ground_model(environment).map(|_| None);
+            let raised = (0..piece.raised_models(environment).len()).map(Some);
+            for raised in ground.into_iter().chain(raised) {
+                let what = format!("{} 0x{id:02x} {raised:?}", environment.short_name());
+                // Turned, and turned back.
+                let subject = Subject::Block {
+                    environment,
+                    id: *id,
+                    turn: (*id % 4),
+                    raised,
+                };
+                let t = subject.as_saved(&all, "race").expect("a block");
+                let file = save(&t, Light::Game).bytes;
+                let o = open(&saved_by_another(&file), &Opening::default()).expect("a file");
+                let l = for_the_ds(&o, &subject, &all, OwnPictures::default());
+                let l = l.unwrap_or_else(|e| panic!("{what}: {e}"));
+
+                let original = Subject::Block {
+                    environment,
+                    id: *id,
+                    turn: 0,
+                    raised,
+                };
+                let original = original.as_saved(&all, "race").expect("a block");
+                let offset = g.library.catalog.model_offset(piece, 0);
+                for (layer, model) in [
+                    (Layer::Seen, Some(&l.near)),
+                    (Layer::Distance, l.far.as_ref()),
+                ] {
+                    let mut polygons = 0;
+                    let mut places = std::collections::BTreeSet::new();
+                    for p in original.parts.iter().filter(|p| p.layer == layer) {
+                        let Some(s) = p.shape.map(|s| &original.shapes[s].model) else {
+                            continue;
+                        };
+                        for m in &s.meshes {
+                            if s.materials[m.material].alpha == 0 {
+                                continue;
+                            }
+                            for p in &m.primitives {
+                                polygons += tr::formula::polygon_count(p.kind, p.vertices.len());
+                            }
+                            for v in triangles(m).iter().flatten() {
+                                places.insert(v.position.map(|v| (v * 4096.0).round() as i32));
+                            }
+                        }
+                    }
+                    let Some(model) = model else {
+                        assert_eq!(polygons, 0, "{what}: {layer:?}");
+                        continue;
+                    };
+                    far += usize::from(layer == Layer::Distance);
+                    let now = model.polygons();
+                    (sum, sum_there) = (sum + now, sum_there + polygons);
+                    more += usize::from(now > polygons);
+                    fewer += usize::from(now < polygons);
+                    let worse = now as f64 / polygons as f64;
+                    if worse > worst.0 {
+                        worst = (worse, format!("{what} {layer:?}: {now} for {polygons}"));
+                    }
+                    let corners = model.materials.iter().flat_map(|m| &m.polygons).flatten();
+                    let near = |p: [i32; 3]| {
+                        let mut box_ = places
+                            .range([p[0] - 2, i32::MIN, i32::MIN]..=[p[0] + 2, i32::MAX, i32::MAX]);
+                        box_.any(|q| (0..3).all(|k| p[k].abs_diff(q[k]) <= 2))
+                    };
+                    for c in corners {
+                        assert!(near(c.at), "{what} {layer:?}: {:?} ({offset:?})", c.at);
+                    }
+                    for m in &model.materials {
+                        assert!(
+                            m.is_the_games || layer == Layer::Distance,
+                            "{what} {layer:?}: {}",
+                            m.name
+                        );
+                        own_names.extend((!m.is_the_games).then(|| m.name.clone()));
+                    }
+                    for p in &model.pictures {
+                        assert!(
+                            matches!(p, DsPicture::Game { name, .. } if !name.starts_with("own_")),
+                            "{what} {layer:?}: {p:?}"
+                        );
+                    }
+                }
+                blocks += 1;
+            }
+        }
+    }
+    println!(
+        "SAY {blocks} blocks, {far} simple models; {sum} polygons, the game has {sum_there}: more in {more}, fewer in {fewer}; new names {own_names:?}; {:?}",
+        begun.elapsed()
+    );
+    println!("SAY the most more: {}", worst.1);
+    assert!(blocks > 600 && far > 500);
+    assert_eq!(own_names.len(), 0);
+    assert!(sum * 100 <= sum_there * 102 && sum * 100 >= sum_there * 98);
+    assert!(worst.0 < 2.0, "{}", worst.1);
 }
 
 /// A whole track that Blender has saved again is no block, whatever is in it.

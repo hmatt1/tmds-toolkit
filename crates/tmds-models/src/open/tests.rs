@@ -924,3 +924,273 @@ fn triangles_that_lay_on_others_are_not_missed() {
     let both = told(&thing, &file(&[last, 0]));
     assert!(both[0].starts_with("It has "), "{both:?}");
 }
+
+/// Beside the model stands what a block in the real game has room for.
+#[test]
+fn the_real_game_has_less_room() {
+    let (thing, o) = changed(|_| {});
+    let said = in_the_real_game(&o, Some(&thing));
+    // Ten walls that can be seen. In the original nearly all are two triangles, which could be one square.
+    assert!(
+        said[1].starts_with("This one has about 10; the game's own has 19"),
+        "{said:?}"
+    );
+    assert!(
+        said[1].contains("no model of its own for the distance"),
+        "{said:?}"
+    );
+    assert_eq!(
+        said[2],
+        "Its pictures are the game's, and cost nothing there."
+    );
+    assert_eq!(said.len(), 3, "{said:?}");
+    // Without the game nobody can say whose its pictures are.
+    assert_eq!(in_the_real_game(&o, None).len(), 2);
+    let (d, bin) = plain();
+    let said = in_the_real_game(&opened(d, &bin), None);
+    assert!(
+        said[2].starts_with("1 picture is new: 8 x 8 in 32 colours."),
+        "{said:?}"
+    );
+
+    let (_, o) = changed(|d| {
+        let road = piece_of(d, "road");
+        let all = d["materials"].as_array_mut().expect("materials");
+        all.push(
+            json!({"name": "Lawn", "pbrMetallicRoughness": {"baseColorFactor": [0, 1, 0, 1]}}),
+        );
+        let new = all.len() - 1;
+        d["meshes"][0]["primitives"][road]["material"] = new.into();
+    });
+    let said = in_the_real_game(&o, None);
+    assert!(
+        said.iter()
+            .any(|t| t.contains("that of Lawn has to be in a picture")),
+        "{said:?}"
+    );
+}
+
+// --- for the DS -------------------------------------------------------------------------------------------------
+
+/// Squares of 1 m side by side, each in two triangles, on a picture of 8 x 8 in 64 colours, in pieces of a list of corners that a test can change.
+fn squares(corners: &[[f32; 3]], on: &[[f32; 2]], list: &[u32]) -> (Value, Vec<u8>) {
+    let (mut d, old) = plain();
+    let picture = &old[60..];
+    let mut bin = bytes(corners.as_flattened());
+    bin.extend(bytes(on.as_flattened()));
+    let at = bin.len();
+    bin.extend(list.iter().flat_map(|i| i.to_le_bytes()));
+    let end = bin.len();
+    bin.extend(picture);
+    d["accessors"] = json!([
+        {"bufferView": 0, "componentType": 5126, "count": corners.len(), "type": "VEC3"},
+        {"bufferView": 0, "byteOffset": 12 * corners.len(), "componentType": 5126, "count": on.len(), "type": "VEC2"},
+        {"bufferView": 2, "componentType": 5125, "count": list.len(), "type": "SCALAR"},
+    ]);
+    d["bufferViews"] = json!([{"buffer": 0, "byteLength": at}, {"buffer": 0, "byteOffset": end, "byteLength": picture.len()},
+        {"buffer": 0, "byteOffset": at, "byteLength": end - at}]);
+    d["meshes"][0]["primitives"][0]["indices"] = 2.into();
+    (d, bin)
+}
+
+fn for_ds(o: &Opened, known: &ds::Known, own: OwnPictures) -> DsLook {
+    ds::made(o, &ModelTransform::default(), known, own).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn two_triangles_are_one_square() {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let on = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let count = |corners: &[[f32; 3]; 4], on: &[[f32; 2]; 4], list: &[u32]| {
+        let (d, bin) = squares(corners, on, list);
+        let o = opened(d, &bin);
+        let near = for_ds(&o, &ds::Known::default(), OwnPictures::default()).near;
+        assert_eq!(near.polygons(), ds::polygons(&o, Layer::Seen));
+        near
+    };
+    let whole = count(&corners, &on, &[0, 1, 2, 0, 2, 3]);
+    let [square] = &whole.materials[0].polygons[..] else {
+        panic!("{whole:?}");
+    };
+    // All four, the way they go round, and what belongs to them.
+    let places: Vec<[i32; 3]> = square.iter().map(|c| c.at).collect();
+    let first = places.iter().position(|p| *p == [0; 3]).expect("the first");
+    let round: Vec<[i32; 3]> = (0..4).map(|k| places[(first + k) % 4]).collect();
+    assert_eq!(
+        round,
+        [[0, 0, 0], [4096, 0, 0], [4096, 4096, 0], [0, 4096, 0]]
+    );
+    assert!(
+        square
+            .iter()
+            .all(|c| c.light == DsLight::Normal([0, 0, 511]))
+    );
+    assert_eq!(square[first].on, [0, 8 * 16]);
+    // Whichever way round a triangle begins.
+    assert_eq!(count(&corners, &on, &[2, 0, 1, 3, 0, 2]).polygons(), 1);
+
+    // Not where one is turned away, where a corner is folded in, where the picture is folded, or where one triangle lies over the other.
+    let mut bent = corners;
+    bent[3][2] = 0.1;
+    assert_eq!(count(&bent, &on, &[0, 1, 2, 0, 2, 3]).polygons(), 2);
+    let mut hollow = corners;
+    hollow[1] = [0.4, 0.6, 0.0];
+    assert_eq!(count(&hollow, &on, &[0, 1, 2, 0, 2, 3]).polygons(), 2);
+    // Stretched is well.
+    let mut stretched = on;
+    stretched[3] = [0.0, 0.5];
+    let one = count(&corners, &stretched, &[0, 1, 2, 0, 2, 3]);
+    assert_eq!(one.polygons(), 1);
+    let mut folded = on;
+    folded[3] = on[1];
+    assert_eq!(count(&corners, &folded, &[0, 1, 2, 0, 2, 3]).polygons(), 2);
+    assert_eq!(count(&corners, &on, &[0, 1, 2, 0, 3, 2]).polygons(), 2);
+}
+
+/// Pictures and colours, as the DS can have them.
+#[test]
+fn pictures_for_the_ds() {
+    let own = |o: &Opened, known: &ds::Known, own| -> (DsLook, DsPicture) {
+        let l = for_ds(o, known, own);
+        let p = l.near.pictures.first().cloned().expect("a picture");
+        (l, p)
+    };
+    let few = |colours, longest_side| OwnPictures {
+        longest_side,
+        colours,
+    };
+    let (d, bin) = plain();
+    let o = opened(d.clone(), &bin);
+    // The picture has 32 colours to the DS.
+    let (l, p) = own(&o, &ds::Known::default(), few(256, 64));
+    let DsPicture::Own {
+        name,
+        size,
+        colours,
+        has_holes,
+        texels,
+    } = &p
+    else {
+        panic!("{p:?}");
+    };
+    assert_eq!(
+        (*size, colours.len(), *has_holes, texels.len()),
+        ([8, 8], 32, false, 64)
+    );
+    let shown: Vec<[u8; 3]> = texels
+        .iter()
+        .map(|t| colours[usize::from(*t)].to_array())
+        .collect();
+    let was = o.document.models[0].textures[0].rgba.as_chunks::<4>().0;
+    let was: Vec<[u8; 3]> = was
+        .iter()
+        .map(|c| [c[0] >> 3, c[1] >> 3, c[2] >> 3])
+        .collect();
+    assert_eq!(shown, was, "enough colours: each is there");
+    assert!(name.starts_with("own_") && name.len() <= 16, "{name}");
+    assert_eq!(l.said, ["It has no simple model for the distance."]);
+    assert_eq!(l.near.materials[0].name, "own_paint");
+    let (l, p) = own(&o, &ds::Known::default(), few(16, 64));
+    let DsPicture::Own {
+        colours, texels, ..
+    } = &p
+    else {
+        panic!("{p:?}");
+    };
+    assert!(colours.len() == 16 && texels.iter().all(|t| *t < 16));
+    for (t, was) in texels.iter().zip(&was) {
+        let c = colours[usize::from(*t)].to_array();
+        assert!(
+            (0..3).all(|k| c[k].abs_diff(was[k]) <= 1),
+            "{c:?} for {was:?}"
+        );
+    }
+    assert!(
+        l.said[0].starts_with("These pictures have fewer colours there: dots"),
+        "{:?}",
+        l.said
+    );
+
+    // The same as one of the game's: that one, whatever it is called here.
+    let mut theirs = o.document.models[0].textures[0].clone();
+    theirs.name = "Lawn".into();
+    let known = ds::Known {
+        materials: ["paint".to_owned()].into(),
+        pictures: vec![("a.nsbmd".into(), theirs)],
+    };
+    let (l, p) = own(&o, &known, few(16, 64));
+    let game = DsPicture::Game {
+        name: "Lawn".into(),
+        model: "a.nsbmd".into(),
+    };
+    assert_eq!(p, game);
+    let m = &l.near.materials[0];
+    assert!(m.is_the_games && m.name == "paint", "{m:?}");
+    // With a colour over it, it is another one: the game would throw the colour away.
+    let mut red = d.clone();
+    red["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = json!([1, 0, 0, 1]);
+    let (l, p) = own(&opened(red, &bin), &known, few(256, 64));
+    let DsPicture::Own { colours, .. } = &p else {
+        panic!("{p:?}");
+    };
+    assert!(colours.iter().all(|c| (c.g, c.b) == (0, 0)), "{colours:?}");
+    assert!(
+        l.said[0].contains("are in pictures now: paint"),
+        "{:?}",
+        l.said
+    );
+
+    // A colour without a picture gets a small one, so that light can still fall on it.
+    let mut green = d.clone();
+    green["materials"] = json!([{"name": "Lawn, new and long", "pbrMetallicRoughness": {"baseColorFactor": [0, 1, 0, 1]}}]);
+    let (l, p) = own(&opened(green, &bin), &known, few(16, 64));
+    let DsPicture::Own { colours, size, .. } = &p else {
+        panic!("{p:?}");
+    };
+    assert_eq!((&colours[..], *size), (&[Rgb5::new(0, 31, 0)][..], [8, 8]));
+    let m = &l.near.materials[0];
+    assert_eq!(m.name, "own_Lawnnewandlo");
+    assert!(matches!(m.polygons[0][0].light, DsLight::Normal(_)));
+
+    // Smaller, and the places on it with it. Holes are one of the colours.
+    let mut large = Vec::new();
+    for i in 0..256 * 128u32 {
+        large.extend([(i % 256) as u8, 0, 0, if i % 256 < 128 { 0 } else { 255 }]);
+    }
+    let picture = png::write(256, 128, &large);
+    let mut d = d;
+    let mut bin = bin[..60].to_vec();
+    bin.extend(&picture);
+    d["bufferViews"][1]["byteLength"] = picture.len().into();
+    d["materials"][0]["alphaMode"] = "MASK".into();
+    let o = opened(d, &bin);
+    let (l, p) = own(&o, &known, few(16, 64));
+    let DsPicture::Own {
+        colours,
+        size,
+        has_holes,
+        texels,
+        ..
+    } = &p
+    else {
+        panic!("{p:?}");
+    };
+    assert_eq!((*size, *has_holes, colours.len()), ([64, 32], true, 16));
+    assert!((0..32).all(|y| texels[y * 64..][..32].iter().all(|t| *t == 0)));
+    assert!((0..32).all(|y| texels[y * 64 + 32..][..32].iter().all(|t| *t > 0)));
+    let farthest = l.near.materials[0].polygons[0]
+        .iter()
+        .map(|c| c.on[0])
+        .max();
+    assert_eq!(farthest, Some(64 * 16));
+    assert!(
+        l.said[0].starts_with("These pictures are smaller there: dots"),
+        "{:?}",
+        l.said
+    );
+}

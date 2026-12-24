@@ -28,7 +28,7 @@ pub mod things;
 pub mod wanted;
 mod write;
 
-pub use convert::{Converted, Converter, Spec, Use, race_colours, race_config};
+pub use convert::{Converted, Converter, Spec, Use, race_colours, race_config, with_lamps};
 pub use place::{Bounds, apply, corners, extend_box, transform};
 pub use read::{Document, Node, ReadError, Reading, read};
 pub use set::{LoadedSet, load_set};

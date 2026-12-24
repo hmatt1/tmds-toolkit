@@ -8,7 +8,7 @@ use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::{Catalog, Environment};
 use tmds_models::open::{
     ByName, Game, Opened, Opening, Origin, Size, Subject, Told, box_for_size, car_for_size,
-    on_a_ds, open,
+    in_the_real_game, on_a_ds, open,
 };
 use tmds_models::{Layer, Thing, extend_box, race_colours};
 use tmds_render::presets::{Preset, RaceConfig};
@@ -21,6 +21,7 @@ use super::camera::{Orbit, Pointer, focus_ring};
 use super::library::Library;
 use super::{GpuView, MAX_VIEW_SIDE, repaint_waker, scene_for, target_size};
 use crate::rom_source::RomSource;
+use crate::tracks::my_block::ChangedBlock;
 use crate::viewers::{OpenContext, Panels, Tabs, Viewer, extension, on_a_phone};
 
 pub fn matches(path: &str, bytes: &[u8]) -> bool {
@@ -208,6 +209,10 @@ struct Setup {
 struct Loaded {
     opened: Rc<Opened>,
     size: Size,
+    /// The block that it was made from, if it can be shown on a track.
+    block: Option<Subject>,
+    /// What there is room for in the real game.
+    room: Vec<String>,
     /// What is different from the original. `None`: there is none beside it.
     told: Option<Told>,
     /// Why there is no original, or none of its notes, and what is to be known about the colours.
@@ -228,6 +233,8 @@ struct GlbViewer {
     file: Result<Box<Loaded>, String>,
     leaves_colours: bool,
     shows_car: bool,
+    /// Somebody wants to see it on a track.
+    wanted: Option<Rc<ChangedBlock>>,
     orbit: Orbit,
     render_needed: bool,
     panels: Option<Panels>,
@@ -332,7 +339,7 @@ impl Loaded {
         };
         let (opened, told) = match &original {
             Some(t) => {
-                let how = how.as_beside(t);
+                let how = how.as_beside(t.shapes.iter().flat_map(|s| &s.model.materials));
                 let in_light = |light: &str| subject.as_ref()?.as_saved(of_game.as_ref()?, light);
                 let both = first.beside(bytes, &how, &in_light);
                 let (opened, told) = both.map_err(words)?;
@@ -356,6 +363,13 @@ impl Loaded {
                     .into(),
             );
         }
+        let is_car = matches!(subject, Some(Subject::Car { .. }));
+        let block = subject.filter(|_| original.is_some() && !is_car);
+        let room = if is_car || first.is_a_track() {
+            Vec::new()
+        } else {
+            in_the_real_game(&opened, original.as_ref())
+        };
         let mine = Parts::of_file(&opened);
         let original = original.map(|t| Parts::of_thing(&t));
         let mut bounds = mine.bounds();
@@ -373,9 +387,10 @@ impl Loaded {
         let half = car.bounds().map_or(1.0, |(lo, _)| -lo[0]);
         let car = car.moved([hi[0] + ASIDE + half, ground, (lo[2] + hi[2]) / 2.0]);
         // A car needs none beside it.
-        let is_car = matches!(subject, Some(Subject::Car { .. }));
         let mine_is = if original.is_some() { "Yours" } else { "" };
         Ok(Self {
+            block,
+            room,
             told,
             hints,
             size: opened.size(Layer::Seen),
@@ -428,6 +443,7 @@ impl GlbViewer {
             file,
             leaves_colours: false,
             shows_car,
+            wanted: None,
             orbit: Orbit::fitted(framed),
             render_needed: true,
             panels: None,
@@ -446,7 +462,23 @@ impl GlbViewer {
         let Ok(file) = &self.file else { return };
         let has_light_in_it = file.opened.has_light_in_it;
         let has_car = file.car.is_some();
+        let block = file.block.clone();
+        let painted = file.told.iter().flat_map(|t| &t.painted).cloned();
+        let painted = painted.collect();
         ui.horizontal_wrapped(|ui| {
+            if let (Some(subject), Some(first)) = (block, &self.first) {
+                let button = ui.button("Show it on the track");
+                let hover = "Yours instead of the game's, wherever this block stands. Only the look: cars drive as before.";
+                if button.on_hover_text(hover).clicked() {
+                    self.wanted = Some(Rc::new(ChangedBlock {
+                        bytes: bytes.to_vec(),
+                        opened: Rc::clone(first),
+                        subject,
+                        leaves_colours: self.leaves_colours,
+                        painted,
+                    }));
+                }
+            }
             if ui.button("Reset view").clicked() {
                 self.reset_view();
             }
@@ -591,14 +623,29 @@ impl Loaded {
         ui.add_space(8.0);
         ui.strong("On a DS");
         ui.label(on_a_ds(size.triangles));
+        if !self.room.is_empty() {
+            ui.add_space(8.0);
+            ui.strong("As a block in the real game");
+            for t in &self.room {
+                // Names of materials are in there.
+                ui.weak(clean_text(t));
+            }
+        }
         ui.add_space(8.0);
-        ui.weak("It is only open now, and can't be kept or put on a track yet.");
+        ui.weak(match &self.block {
+            Some(_) => "It is only open now, and can't be kept yet.",
+            None => "It is only open now, and can't be kept or put on a track yet.",
+        });
     }
 }
 
 impl Viewer for GlbViewer {
     fn title(&self) -> &str {
         "3D model"
+    }
+
+    fn wants_on_track(&mut self) -> Option<Rc<ChangedBlock>> {
+        self.wanted.take()
     }
 
     fn hide(&mut self) {

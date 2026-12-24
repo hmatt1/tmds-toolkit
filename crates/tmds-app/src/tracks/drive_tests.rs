@@ -2094,3 +2094,59 @@ fn drive_is_on_races_and_platform_tracks() {
         assert_eq!(h.w.middle_of("Drive").is_some(), can, "{track}");
     }
 }
+
+/// **Only the look.** The same fingers on the same track give the same drive to the last bit, whatever stands in the place of the game's block: the file with its
+/// buttons and its checksums, the ground, and where the medal ghosts are.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_changed_block_changes_no_drive() {
+    use super::my_block_tests::{block, lifted, saved};
+    use tmds_core::pieces::Environment::Stadium;
+
+    let drive = |with_block: bool| {
+        let mut h = rom_hall(None);
+        h.select("sta/practice/0");
+        if with_block {
+            // The start itself, three metres higher.
+            let file = lifted(&saved(&h.v, (Stadium, 0x04), None, false), 3.0);
+            h.v.show_block(&block(file));
+            h.frames(3);
+            h.says("Your block is here");
+            h.says("What one drives on isn't where you see it");
+        }
+        h.call("drive.start", json!({ "skin": 0 }));
+        h.frame(Vec::new());
+        h.call("drive.step", json!({ "steps": 180 }));
+        for (steps, left, right) in [
+            (150, false, false),
+            (25, true, false),
+            (120, false, false),
+            (40, false, true),
+            (300, false, false),
+        ] {
+            let held = json!({ "accelerate": true, "left": left, "right": right });
+            h.call("drive.hold", held);
+            h.call("drive.step", json!({ "steps": steps }));
+        }
+        let at = h.wheel(|w| (w.position(), w.kmh(), w.step_now()));
+        let ground = h.ground();
+        h.call("drive.stop", json!({ "keep": true }));
+        h.frame(Vec::new());
+        // Which cars are listed goes by the camera, and that goes to the block at first.
+        h.v.set_mode(Mode::Overview);
+        h.v.playback.seek(400.0);
+        h.frames(3);
+        let ghosts = h.v.ghost_cars();
+        let ghosts: Vec<_> = ghosts.iter().map(|c| (c.key, c.parts)).collect();
+        (at, ghosts, h.file(1), ground)
+    };
+    let (games, mine) = (drive(false), drive(true));
+    assert!(games.0.2 > 400, "it has driven: {:?}", games.0);
+    assert!(!games.1.is_empty(), "there are ghosts");
+    assert_eq!(games.0, mine.0);
+    assert!(games.1 == mine.1, "the ghosts are elsewhere");
+    // Each file is the same drive on the other's ground.
+    assert_eq!(verdict(&games.2, mine.3), Verdict::Same);
+    assert_eq!(verdict(&mine.2, games.3), Verdict::Same);
+    assert!(games.2 == mine.2, "byte for byte");
+}

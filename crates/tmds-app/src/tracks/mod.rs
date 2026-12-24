@@ -50,6 +50,10 @@ mod glass_tests;
 mod held_lines;
 mod held_over;
 mod looks;
+pub mod my_block;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod my_block_tests;
+mod my_block_ui;
 pub mod order;
 mod over;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -265,6 +269,8 @@ struct TracksView {
     films: Films,
     film_card: film_card::FilmCard,
     save_card: crate::model_view::save_card::SaveCard,
+    /// Which of the places of somebody's own block the camera has gone to.
+    my_block_seen: usize,
 }
 
 impl TracksView {
@@ -358,6 +364,7 @@ impl TracksView {
             films: Films::default(),
             film_card: film_card::FilmCard::default(),
             save_card: Default::default(),
+            my_block_seen: 0,
         }
     }
 
@@ -1707,6 +1714,10 @@ impl SourceView for TracksView {
         self.race_film(ctx, order)
     }
 
+    fn show_block(&mut self, block: &Rc<my_block::ChangedBlock>) {
+        self.show_my_block(Rc::clone(block));
+    }
+
     fn open_track(&mut self, track: TrackSource) {
         if matches!(self.state, DataState::NotRead | DataState::Reading) {
             self.read_data();
@@ -1818,6 +1829,7 @@ impl SourceView for TracksView {
         if failed > 0 {
             ui.colored_label(ui.visuals().warn_fg_color, missing_models(failed));
         }
+        self.my_block_line(ui);
         let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
         self.sound_over(ui, rect);

@@ -1067,7 +1067,7 @@ fn shoot(
     s.clear_alpha = shot.clear_alpha;
     let target = r.create_target(size[0], size[1]).expect("target");
     stage.set_order(v.order_origin(&camera), shot.mode == Mode::Start);
-    let instances = stage.instances(&camera, None, fit.sky, Vec::new());
+    let instances = stage.instances(&camera, None, fit.sky, Vec::new(), None);
     assert_eq!(instances.len(), stage.plan.draws.len(), "{name}");
     r.render_scene(&target, &instances, &s, &draws)
         .unwrap_or_else(|e| panic!("{name}: {e}"));

@@ -10,6 +10,7 @@ use eframe::egui_wgpu;
 use crate::data_source::DataSource;
 use crate::hex_view::HexView;
 use crate::rom_source::RomSource;
+use crate::tracks::my_block::ChangedBlock;
 use crate::viewers::{self, OpenContext, Panels, Viewer};
 
 struct TreeNode {
@@ -172,6 +173,12 @@ impl Files {
             Err(err) => self.error = Some(err.to_string()),
         }
         self.hex.reset();
+    }
+
+    /// See [`Viewer::wants_on_track`].
+    pub fn wants_on_track(&mut self) -> Option<Rc<ChangedBlock>> {
+        let viewers = self.selected.iter_mut().flat_map(|s| &mut s.viewers);
+        viewers.filter_map(|v| v.wants_on_track()).next()
     }
 
     /// Tells the tabs that are not shown. `shown`: this browser is.

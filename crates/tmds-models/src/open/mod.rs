@@ -5,10 +5,13 @@
 //! can name another one that is opened then.
 
 mod compare;
+mod ds;
 mod file;
+mod in_place;
 mod objects;
 mod original;
 mod pictures;
+mod room;
 mod shapes;
 #[cfg(test)]
 mod tests;
@@ -19,19 +22,23 @@ use serde_json::Value;
 use tmds_core::cars::Look;
 use tmds_core::pieces::Environment;
 use tmds_render::presets::{RaceConfig, SlotColors};
-use tmds_render::{Material, ModelTransform, validate_model};
+use tmds_render::{Material, ModelTransform, Rgb5, validate_model};
 
 use crate::place::{Bounds, apply, extend};
 use crate::read::{Document, LONGEST_NAME, Node, ReadError, Reading, read};
 use crate::stand::bounds;
-use crate::things::Thing;
 use crate::wanted::What;
 use crate::write::{GENERATOR, Layer, VERSION};
 pub use compare::{InLight, Told, compare};
+pub use ds::{
+    DsCorner, DsLight, DsLook, DsMaterial, DsModel, DsPicture, OwnPictures, Wrap, for_the_ds,
+};
 pub use file::MAX_FILE;
 use file::{File, index, needed};
+pub use in_place::{StandsFor, placed};
 use objects::{note, without_number};
 pub use original::{ByName, Game, box_for_size, car_for_size};
+pub use room::in_the_real_game;
 use shapes::{FARTHEST, InFile, MAX_CORNERS, Maker, Pictures};
 
 type Result<T> = std::result::Result<T, ReadError>;
@@ -109,11 +116,10 @@ pub struct Opening {
 }
 
 impl Opening {
-    /// So that what is the game's looks as it does on this.
-    pub fn as_beside(mut self, original: &Thing) -> Self {
+    /// So that what is the game's looks as it does with these materials of the original.
+    pub fn as_beside<'m>(mut self, original: impl IntoIterator<Item = &'m Material>) -> Self {
         let mut twice = BTreeSet::new();
-        let models = original.shapes.iter().flat_map(|s| &s.model.materials);
-        for m in models {
+        for m in original {
             let m = Material {
                 texture: None,
                 ..m.clone()
@@ -178,6 +184,8 @@ pub struct Opened {
     in_file: BTreeMap<String, InFile>,
     /// See [`Maker::colours`].
     colours: Vec<Vec<Vec<[u8; 3]>>>,
+    /// See [`Maker::tints`].
+    tints: Vec<Vec<Rgb5>>,
     /// For [`Opened::again`].
     pictures: Pictures,
 }
@@ -352,6 +360,7 @@ fn open_with(bytes: &[u8], how: &Opening, known: Pictures, is_strict: bool) -> R
             credits,
             in_file: BTreeMap::new(),
             colours: Vec::new(),
+            tints: Vec::new(),
             pictures: Pictures::new(),
         });
     }
@@ -398,6 +407,7 @@ fn open_with(bytes: &[u8], how: &Opening, known: Pictures, is_strict: bool) -> R
         said,
         in_file,
         colours,
+        tints,
         pictures,
         ..
     } = maker;
@@ -413,6 +423,7 @@ fn open_with(bytes: &[u8], how: &Opening, known: Pictures, is_strict: bool) -> R
         credits,
         in_file,
         colours,
+        tints,
         pictures,
     })
 }

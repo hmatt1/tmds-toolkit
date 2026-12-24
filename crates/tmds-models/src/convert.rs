@@ -88,6 +88,15 @@ const GREEN: Lamps = Lamps {
     lamp2: 13,
 };
 
+/// A start piece's materials with the red lamp, the amber one and the green one.
+pub fn with_lamps(materials: &[tr::Material]) -> [Vec<tr::Material>; 3] {
+    [RED, AMBER, GREEN].map(|lamps| {
+        let mut all = materials.to_vec();
+        apply_lamps(&lamps, &mut all);
+        all
+    })
+}
+
 /// A converted model, ready to upload.
 pub struct Converted {
     pub model: tr::RenderModel,
@@ -174,12 +183,9 @@ impl Converter {
         let mut model = adapted.model;
         let lamps = model.materials.iter().any(|m| is_lamp_material(&m.name));
         if spec.usage == Use::StartGate && lamps {
-            lit = Some([AMBER, GREEN].map(|lamps| {
-                let mut all = model.materials.clone();
-                apply_lamps(&lamps, &mut all);
-                all
-            }));
-            apply_lamps(&RED, &mut model.materials);
+            let [red, amber, green] = with_lamps(&model.materials);
+            model.materials = red;
+            lit = Some([amber, green]);
         }
         let mut problems: Vec<String> = adapted.errors.iter().map(|e| fail(e.clone())).collect();
         if adapted.errors_suppressed > 0 {
