@@ -32,6 +32,13 @@ pub trait Shelf {
     fn has_room(&self) -> bool {
         true
     }
+    /// Whether all is well so far. Asked in every turn: what has failed while it had no room gets nothing more to [`Shelf::put`], and could not say so there.
+    ///
+    /// # Errors
+    /// It cannot be written.
+    fn check(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
     /// See [`Encoder::can_stop`].
     fn can_stop(&mut self) -> bool {
         true
@@ -136,6 +143,7 @@ impl<S: Shelf> Encoder for Series<S> {
         if self.ended == [true; 2] {
             return self.shelf.finish();
         }
+        self.shelf.check()?;
         Ok(None)
     }
 
@@ -419,6 +427,11 @@ impl Shelf for Folder {
         self.to = None;
     }
 
+    fn check(&mut self) -> Result<(), Error> {
+        // It says that all is there only after [`Shelf::finish`].
+        answer(&self.done).map(drop)
+    }
+
     fn has_room(&self) -> bool {
         self.sent - self.about.written.load(Ordering::Relaxed) < WAITING
     }
@@ -496,5 +509,81 @@ impl Zip {
         o.extend((self.at as u32).to_le_bytes());
         o.extend([0, 0]);
         o
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::io::ErrorKind;
+
+    use super::*;
+    use crate::settings::tests::some;
+    use crate::{Film, Moment, Picture, PictureSource, Turn};
+
+    /// Grey pictures, and silence.
+    struct Grey(usize);
+
+    impl PictureSource for Grey {
+        fn draw(&mut self, _: u64, _: Moment) -> Result<Picture, String> {
+            Ok(Picture::Rgba(vec![128; self.0]))
+        }
+    }
+
+    impl SoundSource for Grey {
+        fn fill(&mut self, _: u64, _: &mut [[f32; 2]]) -> Result<Filled, String> {
+            Ok(Filled::Yes)
+        }
+    }
+
+    /// The disk takes nothing, so as many pictures wait for it as can, and then the folder's thread ends with an error. There will never be room again. The film ends
+    /// all the same, and says why. The test plays the thread itself, and no clock is in it: it does not depend on who is faster.
+    #[test]
+    fn a_full_queue_does_not_hide_why_nothing_is_written() {
+        // With sound its file waits as well. Handing it over has asked how it goes, and nobody asks after that.
+        for sound in [true, false] {
+            let full = Error::File(ErrorKind::StorageFull.into());
+            for (end, said) in [
+                (
+                    Some(full),
+                    "The video could not be written: the disk is full",
+                ),
+                // The thread is gone without a word.
+                (
+                    None,
+                    "The video encoder failed: its files could not be looked after",
+                ),
+            ] {
+                let (to, orders) = channel();
+                let (tell, done) = channel();
+                let shelf = Folder {
+                    to: Some(to),
+                    sent: 0,
+                    done,
+                    about: Arc::default(),
+                };
+                let s = Settings {
+                    size: (71, 65),
+                    sound,
+                    ..some()
+                };
+                let grey = || Grey(4 * 71 * 65);
+                let series = Series::new(&s, shelf);
+                let mut film = Film::new(&s, grey(), Some(grey()), series, None).expect("a film");
+                // Everything that can be done now.
+                let turn = film.go(&mut || true).expect("all is well so far");
+                assert_eq!(turn, Turn::Waiting);
+                let waiting = orders.try_iter().count() as u64;
+                assert_eq!(waiting, WAITING + u64::from(sound));
+                if let Some(end) = end {
+                    tell.send(Err(end)).expect("somebody listens");
+                }
+                drop((tell, orders));
+                let e = match film.go(&mut || true) {
+                    Err(e) => e,
+                    Ok(t) => panic!("sound: {sound}: it goes on for ever: {t:?}"),
+                };
+                assert_eq!(e.to_string(), said);
+            }
+        }
     }
 }
