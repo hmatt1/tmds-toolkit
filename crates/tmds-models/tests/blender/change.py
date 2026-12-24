@@ -104,12 +104,12 @@ def turned():
 
 
 def painted():
-    """The corners of the material that covers the most become red."""
+    """Half of the material that covers the most becomes red at its corners. The other half keeps what it had."""
     mesh = block().data
     colours = mesh.color_attributes[0]
     largest = largest_material()
     for p in mesh.polygons:
-        if p.material_index == largest:
+        if p.material_index == largest and p.center.x > 0:
             for i in p.loop_indices:
                 colours.data[i if colours.domain == "CORNER" else mesh.loops[i].vertex_index].color = (1, 0, 0, 1)
 

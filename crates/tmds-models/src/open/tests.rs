@@ -443,9 +443,10 @@ fn changed_files_never_break_anything() {
     let mut good = 0;
     // What can be opened can be compared, too, whatever is in it.
     let thing = a_thing();
+    let in_light = |_: &str| Some(thing.clone());
     let is_good = |b: &[u8]| {
         let opened = super::open(b, &Opening::default());
-        let told = opened.map(|o| (compare(&thing, &o), o.size(Layer::Seen)));
+        let told = opened.map(|o| (compare(&in_light, &o), o.size(Layer::Seen)));
         usize::from(told.is_ok())
     };
     for w in &whole {
@@ -622,9 +623,15 @@ fn a_thing() -> Thing {
 
 /// A thing of the game, made up, and its file as Blender leaves it, after a change to the description.
 fn changed(change: impl FnOnce(&mut Value)) -> (Thing, Opened) {
+    let file = changed_file(change);
+    let o = super::open(&file, &Opening::default()).expect("a file");
+    (a_thing(), o)
+}
+
+fn changed_file(change: impl FnOnce(&mut Value)) -> Vec<u8> {
     let thing = a_thing();
     let file = thing.write(crate::Light::Game, thing.first_look());
-    let file = crate::made_up_tests::with_description(&file.expect("saved").bytes, |d| {
+    crate::made_up_tests::with_description(&file.expect("saved").bytes, |d| {
         d["asset"]["generator"] = "another program".into();
         for m in d["meshes"].as_array_mut().into_iter().flatten() {
             for p in m["primitives"].as_array_mut().into_iter().flatten() {
@@ -632,13 +639,11 @@ fn changed(change: impl FnOnce(&mut Value)) -> (Thing, Opened) {
             }
         }
         change(d);
-    });
-    let o = super::open(&file, &Opening::default()).expect("a file");
-    (thing, o)
+    })
 }
 
 fn told(thing: &Thing, o: &Opened) -> Vec<String> {
-    let told = compare(thing, o);
+    let told = compare(&|_| Some(thing.clone()), o);
     assert!(!told.maybe_painted);
     told.different
 }
@@ -669,12 +674,7 @@ fn whatever_is_different_is_said() {
         d["meshes"][0]["primitives"][lit]["attributes"]["COLOR_0"] = of;
     };
     let (thing, o) = changed(paint);
-    let said = told(&thing, &o);
-    assert_eq!(said[0], "Painted at its corners: the material lit.");
-    assert!(
-        said[1].contains("Leave its colours as they are"),
-        "{said:?}"
-    );
+    assert_eq!(told(&thing, &o), ["Painted: lit."]);
 
     let (thing, o) = changed(|d| {
         let all = d["materials"].as_array_mut().expect("materials");
@@ -692,6 +692,85 @@ fn whatever_is_different_is_said() {
     });
     let said = told(&thing, &o);
     assert_eq!(said, ["The picture lies otherwise at 4 corners."]);
+}
+
+/// What somebody has painted is what they see, and all else is in the game's light.
+#[test]
+fn paint_is_seen_beside_fresh_light() {
+    let thing = a_thing();
+    let mut colours = None;
+    let bytes = changed_file(|d| {
+        let [lit, own] = ["lit", "own"].map(|m| piece_of(d, m));
+        let of = d["meshes"][0]["primitives"][own]["attributes"]["COLOR_0"].clone();
+        d["meshes"][0]["primitives"][lit]["attributes"]["COLOR_0"] = of.clone();
+        colours = Some(of);
+        // The road goes to a new material that is to be lit, as Blender makes them. It has the old light in its colours, and nobody has painted that.
+        let road = piece_of(d, "road");
+        let all = d["materials"].as_array_mut().expect("materials");
+        all.push(json!({"name": "Lawn"}));
+        let new = all.len() - 1;
+        d["meshes"][0]["primitives"][road]["material"] = new.into();
+    });
+    let in_light = |_: &str| Some(thing.clone());
+    let usual = Opening::default();
+    let first = super::open(&bytes, &usual).expect("a file");
+    let (o, told) = first.beside(&bytes, &usual, &in_light).expect("the same");
+    assert_eq!(told.painted, ["lit"]);
+    let said = "Painted: lit. It keeps your colours; the rest is in the game's light.";
+    assert!(told.different.iter().any(|t| t == said), "{told:?}");
+    let model = &o.document.models[0];
+    for m in &model.meshes {
+        let name = &model.materials[m.material].name;
+        let corners = &m.primitives[0].vertices;
+        match name.as_str() {
+            "lit" => assert!(
+                corners
+                    .iter()
+                    .all(|c| !c.lit && c.color == Some(Rgb5::new(31, 9, 2)))
+            ),
+            "road" | "fence" | "Lawn" => assert!(corners.iter().all(|c| c.lit), "{name}"),
+            _ => {}
+        }
+    }
+    // The whole model, for whoever wants that.
+    let all = Opening {
+        leaves_colours: true,
+        ..Opening::default()
+    };
+    let (o, told) = first.beside(&bytes, &all, &in_light).expect("the same");
+    assert!(corners(&o).iter().all(|c| !c.lit));
+    assert!(
+        told.different.iter().any(|t| t == "Painted: lit."),
+        "{told:?}"
+    );
+
+    // A new material that is painted as well.
+    let bytes = changed_file(|d| {
+        let lit = piece_of(d, "lit");
+        d["materials"]
+            .as_array_mut()
+            .expect("materials")
+            .push(json!({"name": "Lawn"}));
+        let new = d["materials"].as_array().expect("materials").len() - 1;
+        let accessor = d["meshes"][0]["primitives"][lit]["attributes"]["COLOR_0"].clone();
+        let i = accessor.as_u64().expect("a number") as usize;
+        // No game's light is black here: the corners read nothing but zeros.
+        let mut black = d["accessors"][i].clone();
+        black
+            .as_object_mut()
+            .expect("an accessor")
+            .remove("bufferView");
+        d["accessors"]
+            .as_array_mut()
+            .expect("accessors")
+            .push(black);
+        let black = d["accessors"].as_array().expect("accessors").len() - 1;
+        d["meshes"][0]["primitives"][lit]["attributes"]["COLOR_0"] = black.into();
+        d["meshes"][0]["primitives"][lit]["material"] = new.into();
+    });
+    let first = super::open(&bytes, &usual).expect("a file");
+    let (_, told) = first.beside(&bytes, &usual, &in_light).expect("the same");
+    assert_eq!(told.painted, ["Lawn"], "{told:?}");
 }
 
 /// Blender begins with a cube, and whoever imports a block often leaves it there.
@@ -748,4 +827,100 @@ fn how_much_of_a_ds_it_takes() {
     let more = on_a_ds(4097);
     assert!(more.starts_with("More than") && more.contains("largest model has 2714"));
     assert!(!more.contains("too much"));
+}
+
+/// One material with a name of 3 MB on twelve thousand pieces: nobody may copy it for each.
+#[test]
+fn a_huge_name_is_cut_and_not_copied() {
+    let begun = std::time::Instant::now();
+    for has_notes in [true, false] {
+        let ours = crate::made_up_tests::a_file();
+        let forged = crate::made_up_tests::with_description(&ours, |d| {
+            if !has_notes {
+                d["asset"]["generator"] = "another program".into();
+            }
+            let pieces = d["meshes"][0]["primitives"].as_array_mut().expect("pieces");
+            let one = pieces[0].clone();
+            let material = one["material"].as_u64().expect("a number") as usize;
+            pieces.extend(vec![one; 3000]);
+            d["materials"][material]["name"] = "n".repeat(3 << 20).into();
+        });
+        let o = super::open(&forged, &Opening::default()).expect("a file");
+        assert_eq!(o.origin, Origin::Changed, "it is not as we write it");
+        let models = o.document.models.iter();
+        let longest = models
+            .flat_map(|m| &m.materials)
+            .map(|m| m.name.len())
+            .max();
+        assert_eq!(longest, Some(100));
+    }
+    // Copied for each, they would be 18 GB.
+    assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+}
+
+/// Faces that get another material of the same thing: a very common change.
+#[test]
+fn faces_with_another_material_are_counted() {
+    let (thing, o) = changed(|d| {
+        let road = piece_of(d, "road");
+        let all = d["materials"].as_array().expect("materials");
+        let twice = all.iter().position(|m| m["name"] == "both");
+        d["meshes"][0]["primitives"][road]["material"] = twice.expect("it").into();
+    });
+    let said = told(&thing, &o);
+    assert!(
+        said.contains(&"2 triangles have another material.".to_owned()),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|t| t.contains("Painted")), "{said:?}");
+}
+
+/// Cut out or not, and smooth or flat.
+#[test]
+fn cut_out_and_shading_are_compared() {
+    let (thing, o) = changed(|d| {
+        let all = d["materials"].as_array_mut().expect("materials");
+        let fence = all.iter_mut().find(|m| m["name"] == "fence").expect("it");
+        assert_eq!(fence["alphaMode"], "MASK");
+        fence["alphaMode"] = "OPAQUE".into();
+    });
+    assert_eq!(told(&thing, &o), ["Another look: the material fence."]);
+    let (thing, o) = changed(|d| {
+        // Its corners look along the wall now: the places are read as directions.
+        let road = piece_of(d, "road");
+        let a = &mut d["meshes"][0]["primitives"][road]["attributes"];
+        a["NORMAL"] = a["POSITION"].clone();
+    });
+    let said = told(&thing, &o);
+    assert!(
+        said.iter()
+            .any(|t| t.contains("Smoother or flatter at 4 corners")),
+        "{said:?}"
+    );
+}
+
+/// Blender keeps one of two triangles with the same corners. Nobody has changed anything then; but somebody has if one is gone from where nothing else is.
+#[test]
+fn triangles_that_lay_on_others_are_not_missed() {
+    let mut model = crate::made_up_tests::model();
+    let twice = model.meshes[0].clone();
+    model.meshes.push(twice);
+    let race = tmds_render::presets::Preset::Race(RaceConfig::default());
+    let thing = Thing::of_model("walls".into(), model, race);
+    let file = |gone: &[usize]| {
+        let file = thing.write(crate::Light::Game, thing.first_look());
+        let file = crate::made_up_tests::with_description(&file.expect("saved").bytes, |d| {
+            d["asset"]["generator"] = "another program".into();
+            let pieces = d["meshes"][0]["primitives"].as_array_mut().expect("pieces");
+            gone.iter().for_each(|k| {
+                pieces.remove(*k);
+            });
+        });
+        super::open(&file, &Opening::default()).expect("a file")
+    };
+    let last = file(&[]).document.models[0].meshes.len() - 1;
+    assert_eq!(told(&thing, &file(&[])), Vec::<String>::new());
+    assert_eq!(told(&thing, &file(&[last])), Vec::<String>::new());
+    let both = told(&thing, &file(&[last, 0]));
+    assert!(both[0].starts_with("It has "), "{both:?}");
 }

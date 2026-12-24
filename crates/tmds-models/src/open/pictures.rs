@@ -8,7 +8,7 @@ use super::{Result, bad};
 
 /// The longest side that is unpacked, and all pictures of a file together, in pixels.
 const MAX_SIDE: usize = 4096;
-pub const MAX_PIXELS: usize = 1 << 27;
+pub const MAX_PIXELS: usize = 4 * MAX_SIDE * MAX_SIDE;
 /// The longest side here: that of the game's own largest picture. The shortest one that the DS has.
 const LONGEST: u32 = 512;
 const SHORTEST: u32 = 8;
@@ -342,6 +342,14 @@ mod tests {
         let e = read(&large, &mut MAX_PIXELS.clone()).expect_err("too many");
         assert!(e.to_string().contains("too many steps"), "{e}");
         assert!(begun.elapsed().as_millis() < 100);
+    }
+
+    #[test]
+    fn four_of_the_largest_are_enough() {
+        let mut room = MAX_PIXELS;
+        (0..4).for_each(|_| take(&mut room, 4096, 4096).expect("room for it"));
+        let e = take(&mut room, 8, 8).expect_err("no more").to_string();
+        assert!(e.contains("too large together"), "{e}");
     }
 
     /// Scanners make lossless ones. The numbers of one are looked at, and then no memory is taken.

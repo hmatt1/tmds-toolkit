@@ -19,14 +19,15 @@ use serde_json::Value;
 use tmds_core::cars::Look;
 use tmds_core::pieces::Environment;
 use tmds_render::presets::{RaceConfig, SlotColors};
-use tmds_render::{ModelTransform, validate_model};
+use tmds_render::{Material, ModelTransform, validate_model};
 
 use crate::place::{Bounds, apply, extend};
-use crate::read::{Document, Node, ReadError, Reading, read};
+use crate::read::{Document, LONGEST_NAME, Node, ReadError, Reading, read};
 use crate::stand::bounds;
+use crate::things::Thing;
 use crate::wanted::What;
 use crate::write::{GENERATOR, Layer, VERSION};
-pub use compare::{Told, compare};
+pub use compare::{InLight, Told, compare};
 pub use file::MAX_FILE;
 use file::{File, index, needed};
 use objects::{note, without_number};
@@ -95,12 +96,60 @@ pub enum Subject {
 }
 
 /// How a file is to be read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Opening {
     /// The game's colours for what has no values of the DS of its own, under the game's light.
     pub slot: SlotColors,
     /// The colours at the corners stay even where our note says that they have the game's light in them. Else that is worked out anew.
     pub leaves_colours: bool,
+    /// The same for the materials with these names only: somebody has painted them ([`Opened::beside`]).
+    pub painted: BTreeSet<String>,
+    /// The original's materials as they are where the file is shown ([`Opening::as_beside`]). It can have been saved in another light, with other values.
+    pub originals: BTreeMap<String, Material>,
+}
+
+impl Opening {
+    /// So that what is the game's looks as it does on this.
+    pub fn as_beside(mut self, original: &Thing) -> Self {
+        let mut twice = BTreeSet::new();
+        let models = original.shapes.iter().flat_map(|s| &s.model.materials);
+        for m in models {
+            let m = Material {
+                texture: None,
+                ..m.clone()
+            };
+            let other = self.originals.insert(m.name.clone(), m.clone());
+            if other.is_some_and(|o| light_of(&o) != light_of(&m)) {
+                twice.insert(m.name);
+            }
+        }
+        // Nobody could say which one.
+        twice.iter().for_each(|n| {
+            self.originals.remove(n);
+        });
+        self
+    }
+
+    /// A material from a note of ours, with the light that falls on it here.
+    fn as_in_the_game(&self, m: Material) -> Material {
+        match self.originals.get(without_number(&m.name)) {
+            Some(o) => Material {
+                diffuse: o.diffuse,
+                ambient: o.ambient,
+                specular: o.specular,
+                emission: o.emission,
+                light_mask: o.light_mask,
+                shininess_table: o.shininess_table,
+                vertex_color: o.vertex_color,
+                ..m
+            },
+            None => m,
+        }
+    }
+}
+
+fn light_of(m: &Material) -> (u32, u32, u8) {
+    (m.dif_amb(), m.spe_emi(), m.light_mask)
 }
 
 impl Default for Opening {
@@ -108,6 +157,8 @@ impl Default for Opening {
         Self {
             slot: RaceConfig::default().track_slot,
             leaves_colours: false,
+            painted: BTreeSet::new(),
+            originals: BTreeMap::new(),
         }
     }
 }
@@ -123,9 +174,10 @@ pub struct Opened {
     pub has_light_in_it: bool,
     /// Whose it is, as the file says.
     pub credits: Vec<String>,
-    leaves_colours: bool,
     /// What the file says of its materials, by their names. Empty for one of ours that nobody has touched.
     in_file: BTreeMap<String, InFile>,
+    /// See [`Maker::colours`].
+    colours: Vec<Vec<Vec<[u8; 3]>>>,
     /// For [`Opened::again`].
     pictures: Pictures,
 }
@@ -221,6 +273,39 @@ impl Opened {
     pub fn again(&self, bytes: &[u8], how: &Opening) -> Result<Opened> {
         open_with(bytes, how, self.pictures.clone(), true)
     }
+
+    /// The same file as it is to be seen beside its original, and what is different. **What somebody has changed is what they see:** a material that is painted
+    /// keeps its colours, and all others get the game's light anew.
+    ///
+    /// # Errors
+    /// Those of [`Opened::again`].
+    pub fn beside(
+        &self,
+        bytes: &[u8],
+        how: &Opening,
+        original: InLight<'_>,
+    ) -> Result<(Self, Told)> {
+        let mut opened = self.again(bytes, how)?;
+        let mut told = compare(original, &opened);
+        if opened.has_light_in_it && !how.leaves_colours && !told.painted.is_empty() {
+            let how = Opening {
+                painted: told.painted.iter().cloned().collect(),
+                ..how.clone()
+            };
+            opened = self.again(bytes, &how)?;
+            let keep = match told.painted.len() {
+                1 => "It keeps",
+                _ => "They keep",
+            };
+            let is_it = |t: &&mut String| t.starts_with(compare::PAINTED);
+            if let Some(t) = told.different.iter_mut().find(is_it) {
+                t.push_str(&format!(
+                    " {keep} your colours; the rest is in the game's light."
+                ));
+            }
+        }
+        Ok((opened, told))
+    }
 }
 
 /// `is_strict`: one of ours that nobody has touched is read as such, and comes back exactly.
@@ -253,8 +338,11 @@ fn open_with(bytes: &[u8], how: &Opening, known: Pictures, is_strict: bool) -> R
     if is_strict
         && is_all
         && is_untouched(&f)?
-        && let Ok(document) = read(bytes, Reading::Ours)
+        && let Ok(mut document) = read(bytes, Reading::Ours)
     {
+        for m in document.models.iter_mut().flat_map(|m| &mut m.materials) {
+            *m = how.as_in_the_game(std::mem::take(m));
+        }
         can_be_drawn(&document)?;
         return Ok(Opened {
             origin: Origin::Ours,
@@ -262,8 +350,8 @@ fn open_with(bytes: &[u8], how: &Opening, known: Pictures, is_strict: bool) -> R
             different: said.sentences(false),
             has_light_in_it: false,
             credits,
-            leaves_colours: how.leaves_colours,
             in_file: BTreeMap::new(),
+            colours: Vec::new(),
             pictures: Pictures::new(),
         });
     }
@@ -309,6 +397,7 @@ fn open_with(bytes: &[u8], how: &Opening, known: Pictures, is_strict: bool) -> R
     let Maker {
         said,
         in_file,
+        colours,
         pictures,
         ..
     } = maker;
@@ -322,8 +411,8 @@ fn open_with(bytes: &[u8], how: &Opening, known: Pictures, is_strict: bool) -> R
         different: said.sentences(how.leaves_colours),
         has_light_in_it: said.has_light_in_it,
         credits,
-        leaves_colours: how.leaves_colours,
         in_file,
+        colours,
         pictures,
     })
 }
@@ -420,12 +509,19 @@ fn is_untouched(f: &File<'_>) -> Result<bool> {
     if f.json["asset"]["generator"] != GENERATOR {
         return Ok(false);
     }
+    let is_long = |v: &Value| v.as_str().is_some_and(|n| n.len() > LONGEST_NAME);
+    let mut all = ["nodes", "meshes", "materials", "images"]
+        .iter()
+        .flat_map(|k| f.list(k));
+    if all.any(|v| is_long(&v["name"])) {
+        return Ok(false);
+    }
     let mut numbers = 0usize;
     let mut pixels = 0usize;
     for mesh in f.list("meshes") {
         let mut images = BTreeSet::new();
         for p in mesh["primitives"].as_array().into_iter().flatten() {
-            if !note(p)["colour"].is_string() {
+            if !note(p)["colour"].is_string() || is_long(&note(p)["shape"]) {
                 return Ok(false);
             }
             let attributes = p["attributes"].as_object().into_iter().flatten();
@@ -496,6 +592,12 @@ impl Opened {
         size(&self.document, layer)
     }
 
+    /// Whether its notes say that it is a whole track, or came out of one: there each block has a number.
+    pub fn is_a_track(&self) -> bool {
+        let nodes = self.document.nodes.iter();
+        nodes.map(|n| &n.note).any(|n| n["number"].is_u64())
+    }
+
     /// Which thing of the game it is, if its notes speak of one only. A track is none.
     pub fn subject(&self) -> Option<Subject> {
         let all = self.document.nodes.iter().map(|n| &n.note);
@@ -515,12 +617,7 @@ impl Opened {
             ) => (environment, id) == (e, i),
             (a, b) => a == b,
         };
-        let is_a_track = self
-            .document
-            .nodes
-            .iter()
-            .any(|n| n.note["number"].is_u64());
-        (!is_a_track && all.all(|s| is_same(&s))).then_some(first)
+        (!self.is_a_track() && all.all(|s| is_same(&s))).then_some(first)
     }
 
     /// What its objects and shapes are called, without the numbers that Blender puts behind them. The game's models have such names, and people often save

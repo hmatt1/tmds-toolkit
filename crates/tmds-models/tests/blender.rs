@@ -1,5 +1,5 @@
 //! A block of the user's own ROM, changed in real Blenders without a window, and opened again (ignored by default; it fails, never passes, without what it
-//! needs): moved corners, a new material, another picture, a photo, a new name, a copy, one that is stretched and mirrored, paint, a shifted picture, and a
+//! needs, a graphics card included): moved corners, a new material, another picture, a photo, a new name, a copy, one that is stretched and mirrored, paint, a shifted picture, and a
 //! cube beside it; each with Blender's *Custom Properties* ticked and not.
 //!
 //! `TMDS_ROM=<rom> TMDS_BLENDER="<blender>;<another one>" cargo test -p tmds-models --test blender -- --ignored --nocapture`
@@ -13,7 +13,7 @@ use tmds_core::cars::CarLibrary;
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
-use tmds_models::open::{Opened, Opening, Origin, Subject, compare, open};
+use tmds_models::open::{Opened, Opening, Origin, Subject, open};
 use tmds_models::wanted::{What, Wishes, make};
 use tmds_models::{Layer, Light, Thing};
 use tmds_render::{
@@ -125,10 +125,7 @@ const CHANGES: [(&str, &[&str]); 11] = [
     ("turned", &["corners have moved or are new"]),
     (
         "painted",
-        &[
-            "Painted at its corners: the material",
-            "Leave its colours as they are",
-        ],
+        &["Painted: start_track. It keeps your colours; the rest is in the game's light."],
     ),
     ("shifted", &["The picture lies otherwise at "]),
     ("cube", &["New object: Cube.", "New material: Material."]),
@@ -139,9 +136,8 @@ const CHANGES: [(&str, &[&str]); 11] = [
 fn a_block_changed_in_blender() {
     let blenders = needed("TMDS_BLENDER");
     let original = finish();
-    let Some(shared) = common::gpu("a_block_changed_in_blender") else {
-        return;
-    };
+    let shared = common::gpu("a_block_changed_in_blender");
+    let shared = shared.expect("a graphics card: this test looks at pictures");
     let mut r = Renderer::new(&shared.device, &shared.queue);
     let saved_from = original.first_look();
     let file = original.write(Light::Game, saved_from).expect("saved");
@@ -179,7 +175,9 @@ fn a_block_changed_in_blender() {
                 };
                 let bytes = std::fs::read(folder.join(format!("{name}.glb"))).expect("a file");
                 let o = open(&bytes, &Opening::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
-                let told = compare(&original, &o);
+                let (o, told) = o
+                    .beside(&bytes, &Opening::default(), &|_| Some(original.clone()))
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
                 // Without our notes nobody knows which light is in the colours, so nobody can tell paint from it.
                 assert_eq!(told.maybe_painted, !is_ticked, "{name}");
                 let told = told.different;
@@ -201,17 +199,7 @@ fn a_block_changed_in_blender() {
                     std::fs::write(folder.join(format!("{name}_elsewhere.png")), png)
                         .expect("written");
                 }
-                if what == "painted" && is_ticked {
-                    // Dropped, which was said; and it is there for whoever asks.
-                    assert_eq!([off[0].2, off[1].2], [0, 0], "{name}: {off:?}");
-                    let how = Opening {
-                        leaves_colours: true,
-                        ..Opening::default()
-                    };
-                    let left = o.again(&bytes, &how).expect("the same");
-                    let shown = draw_opened(&mut r, &left, &look(saved_from));
-                    assert!(differ(&seen[0], &shown).2 > 1000);
-                } else if matches!(what, "untouched" | "renamed") {
+                if matches!(what, "untouched" | "renamed") {
                     // With our notes it is the same, from wherever one looks. Without them only from where it was saved, but for what is half transparent:
                     // there Blender writes white instead of the colours.
                     let most = if is_ticked { [0, 0] } else { [400, usize::MAX] };

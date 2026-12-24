@@ -5,6 +5,7 @@ use tmds_render::ModelTransform;
 
 use super::file::{File, floats, index};
 use super::{Result, Said, bad, error};
+use crate::read::cut;
 use crate::write::Layer;
 
 /// The most objects with a shape. (Each has at least one piece to draw.)
@@ -111,8 +112,7 @@ pub fn note(v: &Value) -> &Value {
 
 /// A name as it is in the file, but not endless. **Whoever shows it cleans it first:** a stranger can have written it.
 pub fn name(v: &Value) -> String {
-    let name = v["name"].as_str().unwrap_or_default();
-    name.chars().take(100).collect()
+    cut(v["name"].as_str().unwrap_or_default())
 }
 
 /// Without what Blender puts behind the name of a second one: `Road.001`.

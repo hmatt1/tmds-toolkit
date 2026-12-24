@@ -12,7 +12,9 @@ use tmds_render::{
 use super::objects::without_number;
 use super::{Opened, Subject};
 use crate::place::{fx3, turned};
-use crate::things::{self, BlockLook, CarLook, Read, Thing};
+use crate::things::{
+    self, BlockLook, CarLook, LIT_AS_CAR, LIT_AS_NEUTRAL, LIT_AS_RACE, Read, Thing,
+};
 use crate::write::Layer;
 
 /// What of an open game is needed.
@@ -30,7 +32,7 @@ pub enum ByName {
     /// Nothing of the game.
     No,
     One(Subject),
-    /// So many blocks have this name and these materials.
+    /// So many blocks have the model with this name.
     Several(usize),
 }
 
@@ -41,44 +43,53 @@ impl Opened {
     /// Which thing of the game it is by its names, where the notes are gone: one of its objects or shapes, and with it a material or a picture. A single word
     /// is not enough, since a stranger's town has a `Road`, too.
     pub fn subject_by_name(&self, game: &Game<'_>) -> ByName {
+        if self.is_a_track() {
+            return ByName::No;
+        }
         let names = self.names();
         let is = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
         let nodes = self.document.nodes.iter();
         let mut seen = nodes.filter(|n| n.layer == Layer::Seen);
         let degrees = seen.find_map(|n| turned(&n.transform.rotation));
         let turn = degrees.map_or(0, |d| ((d + 45) / 90 % 4) as u8);
-        let mut found = Vec::new();
+        // Each with the model that has the name.
+        let mut found: Vec<(Subject, String)> = Vec::new();
         for environment in Environment::ALL {
             for (id, piece) in &game.catalog.env(environment).pieces {
                 let ground = piece.ground_model(environment).map(|m| (None, m));
                 let raised = piece.raised_models(environment).into_iter().enumerate();
                 let all = ground.into_iter().chain(raised.map(|(i, m)| (Some(i), m)));
                 let mut all = all.filter(|(_, m)| is(things::short(m)));
-                if let Some((raised, _)) = all.next() {
-                    found.push(Subject::Block {
+                if let Some((raised, model)) = all.next() {
+                    let subject = Subject::Block {
                         environment,
                         id: *id,
                         turn,
                         raised,
-                    });
+                    };
+                    found.push((subject, model.to_ascii_lowercase()));
                 }
             }
             for skin in 0..SKINS {
-                if is(&things::car_name(environment, skin)) {
-                    found.push(Subject::Car {
+                let name = things::car_name(environment, skin);
+                if is(&name) {
+                    let subject = Subject::Car {
                         car: environment,
                         skin,
                         look: Look::RaceNear,
-                    });
+                    };
+                    found.push((subject, name));
                 }
             }
         }
         found.truncate(MOST);
-        found.retain(|s| s.original(game).is_ok_and(|t| self.shares_with(&t)));
+        found.retain(|(s, _)| s.original(game).is_ok_and(|t| self.shares_with(&t)));
+        // Several of one model are one thing that nobody can name. Several of different ones are a track, or something put together.
+        let is_one_model = found.windows(2).all(|w| w[0].1 == w[1].1);
         match found.len() {
-            0 => ByName::No,
-            1 => found.pop().map_or(ByName::No, ByName::One),
-            n => ByName::Several(n),
+            1 => found.pop().map_or(ByName::No, |(s, _)| ByName::One(s)),
+            n if n > 1 && is_one_model => ByName::Several(n),
+            _ => ByName::No,
         }
     }
 
@@ -105,12 +116,34 @@ impl Subject {
         }
     }
 
-    /// The original, in the game's light, turned as it was saved.
+    /// The original in the game's light, turned as it was saved.
     ///
     /// # Errors
     /// In words: the game has no such thing, or it cannot be read.
     pub fn original(&self, game: &Game<'_>) -> Result<Thing, String> {
-        let race = Preset::Race(game.colours[self.environment().index()]);
+        let is_shown = matches!(
+            self,
+            Self::Car {
+                look: Look::Shop | Look::SkinSelect,
+                ..
+            }
+        );
+        let light = if is_shown { LIT_AS_CAR } else { LIT_AS_RACE };
+        self.thing(game, light, false)
+    }
+
+    /// The same in the light with this name in files, and with all that a file can have, for [`super::compare`].
+    pub fn as_saved(&self, game: &Game<'_>, lit_as: &str) -> Option<Thing> {
+        self.thing(game, lit_as, true).ok()
+    }
+
+    fn thing(&self, game: &Game<'_>, lit_as: &str, all: bool) -> Result<Thing, String> {
+        let light = match lit_as {
+            LIT_AS_RACE => Preset::Race(game.colours[self.environment().index()]),
+            LIT_AS_NEUTRAL => Preset::Neutral,
+            LIT_AS_CAR => Preset::CarViewer,
+            _ => return Err("the game has no such light".into()),
+        };
         match self {
             Self::Block {
                 environment,
@@ -128,18 +161,29 @@ impl Subject {
                     translation: fx3(game.catalog.model_offset(piece, *turn % 4)),
                     ..ModelTransform::default()
                 };
-                let look = BlockLook {
+                let look = |distance, collision| BlockLook {
                     raised: *raised,
-                    ..BlockLook::default()
+                    distance,
+                    collision,
                 };
-                things::block((*environment, *id), look, at, race, game.catalog, game.read)
+                let make = |look| {
+                    let what = (*environment, *id);
+                    things::block(what, look, at, light, game.catalog, game.read)
+                };
+                if !all {
+                    return make(look(false, false));
+                }
+                // Not every block has both.
+                let kinds = [(true, true), (false, true), (true, false)];
+                let mut made = kinds.into_iter().map(|(d, c)| make(look(d, c)));
+                made.find_map(Result::ok)
+                    .map_or_else(|| make(look(false, false)), Ok)
             }
             Self::Car { car, skin, look } => {
-                let light = match look {
-                    Look::RaceNear | Look::RaceFar => race,
-                    Look::Shop | Look::SkinSelect => Preset::CarViewer,
+                let with = CarLook {
+                    distance: all && *look == Look::RaceNear,
+                    ..CarLook::default()
                 };
-                let with = CarLook::default();
                 things::car((*car, *skin, *look), with, light, game.cars, game.read)
             }
         }

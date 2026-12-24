@@ -8,7 +8,7 @@ use tmds_core::cars::CarLibrary;
 use tmds_core::pieces::{Catalog, Environment};
 use tmds_models::open::{
     ByName, Game, Opened, Opening, Origin, Size, Subject, Told, box_for_size, car_for_size,
-    compare, on_a_ds, open,
+    on_a_ds, open,
 };
 use tmds_models::{Layer, Thing, extend_box, race_colours};
 use tmds_render::presets::{Preset, RaceConfig};
@@ -287,13 +287,16 @@ impl Loaded {
             ByName::No => None,
             ByName::Several(n) => {
                 hints.push(format!(
-                    "{n} blocks of the game are called so and have these materials, so nobody can say which one it was made from. {TICK}"
+                    "{n} blocks of the game have this model, so nobody can say which one it was made from. {TICK}"
                 ));
                 None
             }
         };
         let is_noted = by_note.is_some();
         let subject = by_note.or_else(by_name);
+        if first.is_a_track() {
+            hints.push("This is a whole track, or a part of one. The original stands only beside a single block or car.".into());
+        }
         let environment = subject
             .as_ref()
             .map_or(Environment::Stadium, |s| s.environment());
@@ -305,12 +308,7 @@ impl Loaded {
         let how = Opening {
             slot: race.track_slot,
             leaves_colours,
-        };
-        let usual = Opening::default();
-        let opened = if (how.slot, leaves_colours) == (usual.slot, usual.leaves_colours) {
-            Rc::clone(first)
-        } else {
-            Rc::new(first.again(bytes, &how).map_err(words)?)
+            ..Opening::default()
         };
         let original = match (&subject, &of_game) {
             (Some(s), Some(g)) => match s.original(g) {
@@ -332,7 +330,19 @@ impl Loaded {
             Some(g) => car_for_size(environment, g)?,
             None => box_for_size(),
         };
-        let told = original.as_ref().map(|t| compare(t, &opened));
+        let (opened, told) = match &original {
+            Some(t) => {
+                let how = how.as_beside(t);
+                let in_light = |light: &str| subject.as_ref()?.as_saved(of_game.as_ref()?, light);
+                let both = first.beside(bytes, &how, &in_light);
+                let (opened, told) = both.map_err(words)?;
+                (Rc::new(opened), Some(told))
+            }
+            None if how.slot == Opening::default().slot && !leaves_colours => {
+                (Rc::clone(first), None)
+            }
+            None => (Rc::new(first.again(bytes, &how).map_err(words)?), None),
+        };
         let maybe_painted = told.as_ref().is_some_and(|t| t.maybe_painted);
         if original.is_some() && !is_noted {
             hints.push(format!(
@@ -453,7 +463,7 @@ impl GlbViewer {
                     .checkbox(&mut self.leaves_colours, "Leave its colours as they are")
                     .on_hover_text(
                         "The game's light was in the colours of the file. It is worked out anew here, so that it goes along when you turn \
-                         the view. If you have painted the corners in Blender, tick this to see your paint.",
+                         the view. A material that you have painted keeps its colours by itself. Tick this for all of the model.",
                     )
                     .changed()
                 && let Some(first) = &self.first
@@ -565,13 +575,9 @@ impl Loaded {
             }
         };
         if let Some(told) = &self.told {
-            let none = match told.maybe_painted {
-                true => "Nothing is different, as far as can be told.",
-                false => "Nothing is different.",
-            };
             let title = "Compared with the game's";
             match told.different.is_empty() {
-                true => list(ui, title, &[none.to_owned()]),
+                true => list(ui, title, &[told.nothing().to_owned()]),
                 false => list(ui, title, &told.different),
             }
         }

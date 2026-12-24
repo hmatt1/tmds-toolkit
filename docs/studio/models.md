@@ -44,7 +44,7 @@ and a reader passes over names that it does not know. If something has to mean a
 | the file (`asset`) | `version`, and what was `lost`, in sentences |
 | a **scene** | its `role`: `seen`, `collision` or `distance` |
 | an **object** | `version` and `role`, see below |
-| a **material** | `version`; `dif_amb`, `spe_emi` and `polygon_attr`: the DS's own values for colours, light and transparency; `colour`: whose colour the corners have, `light` (the game's light), `own` or `material`; `seen_from`, if that is the game's light: the direction in which one looked (since 2026-12-24); for a mirror `reflection`: its size |
+| a **material** | `version`; `dif_amb`, `spe_emi` and `polygon_attr`: the DS's own values for colours, light and transparency; `colour`: whose colour the corners have, `light` (the game's light), `own` or `material`; with `light` also `lit_as`: which light that is, `race`, `neutral` or `car`, or `program` if another program is to light it; and `seen_from`, if it is in the colours: the direction in which one looked (both are not in files of the first version, of 2026-12-24); for a mirror `reflection`: its size |
 | a **shape** | its name, `colour` as above, and what is needed to get back exactly what was saved: `lifted`, `no_direction` |
 
 | `role` of an object | What else |

@@ -134,7 +134,11 @@ fn a_thing_of_the_game_stands_beside_its_original() {
         let bytes = t.write(Light::Game, t.first_look()).expect("saved").bytes;
         let mut v = viewer(&w, &bytes, Some(&game));
         frames(&mut w, v.as_mut(), &bytes);
-        for says in [says, "Compared with the game's", "Nothing is different."] {
+        for says in [
+            says,
+            "Compared with the game's",
+            "Nothing is different in its shape, materials, pictures, colours and shading.",
+        ] {
             assert!(w.text.contains(says), "{name}, {says}:\n{}", w.text);
         }
         // A car needs none beside it.
@@ -169,7 +173,7 @@ fn without_notes_it_is_known_by_its_names() {
         frames(&mut w, v.as_mut(), &bytes);
         for says in [
             "Yours, made from the game",
-            "Nothing is different, as far as can be told.",
+            "Nothing is different in its shape, materials, pictures and shading.",
             "Our notes are gone from this file",
             "Tick Custom Properties",
         ] {
@@ -280,7 +284,12 @@ fn files_that_are_there() {
             assert!(w.text.contains("Compared with the game's"), "{name}");
             let has_notes = !name.ends_with("_unticked") && name != "block";
             assert_eq!(w.text.contains(LEAVE), has_notes, "{name}");
-            assert_eq!(w.text.contains("Painted at"), name == "painted", "{name}");
+            assert_eq!(
+                w.text
+                    .contains("Painted: start_track. It keeps your colours"),
+                name == "painted",
+                "{name}"
+            );
         }
         shoot(&mut w, &gpu, v.as_mut(), &bytes, &format!("app_{name}"));
     }

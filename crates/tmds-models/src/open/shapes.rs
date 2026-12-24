@@ -15,7 +15,7 @@ use super::objects::{Place, cross, dot, name, note, without_number};
 use super::pictures::{self, MAX_PIXELS, Picture, size_here};
 use super::{Opening, Result, Said, bad};
 use crate::colour::from_linear;
-use crate::read::ours;
+use crate::read::{cut, ours};
 
 /// The most corners of all objects together, each triangle with its own three: what the renderer takes for one model.
 pub const MAX_CORNERS: usize = limits::MAX_VERTICES;
@@ -49,14 +49,14 @@ pub type Pictures = HashMap<(usize, Clear), Arc<Unpacked>>;
 /// What the file itself says of the materials with one name, whatever becomes of that here: by this it is compared with the original.
 #[derive(Clone, Debug, Default)]
 pub struct InFile {
-    /// Its colour, how solid it is (of 31), and whether both sides are seen.
-    pub looks: BTreeSet<([u8; 3], u8, bool)>,
-    /// The colours at its corners.
-    pub colours: BTreeSet<[u8; 3]>,
-    /// Our note says that these are the light, and seen from where.
+    /// Its colour, how solid it is (of 31), whether both sides are seen, and whether it is cut out.
+    pub looks: BTreeSet<([u8; 3], u8, bool, bool)>,
+    /// Our note says that the colours at its corners are the light; which one, and seen from where.
     pub is_light: bool,
+    pub lit_as: Option<String>,
     pub from: Option<[f32; 3]>,
-    pub is_unlit: bool,
+    /// The DS's own values for its colours, as they were saved.
+    pub values: BTreeSet<[u64; 2]>,
 }
 
 /// Whose colour the corners have.
@@ -107,6 +107,10 @@ pub struct Maker<'f, 'a> {
     /// Of what is seen, and not of simple models for the distance: those have materials with the same names.
     pub in_file: BTreeMap<String, InFile>,
     pub is_seen: bool,
+    /// For each model and each of its shapes the colours at the corners as the file has them, if it has any.
+    pub colours: Vec<Vec<Vec<[u8; 3]>>>,
+    /// The same of the shape that is being made.
+    raw: Vec<[u8; 3]>,
 }
 
 /// How many corners a shape has once each triangle has its own three, and how many pieces, those without a surface as well.
@@ -174,7 +178,14 @@ impl<'f, 'a> Maker<'f, 'a> {
             used: HashSet::new(),
             in_file: BTreeMap::new(),
             is_seen: true,
+            colours: Vec::new(),
+            raw: Vec::new(),
         }
+    }
+
+    /// Whether the colours at the corners of this material stay as they are.
+    fn leaves(&self, name: &str) -> bool {
+        self.how.leaves_colours || self.how.painted.contains(name)
     }
 
     /// A shape. `place`: is worked into its corners. `None`: nothing of it can be seen.
@@ -184,6 +195,7 @@ impl<'f, 'a> Maker<'f, 'a> {
         let mut all = primitives(mesh)?.iter();
         self.said.moves |= all.any(|p| p.get("targets").is_some());
         let mut out = RenderModel::default();
+        let mut colours = Vec::new();
         let mut used: Vec<(usize, Clear, usize)> = Vec::new();
         // Blender has one set of colours for all of a shape. If some of it says that they are the light, they are so under a new material, too.
         let mut light_is_in = false;
@@ -202,7 +214,7 @@ impl<'f, 'a> Maker<'f, 'a> {
             };
             if look.can_tint && light_is_in {
                 look.can_tint = false;
-                if self.how.leaves_colours {
+                if self.leaves(&look.name) {
                     look.colour = Colour::Own;
                     look.material.light_mask = 0;
                 }
@@ -235,6 +247,7 @@ impl<'f, 'a> Maker<'f, 'a> {
             let Some(vertices) = self.corners(p, &mut look, size, place)? else {
                 continue;
             };
+            colours.push(std::mem::take(&mut self.raw));
             let mut material = look.material;
             material.texture = look.on.map(|on| on.texture);
             out.meshes.push(Mesh {
@@ -250,7 +263,11 @@ impl<'f, 'a> Maker<'f, 'a> {
             });
             out.materials.push(material);
         }
-        Ok((!out.meshes.is_empty()).then_some(out))
+        if out.meshes.is_empty() {
+            return Ok(None);
+        }
+        self.colours.push(colours);
+        Ok(Some(out))
     }
 
     // --- materials --------------------------------------------------------------------------------------------
@@ -276,17 +293,26 @@ impl<'f, 'a> Maker<'f, 'a> {
         let solid = (alpha.clamp(0.0, 1.0) * 31.0).round() as u8;
         let all = self.in_file.entry(name_of(m)).or_default();
         let colour = shown([r, g, b]).to_array();
-        all.looks.insert((colour, solid, m["doubleSided"] == true));
-        all.is_unlit |= is_unlit(m);
-        all.is_light |= note(m)["colour"] == "light";
-        if let Ok(Some(from)) = floats::<3>(note(m), "seen_from") {
+        let is_cut_out = m["alphaMode"] == "MASK";
+        all.looks
+            .insert((colour, solid, m["doubleSided"] == true, is_cut_out));
+        let note = note(m);
+        all.is_light |= note["colour"] == "light";
+        if let Ok(Some(from)) = floats::<3>(note, "seen_from") {
             all.from = unit(from);
+        }
+        if let Some(lit_as) = note["lit_as"].as_str() {
+            all.lit_as = Some(cut(lit_as));
+        }
+        if let [Some(a), Some(b)] = ["dif_amb", "spe_emi"].map(|k| note[k].as_u64()) {
+            all.values.insert([a, b]);
         }
         Ok(())
     }
 
     /// One of the game's: the DS's values from our note, and what somebody has changed since.
     fn noted(&mut self, m: &Value, material: Material, has_colours: bool) -> Result<Look> {
+        let material = self.how.as_in_the_game(material);
         let is_unlit = is_unlit(m);
         let base = &m["pbrMetallicRoughness"];
         let [r, g, b, alpha] = floats::<4>(base, "baseColorFactor")?.unwrap_or([1.0; 4]);
@@ -306,17 +332,15 @@ impl<'f, 'a> Maker<'f, 'a> {
             material.alpha = (alpha.clamp(0.0, 1.0) * 31.0).round() as u8;
         }
         let light_is_in = is_unlit && has_colours;
+        let name = name_of(m);
+        let leaves = self.leaves(&name);
         let colour = match note(m)["colour"].as_str() {
             Some("light") if light_is_in => {
                 self.said.has_light_in_it = true;
-                if self.how.leaves_colours {
-                    Colour::Own
-                } else {
-                    Colour::Light
-                }
+                if leaves { Colour::Own } else { Colour::Light }
             }
             Some("light") => Colour::Light,
-            Some("material") if !(light_is_in && self.how.leaves_colours) => Colour::Material,
+            Some("material") if !(light_is_in && leaves) => Colour::Material,
             // Nobody has said that light is in it, so it stays as it is.
             _ if has_colours => Colour::Own,
             _ => Colour::Material,
@@ -342,7 +366,7 @@ impl<'f, 'a> Maker<'f, 'a> {
             on.texture.orig_size = [side(w), side(h)];
         }
         Ok(Look {
-            name: name_of(m),
+            name,
             material,
             on,
             colour,
@@ -611,15 +635,10 @@ impl<'f, 'a> Maker<'f, 'a> {
                 self.said.left_out.insert(what);
             }
         }
-        if let Some(c) = colours.as_ref().filter(|_| self.is_seen) {
-            let all = (0..triangles).flat_map(of_triangle).map(corner);
-            let all: BTreeSet<_> = all.map(|i| shown(c.get::<3>(i)).to_array()).collect();
-            let known = self.in_file.entry(look.name.clone()).or_default();
-            known.colours.extend(all);
-        }
         let is_mirrored = place.is_some_and(Place::is_mirrored);
         let [w, h] = size.unwrap_or_default().map(f64::from);
         let mut out = Vec::new();
+        self.raw.clear();
         for t in 0..triangles {
             let mut three = of_triangle(t).map(corner);
             if three.iter().any(|&i| i >= places.count) {
@@ -663,6 +682,9 @@ impl<'f, 'a> Maker<'f, 'a> {
                     }
                     _ => None,
                 };
+                if let Some(c) = &colours {
+                    self.raw.push(shown(c.get::<3>(i)).to_array());
+                }
                 out.push(Vertex {
                     position,
                     normal,

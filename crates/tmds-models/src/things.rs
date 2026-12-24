@@ -46,6 +46,11 @@ pub struct Shape {
     pub model: RenderModel,
 }
 
+/// What the game's lights are called in a file (`lit_as`).
+pub(crate) const LIT_AS_RACE: &str = "race";
+pub(crate) const LIT_AS_NEUTRAL: &str = "neutral";
+pub(crate) const LIT_AS_CAR: &str = "car";
+
 /// Something that can be saved.
 #[derive(Clone, Debug)]
 pub struct Thing {
@@ -172,6 +177,11 @@ impl Thing {
             parts: parts.collect(),
             light,
             scene: &self.scene(from),
+            lit_as: match self.preset {
+                Preset::Race(_) => LIT_AS_RACE,
+                Preset::Neutral => LIT_AS_NEUTRAL,
+                Preset::CarViewer => LIT_AS_CAR,
+            },
             note: self.note.clone(),
         })
     }

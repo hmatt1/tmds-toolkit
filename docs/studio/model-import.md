@@ -17,7 +17,7 @@
 One drops a `.glb` on the window, or takes it by **+ Add file**.
 
 **A changed block or car of the game** is known by its note (`block`, `turn`, `raised`, or `car`; [models.md](models.md) 2), and **where the notes are gone by its names**: Blender keeps what objects and shapes are called, and the game's models have names of their own. One name is not enough, since a stranger's town
-can have a `Road`, too: a material or a picture has to be called like one of that block's. If several blocks fit, there is none beside it, and that is said. It stands
+can have a `Road`, too: a material or a picture has to be called like one of that block's. A whole track, or several blocks put together, has no original beside it. It stands
 beside the original, in two pictures with one camera, both in the game's light: turning one turns the other. Beside them it is said what has changed: *106 corners have moved or are new. New material: Lawn. Another picture: photo.* Without a game open there is only the changed one, and a
 hint. A whole track has no original beside it yet.
 
@@ -59,8 +59,14 @@ So there are three kinds of file, and the reader finds out by itself which one i
 **The trap in 2:** *light as in the game* has the light in the colours already. If the game's light fell on it again, it would be there twice. So the note at the material says whose colour the corners have. **Only where it says `light`** the colours are dropped and the light
 is worked out anew from the directions, which are in the file for that. `own` stays as it is, and so does everything without a note. Whoever has painted over the light in Blender can switch to *Leave the colours as they are*.
 
-**Paint is told from light.** To compare, the original is saved and opened again in the very way of the file, with the light as seen from where that was saved (`seen_from` in the note at a material, since 2026-12-24). So whatever differs is somebody's: places, new objects, materials that look otherwise, where a
-picture lies, and colours at the corners. Paint over the light is not shown at first, and then it is said, with *Leave its colours as they are*. In files without that note nobody can tell paint from light, and that is said, too. The game's 402 blocks, each saved from another side, have nothing different.
+**Paint is told from light.** To compare, the original is saved and opened again in the very way of the file: in the light and from the side that the note at each material names (`lit_as`, `seen_from`; [models.md](models.md) 2). Then each triangle is compared with the one that was there: its place,
+its material and what that looks like (colour, how solid, both sides, cut out), where its picture lies, how it is shaded, and the colours at its corners, which Blender leaves alone whatever else one does. The shape that cars drive on and the simple model are looked at, too. *Nothing is different* names what was looked at.
+
+- **What somebody has painted is what they see:** a material with paint on it keeps its colours, all others get the game's light anew, and it is said which (*Painted: start_track. It keeps your colours; the rest is in the game's light.*). Beside each other there is no edge to be seen, also from the other side (tried with half
+  a road). *Leave its colours as they are* does so for the whole model.
+- **Files of the first version** (published 2026-12-24) name neither light nor side, and neither do files without notes. There nobody can tell paint from light, and that is said.
+- **Tried:** the game's 402 blocks in the light of a race and in neutral light, from the side and from straight above, and all of them through Blender 5.2 and 4.4. Nothing is called painted. In three (`des/0x5b` to `0x5d`) Blender loses the direction of four corners, and that is told as shading. It also drops triangles
+  that lie exactly on others; those are not missed.
 
 **A new material needs light, too (tried).** Blender has one set of colours for all of a shape. So the faces that get a new material still carry the old light in their colours. If a neighbour in the same shape says `light`, those colours are dropped for a new material that is to be lit, and it gets the
 game's light like all others.
@@ -105,10 +111,11 @@ Every number in such a file can be a lie. The rules are those of our other reade
   unpacked as a whole.
 - **An extension that a file *requires* and that we don't know is refused by its name.** One that it only uses is passed over, and said.
 - Nothing in a file can make the app open an address or another file.
+- **Names** are cut to 100 letters where they are read, before anything copies them: a name of 3 MB at a material with ten thousand pieces would be 30 GB.
 - **Counted for all objects together:** 174,762 triangles, 16,384 pieces of shapes, also those without a surface, and 4,096 objects. Ours that nobody has touched are read by the strict reader, which takes all there is in them: so only if nothing in them is hidden, in another scene or there twice, and what comes out is counted again.
 - **What the renderer would refuse is refused while opening:** 256 pictures or 16 of 512 x 512 on one shape.
 - **Nothing is farther away than 1000 km,** after everything is in its place.
-- **Pictures** are at most 4096 x 4096. They are made smaller row by row: the largest takes 75 to 170 MB for a moment instead of 360 (measured). A JPEG may go over its picture sixteen times at that size. Lossless ones are refused. Each picture is unpacked once, however often the file is looked at.
+- **Pictures** are at most 4096 x 4096, and all of a file together have at most as many pixels as four of those. They are made smaller row by row: the largest takes 75 to 170 MB for a moment instead of 360 (measured). A JPEG may go over its picture sixteen times at that size. Lossless ones are refused. Each picture is unpacked once, however often the file is looked at.
 - Names are cleaned like those of ghosts, and shown to programs only as texts of others ([scripting.md](scripting.md)).
 - Tests: files with bytes and values changed at random by the thousand, cut off everywhere, small files that would become large, and made-up files for the rows of the table in 4 (`open/tests.rs`). **Real files out of Blender** 5.2 and 4.4 (`tests/blender.rs`): untouched, moved corners, a new
   material, a changed picture, a photo, a new name, a copy, stretched and mirrored, paint, a shifted picture, and Blender's cube beside it, each with and without *Custom Properties*. Untouched and with our notes, **not one pixel differs** from the original, wherever one looks from. Of 37 example models of the Khronos group, tried by hand and not in the

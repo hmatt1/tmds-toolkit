@@ -28,6 +28,8 @@ pub struct Export<'a> {
     /// Its lights and its camera. The game's lights move with the camera, and so do reflections; in the file both stay as
     /// they are seen from here.
     pub scene: &'a Scene,
+    /// What this light is called in the file, for whoever compares it with the original: `race`, `neutral`, `car`.
+    pub lit_as: &'a str,
     /// What all of it is, for the object that has the name. See [`Part::note`].
     pub note: Value,
 }
@@ -96,6 +98,9 @@ pub enum Light {
     /// The program that opens the file. Only lamps, and what the game does not light, keep their colours.
     Program,
 }
+
+/// In place of [`Export::lit_as`] at what another program is to light.
+pub(crate) const LIT_BY_PROGRAM: &str = "program";
 
 /// A finished file.
 #[derive(Debug)]
@@ -634,12 +639,17 @@ impl<'a> Writer<'a> {
             // Blender keeps the notes at materials, but none at shapes.
             "colour": colour.name(),
         });
-        if unlit && colour == Colour::Light {
-            // Which light it is goes by that. So a reader can tell it from what somebody has painted.
-            let c = &self.e.scene.camera;
-            // Rounded, so that the same view gives the same file on every computer.
-            let from = normalize(sub(c.target, c.eye)).map(|v| (f64::from(v) * 1e4).round() / 1e4);
-            notes["seen_from"] = from.to_vec().into();
+        if colour == Colour::Light {
+            // Which light it is goes by these two. So a reader can tell it from what somebody has painted.
+            notes["lit_as"] = LIT_BY_PROGRAM.into();
+            if unlit {
+                let c = &self.e.scene.camera;
+                // Rounded, so that the same view gives the same file on every computer.
+                let from = normalize(sub(c.target, c.eye));
+                let from = from.map(|v| (f64::from(v) * 1e6).round() / 1e6);
+                notes["seen_from"] = from.to_vec().into();
+                notes["lit_as"] = self.e.lit_as.into();
+            }
         }
         let mut base = json!({"metallicFactor": 0.0, "roughnessFactor": 1.0});
         if m.alpha < 31 {

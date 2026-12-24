@@ -188,6 +188,7 @@ fn save(m: &RenderModel, light: Light, transform: ModelTransform) -> Written {
         parts,
         light,
         scene: &scene,
+        lit_as: "race",
         note: Value::Null,
     };
     write(&e).expect("it can be saved")
@@ -347,6 +348,7 @@ fn parts_with_the_same_model_share_it() {
         parts: parts.collect(),
         light: Light::Game,
         scene: &scene,
+        lit_as: "race",
         note: Value::Null,
     };
     let w = write(&e).expect("saved");
@@ -399,6 +401,7 @@ fn a_file_has_groups_notes_and_other_scenes() {
         parts,
         light: Light::Game,
         scene: &scene,
+        lit_as: "race",
         note: json!({"role": "track", "track": "sta/easy/0"}),
     };
     let w = write(&e).expect("saved");
@@ -464,6 +467,7 @@ fn alone(m: &RenderModel, light: Light, turn: f32) -> Value {
         }],
         light,
         scene: &scene,
+        lit_as: "race",
         note: Value::Null,
     };
     description(&write(&e).expect("saved").bytes)

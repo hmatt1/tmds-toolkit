@@ -734,8 +734,8 @@ fn whole_game<'a>(g: &'a Game, read: things::Read<'a>) -> tmds_models::open::Gam
     }
 }
 
-/// Every block of the game, as Blender leaves it, is found and has nothing different: with our notes by them, else by its names. A model that several blocks
-/// share says that it does.
+/// Every block of the game, as Blender leaves it, is found and has nothing different: with our notes by them, else by its names. In whatever light it was saved,
+/// and from wherever one looked: from the side, and from straight above.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn every_block_is_compared_with_itself() {
@@ -745,54 +745,129 @@ fn every_block_is_compared_with_itself() {
     let (mut blocks, mut shared, mut unknown) = (0, 0, 0);
     let begun = Instant::now();
     for environment in Environment::ALL {
-        for id in g.library.catalog.env(environment).pieces.keys() {
+        for (id, piece) in &g.library.catalog.env(environment).pieces {
             let name = format!("{}/0x{id:02x}", environment.short_name().to_lowercase());
-            // With all that a file can have: the simple model for the distance has materials of the same names, and other light in them.
-            let more = Wishes {
-                distance: true,
-                ..Wishes::default()
-            };
-            let t = wanted(&name, more).or_else(|_| wanted(&name, Wishes::default()));
-            let Ok(t) = t else { continue };
-            // From any side.
-            let from = Camera {
-                eye: [
-                    30.0 + f32::from(*id),
-                    9.0 + f32::from(*id) / 4.0,
-                    80.0 - f32::from(*id),
-                ],
-                target: [0.0, 1.0, 0.0],
-                ..Camera::default()
-            };
-            let file = t.write(Light::Game, from).expect("saved").bytes;
-            let noted = saved_by_another(&file);
-            let o = open(&noted, &Opening::default()).expect("a file");
-            let subject = o.subject().expect("its notes");
-            let original = subject.original(&all).expect("the original");
-            let told = tmds_models::open::compare(&original, &o);
-            assert_eq!(told, Default::default(), "{name}");
-            blocks += 1;
-
-            let o = open(&without_notes(&file), &Opening::default()).expect("a file");
-            match o.subject_by_name(&all) {
-                ByName::One(s) => {
-                    let told = tmds_models::open::compare(&s.original(&all).expect("it"), &o);
-                    assert_eq!(told.different, Vec::<String>::new(), "{name}, by its name");
-                    unknown += usize::from(told.maybe_painted);
-                }
-                ByName::Several(n) => {
-                    assert!(n > 1);
-                    shared += 1;
-                }
-                ByName::No => panic!("{name}: {:?}", o.names()),
+            if piece.ground_model(environment).is_none() {
+                continue;
             }
+            let sideways = [
+                30.0 + f32::from(*id),
+                9.0 + f32::from(*id) / 4.0,
+                80.0 - f32::from(*id),
+            ];
+            // As far up as the app's view goes.
+            let (sin, cos) = 1.55f32.sin_cos();
+            let above = [50.0 * cos * 0.6, 50.0 * sin, 50.0 * cos * 0.8];
+            let race = Preset::Race(all.colours[environment.index()]);
+            for (light, eye) in [(race, sideways), (race, above), (Preset::Neutral, sideways)] {
+                // With all that a file can have: the simple model for the distance has materials of the same names, and other light in them.
+                let look = |all: bool| things::BlockLook {
+                    raised: None,
+                    distance: all,
+                    collision: all,
+                };
+                let make = |all: bool| {
+                    let at = ModelTransform {
+                        translation: g
+                            .library
+                            .catalog
+                            .model_offset(piece, 0)
+                            .map(|v| v as f32 / 4096.0),
+                        ..ModelTransform::default()
+                    };
+                    things::block(
+                        (environment, *id),
+                        look(all),
+                        at,
+                        light,
+                        &g.library.catalog,
+                        &read,
+                    )
+                };
+                let Ok(t) = make(true).or_else(|_| make(false)) else {
+                    panic!("{name}");
+                };
+                let from = Camera {
+                    eye,
+                    target: [0.0; 3],
+                    ..Camera::default()
+                };
+                let file = t.write(Light::Game, from).expect("saved").bytes;
+                let what = format!("{name}, {eye:?}, neutral: {}", light == Preset::Neutral);
+                let o = open(&saved_by_another(&file), &Opening::default()).expect("a file");
+                let subject = o.subject().expect("its notes");
+                let told = told(&all, &subject, &o);
+                assert_eq!(told, Default::default(), "{what}");
+                if eye == above {
+                    continue;
+                }
+                let o = open(&without_notes(&file), &Opening::default()).expect("a file");
+                match o.subject_by_name(&all) {
+                    ByName::One(s) => {
+                        let told = self::told(&all, &s, &o);
+                        assert_eq!(told.different, Vec::<String>::new(), "{what}, by its name");
+                        unknown += usize::from(told.maybe_painted);
+                    }
+                    ByName::Several(n) => {
+                        assert!(n > 1);
+                        shared += 1;
+                    }
+                    ByName::No => panic!("{what}: {:?}", o.names()),
+                }
+            }
+            blocks += 1;
         }
     }
     println!(
-        "{blocks} blocks, of which {shared} have a model that others have, too; {unknown} have light that nobody can tell from paint; {:?}",
+        "{blocks} blocks; of twice as many without notes {shared} have a model that others have, too, and {unknown} have light that nobody can tell from paint; {:?}",
         begun.elapsed()
     );
     assert!(blocks > 250);
+}
+
+fn told(
+    game: &tmds_models::open::Game<'_>,
+    subject: &Subject,
+    o: &tmds_models::open::Opened,
+) -> tmds_models::open::Told {
+    tmds_models::open::compare(&|light| subject.as_saved(game, light), o)
+}
+
+/// A whole track that Blender has saved again is no block, whatever is in it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_is_not_taken_for_a_block() {
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let t = of_the_game("sta/easy/0", Wishes::default());
+    let file = save(&t, Light::Game).bytes;
+    for bytes in [saved_by_another(&file), without_notes(&file)] {
+        let o = open(&bytes, &Opening::default()).expect("a file");
+        assert_eq!(o.subject(), None);
+        assert_eq!(o.subject_by_name(&all), ByName::No);
+    }
+}
+
+/// Files that a published version has saved say neither from where nor in which light: whether somebody has painted them can't be told, and nobody claims it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_file_of_the_first_version_can_only_be_told_so_far() {
+    let g = game();
+    let read = |p: &str| read_file(g, p);
+    let all = whole_game(g, &read);
+    let t = of_the_game("sta/0x07", Wishes::default());
+    let first = with_description(&saved_by_another(&save(&t, Light::Game).bytes), |d| {
+        for m in d["materials"].as_array_mut().into_iter().flatten() {
+            let note = m["extras"]["tmds"].as_object_mut().expect("a note");
+            note.remove("seen_from");
+            note.remove("lit_as");
+        }
+    });
+    let o = open(&first, &Opening::default()).expect("a file");
+    let told = told(&all, &o.subject().expect("its notes"), &o);
+    assert_eq!(told.different, Vec::<String>::new());
+    assert!(told.maybe_painted && told.painted.is_empty());
 }
 
 /// The notes at objects and materials stay, those at shapes go, and it is another program.
