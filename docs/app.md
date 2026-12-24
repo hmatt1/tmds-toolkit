@@ -43,7 +43,8 @@ text's name or else words to search for. Case does not matter. On a race, `--gho
 (`gold,silver`; the camera is behind the first) and `--time <seconds>` puts them at a race time, paused (`SourceView::ghosts`).
 Anything not found becomes the error line
 and is printed to stderr, without repeating what was typed: it can be a path in the wrong place.
-They make documentation screenshots reproducible: `docs/images/` was captured this way.
+They make documentation screenshots reproducible: several in `docs/images/` were captured this way. Those with drives and many ghosts are painted by the app
+without a window, as `app_review_renders.rs` does it.
 
 On Windows and Linux the app first tries Vulkan alone, on a real graphics card (`app::start_with`). If there is none, it starts everything there is and lets wgpu choose, as it always did before; on
 Windows that is Vulkan, DX12 and OpenGL. Set `WGPU_BACKEND=dx12` (or `vulkan`, `gl`) to force one; then, and with `WGPU_POWER_PREF` or `WGPU_ADAPTER_NAME`, Vulkan is not tried first.
@@ -219,7 +220,7 @@ update of egui, Clippy may warn that something "does not refer to a reachable fu
 the settings of the last. The jobs run on one thread (on the web between frames). A panic there ends its job, not the app.
 
 **The project's own ghosts** appear in the bar, the details and the picture like the medals: kept drives, and what comes out of the library (`Session::bring_ghost`, which is no step of
-anybody, so Ctrl+Z does not take it away). A program could bring in others with `ghosts.import`, but there is no way in for programs yet.
+anybody, so Ctrl+Z does not take it away). A program can bring in others with `ghosts.import` in a studio of its own (`tmds`, [scripting.md](scripting.md)); there is no way into the running app yet.
 
 **Storing is the app's matter.** The session only says what was kept (`take_kept`), and is told where each ghost is (`set_stored`: being written, kept, only open). A view asks for more with
 a `Wish`. `State::unsaved` names what is stored nowhere and is in no file that we know of.
@@ -590,9 +591,9 @@ trigger positions are in a collapsed **Technical details** section.
     the car in the air only, for landing without braking; nothing the console can do is missing. Backspace goes back to the last checkpoint, R restarts, B goes back 2 seconds, Esc or P
     pauses, H or Space is the horn. They are shown with every drive until a driving key has been used, and each can be changed; the choice is kept on the device, or, if nothing can be stored or the box is unticked, lasts as long as the page or program, and the card says which.
     Steering is left, none or right, as in the game. Letters go by their place, so W, A, S and D lie together on every keyboard; the card shows what is printed on a
-    key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys.
+    key once it has been pressed. Ctrl, Alt and Cmd cannot be chosen. Ctrl, Alt and Cmd with a key are left alone, and a text field keeps its keys. While the list of cameras or a card is open, Esc closes only that, the list first.
   - **Gamepad:** the left stick (from 40 % on) or the cross steers, A or the right trigger accelerates, B, X or the left trigger brakes, cross down is the air brake, Y the checkpoint, cross up the horn,
-    View (Select) the next camera as on the console, RB restarts, LB goes back 2 seconds, Menu (Start) pauses. Unplugging the one that is driven with pauses, too. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
+    View (Select) the next camera as on the console, RB restarts, LB goes back 2 seconds, Menu (Start) pauses. If the one that is driven with is unplugged or goes to sleep, that pauses, too, and never goes on. In a browser a pad is known once one of its buttons has been pressed. On Windows and macOS [`gilrs`](https://gitlab.com/gilrs-project/gilrs)
     0.11 (Apache-2.0 or MIT). **Not on Linux:** there it needs libudev's development files for every build.
   - **At the end** a card says the time, the medal it would have won (faster than its time, not as fast, as in the game) and what was missing. **Keep it** makes a ghost with its buttons, **Watch it** keeps it, too, and
     plays it. A kept drive is in the library from then on and on its track the next time ([above](#files-and-the-library)); the line above the bar says so, or that it is only here. **Save as a file** is beside it (`.ghost`: the game's format with the buttons behind it, the paint and the
@@ -600,7 +601,7 @@ trigger positions are in a collapsed **Technical details** section.
   - **The keys are on the buttons**, as somebody has chosen them and as they are printed on their keyboard, or the pad's if that was used last. As many as fit without another row. **Checkpoint** is the game's X (*To the start* until there is one).
     Restart works at any time while a drive is open, also on the card at the finish and in a pause.
   - **A quiet line** says which key helps (`tracks/drive_hint.rs`, with the limits and how often): after 1.5 seconds without getting anywhere, one on the roof, four in the air or off the track. Whoever is stuck tries keys, so those do not take it away: going back to the checkpoint, restarting and going back in time do, and driving on after three seconds. It is not there while the physics lab is open. **Remind me of the keys after a crash** in **Keys**.
-  - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars, and **Keep the fastest drive** if an earlier one was faster. That holds for each track by itself. One that you leave on purpose can be kept in the same way, but nobody is asked about it, and it takes the place of none that waits. Ctrl+Z takes a kept drive away, once however long it
+  - **Nothing is lost by mistake.** After R, **Drive again**, another track or **Leave** the last finished drive can still be kept: **Keep the last drive** in both bars, and **Keep the fastest drive** if an earlier one was faster. That holds for each track by itself. The newest finish is always the last one, also after **Leave**; but nobody is asked about one that they have left on purpose. Ctrl+Z takes a kept drive away, once however long it
     is held. All that were undone, of any track, are named until **Bring them back** or **Let them go**, and count as kept nowhere. Before the game is closed or forgotten, drives that are kept nowhere are named; they are back when it is opened again. In a browser the page asks before it is left with such a drive, or while something is being written (on
     the desktop the window stays open and asks, but only for such a drive). A save that is dropped on the window waits until nobody drives.
   - **Above the details**, when such a ghost is followed: whether its buttons give exactly this drive, **Save as a file**, **Rename**, **Don't keep it**, **Forget it**, and **Drive from here**, which takes the wheel at the moment shown, if that is before the finish.
@@ -611,7 +612,7 @@ trigger positions are in a collapsed **Technical details** section.
   - **Smoother picture** (on the card with the keys; for watching it is *Glide between the recorded moments* under **More options**): pictures between the steps, off at first. Measured with Chrome's own moments over a
     minute: at 60 pictures a second 33 did not have exactly one step, now 11, of which 10 cannot be avoided; at 120 and 240 there were 15 and 38 uneven ones, now none. At 144 each step is shown
     for two or three pictures, which only this option evens out.
-  - **Camera:** F, or Select on a pad, goes to the next one: near, on board, far. In a loop and after the finish that does nothing, as in the game. What the camera does by itself is on the card with the keys
+  - **Camera:** F, or Select on a pad, goes to the next one: near, on board, far; with **Physics** open only near and far. In a loop and after the finish that does nothing, as in the game. What the camera does by itself is on the card with the keys
     ([formats/cameras.md](formats/cameras.md)).
   - **Differences from the game:** no music. On a phone it says that a keyboard or a gamepad is needed.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one

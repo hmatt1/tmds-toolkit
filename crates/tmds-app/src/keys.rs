@@ -237,6 +237,7 @@ impl Hands {
             return is_here;
         }
 
+        let closes = closes_with_escape(ctx);
         // Taken away from everybody else, or the arrows would also move from button to button, and Space would press one.
         let mut changes = [None; MOST];
         let mut free = changes.iter_mut();
@@ -263,6 +264,9 @@ impl Hands {
                         *free = Some((does, false));
                     }
                     return false;
+                }
+                if *key == Key::Escape && closes {
+                    return true;
                 }
                 let Some(does) = does(keys, *key, *physical_key) else {
                     return true;
@@ -311,7 +315,7 @@ impl Hands {
             // It has been unplugged, or its battery is empty.
             (None, Some(_)) if self.pad_drives => {
                 self.pad_drives = false;
-                command(s, Does::Pause);
+                pause(s);
             }
             _ => {}
         }
@@ -341,6 +345,15 @@ fn press(s: &mut Session, b: Buttons) {
 fn release(s: &mut Session, b: Buttons) {
     if b != Buttons::NONE {
         s.release(b);
+    }
+}
+
+/// Holds the race if it goes on: whoever has lost their pad cannot drive. Never the other way round, as the key for it does.
+fn pause(s: &mut Session) {
+    let wheel = s.state().drive.wheel();
+    let runs = wheel.is_some_and(|w| w.has_begun() && w.status() == Status::Driving);
+    if runs && let Err(e) = s.run(Caller::Person, DrivePause {}.into()) {
+        log::warn!("the race did not stop: {e}");
     }
 }
 
@@ -421,6 +434,29 @@ fn choose(ctx: &egui::Context) {
 fn is_choosing(ctx: &egui::Context) -> bool {
     let last = ctx.data(|d| d.get_temp::<u64>(choosing_id()));
     last.is_some_and(|last| ctx.cumulative_pass_nr() <= last + 1)
+}
+
+fn card_id() -> egui::Id {
+    egui::Id::unique("a card lies over the race")
+}
+
+/// A card lies over the race of whoever drives: Escape closes it and does nothing else. To be called at the end of every pass in which that is so.
+pub fn card_is_open(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(card_id(), pass));
+}
+
+/// Whether Escape is for a list or a card, not for driving.
+fn closes_with_escape(ctx: &egui::Context) -> bool {
+    let last = ctx.data(|d| d.get_temp::<u64>(card_id()));
+    let has_card = last.is_some_and(|last| ctx.cumulative_pass_nr() <= last + 1);
+    has_card || egui::Popup::is_any_open(ctx)
+}
+
+/// Escape was pressed for the card that lies over the race. An open list comes first, and closes by itself. To be called before anything is drawn.
+pub fn leaves_card(ctx: &egui::Context) -> bool {
+    let list_is_open = egui::Popup::is_any_open(ctx);
+    !list_is_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
 }
 
 /// A key that somebody was asked to press.

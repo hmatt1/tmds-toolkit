@@ -48,6 +48,14 @@ impl CarCamera {
             Self::Far => Self::Near,
         }
     }
+
+    /// The same in the physics lab, where nobody looks from the bumper ([`CameraChoice::in_the_lab`]): it would seem to do nothing.
+    pub fn next_in_the_lab(self) -> Self {
+        match self.next() {
+            Self::Bumper => Self::Far,
+            other => other,
+        }
+    }
 }
 
 /// What the camera does by itself.

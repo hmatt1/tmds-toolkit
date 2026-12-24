@@ -54,6 +54,8 @@ pub struct LastDrive {
     pub skin: u8,
     /// Its driver has seen its end and left it without keeping it.
     pub declined: bool,
+    /// See [`LastDrive::id`].
+    id: u64,
     file: Arc<[u8]>,
 }
 
@@ -69,6 +71,7 @@ impl LastDrive {
             was: None,
             skin: 0,
             declined: false,
+            id: 0,
             file: Arc::clone(&file.bytes),
         })
     }
@@ -104,9 +107,9 @@ impl LastDrive {
         }
     }
 
-    /// Tells one from another.
-    pub fn id(&self) -> usize {
-        self.file.as_ptr() as usize
+    /// Tells one that is held from all others in this window, also from those that are gone: a running number.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 }
 
@@ -236,14 +239,13 @@ impl State {
     }
 }
 
-/// Which finished drives of a track can still be kept, of all there are, the newest last: the last one, and the fastest if that is another. One that was
-/// left on purpose is not the last while another one waits for a decision: else nobody could keep what they are asked about.
+/// Which finished drives of a track can still be kept, of all there are, the newest last: the last one, also if it was left on purpose, and the fastest if
+/// that is another.
 fn offered(all: &[Finish], track: TrackSource) -> (Option<usize>, Option<usize>) {
     let there = || (0..all.len()).filter(|i| all[*i].track == track);
     // Of the same time twice, the later one.
     let fastest = there().rev().min_by_key(|i| all[*i].time);
-    let open = there().rfind(|i| all[*i].open);
-    let last = open.filter(|i| Some(*i) != fastest).or(there().next_back());
+    let last = there().next_back();
     (last, fastest.filter(|i| Some(*i) != last))
 }
 
@@ -279,6 +281,7 @@ fn finished(race: &Race, w: &Wheel, today: Option<u32>, declined: bool) -> Optio
         was: None,
         skin: w.skin,
         declined,
+        id: 0,
         file: file.into(),
     })
 }
@@ -297,8 +300,10 @@ impl Session {
         }
     }
 
-    pub(crate) fn hold(&mut self, new: LastDrive) {
+    pub(crate) fn hold(&mut self, mut new: LastDrive) {
         let s = self.state_mut();
+        s.held_so_far += 1;
+        new.id = s.held_so_far;
         hold(&mut s.last, &mut s.earlier, new);
     }
 
@@ -328,6 +333,7 @@ impl Session {
             was: None,
             skin: w.skin,
             declined: false,
+            id: 0,
             file: file_of(w, self.state().today)?.into(),
         };
         let key = self.keep_file(by, &drive, name)?;
@@ -463,6 +469,7 @@ impl Session {
                 was: Some((n, name.into())),
                 skin: was.skin(Whose::Own(n)).unwrap_or(0),
                 declined: true,
+                id: 0,
                 file: Arc::clone(&file.bytes),
             })
         });

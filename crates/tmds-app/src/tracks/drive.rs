@@ -55,7 +55,7 @@ pub struct DriveView {
     /// What [`tmds_session::State::kept_last`] has said before.
     last: Option<(u64, u32)>,
     /// Those of the held drives that the person does not want to be told of any more.
-    not_wanted: Vec<usize>,
+    not_wanted: Vec<u64>,
     /// The kept drive that is being saved as a file.
     saving: Option<u32>,
     /// If that is a run: what of it is being saved. It may be changed before the file is there.
@@ -441,6 +441,7 @@ impl TracksView {
         if !self.is_driving() {
             return false;
         }
+        self.close_a_card(ui.ctx());
         self.screen.load(super::LOAD_BUDGET);
         let loads_track = self.screen.picture.loading.is_some();
         let loads_cars = self.step_ghosts(ui.ctx());
@@ -451,6 +452,9 @@ impl TracksView {
         let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
         self.drive_over(ui, rect);
+        if self.has_card() {
+            crate::keys::card_is_open(ui.ctx());
+        }
         let waits = {
             let s = self.playback.state();
             let begun = s.drive.wheel().is_some_and(Wheel::has_begun);
@@ -465,6 +469,32 @@ impl TracksView {
             ui.ctx().request_repaint();
         }
         true
+    }
+
+    /// A card that somebody has opened lies over the picture. That of the finish is none of those.
+    fn has_card(&self) -> bool {
+        self.driving.keys_open || self.sound_open.get() || self.driving.stopping
+    }
+
+    /// Escape closes that card, and the race goes on waiting. Not while it asks for a key, nor before the race has begun: closing it begins the countdown
+    /// then, and that has a button.
+    fn close_a_card(&mut self, ctx: &egui::Context) {
+        let has_begun = {
+            let s = self.playback.state();
+            s.drive.wheel().is_some_and(Wheel::has_begun)
+        };
+        let can = has_begun && self.has_card() && self.driving.changing.is_none();
+        if !can || !crate::keys::leaves_card(ctx) {
+            return;
+        }
+        // What lies on top.
+        if self.driving.keys_open {
+            self.driving.keys_open = false;
+        } else if self.sound_open.get() {
+            self.sound_open.set(false);
+        } else {
+            self.driving.stopping = false;
+        }
     }
 
     /// The driver's car, for the picture.
@@ -619,7 +649,7 @@ impl TracksView {
 
     /// The finished drives on this track that are held and not kept: the last one, and the fastest if that is another. What each is called, its time, what
     /// tells it from others, and whether it is the fastest.
-    fn held_here(&self) -> Vec<(&'static str, HudTime, usize, bool)> {
+    fn held_here(&self) -> Vec<(&'static str, HudTime, u64, bool)> {
         let s = self.playback.state();
         let here = s.race.as_ref().map(|r| r.source);
         let (last, fastest) = s.held();
@@ -1148,7 +1178,7 @@ impl TracksView {
     /// A finished drive that nobody has kept.
     fn last_line(&mut self, ui: &mut egui::Ui) {
         let held = self.held_here();
-        let ids: Vec<usize> = held.iter().map(|h| h.2).collect();
+        let ids: Vec<u64> = held.iter().map(|h| h.2).collect();
         if ids.iter().all(|id| self.driving.not_wanted.contains(id)) {
             return;
         }

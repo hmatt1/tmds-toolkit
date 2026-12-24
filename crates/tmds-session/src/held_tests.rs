@@ -145,42 +145,60 @@ fn each_track_has_its_own() {
     assert_eq!((held(&s), s.state().has_unsaved()), ((None, None), false));
 }
 
-/// Leaving one on purpose is a decision about that one only, and it can still be kept.
+/// The newest finish is always the last one, also if it was left on purpose, and the fastest stays beside it. Nobody is asked about one that was left.
 #[test]
-fn what_is_left_on_purpose_replaces_nothing() {
+fn the_newest_is_the_last_also_after_leaving_it() {
     let mut s = session();
-    let open = finish(&mut s, 0);
-    let slow = finish(&mut s, 60);
+    let best = finish(&mut s, 0);
+    let slow = finish(&mut s, 120);
+    let middle = finish(&mut s, 60);
+    assert!(best < middle && middle < slow);
     call(&mut s, "drive.stop", json!({}));
-    assert_eq!(held(&s), (Some(slow), Some(open)));
+    assert_eq!(held(&s), (Some(middle), Some(best)));
     // The question calls it what the button does.
     let fastest = ["your fastest drive on Stadium A1"];
     assert_eq!(s.state().unsaved(), fastest);
-    // The best drive of all is there, whoever waits.
-    let mut s = session();
-    let open = finish(&mut s, 60);
-    let best = finish(&mut s, 0);
-    call(&mut s, "drive.stop", json!({}));
-    assert_eq!(held(&s), (Some(open), Some(best)));
-    assert_eq!(s.state().unsaved(), ["your last drive"]);
-    // It stays the best one after others, and of those the last one stays.
-    let next = finish(&mut s, 90);
-    call(&mut s, "drive.restart", json!({}));
-    assert_eq!(held(&s), (Some(next), Some(best)));
-    // One that is left is neither.
-    finish(&mut s, 120);
-    call(&mut s, "drive.stop", json!({}));
-    assert_eq!(held(&s), (Some(next), Some(best)));
-    assert_eq!(s.state().unsaved(), ["your last drive"]);
-    call(&mut s, "drive.keep_last", json!({ "fastest": true }));
+    call(&mut s, "drive.keep_last", json!({}));
     let kept = s.state().doc.file(1).expect("kept").time_raw();
-    assert_eq!((kept, held(&s)), (Some(best as u32), (Some(next), None)));
-    // Alone it can still be kept, but nobody is asked about it.
+    assert_eq!((kept, held(&s)), (Some(middle as u32), (Some(best), None)));
+    // The newest is the fastest as well: it is both.
     let mut s = session();
-    let left = finish(&mut s, 0);
+    finish(&mut s, 60);
+    let best = finish(&mut s, 0);
     call(&mut s, "drive.stop", json!({}));
     assert_eq!(
         (held(&s), s.state().has_unsaved()),
-        ((Some(left), None), false)
+        ((Some(best), None), false)
     );
+    // It stays the fastest after others, whether those are left or not.
+    let next = finish(&mut s, 90);
+    call(&mut s, "drive.restart", json!({}));
+    assert_eq!(held(&s), (Some(next), Some(best)));
+    assert_eq!(s.state().unsaved(), ["your last drive"]);
+    let left = finish(&mut s, 120);
+    call(&mut s, "drive.stop", json!({}));
+    assert_eq!(held(&s), (Some(left), Some(best)));
+    assert!(!s.state().has_unsaved());
+    call(&mut s, "drive.keep_last", json!({ "fastest": true }));
+    let kept = s.state().doc.file(1).expect("kept").time_raw();
+    assert_eq!((kept, held(&s)), (Some(best as u32), (Some(left), None)));
+}
+
+/// Whoever does not want to hear of one any more has said nothing about a later one: none gets the number of one that is gone.
+#[test]
+fn no_two_held_drives_have_one_number() {
+    let mut s = session();
+    let mut before = 0;
+    for late in [0, 60, 90, 60, 90, 60, 90, 60] {
+        finish(&mut s, late);
+        call(&mut s, "drive.restart", json!({}));
+        let (last, _) = s.state().held();
+        let id = last.expect("held").id();
+        assert!(id > before, "{id} after {before}");
+        before = id;
+    }
+    s.forget_drives();
+    finish(&mut s, 0);
+    call(&mut s, "drive.restart", json!({}));
+    assert!(s.state().held().0.expect("held").id() > before);
 }
