@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tmds_core::ghosts::{Ghost, Medal, MedalGhost, StreamEnd, TICK, flags, load_ghost};
 use tmds_core::tracks::{HUD_MAX_TIME, HudTime, TrackKind, TrackSource};
 use tmds_core::vfs::Vfs;
+use tmds_sim::ghost::{Extra, read_extra};
 
 /// Four times as much as the longest drive that anything of ours records (30 minutes).
 const MAX_LEN: usize = 8 << 20;
@@ -88,6 +89,10 @@ pub struct Facts {
     /// Which track it was driven on. With it, the file has the buttons as well. Only ghosts that were driven in the toolkit have that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<Print>,
+    /// Why it was not driven in one go, as its file says ([`tmds_sim::ghost::Block::not_in_one_go`]; `Some(0)`: it was). `None`: the file does not say, or a version
+    /// before there was this has made the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub going: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +158,10 @@ pub fn look(file: &[u8]) -> Look {
         checkpoints: h.checkpoint_count,
         start,
         track: is_ours.then(|| print_of(&file[behind..])).flatten(),
+        going: match read_extra(file, &ghost) {
+            Extra::Good(b) if is_ours => b.not_in_one_go(),
+            _ => None,
+        },
     })
 }
 
@@ -191,6 +200,7 @@ impl Races {
                 checkpoints: h.checkpoint_count,
                 start: first.position(),
                 track: None,
+                going: None,
             };
             Some((g.source, facts))
         });

@@ -1,6 +1,7 @@
 //! The state, and the one place where it changes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value as Json;
@@ -158,6 +159,8 @@ pub struct State {
     pub(crate) copies: BTreeMap<u32, bool>,
     /// The numbers of kept drives and runs that a program has driven or put together, whoever has kept them.
     pub(crate) by_program: BTreeSet<u32>,
+    /// Runs that were kept as they were copied: the bytes of the ghost whose drive they still are.
+    pub(crate) same_drive: BTreeMap<u32, std::sync::Arc<[u8]>>,
     /// The ghost that the followed one is compared with, if the view has said so.
     pub(crate) compared: Option<GhostKey>,
     /// See [`Session::drives_are_named`].
@@ -495,11 +498,20 @@ impl Session {
         self.jobs.drive()
     }
 
+    pub(crate) fn film_job(&mut self) -> JobId {
+        self.jobs.film()
+    }
+
     pub fn end_job(&mut self, job: JobId, result: Result<(), Error>) {
         self.jobs.end(
             job,
             result.map_or_else(JobState::Failed, |()| JobState::Done),
         );
+    }
+
+    /// The film of this job is there. `file`: where it really is, which can be another name than the one that was asked for.
+    pub fn end_film(&mut self, job: JobId, file: PathBuf) {
+        self.jobs.film_is_in(job, file);
     }
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
@@ -1216,6 +1228,12 @@ impl Session {
     /// The ghost a finished job has made.
     pub fn made(&self, id: JobId) -> Option<GhostKey> {
         self.jobs.made(id)
+    }
+
+    /// The file or folder that a job has made, for the host. The folders in it can have the person's name: other programs are told only the last part, as they know the
+    /// folder themselves.
+    pub fn made_file(&self, id: JobId) -> Option<&Path> {
+        self.jobs.file(id)
     }
 
     /// Whether anything is still being worked on, or waits for that.

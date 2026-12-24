@@ -287,6 +287,7 @@ fn a_race_is_known_by_its_start() {
             checkpoints: 2,
             start: [x, 0, 0],
             track: None,
+            going: None,
         };
         (TrackSource::parse(name).expect("a race"), facts)
     };

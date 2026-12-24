@@ -308,6 +308,7 @@ fn a_full_library_holds_what_comes() {
         on: None,
         look: None,
         from: None,
+        by_itself: false,
     };
     {
         let mut kept = memory.0.lock().expect("the memory");
@@ -374,7 +375,7 @@ fn what_is_only_here_can_be_saved_as_a_file() {
     a.turns(3);
     a.press("Save them as a file");
     a.rest();
-    let (name, bytes) = a.app.desk.hunt.saved().pop().expect("a file");
+    let (name, bytes) = a.app.desk.hunt.saver().saved.pop().expect("a file");
     assert!(
         name.starts_with("TMDS library") && name.contains("not stored"),
         "{name}"
@@ -955,6 +956,7 @@ fn many_drives(memory: &Memory, n: usize) {
             on: some("sta/practice/0"),
             look: None,
             from: Some(DRIVE),
+            by_itself: true,
         };
         index.apply(&Edit::Keep(new), 1).expect("keeps");
         kept.files.insert(file, bytes);
@@ -1097,7 +1099,7 @@ fn close_anyway_waits_for_a_finish() {
     let mut a = with_game(&memory);
     a.finish(1, 0);
     let shut = memory.shut();
-    a.app.host.window_may_close = true;
+    a.app.host.window_may_close = Some((Vec::new(), false));
     let closes = |a: &mut App, is_asked: bool| {
         a.w.closes = is_asked;
         let app = &mut a.app;
@@ -1122,6 +1124,24 @@ fn close_anyway_waits_for_a_finish() {
         !told.contains(&egui::ViewportCommand::CancelClose),
         "it goes now"
     );
+    // With a video that is still being saved: first the drive, without a question, and then that question.
+    let video = "A video is still being saved.";
+    a.app.host.films = true;
+    a.finish(2, 0);
+    let shut = memory.shut();
+    let told = closes(&mut a, true);
+    assert!(told.contains(&egui::ViewportCommand::CancelClose));
+    a.turns(3);
+    assert!(!a.w.text.contains(video), "{}", a.w.text);
+    drop(shut);
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1", "Drive 2"]);
+    let told = closes(&mut a, false);
+    assert!(told.contains(&egui::ViewportCommand::Close), "{told:?}");
+    let told = closes(&mut a, true);
+    assert!(told.contains(&egui::ViewportCommand::CancelClose));
+    a.turns(3);
+    a.says(video);
 }
 
 /// A minimized window has no frames, only `logic`: it closes all the same when everything is written.
@@ -1225,6 +1245,7 @@ fn the_line_says_what_is_so_now() {
             on: some("sta/practice/0"),
             look: None,
             from: Some(DRIVE),
+            by_itself: false,
         };
         let index = kept.index.as_mut().expect("a list");
         index.apply(&Edit::Keep(new), 1).expect("keeps");
@@ -1235,11 +1256,12 @@ fn the_line_says_what_is_so_now() {
     assert_eq!((a.app.desk.ghosts.len(), a.names_kept().len()), (0, 1));
 }
 
-/// A friend's library is not mine: into one that has something, whose the ghosts are is not taken over, but asked once. Into an empty one it is: that is one's
-/// own that has come back.
+/// Whoever adds a library with drives in it is asked once whose they are, for the whole file, and not again on each track. Without an answer they are nobody's
+/// best. Into an entirely empty library they are taken over: that is one's own that has come back.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn a_friends_library_is_asked_about() {
+fn a_library_is_asked_about_once() {
+    const WHOSE: &str = "Whose drives are these? 2 of them are in the library that you have added.";
     let dir = Folder::new("friend");
     let memory = Memory::default();
     let mut a = with_game(&memory);
@@ -1257,52 +1279,108 @@ fn a_friends_library_is_asked_about() {
     let (_, zip) = a.app.desk.saver.saved.pop().expect("a file");
     let zip = dir.file("library.zip", &zip);
     drop(a);
-
-    // One who has only the game has something, too.
-    let memory = Memory::default();
-    let mut b = with_game(&memory);
-    b.drive_once(3, 30);
-    b.open(&zip);
-    b.rest();
-    assert_eq!(b.froms(), [some(DRIVE), None, None]);
     let best = |a: &App| {
-        a.app
-            .host
-            .studio()
-            .read()
-            .my_best()
-            .map(|b| b.worth.time_raw)
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        s.my_best().map(|b| b.worth.time_raw)
     };
-    let mine = best(&b).expect("one's own");
-    b.says("2 ghosts here don't say who drove them. Are they yours?");
-    b.press("Let me choose");
-    b.rest();
-    assert!(!b.w.text.contains("Are they yours?"));
-    assert_eq!(
-        (b.froms()[1].as_deref(), best(&b)),
-        (Some("asked"), Some(mine))
-    );
-
-    let memory = Memory::default();
-    let mut c = with_game(&memory);
-    c.drive_once(3, 30);
-    c.open(&zip);
-    c.rest();
-    c.press("All mine");
-    c.rest();
-    assert!(c.froms().iter().all(|f| *f == some(DRIVE)));
-    assert!(best(&c).expect("a best") < mine);
-    // It says so the next time, too.
-    drop(c);
-    let mut c = with_game(&memory);
-    c.rest();
-    assert!(best(&c).expect("a best") < mine && !c.w.text.contains("Are they yours?"));
-
+    for (answer, is_mine) in [("Mine", true), ("A friend's", false), ("", false)] {
+        // Also with nothing there but the game.
+        for has_driven in [true, false] {
+            let memory = Memory::default();
+            let mut b = with_game(&memory);
+            if has_driven {
+                b.drive_once(3, 30);
+            }
+            let mine = best(&b);
+            b.open(&zip);
+            b.rest();
+            b.says(WHOSE);
+            assert!(!b.w.text.contains("Are they yours?"), "not on the track");
+            assert_eq!(best(&b), mine, "nobody's best before the answer");
+            if !answer.is_empty() {
+                b.press(answer);
+                b.rest();
+                assert!(!b.w.text.contains("Whose drives are these?"));
+            }
+            let want = match answer {
+                "" => "asked",
+                _ if is_mine => DRIVE,
+                _ => FILE,
+            };
+            let new = b.froms().split_off(usize::from(has_driven));
+            assert_eq!(new, [some(want), some(want)], "{answer}, {has_driven}");
+            let now = best(&b);
+            if is_mine {
+                assert!(now.is_some() && (mine.is_none() || now < mine));
+            } else {
+                assert_eq!(now, mine);
+            }
+            // The next time, too, and no track asks.
+            drop(b);
+            let mut b = with_game(&memory);
+            b.rest();
+            assert_eq!(best(&b), now);
+            assert!(!b.w.text.contains("Are they yours?"));
+            // Added again, it asks only if nobody has answered.
+            b.open(&zip);
+            b.rest();
+            assert_eq!(b.w.text.contains(WHOSE), answer.is_empty());
+        }
+    }
+    // Also with nothing at all there, and one click takes it back.
     let memory = Memory::default();
     let mut d = App::with([1280, 1000], Box::new(memory.clone()));
     d.open(&zip);
     d.rest();
+    d.says(WHOSE);
+    assert_eq!(d.froms(), [some("asked"), some("asked")]);
+    d.press("Mine");
+    d.rest();
     assert_eq!(d.froms(), [some(DRIVE), some(DRIVE)]);
+    d.says("2 drives are yours now.");
+    d.press("Undo");
+    d.rest();
+    assert_eq!(d.froms(), [some("asked"), some("asked")]);
+}
+
+/// Ghosts from before there was a word about whose they are: that is asked once on their track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn older_ghosts_are_asked_about_on_their_track() {
+    for (answer, from) in [("All mine", DRIVE), ("Let me choose", "asked")] {
+        let memory = Memory::default();
+        let mut a = with_game(&memory);
+        for n in 1..=2 {
+            a.drive_once(n, 0);
+        }
+        assert!(!a.w.text.contains("Are they yours?"));
+        drop(a);
+        {
+            let mut kept = memory.0.lock().expect("the memory");
+            let items = &mut kept.index.as_mut().expect("a list").items;
+            items.iter_mut().for_each(|i| i.from = None);
+        }
+        let mut a = with_game(&memory);
+        a.rest();
+        let has_best = |a: &App| a.app.host.studio().read().my_best().is_some();
+        assert!(!has_best(&a));
+        a.says("2 ghosts here don't say who drove them. Are they yours?");
+        a.press(answer);
+        a.rest();
+        assert!(!a.w.text.contains("Are they yours?"));
+        assert_eq!(a.froms(), [some(from), some(from)]);
+        assert_eq!(has_best(&a), from == DRIVE);
+        if from == DRIVE {
+            // They were not only stored by themselves: somebody has said something of them.
+            assert!(a.items().iter().all(|i| !i.by_itself));
+            a.says("2 drives are yours now.");
+            a.press("Undo");
+            a.rest();
+            assert_eq!(a.froms(), [None, None]);
+            assert!(!has_best(&a) && a.w.text.contains("Are they yours?"));
+        }
+    }
 }
 
 /// Each line under the finish that is about one's own best, driven one after the other; and whom one races.
@@ -1535,4 +1613,255 @@ fn the_card_of_a_run_says_that_it_is_stored() {
     a.says("It is also stored as Drive ");
     let stored = a.names_kept();
     assert_eq!(stored.len(), 2, "{stored:?}");
+}
+
+impl App {
+    /// The library as it is, in another window, which has been on the track of the drives and is on another one now.
+    fn elsewhere(self, memory: &Memory) -> Self {
+        drop(self);
+        let mut a = with_game(memory);
+        a.track("sta/practice/0");
+        a.track("des/easy/1");
+        a
+    }
+
+    fn can_go(&self) -> Vec<String> {
+        let all = self.app.untouched_drives().into_iter();
+        all.map(|i| i.name).collect()
+    }
+}
+
+/// Real drives, some of them with going back, which are the fastest here: they take no place from the real best, and the best stays.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn making_room_never_takes_the_best() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.take_the_wheel();
+    let went_back = |a: &mut App, n: usize| {
+        let mut session = a.app.host.shell().session();
+        assert!(crate::test_drive::to_the_line_with_going_back(
+            &mut session,
+            n
+        ));
+        drop(session);
+        a.call("drive.stop", json!({}));
+        a.rest();
+    };
+    // The very first is one with going back, then twelve in one go, and then twelve faster ones with going back.
+    went_back(&mut a, 1);
+    for n in 2..=13 {
+        a.drive_once(n, 60);
+    }
+    for n in 14..=25 {
+        a.take_the_wheel();
+        went_back(&mut a, n);
+    }
+    let goings: Vec<Option<u32>> = a
+        .items()
+        .iter()
+        .map(|i| i.ghost.and_then(|g| g.going))
+        .collect();
+    assert_eq!(goings.iter().filter(|g| **g == Some(0)).count(), 12);
+    assert_eq!(a.items().iter().filter(|i| i.by_itself).count(), 25);
+    let mut a = a.elsewhere(&memory);
+    // But for the newest five, which are on their track.
+    let going_back: Vec<String> = (14..=20).map(|n| format!("Drive {n}")).collect();
+    assert_eq!(a.can_go(), going_back);
+    // What nobody has looked into stays. A version before this one drops what it does not know there.
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        for i in items.iter_mut().filter(|i| i.name == "Drive 20") {
+            i.ghost.as_mut().expect("a ghost").going = None;
+        }
+    }
+    a = a.elsewhere(&memory);
+    assert_eq!(a.can_go(), going_back[..6]);
+    // While the card is open, somebody watches one of them: it stays, whatever the card said.
+    a.app.offer_room();
+    a.turns(3);
+    a.says("Move your 6 oldest untouched drives to the recycle bin?");
+    let file = a.items().into_iter().find(|i| i.name == "Drive 14");
+    let show = pages::Act::Show(pages::Thing::Stored(file.expect("there").id));
+    a.app.act(&show, &a.w.ctx.clone());
+    a.rest();
+    assert!(a.names_there().contains(&"Drive 14".to_owned()));
+    a.app.desk.page = Page::Library;
+    a.turns(3);
+    a.says("Move your 5 oldest untouched drives");
+    a.press("Move them to the bin");
+    a.rest();
+    let now = a.names_kept();
+    assert_eq!(now.len(), 20);
+    let gone = |n: usize| !now.contains(&format!("Drive {n}"));
+    assert!((15..=19).all(gone) && !gone(14) && !gone(20) && !(1..=13).any(gone));
+    // Without the game nobody can say what is the best.
+    drop(a);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        items.retain(|i| i.kind == GHOST);
+    }
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    a.rest();
+    a.app.offer_room();
+    a.turns(3);
+    a.says("Add your game first.");
+}
+
+/// Only what was stored by itself and never touched goes: not what was kept by a click, claimed, named and named back, or saved as a file. That is so the next
+/// time, too.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn untouched_is_what_nobody_has_touched() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    // Twelve that stay, so that the others have no place among the best.
+    for n in 1..=12 {
+        a.drive_once(n, 0);
+    }
+    for n in 13..=17 {
+        a.drive_once(n, 60);
+    }
+    let number = |a: &App, name: &str| {
+        let there = a.on_track().into_iter();
+        there.into_iter().find(|g| g.1 == name).expect("there").0
+    };
+    // Saved as a file; named, and named back; claimed.
+    let n = number(&a, "Drive 13");
+    a.app.host.studio().wish(tmds_session::Wish::Touched(n));
+    let n = number(&a, "Drive 14");
+    for name in ["Mine", "Drive 14"] {
+        a.call(
+            "ghosts.set",
+            json!({ "ghosts": format!("g{n}"), "name": name }),
+        );
+        a.rest();
+    }
+    let n = number(&a, "Drive 15");
+    a.app.host.studio().wish(tmds_session::Wish::Mine(n, true));
+    a.rest();
+    // Kept by a click, with the switch off.
+    a.take_the_wheel();
+    a.app.host.studio().want_finished_stored(false);
+    a.finish(18, 60);
+    a.call("drive.stop", json!({ "keep": true }));
+    a.rest();
+    assert_eq!(a.names_kept().len(), 18);
+    // Five more: those are on the track then, and not the others.
+    a.app.host.studio().want_finished_stored(true);
+    for n in 19..=23 {
+        a.drive_once(n, 0);
+    }
+    let a = a.elsewhere(&memory);
+    assert_eq!(a.can_go(), ["Drive 16", "Drive 17"]);
+}
+
+/// One dialog is about those that are in its file, however many finish while it is open.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_dialog_vouches_only_for_its_own() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    trouble(&memory, Some(Trouble::Full));
+    for n in 1..=3 {
+        a.drive_once(n, 0);
+    }
+    a.app.desk.hunt.saver().asks = true;
+    a.press("Save them as a file");
+    a.rest();
+    for n in 4..=5 {
+        a.drive_once(n, 0);
+    }
+    // The button does nothing as long as the dialog is there.
+    a.press("Save them as a file");
+    a.rest();
+    assert_eq!(a.app.desk.hunt.saver().saved.len(), 1);
+    a.app.desk.hunt.saver().answers(Some("one.zip"));
+    a.rest();
+    assert_eq!(a.app.host.unsaved(), ["Drive 4", "Drive 5"]);
+    // The second dialog is closed without a file.
+    a.press("Save them as a file");
+    a.rest();
+    assert_eq!(a.app.desk.hunt.saver().saved.len(), 2);
+    a.app.desk.hunt.saver().answers(None);
+    a.rest();
+    assert_eq!(a.app.host.unsaved(), ["Drive 4", "Drive 5"]);
+}
+
+/// A friend's drive that is opened in the editor and kept without a change is still the friend's.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn an_unchanged_run_is_whose_its_original_is() {
+    let dir = Folder::new("run_of");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive_once(1, 0);
+    let fast = a.written(&memory).remove(0).1;
+    for is_own in [false, true] {
+        let memory = Memory::default();
+        let mut b = with_game(&memory);
+        let n = if is_own {
+            b.drive_once(2, 0);
+            b.on_track()[0].0
+        } else {
+            b.drive_once(2, 60);
+            b.open(&dir.file("Friend.ghost", &fast));
+            b.rest();
+            b.on_track()[1].0
+        };
+        let best = |a: &App| a.app.host.studio().read().my_best().and_then(|b| b.ghost);
+        let mine = best(&b);
+        b.call("runs.add", json!({ "of": format!("g{n}") }));
+        b.rest();
+        let run = {
+            let studio = b.app.host.studio();
+            let s = studio.read();
+            (1..20).find(|n| s.doc.run(*n).is_some()).expect("a run")
+        };
+        // Another paint is no other drive.
+        b.call(
+            "ghosts.set",
+            json!({ "ghosts": format!("g{run}"), "skin": 9 }),
+        );
+        b.call("runs.keep", json!({ "run": format!("g{run}") }));
+        b.rest();
+        let from = if is_own { DRIVE } else { FILE };
+        assert_eq!(b.froms().last(), Some(&some(from)), "{is_own}");
+        assert_eq!(best(&b), mine);
+    }
+}
+
+/// "Close anyway" is said of the drives that were named. One that comes after that is asked about.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn close_anyway_covers_what_was_named() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    trouble(&memory, Some(Trouble::Full));
+    a.drive_once(1, 0);
+    let stays = |a: &mut App| {
+        a.w.closes = true;
+        let app = &mut a.app;
+        a.w.frame(Vec::new(), |ui| {
+            let ctx = ui.ctx().clone();
+            app.asks_before_closing(&ctx);
+        });
+        let stays = a.w.asked.contains(&egui::ViewportCommand::CancelClose);
+        a.rest();
+        stays
+    };
+    // The first time it tries once more to write it.
+    while !a.w.text.contains("Close anyway") {
+        assert!(stays(&mut a));
+    }
+    a.press("Close anyway");
+    a.finish(2, 0);
+    for _ in 0..3 {
+        assert!(stays(&mut a), "nobody has said that Drive 2 may go");
+    }
+    a.says("Drive 1 and Drive 2 are not stored on this device.");
+    a.press("Close anyway");
+    assert!(!stays(&mut a));
 }

@@ -82,6 +82,11 @@ impl State {
         self.finished.last
     }
 
+    /// The file of the ghost that this kept run was copied from, if nobody has changed anything: it is still the drive of whoever drove that one.
+    pub fn same_drive_as(&self, number: u32) -> Option<&Arc<[u8]>> {
+        self.same_drive.get(&number)
+    }
+
     /// Whether a program has driven this ghost, or has put it together.
     pub fn is_by_program(&self, number: u32) -> bool {
         self.by_program.contains(&number)

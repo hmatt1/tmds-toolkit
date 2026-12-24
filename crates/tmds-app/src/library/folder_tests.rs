@@ -56,6 +56,7 @@ pub fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
         on: None,
         look: None,
         from: None,
+        by_itself: false,
     }
 }
 

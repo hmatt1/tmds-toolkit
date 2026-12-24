@@ -680,6 +680,7 @@ impl Session {
         s.brought = BTreeSet::new();
         s.copies = BTreeMap::new();
         s.by_program = BTreeSet::new();
+        s.same_drive = BTreeMap::new();
         s.named = 0;
     }
 

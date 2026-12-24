@@ -50,7 +50,8 @@ pub const ASKED: &str = "asked";
 
 /// One of these words, if somebody else has written it.
 pub fn whence(word: &str) -> Option<&'static str> {
-    [DRIVE, FILE, PROGRAM].into_iter().find(|w| *w == word)
+    let all = [DRIVE, FILE, PROGRAM, ASKED];
+    all.into_iter().find(|w| *w == word)
 }
 /// Before the kind of a thing that is in the recycle bin, whatever kind that is. Older versions know no such kind, and show it nowhere.
 const DELETED: &str = "deleted_";
@@ -116,6 +117,10 @@ pub struct Item {
     /// Where a ghost is from: [`DRIVE`], [`FILE`] or [`PROGRAM`]. Without it nobody knows, as with all that were kept before there was this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// It was stored by itself after its finish, and nobody has done anything with it since: only such drives go when somebody makes room
+    /// (`docs/studio/hunting.md` 7). Whatever a person does with it takes the mark away for good.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_itself: bool,
     /// Only in the recycle bin: when it got there (`since`), [`how`], by whom ([`by`]), and what its file was called (`was`). An older version of a save
     /// has the id of that save, too (`of`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +222,8 @@ pub struct NewItem {
     pub look: Option<Value>,
     /// As [`Item::from`].
     pub from: Option<&'static str>,
+    /// As [`Item::by_itself`].
+    pub by_itself: bool,
 }
 
 /// One change to the library. Things that are there are meant by their id **and** their bytes, so that a window that has not noticed
@@ -262,8 +269,11 @@ pub enum Edit {
     /// Where these ghosts are from ([`Item::from`]). What is not there any more is left out.
     From {
         items: Vec<Meant>,
-        from: &'static str,
+        /// `None`: nobody has said anything.
+        from: Option<&'static str>,
     },
+    /// Somebody cares for these: they were not only stored by themselves.
+    Touch(Vec<Meant>),
     /// How ghosts look now, by the hash of their files. What is not there any more is left out.
     Look(Vec<(String, Option<Value>)>),
 }
@@ -287,6 +297,7 @@ impl Edit {
             | Self::PutBack(_)
             | Self::Delete(_)
             | Self::From { .. }
+            | Self::Touch(_)
             | Self::Look(_) => None,
         }
     }
@@ -757,6 +768,7 @@ impl Index {
         i.kind = i.own_kind().to_owned();
         i.bin = None;
         i.put_back = Some(now);
+        i.by_itself = false;
         let file = std::mem::replace(&mut i.file, was.clone());
         self.wants(&was);
         self.lets_go(&file);
@@ -827,7 +839,9 @@ impl Index {
                 self.changed(now);
             }
             Edit::Rename { id, file, name } => {
-                self.meant(id, file)?.name.clone_from(name);
+                let i = self.meant(id, file)?;
+                i.name.clone_from(name);
+                i.by_itself = false;
                 self.changed(now);
             }
             Edit::Place { id, file, on } => {
@@ -837,7 +851,16 @@ impl Index {
             Edit::From { items, from } => {
                 for (id, file) in items {
                     if let Ok(i) = self.meant(id, file) {
-                        i.from = Some((*from).to_owned());
+                        i.from = from.map(str::to_owned);
+                        i.by_itself = false;
+                    }
+                }
+                self.changed(now);
+            }
+            Edit::Touch(items) => {
+                for (id, file) in items {
+                    if let Ok(i) = self.meant(id, file) {
+                        i.by_itself = false;
                     }
                 }
                 self.changed(now);
@@ -849,6 +872,7 @@ impl Index {
                     let id = id.map(|i| i.id.clone());
                     if let Some(i) = self.items.iter_mut().find(|i| Some(&i.id) == id.as_ref()) {
                         i.look.clone_from(look);
+                        i.by_itself = false;
                     }
                 }
                 self.changed(now);
@@ -995,6 +1019,7 @@ impl Index {
             on: new.on.clone(),
             look: new.look.clone(),
             from: new.from.map(str::to_owned),
+            by_itself: new.by_itself,
             bin: None,
             put_back: None,
             more: Map::new(),
@@ -1019,6 +1044,7 @@ impl Index {
             added: 0,
             updated: None,
             look: None,
+            by_itself: false,
             bin: None,
             put_back: None,
             more: Map::new(),
@@ -1061,6 +1087,7 @@ mod tests {
             on: None,
             look: None,
             from: None,
+            by_itself: false,
         }
     }
 

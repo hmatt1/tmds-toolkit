@@ -19,6 +19,7 @@ mod drive_tests;
 mod error;
 #[cfg(test)]
 mod examples;
+mod film;
 mod finished;
 #[cfg(test)]
 mod finished_tests;
@@ -76,6 +77,7 @@ pub use csv::{CsvChange, CsvPreview, CsvRow, without_names};
 pub use document::{Document, EditCx, Part, Value, Whose};
 pub use drive::{COUNTDOWN, Check, Driving, Ended, Grade, Preparing, Wheel};
 pub use error::{Error, Kind};
+pub use film::{VideoKind, VideoOver, VideoQuality, VideoSize};
 pub use finished::{AtFinish, Fate};
 pub use frame::{CarOptions, Placed, cars, rolled};
 pub use ghost_looks::{

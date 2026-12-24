@@ -46,15 +46,19 @@ pub struct Host {
     pub pads: pads::Pads,
     /// The person has been told which drives go with the game that is closed next.
     pub drives_may_go: bool,
-    /// The person has been told which drives go with the window.
+    /// What the question before the window closes has named: drives, and whether a video. And what the person has said may go.
     #[cfg(not(target_arch = "wasm32"))]
-    pub window_may_close: bool,
+    pub asked_about: (Vec<String>, bool),
+    #[cfg(not(target_arch = "wasm32"))]
+    pub window_may_close: Option<(Vec<String>, bool)>,
     /// Something is being written into the library, and would be lost with the page.
     pub keeping: bool,
     /// The names of drives that are only open, and on no track, so that the session does not know of them.
     pub only_open: Vec<String>,
     /// How ghosts look could not be stored yet, and would be lost with the window.
     pub looks_wait: bool,
+    /// A film is being made, or waits to be downloaded, and would be lost with the window.
+    pub films: bool,
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
@@ -63,6 +67,26 @@ pub struct Host {
     pub goes: goes::Goes,
     #[cfg(not(target_arch = "wasm32"))]
     door: door::Door,
+}
+
+/// A session's jobs on this thread, for as long as `more` says so.
+fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy) {
+    loop {
+        let slice = shell.session().next_slice();
+        let Some(mut slice) = slice else { break };
+        slice.go(more);
+        shell.session().give_back(slice);
+        if !more() {
+            break;
+        }
+    }
+}
+
+/// A turn of the jobs of a session that has no window, as a film's: all on this thread.
+pub fn work_here(shell: &Shell, more: impl Fn() -> bool + Copy) {
+    shell.session().start_jobs();
+    shell.answer_asks(more);
+    go_on(shell, more);
 }
 
 impl Host {
@@ -101,10 +125,13 @@ impl Host {
             pads: pads::Pads::default(),
             drives_may_go: false,
             #[cfg(not(target_arch = "wasm32"))]
-            window_may_close: false,
+            asked_about: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            window_may_close: None,
             keeping: false,
             only_open: Vec::new(),
             looks_wait: false,
+            films: false,
             #[cfg(target_arch = "wasm32")]
             leave: leave::Leave::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -167,6 +194,7 @@ impl Host {
             self.leave.asks(
                 self.keeping
                     || self.looks_wait
+                    || self.films
                     || !self.only_open.is_empty()
                     || session.has_unsaved(),
             );
@@ -193,15 +221,7 @@ impl Host {
         self.shell.session().start_jobs();
         self.shell.answer_asks(more);
         match &mut self.runner {
-            Runner::Here => loop {
-                let slice = self.shell.session().next_slice();
-                let Some(mut slice) = slice else { break };
-                slice.go(more);
-                self.shell.session().give_back(slice);
-                if !more() {
-                    break;
-                }
-            },
+            Runner::Here => go_on(&self.shell, more),
             #[cfg(not(target_arch = "wasm32"))]
             Runner::Thread(w) => {
                 let mut session = self.shell.session();

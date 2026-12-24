@@ -289,3 +289,19 @@ fn what_goes_on_from_another_drive_is_no_best() {
         Some((Verdict::Apart(FROM_ANOTHER), None))
     );
 }
+
+/// The host may only tell of the best when this very drive is stored already: then nothing is said, and not that it is as fast as itself.
+#[test]
+fn a_drive_is_not_held_against_itself() {
+    let mut s = session();
+    let track = source(&s);
+    let time = finish(&mut s, 0);
+    s.hand_over();
+    let worth = Worth { time_raw: time };
+    s.set_best(track, Some(Best { worth, ghost: None }));
+    s.advance(1.0 / 60.0, SEEN);
+    assert_eq!(s.state().verdict(), None);
+    // The next one is.
+    finish(&mut s, 0);
+    assert_eq!(s.state().verdict().map(|v| v.0), Some(Verdict::AsGood));
+}

@@ -121,6 +121,10 @@ fn a_hidden_window_serves_calls_and_plays() {
                 .expect("the app is there");
             answer.unwrap_or_else(|e| panic!("{name}: {e}"))
         };
+        // On a slow computer the race is still being worked out, and the clock waits for that.
+        while call("playback.get", json!({}))["waiting"] == "loading" {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         call("playback.play", json!({}));
         let start = Instant::now();
         for i in 0..100 {

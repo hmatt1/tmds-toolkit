@@ -20,7 +20,7 @@ use tmds_session::{
 
 use super::*;
 use crate::library::ghost::{self, Facts, Look, Print, Prints};
-use crate::library::index::{DRIVE, PROGRAM};
+use crate::library::index::{DRIVE, PROGRAM, whence};
 
 /// Ghosts out of the library that are on their track when it is opened: the newest. More would fill it, and the bar under the picture, which has
 /// two buttons for each.
@@ -146,9 +146,12 @@ impl Links {
             .or_insert_with(|| vec![on]);
     }
 
-    /// The person says so, whatever was said before.
-    pub fn is_really_from(&mut self, file: &str, from: &'static str) {
-        self.from.insert(file.to_owned(), from);
+    /// The person says so, whatever was said before. `None`: they take back what they have said.
+    pub fn is_really_from(&mut self, file: &str, from: Option<&'static str>) {
+        match from {
+            Some(from) => self.from.insert(file.to_owned(), from),
+            None => self.from.remove(file),
+        };
         self.here = best::Here::default();
     }
 
@@ -468,9 +471,26 @@ impl TmdsApp {
             let is_done = |l: &Link| l.gone || l.file == whole.sha1;
             all.retain(|l| l.number != number && !(l.number == REPLACED && is_done(l)));
             // Only what comes this way was driven or put together here. Who has kept it does not matter.
-            let by_program = self.host.shell().session().state().is_by_program(number);
-            let from = if by_program { PROGRAM } else { DRIVE };
-            self.desk.links.is_from(&whole.sha1, from);
+            let (by_program, original) = {
+                let shell = self.host.shell();
+                let session = shell.session();
+                let s = session.state();
+                (s.is_by_program(number), s.same_drive_as(number).cloned())
+            };
+            let from = match original {
+                _ if by_program => Some(PROGRAM),
+                // A run that nobody has changed is the drive of whoever drove its original.
+                Some(bytes) => {
+                    let hash = sha1_smol::Sha1::from(&bytes[..]).digest().to_string();
+                    self.whence(&hash).and_then(whence)
+                }
+                None => Some(DRIVE),
+            };
+            if let Some(from) = from {
+                self.desk.links.is_from(&whole.sha1, from);
+            }
+            let is_one_go = best::is_in_one_go(&whole.bytes);
+            self.desk.links.going.insert(whole.sha1.clone(), is_one_go);
             self.link_and_store(number, whole, name, file.track);
         }
     }
@@ -538,6 +558,7 @@ impl TmdsApp {
             Wish::Watch => return self.desk.hunt.watch(),
             Wish::Mine(n, yes) => return self.is_mine(n, yes),
             Wish::AllMine(yes) => return self.are_mine(yes),
+            Wish::Touched(n) => return self.touch(n),
         };
         let link = self.desk.links.all.iter().find(|l| l.number == number);
         let Some(file) = link.map(|l| l.file.clone()) else {
@@ -1178,5 +1199,21 @@ impl TmdsApp {
     /// The person has this one as a file.
     pub(super) fn has_file(&mut self, file: &str) {
         self.desk.links.have_files.insert(file.to_owned());
+        self.is_cared_for(file);
+    }
+
+    /// Whoever saves a ghost as a file wants it, whatever becomes of that file.
+    fn touch(&mut self, number: u32) {
+        let file = self.desk.links.there().find(|(n, _)| *n == number);
+        if let Some(file) = file.map(|(_, f)| f.to_owned()) {
+            self.is_cared_for(&file);
+        }
+    }
+
+    fn is_cared_for(&mut self, file: &str) {
+        let item = self.desk.library.with_file(file).filter(|i| i.by_itself);
+        if let Some(item) = item.map(Item::meant) {
+            self.desk.library.change(Edit::Touch(vec![item]), None);
+        }
     }
 }

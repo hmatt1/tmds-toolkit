@@ -26,7 +26,7 @@ pub fn box_id(ghost: GhostKey) -> egui::Id {
 }
 
 /// The bar's width from which everything but the timeline fits one row, and from which the live line needs one row only.
-const ONE_ROW: f32 = 1040.0;
+const ONE_ROW: f32 = 1155.0;
 const TWO_ROWS: f32 = 640.0;
 /// The room for the speed, whichever it is: on a phone and elsewhere. And for the box that shows a ghost.
 const SPEED: [f32; 2] = [40.0, 46.0];
@@ -120,7 +120,17 @@ impl TracksView {
         } else {
             let has_room = ui.available_width() >= TWO_ROWS;
             ui.horizontal_wrapped(|ui| self.transport(ui, has_room));
-            ui.horizontal_wrapped(whom);
+            ui.horizontal_wrapped(|ui| {
+                whom(ui);
+                if !has_room {
+                    // On a phone there is room beside the last medal.
+                    self.film_button(
+                        &mut Widgets::new(ui, &self.playback.studio),
+                        "Video\u{2026}",
+                        0.0,
+                    );
+                }
+            });
         }
         self.timeline(ui);
         // What changes while a ghost drives never wraps. Where it is too long for one line it has two.
@@ -179,6 +189,9 @@ impl TracksView {
         self.drive_button(w, has_room);
         self.sound_buttons(w, 30.0);
         w.enabled = anyone;
+        if has_room {
+            self.film_button(w, "Save as video\u{2026}", 30.0);
+        }
         let restart = egui::Button::new("Restart").min_size(egui::vec2(0.0, 30.0));
         w.button(restart, "Back to the start", || {
             PlaybackSeek::of(Moment::Step(start))

@@ -309,12 +309,7 @@ impl crate::Session {
     /// and the smoke of all cars it depends on the moment whose they are. What has failed is not waited for.
     pub fn prepare_looks(&mut self) -> bool {
         let keys = self.state().looked_at();
-        self.want_sounds(&keys);
-        let s = self.state();
-        keys.into_iter().all(|key| {
-            let driver = s.race.as_ref().and_then(|r| r.driver(key));
-            driver.is_some_and(|d| s.motions.has(key, d)) && !self.is_at_sounds_of(key)
-        })
+        self.are_worked_out(&keys)
     }
 }
 

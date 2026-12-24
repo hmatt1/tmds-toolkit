@@ -55,6 +55,8 @@ pub enum Wish {
     Watch,
     /// The person has driven this ghost, or has not.
     Mine(u32, bool),
+    /// The person saves this ghost as a file: somebody cares for it.
+    Touched(u32),
     /// All ghosts of the open track are the person's of which nobody has said anything ([`State::unknown_here`]), or they want to say it one by one.
     AllMine(bool),
 }
@@ -105,6 +107,15 @@ pub struct Studio(Rc<Inner>);
 impl Studio {
     pub fn read(&self) -> Ref<'_, State> {
         Ref::map(self.0.session.borrow(), Session::state)
+    }
+
+    /// The race as it is now, for a film ([`Session::for_film`]).
+    ///
+    /// # Errors
+    /// There is nothing to film.
+    pub fn for_film(&self, countdown: bool) -> Result<Shell, Error> {
+        let film = self.0.session.borrow().for_film(countdown)?;
+        Ok(Shell::around(film))
     }
 
     /// Runs a command for the person at the app, before the picture is drawn or at the end of this pass of the UI.
@@ -274,6 +285,14 @@ impl Default for Shell {
 }
 
 impl Shell {
+    /// Around a session that is there already, such as a film's ([`Session::for_film`]).
+    pub fn around(session: Session) -> Self {
+        Self(Rc::new(Inner {
+            session: RefCell::new(session),
+            ..Inner::default()
+        }))
+    }
+
     /// The end for the views.
     pub fn studio(&self) -> Studio {
         Studio(Rc::clone(&self.0))

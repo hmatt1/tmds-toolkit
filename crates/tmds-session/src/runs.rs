@@ -429,6 +429,7 @@ impl Ending {
 }
 
 /// What the buttons of a run come to.
+#[derive(Clone)]
 pub struct Driven {
     run: Arc<Run>,
     drive: Drive,
@@ -1362,6 +1363,8 @@ impl RunsKeep {
         let ghost = Ghost::decode(&bytes);
         let ghost = ghost.map_err(|e| Error::new(Kind::Internal, e.to_string()))?;
         let file = GhostFile::new(track, &bytes, &ghost);
+        let original = Arc::clone(&d.run.original.bytes);
+        let original = d.run.changed_from().is_none().then_some(original);
         let hide = s.too_many(track);
         let is_saved = d.is_whole() && !state.unsaved_runs().any(|other| other == n);
         let is_saved = is_saved && state.saved_runs.contains_key(&n);
@@ -1379,6 +1382,10 @@ impl RunsKeep {
         })?;
         // It may have been a ghost before, with other buttons: what the person has as a file is that one.
         s.state_mut().saved.remove(&n);
+        match original {
+            Some(original) => s.state_mut().same_drive.insert(n, original),
+            None => s.state_mut().same_drive.remove(&n),
+        };
         s.has_drive(n);
         if is_saved {
             s.mark_saved(n);

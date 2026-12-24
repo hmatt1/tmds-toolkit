@@ -26,6 +26,12 @@ mod drive_hint;
 mod drive_tests;
 mod editor;
 mod fade;
+pub mod film;
+mod film_card;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod film_making_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod film_tests;
 mod finish_line;
 mod fit;
 mod foreground;
@@ -85,11 +91,12 @@ use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
 use tmds_render::Camera;
-use tmds_session::{Against, Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
+use tmds_session::{Against, Audience, Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
 use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
 use crate::data_source::DataSource;
+use crate::films::Films;
 use crate::model_view::camera::{Orbit, Pointer, focus_ring};
 use crate::model_view::{GpuView, Library};
 use crate::rom_source::RomSource;
@@ -251,6 +258,10 @@ struct TracksView {
     has_dragged: bool,
     /// The picture's id, to know whether it has the keyboard.
     view_id: Option<egui::Id>,
+    /// Who looks at it: a film has a view of its own ([`film`]).
+    audience: Audience,
+    films: Films,
+    film_card: film_card::FilmCard,
 }
 
 impl TracksView {
@@ -261,6 +272,12 @@ impl TracksView {
             cx.render_state.as_ref().map(GpuView::new),
             cx.studio.clone(),
         )
+        .with_films(cx.films.clone())
+    }
+
+    fn with_films(mut self, films: Films) -> Self {
+        self.films = films;
+        self
     }
 
     fn with_source(
@@ -269,9 +286,17 @@ impl TracksView {
         gpu: Option<GpuView>,
         studio: Studio,
     ) -> Self {
+        Self::with_library(rom, Library::new(Some(source)), gpu, studio)
+    }
+
+    fn with_library(
+        rom: Option<Rc<RomSource>>,
+        library: Library,
+        gpu: Option<GpuView>,
+        studio: Studio,
+    ) -> Self {
         // Playing may have begun before this view was there.
         let went_behind = studio.read().stage.transport.went_behind;
-        let library = Library::new(Some(source));
         let foreground = foreground::Foreground::new(rom.as_deref());
         Self {
             rom,
@@ -326,6 +351,9 @@ impl TracksView {
             on_board: false,
             has_dragged: false,
             view_id: None,
+            audience: Audience::Person,
+            films: Films::default(),
+            film_card: film_card::FilmCard::default(),
         }
     }
 
@@ -1084,7 +1112,7 @@ impl TracksView {
         }
         self.lab_over(ui, rect, &camera, &mut taken);
         self.ghost_names(ui, rect, &camera, &cars, &mut taken);
-        self.lines_legend(ui, rect.shrink(8.0));
+        self.lines_legend(ui, rect.shrink(8.0), self.playback.names);
         self.editor_marks(ui, rect, &camera);
         if (self.mode == Mode::Overview || self.mode.needs_ghost()) && !self.is_driving() {
             focus_ring(ui, rect, &response);
@@ -1667,6 +1695,7 @@ impl SourceView for TracksView {
         }
         self.list.choices(s);
         self.lab.choices(s);
+        self.film_card.choices(s);
         let panels = [Some("tracks.list"), Some("tracks.details")];
         s.panels(panels, &mut self.panels, &mut self.width);
         if s.takes("tracks.time_of_day")
@@ -1675,6 +1704,15 @@ impl SourceView for TracksView {
             self.set_time_of_day(self.time_chosen.unwrap_or(own));
         }
         self.screen.render_needed |= s.takes_any();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn film(
+        &self,
+        ctx: &egui::Context,
+        order: &film::FilmOrder,
+    ) -> Result<film::RaceFilm, tmds_session::Error> {
+        self.race_film(ctx, order)
     }
 
     fn open_track(&mut self, track: TrackSource) {
@@ -1725,6 +1763,7 @@ impl SourceView for TracksView {
         if self.drive_ui(ui) {
             return;
         }
+        self.leave_the_film_card(ui.ctx());
         self.prepare_own(ui.available_width());
         if self.selected.is_none()
             && let Some(first) = TrackSource::parse(&self.last_track)
@@ -1790,6 +1829,7 @@ impl SourceView for TracksView {
         let rect = ui.available_rect_before_wrap();
         self.viewport(ui);
         self.sound_over(ui, rect);
+        self.film_over(ui, rect);
     }
 }
 

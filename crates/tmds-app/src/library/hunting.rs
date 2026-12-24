@@ -68,6 +68,11 @@ impl Hunt {
         self.tries = true;
     }
 
+    /// Whether this one is being written just now without anybody having asked for it.
+    pub fn is_writing(&self, file: &str) -> bool {
+        self.busy.as_deref() == Some(file)
+    }
+
     /// Whether this one is not written yet.
     pub fn waits(&self, file: &str) -> bool {
         self.waiting.iter().any(|w| w.file == file)
@@ -75,8 +80,8 @@ impl Hunt {
 
     /// The files that were saved.
     #[cfg(test)]
-    pub fn saved(&mut self) -> &mut Vec<(String, Vec<u8>)> {
-        &mut self.saver.saved
+    pub fn saver(&mut self) -> &mut Saver {
+        &mut self.saver
     }
 
     pub fn watch(&mut self) {
@@ -291,6 +296,14 @@ impl TmdsApp {
         waits.map(|h| h.name.clone()).collect()
     }
 
+    /// The same without those that somebody has as a file.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app) fn names_only_here(&self) -> Vec<String> {
+        let open = self.desk.ghosts.iter().map(|g| &g.held);
+        let is_only_here = |h: &&Held| self.only_here().any(|w| w.file == h.file.sha1);
+        open.filter(is_only_here).map(|h| h.name.clone()).collect()
+    }
+
     /// Those that nobody has as a file either.
     fn only_here(&self) -> impl Iterator<Item = &Waits> {
         let desk = &self.desk;
@@ -350,7 +363,10 @@ impl TmdsApp {
             if !whole {
                 return;
             }
-            save = ui.button(format!("Save {them} as a file")).clicked();
+            // One dialog at a time: what comes of it is about those that were in its file.
+            let button = egui::Button::new(format!("Save {them} as a file"));
+            let can = !self.desk.hunt.saver.is_busy();
+            save = ui.add_enabled(can, button).clicked();
             if makes_room && bin > 0 {
                 let text = format!("Empty the bin ({})", rules::size(bin));
                 if ui.button(text).clicked() {
@@ -396,6 +412,7 @@ impl TmdsApp {
             on: h.on.clone(),
             look: None,
             from: Some(DRIVE),
+            by_itself: false,
         });
         let index = Index::of(items, 0).only(|_| true);
         let files = held
@@ -472,13 +489,18 @@ impl TmdsApp {
             self.host.shell().session().found_finished(track, &file);
         }
         if missing > 0 {
-            let (n, was) = match missing {
-                1 => ("1 finished drive".to_owned(), "was"),
-                n => (format!("{n} finished drives"), "were"),
+            // The tab may still be there: nobody can say from here.
+            let (n, are, them, they) = match missing {
+                1 => ("1 finished drive".to_owned(), "is", "it was", "it is"),
+                n => (
+                    format!("{n} finished drives"),
+                    "are",
+                    "they were",
+                    "they are",
+                ),
             };
             let text = format!(
-                "{n} {was} not stored yet when the page was closed the last time, and could not be saved: there was no room for {}.",
-                if missing == 1 { "it" } else { "them" }
+                "{n} {are} not stored. If the tab in which {them} driven is still open, go back to it. If not, {they} lost: there was no room to leave more."
             );
             self.warn(text, None);
         }

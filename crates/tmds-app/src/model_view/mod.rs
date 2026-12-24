@@ -61,8 +61,19 @@ pub fn open(cx: &OpenContext<'_>) -> Tabs {
 /// health (uncaptured errors, loss).
 pub struct SharedGpu {
     pub(crate) rs: egui_wgpu::RenderState,
-    pub(crate) renderer: RefCell<tr::Renderer>,
+    pub(crate) renderer: Rc<RefCell<tr::Renderer>>,
     pub(crate) health: tr::GpuHealth,
+}
+
+impl SharedGpu {
+    /// The same renderer and the same models for another egui on the same device, as a film has one.
+    pub(crate) fn on(&self, rs: &egui_wgpu::RenderState) -> Rc<Self> {
+        Rc::new(Self {
+            rs: rs.clone(),
+            renderer: Rc::clone(&self.renderer),
+            health: self.health.clone(),
+        })
+    }
 }
 
 thread_local! {
@@ -100,7 +111,7 @@ fn shared_gpu_with(
         let health = tr::GpuHealth::install_waking(&rs.device, wake);
         let g = Rc::new(SharedGpu {
             rs: rs.clone(),
-            renderer: RefCell::new(tr::Renderer::new(&rs.device, &rs.queue)),
+            renderer: Rc::new(RefCell::new(tr::Renderer::new(&rs.device, &rs.queue))),
             health,
         });
         *s = Some(Rc::clone(&g));
@@ -215,8 +226,12 @@ pub(crate) const NO_ROOM: &str = "There is no room for the picture on the graphi
 
 impl GpuView {
     pub(crate) fn new(rs: &egui_wgpu::RenderState) -> Self {
+        Self::of(shared_gpu(rs))
+    }
+
+    pub(crate) fn of(shared: Rc<SharedGpu>) -> Self {
         Self {
-            shared: shared_gpu(rs),
+            shared,
             model: None,
             target: None,
             texture: None,

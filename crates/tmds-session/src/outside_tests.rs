@@ -259,7 +259,7 @@ fn every_from_and_to_is_seen() {
             seen += usize::from(is_file);
         }
     }
-    assert_eq!(seen, 5, "ghosts.import, two for tables, two for writing");
+    assert_eq!(seen, 6, "ghosts.import, two for tables, three for writing");
 }
 
 #[test]
@@ -489,7 +489,9 @@ fn removing_is_not_the_end() {
 fn limits_are_as_the_schemas_say() {
     use crate::shape::LIMITS;
     let mut s = with_a_run();
-    for (method, field, min, max) in LIMITS.iter().filter(|l| l.0 != "tracks.open") {
+    // Those of the host's commands are tried where the host is.
+    let is_ours = |method: &str| spec(method).is_some_and(|s| !s.of_the_host);
+    for (method, field, min, max) in LIMITS.iter().filter(|l| is_ours(l.0)) {
         let base = match *method {
             "camera.set" => json!({ "of": "behind" }),
             "ghosts.set" => json!({ "ghosts": "g1" }),

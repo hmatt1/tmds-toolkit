@@ -60,6 +60,12 @@ struct Runner {
 }
 
 impl TmdsApp {
+    /// Whether a ghost was driven in one go. `None`: nobody has looked into its file yet.
+    pub(super) fn is_one_go(&self, file: &str, facts: Facts) -> Option<bool> {
+        let told = facts.going.map(is_one_go);
+        told.or_else(|| self.desk.links.going.get(file).copied())
+    }
+
     /// Where this one is from, as far as anybody has said.
     pub(super) fn whence(&self, file: &str) -> Option<&str> {
         let item = self.desk.library.with_file(file);
@@ -172,12 +178,14 @@ impl TmdsApp {
     }
 
     fn is_known_to_be_one_go(&self, r: &Runner) -> Option<bool> {
-        if let Some(known) = self.desk.links.going.get(&r.file) {
-            return Some(*known);
-        }
-        let mut open = self.desk.ghosts.iter();
-        let open = open.find(|g| g.held.file.sha1 == r.file);
-        open.map(|g| is_in_one_go(&g.held.file.bytes))
+        let item = self.desk.library.with_file(&r.file).and_then(|i| i.ghost);
+        let known = item.and_then(|facts| self.is_one_go(&r.file, facts));
+        let known = known.or_else(|| self.desk.links.going.get(&r.file).copied());
+        known.or_else(|| {
+            let mut open = self.desk.ghosts.iter();
+            let open = open.find(|g| g.held.file.sha1 == r.file)?;
+            Some(is_in_one_go(&open.held.file.bytes))
+        })
     }
 
     /// Has a file read that nobody has looked into: `ghost_out_of_library` notes what it says.
@@ -223,7 +231,7 @@ impl TmdsApp {
 
     /// The person says whether they have driven this one.
     pub(super) fn is_mine(&mut self, number: u32, yes: bool) {
-        let from = if yes { DRIVE } else { FILE };
+        let from = Some(if yes { DRIVE } else { FILE });
         let file = self.desk.links.there().find(|(n, _)| *n == number);
         let Some(file) = file.map(|(_, f)| f.to_owned()) else {
             return;
@@ -238,18 +246,24 @@ impl TmdsApp {
     /// All of the open track that nobody has said anything of are theirs; or they say it one by one, and are not asked again.
     pub(super) fn are_mine(&mut self, yes: bool) {
         let items = self.desk.links.here.unknown.clone();
-        let from = if yes { DRIVE } else { ASKED };
-        if !items.is_empty() {
-            self.desk.library.change(Edit::From { items, from }, None);
+        let from = Some(if yes { DRIVE } else { ASKED });
+        if items.is_empty() {
+            return;
+        }
+        let all = items.clone();
+        self.desk.library.change(Edit::From { items, from }, None);
+        if yes {
+            self.are_yours_now(all.len(), all, None);
         }
     }
 
     // --- when the library is full ---------------------------------------------------------------------------
 
     /// The oldest drives that were stored by themselves and that nobody has touched since, of all tracks. What stays: a name of its own, looks, tags, a lock;
-    /// what was put back out of the bin, or is a file; what is on its track now; the best ones of each track; and every drive that was the best when it was
-    /// driven, and so the first one and the first of each medal.
-    pub(super) fn untouched_drives(&self) -> Vec<Item> {
+    /// what was put back out of the bin, kept by a click, or is a file; what is on its track now, or on its way there; the best ones of each track; and every drive that was the best when it was
+    /// driven, and so the first of each medal; and the very first finish. **Only what is known to be driven in one go takes one of these places,** and nothing goes
+    /// of which nobody knows how it was driven.
+    pub(in crate::app) fn untouched_drives(&self) -> Vec<Item> {
         let items = self.desk.library.index().into_iter().flat_map(|i| &i.items);
         let mine = items.filter(|i| i.kind == GHOST && i.from.as_deref() == Some(DRIVE));
         let mut tracks: BTreeMap<TrackSource, Vec<&Item>> = BTreeMap::new();
@@ -263,6 +277,11 @@ impl TmdsApp {
             let finished = || {
                 let all = all.iter().copied();
                 all.filter_map(|i| Some((worth_of(i.ghost?)?.rank(), i)))
+            };
+            stay.extend(finished().next().map(|f| f.1.id.as_str()));
+            let finished = || {
+                let is_one_go = |i: &Item| self.is_one_go(&i.file, i.ghost?);
+                finished().filter(move |f| is_one_go(f.1) == Some(true))
             };
             let mut ranks: Vec<_> = finished().map(|(rank, _)| rank).collect();
             ranks.sort_unstable();
@@ -284,6 +303,8 @@ impl TmdsApp {
                 && !stay.contains(i.id.as_str())
                 && !links.have_files.contains(&i.file)
                 && links.number_of(&i.file).is_none()
+                && !links.is_watched(&i.file)
+                && !self.desk.wanted.iter().any(|(id, _)| *id == i.id)
         };
         let mut all: Vec<Item> = tracks
             .values()
@@ -296,7 +317,7 @@ impl TmdsApp {
     }
 
     /// Shows which would go. Nothing has gone yet.
-    pub(super) fn offer_room(&mut self) {
+    pub(in crate::app) fn offer_room(&mut self) {
         let mut all = self.untouched_drives();
         all.truncate(AT_ONCE);
         self.desk.room = Some(all.iter().map(Item::meant).collect());
@@ -308,16 +329,20 @@ impl TmdsApp {
         let Some(wanted) = &self.desk.room else {
             return;
         };
-        let index = self.desk.library.index();
-        let there = wanted
-            .iter()
-            .filter_map(|(id, file)| index?.item(id).filter(|i| i.file == *file));
-        // Whatever has happened to one since: it stays.
-        let there: Vec<Item> = there.filter(|i| i.is_untouched_drive()).cloned().collect();
+        // Whatever has happened to one since, it stays: opened, watched, raced, or the best by now.
+        let there = self.untouched_drives().into_iter();
+        let there: Vec<Item> = there.filter(|i| wanted.contains(&i.meant())).collect();
+        let has_game = self.desk.game.is_some();
         let mut done = false;
         let mut goes = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if !has_game {
+                ui.strong("Add your game first.");
+                ui.label("Without it nobody can tell on which track a drive was driven, and which are your best there.");
+                done = ui.button("OK").clicked();
+                return;
+            }
             if there.is_empty() {
                 ui.strong("There are no drives here that nobody would miss.");
                 ui.label(format!("Every one has a name, looks or a tag of its own, was your best once, or is one of the ten {BEST_ONES} on its track. Move to the bin what you don't need."));
@@ -358,11 +383,14 @@ impl TmdsApp {
 }
 
 impl Item {
-    /// It was stored by itself after its finish, and nobody has done anything with it since.
+    /// It was stored by itself after its finish, and nobody has done anything with it since. A version that does not know the mark may have given it a name.
     pub fn is_untouched_drive(&self) -> bool {
         self.kind == GHOST
             && self.from.as_deref() == Some(DRIVE)
-            && self.ghost.and_then(worth_of).is_some()
+            && self.by_itself
+            && self
+                .ghost
+                .is_some_and(|g| worth_of(g).is_some() && g.going.is_some())
             && drive_number(&self.name).is_some()
             && self.look.is_none()
             && self.put_back.is_none()

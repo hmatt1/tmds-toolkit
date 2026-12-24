@@ -104,6 +104,19 @@ pub trait SourceView {
     fn save_request(&mut self) -> Option<SaveRequest> {
         None
     }
+    /// The race that this view shows, for a film that a command asks for. `ctx`: the window's.
+    ///
+    /// # Errors
+    /// There is none, or not yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn film(
+        &self,
+        _ctx: &egui::Context,
+        _order: &crate::tracks::film::FilmOrder,
+    ) -> Result<crate::tracks::film::RaceFilm, tmds_session::Error> {
+        let text = "no race is on the screen";
+        Err(tmds_session::Error::needs("track", text))
+    }
     /// Goes through what somebody can choose here, one line for each choice ([`Stays`]): it is as it was the next time.
     fn choices(&mut self, s: &mut Stays<'_>);
     /// Another view is shown (called in every frame while it is): let go of what only the shown picture needs.
@@ -153,6 +166,8 @@ pub struct SourceContext {
     pub render_state: Option<egui_wgpu::RenderState>,
     /// The session, for the views that have moved to it.
     pub studio: tmds_session::Studio,
+    /// Where films are made.
+    pub films: crate::films::Films,
 }
 
 /// A whole-ROM view and how to build it.

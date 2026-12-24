@@ -1479,6 +1479,7 @@ impl TracksView {
         w.enabled = !is_busy;
         if w.button_here(egui::Button::new("Save as a file"), &hover) {
             self.driving.told_file = Some(number);
+            self.playback.studio.wish(Wish::Touched(number));
             let file = self.playback.state().file_of(number);
             let run = self.playback.state().doc.run(number).cloned();
             match file {
@@ -1663,7 +1664,7 @@ impl TracksView {
     }
 
     /// The balloons decide a collision shape on some tracks.
-    fn grounds(&self) -> Option<tmds_session::Grounds> {
+    pub(super) fn grounds(&self) -> Option<tmds_session::Grounds> {
         let (Some(rom), super::DataState::Ready(data), Some(Opened { track, .. })) =
             (self.rom.clone(), &self.state, &self.opened)
         else {

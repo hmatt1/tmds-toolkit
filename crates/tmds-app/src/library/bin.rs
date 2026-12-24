@@ -535,11 +535,17 @@ impl TmdsApp {
         )
     }
 
-    /// Those of these ghosts that are faster than every other one that is kept on their track, one for each track. `beside`: only where there are others.
+    /// Those of these drives of one's own that are faster than every other one that is kept on their track, one for each track. `beside`: only where there are others.
     fn fastest_of(&self, items: &[Item], beside: bool) -> Vec<(TrackSource, String)> {
         let index = self.desk.library.index();
+        // Only one's own can be that, and only what can be driven like that.
         let finish = |i: &Item| {
             let facts = i.ghost.filter(|g| g.time >= TICK.unsigned_abs())?;
+            let is_own = i.from.as_deref() == Some(DRIVE);
+            let is_one_go = self.is_one_go(i.own_file(), facts) != Some(false);
+            if !is_own || !is_one_go {
+                return None;
+            }
             match self.places(i.own_file(), i.on.as_deref())[..] {
                 [t] => Some((t, facts)),
                 _ => None,

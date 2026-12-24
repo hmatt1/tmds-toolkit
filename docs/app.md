@@ -15,6 +15,7 @@ cargo run -p tmds-app --release -- <file>        # opens <file> at start (handy 
 cargo run -p tmds-app --release -- <file> --view Tracks          # then shows a whole-ROM view by its title
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0   # ... and one of its items
 cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0 --ghosts gold,silver --time 12.5
+cargo run -p tmds-app --release -- <file> --view Tracks --select sta/easy/0 --ghosts gold --film race.mp4   # saves a video, and closes
 cargo run -p tmds-app --release -- <rom> <save> --view Tracks --select save/3   # a track you built, by its slot (s2/3: of the one with this id)
 cargo run -p tmds-app --release -- --view Blocks          # without a file: the options are for the game that is kept
 cargo run -p tmds-app --release -- <file> --view Blocks --select sta/0x07
@@ -54,6 +55,10 @@ it has taken more than a minute. After 3 s the terminal therefore says "Starting
 (`tmds-app: wgpu backend Vulkan (...)`).
 
 Linux needs no extra dev packages to build: winit loads X11 and Wayland libraries at run time.
+
+`--film <file>` (with `--view Tracks --select`) saves the race that the other options show as a video and closes the app: the exit code is 0 if it is there, 1 if not, with a line that says why, and 3 if it is there under another name, such as `race 2.mp4` because the old one is open in a player. If a track or ghost was not found, nothing is filmed.
+`--film-with '{ "size_px": [1280, 720], "rate": 30 }'` takes the parameters of the command `video.export` (`tmds commands video.export`), but for `to`. The file has to end in `.mp4`, or be a new folder with `"kind": "pictures"`. One that is there stays, unless they have `"overwrite": true`.
+What does not go on for five minutes is given up. Drives that are kept nowhere are asked about before the window closes, as always.
 
 ## Run in the browser
 
@@ -126,6 +131,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `library/hunting.rs` | A part of `flow.rs`: finished drives that go into the library by themselves, and the line that says how many are not stored. |
 | `library/best.rs` | A part of `flow.rs`: the person's best drive on the open track, whose the ghosts are, which of them are switched on, and which drives can go when the library is full. |
 | `library/remembered.rs` | A part of `flow.rs`: what somebody has chosen comes out of the library, and goes into it shortly after a change. |
+| `films/` | The video that is being made while the app goes on: `mod.rs` the turns and the line at the bottom, `making.rs` the encoder and the files, `offers.rs` what this computer can do, `command.rs` the commands, `at_start.rs` `--film`. Design: [studio/video.md](studio/video.md). |
+| `tracks/film.rs`, `film_card.rs` | The race on the screen as pictures and sound of a film; the card **Save as video**. |
 | `stays.rs` | What a view says of its choices, one line for each; `stays_tests.rs` fails for one that nobody has decided on. |
 | `library/index.rs`, `rules.rs` | The list of what is kept, as JSON; names, sizes, and whether a save is a newer version. Pure. |
 | `library/bundle.rs` | The library as one file: writes it, and reads it with limits, as it may come from a stranger. Pure. |
@@ -318,7 +325,7 @@ file are open side by side. **The game, saves and ghosts are kept, a single file
   five are there, with name, paint and time; the older ones stay in the library until **Watch it**. A new name, Ctrl+Z, **Bring it back** and **Move to the bin** are the same in both places, if the person does it; what a program does stays on the track.
   Finding out whose track it is takes about 30 ms once for a game, and then half a millisecond for each race.
 - **Export my library…** makes one zip file of what is stored, the saves only if they are ticked (they are), the game only if it is (it is not). Added like any other file, it
-  brings back what is not here already; nothing is replaced. Nothing is stored against the box. Where a ghost is from is in the file, too, but only an empty library takes over that a drive is one's own: else it can be a friend's, and is asked once. What it may look like is strict ([library.md](studio/library.md#51-export-and-import-r19)).
+  brings back what is not here already; nothing is replaced. Nothing is stored against the box. Where a ghost is from is in the file, too, and one question for the whole file asks whose its drives are: they can be a friend's. What it may look like is strict ([library.md](studio/library.md#51-export-and-import-r19)).
 - **When nothing can be stored** (refused, a folder that cannot be written to, a newer version's library, storage that does not answer for 10 s)
   everything else works. The start page and Library say why. A full disk or quota is said when it happens.
 - **The box** is on the Library page, too, and is remembered in a record of its own, which also outlives **Forget everything**. Until it is known, nothing is
@@ -371,7 +378,7 @@ With a ROM a visitor also goes the whole way (`walk.js`), with clicks and keys: 
 that file in a browser that has never seen it, where its buttons have to give exactly the same drive. In a third profile drives are undone several times, from another track, and moved to the recycle bin one after the other: each has to come back,
 and the page has to ask before it is left whenever one is nowhere else, also while a download has only begun. In a fifth one somebody switches the sound on, colours the lines by speed, drives, edits the drive with the mouse and keeps the edit: when the browser is started again, all of it is there,
 the sound too, and no audio device is opened before the first click. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
-`browser-tests`, never in the published one. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
+`browser-tests`, never in the published one. `films.py` beside it lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
 ## Viewers

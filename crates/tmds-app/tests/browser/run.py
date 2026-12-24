@@ -190,10 +190,12 @@ def visit(name, program, profile, path, private=False, seconds=150):
 def walk(name, program):
     """The way of a visitor, in profiles of its own. How many steps have failed."""
     failed = 0
-    profiles = [tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(7)]
-    mine, other, third, fourth, fifth, sixth, seventh = profiles
+    profiles = [tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(8)]
+    mine, other, third, fourth, fifth, sixth, seventh, eighth = profiles
     try:
-        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("runs", sixth), ("hunt", seventh), ("leaves", seventh)):
+        # "runs" has a profile without "stops" before it: that one writes its note several times, the browser brings notes to the disk only now and
+        # then, and it is killed at the end of a visit. An older note is then still there, and counts as left.
+        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("place", seventh), ("runs", seventh), ("hunt", eighth), ("leaves", eighth)):
             got = visit(name, program, profile, f"/walk/?run={run}", seconds=120)
             if got and "home" in got:
                 print(f"{name} cannot show the app here, so nobody has walked through it")

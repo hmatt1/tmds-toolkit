@@ -348,6 +348,7 @@ pub enum Ground {
 }
 
 /// The ghosts of the open track: the medals, the best first, then the project's own. The list follows the document ([`Race::sync`]).
+#[derive(Clone)]
 pub struct Race {
     pub source: TrackSource,
     pub env: Environment,

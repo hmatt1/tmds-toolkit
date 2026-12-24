@@ -43,6 +43,16 @@ pub fn steps(s: &mut Session, who: Caller) {
 /// the countdown, so that no two of them have the same file. `lifts`: so many steps without the gas on the last straight, which costs a little time. Whether
 /// it got there.
 pub fn to_the_line(s: &mut Session, n: usize, lifts: usize) -> bool {
+    drives(s, n, lifts, false)
+}
+
+/// The same, but shortly before the end somebody goes back a little and drives that bit again.
+#[cfg(test)]
+pub fn to_the_line_with_going_back(s: &mut Session, n: usize) -> bool {
+    drives(s, n, 0, true)
+}
+
+fn drives(s: &mut Session, n: usize, lifts: usize, mut goes_back: bool) -> bool {
     let call = |s: &mut Session, name: &str, params: serde_json::Value| {
         let done = s.call(Caller::Person, name, params);
         if let Err(e) = &done {
@@ -69,7 +79,7 @@ pub fn to_the_line(s: &mut Session, n: usize, lifts: usize) -> bool {
         *b = b.without(Buttons::ACCELERATE);
     }
     // The list has the way behind the line as well. A picture has one step at most.
-    for _ in 0..2 * held.len() {
+    for _ in 0..3 * held.len() {
         let Some(w) = s.state().drive.wheel() else {
             return false;
         };
@@ -80,6 +90,14 @@ pub fn to_the_line(s: &mut Session, n: usize, lifts: usize) -> bool {
         let Some(now) = held.get(at) else {
             return false;
         };
+        if goes_back && at == straight - 100 {
+            goes_back = false;
+            if !call(s, "drive.back", json!({ "steps": 5 })) || !call(s, "drive.resume", json!({}))
+            {
+                return false;
+            }
+            continue;
+        }
         let before = w.held();
         s.release(before.without(*now));
         s.press(now.without(before));

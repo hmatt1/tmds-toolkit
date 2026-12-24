@@ -476,6 +476,7 @@ fn rom_view(w: &Window) -> TracksView {
         source,
         render_state: w.render_state.clone(),
         studio: w.host.studio(),
+        films: Default::default(),
     });
     v.read_data();
     assert!(matches!(v.state, DataState::Ready(_)));

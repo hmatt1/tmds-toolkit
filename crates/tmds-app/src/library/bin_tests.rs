@@ -1246,6 +1246,21 @@ fn the_fastest_is_spoken_of() {
         a.open(&dir.file(name, &medal("sta/practice/0", m)));
         a.rest();
     }
+    // As long as they are somebody's, neither is "your fastest".
+    let fast = a.items().into_iter().find(|i| i.name == "Fast");
+    a.app.remove(&pages::Thing::Stored(fast.expect("kept").id));
+    a.rest();
+    a.says("\"Fast\" is in the recycle bin.");
+    assert!(!a.w.text.contains("your fastest"));
+    a.press("Undo");
+    a.rest();
+    for (number, ..) in a.on_track() {
+        a.app
+            .host
+            .studio()
+            .wish(tmds_session::Wish::Mine(number, true));
+    }
+    a.rest();
     a.app.desk.notices.clear();
     let bin = |a: &mut App, name: &str| {
         let id = a
@@ -1469,6 +1484,7 @@ fn many(kept: usize, binned: usize) -> Index {
         on: None,
         look: None,
         from: None,
+        by_itself: false,
     };
     let mut index = Index::of((0..kept + binned).map(new), 1);
     let items = index.items[..binned].iter().map(Item::meant).collect();

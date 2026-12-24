@@ -21,8 +21,8 @@ use crate::intake::{self, Intake, WholeGhost};
 use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
-    DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER, SAVE,
-    SCRIPT, Setting, how,
+    ASKED, DRIVE, Edit, FILE, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER,
+    SAVE, SCRIPT, Setting, how,
 };
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
@@ -210,6 +210,10 @@ pub enum Do {
     Reopen(Rc<RomSource>),
     /// Asks the browser not to clear what is kept.
     AskToKeep,
+    /// The drives with these files are the person's, or somebody else's.
+    Whose(Vec<String>, bool),
+    /// They are not the person's after all: what was known before.
+    NotYours(Vec<Meant>, Option<&'static str>),
     /// Everything that was chosen before "Usual settings".
     Settings(tmds_session::choices::Choices),
     /// The same with the window.
@@ -221,11 +225,13 @@ impl Do {
     /// `many`: there are several saves to choose from.
     fn label(&self, saves: &[OpenSave], many: bool) -> String {
         let label = match self {
-            Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) => "Undo",
+            Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) | Self::NotYours(..) => "Undo",
             Self::AskDelete(_) => "Delete for good…",
             Self::Delete(all) if all.len() > 1 => "Delete them for good",
             Self::Delete(_) => "Delete it for good",
             Self::OpenBin => "Open the recycle bin",
+            Self::Whose(_, true) => "Mine",
+            Self::Whose(_, false) => "A friend's",
             Self::Keep(all) if all.len() > 1 => "Keep them",
             Self::Keep(_) => "Keep it",
             Self::DontKeep(all, _) if all.len() > 1 => "Don't keep them",
@@ -277,7 +283,7 @@ impl Do {
     }
 
     fn is_answer(&self) -> bool {
-        matches!(self, Self::Update(..) | Self::IsNew(_))
+        matches!(self, Self::Update(..) | Self::IsNew(_) | Self::Whose(..))
     }
 }
 
@@ -620,6 +626,7 @@ fn item_of(name: &str, v: &Version) -> NewItem {
         on: None,
         look: None,
         from: None,
+        by_itself: false,
     }
 }
 
@@ -638,6 +645,7 @@ impl TmdsApp {
             source: Rc::clone(&source),
             render_state: self.render_state.clone(),
             studio: self.host.studio(),
+            films: self.films.clone(),
         });
         self.files = Some(Files::new(source, self.render_state.clone()));
         self.host.bring_drives_back();
@@ -735,6 +743,7 @@ impl TmdsApp {
                     on: None,
                     look: None,
                     from: None,
+                    by_itself: false,
                 };
                 (new, bytes_to_keep(file.bytes()))
             }
@@ -756,6 +765,7 @@ impl TmdsApp {
                         on: on.clone(),
                         look: look.clone(),
                         from: self.desk.links.whence(&file.sha1),
+                        by_itself: self.desk.hunt.is_writing(&file.sha1),
                     };
                     (new, bytes_to_keep(&file.bytes))
                 }
@@ -1227,9 +1237,9 @@ impl TmdsApp {
                 new.name = rules::accepted(&new.name, &taken).unwrap_or(new.name);
             }
             if new.kind == GHOST {
-                // In an empty library it is one's own that has come back. Else it can be a friend's, and their drives are not the person's: they are asked.
-                if !im.was_empty && new.from == Some(DRIVE) {
-                    new.from = None;
+                // It can be one's own that has come back, or a friend's: that is asked once for the whole file, and until then it is nobody's best.
+                if new.from == Some(DRIVE) {
+                    new.from = Some(ASKED);
                 }
                 if let Some(from) = new.from {
                     self.desk.links.is_from(&new.file, from);
@@ -1382,6 +1392,72 @@ impl TmdsApp {
         let is_fine = im.stopped.is_none() && im.no_room + im.not_opened + out == 0;
         let what = Some(Do::OpenLibrary);
         self.notice(text, !is_fine, what);
+        self.ask_whose(im);
+    }
+
+    /// Whoever has made this library has driven some of its ghosts. Whether that is the person is asked once, and not again on each track. Without an answer
+    /// they stay as they are: nobody's best, each with its box **Mine**.
+    fn ask_whose(&mut self, im: &Importing) {
+        let ghosts = im.bundle.things.iter().map(|t| &t.new);
+        let mut all: Vec<String> = Vec::new();
+        for new in ghosts.filter(|n| n.kind == GHOST && matches!(n.from, Some(DRIVE | ASKED))) {
+            // What was here before, and is known to be somebody's, is not in question.
+            if self.whence(&new.file) == Some(ASKED) {
+                all.push(new.file.clone());
+            }
+        }
+        if all.is_empty() {
+            return;
+        }
+        let there = match all.len() {
+            1 => "1 of them is".to_owned(),
+            n => format!("{n} of them are"),
+        };
+        let text = format!("Whose drives are these? {there} in the library that you have added.");
+        self.notice(text, false, Some(Do::Whose(all.clone(), true)));
+        if let Some(n) = self.desk.notices.last_mut() {
+            n.what.push(Do::Whose(all, false));
+        }
+    }
+
+    /// The answer to that.
+    fn is_whose(&mut self, files: &[String], mine: bool) {
+        let from = Some(if mine { DRIVE } else { FILE });
+        let mut items = Vec::new();
+        for file in files {
+            self.desk.links.is_really_from(file, from);
+            items.extend(self.desk.library.with_file(file).map(Item::meant));
+        }
+        if !items.is_empty() {
+            self.desk.library.change(
+                Edit::From {
+                    items: items.clone(),
+                    from,
+                },
+                None,
+            );
+        }
+        if mine {
+            self.are_yours_now(files.len(), items, Some(ASKED));
+        }
+    }
+
+    /// Said after one click for several. `before`: what was known of them until then.
+    fn are_yours_now(&mut self, n: usize, items: Vec<Meant>, before: Option<&'static str>) {
+        let text = match n {
+            1 => "1 drive is yours now.".to_owned(),
+            n => format!("{n} drives are yours now."),
+        };
+        self.tell(text, Some(Do::NotYours(items, before)));
+    }
+
+    /// Undo of that.
+    fn were_not_yours(&mut self, items: Vec<Meant>, before: Option<&'static str>) {
+        for (_, file) in &items {
+            self.desk.links.is_really_from(file, before);
+        }
+        let from = before;
+        self.desk.library.change(Edit::From { items, from }, None);
     }
 
     /// Takes the libraries that have come.
@@ -1958,6 +2034,8 @@ impl TmdsApp {
             Some(Do::AskDelete(items)) => self.ask_delete(&items),
             Some(Do::Delete(items)) => self.delete(items),
             Some(Do::OpenBin) => self.desk.page = Page::Bin,
+            Some(Do::Whose(files, mine)) => self.is_whose(&files, mine),
+            Some(Do::NotYours(items, before)) => self.were_not_yours(items, before),
             Some(Do::DontKeepGhosts(ids)) => {
                 ids.into_iter().for_each(|id| self.want(id, Want::LetGo));
             }
@@ -1992,7 +2070,7 @@ impl TmdsApp {
             Some(Do::AskToKeep) => self.ask_to_keep(ui.ctx()),
             #[cfg(not(target_arch = "wasm32"))]
             Some(Do::CloseWindow) => {
-                self.host.window_may_close = true;
+                self.host.window_may_close = Some(self.host.asked_about.clone());
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
             None => {}
@@ -2355,6 +2433,8 @@ impl TmdsApp {
             (Edit::Place { .. }, Ok(())) => say("remembered which track a ghost is on"),
             (Edit::Look(looks), Ok(())) => self.has_kept_looks(&looks),
             (Edit::From { .. }, Ok(())) => say("remembered whose ghosts are"),
+            // Then it can go when somebody makes room, as before: the bin has it.
+            (Edit::Touch(_), _) => {}
             (Edit::From { .. }, Err(_)) => {
                 let text = "Whose these ghosts are could not be stored just now.";
                 self.warn(text.into(), None);
@@ -2550,8 +2630,12 @@ impl TmdsApp {
         // Nor what is still being read.
         desk.asked_from = self.loader.next_number();
         self.last_load = None;
-        let text = "Everything is forgotten. Your own files are still where they were.";
-        self.tell(text.into(), None);
+        let mut text =
+            "Everything is forgotten. Your own files are still where they were.".to_owned();
+        if self.films.is_busy() {
+            text += " The video that is being saved goes on: you can cancel it at the bottom.";
+        }
+        self.tell(text, None);
     }
 
     /// Takes the name that has been typed.

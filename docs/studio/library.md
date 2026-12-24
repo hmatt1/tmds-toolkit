@@ -364,7 +364,8 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
 - **`look`** (only for ghosts, and only if somebody has chosen anything): paint, colour, how solid, name tag, start, tags, lock, and whether its line is shown and its one colour ([ghost-list.md](ghost-list.md) 5). Each field is checked by itself when it is
   used, and what a newer version has written there stays. An exported library does not have it.
-- **`from`** (only for ghosts): `drive` if the person has driven it here, `file` if somebody has added it, `program` if a program has made it. Without it nobody knows: so it is with everything that was kept before there was this. `asked`: somebody was asked, and wants to say it one by one (a version before this one leaves it as it is). **Mine** on a ghost's card changes it. An exported library has it, too; a library that is not empty takes `drive` for not known, since the file can be a friend's (`hunting.md` 6).
+- **`from`** (only for ghosts): `drive` if the person has driven it here, `file` if somebody has added it, `program` if a program has made it. Without it nobody knows: so it is with everything that was kept before there was this. `asked`: somebody was asked, and wants to say it one by one (a version before this one leaves it as it is). **Mine** on a ghost's card changes it. An exported library has it, too; whoever adds one is asked once for the whole file whose the drives in it are (`hunting.md` 6.1); until that is answered they are `asked`.
+- **`by_itself`** (only for ghosts): `true` as long as nobody has done anything with a drive that was stored by itself. Only those go when somebody makes room. In `ghost`, **`going`** is part 3 of the ghost's file: why it was not driven in one go, 0 if it was. Without it the file does not say, or an older version has written the list.
 - **`bin`** (only for things in the recycle bin, whose kind begins with `deleted_`): §15.2. **`put_back`**: when something came out of it.
 - **Kinds** later: `project`. Kinds and fields that this version doesn't know are kept as they are and not shown. At most 1,000 things are kept, and 5,000 with those in the bin (§15.5).
 - **Settings** are a record of their own (`settings.json`, or the entry `settings` beside the list), so that a damaged setting never costs a file. In it:
@@ -453,6 +454,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Sound, how loud, which sounds, signs and lamps, what is seen (the race display, fades, sky, smoke, lights), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
 | Which side of the card Sound is open: Hear or See | | no: it goes with an open card |
 | How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
+| Save as video: size, pictures a second, quality, sound, and what over the picture is in it | `tracks.video_*` | yes |
+| Which part of the race the video has, its speed, the countdown in it, numbered pictures instead | | no: that is about one video |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
 | How the line of one ghost looks | | no: it is the project's |

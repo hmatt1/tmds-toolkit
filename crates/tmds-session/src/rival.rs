@@ -244,7 +244,9 @@ impl State {
     pub fn verdict(&self) -> Option<(Verdict, Option<Grade>)> {
         let w = self.drive.wheel()?;
         let now = w.worth()?;
-        let before = match w.best_before.unwrap_or_else(|| self.before()) {
+        // Once it is handed over, the best that the host tells of can be this very drive.
+        let now_known = || (!w.is_handed).then(|| self.before());
+        let before = match w.best_before.or_else(now_known)? {
             Before::Unknown => return None,
             Before::Nothing => None,
             Before::Best(b) => Some(b),
@@ -329,7 +331,7 @@ impl Session {
         if let Driving::At(w) = &mut self.state_mut().drive {
             if w.finish_raw().is_none() {
                 w.best_before = None;
-            } else if w.best_before.is_none() && known != Before::Unknown {
+            } else if w.best_before.is_none() && known != Before::Unknown && !w.is_handed {
                 w.best_before = Some(known);
             }
         }
