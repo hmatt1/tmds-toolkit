@@ -585,6 +585,8 @@ fn odd_tracks_agree() {
         ("tracks with blocks in each other", 100),
         ("tracks with laps", 120),
     ]);
+    // Every one of them went on to its end.
+    n.none_of(&["sixth pieces"]);
 }
 
 /// The 24 blocks that no track of the game has in any form, on three tracks of ours, one for each environment: from a start high up onto one of them after the

@@ -1551,7 +1551,7 @@ fn a_ghost_file_finds_its_track() {
     let made_up = tmds_session::made_up::file(tmds_session::made_up::Drive::Circle, 300);
     a.open(&dir.file("Odd.bin", &made_up));
     a.rest();
-    a.says("It fits none of the game's races and platform tracks");
+    a.says("It fits none of the game's races, platform tracks and puzzles");
     assert!(!a.sees("Watch it"));
 }
 

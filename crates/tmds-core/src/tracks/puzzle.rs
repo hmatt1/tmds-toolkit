@@ -12,11 +12,13 @@ use crate::vfs::Vfs;
 pub struct Stock {
     pub id: u8,
     pub count: u8,
+    /// Its place in the editor's bar, from 0 on (`EditorFolder::pieceIds`). The bar shows five at a time.
+    pub slot: u8,
 }
 
-/// The blocks of a puzzle's `-Layout` chunk: its `TopFolder` walked depth first, in the order of the editor's bar, entries `{slot, block table or folder name,
-/// stock}` (track-pieces.md 1.2). Entries with a negative slot or no stock are placeholders the bar never shows and are left out. The same block in two places
-/// would be listed twice, as the editor keeps a stock per slot; none of the ROM's layouts has that.
+/// The blocks of a puzzle's `-Layout` chunk: its `TopFolder` walked depth first, each folder by its slots, as the editor's bar has them (`editorUiReadFolder`),
+/// entries `{slot, block table or folder name, stock}` (track-pieces.md 1.2). Entries with a negative slot or no stock are placeholders the bar never shows and
+/// are left out. The same block in two places would be listed twice, as the editor keeps a stock per slot; none of the ROM's layouts has that.
 ///
 /// # Errors
 /// No `TopFolder`, a malformed entry, or more folders or entries than the limits.
@@ -27,9 +29,26 @@ pub fn puzzle_stock(ev: &Evaluated) -> Result<Vec<Stock>, String> {
             _ => None,
         }
     };
+    // The order in the file says nothing: the game puts each entry into its slot.
+    let slot_of = |v: Value| -> i32 {
+        let Value::Table(entry) = v else {
+            return i32::MIN;
+        };
+        let mut all = ev.entries(entry);
+        match all.find(|(k, _)| *k == Value::Number(1 << 12)) {
+            Some((_, Value::Number(slot))) => slot >> 12,
+            _ => i32::MIN,
+        }
+    };
+    let by_slot = |t: TableId| {
+        let all = ev.entries(t).take(MAX_ENTRY_VISITS + 1);
+        let mut all: Vec<(Value, Value)> = all.collect();
+        all.sort_by_key(|(_, v)| slot_of(*v));
+        all.into_iter()
+    };
     let top = folder(b"TopFolder").ok_or("no TopFolder table")?;
     let mut out = Vec::new();
-    let mut stack = vec![(ev.entries(top), 0usize)];
+    let mut stack = vec![(by_slot(top), 0usize)];
     let mut visits = 0usize;
     while let Some((it, depth)) = stack.last_mut() {
         let depth = *depth;
@@ -55,7 +74,7 @@ pub fn puzzle_stock(ev: &Evaluated) -> Result<Vec<Stock>, String> {
                     return Err("folders nested too deeply".into());
                 }
                 if let Some(t) = folder(ev.str(name)) {
-                    stack.push((ev.entries(t), depth + 1));
+                    stack.push((by_slot(t), depth + 1));
                 }
             }
             Value::Table(piece) => {
@@ -75,7 +94,9 @@ pub fn puzzle_stock(ev: &Evaluated) -> Result<Vec<Stock>, String> {
                     let count = u8::try_from(stock >> 12);
                     let count =
                         count.map_err(|_| format!("block 0x{id:02x}: {} of it", stock >> 12))?;
-                    out.push(Stock { id, count });
+                    let slot = u8::try_from(slot >> 12)
+                        .map_err(|_| format!("block 0x{id:02x} is in slot {}", slot >> 12))?;
+                    out.push(Stock { id, count, slot });
                 }
             }
             other => return Err(format!("a folder entry holds a {}", other.type_name())),

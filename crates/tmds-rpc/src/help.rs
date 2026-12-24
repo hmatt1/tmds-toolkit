@@ -87,7 +87,7 @@ pub const HELP: &[Help] = &[
     row(
         "tracks.get",
         r#"{ "track": "sta/practice/0" }"#,
-        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, or on a platform track the `respawns` that are still enough, `to_build_with` (a puzzle: which `block` it gives and the `count`; else `null`), `start_m`, `open`.",
+        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, or on a platform track the `respawns` that are still enough, `to_build_with` (a puzzle: which `block` it gives, the `count`, and its `slot` in the game's bar; else `null`), `start_m`, `open`.",
     ),
     row(
         "tracks.open",

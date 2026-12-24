@@ -549,6 +549,474 @@ fn a_save_in_the_roms_place_is_not_quoted() {
     }
 }
 
+// ---- Copies of a save. ----
+
+const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Gives a file another date.
+fn date(file: &Path, date: std::time::SystemTime) {
+    let file = std::fs::File::options().write(true).open(file);
+    let file = file.expect("a temporary file");
+    file.set_modified(date).expect("another date");
+}
+
+/// As if nobody had played for an hour.
+fn rest(file: &Path) {
+    date(file, std::time::SystemTime::now() - HOUR);
+}
+
+/// What is in the folder: names and bytes, to see that nothing but the new file came or changed.
+fn all_in(dir: &Folder) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+    let mut all: Vec<_> = std::fs::read_dir(&dir.0)
+        .expect("the folder")
+        .map(|e| {
+            let e = e.expect("an entry");
+            (e.file_name(), std::fs::read(e.path()).expect("a file"))
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn a_track_is_taken_out_of_a_copy() {
+    let dir = Folder::new("remove");
+    let mut i = Image::default();
+    for (slot, text) in [(0, "ONE"), (7, "TWO")] {
+        let track = named(&Packed::race(), name(text), name("NOBODY"));
+        i.save(slot, &track.pack());
+    }
+    let bytes = i.build();
+    let save = dir.file("a.sav", &bytes);
+    let out = dir.0.join("b.sav");
+    let remove = |slot: &str, out: &Path| {
+        let out = out.to_str().expect("UTF-8");
+        tmds(&["remove-track"], &[&save], &[slot, "--out", out])
+    };
+    let before = all_in(&dir);
+    for (slot, says) in [
+        ("1", "no track is saved in slot 1"),
+        ("60", "a value does not fit"),
+    ] {
+        let run = remove(slot, &out);
+        assert_ne!(run.code, Some(0));
+        assert!(run.err.contains(says) && run.out.is_empty());
+    }
+    // Over the save itself, over anything, or into nowhere: nothing happens.
+    for to in [&save, &dir.0, &dir.0.join("none").join("b.sav")] {
+        let run = remove("7", to);
+        assert_eq!((run.code, run.out.as_str()), (Some(1), ""));
+        assert!(run.err.starts_with("error: --out: "));
+        search(&run, "a wrong --out", false);
+    }
+    // A colon would put it into the save itself, where nobody sees it.
+    if cfg!(windows) {
+        for hidden in ["a.sav:x", "a.sav::$DATA", "new.sav:x"] {
+            let run = remove("7", &dir.0.join(hidden));
+            assert_eq!((run.code, run.out.as_str()), (Some(1), ""));
+            assert!(
+                run.err
+                    .starts_with("error: --out: a file's name cannot have a colon")
+            );
+        }
+    }
+    assert!(all_in(&dir) == before, "a file came or changed");
+
+    let run = remove("7", &out);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""));
+    for says in [
+        "Warning: your save was written only minutes ago",
+        "1. Rename your old save, to \"game old.sav\" for example",
+        "Don't load a save state from before",
+        "eject the card properly",
+        "also the names of all players",
+    ] {
+        assert!(run.out.contains(says), "no {says:?}");
+    }
+    assert!(!run.out.contains("ends in .sav") && !run.out.contains("Note: "));
+    search(&run, "remove-track", false);
+    assert!(run.out.contains("Slot 7 of the new file is free"));
+    assert!(std::fs::read(&save).unwrap() == bytes, "the save");
+    let list = tmds(&["list"], &[&out], &[]);
+    assert!(list.out.contains("1 custom track\n") && list.out.contains("ONE"));
+    assert!(!list.out.contains("TWO"));
+    // There is one now.
+    let run = remove("0", &out);
+    assert!(run.err.contains("nothing is ever overwritten"));
+    // A flash card with a wrong clock: nobody can tell when that was.
+    date(&save, std::time::SystemTime::now() + HOUR);
+    let run = remove("0", &dir.0.join("c.sav"));
+    assert_eq!(run.code, Some(0));
+    assert!(
+        run.out
+            .contains("Warning: your save's date is in the future")
+    );
+}
+
+/// What is odd about a save, and that the new file is of the same kind, whatever it is called.
+#[test]
+fn the_kind_of_file_is_said() {
+    let dir = Folder::new("kind");
+    let mut i = Image::default();
+    i.save(0, &named(&Packed::race(), name("ONE"), name("A")).pack());
+    let raw = i.build();
+    let footer = |b: &[u8]| [b, &desmume_footer(b.len() as u32, 0)].concat();
+    let ending =
+        "Warning: the new file is of the same kind as your save, and such a file ends in .";
+    let more = "Note: the file goes on after the save with other data";
+    let cut = "Note: the save was cut off: the second copy of a track is missing";
+    let grown = "Note: the save has only 33000 bytes, so the new one was filled up to the 65536";
+    for (n, (bytes, out, says)) in [
+        (raw.clone(), "o.sav", vec![]),
+        (raw.clone(), "o.SAV", vec![]),
+        (raw.clone(), "o.dsv", vec![ending]),
+        (raw.clone(), "o", vec![ending]),
+        (footer(&raw), "o.dsv", vec![]),
+        (footer(&raw), "o.sav", vec![ending]),
+        ([&raw[..], b"other data"].concat(), "o.sav", vec![more]),
+        (raw[..33_000].to_vec(), "o.sav", vec![grown, cut]),
+        (footer(&raw[..33_000]), "o.dsv", vec![grown, cut]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let save = dir.file(&format!("{n}.bin"), &bytes);
+        rest(&save);
+        let out = dir.0.join(format!("{n}{out}"));
+        let run = tmds(
+            &["remove-track"],
+            &[&save],
+            &["0", "--out", out.to_str().unwrap()],
+        );
+        assert_eq!((run.code, run.err.as_str()), (Some(0), ""), "{n}");
+        let odd = run
+            .out
+            .lines()
+            .filter(|l| l.starts_with("Note: ") || l.starts_with("Warning: "));
+        assert_eq!(odd.count(), says.len(), "{n}: {}", run.out);
+        assert!(says.iter().all(|s| run.out.contains(s)), "{n}: {}", run.out);
+        search(&run, "a kind of file", false);
+    }
+}
+
+/// All that can be wrong without the ROM is said before it is read, and no file comes of it.
+#[test]
+fn what_cannot_be_added_leaves_no_file() {
+    let dir = Folder::new("refuse");
+    let good = Image::default().build();
+    let save = dir.file("a.sav", &good);
+    let marked_save = dir.file("m.sav", &marked(&Packed::race()));
+    let mut b = good.clone();
+    flip(&mut b, TABLES[1] + 9);
+    let damaged = dir.file("d.sav", &b);
+    let track = dir.file(
+        "t.bin",
+        &named(&Packed::race(), name(TRACK), name(AUTHOR)).pack(),
+    );
+    let small = dir.file(
+        "s.bin",
+        &named(&Packed::race(), name("lower"), name("A")).pack(),
+    );
+    let (no_rom, out) = (dir.0.join("no.nds"), dir.0.join("out.sav"));
+    let [track, small, marked_from, out] =
+        [&track, &small, &marked_save, &out].map(|p| p.to_str().expect("UTF-8"));
+    let before = all_in(&dir);
+    let from = |slot| vec!["--from-save", marked_from, "--from-slot", slot];
+    for (file, rest, code, says) in [
+        (
+            &save,
+            vec!["--packed", track],
+            1,
+            "error: reading the ROM: ",
+        ),
+        (&damaged, vec!["--packed", track], 1, "this save is damaged"),
+        (
+            &marked_save,
+            vec!["--packed", track],
+            1,
+            "is damaged (slot 6)",
+        ),
+        (&save, from("3"), 1, "--from-slot 3: no track is saved here"),
+        (&save, from("6"), 1, "--from-slot 6: damaged"),
+        (
+            &save,
+            vec!["--packed", small],
+            1,
+            "the track's name: the game's keyboard",
+        ),
+        (&save, vec!["--packed", marked_from], 1, "more than the 496"),
+        (
+            &save,
+            vec!["--packed", track, "--name", "too long a name"],
+            1,
+            "Near to it: TOO LONG A",
+        ),
+        (
+            &save,
+            vec!["--packed", track, "--name", "x-1"],
+            1,
+            "Near to it: X 1",
+        ),
+        (
+            &save,
+            vec!["--packed", track, "--name", " "],
+            1,
+            "--name: the game wants a name here",
+        ),
+        (
+            &save,
+            vec!["--packed", track, "--author", "\u{65E5}"],
+            1,
+            "--author: ",
+        ),
+        (
+            &save,
+            vec!["--packed", track, "--date", "24.12.2026"],
+            1,
+            "--date looks like this",
+        ),
+        (
+            &save,
+            vec!["--packed", track, "--time-of-day", "noon"],
+            1,
+            "--time-of-day is one of",
+        ),
+        (&save, vec![], 2, "something is missing"),
+        (
+            &save,
+            vec!["--from-save", marked_from],
+            2,
+            "something is missing: --from-slot",
+        ),
+        (
+            &save,
+            vec!["--packed", track, "--replace", "60"],
+            2,
+            "a value does not fit",
+        ),
+        (
+            &save,
+            [vec!["--packed", track], from("1")].concat(),
+            2,
+            "error: ",
+        ),
+    ] {
+        let mut args = vec!["--out", out];
+        args.extend(rest);
+        let run = tmds(&["add-track"], &[&no_rom, file], &args);
+        assert_eq!((run.code, run.out.as_str()), (Some(code), ""), "{says}");
+        assert!(
+            run.err.starts_with("error: ") && run.err.contains(says),
+            "{says}"
+        );
+        assert!(!run.err.contains("lower"), "a name out of a file");
+        search(&run, says, false);
+    }
+    // Without --out there is no way at all.
+    let run = tmds(&["add-track"], &[&no_rom, &save], &["--packed", track]);
+    assert!(run.code == Some(2) && run.err.contains("something is missing: --out"));
+    assert!(all_in(&dir) == before, "a file came or changed");
+}
+
+/// Real blocks of the first environment: start, checkpoint and finish, and all others. Then a part of a pillar in Rally.
+fn blocks(rom: &Path) -> ([u8; 3], Vec<u8>, u8) {
+    let data = std::fs::read(rom).expect("reading TMDS_ROM");
+    let rom = tmds_core::rom::Rom::open(&data).expect("the supported ROM");
+    let vfs = tmds_core::vfs::Vfs::from_rom(&rom).expect("VFS");
+    let catalog = tmds_core::pieces::Catalog::from_rom(&rom, &vfs).expect("catalog");
+    let env = &catalog.envs[0];
+    let first = |s: &std::collections::BTreeSet<u8>| *s.first().expect("a block");
+    let special = [&env.roles.start, &env.roles.checkpoint, &env.roles.finish].map(first);
+    let all = env.pieces.values();
+    let all = all.filter(|p| p.list == tmds_core::pieces::PieceList::TopFolder);
+    let starts = |id: &u8| env.roles.start.contains(id) || env.roles.multilap.contains(id);
+    let mut rally = catalog.envs[2].pieces.values();
+    let pillar = rally.find(|p| p.list == tmds_core::pieces::PieceList::PillarList);
+    let others = all.map(|p| p.id).filter(|id| !starts(id)).collect();
+    (special, others, pillar.expect("a pillar").id)
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_is_put_into_a_copy() {
+    let rom = rom();
+    let ([start, checkpoint, finish], others, pillar) = blocks(&rom);
+    let dir = Folder::new("add");
+    let base = Packed {
+        pieces: vec![
+            [start, 0, 10, 0, 4],
+            [checkpoint, 0, 10, 0, 9],
+            [finish, 0, 10, 0, 14],
+        ],
+        ..Packed::race()
+    };
+    let mut i = Image::default();
+    i.save(1, &named(&base, name("THERE"), name("SOMEBODY")).pack());
+    let bytes = i.build();
+    let save = dir.file("a.sav", &bytes);
+    rest(&save);
+    let source = dir.file("m.sav", &marked(&base));
+    let source = source.to_str().expect("UTF-8");
+    let mut n = 0;
+    let mut add = |save: &Path, rest: &[&str]| {
+        n += 1;
+        let out = dir.0.join(format!("out{n}.sav"));
+        let mut args = vec!["--out", out.to_str().expect("UTF-8")];
+        args.extend(rest);
+        (tmds(&["add-track"], &[&rom, save], &args), out)
+    };
+    let read = |path: &Path| {
+        let bytes = std::fs::read(path).expect("the new file");
+        tmds_core::save::SaveFile::parse(&bytes).expect("a save")
+    };
+
+    // Out of a save, with its own name. Whose it was does not go along.
+    let from = [
+        "--from-save",
+        source,
+        "--from-slot",
+        "2",
+        "--name",
+        "MY TRACK",
+    ];
+    let (run, first) = add(&save, &from);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""));
+    search(&run, "add-track", false);
+    for says in [
+        "MY TRACK is in slot 0 of the new file: 3 blocks, Stadium",
+        "Your own save was not changed",
+        "In the game: Solo, Custom",
+    ] {
+        assert!(run.out.contains(says), "no {says:?}");
+    }
+    assert!(!run.out.contains("Warning") && !run.out.contains("Editor"));
+    let s = read(&first);
+    let h = &s.track(0).expect("the track").header;
+    assert!(h.author_name.text().is_empty() && !h.author_name.has_leftover_bytes());
+    assert!(!h.track_name.has_leftover_bytes() && h.times.author == 20 << 12);
+    assert!(h.date.year >= 26 && h.date.is_set());
+    assert!(s.track(1) == read(&save).track(1));
+    // Not a letter of the other person's save got into the new file.
+    let new = std::fs::read(&first).expect("the new file");
+    let differ = (0..new.len()).filter(|k| new[*k] != bytes[*k]).count();
+    assert!(differ > 60 && differ < 400, "{differ}");
+
+    // The name is there, now.
+    let (run, none) = add(&first, &from);
+    assert_eq!((run.code, run.out.as_str()), (Some(1), ""));
+    assert!(
+        run.err
+            .contains("(slot 0). Put yours in its place with --replace 0")
+    );
+    assert!(!none.exists());
+    let mut other = from.to_vec();
+    other.extend([
+        "--replace",
+        "0",
+        "--author",
+        "ME",
+        "--date",
+        "2031-02-03 04:05",
+    ]);
+    other.extend(["--time-of-day", "set"]);
+    let (run, second) = add(&first, &other);
+    assert_eq!(run.code, Some(0));
+    assert!(run.out.contains("MY TRACK is in slot 0 of the new file"));
+    assert!(
+        run.out
+            .contains("It took the place of a track of 3 blocks, saved 20")
+    );
+    let list = tmds(&["list"], &[&second], &[]);
+    let line = list.out.lines().nth(3).expect("a track");
+    for part in ["MY TRACK", "ME ", "set", "2031-02-03 04:05"] {
+        assert!(line.contains(part), "no {part:?}");
+    }
+
+    // In the place of one whose size does not fit its blocks: it was there, whatever it was.
+    let mut i = Image::default();
+    let mut odd = named(&base, name("ODD"), name("A")).pack();
+    odd.push(0);
+    i.save(0, &odd);
+    let odd = dir.file("odd.sav", &i.build());
+    let mut over = from.to_vec();
+    over.extend(["--replace", "0"]);
+    let (run, _) = add(&odd, &over);
+    assert_eq!((run.code, run.err.as_str()), (Some(0), ""));
+    assert!(
+        run.out
+            .contains("It took the place of a track that cannot be read")
+    );
+    assert!(!run.out.contains("ODD"));
+
+    // Unfinished: it goes, but the game must not think that somebody has reached the finish.
+    let open = Packed {
+        pieces: base.pieces[..2].to_vec(),
+        ..named(&base, name("OPEN"), name("A"))
+    };
+    let open = dir.file("open.bin", &open.pack());
+    let (run, third) = add(&second, &["--packed", open.to_str().expect("UTF-8")]);
+    assert_eq!(run.code, Some(0));
+    assert!(run.out.contains("The track is in slot 2") && !run.out.contains("OPEN"));
+    assert!(
+        run.out
+            .contains("In the game: Editor, Load. Drive it to the finish there, without cheats,")
+    );
+    assert!(run.out.contains("Its goals were left out"));
+    assert!(run.out.contains("Before that is possible: No finish"));
+    assert!(
+        !read(&third)
+            .track(2)
+            .expect("the track")
+            .header
+            .has_author_run()
+    );
+
+    // Nearly every block there is, once: too much for the game. It goes, with a warning.
+    let many: Vec<[u8; 5]> = others
+        .iter()
+        .enumerate()
+        .map(|(k, id)| {
+            [
+                *id,
+                0,
+                6 + (k % 12) as u8,
+                (k / 24) as u8,
+                2 + (k % 13) as u8,
+            ]
+        })
+        .collect();
+    let mut many = Packed {
+        pieces: [base.pieces.clone(), many].concat(),
+        ..named(&base, name("MANY"), name("A"))
+    };
+    many.pieces.truncate(100);
+    let many = dir.file("many.bin", &many.pack());
+    let (run, _) = add(&save, &["--packed", many.to_str().expect("UTF-8")]);
+    assert_eq!(run.code, Some(0), "{}", run.err);
+    assert!(
+        run.out
+            .contains("Warning: This track may be too much for the original game")
+    );
+
+    // What the game puts below raised blocks by itself is nothing one can build with.
+    let part = Packed {
+        environment: 2,
+        pieces: vec![[pillar, 0, 5, 3, 5]],
+        ..named(&base, name("PART"), name("A"))
+    };
+    let part = dir.file("part.bin", &part.pack());
+    let (run, none) = add(&save, &["--packed", part.to_str().expect("UTF-8")]);
+    assert_eq!((run.code, run.out.as_str()), (Some(1), ""));
+    assert!(
+        run.err.contains("piece 0 is no block of the game's editor"),
+        "{}",
+        run.err
+    );
+    assert!(!none.exists());
+
+    assert!(std::fs::read(&save).unwrap() == bytes, "the save");
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn tracks_are_shown_and_no_word_gets_out() {

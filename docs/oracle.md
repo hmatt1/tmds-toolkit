@@ -1488,6 +1488,23 @@ $env:TMDS_ROM = "C:\path\to\TrackMania DS (U).nds"
 cargo test -p tmds-oracle --test custom_core_vs_game --test saves_core_vs_game -- --include-ignored
 ```
 
+## M21: tracks into a copy of a save
+
+L2 for `NewTrack::pack` and `SaveCopy` ([studio/into-the-game.md](studio/into-the-game.md)), on the libraries of M4 and M8; nothing new is built for it. Tests:
+`tests/into_the_game.rs`.
+
+| tmds-core | The game's code |
+|---|---|
+| `NewTrack::pack`: all bytes | `trackLoaderPack`, for the 123 tables through `editorGridAddPieces` |
+| `SaveCopy::add`, `replace`, `remove`: **the whole chip**, 65 536 bytes, and the place | `storeTrack`, `deleteTrack`, `writeTrack`, `SaveTables::save` |
+| what comes out is a good save | `SaveTables::load` resets and repairs nothing, `readTrack` gives every track |
+
+**What it established (2026-12-24): no difference.** 123 tables with 6478 pieces, 9000 made-up tracks with all 402 ids, 7560 tracks at every place in every size, 1200
+changes in any order with 55 400 tracks read back.
+
+**Not the game's word:** the letters of its keyboard and the 10 characters are read from its source, not run. The bit "a track has been saved" is set by the editor, not by
+the code that runs here, and we leave it alone.
+
 ## M10: driving
 
 **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:

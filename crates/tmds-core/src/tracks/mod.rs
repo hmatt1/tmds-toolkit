@@ -33,6 +33,7 @@
 
 pub mod fx;
 mod medals;
+mod memory;
 mod place;
 mod puzzle;
 mod scene;
@@ -46,6 +47,7 @@ pub use medals::{
     PUZZLE_PROGRESSION_PATH, PlatformRow, Progression, PuzzleRow, custom_medal_times,
     ghost_finish_time,
 };
+pub use memory::{GameMemory, MEMORY_WARNING, WARN_BELOW_KB};
 pub use place::{
     BASE_Y, CELL_XZ, CELL_Y, CellOverlap, DUP_SLOTS, DupIndex, DupOutcome, GRID_CELLS, Grid,
     PHANTOM_GRID_OFFSET, PILLAR_HEIGHTS_ADDR, PhantomRead, Pillar, PlaceOptions, PlacedPiece,

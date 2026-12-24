@@ -338,6 +338,12 @@ fn the_games_tracks_are_loaded_easily() {
     let (least, most) = (all.clone().min().unwrap(), all.max().unwrap());
     println!("{} to {} KB", least / 1024, most / 1024);
     assert!(least > 20 * 1024 && most < 600 * 1024);
+    let left = tracks()
+        .iter()
+        .map(|t| t.placement.game_memory(&size).left_kb)
+        .min();
+    println!("at least {left:?} KB left in the game");
+    assert!(left.is_some_and(|l| l > 300));
     assert!(
         tracks()
             .iter()

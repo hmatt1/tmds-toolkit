@@ -111,7 +111,7 @@ class _Process:
         self.handle = self._job = self._desktop = None
         start = _StartupInfo()
         start.cb = ctypes.sizeof(start)
-        name = "tmds-trace-%d-%d" % (os.getpid(), time.monotonic_ns())
+        name = "tmds-trace-%d-%s" % (os.getpid(), os.urandom(8).hex())     # not the clock: it stands still for up to 16 ms
         self._desktop = create_desktop(name, None, None, 0, _GENERIC_ALL, None)
         if not self._desktop:
             raise ctypes.WinError(ctypes.get_last_error())

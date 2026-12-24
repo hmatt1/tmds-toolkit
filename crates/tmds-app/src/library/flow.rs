@@ -64,8 +64,7 @@ const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
 /// Why a ghost cannot be watched.
 /// Of a ghost that says which layout it was driven on, and that is none of the game's, nor one in an open save.
 const NOT_OPEN: &str = "It was driven on a track that somebody has built. Open the save which has that track to watch it.";
-const NO_RACE: &str =
-    "It fits none of the game's races and platform tracks, so there is no track to show it on.";
+const NO_RACE: &str = "It fits none of the game's races, platform tracks and puzzles, so there is no track to show it on.";
 
 /// The view a game opens on, by title: what most people come for.
 pub const FIRST_VIEW: &str = "Tracks";
@@ -1143,7 +1142,7 @@ impl TmdsApp {
                 ([], Some(_)) if self.is_of_a_built_one(file, on) => {
                     "on a track that somebody has built, in none of the open saves".into()
                 }
-                ([], _) => "fits none of the game's races and platform tracks".into(),
+                ([], _) => "fits none of the game's races, platform tracks and puzzles".into(),
                 ([one], Some(_)) => self.place_name(one),
                 (several, _) => format!("fits {}", names(several)),
             });

@@ -242,6 +242,82 @@ fn drives_of_a_copy_that_is_not_open_stay_away() {
     }
 }
 
+/// Somebody has built a race with the blocks of a puzzle, as it is given. The layouts are the same, and so are the fingerprints, but other rules and goals hold:
+/// a drive on the one is none on the other, wherever its file comes to.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_race_with_the_blocks_of_a_puzzle_is_not_the_puzzle() {
+    const PUZZLE: &str = "puz/practice/1";
+    let dir = Folder::new("own-puzzle");
+    let copy = like(PUZZLE, 0);
+    let track = known_as(&copy);
+    let saved = save(&[(0, &copy)]);
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.open(&dir.file("copy.sav", &saved));
+    a.rest();
+    a.track(PUZZLE);
+    a.drive(240);
+    a.own_track(track);
+    a.drive(260);
+    let files = [1, 2].map(|n| a.app.host.studio().read().file_of(n).expect("a file"));
+    drop(a);
+    // Kept, each is where it was driven.
+    let mut a = with_game(&memory);
+    a.track(PUZZLE);
+    assert_eq!(a.names_there(), ["Drive 1"]);
+    a.own_track(track);
+    assert_eq!(a.names_there(), ["Drive 2"]);
+    drop(a);
+
+    // Somebody else has only the files, and at first no such track.
+    let elsewhere = Memory::default();
+    let mut b = with_game(&elsewhere);
+    b.track("des/easy/1");
+    b.open(&dir.file("Anna.ghost", &files[0]));
+    b.rest();
+    b.says("It was driven on Puzzle A2.");
+    b.press("OK");
+    b.open(&dir.file("Ben.ghost", &files[1]));
+    b.rest();
+    b.says("It was driven on a track that somebody has built.");
+    b.open(&dir.file("copy.sav", &saved));
+    b.rest();
+    b.own_track(track);
+    assert_eq!(b.names_there(), ["Ben"]);
+    b.track(PUZZLE);
+    assert_eq!(b.names_there(), ["Anna"]);
+    drop(b);
+
+    // The list of an earlier version does not say the kind, nor where one was driven that came as a file. The game's own track comes first then.
+    {
+        let mut kept = elsewhere.0.lock().expect("the memory");
+        let index = kept.index.as_mut().expect("a list");
+        for i in &mut index.items {
+            i.on = None;
+            if let Some(facts) = &mut i.ghost {
+                assert!(facts.kind.is_some());
+                facts.kind = None;
+            }
+        }
+    }
+    let mut b = with_game(&elsewhere);
+    b.track(PUZZLE);
+    let mut there = b.names_there();
+    there.sort();
+    assert_eq!(there, ["Anna", "Ben"]);
+    // The buttons of the one that is wrong there cannot be tried.
+    b.press("Ghosts (2)");
+    b.turns(3);
+    let ben = b.on_track().iter().find(|g| g.1 == "Ben").map(|g| g.0);
+    b.call(
+        "ghosts.follow",
+        json!({ "ghost": format!("g{}", ben.expect("there")) }),
+    );
+    b.turns(3);
+    b.says("Its buttons could not be tried: it was driven by other rules.");
+}
+
 /// One layout as a race and as a platform track: two tracks. Each drive stays on the one it was driven on, also the next time, and one from elsewhere goes to
 /// the one that is rated like it.
 #[test]

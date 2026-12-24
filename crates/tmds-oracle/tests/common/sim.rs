@@ -1116,6 +1116,12 @@ impl Counts {
             assert!(n >= *least, "only {n} {what}, not {least}");
         }
     }
+    /// Fails when one of these has happened at all.
+    pub fn none_of(&self, never: &[&str]) {
+        for what in never {
+            assert_eq!(self.0.get(*what), None, "{what}");
+        }
+    }
     pub fn print(&self, title: &str) {
         eprintln!("{title}");
         for (k, v) in &self.0 {

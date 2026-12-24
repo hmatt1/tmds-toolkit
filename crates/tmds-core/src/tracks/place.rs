@@ -321,7 +321,7 @@ pub struct Placement {
 impl Placement {
     /// How many bytes of the game's files its blocks need while it is loaded: each model once, however often it stands there, and each shape once per collision
     /// variant. `size`: of a file, by its path. What that means for the
-    /// original game: custom-tracks.md 5.1.
+    /// original game: [`Placement::game_memory`].
     pub fn bytes_to_load(&self, size: &dyn Fn(&str) -> usize) -> usize {
         let (mut models, mut shapes) = (BTreeSet::new(), BTreeSet::new());
         for p in &self.pieces {

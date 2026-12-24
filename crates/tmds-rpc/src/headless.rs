@@ -199,7 +199,7 @@ impl Tracks for &'static Game {
         let environment_of = tmds_core::tracks::env_short(t.table.environment);
         let stock = stock.map(|all| {
             let one = |s: &tmds_core::tracks::Stock| {
-                json!({ "block": format!("{environment_of}/{:#04x}", s.id), "count": s.count })
+                json!({ "block": format!("{environment_of}/{:#04x}", s.id), "count": s.count, "slot": s.slot })
             };
             all.iter().map(one).collect::<Vec<Json>>()
         });

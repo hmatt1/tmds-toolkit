@@ -562,7 +562,12 @@ pub fn show_json(
     if let Some(stock) = stock {
         let all: Vec<String> = stock
             .iter()
-            .map(|s| format!("{{\"id\": {}, \"count\": {}}}", s.id, s.count))
+            .map(|s| {
+                format!(
+                    "{{\"id\": {}, \"count\": {}, \"slot\": {}}}",
+                    s.id, s.count, s.slot
+                )
+            })
             .collect();
         write!(o, ",\n \"stock\": [{}]", all.join(", "))?;
     }
@@ -1098,7 +1103,11 @@ mod tests {
                     &lib,
                     &t,
                     "D\u{e9}sert \"A\"\t1",
-                    Some(&[Stock { id: 7, count: 3 }]),
+                    Some(&[Stock {
+                        id: 7,
+                        count: 3,
+                        slot: 0,
+                    }]),
                 )
                 .unwrap(),
             );

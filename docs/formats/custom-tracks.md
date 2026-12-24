@@ -2,7 +2,7 @@
 
 Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::custom`; the
 oracle has run: the game's own code packed, read, placed and checked the same tracks ([../oracle.md](../oracle.md), M8). Read-only:
-this document describes how to read and show a track, not how to write one.
+this document describes how to read and show a track. How one is written: [into-the-game.md](../studio/into-the-game.md).
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -396,25 +396,24 @@ that has another start or finish or no checkpoint; the cost ends at 260, and the
 
 Nothing in the game looks whether a track is too much for it. Two things are:
 
-**Too many different blocks: it hangs while loading.** (measured, 2026-12-24, in an emulator) Of 15 made-up tracks 13 were loaded, and two hang the game for good
-behind the turning circle. They are exactly the two with the most to load, counted as the files of all models and low models, each once, and of all collision shapes, once for
-each collision variant (`Placement::bytes_to_load`):
+**Too many different blocks: it freezes, while it loads or at the finish.** (measured, 2026-12-24, in an emulator, with 168 made-up tracks: 134 were loaded, 34 froze the game)
 
-| | Blocks | Different models | To load |
-|---|---|---|---|
-| the game's own 123 tracks | up to 126 | up to 54 | 32 to 554 KB |
-| the largest that was loaded | 109 | 65 | 904 KB |
-| **hangs** (Stadium) | 107 | 68 | 1023 KB |
-| **hangs** (Desert) | 108 | 70 | 1096 KB |
-
-- **It is not the number of blocks:** tracks with 109 and 110 are loaded. Nor how many of one kind there are: one more of a kind costs nearly nothing, one more *kind* about 15 KB.
-- **Why, by reading:** all memory comes from one block. When that is used up, the function that hands it out (`func_02077218`, `src/core/game_allocator.cpp`) goes on handing out what
-  lies behind it, without a check. That fits, but nobody has watched it happen: **the cause is likely, not proven.**
-- **Where the limit is** between 904 and 1023 KB is not known. Whatever else is loaded, such as the car, counts as well.
-- The editor's second meter (`envCost`, 310, 300 or 290) would have stopped them earlier, but it ends once everything is unlocked. It is no measure of this: the game loaded a track with
-  494, and hangs on one with 458.
-- **Whoever builds should be told** above 900 KB (`LOADS_SURELY`): *This track has so many different blocks that the game may not be able to load it.* This toolkit itself has no trouble with
-  such tracks, so they can be driven here.
+- **Why:** all memory comes from one block of 2 822 208 bytes, and the function that hands it out does not look whether any is left (`func_02077218`, `src/core/game_allocator.cpp`).
+  In every track that froze, `moreCoreUsed` had grown past `moreCoreBlockSize`. The allocator then writes behind the block, where the ARM9 may not write (data abort in `sys_alloc`), and
+  the console stands still. Behind the block 2 KB of the heap are left over (`game_allocator.cpp:124`): so much too much can go well.
+- **The results after the finish need 8 KB more** than loading does, however long the drive was. One track was loaded and froze there.
+- **What counts** are the files of all models and low models, each once, and of all collision shapes, once for each collision variant (`Placement::bytes_to_load`); then the number of
+  blocks, and of the pillars below raised ones. One more of a kind costs less than 1 KB, one more *kind* about 15 to 20.
+- **How much is left,** in KB: *room - 1.221 x KB of files - 0.64 x blocks - 1.15 x pillars*, with a room of 1117 in the Stadium, 1193 in the Desert, 1178 in Rally
+  (`Placement::game_memory`). It was made from 113 of the tracks: wrong by 22 KB at most, and less than 0 for all 32 that froze.
+  Against the 55 measured later it is too hopeful by 33 KB at most, and less than 0 for both that froze.
+- **A test drive in the game's editor needs more,** since the editor stays in memory: 330 KB in the Stadium, 414 in the Desert, 388 in Rally (made from 90 tracks, 53 driven, 37 frozen; within
+  17 to 26 KB. On 57 later ones around the limit it is too hopeful by 23 KB at most, and at most 2 for the 11 that froze). So from about 600 KB of files on, a track freezes there that is raced without trouble. The game itself does not look at that either.
+- **No single number of KB is right for all:** in the Stadium 871 KB of files froze the game, in the Desert 906 KB were still raced.
+- It is not the number of kinds: of two tracks with 56 kinds one was loaded and one was not, and one with 62 was. The editor's second meter (`envCost`) is no measure either.
+- **Below 40 KB left the person is told:** *This track may be too much for the original game: it can freeze, also at the finish.* It is never forbidden, and this toolkit has no trouble with
+  such tracks. The game's own 123 tracks need up to 554 KB of files and are far from it.
+- **Not measured:** races with others (hot seat, wireless). The game's editor needs less for opening a track and more for its test drive.
 
 **More than nine variants of one kind: it fails when the car comes near.** Each block gets a collision variant that no neighbour of its kind has, out of nine. If all are taken it gets
 none, and switching it on reads through a null pointer ([collision.md](collision.md) 10). That takes more than nine of one kind around one block. In 24 003 dense heaps of a single kind, in each

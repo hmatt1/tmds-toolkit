@@ -19,7 +19,7 @@ use tmds_session::{
 };
 
 use super::*;
-use crate::library::ghost::{self, Facts, Look, Print, Prints};
+use crate::library::ghost::{self, Facts, Look, Print, Prints, RaceKind};
 
 /// Ghosts out of the library that are on their track when it is opened: the newest. More would fill it, and the bar under the picture, which has
 /// two buttons for each.
@@ -49,8 +49,8 @@ struct Fits {
     games: Vec<TrackSource>,
     /// The layout it says it was driven on. That may be one that somebody has built.
     print: Option<Print>,
-    /// It says that it was driven on a platform track.
-    is_platform: bool,
+    /// By which rules it was driven, if that is known.
+    kind: Option<RaceKind>,
 }
 
 impl Fits {
@@ -68,7 +68,7 @@ impl Fits {
     }
 
     fn is_as_rated(&self, track: TrackSource) -> bool {
-        self.is_platform == (track.kind == TrackKind::Platform)
+        self.kind.unwrap_or(RaceKind::Race).is_of(track.kind)
     }
 }
 
@@ -184,6 +184,12 @@ impl Links {
         self.undone.retain(|_, f| f != file);
         numbers
     }
+}
+
+/// A list of an earlier version has only the retries, which are on platform tracks alone.
+fn kind_of(facts: &Facts) -> Option<RaceKind> {
+    let is_platform = facts.retries.is_some();
+    facts.kind.or(is_platform.then_some(RaceKind::Platform))
 }
 
 /// The built track that such a ghost was kept on, if `on` says so and it was driven on that layout.
@@ -475,10 +481,14 @@ impl TmdsApp {
             self.desk.races = races.ok();
         }
         let races = self.desk.races.as_ref();
+        let kind = kind_of(facts);
+        let mut games = races.map_or_else(Vec::new, |r| r.places(facts));
+        // One that somebody has built may be laid out like one of the game's, and be of another kind.
+        games.retain(|t| kind.is_none_or(|k| k.is_of(t.kind)));
         Fits {
-            games: races.map_or_else(Vec::new, |r| r.places(facts)),
+            games,
             print: facts.track.filter(|_| self.desk.game.is_some()),
-            is_platform: facts.retries.is_some(),
+            kind,
         }
     }
 
@@ -490,7 +500,7 @@ impl TmdsApp {
             None => Fits {
                 games: vec![on],
                 print: facts.track,
-                is_platform: facts.retries.is_some(),
+                kind: kind_of(facts),
             },
         }
     }
@@ -513,7 +523,9 @@ impl TmdsApp {
         // Two saves may have it, as a race and as a platform track: the one that is rated like the ghost, and of several the open one.
         let all = || self.open_race().into_iter().chain(own());
         let first = all().find(|t| fits.is_of(*t));
-        let first = first.or_else(|| all().find(|t| fits.has_layout_of(*t)));
+        // A puzzle's drive is on none of those that somebody has built.
+        let is_puzzle = fits.kind == Some(RaceKind::Puzzle);
+        let first = first.or_else(|| all().find(|t| !is_puzzle && fits.has_layout_of(*t)));
         first.into_iter().collect()
     }
 

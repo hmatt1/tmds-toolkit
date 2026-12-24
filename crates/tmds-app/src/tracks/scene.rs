@@ -724,8 +724,7 @@ pub fn kind_hint(k: TrackKind) -> &'static str {
 }
 
 /// What is said before somebody drives on a puzzle.
-pub const PUZZLE_AS_GIVEN: &str =
-    "The game lets you build the missing blocks first. That comes with the track builder.";
+pub const PUZZLE_AS_GIVEN: &str = "The game lets you build the missing blocks first. That comes with the track builder. Without them you may not get to the finish.";
 
 /// A track's name as the game builds it (§1.3), from the text of its key, with a space before the letter and
 /// number. Without the text (a language file that cannot be read): the English word.
