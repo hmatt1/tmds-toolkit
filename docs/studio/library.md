@@ -358,7 +358,8 @@ The same JSON on both sides, as `library.json` or as one record in the database:
 - **`gone`** (only while it is not empty): files that are forgotten and still have to be removed (§7.3).
 - **`generation`** goes up with each change, and is never below the clock in milliseconds, so that an index made anew is not taken for an old one. Windows and tabs compare it when they get the focus, and read the index again. No messages between
   tabs are needed.
-- **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, the fingerprint of its track if it has one (`track`), and on a platform track its retries (`retries`), which decide there what the best one is, so that the page need not read them all. It is read from the file again whenever that comes in.
+- **`ghost`** (only for ghosts): finish time, laps, checkpoints, where the car starts, the fingerprint of its track if it has one (`track`), and on a platform track its retries (`retries`), which decide there what the best one is: so the page need not read them all. It is read from the file again whenever that comes in. Fields in it that a version does not know stay, from 2026-12-24 on. Versions before that drop them, and with them `retries`: where a
+  drive on a platform track has none on the list, its file is read once, and the list gets them back (`Edit::Retries`).
 - **`on`** (only for ghosts): the race it was driven on (`sta/extreme/4`), or that somebody has said it is of. It only decides between races that fit.
 - **`look`** (only for ghosts, and only if somebody has chosen anything): paint, colour, how solid, name tag, start, tags, lock, and whether its line is shown and its one colour ([ghost-list.md](ghost-list.md) 5). Each field is checked by itself when it is
   used, and what a newer version has written there stays. An exported library does not have it.

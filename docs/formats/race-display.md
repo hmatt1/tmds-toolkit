@@ -115,8 +115,9 @@ The first line is the clock at the checkpoint, white (cells 26-35, colon 36). Th
 ### 5.2 The finish (`raceHudOnFinish`)
 
 The clock stops, and it **blinks**: 10 updates off, 10 on, for 1000 updates (`HudTimer::update`; it is there in the first 9). If the time is a new best one, it is put in the place of the best time, which
-blinks as well. On a platform track the same goes for the number of retries, whose word stays, and for *Best* below it, where the word blinks as well (`RetriesPanel::update`). Compared with pictures of the running game: `the_retries_are_the_games`, 162 moments of a drive
-with 2 retries.
+blinks as well. On a platform track the same goes for the number of retries, whose word stays, and for *Best* below it, where the word blinks as well (`RetriesPanel::update`). Compared with pictures of the running game (`the_retries_are_the_games`): the number
+of retries in 162 moments of a drive with 2 of them; and that they and *Best* with its word are there and away in the same pictures as ours, from 64 updates before the finish to 25 after it. That is one gap of ten updates and the beginning of what
+follows: after that this car is over the line again (below). The rest of the 1000 updates is from the code.
 
 **Known difference.** On a track without laps **every** crossing of the finish line calls `raceHudOnFinish`, also after the finish (`RaceState::onFinishLine`), and then the 1000 updates begin anew. So the blinking of a car that rolls back over the line in
 the run-out is out of step with ours from there on, by less than ten updates. (measured) PlatformA1 does that 26 updates after its finish.

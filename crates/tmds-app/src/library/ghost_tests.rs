@@ -53,7 +53,7 @@ fn a_ghost_is_told_whatever_follows_it() {
         assert_eq!(facts.time_text(), "0:04.98");
         let platform = |retries| Facts {
             retries: Some(retries),
-            ..facts
+            ..facts.clone()
         };
         assert_eq!(platform(1).time_text(), "1 retry, 0:04.98");
         // Our own block, which is not settled yet, or anything else.
@@ -64,10 +64,10 @@ fn a_ghost_is_told_whatever_follows_it() {
             &Dice(1).bytes(5000),
         ] {
             let long = [&good, behind].concat();
-            assert_eq!(look(&long), Look::Ghost(facts));
+            assert_eq!(look(&long), Look::Ghost(facts.clone()));
         }
         let kept = recognise("", &good);
-        assert_eq!((kept.kind, kept.ghost), (GHOST, Some(facts)));
+        assert_eq!((kept.kind, kept.ghost), (GHOST, Some(facts.clone())));
         // One that has given up.
         let Look::Ghost(facts) = look(&with_word(&good, 1, 0)) else {
             panic!("not told");
@@ -293,6 +293,7 @@ fn a_race_is_known_by_its_start() {
             start: [x, 0, 0],
             track: None,
             retries: None,
+            more: serde_json::Map::new(),
         };
         (TrackSource::parse(name).expect("a race"), facts)
     };
@@ -410,4 +411,13 @@ fn the_games_ghosts_and_nothing_else_of_it() {
     let found = found.count();
     assert!(found <= 270, "{found}");
     assert!(matches!(Ghost::decode(&bytes), Err(GhostError::Version(_))));
+}
+
+/// What a newer version has written of a ghost stays, whatever this one does with the list.
+#[test]
+fn facts_of_a_newer_version_stay() {
+    let text = r#"{"time":4096,"laps":1,"checkpoints":2,"start":[1,2,3],"retries":4,"stars":[5,{"a":null}]}"#;
+    let facts: Facts = serde_json::from_str(text).expect("reads");
+    assert_eq!((facts.retries, facts.more.len()), (Some(4), 1));
+    assert_eq!(serde_json::to_string(&facts).expect("writes"), text);
 }

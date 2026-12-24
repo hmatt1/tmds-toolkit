@@ -214,7 +214,11 @@ fn a_drive_is_there_the_next_time() {
         (item.name.as_str(), item.on.as_deref()),
         ("Drive 1", Some("sta/practice/0"))
     );
-    assert!(item.ghost.is_some_and(|g| g.track.is_some() && g.time == 0));
+    assert!(
+        item.ghost
+            .as_ref()
+            .is_some_and(|g| g.track.is_some() && g.time == 0)
+    );
     a.drive(200);
     assert_eq!(a.names_kept(), ["Drive 1", "Drive 2"]);
     // Nothing is asked when the game is closed, and it all comes back.

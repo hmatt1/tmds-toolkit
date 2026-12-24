@@ -505,7 +505,7 @@ impl TmdsApp {
         };
         let fastest = self.fastest_of(items, false);
         if let [one] = items {
-            let time = one.ghost.map(|g| g.time_text());
+            let time = one.ghost.as_ref().map(Facts::time_text);
             let about = match (time, on(one)) {
                 (Some(time), Some(t)) => format!(" {time} on {}.", race_name(&t)),
                 (Some(time), None) => format!(" {time}."),
@@ -553,7 +553,7 @@ impl TmdsApp {
         let index = self.desk.library.index();
         // Its track, whether it is one of these, and by what it is compared: less is better.
         let finish = |i: &Item, is_this: bool| {
-            let facts = i.ghost?;
+            let facts = i.ghost.as_ref()?;
             let [t] = self.places(i.own_file(), i.on.as_deref())[..] else {
                 return None;
             };
@@ -1008,7 +1008,7 @@ impl TmdsApp {
         let rows = rows.map(|i| {
             let on = i.on.as_deref();
             let what = match i.own_kind() {
-                GHOST => self.ghost_text(i.own_file(), i.ghost, on, i.len),
+                GHOST => self.ghost_text(i.own_file(), i.ghost.as_ref(), on, i.len),
                 SAVE => format!("Save · {} · holds player names", rules::size(i.len)),
                 MODEL => format!("Model · {}", rules::size(i.len)),
                 SCRIPT => format!("Script · {}", rules::size(i.len)),

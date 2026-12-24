@@ -288,6 +288,58 @@ fn the_best_has_the_fewest_retries() {
     h.no_problems();
 }
 
+/// A file that says more retries than its buttons and its jumps show: before the finish nobody can say how many there were, so the clock is there, and from the
+/// finish on what the file says. Nothing is made up between.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn retries_that_fit_nothing_are_said_at_the_finish() {
+    let mut h = rom_hall(None);
+    h.select("pla/practice/0");
+    h.sit_down();
+    h.follow(&drive_of("pla/practice/0"));
+    h.call_person("drive.stop", json!({ "keep": true }));
+    h.wait("the ghost", |h| {
+        h.v.playback.state().score_of(GhostKey::Number(1)).is_some()
+    });
+    let mut file = h.file(1);
+    let g = Ghost::decode(&file).expect("a ghost");
+    // `docs/formats/studio-ghost.md` 2.2: the respawns; and at the end the check over everything before it.
+    let at = g.stream_offset() + g.stream_len() + 44;
+    assert_eq!(file[at..at + 4], [2, 0, 0, 0]);
+    file[at] = 5;
+    let end = file.len() - 20;
+    let check = sha1_smol::Sha1::from(&file[..end]).digest().bytes();
+    file[end..].copy_from_slice(&check);
+    let brought = h.w.host.shell().session().bring_ghost("Odd", &file);
+    assert_eq!(brought.expect("a ghost"), 2);
+    let two = GhostKey::Number(2);
+    h.wait("it", |h| h.v.playback.state().score_of(two).is_some());
+    h.v.playback.run(tmds_session::GhostsFollow::of(two));
+    h.v.set_mode(Mode::Follow);
+    let finish = {
+        let s = h.v.playback.state();
+        assert_eq!(
+            s.score_of(two).expect("a finish").text(),
+            "5 retries, 1:28.02"
+        );
+        let (_, d) = s.focus().expect("followed");
+        d.tick_of(d.splits.last().expect("a finish"))
+    };
+    for (t, retries) in [
+        (100.0, None),
+        (2000.0, None),
+        (finish - 1.0, None),
+        (finish, Some(5)),
+        (finish + 30.0, Some(5)),
+    ] {
+        h.v.playback.seek(t);
+        let now = h.display();
+        assert_eq!(now.retries, retries, "{t}");
+        assert!(now.clock.is_some());
+        assert_eq!(h.v.playback.state().retries_now(two), retries, "{t}");
+    }
+}
+
 /// The real game's lower screen at the finish of the same drive: as many retries as the game has in its memory, and there and away when ours are. The car
 /// rolls back over the line 26 steps after its finish; from then on the game blinks anew, and we do not (`docs/formats/race-display.md` 5.2).
 #[test]
@@ -318,7 +370,9 @@ fn the_retries_are_the_games() {
         let image = eframe::icon_data::from_png_bytes(&bytes).expect("a picture");
         assert_eq!((image.width, image.height), (256, 192));
         let all = image.rgba.as_chunks::<4>().0;
-        (84..106).any(|y| (100..156).any(|x| all[y * 256 + x][0] < 60))
+        // The retries, and below them the word and the number of the best drive: this one is it.
+        [84..106, 150..170, 170..190]
+            .map(|mut rows| rows.any(|y| (100..156).any(|x| all[y * 256 + x][0] < 60)))
     };
     let mut h = rom_hall(None);
     h.select("pla/practice/0");
@@ -361,8 +415,9 @@ fn the_retries_are_the_games() {
         if since < OVER_THE_LINE_AGAIN {
             // A picture shows the frame before it.
             let there = is_there(number(row, frame) + 1);
-            assert_eq!(there, now.is_clock_seen, "{at}, {since} after the finish");
-            seen[1 + usize::from(there)] += 1;
+            let ours = now.is_clock_seen;
+            assert_eq!(there, [ours; 3], "{at}, {since} after the finish");
+            seen[1 + usize::from(ours)] += 1;
         }
     }
     println!("{seen:?} moments, without the number, with it");

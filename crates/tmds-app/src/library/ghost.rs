@@ -85,7 +85,9 @@ fn retries_of(block: &[u8]) -> Option<u32> {
 }
 
 /// What the list says about a ghost. All of it can be read from its file again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Versions from before platform tracks could be driven write back only what they know of this: with them the retries go. [`super::index::Edit::Retries`] brings them back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     /// The finish time, raw. 0: it does not finish.
     pub time: u32,
@@ -100,9 +102,12 @@ pub struct Facts {
     /// How often the car was put back, on a platform track, if our own part of the file says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retries: Option<u32>,
+    /// What a newer version has written there.
+    #[serde(flatten)]
+    pub more: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Look {
     Ghost(Facts),
     /// It is one, but its drive breaks off in the middle.
@@ -166,6 +171,7 @@ pub fn look(file: &[u8]) -> Look {
         start,
         track: is_ours.then(|| print_of(&file[behind..])).flatten(),
         retries: is_ours.then(|| retries_of(&file[behind..])).flatten(),
+        more: serde_json::Map::new(),
     })
 }
 
@@ -215,6 +221,7 @@ impl Races {
                 start: first.position(),
                 track: None,
                 retries: None,
+                more: serde_json::Map::new(),
             };
             Some((g.source, facts))
         });
