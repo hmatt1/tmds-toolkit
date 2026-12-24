@@ -52,6 +52,23 @@ pub enum Sound {
     Go,
     /// The environment's piece. It is no recording, but played from its notes.
     Music(Environment),
+    /// What the game plays instead while somebody builds a track, and in a test drive there.
+    Background(Environment),
+    Build(BuildSound),
+}
+
+/// What the game's track editor says with a sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BuildSound {
+    /// A block is put down. The game has it for undo and redo as well.
+    Place,
+    Delete,
+    Rotate,
+    NotPossible,
+}
+
+impl BuildSound {
+    pub const ALL: [Self; 4] = [Self::Place, Self::Delete, Self::Rotate, Self::NotPossible];
 }
 
 impl Sound {
@@ -73,6 +90,11 @@ impl Sound {
             Sound::Beep => "driving/countdown_1".into(),
             Sound::Go => "driving/countdown_2".into(),
             Sound::Music(e) => race_music(e),
+            Sound::Background(e) => format!("amb_{}/ambient", env(e)),
+            Sound::Build(BuildSound::Place) => "editor/editor_stamp".into(),
+            Sound::Build(BuildSound::Delete) => "editor/editor_delete".into(),
+            Sound::Build(BuildSound::Rotate) => "editor/editor_rotate".into(),
+            Sound::Build(BuildSound::NotPossible) => "menu/menu_error".into(),
         }
     }
 
@@ -80,7 +102,11 @@ impl Sound {
     pub fn is_loop(self) -> bool {
         matches!(
             self,
-            Sound::Engine(..) | Sound::SkidTarmac | Sound::SkidOther | Sound::Music(_)
+            Sound::Engine(..)
+                | Sound::SkidTarmac
+                | Sound::SkidOther
+                | Sound::Music(_)
+                | Sound::Background(_)
         )
     }
 
@@ -92,6 +118,12 @@ impl Sound {
         all.extend([Sound::Horn(horn), Sound::Checkpoint(car), Sound::Boost(car)]);
         all.extend([Sound::Beep, Sound::Go]);
         all
+    }
+
+    /// What there is besides while somebody builds in this environment.
+    pub fn of_building(env: Environment) -> Vec<Sound> {
+        let own = BuildSound::ALL.map(Sound::Build);
+        own.into_iter().chain([Sound::Background(env)]).collect()
     }
 }
 

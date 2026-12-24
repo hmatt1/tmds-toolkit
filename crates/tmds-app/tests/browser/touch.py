@@ -60,6 +60,7 @@ class Page:
             if time.time() > end:
                 raise RuntimeError("the browser does not answer")
             time.sleep(0.2)
+        self.port, self.id = port, pages[0]["id"]
         path = pages[0]["webSocketDebuggerUrl"].split(str(port), 1)[1]
         self.s = socket.create_connection(("127.0.0.1", port), timeout=60)
         key = base64.b64encode(os.urandom(16)).decode()
@@ -145,6 +146,10 @@ class Page:
         self.up(9)
         time.sleep(0.25)
 
+    def tabs(self, what, method="GET"):
+        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.port}/json/{what}", method=method), timeout=5) as r:
+            return r.read()
+
     def turn(self, w, h):
         self.ask("Emulation.setDeviceMetricsOverride", width=w, height=h, deviceScaleFactor=0, mobile=True)
 
@@ -163,6 +168,55 @@ class Page:
         if keep:
             with open(os.path.join(keep, name + ".png"), "wb") as f:
                 f.write(base64.b64decode(self.ask("Page.captureScreenshot", format="png")["data"]))
+
+
+def interrupt(p, size, gas):
+    """With a thumb on the gas: the system takes it away, the phone is turned, another tab comes to the front. Never is anything held afterwards."""
+    spot = (gas[0], gas[1] + 25)
+
+    def gas_is(want, what):
+        end = time.time() + 5
+        while p.is_lit(spot) != want:
+            if time.time() > end:
+                raise RuntimeError(f"{what}: the gas is {'not ' if want else ''}held")
+
+    def is_paused():
+        return any(t == "Paused" for t, _ in p.seen())
+
+    gas_is(True, "at first")
+    p.fingers.clear()
+    p.ask("Input.dispatchTouchEvent", type="touchCancel", touchPoints=[])
+    gas_is(False, "cancelled")
+    if is_paused():
+        raise RuntimeError("a cancelled touch is no pause")
+    p.down(1, gas)
+    gas_is(True, "after that")
+
+    p.turn(*size[::-1])
+    time.sleep(0.5)
+    p.move(1, (gas[0] % size[1], min(gas[1], size[0]) - 5))
+    time.sleep(0.2)
+    p.turn(*size)
+    time.sleep(0.5)
+    gas_is(False, "turned")
+    p.up(1)
+    p.down(1, gas)
+    gas_is(True, "after turning")
+
+    # Another tab, for real. The finger's end is never told: its page is not the one in front.
+    other = json.loads(p.tabs("new?about:blank", "PUT"))["id"]
+    p.tabs(f"activate/{other}")
+    time.sleep(1.5)
+    if not p.run("document.hidden"):
+        raise RuntimeError("the page is not hidden")
+    p.tabs(f"activate/{p.id}")
+    p.tabs(f"close/{other}")
+    p.until("Paused")
+    gas_is(False, "back again")
+    p.up(1)
+    p.down(1, gas)
+    gas_is(True, "and on")
+    p.until(lambda all: "Paused" not in all)
 
 
 def drive(p, size, keep, name):
@@ -212,6 +266,7 @@ def drive(p, size, keep, name):
         raise RuntimeError("the gas is not held")
     p.up(2)
     steers((False, False))
+    interrupt(p, size, gas)
     # Both thumbs: left, over to right without being lifted, up; and once from the gas to the brake.
     for i in range(6):
         p.down(2, left)
@@ -263,7 +318,7 @@ def drive(p, size, keep, name):
     touches = p.run("window.tmdsTouches")
     most = max(n for _, _, n in touches)
     kinds = {k: sum(t == k for t, _, _ in touches) for k in ("touchstart", "touchmove", "touchend", "touchcancel")}
-    all_lifted = kinds["touchstart"] == kinds["touchend"] and touches[-1][2] == 0
+    all_lifted = kinds["touchstart"] == kinds["touchend"] + kinds["touchcancel"] and touches[-1][2] == 0
     if not all(trusted for _, trusted, _ in touches) or most != 2 or not all_lifted:
         raise RuntimeError(f"{kinds}, up to {most} fingers")
     lose_the_card(p, keep, name)

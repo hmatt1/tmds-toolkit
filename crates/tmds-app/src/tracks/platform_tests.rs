@@ -1,11 +1,14 @@
 //! Platform tracks in the real window: driven to the finish with the drives of `tmds-oracle/tests/drives`, which go the same way in the game's own code
 //! (`docs/studio/more-tracks.md` 1). With `TMDS_PICTURES_OUT`, a folder, the windows are written there. They show the game: not for the repository.
 
-use tmds_session::Grade;
+use eframe::egui::{self, TouchPhase, pos2};
+use tmds_session::{Grade, Wheel};
 use tmds_sim::ghost::Kind;
 
 use super::super::physics::rom_tests::window_png;
 use super::*;
+use crate::test_gpu::Gpu;
+use crate::touch::{Layout, Part, has_the_window};
 
 /// What is held in each update from the first of the countdown on: how often, and what.
 pub(crate) fn drive_of(track: &str) -> Vec<(usize, Vec<String>)> {
@@ -198,6 +201,115 @@ fn a_platform_track_to_the_finish() {
     h.frames(3);
     assert_eq!(of(&h, 1), Some(2));
     h.no_problems();
+}
+
+fn touch(id: u64, phase: egui::TouchPhase, pos: egui::Pos2) -> Event {
+    Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: None,
+    }
+}
+
+/// Somebody drives by touch in a window of this size. Where the middles of the fields and buttons are.
+fn by_touch(shared: &Gpu, size: [u32; 2]) -> (Hall, impl Fn(Part) -> egui::Pos2 + use<>) {
+    let mut h = rom_hall(Some(shared));
+    h.w.size = size;
+    h.select("pla/practice/0");
+    h.frames(20);
+    let [w, high] = size.map(|v| v as f32);
+    // Anywhere: from then on the fields are there.
+    let middle = pos2(w / 2.0, high / 2.0);
+    h.frame(vec![touch(1, TouchPhase::Start, middle)]);
+    h.frame(vec![touch(1, TouchPhase::End, middle)]);
+    h.call_person("drive.start", json!({}));
+    h.wait("the car", |h| {
+        let s = h.v.playback.state();
+        s.drive.wheel().is_some_and(Wheel::has_begun)
+    });
+    h.frames(3);
+    assert_eq!(has_the_window(&h.w.ctx), Some(false));
+    let all = egui::Rect::from_min_max(pos2(8.0, 8.0), pos2(w - 8.0, high - 8.0));
+    let parts = Layout::of(all).parts;
+    let at = move |part| {
+        let mut parts = parts.iter();
+        parts.find(|(p, _)| *p == part).expect("there").1.center()
+    };
+    (h, at)
+}
+
+const HELD: [([u32; 2], &str); 2] = [([390, 844], "upright"), ([844, 390], "lying")];
+
+/// By touch, on a phone in both ways it is held: the retries are in the picture, *Checkpoint* counts one, and *Restart* begins with none.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_platform_track_by_touch() {
+    let Some(shared) = gpu("a_platform_track_by_touch") else {
+        return;
+    };
+    for (size, name) in HELD {
+        let (mut h, at) = by_touch(&shared, size);
+        let tap = |h: &mut Hall, d| {
+            let at = at(Part::Button(d));
+            h.frame(vec![touch(7, TouchPhase::Start, at)]);
+            h.frame(vec![touch(7, TouchPhase::End, at)]);
+            h.frames(2);
+        };
+        let track = "pla/practice/0";
+        // Up to the first X of a drive that is known to go through a checkpoint before it.
+        let all = drive_of(track);
+        let x = all.iter().position(|(_, b)| b.iter().any(|b| b == "x"));
+        h.follow(&all[..x.expect("it goes back")]);
+        h.frames(2);
+        assert_eq!(h.display().retries, Some(0), "{name}");
+        assert!(h.w.find("Checkpoint").is_some(), "{name}: {}", h.w.text);
+
+        // The race goes on under a thumb, and the button counts, each time it is pressed.
+        h.frame(vec![touch(3, TouchPhase::Start, at(Part::Gas))]);
+        for n in 1..=2 {
+            tap(&mut h, Does::Respawn);
+            h.frames(60);
+            assert_eq!(h.display().retries, Some(n), "{name}");
+        }
+        assert_eq!(h.wheel(|w| w.held()), Buttons::ACCELERATE);
+        h.write(&format!("platform-touch-{name}-two"));
+
+        // In a pause it is paler and counts nothing.
+        tap(&mut h, Does::Pause);
+        tap(&mut h, Does::Respawn);
+        assert_eq!(h.display().retries, Some(2), "{name}");
+        h.write(&format!("platform-touch-{name}-paused"));
+        tap(&mut h, Does::Restart);
+        h.frames(3);
+        assert_eq!(h.display().retries, Some(0), "{name}: from the countdown");
+        assert!(h.wheel(|w| w.step_now()) < 0);
+        assert!(h.w.find("To the start").is_some(), "{name}: {}", h.w.text);
+        h.write(&format!("platform-touch-{name}-again"));
+        h.no_problems();
+    }
+}
+
+/// Somebody has driven and stands, and is not told which key helps, as there is none: the button is lit.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_button_that_helps_is_lit() {
+    let Some(shared) = gpu("the_button_that_helps_is_lit") else {
+        return;
+    };
+    for (size, name) in HELD {
+        let (mut h, at) = by_touch(&shared, size);
+        h.frame(vec![touch(3, TouchPhase::Start, at(Part::Gas))]);
+        h.wait("some speed", |h| h.wheel(|w| w.kmh()) > 60);
+        h.frame(vec![touch(3, TouchPhase::Move, at(Part::Brake))]);
+        h.wait("standing", |h| h.wheel(|w| w.kmh()) < 5);
+        h.frame(vec![touch(3, TouchPhase::End, at(Part::Brake))]);
+        h.wait("the light", |h| h.v.driving.hint.is_there());
+        h.frames(2);
+        h.write(&format!("platform-touch-{name}-lit"));
+        h.no_problems();
+    }
 }
 
 /// Watched, a drive has at every step as many retries as it had when it was driven: also where X was pressed twice, and the car stood where it stood

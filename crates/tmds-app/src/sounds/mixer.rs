@@ -92,6 +92,7 @@ impl Bank {
     pub fn waves(env: tmds_core::pieces::Environment) -> Self {
         let turn = |i: usize| (i as f32 / 160.0 * std::f32::consts::TAU).sin() * 0.3;
         let all = (0..8).flat_map(|horn| Sound::of_a_race(env, horn));
+        let all = all.chain(Sound::of_building(env));
         Self::made_up(all.map(|s| {
             let r = Recording {
                 samples: (0..1600).map(turn).collect(),
