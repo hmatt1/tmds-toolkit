@@ -1239,6 +1239,20 @@ fn a_program_drives_a_platform_track() {
             count(retries),
             retries.checked_sub(1).map_or(json!(0), &mut count),
         ];
+        // A search: one that goes back once more, and the drive as it is.
+        ask("jobs.wait", json!({}));
+        let run = ask("runs.add", json!({ "of": "last" }))["run"].clone();
+        let at = drive["step"].as_i64().expect("a step") - 5;
+        let x = json!({ "from_step": at, "to_step": at + 2, "buttons": ["respawn"],
+            "presses": [{ "button": "respawn", "from_step": at, "to_step": at + 2 }] });
+        let variants = json!([{ "changes": [x] }, { "changes": [] }]);
+        let ask_for = json!({ "run": run, "variants": variants, "most_steps": 20_000 });
+        let tried = ask("runs.try", ask_for);
+        let is = ask("runs.get", json!({ "run": run }));
+        assert_eq!(is["retries"], retries);
+        let of = |i: usize| tried["results"][i]["retries"].as_u64();
+        assert_eq!((of(0), of(1)), (Some(retries + 1), Some(retries)));
+        assert_eq!(tried["best"], 1);
         (all, about, opened, drive, ghosts, counts)
     });
     s.until("the drive", |_| work.is_finished());

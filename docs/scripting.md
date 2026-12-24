@@ -152,12 +152,6 @@ def one_try(begin, end):
         presses.append({"button": "accelerate", "from_step": begin, "to_step": end})
     return {"from_step": begin, "to_step": end, "buttons": ["left", "right", "accelerate"], "presses": presses}
 
-def value(result):
-    """The earlier finish is better; before the finish, whoever has got farther."""
-    if result["finish_time_s"] is not None:
-        return 100000 - result["finish_time_s"]
-    return result["progress_m"]
-
 random.seed(3)  # Another number is another search. Not every one gets to the finish.
 until, back, before = 120, 240, 0
 for _ in range(100):
@@ -165,15 +159,15 @@ for _ in range(100):
     for _ in range(5):
         changes = [one_try(until - back, until) for _ in range(40)]
         variants = [{"changes": []}] + [{"changes": [c]} for c in changes]
-        results = call("runs.try", run=run, along="gold", until_step=until, most_steps=100000, variants=variants)["results"]
-        best = max(range(len(results)), key=lambda i: value(results[i]))
+        tried = call("runs.try", run=run, along="gold", until_step=until, most_steps=100000, variants=variants)
+        best, result = tried["best"], tried["results"][tried["best"]]
         if best > 0:
             call("runs.set_presses", run=run, **changes[best - 1])
-    print(f"after {until // 60} s: {results[best]['progress_m']:.0f} m")
-    if results[best]["finish_time_s"] or until + 60 > STEPS:
+    print(f"after {until // 60} s: {result['progress_m']:.0f} m")
+    if result["finish_time_s"] or until + 60 > STEPS:
         break
-    if value(results[best]) > before + 10:
-        until, back, before = until + 60, 240, value(results[best])
+    if result["progress_m"] > before + 10:
+        until, back, before = until + 60, 240, result["progress_m"]
     else:
         back += 120  # Stuck: the mistake was made earlier.
 
@@ -186,7 +180,15 @@ print(f"Written: {done['path']}")
 
 It takes a second or two. With this seed it finds a drive that is faster than the gold medal. `runs.try` tries variants without changing anything and says how each
 of them ends; `progress_m` is how far along the track the car has got, so attempts can be compared long before the finish. A checkpoint that was missed stops it, so shortcuts
-gain nothing.
+gain nothing. `best` is the number of the best one, from 0 on: whoever finishes, the earlier the better, or if nobody does, whoever has got farthest.
+
+**On a platform track** retries count, and the time only between two drives with as many. `best` goes by that, and `retries` says how many there were; on other tracks it is `null`. If the answer is, shortened,
+
+```json
+{"tried": 2, "best": 1, "results": [{"finish_time_s": 80.0, "retries": 3}, {"finish_time_s": 88.0, "retries": 2}]}
+```
+
+then the second one is better, though it is slower. `runs.get` has `retries` as well, and so has `ghosts.list`, for comparing drives that you have kept. There is no gold ghost on these tracks, so give `along` a ghost of your own that has got to the finish.
 
 **Worth knowing**
 

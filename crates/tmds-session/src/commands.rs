@@ -834,7 +834,7 @@ queries! {
         to_step: Option<i32>,
     }
 
-    /// Tells what a run comes to: how it ends, its times against those of the ghost it was copied from, and from which step on it is another drive.
+    /// Tells what a run comes to: how it ends, its times against those of the ghost it was copied from, on a platform track its retries, and from which step on it is another drive.
     Query RunsGet = "runs.get" {
         /// Which run, like `g13`.
         run: GhostRef,
@@ -844,8 +844,9 @@ queries! {
     }
 
     /// Drives variants of a run without changing anything, for programs that search for a better one. A call stops after `most_steps` and says how many
-    /// variants it has tried; the others are for the next call. Each variant is driven from its first other button on, so late changes cost little. The better of
-    /// two is the one with the smaller `finish_time_s`, or without one the one with the larger `progress_m`: how far along the track it has got.
+    /// variants it has tried; the others are for the next call. Each variant is driven from its first other button on, so late changes cost little. `best`
+    /// is the number of the best one, from 0 on: whoever finishes, by `finish_time_s`, on a platform track first by the fewest `retries`; or if nobody does, whoever has the largest
+    /// `progress_m`: how far along the track it has got.
     Query RunsTry = "runs.try" {
         /// The run they are variants of, like `g13`.
         run: GhostRef,

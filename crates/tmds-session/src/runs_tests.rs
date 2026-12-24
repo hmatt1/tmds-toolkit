@@ -1163,6 +1163,87 @@ fn a_variant_ends_at_the_finish() {
     }
 }
 
+/// On a platform track retries are told with every drive of a run, and decide. On others nobody hears of them.
+#[test]
+fn retries_come_before_the_time() {
+    for is_platform in [true, false] {
+        let mut s = Session::default();
+        s.open_race(Some(match is_platform {
+            true => made_up::platform_race(),
+            false => made_up::laps_race(),
+        }));
+        call(&mut s, SCRIPT, "drive.start", json!({}));
+        for gas in [true, false] {
+            let held = json!({ "accelerate": gas, "brake": !gas });
+            call(&mut s, SCRIPT, "drive.hold", held);
+            let there = |s: &Session| {
+                let w = s.state().drive.wheel().expect("driving");
+                gas && w.position()[2] > 8.0 * 32.0 || w.status() == Status::Over
+            };
+            while !there(&s) {
+                call(&mut s, SCRIPT, "drive.step", json!({ "steps": 1 }));
+            }
+        }
+        call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
+        finish_jobs(&mut s);
+        call(&mut s, ME, "runs.add", json!({ "of": "g1" }));
+        let is = get(&mut s);
+        let of = |n: u32| if is_platform { json!(n) } else { Json::Null };
+        assert_eq!((&is["state"], &is["retries"]), (&json!("finished"), &of(0)));
+        // Back to the last checkpoint, shortly before the finish.
+        let last = is["splits"].as_array().and_then(|s| s.last()).expect("one");
+        let finish = last["time_raw"].as_i64().expect("a time");
+        let at = finish / i64::from(tmds_core::ghosts::TICK) - 5;
+        let x = json!({ "from_step": at, "to_step": at + 2, "buttons": ["respawn"],
+            "presses": [{ "button": "respawn", "from_step": at, "to_step": at + 2 }] });
+        let ask = json!({ "run": "g2", "variants": [{ "changes": [x.clone()] }, { "changes": [] }, { "changes": [] }] });
+        let all = call(&mut s, SCRIPT, "runs.try", ask);
+        let retries = [0, 1].map(|i| all["results"][i]["retries"].clone());
+        assert_eq!(retries, [of(1), of(0)], "{all}");
+        assert_eq!(all["best"], 1, "the first of two that are the same");
+        let mut set = x;
+        set["run"] = json!("g2");
+        let ends = call(&mut s, ME, "runs.set_presses", set);
+        assert_eq!(
+            (&ends["retries"], &get(&mut s)["retries"]),
+            (&of(1), &of(1))
+        );
+    }
+    let of = |finish_time_raw: Option<i32>, retries, progress_m| crate::runs::Tried {
+        state: "",
+        step: 0,
+        finish_time_raw,
+        finish_time_s: None,
+        retries,
+        progress_m,
+        splits: Vec::new(),
+        car: None,
+    };
+    // Each is better than the next.
+    for all in [
+        [
+            of(Some(900), Some(0), 1.0),
+            of(Some(100), Some(1), 1.0),
+            of(Some(101), Some(1), 1.0),
+            of(None, Some(0), 9.0),
+            of(None, Some(0), 8.0),
+        ],
+        [
+            of(Some(100), None, 1.0),
+            of(Some(101), None, 2.0),
+            of(Some(900), None, 1.0),
+            of(None, None, 9.0),
+            of(None, None, 8.0),
+        ],
+    ] {
+        let is_sorted = all.windows(2).all(|w| w[0].compare(&w[1]).is_lt());
+        assert!(is_sorted);
+    }
+    let mut s = editing();
+    let none = json!({ "run": "g2", "variants": [] });
+    assert!(call(&mut s, SCRIPT, "runs.try", none)["best"].is_null());
+}
+
 /// What a call costs beside the steps counts, too: a program that hands over long lists does not stop the window.
 #[test]
 fn the_buttons_of_a_variant_count() {

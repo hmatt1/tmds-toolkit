@@ -60,7 +60,7 @@ const fn only(place: Place, h: Help) -> Help {
 
 const NOTHING: &str = "Nothing but that it worked: an empty object.";
 const COUNT: &str = "`count`: how many ghosts were meant. After every edit also `revision`, if it has changed anything.";
-const ENDS: &str = "`run`, and how it ends now: `state`, `driven_to_step`, `finish_time_s`, `finish_gap_s` (against the ghost it was copied from, below 0 is faster), both also as `_raw`.";
+const ENDS: &str = "`run`, and how it ends now: `state`, `driven_to_step`, `finish_time_s`, `finish_gap_s` (against the ghost it was copied from, below 0 is faster), both also as `_raw`, and `retries` (`null` but on a platform track).";
 const KEPT: &str = "`ghost`: the ghost that the drive was kept as, or `null`.";
 
 pub const HELP: &[Help] = &[
@@ -374,13 +374,13 @@ pub const HELP: &[Help] = &[
         row(
             "runs.get",
             r#"{ "run": "g4", "at_step": 100 }"#,
-            "`run`, `name`, `of`, `first_step`, `last_step`, `changed_from_step` (the buttons), `differs_from_step` (the car), `state` (`finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`), `driven_to_step`, `finish_time_s`, `finish_gap_s`, `splits`, `missed`, and `car` before `at_step`: `step`, `position_m`, `kmh`, `velocity_m_per_s`, `direction`.",
+            "`run`, `name`, `of`, `first_step`, `last_step`, `changed_from_step` (the buttons), `differs_from_step` (the car), `state` (`finished`, `no_more_buttons`, `too_many_pieces`, `back_to_start`), `driven_to_step`, `finish_time_s`, `finish_gap_s`, `retries` (`null` but on a platform track), `splits`, `missed`, and `car` before `at_step`: `step`, `position_m`, `kmh`, `velocity_m_per_s`, `direction`.",
         ),
     ),
     row(
         "runs.try",
         r#"{ "run": "g4", "along": "gold", "variants": [{ "changes": [] }, { "changes": [{ "from_step": 80, "to_step": 119, "buttons": ["accelerate"], "presses": [] }] }] }"#,
-        "`tried`: how many of the variants, from the first on; `results`: for each `state`, `step`, `finish_time_s`, `progress_m`, `splits`, `car`.",
+        "`tried`: how many of the variants, from the first on; `best`: the number of the best one, from 0 on, on a platform track by retries before the time; `results`: for each `state`, `step`, `finish_time_s`, `retries` (`null` but on a platform track), `progress_m`, `splits`, `car`.",
     ),
     row(
         "runs.hold_last",

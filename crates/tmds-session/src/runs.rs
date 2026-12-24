@@ -2,6 +2,7 @@
 //! driven again whenever they are others than before ([`Driven`]), from the first step that is not the same. So an edit, undo and a call from
 //! outside take the same way, and the result depends on nothing but the buttons.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -26,6 +27,7 @@ use crate::history::By;
 use crate::names::{GhostKey, GhostRef, seconds};
 use crate::own::{GhostFile, MAX_NAME, SKINS, clean_name};
 use crate::race::{Driver, Ground, Origin, Recording};
+use crate::score::{self, Score};
 use crate::session::{Session, State};
 
 /// Steps that are driven at once after a change: more than three minutes, which is longer than any medal's drive. More go on in the next turns, as
@@ -686,6 +688,8 @@ impl Driven {
         }
         let passed = (splits.len(), finish.is_some());
         let progress = along.progress_of(passed, state.race.shown.position);
+        // Behind the finish X does nothing.
+        let retries = score::counted(world, state.race.respawn_count);
         let state = match (finish, how) {
             (Some(_), _) => "finished",
             (None, Some(how)) => how,
@@ -697,6 +701,7 @@ impl Driven {
             step: step_of(finish.map_or(at, |(_, behind)| behind)),
             finish_time_raw: finish.map(|(time, _)| time),
             finish_time_s: finish.map(|(time, _)| seconds(time)),
+            retries,
             progress_m: progress,
             splits: splits.iter().map(SplitIs::from).collect(),
             car,
@@ -1081,6 +1086,7 @@ pub struct RunEnds {
     pub finish_time_s: Option<f64>,
     pub finish_gap_raw: Option<i32>,
     pub finish_gap_s: Option<f64>,
+    pub retries: Option<u32>,
 }
 
 impl RunEnds {
@@ -1096,6 +1102,7 @@ impl RunEnds {
             finish_time_s: finish.map(seconds),
             finish_gap_raw: gap,
             finish_gap_s: gap.map(seconds),
+            retries: d.retries(),
             ..self
         }
     }
@@ -1475,6 +1482,8 @@ pub struct RunIs {
     /// How much later than the original it finishes; below 0 is earlier.
     pub finish_gap_raw: Option<i32>,
     pub finish_gap_s: Option<f64>,
+    /// How often X put the car back to a checkpoint, up to there. `null` but on a platform track, where that counts and not the time.
+    pub retries: Option<u32>,
     pub splits: Vec<RunSplit>,
     /// Where the original's time was taken and this one's is not.
     pub missed: Vec<PointIs>,
@@ -1527,6 +1536,7 @@ impl RunsGet {
             finish_time_s: finish.map(seconds),
             finish_gap_raw: finish_gap,
             finish_gap_s: finish_gap.map(seconds),
+            retries: d.and_then(Driven::retries),
             splits,
             missed: missed.iter().map(|s| s.point.into()).collect(),
             car: self.at_step.and_then(|step| d?.car_at(step.into())),
@@ -1562,6 +1572,8 @@ pub struct Tried {
     pub step: i64,
     pub finish_time_raw: Option<i32>,
     pub finish_time_s: Option<f64>,
+    /// How often X put the car back to a checkpoint, up to `step`. `null` but on a platform track, where that counts and not the time.
+    pub retries: Option<u32>,
     /// How far the car has got at `step`, along the way of the ghost that it is measured by. That is searched behind the last place where a time was
     /// taken and before the next one, so a shortcut past a checkpoint gains nothing.
     pub progress_m: f64,
@@ -1574,7 +1586,22 @@ pub struct Tried {
 pub struct AllTried {
     /// How many of the variants have been driven, from the first on. The others are for the next call.
     pub tried: usize,
+    /// Which of the results is the best one, counted from 0; of several that are as good the first. `null` if there is none.
+    pub best: Option<usize>,
     pub results: Vec<Tried>,
+}
+
+impl Tried {
+    /// The better one is less: whoever finishes before whoever does not, by the finish as everywhere ([`Score::rank`]), or else by how far it has got.
+    pub(crate) fn compare(&self, other: &Self) -> Ordering {
+        let finish = |t: &Self| Some(Score::of(t.finish_time_raw?, t.retries).rank());
+        match (finish(self), finish(other)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => other.progress_m.total_cmp(&self.progress_m),
+        }
+    }
 }
 
 impl RunsTry {
@@ -1635,8 +1662,11 @@ impl RunsTry {
             results.push(tried);
             driven += steps;
         }
+        let all = results.iter().enumerate();
+        let best = all.min_by(|(_, a), (_, b)| a.compare(b)).map(|(i, _)| i);
         Ok(AllTried {
             tried: results.len(),
+            best,
             results,
         })
     }

@@ -180,6 +180,19 @@ pub fn laps_race() -> Race {
     r
 }
 
+/// The same as a platform track, where retries count.
+///
+/// # Panics
+/// Never: the road says which track it is.
+pub fn platform_race() -> Race {
+    let mut r = race();
+    let mut road = straight(4, &[3, 5], false);
+    let track = Arc::make_mut(&mut road.track);
+    track.id.as_mut().expect("a track").is_platform = true;
+    r.grounds[0] = Ground::Ready(road);
+    r
+}
+
 /// As if the person had finished a drive like the ghost `g1` without keeping it, and had undone another one, `g3`.
 pub fn hold_drives(s: &mut Session) {
     let last = crate::kept::LastDrive::like(s.state(), 1);

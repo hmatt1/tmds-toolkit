@@ -871,3 +871,32 @@ fn put_back_does_what_it_can() {
     s.put_back();
     assert!(s.state().doc.has(1) && s.doings().is_empty());
 }
+
+/// `jobs.wait` waits until a program can go on with its ghosts: a drive that it has just kept is there, but no run can be made of it before its
+/// buttons are tried; and one that comes back is read again.
+#[test]
+fn a_programs_ghosts_are_its_work_until_they_are_ready() {
+    let mut s = shared();
+    call(&mut s, SCRIPT, "drive.start", json!({}));
+    made_up::finish_jobs(&mut s);
+    call(&mut s, SCRIPT, "drive.step", json!({ "steps": 300 }));
+    assert!(!s.works_for(SCRIPT));
+    call(&mut s, SCRIPT, "drive.stop", json!({ "keep": true }));
+    for (name, ask) in [
+        ("runs.add", json!({ "of": "g3" })),
+        ("ghosts.get_path", json!({ "ghost": "g3" })),
+    ] {
+        if name == "ghosts.get_path" {
+            call(&mut s, SCRIPT, "ghosts.remove", json!({ "ghosts": "g3" }));
+            assert!(!s.works_for(SCRIPT));
+            call(&mut s, SCRIPT, "edit.undo", json!({}));
+        }
+        assert_eq!(refused(&mut s, name, ask.clone()).kind, Kind::NotReady);
+        let is_theirs = [SCRIPT, ME, OTHER].map(|who| s.works_for(who));
+        assert_eq!(is_theirs, [true, false, false], "{name}");
+        made_up::finish_jobs(&mut s);
+        assert!(!s.works_for(SCRIPT));
+        call(&mut s, SCRIPT, name, ask);
+        made_up::finish_jobs(&mut s);
+    }
+}

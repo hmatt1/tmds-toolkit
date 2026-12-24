@@ -759,7 +759,19 @@ impl Session {
         let checking = checking.filter(|(_, c)| matches!(c, Check::Checking(_)));
         // They wait until nobody drives, and that can be long.
         let mut checking = checking.filter(|_| !self.state.drive.is_on());
+        // A ghost that comes back is read again. And before the buttons of one are tried nobody can make a run of it, also of a drive that was just kept.
+        let doc = &self.state.doc;
+        let ghosts = self.state.race.iter().flat_map(|r| &r.ghosts);
+        let mut unread = ghosts.filter_map(|e| match (e.key, &e.recording) {
+            (GhostKey::Number(n), Recording::Reading(_)) => Some(n),
+            (GhostKey::Number(n), Recording::Waiting) => {
+                (doc.file(n).is_some() || doc.copy_of(n).is_some()).then_some(n)
+            }
+            _ => None,
+        });
         self.jobs.last_import(who).is_some()
+            || unread.any(|n| is_theirs(&n))
+            || self.unchecked().iter().any(is_theirs)
             || matches!(self.state.drive, Driving::Preparing(p) if p.who == who)
             || self
                 .state

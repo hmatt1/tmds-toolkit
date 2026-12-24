@@ -46,6 +46,12 @@ impl Retries {
 }
 
 impl Score {
+    /// `retries`: `None` on a track that is rated by time.
+    pub(crate) fn of(time_raw: i32, retries: Option<u32>) -> Self {
+        let retries = retries.map_or(Retries::DontCount, Retries::Known);
+        Self { time_raw, retries }
+    }
+
     /// Less is better: fewer retries, and of as many the faster drive. The game knows only the first; the second is ours. One whose retries nobody
     /// knows is behind every other.
     pub fn rank(self) -> (u64, i32) {
@@ -176,24 +182,28 @@ fn is_platform(w: &World) -> bool {
     w.track.id.as_ref().is_some_and(|id| id.is_platform)
 }
 
+/// So many respawns as retries. `None` on a track that is rated by time.
+pub(crate) fn counted(w: &World, respawns: u32) -> Option<u32> {
+    is_platform(w).then_some(respawns)
+}
+
 impl Driven {
     /// The retries of a run, as far as it has got. `None` on a track that is rated by time.
     pub fn retries(&self) -> Option<u32> {
         let d = self.drive();
-        is_platform(d.world()).then(|| d.state().race.respawn_count)
+        counted(d.world(), d.state().race.respawn_count)
     }
 }
 
 impl Wheel {
     /// The retries that count, where the drive waits. `None` on a track that is rated by time.
     pub fn retries(&self) -> Option<u32> {
-        is_platform(self.world()).then(|| self.respawns_at_the_end())
+        counted(self.world(), self.respawns_at_the_end())
     }
 
     /// The finish of this drive, if it has got there.
     pub fn score(&self) -> Option<Score> {
-        let retries = self.retries().map_or(Retries::DontCount, Retries::Known);
-        let of = |time_raw| Score { time_raw, retries };
+        let of = |time_raw| Score::of(time_raw, self.retries());
         self.finish_raw().map(of)
     }
 }

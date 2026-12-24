@@ -39,7 +39,7 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 - **What is better:** fewer retries; of the same number the faster drive. **The game itself counts only the retries**: for it two drives with as many are alike. The second half is our own rule, for whoever drives with 0 for the tenth time. Of two that are the same in both the earlier one stays the best. A ghost whose retries nobody knows is never the best, and comes behind all others. It decides what *the fastest drive* is that is held, and has to be asked wherever drives are sorted.
 - **Retries of a ghost** are in our part of its file (offset 44, kind 1: that is what the field was made for). While it is watched they go up where X was pressed, by its buttons, in the picture in which the car jumps back; the display, the line under the timeline and a video have them from the same place. A ghost without our part shows its time only.
 - **The library** has them in its list, too, and rates by them. A version from before does not know them and drops them whenever it writes the list; then the files are read once more for them, that of a ghost in the recycle bin as well, and the list gets them back.
-- **Programs** get them, too: `retries` in `ghosts.list` and in the table, also for tracks that are not open, and the filter `retries_at_most`.
+- **Programs** get them, too: `retries` in `ghosts.list` and in the table, also for tracks that are not open, and the filter `retries_at_most`; and `retries` in `runs.get` and `runs.try`, whose `best` rates variants as the app rates drives.
 - A ghost that is driven on a platform track is kept as **kind 1**. No new meaning in the file.
 
 ## 2. Own tracks
