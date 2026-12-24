@@ -146,10 +146,10 @@ fn by(item: &Item) -> &'static str {
     match item.how() {
         _ if item.is_by_program() => "by a program",
         how::MOVED => "moved here",
-        how::NOT_KEPT => "not kept",
+        how::NOT_KEPT => "not stored",
         how::UNDONE => "by Ctrl+Z",
-        how::CLOSED => "closed before it was kept",
-        how::REPLACED => "kept again with other buttons",
+        how::CLOSED => "closed before it was stored",
+        how::REPLACED => "stored again with other buttons",
         how::FOUND => "found again, without its name",
         how::UPDATED => "an older version, replaced by a newer one",
         how::TAKEN_BACK => "a newer version, taken back",
@@ -507,7 +507,7 @@ impl TmdsApp {
             };
             let fastest = match fastest[..] {
                 [] => "",
-                _ => " None that you keep there is faster.",
+                _ => " None that you have stored there is faster.",
             };
             return format!(
                 "Delete \"{}\" for good?{about}{fastest} Nobody can bring it back after that.",
@@ -858,8 +858,8 @@ impl TmdsApp {
         };
         text.push_str(&match closed.len() {
             0 => ".".to_owned(),
-            1 => ", and 1 ghost that was not kept is closed.".into(),
-            n => format!(", and {n} ghosts that were not kept are closed."),
+            1 => ", and 1 ghost that was not stored is closed.".into(),
+            n => format!(", and {n} ghosts that were not stored are closed."),
         });
         match (saves.len(), items.len()) {
             (0, _) => {}

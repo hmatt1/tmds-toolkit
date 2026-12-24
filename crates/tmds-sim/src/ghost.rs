@@ -37,6 +37,16 @@ pub const WENT_BACK: u32 = 1;
 pub const FROM_ANOTHER: u32 = 2;
 /// Its buttons were changed by hand.
 pub const BY_HAND: u32 = 4;
+/// Somebody has paused in the middle of it and gone on. That can be done in the game, too, so it is still one go.
+pub const WAS_PAUSED: u32 = 8;
+/// It was driven step by step, or a part of it.
+pub const STEPPED: u32 = 16;
+
+/// Whether these bits say that it was driven in one go. A bit that nobody knows here says no.
+pub fn is_one_go(bits: u32) -> bool {
+    bits & !WAS_PAUSED == 0
+}
+
 /// What [`Extra::Damaged`] says of a file that was sent or saved as text.
 pub const TEXT_TRANSFER: &str = "a text transfer changed it; it has to be sent as a binary file";
 const MAX_TRACK_NAME: usize = 32;

@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use tmds_core::ghosts::Ghost;
-use tmds_sim::ghost::{BY_HAND, Extra, FROM_ANOTHER, WENT_BACK, read_extra};
+use tmds_sim::ghost::{
+    BY_HAND, Extra, FROM_ANOTHER, STEPPED, WAS_PAUSED, WENT_BACK, is_one_go, read_extra,
+};
 
 use crate::made_up::{self, SEEN};
 use crate::*;
@@ -46,16 +48,10 @@ fn begin(s: &mut Session) {
     call(s, "drive.restart", json!({}));
 }
 
-/// On to just behind the line: it has not rolled out yet.
+/// On to just behind the line: it still rolls.
 fn over_the_line(s: &mut Session) -> i32 {
-    call(s, "drive.hold", json!({ "accelerate": true }));
-    for _ in 0..10_000 {
-        call(s, "drive.step", json!({ "steps": 1 }));
-        if let Some(time) = finish_of(s) {
-            return time;
-        }
-    }
-    panic!("never");
+    call(s, "drive.resume", json!({}));
+    made_up::on_to_the_line(s, i64::MIN) as i32
 }
 
 /// Another one, so many steps later than it could be.
@@ -63,10 +59,19 @@ fn finish(s: &mut Session, late: i32) -> i32 {
     if s.state().drive.wheel().is_none() {
         begin(s);
     }
-    call(s, "drive.restart", json!({}));
-    call(s, "drive.hold", json!({ "accelerate": false }));
-    call(s, "drive.step", json!({ "steps": 181 + late }));
-    over_the_line(s)
+    made_up::to_the_line(s, late.into()) as i32
+}
+
+/// On to this step with the gas held.
+fn until(s: &mut Session, step: i64) {
+    s.press(Buttons::ACCELERATE);
+    for _ in 0..2000 {
+        if s.state().drive.wheel().expect("somebody drives").step_now() >= step {
+            return;
+        }
+        s.advance(1.0 / 60.0, SEEN);
+    }
+    panic!("never gets to {step}");
 }
 
 fn times(all: &[LastDrive]) -> Vec<i32> {
@@ -320,8 +325,8 @@ fn the_file_says_how_it_was_driven() {
             begin(s);
         }
         call(s, "drive.restart", json!({}));
-        call(s, "drive.hold", json!({ "accelerate": true }));
-        call(s, "drive.step", json!({ "steps": 260 }));
+        call(s, "drive.resume", json!({}));
+        until(s, 80);
         change(s);
         over_the_line(s);
         s.hand_over();
@@ -339,17 +344,42 @@ fn the_file_says_how_it_was_driven() {
     let anew = one(&mut s, &|s| {
         call(s, "drive.back", back(20));
         call(s, "drive.restart", json!({}));
-        drop(call(s, "drive.step", json!({ "steps": 200 })));
     });
     assert_eq!(anew, Some(0));
     // X before the first checkpoint is the game's own way to begin again.
     let anew = one(&mut s, &|s| {
         call(s, "drive.back", back(20));
-        call(s, "drive.hold", json!({ "respawn": true }));
-        call(s, "drive.step", json!({ "steps": 2 }));
-        drop(call(s, "drive.hold", json!({ "respawn": false })));
+        call(s, "drive.resume", json!({}));
+        s.press(Buttons::RESPAWN);
+        for _ in 0..4 {
+            s.advance(1.0 / 60.0, SEEN);
+        }
+        s.release(Buttons::RESPAWN);
     });
     assert_eq!(anew, Some(0));
+    // A pause can be made in the game, too: that is said, and it is still one go. Step by step it is not.
+    let paused = one(&mut s, &|s| drop(call(s, "drive.pause", json!({}))));
+    assert_eq!(paused, Some(WAS_PAUSED));
+    assert!(is_one_go(WAS_PAUSED) && is_one_go(0));
+    let unseen = one(&mut s, &|s| {
+        // Nobody can see the picture: it waits by itself.
+        s.advance(1.0 / 60.0, Report::default());
+    });
+    assert_eq!(unseen, Some(WAS_PAUSED));
+    let stepped = one(&mut s, &|s| {
+        call(s, "drive.pause", json!({}));
+        drop(call(s, "drive.step", json!({ "steps": 1 })));
+    });
+    assert_eq!(stepped, Some(WAS_PAUSED | STEPPED));
+    for bits in [WENT_BACK, FROM_ANOTHER, BY_HAND, STEPPED, 32, u32::MAX] {
+        assert!(!is_one_go(bits), "{bits}");
+    }
+    // A pause in the countdown is nothing.
+    call(&mut s, "drive.restart", json!({}));
+    call(&mut s, "drive.pause", json!({}));
+    over_the_line(&mut s);
+    s.hand_over();
+    assert_eq!(driven(s.take_finished()[0].file()), Some(0));
     // Kept by hand it says the same; and what was taken over from it, or changed, says that.
     one(&mut s, &|s| drop(call(s, "drive.back", back(20))));
     call(&mut s, "drive.stop", json!({ "keep": true }));
@@ -419,7 +449,7 @@ fn a_ghost_goes_back_without_a_step() {
     call(&mut s, "edit.undo", json!({}));
     assert!(!s.state().doc.has(1));
     type Do = fn(&mut Session, u32);
-    let kept: [(&str, Do); 6] = [
+    let kept: [(&str, Do); 7] = [
         ("followed", |s, n| {
             drop(call(
                 s,
@@ -438,9 +468,14 @@ fn a_ghost_goes_back_without_a_step() {
             let set = json!({ "ghosts": format!("g{n}"), "name": "Mine" });
             drop(call(s, "ghosts.set", set));
         }),
-        ("hidden and shown", |s, n| {
-            let set = json!({ "ghosts": format!("g{n}"), "shown": false });
-            drop(call(s, "ghosts.set", set));
+        ("compared with", |s, n| {
+            s.state_mut().compared = Some(GhostKey::Number(n));
+        }),
+        ("the best", |s, n| {
+            let ghost = Some(n);
+            let track = s.state().race.as_ref().expect("a race").source;
+            let worth = crate::Worth { time_raw: 9 };
+            s.set_best(track, Some(Best { worth, ghost }));
         }),
         ("named and undone", |s, n| {
             let set = json!({ "ghosts": format!("g{n}"), "name": "Mine" });
@@ -458,8 +493,80 @@ fn a_ghost_goes_back_without_a_step() {
         touch(&mut s, n);
         assert!(!s.send_back(n) && s.state().doc.has(n), "{what}");
     }
+    // To have been switched on or off is no reason to stay, and undo does not stumble over it.
+    let mut other = storing();
+    let n = bring(&mut other);
+    let set = json!({ "ghosts": format!("g{n}"), "shown": false });
+    call(&mut other, "ghosts.set", set);
+    assert!(other.send_back(n));
+    assert!(call(&mut other, "edit.undo", json!({}))["undone"].is_null());
     // Not while somebody drives.
     let n = bring(&mut s);
     call(&mut s, "drive.start", json!({}));
     assert!(!s.send_back(n));
+}
+
+/// Whoever stands behind the line has done with it, whether they have paused, nobody can see it, or it has rolled out: it is on its way at once.
+#[test]
+fn a_pause_behind_the_line_hands_it_over() {
+    type Stop = fn(&mut Session);
+    let stops: [(&str, Stop); 3] = [
+        ("a pause", |s| drop(call(s, "drive.pause", json!({})))),
+        ("the keyboard is elsewhere", |s| s.let_go(true)),
+        ("nobody sees it", |s| {
+            s.advance(1.0 / 60.0, Report::default());
+        }),
+    ];
+    for (what, stop) in stops {
+        let mut s = storing();
+        begin(&mut s);
+        over_the_line(&mut s);
+        s.advance(1.0 / 60.0, SEEN);
+        assert!(s.take_finished().is_empty(), "it still rolls");
+        stop(&mut s);
+        s.advance(1.0 / 60.0, SEEN);
+        assert_eq!(s.take_finished().len(), 1, "{what}");
+        // It goes on rolling, and that is not another one.
+        call(&mut s, "drive.resume", json!({}));
+        for _ in 0..200 {
+            s.advance(1.0 / 60.0, SEEN);
+        }
+        call(&mut s, "drive.restart", json!({}));
+        assert!(s.take_finished().is_empty(), "{what}");
+    }
+}
+
+/// The driver's car has the paint it had with the first drive, however many ghosts there are.
+#[test]
+fn the_paint_stays_the_same() {
+    let mut s = storing();
+    let paint = |s: &Session| s.state().drive.wheel().expect("somebody").skin;
+    finish(&mut s, 0);
+    let first = paint(&s);
+    s.hand_over();
+    let file = Arc::clone(s.take_finished()[0].file());
+    for n in 0..6 {
+        call(&mut s, "drive.stop", json!({}));
+        let g = s.bring_ghost("Another", &file).expect("comes");
+        let set = json!({ "ghosts": format!("g{g}"), "skin": n });
+        call(&mut s, "ghosts.set", set);
+        begin(&mut s);
+        assert_eq!(paint(&s), first);
+    }
+}
+
+/// Who has driven it counts, not who has kept it.
+#[test]
+fn a_programs_drive_stays_a_programs() {
+    let mut s = storing();
+    call_as(&mut s, SCRIPT, "drive.start", json!({}));
+    turns(&mut s, 3);
+    call_as(&mut s, SCRIPT, "drive.step", json!({ "steps": 300 }));
+    assert!(!s.state().is_by_program(1));
+    call(&mut s, "drive.stop", json!({ "keep": true }));
+    assert!(s.state().is_by_program(1));
+    begin(&mut s);
+    call(&mut s, "drive.step", json!({ "steps": 300 }));
+    call(&mut s, "drive.stop", json!({ "keep": true }));
+    assert!(!s.state().is_by_program(2));
 }

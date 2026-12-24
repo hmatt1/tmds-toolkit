@@ -123,6 +123,8 @@ pub struct GhostList {
     anchor: Cell<Option<GhostKey>>,
     /// Steps between each and the next one, for a row of starts.
     each: i32,
+    /// Whether all older ghosts are to come into the list.
+    asks_for_all: bool,
     kept: RefCell<Option<Kept>>,
     loader: Loader,
     saver: Saver,
@@ -144,6 +146,7 @@ impl Default for GhostList {
             told: Told::default(),
             anchor: Cell::new(None),
             each: 10,
+            asks_for_all: false,
             kept: RefCell::new(None),
             loader: Loader::default(),
             saver: Saver::default(),
@@ -420,10 +423,10 @@ impl Chosen {
             if open == 1 { "is" } else { "are" },
         );
         let where_to = match (kept, open) {
-            (0, _) => "They are not kept: Undo in the message brings them back.".to_owned(),
+            (0, _) => "They are not stored: Undo in the message brings them back.".to_owned(),
             (_, 0) => "They go into the library's recycle bin.".into(),
             _ => format!(
-                "{kept} {go} into the library's recycle bin. {open} {are} not kept: Undo in the message brings back what was only open."
+                "{kept} {go} into the library's recycle bin. {open} {are} not stored: Undo in the message brings back what was only open."
             ),
         };
         let hover = format!(
@@ -750,8 +753,11 @@ impl TracksView {
 
     /// The library has more ghosts of this track than come by themselves.
     fn older_line(&mut self, ui: &mut egui::Ui) {
+        /// So many fill the list: that is asked first.
+        const MANY: usize = 20;
         let older = self.playback.state().older;
         if older == 0 {
+            self.list.asks_for_all = false;
             return;
         }
         let (s, are, text) = match older {
@@ -759,13 +765,28 @@ impl TracksView {
             _ => ("s", "are", "Bring all here"),
         };
         let studio = self.playback.studio.clone();
+        let asks = &mut self.list.asks_for_all;
         ui.horizontal_wrapped(|ui| {
             let said = format!("{older} older ghost{s} of this track {are} in the library.");
             ui.add(egui::Label::new(egui::RichText::new(said).weak()).selectable(false));
-            let hover =
-                "They are put into this list. \"Watch it\" in the library brings a single one.";
-            if Widgets::new(ui, &studio).button_here(egui::Button::new(text), hover) {
-                studio.wish(tmds_session::Wish::Older);
+            let w = &mut Widgets::new(ui, &studio);
+            if *asks {
+                w.ui.label(format!("Put all {older} into this list?"));
+                let yes = w.button_here(egui::Button::new("Yes, all"), "They come switched off");
+                if yes {
+                    studio.wish(tmds_session::Wish::Older);
+                }
+                let no = w.button_here(egui::Button::new("No"), "The list stays as it is");
+                *asks = !yes && !no;
+                return;
+            }
+            let hover = "They are put into this list, switched off. \"Watch it\" in the library brings a single one.";
+            if w.button_here(egui::Button::new(text), hover) {
+                if older < MANY {
+                    studio.wish(tmds_session::Wish::Older);
+                } else {
+                    *asks = true;
+                }
             }
         });
     }
@@ -1050,7 +1071,7 @@ impl TracksView {
         ui.indent("tracks_seldom", |ui| {
             ui.horizontal_wrapped(|ui| {
                 let w = &mut Widgets::new(ui, studio);
-                let hover = "Another one with the same drive, to give it other looks or another start. The library does not keep copies.";
+                let hover = "Another one with the same drive, to give it other looks or another start. The library does not store copies.";
                 w.button(egui::Button::new("Copy"), hover, || GhostsDuplicate::of(c.ghosts.clone()));
                 if !is_locked {
                     let hover = "Nothing changes it by mistake: only showing it and its place in the list still work";

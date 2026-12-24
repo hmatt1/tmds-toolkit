@@ -685,7 +685,7 @@ fn models_are_shared_between_tracks_with_the_same_colours() {
         }
         kept
     };
-    assert!(kept > 4, "only {kept} models kept");
+    assert!(kept > 4, "only {kept} models stored");
     // ... and the rest is freed.
     drop(old);
     let alive = weak.iter().filter(|w| w.strong_count() > 0).count();

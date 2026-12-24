@@ -127,12 +127,30 @@ const take_the_wheel = async () => {
   await until('How to drive');
   key('keydown', 'ArrowUp'); key('keyup', 'ArrowUp');
   await until(() => !texts().includes('How to drive') && texts().includes('Restart'));
-  await wait(600);
 };
 const press_r = () => { key('keydown', 'r'); key('keyup', 'r'); };
 // What a tab that went has left behind.
 const left_behind = () => Object.keys(localStorage).filter((k) => k.startsWith('tmds-toolkit.finished.'));
-const names_kept = () => texts().split('\n').filter((t) => /^Drive \d+$/.test(t)).join();
+// The drives on the page Library in their order: only what is in sight is painted, so somebody scrolls down.
+const names_kept = async () => {
+  const all = [];
+  point('mousemove', 640, 600, 0);
+  for (let end = 0; end < 4;) {
+    const now = texts().split('\n').filter((t) => /^Drive \d+$/.test(t));
+    if (new Set(now).size !== now.length) throw new Error(`twice: ${now}`);
+    const more = now.filter((n) => !all.includes(n));
+    all.push(...more);
+    end = more.length ? 0 : end + 1;
+    canvas().dispatchEvent(new WheelEvent('wheel', { clientX: 640, clientY: 600, deltaY: 200, bubbles: true, cancelable: true }));
+    await wait(120);
+  }
+  return all.join();
+};
+const listed = async (...wanted) => {
+  const names = await names_kept();
+  const want = wanted.map((n) => `Drive ${n}`).join();
+  if (names !== want) throw new Error(`listed: ${names}\nand not: ${want}`);
+};
 
 const walks = {
   // Adds the game, drives, keeps the drive.
@@ -143,16 +161,16 @@ const walks = {
     if (asks()) throw new Error('it asks before there is anything');
     drop(new File([game], 'PERSONAL NAME.nds'));
     let asked = false;
-    await until(() => { asked ||= asks(); return texts().includes('It is kept in this browser'); });
+    await until(() => { asked ||= asks(); return texts().includes('It is stored in this browser'); });
     if (!asked) throw new Error('it does not ask while the game is being written');
     step('the game is kept');
     await click('OK');
     await click('Drive');
     await until('How to drive');
-    await until('Keys you choose are kept on this device.');
+    await until('Keys you choose are stored on this device.');
     await drive(2500);
     await click('Keep it');
-    await until('Drive 1 is kept on this device.');
+    await until('Drive 1 is stored on this device.');
     await until('your browser may clear what it keeps');
     step('the drive is kept');
     // Another key for the horn, and a second drive.
@@ -168,7 +186,7 @@ const walks = {
     await click('Close').catch(() => click('Start'));
     await drive(1200);
     await click('Keep it');
-    await until('Drive 2 is kept on this device.');
+    await until('Drive 2 is stored on this device.');
     step('another one');
     // Nothing would be lost: the page may be left without a question.
     if (asks()) throw new Error('it asks although everything is kept');
@@ -178,7 +196,7 @@ const walks = {
     await until('Drive 2');
     await until('Drive 1');
     step('the drives are there');
-    never('is not kept');
+    never('is not stored');
     never('Add your game');
     await click('Ghosts (5)');
     // The first one is in the list; the last is the name in the picture.
@@ -214,13 +232,14 @@ const walks = {
   async hunt() {
     await until('Add your game');
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
-    await until('It is kept in this browser');
+    await until('It is stored in this browser');
     await click('OK');
     await take_the_wheel();
     tmdsFinish(1, true);
     await until('gold medal');
+    await until('Your first time here: 0:16.70');
     await until('Stored as Drive 1');
-    for (const card of ['Keep it', 'Leave', 'is not kept']) never(card);
+    for (const card of ['Keep it', 'Leave', 'is not stored']) never(card);
     // From now on there is something to lose. That is said once.
     await until('Your first drive is stored in this browser.');
     await click('OK');
@@ -228,34 +247,38 @@ const walks = {
     step('stored without a click');
     press_r();
     await until(() => !texts().includes('Stored as'));
-    tmdsFinish(2, true);
+    // A pause right behind the line: whoever stands there is done with it.
+    tmdsFinish(2, false);
+    await until('As fast as your best');
     await until('Stored as Drive 2');
     never('Your first drive');
     // R right behind the line: the car still rolls.
-    tmdsFinish(3, false);
+    tmdsFinish(3, true);
     await until('It is stored in a moment');
     press_r();
-    await until(() => !texts().includes('gold medal'));
+    await until(() => !texts().includes('0:16.70'));
     await safe(true, 'the third is stored as well');
     step('R right behind the line');
     const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function () { throw new DOMException('no room', 'QuotaExceededError'); };
+    let tried = 0;
+    IDBObjectStore.prototype.put = function () { tried += 1; throw new DOMException('no room', 'QuotaExceededError'); };
     tmdsFinish(4, true);
-    await until('1 finished drive is only here: there is no room left on this device.');
-    await until('Drive 4 is not stored yet');
+    await until('1 finished drive is not stored: there is no room left on this device.');
+    await until('Drive 4 is not stored');
     await safe(false, 'it is only here');
     press_r();
-    await until(() => !texts().includes('gold medal'));
+    await until(() => !texts().includes('0:16.70'));
     tmdsFinish(5, true);
-    await until('2 finished drives are only here');
-    // That one has been tried, too.
-    await wait(500);
+    const before = tried;
+    await until('2 finished drives are not stored');
+    // It is tried again with that one.
+    await until(() => tried > before);
     IDBObjectStore.prototype.put = put;
     press_r();
-    await until(() => !texts().includes('gold medal'));
+    await until(() => !texts().includes('0:16.70'));
     tmdsFinish(6, true);
     await until('Stored as Drive 6');
-    never('only here');
+    never('not stored');
     await safe(true, 'all of them are stored');
     step('those that had to wait are stored');
     await click('Watch it');
@@ -263,38 +286,64 @@ const walks = {
     await until('Drive 6');
     await click('Library');
     await until('Your ghosts');
-    await until(() => names_kept() === 'Drive 1,Drive 2,Drive 3,Drive 4,Drive 5,Drive 6');
-    step('six, in their order');
+    await listed(6, 5, 4, 3, 2, 1);
+    step('six, the newest first');
   },
   // The tab goes right behind the line: another address takes its place, and nothing of this page runs after that.
   async leaves() {
-    await until('Drive 6');
+    // Three medals, the best and the newest five.
+    await until('Ghosts (9)');
     await take_the_wheel();
     if (left_behind().length) throw new Error('something is left although all was stored');
-    tmdsFinish(7, false);
+    // Two of them: nothing gets into the library any more.
+    IDBObjectStore.prototype.put = function () { throw new DOMException('no room', 'QuotaExceededError'); };
+    tmdsFinish(8, true);
+    await until('Drive 7 is not stored');
+    press_r();
+    await until(() => !texts().includes('0:16.70'));
+    tmdsFinish(7, true);
     await until('It is stored in a moment');
     await safe(false, 'it is only here');
     location.replace('?run=finds');
     await new Promise(() => {});
   },
+  // Another tab leaves one more while this one stores the first: that is not thrown away with it.
   async finds() {
     if (left_behind().length !== 1) throw new Error(`left behind: ${left_behind().length}`);
-    await until('"Drive 7" was not stored yet when the page was closed the last time. It is now.');
+    const place = left_behind()[0];
+    const [head, one, two, ...more] = localStorage.getItem(place).split('\n');
+    if (head !== 'finished 1 2' || !two || more.length) throw new Error(`left behind: ${head}`);
+    localStorage.setItem(place, `finished 1 1\n${one}`);
+    // What a newer version has left is not for this one.
+    localStorage.setItem('tmds-toolkit.finished.newer', 'finished 9 1\nwho knows');
+    const put = IDBObjectStore.prototype.put;
+    let tried = 0;
+    IDBObjectStore.prototype.put = function () { tried += 1; throw new DOMException('no room', 'QuotaExceededError'); };
+    await until('1 finished drive is not stored: there is no room left on this device.');
+    await until(() => tried);
+    // The other tab was still there.
+    localStorage.setItem(place, `finished 1 2\n${one}\n${two}`);
+    IDBObjectStore.prototype.put = put;
+    await take_the_wheel();
+    tmdsFinish(9, true);
+    await until('Stored as Drive 8');
+    await click('Stop');
+    await until(() => left_behind().join() === 'tmds-toolkit.finished.newer');
+    await until('"Drive 9" was not stored yet when the page was closed the last time. It is now.');
+    never('1 finished drive is not stored');
     await safe(true, 'it is stored');
-    await until(() => !left_behind().length);
-    step('the next visit has stored it');
-    await click('OK');
+    step('the next visit has stored both');
     await click('Library');
     await until('Your ghosts');
-    await until(() => names_kept() === 'Drive 1,Drive 2,Drive 3,Drive 4,Drive 5,Drive 6,Drive 7');
-    step('once, behind the others');
+    await listed(9, 8, 7, 6, 5, 4, 3, 2, 1);
+    step('once, before the others');
   },
   // Another person's browser: the game, and the file.
   async other() {
     await until('Add your game');
     const game = await (await fetch('/rom')).blob();
     drop(new File([game], 'PERSONAL NAME.nds'));
-    await until('It is kept in this browser');
+    await until('It is stored in this browser');
     drop(new File([await (await fetch('/ghost')).blob()], 'From a friend.ghost'));
     await until('It was driven on Stadium A1.');
     step('the ghost is there');
@@ -308,14 +357,15 @@ const walks = {
   async gone() {
     await until('Add your game');
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
-    await until('It is kept in this browser');
+    await until('It is stored in this browser');
     await click('OK');
     for (let n = 1; n <= 3; n++) {
       await click('Drive');
       if (n === 1) await until('How to drive');
-      await drive(300);
+      // With the same gas for the same time they would be the same file, and the library has each only once.
+      await drive(200 * n);
       await click('Keep it');
-      await until(`Drive ${n} is kept on this device.`);
+      await until(`Drive ${n} is stored on this device.`);
     }
     await safe(true, 'three are kept');
     for (const said of ['Drive 3 was undone.', 'Drive 3 and Drive 2 were undone.', 'Drive 3, Drive 2 and Drive 1 were undone.']) {
@@ -406,7 +456,7 @@ const walks = {
     await until('How to drive');
     await drive(300);
     await click('Keep it');
-    await until('Drive 1 is a ghost now, and not kept on this device.');
+    await until('Drive 1 is a ghost now, and not stored on this device.');
     await safe(false, 'it is only here');
     await click('Library');
     await until('Your ghosts');
@@ -416,7 +466,7 @@ const walks = {
     await until(() => !texts().includes('TrackMania DS (USA)\n32 MB'));
     await safe(false, 'it waits for the game');
     await click('Keep it');
-    await until('Your ghost is kept on this device.');
+    await until('Your ghost is stored on this device.');
     await safe(true, 'it is kept');
     step('Keep it counts without the game');
     await click("Don't keep it");
@@ -431,7 +481,7 @@ const walks = {
     await click('Back to the library');
     await safe(false, 'it is not kept any more');
     await click('Close');
-    await until('Closed. It was not kept.');
+    await until('Closed. It was not stored.');
     await safe(true, 'it was closed');
     await click('Undo');
     await safe(false, 'it is back');
@@ -448,7 +498,7 @@ const walks = {
   async evening() {
     await until('Add your game');
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
-    await until('It is kept in this browser');
+    await until('It is stored in this browser');
     await click('OK');
     if (devices) throw new Error('a device for sound before anybody wants one');
     await click('Stadium A2');
@@ -470,7 +520,7 @@ const walks = {
     await until('How to drive');
     await drive(2500);
     await click('Keep it');
-    await until('Drive 1 is kept on this device.');
+    await until('Drive 1 is stored on this device.');
     await click('Edit');
     await until('Still the same as Drive 1.');
     await wait(500);
@@ -479,7 +529,7 @@ const walks = {
     await until('Not the same as Drive 1 from');
     step('a press is added');
     await click('Keep as a ghost');
-    await until('Drive 1, edited is kept on this device.');
+    await until('Drive 1, edited is stored on this device.');
     await safe(true, 'both are kept');
     if (devices !== 1) throw new Error(`${devices} devices for sound`);
     step('the edit is kept');
@@ -542,7 +592,7 @@ const walks = {
     const left = Object.keys(await settings()).filter((k) => !['format', 'version', 'keep'].includes(k));
     if (left.length) throw new Error(`left is: ${left}`);
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
-    await until('It is kept in this browser');
+    await until('It is stored in this browser');
     await wait(500);
     never('Speed, km/h');
     never('Drive 1');
@@ -552,7 +602,7 @@ const walks = {
   async place() {
     await until('Add your game');
     drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
-    await until('It is kept in this browser');
+    await until('It is stored in this browser');
     await click('OK');
     await click('Stadium A2');
     await until('Gold');

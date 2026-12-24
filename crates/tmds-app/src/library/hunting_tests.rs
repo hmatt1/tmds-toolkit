@@ -1,11 +1,15 @@
 //! Finished drives that go into the library by themselves, in the whole app (`docs/studio/hunting.md` 3 and 8).
 
+use std::collections::HashSet;
+
 use tmds_core::ghosts::Ghost;
 use tmds_session::Fate;
 use tmds_sim::ghost::{Extra, read_extra};
 
 use super::*;
-use crate::library::index::{DRIVE, FILE, Index, MAX_KEPT, NewItem};
+use crate::app::flow::Do;
+use crate::library::index::{DRIVE, FILE, Index, MAX_KEPT, Meant, NewItem};
+use crate::library::left;
 use crate::test_drive::{TIME, to_the_line};
 
 impl App {
@@ -83,7 +87,7 @@ fn trouble(memory: &Memory, what: Option<Trouble>) {
     memory.0.lock().expect("the memory").on_keep = what;
 }
 
-const ONLY: &str = "only here";
+const ONLY: &str = "not stored:";
 
 /// Finish, and nothing has to be clicked: it says the time, the medal, and what it is stored as. No card, no message, no step. It fits every width.
 #[test]
@@ -104,7 +108,7 @@ fn a_finish_is_stored_without_a_click() {
         a.roll_out();
         a.says("Stored as Drive 1");
         assert!(a.is_driving() && a.app.desk.notices.is_empty());
-        for never in ["Keep it", "Drive again", "Leave", ONLY, "not kept"] {
+        for never in ["Keep it", "Drive again", "Leave", ONLY, "not stored"] {
             assert!(!a.w.text.contains(never), "{never}: {}", a.w.text);
         }
         for button in ["Restart", "Watch it", "Back 2 s", "Stop", "Keys", "Sound"] {
@@ -152,7 +156,8 @@ fn every_way_out_stores_it() {
             assert!(!a.is_driving(), "it asks nothing");
         }),
         ("Watch it", |a| {
-            a.turns(1);
+            // Not in the first half second.
+            a.frames(40);
             a.press("Watch it");
             a.rest();
             assert_eq!(a.watched().as_deref(), Some("Drive 1"));
@@ -226,7 +231,7 @@ fn storage_that_fails_for_a_while_loses_none() {
             a.turns(if n % 3 == 0 { 1 } else { 4 });
             if n == 21 {
                 a.rest();
-                a.says("2 finished drives are only here");
+                a.says("2 finished drives are not stored");
                 a.says(if why == Trouble::Full {
                     "there is no room left on this device"
                 } else {
@@ -237,7 +242,7 @@ fn storage_that_fails_for_a_while_loses_none() {
             }
             if n == 47 {
                 a.rest();
-                a.says("28 finished drives are only here");
+                a.says("28 finished drives are not stored");
                 assert_eq!(a.app.host.unsaved().len(), 28);
                 assert_eq!(a.w.text.matches("could not").count(), 0, "one line");
             }
@@ -268,8 +273,8 @@ fn it_is_tried_again_when_there_is_room() {
     a.finish(2, 0);
     a.roll_out();
     assert_eq!(a.fate(), Some(Fate::OnlyHere));
-    a.says("Drive 2 is not stored yet");
-    a.says("1 finished drive is only here: there is no room left on this device.");
+    a.says("Drive 2 is not stored");
+    a.says("1 finished drive is not stored: there is no room left on this device.");
     // The line itself leads to the bin, with the question that is there for that.
     trouble(&memory, None);
     let empty = a.w.places.iter().map(|p| p.0.clone());
@@ -330,9 +335,15 @@ fn a_full_library_holds_what_comes() {
         a.call("drive.restart", json!({}));
         a.rest();
     }
-    a.says("3 finished drives are only here: your library is full.");
+    a.says("3 finished drives are not stored: your library is full.");
     assert_eq!((a.names_kept().len(), a.app.host.unsaved().len()), (0, 3));
-    a.press("Open the library");
+    assert!(
+        !a.sees("Make room\u{2026}"),
+        "nobody clicks while they drive"
+    );
+    a.call("drive.pause", json!({}));
+    a.turns(3);
+    a.press("Make room\u{2026}");
     a.turns(2);
     assert!(a.app.desk.page == Page::Library);
     for n in 1..=2 {
@@ -344,7 +355,7 @@ fn a_full_library_holds_what_comes() {
         let names: Vec<String> = (1..=n).map(|n| format!("Drive {n}")).collect();
         assert_eq!(a.names_kept(), names);
     }
-    a.says("1 finished drive is only here: your library is full.");
+    a.says("1 finished drive is not stored: your library is full.");
 }
 
 /// All that are only here go into one file, a library that can be added like any other. On a computer it is known that the file is there: nobody is asked any more.
@@ -359,10 +370,15 @@ fn what_is_only_here_can_be_saved_as_a_file() {
         a.call("drive.restart", json!({}));
         a.rest();
     }
+    a.call("drive.pause", json!({}));
+    a.turns(3);
     a.press("Save them as a file");
     a.rest();
-    let (name, bytes) = a.app.desk.saver.saved.pop().expect("a file");
-    assert!(name.starts_with("TMDS library"));
+    let (name, bytes) = a.app.desk.hunt.saved().pop().expect("a file");
+    assert!(
+        name.starts_with("TMDS library") && name.contains("not stored"),
+        "{name}"
+    );
     let bundle = crate::library::bundle::Bundle::read(bytes).expect("reads");
     let names: Vec<&str> = bundle.things.iter().map(|t| t.new.name.as_str()).collect();
     assert_eq!(names, ["Drive 1", "Drive 2", "Drive 3"]);
@@ -371,7 +387,7 @@ fn what_is_only_here_can_be_saved_as_a_file() {
     a.finish(4, 0);
     a.call("drive.restart", json!({}));
     a.rest();
-    a.says("1 finished drive is only here");
+    a.says("1 finished drive is not stored");
     // They go into the library all the same as soon as that can be.
     trouble(&memory, None);
     a.finish(5, 0);
@@ -444,7 +460,7 @@ fn an_unticked_box_counts_for_those_that_wait() {
     trouble(&memory, None);
     a.app.desk.library.choose(false);
     a.rest();
-    a.says("1 finished drive is only here: you have chosen not to keep files.");
+    a.says("1 finished drive is not stored: you have chosen to store no files.");
     assert!(a.names_kept().is_empty());
     let left = a.app.host.studio().before_it_goes().expect("free");
     assert!(left.is_empty(), "nor is it left for the next visit");
@@ -453,7 +469,7 @@ fn an_unticked_box_counts_for_those_that_wait() {
     assert_eq!(a.names_kept(), ["Drive 1"]);
 }
 
-/// Forty in one go and then one after the other: five are on the track, all are in the library, and nothing takes any of them for one that somebody has removed.
+/// Forty in one go and then one after the other: the newest five and the best are on the track, all are in the library, and nothing takes any of them for one that somebody has removed.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn many_drives_leave_the_newest_on_the_track() {
@@ -466,7 +482,11 @@ fn many_drives_leave_the_newest_on_the_track() {
     }
     a.call("drive.stop", json!({}));
     a.rest();
-    let newest = |n: usize| -> Vec<String> { (n - 4..=n).map(|i| format!("Drive {i}")).collect() };
+    // All are as fast as the first one, so that is the best.
+    let newest = |n: usize| -> Vec<String> {
+        let all = [1].into_iter().chain(n - 4..=n);
+        all.map(|i| format!("Drive {i}")).collect()
+    };
     assert_eq!(a.names_there(), newest(40));
     for n in 41..=52 {
         a.finish(n, 0);
@@ -477,7 +497,7 @@ fn many_drives_leave_the_newest_on_the_track() {
     assert_eq!(a.names_kept().len(), 52);
     let index = a.app.desk.library.index().expect("a list");
     assert_eq!(index.binned().count(), 0);
-    assert!(a.app.desk.notices.is_empty() && !a.w.text.contains("not kept"));
+    assert!(a.app.desk.notices.is_empty() && !a.w.text.contains("not stored"));
     // Ctrl+Z five times takes away none, and neither is any of them a step.
     for _ in 0..5 {
         drop(
@@ -491,7 +511,7 @@ fn many_drives_leave_the_newest_on_the_track() {
     }
     assert_eq!((a.names_kept().len(), a.names_there()), (52, newest(52)));
     // One that somebody has named stays, and one that somebody follows.
-    let first = a.on_track()[0].0;
+    let first = a.on_track()[1].0;
     a.call(
         "ghosts.set",
         json!({ "ghosts": format!("g{first}"), "name": "Mine" }),
@@ -503,8 +523,9 @@ fn many_drives_leave_the_newest_on_the_track() {
         a.rest();
     }
     let there = a.names_there();
-    assert_eq!((there.len(), there[0].as_str()), (6, "Mine"));
-    assert_eq!(there[1..], newest(60));
+    let mut want = newest(60);
+    want.insert(1, "Mine".into());
+    assert_eq!(there, want);
 }
 
 /// Two windows at one library: both store, and nothing is lost, whatever they call them.
@@ -536,21 +557,30 @@ fn a_window_waits_until_it_is_written() {
     let mut a = with_game(&memory);
     a.finish(1, 0);
     let shut = memory.shut();
-    assert!(a.app.waits_for_finished() && !a.app.can_close_now());
+    assert!(a.app.waits_for_finished(&a.w.ctx.clone()) && !a.app.can_close_now(&a.w.ctx.clone()));
     a.turns(3);
-    assert!(!a.app.can_close_now(), "it is still being written");
+    assert!(
+        !a.app.can_close_now(&a.w.ctx.clone()),
+        "it is still being written"
+    );
     drop(shut);
     a.rest();
-    assert!(a.app.can_close_now() && !a.app.can_close_now(), "once");
+    assert!(
+        a.app.can_close_now(&a.w.ctx.clone()) && !a.app.can_close_now(&a.w.ctx.clone()),
+        "once"
+    );
     assert_eq!(a.names_kept(), ["Drive 1"]);
     assert!(a.app.host.unsaved().is_empty());
     // One that cannot be.
     trouble(&memory, Some(Trouble::Full));
     a.finish(2, 0);
-    assert!(a.app.waits_for_finished());
+    assert!(a.app.waits_for_finished(&a.w.ctx.clone()));
     a.rest();
-    assert!(a.app.can_close_now());
-    assert!(!a.app.waits_for_finished(), "the question comes now");
+    assert!(a.app.can_close_now(&a.w.ctx.clone()));
+    assert!(
+        !a.app.waits_for_finished(&a.w.ctx.clone()),
+        "the question comes now"
+    );
     assert_eq!(a.app.host.unsaved(), ["Drive 2"]);
 }
 
@@ -562,13 +592,13 @@ fn what_a_closed_tab_has_left_is_stored() {
     let mut a = with_game(&memory);
     a.finish(7, 0);
     let left = a.app.host.studio().before_it_goes().expect("free");
-    let text = crate::library::left::to_text(&left).expect("some");
+    let text = left::to_text(&left, left::ROOMS[0]).expect("some");
     // It goes without another frame.
     drop(a);
     let mut a = with_game(&memory);
     assert!(a.names_kept().is_empty());
     let find = |a: &App| {
-        for (track, file) in crate::library::left::from_text(&text) {
+        for (track, file) in left::from_text(&text).expect("ours").0 {
             assert!(a.app.host.shell().session().found_finished(track, &file));
         }
     };
@@ -609,9 +639,11 @@ fn the_list_knows_where_a_ghost_is_from() {
     a.open(&dir.file("Again.ghost", &file));
     a.rest();
     assert_eq!(from(&a).len(), 3);
-    // What is passed on does not say it.
+    // What is passed on says it, too: whoever reads it decides what that is worth.
     let index: Index = a.app.desk.library.index().expect("a list").only(|_| true);
-    assert!(index.items.iter().all(|i| i.from.is_none()));
+    let ghosts = index.items.into_iter().filter(|i| i.kind == GHOST);
+    let passed_on: Vec<_> = ghosts.map(|i| i.from).collect();
+    assert_eq!(passed_on, [of(DRIVE), of(DRIVE), of(FILE)]);
     // A program's is told apart.
     let script = Caller::Connection(3);
     let call = |a: &App, name: &str, params: Json| {
@@ -626,4 +658,881 @@ fn the_list_knows_where_a_ghost_is_from() {
     call(&a, "drive.stop", json!({ "keep": true }));
     a.rest();
     assert_eq!(from(&a).last(), Some(&of("program")));
+}
+
+impl App {
+    /// The numbers of the ghosts that are on the track while somebody watches, and switched on.
+    fn ticked(&self) -> Vec<String> {
+        let studio = self.app.host.studio();
+        let s = studio.read();
+        let there = self.on_track().into_iter();
+        there.filter(|g| s.doc.shown(g.0)).map(|g| g.1).collect()
+    }
+
+    /// One more finish, and back to watching.
+    fn drive_once(&mut self, n: usize, lifts: usize) {
+        self.finish(n, lifts);
+        self.call("drive.stop", json!({}));
+        self.rest();
+    }
+
+    fn ctrl_z(&mut self) {
+        let mut session = self.app.host.shell().session();
+        drop(session.call(Caller::Person, "edit.undo", json!({})));
+        drop(session);
+        self.rest();
+    }
+
+    fn froms(&self) -> Vec<Option<String>> {
+        self.items().into_iter().map(|i| i.from).collect()
+    }
+}
+
+fn some(s: &str) -> Option<String> {
+    Some(s.to_owned())
+}
+
+/// What was stored by itself is there without a tick, but for the best. A tick is remembered, and is no reason to stay for ever.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn only_the_best_drives_along_unasked() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    // The second one is the fastest.
+    for (n, lifts) in [(1, 30), (2, 0), (3, 20), (4, 25)] {
+        a.drive_once(n, lifts);
+    }
+    assert_eq!(a.names_there().len(), 4);
+    assert_eq!(a.ticked(), ["Drive 2"]);
+    let third = a.on_track()[2].0;
+    let set = |on: bool| json!({ "ghosts": format!("g{third}"), "shown": on });
+    a.call("ghosts.set", set(true));
+    a.rest();
+    assert_eq!(a.ticked(), ["Drive 2", "Drive 3"]);
+    for n in 5..=9 {
+        a.drive_once(n, 40);
+    }
+    // Neither the tick nor its step keeps it here.
+    let there = [
+        "Drive 2", "Drive 5", "Drive 6", "Drive 7", "Drive 8", "Drive 9",
+    ];
+    assert_eq!(a.names_there(), there);
+    assert_eq!(a.ticked(), ["Drive 2"]);
+    // When it comes again it is as the person has left it.
+    a.app.host.studio().wish(tmds_session::Wish::Older);
+    a.rest();
+    assert_eq!(a.names_there().len(), 9);
+    assert_eq!(a.ticked(), ["Drive 2", "Drive 3"]);
+}
+
+/// Ghosts that somebody cares about are not pushed off their track by one's own drives.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn drives_take_no_place_from_others() {
+    let dir = Folder::new("cared_for");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    for m in [Medal::Gold, Medal::Silver, Medal::Bronze] {
+        let file = dir.file(&format!("{}.ghost", m.name()), &medal("sta/practice/0", m));
+        a.open(&file);
+        a.rest();
+    }
+    let friends = a.names_there();
+    assert_eq!(friends.len(), 3);
+    for n in 1..=9 {
+        a.drive_once(n, 0);
+    }
+    let there = a.names_there();
+    assert!(friends.iter().all(|f| there.contains(f)), "{there:?}");
+    assert_eq!(there.len(), 3 + 6);
+    // Nor the next time.
+    drop(a);
+    {
+        // And six of the drives have got names since.
+        let mut kept = memory.0.lock().expect("the memory");
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        for i in items.iter_mut() {
+            if let Some(n @ 2..=7) = i.name.strip_prefix("Drive ").and_then(|n| n.parse().ok()) {
+                i.name = format!("Line {n}");
+            }
+        }
+    }
+    let mut a = with_game(&memory);
+    let count = |a: &App, what: &str| {
+        let there = a.names_there();
+        there.iter().filter(|n| n.starts_with(what)).count()
+    };
+    // The newest five of those, and of one's own drives all three that are left.
+    assert_eq!((count(&a, "Line "), count(&a, "Drive ")), (5, 3));
+    a.app.host.studio().wish(tmds_session::Wish::Older);
+    a.rest();
+    assert_eq!((count(&a, "Line "), a.names_there().len()), (6, 12));
+    // They are looked at in another visit to the track: whoever has brought them wants them.
+    a.track("sta/practice/1");
+    a.track("sta/practice/0");
+    a.drive_once(10, 0);
+    assert_eq!((count(&a, "Line "), a.names_there().len()), (6, 13));
+    // Six of a friend's that are added one after the other are all there.
+    let files = a.written(&memory);
+    let memory = Memory::default();
+    let mut b = with_game(&memory);
+    for (n, (_, file)) in files.iter().skip(3).take(6).enumerate() {
+        b.open(&dir.file(&format!("Friend {n}.ghost"), file));
+        b.rest();
+    }
+    b.drive_once(20, 0);
+    assert_eq!((count(&b, "Friend "), b.names_there().len()), (6, 7));
+}
+
+/// While somebody drives, nothing that comes by itself moves the picture. It waits until the car stands, and a question lies over it at once.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn messages_do_not_move_the_picture() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.app.desk.hunt.as_in_a_browser = true;
+    a.take_the_wheel();
+    a.call("drive.restart", json!({}));
+    a.call("drive.resume", json!({}));
+    a.seconds(0.2);
+    // The clock of the race is where it is if the picture is as high as it was.
+    let place = |a: &App| {
+        let find = |t: &str| a.w.places.iter().rfind(|p| p.0 == t).map(|p| p.1.top());
+        (find("Restart"), find("Stop"))
+    };
+    let before = place(&a);
+    assert!(before.1.is_some());
+    a.app.notice("Something has come.".into(), false, None);
+    a.seconds(0.1);
+    assert!(!a.sees("Something has come."));
+    assert_eq!(place(&a), before);
+    trouble(&memory, Some(Trouble::Busy));
+    a.finish(1, 0);
+    a.call("drive.restart", json!({}));
+    a.call("drive.resume", json!({}));
+    a.rest();
+    a.says("1 finished drive is not stored:");
+    assert!(!a.sees("Save it as a file"), "nobody clicks now");
+    assert_eq!(place(&a).1, before.1);
+    a.app
+        .notice("Close it?".into(), true, Some(Do::CloseWindow));
+    a.turns(4);
+    assert!(a.sees("Close it?") && !a.sees("Something has come."));
+    a.call("drive.pause", json!({}));
+    a.turns(3);
+    assert!(a.sees("Something has come.") && a.sees("Save it as a file"));
+    // Not over the times at the top, nor over the clock at the bottom.
+    let said = a.w.places.iter().find(|p| p.0 == "Something has come.");
+    let said = said.expect("there").1;
+    assert!(said.top() > 500.0 && said.bottom() < 880.0, "{said:?}");
+    // An open card is on top of everything.
+    a.press("Keys");
+    a.turns(3);
+    assert!(a.sees("How to drive") && !a.sees("Something has come."));
+    a.press("Close");
+    a.turns(3);
+    assert!(a.sees("Something has come."));
+    assert_eq!(place(&a).1, before.1);
+    // Watching, there is a bar of its own again.
+    a.call("drive.stop", json!({}));
+    a.turns(3);
+    assert!(a.sees("Something has come."));
+}
+
+/// The first drive in a browser is worth a word. Not for somebody who has had ghosts here for long.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_first_drive_is_the_first() {
+    for has_one in [false, true] {
+        let dir = Folder::new("first");
+        let memory = Memory::default();
+        let mut a = with_game(&memory);
+        if has_one {
+            a.open(&dir.file("Old.ghost", &medal("sta/practice/0", Medal::Gold)));
+            a.rest();
+        }
+        a.app.desk.hunt.as_in_a_browser = true;
+        a.app.desk.notices.clear();
+        a.finish(1, 0);
+        a.roll_out();
+        assert_eq!(a.w.text.contains("Your first drive is stored"), !has_one);
+        a.app.desk.notices.clear();
+        a.finish(2, 0);
+        a.roll_out();
+        assert!(!a.w.text.contains("Your first drive"));
+    }
+}
+
+/// Where nothing can be stored the switch does not say that it is.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_switch_is_grey_where_nothing_is_stored() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.take_the_wheel();
+    a.press("Keys");
+    a.turns(3);
+    let why = "Your library stores nothing at the moment.";
+    assert!(!a.w.text.contains(why));
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.says(why);
+    a.press("Store finished drives");
+    a.turns(2);
+    let wants = |a: &App| a.app.host.studio().read().wants_finished_stored();
+    assert!(wants(&a));
+    a.app.desk.library.choose(true);
+    a.rest();
+    assert!(!a.w.text.contains(why));
+    a.press("Store finished drives");
+    a.turns(2);
+    assert!(!wants(&a));
+}
+
+/// On the page Library the newest comes first.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_newest_is_at_the_top() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    for n in 1..=3 {
+        a.drive_once(n, 0);
+    }
+    a.app.desk.page = Page::Library;
+    a.turns(3);
+    let top = |t: &str| {
+        let place = a.w.places.iter().find(|p| p.0.starts_with(t));
+        place.unwrap_or_else(|| panic!("{t}: {}", a.w.text)).1.top()
+    };
+    let order = [
+        "Add a file",
+        "Export my library",
+        "Drive 3",
+        "Drive 2",
+        "Drive 1",
+    ]
+    .map(top);
+    assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
+    // What is not stored is on top of them.
+    trouble(&memory, Some(Trouble::Busy));
+    a.app.desk.page = Page::Views;
+    for n in 4..=5 {
+        a.drive_once(n, 0);
+    }
+    a.app.desk.page = Page::Library;
+    a.turns(3);
+    let top = |t: &str| {
+        let place = a.w.places.iter().find(|p| p.0 == t);
+        place.unwrap_or_else(|| panic!("{t}: {}", a.w.text)).1.top()
+    };
+    let order = ["Drive 5", "Drive 4", "Drive 3", "Drive 2"].map(top);
+    assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
+}
+
+/// Puts so many drives into the library as if they had been stored by themselves: three that were slow, each the best of its day, and then each a little slower
+/// than the one before.
+fn many_drives(memory: &Memory, n: usize) {
+    let mut kept = memory.0.lock().expect("the memory");
+    let kept = &mut *kept;
+    let index = kept.index.as_mut().expect("a list");
+    for i in 0..n {
+        let bytes = format!("d{i:04}").into_bytes();
+        let file = sha1_smol::Sha1::from(&bytes).digest().to_string();
+        let facts = index.items.iter().find_map(|i| i.ghost).expect("a ghost");
+        let new = NewItem {
+            kind: GHOST,
+            name: format!("Drive {}", 100 + i),
+            file: file.clone(),
+            len: 5,
+            source: None,
+            ghost: Some(crate::library::ghost::Facts {
+                time: match i {
+                    0..3 => 300_000 - i as u32,
+                    _ => 100_000 + i as u32,
+                },
+                ..facts
+            }),
+            on: some("sta/practice/0"),
+            look: None,
+            from: Some(DRIVE),
+        };
+        index.apply(&Edit::Keep(new), 1).expect("keeps");
+        kept.files.insert(file, bytes);
+    }
+}
+
+/// A library that is full makes room with one click, after it has shown for what: only for drives that nobody has touched. One Undo brings all of them back.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_full_library_makes_room() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive_once(1, 0);
+    let there = a.items().len() + 1;
+    many_drives(&memory, MAX_KEPT - there);
+    {
+        // Three of the oldest are somebody's: a name, looks, and one that came as a file.
+        let mut kept = memory.0.lock().expect("the memory");
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        let mut find = |n: &str| items.iter().position(|i| i.name == n).expect("there");
+        let [named, looks, came] = ["Drive 120", "Drive 121", "Drive 122"].map(&mut find);
+        items[named].name = "My line".into();
+        // The very first one was slower than all of them.
+        let first = items.iter_mut().find(|i| i.name == "Drive 1");
+        let facts = first.and_then(|i| i.ghost.as_mut());
+        facts.expect("a ghost").time = 500_000;
+        items[looks].look = Some(serde_json::from_value(json!({ "skin": 3 })).expect("looks"));
+        items[came].from = some(FILE);
+    }
+    a.app.desk.library.load();
+    a.rest();
+    a.finish(2, 30);
+    a.call("drive.stop", json!({}));
+    a.rest();
+    a.says("1 finished drive is not stored: your library is full.");
+    let names: HashSet<String> = a.names_kept().into_iter().collect();
+    a.press("Make room\u{2026}");
+    a.turns(3);
+    a.says("Move your 100 oldest untouched drives to the recycle bin?");
+    assert_eq!(a.names_kept().len(), names.len(), "nothing has gone yet");
+    a.press("Move them to the bin");
+    a.rest();
+    let now: HashSet<String> = a.names_kept().into_iter().collect();
+    let gone: HashSet<&String> = names.difference(&now).collect();
+    assert_eq!(gone.len(), 100);
+    // Every one that was the best when it was driven, the fastest ten, and those three.
+    let stay = [
+        "Drive 1",
+        "Drive 100",
+        "Drive 101",
+        "Drive 102",
+        "Drive 103",
+    ];
+    let stay = stay
+        .into_iter()
+        .chain(["Drive 112", "My line", "Drive 121", "Drive 122"]);
+    for stays in stay {
+        assert!(now.contains(stays), "{stays}");
+    }
+    let has_gone = |n: usize| gone.contains(&format!("Drive {n}"));
+    assert!(has_gone(113) && has_gone(215) && !has_gone(216));
+    // And the one that has waited is in.
+    assert_eq!(a.app.host.unsaved(), Vec::<String>::new());
+    assert_eq!(now.len(), names.len() - 100 + 1);
+    a.press("Undo");
+    a.rest();
+    // The one that has waited has one of the thousand places: one stays in the bin, and that is said.
+    let back: HashSet<String> = a.names_kept().into_iter().collect();
+    assert_eq!(names.difference(&back).count(), 1, "{}", a.w.text);
+    a.says("99 ghosts are back.");
+    assert_eq!(
+        a.app.desk.library.index().expect("a list").kept().count(),
+        MAX_KEPT
+    );
+}
+
+/// Whoever clicks on **Pause** in the moment of the finish has not meant "Watch it", which is there now.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_click_on_pause_comes_too_late() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.finish(1, 0);
+    a.turns(1);
+    a.press("Watch it");
+    a.turns(2);
+    assert!(a.is_driving());
+    a.frames(40);
+    a.turns(1);
+    a.press("Watch it");
+    a.rest();
+    assert!(!a.is_driving());
+}
+
+/// The library is full and somebody closes the game first: the drive is still asked about before the window goes.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn closing_the_game_first_loses_none() {
+    let memory = Memory::default();
+    // Not even the game has got in: one that is stored opens again by itself.
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    a.rest();
+    trouble(&memory, Some(Trouble::Full));
+    a.open(&rom_path());
+    a.rest();
+    a.finish(1, 0);
+    a.call("drive.stop", json!({}));
+    a.rest();
+    a.app
+        .act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx.clone());
+    a.rest();
+    // It does not go with the game, so there was no question about that.
+    assert!(a.app.desk.game.is_none(), "{}", a.w.text);
+    assert_eq!(a.app.host.unsaved(), ["Drive 1"]);
+    trouble(&memory, None);
+    a.app.desk.hunt.try_again();
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1"]);
+}
+
+/// The game is closed right behind the line: what is being stored is not asked about.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_is_being_stored_is_no_question() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.finish(1, 0);
+    a.app
+        .act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx.clone());
+    assert!(a.app.desk.game.is_none(), "{}", a.w.text);
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1"]);
+}
+
+/// "Close anyway" is an answer about what cannot be stored. A finish that is on its way then is waited for all the same.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn close_anyway_waits_for_a_finish() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.finish(1, 0);
+    let shut = memory.shut();
+    a.app.host.window_may_close = true;
+    let closes = |a: &mut App, is_asked: bool| {
+        a.w.closes = is_asked;
+        let app = &mut a.app;
+        a.w.frame(Vec::new(), |ui| {
+            let ctx = ui.ctx().clone();
+            app.asks_before_closing(&ctx);
+        });
+        a.w.asked.clone()
+    };
+    let told = closes(&mut a, true);
+    assert!(
+        told.contains(&egui::ViewportCommand::CancelClose),
+        "{told:?}"
+    );
+    drop(shut);
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1"]);
+    let told = closes(&mut a, false);
+    assert!(told.contains(&egui::ViewportCommand::Close), "{told:?}");
+    let told = closes(&mut a, true);
+    assert!(
+        !told.contains(&egui::ViewportCommand::CancelClose),
+        "it goes now"
+    );
+}
+
+/// A minimized window has no frames, only `logic`: it closes all the same when everything is written.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_minimized_window_closes() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.finish(1, 0);
+    let ctx = a.w.ctx.clone();
+    assert!(a.app.waits_for_finished(&ctx));
+    let patience = Patience::new();
+    while !a.app.can_close_now(&ctx) {
+        a.app.host.turn_by(&ctx, 0.0);
+        patience.check("the window");
+    }
+    assert_eq!(a.written(&memory).len(), 1);
+}
+
+/// What a program has driven to the finish is not said to be stored, and is nobody's best, whoever keeps it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_programs_finish_is_a_programs() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive_once(1, 30);
+    let script = Caller::Connection(3);
+    let call = |a: &App, name: &str, params: Json| {
+        let done = a.app.host.shell().session().call(script, name, params);
+        done.unwrap_or_else(|e| panic!("{name}: {e}"));
+    };
+    call(&a, "drive.start", json!({}));
+    a.turn_until("the wheel", |a| {
+        a.app.host.studio().read().drive.wheel().is_some()
+    });
+    call(&a, "drive.pause", json!({}));
+    let mut session = a.app.host.shell().session();
+    crate::test_drive::steps(&mut session, script);
+    drop(session);
+    a.turns(3);
+    assert!(!a.w.text.contains("Stored as") && !a.w.text.contains("stored in a moment"));
+    call(&a, "drive.stop", json!({}));
+    a.rest();
+    assert_eq!(a.froms(), [some(DRIVE)]);
+}
+
+/// Saving a picture while the dialog for the drives was closed without a file: they are in none.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn another_file_is_not_theirs() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    trouble(&memory, Some(Trouble::Full));
+    a.finish(1, 0);
+    a.call("drive.stop", json!({}));
+    a.rest();
+    a.app
+        .desk
+        .saver
+        .start(&a.w.ctx.clone(), "Library", crate::save::Kind::Zip, vec![1]);
+    a.rest();
+    assert_eq!(a.app.host.unsaved(), ["Drive 1"]);
+    a.press("Save it as a file");
+    a.rest();
+    assert_eq!(a.app.host.unsaved(), Vec::<String>::new());
+}
+
+/// Another window has written the same drive: it is there once. And a drive that goes to the bin while its finish is shown is not called stored.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_line_says_what_is_so_now() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.finish(1, 0);
+    a.roll_out();
+    a.says("Stored as Drive 1");
+    a.app.remove(&pages::Thing::Stored(a.items()[0].id.clone()));
+    a.rest();
+    assert_eq!(a.fate(), Some(Fate::Binned));
+    a.says("Drive 1 is in the recycle bin");
+    // The other window.
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    trouble(&memory, Some(Trouble::Busy));
+    a.finish(1, 0);
+    a.call("drive.stop", json!({}));
+    a.rest();
+    assert_eq!(a.app.desk.ghosts.len(), 1);
+    let file = a.app.desk.ghosts[0].held.file.clone();
+    trouble(&memory, None);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let kept = &mut *kept;
+        let new = NewItem {
+            kind: GHOST,
+            name: "Drive 1".into(),
+            file: file.sha1.clone(),
+            len: file.bytes.len() as u64,
+            source: None,
+            ghost: Some(file.facts),
+            on: some("sta/practice/0"),
+            look: None,
+            from: Some(DRIVE),
+        };
+        let index = kept.index.as_mut().expect("a list");
+        index.apply(&Edit::Keep(new), 1).expect("keeps");
+        kept.files.insert(file.sha1.clone(), file.bytes.clone());
+    }
+    a.app.desk.library.load();
+    a.rest();
+    assert_eq!((a.app.desk.ghosts.len(), a.names_kept().len()), (0, 1));
+}
+
+/// A friend's library is not mine: into one that has something, whose the ghosts are is not taken over, but asked once. Into an empty one it is: that is one's
+/// own that has come back.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_friends_library_is_asked_about() {
+    let dir = Folder::new("friend");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    for (n, lifts) in [(1, 0), (2, 20)] {
+        a.drive_once(n, lifts);
+    }
+    a.app.act(
+        &pages::Act::Export(pages::Export {
+            saves: true,
+            game: false,
+        }),
+        &a.w.ctx.clone(),
+    );
+    a.turn_until("the file", |a| !a.app.desk.saver.saved.is_empty());
+    let (_, zip) = a.app.desk.saver.saved.pop().expect("a file");
+    let zip = dir.file("library.zip", &zip);
+    drop(a);
+
+    // One who has only the game has something, too.
+    let memory = Memory::default();
+    let mut b = with_game(&memory);
+    b.drive_once(3, 30);
+    b.open(&zip);
+    b.rest();
+    assert_eq!(b.froms(), [some(DRIVE), None, None]);
+    let best = |a: &App| {
+        a.app
+            .host
+            .studio()
+            .read()
+            .my_best()
+            .map(|b| b.worth.time_raw)
+    };
+    let mine = best(&b).expect("one's own");
+    b.says("2 ghosts here don't say who drove them. Are they yours?");
+    b.press("Let me choose");
+    b.rest();
+    assert!(!b.w.text.contains("Are they yours?"));
+    assert_eq!(
+        (b.froms()[1].as_deref(), best(&b)),
+        (Some("asked"), Some(mine))
+    );
+
+    let memory = Memory::default();
+    let mut c = with_game(&memory);
+    c.drive_once(3, 30);
+    c.open(&zip);
+    c.rest();
+    c.press("All mine");
+    c.rest();
+    assert!(c.froms().iter().all(|f| *f == some(DRIVE)));
+    assert!(best(&c).expect("a best") < mine);
+    // It says so the next time, too.
+    drop(c);
+    let mut c = with_game(&memory);
+    c.rest();
+    assert!(best(&c).expect("a best") < mine && !c.w.text.contains("Are they yours?"));
+
+    let memory = Memory::default();
+    let mut d = App::with([1280, 1000], Box::new(memory.clone()));
+    d.open(&zip);
+    d.rest();
+    assert_eq!(d.froms(), [some(DRIVE), some(DRIVE)]);
+}
+
+/// Each line under the finish that is about one's own best, driven one after the other; and whom one races.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_finish_is_told_beside_the_best() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.app.desk.notices.clear();
+    let raced = |a: &App| {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        let key = s.drive.wheel().expect("at the wheel").against;
+        key.map(|k| s.doc.name(k).map_or(k.to_string(), str::to_owned))
+    };
+    a.take_the_wheel();
+    a.says("Against: Gold");
+    a.finish(1, 60);
+    a.roll_out();
+    a.says("Your first time here: 0:1");
+    a.says("Stored as Drive 1");
+    a.finish(2, 0);
+    // It is raced from this start on.
+    assert_eq!(raced(&a).as_deref(), Some("Drive 1"));
+    a.roll_out();
+    a.says(&format!("{TIME} \u{b7} "));
+    // The one before had gold as well.
+    assert!(a.w.text.contains("New best, ") && !a.w.text.contains("First gold"));
+    a.says(" faster");
+    // The one that was just driven is not on the track beside it, nor is gold, as long as this drive is at the wheel.
+    a.turns(3);
+    a.says("Against: My best");
+    let along = |a: &App| -> Vec<String> {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        let race = s.race.as_ref().expect("a race");
+        let all = race.on(&s.doc);
+        all.map(|e| s.doc.name(e.key).map_or(e.key.to_string(), str::to_owned))
+            .collect()
+    };
+    assert_eq!(along(&a), ["Drive 1"]);
+    // The next one is not raced before the next start.
+    assert_eq!(raced(&a).as_deref(), Some("Drive 1"));
+    a.finish(3, 0);
+    assert_eq!(raced(&a).as_deref(), Some("Drive 2"));
+    a.turns(2);
+    a.says("Against: My best");
+    a.roll_out();
+    a.says("As fast as your best");
+    a.says("the earlier one stays your best");
+    a.finish(4, 40);
+    assert_eq!(
+        raced(&a).as_deref(),
+        Some("Drive 2"),
+        "the earlier of two alike"
+    );
+    a.roll_out();
+    a.says(" slower than your best");
+    // On the last straight once more: that is not one go.
+    a.call("drive.pause", json!({}));
+    let is_over = |a: &App| {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        s.drive.wheel().is_some_and(|w| w.finish_raw().is_some())
+    };
+    while is_over(&a) {
+        a.call("drive.back", json!({ "steps": 10 }));
+    }
+    a.call("drive.hold", json!({ "accelerate": true }));
+    a.call("drive.resume", json!({}));
+    a.seconds(8.0);
+    a.rest();
+    a.says(" with going back");
+    assert!(!a.w.text.contains("your best"));
+    // As if the best until now had been silver.
+    let silver = tmds_session::Best {
+        worth: tmds_session::Worth {
+            time_raw: 18 * 4096,
+        },
+        ghost: None,
+    };
+    let track = {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        s.race.as_ref().expect("a race").source
+    };
+    a.app.host.shell().session().set_best(track, Some(silver));
+    a.finish(6, 0);
+    a.turns(1);
+    a.says("First gold here, 0:01.29 faster");
+}
+
+/// Whom one races is chosen in the bar, or on the card with the keys where it is narrow, and stays.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn whom_one_races_is_chosen_once() {
+    for width in [1280, 1000, 390] {
+        let memory = Memory::default();
+        let mut a = App::with([width, 1000], Box::new(memory.clone()));
+        a.open(&rom_path());
+        a.rest();
+        a.drive_once(1, 0);
+        a.take_the_wheel();
+        let against = |a: &App| {
+            let now = a.w.places.iter().rfind(|p| p.0.starts_with("Against: "));
+            now.map(|p| p.0.trim().to_owned())
+        };
+        if width < 640 {
+            assert_eq!(against(&a), None);
+            a.press("Keys");
+            a.turns(3);
+        }
+        let open = |a: &mut App| {
+            let now = a.w.places.iter().rfind(|p| p.0.starts_with("Against: "));
+            let text = now
+                .unwrap_or_else(|| panic!("{width}: {}", a.w.text))
+                .0
+                .clone();
+            a.press(&text);
+            a.turns(3);
+        };
+        assert_eq!(against(&a), some("Against: My best"));
+        open(&mut a);
+        a.says(&format!("My best \u{b7} {TIME}"));
+        a.press("Nobody");
+        a.turns(3);
+        assert_eq!(against(&a), some("Against: Nobody"), "{width}");
+        let place = a.w.places.iter().rfind(|p| p.0.starts_with("Against: "));
+        assert!(place.expect("there").1.right() <= width as f32);
+        a.call("drive.stop", json!({}));
+        a.rest();
+        a.turn_until("the choice is stored", |_| {
+            let kept = memory.0.lock().expect("the memory");
+            let settings = kept.settings.as_ref();
+            settings.is_some_and(|s| String::from_utf8_lossy(s).contains("nobody"))
+        });
+        drop(a);
+        let mut a = App::with([width, 1000], Box::new(memory.clone()));
+        a.rest();
+        let now = a.app.host.studio().read().against();
+        assert_eq!(now, tmds_session::Against::Nobody, "{width}");
+    }
+}
+
+/// Mine, and not mine, on the card of a ghost: what was a friend's file is one's own then, and one's best.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_ghost_is_said_to_be_mine() {
+    let dir = Folder::new("mine");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive_once(1, 0);
+    let fast = a.written(&memory).remove(0).1;
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive_once(1, 60);
+    a.open(&dir.file("Old.ghost", &fast));
+    a.rest();
+    assert_eq!(a.froms(), [some(DRIVE), some(FILE)]);
+    let best = |a: &App| {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        s.my_best().and_then(|b| b.ghost)
+    };
+    let (mine, old) = (a.on_track()[0].0, a.on_track()[1].0);
+    assert_eq!(best(&a), Some(mine));
+    let studio = a.app.host.studio().clone();
+    studio.wish(tmds_session::Wish::Mine(old, true));
+    a.rest();
+    assert_eq!((a.froms()[1].clone(), best(&a)), (some(DRIVE), Some(old)));
+    studio.wish(tmds_session::Wish::Mine(old, false));
+    a.rest();
+    assert_eq!((a.froms()[1].clone(), best(&a)), (some(FILE), Some(mine)));
+}
+
+/// A friend's ghost that is taken off its track and brought back stays a friend's.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_friends_ghost_stays_a_friends() {
+    let dir = Folder::new("stays");
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.open(&dir.file("Friend.ghost", &medal("sta/practice/0", Medal::Silver)));
+    a.rest();
+    let n = a.on_track()[0].0;
+    a.call("ghosts.remove", json!({ "ghosts": format!("g{n}") }));
+    a.rest();
+    // Nothing is left of it but the step.
+    let bin: Vec<Meant> = a
+        .app
+        .desk
+        .library
+        .index()
+        .expect("a list")
+        .binned()
+        .map(Item::meant)
+        .collect();
+    a.app.desk.library.change(Edit::Delete(bin), None);
+    a.rest();
+    a.ctrl_z();
+    assert_eq!(a.names_there().len(), 1);
+    assert!(!a.froms().contains(&some(DRIVE)), "{:?}", a.froms());
+}
+
+/// A drive that goes into a run asks, as before, and says that it is stored as a drive of its own as well.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_card_of_a_run_says_that_it_is_stored() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive_once(1, 0);
+    let n = a.on_track()[0].0;
+    a.call("runs.add", json!({ "of": format!("g{n}") }));
+    a.rest();
+    let run = {
+        let studio = a.app.host.studio();
+        let s = studio.read();
+        (1..20).find(|n| s.doc.run(*n).is_some()).expect("a run")
+    };
+    a.call(
+        "drive.take_over",
+        json!({ "ghost": format!("g{run}"), "at": { "step": 60 } }),
+    );
+    a.turn_until("the wheel", |a| {
+        a.app.host.studio().read().drive.wheel().is_some()
+    });
+    a.finish(2, 0);
+    a.roll_out();
+    assert!(a.sees("Put it into the run"), "{}", a.w.text);
+    a.says("It is also stored as Drive ");
+    let stored = a.names_kept();
+    assert_eq!(stored.len(), 2, "{stored:?}");
 }

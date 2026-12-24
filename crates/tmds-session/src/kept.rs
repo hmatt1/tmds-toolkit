@@ -325,6 +325,7 @@ impl Session {
         let new = self.numbered(new);
         let id = new.id;
         if self.state().stores_finished() {
+            self.state_mut().finished.last = Some(id);
             self.wait_to_be_written(new);
         } else {
             let s = self.state_mut();
@@ -352,6 +353,7 @@ impl Session {
         let Driving::At(w) = &self.state().drive else {
             return Err(Error::needs("drive", "nobody is driving"));
         };
+        let who = w.who;
         if let Some(n) = w.run.filter(|n| self.state().doc.run(*n).is_some()) {
             // What goes into the run is the run's. The finished drive is stored besides.
             self.hand_over();
@@ -374,10 +376,20 @@ impl Session {
             file: file_of(w, self.state().today)?.into(),
         };
         let key = self.keep_file(by, &drive, name)?;
+        if let GhostKey::Number(n) = key {
+            self.is_driven_by(n, who);
+        }
         if let Driving::At(w) = &mut self.state_mut().drive {
             w.is_kept = true;
         }
         Ok(key)
+    }
+
+    /// Whoever keeps a drive need not have driven it: the person can keep what a program has at the wheel.
+    pub(crate) fn is_driven_by(&mut self, number: u32, who: Caller) {
+        if matches!(who, Caller::Connection(_)) {
+            self.state_mut().by_program.insert(number);
+        }
     }
 
     /// `fastest`: that one, if it is not the last anyway.
@@ -657,6 +669,7 @@ impl Session {
         s.last = None;
         s.earlier.clear();
         s.finished.forget();
+        s.rivals.forget();
         s.undone = Vec::new();
         s.drives = BTreeSet::new();
         s.unsaved = BTreeSet::new();
@@ -666,6 +679,7 @@ impl Session {
         s.still_kept = BTreeSet::new();
         s.brought = BTreeSet::new();
         s.copies = BTreeMap::new();
+        s.by_program = BTreeSet::new();
         s.named = 0;
     }
 
@@ -690,6 +704,19 @@ impl Session {
                 .map_or_else(|| key.to_string(), str::to_owned)
         });
         all.extend(names);
+        all
+    }
+
+    /// Whether this drive waits for a game, and comes back with it.
+    pub fn is_parked(&self, number: u32) -> bool {
+        self.drives.parked.iter().any(|p| p.number == number)
+    }
+
+    /// [`Session::unsaved`] without finished drives that are on their way to the host: those do not go with the game.
+    pub fn goes_with_the_game(&self) -> Vec<String> {
+        let mut all = self.unsaved();
+        let on_their_way = self.state().finished_only_here();
+        all.truncate(all.len() - usize::from(on_their_way > 0));
         all
     }
 

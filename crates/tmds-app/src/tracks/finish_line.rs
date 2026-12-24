@@ -4,38 +4,49 @@
 #![forbid(clippy::disallowed_methods)]
 
 use eframe::egui::{self, Align2, Color32};
-use tmds_core::tracks::HudTime;
-use tmds_session::{DriveStop, Fate, Grade, State, Wish};
+use tmds_session::{AS_GOOD, Caller, DriveStop, Fate, Grade, State, Verdict, Wish, Worth};
+use tmds_sim::ghost::{BY_HAND, FROM_ANOTHER, WENT_BACK};
 
 use super::TracksView;
 use super::drive::{NARROW, say};
 use crate::widgets::Widgets;
 
-/// A medal that was missed by less is worth a word: half a second.
-const NEAR: u32 = 2048;
+/// A new best, or a medal for the first time.
+const GOLDEN: Color32 = Color32::from_rgb(255, 214, 90);
 
-/// The time and what it has won, or nearly.
-fn worth(time: i32, won: Option<Grade>, goals: &[(Grade, u32)]) -> String {
-    let mut said = HudTime::from_raw(time).to_string();
-    if let Some(won) = won {
-        let name = match won {
-            Grade::Author => "author medal",
-            Grade::Gold => "gold medal",
-            Grade::Silver => "silver medal",
-            Grade::Bronze => "bronze medal",
-        };
-        said.push_str(&format!(" \u{b7} {name}"));
-    }
-    // As fast as a medal's time is not enough, as in the game: by a hundredth at least, which is all that the display shows.
-    let next = goals.iter().find(|(_, goal)| time.unsigned_abs() >= *goal);
-    if let Some((grade, goal)) = next {
-        let missing = time.unsigned_abs() - goal;
-        if missing < NEAR {
-            let missing = HudTime::from_raw(missing.max(41) as i32);
-            said.push_str(&format!(" \u{b7} {missing} to {}", grade.name()));
+/// The finish and what it is beside one's own best. Whether that is something to be glad of. `won`: its medal. What is better, and by how much, is for
+/// [`Worth`] to say.
+fn beside_the_best(
+    now: Worth,
+    won: Option<Grade>,
+    known: Option<(Verdict, Option<Grade>)>,
+) -> (String, bool) {
+    let by = |best: Worth| now.beside(best).unwrap_or_default();
+    let time = now.text();
+    let medal = won.map(|w| format!(" \u{b7} {} medal", w.name()));
+    let medal = medal.unwrap_or_default();
+    let Some((verdict, first)) = known else {
+        return (format!("{time}{medal}"), false);
+    };
+    match (verdict, first) {
+        (Verdict::First, _) => (format!("Your first time here: {time}{medal}"), true),
+        (Verdict::Better(best), Some(first)) => {
+            let (first, by) = (first.name(), by(best));
+            (format!("{time} \u{b7} First {first} here, {by}"), true)
+        }
+        (Verdict::Better(best), None) => (format!("{time} \u{b7} New best, {}", by(best)), true),
+        (Verdict::AsGood, _) => (format!("{time} \u{b7} {AS_GOOD}"), false),
+        (Verdict::Worse(best), _) => (format!("{time} \u{b7} {} than your best", by(best)), false),
+        (Verdict::Apart(bits), _) => {
+            let how = match bits {
+                b if b & WENT_BACK != 0 => "with going back",
+                b if b & FROM_ANOTHER != 0 => "driven on from another drive",
+                b if b & BY_HAND != 0 => "with buttons changed by hand",
+                _ => "driven step by step",
+            };
+            (format!("{time} {how}"), false)
         }
     }
-    said
 }
 
 /// What has become of it.
@@ -46,7 +57,8 @@ fn become_of(s: &State) -> String {
             match at.fate {
                 Fate::Stored => format!("Stored as {name}"),
                 Fate::Waits => format!("{name} is being stored"),
-                Fate::OnlyHere => format!("{name} is not stored yet"),
+                Fate::OnlyHere => format!("{name} is not stored"),
+                Fate::Binned => format!("{name} is in the recycle bin"),
             }
         }
         // It still rolls. That belongs to the drive, too.
@@ -54,11 +66,29 @@ fn become_of(s: &State) -> String {
     }
 }
 
-/// Whether this finish has no card, because the drive is stored by itself. What was taken over from a run asks: it can be put there.
-pub fn needs_no_card(s: &State) -> bool {
+/// Whether the finish at the wheel is stored by itself, or already is. Only the person's own: a program's is never.
+fn is_by_itself(s: &State) -> bool {
     s.drive.wheel().is_some_and(|w| {
         let is_by_itself = s.stores_finished() || s.at_finish().is_some();
-        w.finish_raw().is_some() && w.run.is_none() && is_by_itself && !w.is_kept
+        w.finish_raw().is_some() && w.who == Caller::Person && is_by_itself
+    })
+}
+
+/// Whether this finish has no card, because the drive is stored by itself. What was taken over from a run asks: it can be put there.
+pub fn needs_no_card(s: &State) -> bool {
+    let is_free = |w: &tmds_session::Wheel| w.run.is_none() && !w.is_kept;
+    is_by_itself(s) && s.drive.wheel().is_some_and(is_free)
+}
+
+/// On the card of a drive that was taken over from a run: nobody has to choose between the run and their time.
+pub fn stored_besides(s: &State) -> Option<String> {
+    let at = s.at_finish().filter(|_| is_by_itself(s))?;
+    let name = at.name.as_deref().unwrap_or("a drive of its own");
+    Some(match at.fate {
+        Fate::Stored => format!("It is also stored as {name}."),
+        Fate::Waits => format!("It is also being stored as {name}."),
+        Fate::OnlyHere => format!("As {name} it is not stored."),
+        Fate::Binned => format!("As {name} it is in the recycle bin."),
     })
 }
 
@@ -76,27 +106,49 @@ impl TracksView {
             return;
         }
         let s = self.playback.state();
-        let Some(time) = s.drive.wheel().and_then(|w| w.finish_shown()) else {
+        let Some(now) = s.drive.wheel().and_then(|w| w.worth()) else {
             return;
         };
         let race = s.race.as_ref();
         let goals = race.map(|r| r.goals()).unwrap_or_default();
-        let won = race.and_then(|r| r.grade(time));
-        let [big, mid] = if rect.width() < NARROW {
+        let won = race.and_then(|r| now.grade(r));
+        let [mut big, mut mid] = if rect.width() < NARROW {
             [18.0, 14.0]
         } else {
             [26.0, 17.0]
         };
         let p = ui.painter().with_clip_rect(rect);
         let at = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.38);
+        let known = s.verdict();
+        let (said, is_golden) = beside_the_best(now, won, known);
+        let mut below = vec![become_of(&s)];
+        if matches!(known, Some((Verdict::AsGood, _))) {
+            below.push("the earlier one stays your best".into());
+        }
+        below.extend(now.nearly(&goals));
+        let become_of = below.join(" \u{b7} ");
+        // As large as it fits.
+        for (text, size) in [(&said, &mut big), (&become_of, &mut mid)] {
+            let font = egui::FontId::proportional(*size);
+            let wide = p
+                .layout_no_wrap(text.clone(), font, Color32::WHITE)
+                .size()
+                .x;
+            *size *= ((rect.width() - 32.0) / wide).clamp(0.5, 1.0);
+        }
         let below = at + egui::vec2(0.0, big * 1.2);
         let color = match s.at_finish().map(|a| a.fate) {
             Some(Fate::OnlyHere) => ui.visuals().warn_fg_color,
             _ => Color32::WHITE,
         };
         let lines = [
-            (at, worth(time, won, &goals), big, Color32::WHITE),
-            (below, become_of(&s), mid, color),
+            (
+                at,
+                said,
+                big,
+                if is_golden { GOLDEN } else { Color32::WHITE },
+            ),
+            (below, become_of, mid, color),
         ];
         // The sky can be as bright as the letters: a ground like that of the game's own display.
         let of = |(at, text, size, _): &(egui::Pos2, String, f32, Color32)| {
@@ -112,12 +164,15 @@ impl TracksView {
         }
     }
 
-    /// In the bar, in the place of **Pause**, which has nothing to do behind the finish.
-    pub(super) fn watch_it(&self, w: &mut Widgets<'_>, button: egui::Button<'static>) {
-        if w.button_here(
-            button,
-            "Leaves the wheel, and plays this drive from its start",
-        ) {
+    /// In the bar, in the place of **Pause**, which has nothing to do behind the finish. `too_soon`: whoever clicks there now has meant that one.
+    pub(super) fn watch_it(
+        &self,
+        w: &mut Widgets<'_>,
+        button: egui::Button<'static>,
+        too_soon: bool,
+    ) {
+        let hover = "Leaves the wheel, and plays this drive from its start";
+        if w.button_here(button, hover) && !too_soon {
             self.playback.studio.send(DriveStop::of());
             self.playback.studio.wish(Wish::Watch);
         }
@@ -128,28 +183,89 @@ impl TracksView {
 mod tests {
     use super::*;
 
+    /// Each line of the table in `hunting.md` 3.
     #[test]
-    fn a_time_says_what_it_is_worth() {
-        let goals = [
-            (Grade::Bronze, 30 * 4096),
-            (Grade::Silver, 27 * 4096),
-            (Grade::Gold, 25 * 4096),
+    fn a_time_is_told_beside_the_best() {
+        use Verdict::*;
+        let gold = Some(Grade::Gold);
+        // The best was so much slower.
+        let worth = |by: i32| Worth {
+            time_raw: (20 * 4096 + by).unsigned_abs(),
+        };
+        let all = [
+            (None, None, "0:20.00", false),
+            (None, gold, "0:20.00 \u{b7} gold medal", false),
+            (
+                Some((First, None)),
+                None,
+                "Your first time here: 0:20.00",
+                true,
+            ),
+            (
+                Some((First, gold)),
+                gold,
+                "Your first time here: 0:20.00 \u{b7} gold medal",
+                true,
+            ),
+            (
+                Some((Better(worth(1720)), None)),
+                gold,
+                "0:20.00 \u{b7} New best, 0:00.41 faster",
+                true,
+            ),
+            // By less than the display shows.
+            (
+                Some((Better(worth(1)), None)),
+                gold,
+                "0:20.00 \u{b7} New best, 0:00.01 faster",
+                true,
+            ),
+            (
+                Some((Better(worth(1720)), gold)),
+                gold,
+                "0:20.00 \u{b7} First gold here, 0:00.41 faster",
+                true,
+            ),
+            (
+                Some((AsGood, None)),
+                gold,
+                "0:20.00 \u{b7} As fast as your best",
+                false,
+            ),
+            (
+                Some((Worse(worth(-4096)), None)),
+                gold,
+                "0:20.00 \u{b7} 0:01.00 slower than your best",
+                false,
+            ),
+            (
+                Some((Apart(WENT_BACK), None)),
+                gold,
+                "0:20.00 with going back",
+                false,
+            ),
+            (
+                Some((Apart(FROM_ANOTHER), None)),
+                None,
+                "0:20.00 driven on from another drive",
+                false,
+            ),
+            (
+                Some((Apart(BY_HAND), None)),
+                None,
+                "0:20.00 with buttons changed by hand",
+                false,
+            ),
+            (
+                Some((Apart(16), None)),
+                None,
+                "0:20.00 driven step by step",
+                false,
+            ),
         ];
-        let of = |time: i32, won| worth(time, won, &goals);
-        assert_eq!(of(40 * 4096, None), "0:40.00");
-        assert_eq!(
-            of(26 * 4096, Some(Grade::Silver)),
-            "0:26.00 \u{b7} silver medal"
-        );
-        let near = of(25 * 4096 + 205, Some(Grade::Silver));
-        assert_eq!(near, "0:25.05 \u{b7} silver medal \u{b7} 0:00.05 to gold");
-        assert_eq!(
-            of(24 * 4096, Some(Grade::Gold)),
-            "0:24.00 \u{b7} gold medal"
-        );
-        // As fast is not enough, and nobody reads that nothing is missing.
-        let same = of(30 * 4096, None);
-        assert_eq!(same, "0:30.00 \u{b7} 0:00.01 to bronze");
-        assert_eq!(of(30 * 4096 + 2048, None), "0:30.50");
+        for (known, won, said, is_golden) in all {
+            let now = beside_the_best(worth(0), won, known);
+            assert_eq!(now, (said.to_owned(), is_golden));
+        }
     }
 }

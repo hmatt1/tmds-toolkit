@@ -252,7 +252,7 @@ fn from_drive_to_a_file() {
     h.click("Keep it");
     h.up(Key::ArrowUp);
     h.frames(3);
-    h.says("Drive 1 is a ghost now, and not kept on this device.");
+    h.says("Drive 1 is a ghost now, and not stored on this device.");
     h.says("until you close");
     assert!(!h.v.is_driving());
     // Its buttons are tried, and it says so.
@@ -1373,12 +1373,12 @@ fn the_last_drive_can_still_be_kept() {
     finish(&mut h);
     h.click("Leave");
     h.frames(2);
-    h.says("is not kept.");
+    h.says("is not stored.");
     h.says("Drive 1 is a ghost now");
     h.click("Keep the last drive");
     h.frames(3);
     h.says("Drive 2 is a ghost now");
-    assert!(!h.w.text.contains("is not kept."));
+    assert!(!h.w.text.contains("is not stored."));
     h.wait("the check", |h| {
         h.v.playback.state().checks.get(&2) == Some(&Check::Same)
     });
@@ -1433,14 +1433,14 @@ fn leave_offers_the_drive_that_was_left() {
     h.click("Leave");
     h.frames(2);
     h.says(&format!(
-        "Your last drive, {middle}, and your fastest, {fast}, are not kept."
+        "Your last drive, {middle}, and your fastest, {fast}, are not stored."
     ));
     for (i, waits) in [90, 60, 120, 90, 60, 120].into_iter().enumerate() {
         // Every other time nobody hides it.
         if i % 2 == 0 {
             h.click("OK");
             h.frames(2);
-            assert!(!h.w.text.contains("are not kept."));
+            assert!(!h.w.text.contains("are not stored."));
         }
         h.up(Key::ArrowUp);
         h.click("Drive");
@@ -1602,7 +1602,8 @@ fn alone_and_on_a_phone() {
 fn the_keys_fit_a_phone() {
     for width in [340, 390, 519, 560, 1000] {
         let mut h = Hall::made_up();
-        h.w.size = [width, 800];
+        // In a lower one the list of keys scrolls.
+        h.w.size = [width, 880];
         h.frames(3);
         h.click("Drive");
         h.wait("the keys", |h| h.w.text.contains("How to drive"));
@@ -1853,8 +1854,8 @@ fn the_six_cases_by_commands() {
             ..About::default()
         };
         assert!(about.date_utc > Some(20_000), "the day is in it");
-        // In one go: nobody has gone back.
-        let again = write_ghost_driven(&d, &about, Some(0));
+        // Step by step, which nobody can do on the console.
+        let again = write_ghost_driven(&d, &about, Some(tmds_sim::ghost::STEPPED));
         assert!(file == again.expect("a file"), "{name}");
         println!("{name} on {track}: {is}");
     }

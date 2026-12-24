@@ -466,7 +466,7 @@ commands! {
     Drive DriveStart = "drive.start" {} optional {
         /// The car's paint, from 0 to 15, which the app shows as 1 to 16. One that no ghost here wears, if it is left out.
         skin: Option<i32>,
-        /// The ghost whose times are compared. The followed one, if it is left out.
+        /// The ghost whose times are compared. If it is left out, the followed one, and for the person in the app whom they have chosen to race.
         against: Option<GhostRef>,
     }
 

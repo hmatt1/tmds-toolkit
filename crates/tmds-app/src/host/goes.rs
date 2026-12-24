@@ -7,7 +7,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use tmds_core::tracks::TrackSource;
 use tmds_session::Studio;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
@@ -30,9 +29,9 @@ pub struct Goes {
     own: Rc<str>,
     /// Something is in it.
     is_used: Rc<Cell<bool>>,
-    /// Those of others that were read: they are emptied when their drives are written.
-    others: Vec<String>,
-    listener: Option<Closure<dyn FnMut()>>,
+    /// Those of others that were read, with what was in them: they are emptied when their drives are written.
+    others: Vec<(String, String)>,
+    listener: Option<Closure<dyn FnMut(web_sys::Event)>>,
 }
 
 impl Goes {
@@ -53,19 +52,21 @@ impl Goes {
         };
         let page = document.clone();
         let is_used = Rc::clone(&goes.is_used);
-        let listener = Closure::<dyn FnMut()>::new(move || {
-            // The same for a tab that is shown again: then there is nothing to do.
-            if !page.hidden() {
+        let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+            // The same for a tab that is shown again: then there is nothing to do. One that goes need not have been hidden before.
+            if e.type_() == "visibilitychange" && !page.hidden() {
                 return;
             }
             let Some(all) = studio.before_it_goes() else {
                 return;
             };
-            if let (Some(text), Some(storage)) = (left::to_text(&all), storage()) {
-                is_used.set(true);
-                if storage.set_item(&own, &text).is_err() {
-                    log::warn!("the browser does not keep what is not stored yet");
-                }
+            let Some(storage) = storage().filter(|_| !all.is_empty()) else {
+                return;
+            };
+            is_used.set(true);
+            let mut texts = left::ROOMS.iter().filter_map(|r| left::to_text(&all, *r));
+            if !texts.any(|t| storage.set_item(&own, &t).is_ok()) {
+                log::warn!("the browser does not keep what is not stored yet");
             }
         });
         let f = listener.as_ref().unchecked_ref();
@@ -80,28 +81,49 @@ impl Goes {
         goes
     }
 
-    /// Everything is written.
-    pub fn nothing_is_left(&mut self) {
+    /// Everything is written. Whether another tab has left more since: then its place is as it was, and has to be read again.
+    pub fn nothing_is_left(&mut self) -> bool {
         // Asked in every frame.
         if !self.is_used.replace(false) && self.others.is_empty() {
-            return;
+            return false;
         }
-        let Some(storage) = storage() else { return };
-        for place in self.others.drain(..) {
-            let _ = storage.remove_item(&place);
+        let Some(storage) = storage() else {
+            return false;
+        };
+        let mut is_more = false;
+        for (place, was) in self.others.drain(..) {
+            let now = storage.get_item(&place).ok().flatten();
+            if now.as_ref().is_none_or(|now| *now == was) {
+                let _ = storage.remove_item(&place);
+            } else {
+                is_more = true;
+            }
         }
         let _ = storage.remove_item(&self.own);
+        is_more
     }
 
-    /// What other windows have not written. One of them may still be open: the same drive is only stored once.
-    pub fn left_by_others(&mut self) -> Vec<(TrackSource, Vec<u8>)> {
+    /// What other windows have not written, and how many more they had no room for. One of them may still be open: the same drive is only stored once. What a
+    /// newer version has left stays where it is.
+    pub fn left_by_others(&mut self) -> left::Left {
+        let (mut all, mut missing) = (Vec::new(), 0);
         let Some(storage) = storage() else {
-            return Vec::new();
+            return (all, missing);
         };
-        self.others = places(&storage);
-        self.others.retain(|p| **p != *self.own);
-        let texts = self.others.iter().filter_map(|p| storage.get_item(p).ok()?);
-        texts.flat_map(|t| left::from_text(&t)).collect()
+        for place in places(&storage) {
+            if *place == *self.own {
+                continue;
+            }
+            let Some(text) = storage.get_item(&place).ok().flatten() else {
+                continue;
+            };
+            if let Some((drives, more)) = left::from_text(&text) {
+                all.extend(drives);
+                missing += more;
+                self.others.push((place, text));
+            }
+        }
+        (all, missing)
     }
 
     /// Everything is forgotten, whoever has put it there.

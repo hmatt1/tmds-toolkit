@@ -31,6 +31,8 @@ pub enum Fate {
     Stored,
     /// It could not be written: it is tried again, and is only in this window until then.
     OnlyHere,
+    /// Somebody has moved it there since.
+    Binned,
 }
 
 /// The finish at the wheel, for whoever shows it.
@@ -53,6 +55,8 @@ pub(crate) struct Finished {
     /// The numbers of those that another window has left behind.
     found: BTreeSet<u64>,
     at_the_wheel: Option<AtFinish>,
+    /// The number of the one that was handed over last.
+    pub(crate) last: Option<u64>,
 }
 
 impl Finished {
@@ -66,6 +70,21 @@ impl State {
     /// Whether finished drives are stored by themselves.
     pub fn stores_finished(&self) -> bool {
         self.finished.can && !self.finished.by_hand
+    }
+
+    /// Whether the host could store them: it keeps something, and there is a place for it.
+    pub fn can_store_finished(&self) -> bool {
+        self.finished.can
+    }
+
+    /// The number of the finished drive that was handed over last ([`LastDrive::id`]).
+    pub fn handed_last(&self) -> Option<u64> {
+        self.finished.last
+    }
+
+    /// Whether a program has driven this ghost, or has put it together.
+    pub fn is_by_program(&self, number: u32) -> bool {
+        self.by_program.contains(&number)
     }
 
     /// Whether the person wants that. It may not be possible.
@@ -110,6 +129,7 @@ impl Session {
         let Some(new) = self.finished(false) else {
             return;
         };
+        self.note_best_before();
         let id = self.hold(new);
         let s = self.state_mut();
         s.finished.at_the_wheel = Some(AtFinish {
@@ -208,25 +228,29 @@ impl Session {
     }
 
     /// A ghost that the host has brought out of its storage is not wanted on its track any more, where newer ones are: it is as if it had never been
-    /// brought. **No step, and nobody has removed it.** Only one goes that no step of anybody is about, so that undo never misses it, and that nobody
-    /// looks at. Whether it has gone.
+    /// brought. **No step, and nobody has removed it.** Only one goes that nobody looks at or compares with, and that no step is about but having switched it
+    /// on or off, so that undo never misses it. Whether it has gone.
     pub fn send_back(&mut self, number: u32) -> bool {
         let s = self.state();
         let key = GhostKey::Number(number);
         let is_looked_at = s.stage.followed == key
             || s.focus().is_some_and(|(k, _)| k == key)
             || s.stage.timeline == Some(key)
-            || s.stage.selected.contains(&key);
+            || s.stage.selected.contains(&key)
+            || s.compared == Some(key)
+            || s.is_my_best(key);
         let is_free = s.brought.contains(&number)
             && s.doc.file(number).is_some()
             && !s.drive.is_on()
             && !is_looked_at
             && !s.doc.runs().any(|(_, r)| r.of == number)
-            && !self.history().is_about(number);
+            && !self.history().is_about_more_than_a_tick(number);
         if !is_free {
             return false;
         }
         let parts: Vec<Part> = s.doc.parts_of(number).collect();
+        // To have ticked it is no reason to stay. That step has nothing to do any more.
+        self.forget_steps_of(number);
         let gone = self.past_locks(|s| {
             s.edit_at_start("Ghosts", |cx| {
                 parts.iter().for_each(|p| cx.set(*p, None));

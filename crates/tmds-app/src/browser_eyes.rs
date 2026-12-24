@@ -19,9 +19,9 @@ pub fn drive(session: &mut tmds_session::Session) {
         return;
     };
     let is_there = crate::test_drive::to_the_line(session, n, 0);
-    if is_there && goes_on {
+    if is_there && !goes_on {
         let params = serde_json::json!({});
-        let _ = session.call(tmds_session::Caller::Person, "drive.resume", params);
+        let _ = session.call(tmds_session::Caller::Person, "drive.pause", params);
     }
 }
 

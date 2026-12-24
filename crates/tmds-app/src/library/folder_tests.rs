@@ -507,7 +507,7 @@ fn windows_do_not_lose_each_others_changes() {
                     // Every third is forgotten again.
                     if n % 3 == 0 {
                         let mine = index.items.iter().find(|i| i.file == new.file);
-                        let id = mine.expect("just kept").id.clone();
+                        let id = mine.expect("just stored").id.clone();
                         ok(f.forget(&id, &new.file));
                     }
                     assert!(!ok(f.load()).remade);

@@ -26,7 +26,7 @@ way the game itself reads it. With it you can:
 - **look at everything in the game**: tracks, blocks, cars, pictures, sounds and texts, and **the tracks you built yourself**, from your save file;
 - **let a program or an AI assistant** drive, compare and search for faster lines.
 
-It never changes your game file or your save. Medals and best times in the game stay as they are, too: your drives are kept by the toolkit.
+It never changes your game file or your save. Medals and best times in the game stay as they are, too: your drives are stored by the toolkit.
 
 ## How to use it
 
@@ -37,13 +37,13 @@ It never changes your game file or your save. Medals and best times in the game 
    everything as you left it. Untick the box if you don't want it to keep your files and settings.
 3. **Tracks** opens first. Pick a race on the left, then press **Play** to watch its ghosts, or **Drive** to race them yourself.
 
-Browsers sometimes clear what they keep, so save the drives you care about as files. **Library** shows all that is kept: your game, saves and drives.
+Browsers sometimes clear what they keep, so save the drives you care about as files. **Library** shows all that is stored: your game, saves and drives, the newest first.
 **Move to the bin** takes something out, and **Put back** in the recycle bin brings it back. Nothing leaves the bin for good before you delete it there.
-**Export my library…** puts all that is kept into one file, for another computer.
+**Export my library…** puts all that is stored into one file, for another computer.
 
 ## How to drive
 
-Open a race in **Tracks** and press **Drive**. The first time, a card shows the keys. After the countdown, off you go, with the gold ghost beside you.
+Open a race in **Tracks** and press **Drive**. The first time, a card shows the keys. After the countdown, off you go, with the gold ghost beside you. From your second time on you race your own best drive instead; **Against** chooses gold, your best or nobody.
 
 | Key | Gamepad | What it does |
 |---|---|---|
@@ -150,7 +150,7 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/drive-finish.png" alt="The red finish of a Stadium track, and over it two lines: 0:16.70, gold medal, and Stored as Drive 1. Below are the buttons Watch it, Restart and others"></td>
+<td width="50%"><img src="docs/images/drive-finish.png" alt="The red finish of a Stadium track, and over it two lines: Your first time here, 0:16.70, gold medal, and Stored as Drive 1. Below are the buttons Watch it, Restart and others"></td>
 <td width="50%"><img src="docs/images/library.png" alt="The Library page, with the game, a save and three drives, each with its time, its track and buttons such as Watch it, Rename and Move to the bin, and the way into the recycle bin at the top"></td>
 </tr>
 <tr>

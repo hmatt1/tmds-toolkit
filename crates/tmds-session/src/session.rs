@@ -135,6 +135,8 @@ pub struct State {
     pub(crate) held_so_far: u64,
     /// Those that the host stores by itself.
     pub(crate) finished: crate::finished::Finished,
+    /// Whom the person races, and their best.
+    pub(crate) rivals: crate::rival::Rivals,
     /// The kept drives that undo has taken away, the last one at the end. They are nowhere else.
     pub undone: Vec<LastDrive>,
     /// The numbers of kept drives, and which of them are nowhere but here.
@@ -154,6 +156,10 @@ pub struct State {
     pub(crate) brought: BTreeSet<u32>,
     /// The numbers of copies of ghosts, and whether anybody outside this session has the file ([`Session::set_copy_known`]).
     pub(crate) copies: BTreeMap<u32, bool>,
+    /// The numbers of kept drives and runs that a program has driven or put together, whoever has kept them.
+    pub(crate) by_program: BTreeSet<u32>,
+    /// The ghost that the followed one is compared with, if the view has said so.
+    pub(crate) compared: Option<GhostKey>,
     /// See [`Session::drives_are_named`].
     pub(crate) named: u32,
     /// Ghosts of the open track that are only in the host's storage: there are too many to show them all.
@@ -499,7 +505,9 @@ impl Session {
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
     fn settle(&mut self) {
         self.tell_history();
+        let along = self.state.along();
         if let Some(race) = &mut self.state.race {
+            race.along = along;
             let (doc, clock) = (&self.state.doc, &mut self.state.stage.transport);
             race.sync(doc);
             let was = race.start(doc);
@@ -741,10 +749,11 @@ impl Session {
             w.smooth = self.state.stage.transport.smooth;
             let (step, to_go) = (w.step_shown(), w.to_go());
             let goes_on = moved || w.smooth && w.is_running();
-            let is_over = w.status() == tmds_sim::Status::Over;
+            let is_done = w.finish_raw().is_some() && !w.is_running();
             self.state.stage.transport.follow(step, to_go);
-            if is_over {
-                // It has rolled out: nothing more comes to it.
+            self.note_best_before();
+            if is_done {
+                // It has rolled out, or stands behind the line: paused, or nobody looks. What is still to come of it is no loss.
                 self.hand_over();
             }
             return goes_on;
@@ -1035,7 +1044,7 @@ impl Session {
         by: By,
         over: Option<(u32, usize)>,
         skin: u8,
-        against: Option<GhostKey>,
+        (against, is_fixed): (Option<GhostKey>, bool),
     ) -> JobId {
         self.leave_the_wheel(false);
         let job = self.jobs.drive();
@@ -1044,6 +1053,7 @@ impl Session {
             who: by.who,
             skin,
             against,
+            is_fixed,
             over,
             begun: false,
             turns: 0,

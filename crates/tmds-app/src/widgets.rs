@@ -338,6 +338,16 @@ impl<'a> Widgets<'a> {
         note(&r.on_hover_text(hover));
     }
 
+    /// One for something that only this window has. Whether it was chosen just now; the list closes then.
+    pub fn choice_here(&mut self, chosen: bool, text: &str) -> bool {
+        let r = self.ui.add(egui::Button::selectable(chosen, text));
+        note(&r);
+        if r.clicked() {
+            self.ui.close();
+        }
+        r.clicked()
+    }
+
     pub fn choice<C: Into<Command>>(&mut self, c: Choice<'_>, make: impl Fn() -> C) {
         let button = egui::Button::selectable(c.chosen, c.text);
         let can = self.enabled && c.disabled.is_none();
@@ -776,6 +786,11 @@ pub fn before_the_picture(ui: &egui::Ui, studio: &Studio) {
     if studio.apply_before_the_picture() {
         ui.ctx().request_repaint();
     }
+}
+
+/// egui's time, for what is over in a moment.
+pub fn time(ctx: &egui::Context) -> f64 {
+    ctx.input(|i| i.time)
 }
 
 /// Whether nobody can see the window: it is minimised, or something covers all of it. Not every system tells.

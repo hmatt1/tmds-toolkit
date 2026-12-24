@@ -1,6 +1,6 @@
 # Hunting a track
 
-Design, reviewed. **Built so far: the keys on the buttons, Checkpoint, and the hint after a crash** (5), **and storing by itself** (3, what came out differently is in 3.1). For somebody who drives the same track fifty times to be a tenth of a second faster. The recycle bin
+Design, reviewed. **Built so far: the keys on the buttons, Checkpoint, and the hint after a crash** (5), **storing by itself** (3, what came out differently is in 3.1), **and my best, *Against* and *Mine*** (6.1). For somebody who drives the same track fifty times to be a tenth of a second faster. The recycle bin
 ([library.md](library.md#15-the-recycle-bin)) has to be live before the rest: nothing here deletes, it only moves things there.
 
 ## 1. In short
@@ -71,8 +71,7 @@ So the gas needs no time, and whoever steers straight away loses nothing if the 
 
 ### 3.1 What came out
 
-Built is all of 3 but what needs the best time: *New best*, *slower than your best*, *First gold here* and *Your first time here* come with 6. Until then the line has the time, the medal, how much is missing to the next one if that is less than half a second,
-and what has become of the drive. In the code: `finished.rs` in the session, `library/hunting.rs` and `tracks/finish_line.rs` in the app.
+Built is all of 3, the lines about the best time with 6. In the code: `finished.rs` in the session, `library/hunting.rs` and `tracks/finish_line.rs` in the app.
 
 | Design | Built, and why |
 |---|---|
@@ -81,15 +80,22 @@ and what has become of the drive. In the code: `finished.rs` in the session, `li
 | *Store finished drives* is in the bar | It is on the card **Keys**, beside *Remind me of the keys*: the row is full at 1,000 points, and nobody switches this twice |
 | **Watch it** in the row, and **Pause** grey | **Watch it** is in the place of **Pause**: no button more |
 | The line under the finish is there for eight seconds | Until R, going back or leaving. The picture stands then, and whoever has looked away has not missed it |
-| *28 drives are only here* | With the reason, and with what helps: **Empty the bin**, or **Open the library** if that has its 1,000 things |
+| *28 drives are only here* | *28 finished drives are not stored: your library is full.* Everywhere it is **stored** or **not stored**. With what helps: **Empty the bin**, or **Make room…** if the library has its 1,000 things |
+| | **Nothing that comes by itself changes the size of the picture while somebody drives.** Messages lie over it, and come when the car stands; the line above comes at once, without its buttons, and so does a question that somebody waits for |
+| | A pause, a window without the keyboard and a hidden page behind the line hand the drive over as well: whoever stands there is done with it |
+| **Watch it** in the place of **Pause** | A click there does nothing for the first half second: it was meant for the other one |
 | Each drive is written when it is finished | One after the other, in their order, and not the next one before the last is there. If one fails, the others wait with it |
+| Only a gamepad | Nothing that comes by itself needs a click, and RB drives again. **Watch it**, **Stop** and the lists need a mouse for now |
 | A page that is closed right behind the line | A browser's database answers too late then. The drive goes into `localStorage`, which takes it at once, and the next visit stores it and says so. It is only there from the moment the tab is hidden until everything is written, and *Forget everything* takes it along. Chromium writes `localStorage` to the disk only some seconds later, or up to a minute: if the whole browser is killed or crashes within that time, this drive is lost. A version before this one doesn't know of it: if it is the next one to be opened and forgets everything, that one drive stays, without a name |
 | | The window of the desktop program waits until the drive is written, and closes by itself. It asks only if that can't be done |
 
-**A full library** (1,000 things outside the bin, until an export can be several files): nothing is lost. The line says *3 finished drives are only here: your library is full*, **Save them as a file** and **Open the library** are beside it, and as soon as something is moved to the bin the next one goes in. In the library
+Where there is less room in `localStorage`, the newest are left there and the next visit says how many are missing. A place is only emptied if it is as it was read: the other tab may be there still. What begins in another way is a newer version's and stays. Whether anything is left there is for the library's box alone, not for the switch. **Known limit:** a drive that waits there and is stored, and then deleted for good in another tab before the place is emptied, comes back once.
+
+**A full library** (1,000 things outside the bin, until an export can be several files): nothing is lost. The line says *3 finished drives are not stored: your library is full*, **Save them as a file** and **Make room…** are beside it, and as soon as something is moved to the bin the next one goes in.
+**Make room…** is the beginning of tidying up (7): it shows the 100 oldest drives that nobody has touched, of all tracks, and moves them to the bin as one change with one **Undo**. The table of 7 says what stays; besides, every drive stays that was the best when it was driven, which has the first one and the first of each medal in it. In the library
 and on their tracks they are there like any other, as only open; what they are not is safe from a crash. A thousand finished drives are some six hours of nothing but finishing, so export in several files comes right after this, and before tidying up.
 
-**On its track** are the newest five, as before. One that was brought there goes back when a newer one comes, by the rules of 7, and nothing takes that for removing. With 6 the best one stays as well.
+**On its track** are the best and the newest five of those that were stored by themselves and that nobody has touched. Whatever else is there keeps its place, with a five of its own. One that was brought there goes back when a newer one comes, by the rules of 7, and nothing takes that for removing. They come without a tick, but for the best; a tick is remembered for as long as the window is open, and is no reason to stay. **Bring all here** asks from 20 on.
 
 **Two marks are written from now on,** so that later nobody has to guess: `from` in the list, and part 3 in the file (6).
 
@@ -115,7 +121,7 @@ On branch `bin`; how it works is in [app.md](../app.md) and `tracks/drive_hint.r
 - **Beside the clock:** *Try 37 · best 0:17.58*. The tries are counted for each track, over all visits.
 - **My best** is the fastest finished drive of one's own on this track **that was driven in one go**. Of two as fast as each other it is the earlier one. Checkpoints count, as in the game.
 - **Not driven in one go** is what somebody has gone back in (**Back 2 s**), what goes on from another drive (*Drive from here*), and what was changed in the editor. Such ghosts are stored and named, *with going back*, but are no best: nobody can drive them like that.
-  - **Built.** It is written into the ghost's own block, so that it goes along with the file: **part 3, "not in one go"**, a u32 of bits: 1 went back, 2 goes on from another drive, 4 changed by hand; others are kept as they are. Bit 15 is not set: whoever does not know the part can still drive the buttons.
+  - **Built.** It is written into the ghost's own block, so that it goes along with the file: **part 3, "not in one go"**, a u32 of bits: 1 went back, 2 goes on from another drive, 4 changed by hand, 8 was paused, 16 driven step by step, or a part of it; others are kept as they are. **Paused alone is still one go,** as in the game; every other bit, also one that nobody knows here, is not. Bit 15 is not set: whoever does not know the part can still drive the buttons.
     Part 1 is the track's layout, part 2 *driven by a program* (branch `training`). Without the part it is **unknown**, and nothing is said about it: that is every drive from before.
 - **Whose it is** is in the list (**written since storing by itself is there**): `from`: `drive`, `file` or `program`. Without it (every ghost from before this version) it is not known: a drive that was kept looks like a friend's file. Such a ghost is raced and shown like any other, but is not *my best* until somebody says so:
   **Mine** and **Not mine** are in its row, and once, on a track that has some, *5 older ghosts are here. Are they yours?* **All mine** · **Let me choose**.
@@ -123,6 +129,30 @@ On branch `bin`; how it works is in [app.md](../app.md) and `tracks/drive_hint.r
 - Best times are never written down apart from the ghosts. If the best one is in the bin, the next one counts, and the bin's row says *your fastest there*.
 - **The tries** are in the library's list, as `tries: { "sta/practice/0": 137 }`: an old version keeps what it does not know there, and *Forget everything*, also an old one, takes them along. They are written with the next stored drive, when somebody leaves, and at the latest
   after a minute. With the box unticked they are only counted until the window is closed.
+
+### 6.1 What came out
+
+Built, but for the tries and what is beside the clock. In the code: `rival.rs` in the session, `library/best.rs` in the app.
+
+**What is better is said in one place,** `worth.rs` in the session: `Worth::rank`, less is better, and the words beside it (*0:00.42 faster*, *0:00.05 to gold*, *your ten fastest*). Nothing else compares the times of two of one's drives: not the finish line, not whom one races, not
+making room. On a platform track the fewest retries come first (`more-tracks.md` 1), so when both are here:
+
+- `Score` of `score.rs` takes the place of `Worth`: `rank` has the same shape, and `text`, `missing` and `grade_of` are there already. New for platform are only the words for `beside` (*1 retry fewer*) and `BEST_ONES`.
+- `worth_of` in `best.rs` reads what the library's list has of a ghost. The retries are in the ghost's file, but not in the list: they have to come into it (`ghost` in 7.4 of library.md), or a platform track would go by time alone there.
+- Of two alike the earlier one stays the best, on every track.
+- A drive belongs to its track by the fingerprint of the layout, as `Links::places` finds it; a slot of a save is only where the track lies.
+
+| Design | Built, and why |
+|---|---|
+| *Against* is in the bar | From 640 points on. Below that it is on the card **Keys**: the bar on a phone has no room for another button. It says whom one races, and the list has the times |
+| *My best*, *Gold*, *Nobody* | A ghost of somebody else's that is followed is raced instead, or nobody could race a friend any more. It is the first in the list then. Who chooses another one races that |
+| *Nobody* | Nobody is on the track, whatever is ticked. What a finish is beside one's best is still said |
+| Only the one that is raced drives along | And those that the person has ticked. The best is ticked for watching, but whoever races gold does not have it beside them, and a new best is not there before it is raced. Gold, which is ticked as long as nobody has said anything, is left out beside one's own best |
+| **Mine** and **Not mine** are in its row | A box **Mine** on the card below the list, for stored ghosts with a finish. A program's has none |
+| Asked once on a track | *3 ghosts here don't say who drove them. Are they yours?* **All mine** · **Let me choose**. After that it is `asked` in the list, and nobody asks again |
+| *My best* needs part 3 | A ghost without it counts if somebody says that it is theirs: they know. The file is read once for that, and until then nothing is said of a best |
+| A library from a friend | The file says where its ghosts are from. Into an empty library that is taken over: it is one's own that has come back. Into any other one, *driven here* becomes *not known*, and is asked once |
+| Two that are as fast as each other | To the last bit, not to the hundredth that is shown |
 
 ## 7. Hundreds of ghosts
 
@@ -191,7 +221,7 @@ Not read for this: the branches themselves. The table goes by what was said of t
 1. **The keys** (5). Built.
 2. Who removed a ghost; the bin (library.md 15.9), and that live.
 3. (a) **Storing by itself:** every way out, all held until written, the line, ghosts that go back to the library, part 3 and `from` written. Built (`finished_tests.rs`, `hunting_tests.rs`, and the visitor who hunts in `walk.js`).
-   (b) My best, what the line says of it, *Against*, *Mine*. (c) R while watching, the short countdown, tries.
+   (b) My best, what the line says of it, *Against*, *Mine*. Built (`rival_tests.rs`). (c) R while watching, the short countdown, tries.
 4. **The library by track,** and tidying up last.
 
 Tests: whole-app ones for each line of 3; **each way out of a finished drive stores it once, with a run open and without**; storage that fails at drive 20 and works again at 48, with R all the time: forty-eight are stored, in order, and none twice; R in every state; a ghost with the short countdown is, step by step, the same as

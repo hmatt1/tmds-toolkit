@@ -47,6 +47,9 @@ mod physics;
 mod race;
 mod race_display;
 mod registry;
+mod rival;
+#[cfg(test)]
+mod rival_tests;
 mod runs;
 #[cfg(test)]
 mod runs_tests;
@@ -61,6 +64,7 @@ mod studio;
 #[cfg(test)]
 mod tests;
 mod vec3;
+mod worth;
 
 pub use cameras::{
     Bumper, CameraChoice, Cameras, CarCamera, Far, Habits, Met, Rig, Seen as SeenView, Shot,
@@ -100,6 +104,7 @@ pub use physics::{
 pub use race::{Driver, Entry, Ground, Live, Origin, Race, Recording, gap, point_name};
 pub use race_display::{RaceDisplay, ShownSplit};
 pub use registry::{CommandKind, FieldSpec, Spec};
+pub use rival::{Against, Best, Verdict, Whence};
 pub use runs::{
     CarAt, Driven, Ending, MAX_RUNS, MAX_STEPS, OF_A_RUN, Press, Rewrite, Run, RunButton,
     presses_of, to_make,
@@ -115,3 +120,4 @@ pub use studio::{Build, Grounds, Picture, Reader, Report, Shell, Studio, Wish};
 pub use tmds_sim::record;
 /// What the keys of whoever drives press, how the drive stands, and what it is driven on.
 pub use tmds_sim::{Buttons, Status, World};
+pub use worth::{AS_GOOD, BEST_ONES, Worth};

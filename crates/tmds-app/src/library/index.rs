@@ -45,6 +45,13 @@ pub const DRIVE: &str = "drive";
 pub const FILE: &str = "file";
 /// A program has made it.
 pub const PROGRAM: &str = "program";
+/// Somebody was asked whose it is, and wants to say that another time.
+pub const ASKED: &str = "asked";
+
+/// One of these words, if somebody else has written it.
+pub fn whence(word: &str) -> Option<&'static str> {
+    [DRIVE, FILE, PROGRAM].into_iter().find(|w| *w == word)
+}
 /// Before the kind of a thing that is in the recycle bin, whatever kind that is. Older versions know no such kind, and show it nowhere.
 const DELETED: &str = "deleted_";
 
@@ -252,6 +259,11 @@ pub enum Edit {
     PutBack(Vec<Meant>),
     /// For good, out of the bin or out of the library. Whatever is not as it was meant stays.
     Delete(Vec<Meant>),
+    /// Where these ghosts are from ([`Item::from`]). What is not there any more is left out.
+    From {
+        items: Vec<Meant>,
+        from: &'static str,
+    },
     /// How ghosts look now, by the hash of their files. What is not there any more is left out.
     Look(Vec<(String, Option<Value>)>),
 }
@@ -274,6 +286,7 @@ impl Edit {
             | Self::Move { .. }
             | Self::PutBack(_)
             | Self::Delete(_)
+            | Self::From { .. }
             | Self::Look(_) => None,
         }
     }
@@ -821,6 +834,14 @@ impl Index {
                 self.meant(id, file)?.on = Some(on.clone());
                 self.changed(now);
             }
+            Edit::From { items, from } => {
+                for (id, file) in items {
+                    if let Ok(i) = self.meant(id, file) {
+                        i.from = Some((*from).to_owned());
+                    }
+                }
+                self.changed(now);
+            }
             Edit::Look(looks) => {
                 for (file, look) in looks {
                     // One that has gone into the recycle bin before they could be stored comes back with them.
@@ -998,7 +1019,6 @@ impl Index {
             added: 0,
             updated: None,
             look: None,
-            from: None,
             bin: None,
             put_back: None,
             more: Map::new(),

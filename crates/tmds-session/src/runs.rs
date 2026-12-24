@@ -1365,6 +1365,7 @@ impl RunsKeep {
         let hide = s.too_many(track);
         let is_saved = d.is_whole() && !state.unsaved_runs().any(|other| other == n);
         let is_saved = is_saved && state.saved_runs.contains_key(&n);
+        s.is_driven_by(n, by.who);
         s.edit_as(by, &format!("Keep g{n}"), |cx| {
             cx.set(Part::Run(n), None);
             cx.set(Part::File(n), Some(Value::Ghost(file.into())));

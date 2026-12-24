@@ -53,6 +53,10 @@ pub enum Wish {
     Older,
     /// Watch the drive that was finished last. The host has it, whether it is written or not.
     Watch,
+    /// The person has driven this ghost, or has not.
+    Mine(u32, bool),
+    /// All ghosts of the open track are the person's of which nobody has said anything ([`State::unknown_here`]), or they want to say it one by one.
+    AllMine(bool),
 }
 
 #[derive(Default)]
@@ -195,6 +199,23 @@ impl Studio {
         self.0.session.borrow_mut().want_sounds(keys);
     }
 
+    /// The ghost that the followed one is compared with. It stays on its track.
+    pub fn tell_compared(&self, key: Option<crate::GhostKey>) {
+        if self.read().compared != key {
+            self.0.session.borrow_mut().state_mut().compared = key;
+        }
+    }
+
+    /// See [`Session::race_against`].
+    pub fn race_against(&self, choice: Option<crate::Against>) {
+        self.0.session.borrow_mut().race_against(choice);
+    }
+
+    /// See [`Session::set_against`].
+    pub fn set_against(&self, choice: crate::Against) {
+        self.0.session.borrow_mut().set_against(choice);
+    }
+
     /// Whether the person wants finished drives to be stored by themselves.
     pub fn want_finished_stored(&self, yes: bool) {
         self.0.session.borrow_mut().want_finished_stored(yes);
@@ -205,8 +226,8 @@ impl Studio {
     pub fn before_it_goes(&self) -> Option<Vec<crate::LastDrive>> {
         let mut s = self.0.session.try_borrow_mut().ok()?;
         s.hand_over();
-        // With the box unticked nothing is written anywhere.
-        let may = s.state().stores_finished();
+        // With the box unticked nothing is written anywhere. The switch is only about drives that are still to come.
+        let may = s.state().can_store_finished();
         let all = s.finished_not_written().filter(|_| may);
         Some(all.cloned().collect())
     }

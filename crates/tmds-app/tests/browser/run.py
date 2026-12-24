@@ -258,7 +258,7 @@ def main():
                     if missing:
                         print("  FAILED, it never came:", ", ".join(missing))
                     # Here only the pages before have forgotten something.
-                    lost = got and any("although something was kept" in s for s in got.get("said", []))
+                    lost = got and any("although something was stored" in s for s in got.get("said", []))
                     if lost:
                         print("  FAILED: it says that something was lost")
                     failed += not got or bool(missing) or got.get("personal", False) or lost

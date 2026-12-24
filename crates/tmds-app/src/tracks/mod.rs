@@ -85,7 +85,7 @@ use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
 use tmds_render::Camera;
-use tmds_session::{Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
+use tmds_session::{Against, Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
 use web_time::Duration;
 
 use crate::blocks::scene::{self as blocks, Texts};
@@ -98,6 +98,7 @@ use crate::stays::{LANGUAGES, Stays};
 use crate::viewers::{OpenSave, Panels, SaveRequest, SourceContext, SourceView};
 use crate::widgets::{self, Widgets};
 use camera::{Fly, Mode};
+pub use drive::{free_place, over_the_race};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub use ghost_bar::box_id;
 use ghost_lines::GhostLines;
@@ -1651,6 +1652,14 @@ impl SourceView for TracksView {
         let mut stores = p.state().wants_finished_stored();
         s.flag("tracks.store_finished", &mut stores, true);
         p.studio.want_finished_stored(stores);
+        let mut against = p.state().against();
+        const RACED: [(&str, Against); 3] = [
+            ("my_best", Against::MyBest),
+            ("gold", Against::Gold),
+            ("nobody", Against::Nobody),
+        ];
+        s.one_of("tracks.race", &mut against, Against::MyBest, &RACED);
+        p.studio.set_against(against);
         if matches!(p.versus, GhostKey::Medal(_)) {
             s.one_of("tracks.against", &mut p.versus, MEDALS[1].1, &MEDALS);
         } else {
