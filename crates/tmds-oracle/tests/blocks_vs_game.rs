@@ -16,7 +16,7 @@ use tmds_core::custom::{CustomTrack, PackedTrack};
 use tmds_core::pieces::{Environment, PieceList, Role};
 use tmds_core::tracks::{CustomSource, PlaceOptions, PlacedPiece, Track, TrackSource};
 use tmds_oracle::sim::SimGame;
-use tmds_sim::{Buttons, NO_PIECE, State};
+use tmds_sim::{Buttons, Detail, Hit, NO_PIECE, RayKind, State, Target, Trace, TrackMap};
 
 /// A block as a car meets it: its model on the ground or the raised one. Each has a collision shape of its own.
 type Form = (Environment, u8, String);
@@ -164,7 +164,32 @@ fn seen(n: &mut Counts, before: &State, s: &State) {
     }
 }
 
-/// Short drives beside one piece, from made-up moments, compared in every update.
+/// The hits that count for the car, by the piece whose own shape was hit, not its pillars: wheels, and corners of the body.
+struct Touched<'a> {
+    map: &'a TrackMap,
+    piece: u8,
+    wheels: usize,
+    corners: usize,
+}
+
+impl Trace for Touched<'_> {
+    const DETAILS: bool = true;
+    fn detail(&mut self, d: &Detail<'_>) {
+        let own = self.map.pieces[usize::from(self.piece)].bodies.start;
+        let is_own = |hit: &Hit| matches!(hit.target, Target::Mesh { body, .. } if body == own);
+        match d {
+            Detail::Corner(c) if is_own(&c.hit) => self.corners += 1,
+            Detail::Hit {
+                ray,
+                hit,
+                used: true,
+            } if is_own(hit) && matches!(ray.kind, RayKind::Wheel(_)) => self.wheels += 1,
+            _ => {}
+        }
+    }
+}
+
+/// Short drives beside one piece, from made-up moments, compared in every update. How often the car has touched it.
 fn beside(
     course: &Course,
     piece: u8,
@@ -172,8 +197,14 @@ fn beside(
     g: &mut SimGame<'_>,
     rng: &mut Rng,
     n: &mut Counts,
-) {
+) -> [usize; 2] {
     let map = &course.world.track;
+    let mut touched = Touched {
+        map,
+        piece,
+        wheels: 0,
+        corners: 0,
+    };
     let start = course.world.start(Buttons::NONE);
     for _ in 0..count {
         let mut s = start;
@@ -202,7 +233,7 @@ fn beside(
         for u in 0..130 {
             let raw = driver.next(&s);
             let before = s;
-            match step_both(course, &mut s, raw, g, &mut ()) {
+            match step_both(course, &mut s, raw, g, &mut touched) {
                 Ok(true) => seen(n, &before, &s),
                 Ok(false) => {
                     n.add("ends");
@@ -214,17 +245,17 @@ fn beside(
         }
         n.add("moments");
     }
+    [touched.wheels, touched.corners]
 }
 
-/// Each of them, turned each way, alone on the grass and on a grid with others, with a car thrown at it from everywhere.
-#[test]
-#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
-fn blocks_that_no_track_has_agree() {
+/// Each of these, turned each way, on the grass with others beside it, with a car thrown at it from everywhere, `moments` times. Both sides are the same in
+/// every update, and each has been touched each way by a wheel and by a corner of the body: what nobody touches proves nothing.
+fn all_touched(all: &[(Form, u8)], moments: usize) -> Counts {
     let mut g = open_game();
     let mut rng = Rng(0x0B10_C5AB);
     let mut n = Counts::default();
-    let mut driven: BTreeMap<Form, usize> = BTreeMap::new();
-    let all = unmet();
+    let mut touched: BTreeMap<(Form, u8), [usize; 2]> = BTreeMap::new();
+    let wanted: BTreeSet<&Form> = all.iter().map(|a| &a.0).collect();
     for env in Environment::ALL {
         let start = with_role(env, Role::Start)[0];
         let finish = with_role(env, Role::Finish)[0];
@@ -246,24 +277,66 @@ fn blocks_that_no_track_has_agree() {
             g.track(&course.game, 0).unwrap();
             for (i, p) in course.track.placement.pieces.iter().enumerate() {
                 let f = form(env, p);
-                if all.iter().any(|a| a.0 == f) {
-                    beside(&course, i as u8, 60, &mut g, &mut rng, &mut n);
-                    *driven.entry(f).or_insert(0) += 1;
+                let is_ours = p.grid_pos[0] > 3;
+                if is_ours && wanted.contains(&f) {
+                    let hits = touched.entry((f, p.rotation)).or_default();
+                    // Some are hard to hit: until it has happened.
+                    for round in 0..40 {
+                        if round > 0 && !hits.contains(&0) {
+                            break;
+                        }
+                        let [wheels, corners] =
+                            beside(&course, i as u8, moments, &mut g, &mut rng, &mut n);
+                        *hits = [hits[0] + wheels, hits[1] + corners];
+                    }
                 }
             }
             n.add("tracks");
         }
     }
-    for (f, _) in &all {
-        assert_eq!(driven.get(f), Some(&4), "{f:?}: turned each way");
+    let mut untouched = Vec::new();
+    for (f, _) in all {
+        for turn in 0..4 {
+            let hits = touched.get(&(f.clone(), turn)).copied();
+            if hits.is_none_or(|h| h.contains(&0)) {
+                untouched.push(format!("{f:?} turned {turn}: {hits:?}"));
+            }
+        }
     }
-    eprintln!("{} forms of blocks", all.len());
+    let least = |k: usize| touched.values().map(|t| t[k]).min();
+    eprintln!(
+        "{} shapes, {} with their turns; each touched by wheels at least {:?} times, by corners {:?}",
+        all.len(),
+        touched.len(),
+        least(0),
+        least(1)
+    );
+    assert!(untouched.is_empty(), "{untouched:#?}");
+    n
+}
+
+/// Those that no track of the game has, thoroughly.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn blocks_that_no_track_has_agree() {
+    let n = all_touched(&unmet(), 60);
     n.print("blocks that no track has:");
     n.at_least(&[
         ("moments", 10_000),
         ("updates", 1_000_000),
         ("respawns", 50),
     ]);
+}
+
+/// Every block that can be built with, on the ground and raised.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn every_block_agrees() {
+    let all: Vec<(Form, u8)> = all_forms();
+    assert_eq!(all.len(), 469);
+    let n = all_touched(&all, 12);
+    n.print("every block:");
+    n.at_least(&[("moments", 22_000), ("updates", 2_000_000)]);
 }
 
 /// Tracks as nobody would build them: any blocks anywhere, in each other, without a finish or a checkpoint, with several starts.

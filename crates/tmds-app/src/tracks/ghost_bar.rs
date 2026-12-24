@@ -7,7 +7,7 @@ use eframe::egui;
 use tmds_core::ghosts::{Split, TICK};
 use tmds_session::{
     Driver, GhostKey, GhostsFollow, GhostsSet, Live, Moment, PlaybackPause, PlaybackSeek,
-    PlaybackSet, PlaybackStep, SPEEDS, point_name, retries_text,
+    PlaybackSet, PlaybackStep, Race, SPEEDS, point_name, retries_text,
 };
 
 use super::ghost_ui::{gap_text, goal, raw_time};
@@ -248,7 +248,7 @@ impl TracksView {
             let waiting = race.is_some_and(|r| r.on(&s.doc).next().is_some());
             let failed = waiting && s.is_ready();
             ui.weak(if race.is_some_and(|r| r.ghosts.is_empty()) {
-                "Nobody has driven here yet."
+                "Nobody has driven here yet. Drive this track yourself, or add a ghost."
             } else if failed {
                 "This ghost cannot be read. Technical details say why."
             } else if waiting {
@@ -268,10 +268,17 @@ impl TracksView {
         let clock = egui::RichText::new(l.clock.to_string())
             .monospace()
             .size(18.0);
-        ui.label(clock.strong()).on_hover_text(
-            "The race time as the game shows it. It stops at the finish, while the car rolls on.",
-        );
-        if let Some(n) = self.playback.state().retries_now(m) {
+        let retries = self.playback.state().retries_now(m);
+        let is_platform = {
+            let s = self.playback.state();
+            s.race.as_ref().is_some_and(Race::is_platform)
+        };
+        ui.label(clock.strong()).on_hover_text(if is_platform {
+            "The time of the drive. It stops at the finish, while the car rolls on. The game does not show it on a platform track: there the retries count."
+        } else {
+            "The race time as the game shows it. It stops at the finish, while the car rolls on."
+        });
+        if let Some(n) = retries {
             ui.label(retries_text(n))
                 .on_hover_text("How often the car was put back to a checkpoint so far. That is what counts on a platform track.");
         }

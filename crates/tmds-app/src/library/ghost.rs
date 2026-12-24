@@ -7,8 +7,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tmds_core::ghosts::{Ghost, Medal, MedalGhost, StreamEnd, TICK, flags, load_ghost};
-use tmds_core::tracks::{HUD_MAX_TIME, HudTime, TrackKind, TrackSource};
+use tmds_core::tracks::{HUD_MAX_TIME, TrackKind, TrackSource};
 use tmds_core::vfs::Vfs;
+use tmds_session::{Retries, Score};
 
 /// Four times as much as the longest drive that anything of ours records (30 minutes).
 const MAX_LEN: usize = 8 << 20;
@@ -75,6 +76,14 @@ fn print_of(block: &[u8]) -> Option<Print> {
     Some(Print(print.try_into().ok()?))
 }
 
+/// The retries of a drive on a platform track (`docs/formats/studio-ghost.md` 2.2: its kind and its respawns). They are what counts there.
+fn retries_of(block: &[u8]) -> Option<u32> {
+    const PLATFORM: u8 = 1;
+    let is_known = block.get(8..10) == Some(&[1, 0]) && block.get(36) == Some(&PLATFORM);
+    let n = block.get(44..48).filter(|_| is_known)?;
+    Some(u32::from_le_bytes(n.try_into().ok()?))
+}
+
 /// What the list says about a ghost. All of it can be read from its file again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
@@ -88,6 +97,9 @@ pub struct Facts {
     /// Which track it was driven on. With it, the file has the buttons as well. Only ghosts that were driven in the toolkit have that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<Print>,
+    /// How often the car was put back, on a platform track, if our own part of the file says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,17 +165,27 @@ pub fn look(file: &[u8]) -> Look {
         checkpoints: h.checkpoint_count,
         start,
         track: is_ours.then(|| print_of(&file[behind..])).flatten(),
+        retries: is_ours.then(|| retries_of(&file[behind..])).flatten(),
     })
 }
 
 impl Facts {
-    /// "1:02.18", or that it does not finish.
+    /// Its finish, if it has one, by which it is compared with others on this track ([`Score::rank`]).
+    pub fn score_on(&self, track: &TrackSource) -> Option<Score> {
+        self.score(Retries::on(track, self.retries))
+    }
+
+    fn score(&self, retries: Retries) -> Option<Score> {
+        let time_raw = i32::try_from(self.time).ok().filter(|t| *t >= TICK)?;
+        Some(Score { time_raw, retries })
+    }
+
+    /// "1:02.18", on a platform track "2 retries, 1:02.18", or that it does not finish.
     pub fn time_text(&self) -> String {
         // The game shows a time that has just begun as 0:00.00; that is none.
-        match i32::try_from(self.time) {
-            Ok(t) if t >= TICK => HudTime::from_raw(t).to_string(),
-            _ => "not finished".into(),
-        }
+        let retries = self.retries.map_or(Retries::DontCount, Retries::Known);
+        self.score(retries)
+            .map_or("not finished".into(), Score::text)
     }
 }
 
@@ -192,6 +214,7 @@ impl Races {
                 checkpoints: h.checkpoint_count,
                 start: first.position(),
                 track: None,
+                retries: None,
             };
             Some((g.source, facts))
         });
@@ -248,8 +271,9 @@ pub fn race_name(t: &TrackSource) -> String {
     tmds_session::track_title(t)
 }
 
-/// What is said of the drives that Ctrl+Z has taken away, with the track where that is not the open one, and what two buttons are called.
-pub fn undone(s: &tmds_session::State) -> Option<(String, [&'static str; 2])> {
+/// What is said of the drives that Ctrl+Z has taken away, with the track where that is not the open one; what two buttons are called, and what the second
+/// one does.
+pub fn undone(s: &tmds_session::State) -> Option<(String, [&'static str; 3])> {
     let here = s.race.as_ref().map(|r| r.source);
     let all = s.undone.iter().filter_map(|u| {
         let name = &u.was.as_ref()?.1;
@@ -257,12 +281,30 @@ pub fn undone(s: &tmds_session::State) -> Option<(String, [&'static str; 2])> {
         let on = elsewhere.map(|t| format!(" ({})", race_name(&t)));
         Some(format!("{name}{}", on.unwrap_or_default()))
     });
+    let numbers = || s.undone.iter().filter_map(|u| u.was.as_ref()).map(|w| w.0);
+    let is_safe = numbers().all(|n| s.is_binned(n) || s.is_still_kept(n));
+    let more = match (is_safe, numbers().any(|n| s.is_still_kept(n))) {
+        (true, false) => " In the recycle bin.",
+        (true, true) if s.undone.len() == 1 => " Still in your library.",
+        (true, true) => " None of them is lost.",
+        (false, _) => "",
+    };
+    let (go, hover) = match is_safe {
+        true => (["OK"; 2], "Hides this line"),
+        false => (
+            ["Let it go", "Let them go"],
+            "Then nobody can bring back what is neither saved as a file nor in the recycle bin",
+        ),
+    };
     match &all.collect::<Vec<_>>()[..] {
         [] => None,
-        [one] => Some((format!("{one} was undone."), ["Bring it back", "Let it go"])),
+        [one] => {
+            let text = format!("{one} was undone.{more}");
+            Some((text, ["Bring it back", go[0], hover]))
+        }
         [some @ .., last] => {
-            let text = format!("{} and {last} were undone.", some.join(", "));
-            Some((text, ["Bring them back", "Let them go"]))
+            let text = format!("{} and {last} were undone.{more}", some.join(", "));
+            Some((text, ["Bring them back", go[1], hover]))
         }
     }
 }

@@ -113,11 +113,14 @@ fn a_better_one_takes_both_places() {
     assert_eq!(s.state().unsaved(), ["your last drive"]);
     call(&mut s, "drive.restart", json!({}));
     assert_eq!(held(&s), (Some(best), None));
-    // The same time twice is one of them.
+    // One that is only as fast does not.
     finish(&mut s, 0);
     call(&mut s, "drive.step", json!({ "steps": -900 }));
-    assert_eq!(held(&s), (Some(best), None));
-    assert_eq!(s.state().unsaved(), ["your last drive"]);
+    assert_eq!(held(&s), (Some(best), Some(best)));
+    assert_eq!(
+        s.state().unsaved(),
+        ["your last drive", "your fastest drive on Stadium A1"]
+    );
 }
 
 /// Another track's drives take nobody's place, and are offered where they belong.
@@ -182,6 +185,23 @@ fn the_newest_is_the_last_also_after_leaving_it() {
     call(&mut s, "drive.keep_last", json!({ "fastest": true }));
     let kept = s.state().doc.file(1).expect("kept").time_raw();
     assert_eq!((kept, held(&s)), (Some(best as u32), (Some(left), None)));
+}
+
+/// Only as fast as the best is not better: the earlier one stays the best, and both are held.
+#[test]
+fn of_two_as_fast_the_earlier_is_the_best() {
+    let mut s = session();
+    let best = finish(&mut s, 0);
+    call(&mut s, "drive.restart", json!({}));
+    let id = s.state().held().0.expect("held").id();
+    finish(&mut s, 60);
+    call(&mut s, "drive.restart", json!({}));
+    assert_eq!(finish(&mut s, 0), best);
+    call(&mut s, "drive.restart", json!({}));
+    assert_eq!(held(&s), (Some(best), Some(best)));
+    let (last, fastest) = s.state().held();
+    assert_eq!(fastest.expect("held").id(), id);
+    assert!(last.expect("held").id() > id);
 }
 
 /// Whoever does not want to hear of one any more has said nothing about a later one: none gets the number of one that is gone.

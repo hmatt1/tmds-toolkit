@@ -187,6 +187,7 @@ it: the same lines, the same rights, the same help.
 4. A drive that a program keeps is on the track, and **not stored by itself**. The person can store it.
 5. **The same for what is remembered of the person's choices** ([library.md](library.md) 7.6): the app stores the session's sound, speed, camera, lines, effects, shown medals and the physics lab whenever they differ from what is stored, whoever
    changed them. A program's `sound.set` or `lines.set` would be the person's choice the next time. What a program has changed is not stored until the person changes the same thing.
+   **Built with the recycle bin** ([library.md](library.md) 15.1): 1; 2 for removing, undoing and names; of 3, that a drive which is stored nowhere stays open and is asked about. Not yet: **Put back** in the app, 4, 5, and a ghost's looks, which still reach the library whoever changed them.
 6. `do_it` stays the one way from the track into the library, and what **Remove** means for the person does not change.
 
 Tests: each of undo, remove, rename, table and keep, by a program, leaves the library's list and files byte for byte, and each command that changes a choice leaves the stored settings; by the person, as today.

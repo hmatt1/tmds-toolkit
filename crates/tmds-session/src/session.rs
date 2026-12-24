@@ -15,7 +15,7 @@ use crate::commands::{
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::drive::{Check, Driving, Ended, Preparing, UpTo, Wheel};
 use crate::error::{Error, Kind};
-use crate::history::{By, Caller, History};
+use crate::history::{By, Caller, Hands, History};
 use crate::jobs::{Ask, Import, JobId, JobState, Jobs, Outcome, Over, Slice, Target, What, gone};
 use crate::kept::{Drives, LastDrive, Stored};
 use crate::keys::Keys;
@@ -144,6 +144,10 @@ pub struct State {
     pub(crate) saved: BTreeSet<u32>,
     /// See [`State::stored`].
     pub(crate) stored: BTreeMap<u32, Stored>,
+    /// See [`State::is_binned`].
+    pub(crate) binned: BTreeSet<u32>,
+    /// See [`State::is_still_kept`].
+    pub(crate) still_kept: BTreeSet<u32>,
     /// The numbers of ghosts that the host has brought out of its storage ([`Session::bring_ghost`]).
     pub(crate) brought: BTreeSet<u32>,
     /// The numbers of copies of ghosts, and whether anybody outside this session has the file ([`Session::set_copy_known`]).
@@ -1145,6 +1149,16 @@ impl Session {
             self.settle();
         }
         is_back
+    }
+
+    /// Who has done something with a ghost of the project last. A host follows the person in its storage, and nobody else.
+    pub fn hands(&self, number: u32) -> Hands {
+        self.history.hands(number)
+    }
+
+    pub(crate) fn forget_steps_of(&mut self, number: u32) {
+        self.history.forget_thing(number);
+        self.tell_history();
     }
 
     /// Undone drives that are there again need not be brought back.

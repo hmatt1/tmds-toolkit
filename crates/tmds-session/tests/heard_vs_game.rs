@@ -33,8 +33,12 @@ fn lines(path: &std::path::Path) -> Vec<Json> {
         .collect()
 }
 
-/// StadiumC2 is `sta/medium/1`.
-fn source_of(race: &str) -> TrackSource {
+/// Of the state that a trace begins with. StadiumC2 is `sta/medium/1`, `pla-practice-0` is a platform track's name in the files.
+fn source_of(state: &str) -> TrackSource {
+    if let Some(t) = TrackSource::parse(&state.replace('-', "/")) {
+        return t;
+    }
+    let race = state.split('-').next().expect("a name");
     let (name, number) = race.split_at(race.len() - 2);
     let folder = match name {
         "Stadium" => "sta",
@@ -133,7 +137,7 @@ impl<'a> Game<'a> {
     /// The track of a trace, and the buttons the real game read, from the reset on. Of these the log has not seen the first so many.
     fn drive(&self, trace: &[Json]) -> (World, TrackSource, Vec<Buttons>, usize) {
         let state = trace[0]["state"].as_str().unwrap();
-        let source = source_of(state.split('-').next().unwrap());
+        let source = source_of(state);
         let options = PlaceOptions {
             balloon_variant: trace[0]["balloon_variant"].as_u64().unwrap_or(0) as u8,
         };

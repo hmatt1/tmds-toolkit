@@ -19,7 +19,7 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 - **The drive is a race:** countdown, checkpoints, one lap, finish, the same run-out of 100 frames. The clock runs, too, and is not shown.
 - **What counts is the retries:** how often **X** put the car back to a checkpoint (`respawnCount`, `src/race/update_race.cpp:118-160`).
   - X before the first checkpoint is a restart, and Y is one: both set the count to **0**.
-  - In the Stadium X at a ring that is the only checkpoint so far is a restart as well, count 0.
+  - In the Stadium X at a ring that is the **only** checkpoint so far is a restart as well, count 0. With two or more passed, rings among them, X is a retry like any other: the car goes back to the last checkpoint that is no ring (or to the start), the count goes up and the clock runs on. No platform track has its ring first.
   - So a "try" is not a fall. **Falling does nothing:** below every track lies the ground, nobody is put back, and whoever finds the way back up may drive on without a retry. The game never presses X for anybody.
 - **Medals** (`getPlatformMedal`, `src/menus/race_result_screens.cpp:620-634`): *as few as* the goal is enough; with times it has to be *less*. There is no author medal. Gold is always **0** retries:
 
@@ -28,7 +28,7 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
   | Silver / bronze | 6 / 10 | 5 / 9 | 4 / 8 | 3 / 7 | 2 / 6 |
 
 - **The best** is the fewest retries (`recordPlatformRetries`, `src/io/profile_progress.cpp:388`). The time is neither shown nor kept. It is stored in 8 bits, so a drive with 256 retries is kept as 0; the medal of that drive is still worked out from 256.
-- **The display:** the lower screen has *Retries*, *Target* and *Best* in place of the clock (`RetriesPanel`, `src/hud/retries_panel.cpp`). The number blinks at the finish like the time of a race. At checkpoints there is **no** split. The countdown and speed are as in a race.
+- **The display:** the lower screen has *Retries*, *Target* and *Best* in place of the clock (`RetriesPanel`, `src/hud/retries_panel.cpp`). The number blinks at the finish like the time of a race; if it is a new best, *Best* takes it and blinks as well (`raceHudUpdateBest`). At checkpoints there is **no** split. The countdown and speed are as in a race.
 - **No medal ghosts, and no ghost at all** beside the car: only the replay after the finish. A recording has the same format; it holds the time, and nobody can see the retries in it but by its jumps.
 
 **With us**
@@ -36,8 +36,9 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 - Everything around a race works: *Drive*, keeping, watching, comparing, the editor, the lab, sound, video. There is only nobody in the list of ghosts at first.
 - **The display shows the retries where the clock would be,** in the game's digits, and blinks them at the finish. Nothing says "exact" about its place: the game has it on its lower screen.
 - **The card at the finish** says the medal, then *2 retries*, and the time below it, smaller, since it is ours to say. What was missing: *2 retries fewer is gold*. In the race display, too, it is **Retries 2** and not a bare number.
-- **What is better:** fewer retries; of the same number the faster drive. The second half is our own rule, for whoever drives with 0 for the tenth time. It decides what *the fastest drive* is that is held, and has to be asked wherever drives are sorted.
-- **Retries of a ghost** are in our part of its file (offset 44, kind 1: that is what the field was made for). While it is watched they go up where the recording jumps back. Where the jumps are not as many as the file says, for a car that went back to where it stood, nothing is made up: the number is only there at the end. A ghost without our part shows its time only.
+- **What is better:** fewer retries; of the same number the faster drive. **The game itself counts only the retries**: for it two drives with as many are alike. The second half is our own rule, for whoever drives with 0 for the tenth time. Of two that are the same in both the earlier one stays the best. A ghost whose retries nobody knows is never the best, and comes behind all others. It decides what *the fastest drive* is that is held, and has to be asked wherever drives are sorted.
+- **Retries of a ghost** are in our part of its file (offset 44, kind 1: that is what the field was made for). While it is watched they go up where X was pressed, by its buttons, in the picture in which the car jumps back; the display, the line under the timeline and a video have them from the same place. A ghost without our part shows its time only.
+- **Programs** get them, too: `retries` in `ghosts.list` and in the table, also for tracks that are not open, and the filter `retries_at_most`.
 - A ghost that is driven on a platform track is kept as **kind 1**. No new meaning in the file.
 
 ## 2. Own tracks
@@ -69,7 +70,7 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 
 - **How they are defined:** `puz/<difficulty>/<n>` has the given blocks, 2 to 47 of them, which cannot be moved or covered. `puz/<difficulty>/<n>-Layout` has the palette with a **stock**: how many of each block there are. Placing takes one, removing gives it back.
 - **What counts as solved:** crossing the finish line after all checkpoints, in the test drive. **Nothing looks at the blocks.** Nobody has to use them all, or any.
-- **Goals are times** (`PuzzleProgression`); the time has to be less. One lap always. After the finish 100 updates follow instead of 99.
+- **Goals are times** (`PuzzleProgression`); the time has to be less. One lap always. The editor opens first; touching the flag starts the countdown at once. After the finish 100 updates follow instead of 99, then the results, without a replay.
 - **The game never stores a solution.** In a puzzle the editor has no buttons for saving, loading and clearing (`editorUiBuild`, `src/overlay2/ov002_editor_ui.cpp:818`), and the save has only the best time, the medal and the number of finishes ([save.md](../formats/save.md)). **So there is no solution that somebody made in the game and saved,** and none can be read from a save.
 - The drive can be started with nothing placed. The given blocks then stand there, and below them is grass or sand, which a car can cross.
 
@@ -94,31 +95,31 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 
 - **All 71 shapes are now driven on both sides**, turned each way, with a car thrown at them from everywhere: 17 040 moments, 2 213 358 updates, no difference.
 - **Odd tracks, too:** 240 layouts of any blocks anywhere, in each other, without a finish (72), without a checkpoint (62), with several starts and laps: 1 347 988 updates, no difference from the defined start on.
-- So **every block's collision is proven** against the game's code, not only those of the races.
+- **Every block of the editor:** `every_block_agrees` drives all 469 shapes turned each way, 1876, and fails if one of them was not touched by a wheel and by a corner of the body: 2 928 939 updates, no difference. So **every block's collision is proven** against the game's code, not only those of the races.
 - **One known difference, and only on own tracks: the first attempt.** While the game's ghost menu is open before a race, a block right beside the start can be switched on and stay on; the car then settles a few raw units elsewhere ([physics.md](../formats/physics.md) 9.4). It was so on 15 of the 240 odd tracks, on 10 of them the car stood differently, all with blocks in each other, none a platform track (no such menu there). After **Y** the game stood like ours on 14 of the 15. No built-in track has it. We drive the start without that block, as after Y, and say so for a track whose blocks are in each other.
 
 **Platform to the end.** There are no medal ghosts to follow there, so `tmds-sim/examples/find_drive.rs` looks for a way by trying. The drives it found are only buttons, ours, and lie in `tmds-oracle/tests/drives`. `platform_tracks_agree_to_the_finish` drives them on both sides, with X where they have it, and compares every number of every update, the retries among them.
 
 | | A (practice) | B | C | D | E (extreme) |
 |---|---|---|---|---|---|
-| **Stadium** | 88.0 s, 2 retries | 382.0 s, 3 | 262.4 s, 1 | 250.3 s, 4 | 313.8 s, 4 |
+| **Stadium** | 88.0 s, 2 retries | 381.9 s, 3 | 262.4 s, 1 | 250.3 s, 4 | 313.8 s, 4 |
 | **Desert** | 125.5 s, **0** | 175.1 s, 3 | 228.1 s, 1 | 223.7 s, 2 | 200.9 s, 6 |
 | **Rally** | 343.8 s, 4 | 208.1 s, 2 | 269.5 s, 5 | 231.3 s, 3 | 288.4 s, 3 |
 
-**All 15 to the finish, 220 515 updates, no difference**, and each is good for bronze at least. They are no good drives: a search finds a way, not a line.
+**All 15 to the finish, 220 514 updates, no difference**, and each is good for bronze at least. **The real game in an emulator drives them the same**, all 15 in every one of 220 514 recorded steps, with the same number of retries, laps and checkpoints in its memory in each (2026-12-24). Beside them are a drive with Y after two retries (`pla-practice-0-y`) and one with X at the first ring (`sta-medium-1-ring`, a race), both recorded as well. They are no good drives: a search finds a way, not a line.
 
-**Puzzles as given:** the same search, four minutes for each, found a way for seven: A1 (24.9 s), A2, B1, B3, C2, C3 and D3. `puzzles_as_given_agree_to_the_finish` drives them with the puzzle's own rules in the game's code: 39 528 updates, no difference. For the other eight it found none; that does not prove that there is none. None of the seven is fast enough for a medal: B1 takes 47.2 s, and bronze is under 17 s.
+**Puzzles as given:** the same search, four minutes for each, found a way for seven: A1 (24.9 s), A2, B1, B3, C2, C3 and D3. `puzzles_as_given_agree_to_the_finish` drives them with the puzzle's own rules in the game's code: 39 528 updates, no difference; and the real game in an emulator drives all seven the same, 39 294 recorded steps. For the other eight it found none; that does not prove that there is none. None of the seven is fast enough for a medal: B1 takes 47.2 s, and bronze is under 17 s.
 
-**Still only the host build, no real game in an emulator:** platform, own tracks, puzzles. The recordings that would close that:
+**Still only the host build, no real game in an emulator:** own tracks, and puzzles with blocks placed. The recordings that were asked for:
 
 | | What | Why |
 |---|---|---|
-| 1 | Each platform track to the finish, with the 15 files `tmds-oracle/tests/drives/pla-*.txt`: same form as `tools/emulator-trace/cases`, from update 0 of the countdown on, buttons for each update. If time is short: `pla-practice-0` (2 retries), `pla-practice-1` (none) and `pla-extreme-1` (6) | the acceptance of this milestone; 14 of them have retries |
-| 2 | One of them with X at the first ring of a Stadium track, one with Y after two retries | the count goes back to 0 |
-| 3 | The lower screen at the finish of a platform track, in pictures, 60 steps before to 200 after | how the number blinks |
+| 1, **done** | Each platform track to the finish, with the 15 files `tmds-oracle/tests/drives/pla-*.txt`: same form as `tools/emulator-trace/cases`, from update 0 of the countdown on, buttons for each update. If time is short: `pla-practice-0` (2 retries), `pla-practice-1` (none) and `pla-extreme-1` (6) | the acceptance of this milestone; 14 of them have retries |
+| 2, **done** | One of them with X at the first ring of a Stadium track, one with Y after two retries | the count goes back to 0 |
+| 3, **done** | The lower screen at the finish of a platform track, in pictures, 60 steps before to 200 after | how the number blinks |
 | 4 | A save with three tracks of ours, one per environment, on which the 24 blocks stand that no track has; driven over each | blocks nobody has seen in the real game's physics |
 | 5 | One own track without a finish, from the editor's list or a prepared save | whether the race loads as the code says |
-| 6 | `puz/practice/0` (`puz-practice-0.txt`) over the grass to the finish, nothing placed | the puzzle's rules: one more update, and that nothing has to be placed |
+| 6, **done**, with the other six | `puz/practice/0` (`puz-practice-0.txt`) over the grass to the finish, nothing placed | the puzzle's rules: one more update, and that nothing has to be placed |
 
 For 4 and 5 this milestone makes the save files.
 
@@ -146,8 +147,8 @@ For 4 and 5 this milestone makes the save files.
 
 **Where:** goals and what is better in `tmds-session/src/score.rs`, a file of its own; the others only ask it.
 
-**Decisions for the owner**, with what I would do:
+**Decided by the owner** (2026-12-24):
 
-1. *Of the same number of retries the faster drive is better.* Yes: with 0 retries there would be nothing left to improve.
-2. *Tracks without a finish can be driven.* Yes, and it says so before.
-3. *Puzzles as given now, or only with the builder?* Now, with the sentence. It is little work, and true to the game.
+1. Of the same number of retries the faster drive is better. The game only counts retries.
+2. Tracks without a finish can be driven, and it says so before.
+3. Puzzles as given now, clearly labelled: *The game lets you build the missing blocks first. That comes with the track builder.*

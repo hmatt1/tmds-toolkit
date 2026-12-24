@@ -137,7 +137,7 @@ The last column says where it is now: a button of the app, or a command of `tmds
 
 | Command | Kind | Parameters | Result, notes | Today |
 |---|---|---|---|---|
-| `ghosts.list` | Q | `all_tracks`?; later `filter`?, `sort`? | id, track, name, `finish_time_s`, shown, skin, offset, `state` (`elsewhere` while its track is not open). With `all_tracks` the project's ghosts of all others, too. `buttons_state`: what is known of them, as in `ghosts.get` | bar; `ghosts list` |
+| `ghosts.list` | Q | `all_tracks`?; later `filter`?, `sort`? | id, track, name, `finish_time_s`, `retries` (only on a platform track, `null` if nobody knows them), shown, skin, offset, `state` (`elsewhere` while its track is not open). With `all_tracks` the project's ghosts of all others, too. `buttons_state`: what is known of them, as in `ghosts.get` | bar; `ghosts list` |
 | `ghosts.get` | Q | `ghost`; later `against`? | all that the list has, splits, notes (`null` for a ghost whose track is not open: nobody knows), `buttons`: `state` is `medal`, `plain_file`, `damaged` or `newer` without any, else `not_yet`, `checking` (with its `job`), `same`, `differs` or `not_checked`, with `why`; for `differs` also `first_step`, `last_step` and `what` (`state`, `place`, `times`, `header`, `respawns`, `stopped`, `back_to_start`). `sim_version` and `sim_version_here` are the physics of the file and of this toolkit; later gaps, file details | details; `ghosts show` |
 | `ghosts.get_path` | Q | `ghost`, `from_step`?, `to_step`?, `every_steps`?, `along`? | **Built**: place, distance, speed, steering, lean per step; `progress_m` along another ghost | `ghosts show --path` |
 | `ghosts.set` | E | `ghosts`, `shown`? | more fields in §3 | **Gold**, **Silver**, **Bronze**, `--ghosts` |
@@ -244,7 +244,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | `drive.from_here` | V | | the same to the step that the physics lab looks at (`physics.step`); then it waits. `not_now` if the end is shown |
 | `drive.restart` | V | `keep`? | from the countdown, also after the finish. The clock runs on if it was running, else it stands |
 | `drive.stop` | V | `keep`?, `name`? | keeps the run as a ghost, finished or not; that part is an edit of its own. What cannot be kept is an error, and driving goes on |
-| `drive.keep_last` | V | `name`?, `fastest`? | **The person's**: `not_allowed` for programs once they join the app ([scripting.md](scripting.md) 8). Makes a ghost of the person's last finished drive that they have not kept, whatever took it away: a restart, going back, another track. Or of their fastest one: of each track the last and the fastest are held, also one that was left on purpose; the last is always the newest. `drive.get` has them as `last` and `fastest` |
+| `drive.keep_last` | V | `name`?, `fastest`? | **The person's**: `not_allowed` for programs once they join the app ([scripting.md](scripting.md) 8). Makes a ghost of the person's last finished drive that they have not kept, whatever took it away: a restart, going back, another track. Or with `fastest` of their best one, on a platform track the one with the fewest retries: of each track the last and the best are held, of two that are as good the earlier, also one that was left on purpose; the last is always the newest. `drive.get` has them as `last` and `fastest` |
 | `drive.bring_back` | V | | **The person's**: `not_allowed` for programs once they join the app ([scripting.md](scripting.md) 8). Brings back the kept drive that was undone last, with its number and name |
 | `drive.take_over` | V | `ghost`, `at` | everything before that moment is the ghost's; it has to be before the finish. It waits paused. `needs_buttons` unless they are `same`; `not_ready` while they are tried |
 | `drive.set_keys` | V | `does`, `keys` | the person's keys for `left`, `right`, `accelerate`, `brake`, `air_brake`, `respawn`, `horn`, `restart`, `back`, `pause`. `null`: the usual ones. Keys are named by their place, as on an American keyboard. **Only the person can:** `not_allowed` for everybody else. Kept with their other choices ([library.md](library.md) 7.6) |
@@ -269,7 +269,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 
 **How many were meant:** `ghosts.set`, `.move`, `.remove`, `.import_csv` and `lines.set` answer with `count`. A filter may find nobody: that is 0, and no error.
 
-**Ghosts by a filter:** wherever `ghosts` are named, `{ "kind"?, "tag"?, "name"?, "shown"?, "locked"?, "finished"?, "faster_than_s"? }` is possible instead of a list.
+**Ghosts by a filter:** wherever `ghosts` are named, `{ "kind"?, "tag"?, "name"?, "shown"?, "locked"?, "finished"?, "faster_than_s"?, "retries_at_most"? }` is possible instead of a list.
 
 ### R5 Input editor (M16)
 

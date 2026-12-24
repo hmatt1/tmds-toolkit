@@ -14,8 +14,8 @@ use tmds_sim::math::{add, sub};
 use tmds_sim::trace::{SpinCause, VelocityCause};
 use tmds_sim::{
     Buttons, CarModel, Detail, Drive, DriveError, Events, Frame, Mesh, NearPieces, PieceParts,
-    PutBack, Ray, RayKind, RunStart, SAVE_EVERY, SetupError, Stage, State, Stop, Trace, TrackId,
-    TrackMap, TrackParts, Trigger, World, cast_rays, step,
+    PutBack, Ray, RayKind, Rules, RunStart, SAVE_EVERY, SetupError, Stage, State, Stop, Trace,
+    TrackId, TrackMap, TrackParts, Trigger, World, cast_rays, step,
 };
 
 fn car() -> CarModel {
@@ -755,6 +755,18 @@ fn an_attempt_after_a_restart_stands_alone() {
     }
 }
 
+/// In a race the first record is written one update after the "go", in a puzzle in the same one.
+#[test]
+fn a_puzzles_record_begins_with_the_go() {
+    for (rules, later) in [(Rules::Race, 1), (Rules::Puzzle, 0)] {
+        let d = driven(&world().with_rules(rules), &list(1000));
+        let go = d.marks().iter().find(|m| m.events.started);
+        let go = go.expect("it starts").update;
+        assert_eq!(d.first_record_update(), Some(go + later), "{rules:?}");
+        assert_eq!(d.record_count(), 1000 - go - later, "{rules:?}");
+    }
+}
+
 // ---- ghost files ----
 
 fn about() -> About {
@@ -1224,7 +1236,6 @@ fn a_track_goes_with_its_ghost_only_when_asked() {
 #[test]
 fn a_ghost_knows_the_world_it_was_driven_in() {
     use ghost::Misfit;
-    use tmds_sim::Rules;
     let w = world();
     let b = block_of(&ghost::write_ghost(&finished(&w), &about()).unwrap());
     let with = |change: &dyn Fn(&mut TrackParts)| {

@@ -21,7 +21,8 @@ use crate::intake::{self, Intake, WholeGhost};
 use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
-    Edit, GAME, GHOST, Item, MODEL, NewItem, OTHER, SAVE, SCRIPT, Setting,
+    Edit, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER, SAVE, SCRIPT, Setting,
+    how,
 };
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
@@ -35,16 +36,19 @@ use crate::viewers::{self, OpenSave, SaveRequest, SourceContext, extension};
 #[path = "on_track.rs"]
 mod on_track;
 
+/// Where everything goes that leaves the library.
+#[path = "bin.rs"]
+mod bin;
+
 #[path = "remembered.rs"]
 mod remembered;
 
+use bin::{Bin, Leaving, Others};
 use on_track::Links;
 use remembered::Remembered;
 
 /// Files taken from one drop: a ROM, a save, and some more to explain. The others are only counted.
 const MAX_DROPPED: usize = 4;
-/// Open saves. Each has at most 60 tracks.
-const MAX_SAVES: usize = 20;
 /// Saves that are offered in a question.
 const MAX_OFFERED: usize = 3;
 /// From then on the window says that opening the game takes longer than usual. The start page is not shown before it is known that there is
@@ -71,6 +75,8 @@ pub enum Page {
     /// The game's views and files; without a game the page that asks for it.
     Views,
     Library,
+    /// The recycle bin, which is part of the library.
+    Bin,
     /// The single file that is open beside the game.
     Single,
 }
@@ -150,13 +156,12 @@ struct Importing {
     was_empty: bool,
 }
 
-/// Something that was forgotten or replaced, and can come back: it is still in memory as long as the message is there.
+/// Something that was forgotten, closed or replaced, and can come back: it is still in memory as long as the message is there. What was in the library is
+/// in the recycle bin instead.
 pub enum Back {
     Game(Rc<RomSource>),
-    Save(Box<OpenSave>),
-    Single(Rc<LoadedFile>, String),
-    /// Ghosts, and whether each was kept. There may be no other copy, so nothing but the person ends their message.
-    Ghosts(Vec<(Held, bool)>),
+    /// Ghosts that were only open. There may be no other copy, so nothing but the person ends their message.
+    Ghosts(Vec<Held>),
     /// The version of this save before the newer one.
     Version(u32, Box<Version>),
 }
@@ -164,8 +169,18 @@ pub enum Back {
 /// What can be done about a message.
 pub enum Do {
     Undo(Back),
+    /// Out of the recycle bin again. With them ghosts that were only open, and that somebody has taken off their track at the same time.
+    PutBack(Vec<Meant>, Vec<Held>),
+    /// Into it again: they have just been put back.
+    MoveBack(Vec<Meant>),
+    /// Asks whether these are to be deleted for good.
+    AskDelete(Vec<Meant>),
+    /// The answer to that.
+    Delete(Vec<Meant>),
+    OpenBin,
     Keep(Vec<Thing>),
-    DontKeep(Vec<u32>),
+    /// Saves, and whether this is the message that has just added them.
+    DontKeep(Vec<u32>, bool),
     /// Ghosts, by their ids in the library.
     DontKeepGhosts(Vec<String>),
     ForgetGame,
@@ -196,11 +211,15 @@ impl Do {
     /// `many`: there are several saves to choose from.
     fn label(&self, saves: &[OpenSave], many: bool) -> String {
         let label = match self {
-            Self::Undo(_) => "Undo",
+            Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) => "Undo",
+            Self::AskDelete(_) => "Delete for good…",
+            Self::Delete(all) if all.len() > 1 => "Delete them for good",
+            Self::Delete(_) => "Delete it for good",
+            Self::OpenBin => "Open the recycle bin",
             Self::Keep(all) if all.len() > 1 => "Keep them",
             Self::Keep(_) => "Keep it",
-            Self::DontKeep(all) if all.len() > 1 => "Don't keep them",
-            Self::DontKeep(_) => "Don't keep it",
+            Self::DontKeep(all, _) if all.len() > 1 => "Don't keep them",
+            Self::DontKeep(..) => "Don't keep it",
             Self::DontKeepGhosts(all) if all.len() > 1 => "Don't keep them",
             Self::DontKeepGhosts(_) => "Don't keep it",
             Self::ForgetGame => "Forget",
@@ -236,7 +255,12 @@ impl Do {
     fn changes(&self) -> bool {
         !matches!(
             self,
-            Self::WhichFile | Self::OpenLibrary | Self::Reload | Self::Watch(_)
+            Self::WhichFile
+                | Self::OpenLibrary
+                | Self::OpenBin
+                | Self::AskDelete(_)
+                | Self::Reload
+                | Self::Watch(_)
         )
     }
 
@@ -247,6 +271,8 @@ impl Do {
 
 /// A message above everything else, until it is dismissed.
 pub struct Notice {
+    /// No other one has it. Whoever holds a key down on a button must not press one of the message that takes its place.
+    id: u64,
     pub text: String,
     /// Something did not work, as opposed to something that did.
     warn: bool,
@@ -258,14 +284,35 @@ pub struct Notice {
 }
 
 impl Notice {
+    fn new(text: String, warn: bool, what: Vec<Do>) -> Self {
+        static ALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self {
+            id: ALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            text,
+            warn,
+            what,
+            saves: None,
+            ghosts: None,
+        }
+    }
+
     /// It has something that is open nowhere else, so it stays until it is answered.
     fn is_question(&self) -> bool {
         self.what.iter().any(Do::is_answer)
     }
 
+    /// It asks whether something is to be deleted for good.
+    fn asks_to_delete(&self) -> bool {
+        matches!(self.what.first(), Some(Do::Delete(_)))
+    }
+
     /// It has ghosts that are nowhere else.
     fn holds_ghosts(&self) -> bool {
-        let holds = |d: &Do| matches!(d, Do::Undo(Back::Ghosts(_)));
+        let holds = |d: &Do| match d {
+            Do::Undo(Back::Ghosts(_)) => true,
+            Do::PutBack(_, closed) => !closed.is_empty(),
+            _ => false,
+        };
         self.what.iter().any(holds)
     }
 
@@ -284,16 +331,12 @@ impl Notice {
     }
 }
 
-/// What happens to a thing in the window when it has been forgotten.
+/// What happens to a thing in the window when it has been forgotten at once, without the recycle bin.
 enum Parting {
-    /// It is closed, and can come back.
-    Close(Option<Back>),
-    /// It stays open: it was only not to be kept.
+    /// The game is closed, and can come back.
+    Game(Option<Rc<RomSource>>),
+    /// A save that was added just now stays open: it was only not to be kept.
     Stay(u32),
-    /// The same for a ghost, which has not been open until now.
-    StayGhost(Held),
-    /// It has been said elsewhere.
-    Quiet,
 }
 
 /// Another version for a save, and why.
@@ -314,18 +357,14 @@ impl Coming {
 
 /// Something on its way into the library.
 struct Keeping {
-    /// When that began, in seconds since 1970.
-    since: u64,
     /// It took so long that the app has said it could not be kept.
     given_up: bool,
 }
 
 /// What is wanted of something in the library that is not open.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Want {
+pub enum Want {
     Show,
-    /// First its bytes, so that it can come back.
-    Forget,
     /// It is not to be kept, and stays open.
     LetGo,
     /// A ghost, for its track, which is open.
@@ -358,6 +397,7 @@ pub struct Desk {
     races: Option<Races>,
     /// Which of the ghosts are on their track.
     pub links: Links,
+    pub bin: Bin,
     pub remembered: Remembered,
     /// What is to be exported, while that is being chosen.
     export: Option<Export>,
@@ -428,6 +468,7 @@ impl Desk {
             importing: None,
             races: None,
             links: Links::default(),
+            bin: Bin::default(),
             remembered: Remembered::default(),
             export: None,
             is_exporting: false,
@@ -476,7 +517,7 @@ impl Desk {
     /// The single file that is open, as the list has it, if it is kept.
     fn kept_single(&self) -> Option<&Item> {
         let file = self.single.as_ref()?.file.as_ref()?;
-        self.library.index()?.with_file(file.sha1_hex())
+        self.library.with_file(file.sha1_hex())
     }
 
     /// Nothing is open or kept: a new visitor.
@@ -551,11 +592,6 @@ fn item_of(name: &str, v: &Version) -> NewItem {
         on: None,
         look: None,
     }
-}
-
-/// Not more than an exported library can hold.
-fn index_is_full(index: Option<&crate::library::index::Index>) -> bool {
-    index.is_some_and(|i| i.items.len() >= bundle::MAX_THINGS)
 }
 
 impl TmdsApp {
@@ -658,7 +694,7 @@ impl TmdsApp {
                 let Some((single, file)) = single.and_then(|s| Some((s, s.file.as_ref()?))) else {
                     return;
                 };
-                let items = self.desk.library.index().into_iter().flat_map(|i| &i.items);
+                let items = self.desk.library.index().into_iter().flat_map(Index::kept);
                 let taken: Vec<&str> = items.map(|i| i.name.as_str()).collect();
                 let new = NewItem {
                     kind: if single.is_model { MODEL } else { SCRIPT },
@@ -697,10 +733,7 @@ impl TmdsApp {
             Thing::Stored(_) => return,
         };
         self.desk.refused.remove(&new.file);
-        let keeping = Keeping {
-            since: now(),
-            given_up: false,
-        };
+        let keeping = Keeping { given_up: false };
         self.desk.keeping.insert(new.file.clone(), keeping);
         self.desk.library.change(Edit::Keep(new), Some(bytes));
     }
@@ -721,13 +754,20 @@ impl TmdsApp {
     fn has_kept(&mut self, new: &NewItem) {
         let keeping = self.desk.keeping.remove(&new.file);
         let index = self.desk.library.index();
-        if let Some(item) = index.and_then(|i| i.with_file(&new.file)).cloned() {
+        // The store says whether it was here before, or in the recycle bin.
+        let made = index.and_then(|i| i.made.clone());
+        if let Some(item) = self.desk.library.with_file(&new.file).cloned() {
+            let is_new = made.as_ref() == Some(&item.id);
             self.desk.unread.remove(&item.id);
             // It was said that it could not be kept, and it was closed since: then it does not come back. Unless another window has
             // kept it, too.
-            if keeping.is_some_and(|k| k.given_up && item.added >= k.since) && !self.is_open(new) {
-                say("forgot something that was closed before it was kept");
-                return self.desk.library.change(Edit::forget(&item), None);
+            if keeping.is_some_and(|k| k.given_up) && is_new && !self.is_open(new) {
+                say("something was kept after it had been closed");
+                return self.move_to_bin(vec![(item, Leaving::Close)], how::CLOSED);
+            }
+            self.desk.bin.just_added.remove(&item.id);
+            if new.kind == SAVE && is_new {
+                self.desk.bin.just_added.insert(item.id.clone());
             }
             if new.kind == GHOST {
                 // It is in the library now, and need not be in memory as well.
@@ -757,7 +797,8 @@ impl TmdsApp {
         self.desk.keeping.remove(&new.file);
         self.desk.links.was_quiet(&new.file);
         match why {
-            Trouble::Full => self.warn(HERE.full(), Some(Do::OpenLibrary)),
+            Trouble::Full => self.no_room(HERE.full()),
+            Trouble::TooMany => self.list_is_full(),
             Trouble::Refused | Trouble::Newer => self.library_trouble(why),
             _ => {
                 let save = self.desk.saves.iter().find(|s| s.sha1 == new.file);
@@ -775,41 +816,11 @@ impl TmdsApp {
         }
     }
 
-    /// Removes a thing from the library, and closes it when that is done.
-    pub fn forget(&mut self, thing: &Thing) {
-        let index = self.desk.library.index();
-        let (item, back) = match thing {
-            Thing::Game => {
-                let back = self.desk.game.clone().map(Back::Game);
-                (self.desk.kept_game(), back)
-            }
-            Thing::Save(id) => {
-                let save = self.desk.save(*id);
-                let kept = save.and_then(|s| s.kept.as_ref());
-                let item = kept.and_then(|(id, _)| index?.item(id));
-                (item, save.map(|s| Back::Save(Box::new(s.clone()))))
-            }
-            Thing::Single => {
-                let single = self.desk.single.as_ref();
-                let back = single.and_then(|s| {
-                    let file = Rc::clone(s.file.as_ref()?);
-                    Some(Back::Single(file, s.name.clone()))
-                });
-                (self.desk.kept_single(), back)
-            }
-            Thing::Stored(id) => {
-                let item = index.and_then(|i| i.item(id));
-                let can_come_back =
-                    item.is_some_and(|i| [MODEL, SCRIPT, GHOST].contains(&&*i.kind));
-                if can_come_back && !self.desk.unread.contains_key(id) {
-                    return self.want(id.clone(), Want::Forget);
-                }
-                (item, None)
-            }
-            Thing::Ghost(_) => return,
-        };
-        if let Some(item) = item.cloned() {
-            self.part(&item, Parting::Close(back));
+    /// The game does not go into the recycle bin: it is large, and everybody has the file it came from.
+    fn forget_game(&mut self) {
+        if let Some(item) = self.desk.kept_game().cloned() {
+            let game = self.desk.game.clone();
+            self.part(&item, Parting::Game(game));
         }
     }
 
@@ -818,8 +829,9 @@ impl TmdsApp {
         self.desk.library.change(Edit::forget(item), None);
     }
 
-    /// Removes saves from the library that stay open.
-    fn dont_keep(&mut self, ids: &[u32]) {
+    /// Takes saves out of the library that stay open. `at_once`: this is the message that has just added them. They were never meant to be here, and
+    /// do not go into the recycle bin; but one that was here before does.
+    fn dont_keep(&mut self, ids: &[u32], at_once: bool) {
         for id in ids {
             let Some(save) = self.desk.save(*id) else {
                 continue;
@@ -829,7 +841,12 @@ impl TmdsApp {
             let index = self.desk.library.index();
             let item = kept.and_then(|(id, _)| index?.item(&id)).cloned();
             match item {
-                Some(item) => self.part(&item, Parting::Stay(*id)),
+                Some(item) if at_once && self.desk.bin.just_added.remove(&item.id) => {
+                    self.part(&item, Parting::Stay(*id));
+                }
+                Some(item) => {
+                    self.move_to_bin(vec![(item, Leaving::Stay(*id))], how::NOT_KEPT);
+                }
                 None => self.tell_of_save(Saves::NotKept, *id),
             }
         }
@@ -841,37 +858,13 @@ impl TmdsApp {
         let Some((_, how)) = at.map(|i| self.desk.parting.remove(i)) else {
             return;
         };
-        let back = match how {
+        let game = match how {
             Parting::Stay(id) => return self.tell_of_save(Saves::NotKept, id),
-            Parting::StayGhost(held) => {
-                let is_quiet = self.desk.links.was_quiet(&held.file.sha1);
-                let id = self.push_ghost(held);
-                if !is_quiet {
-                    self.tell_of_open_ghost(id, true);
-                }
-                return;
-            }
-            Parting::Quiet => return say("forgot a drive that was undone"),
-            Parting::Close(back) => back,
+            Parting::Game(game) => game,
         };
-        match &back {
-            Some(Back::Game(_)) => self.close_game(),
-            Some(Back::Save(s)) => self.close_save(s.id),
-            Some(Back::Single(file, _)) => {
-                let open = self.desk.single.as_ref().and_then(|s| s.file.as_ref());
-                if open.is_some_and(|f| Rc::ptr_eq(f, file)) {
-                    self.desk.single = None;
-                }
-            }
-            Some(Back::Ghosts(all)) => {
-                let all = all.clone();
-                all.iter().for_each(|g| self.take_off_track(&g.0.file.sha1));
-                return self.tell_of_gone_ghosts(all);
-            }
-            Some(Back::Version(..)) | None => {}
-        }
+        self.close_game();
         let text = "Forgotten. Your own file is still where it was.";
-        self.tell(text.into(), back.map(Do::Undo));
+        self.tell(text.into(), game.map(|g| Do::Undo(Back::Game(g))));
     }
 
     fn undo(&mut self, back: Back) {
@@ -883,21 +876,6 @@ impl TmdsApp {
                 self.desk.page = Page::Views;
                 Thing::Game
             }
-            Back::Save(mut s) => {
-                // It may have come back in another way.
-                let open = self.desk.saves.iter().find(|o| o.sha1 == s.sha1);
-                let id = open.map_or(s.id, |o| o.id);
-                if open.is_none() {
-                    s.kept = None;
-                    self.desk.saves.push(*s);
-                    self.hand_over_saves(None);
-                }
-                Thing::Save(id)
-            }
-            Back::Single(file, name) => {
-                self.show_file(file, &name);
-                Thing::Single
-            }
             Back::Ghosts(all) => return self.bring_ghosts_back(all),
             Back::Version(id, v) => return self.bring(id, Coming::Undone(*v)),
         };
@@ -905,7 +883,7 @@ impl TmdsApp {
     }
 
     /// Has the bytes of something that is kept read. What was wanted of it before does not count any more.
-    fn want(&mut self, id: String, what: Want) {
+    pub(super) fn want(&mut self, id: String, what: Want) {
         let wanted = &mut self.desk.wanted;
         wanted.retain(|(i, _)| *i != id);
         wanted.push_back((id, what));
@@ -914,7 +892,10 @@ impl TmdsApp {
     // --- ghosts ---------------------------------------------------------------------------------------------
 
     /// They are only in their message now. Those that go one after the other have one together.
-    fn tell_of_gone_ghosts(&mut self, gone: Vec<(Held, bool)>) {
+    pub(super) fn tell_of_gone_ghosts(&mut self, gone: Vec<Held>) {
+        if gone.is_empty() {
+            return;
+        }
         let mut all = Vec::new();
         self.desk.notices.retain_mut(|n| {
             let Some(Do::Undo(Back::Ghosts(before))) = n.what.first_mut() else {
@@ -923,51 +904,47 @@ impl TmdsApp {
             all.append(before);
             false
         });
-        for (held, was_kept) in gone {
-            all.retain(|(h, _): &(Held, bool)| h.file.sha1 != held.file.sha1);
-            all.push((held, was_kept));
+        for held in gone {
+            all.retain(|h: &Held| h.file.sha1 != held.file.sha1);
+            all.push(held);
         }
-        let (n, kept) = (all.len(), all.iter().filter(|g| g.1).count());
-        let text = match (n, kept) {
-            (0, _) => return,
-            // It may have been driven here: then there is no other one.
-            (1, 1) => "Forgotten. If you have it as a file, that stays.".into(),
-            (1, _) => "Closed. It was not kept.".into(),
-            _ if kept == n => {
-                format!("{n} ghosts are forgotten. If you have them as files, those stay.")
-            }
-            (_, 0) => format!("{n} ghosts are closed. They were not kept."),
-            _ => format!("{n} ghosts are closed or forgotten."),
+        let text = match all.len() {
+            0 => return,
+            1 => "Closed. It was not kept.".into(),
+            n => format!("{n} ghosts are closed. They were not kept."),
         };
         self.tell(text, Some(Do::Undo(Back::Ghosts(all))));
     }
 
     /// All that one message had.
-    fn bring_ghosts_back(&mut self, all: Vec<(Held, bool)>) {
-        let files: Vec<String> = all.iter().map(|g| g.0.file.sha1.clone()).collect();
-        let mut keep = Vec::new();
-        for (held, was_kept) in all {
+    fn bring_ghosts_back(&mut self, all: Vec<Held>) {
+        let files: Vec<String> = all.iter().map(|g| g.file.sha1.clone()).collect();
+        for held in all {
             // Another window may have kept it, or somebody has added its file.
             let index = self.desk.library.index();
-            if index.is_some_and(|i| i.with_file(&held.file.sha1).is_some()) {
-                continue;
+            if index.is_none_or(|i| i.with_file(&held.file.sha1).is_none()) {
+                self.push_ghost(held);
             }
-            let id = self.push_ghost(held);
-            keep.extend(was_kept.then_some(Thing::Ghost(id)));
         }
         files.iter().for_each(|f| self.back_on_track(f));
-        keep.iter().for_each(|thing| self.keep(thing));
     }
 
     /// It is there again in another way: its message has it no more.
     fn is_no_longer_gone(&mut self, file: &str) {
         let mut left = Vec::new();
+        let mut is_said = false;
         self.desk.notices.retain_mut(|n| {
+            if let Some(Do::PutBack(_, closed)) = n.what.first_mut() {
+                let before = closed.len();
+                closed.retain(|g| g.file.sha1 != file);
+                is_said |= closed.len() < before;
+                return true;
+            }
             let Some(Do::Undo(Back::Ghosts(all))) = n.what.first_mut() else {
                 return true;
             };
             let before = all.len();
-            all.retain(|g| g.0.file.sha1 != file);
+            all.retain(|g| g.file.sha1 != file);
             if all.len() == before {
                 return true;
             }
@@ -976,6 +953,10 @@ impl TmdsApp {
         });
         if !left.is_empty() {
             self.tell_of_gone_ghosts(left);
+        }
+        if is_said {
+            // It speaks of one less.
+            self.review_bin();
         }
     }
 
@@ -1005,7 +986,11 @@ impl TmdsApp {
             held.look = now;
         }
         self.take_off_track(&held.file.sha1);
-        self.tell_of_gone_ghosts(vec![(held, false)]);
+        let there = self.desk.library.binned_with(&held.file.sha1);
+        if let Some(there) = there.map(Item::meant) {
+            return self.tell_of_moved(vec![there], Vec::new());
+        }
+        self.tell_of_gone_ghosts(vec![held]);
     }
 
     /// Whether it is known what is kept, or that this cannot be found out; and nothing is being changed, such as everything forgotten:
@@ -1086,7 +1071,11 @@ impl TmdsApp {
             let places = self.places_for(&held.file.facts);
             watch = (!places.is_empty()).then(|| Do::Watch(held.file.sha1.clone()));
         }
-        let can = self.desk.can_keep() && !index_is_full(self.desk.library.index());
+        let full = self.full_text();
+        let can = self.desk.can_keep() && full.is_none();
+        if let Some(full) = full {
+            text.push_str(&format!(" {full}"));
+        }
         let what = all.iter().map(|id| Thing::Ghost(*id)).collect();
         self.tell(text, can.then_some(Do::Keep(what)));
         if let Some(n) = self.desk.notices.last_mut() {
@@ -1150,7 +1139,7 @@ impl TmdsApp {
         if self.desk.game.is_some() {
             let places = self.places(file, on);
             all.push(match (&places[..], facts.track) {
-                ([], _) => "fits none of the game's races".into(),
+                ([], _) => "fits none of the game's races and platform tracks".into(),
                 ([one], Some(_)) => race_name(one),
                 (several, _) => format!("fits {}", names(several)),
             });
@@ -1182,16 +1171,18 @@ impl TmdsApp {
                 self.desk.importing = Some(im);
                 continue;
             }
-            let kept = index.into_iter().flat_map(|i| &i.items);
+            let kept = index.into_iter().flat_map(Index::kept);
             let only_open = self.desk.saves.iter().filter(|s| s.kept.is_none()).count();
             let saves = kept.filter(|i| i.kind == SAVE).count() + only_open;
-            if new.kind == SAVE && there.is_none() && saves >= MAX_SAVES || index_is_full(index) {
+            if new.kind == SAVE && there.is_none() && saves >= MAX_SAVES
+                || self.desk.library.is_full()
+            {
                 im.no_room += 1;
                 self.desk.importing = Some(im);
                 continue;
             }
             if new.kind != GAME {
-                let all = index.into_iter().flat_map(|i| &i.items);
+                let all = index.into_iter().flat_map(Index::kept);
                 let same_kind = all.filter(|i| (i.kind == SAVE) == (new.kind == SAVE));
                 let mut taken: Vec<&str> = same_kind.map(|i| i.name.as_str()).collect();
                 if new.kind == SAVE {
@@ -1341,6 +1332,7 @@ impl TmdsApp {
                 Trouble::Full => {
                     " Then there was no room left on this device, and the rest was left out."
                 }
+                Trouble::TooMany => " Then your library was full, and the rest was left out.",
                 _ => " Then the library could not be written any more, and the rest was left out.",
             });
         }
@@ -1396,7 +1388,7 @@ impl TmdsApp {
     fn has_exported(&mut self, done: Exported) {
         self.desk.is_exporting = false;
         let Some(zip) = done.zip else {
-            let text = "Your library is larger than 256 MB, more than one file can hold. Leave the game out, or forget something.";
+            let text = "Your library has more than 256 MB or 1,000 things, more than one file can hold. Leave the game out, or move something to the recycle bin.";
             return self.warn(text.into(), None);
         };
         let mut remark = String::new();
@@ -1429,13 +1421,7 @@ impl TmdsApp {
             Ok(text) => (format!("{text}{remark}"), false),
             Err(text) => (text, true),
         };
-        self.desk.notices.push(Notice {
-            text,
-            warn,
-            what: Vec::new(),
-            saves: None,
-            ghosts: None,
-        });
+        self.desk.notices.push(Notice::new(text, warn, Vec::new()));
     }
 
     // --- saves ----------------------------------------------------------------------------------------------
@@ -1539,13 +1525,7 @@ impl TmdsApp {
             .map(|id| Do::Update(*id, Rc::clone(&w)))
             .collect();
         what.push(Do::IsNew(w));
-        self.desk.notices.push(Notice {
-            text,
-            warn: false,
-            what,
-            saves: None,
-            ghosts: None,
-        });
+        self.desk.notices.push(Notice::new(text, false, what));
     }
 
     fn add_new_save(&mut self, w: Waiting, by_hand: bool) {
@@ -1643,6 +1623,10 @@ impl TmdsApp {
             id: item.clone(),
             file: s.sha1.clone(),
             new: item_of(&s.name, v),
+            how: match coming {
+                Coming::Newer(_) => how::UPDATED,
+                Coming::Undone(_) => how::TAKEN_BACK,
+            },
         };
         let bytes = bytes_to_keep(&v.bytes);
         self.desk.coming.push((id, coming));
@@ -1657,24 +1641,31 @@ impl TmdsApp {
         let old = version_of(s);
         set_version(s, coming.version());
         let news = rules::news(&old.save, &s.save);
+        // What was not kept is only in this message.
+        let is_binned = self.desk.library.binned_with(&old.sha1).is_some();
         if let Coming::Undone(_) = coming {
             self.hand_over_saves(None);
-            return self.tell("Your save is as it was before.".into(), None);
+            let mut text = "Your save is as it was before.".to_owned();
+            if is_binned {
+                text.push_str(" The newer version is in the recycle bin.");
+            }
+            return self.tell(text, None);
         }
         self.show_save(id);
         let undo = Do::Undo(Back::Version(id, Box::new(old)));
         let is_kept = self.desk.save(id).is_some_and(|s| s.kept.is_some());
+        let mut text = news.text();
+        if is_binned {
+            text.push_str(" The version before it is in the recycle bin, with its player names.");
+        }
         if !is_kept || self.desk.library.keeps() {
-            return self.tell(news.text(), Some(undo));
+            return self.tell(text, Some(undo));
         }
         // Not what the box says: the old version was kept, and this one has taken its place.
-        let text = format!(
-            "{} It is kept on this device, as the old version was.",
-            news.text()
-        );
+        text.push_str(" The new one is kept on this device, as the old one was.");
         self.tell(text, Some(undo));
         if let Some(n) = self.desk.notices.last_mut() {
-            n.what.push(Do::DontKeep(vec![id]));
+            n.what.push(Do::DontKeep(vec![id], false));
         }
     }
 
@@ -1706,6 +1697,7 @@ impl TmdsApp {
             id: item.to_owned(),
             file: new.file.clone(),
             new: item_of(&new.name, &version),
+            how: how::CLOSED,
         };
         let bytes = bytes_to_keep(&version.bytes);
         self.desk.library.change(edit, Some(bytes));
@@ -1723,7 +1715,8 @@ impl TmdsApp {
                     self.show_save(new);
                 }
                 match why {
-                    Trouble::Full => self.warn(HERE.full_for_update(), Some(Do::OpenLibrary)),
+                    Trouble::Full => self.no_room(HERE.full_for_update()),
+                    Trouble::TooMany => self.list_is_full(),
                     Trouble::Refused | Trouble::Newer => self.library_trouble(why),
                     _ => {
                         let text = "The newer version of your save could not be kept just now. It is open beside the old one.";
@@ -1815,13 +1808,8 @@ impl TmdsApp {
         say(&text);
         // Not the same one again and again: the last one counts.
         self.desk.notices.retain(|n| n.text != text);
-        self.desk.notices.push(Notice {
-            text,
-            warn,
-            what: what.into_iter().collect(),
-            saves: None,
-            ghosts: None,
-        });
+        let what = what.into_iter().collect();
+        self.desk.notices.push(Notice::new(text, warn, what));
     }
 
     /// About one save, or one more: several that are dropped together get one message.
@@ -1838,8 +1826,8 @@ impl TmdsApp {
         ids.push(id);
         let text = HERE.saves(how, ids.len());
         let what = match how {
-            Saves::Kept => Some(Do::DontKeep(ids.clone())),
-            Saves::Open | Saves::NotKept => self.desk.can_keep().then(|| {
+            Saves::Kept => Some(Do::DontKeep(ids.clone(), true)),
+            Saves::Open | Saves::NotKept | Saves::InBin => self.desk.can_keep().then(|| {
                 let things = ids.iter().map(|id| Thing::Save(*id));
                 Do::Keep(things.collect())
             }),
@@ -1875,12 +1863,18 @@ impl TmdsApp {
         let changing = self.desk.library.is_changing();
         let mut chosen = None;
         for (i, n) in self.desk.notices.iter().enumerate() {
-            ui.push_id(i, |ui| {
+            ui.push_id(n.id, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if n.warn {
                         ui.colored_label(ui.visuals().warn_fg_color, &n.text);
                     } else {
                         ui.strong(&n.text);
+                    }
+                    if n.asks_to_delete() {
+                        let yes = n.what[0].label(&self.desk.saves, false);
+                        let answer = pages::answers(ui, n.id, [&yes, "Not now"], !changing);
+                        chosen = answer.map(|yes| (i, yes.then_some(0))).or(chosen);
+                        return;
                     }
                     for (k, what) in n.what.iter().enumerate() {
                         let button =
@@ -1909,13 +1903,22 @@ impl TmdsApp {
                     self.keep(thing);
                 }
             }
-            Some(Do::DontKeep(ids)) => self.dont_keep(&ids),
+            Some(Do::DontKeep(ids, at_once)) => self.dont_keep(&ids, at_once),
+            Some(Do::PutBack(items, closed)) => {
+                // Whoever sees all of them come back needs no message about some.
+                self.put_back(items, !closed.is_empty());
+                self.bring_ghosts_back(closed);
+            }
+            Some(Do::MoveBack(items)) => self.move_back(&items),
+            Some(Do::AskDelete(items)) => self.ask_delete(&items),
+            Some(Do::Delete(items)) => self.delete(items),
+            Some(Do::OpenBin) => self.desk.page = Page::Bin,
             Some(Do::DontKeepGhosts(ids)) => {
                 ids.into_iter().for_each(|id| self.want(id, Want::LetGo));
             }
             Some(Do::Watch(file)) => self.watch(&file),
             Some(Do::OnTrack(file, on)) => self.place(&file, on),
-            Some(Do::ForgetGame) => self.forget(&Thing::Game),
+            Some(Do::ForgetGame) => self.forget_game(),
             Some(Do::Anyway(act)) => {
                 self.host.drives_may_go = true;
                 self.act(&act, ui.ctx());
@@ -2050,7 +2053,11 @@ impl TmdsApp {
         self.desk.had_focus = focus;
         while let Some(done) = self.desk.library.poll() {
             self.library_done(done);
+            if std::mem::take(&mut self.desk.library.has_lost_all) {
+                self.warn(HERE.all_gone().into(), None);
+            }
             self.compare_notes();
+            self.review_bin();
         }
         self.keep_added_game();
         self.take_ghosts();
@@ -2116,10 +2123,11 @@ impl TmdsApp {
     /// Brings the open saves in line with the list: what is kept, under which id and name, and in which order.
     fn compare_notes(&mut self) {
         let desk = &mut self.desk;
-        let items: &[Item] = match (desk.library.index(), desk.library.trouble()) {
-            (Some(index), _) => &index.items,
+        let items: Vec<&Item> = match (desk.library.index(), desk.library.trouble()) {
+            // Without the recycle bin: what is there is not kept.
+            (Some(index), _) => index.kept().collect(),
             // A newer version's library: nothing here is part of it.
-            (None, Some(_)) => &[],
+            (None, Some(_)) => Vec::new(),
             (None, None) => return,
         };
         let is_it = |i: &Item, kept: &(String, u64)| i.id == kept.0 && i.added == kept.1;
@@ -2135,11 +2143,11 @@ impl TmdsApp {
         for (n, s) in desk.saves.iter_mut().enumerate() {
             // Or the same save, kept by another window.
             let at = known[n].or_else(|| {
-                let same = |i: &Item| i.kind == SAVE && i.file == s.sha1;
+                let same = |i: &&Item| i.kind == SAVE && i.file == s.sha1;
                 let at = items.iter().position(same)?;
                 (!known.contains(&Some(at))).then_some(at)
             });
-            let item = at.map(|at| &items[at]);
+            let item = at.map(|at| items[at]);
             let kept = item.map(|i| (i.id.clone(), i.added));
             if s.kept != kept {
                 s.kept = kept;
@@ -2201,10 +2209,17 @@ impl TmdsApp {
                     let text = "The list of your library was damaged and has been made again. Only names may be missing.";
                     self.warn(text.into(), None);
                 }
+                self.look_at_failures(true);
             }
-            Done::Loaded(Err(Trouble::Newer)) => self.library_trouble(Trouble::Newer),
-            // Said on the start page and in the library, where it matters.
-            Done::Loaded(Err(why)) => say(&format!("the library cannot be read: {why:?}")),
+            Done::Loaded(Err(why)) => {
+                if why == Trouble::Newer {
+                    self.library_trouble(why);
+                } else {
+                    // Said on the start page and in the library, where it matters.
+                    say(&format!("the library cannot be read: {why:?}"));
+                }
+                self.look_at_failures(false);
+            }
             Done::Read(item, bytes, took) => {
                 if item.kind == GAME {
                     self.desk.reading = false;
@@ -2240,15 +2255,24 @@ impl TmdsApp {
                 for (id, coming) in std::mem::take(&mut self.desk.coming) {
                     self.has_not_come(id, coming, Trouble::Refused);
                 }
+                self.look_at_failures(false);
                 self.warn(HERE.silent().into(), None);
             }
         }
     }
 
     fn has_changed(&mut self, edit: Edit, answer: Answer<()>) {
-        // The list here may be an old one.
-        if let Err(Trouble::Changed | Trouble::Left | Trouble::Full) = answer {
-            self.desk.library.load();
+        // The list here may be an old one, or something has happened all the same.
+        match (&edit, answer) {
+            (_, Ok(())) => {}
+            (Edit::Delete(_) | Edit::Forget { .. }, Err(Trouble::Left)) => self.desk.library.load(),
+            (
+                Edit::Move { .. } | Edit::PutBack(_) | Edit::Delete(_) | Edit::Forget { .. },
+                Err(why),
+            ) => return self.has_failed(edit, why),
+            // Nothing can be kept: that is said, and stays so until somebody comes back.
+            (_, Err(Trouble::Refused | Trouble::Newer)) => {}
+            (_, Err(_)) => self.desk.library.load(),
         }
         if let Edit::Keep(new) = &edit
             && self.import_goes_on(new, answer)
@@ -2290,11 +2314,17 @@ impl TmdsApp {
                 self.desk.parting.retain(|(p, _)| *p != id);
                 self.not_forgotten(why);
             }
+            (Edit::Move { items, .. }, Ok(())) => self.has_moved(&items),
+            (Edit::PutBack(items), Ok(())) => self.has_put_back(&items),
+            (Edit::Delete(items), answer) => self.has_deleted(&items, answer.is_err()),
+            // Said above.
+            (Edit::Move { .. } | Edit::PutBack(_), Err(_)) => {}
         }
     }
 
     fn not_forgotten(&mut self, why: Trouble) {
-        self.warn(HERE.not_forgotten(why).into(), Some(Do::OpenLibrary));
+        let text = HERE.not_done(1, why, "forgotten");
+        self.warn(text.into_owned(), Some(Do::OpenLibrary));
     }
 
     fn has_read(&mut self, item: &Item, bytes: Answer<Vec<u8>>, took: Duration) {
@@ -2316,17 +2346,11 @@ impl TmdsApp {
             (SAVE, _) => self.save_out_of_library(item, bytes),
             (_, None) => {}
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
-            (_, Some(want)) => {
+            (_, Some(_)) => {
                 // The store has compared the bytes with this hash.
                 let file = LoadedFile::new(item.name.clone(), bytes, item.file.clone());
-                let file = Rc::new(file);
-                if want == Want::Forget {
-                    let back = Back::Single(file, item.name.clone());
-                    self.part(item, Parting::Close(Some(back)));
-                } else {
-                    say("opened a single file out of the library");
-                    self.show_file(file, &item.name);
-                }
+                say("opened a single file out of the library");
+                self.show_file(Rc::new(file), &item.name);
             }
         }
     }
@@ -2343,10 +2367,10 @@ impl TmdsApp {
             look: item.look.clone(),
         };
         match want {
-            Want::Forget => self.part(item, Parting::Close(Some(Back::Ghosts(vec![(held, true)])))),
             Want::LetGo => {
                 self.desk.refused.insert(item.file.clone());
-                self.part(item, Parting::StayGhost(held));
+                let leaving = Leaving::StayGhost(held);
+                self.move_to_bin(vec![(item.clone(), leaving)], how::NOT_KEPT);
             }
             Want::Track => self.put_on_track(&held),
             Want::Show => {}
@@ -2365,7 +2389,7 @@ impl TmdsApp {
                 )
             } else {
                 (
-                    "Something in your library was damaged while it was kept. Forget it there, or add it again.",
+                    "Something in your library was damaged while it was kept. Delete it there, or add it again.",
                     Do::OpenLibrary,
                 )
             };
@@ -2444,6 +2468,7 @@ impl TmdsApp {
         desk.wanted.clear();
         desk.ghosts.clear();
         desk.links = Links::default();
+        desk.bin = Bin::default();
         desk.ghosts_waiting.clear();
         desk.bundles.clear();
         desk.importing = None;
@@ -2480,7 +2505,7 @@ impl TmdsApp {
             }
             Thing::Ghost(id) => {
                 let others = desk.ghosts.iter().filter(|g| g.id != *id);
-                let items = index.into_iter().flat_map(|i| &i.items);
+                let items = index.into_iter().flat_map(Index::kept);
                 let taken: Vec<&str> = items
                     .filter(|i| i.kind != SAVE)
                     .map(|i| i.name.as_str())
@@ -2493,7 +2518,7 @@ impl TmdsApp {
                     Thing::Stored(id) => index.and_then(|i| i.item(id)),
                     _ => desk.kept_single(),
                 };
-                let all = index.into_iter().flat_map(|i| &i.items);
+                let all = index.into_iter().flat_map(Index::kept);
                 let others = all.filter(|i| Some(&i.id) != item.map(|i| &i.id) && i.kind != SAVE);
                 let taken: Vec<&str> = others.map(|i| i.name.as_str()).collect();
                 (item, rules::accepted(&typed, &taken))
@@ -2558,7 +2583,13 @@ impl TmdsApp {
                 }
             }
             Act::Keep(thing) => self.keep(thing),
-            Act::Forget(thing) => self.forget(thing),
+            Act::Remove(thing) => self.remove(thing),
+            Act::Delete(thing) => self.ask_delete_thing(thing),
+            Act::PutBack(items) => self.put_back(items.clone(), false),
+            Act::AskDelete(items) => self.ask_delete(items),
+            Act::OpenBin => self.desk.page = Page::Bin,
+            Act::OpenLibrary => self.desk.page = Page::Library,
+            Act::MoreOfBin => self.show_more_of_bin(),
             Act::Close(Thing::Game) => self.close_game(),
             Act::Close(Thing::Save(id)) => self.close_save(*id),
             Act::Close(Thing::Ghost(id)) => self.close_ghost(*id),
@@ -2605,7 +2636,7 @@ impl TmdsApp {
     pub fn bars(&mut self, ui: &mut egui::Ui) {
         self.desk.since.get_or_insert_with(Instant::now);
         if self.desk.page == Page::Single && self.desk.single.is_none()
-            || self.desk.page == Page::Library && self.desk.is_bare()
+            || matches!(self.desk.page, Page::Library | Page::Bin) && self.desk.is_bare()
         {
             self.desk.page = Page::Views;
         }
@@ -2628,7 +2659,8 @@ impl TmdsApp {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            let library = ui.selectable_label(self.desk.page == Page::Library, "Library");
+            let is_there = matches!(self.desk.page, Page::Library | Page::Bin);
+            let library = ui.selectable_label(is_there, "Library");
             let hover = "Your game, your saves, and what is kept on this device";
             if library.on_hover_text(hover).clicked() {
                 self.desk.page = Page::Library;
@@ -2723,6 +2755,10 @@ impl TmdsApp {
                 let page = egui::CentralPanel::default();
                 act = page.show(ui, |ui| self.library_page(ui)).inner;
             }
+            Page::Bin => {
+                let page = egui::CentralPanel::default();
+                act = page.show(ui, |ui| self.bin_page(ui)).inner;
+            }
             Page::Views if self.desk.game.is_none() => {
                 let page = egui::CentralPanel::default();
                 act = page.show(ui, |ui| self.start_page(ui)).inner;
@@ -2764,6 +2800,10 @@ impl TmdsApp {
             Some(Some(Trouble::Damaged)) => State::Damaged,
             Some(Some(_)) => State::Unread,
         };
+        let open_state = |file: &str| match desk.library.binned_with(file) {
+            Some(_) => State::Binned,
+            None => State::Open,
+        };
         let kept_game = desk.kept_game();
         let game = (desk.game.is_some() || kept_game.is_some()).then(|| pages::Row {
             thing: Thing::Game,
@@ -2781,7 +2821,10 @@ impl TmdsApp {
                 thing: Thing::Save(s.id),
                 name: &s.name,
                 what: format!("{n} track{}", if n == 1 { "" } else { "s" }),
-                state: state(kept.and_then(|(id, _)| index?.item(id))),
+                state: match kept.and_then(|(id, _)| index?.item(id)) {
+                    None => open_state(&s.sha1),
+                    kept => state(kept),
+                },
                 // Without the game there is nothing to show them with.
                 can_show: desk.game.is_some(),
                 can_rename: true,
@@ -2864,7 +2907,7 @@ impl TmdsApp {
                 name.as_str(),
                 &file.sha1,
                 what,
-                State::Open,
+                open_state(&file.sha1),
             )
         });
         let kept = items().filter(|i| i.kind == GHOST);
@@ -2882,12 +2925,13 @@ impl TmdsApp {
             saves: saves.collect(),
             ghosts: ghosts.collect(),
             singles: single.into_iter().chain(singles).collect(),
-            kept: index.map(|i| i.len()),
+            kept: index.map(|i| Index::len_of(i.items.iter())),
+            bin: desk.library.bin().filter(|b| !b.all.is_empty()),
             left: index.is_some_and(|i| !i.gone.is_empty()),
             choices: desk.library.has_choices(),
             own_settings: self.has_own_settings(),
             others: items()
-                .filter(|i| !known.contains(&i.kind.as_str()))
+                .filter(|i| !i.is_in_bin() && !known.contains(&i.kind.as_str()))
                 .count(),
             trouble: desk.library.trouble(),
             busy: self.loader.is_busy(),

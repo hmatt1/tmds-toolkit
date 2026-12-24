@@ -259,9 +259,11 @@ impl Search<'_> {
             let start = self.kept[from].updates;
             let mut done: Vec<Buttons> = Vec::new();
             let length = 30 + self.rng.below(120);
-            // Now and then from a standstill at the last checkpoint. That is a retry.
+            // Now and then from a standstill at the last checkpoint. That is a retry. X is alone in its update, and nothing has to come before it: where
+            // much is to be drawn the game makes two updates in one picture, and the buttons are read once for each picture. So a button that is
+            // let go for one update, to be pressed in the next, may never be let go, and X is not pressed anew.
             if self.retries && s.race.checkpoints_passed > 0 && self.rng.below(25) == 0 {
-                for b in [Buttons::NONE, Buttons::RESPAWN, Buttons::NONE] {
+                for b in [Buttons::RESPAWN, Buttons::NONE] {
                     let _ = step(self.world, &mut s, b, &mut ());
                     done.push(b);
                 }

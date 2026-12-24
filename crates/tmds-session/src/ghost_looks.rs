@@ -77,6 +77,8 @@ pub struct GhostFilter {
     /// Written in seconds.
     #[serde(rename = "faster_than_s", deserialize_with = "raw_of_seconds")]
     pub faster_than_raw: Option<u32>,
+    /// On a platform track: known to have no more than so many.
+    pub retries_at_most: Option<u32>,
 }
 
 /// The first whole number of the game's units that is not below so many seconds: whoever is faster than the one is faster than the other.
@@ -113,6 +115,11 @@ impl GhostFilter {
             && self
                 .faster_than_raw
                 .is_none_or(|t| time().is_some_and(|own| own < t))
+            && self.retries_at_most.is_none_or(|most| {
+                let driver = race.driver(key).map(AsRef::as_ref);
+                let own = crate::score::retries_of(s.doc, driver, key);
+                own.is_some_and(|n| n <= most) && time().is_some()
+            })
     }
 
     /// Those of the open track, in the list's order.

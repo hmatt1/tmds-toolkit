@@ -18,6 +18,7 @@ use crate::lines::{LineColour, LineField, LineValue, Rgb};
 use crate::names::{Change, GhostKey, GhostRef};
 use crate::own::{MAX_SHOWN, clean_text, lasting_id};
 use crate::race::Race;
+use crate::score;
 use crate::session::{Session, State};
 
 const MAX_BYTES: usize = 1 << 20;
@@ -37,6 +38,8 @@ enum Column {
     /// Only for whoever reads the table.
     Kind,
     Time,
+    /// On a platform track.
+    Retries,
     Shown,
     Skin,
     Colour,
@@ -49,13 +52,14 @@ enum Column {
     LineColour,
 }
 
-const COLUMNS: [(Column, &str); 16] = [
+const COLUMNS: [(Column, &str); 17] = [
     (Column::Ghost, "ghost"),
     (Column::Track, "track"),
     (Column::Id, "id"),
     (Column::Name, "name"),
     (Column::Kind, "kind"),
     (Column::Time, "time"),
+    (Column::Retries, "retries"),
     (Column::Shown, "shown"),
     (Column::Skin, "skin"),
     (Column::Colour, "colour"),
@@ -284,14 +288,15 @@ fn id_of(doc: &Document, track: TrackSource, key: GhostKey) -> String {
 fn cell(doc: &Document, race: &Race, key: GhostKey, column: Column) -> String {
     let time = race.driver(key).and_then(|d| d.time_raw());
     let skin = race.entry(key).map_or(0, |e| e.skin);
-    cell_on(doc, race.source, (time, skin), key, column)
+    let retries = score::retries_of(doc, race.driver(key).map(AsRef::as_ref), key);
+    cell_on(doc, race.source, (time, retries, skin), key, column)
 }
 
-/// The same for a ghost of any track, with its time and the paint that it wears.
+/// The same for a ghost of any track, with its time, its retries and the paint that it wears.
 fn cell_on(
     doc: &Document,
     track: TrackSource,
-    (time, skin): (Option<u32>, u8),
+    (time, retries, skin): (Option<u32>, Option<u32>, u8),
     key: GhostKey,
     column: Column,
 ) -> String {
@@ -308,6 +313,7 @@ fn cell_on(
                 tmds_core::tracks::HudTime::from_raw(t).to_string()
             })
         }
+        Column::Retries => retries.map(|n| n.to_string()).unwrap_or_default(),
         Column::Shown => yes(Race::is_on(doc, key)).to_owned(),
         Column::Skin => skin.to_string(),
         Column::Colour => doc.colour(whose).map(hex).unwrap_or_default(),
@@ -384,7 +390,7 @@ impl GhostsExportCsv {
                         };
                         let time = file.and_then(|f| f.time_raw());
                         let skin = s.doc.skin(Whose::of(track, key)).unwrap_or(0);
-                        cell_on(&s.doc, track, (time, skin), key, column)
+                        cell_on(&s.doc, track, (time, s.retries_of(key), skin), key, column)
                     }
                 };
                 // Numbers are ours, and one below 0 is no formula.
@@ -533,7 +539,12 @@ fn read_row(
         let text = text.trim();
         let only_read = matches!(
             column,
-            Column::Ghost | Column::Track | Column::Id | Column::Kind | Column::Time
+            Column::Ghost
+                | Column::Track
+                | Column::Id
+                | Column::Kind
+                | Column::Time
+                | Column::Retries
         );
         if text.is_empty() || only_read {
             continue;
@@ -683,7 +694,12 @@ fn read_row(
                     _ => has(Part::Line(Some(whose), LineField::Colour)),
                 }
             }
-            Column::Ghost | Column::Track | Column::Id | Column::Kind | Column::Time => false,
+            Column::Ghost
+            | Column::Track
+            | Column::Id
+            | Column::Kind
+            | Column::Time
+            | Column::Retries => false,
         };
         if is_new {
             // As it will be, not as it was written: what cannot be seen is not told either.
@@ -713,7 +729,12 @@ fn read_row(
             Column::Locked => set.locked = Change::Keep,
             Column::Line => line.shown = Change::Keep,
             Column::LineColour => line.colour = Change::Keep,
-            Column::Ghost | Column::Track | Column::Id | Column::Kind | Column::Time => {}
+            Column::Ghost
+            | Column::Track
+            | Column::Id
+            | Column::Kind
+            | Column::Time
+            | Column::Retries => {}
         }
     }
     let changes: Vec<Column> = each.iter().map(|(c, _)| *c).collect();

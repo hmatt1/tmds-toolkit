@@ -34,6 +34,8 @@ pub struct Driver {
     /// In driving order, the finish last.
     pub splits: Vec<Split>,
     pub notes: Vec<String>,
+    /// Of a run, which is driven here: how often X put its car back. Of a file see [`crate::State::retries_of`].
+    pub retries: Option<u32>,
     /// The recording ends a little before its own time, but its car has crossed the finish line (ghosts.md §7.3).
     short: bool,
     /// The distance driven up to each record, for wheels that roll.
@@ -51,6 +53,7 @@ impl Driver {
         Self {
             splits: ghost.splits(),
             notes: notes(&ghost, run, origin),
+            retries: None,
             short: ghost.finish_record().is_some() && !ghost.reaches_finish_time() && crosses,
             ghost,
             distances: OnceLock::new(),

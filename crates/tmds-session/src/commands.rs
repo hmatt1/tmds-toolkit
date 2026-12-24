@@ -277,7 +277,8 @@ commands! {
     Edit GhostsSet = "ghosts.set" {
         /// One or several of `gold`, `silver`, `bronze`, a ghost of the project like `g12`, `last` (the one you have made last), `own` (all of the
         /// project's on the open track), `all`, `shown`, `followed`, `selected`; or a filter, which names those for which all of it is so: `{ "kind": "drive", "tag": "wet", "name":
-        /// "ann", "shown": true, "locked": false, "finished": true, "faster_than_s": 54 }`. `kind` is `medal`, `drive`, `file` or `run`.
+        /// "ann", "shown": true, "locked": false, "finished": true, "faster_than_s": 54 }`. `kind` is `medal`, `drive`, `file` or `run`. On a platform track the time does not count: there
+        /// `"retries_at_most": 2` names the good ones.
         ghosts: Ghosts,
     } optional {
         /// Whether they are shown. For medals this holds for every track. Of the project's own, 500 can be shown on one track.
@@ -545,7 +546,7 @@ commands! {
     /// Makes a ghost of the person's last finished drive that they have not kept: after a restart, on another track, whenever. Of the open track, if there
     /// is one, or else of the track that was driven last.
     Drive DriveKeepLast = "drive.keep_last" {} optional {
-        /// The fastest finished drive there that is not kept, instead of the last one.
+        /// The best finished drive there that is not kept, instead of the last one: the fastest, or on a platform track the one with the fewest retries.
         fastest: bool,
         /// What that ghost is called, in 1 to 64 letters.
         name: Option<String>,
@@ -1611,6 +1612,9 @@ pub struct GhostIs {
     /// `null` until it has been read, and for one that has not finished.
     pub finish_time_raw: Option<u32>,
     pub finish_time_s: Option<f64>,
+    /// How often X put the car back. Only on a platform track, where that counts and not the time, and `null` if nobody knows it: the file is not one of
+    /// this toolkit.
+    pub retries: Option<u32>,
     pub shown: bool,
     pub skin: u8,
     pub offset_steps: i32,
@@ -1888,6 +1892,7 @@ fn ghost_is(s: &State, key: GhostKey) -> Option<GhostIs> {
         name: name.map_or_else(|| key.to_string(), str::to_owned),
         finish_time_raw: time,
         finish_time_s: time.map(seconds),
+        retries: s.retries_of(key),
         shown: Race::is_on(&s.doc, key),
         skin: entry.map_or_else(|| s.doc.skin(whose).unwrap_or(0), |(_, e)| e.skin),
         offset_steps: s.doc.offset(whose),

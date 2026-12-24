@@ -214,6 +214,7 @@ impl Shape for Ghosts {
                 ("locked", bool::schema()),
                 ("finished", bool::schema()),
                 ("faster_than_s", f64::schema()),
+                ("retries_at_most", u32::schema()),
             ],
             &[],
         );

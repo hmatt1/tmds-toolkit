@@ -12,7 +12,7 @@ use tmds_core::ghosts::{Medal, SplitPoint, TICK};
 use tmds_session::{
     Change, CsvChange, CsvPreview, Driver, FileFrom, GhostKey, GhostKind, Ghosts, GhostsDuplicate,
     GhostsFollow, GhostsImportCsv, GhostsMove, GhostsRemove, GhostsSelect, GhostsSet, LinesSet,
-    MAX_OFFSET, Race, Rgb, SKINS, SOLID, Score, SelectHow, State, Which, Whose,
+    MAX_OFFSET, Rgb, SKINS, SOLID, Score, SelectHow, State, Stored, Which, Whose,
 };
 
 use super::ghost_ui::{gap_color, goal};
@@ -258,7 +258,7 @@ impl Kept {
             key: GhostKey,
             name: String,
             /// [`tmds_session::Score::rank`].
-            finish: Option<(u32, i32)>,
+            finish: Option<(u64, i32)>,
             start: i32,
             kind: GhostKind,
             tags: Vec<String>,
@@ -280,16 +280,7 @@ impl Kept {
                     .doc
                     .name(e.key)
                     .map_or_else(|| e.key.to_string(), str::to_owned),
-                // Whose retries nobody knows comes behind all others of a platform track.
-                finish: s.score_of(e.key).map(|f| {
-                    let is_unknown =
-                        f.retries.is_none() && s.race.as_ref().is_some_and(Race::is_platform);
-                    if is_unknown {
-                        (u32::MAX, f.time_raw)
-                    } else {
-                        f.rank()
-                    }
-                }),
+                finish: s.score_of(e.key).map(Score::rank),
                 start: e.offset,
                 kind: s.doc.kind(e.key),
                 tags: own,
@@ -307,7 +298,7 @@ impl Kept {
             Sort::Own => {}
             Sort::Name => all.sort_by_cached_key(|o| o.name.to_lowercase()),
             // Whoever has not finished comes last.
-            Sort::Time => all.sort_by_key(|o| o.finish.unwrap_or((u32::MAX, i32::MAX))),
+            Sort::Time => all.sort_by_key(|o| o.finish.unwrap_or((u64::MAX, i32::MAX))),
             Sort::Start => all.sort_by_key(|o| o.start),
             Sort::Kind => all.sort_by_key(|o| o.kind),
         }
@@ -397,6 +388,8 @@ struct Chosen {
     hidden: usize,
     /// Those that can be removed: in view, and no medals.
     goes: Vec<GhostKey>,
+    /// How many of those are kept on this device: they go into the recycle bin. The others are only open.
+    kept: usize,
     /// One of those is locked.
     is_held: bool,
 }
@@ -409,6 +402,35 @@ impl Chosen {
 
     fn count(&self) -> usize {
         self.keys.len()
+    }
+
+    /// The button that takes them off their track, and what it says of itself. It speaks of the recycle bin only where something goes there.
+    fn remove_words(&self) -> (String, String) {
+        let (all, kept) = (self.goes.len(), self.kept);
+        let open = all - kept;
+        let is_part = all > 0 && all < self.count();
+        let text = match (kept, open) {
+            (0, _) if is_part => format!("Remove {open} of them"),
+            (0, _) => "Remove".to_owned(),
+            (_, 0) if is_part => format!("Move {kept} of them to the bin"),
+            (_, 0) => "Move to the bin".into(),
+            _ => format!("Move {kept} to the bin, remove {open}"),
+        };
+        let (go, are) = (
+            if kept == 1 { "goes" } else { "go" },
+            if open == 1 { "is" } else { "are" },
+        );
+        let where_to = match (kept, open) {
+            (0, _) => "They are not kept: Undo in the message brings them back.".to_owned(),
+            (_, 0) => "They go into the library's recycle bin.".into(),
+            _ => format!(
+                "{kept} {go} into the library's recycle bin. {open} {are} not kept: Undo in the message brings back what was only open."
+            ),
+        };
+        let hover = format!(
+            "Takes them off this track. {where_to} Medals stay: they can only be hidden. So does whoever is not in view now. Ctrl+Z brings them back."
+        );
+        (text, hover)
     }
 
     /// What all of them have, if it is the same.
@@ -909,6 +931,10 @@ impl TracksView {
         let hidden = all.iter().filter(|k| !in_view.contains(k)).count();
         let goes = all.iter().filter(|k| k.medal().is_none());
         let goes: Vec<GhostKey> = goes.filter(|k| in_view.contains(k)).copied().collect();
+        let is_kept = |k: &&GhostKey| match k {
+            GhostKey::Number(n) => matches!(s.stored(*n), Some(Stored::Kept | Stored::Waits)),
+            GhostKey::Medal(_) => false,
+        };
         Some(Chosen {
             ghosts: match is_everybody {
                 true => first.into(),
@@ -920,6 +946,7 @@ impl TracksView {
             shown,
             hidden,
             is_held: goes.iter().any(|k| is_locked(&k)),
+            kept: goes.iter().filter(|k| is_kept(k)).count(),
             goes,
             keys: all,
         })
@@ -957,12 +984,8 @@ impl TracksView {
                     ..c.set()
                 });
                 w.enabled = !c.goes.is_empty() && !c.is_held;
-                let text = match c.goes.len() {
-                    n if n == c.count() || n == 0 => "Remove".to_owned(),
-                    n => format!("Remove {n} of them"),
-                };
-                let hover = "Takes them off this track, and out of the library. Medals stay: they can only be hidden. So does whoever is not in view now. Ctrl+Z brings them back.";
-                w.button(egui::Button::new(text), hover, || GhostsRemove::of(c.goes.iter().copied().collect::<Ghosts>()));
+                let (text, hover) = c.remove_words();
+                w.button(egui::Button::new(text), &hover, || GhostsRemove::of(c.goes.iter().copied().collect::<Ghosts>()));
                 w.enabled = true;
             }
             if is_one && !self.has_buttons(c.first) {

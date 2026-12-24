@@ -1,7 +1,7 @@
 # Hunting a track
 
 Design, reviewed. **Built so far: the keys on the buttons, Checkpoint, and the hint after a crash** (5). For somebody who drives the same track fifty times to be a tenth of a second faster. The recycle bin
-([library.md](library.md#15-the-recycle-bin-design-reviewed-not-built)) has to be live before the rest: nothing here deletes, it only moves things there.
+([library.md](library.md#15-the-recycle-bin)) has to be live before the rest: nothing here deletes, it only moves things there.
 
 ## 1. In short
 

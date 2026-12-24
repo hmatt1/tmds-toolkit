@@ -5,7 +5,7 @@ use tmds_core::ghosts::{CarSample, RecordWriter, RecordingHeader};
 use tmds_core::tracks::TriggerKind;
 
 use crate::trace::Trace;
-use crate::{Buttons, Events, PutBack, RunStart, State, Stop, World, step};
+use crate::{Buttons, Events, PutBack, Rules, RunStart, State, Stop, World, step};
 
 /// The most updates of a drive, countdown included: 30 minutes and 5 seconds.
 pub const MAX_UPDATES: usize = 108_000;
@@ -413,10 +413,12 @@ impl Drive {
         &self.bytes[self.attempt().bytes_from..]
     }
 
-    /// The update of the last attempt in which its record 0 is written: the one after the "go".
+    /// The update of the last attempt in which its record 0 is written: the one after the "go". In a puzzle the countdown comes before what is recorded
+    /// (`PuzzleTestDrive::update`), so there it is that of the "go" itself.
     pub fn first_record_update(&self) -> Option<usize> {
         let go = self.run_marks().find(|m| m.events.started)?;
-        Some(go.update + 1 - self.attempt().first)
+        let later = usize::from(self.world.rules != Rules::Puzzle);
+        Some(go.update + later - self.attempt().first)
     }
 
     /// The finish time of the last attempt, in full.

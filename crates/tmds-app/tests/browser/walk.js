@@ -229,9 +229,9 @@ const walks = {
     for (const said of ['Drive 3 was undone.', 'Drive 3 and Drive 2 were undone.', 'Drive 3, Drive 2 and Drive 1 were undone.']) {
       undo();
       await until(said);
-      // Until it has left the library.
-      await wait(700);
-      await safe(false, said);
+      // It is in the recycle bin, and not lost: nobody asks before the page is left.
+      await until('In the recycle bin.');
+      await safe(true, said);
     }
     await click('Bring them back');
     await safe(true, 'they are back');
@@ -241,8 +241,8 @@ const walks = {
     await wait(1500);
     undo();
     await until('(Stadium A1) was undone.');
-    await wait(700);
-    await safe(false, 'undone from another track');
+    await until('In the recycle bin.');
+    await safe(true, 'undone from another track');
     await click('Bring it back');
     await safe(true, 'it is back');
     step('one from another track, too');
@@ -251,23 +251,48 @@ const walks = {
     await until('Your ghosts');
     const ghosts = () => texts().split('\n').filter((t) => /^Drive \d$/.test(t)).sort().join();
     await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
-    await click('Forget');
-    await until('Forgotten. If you have it as a file, that stays.');
+    await click('Move to the bin');
+    await until('is in the recycle bin.');
     await wait(300);
-    await click('Forget');
-    await until('2 ghosts are forgotten.');
-    drop(new File(['nothing at all'], 'nothing.txt'));
-    await until("The toolkit can't open this file.");
-    if (!texts().includes('2 ghosts are forgotten.')) throw new Error('a file has taken the way back away');
-    await click('Undo');
+    await click('Move to the bin');
+    // Undo is for the last one, and the bin has both.
+    await click('Open the recycle bin');
+    await until('2 ghosts, ');
+    await click('Put all back');
+    await until('2 ghosts are back.');
+    await click('Back to the library');
     await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
-    step('two forgotten ones are back');
+    step('two that were moved to the bin are back');
+    await click('Move to the bin');
+    await until('is in the recycle bin.');
+    await click('OK');
+    await click('Open the bin');
+    await until('It stays here until you delete it.');
+    await click('Empty the bin…');
+    await until('Nobody can bring it back after that.');
+    await click('Not now');
+    await wait(300);
+    await click('Put back');
+    await until('is back.');
+    await click('Back to the library');
+    await until(() => ghosts() === 'Drive 1,Drive 2,Drive 3');
+    step('one is put back on the page of the bin');
 
     await click('Watch it');
     await until('Pause');
     await click('Pause');
     await click('Ghosts (6)');
     await click("Don't keep it");
+    await until('is in the recycle bin.');
+    await safe(true, 'it is in the recycle bin');
+    await click('Library');
+    await click('Open the bin');
+    await click('Empty the bin…');
+    // Nobody can say that at once.
+    await wait(700);
+    await click('Delete it for good');
+    await until('is deleted.');
+    await click('Tracks');
     await safe(false, 'it is only here');
     await click('Save as a file');
     await until('Check that it arrived.');
@@ -303,7 +328,15 @@ const walks = {
     await safe(true, 'it is kept');
     step('Keep it counts without the game');
     await click("Don't keep it");
-    await until('Your ghost is no longer kept.');
+    await until('Your ghost is in the recycle bin now.');
+    await safe(true, 'it is in the recycle bin');
+    await click('Open the bin');
+    await click('Empty the bin…');
+    // Nobody can say that at once.
+    await wait(700);
+    await click('Delete it for good');
+    await until('is deleted.');
+    await click('Back to the library');
     await safe(false, 'it is not kept any more');
     await click('Close');
     await until('Closed. It was not kept.');
@@ -409,6 +442,8 @@ const walks = {
     await click('Library');
     await click('Forget everything…');
     await until('Your settings are as in the beginning then.');
+    // Nobody can say that at once.
+    await wait(700);
     await click('Yes, forget everything');
     await until('Everything is forgotten.');
     await wait(500);

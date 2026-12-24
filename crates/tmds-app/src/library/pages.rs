@@ -1,8 +1,11 @@
 //! The start page and the Library page (`docs/studio/library.md` 3 and 5), and the words for what has happened. They only draw and say
 //! what was clicked; `flow.rs` does it.
 
+use std::borrow::Cow;
+
 use eframe::egui;
 
+use super::index::Meant;
 use super::rules::size;
 use super::store::Trouble;
 
@@ -40,7 +43,10 @@ pub enum Act {
     Add,
     Show(Thing),
     Keep(Thing),
-    Forget(Thing),
+    /// Into the recycle bin; the game is forgotten.
+    Remove(Thing),
+    /// For good. First it is asked.
+    Delete(Thing),
     Close(Thing),
     Rename(Thing),
     /// What could not be read.
@@ -54,6 +60,15 @@ pub enum Act {
     AskToKeep,
     OpenFolder,
     Reload,
+    OpenBin,
+    /// The page Library.
+    OpenLibrary,
+    /// Out of the recycle bin again.
+    PutBack(Vec<Meant>),
+    /// The same as [`Act::Delete`], for things in the bin.
+    AskDelete(Vec<Meant>),
+    /// More rows of the bin's page.
+    MoreOfBin,
 }
 
 /// What is to be part of an exported library. Ghosts and single files always are.
@@ -78,8 +93,10 @@ pub enum Saves {
     Kept,
     /// Just opened, and not kept.
     Open,
-    /// They were kept until now.
+    /// They were kept until now, and are deleted: they had only just been added.
     NotKept,
+    /// They were kept until now, and are in the recycle bin.
+    InBin,
 }
 
 impl Place {
@@ -130,6 +147,11 @@ impl Place {
             }
             Saves::Open => format!("{your} {are} open {closing}."),
             Saves::NotKept => format!("{your} {are} no longer kept. {they} open {closing}."),
+            Saves::InBin => {
+                format!(
+                    "{your} {are} in the recycle bin, and open {closing}. {hold} player names there, too."
+                )
+            }
         }
     }
 
@@ -162,7 +184,7 @@ impl Place {
             (format!("Your {n} ghosts"), "are", "They are")
         };
         if was_kept {
-            format!("{your} {is} no longer kept. {it} open {closing}.")
+            format!("{your} {is} in the recycle bin now. {it} open {closing}.")
         } else {
             format!("{your} {is} open {closing}.")
         }
@@ -225,30 +247,54 @@ impl Place {
         }
     }
 
-    /// Why something was not forgotten, or not wholly.
-    pub fn not_forgotten(self, why: Trouble) -> &'static str {
-        match (why, self) {
-            (Trouble::Left, _) => {
-                "It is off the list, but the copy is still on this device, because another program is using it. The toolkit removes \
-                 it as soon as it can."
+    /// Another window has forgotten everything, or nobody knows who: something has failed since because of that.
+    pub fn all_gone(self) -> &'static str {
+        match self {
+            Self::Browser => {
+                "What you had kept is not in this browser any more: another tab has forgotten everything, or the browser has cleared its storage. What is \
+                 open now stays open until you close this tab."
             }
-            (Trouble::Changed, _) => {
-                "It was not forgotten, because another window has just changed it. Look at it again."
-            }
-            (Trouble::Full, _) => {
-                "It was not forgotten, because this device has no room left at all. Make some room, and try again."
-            }
-            (Trouble::Busy, _) => {
-                "It was not forgotten, because another window is using the library. Try again."
-            }
-            (Trouble::Newer, place) => place.trouble(Trouble::Newer),
-            (Trouble::Refused | Trouble::Damaged, Self::Browser) => {
-                "It was not forgotten, because your browser doesn't let this page change what it has kept."
-            }
-            (Trouble::Refused | Trouble::Damaged, Self::Computer) => {
-                "It was not forgotten, because the toolkit may not change its folder."
+            Self::Computer => {
+                "What you had kept is not on this computer any more: another window has forgotten everything, or its folder has been emptied. What is open \
+                 now stays open until you close this window."
             }
         }
+    }
+
+    /// Why `n` things were not `done` ("forgotten", "deleted", "moved to the recycle bin", "put back"), or not wholly.
+    pub fn not_done(self, n: usize, why: Trouble, done: &str) -> Cow<'static, str> {
+        let because = match (why, self) {
+            (Trouble::Left, _) if n == 1 => {
+                return "It is deleted from your library, but the copy is still on this device, because another program is using it. The toolkit removes \
+                 it as soon as it can."
+                    .into();
+            }
+            (Trouble::Left, _) => {
+                return "They are deleted from your library, but copies are still on this device, because another program is using them. The toolkit \
+                 removes them as soon as it can."
+                    .into();
+            }
+            (Trouble::Newer, place) => return place.trouble(Trouble::Newer).into(),
+            (Trouble::Changed, _) if n > 1 => {
+                "another window has just changed one of them. Look at them again."
+            }
+            (Trouble::Changed, _) => "another window has just changed it. Look at it again.",
+            (Trouble::Full, _) => {
+                "this device has no room left at all. Make some room, and try again."
+            }
+            (Trouble::TooMany, _) => {
+                "the list of your library is as long as it can be. Delete something for good first."
+            }
+            (Trouble::Damaged, _) if n > 1 => "they were damaged while they were kept.",
+            (Trouble::Damaged, _) => "it was damaged while it was kept.",
+            (Trouble::Busy, _) => "another window is using the library. Try again.",
+            (Trouble::Refused, Self::Browser) => {
+                "your browser doesn't let this page change what it has kept."
+            }
+            (Trouble::Refused, Self::Computer) => "the toolkit may not change its folder.",
+        };
+        let it_was = if n == 1 { "It was" } else { "They were" };
+        format!("{it_was} not {done}, because {because}").into()
     }
 
     fn where_and_how_long(self) -> &'static [&'static str] {
@@ -265,7 +311,7 @@ impl Place {
             Self::Computer => &[
                 "In a folder of the toolkit's own, on this computer. Nothing is uploaded, and your original files are never \
                  changed. Saves hold player names and what is left of deleted tracks.",
-                "They stay there until you forget them here.",
+                "They stay there until you delete them here. The recycle bin is part of that.",
                 NO_ORIGINAL,
             ],
         }
@@ -388,6 +434,79 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
     act
 }
 
+// --- questions ----------------------------------------------------------------------------------------------
+
+/// For so long nobody may touch anything before "yes" can be clicked, in seconds.
+const QUIET: f64 = 0.5;
+
+/// How a question has been so far.
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    /// The last pass in which it was there.
+    pass: u64,
+    /// Since when no mouse button and no key that clicks has been down.
+    quiet: Option<f64>,
+    /// That was long enough.
+    is_ready: bool,
+    /// No such key is held any more from before.
+    is_let_go: bool,
+    /// Where the button was.
+    at: Option<egui::Rect>,
+}
+
+/// The two answers to a question before something is deleted for good. **Nobody says yes by accident:** the question may come up under the pointer of
+/// somebody who clicks twice, or be pushed there by another message; and egui clicks the focused button again and again as long as Enter is held. So
+/// "yes" waits until nothing has been touched for [`QUIET`], again whenever it moves, and the focus is on "no", which waits for the keys as well.
+/// `id`: another question has another one.
+pub fn answers(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    [yes, no]: [&str; 2],
+    enabled: bool,
+) -> Option<bool> {
+    let id = ui.make_persistent_id(("answers", id));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let before = ui.data(|d| d.get_temp::<Asked>(id));
+    let before = before.filter(|a| a.pass + 1 >= pass);
+    let is_first = before.is_none();
+    let mut asked = before.unwrap_or_default();
+    let keys = [egui::Key::Enter, egui::Key::Space];
+    let (now, mouse, key) = ui.input(|i| {
+        let mouse = i.pointer.any_down() || i.pointer.any_released();
+        let key = keys.iter().any(|k| i.key_down(*k) || i.key_pressed(*k));
+        (i.time, mouse, key)
+    });
+    if mouse || key {
+        asked.quiet = None;
+    } else {
+        let since = *asked.quiet.get_or_insert(now);
+        asked.is_ready |= now - since >= QUIET;
+    }
+    let button = ui.add_enabled(enabled && asked.is_ready, egui::Button::new(yes));
+    let is_there = |at: egui::Rect| (at.min - button.rect.min).length() < 1.0;
+    let has_moved = !asked.at.is_some_and(is_there);
+    asked.at = Some(button.rect);
+    let mut answer = (button.clicked() && !has_moved).then_some(true);
+    if has_moved {
+        (asked.is_ready, asked.quiet) = (false, None);
+    }
+    let button = ui.button(no);
+    if is_first {
+        button.request_focus();
+    }
+    if button.clicked() && (!key || asked.is_let_go) {
+        answer = Some(false);
+    }
+    asked.is_let_go |= !key;
+    if !asked.is_ready {
+        ui.ctx()
+            .request_repaint_after(web_time::Duration::from_millis(50));
+    }
+    asked.pass = pass;
+    ui.data_mut(|d| d.insert_temp(id, asked));
+    answer
+}
+
 // --- the Library page ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,6 +514,8 @@ pub enum State {
     Kept,
     /// Only until the window is closed.
     Open,
+    /// The same, but it is in the recycle bin as well.
+    Binned,
     /// Kept, but its file is damaged.
     Damaged,
     /// Kept, but it could not be read the last time.
@@ -404,7 +525,7 @@ pub enum State {
 impl State {
     /// Whether there is something in the storage.
     pub fn is_kept(self) -> bool {
-        self != Self::Open
+        !matches!(self, Self::Open | Self::Binned)
     }
 }
 
@@ -429,7 +550,9 @@ pub struct Shown<'a> {
     pub singles: Vec<Row<'a>>,
     /// Bytes of ours in the storage. `None`: that cannot be told, as the list has not been read.
     pub kept: Option<u64>,
-    /// Something that is forgotten is still in the storage.
+    /// What is in the recycle bin, if there is anything.
+    pub bin: Option<&'a super::InBin>,
+    /// Something that is off the list is still in the storage.
     pub left: bool,
     /// So are settings: keys, sound, lines.
     pub choices: bool,
@@ -469,8 +592,13 @@ const CLOSE: &str = "It is not kept. Your own file stays as it is.";
 /// The same for a ghost, which may have been driven here.
 const CLOSE_GHOST: &str =
     "It is not kept. If you have not saved it as a file, there is no other copy.";
-const FORGET_GHOST: &str = "Remove it from the library and from its track. If you have not saved it as a file, there is no other copy.";
-const DAMAGED: &str = "This file was damaged while it was kept. Forget it, or add it again.";
+const REMOVE_GHOST: &str = "Out of the library and off its track, into the recycle bin. It stays there until you delete it.";
+const REMOVE: &str =
+    "The toolkit's copy goes into the recycle bin, and stays there until you delete it.";
+const DAMAGED: &str = "This file was damaged while it was kept. Delete it, or add it again.";
+const DAMAGED_GAME: &str = "This file was damaged while it was kept. Forget it, or add it again.";
+const DELETE: &str = "Delete for good…";
+const DELETE_HOVER: &str = "Without the recycle bin. You are asked once more.";
 
 impl Row<'_> {
     /// What is said about it, and whether that is a warning.
@@ -478,6 +606,11 @@ impl Row<'_> {
         match self.state {
             State::Kept => (format!("{} · kept", self.what), false),
             State::Open => (format!("{} · only open now", self.what), false),
+            State::Binned => (
+                format!("{} · open, and in the recycle bin", self.what),
+                false,
+            ),
+            State::Damaged if self.thing == Thing::Game => (DAMAGED_GAME.into(), true),
             State::Damaged => (DAMAGED.into(), true),
             State::Unread => ("It couldn't be opened just now.".into(), true),
         }
@@ -487,7 +620,7 @@ impl Row<'_> {
     fn buttons(&self, can_keep: bool) -> Vec<(&'static str, &'static str, Act, bool)> {
         let thing = || self.thing.clone();
         let mut all = Vec::new();
-        let is_whole = matches!(self.state, State::Kept | State::Open);
+        let is_whole = matches!(self.state, State::Kept | State::Open | State::Binned);
         if is_whole && self.can_show {
             let is_file = matches!(
                 self.thing,
@@ -513,37 +646,81 @@ impl Row<'_> {
             };
             all.push(("Rename", hover, Act::Rename(thing()), true));
         }
-        if self.state.is_kept() {
-            let hover = if self.is_ghost {
-                FORGET_GHOST
-            } else {
-                "Remove the toolkit's copy. Your own file stays as it is."
-            };
-            all.push(("Forget", hover, Act::Forget(thing()), true));
+        if self.thing == Thing::Game && self.state.is_kept() {
+            let hover = "Remove the toolkit's copy. Your own file stays as it is.";
+            all.push(("Forget", hover, Act::Remove(thing()), true));
+        } else if self.state == State::Damaged {
+            // There is nothing that could come back.
+            all.push((
+                DELETE,
+                "You are asked once more",
+                Act::Delete(thing()),
+                true,
+            ));
+        } else if self.state.is_kept() {
+            let hover = if self.is_ghost { REMOVE_GHOST } else { REMOVE };
+            all.push(("Move to the bin", hover, Act::Remove(thing()), true));
         } else {
             if can_keep {
                 let hover = "Then it is there next time";
                 all.push(("Keep it", hover, Act::Keep(thing()), true));
             }
-            let hover = if self.is_ghost { CLOSE_GHOST } else { CLOSE };
+            let hover = match self.state {
+                State::Binned => "It stays in the recycle bin",
+                _ if self.is_ghost => CLOSE_GHOST,
+                _ => CLOSE,
+            };
             all.push(("Close", hover, Act::Close(thing()), true));
         }
         all
     }
 }
 
-/// One thing: what it is, and its buttons beside it, or below it on a phone.
+/// A name with what there is to say about it, and buttons beside it, or below it on a phone.
+fn row(
+    ui: &mut egui::Ui,
+    name: &str,
+    (about, warn): (String, bool),
+    buttons: impl FnOnce(&mut egui::Ui, bool),
+) {
+    let text = |ui: &mut egui::Ui| {
+        ui.vertical(|ui| {
+            let name = egui::RichText::new(name).strong().size(15.0);
+            ui.add(egui::Label::new(name).truncate());
+            if warn {
+                ui.colored_label(ui.visuals().warn_fg_color, about);
+            } else {
+                ui.weak(about);
+            }
+        });
+    };
+    if ui.available_width() < 480.0 {
+        text(ui);
+        ui.horizontal_wrapped(|ui| buttons(ui, false));
+    } else {
+        // As high as its two lines, not as all that is left of the page.
+        let size = egui::vec2(ui.available_width(), 40.0);
+        let line = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, line, |ui| {
+            // The last one comes first.
+            buttons(ui, true);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), text);
+        });
+    }
+}
+
+/// One thing of the library. `keep`: the box is ticked.
 fn item(
     ui: &mut egui::Ui,
-    row: &Row<'_>,
-    can_keep: bool,
+    of: &Row<'_>,
+    (can_keep, keep): (bool, bool),
     changing: bool,
     renaming: &mut Option<(Thing, String)>,
 ) -> Option<Act> {
     let mut act = None;
     let frame = egui::Frame::group(ui.style());
     if let Some((thing, typed)) = renaming
-        && *thing == row.thing
+        && *thing == of.thing
     {
         let mut done = false;
         frame.show(ui, |ui| {
@@ -563,7 +740,7 @@ fn item(
                 }
                 let save = ui.add_enabled(!changing, egui::Button::new("Save name"));
                 if save.clicked() || entered && !changing {
-                    act = Some(Act::Rename(row.thing.clone()));
+                    act = Some(Act::Rename(of.thing.clone()));
                 }
                 done =
                     ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -576,19 +753,16 @@ fn item(
     }
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let (about, warn) = row.about();
-        let text = |ui: &mut egui::Ui| {
-            ui.vertical(|ui| {
-                let name = egui::RichText::new(row.name).strong().size(15.0);
-                ui.add(egui::Label::new(name).truncate());
-                if warn {
-                    ui.colored_label(ui.visuals().warn_fg_color, about);
-                } else {
-                    ui.weak(about);
-                }
-            });
-        };
-        let buttons = row.buttons(can_keep);
+        let mut buttons = of.buttons(can_keep);
+        // What can go into the bin can be deleted without it, too. Where nothing is to be kept, that comes first.
+        let goes = buttons
+            .iter()
+            .position(|b| matches!(&b.2, Act::Remove(t) if *t != Thing::Game));
+        let delete = (DELETE, DELETE_HOVER, Act::Delete(of.thing.clone()), true);
+        let more = goes.is_some() && keep;
+        if let Some(at) = goes.filter(|_| !keep) {
+            buttons.insert(at, delete.clone());
+        }
         let mut button =
             |ui: &mut egui::Ui, (label, hover, a, changes): &(&str, &str, Act, bool)| {
                 let button = ui.add_enabled(!(*changes && changing), egui::Button::new(*label));
@@ -596,31 +770,42 @@ fn item(
                     act = Some(a.clone());
                 }
             };
-        if ui.available_width() < 480.0 {
-            text(ui);
-            ui.horizontal_wrapped(|ui| buttons.iter().for_each(|b| button(ui, b)));
-        } else {
-            // As high as its two lines, not as all that is left of the page.
-            let size = egui::vec2(ui.available_width(), 40.0);
-            let line = egui::Layout::right_to_left(egui::Align::Center);
-            ui.allocate_ui_with_layout(size, line, |ui| {
+        row(ui, of.name, of.about(), |ui, from_the_end| {
+            let menu = |ui: &mut egui::Ui, button: &mut dyn FnMut(&mut egui::Ui)| {
+                if more {
+                    ui.menu_button("More", |ui| button(ui));
+                }
+            };
+            if from_the_end {
+                menu(ui, &mut |ui| button(ui, &delete));
                 buttons.iter().rev().for_each(|b| button(ui, b));
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), text);
-            });
-        }
+            } else {
+                buttons.iter().for_each(|b| button(ui, b));
+                menu(ui, &mut |ui| button(ui, &delete));
+            }
+        });
     });
     // Not done yet: first the new name is typed.
     if let Some(Act::Rename(thing)) = &act {
-        *renaming = Some((thing.clone(), row.name.to_owned()));
+        *renaming = Some((thing.clone(), of.name.to_owned()));
         return None;
     }
     act
 }
 
 pub fn library(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
+    page(ui, "library", |ui| contents(ui, s))
+}
+
+/// A column in the middle of the window, which scrolls.
+fn page(
+    ui: &mut egui::Ui,
+    id: &str,
+    contents: impl FnOnce(&mut egui::Ui) -> Option<Act>,
+) -> Option<Act> {
     let mut act = None;
     egui::ScrollArea::vertical()
-        .id_salt("library")
+        .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let width = ui.available_width().min(720.0);
@@ -632,10 +817,121 @@ pub fn library(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
                 ui.vertical(|ui| {
                     ui.reset_style();
                     ui.set_width(width);
-                    act = contents(ui, s);
+                    act = contents(ui);
                 });
             });
         });
+    act
+}
+
+// --- the recycle bin ----------------------------------------------------------------------------------------
+
+pub struct BinRow<'a> {
+    pub meant: Meant,
+    pub name: &'a str,
+    /// What it is, and since when and how it is here.
+    pub what: String,
+}
+
+pub struct BinShown<'a> {
+    /// "12 ghosts and 1 save".
+    pub what: &'a str,
+    pub len: u64,
+    /// What went there last comes first.
+    pub rows: Vec<BinRow<'a>>,
+    /// How many have no row, as there are too many.
+    pub left_out: usize,
+    pub all: &'a [Meant],
+    pub changing: bool,
+    pub trouble: Option<Trouble>,
+    pub place: Place,
+}
+
+pub fn bin(ui: &mut egui::Ui, s: &BinShown<'_>) -> Option<Act> {
+    page(ui, "bin", |ui| bin_contents(ui, s))
+}
+
+fn bin_contents(ui: &mut egui::Ui, s: &BinShown<'_>) -> Option<Act> {
+    let mut act = None;
+    ui.add_space(6.0);
+    ui.heading("Recycle bin");
+    ui.add_space(8.0);
+    if let Some(why) = s.trouble {
+        ui.colored_label(ui.visuals().warn_fg_color, s.place.trouble(why));
+        ui.add_space(8.0);
+    }
+    let is_empty = s.all.is_empty();
+    if is_empty {
+        ui.label("Nothing is in it.");
+    } else {
+        ui.label(format!(
+            "{}, {}. {} here until you delete {}.",
+            s.what,
+            size(s.len),
+            if s.all.len() == 1 {
+                "It stays"
+            } else {
+                "They stay"
+            },
+            if s.all.len() == 1 { "it" } else { "them" },
+        ));
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Back to the library").clicked() {
+            act = Some(Act::OpenLibrary);
+        }
+        if is_empty {
+            return;
+        }
+        let mut button = |text: &str, hover: &str, a: fn(Vec<Meant>) -> Act| {
+            let button = ui.add_enabled(!s.changing, egui::Button::new(text));
+            if button.on_hover_text(hover).clicked() {
+                act = Some(a(s.all.to_vec()));
+            }
+        };
+        let hover = "Into the library, as it was before";
+        button("Put all back", hover, Act::PutBack);
+        button("Empty the bin…", "You are asked once more", Act::AskDelete);
+    });
+    ui.add_space(8.0);
+    for r in &s.rows {
+        let mut button = |ui: &mut egui::Ui, (text, hover, a): (&str, &str, Act)| {
+            let button = ui.add_enabled(!s.changing, egui::Button::new(text));
+            if button.on_hover_text(hover).clicked() {
+                act = Some(a);
+            }
+        };
+        let one = || vec![r.meant.clone()];
+        let back = (
+            "Put back",
+            "Into the library and onto its track, as it was before",
+            Act::PutBack(one()),
+        );
+        let delete = (DELETE, "You are asked once more", Act::AskDelete(one()));
+        ui.push_id(&r.meant.0, |ui| {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                row(ui, r.name, (r.what.clone(), false), |ui, from_the_end| {
+                    let both = if from_the_end {
+                        [delete, back]
+                    } else {
+                        [back, delete]
+                    };
+                    both.into_iter().for_each(|b| button(ui, b));
+                });
+            });
+        });
+    }
+    if s.left_out > 0 {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!("{} more are not shown.", s.left_out));
+            if ui.button("Show more").clicked() {
+                act = Some(Act::MoreOfBin);
+            }
+        });
+    }
+    ui.add_space(12.0);
     act
 }
 
@@ -650,6 +946,17 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             act = Some(Act::Reload);
         }
         ui.add_space(8.0);
+    }
+    // At the top: below hundreds of ghosts nobody would find it.
+    if let Some(bin) = s.bin {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Recycle bin");
+            ui.label(format!("{}, {}", bin.what, size(bin.len)));
+            if ui.button("Open the bin").clicked() {
+                act = Some(Act::OpenBin);
+            }
+        });
+        ui.add_space(10.0);
     }
     let can_keep = s.trouble.is_none();
     ui.strong("Your game");
@@ -668,7 +975,7 @@ fn contents(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         }
         for (i, row) in rows.iter().enumerate() {
             let clicked = ui.push_id((title, i), |ui| {
-                item(ui, row, can_keep, s.changing, s.renaming)
+                item(ui, row, (can_keep, *s.keep), s.changing, s.renaming)
             });
             act = act.or(clicked.inner);
         }
@@ -714,14 +1021,19 @@ fn question(s: &Shown<'_>) -> String {
     } else {
         "what is left"
     };
+    let bin = match s.bin.map(|b| &b.what) {
+        None => String::new(),
+        Some(what) if all.is_empty() => format!("Delete {what} in the recycle bin for good"),
+        Some(what) => format!(", delete {what} in the recycle bin for good"),
+    };
     let last = all.pop().unwrap_or_else(|| nothing.into());
-    let list = if all.is_empty() {
-        last
-    } else {
-        format!("{} and {last}", all.join(", "))
+    let list = match (all.is_empty(), bin.starts_with('D')) {
+        (true, true) => String::new(),
+        (true, false) => format!("Forget {last}"),
+        (false, _) => format!("Forget {} and {last}", all.join(", ")),
     };
     // A drive is nowhere else, unless somebody has saved it. Those that are not kept are asked about by name.
-    let gone = if kept(&s.ghosts) == 0 {
+    let gone = if kept(&s.ghosts) == 0 && !s.bin.is_some_and(|b| b.has_ghosts) {
         ""
     } else {
         " Drives that you have not saved as files are gone for good then."
@@ -731,7 +1043,7 @@ fn question(s: &Shown<'_>) -> String {
     } else {
         ""
     };
-    format!("Forget {list}, and close everything?{gone}{settings}")
+    format!("{list}{bin}, and close everything?{gone}{settings}")
 }
 
 /// First what is to be in the file, then the button that makes it.
@@ -775,6 +1087,9 @@ fn export(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             );
         }
         ui.weak("The names that you have given things are in it, too. Your settings are not.");
+        if s.bin.is_some() {
+            ui.weak("Nor is what is in the recycle bin: put back first what you want in it.");
+        }
         let any = rest || saves && what.saves || game && what.game;
         ui.horizontal_wrapped(|ui| {
             let make = egui::Button::new("Save the file…");
@@ -817,7 +1132,8 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
         .chain(&s.saves)
         .chain(&s.ghosts)
         .chain(&s.singles);
-    let is_empty = !rows.into_iter().any(|r| r.state.is_kept()) && s.others == 0 && !s.left;
+    let nothing = !rows.into_iter().any(|r| r.state.is_kept()) && s.others == 0 && !s.left;
+    let is_empty = nothing && s.bin.is_none();
     ui.horizontal_wrapped(|ui| {
         if is_empty && !s.choices {
             ui.label(format!("Nothing is kept {here}."));
@@ -837,12 +1153,9 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
             return;
         }
         ui.colored_label(ui.visuals().warn_fg_color, question(s));
-        let yes = egui::Button::new("Yes, forget everything");
-        if ui.add_enabled(!s.changing, yes).clicked() {
-            act = Some(Act::ForgetEverything);
-            *s.confirm = false;
-        }
-        if ui.button("No").clicked() {
+        let both = ["Yes, forget everything", "No"];
+        if let Some(yes) = answers(ui, "forget everything", both, !s.changing) {
+            act = yes.then_some(Act::ForgetEverything);
             *s.confirm = false;
         }
     });
@@ -851,7 +1164,8 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     }
     ui.add_enabled(!s.changing, egui::Checkbox::new(s.keep, KEEP));
     ui.weak(format!(
-        "{SHARED} What you have set (the camera, the speed, sound, keys and so on) is forgotten at once then. Files that are kept already stay until you forget them."
+        "{SHARED} What you have set (the camera, the speed, sound, keys and so on) is forgotten at once then. Files that are kept already stay until you delete them, \
+         and so does what is in the recycle bin."
     ));
     let usual = ui.add_enabled(s.own_settings, egui::Button::new("Usual settings"));
     let hover = "Everything looks, sounds and drives as in the beginning. Your files, drives and saves stay.";
@@ -860,7 +1174,7 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
     }
     if s.left {
         ui.weak(
-            "A copy of something you have forgotten is still there, because another program is using it. The toolkit removes it as \
+            "A copy that you don't need any more is still there, because another program is using it. The toolkit removes it as \
              soon as it can.",
         );
     }

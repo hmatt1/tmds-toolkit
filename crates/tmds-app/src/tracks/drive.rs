@@ -12,8 +12,8 @@ use tmds_core::tracks::HudTime;
 use tmds_session::{
     Change, Check, Does, DriveBringBack, DriveKeepLast, DrivePause, DriveResume, DriveSetKeys,
     DriveStart, DriveStop, DriveTakeOver, Driving, GhostKey, GhostsFollow, GhostsRemove, GhostsSet,
-    Grade, LastDrive, Moment, PlaybackSeek, PlaybackSet, Score, StartSign, Status, Stored, Wheel,
-    When, Wish, World, best_is_called, gap, point_name, retries_text,
+    Grade, LastDrive, Moment, PlaybackSeek, PlaybackSet, Retries, Score, StartSign, Status, Stored,
+    Wheel, When, Wish, World, best_is_called, gap, point_name, retries_text,
 };
 use tmds_sim::{CarModel, SetupError, TrackMap};
 
@@ -880,8 +880,8 @@ impl TracksView {
                 let time = HudTime::from_raw(score.time_raw).to_string();
                 // What counts comes first.
                 let (first, time) = match score.retries {
-                    Some(n) => (retries_text(n), Some(format!("Time: {time}"))),
-                    None => (time, None),
+                    Retries::Known(n) => (retries_text(n), Some(format!("Time: {time}"))),
+                    _ => (time, None),
                 };
                 (
                     title,
@@ -908,7 +908,7 @@ impl TracksView {
         let faster = faster.filter_map(LastDrive::score).min_by_key(|f| f.rank());
         let faster = faster.filter(|f| w.score().is_some_and(|now| f.rank() < now.rank()));
         let faster = faster.map(|f| {
-            let best = if f.retries.is_some() { "best" } else { "fastest" };
+            let best = here.as_ref().map_or("fastest", best_is_called);
             let f = f.text();
             format!("From the countdown. You can still keep this drive then, and your {best}, {f}, too: \"Keep the last drive\", \"Keep the {best} drive\".")
         });
@@ -1153,6 +1153,9 @@ impl TracksView {
                 Some(Stored::Waits) => {
                     ui.strong(format!("{name} is a ghost now."));
                 }
+                Some(Stored::Binned) => {
+                    ui.strong(format!("{name} is in the recycle bin."));
+                }
                 Some(Stored::Open { .. }) | None => {
                     ui.strong(format!(
                         "{name} is a ghost now, and not kept on this device."
@@ -1220,11 +1223,11 @@ impl TracksView {
     fn undone_line(&mut self, ui: &mut egui::Ui) {
         let count = self.playback.state().undone.len();
         let undone = crate::library::ghost::undone(&self.playback.state());
-        let Some((text, [back, go])) = undone else {
+        let Some((text, [back, go, hover])) = undone else {
             return;
         };
         let studio = &self.playback.studio;
-        let ok = [go, "Then nobody can bring back what is not saved as a file"];
+        let ok = [go, hover];
         let close = line(ui, "tracks_undone", &text, ok, |ui| {
             let w = &mut Widgets::new(ui, studio);
             let hover = "A ghost again, with its buttons and its name";
@@ -1296,8 +1299,13 @@ impl TracksView {
         let (text, hover, wish) = match stored {
             Some(Stored::Kept) => (
                 "Don't keep it",
-                "It stays here until you leave, and is not there the next time",
+                "It goes into the library's recycle bin, and stays here until you leave",
                 Wish::DontKeep(number),
+            ),
+            Some(Stored::Binned) => (
+                "Put it back",
+                "Out of the recycle bin: then it is on this track the next time, too",
+                Wish::Keep(number),
             ),
             Some(Stored::Open { can: true }) => (
                 "Keep it on this device",
@@ -1401,12 +1409,12 @@ impl TracksView {
             let w = &mut Widgets::new(ui, &self.playback.studio);
             let (text, hover) = match stored {
                 Some(Stored::Kept) => (
-                    "Forget it",
-                    "Takes it off this track and out of the library. Ctrl+Z brings it back.",
+                    "Move to the bin",
+                    "Takes it off this track, into the library's recycle bin. Ctrl+Z brings it back.",
                 ),
                 _ => (
-                    "Remove it",
-                    "Takes it off this track. Ctrl+Z brings it back.",
+                    "Remove",
+                    "Takes it off this track. It is not kept: Undo in the message brings it back, and so does Ctrl+Z.",
                 ),
             };
             w.button(egui::Button::new(text), hover, || GhostsRemove::of(key));
@@ -1496,7 +1504,7 @@ mod tests {
             time_raw: s * 4096,
             retries,
         };
-        let said = |s: i32, won| result(at(s, None), won, &goals);
+        let said = |s: i32, won| result(at(s, Retries::DontCount), won, &goals);
         assert_eq!(said(20, Some(Grade::Gold)), ("Gold medal!".into(), None));
         let (title, more) = said(26, Some(Grade::Silver));
         assert_eq!(title, "Silver medal!");
@@ -1507,7 +1515,7 @@ mod tests {
         assert_eq!(more.as_deref(), Some("0:00.00 slower than bronze"));
         // On a platform track as few as the goal is enough, and the time says nothing.
         let goals = [(Grade::Bronze, 10), (Grade::Silver, 6), (Grade::Gold, 0)];
-        let more = |n| result(at(500, Some(n)), None, &goals).1;
+        let more = |n| result(at(500, Retries::Known(n)), None, &goals).1;
         assert_eq!(more(12).as_deref(), Some("2 retries fewer is bronze"));
         assert_eq!(more(10).as_deref(), Some("4 retries fewer is silver"));
         assert_eq!(more(1).as_deref(), Some("1 retry fewer is gold"));

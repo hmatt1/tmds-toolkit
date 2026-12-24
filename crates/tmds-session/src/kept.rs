@@ -19,7 +19,7 @@ use crate::history::{By, Caller};
 use crate::names::{GhostKey, track_title};
 use crate::race::{Driver, Origin, Race};
 use crate::runs::Run;
-use crate::score::Score;
+use crate::score::{Retries, Score};
 use crate::session::{Session, State};
 
 /// Kept drives of one track that stay shown. Of more, the oldest are switched off: they would fill the track, and the list still has them.
@@ -32,6 +32,8 @@ pub enum Stored {
     Waits,
     /// It is there the next time.
     Kept,
+    /// In the recycle bin: not there the next time, and not lost.
+    Binned,
     /// Only here. `can`: it could be kept.
     Open { can: bool },
 }
@@ -91,7 +93,7 @@ impl LastDrive {
 struct Finish {
     track: TrackSource,
     /// [`Score::rank`]: less is better.
-    rank: (u32, i32),
+    rank: (u64, i32),
     open: bool,
 }
 
@@ -101,7 +103,7 @@ impl LastDrive {
             track: self.track,
             rank: Score {
                 time_raw: self.time_raw.unwrap_or(i32::MAX),
-                retries: self.retries,
+                retries: Retries::on(&self.track, self.retries),
             }
             .rank(),
             open: !self.declined,
@@ -173,8 +175,20 @@ impl State {
     /// The names of undone drives that the person does not have as files.
     fn undone_only_here(&self) -> impl Iterator<Item = &str> {
         let was = self.undone.iter().filter_map(|u| u.was.as_ref());
-        was.filter(|(n, _)| !self.saved.contains(n))
+        let is_safe =
+            |n: &u32| self.saved.contains(n) || self.is_binned(*n) || self.still_kept.contains(n);
+        was.filter(move |(n, _)| !is_safe(n))
             .map(|(_, name)| &**name)
+    }
+
+    /// Whether the host still has this undone drive in its library: it could not move it, or a program has undone it.
+    pub fn is_still_kept(&self, number: u32) -> bool {
+        self.still_kept.contains(&number)
+    }
+
+    /// Whether this undone drive is in the host's recycle bin ([`Session::set_safe`]).
+    pub fn is_binned(&self, number: u32) -> bool {
+        self.binned.contains(&number)
     }
 
     /// Copies of ghosts whose file is nowhere else: neither on a track, nor in the host's storage, nor on the person's disk.
@@ -245,8 +259,8 @@ impl State {
 /// that is another.
 fn offered(all: &[Finish], track: TrackSource) -> (Option<usize>, Option<usize>) {
     let there = || (0..all.len()).filter(|i| all[*i].track == track);
-    // Of two that are as good, the later one.
-    let fastest = there().rev().min_by_key(|i| all[*i].rank);
+    // Of two that are as good, the earlier one: whoever is only as fast as the best has not beaten it.
+    let fastest = there().min_by_key(|i| all[*i].rank);
     let last = there().next_back();
     (last, fastest.filter(|i| Some(*i) != last))
 }
@@ -279,7 +293,7 @@ fn finished(race: &Race, w: &Wheel, today: Option<u32>, declined: bool) -> Optio
     Some(LastDrive {
         track: race.source,
         time_raw: Some(score.time_raw),
-        retries: score.retries,
+        retries: score.retries.known(),
         won: race.grade_of(score),
         was: None,
         skin: w.skin,
@@ -375,6 +389,23 @@ impl Session {
     /// This file is there again in another way: nobody has to bring it back.
     pub fn came_back(&mut self, file: &[u8]) {
         self.state_mut().undone.retain(|u| *u.file != *file);
+    }
+
+    /// The host has these undone drives in its recycle bin, or still in its library: they are not lost, and nobody is asked about them.
+    pub fn set_safe(&mut self, binned: BTreeSet<u32>, still_kept: BTreeSet<u32>) {
+        let s = self.state_mut();
+        (s.binned, s.still_kept) = (binned, still_kept);
+    }
+
+    /// The host has deleted a ghost for good, as the person wanted. If it is still in the project it stays there. If not, neither undo nor anything
+    /// else brings it back.
+    pub fn is_gone_for_good(&mut self, number: u32) {
+        if self.state().doc.has(number) {
+            return;
+        }
+        self.forget_steps_of(number);
+        let of_another = |u: &LastDrive| u.was.as_ref().is_none_or(|w| w.0 != number);
+        self.state_mut().undone.retain(of_another);
     }
 
     /// The person does not want them back.
@@ -612,6 +643,8 @@ impl Session {
         s.unsaved = BTreeSet::new();
         s.saved = BTreeSet::new();
         s.stored = BTreeMap::new();
+        s.binned = BTreeSet::new();
+        s.still_kept = BTreeSet::new();
         s.brought = BTreeSet::new();
         s.copies = BTreeMap::new();
         s.named = 0;

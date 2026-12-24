@@ -43,9 +43,16 @@ fn read(path: &Path) -> (TrackSource, Vec<Buttons>) {
     (TrackSource::parse(track).unwrap(), out)
 }
 
-/// Everything that is in `drives` of this kind, on both sides up to the end of the run-out: every number of every update is the same. The tracks, and
-/// the retries of each.
-fn all_agree(prefix: &str, kind: TrackKind, rules: GameRules) -> Vec<(TrackSource, u32)> {
+/// What came of a drive.
+struct Driven {
+    source: TrackSource,
+    retries: u32,
+    /// How often it began again from the start.
+    restarts: usize,
+}
+
+/// Everything that is in `drives` of this kind, on both sides up to the end of the run-out: every number of every update is the same. What each came to.
+fn all_agree(prefix: &str, kind: TrackKind, rules: GameRules) -> Vec<Driven> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/drives");
     let mut files: Vec<_> = std::fs::read_dir(&folder)
         .unwrap()
@@ -64,7 +71,8 @@ fn all_agree(prefix: &str, kind: TrackKind, rules: GameRules) -> Vec<(TrackSourc
         let mut s = course.world.start(Buttons::NONE);
         g.track(&course.game, 0).unwrap();
         same_car(&s.car, &g.car().unwrap().words).unwrap();
-        let mut finish = None;
+        let (mut finish, mut restarts) = (None, 0);
+        let mut waited = true;
         // Behind the finish the car rolls on by itself.
         let all = buttons.iter().copied();
         for (u, raw) in all
@@ -74,6 +82,8 @@ fn all_agree(prefix: &str, kind: TrackKind, rules: GameRules) -> Vec<(TrackSourc
             let goes_on = step_both(&course, &mut s, raw, &mut g, &mut ())
                 .unwrap_or_else(|e| panic!("{}: update {u}: {e}", source.name()));
             updates += 1;
+            restarts += usize::from(s.race.waiting_for_start && !waited);
+            waited = s.race.waiting_for_start;
             if s.race.finished && finish.is_none() {
                 finish = Some(u);
             }
@@ -90,7 +100,11 @@ fn all_agree(prefix: &str, kind: TrackKind, rules: GameRules) -> Vec<(TrackSourc
             source.name(),
             course.track.medals
         );
-        out.push((source, retries));
+        out.push(Driven {
+            source,
+            retries,
+            restarts,
+        });
     }
     println!("{updates} updates");
     out
@@ -105,24 +119,31 @@ fn platform_tracks_agree_to_the_finish() {
     wanted.retain(|t| t.kind == TrackKind::Platform);
     assert_eq!(wanted.len(), 15);
     for t in &wanted {
-        let (_, retries) = driven
+        let retries = driven
             .iter()
-            .find(|(s, _)| s == t)
+            .find(|d| d.source == *t)
             .unwrap_or_else(|| panic!("nobody has driven {}", t.name()));
         let track = Course::new(t, 0).track;
         let Medals::Platform { bronze_retries, .. } = track.medals else {
             panic!("{}: other medals", t.name());
         };
         assert!(
-            *retries as i32 <= bronze_retries.unwrap(),
+            retries.retries as i32 <= bronze_retries.unwrap(),
             "{}: not even bronze",
             t.name()
         );
     }
     assert!(
-        driven.iter().filter(|(_, r)| *r > 0).count() >= 10,
+        driven.iter().filter(|d| d.retries > 0).count() >= 10,
         "with retries"
     );
+    // One of them has Y after two retries, and then two more: only those count.
+    let again: Vec<_> = driven
+        .iter()
+        .filter(|d| d.restarts > 0)
+        .map(|d| d.retries)
+        .collect();
+    assert_eq!(again, [2]);
 }
 
 /// Puzzles as they are given, without a block of one's own: some can be finished over the grass, in the game's own test drive.
@@ -131,4 +152,14 @@ fn platform_tracks_agree_to_the_finish() {
 fn puzzles_as_given_agree_to_the_finish() {
     let driven = all_agree("puz-", TrackKind::Puzzle, GameRules::Puzzle);
     assert_eq!(driven.len(), 7);
+}
+
+/// X at a ring that is the only checkpoint so far, in the Stadium: the race begins again, and nothing counts (`updateRace`). No platform track has its ring
+/// first, so it is a race. Then it goes on to the finish.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn x_at_the_first_ring_begins_again() {
+    let driven = all_agree("sta-", TrackKind::Race, GameRules::Race);
+    let restarts: Vec<_> = driven.iter().map(|d| (d.retries, d.restarts)).collect();
+    assert_eq!(restarts, [(0, 1)]);
 }

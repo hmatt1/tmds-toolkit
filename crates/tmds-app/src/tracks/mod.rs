@@ -23,7 +23,7 @@ mod draw_log;
 mod drive;
 mod drive_hint;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod drive_tests;
+pub(crate) mod drive_tests;
 mod editor;
 mod fade;
 mod fit;

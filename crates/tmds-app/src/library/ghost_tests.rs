@@ -51,6 +51,11 @@ fn a_ghost_is_told_whatever_follows_it() {
         assert_eq!(facts.time, 300 * TICK as u32);
         // 300 ticks, as the game shows them.
         assert_eq!(facts.time_text(), "0:04.98");
+        let platform = |retries| Facts {
+            retries: Some(retries),
+            ..facts
+        };
+        assert_eq!(platform(1).time_text(), "1 retry, 0:04.98");
         // Our own block, which is not settled yet, or anything else.
         for behind in [
             &b"\xFFTMDSg\r\n and more"[..],
@@ -287,6 +292,7 @@ fn a_race_is_known_by_its_start() {
             checkpoints: 2,
             start: [x, 0, 0],
             track: None,
+            retries: None,
         };
         (TrackSource::parse(name).expect("a race"), facts)
     };

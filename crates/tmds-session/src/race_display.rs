@@ -6,7 +6,8 @@ use tmds_core::ghosts::{Split, SplitPoint, split_difference};
 
 use crate::names::GhostKey;
 use crate::race::{Driver, Race};
-use crate::score::Score;
+use crate::runs::Driven;
+use crate::score::{self, Retries, Score};
 use crate::session::State;
 use crate::sounds::Effect;
 
@@ -60,16 +61,13 @@ fn is_seen(since: i64) -> bool {
 }
 
 impl State {
-    /// The retries of a ghost on a platform track, all of them: its file says it, if it has our part.
+    /// The retries of a ghost on a platform track, open or not, all of them: its file says it, if it has our part.
     pub fn retries_of(&self, key: GhostKey) -> Option<u32> {
-        self.race.as_ref().filter(|r| r.is_platform())?;
-        let GhostKey::Number(n) = key else {
-            return None;
+        let run = match key {
+            GhostKey::Number(n) => self.driven(n).and_then(Driven::result),
+            GhostKey::Medal(_) => None,
         };
-        if let Some(d) = self.driven(n) {
-            return Some(d.drive().state().race.respawn_count);
-        }
-        Some(self.doc.file(n)?.block()?.respawns)
+        score::retries_of(&self.doc, run.map(AsRef::as_ref), key)
     }
 
     /// The finish of a ghost of the open track that has been read.
@@ -77,7 +75,7 @@ impl State {
         let time = self.race.as_ref()?.driver(key)?.time_raw()?;
         Some(Score {
             time_raw: i32::try_from(time).unwrap_or(i32::MAX),
-            retries: self.retries_of(key),
+            retries: Retries::on(&self.race.as_ref()?.source, self.retries_of(key)),
         })
     }
 
@@ -87,17 +85,24 @@ impl State {
         self.retries_so_far(key, d, self.own_ticks(key).floor())
     }
 
-    /// The same up to a moment of its own: a recording jumps wherever the car was put back.
+    /// The same up to a moment of its own: by its buttons, or else by where the recording jumps. If neither gives as many as there are, they are only
+    /// known from the finish on, and nothing is made up before it.
     fn retries_so_far(&self, key: GhostKey, d: &Driver, own: f64) -> Option<u32> {
         let all = self.retries_of(key)?;
-        let now = d.ghost.shown_record(own.max(0.0))?;
-        let jumps = |to: usize| (1..=to).filter(|r| d.ghost.is_jump(*r)).count();
-        let last = d.ghost.records().len().saturating_sub(1);
-        // One that went back to where it stood is no jump: then only the end is known, and nothing is made up before it.
-        let is_whole = u32::try_from(jumps(last)) == Ok(all);
-        match is_whole {
-            true => u32::try_from(jumps(now)).ok(),
-            false => (now >= last).then_some(all),
+        let finish = d.splits.last().filter(|s| s.point == SplitPoint::Finish);
+        let finish = finish.map_or(d.ghost.last_tick(), |s| d.tick_of(s));
+        let count = |at: &[i64], to: f64| at.iter().filter(|s| (**s as f64) <= to).count();
+        let is_whole = |at: &Vec<i64>| u32::try_from(count(at, finish)) == Ok(all);
+        let pressed = || Some(score::put_backs(self.buttons(key)?).collect::<Vec<i64>>());
+        let jumps = || {
+            let all = 1..d.ghost.records().len();
+            let all = all.filter(|r| d.ghost.is_jump(*r));
+            all.map(|r| r as i64).collect::<Vec<i64>>()
+        };
+        let at = pressed().filter(is_whole);
+        match at.or_else(|| Some(jumps()).filter(is_whole)) {
+            Some(at) => u32::try_from(count(&at, own.min(finish))).ok(),
+            None => (own >= finish).then_some(all),
         }
     }
 

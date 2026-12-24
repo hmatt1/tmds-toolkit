@@ -8,7 +8,7 @@ use super::super::physics::rom_tests::window_png;
 use super::*;
 
 /// What is held in each update from the first of the countdown on: how often, and what.
-fn drive_of(track: &str) -> Vec<(usize, Vec<String>)> {
+pub(crate) fn drive_of(track: &str) -> Vec<(usize, Vec<String>)> {
     let root = env!("CARGO_MANIFEST_DIR");
     let name = track.replace('/', "-");
     let path = format!("{root}/../tmds-oracle/tests/drives/{name}.txt");
@@ -20,6 +20,15 @@ fn drive_of(track: &str) -> Vec<(usize, Vec<String>)> {
         (n.parse().expect("a number"), names)
     };
     words.flat_map(str::split_whitespace).map(part).collect()
+}
+
+/// What `drive.hold` gets for these buttons.
+pub(crate) fn held(now: &[String]) -> Json {
+    let on = |b: &str| now.iter().any(|k| k == b);
+    json!({
+        "accelerate": on("a"), "brake": on("b"), "left": on("left"),
+        "right": on("right"), "respawn": on("x"), "restart": on("y"),
+    })
 }
 
 impl Hall {
@@ -41,12 +50,7 @@ impl Hall {
     /// Holds these buttons, one after the other, as whoever sits at the wheel.
     fn follow(&mut self, all: &[(usize, Vec<String>)]) {
         for (n, now) in all {
-            let on = |b: &str| now.iter().any(|k| k == b);
-            let held = json!({
-                "accelerate": on("a"), "brake": on("b"), "left": on("left"),
-                "right": on("right"), "respawn": on("x"), "restart": on("y"),
-            });
-            self.call_person("drive.hold", held);
+            self.call_person("drive.hold", held(now));
             self.call_person("drive.step", json!({ "steps": n }));
         }
     }
@@ -138,6 +142,33 @@ fn a_platform_track_to_the_finish() {
         })
         .collect();
     assert_eq!((seen[0], seen[2]), (Some(0), Some(2)), "{seen:?}");
+    // What a program is told, also once another track is open.
+    let good = json!({ "ghosts": { "retries_at_most": 2 }, "tags": ["good"] });
+    assert_eq!(h.call("ghosts.set", good)["count"], 1);
+    let none = json!({ "ghosts": { "retries_at_most": 1 }, "tags": ["better"] });
+    assert_eq!(h.call("ghosts.set", none)["count"], 0);
+    for all_tracks in [false, true] {
+        if all_tracks {
+            h.select("sta/practice/0");
+        }
+        let all = h.call("ghosts.list", json!({ "all_tracks": all_tracks }));
+        let all = all["ghosts"].as_array().expect("ghosts");
+        let mine = all.iter().find(|g| g["ghost"] == "g1").expect("g1");
+        assert_eq!(mine["retries"], 2, "{mine}");
+        for g in all.iter().filter(|g| g["ghost"] != "g1") {
+            assert!(g["retries"].is_null(), "a race: {g}");
+        }
+        let table = json!({ "to": "return", "all_tracks": all_tracks });
+        let table = h.call("ghosts.export_csv", table);
+        let table = table["text"].as_str().expect("a table");
+        let row = table.lines().find(|l| l.starts_with("g1,")).expect("g1");
+        assert!(row.contains(",drive,1:28.02,2,"), "{row}");
+        assert!(table.contains(",kind,time,retries,shown,"));
+    }
+    h.select(track);
+    h.v.set_mode(Mode::Follow);
+    h.v.playback.seek(end);
+    h.frames(3);
     h.write("platform-5-watched");
 
     // The lab looks into it, and the editor makes a run of it.
@@ -169,6 +200,56 @@ fn a_platform_track_to_the_finish() {
     h.no_problems();
 }
 
+/// Watched, a drive has at every step as many retries as it had when it was driven: also where X was pressed twice, and the car stood where it stood
+/// already, which the recording does not show.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_watched_drive_counts_as_it_was_driven() {
+    let mut h = rom_hall(None);
+    let track = "pla/practice/0";
+    h.select(track);
+    let mut all = drive_of(track);
+    let x = all.iter().rposition(|(_, b)| b.iter().any(|b| b == "x"));
+    let x = x.expect("it goes back");
+    all.splice(x..x, [(1, vec!["x".to_owned()]), (1, vec![])]);
+    h.sit_down();
+    let mut driven = Vec::new();
+    for (n, now) in &all {
+        for _ in 0..*n {
+            h.call_person("drive.hold", held(now));
+            h.call_person("drive.step", json!({ "steps": 1 }));
+            driven.push(h.wheel(|w| (w.step_now(), w.respawns())));
+        }
+    }
+    h.call_person("drive.stop", json!({ "keep": true }));
+    h.wait("the ghost", |h| {
+        h.v.playback.state().score_of(GhostKey::Number(1)).is_some()
+    });
+    assert_eq!(driven.last().expect("driven").1, 3);
+    let one = GhostKey::Number(1);
+    let mut seen = std::collections::BTreeSet::new();
+    for (step, respawns) in driven.into_iter().filter(|d| d.0 >= 1) {
+        // What a drive calls step 1 is record 0.
+        h.v.playback.seek(step as f64 - 1.0);
+        let s = h.v.playback.state();
+        assert_eq!(s.retries_now(one), Some(respawns), "{step}");
+        seen.insert(respawns);
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+    // The number goes up in the picture in which the car jumps, and once in none.
+    let d = h.v.playback.driver(one).expect("read");
+    let jumps = (1..d.ghost.records().len()).filter(|r| d.ghost.is_jump(*r));
+    let jumps: Vec<f64> = jumps.map(|r| r as f64).collect();
+    assert_eq!(jumps.len(), 2);
+    for (i, at) in jumps.into_iter().enumerate() {
+        let i = i as u32;
+        for (t, retries) in [(at - 1.0, i), (at, i + 1)] {
+            h.v.playback.seek(t);
+            assert_eq!(h.v.playback.state().retries_now(one), Some(retries), "{t}");
+        }
+    }
+}
+
 /// Fewer retries are better than less time.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -197,7 +278,7 @@ fn the_best_has_the_fewest_retries() {
     assert_eq!((&ids[0].0, &ids[1].0), (&json!(2), &json!(3)), "{ids:?}");
     let s = h.v.playback.state();
     let (last, best) = s.held();
-    let score = |d: Option<&tmds_session::LastDrive>| d.and_then(|d| d.score()?.retries);
+    let score = |d: Option<&tmds_session::LastDrive>| d.and_then(|d| d.score()?.retries.known());
     assert_eq!((score(last), score(best)), (Some(3), Some(2)));
     assert_eq!(best.and_then(|d| d.won), Some(Grade::Silver));
     drop(s);
@@ -205,4 +286,85 @@ fn the_best_has_the_fewest_retries() {
     h.says("Your last drive, 3 retries, ");
     h.says("and your best, 2 retries, ");
     h.no_problems();
+}
+
+/// The real game's lower screen at the finish of the same drive: as many retries as the game has in its memory, and there and away when ours are. The car
+/// rolls back over the line 26 steps after its finish; from then on the game blinks anew, and we do not (`docs/formats/race-display.md` 5.2).
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_EMULATOR_TRACES"]
+fn the_retries_are_the_games() {
+    const OVER_THE_LINE_AGAIN: i64 = 26;
+    let traces = std::env::var_os("TMDS_EMULATOR_TRACES").filter(|v| !v.is_empty());
+    let traces = traces.expect("TMDS_EMULATOR_TRACES is not set; see docs/development.md");
+    let folder = std::path::Path::new(&traces).join("pictures/PlatformA1-finish");
+    let table = std::fs::read_to_string(folder.join("moments.csv")).expect("the moments");
+    let mut lines = table.lines();
+    let names: Vec<&str> = lines.next().expect("names").split(',').collect();
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split(',').collect()).collect();
+    let column = |name: &str| names.iter().position(|n| *n == name).expect(name);
+    let [frame, step, finish, retries, what] = [
+        "frame",
+        "last_step",
+        "finish_time_raw",
+        "retries_in_memory",
+        "what",
+    ]
+    .map(column);
+    let number = |row: &[&str], c: usize| row[c].parse::<i64>().expect("a number");
+    // Whether the number is there, in black on white.
+    let is_there = |n: i64| {
+        let file = folder.join(format!("frame{n:05}_bottom.png"));
+        let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let image = eframe::icon_data::from_png_bytes(&bytes).expect("a picture");
+        assert_eq!((image.width, image.height), (256, 192));
+        let all = image.rgba.as_chunks::<4>().0;
+        (84..106).any(|y| (100..156).any(|x| all[y * 256 + x][0] < 60))
+    };
+    let mut h = rom_hall(None);
+    h.select("pla/practice/0");
+    h.sit_down();
+    let all = drive_of("pla/practice/0");
+    let all: Vec<&Vec<String>> = all
+        .iter()
+        .flat_map(|(n, b)| std::iter::repeat_n(b, *n))
+        .collect();
+    let none = Vec::new();
+    let (mut at, mut finished_at) = (0, None);
+    let mut seen = [0; 3];
+    for row in rows
+        .iter()
+        .filter(|r| ["drive", "after the finish"].contains(&r[what]))
+    {
+        // The run-out is over: the results, and then the replay.
+        if finished_at.is_some_and(|f| number(row, step) - f >= 98) {
+            break;
+        }
+        while at < number(row, step) {
+            let now = all.get(at as usize).copied().unwrap_or(&none);
+            h.call_person("drive.hold", held(now));
+            h.call_person("drive.step", json!({ "steps": 1 }));
+            at += 1;
+        }
+        let now = h.display();
+        assert_eq!(
+            now.retries.map(i64::from),
+            Some(number(row, retries)),
+            "{at}"
+        );
+        let is_finished = h.wheel(|w| w.finish_raw()).is_some();
+        assert_eq!(is_finished, number(row, finish) != 0, "{at}");
+        if is_finished {
+            finished_at.get_or_insert(at);
+        }
+        seen[0] += 1;
+        let since = finished_at.map_or(0, |f| at - f);
+        if since < OVER_THE_LINE_AGAIN {
+            // A picture shows the frame before it.
+            let there = is_there(number(row, frame) + 1);
+            assert_eq!(there, now.is_clock_seen, "{at}, {since} after the finish");
+            seen[1 + usize::from(there)] += 1;
+        }
+    }
+    println!("{seen:?} moments, without the number, with it");
+    assert!(seen[0] > 150 && seen[1] >= 10 && seen[2] > 60, "{seen:?}");
 }

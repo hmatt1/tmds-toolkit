@@ -2,39 +2,73 @@
 //! two drives asks here, so that a platform track is nowhere rated by its time alone.
 
 use tmds_core::tracks::{HudTime, Medals, TrackKind, TrackSource};
-use tmds_sim::World;
+use tmds_sim::{Buttons, World};
 
-use crate::drive::{Grade, Wheel};
+use crate::document::Document;
+use crate::drive::{COUNTDOWN, Grade, Wheel};
 use crate::kept::LastDrive;
-use crate::race::Race;
+use crate::names::GhostKey;
+use crate::race::{Driver, Race};
 use crate::runs::Driven;
 
 /// A finish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Score {
     pub time_raw: i32,
-    /// How often X put the car back to a checkpoint. Only on a platform track, where that is what counts.
-    pub retries: Option<u32>,
+    pub retries: Retries,
+}
+
+/// How often X put the car back to a checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retries {
+    /// A track that is rated by time.
+    DontCount,
+    /// A platform track, and nobody knows them: a file without our part.
+    Unknown,
+    Known(u32),
+}
+
+impl Retries {
+    pub fn on(track: &TrackSource, known: Option<u32>) -> Self {
+        match (track.kind, known) {
+            (TrackKind::Platform, Some(n)) => Self::Known(n),
+            (TrackKind::Platform, None) => Self::Unknown,
+            _ => Self::DontCount,
+        }
+    }
+
+    pub fn known(self) -> Option<u32> {
+        match self {
+            Self::Known(n) => Some(n),
+            _ => None,
+        }
+    }
 }
 
 impl Score {
-    /// Less is better: fewer retries, and of as many the faster drive. The game knows only the first; the second is ours.
-    pub fn rank(self) -> (u32, i32) {
-        (self.retries.unwrap_or(0), self.time_raw)
+    /// Less is better: fewer retries, and of as many the faster drive. The game knows only the first; the second is ours. One whose retries nobody
+    /// knows is behind every other.
+    pub fn rank(self) -> (u64, i32) {
+        let first = match self.retries {
+            Retries::DontCount => 0,
+            Retries::Known(n) => n.into(),
+            Retries::Unknown => u64::MAX,
+        };
+        (first, self.time_raw)
     }
 
     /// "0:42.10", or on a platform track "2 retries, 0:42.10".
     pub fn text(self) -> String {
         let time = HudTime::from_raw(self.time_raw);
         match self.retries {
-            Some(n) => format!("{}, {time}", retries_text(n)),
-            None => time.to_string(),
+            Retries::Known(n) => format!("{}, {time}", retries_text(n)),
+            _ => time.to_string(),
         }
     }
 
     /// What was missing for the next medal: "0:01.00 slower than gold", "1 retry fewer is silver". `goals` as [`Race::goals`] has them.
     pub fn missing(self, goals: &[(Grade, u32)]) -> Option<String> {
-        let Some(retries) = self.retries else {
+        if self.retries == Retries::DontCount {
             // As fast as a medal's time is not enough, as in the game.
             let time = self.time_raw.unsigned_abs();
             let (g, goal) = goals.iter().find(|(_, goal)| time >= *goal)?;
@@ -44,7 +78,8 @@ impl Score {
                 HudTime::from_raw(by),
                 g.name()
             ));
-        };
+        }
+        let retries = self.retries.known()?;
         let (g, goal) = goals.iter().find(|(_, goal)| retries > *goal)?;
         let by = match retries - goal {
             1 => "1 retry".to_owned(),
@@ -57,7 +92,7 @@ impl Score {
 impl LastDrive {
     /// Its finish, if it has got there.
     pub fn score(&self) -> Option<Score> {
-        let retries = self.retries;
+        let retries = Retries::on(&self.track, self.retries);
         self.time_raw.map(|time_raw| Score { time_raw, retries })
     }
 }
@@ -125,9 +160,10 @@ impl Race {
 
     /// What a finish would have won, by the game's rule: a time has to be less than the goal, retries as few.
     pub fn grade_of(&self, score: Score) -> Option<Grade> {
-        let Some(retries) = score.retries else {
+        if score.retries == Retries::DontCount {
             return self.grade(score.time_raw);
-        };
+        }
+        let retries = score.retries.known()?;
         let won = self
             .goals()
             .into_iter()
@@ -156,8 +192,74 @@ impl Wheel {
 
     /// The finish of this drive, if it has got there.
     pub fn score(&self) -> Option<Score> {
-        let retries = self.retries();
+        let retries = self.retries().map_or(Retries::DontCount, Retries::Known);
         let of = |time_raw| Score { time_raw, retries };
         self.finish_raw().map(of)
+    }
+}
+
+/// The retries of a ghost of any track, open or not, all of them: its file says it, if it has our part, and a run is driven here. `driver`: what a run
+/// has come to.
+pub(crate) fn retries_of(doc: &Document, driver: Option<&Driver>, key: GhostKey) -> Option<u32> {
+    let GhostKey::Number(n) = key else {
+        return None;
+    };
+    if doc.track_of(n)?.kind != TrackKind::Platform {
+        return None;
+    }
+    if doc.run(n).is_some() {
+        return driver?.retries;
+    }
+    Some(doc.file(n)?.block()?.respawns)
+}
+
+/// The records in which the car was put back to a checkpoint by X, by the buttons of a drive from the first step of its countdown on. Before the first
+/// checkpoint X begins the drive again, and what was before that is in no file; behind the finish it does nothing. Whoever has all retries of the drive
+/// compares: another number means that one of them was something else.
+pub(crate) fn put_backs(buttons: &[Buttons]) -> impl Iterator<Item = i64> {
+    let pressed = |w: &[Buttons]| w[1].pressed(w[0], Buttons::RESPAWN);
+    let all = buttons.windows(2).enumerate();
+    all.filter(move |(_, w)| pressed(w))
+        // That of a record, which holds the car after its update: there the recording jumps.
+        .map(|(i, _)| i as i64 + 1 - COUNTDOWN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_retries_are_behind_all_others() {
+        let of = |time_raw, retries| Score { time_raw, retries }.rank();
+        let known = |n| Retries::Known(n);
+        assert!(of(900, known(0)) < of(100, known(1)));
+        assert!(of(100, known(1)) < of(101, known(1)));
+        assert!(of(i32::MAX, known(u32::MAX)) < of(1, Retries::Unknown));
+        assert!(of(1, Retries::DontCount) < of(2, Retries::DontCount));
+        let track = |name| TrackSource::parse(name).expect("a track");
+        assert_eq!(Retries::on(&track("pla/easy/0"), None), Retries::Unknown);
+        assert_eq!(Retries::on(&track("pla/easy/0"), Some(3)), known(3));
+        // X in a race costs nothing but time.
+        assert_eq!(
+            Retries::on(&track("sta/easy/0"), Some(3)),
+            Retries::DontCount
+        );
+        // Nobody says what was missing for a medal if nobody knows what there was.
+        let unknown = Score {
+            time_raw: 1,
+            retries: Retries::Unknown,
+        };
+        assert_eq!(unknown.missing(&[(Grade::Gold, 0)]), None);
+    }
+
+    #[test]
+    fn x_counts_where_it_is_pressed() {
+        let mut held = vec![Buttons::NONE; 300];
+        // Held for some steps it is one, and with others it is one, too.
+        held[190..195].fill(Buttons::RESPAWN);
+        held[250] = Buttons::RESPAWN | Buttons::LEFT;
+        held[252] = Buttons::RESPAWN;
+        assert_eq!(put_backs(&held).collect::<Vec<_>>(), [9, 69, 71]);
+        assert_eq!(put_backs(&[]).count(), 0);
     }
 }

@@ -129,7 +129,7 @@ pub const HELP: &[Help] = &[
         row(
             "ghosts.list",
             "{}",
-            "`ghosts`: for each `ghost`, `track`, `name`, `finish_time_s` and `finish_time_raw` (`null`: not finished), `shown`, `skin`, `offset_steps`, `kind`, `colour`, `opacity`, `name_tag`, `tags`, `locked`, `state` (`ready`, or `elsewhere` for another track), `job`, `why`, `buttons_state`.",
+            "`ghosts`: for each `ghost`, `track`, `name`, `finish_time_s` and `finish_time_raw` (`null`: not finished), `retries` (on a platform track, `null` if nobody knows them), `shown`, `skin`, `offset_steps`, `kind`, `colour`, `opacity`, `name_tag`, `tags`, `locked`, `state` (`ready`, or `elsewhere` for another track), `job`, `why`, `buttons_state`.",
         ),
     ),
     with(

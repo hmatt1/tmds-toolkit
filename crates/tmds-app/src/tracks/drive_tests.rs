@@ -18,7 +18,7 @@ use crate::test_ui::{Patience, Window};
 use crate::viewers::SourceView as _;
 
 #[path = "platform_tests.rs"]
-mod platform;
+pub(crate) mod platform;
 
 const SCRIPT: Caller = Caller::Connection(1);
 
@@ -969,14 +969,12 @@ fn a_slower_finish_does_not_replace_a_faster_one() {
     let row: Vec<&str> = BAR.into_iter().chain(both.iter().map(|t| &**t)).collect();
     assert_eq!(h.rows(&row).len(), 1);
     assert!(h.bar_says("R") && h.bar_says("Backspace"));
-    // The same time once more is one drive less.
+    // The same time once more: the earlier one stays the best.
     assert_eq!(finish(&mut h, 1), fast);
     h.tap(Key::R);
     h.frames(2);
-    let (first, None) = held(&h) else {
-        panic!("one is both")
-    };
-    assert_eq!(first.0, fast);
+    let (last, best) = held(&h);
+    assert!(last.0 == fast && last.1 != first.1 && best == Some(first));
     // Going back over the line is a way out, too.
     finish(&mut h, 90);
     h.tap(Key::B);

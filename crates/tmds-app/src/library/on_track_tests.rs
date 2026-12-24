@@ -16,6 +16,10 @@ use crate::test_ui::Patience;
 
 const DRIVEN: &str = "is kept on this device.";
 
+/// The recycle bin.
+#[path = "bin_tests.rs"]
+mod bin_tests;
+
 impl App {
     /// A frame with a turn of the session before it, as the real window has them.
     fn turns(&mut self, n: usize) {
@@ -128,6 +132,19 @@ impl App {
 
     fn undo_key(&mut self) {
         self.call("edit.undo", json!({}));
+        self.rest();
+    }
+
+    /// By its buttons, with the question.
+    pub(super) fn empty_the_bin(&mut self) {
+        self.app.act(&pages::Act::OpenBin, &self.w.ctx);
+        self.turns(2);
+        self.press("Empty the bin…");
+        self.turns(2);
+        let sees = |a: &Self, t: &str| a.w.places.iter().any(|p| p.0 == t);
+        let one = "Delete it for good";
+        let many = "Delete them for good";
+        self.press(if sees(self, one) { one } else { many });
         self.rest();
     }
 
@@ -357,7 +374,7 @@ fn looks_are_there_the_next_time() {
     assert_eq!(a.names_there()[0], "Sunday");
     assert_eq!(look(&a, 1), was);
     // Forgotten there and brought back: the library knows its looks again.
-    a.app.forget(&thing);
+    a.app.remove(&thing);
     a.rest();
     assert_eq!((a.items().len(), a.on_track().len()), (1, 1));
     a.go_to_library();
@@ -406,7 +423,7 @@ fn the_messages_undo_brings_looks_along() {
             a.go_to_library();
             for _ in 0..2 {
                 let id = a.items()[0].id.clone();
-                a.app.forget(&pages::Thing::Stored(id));
+                a.app.remove(&pages::Thing::Stored(id));
                 a.rest();
             }
         } else {
@@ -424,8 +441,19 @@ fn the_messages_undo_brings_looks_along() {
             a.call("ghosts.set", json!({ "ghosts": "g3", "name": "Other" }));
             a.rest();
         }
-        a.says("2 ghosts are forgotten.");
-        a.press("Undo");
+        if locked {
+            // Two actions: the way back for both is in the bin.
+            a.says("\"Drive 2\" is in the recycle bin.");
+            a.press("Open the recycle bin");
+            a.turns(2);
+            a.press("Put all back");
+            a.rest();
+            a.app.desk.page = Page::Views;
+            a.app.desk.notices.clear();
+        } else {
+            a.says("2 ghosts are in the recycle bin.");
+            a.press("Undo");
+        }
         a.rest();
         let numbers: Vec<u32> = a.on_track().iter().map(|g| g.0).collect();
         assert_eq!(numbers, [1, 2, 3], "{what}");
@@ -457,7 +485,7 @@ fn a_lock_survives_the_library() {
     a.call("ghosts.set", json!({ "ghosts": "g1", "locked": true }));
     a.rest();
     let id = a.items()[0].id.clone();
-    a.app.forget(&pages::Thing::Stored(id));
+    a.app.remove(&pages::Thing::Stored(id));
     a.rest();
     assert!(a.on_track().is_empty());
     a.undo_key();
@@ -618,6 +646,11 @@ fn the_last_copy_is_asked_about() {
     a.call("ghosts.remove", json!({ "ghosts": "g1" }));
     a.rest();
     assert!(a.items().is_empty());
+    // It is in the recycle bin: nothing is lost before that is emptied.
+    assert_eq!(a.app.host.unsaved(), none);
+    a.empty_the_bin();
+    a.app.desk.page = Page::Views;
+    a.rest();
     assert_eq!(a.app.host.unsaved(), ["Drive 1, copy"]);
     // It comes back with the game, and the library has not taken it.
     a.app.host.drives_may_go = true;
@@ -718,12 +751,13 @@ fn one_ghost_one_truth() {
     // Forgotten in the library: off the track, too. Undo brings the same one back.
     a.go_to_library();
     let id = a.items()[0].id.clone();
-    a.app.forget(&pages::Thing::Stored(id));
+    a.app.remove(&pages::Thing::Stored(id));
     a.rest();
     assert!(a.items().is_empty() && a.on_track().is_empty());
-    a.says("Forgotten.");
+    a.says("\"Drive 1\" is in the recycle bin.");
     a.press("Undo");
     a.rest();
+    a.says("\"Drive 1\" is back.");
     assert_eq!(a.names_kept(), ["Drive 1"]);
     assert_eq!(
         a.on_track(),
@@ -740,11 +774,12 @@ fn one_ghost_one_truth() {
         .send(GhostsFollow::of(GhostKey::Number(1)));
     a.turns(3);
     a.go_to_ghosts();
-    a.press("Forget it");
+    a.press("Move to the bin");
     a.rest();
     assert!(a.items().is_empty() && a.on_track().is_empty());
-    a.says("Forgotten.");
+    a.says("\"Drive 1\" is in the recycle bin.");
     a.undo_key();
+    assert!(!a.w.text.contains("is in the recycle bin"), "it is not");
     assert_eq!(
         (a.names_kept(), a.names_there()),
         (vec!["Drive 1".into()], vec!["Drive 1".into()])
@@ -753,7 +788,7 @@ fn one_ghost_one_truth() {
     a.call("ghosts.set", json!({ "ghosts": "silver", "shown": true }));
     let id = a.items()[0].id.clone();
     a.app.desk.notices.clear();
-    a.app.forget(&pages::Thing::Stored(id));
+    a.app.remove(&pages::Thing::Stored(id));
     a.rest();
     a.call("ghosts.set", json!({ "ghosts": "silver", "shown": false }));
     a.press("Undo");
@@ -791,8 +826,11 @@ fn undone_drives_wait_for_an_answer() {
             assert_eq!(a.names_kept().len(), if is_kept { left } else { 0 });
         }
         a.says("Drive 3, Drive 2 and Drive 1 were undone.");
-        // What a browser goes by before the page is left.
-        assert_eq!(a.unsaved(), ["Drive 3", "Drive 2", "Drive 1"]);
+        // What a browser goes by before the page is left: what is in the recycle bin is not lost.
+        let lost = ["Drive 3", "Drive 2", "Drive 1"].map(String::from);
+        let none = Vec::<String>::new();
+        assert_eq!(a.unsaved(), if is_kept { none } else { lost.to_vec() });
+        assert_eq!(a.w.text.contains("In the recycle bin."), is_kept);
         a.press("Bring them back");
         a.rest();
         assert_eq!(a.names_there(), ["Drive 1", "Drive 2", "Drive 3"]);
@@ -822,13 +860,16 @@ fn undone_drives_wait_for_an_answer() {
         // The game goes, and what was undone is asked about, and is still there.
         a.undo_key();
         a.go_to_library();
-        a.app.act(&pages::Act::Forget(pages::Thing::Game), &a.w.ctx);
+        a.app.act(&pages::Act::Remove(pages::Thing::Game), &a.w.ctx);
         a.turns(2);
-        a.says("not kept on this device");
-        a.press("Forget anyway");
+        if !is_kept {
+            a.says("not kept on this device");
+            a.press("Forget anyway");
+        }
         a.rest();
         assert!(a.app.desk.game.is_none());
-        assert!(!a.app.host.shell().session().unsaved().is_empty());
+        let is_safe = a.app.host.shell().session().unsaved().is_empty();
+        assert_eq!(is_safe, is_kept);
         a.app.show_game(Rc::new(rom()));
         a.app.desk.page = Page::Views;
         a.rest();
@@ -839,22 +880,22 @@ fn undone_drives_wait_for_an_answer() {
         // Until somebody lets it go.
         a.undo_key();
         let before = a.unsaved().len();
-        a.press("Let it go");
+        a.press(if is_kept { "OK" } else { "Let it go" });
         a.turns(2);
-        assert_eq!(a.unsaved().len(), before - 1);
+        assert_eq!(a.unsaved().len(), if is_kept { 0 } else { before - 1 });
         assert!(!a.w.text.contains("was undone"));
     }
 }
 
-/// Ghosts that were forgotten or closed one after the other all come back, whatever has been done in between.
+/// Ghosts that were moved to the bin or closed one after the other all come back, whatever has been done in between.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn forgotten_ghosts_stay_in_their_message() {
+fn ghosts_that_go_have_one_message() {
     let dir = Folder::new("gone-ghosts");
-    let forget = |a: &mut App, n: usize| {
+    let bin = |a: &mut App, n: usize| {
         for _ in 0..n {
             let id = a.items()[0].id.clone();
-            a.app.forget(&pages::Thing::Stored(id));
+            a.app.remove(&pages::Thing::Stored(id));
             a.rest();
         }
     };
@@ -864,29 +905,27 @@ fn forgotten_ghosts_stay_in_their_message() {
         a.drive(80 + i);
     }
     let all = ["Drive 1", "Drive 2", "Drive 3"];
-    forget(&mut a, 2);
-    a.says("2 ghosts are forgotten. If you have them as files, those stay.");
+    bin(&mut a, 2);
+    // One after the other are two actions. The message is about the last one, and shows the way to the others.
+    a.says("\"Drive 2\" is in the recycle bin.");
+    assert!(a.sees("Open the recycle bin") && !a.w.text.contains("\"Drive 1\""));
     assert_eq!(
         (a.names_kept(), a.names_there()),
         (vec!["Drive 3".into()], vec!["Drive 3".into()])
     );
-    // The dialog opens, whatever comes of it; a file is chosen; one is dropped.
-    a.app.act(&pages::Act::Add, &a.w.ctx);
-    a.turns(2);
-    a.says("2 ghosts are forgotten.");
-    a.pick(&dir.file("nothing.txt", b"nothing at all"));
-    a.says("2 ghosts are forgotten.");
+    // Something new begins, and the message goes. They are in the bin all the same.
     a.drop_files(&[dir.file("Dunes.bin", &medal("des/easy/1", Medal::Gold))]);
     a.rest();
-    a.says("2 ghosts are forgotten.");
-    a.app.desk.notices.retain(|n| n.text.contains("2 ghosts"));
-    a.turns(1);
-    a.press("Undo");
+    assert!(!a.w.text.contains("in the recycle bin."));
+    a.app.act(&pages::Act::OpenBin, &a.w.ctx);
+    a.turns(2);
+    a.press("Put all back");
     a.rest();
+    a.says("2 ghosts are back.");
+    a.app.desk.page = Page::Views;
+    a.turns(2);
     assert_eq!(a.names_there(), all, "with their numbers, so in this order");
-    let mut kept = a.names_kept();
-    kept.sort();
-    assert_eq!(kept, ["Drive 1", "Drive 2", "Drive 3", "Dunes"]);
+    assert_eq!(a.names_kept(), ["Drive 1", "Drive 2", "Drive 3", "Dunes"]);
     assert_eq!(a.unsaved(), Vec::<String>::new());
 
     // One comes back in another way: the message has the other one, and nothing is there twice.
@@ -897,16 +936,17 @@ fn forgotten_ghosts_stay_in_their_message() {
         a.app.host.studio().read().file_of(number?.0)
     };
     let bytes = file(&a, &first).expect("on this track");
-    forget(&mut a, 2);
-    a.says("2 ghosts are forgotten.");
-    a.open(&dir.file("again.ghost", &bytes));
+    a.call("ghosts.remove", json!({ "ghosts": ["g1", "g2"] }));
     a.rest();
-    a.says("Forgotten. If you have it as a file, that stays.");
-    assert!(!a.w.text.contains("2 ghosts are"));
+    a.says("2 ghosts are in the recycle bin.");
+    // As a file, without the window having begun something new.
     a.app
-        .desk
-        .notices
-        .retain(|n| n.text.starts_with("Forgotten"));
+        .loader
+        .load_path(&a.w.ctx, dir.file("again.ghost", &bytes));
+    a.rest();
+    a.says("\"Drive 2\" is in the recycle bin.");
+    assert!(!a.w.text.contains("2 ghosts are"));
+    a.app.desk.notices.retain(|n| n.text.contains("Drive 2"));
     a.turns(1);
     a.press("Undo");
     a.rest();
@@ -929,12 +969,17 @@ fn forgotten_ghosts_stay_in_their_message() {
     a.says("Closed. It was not kept.");
     close(&mut a);
     a.says("2 ghosts are closed. They were not kept.");
-    forget(&mut a, 1);
-    a.says("3 ghosts are closed or forgotten.");
+    bin(&mut a, 1);
+    a.says("\"Drive 1\" is in the recycle bin.");
+    a.says("2 ghosts are closed. They were not kept.");
     assert!(a.on_track().is_empty() && a.items().is_empty());
-    a.press("Undo");
-    a.rest();
-    assert_eq!(a.names_there(), all);
+    for _ in 0..2 {
+        a.press("Undo");
+        a.rest();
+    }
+    let mut there = a.names_there();
+    there.sort();
+    assert_eq!(there, all);
     assert_eq!(
         (a.names_kept(), a.unsaved()),
         (
@@ -1079,14 +1124,14 @@ fn the_library_reaches_drives_that_wait() {
     );
     assert_eq!(waits(&a), none);
 
-    // Kept, and forgotten again: it does not come back either, unless by Undo.
+    // Kept, and moved to the bin: it does not come back either, unless by Undo.
     for comes_back in [false, true] {
         let mut a = closed();
         a.press("Keep it");
         a.rest();
-        a.press("Forget");
+        a.press("Move to the bin");
         a.rest();
-        a.says("Forgotten.");
+        a.says("\"Drive 1\" is in the recycle bin.");
         assert_eq!(waits(&a), none);
         if comes_back {
             a.press("Undo");
@@ -1147,7 +1192,7 @@ fn an_undone_drive_comes_as_a_file() {
             dir.file("Mine.ghost", &bytes)
         };
         a.undo_key();
-        a.says("Drive 1 was undone.");
+        a.says("Drive 1 was undone. In the recycle bin.");
         if elsewhere {
             a.track("des/easy/1");
         }
@@ -1188,12 +1233,14 @@ fn undone_drives_are_named_everywhere() {
     }
     // Without the game it cannot come back, and the bar says what it takes.
     a.app.host.drives_may_go = true;
-    a.app.act(&pages::Act::Forget(pages::Thing::Game), &a.w.ctx);
+    a.app.act(&pages::Act::Remove(pages::Thing::Game), &a.w.ctx);
     a.rest();
     assert_eq!(said(&a), 1);
     a.says("Bring it back: add your game first.");
     assert!(!a.w.places.iter().any(|(t, _)| t == "Bring it back"));
-    a.press("Let it go");
+    a.app.desk.notices.clear();
+    a.turns(1);
+    a.press("OK");
     a.turns(2);
     assert_eq!(said(&a), 0);
     assert!(!a.app.host.shell().session().has_unsaved());
@@ -1208,7 +1255,7 @@ fn drives_that_wait_for_a_game_are_named() {
     a.rest();
     a.drive(90);
     a.app.host.drives_may_go = true;
-    a.app.act(&pages::Act::Forget(pages::Thing::Game), &a.w.ctx);
+    a.app.act(&pages::Act::Remove(pages::Thing::Game), &a.w.ctx);
     a.rest();
     assert!(a.app.desk.game.is_none() && a.unsaved().is_empty());
     assert!(a.app.host.shell().session().has_unsaved());
@@ -1242,8 +1289,7 @@ fn the_window_asks_before_drives_go() {
     a.drive(90);
     assert!(closes(&mut a), "it is kept");
     a.undo_key();
-    assert!(!closes(&mut a));
-    a.says("Drive 1 is not kept on this device. It goes for good.");
+    assert!(closes(&mut a), "it is in the recycle bin");
     a.press("Bring it back");
     a.rest();
     assert!(closes(&mut a));
@@ -1347,12 +1393,15 @@ fn drives_go_by_the_box() {
     a.press("Don't keep it");
     a.rest();
     assert!(a.items().is_empty() && a.names_there() == ["Drive 1"]);
-    assert_eq!(a.unsaved(), ["Drive 1"]);
     assert!(a.app.desk.notices.is_empty(), "said once");
-    // Saved as a file, there is nothing to warn of.
-    a.app.host.studio().tell_saved(1);
-    a.turns(3);
+    // It is in the recycle bin, whatever the box says: there is nothing to warn of.
+    a.says("Drive 1 is in the recycle bin.");
     assert_eq!(a.unsaved(), Vec::<String>::new());
+    a.press("Put it back");
+    a.rest();
+    assert_eq!(a.names_kept(), ["Drive 1"]);
+    a.press("Don't keep it");
+    a.rest();
     // Closed on the page, which is not for good.
     a.go_to_library();
     a.press("Close");
@@ -1389,7 +1438,7 @@ fn a_drive_that_cannot_be_stored_is_spoken_of() {
     }
 }
 
-/// Another window has forgotten it: here it stays, but nobody says that it is kept. And what another window keeps comes here.
+/// Another window has moved it to the bin: here it stays, but nobody says that it is kept. And what another window keeps comes here.
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn two_windows_with_the_same_drives() {
@@ -1403,7 +1452,7 @@ fn two_windows_with_the_same_drives() {
     a.rest();
     assert_eq!(a.names_there(), ["Drive 1", "Drive 2"]);
     let id = b.items()[0].id.clone();
-    b.app.forget(&pages::Thing::Stored(id));
+    b.app.remove(&pages::Thing::Stored(id));
     b.rest();
     a.comes_back();
     a.rest();
@@ -1414,11 +1463,18 @@ fn two_windows_with_the_same_drives() {
             vec!["Drive 1".into(), "Drive 2".into()]
         )
     );
+    let stored = |a: &App| a.app.host.studio().read().stored(1);
+    assert_eq!(stored(&a), Some(Stored::Binned));
+    assert_eq!(a.unsaved(), Vec::<String>::new(), "it is not lost");
+    // The bin is emptied there: from now on it is only here.
+    b.empty_the_bin();
+    a.comes_back();
+    a.rest();
+    assert_eq!(stored(&a), Some(Stored::Open { can: true }));
     assert_eq!(
-        a.app.host.studio().read().stored(1),
-        Some(Stored::Open { can: true })
+        (a.names_there().len(), a.unsaved()),
+        (2, vec!["Drive 1".into()])
     );
-    assert_eq!(a.unsaved(), ["Drive 1"]);
 }
 
 /// Files of ghosts: onto the open track if they fit, else with a button that opens theirs; and a question where only a person knows.
@@ -2688,7 +2744,7 @@ fn no_ghosts_name_is_logged() {
     a.go_to_library();
     let ids: Vec<_> = a.items().into_iter().map(|i| i.id).collect();
     for id in ids {
-        a.app.forget(&pages::Thing::Stored(id));
+        a.app.remove(&pages::Thing::Stored(id));
         a.rest();
     }
     drop(a);

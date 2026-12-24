@@ -14,19 +14,22 @@ pub mod bundle;
 pub mod folder;
 pub mod ghost;
 pub mod index;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod live;
 pub mod pages;
 pub mod rules;
 pub mod store;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use web_time::{Duration, Instant};
 
-use index::{Edit, Index, Item, Setting, Settings};
+use index::{Edit, Index, Item, Meant, Setting, Settings};
 use store::{Answer, Before, Found, Trouble};
 
 /// Bytes on their way into the store. In a browser they are out of our memory at once.
@@ -86,6 +89,78 @@ struct Reply {
     settings: Option<(bool, Settings)>,
 }
 
+/// The list as the app has it, with what every frame asks of it. That is found out once for each list that comes, and not for each of thousands of things in
+/// every picture.
+struct Listed {
+    index: Index,
+    /// Where on the list a file is: [`Index::with_file`].
+    files: HashMap<String, usize>,
+    /// The same for [`Index::binned_with`].
+    binned: HashMap<String, usize>,
+    bin: InBin,
+    is_full: bool,
+    /// The highest number in the name of a drive, also of one in the bin: that can come back.
+    highest_drive: u32,
+}
+
+/// What there is to say about the recycle bin.
+#[derive(Default)]
+pub struct InBin {
+    /// Where its things are on the list, what went there last first.
+    pub order: Vec<usize>,
+    pub all: Vec<Meant>,
+    /// "1 save and 12 ghosts". Nothing, if nothing is in it.
+    pub what: String,
+    pub len: u64,
+    pub has_ghosts: bool,
+}
+
+impl Listed {
+    fn new(index: Index) -> Self {
+        let mut files = HashMap::new();
+        let mut binned: HashMap<String, usize> = HashMap::new();
+        let mut order = Vec::new();
+        for (at, i) in index.items.iter().enumerate() {
+            files.entry(i.file.clone()).or_insert(at);
+            if !i.is_in_bin() {
+                continue;
+            }
+            order.push(at);
+            if !i.can_come_back() {
+                continue;
+            }
+            // Of several the one that was moved there last.
+            let is_older = |old: &usize| index.items[*old].binned_at() > i.binned_at();
+            if !binned.get(i.own_file()).is_some_and(is_older) {
+                binned.insert(i.own_file().to_owned(), at);
+            }
+        }
+        order.sort_by_key(|at| std::cmp::Reverse(index.items[*at].binned_at()));
+        let there: Vec<&Item> = order.iter().map(|at| &index.items[*at]).collect();
+        let kinds: Vec<&str> = there.iter().map(|i| i.own_kind()).collect();
+        let bin = InBin {
+            all: there.iter().map(|i| i.meant()).collect(),
+            what: match kinds.is_empty() {
+                true => String::new(),
+                false => rules::list_of(&kinds),
+            },
+            len: Index::len_of(there.iter().copied()),
+            has_ghosts: kinds.contains(&index::GHOST),
+            order,
+        };
+        let ghosts = index.items.iter().filter(|i| i.own_kind() == index::GHOST);
+        let numbers = ghosts.filter_map(|i| tmds_session::drive_number(&i.name));
+        Self {
+            highest_drive: numbers.max().unwrap_or(0),
+            is_full: index.is_full(),
+            files,
+            binned,
+            bin,
+            index,
+        }
+    }
+}
+
 /// The settings, as [`Library::settings`] tells them.
 pub struct Stored<'a> {
     pub all: &'a Settings,
@@ -116,7 +191,11 @@ pub struct Library {
     /// It has not come in time.
     silent: bool,
     pub patience: Duration,
-    index: Option<Index>,
+    index: Option<Listed>,
+    /// How many lists have come: by that one knows whether it is another one.
+    pub lists: u64,
+    /// There were things on the list, and what has just been changed was another one, as new as on a first visit.
+    pub has_lost_all: bool,
     /// Whether games and saves are to be kept, as it is stored.
     keep: bool,
     /// The same as it has been chosen in this window, until it is stored.
@@ -187,6 +266,8 @@ impl Library {
             silent: false,
             patience: PATIENCE,
             index: None,
+            lists: 0,
+            has_lost_all: false,
             keep: true,
             chosen: None,
             trouble: None,
@@ -301,7 +382,33 @@ impl Library {
 
     /// The list as it was last seen. `None`: it has not been read, or cannot be.
     pub fn index(&self) -> Option<&Index> {
-        self.index.as_ref()
+        self.index.as_ref().map(|l| &l.index)
+    }
+
+    /// [`Index::with_file`], for every frame.
+    pub fn with_file(&self, file: &str) -> Option<&Item> {
+        let l = self.index.as_ref()?;
+        l.files.get(file).map(|at| &l.index.items[*at])
+    }
+
+    /// [`Index::binned_with`], for every frame.
+    pub fn binned_with(&self, own_file: &str) -> Option<&Item> {
+        let l = self.index.as_ref()?;
+        l.binned.get(own_file).map(|at| &l.index.items[*at])
+    }
+
+    /// [`Index::is_full`], for every frame.
+    pub fn is_full(&self) -> bool {
+        self.index.as_ref().is_some_and(|l| l.is_full)
+    }
+
+    pub fn bin(&self) -> Option<&InBin> {
+        self.index.as_ref().map(|l| &l.bin)
+    }
+
+    /// The highest number that a drive has in its name.
+    pub fn highest_drive(&self) -> u32 {
+        self.index.as_ref().map_or(0, |l| l.highest_drive)
     }
 
     /// Why nothing can be kept, if that is so.
@@ -371,8 +478,11 @@ impl Library {
             .filter(|t| matches!(t, Trouble::Refused | Trouble::Newer));
         if self.trouble == Some(Trouble::Newer) {
             self.index = None;
-        } else if index.is_some() {
-            self.index = index;
+        } else if let Some(index) = index {
+            let had = self.index().is_some_and(|i| !i.items.is_empty());
+            self.has_lost_all = had && matches!(done, Done::Changed(..)) && index.was_new();
+            self.index = Some(Listed::new(index));
+            self.lists += 1;
         }
         Some(done)
     }

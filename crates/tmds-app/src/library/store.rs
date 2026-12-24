@@ -5,7 +5,7 @@
 use super::index::{Edit, Setting};
 use super::index::{Index, Settings};
 #[cfg(all(test, not(target_arch = "wasm32")))]
-use super::index::{keeps, settings, settings_with, settings_without_choices};
+use super::index::{bin_name, keeps, settings, settings_with, settings_without_choices};
 
 /// Why something did not work. No text in it: what is said is in `flow.rs`, and nothing of the system's own words, which could name a
 /// folder.
@@ -15,13 +15,14 @@ pub enum Trouble {
     Refused,
     /// No room.
     Full,
+    /// The list is as long as it may be ([`super::index`]). Nothing has happened.
+    TooMany,
     /// The stored file is not what it was, or is not there. Only what has been read whole is called so.
     Damaged,
     /// What was meant is not there any more as it was: another window has changed it. Nothing has happened.
     Changed,
     /// It is off the list, but its bytes could not be removed yet: another program uses them. The next [`Store::load`] tries again. A
     /// browser removes both or nothing.
-    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
     Left,
     /// The library was written by a newer version, and is left alone.
     Newer,
@@ -147,6 +148,10 @@ pub struct Kept {
     pub on_choose: Option<Trouble>,
     /// How long every call takes.
     pub takes: std::time::Duration,
+    /// It makes a change, and says this all the same.
+    pub does_and_says: Option<Trouble>,
+    /// How many changes it has made.
+    pub changes: usize,
     /// While it is shut, every call waits ([`Memory::shut`]).
     gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     /// Something was kept, and is gone.
@@ -212,7 +217,7 @@ impl Store for Memory {
         kept.on_read.map_or(Ok(()), Err)?;
         let bytes = kept.files.get(file).ok_or(Trouble::Damaged)?;
         let hash = sha1_smol::Sha1::from(bytes).digest().to_string();
-        if bytes.len() as u64 != len || hash != file {
+        if bytes.len() as u64 != len || hash != file && bin_name(&hash) != file {
             return Err(Trouble::Damaged);
         }
         Ok(bytes.clone())
@@ -227,15 +232,26 @@ impl Store for Memory {
         };
         fails.map_or(Ok(()), Err)?;
         let mut index = kept.index.clone().unwrap_or_default();
-        index.apply(edit, now())?;
+        let mut damaged = index.renamed_by(edit);
+        damaged.retain(|name| {
+            let hash = |b: &Vec<u8>| sha1_smol::Sha1::from(b).digest().to_string();
+            let own = kept.files.get(name).map(hash);
+            !own.is_some_and(|own| own == *name || bin_name(&own) == *name)
+        });
+        let second = index.make_with(edit, now(), &damaged)?;
+        kept.changes += 1;
         if let Some(new) = new {
             kept.files.insert(new.file.clone(), bytes.to_vec());
+        }
+        for (from, to) in second {
+            let bytes = kept.files.get(&from).ok_or(Trouble::Damaged)?.clone();
+            kept.files.insert(to, bytes);
         }
         for gone in index.gone.drain(..) {
             kept.files.remove(&gone);
         }
         kept.index = Some(index.clone());
-        Ok(index)
+        kept.does_and_says.map_or(Ok(index), Err)
     }
     fn choose(&mut self, choice: &Setting) -> Answer<()> {
         let mut kept = self.kept()?;
