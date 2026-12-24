@@ -7,7 +7,8 @@ use std::fmt;
 
 use super::header::{NAME_FIELD_LEN, NO_RETRIES, RetryGoals, SavedDate, TimeGoals};
 use super::packed::{PackedPiece, PackedTrack, packed_len};
-use crate::pieces::Environment;
+use super::track::{Missing, missing, starts_multilap};
+use crate::pieces::{Catalog, Environment};
 use crate::tracks::{Difficulty, GRID_SIZE, RALLY_FIRST_ID, TimeOfDay, custom_medal_times};
 
 /// Characters the game's keyboard lets one type (`FileNameEntryScreen`): fewer than the field has room for.
@@ -212,6 +213,56 @@ pub struct NewTrack {
 }
 
 impl NewTrack {
+    /// A track that was read, to be put into another save under a name of the person's choice. `None` if its environment or time of day is none.
+    ///
+    /// - **The goals go with it only if it can be raced to the end** ([`missing`]): they tell the game that somebody has done that.
+    /// - Without a multilap start the laps are 1, as the game's editor has them.
+    /// - Whose name was on it before is left out: it can be another person's.
+    pub fn of_packed(
+        track: &PackedTrack,
+        catalog: &Catalog,
+        name: GameName,
+        author: Option<GameName>,
+        date: SavedDate,
+    ) -> Option<Self> {
+        let h = &track.header;
+        let is_whole = missing(track, catalog)
+            .iter()
+            .all(|m| *m == Missing::AuthorRun);
+        let of_race = is_whole && !h.is_platform;
+        let of_platform = is_whole && h.is_platform;
+        Some(Self {
+            name,
+            author,
+            environment: h.environment?,
+            time_of_day: h.time_of_day?,
+            is_platform: h.is_platform,
+            laps: if starts_multilap(track, catalog) {
+                h.lap_count
+            } else {
+                1
+            },
+            difficulty: h.difficulty().unwrap_or(Difficulty::Practice),
+            date,
+            times: if of_race { h.times } else { TimeGoals::NONE },
+            retries: if of_platform {
+                h.retries
+            } else {
+                RetryGoals::NONE
+            },
+            pieces: track.pieces.clone(),
+        })
+    }
+
+    /// Whether the game lists it for racing (`TrackInfo::isValidated`), or only in its editor.
+    pub fn is_driven(&self) -> bool {
+        if self.is_platform {
+            self.retries != RetryGoals::NONE
+        } else {
+            self.times != TimeGoals::NONE
+        }
+    }
+
     /// What keeps it from being packed; empty for a good one.
     pub fn problems(&self) -> Vec<PackProblem> {
         let mut out = Vec::new();

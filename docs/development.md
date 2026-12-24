@@ -84,6 +84,7 @@ The `tmds` binary (`crates/tmds-cli`) reads your ROM; it refuses any other image
 cargo run -p tmds-cli -- rom info  "C:\path\to\TrackMania DS (U).nds"
 cargo run -p tmds-cli -- rom ls    "C:\path\to\TrackMania DS (U).nds"
 cargo run -p tmds-cli -- saves show "C:\path\to\save.sav"   # the tracks in a save; it is only read
+cargo run -p tmds-cli -- saves add-track --help             # a copy of a save with one more track in it
 cargo run -p tmds-cli -- vfs ls    "C:\path\to\TrackMania DS (U).nds" Scripts/config
 cargo run -p tmds-cli -- vfs cat   "C:\path\to\TrackMania DS (U).nds" Scripts/config/vehicles.luac > vehicles.luac
 cargo run -p tmds-cli -- vfs extract "C:\path\to\TrackMania DS (U).nds" out\vfs   # --force to reuse a non-empty dir

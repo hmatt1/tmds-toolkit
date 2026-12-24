@@ -23,19 +23,19 @@ pub enum CopyError {
     Damaged,
     /// The game repairs such a place when it starts, and may write that over another track (save.md §3.3).
     #[error(
-        "a track in this save is damaged (place {0}). The game could overwrite another track while it repairs that, so nothing is added"
+        "a track in this save is damaged (slot {0}). The game could overwrite another track while it repairs that, so nothing is added"
     )]
     DamagedSlot(u8),
     /// Shorter than the chip, and with an end that does not belong to it: nobody knows what it would have to look like when it is longer.
     #[error("the end of this file does not fit the rest, so nothing is added")]
     OddEnd,
-    #[error("all {SLOT_COUNT} places are taken")]
+    #[error("all {SLOT_COUNT} slots are taken")]
     Full,
-    #[error("the save has a track of this name already (place {0})")]
+    #[error("the save has a track of this name already (slot {0})")]
     NameTaken(u8),
-    #[error("there is no such place: they are numbered 0 to 59")]
+    #[error("there is no such slot: they are numbered 0 to 59")]
     NoSuchSlot,
-    #[error("no track is saved at place {0}")]
+    #[error("no track is saved in slot {0}")]
     Free(u8),
     #[error("{}", first(.0))]
     Track(Vec<PackProblem>),

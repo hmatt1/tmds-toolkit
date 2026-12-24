@@ -3,7 +3,7 @@
 M21, step 6: a copy of the person's save with their track in it. What the game stores, how the copy is made, and what it would not take.
 `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried in the real game in an emulator, with made-up saves.
 
-**State (2026-12-24):** packing and the copy are built in `tmds-core` and proven against the game's own code (7), and so is the figure for the memory (3.2). Not built yet: the command line, the button.
+**State (2026-12-24):** packing and the copy are built in `tmds-core` and proven against the game's own code (7), and so are the figure for the memory (3.2) and the command line (6). Not built yet: the button, which waits for a review of everything that writes a save (6.1).
 
 **In short**
 
@@ -139,18 +139,32 @@ Everything comes from one block of 2 822 208 bytes, and the function that hands 
 
 ## 6. How it is used
 
-**First the command line,** new files only:
+**The command line,** new files only:
 
 ```
-tmds saves add-track <ROM> <SAVE> <TRACK> --out <NEW> [--name NAME] [--author NAME] [--replace PLACE]
-tmds saves remove-track <SAVE> <PLACE> --out <NEW>
+tmds saves add-track <ROM> <SAVE> --out <NEW> (--packed <FILE> | --from-save <SAVE> --from-slot <SLOT>)
+                     [--name NAME] [--author NAME] [--replace SLOT] [--time-of-day rise|day|set] [--date "2026-12-24 11:05"]
+tmds saves remove-track <SAVE> <SLOT> --out <NEW>
+tmds saves list <SAVE>
 ```
 
-- `<TRACK>` is the builder's `.tmdstrack`, once that branch is merged; a packed track (`tmds saves packed`); or a place of another save, `other.sav:12`.
-- It says the place, what is missing, and the memory. A path is never in a message (save.md §6).
-- `<NEW>` is created and not opened: if it is there, that is an error, also for `<SAVE>` itself.
+- **Where the track is from** is always said. A packed track cannot be recognised, so nobody guesses that a file is one. The builder's file gets an option of its own when that branch is merged.
+- **The name** stays, if the game can have it. A name that was typed and does not fit is answered with one that does; one out of a file is not repeated in a message (save.md §6).
+- **The author** is empty unless one is typed, also when the track is from another save: it is somebody's name.
+- **The date** is the computer's in UTC, since nothing here knows the time zone. The app has to give its own.
+- **If something is missing for a race to the end,** the goals stay behind, and it says what is missing and where the track is in the game.
+- `list` is another name for `show`. Several tracks at once: one after the other for now.
 
-**Then the app,** after a review: *Make a copy of my save with this track* at the track. It asks for the save, or takes the one in the library, shows name and place, and stores the new file where the person says. What is in the library stays what it was.
+**Then the app,** after the review: *Make a copy of my save with this track* at the track. It asks for the save, or takes the one in the library, shows name and slot, and stores the new file where
+the person says. What is in the library stays what it was.
+
+### 6.1 What there is to review
+
+| Writes | Where | What must hold |
+|---|---|---|
+| the bytes of a track | `custom/write.rs`, `NewTrack::pack` | nothing the game's editor could not have saved |
+| the bytes of a save | `save/copy.rs`, `SaveCopy::finish`; `save/record.rs`, `write_record` | nothing is given out that `check` has not compared with the original |
+| a file | `saves_cmd.rs` of `tmds-cli`, `write_new`, **the only place** | `create_new`: what is there is never opened for writing. Read back and compared; if that fails, the file it made is removed |
 
 ## 7. How it is checked
 
@@ -162,25 +176,32 @@ tmds saves remove-track <SAVE> <PLACE> --out <NEW>
 | 1200 changes in any order: 516 added, 344 replaced, 340 taken out | the same, after each one | the same |
 | After each of these the game starts with our file | `SaveTables::load`, `readTrack` | nothing reset or repaired, all 55 400 tracks read |
 | Refusals, both kinds of files, growing, damage, 1500 saves with random damage | tests without a ROM | refused, or as good as any |
+| The commands: what they refuse leaves no file and changes none; no name or path in a message | the program itself, with a word hidden in every place of a save | nothing got out |
 | The real game in an emulator: lists, race, editor, saved again | | as above, *In short* |
 
-`tmds-oracle/tests/into_the_game.rs`, `tmds-core/tests/into_the_game.rs`.
+`tmds-oracle/tests/into_the_game.rs`, `tmds-core/tests/into_the_game.rs`, `tmds-cli/tests/saves.rs`.
 
 **Not proven:** a real console and a real cartridge. DeSmuME and flash cards with our file, above all a `.dsv` that has grown. A track of the builder itself, which comes with its branch. Platform and Rally were in the lists and one Rally track in the editor, but none was driven to the finish from our file.
 
 ## 8. Steps
 
 1. **Packing and the copy** (built).
-2. The figure of 3.2 in `tmds-core`, with the measured tracks as its test (built).
-3. The command line, and the circle in the emulator with a track of the builder.
-4. Review. Then the button, after the builder's branch is merged.
+2. **The figure of 3.2,** with the measured tracks as its test (built).
+3. **The command line** (built).
+4. Review of 6.1.
+5. The builder's file as a source, and the whole circle in the emulator with a track of the builder, once its branch is merged.
+6. The button.
 
-## 9. Questions
+## 9. Decided
 
-| | Question | Default |
+By the owner, 2026-12-24:
+
+| | Question | Answer |
 |---|---|---|
-| 1 | A track that nobody has driven: refuse it? | **No.** It goes, and the person is told where it is in the game |
-| 2 | Does the app fill in the author? | **Empty,** unless somebody types one. The profile's name is not read out of the save |
-| 3 | A bit that opens *Puzzle* when the first track goes in | **Leave it alone** |
-| 4 | A name that is taken | **Ask** (4), never replace by itself |
-| 5 | A save with one damaged track | **Refuse,** and say which place. The game repairs it by itself when it starts with that save; then it can be tried again |
+| 1 | A track that nobody has driven | **It goes.** The person is told that it is in the editor until somebody has driven it |
+| 2 | The author | **Empty** unless somebody types a name. The profile's name is not read |
+| 3 | The bit that opens *Puzzle* | **Left alone** |
+| 4 | A name that is taken | **Ask:** in its place, or beside it as *MY TRACK 2* |
+| 5 | Too much for the game's memory | **A warning** below 40 KB, never a refusal |
+
+A save with a damaged track is refused, and which one is said. The game repairs it by itself when it starts with that save; then it can be tried again.

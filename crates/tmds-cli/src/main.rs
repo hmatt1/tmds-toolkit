@@ -129,8 +129,8 @@ enum Command {
     ///
     /// The assistant gets at no file but those in folders that are allowed here. It can read names of ghosts, which strangers may have written, if it asks for them.
     Mcp(studio_cmd::McpArgs),
-    /// Custom tracks: what a save file holds, and one of its tracks placed on the grid. Files are only read, and
-    /// nothing leaves this computer.
+    /// Custom tracks: what a save file holds, one of its tracks placed on the grid, and copies of a save with a track put in
+    /// or taken out. No file that is there is ever changed, and nothing leaves this computer.
     Saves {
         #[command(subcommand)]
         command: SavesCommand,
@@ -141,6 +141,7 @@ enum Command {
 enum SavesCommand {
     /// List the custom tracks of a save file: slot (0 to 59), names, type, environment, blocks, the author's result, and
     /// what is wrong with a slot. Reads raw saves (.sav) and DeSmuME's (.dsv). Needs no ROM.
+    #[command(visible_alias = "list")]
     Show {
         save: PathBuf,
         /// Print JSON instead of a table, without the names of tracks and authors. Times are in the keys ending in
@@ -169,6 +170,21 @@ enum SavesCommand {
         file: PathBuf,
         #[command(flatten)]
         options: CustomOptions,
+    },
+    /// Make a copy of a save with one more track in it, for the real game. SAVE stays as it is; the copy is a new file, all
+    /// else in it the same. It is read again and compared before this says that it worked. Make a copy of your own save
+    /// first all the same.
+    AddTrack(saves_cmd::AddTrack),
+    /// Make a copy of a save without the track of one slot. SAVE stays as it is; the copy is a new file. As when the game
+    /// deletes a track, its bytes stay in the file until another one is saved there.
+    RemoveTrack {
+        save: PathBuf,
+        /// The slot's number in `saves show`.
+        #[arg(value_parser = clap::value_parser!(u8).range(0..60))]
+        slot: u8,
+        /// The new file. It must not be there yet.
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -743,6 +759,13 @@ fn main() -> ExitCode {
         Command::Saves {
             command: SavesCommand::Packed { rom, file, options },
         } => custom_track(&options, |time| saves_cmd::load_packed(&rom, &file, time)),
+        Command::Saves {
+            command: SavesCommand::AddTrack(args),
+        } => saves_cmd::add_track(&args).and_then(|text| write_stdout(text.as_bytes())),
+        Command::Saves {
+            command: SavesCommand::RemoveTrack { save, slot, out },
+        } => saves_cmd::remove_track(&save, slot, &out)
+            .and_then(|text| write_stdout(text.as_bytes())),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
