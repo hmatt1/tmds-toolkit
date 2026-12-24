@@ -47,6 +47,10 @@ jobs:
       - name: Clippy (models, without a graphics library)
         run: cargo clippy -p tmds-models --locked -- -D warnings
 
+      # A library with a licence or a font that nobody has looked at is found here, and not only when the website is published.
+      - name: Licences of what is in the website
+        run: python3 tools/licences.py
+
       # A function in crates/tmds-app/clippy.toml that egui no longer has is only a warning, even with `-D warnings`, and forbids
       # nothing any more (docs/studio/session.md §4).
       - name: Every function that clippy.toml forbids exists
@@ -110,8 +114,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # As in the downloads: only there it has a window of its own for what it says.
       - name: Check the app
-        run: cargo check -p tmds-app --locked
+        run: |
+          cargo check -p tmds-app --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo check -p tmds-app --features no-console --locked
 
       - name: Tests of the video encoder
         run: cargo test -p tmds-video --locked

@@ -732,6 +732,51 @@ fn installing_is_offered_where_it_can_be() {
     }
 }
 
+/// Whose work is in it can be read on the website. On a computer it lies beside the program.
+#[test]
+fn the_licences_are_one_quiet_link() {
+    const LINK: &str = "Libraries and fonts in the toolkit";
+    for size in SIZES {
+        for place in PLACES {
+            let is_there = usize::from(place == Place::Browser);
+            let mut c = full(place);
+            let mut w = Window::new(None, [size[0], 1400]);
+            frames(&mut w, &mut c);
+            assert_eq!(how_many(&w, LINK), is_there, "{size:?}, {place:?}");
+            let mut f = First {
+                place,
+                save_waits: false,
+                trouble: None,
+                unread: false,
+                keep: true,
+                gone: false,
+                lost: false,
+                install: Install::No,
+            };
+            let mut w = Window::new(None, [size[0], 1400]);
+            first(&mut w, &mut f, None);
+            assert_eq!(how_many(&w, LINK), is_there, "start, {size:?}, {place:?}");
+        }
+    }
+}
+
+/// Which version it is, for a report of a mistake.
+#[test]
+fn the_version_is_said() {
+    let mut c = full(Place::Browser);
+    let mut w = Window::new(None, [390, 1600]);
+    frames(&mut w, &mut c);
+    assert!(
+        w.text
+            .contains(&format!("Version {}", tmds_core::version()))
+    );
+    // The website knows its own.
+    crate::site::tell_version(&w.ctx, "b8d93bda");
+    frames(&mut w, &mut c);
+    let number = env!("CARGO_PKG_VERSION");
+    assert!(w.text.contains(&format!("Version {number} (b8d93bda)")));
+}
+
 // --- the start page -----------------------------------------------------------------------------------------
 
 struct First {

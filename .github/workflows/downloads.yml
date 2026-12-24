@@ -1,6 +1,8 @@
-# Builds the ready-made programs for Windows and Linux, and puts them into a DRAFT of a release, which only the owners of the repository see
-# (docs/studio/downloads.md). Only by hand: Actions > Downloads > Run workflow. Nothing here publishes anything: a person does that, on the draft's page.
-# What does become public at once is a line in a public log, which says that these files were built here (the step "Vouch for them").
+# Builds the ready-made programs for Windows, and puts them into a DRAFT of a release, which only the owners of the repository see (docs/studio/downloads.md).
+# Only by hand: Actions > Downloads > Run workflow. Nothing here publishes anything: a person does that, on the draft's page.
+#
+# Two steps wait until the owner has approved them (the environment "downloads"): the draft, and, if somebody has asked for it, GitHub's word that these files were
+# made here. That one leaves a line in a public log which nobody can delete, so it comes last, when the draft has been tried.
 name: Downloads
 
 on:
@@ -10,6 +12,10 @@ on:
         description: "The version, as in Cargo.toml, such as 0.1.0"
         required: true
         type: string
+      vouch:
+        description: "Vouch for the files in a public log, for good. Not for a trial; only on main"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,12 +24,16 @@ concurrency:
   group: downloads
   cancel-in-progress: false
 
+# The actions are named by their commits: a tag can be moved to something else, a commit can't.
 jobs:
   # First, as it takes a moment and the rest half an hour.
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: It is the one in Cargo.toml, and new
@@ -32,7 +42,22 @@ jobs:
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::A version is three numbers, such as 0.1.0"; exit 1; }
           grep -qx "version = \"$VERSION\"" Cargo.toml || { echo "::error::Cargo.toml has another version. Change it there first"; exit 1; }
-          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"; then echo "::error::v$VERSION is published already"; exit 1; fi
+          # 2 says that there is none. Everything else, such as no connection, says nothing.
+          there=0; git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" || there=$?
+          case $there in
+            2) ;;
+            0) echo "::error::v$VERSION is published already"; exit 1 ;;
+            *) echo "::error::It could not be found out whether v$VERSION is published"; exit 1 ;;
+          esac
+      - name: The owner is asked before anything is written
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOUCH: ${{ inputs.vouch }}
+        run: |
+          # An environment that is not there would be made without a word, and would ask nobody.
+          rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/downloads" --jq '[.protection_rules[].type] | join(" ")') || rules=""
+          [[ " $rules " == *" required_reviewers "* ]] || { echo "::error::Settings > Environments needs one called downloads, with a required reviewer"; exit 1; }
+          if [[ "$VOUCH" == true && "$GITHUB_REF" != refs/heads/main ]]; then echo "::error::Only what is on main is vouched for"; exit 1; fi
 
   # The same as for every push.
   tests:
@@ -44,20 +69,27 @@ jobs:
     needs: tests
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.sum.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install && rustup show
       - run: python tools/downloads/pack.py --out out --version "$env:VERSION"
         env:
           VERSION: ${{ inputs.version }}
-      - uses: actions/upload-artifact@v7
+      # Other jobs of this run could put another file in its place. What this one says about itself they can't change.
+      - id: sum
+        shell: bash
+        run: echo "sha256=$(cd out && sha256sum *.zip | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
           path: out
           if-no-files-found: error
 
+  # For practice: everything is built and looked at, and nothing is kept. One licence is not settled yet (docs/studio/downloads.md). Nobody waits for this one.
   linux:
     needs: tests
     runs-on: ubuntu-latest
@@ -66,7 +98,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - run: dnf -y install gcc git binutils python3.12
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: |
@@ -75,41 +107,61 @@ jobs:
       - run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           rustup toolchain install && rustup show
-      - run: python3.12 tools/downloads/pack.py --out out --version "$VERSION"
-        env:
-          VERSION: ${{ inputs.version }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: linux
-          path: out
-          if-no-files-found: error
+      - run: python3.12 tools/downloads/pack.py --practice
 
   draft:
-    needs: [windows, linux]
+    needs: windows
     runs-on: ubuntu-latest
+    environment: downloads
     # Only this job may write, and it runs nothing that was built.
     permissions:
       contents: write
-      id-token: write
-      attestations: write
+    env:
+      VERSION: ${{ inputs.version }}
+      SHA256: ${{ needs.windows.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: windows
           path: out
-          merge-multiple: true
-      - name: Checksums
-        run: cd out && test "$(ls | wc -l)" = 2 && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Vouch for them
-        uses: actions/attest@v4
-        with:
-          subject-path: out/tmds-toolkit-*
+      - name: It is the file that was built
+        run: |
+          cd out
+          test "$(ls)" = "tmds-toolkit-$VERSION-windows-x64.zip"
+          echo "$SHA256  $(ls)" | sha256sum --check --strict -
+          sha256sum -- *.zip > SHA256SUMS.txt
       - name: A draft
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          VOUCH: ${{ inputs.vouch }}
         run: |
-          sed -e "s/{VERSION}/$VERSION/g" -e "s/{COMMIT}/${GITHUB_SHA::7}/g" tools/downloads/notes.md > notes.md
+          # Drafts are seen only by those who may write. If they can't be asked for, it stops here.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > there.txt
+          if grep -qx "v$VERSION" there.txt; then echo "::error::There is a draft or a release of v$VERSION. Delete the draft first"; exit 1; fi
+          if [[ "$VOUCH" != true ]]; then sed -i '/<!-- vouched -->/,/<!-- end -->/d' tools/downloads/notes.md; fi
+          sed -e '/^<!-- .* -->$/d' -e "s/{VERSION}/$VERSION/g" -e "s/{COMMIT}/${GITHUB_SHA::7}/g" tools/downloads/notes.md > notes.md
           gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "TrackMania DS toolkit $VERSION" --notes-file notes.md out/*
+
+  # Waits for the owner once more: until the draft has been tried. Whoever does not want it any more says no, and the draft stays as it is.
+  vouch:
+    if: inputs.vouch && github.ref == 'refs/heads/main'
+    needs: [windows, draft]
+    runs-on: ubuntu-latest
+    environment: downloads
+    permissions:
+      id-token: write
+      attestations: write
+    env:
+      SHA256: ${{ needs.windows.outputs.sha256 }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: out
+      - run: cd out && echo "$SHA256  $(ls)" | sha256sum --check --strict -
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: out/*.zip

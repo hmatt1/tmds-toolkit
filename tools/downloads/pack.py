@@ -1,9 +1,9 @@
 """Builds the download for the system it runs on (docs/studio/downloads.md): the app, `tmds`, a text for people, and everybody's licences, in one archive.
 
-    python tools/downloads/pack.py [--out FOLDER] [--version 0.1.0]
+    python tools/downloads/pack.py [--out FOLDER] [--version 0.1.0] [--practice]
 
-With `--version` it stops unless that is the number in Cargo.toml. The workflow `downloads.yml` calls the same script, so what is tried here is what is published.
-It stops if a program holds a path of this computer, needs something that not every computer has, or comes with a package whose licence nobody has looked at.
+With `--practice` it does everything, keeps nothing, and only says what would still be in the way. With `--version` it stops unless that is the number in Cargo.toml. The workflow `downloads.yml` calls the same script, so what is tried here is what is published.
+It stops if a program holds a path of this computer, needs something that not every computer has, or comes with a package whose licence is not settled (tools/licences.py).
 Only Python's own library is needed. Windows (x64) and Linux (x86_64).
 """
 
@@ -24,6 +24,9 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import licences  # noqa: E402
+
 WINDOWS = sys.platform == "win32"
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
 SYSTEM = "windows-x64" if WINDOWS else "linux-x86_64"
@@ -32,22 +35,6 @@ PROGRAMS = {"TMDS toolkit.exe": "tmds-app.exe", "tmds.exe": "tmds.exe"} if WINDO
 # The oldest glibc that the Linux programs may ask for: that of AlmaLinux 8, on which the workflow builds.
 GLIBC = (2, 28)
 LINUX_LIBRARIES = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "libgcc_s.so.1", "ld-linux-x86-64.so.2"}
-
-# All of these allow passing the programs on, if their text comes along. Another one has to be read by somebody before it is added here.
-FINE = {
-    "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "ISC", "Zlib", "BSL-1.0", "Unicode-3.0",
-    "Unlicense", "CC0-1.0", "OFL-1.1", "Ubuntu-font-1.0",
-}
-# Packages that bring fonts, with the names of the texts about them. Their own licence need not say it: sctk-adwaita only says MIT.
-FONTS = {
-    "epaint_default_fonts": r"fonts[\\/].*\.txt",
-    "sctk-adwaita": None,
-}
-CANTARELL = """The font Cantarell in it:
-Copyright (c) 2009-2011, Understanding Limited (dave@understandinglimited.com),
-Copyright (c) 2010-2011, Jakub Steiner (jimmac@gmail.com).
-This Font Software is licensed under the SIL Open Font License, Version 1.1: the text that begins with "SIL OPEN FONT LICENSE" below."""
-
 
 def run(*command, **how):
     return subprocess.run(command, cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8", **how).stdout
@@ -112,87 +99,19 @@ def linux_libraries(path):
 # --- licences ---
 
 
-def is_fine(expression):
-    """Whether everything that has to be kept can be: of `A OR B` one is enough."""
-    parts = re.sub(r"[()]", "", expression.replace("/", " OR ")).split(" AND ")
-    return all(any(one.strip() in FINE for one in part.split(" OR ")) for part in parts)
-
-
-def packages():
-    """Everything that is in the programs, with where its files are."""
-    listed = run("cargo", "tree", "--locked", "--target", TARGET, "-p", "tmds-app", "-p", "tmds-cli", "-e", "normal", "--prefix", "none", "-f", "{p}")
-    names = {tuple(line.split(" ")[:2]) for line in listed.splitlines() if line.strip()}
-    all_ = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))["packages"]
-    ours = [p for p in all_ if (p["name"], "v" + p["version"]) in names and p["source"]]
-    return sorted(ours, key=lambda p: (p["name"], p["version"]))
-
-
-def texts_of(package):
-    folder = os.path.dirname(package["manifest_path"])
-    files = [os.path.relpath(os.path.join(way, n), folder) for way, _, names in os.walk(folder) for n in names]
-    # What is only there for tests and examples is not in the program.
-    files = [f for f in files if not re.match(r"(?i)(tests?|examples?|docs?|benches)[\\/]", f)]
-    has_fonts = any(re.search(r"(?i)\.(ttf|otf|ttc|woff2?)$", f) for f in files)
-    if has_fonts and package["name"] not in FONTS:
-        sys.exit(f"{package['name']} brings a font: find its licence, and add it to FONTS")
-    about = r"(?i)(licen[cs]e|copying|notice|copyright|unlicense)"
-    fonts = FONTS.get(package["name"])
-    found = [f for f in files if re.match(about, os.path.basename(f)) or (fonts and re.fullmatch(fonts, f))]
-    texts = []
-    for f in sorted(found):
-        with open(os.path.join(folder, f), encoding="utf-8", errors="replace") as t:
-            texts.append(t.read().replace("\r\n", "\n").strip("\n"))
-    if package["name"] == "sctk-adwaita":
-        texts.append(CANTARELL)
-    return texts
-
-
-STANDARD = {"Apache-2.0": "apache license\nversion 2.0", "BSL-1.0": "boost software license - version 1.0", "OFL-1.1": "sil open font license version 1.1"}
-
-
-def licences():
-    all_ = packages()
-    unknown = [f"{p['name']} {p['version']}: {p['license']}" for p in all_ if not is_fine(p["license"] or "?")]
-    if unknown:
-        sys.exit("licences that nobody has looked at yet:\n" + "\n".join(unknown))
-    texts = {p["id"]: texts_of(p) for p in all_}
-    numbers, order = {}, []
-
-    def number(text):
-        key = re.sub(r"\s+", " ", text)
-        if key not in numbers:
-            order.append(text)
-            numbers[key] = len(order)
-        return numbers[key]
-
-    def standard(name):
-        """The licence itself, out of a package that has it."""
-        for text in (t for all_texts in texts.values() for t in all_texts):
-            if STANDARD[name] in re.sub(r"[ \t]+", " ", re.sub(r"\n\s+", "\n", text.lower())):
-                return text
-        sys.exit(f"no package has the text of {name}")
-
-    lines, without = [], []
-    for p in all_:
-        mine = texts[p["id"]]
-        if not mine:
-            # Some packages forget their texts. Those of today all allow one of these two, which need no name beside them.
-            fits = [n for n in ("Apache-2.0", "BSL-1.0") if n in re.split(r" OR |/", p["license"])]
-            if not fits:
-                sys.exit(f"{p['name']}: there is no licence text in it")
-            without.append(p["name"])
-            mine = [standard(fits[0])]
-        if p["name"] == "sctk-adwaita":
-            number(standard("OFL-1.1"))
-        at = ", ".join(str(number(t)) for t in mine)
-        lines.append(f"{p['name']} {p['version']}: {p['license']} (text {at})\n    {p['repository'] or ''}")
+def licences_text(practice):
+    listed, texts = licences.collect(TARGET, ["tmds-app", "tmds-cli"], practice)
+    lines = []
+    for p, chosen, numbers in listed:
+        choice = "" if all(len(part) == 1 for part in licences.offers(p["license"])) else f", chosen out of {p['license']}"
+        lines.append(f"{p['name']} {p['version']}: {' and '.join(chosen)}{choice} (text {', '.join(map(str, numbers))})\n    {p['repository'] or ''}")
     head = (
-        "The toolkit is made with these libraries and fonts. Thank you to everybody who has made them.\n"
-        "Their licences are below, each once, with the numbers that are named here. Where there is a choice (OR), all texts are here.\n"
+        "The toolkit is made with these libraries, and the fonts in them. Thank you to everybody who has made them.\n"
+        "Their licences are below, each once, with the numbers that are named here. Many can be used under one licence or another: then it says which one we have chosen.\n"
         "Rust's own library is in \"Rust.html\".\n"
     )
-    body = "\n\n".join(f"{'=' * 100}\n{n}\n{'=' * 100}\n\n{t}" for n, t in enumerate(order, 1))
-    print(f"licences: {len(all_)} packages, {len(order)} texts; without a text of their own: {', '.join(without)}")
+    body = "\n\n".join(f"{'=' * 100}\n{n}\n{'=' * 100}\n\n{t}" for n, t in enumerate(texts, 1))
+    print(f"licences: {len(listed)} libraries, {len(texts)} texts")
     return head + "\n" + "\n".join(lines) + "\n\n" + body + "\n"
 
 
@@ -246,6 +165,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", default=os.path.join(ROOT, "dist"))
     p.add_argument("--version", help="stops unless this is the number in Cargo.toml")
+    p.add_argument("--practice", action="store_true", help="keeps nothing of it")
     a = p.parse_args()
     number = re.search(r'^\[workspace\.package\]\nversion = "(.+?)"', read(os.path.join(ROOT, "Cargo.toml")).decode().replace("\r\n", "\n"), re.M)[1]
     if a.version and a.version != number:
@@ -257,7 +177,7 @@ def main():
     version = f"{number} ({commit})"
     print(f"{version}, {TARGET}", flush=True)
 
-    others = licences()
+    others = licences_text(a.practice)
     folder, places = build(commit)
     files = {}
     for name, built in PROGRAMS.items():
@@ -280,12 +200,16 @@ def main():
     rust = os.path.join(run("rustc", "--print", "sysroot").strip(), "share", "doc", "rust", "COPYRIGHT-library.html")
     files["Licences/Rust.html"] = (read(rust), False)
 
-    os.makedirs(a.out, exist_ok=True)
-    path = pack(f"tmds-toolkit-{number}-{SYSTEM}", files, a.out, when)
-    try_it(path, version)
-    for name, (data, _) in files.items():
-        print(f"  {len(data):>10}  {name}")
-    print(f"{hashlib.sha256(read(path)).hexdigest()}  {os.path.basename(path)}  {os.path.getsize(path)} bytes")
+    with tempfile.TemporaryDirectory() as nowhere:
+        out = nowhere if a.practice else a.out
+        os.makedirs(out, exist_ok=True)
+        path = pack(f"tmds-toolkit-{number}-{SYSTEM}", files, out, when)
+        try_it(path, version)
+        for name, (data, _) in files.items():
+            print(f"  {len(data):>10}  {name}")
+        print(f"{hashlib.sha256(read(path)).hexdigest()}  {os.path.basename(path)}  {os.path.getsize(path)} bytes")
+    if a.practice:
+        print("For practice: nothing of it was kept.")
 
 
 if __name__ == "__main__":

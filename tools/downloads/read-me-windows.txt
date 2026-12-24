@@ -9,19 +9,20 @@ How to start
 2. Open the folder and double-click "TMDS toolkit".
 3. Click "Add your game..." and choose your own copy of TrackMania DS (USA). It is not in this download.
 
-There is nothing to install. To be rid of it, delete this folder. What you have kept (your game, saves, drives and settings) is somewhere else:
-in the toolkit, "Library" shows where, and "Forget everything" there removes it.
+There is nothing to install.
 
 
 Windows says "Windows protected your PC"
 
-It says that of every program that few people have downloaded and that has no paid signature. This one has none. It does not mean that something was found.
-Click "More info", and then "Run anyway". It asks once for each version.
+Only go on if you have downloaded this from https://github.com/hmatt1/tmds-toolkit/releases. There it also says how you can check that.
+
+Windows says this of every program that few people have downloaded and that has no paid signature. This one has none. Click "More info", and then "Run anyway".
+It asks once for each version, and may ask in the same way for "Command line".
+
+If Windows says that it has FOUND something, a virus or a threat with a name, don't start it, and please tell us (at the end of this file).
 
 If there is no "Run anyway", or Windows says that Smart App Control has blocked it: this computer only starts signed programs, and we cannot change that.
 Please don't switch that protection off for us. The toolkit works in the browser as well, without any download: https://hmatt1.github.io/tmds-toolkit/
-
-Only start it if you have downloaded it from https://github.com/hmatt1/tmds-toolkit/releases. There it also says how you can check that.
 
 
 The command line (tmds)
@@ -33,7 +34,17 @@ a black window opens and shows what it can do. It never changes your game or you
 New versions
 
 The toolkit never asks a server for anything, so it does not know of new versions either. Look at the page above now and then. A new version goes into a folder
-of its own, and finds what the old one has kept.
+of its own, and finds what the old one has kept. Both share it, so don't use the old one any more then: if a newer one has changed how things are kept, the
+older one leaves all of it alone, and says so.
+
+
+To be rid of it
+
+1. In the toolkit: "Library", then "Forget everything...". That removes the copies of your game, your saves, drives and settings, and what is in the recycle bin.
+2. Delete this folder.
+3. What may be left is small: the folder tmds-toolkit in %LOCALAPPDATA% (type that into the address line of the Explorer). You can delete it.
+
+Your own files, from which you have added things, stay where they are.
 
 
 This is an unofficial fan project, free, and under the MIT licence. It is not affiliated with or endorsed by those who made the game. There is no game in it.

@@ -49,6 +49,7 @@ and delete them, as it can the library. They are all by the same author. An addr
 
 - **For the page itself** (`/tmds-toolkit/`, with whatever stands behind a `?`): the stored page, whether there is a network or not. So it starts at once, and page and program always fit.
 - **For any other file in our folder:** the stored one, of this version or else of another one that is still there, whatever it is called. The program's files have a hash of what is in them in their names, so an old name is never a new file. What is not stored comes from the network.
+- **The page with the licences** (`licences.html`, and Rust's beside it) is not among the stored files: it is 1.6 MB that nearly nobody opens. So its link needs the network. The same goes for `version.txt`, which says which version and which commit the server has now.
 - **For `sw.js` and `repair.html` nothing,** nor when a page asks for the page itself: that is the question what the server has now.
 
 The game's file, saves and ghosts are read from the disk or the library, and never fetched, so no worker can see them. It has no other listeners than `install`, `activate`, `fetch` and `message`, and knows two messages: `version` and `started`. It sends nothing anywhere.

@@ -421,6 +421,8 @@
       try {
         app = await window.tmdsStart('tmds_canvas');
         el('loading').hidden = true;
+        // The first letters are enough to tell versions apart.
+        if (version) app.site_version(version.slice(0, 8));
         tellSite();
         tellLink();
         // Not before: a first visit has enough to load.

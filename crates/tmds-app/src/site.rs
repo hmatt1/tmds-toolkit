@@ -51,6 +51,24 @@ pub fn tell(ctx: &egui::Context, site: Site) {
     ctx.request_repaint();
 }
 
+fn version_id() -> egui::Id {
+    egui::Id::unique("version of the site")
+}
+
+/// "0.1.0 (b8d93bda)" on the website: by what is in the site, as the page itself knows it. Were the commit in the program, each commit would be a new version of it.
+/// `version.txt` beside the page has both.
+pub fn version(ctx: &egui::Context) -> String {
+    match ctx.data(|d| d.get_temp::<String>(version_id())) {
+        Some(site) => format!("{} ({site})", env!("CARGO_PKG_VERSION")),
+        None => tmds_core::version().to_owned(),
+    }
+}
+
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+pub fn tell_version(ctx: &egui::Context, site: &str) {
+    ctx.data_mut(|d| d.insert_temp(version_id(), site.to_owned()));
+}
+
 fn link_id() -> egui::Id {
     egui::Id::unique("unknown link")
 }
@@ -89,7 +107,7 @@ mod web {
     use eframe::egui;
     use wasm_bindgen::prelude::wasm_bindgen;
 
-    use super::{Install, News, Site, tell, tell_link};
+    use super::{Install, News, Site, tell, tell_link, tell_version};
 
     #[wasm_bindgen]
     extern "C" {
@@ -129,6 +147,12 @@ mod web {
                 tell(ctx, Site { news, install });
             }
         });
+    }
+
+    /// For `index.html`, once.
+    #[wasm_bindgen]
+    pub fn site_version(version: &str) {
+        CTX.with_borrow(|ctx| ctx.iter().for_each(|ctx| tell_version(ctx, version)));
     }
 
     /// For `index.html`.

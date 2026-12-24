@@ -9,8 +9,7 @@ How to start
 2. Double-click "tmds-toolkit", or start it in a terminal: ./tmds-toolkit
 3. Click "Add your game..." and choose your own copy of TrackMania DS (USA). It is not in this download.
 
-There is nothing to install. To be rid of it, delete this folder. What you have kept (your game, saves, drives and settings) is somewhere else:
-in the toolkit, "Library" shows where, and "Forget everything" there removes it.
+There is nothing to install.
 
 It needs a 64-bit PC (x86_64) with glibc 2.28 or newer, which every larger system since 2019 has, a graphics card with a driver for Vulkan or OpenGL, and for
 choosing files a desktop with xdg-desktop-portal, which GNOME, KDE and most others have.
@@ -28,7 +27,12 @@ The command line (tmds)
 New versions
 
 The toolkit never asks a server for anything, so it does not know of new versions either. Look at https://github.com/hmatt1/tmds-toolkit/releases now and then.
-A new version goes into a folder of its own, and finds what the old one has kept.
+A new version goes into a folder of its own, and finds what the old one has kept. Both share it, so don't use the old one any more then.
+
+
+To be rid of it
+
+In the toolkit: "Library", then "Forget everything...". Then delete this folder, and tmds-toolkit in ~/.local/share.
 
 
 This is an unofficial fan project, free, and under the MIT licence. It is not affiliated with or endorsed by those who made the game. There is no game in it.

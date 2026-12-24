@@ -3644,6 +3644,7 @@ dependencies = [
  "tmds-core",
  "tmds-models",
  "tmds-render",
+ "tmds-rpc",
  "tmds-session",
  "tmds-sim",
  "tmds-video",

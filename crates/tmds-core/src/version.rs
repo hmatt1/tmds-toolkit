@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 /// "0.1.0 (1a2b3c4)": the number, and the commit that it was built from. Whoever publishes it says that while it is built (`TMDS_COMMIT`); without that it is
-/// "0.1.0 (own build)".
+/// "0.1.0 (own build)". The website says something else in its place: which version of the site it is, by its contents (`tmds-app`'s `site.rs`).
 #[must_use]
 pub fn version() -> &'static str {
     static TEXT: OnceLock<String> = OnceLock::new();

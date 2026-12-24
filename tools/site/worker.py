@@ -3,6 +3,8 @@
     python tools/site/worker.py crates/tmds-app/dist          # the site works without a network
     python tools/site/worker.py crates/tmds-app/dist --off    # the switch: ends all workers that are out there
 
+With `--commit` it also writes `version.txt`: which version this is, and which commit it was built from. That one is not stored, and no part of the version: a commit
+that changes nothing of the site makes no new version of it.
 Writes the version into index.html, and `sw.js` with the list of the files and their hashes. A build that this has not gone over has no worker.
 Only Python's own library is needed.
 """
@@ -19,7 +21,7 @@ WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crat
 VERSION = re.compile(rb'(<meta name="tmds-version" content=")[0-9a-f]*(">)')
 PROGRAM = re.compile(r"tmds-app-[0-9a-f]+(_bg\.wasm|\.js)")
 # Not stored: the worker itself, and the page that is there for when something is wrong with what is stored.
-NOT_STORED = {"sw.js", "repair.html"}
+NOT_STORED = {"sw.js", "repair.html", "version.txt", "licences.html", "licences-rust.html"}
 OTHERS = {"manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"}
 
 
@@ -33,7 +35,7 @@ def write(data, *path):
         f.write(data)
 
 
-def give(dist, off=False):
+def give(dist, off=False, commit=None):
     """Says what it has done."""
     page = read(dist, "index.html")
     page, places = VERSION.subn(rb"\g<1>\g<2>", page)
@@ -42,6 +44,8 @@ def give(dist, off=False):
     if off:
         write(page, dist, "index.html")
         write(read(WEB, "sw-off.js"), dist, "sw.js")
+        if commit:
+            write(f"without a version\n{commit}\n".encode(), dist, "version.txt")
         return "the switch: every worker ends"
     there = {n for n in os.listdir(dist) if not n.startswith(".")} - NOT_STORED - {"index.html"}
     program = {n for n in there if PROGRAM.fullmatch(n)}
@@ -70,6 +74,8 @@ def give(dist, off=False):
         worker = worker.replace(place, text.encode())
     write(page, dist, "index.html")
     write(worker, dist, "sw.js")
+    if commit:
+        write(f"{version}\n{commit}\n".encode(), dist, "version.txt")
     return f"version {version}: {len(listed)} files, {sum(map(len, files.values())) + len(page)} bytes"
 
 
@@ -77,5 +83,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("dist")
     p.add_argument("--off", action="store_true")
+    p.add_argument("--commit")
     a = p.parse_args()
-    print(give(a.dist, a.off))
+    print(give(a.dist, a.off, a.commit))

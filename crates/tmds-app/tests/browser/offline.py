@@ -352,6 +352,8 @@ def first_visit(b, c, one):
     site.do(KEPT)
     c.same("page, program and worker are of one version", site.do(STATE), [1, 1 if b.shows else None, True])
     c.is_so("no word of a new version", "new version" not in site.do("return texts() + document.getElementById('home_reload').textContent"))
+    if b.shows:
+        c.is_so("it says which version it is", site.do("return new RegExp(`Version [0-9.]+ .${meta().slice(0, 8)}.`).test(texts())"), site.do("return texts()"))
     asked = site.asked()
     if b.shows:
         for end in (".js", ".wasm"):
@@ -630,9 +632,12 @@ def mistakes(b, c, build, three):
     site.do("await wait(4000)")
     c.same("no note is left of a good start", site.do("return localStorage.getItem(`${SITE}starting`)"), None)
     # Somebody comes back after a few seconds, again and again: the note stays as old as it is.
-    was = site.do("const at = String(Date.now() - 4000); localStorage.setItem(`${SITE}starting`, at); return at")
+    was = site.do("const at = String(Date.now() - 1000); localStorage.setItem(`${SITE}starting`, at); return at")
     site.goes()
-    c.same("whoever is impatient gets to the buttons as well", site.do("await until(() => document.body.classList.contains('app-running')); return localStorage.getItem(`${SITE}starting`)"), was)
+    site.do("await until(() => document.body.classList.contains('app-running') || is_there('home_anew'))")
+    now = site.do("return is_there('home_anew') ? 'the buttons' : localStorage.getItem(`${SITE}starting`)")
+    # On a computer that is very busy the ten seconds may be over already.
+    c.is_so("whoever is impatient gets to the buttons as well", now in (was, "the buttons"), f"{now}, {was}")
     ready(b)
     site.do("await wait(4000)")
 

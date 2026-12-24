@@ -375,6 +375,8 @@ The same JSON on both sides, as `library.json` or as one record in the database:
   - If storing fails, nothing is said (3.3).
   - An older version, which knows `keys` and `smooth`, leaves the rest as it is. It stores those two whatever the box says; what it has stored so is read once, and goes with the next change of the box.
     When somebody unticks the box there, it leaves everything else behind: with the box unticked only `keys` and `smooth` count, and the rest is removed at the next start.
+- **What every later version has to keep to,** as soon as there are downloads: the first archive is the oldest version for ever, and somebody may start it beside a newer one, on the same library. It removes files in `files` that are named after their own contents and
+  are on no list that it knows (7.3). So **whatever a later version stores there has to be in `items`**, under a kind of its own if need be, as those are left alone; **or `version` goes up**, and then an older one touches nothing at all. A second list beside `items` would cost people their files.
 - **Newer `version`:** we read nothing and change nothing, and ask for a reload (web) or an update (desktop). Older ones are converted when read.
 - **Unreadable index,** or none although there are files: built again from the stored files, which are recognised by their contents. If one of them can't be read just then, no
   index is made, and the page offers **Try again**: without it that file would be missing for good, and on the desktop tidied away. Only the names are lost, and that is said. In a browser the files

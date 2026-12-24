@@ -68,6 +68,8 @@ winresource = { version = "0.1.34", default-features = false }
 # wgpu, same major as eframe 0.38's egui-wgpu. Native: the platform backends wgpu enables by
 # default. Web: WebGPU only, no WebGL2 fallback (see docs/app.md).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# What is never written over (`never_over`). It brings nothing that is not here anyway.
+tmds-rpc = { path = "../tmds-rpc" }
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "parking_lot", "dx12", "metal", "vulkan", "gles"] }
 
 # Blocks on the GPU in the model viewer's ROM tests (headless renders). Already in the tree.
