@@ -202,7 +202,7 @@ fn a_track_from_a_save_is_built_on() {
     let mut a = with_game(&Memory::default());
     a.open(&file);
     a.rest();
-    for (n, track) in [(1, &mine), (2, &other), (3, &other)] {
+    for (n, track) in [(1, &mine), (2, &other), (2, &other)] {
         let views = a.app.source_views.iter_mut();
         views.for_each(|v| v.open_track(known_as(track)));
         a.rest();
@@ -224,6 +224,7 @@ fn a_track_from_a_save_is_built_on() {
         s.doc.all_built().map(|(_, t)| t.name.to_string()).collect()
     };
     let one = "Copy of a track from mine";
-    assert_eq!(names, [one, &format!("{one} 2"), &format!("{one} 3")]);
+    // The second time the copy was opened again that nobody has changed.
+    assert_eq!(names, [one, &format!("{one} 2")]);
     assert_eq!(std::fs::read(&file).expect("reads"), bytes);
 }

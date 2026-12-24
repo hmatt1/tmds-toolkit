@@ -102,12 +102,14 @@ impl Work {
 }
 
 impl TracksView {
-    /// Whether the keys are shown in a line: until somebody has steered once, or for some seconds. The gas alone is no sign that they know them.
-    pub(in crate::tracks) fn trial_has_line(&self) -> bool {
+    /// Whether there is a line over the picture. `wants_keys`: they drive with keys and have never raced here. Those are shown until somebody has steered once, or for some seconds. The gas alone is no sign that they know them.
+    pub(in crate::tracks) fn trial_has_line(&self, wants_keys: bool) -> bool {
         let b = &self.builder;
-        b.trial
-            .as_ref()
-            .is_some_and(|t| !(t.is_late || !t.is_from_here && (b.has_steered || t.has_steered)))
+        let Some(t) = b.trial.as_ref().filter(|t| !t.is_late) else {
+            return false;
+        };
+        // That nothing counts is news to everybody.
+        t.is_from_here || wants_keys && !(b.has_steered || t.has_steered)
     }
 
     /// Whether somebody drives on the track in the builder, or is about to.
@@ -225,7 +227,7 @@ impl TracksView {
     }
 
     /// Which keys drive, in one line, for whoever has not driven yet: a card would be in the way.
-    pub(in crate::tracks) fn trial_keys(&self, ui: &egui::Ui) -> String {
+    pub(in crate::tracks) fn trial_keys(&self, ui: &egui::Ui, knows: bool) -> String {
         // In a narrow window they are below each other.
         let between = match crate::viewers::on_a_phone(ui) {
             true => "\n",
@@ -239,10 +241,11 @@ impl TracksView {
             keys.collect::<Vec<_>>().join(", ")
         };
         let trial = self.builder.trial.as_ref();
-        let knows = self.builder.has_steered || trial.is_some_and(|t| t.has_steered);
+        let by_touch = crate::touch::is_used(ui.ctx());
+        let knows = knows || self.builder.has_steered || trial.is_some_and(|t| t.has_steered);
         let part = |all: &[Does], what: &str| {
             let keys = of(all);
-            (!knows && !keys.is_empty()).then(|| format!("{keys}: {what}"))
+            (!knows && !by_touch && !keys.is_empty()).then(|| format!("{keys}: {what}"))
         };
         let wheel = s.drive.wheel().filter(|w| w.is_from_here());
         let from_here = wheel.map(|w| {
@@ -253,19 +256,28 @@ impl TracksView {
             } else {
                 " "
             };
-            words::from_here(track.laps > 1, is_platform, new_line)
+            let back = match by_touch {
+                true => "Restart".to_owned(),
+                false => of(&[Does::Restart]),
+            };
+            let said = words::from_here(track.laps > 1, is_platform, new_line);
+            match back.is_empty() {
+                true => said,
+                false => format!("{said}{between}{back}: back here"),
+            }
         });
         let all = [
             part(&[Does::Accelerate], "accelerate"),
             part(&[Does::Left, Does::Right], "steer"),
             part(&[Does::Brake], "brake"),
-            Some("Esc: back to building".into()),
+            (!by_touch).then(|| "Esc: back to building".into()),
         ];
         let all = all.into_iter().flatten().collect::<Vec<_>>().join(between);
         // In a line of its own: with the keys it is too long for a small window.
+        let all = Some(all).filter(|a| !a.is_empty());
         from_here
             .into_iter()
-            .chain([all])
+            .chain(all)
             .collect::<Vec<_>>()
             .join("\n")
     }

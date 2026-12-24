@@ -235,6 +235,8 @@ pub fn see(
         b.cell[1] == row && is_turned_so
     };
     let near_or_wanted = |b: &Block| hand.is_wanted || over.is_none_or(|o| near(*b, o));
+    // What is being moved goes on from no end: least of all from its own.
+    let end = end.filter(|_| hand.from.is_none());
     let way = end
         .and(ways)
         .filter(|_| !hand.is_loose)
@@ -251,6 +253,18 @@ pub fn see(
             (instead(kit, layout, hand, over?).unwrap_or(free), false)
         }
     };
+    // Where it was it can always stay. In two tracks of the game a block stands on the ground that the editor only lets stand above it.
+    if let Some(from) = hand.from {
+        let is_there =
+            (block.cell[0], block.cell[2], block.turn) == (from.cell[0], from.cell[2], from.turn);
+        if is_there && row == from.cell[1] {
+            return Some(Seen {
+                block: from,
+                snaps: false,
+                result: Ok((layout.clone(), Vec::new())),
+            });
+        }
+    }
     Some(Seen {
         block,
         snaps,

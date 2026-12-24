@@ -369,6 +369,11 @@ fn line(
 
 impl TracksView {
     #[cfg(test)]
+    pub(super) fn now_knows_keys(&mut self, knows: bool) {
+        self.driving.knows_keys = knows;
+    }
+
+    #[cfg(test)]
     pub(super) fn knows_keys(&self) -> bool {
         self.driving.knows_keys
     }
@@ -722,7 +727,8 @@ impl TracksView {
         self.show_hint(ui, rect);
         // Fields for the thumbs say themselves what they are.
         let has_keys = !crate::touch::is_used(ui.ctx());
-        if has_keys && !self.driving.knows_keys && !self.has_card() && self.trial_has_line() {
+        let wants_keys = has_keys && !self.driving.knows_keys;
+        if !self.has_card() && self.trial_has_line(wants_keys) {
             self.show_the_keys(ui, rect);
         }
         if self.driving.keys_open {
@@ -759,7 +765,13 @@ impl TracksView {
             own_lower_edge(rect.width(), false)
         };
         let p = ui.painter().with_clip_rect(rect);
-        drive_hint::paint(&p, rect, self.trial_keys(ui), taken, 0.0);
+        drive_hint::paint(
+            &p,
+            rect,
+            self.trial_keys(ui, self.driving.knows_keys),
+            taken,
+            0.0,
+        );
     }
 
     fn show_hint(&mut self, ui: &egui::Ui, rect: egui::Rect) {

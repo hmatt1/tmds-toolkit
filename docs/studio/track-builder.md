@@ -141,6 +141,7 @@ Pictures of a first sketch were made with the real renderer and the real block p
 
 - After a block has been put down it is the end of that block. If it has several, the one that goes on straightest; the others keep their arrows.
 - If it has none, as a finish, or if it closes a gap, it is the nearest one to it, else none, and the list shows all blocks.
+- **A block that is being moved** stays where it was taken until the pointer moves, and goes on from no end. **N** does nothing then, and Ctrl+Z only lets go of it; the next one is a step back.
 - **A click on an arrow** chooses that end. **N** or *Next end* goes from one to the next. (Not Tab, as first planned: that goes from button to button, and whoever works without a mouse needs it.) The chosen arrow is large and green, the others small.
 
 ### 2.3 The camera
@@ -161,7 +162,7 @@ Pictures of a first sketch were made with the real renderer and the real block p
 - **Whoever has never driven here** sees the keys in one line at the lower edge until they have steered once, or for five seconds after the start. A card would hold up the drive; it comes with the first race, whatever was tested before.
 - **Nothing is asked, and nothing is left behind but the best time.** Somebody may drive twenty times in ten minutes. So a drive of the person on the track that is open in the builder is no drive like others (`tmds_session::build::TestDrive`): it is not held, not offered, not named before closing, and whoever stores finished drives does not get it, since all of that asks `Session::finished`. At the finish the best time on this layout stays in the track (4.5), with the buttons it was driven with. A program's drive there is one like any other.
 - **Only a drive in one go is a best time,** as in hunting (`hunting.md` 6, on its branch): who goes back two seconds has not driven it like that. As long as there is no other, such a time is shown, *with going back*; the first one in one go takes its place, however slow it is, and only that can become the author's time.
-- **From here** (**built**, step 2) puts the car down on the chosen block, or on the one in the middle of the picture, at that end of its road from which it drives away from whoever looks at it. It drives at once, and R and X lead back there.
+- **From here** (**built**, step 2) puts the car down on the chosen block, or on the one in the middle of the picture, at that end of its road from which it drives away from whoever looks at it. It drives at once, and R and X lead back there. A line says so to everybody, and that nothing counts.
   - **Nothing counts, as in the game:** no countdown, no checkpoints, no laps, no retries, no finish, and no time is shown. It says so in one line: *Just a try from here. Nothing counts: checkpoints, the finish.* With laps, and on a platform track, *laps* and *retries* stand there too.
   - **It can't become anything:** the simulation notes no "go", no crossing and no record for such a drive (`World::from_here`), so there is no best time, no ghost, nothing to keep or to be asked about, whoever asks.
   - The game puts the car down twice: at the start as always, then at the place, which it looks for downwards from 6 u above the cell. What it has found is where the next restart begins to look; so that is in the state. Compared with the game's own `EditorTestDrive` on all 123 tracks: 984 places, 688,800 updates, 4,457 times put back, no difference in any number of the car (`from_any_place_agrees`).
@@ -183,7 +184,7 @@ Always the first one that is true, below the track; a click on it helps.
 | All there | All it needs is there. Drive it to the finish. | Test drive |
 | Driven | Your best time: 0:41.90. *(Or: 0:41.90, with going back.)* | Test drive |
 | *Put a checkpoint into the road* | Click on a straight piece of road: the checkpoint takes its place. | |
-| The road was whole, and is open again | The road is open here now. Go on from the green arrow, or undo. | |
+| The road was whole, and is open again, also after something was moved or taken away | The road is open here now. Go on from the green arrow, or undo. | |
 | **In the hand** | | |
 | Outside | It would stick out of the building area. | |
 | Too high | This block can't stand any higher. | |
@@ -244,7 +245,7 @@ Those that are missing are the loop of the platforms and the sides of parking sl
 | **New track** | pick Stadium, Desert or Rally. It has a start block and its open end, so the first thing one sees is what fits |
 | **Make a copy** | of a track that was built here: *My first track (copy)* |
 | **The game's small example** (step 2) | the 11 blocks the game itself begins with |
-| **A copy of a game track** (**built**) | *Build on this track* beside each race, platform track and puzzle. It is called *Copy of Stadium A1*, has the time of day, the laps and the kind of that track, and a hint `begun_from`. The layout is the very same: a drive on one is a drive on the other, until something is changed. Only Rally D2 has 2 laps instead of 1, since the game's editor knows no multilap start with one |
+| **A copy of a game track** (**built**) | *Build on this track* beside each race, platform track and puzzle. It is called *Copy of Stadium A1*, has the time of day, the laps and the kind of that track, and a hint `begun_from`. The layout is the very same: a drive on one is a drive on the other, until something is changed. As long as a copy is just as it was made, name included, the button opens that one again instead of making another; `begun_from` has the fingerprint for it. Only Rally D2 has 2 laps instead of 1, since the game's editor knows no multilap start with one |
 | **A copy of one of your own from a save** (**built**) | the same, also of one without a start, which can't be driven. The save is never touched. It is called *Copy of a track from My save*: the name somebody has typed in the game is not taken over |
 
 In the list of tracks, *Built here* is a part of **Your tracks**, above *Built in the game*, which has those from saves and says what one can do with them.
@@ -296,7 +297,7 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 - **`times`:** the best of each layout and kind, by the fingerprint of the layout (5.4). So undo, or going back, finds the time again. 50 at most, the latest ones; those of the present layout and of the states in `before` are spared. **`not_in_one_go`** is there if it was not driven in one go: the bits of hunting's part 3 (1 went back, 16 step by step); one that nobody knows counts as such. **`drive`** is how it was driven: which buttons were held, and for how many updates. With the physics of version `sim` they give the whole drive again, to the last bit; a ghost's file is many times as large. Step 4 makes the author's ghost of it. If a file gets too large, these go first, the oldest before the others, then times, then earlier states. What was driven with another version of the physics is driven again when there is a new time on that layout, and stays only if it still gives its time.
 - **`goals`**, **`difficulty`**, **`changed`**, **`author`:** what the game's own form has ([custom-tracks.md](../formats/custom-tracks.md) 1.2), from the start, so that no track has to be guessed at later. `goals` as null are the author's time + 2, + 5, + 10 s. The app only writes `author` when somebody types one.
 - **`author`** and **`source`** (where a converted track is from, M24) are reserved: kept if they are there, never made up.
-- **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 will be: a grid larger than 20 x 20 x 20, more than 126 blocks, or blocks of one's own.
+- **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 will be the form for sharing (4.6). A grid larger than 20 x 20 x 20, more than 126 blocks, and blocks of one's own get the next numbers, as they are built. **A file says the lowest number that can read it,** and not the version that wrote it: a plain track stays at 1.
 - **Blocks of one's own** will need another fingerprint, `tmds-layout-2`, that has a checksum of each such block: the same name with another shape is another track to drive on. Today's `tmds-layout-1` ([studio-ghost.md](../formats/studio-ghost.md) 2.5) stays for tracks of the game's blocks only.
 - **Read like anything from a stranger:** 256 KB at most, then every value within its limits, then the blocks against the person's own game; what is wrong refuses the file and names the block. Names go through the library's `rules::clean`.
 
@@ -305,6 +306,8 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 **The layout of a race is the game's.** A shared file must not carry it, whatever the track says of itself. So `begun_from` is only a hint for the person, and never decides anything.
 
 **What is the game's is found by comparing,** when a file is made: with each of its 123 tracks, the small examples among them. For each of the four rotations, blocks of the same kind and turn vote for how far the track was moved; the most votes win. A block's place for that is the middle of what it fills, not its cell, which lies in another corner after a turn. The blocks that then are the same, in kind, place and turn, are the game's, if they are **16 or more, or 8 or more and at least a quarter of that track**. A copy of a copy, a copy that was moved or turned, and a file that has lost its `begun_from` come out the same.
+
+**And again with the rest,** until nothing reaches the limit: a track cut in two, with the halves moved apart by different amounts, has two answers, and one comparison finds only the larger half. What was found is taken out, and what is left is compared with all 123 tracks anew, each of them whole, so that the same half put down twice is found twice. The quarter is always one of the whole game track. Each round takes out 8 blocks at least, so there are 15 rounds at most. No round finds what is not there: blocks that match in the rest match in the whole track too, so the limits below hold for every round. *(Not measured yet: how much is left of tracks cut into more pieces. A piece with fewer than 8 blocks is never found.)*
 
 **Measured** (2026-12-24, all 123 tracks, 2460 pairs of one environment, in a program that is not kept):
 
@@ -316,16 +319,20 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above *Built i
 **The form has only what was changed:**
 
 ```json
-{ "format": "tmds-track", "version": 1, "needs": 1, "layout": "77e0...", "environment": "stadium",
+{ "format": "tmds-track", "version": 1, "needs": 2, "layout": "77e0...", "environment": "stadium",
   "from": [{ "track": "sta/easy/0", "moved": [2, 0, 0], "rotation": 0 }],
   "blocks": [[0, 0, 14], ["sta/0x07", 12, 0, 6, 0], [0, 15, 20], ["sta/0x02", 13, 0, 6, 1]] }
 ```
 
 - In `blocks`, three numbers are a run of a game track: which one of `from`, the first block in the game's order (Rally: every 57 first), how many. Five values are a block of one's own. **One after the other they are the list,** so the order is in it, too, and with it the numbers of checkpoints and the fingerprint.
-- Whoever opens it puts it together from their own game and compares the result with `layout`. Another result is refused. (Another edition of the game may have other tracks.)
+- **`from`** can name the same track more than once, each time moved or turned differently: one entry for each round above that found something.
+- **`needs` is 2 for this form.** With 1, today's version would take the runs for broken blocks and say *this track is damaged*, instead of *made with a newer version*. A track with nothing of the game in it is written in the plain form with `needs` 1, which every version reads.
+- Whoever opens it puts it together from their own game and compares the result with `layout`. Another result is refused. (Another edition of the game may have other tracks.) **`layout` is compulsory wherever `from` is there:** without it nobody would notice that it became another track, so the file is refused.
+- **Refused before anything is unpacked:** a track that the game doesn't have, a number that is not in `from`, a run of no blocks or beyond the end of its track, a rotation above 3, and **more than 126 blocks, counted from the lengths of the runs.** So a small file can't ask for a large list. **While unpacking:** a block that its move or turn takes out of the building area. Nothing is cut off or put right: a file is whole or refused.
 - **It says so:** *This track goes on from Stadium A1. Whoever opens the file needs their own game, which has that part.*
 - **A track from a save** that was not built by the person is somebody else's. The app can't know that; it asks nothing, and the form has no name of an author unless somebody types one.
 - A copy that keeps three quarters has about 10 runs and 430 bytes of `blocks` instead of 1260.
+- **Mirrored tracks: to be decided before the builder can mirror,** not after. A mirrored copy of a game track is not found by four rotations, and would go out whole. Proposed: a mirrored layout is still the game's, so it is compared with the four mirrored rotations as well, and `from` gets `"mirrored": true`. As long as that is open there is no mirroring in the builder.
 - **What nobody has changed can't be shared:** if fewer than 5 blocks are one's own or taken away, the app says which race it is instead.
 - Left out: `id`, `before`, `times`, `begun_from`, and the names unless they are ticked.
 - Comparing takes a table of the game's tracks, which the count of 3 makes anyway.

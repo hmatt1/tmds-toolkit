@@ -173,10 +173,11 @@ impl Record {
         self.version
     }
 
-    /// Whether it was begun with a track of the game, and nobody has changed it in an earlier visit.
-    pub fn is_like_the_games(&self) -> bool {
-        let from = self.rest.get("begun_from").and_then(|f| f.get("track"));
-        self.before.is_empty() && from.is_some_and(Json::is_string)
+    /// Whether it is a copy of a track of the game that is still laid out as it was made.
+    pub fn is_like_the_games(&self, kit: &BlockKit, of: &BuiltTrack) -> bool {
+        let from = self.rest.get("begun_from");
+        let field = |name| from.and_then(|f| f.get(name)).and_then(Json::as_str);
+        field("track").is_some() && field("layout") == Some(&file::to_hex(&kit.fingerprint(of)))
     }
 
     /// The best time on a layout.

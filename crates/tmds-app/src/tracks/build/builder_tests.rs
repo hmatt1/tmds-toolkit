@@ -2113,3 +2113,247 @@ fn from_here_is_on_the_road() {
     println!("{none} of {all} nowhere, the longest took {longest:.4} s: {nowhere:?}");
     assert!(all > 20_000 && none * 15 < all, "{none} of {all}");
 }
+
+/// A start and two straights, nothing in the hand, and the last straight picked up by two clicks without moving the mouse.
+fn picked_up_on_open_road(size: [u32; 2]) -> (Site, (u8, [u8; 3], u8)) {
+    let mut s = Site::new(size);
+    for _ in 0..2 {
+        s.v.put_it_down();
+        s.wait();
+    }
+    s.key(Key::Escape, Modifiers::NONE);
+    let last = *s.blocks().last().expect("a straight");
+    let at = near_edge(&s, last.1);
+    s.click(at);
+    s.wait();
+    assert_eq!(s.work().chosen.map(|b| b.cell), Some(last.1));
+    s.click(at);
+    s.frames(3);
+    assert!(s.work().hand.is_some_and(|h| h.from.is_some()));
+    (s, last)
+}
+
+/// On the block, and not on the arrow at its far end.
+fn near_edge(s: &Site, cell: [u8; 3]) -> egui::Pos2 {
+    s.place([
+        f32::from(cell[0]) * 32.0 + 13.0,
+        7.9,
+        f32::from(cell[2]) * 32.0 + 5.0,
+    ])
+}
+
+fn seen_block(s: &Site) -> Option<(u8, [u8; 3], u8)> {
+    s.work()
+        .seen
+        .as_ref()
+        .map(|s| (s.block.id, s.block.cell, s.block.turn))
+}
+
+/// Where the road is still open the picked-up block stays where it is as well, and does not go on from its own end.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_picked_up_block_stays_where_it_is() {
+    let (mut s, last) = picked_up_on_open_road(DESKTOP);
+    let before = s.blocks();
+    assert_eq!(seen_block(&s), Some(last));
+    // One click more puts it back there.
+    s.wait();
+    let at = near_edge(&s, last.1);
+    s.click(at);
+    s.frames(3);
+    assert_eq!(s.blocks(), before, "no gap");
+}
+
+/// The next end is no matter for a block that is being moved: neither its height nor the camera changes.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_next_end_leaves_a_moved_block_alone() {
+    let (mut s, last) = picked_up_on_open_road(DESKTOP);
+    s.key(Key::PageUp, Modifiers::NONE);
+    s.frames(2);
+    let raised = seen_block(&s);
+    assert_eq!(raised.map(|b| b.1[1]), Some(last.1[1] + 1));
+    let target = s.work().orbit.target;
+    s.key(Key::N, Modifiers::NONE);
+    s.frames(20);
+    assert_eq!(seen_block(&s), raised);
+    assert_eq!(s.work().orbit.target, target);
+}
+
+/// Ctrl+Z, and the button, with a picked-up block in the hand: that is let go, and the step before it stays.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn undo_lets_go_of_a_moved_block_first() {
+    for by_key in [true, false] {
+        let (mut s, last) = picked_up_on_open_road(DESKTOP);
+        let before = s.blocks();
+        let undo = |s: &mut Site| match by_key {
+            true => s.key(Key::Z, Modifiers::COMMAND),
+            false => s.press("Undo"),
+        };
+        undo(&mut s);
+        s.frames(3);
+        assert_eq!(s.blocks(), before);
+        assert!(s.work().hand.is_none());
+        assert_eq!(s.work().chosen.map(|b| b.cell), Some(last.1));
+        undo(&mut s);
+        s.frames(3);
+        assert_eq!(s.blocks().len(), before.len() - 1, "the next one is a step");
+    }
+}
+
+/// While one is being moved, another one of its kind can be taken from the list; the moved one is where it was.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn another_one_of_the_kind_that_is_moved() {
+    let (mut s, last) = picked_up_on_open_road(DESKTOP);
+    let before = s.blocks();
+    s.wait();
+    s.press("Straight");
+    s.frames(3);
+    let hand = s.work().hand.expect("a new one");
+    assert_eq!((hand.id, hand.from), (last.0, None));
+    assert_eq!(s.blocks(), before);
+}
+
+/// Whoever takes a block out of a finished road, away or to somewhere else, is told that it is open now, and the green arrow is there. A tree beside it is no
+/// such block.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_road_that_was_opened_says_so() {
+    const OPEN: &str = "The road is open here now.";
+    for moves in [false, true] {
+        let mut s = whole(DESKTOP);
+        s.key(Key::Escape, Modifiers::NONE);
+        let b = s.work().track.layout.get(2).expect("a straight");
+        s.work_mut().chosen = Some(b);
+        s.frames(1);
+        if moves {
+            s.press("Move");
+            s.frames(1);
+            s.work_mut().over = Some([3, 3]);
+            s.work_mut().rests_at = None;
+            s.frames(1);
+            s.v.builder.now += 1.0;
+            s.v.put_it_down();
+        } else {
+            s.press("Remove");
+        }
+        s.frames(3);
+        assert!(s.says(OPEN), "{moves}: {}", s.w.text);
+        assert!(!s.says("All it needs is there"));
+        let end = s.work().end.expect("a green arrow");
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
+        assert!(
+            near(end.cell[0], b.cell[0]) && near(end.cell[2], b.cell[2]),
+            "{end:?}"
+        );
+        s.call("edit.undo", json!({}));
+        s.frames(3);
+        assert!(!s.says(OPEN), "{}", s.w.text);
+    }
+}
+
+/// Two of the game's tracks have a block on the ground that the editor only lets stand above it. Picked up it stays there all the same.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_block_that_only_the_game_puts_there_stays() {
+    for name in ["sta/medium/1", "pla/practice/0"] {
+        let w = Window::new(None, DESKTOP);
+        let mut s = Site { v: rom_view(&w), w };
+        s.v.select(name).expect("a track");
+        s.frames(3);
+        s.press("Build on this track");
+        s.frames(3);
+        let w = s.work();
+        let is_low = |b: &tmds_core::build::Block| {
+            let rows = w.kit.rules().rows(w.env(), b.id);
+            rows.is_ok_and(|(low, _)| b.cell[1] < low)
+        };
+        let b = w.track.layout.blocks().map(|(_, b)| b).find(is_low);
+        let b = b.expect("the block");
+        let before = s.blocks();
+        s.work_mut().pick_up(b, None);
+        s.frames(3);
+        assert_eq!(seen_block(&s), Some((b.id, b.cell, b.turn)), "{name}");
+        assert!(s.work().seen.as_ref().is_some_and(|s| s.result.is_ok()));
+        // Not higher by going down.
+        s.key(Key::PageDown, Modifiers::NONE);
+        s.frames(2);
+        assert_eq!(seen_block(&s).map(|b| b.1), Some(b.cell), "{name}");
+        s.v.builder.now += 1.0;
+        s.v.put_it_down();
+        s.frames(3);
+        assert_eq!(s.blocks(), before, "{name}");
+    }
+}
+
+/// *Build on this track* once more opens the copy that nobody has changed yet. One that somebody has changed or named stays theirs, and there is a new one.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn an_unchanged_copy_is_opened_again() {
+    // This one has a copy with other laps than the track.
+    for name in ["sta/practice/0", "ral/hard/1"] {
+        let w = Window::new(None, DESKTOP);
+        let mut s = Site { v: rom_view(&w), w };
+        s.v.select(name).expect("a track");
+        s.frames(3);
+        let copy = |s: &mut Site| {
+            s.press("Build on this track");
+            s.frames(3);
+            let number = s.work().number;
+            assert!(s.says("Copy of "), "{}", s.w.text);
+            number
+        };
+        let leave = |s: &mut Site| {
+            s.press("< Tracks");
+            s.frames(3);
+        };
+        assert_eq!(copy(&mut s), 1);
+        leave(&mut s);
+        assert_eq!(copy(&mut s), 1, "{name}: the same");
+        let b = s.blocks()[1];
+        let at =
+            json!({ "block": tmds_session::build::block_name(s.work().env(), b.0), "cell": b.1 });
+        s.call("build.remove", json!({ "blocks": [at] }));
+        s.frames(2);
+        leave(&mut s);
+        assert_eq!(copy(&mut s), 2, "{name}: it was changed");
+        s.call("build.set", json!({ "name": "Copy of Stadium A1 fast" }));
+        s.frames(2);
+        leave(&mut s);
+        assert_eq!(copy(&mut s), 3, "{name}: it has a name");
+    }
+}
+
+/// The line of a drive from the middle is there for everybody: also for whoever knows the keys, and with thumbs. It says what leads back.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn from_here_is_said_to_everybody() {
+    for (knows, by_touch) in [(false, false), (true, false), (false, true)] {
+        let mut s = whole(DESKTOP);
+        let b = s.work().track.layout.get(2).expect("a straight");
+        s.v.now_knows_keys(knows);
+        if by_touch {
+            let at = s.middle();
+            s.tap(at);
+        }
+        s.key(Key::Escape, Modifiers::NONE);
+        s.work_mut().chosen = Some(b);
+        s.frames(1);
+        s.press("Drive from here");
+        s.until_step(5);
+        let text = &s.w.text;
+        assert!(
+            text.contains("Nothing counts: checkpoints, the finish."),
+            "{knows} {by_touch}: {text}"
+        );
+        let back = if by_touch {
+            "Restart: back here"
+        } else {
+            "R: back here"
+        };
+        assert!(text.contains(back), "{text}");
+        assert_eq!(text.contains("accelerate"), !knows && !by_touch, "{text}");
+    }
+}

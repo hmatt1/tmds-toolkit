@@ -687,10 +687,7 @@ fn begin_with(
             "time_of_day",
             super::file::time_word(track.table.time_of_day).into(),
         ),
-        // Only a hint for the person: what is the game's is found by comparing (track-builder.md 4.6).
-        ("begun_from", json!({ "track": from })),
     ];
-    let rest = rest.map(|(k, v)| (k.to_owned(), v)).into_iter().collect();
     let copy = BuiltTrack {
         name: "".into(),
         // The game's editor knows 2 to 50. What a track without a multilap start has is for later, should it get one.
@@ -700,7 +697,33 @@ fn begin_with(
         },
         layout,
     };
+    // Only a hint for the person: what is the game's is found by comparing (track-builder.md 4.6). The layout tells whether the copy is still as it was.
+    let print = super::file::to_hex(&kit.fingerprint(&copy));
+    let hint = ("begun_from", json!({ "track": from, "layout": print }));
+    let rest = rest.into_iter().chain([hint]);
+    let rest = rest.map(|(k, v)| (k.to_owned(), v)).collect();
     Ok((copy, wanted, rest))
+}
+
+impl State {
+    /// The first copy of this track that is still as it was made, its name included: whoever wants to build on that track once more goes on there. `name`: what
+    /// copies of it are called, if not as `build.copy` calls them.
+    pub fn untouched_copy(&self, of: TrackSource, name: Option<&str>) -> Option<u32> {
+        let (copy, wanted, rest) = begin_with(self, of).ok()?;
+        let name = name.unwrap_or(&wanted);
+        // As it is, or with the number that a second one gets.
+        let is_named_so = |n: &str| {
+            let number = n.strip_prefix(name).and_then(|n| n.strip_prefix(' '));
+            n == name || number.is_some_and(|n| n.parse::<u32>().is_ok())
+        };
+        let is_it = |(number, t): &(u32, &Arc<BuiltTrack>)| {
+            let record = self.building.record(*number);
+            let same = record.is_some_and(|r| rest.iter().all(|(k, v)| r.rest.get(k) == Some(v)));
+            same && is_named_so(&t.name) && (&t.layout, t.laps) == (&copy.layout, copy.laps)
+        };
+        let mut all = self.doc.all_built();
+        all.find(is_it).map(|(number, _)| number)
+    }
 }
 
 impl View for BuildOpen {

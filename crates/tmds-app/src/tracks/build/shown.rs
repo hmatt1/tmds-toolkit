@@ -50,29 +50,40 @@ impl TracksView {
     pub(in crate::tracks) fn copy_button(&self, ui: &mut egui::Ui, o: &Opened) {
         let mut w = Widgets::new(ui, &self.playback.studio);
         let hover = "Makes a copy with the same blocks, which is yours to change. This track stays as it is.";
-        w.button(egui::Button::new(words::BUILD_ON_A_COPY), hover, || {
-            BuildCopy {
-                of: Some(TrackName(o.track.identity())),
-                name: self.copy_name(o),
+        if !w.button_here(egui::Button::new(words::BUILD_ON_A_COPY), hover) {
+            return;
+        }
+        let (of, base) = (o.track.identity(), self.copy_base(o));
+        // One that is still as the track is would only be the same once more.
+        let there = self.playback.state().untouched_copy(of, base.as_deref());
+        let studio = &self.playback.studio;
+        match there {
+            Some(number) => studio.send(open(number)),
+            None => studio.send(BuildCopy {
+                of: Some(TrackName(of)),
+                name: base.map(|b| self.free_name(b)),
                 open: true,
                 ..BuildCopy::of()
-            }
-        });
+            }),
+        }
     }
 
     /// The name that somebody has typed in the game is not taken over: which save it is from says enough.
-    fn copy_name(&self, o: &Opened) -> Option<String> {
+    fn copy_base(&self, o: &Opened) -> Option<String> {
         o.track.source.as_custom()?;
         let save = self.own.shown_save()?;
         let name: String = save.chars().take(MAX_NAME - 24).collect();
-        let name = format!("Copy of a track from {}", name.trim_end());
+        Some(format!("Copy of a track from {}", name.trim_end()))
+    }
+
+    fn free_name(&self, name: String) -> String {
         let s = self.playback.state();
         let is_free = |n: &String| s.doc.all_built().all(|(_, t)| *t.name != **n);
         let mut more = (2..1000).map(|i| format!("{name} {i}"));
-        Some(match is_free(&name) {
+        match is_free(&name) {
             true => name,
             false => more.find(is_free).unwrap_or(name),
-        })
+        }
     }
 
     /// Shows the track with this layout, if one is built here.

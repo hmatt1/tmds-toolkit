@@ -688,6 +688,7 @@ impl TracksView {
                     ..BuildMove::of(BlockAt::of(w.env(), old))
                 });
                 w.does = Some(Cue::Place);
+                w.left_from = Some(old);
             }
             // The next click picks it up again.
             (w.hand, w.seen, w.chosen, w.put_at) = (None, None, Some(block), now);
@@ -840,6 +841,7 @@ impl TracksView {
         let mut follows = !self.builder.stands_still;
         let mut only_used = self.builder.shows.only_used;
         let (is_from_above, has_ends) = (w.is_from_above(), w.ends.len() > 1);
+        let moves = w.moved().is_some();
         let place = rect.shrink(8.0);
         let right = egui::Layout::right_to_left(egui::Align::Min);
         let above = egui::UiBuilder::new().max_rect(place).layout(right);
@@ -868,6 +870,8 @@ impl TracksView {
                     "All blocks shows only those that are on the track",
                 );
             });
+            // What is being moved goes on from no end.
+            w.enabled = !moves;
             if has_ends && w.button_here(egui::Button::new("Next end"), "N: the next arrow") {
                 acts.push(Act::NextEnd);
             }

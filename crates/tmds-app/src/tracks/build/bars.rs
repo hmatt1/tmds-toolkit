@@ -48,6 +48,7 @@ impl TracksView {
         };
         let name = w.track.name.to_string();
         let env = w.env();
+        let moves = w.moved().is_some();
         ui.add_space(3.0);
         ui.horizontal(|ui| {
             let back = if is_narrow { "<" } else { "< Tracks" };
@@ -68,8 +69,13 @@ impl TracksView {
                 self.test_drive_button(&mut w, if is_narrow { 13.0 } else { 16.0 }, acts);
                 w.enabled = can_redo;
                 w.button(egui::Button::new("Redo"), "Ctrl+Y", || EditRedo {});
-                w.enabled = can_undo;
-                w.button(egui::Button::new("Undo"), "Ctrl+Z", || EditUndo {});
+                w.enabled = can_undo || moves;
+                let undo = egui::Button::new("Undo");
+                if !moves {
+                    w.button(undo, "Ctrl+Z", || EditUndo {});
+                } else if w.button_here(undo, "Ctrl+Z") {
+                    acts.push(Act::LetGo);
+                }
                 w.enabled = true;
                 w.menu(
                     "More",
