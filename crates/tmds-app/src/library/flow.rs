@@ -208,6 +208,8 @@ pub enum Do {
     /// The same with the window.
     #[cfg(not(target_arch = "wasm32"))]
     CloseWindow,
+    /// A track that is stored nowhere, by its number: for good.
+    DeleteTrack(u32),
 }
 
 impl Do {
@@ -217,7 +219,7 @@ impl Do {
             Self::Undo(_) | Self::PutBack(..) | Self::MoveBack(_) => "Undo",
             Self::AskDelete(_) => "Delete for good…",
             Self::Delete(all) if all.len() > 1 => "Delete them for good",
-            Self::Delete(_) => "Delete it for good",
+            Self::Delete(_) | Self::DeleteTrack(_) => "Delete it for good",
             Self::OpenBin => "Open the recycle bin",
             Self::Keep(all) if all.len() > 1 => "Keep them",
             Self::Keep(_) => "Keep it",
@@ -306,7 +308,7 @@ impl Notice {
 
     /// It asks whether something is to be deleted for good.
     fn asks_to_delete(&self) -> bool {
-        matches!(self.what.first(), Some(Do::Delete(_)))
+        matches!(self.what.first(), Some(Do::Delete(_) | Do::DeleteTrack(_)))
     }
 
     /// It has ghosts that are nowhere else.
@@ -626,6 +628,7 @@ impl TmdsApp {
     }
 
     fn close_game(&mut self) {
+        self.put_tracks_aside();
         self.source_views.clear();
         self.hold_looks();
         self.host.close_game();
@@ -1240,6 +1243,15 @@ impl TmdsApp {
                 };
                 self.push_save(new.name.clone(), &version, None);
                 self.hand_over_saves(None);
+                true
+            }
+            // Without the game nobody can say what its blocks are: it waits for it.
+            TRACK if self.desk.game.is_none() => {
+                let base = None;
+                self.desk
+                    .built
+                    .left
+                    .push(crate::library::left_tracks::LeftTrack { base, bytes });
                 true
             }
             TRACK => self.host.shell().session().bring_track(&bytes).is_ok(),
@@ -1956,6 +1968,7 @@ impl TmdsApp {
                 self.host.window_may_close = true;
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Some(Do::DeleteTrack(number)) => self.delete_track(number),
             None => {}
         }
     }
@@ -2051,7 +2064,15 @@ impl TmdsApp {
 
     // --- the library ----------------------------------------------------------------------------------------
 
-    fn poll_library(&mut self, ctx: &egui::Context) {
+    /// A window that nobody sees has no frames: what is on its way into the library goes on all the same.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn follow_unseen(&mut self, ctx: &egui::Context) {
+        if self.desk.library.is_busy() || self.desk.built.waits() {
+            self.poll_library(ctx);
+        }
+    }
+
+    pub(super) fn poll_library(&mut self, ctx: &egui::Context) {
         // Another window may have changed something while this one was not looked at.
         let focus = ctx.input(|i| i.focused);
         if focus && !self.desk.had_focus && !self.desk.library.is_busy() {
@@ -2071,7 +2092,7 @@ impl TmdsApp {
         self.take_bundles();
         self.save_exported(ctx);
         self.follow_ghosts(ctx);
-        self.follow_tracks();
+        self.follow_tracks(ctx);
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
         }
@@ -2079,6 +2100,10 @@ impl TmdsApp {
         if let Some(item) = self.next_read() {
             self.desk.reading = item.kind == GAME;
             self.desk.library.read(&item);
+        } else if let Some(item) = self.next_name() {
+            self.desk.library.read(&item);
+        } else {
+            self.names_are_known();
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(answer) = self.desk.promised.take() {
@@ -2206,6 +2231,10 @@ impl TmdsApp {
         }
         match done {
             Done::Loaded(Ok((remade, before))) => {
+                // Somebody has looked here again, or another window has made room.
+                if !self.desk.built.was_own_load() {
+                    self.desk.built.try_again();
+                }
                 let n = self.desk.library.index().map_or(0, |i| i.items.len());
                 let there = match before {
                     Before::None => "there was none before".to_owned(),
@@ -2221,6 +2250,7 @@ impl TmdsApp {
                 self.look_at_failures(true);
             }
             Done::Loaded(Err(why)) => {
+                self.desk.built.was_own_load();
                 if why == Trouble::Newer {
                     self.library_trouble(why);
                 } else {
@@ -2236,7 +2266,10 @@ impl TmdsApp {
                 self.has_read(&item, bytes, took);
             }
             Done::Changed(edit, answer) => self.has_changed(edit, answer),
-            Done::Chosen(Setting::Keep(_), Ok(())) => say("remembered whether to keep files"),
+            Done::Chosen(Setting::Keep(_), Ok(())) => {
+                self.desk.built.try_again();
+                say("remembered whether to keep files");
+            }
             Done::Chosen(Setting::Choices(c), Ok(())) => {
                 self.desk.remembered.has_stored(&c, true);
             }
@@ -2273,6 +2306,7 @@ impl TmdsApp {
     fn has_changed(&mut self, edit: Edit, answer: Answer<()>) {
         // The list here may be an old one, or something has happened all the same.
         match (&edit, answer) {
+            (Edit::Delete(_) | Edit::Forget { .. }, Ok(())) => self.desk.built.try_again(),
             (_, Ok(())) => {}
             (Edit::Delete(_) | Edit::Forget { .. }, Err(Trouble::Left)) => self.desk.library.load(),
             (
@@ -2345,6 +2379,9 @@ impl TmdsApp {
         let wanted = &mut self.desk.wanted;
         let at = wanted.iter().position(|(id, _)| *id == item.id);
         let want = at.and_then(|at| wanted.remove(at)).map(|(_, w)| w);
+        if item.own_kind() == TRACK && item.is_in_bin() {
+            return self.desk.built.learn_name(item, bytes.ok().as_deref());
+        }
         // Forgotten meanwhile, or replaced.
         let index = self.desk.library.index();
         if index.and_then(|i| i.item(&item.id)).map(|i| &i.file) != Some(&item.file) {
@@ -2471,6 +2508,8 @@ impl TmdsApp {
     fn start_anew(&mut self) {
         self.close_game();
         self.host.forget_drives();
+        #[cfg(target_arch = "wasm32")]
+        self.host.forget_left_tracks();
         self.forget_settings();
         let desk = &mut self.desk;
         desk.saves.clear();
@@ -2483,6 +2522,7 @@ impl TmdsApp {
         desk.wanted.clear();
         desk.ghosts.clear();
         desk.links = Links::default();
+        desk.built.forget();
         desk.bin = Bin::default();
         desk.ghosts_waiting.clear();
         desk.bundles.clear();

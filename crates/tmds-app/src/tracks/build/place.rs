@@ -31,11 +31,12 @@ const MARKS: LineId = LineId(u64::MAX - 1);
 const GREEN: [u8; 4] = [90, 255, 130, 255];
 const ORANGE: [u8; 4] = [255, 170, 40, 255];
 const RED: [u8; 4] = [255, 80, 70, 255];
+const EDGE: [u8; 4] = [255, 140, 60, 255];
 const WHITE: [u8; 4] = [255, 255, 255, 235];
 const CELL: [f32; 3] = [32.0, 8.0, 32.0];
 /// Just above the ground, so that it is seen.
 const ON_GROUND: f32 = 0.45;
-/// An arrow is hit from so many points away; a finger is wider.
+/// An arrow is hit from so many points away, but never from farther than half a cell.
 const NEAR: f32 = 22.0;
 /// How high the buttons for a finger are.
 const BUTTON: f32 = 34.0;
@@ -52,6 +53,15 @@ pub struct Staged {
     layout: Layout,
     hand: Option<Block>,
     time: TimeOfDay,
+}
+
+/// What the place of the block in the hand depends on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeenFor {
+    changes: u64,
+    hand: Option<Hand>,
+    over: Option<[i32; 2]>,
+    row: u8,
 }
 
 /// What the lines over the track show.
@@ -174,10 +184,18 @@ impl Marks {
     }
 }
 
-/// The grid on the ground.
+/// The grid on the ground. Its edge is no line like the others: nothing can be built beyond.
 fn floor() -> LineOverlay {
     let mut o = LineOverlay::new();
-    for i in 0..=20 {
+    for grow in [0.0, 0.6, 1.2, 1.8] {
+        let (lo, hi) = (-16.0 - grow, 624.0 + grow);
+        let corners = [[lo, lo], [hi, lo], [hi, hi], [lo, hi], [lo, lo]];
+        for pair in corners.windows(2) {
+            let p = |[x, z]: [f32; 2]| [x, ON_GROUND, z];
+            o.push(p(pair[0]), p(pair[1]), EDGE);
+        }
+    }
+    for i in 1..20 {
         let at = i as f32 * CELL[0] - 16.0;
         let color = [255, 255, 255, if i % 5 == 0 { 120 } else { 45 }];
         o.push([at, ON_GROUND, -16.0], [at, ON_GROUND, 624.0], color);
@@ -297,8 +315,8 @@ impl Work {
         self.turned.is_some()
     }
 
-    /// Turns, moves and zooms. Whether anything did.
-    fn look(&mut self, ui: &egui::Ui, over: &Over, rect: egui::Rect) -> bool {
+    /// Turns, moves and zooms. Whether anything did, and whether it was turned.
+    fn look(&mut self, ui: &egui::Ui, over: &Over, rect: egui::Rect) -> (bool, bool) {
         let size = rect.width().min(rect.height());
         let keys = self.orbit.apply_keys(ui, &over.response);
         let by = |v: egui::Vec2| v != egui::Vec2::ZERO;
@@ -337,9 +355,9 @@ impl Work {
         if any || keys.turned || keys.zoomed {
             keep_inside(o);
             self.glides_to = None;
-            return true;
+            return (true, by(over.turn) || keys.turned);
         }
-        false
+        (false, false)
     }
 
     /// Goes on with a glide. Whether there is one.
@@ -364,16 +382,21 @@ impl Work {
     fn end_at(&self, rect: egui::Rect, c: &Camera, p: egui::Pos2) -> Option<End> {
         let away = |e: &End| {
             let (at, on) = (e.at(), e.onwards());
-            let mid = 2.0 + arrow_size(false) * 0.5;
-            let place = [
-                at[0] + on[0] as f32 * mid,
-                at[1] + 0.8,
-                at[2] + on[1] as f32 * mid,
-            ];
-            Some((project(rect, c, place)?.distance(p), *e))
+            let ahead = |by: f32| {
+                let place = [
+                    at[0] + on[0] as f32 * by,
+                    at[1] + 0.8,
+                    at[2] + on[1] as f32 * by,
+                ];
+                project(rect, c, place)
+            };
+            let half_a_cell = ahead(0.0)?.distance(ahead(16.0)?);
+            let away = ahead(2.0 + arrow_size(false) * 0.5)?.distance(p);
+            (away < NEAR.min(half_a_cell)).then_some((away, *e))
         };
-        let others = self.ends.iter().filter(|e| Some(**e) != self.end);
-        let near = others.filter_map(away).filter(|(d, _)| *d < NEAR);
+        // With a block in the hand the chosen one is where that goes. With none, a click on it takes one.
+        let is_other = |e: &&End| self.hand.is_none() || Some(**e) != self.end;
+        let near = self.ends.iter().filter(is_other).filter_map(away);
         near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, e)| e)
     }
 
@@ -459,8 +482,8 @@ impl TracksView {
         let Some(w) = &mut self.builder.work else {
             return;
         };
-        let looks = w.look(ui, over, rect);
-        self.builder.learnt.look |= looks;
+        let (looks, turns) = w.look(ui, over, rect);
+        self.builder.learnt.look |= turns;
         let glides = w.glide(over.dt);
         if glides {
             ui.ctx().request_repaint();
@@ -482,17 +505,33 @@ impl TracksView {
         });
         // Whoever points at another arrow chooses that.
         let on_arrow = over.pointer.and_then(|p| w.end_at(rect, &camera, p));
+        w.pointer = over.pointer;
         let moved = |at: egui::Pos2| over.pointer.is_none_or(|p| p.distance(at) > RESTS);
         if w.rests_at.is_some_and(moved) {
-            w.rests_at = None;
+            (w.rests_at, w.goes_round) = (None, false);
         }
+        let is_free = hand.is_some_and(|h| h.is_free);
         match (over.pointer, over.by_touch) {
-            (Some(_), _) if w.rests_at.is_some() => w.over = None,
+            // Raised or turned by a key: it stays where it is.
+            (Some(_), _) if w.rests_at.is_some() && is_free && w.over.is_some() => {}
+            (Some(_), _) if w.rests_at.is_some() && !is_free => w.over = None,
             (Some(p), _) => w.over = eye.column(in_view(rect, p), w.row).or(w.over),
-            (None, false) if hand.is_some_and(|h| !h.is_free && !is_lost(w, h.id)) => w.over = None,
+            (None, false) if hand.is_some_and(|h| !h.is_free && !is_lost(w, h.id)) => {
+                w.over = None;
+            }
             _ => {}
         }
-        w.seen = hand.filter(|_| on_arrow.is_none()).and_then(|h| {
+        let hand = hand.filter(|_| on_arrow.is_none());
+        let new = SeenFor {
+            changes: w.changes,
+            hand,
+            over: w.over,
+            row: w.row,
+        };
+        if w.seen_for.replace(new) == Some(new) {
+            return;
+        }
+        w.seen = hand.and_then(|h| {
             hand::see(
                 &w.kit,
                 &w.track.layout,
@@ -510,6 +549,10 @@ impl TracksView {
         let Some(w) = &mut self.builder.work else {
             return;
         };
+        // The second half of a double click is none of its own, also not once the hand is empty.
+        if over.now - w.put_at < PAUSE {
+            return;
+        }
         if let Some(p) = over.clicked {
             let camera = w.orbit.camera_for(aspect);
             if let Some(e) = w.end_at(rect, &camera, p) {
@@ -532,11 +575,12 @@ impl TracksView {
             if over.by_touch {
                 // A finger only says where. The button puts it there.
                 w.over = eye.column(in_view(rect, p), w.row).or(w.over);
+                w.goes_round = false;
                 self.screen.render_needed = true;
                 return;
             }
         }
-        if (over.clicked.is_some() || puts) && over.now - w.put_at >= PAUSE {
+        if over.clicked.is_some() || puts {
             let rests_at = over
                 .pointer
                 .filter(|_| w.seen.as_ref().is_some_and(|s| s.snaps));
@@ -564,6 +608,9 @@ impl TracksView {
             ..BuildPlace::of(vec![new])
         });
         (w.put, w.put_at) = (Some((block, snaps)), now);
+        if let Some(h) = w.hand {
+            w.has_put(block, h);
+        }
         self.builder.learnt.put = true;
         self.builder.shows.goes_on();
     }
@@ -620,11 +667,20 @@ impl TracksView {
         // Should the block in the hand spoil it, the track is shown without.
         let with_hand = placed(w, new.hand, time).map(|t| (t, new.hand.is_some()));
         let made = with_hand.or_else(|_| placed(w, None, time).map(|t| (t, false)));
+        // Where the block in the hand can't stand it is not shown, but it will be needed again at once.
+        let shown = self.screen.picture.stage();
+        let waits = shown.filter(|_| new.hand.is_none() && w.hand.is_some());
+        let waits = waits.map(Stage::held_specs).unwrap_or_default();
         let made = made.and_then(|(track, has_hand)| {
             let scene = data.library.scene(w.env(), time);
             let scene = scene.map_err(|e| e.to_string())?;
             let code = &data.library.catalog.code;
-            let plan = scene::plan(&track, &scene, code, &data.no_cull);
+            let mut plan = scene::plan(&track, &scene, code, &data.no_cull);
+            for s in waits {
+                if !plan.specs.contains(&s) {
+                    plan.specs.push(s);
+                }
+            }
             let mut stage = Stage::new(plan, time);
             let last = track.table.pieces.len().saturating_sub(1);
             let mut all = track.placement.pieces.iter();
@@ -721,7 +777,12 @@ impl TracksView {
         let below = egui::UiBuilder::new().max_rect(place).layout(below);
         ui.scope_builder(below, |ui| {
             ui.spacing_mut().interact_size.y = BUTTON;
-            ui.horizontal(|ui| self.hand_buttons(ui, &studio, has_buttons, &mut acts));
+            // What puts it down is nearest to the thumb, and what turns it above.
+            for is_first in [true, false] {
+                ui.horizontal(|ui| {
+                    self.hand_buttons(ui, &studio, (has_buttons, is_first), &mut acts)
+                });
+            }
         });
         let puts = acts.contains(&Act::Put);
         for act in acts {
@@ -742,7 +803,7 @@ impl TracksView {
         &self,
         ui: &mut egui::Ui,
         studio: &tmds_session::Studio,
-        has_buttons: bool,
+        (has_buttons, is_first): (bool, bool),
         acts: &mut Vec<Act>,
     ) {
         let Some(work) = &self.builder.work else {
@@ -750,7 +811,8 @@ impl TracksView {
         };
         let mut w = Widgets::new(ui, studio);
         if work.hand.is_none() {
-            if work.chosen.is_some() && w.button_here(egui::Button::new("Remove"), "Del") {
+            let can = is_first && work.chosen.is_some();
+            if can && w.button_here(egui::Button::new("Remove"), "Del") {
                 acts.push(Act::TakeAway);
             }
             return;
@@ -759,14 +821,17 @@ impl TracksView {
             return;
         }
         let small = egui::vec2(0.0, BUTTON);
-        for (text, act) in [
-            ("Turn", Act::Turn { back: false }),
-            ("Higher", Act::Height(1)),
-            ("Lower", Act::Height(-1)),
-        ] {
-            if w.button_here(egui::Button::new(text).min_size(small), "") {
-                acts.push(act);
+        if !is_first {
+            for (text, act) in [
+                ("Turn", Act::Turn { back: false }),
+                ("Higher", Act::Height(1)),
+                ("Lower", Act::Height(-1)),
+            ] {
+                if w.button_here(egui::Button::new(text).min_size(small), "") {
+                    acts.push(act);
+                }
             }
+            return;
         }
         let gone = work.seen.as_ref().and_then(|s| s.result.as_ref().ok());
         w.enabled = gone.is_some();
@@ -777,6 +842,11 @@ impl TracksView {
             .fill(color);
         if w.button_here(put, "") {
             acts.push(Act::Put);
+        }
+        w.enabled = true;
+        let back = egui::Button::new("Put back").min_size(small);
+        if w.button_here(back, "Nothing in the hand") {
+            acts.push(Act::Nothing);
         }
     }
 
@@ -790,11 +860,13 @@ impl TracksView {
         }
         let mut hints = self.builder.learnt.hints();
         if w.hand.is_none() {
-            hints = vec![
-                "Click on a block that stands there to take it away, or pick one from the list",
-            ];
+            hints = match has_buttons {
+                true => vec!["Tap a block that stands there to remove it"],
+                false => vec!["Click on a block, then Del: take it away"],
+            };
         }
-        if !has_buttons && !hints.is_empty() {
+        let is_helped = has_buttons && (w.hand.is_some() || w.chosen.is_some());
+        if !is_helped && !hints.is_empty() {
             let at = rect.center_bottom() - egui::vec2(0.0, 10.0);
             pill(&p, at, &hints.join("     "), rect.width() - 24.0);
         }
@@ -880,14 +952,14 @@ fn sign(p: &egui::Painter, rect: egui::Rect, c: &Camera, w: &Work, s: &Seen) {
     }
     let text = match &s.result {
         Ok((_, gone)) if gone.is_empty() => return,
-        Ok((_, gone)) if gone.len() == 1 => "1 block goes for it".to_owned(),
-        Ok((_, gone)) => format!("{} blocks go for it", gone.len()),
+        Ok((_, gone)) => words::replaces(gone.len()),
         Err(e) => words::cannot(e),
     };
     debug_assert!(is_there == s.result.is_ok());
     let wide = rect.width().min(320.0);
-    let x =
-        at.x.clamp(rect.left() + wide / 2.0, rect.right() - wide / 2.0);
+    // Not `clamp`: in a narrow picture both sides are one, but for the rounding.
+    let x = at.x.min(rect.right() - wide / 2.0);
+    let x = x.max(rect.left() + wide / 2.0);
     let below = (at.y - 18.0).max(rect.top() + 60.0);
     pill(p, egui::pos2(x, below), &text, wide);
 }

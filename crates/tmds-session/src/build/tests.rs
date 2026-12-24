@@ -75,6 +75,8 @@ fn a_new_track_has_a_start_and_undo_leaves_it() {
     assert_eq!(undo(&mut s, PERSON).unwrap()["undone"], Json::Null);
     assert_eq!(blocks(&s, 1), [(4, 8)]);
     let got = ok(&mut s, PERSON, "build.get", Json::Null);
+    assert_eq!(got.get("name"), None, "it can be personal");
+    let got = ok(&mut s, PERSON, "build.get", json!({ "names": true }));
     assert_eq!(got["name"], "My track");
     assert_eq!(got["missing"], json!(["finish"]));
     assert_eq!(
@@ -84,6 +86,8 @@ fn a_new_track_has_a_start_and_undo_leaves_it() {
     let next = json!({ "environment": "stadium" });
     assert_eq!(ok(&mut s, PERSON, "build.new", next)["track"], "t2");
     let list = ok(&mut s, PERSON, "build.list", Json::Null);
+    assert_eq!(list["tracks"][1].get("name"), None);
+    let list = ok(&mut s, PERSON, "build.list", json!({ "names": true }));
     assert_eq!(list["tracks"][1]["name"], "My track 2");
     assert_eq!(list["tracks"][0]["open"], true);
 }
@@ -95,18 +99,18 @@ fn everything_can_be_taken_back_and_done_again() {
     let steps = [
         (
             "build.place",
-            json!({ "blocks": [block(2, 8, 0, 11), block(1, 8, 0, 10)] }),
+            json!({ "blocks": [block(2, 8, 0, 16), block(1, 8, 0, 15)] }),
         ),
         (
             "build.move",
-            json!({ "block": block(1, 8, 0, 10), "rotation": 2 }),
+            json!({ "block": block(1, 8, 0, 15), "rotation": 2 }),
         ),
         (
             "build.place",
-            json!({ "blocks": [block(7, 8, 0, 11)], "replace": true }),
+            json!({ "blocks": [block(7, 8, 0, 16)], "replace": true }),
         ),
         ("build.set", json!({ "name": "Night ride", "laps": 5 })),
-        ("build.remove", json!({ "blocks": [block(4, 8, 0, 12)] })),
+        ("build.remove", json!({ "blocks": [block(4, 8, 0, 17)] })),
     ];
     for (name, params) in steps {
         ok(&mut s, PERSON, name, params);
@@ -138,9 +142,9 @@ fn a_block_says_why_it_cannot_be_there() {
     );
     let other = json!([{ "block": "des/0x01", "cell": [1, 0, 1] }]);
     assert_eq!(why(other, false), invalid("environment"));
-    let there = json!([{ "block": "sta/0x04", "cell": [8, 0, 12], "rotation": 0 }]);
+    let there = json!([{ "block": "sta/0x04", "cell": [8, 0, 17], "rotation": 0 }]);
     let occupied = (Kind::Occupied, None, Some(there));
-    assert_eq!(why(json!([block(1, 8, 0, 12)]), false), occupied);
+    assert_eq!(why(json!([block(1, 8, 0, 17)]), false), occupied);
     assert_eq!(why(json!([block(99, 1, 0, 1)]), false).0, Kind::NotFound);
     for bad in [
         json!([]),
@@ -157,7 +161,7 @@ fn a_block_says_why_it_cannot_be_there() {
     assert_eq!(why(half, false).0, Kind::Invalid);
     assert_eq!(blocks(&s, 1), [(4, 8)]);
 
-    let all: Vec<Json> = (0..125).map(|i| block(1, i % 20, 0, 19 - i / 20)).collect();
+    let all: Vec<Json> = (0..125).map(|i| block(1, i % 20, 0, i / 20)).collect();
     let all = json!({ "blocks": all });
     let put = ok(&mut s, PERSON, "build.place", all);
     assert_eq!(put["replaced"], json!([]));
@@ -182,7 +186,7 @@ fn a_block_is_meant_by_what_it_is_and_its_cell() {
         let e = call(&mut s, PERSON, name, params).unwrap_err();
         assert_eq!(e.kind, Kind::NotFound, "{name}");
     }
-    let onto = json!({ "block": block(1, 3, 0, 3), "cell": [8, 0, 12] });
+    let onto = json!({ "block": block(1, 3, 0, 3), "cell": [8, 0, 17] });
     let e = call(&mut s, PERSON, "build.move", onto).unwrap_err();
     assert_eq!(e.kind, Kind::Occupied);
     assert_eq!(blocks(&s, 1), [(4, 8), (1, 3)]);
@@ -382,7 +386,7 @@ fn a_file_keeps_everything() {
     let mut json: Json = serde_json::from_slice(&s.track_file(1).unwrap()).unwrap();
     assert_eq!(
         json["blocks"],
-        json!([["sta/0x04", 8, 0, 12, 0], ["sta/0x07", 8, 0, 5, 0]])
+        json!([["sta/0x04", 8, 0, 17, 0], ["sta/0x07", 8, 0, 5, 0]])
     );
     assert_eq!(json["times"].as_array().map(Vec::len), Some(1));
     for (field, usual) in [
@@ -452,10 +456,10 @@ fn a_file_from_a_stranger_is_refused_or_put_right() {
     );
     for bad in [
         json!([["sta/0x04", 8, 0, 20, 0]]),
-        json!([["sta/0x04", 8, 0, 12, 4]]),
-        json!([["des/0x04", 8, 0, 12, 0]]),
-        json!([["my/road", 8, 0, 12, 0]]),
-        json!([["sta/0x63", 8, 0, 12, 0]]),
+        json!([["sta/0x04", 8, 0, 17, 4]]),
+        json!([["des/0x04", 8, 0, 17, 0]]),
+        json!([["my/road", 8, 0, 17, 0]]),
+        json!([["sta/0x63", 8, 0, 17, 0]]),
         json!(vec![json!(["sta/0x01", 1, 0, 1, 0]); 127]),
     ] {
         assert_eq!(why(&|j| j["blocks"] = bad.clone()), refused("block"));
@@ -538,7 +542,11 @@ fn the_longest_track_fits_its_limit() {
     }
     assert_eq!(record.times.len(), MAX_TIMES);
     for when in 0..2 * MAX_BEFORE as u64 {
-        record.keep_state(&track, u64::MAX - when);
+        let other = BuiltTrack {
+            laps: 40 + when as u8,
+            ..track.clone()
+        };
+        record.keep_state(&other, when);
     }
     assert_eq!(record.before.len(), MAX_BEFORE);
     let file = write(&track, &record);
@@ -606,4 +614,164 @@ fn trying_and_sending() {
     s.run(PERSON, EditUndo {}.into()).unwrap();
     s.run(PERSON, EditRedo {}.into()).unwrap();
     assert_eq!(blocks(&s, 1).len(), 2);
+}
+
+/// The number of blocks of every state that somebody can go back to.
+fn states(s: &Session, n: u32) -> Vec<usize> {
+    let r = s.state().building.record(n).expect("a track");
+    r.before.iter().map(|b| b.layout.len()).collect()
+}
+
+/// *Go back to how it was before* loses nothing: what was there until now can be gone back to as well.
+#[test]
+fn going_back_keeps_what_was_built_since() {
+    let mut s = with_a_track();
+    let file = s.track_file(1).unwrap();
+    // Another visit.
+    let mut s = {
+        s.close_game();
+        let mut s = session();
+        assert_eq!(s.bring_track(&file).unwrap(), 1);
+        s
+    };
+    put(&mut s, PERSON, 1, 8, 11);
+    put(&mut s, PERSON, 2, 8, 10);
+    assert_eq!(states(&s, 1), [1]);
+    s.set_now(2000);
+    ok(
+        &mut s,
+        PERSON,
+        "build.go_back",
+        json!({ "when": 1000, "track": "t1" }),
+    );
+    assert_eq!((blocks(&s, 1).len(), states(&s, 1)), (1, vec![1, 3]));
+    // And back again, which brings nothing new on the list.
+    ok(
+        &mut s,
+        PERSON,
+        "build.go_back",
+        json!({ "when": 2000, "track": "t1" }),
+    );
+    assert_eq!((blocks(&s, 1).len(), states(&s, 1)), (3, vec![1, 3]));
+    let mut other = session();
+    other.bring_track(&s.track_file(1).unwrap()).unwrap();
+    assert_eq!(states(&other, 1), [1, 3], "also in its file");
+}
+
+/// Many short visits of one day do not push out how the track was before.
+#[test]
+fn short_visits_leave_the_good_states() {
+    const DAY: u64 = 86_400;
+    let mut s = with_a_track();
+    let state = |s: &mut Session, z: i32, when: u64| {
+        put(s, PERSON, 1, 8, z);
+        s.keep_track_state(1, when);
+    };
+    state(&mut s, 11, DAY);
+    // The same again is no other state.
+    s.keep_track_state(1, DAY + 5);
+    assert_eq!(states(&s, 1), [2]);
+    for (i, z) in (0..8).rev().enumerate() {
+        state(&mut s, z, 5 * DAY + 60 * i as u64);
+    }
+    let left = states(&s, 1);
+    assert_eq!(
+        (left.len(), left[0], left[1]),
+        (MAX_BEFORE, 2, 3),
+        "{left:?}"
+    );
+    assert_eq!(left[4], 10, "and the newest");
+    // Each with a day of its own: the oldest goes.
+    let mut s = with_a_track();
+    for z in 0..7 {
+        state(&mut s, z, DAY * (1 + z as u64));
+    }
+    assert_eq!(states(&s, 1), [4, 5, 6, 7, 8]);
+}
+
+/// Another window stores the track again and again while this one builds on it: that is one visit still.
+#[test]
+fn a_track_that_comes_anew_does_not_begin_another_visit() {
+    let s = with_a_track();
+    let file = s.track_file(1).unwrap();
+    let mut s = session();
+    s.bring_track(&file).unwrap();
+    for z in [11, 10, 9] {
+        put(&mut s, PERSON, 1, 8, z);
+        let file = s.track_file(1).unwrap();
+        s.renew_track(1, &file).unwrap();
+    }
+    assert_eq!(states(&s, 1), [1]);
+}
+
+#[test]
+fn what_nobody_can_read_yet_is_written_back() {
+    let mut s = with_a_track();
+    let mut json: Json = serde_json::from_slice(&s.track_file(1).unwrap()).unwrap();
+    let time = json!({ "layout": "ab", "kind": "puzzle", "coins": 3 });
+    let state = json!({ "when": 5, "laps": 2, "blocks": [["my/own", 1, 2, 3, 0]] });
+    json["times"] = json!([time]);
+    json["before"] = json!([state]);
+    let bytes = serde_json::to_vec(&json).unwrap();
+    s.bring_track(&bytes).unwrap();
+    let again: Json = serde_json::from_slice(&s.track_to_store(2).unwrap()).unwrap();
+    assert_eq!((&again["times"][0], &again["before"][0]), (&time, &state));
+    assert_eq!(s.track_of_file(&bytes), Some(1), "both are the same track");
+}
+
+/// Nothing is stored that could not be opened again.
+#[test]
+fn a_file_is_read_before_it_is_stored() {
+    let mut s = with_a_track();
+    let mut json: Json = serde_json::from_slice(&s.track_file(1).unwrap()).unwrap();
+    json["from_later"] = "x".repeat(super::MAX_TRACK_FILE - 900).into();
+    s.bring_track(&serde_json::to_vec(&json).unwrap()).unwrap();
+    for z in 0..6 {
+        let blocks = json!([block(1, 8, 0, z)]);
+        ok(
+            &mut s,
+            PERSON,
+            "build.place",
+            json!({ "blocks": blocks, "track": "t2" }),
+        );
+        s.keep_track_state(2, 86_400 * z as u64);
+    }
+    // There is room for the track, and for as many states as fit.
+    let bytes = s.track_to_store(2).unwrap();
+    assert!(bytes.len() <= super::MAX_TRACK_FILE);
+    let (track, record) = read(&bytes).unwrap();
+    assert_eq!(track.layout.len(), 7);
+    assert!(record.before.len() < states(&s, 2).len());
+    // With more, there is none: nothing is written over the good file.
+    let mut all = Vec::new();
+    for x in 0..20 {
+        all.extend((0..5).map(|z| block(1, x, 0, z)));
+    }
+    let much = json!({ "blocks": all, "track": "t2", "replace": true });
+    ok(&mut s, PERSON, "build.place", much);
+    assert_eq!(s.track_to_store(2).unwrap_err().kind, Kind::TooLarge);
+}
+
+/// What two windows have made of one track is never turned away, however many there are.
+#[test]
+fn a_full_project_loses_nothing() {
+    let mut s = with_a_track();
+    for _ in 1..super::MAX_TRACKS {
+        ok(
+            &mut s,
+            PERSON,
+            "build.new",
+            json!({ "environment": "stadium" }),
+        );
+    }
+    let e = call(
+        &mut s,
+        PERSON,
+        "build.new",
+        json!({ "environment": "stadium" }),
+    );
+    assert_eq!(e.unwrap_err().kind, Kind::TooLarge);
+    assert!(s.split_track(1, "Mine (other window)").is_ok());
+    let file = s.track_file(1).unwrap();
+    assert!(s.bring_track(&file).is_ok());
 }

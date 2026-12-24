@@ -12,6 +12,8 @@ pub struct Named {
     pub id: u8,
     pub name: String,
     pub group: Group,
+    /// More about it, for whoever points at it.
+    pub hint: &'static str,
     /// What the search looks through: all its names, in small letters.
     find: String,
 }
@@ -57,7 +59,7 @@ impl Group {
             Self::Slope => "Slopes",
             Self::Tilt => "Tilted",
             Self::Jump => "Jumps and loops",
-            Self::Speed => "Boosts and brakes",
+            Self::Speed => "Boost, and engine off",
             Self::Checkpoint => "Checkpoints",
             Self::Finish => "Finish",
             Self::Start => "Start",
@@ -129,6 +131,12 @@ fn ours(env: Environment, file: &str) -> String {
         (.., true) => Some("down"),
         _ => None,
     };
+    // In the Stadium the second ones, and those of a platform, go up: there a climb begins or ends. The first ones are as high on both sides.
+    let climbs = env == Environment::Stadium && (first == "Platform" || has("2"));
+    let (begins, ends) = match first {
+        "Slope" => ("begins", "ends"),
+        _ => ("Slope begins", "Slope ends"),
+    };
     let what = if has("Multilap") {
         "Start for laps"
     } else if has("Checkpoint") {
@@ -144,7 +152,7 @@ fn ours(env: Environment, file: &str) -> String {
     } else if has("Boost") {
         "Boost"
     } else if has("Trap") {
-        "Brake"
+        "Engine off"
     } else if has("Curve") {
         "S-curve"
     } else if has("Hook") {
@@ -173,6 +181,10 @@ fn ours(env: Environment, file: &str) -> String {
         "Slope straight"
     } else if has("Slope") && first != "Slope" {
         "Slope"
+    } else if has("Dip") && climbs {
+        begins
+    } else if has("Crest") && climbs {
+        ends
     } else if has("Dip") {
         "Dip"
     } else if has("Crest") {
@@ -251,7 +263,9 @@ fn ours(env: Environment, file: &str) -> String {
     }
     parts.extend(way);
     parts.extend(size.as_deref());
-    if size.is_none() {
+    // Those have a name of their own now, and need no number.
+    let is_named = env == Environment::Stadium && (has("Dip") || has("Crest"));
+    if size.is_none() && !is_named {
         parts.extend(number.as_deref());
     }
     parts.extend(extra);
@@ -268,6 +282,27 @@ fn sentence(text: &str) -> String {
 fn written_out(text: &str) -> String {
     let text = text.replace("w/", "with ").replace("Plat.", "Platform");
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a block is just road: straight on or round a curve.
+pub fn is_plain(cat: &EnvCatalog, id: u8) -> bool {
+    let piece = cat.pieces.get(&id).filter(|p| p.tp_name.is_some());
+    piece.is_some_and(|p| {
+        let group = group(cat, id, &internal_name(cat.env, p));
+        matches!(group, Group::Straight | Group::Curve)
+    })
+}
+
+/// Whether it matters which way round a block stands although its road looks the same: a boost pushes one way.
+pub fn has_direction(cat: &EnvCatalog, id: u8) -> bool {
+    let piece = cat.pieces.get(&id);
+    piece.is_none_or(|p| {
+        let group = group(cat, id, &internal_name(cat.env, p));
+        matches!(
+            group,
+            Group::Speed | Group::Start | Group::Finish | Group::Jump
+        )
+    })
 }
 
 fn group(cat: &EnvCatalog, id: u8, file: &str) -> Group {
@@ -336,11 +371,24 @@ fn one(cat: &EnvCatalog, p: &Piece, texts: Option<&TextTable>) -> Named {
     let own = ours(cat.env, &file);
     let name = sold.unwrap_or_else(|| own.clone());
     let group = group(cat, p.id, &file);
-    let find = format!("{name} {own} {} {file} 0x{:02x}", group.title(), p.id);
+    // Whoever looks for a road means any of these.
+    let road = match group {
+        Group::Straight | Group::Curve | Group::Junction | Group::Slope | Group::Tilt => "road",
+        _ => "",
+    };
+    let find = format!(
+        "{name} {own} {road} {} {file} 0x{:02x}",
+        group.title(),
+        p.id
+    );
     Named {
         id: p.id,
         name,
         group,
+        hint: match file.contains("Trap") {
+            true => ". The engine is off from here to the next checkpoint or boost",
+            false => "",
+        },
         find: find.to_lowercase(),
     }
 }
@@ -393,6 +441,11 @@ mod tests {
             ("TiltConnector1_3", "Tilted connection 1-3"),
             ("PlatformBasicFlat", "Platform flat"),
             ("PlatformBasicSlope", "Platform slope"),
+            ("PlatformBasicDip", "Platform slope begins"),
+            ("SlopeBasicDip1", "Slope dip"),
+            ("SlopeBasicDip2", "Slope begins"),
+            ("SlopeBasicCrest2", "Slope ends"),
+            ("StandardSpecialSpeedTrap", "Engine off"),
             ("PlatformSpecialWallBarrier", "Platform barrier"),
             ("SpecialMetalSculpture1", "Metal sculpture 1"),
         ] {

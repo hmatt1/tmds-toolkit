@@ -83,19 +83,32 @@ impl App<'_> {
         self.click_at(eframe::egui::pos2(334.0 + (w - 334.0) / 2.0, h / 2.0));
     }
 
-    /// Takes the n-th picture of the list.
-    fn pick(&mut self, n: usize) {
-        for _ in 0..25 {
+    /// Builds on by itself: `which` of the blocks that fit, for each step.
+    fn grow(&mut self, steps: usize, which: impl Fn(usize, &[serde_json::Value]) -> usize) {
+        self.settle();
+        for i in 0..steps {
+            let ask = |a: &Self, name: &str, params| {
+                let mut session = a.app.host.shell().session();
+                session
+                    .call(Caller::Person, name, params)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"))
+            };
+            let ends = ask(self, "build.ends", json!({}));
+            let Some(end) = ends["ends"].as_array().and_then(|e| e.last()) else {
+                return;
+            };
+            let end = json!({ "cell": end["cell"], "side": end["side"] });
+            let fits = ask(self, "build.fits", json!({ "end": end, "limit": 60 }));
+            let fits = fits["fits"].as_array().cloned().unwrap_or_default();
+            let Some(f) = fits.get(which(i, &fits)) else {
+                return;
+            };
+            let way = &f["ways"][0];
+            let block =
+                json!({ "block": f["block"], "cell": way["cell"], "rotation": way["rotation"] });
+            self.call("build.place", json!({ "blocks": [block] }));
             self.frame();
         }
-        let [_, h] = self.w.size.map(|v| v as f32);
-        let across = 45.0 + 78.0 * (n % 4) as f32;
-        let down = if self.w.size[0] < 500 {
-            h - 100.0
-        } else {
-            200.0
-        };
-        self.click_at(eframe::egui::pos2(across, down));
     }
 
     /// Opens and closes the card beside **Sound**.
@@ -291,7 +304,7 @@ fn write_builder_review_renders() {
         a.put(is_phone);
         a.put(is_phone);
         a.save("b2_two");
-        a.pick(3);
+        a.click("Tight curve");
         a.save("b3_other");
         a.put(is_phone);
         a.put(is_phone);
@@ -308,5 +321,36 @@ fn write_builder_review_renders() {
         a.save("b8_all");
         a.click("More");
         a.save("b9_more");
+        a.click("More");
+        for (env, name) in [("desert", "c1_desert"), ("rally", "c2_rally")] {
+            a.call("build.new", json!({ "environment": env, "open": true }));
+            a.grow(7, |i, fits| if i % 3 == 1 { fits.len() / 2 } else { 1 });
+            a.settle();
+            a.click("View");
+            a.click("Show all of it");
+            a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+            a.save(name);
+        }
+        // As high as it goes.
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        let top = |f: &serde_json::Value| f["ways"][0]["cell"][1].as_u64().unwrap_or(0);
+        a.grow(24, |_, fits| {
+            let highest = fits.iter().map(top).max();
+            let steep = fits.iter().position(|f| f["block"] == "sta/0x05");
+            let up = fits.iter().position(|f| Some(top(f)) == highest);
+            steep.or(up).unwrap_or(0)
+        });
+        a.settle();
+        a.click("View");
+        a.click("Show all of it");
+        a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+        a.save("c3_tall");
+        a.call("build.close", json!({}));
+        a.settle();
+        a.click_if_there("List");
+        a.save("c4_your_tracks");
     }
 }

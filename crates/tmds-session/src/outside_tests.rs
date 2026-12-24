@@ -510,8 +510,8 @@ fn limits_are_as_the_schemas_say() {
             "runs.insert_steps" => json!({ "run": "g2", "at_step": 0, "steps": 1 }),
             "runs.delete_steps" => json!({ "run": "g2", "from_step": 0, "to_step": 10 }),
             "runs.try" => json!({ "run": "g2", "variants": [] }),
-            "build.move" => json!({ "block": { "block": "ral/0x04", "cell": [8, 0, 12] } }),
-            "build.fits" => json!({ "end": { "cell": [8, 0, 12], "side": "-z" } }),
+            "build.move" => json!({ "block": { "block": "ral/0x04", "cell": [8, 0, 17] } }),
+            "build.fits" => json!({ "end": { "cell": [8, 0, 17], "side": "-z" } }),
             _ => json!({}),
         };
         if method.starts_with("drive.") && *method != "drive.start" && !s.state().drive.is_on() {

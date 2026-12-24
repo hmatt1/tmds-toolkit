@@ -197,6 +197,24 @@ impl Place {
         )
     }
 
+    /// A track that is built here can't be stored.
+    pub fn no_room_for_track(self) -> &'static str {
+        match self {
+            Self::Browser => {
+                "Your track is not stored: this browser has no room left for it. It stays open until you close this tab, and is tried again as soon as you \
+                 delete something or come back here."
+            }
+            Self::Computer => {
+                "Your track is not stored: there is no room left on this device. It stays open until you close this window, and is tried again as soon as \
+                 you delete something or come back here."
+            }
+        }
+    }
+
+    pub fn track_waits(self) -> &'static str {
+        "Your track is not stored yet: another window is using the library. It is tried again as soon as you come back here, or build on."
+    }
+
     pub fn full_for_update(self) -> String {
         format!(
             "There is no room to keep the newer version of your save. It is open beside the old one {}.",

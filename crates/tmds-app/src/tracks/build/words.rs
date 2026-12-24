@@ -13,6 +13,10 @@ pub enum Help {
     /// Shows those of a group that are on the track.
     There(Group),
     Drive,
+    /// Shows where so many blocks are close together.
+    Crowd,
+    /// Takes the finish away, and goes on from there.
+    Longer,
 }
 
 /// The first thing that the track still needs, and the button that helps. Without one it has all it needs.
@@ -52,6 +56,9 @@ pub fn needs(missing: &[Missing]) -> (String, &'static str, Help) {
     (text.to_owned(), button, help)
 }
 
+/// Beside a place where many blocks are close together.
+pub const CROWDED: &str = "Many blocks are close together at one place. If 6 of them are near the car at once, the game goes wrong, and a test drive stops there.";
+
 /// Why the block in the hand can't be there.
 pub fn cannot(e: &Error) -> String {
     let text = match (e.kind, e.why()) {
@@ -66,6 +73,14 @@ pub fn cannot(e: &Error) -> String {
         _ => return e.message.clone(),
     };
     text.to_owned()
+}
+
+/// The road leads out of the building area.
+pub const DEAD_END: &str = "The building area ends here. Undo, and turn earlier.";
+
+/// What has to go for the block in the hand.
+pub fn replaces(n: usize) -> String {
+    format!("Replaces {}", blocks(n))
 }
 
 /// The button that puts the block down.
@@ -109,7 +124,7 @@ impl Learnt {
             (self.put, "Click: put it here"),
             (self.turn, "R: turn"),
             (self.height, "Page up, Page down: height"),
-            (self.look, "Right button: look around"),
+            (self.look, "Drag: look around"),
             (self.nothing, "Esc: nothing in the hand"),
         ];
         let left = all.into_iter().filter(|(done, _)| !done);

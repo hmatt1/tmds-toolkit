@@ -87,6 +87,15 @@ impl Stage {
         self.measure();
     }
 
+    /// The models of the held piece, and those that are only waiting for it.
+    pub fn held_specs(&self) -> Vec<scene::Spec> {
+        let is_held = |o: Order| matches!(o, Order::Piece(i) if Some(i) == self.held);
+        let drawn = |i: usize| self.plan.draws.iter().filter(move |d| d.spec == i);
+        let all = self.plan.specs.iter().enumerate();
+        let wanted = |(i, _): &(usize, &scene::Spec)| drawn(*i).all(|d| is_held(d.order));
+        all.filter(wanted).map(|(_, s)| s.clone()).collect()
+    }
+
     /// Leaves out the models whose upload turned out to have failed (on the web that is known later, when another track may
     /// already use the model). Whether there were any.
     pub fn drop_failed(&mut self) -> bool {

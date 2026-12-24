@@ -69,6 +69,12 @@ impl Layout {
         self.places.iter().flatten().count()
     }
 
+    /// Whether the other one has the same blocks in the same order, wherever there are gaps: a file has none.
+    pub fn has_same_blocks(&self, other: &Self) -> bool {
+        let of = |l: &Self| -> Vec<Block> { l.blocks().map(|(_, b)| b).collect() };
+        self.environment == other.environment && of(self) == of(other)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.places.is_empty()
     }

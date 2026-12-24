@@ -6,7 +6,7 @@ use tmds_session::build::TrackKept;
 
 use super::super::flow_tests::Place;
 use super::*;
-use crate::library::index::{OTHER, TRACK};
+use crate::library::index::{Meant, OTHER, TRACK};
 
 /// One second, and a little more: the rest after which a track is stored.
 const REST: std::time::Duration = std::time::Duration::from_millis(1100);
@@ -38,7 +38,7 @@ impl App {
 
     /// Name and number of blocks of every track in the project.
     fn built(&self) -> Vec<(String, usize)> {
-        let list = self.build("list", json!({}));
+        let list = self.build("list", json!({ "names": true }));
         let all = list["tracks"].as_array().expect("a list").iter();
         let one = |t: &Json| {
             let name = t["name"].as_str().expect("a name");
@@ -237,6 +237,14 @@ fn without_the_box_a_track_is_only_open() {
     assert_eq!(a.app.host.unsaved(), ["the track \"Hill\""]);
     // It is only gone when somebody says so.
     a.app.host.studio().wish(tmds_session::Wish::BinTrack(1));
+    a.turns(3);
+    a.says("\"Hill\" is not stored. Delete it for good?");
+    a.press("Not now");
+    a.rest();
+    assert_eq!(a.built(), named(&[("Hill", 1)]));
+    a.app.host.studio().wish(tmds_session::Wish::BinTrack(1));
+    a.turns(40);
+    a.press("Delete it for good");
     a.rest();
     assert_eq!(a.built(), []);
     // A disk without room is said once, and tried again with the next change.
@@ -311,4 +319,249 @@ fn a_track_among_the_others_is_known() {
         .act(&pages::Act::Show(pages::Thing::Stored(id.into())), &a.w.ctx);
     a.rest();
     a.says("newer version of TMDS Studio");
+}
+
+/// Only the frames that the app itself asks for: nobody moves the mouse.
+fn by_itself(a: &mut App, most: std::time::Duration) {
+    let since = std::time::Instant::now();
+    while since.elapsed() < most {
+        a.app.host.turn_by(&a.w.ctx, 0.0);
+        let app = &mut a.app;
+        let next = a.w.frame(Vec::new(), |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        // An answer of the storage wakes the window from another thread.
+        let answer = std::time::Duration::from_millis(20);
+        let is_busy = a.app.desk.library.is_busy();
+        let next = if is_busy { next.min(answer) } else { next };
+        std::thread::sleep(next.min(most.saturating_sub(since.elapsed())));
+    }
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_is_stored_although_nobody_moves() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.new_track("Hill");
+    a.put(11);
+    assert_eq!(a.track_kept(1), TrackKept::Waits);
+    let frames = a.w.ctx.cumulative_pass_nr();
+    by_itself(&mut a, std::time::Duration::from_millis(2500));
+    assert_eq!(a.track_kept(1), TrackKept::Kept);
+    let frames = a.w.ctx.cumulative_pass_nr() - frames;
+    assert!(
+        frames < 60,
+        "it does not paint all the time for it: {frames}"
+    );
+}
+
+/// What was built in the last second is in the bin as well, and comes back.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_bin_has_the_track_as_it_is() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.new_track("Hill");
+    a.rest_a_second();
+    a.put(11);
+    a.put(10);
+    a.app.host.studio().wish(tmds_session::Wish::BinTrack(1));
+    a.rest();
+    assert_eq!(a.built(), []);
+    a.says("\"Hill\" is in the recycle bin");
+    // Another one that looks the same in the list; then another visit, which has to read the names.
+    a.new_track("Dale");
+    a.put(9);
+    a.put(8);
+    let dale = a.build("list", json!({}))["tracks"][0]["track"].clone();
+    let dale = dale.as_str().expect("a key")[1..]
+        .parse()
+        .expect("a number");
+    a.app.host.studio().wish(tmds_session::Wish::BinTrack(dale));
+    a.rest();
+    drop(a);
+    let mut a = with_game(&memory);
+    a.app.act(&pages::Act::OpenBin, &a.w.ctx);
+    a.rest();
+    a.says("Hill");
+    a.says("Dale");
+    a.says("A Stadium track, 3 blocks");
+    let items: Vec<_> = a.app.desk.library.bin().expect("a bin").all.clone();
+    a.app.act(&pages::Act::PutBack(items), &a.w.ctx);
+    a.rest();
+    let mut all = a.built();
+    all.sort();
+    assert_eq!(all, named(&[("Dale", 3), ("Hill", 3)]));
+
+    // One that can't be stored is not called binned, nor is it gone.
+    a.app.desk.page = Page::Views;
+    a.build("open", json!({ "track": "t1" }));
+    a.put(7);
+    memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);
+    a.app.host.studio().wish(tmds_session::Wish::BinTrack(1));
+    a.rest();
+    a.says("is not stored. Delete it for good?");
+    assert_eq!((a.built().len(), a.stored_tracks().len()), (2, 2));
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_closed_game_takes_no_track_with_it() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.new_track("Hill");
+    a.rest_a_second();
+    // Built, and closed at once.
+    a.put(11);
+    let forget = pages::Act::Remove(pages::Thing::Game);
+    a.app.act(&forget, &a.w.ctx);
+    a.rest();
+    assert!(a.app.desk.game.is_none());
+    assert_eq!(a.app.host.unsaved(), Vec::<String>::new(), "it is stored");
+    a.open(&rom_path());
+    a.rest();
+    assert_eq!(a.built(), named(&[("Hill", 2)]));
+    assert_eq!(a.stored_tracks().len(), 1, "it is one track still");
+    // With nothing stored it is named before, waits for the game, and is named again before the window goes.
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.new_track("Dale");
+    a.turns(2);
+    a.app.act(&forget, &a.w.ctx);
+    a.turns(2);
+    a.says("The track \"Dale\" is not kept on this device. It goes with the game");
+    a.press("Forget anyway");
+    a.rest();
+    assert!(a.app.desk.game.is_none());
+    assert_eq!(a.app.host.unsaved(), ["the track \"Dale\""]);
+    a.open(&rom_path());
+    a.rest();
+    let mut all = a.built();
+    all.sort();
+    assert_eq!(all, named(&[("Dale", 1), ("Hill", 2)]));
+    // Whoever forgets everything has said so.
+    a.app.host.drives_may_go = true;
+    a.app.act(&pages::Act::ForgetEverything, &a.w.ctx);
+    a.rest();
+    a.open(&rom_path());
+    a.rest();
+    assert_eq!(a.built(), []);
+}
+
+/// A tab has gone before its track was stored: the next visit has it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_a_tab_has_left_is_there_again() {
+    use crate::library::left_tracks::LeftTrack;
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.new_track("Hill");
+    a.put(11);
+    a.rest_a_second();
+    let base = a.stored_tracks()[0].meant();
+    a.put(10);
+    let bytes = a.app.host.shell().session().track_file(1).expect("a file");
+    a.rest_a_second();
+    let newer = a.stored_tracks()[0].meant();
+    drop(a);
+    // As it is: the storage had it after all.
+    let mut a = with_game(&memory);
+    let left = |base: Option<&Meant>| LeftTrack {
+        base: base.cloned(),
+        bytes: bytes.clone(),
+    };
+    a.app.desk.built.left.push(left(Some(&base)));
+    a.rest();
+    assert_eq!(a.built(), named(&[("Hill", 3)]));
+    // It was built on what is there now: it takes its place.
+    a.build("open", json!({ "track": "t1" }));
+    a.put(9);
+    a.rest_a_second();
+    let now = a.stored_tracks()[0].meant();
+    a.app.desk.built.left.push(left(Some(&now)));
+    a.rest();
+    assert_eq!(a.built(), named(&[("Hill", 3)]));
+    assert_eq!(a.stored_tracks()[0].file, newer.1);
+    // Another window has gone on meanwhile: both stay.
+    a.put(8);
+    a.rest_a_second();
+    a.app.desk.built.left.push(left(Some(&base)));
+    a.rest();
+    let mut all = a.built();
+    all.sort();
+    assert_eq!(all, named(&[("Hill", 4), ("Hill (other window)", 3)]));
+    assert_eq!(a.stored_tracks().len(), 2);
+}
+
+/// A disk that was full: it is tried again when something was deleted or somebody comes back, and not all the time.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_could_not_be_stored_is_tried_again() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);
+    a.new_track("Hill");
+    a.rest_a_second();
+    a.rest();
+    a.says("Your track is not stored: there is no room left on this device.");
+    assert!(a.w.text.contains("Not stored"));
+    let changes = || memory.0.lock().expect("the memory").changes;
+    let before = changes();
+    a.rest_a_second();
+    a.rest_a_second();
+    assert_eq!(changes(), before, "not again and again");
+    memory.0.lock().expect("the memory").on_keep = None;
+    a.comes_back();
+    a.rest();
+    assert_eq!(a.track_kept(1), TrackKept::Kept);
+}
+
+/// The window stays until the last change is stored, and says so if it can't be.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_window_waits_for_the_last_track() {
+    use eframe::egui::ViewportCommand::{CancelClose, Close};
+    let pass = |a: &mut App, closes: bool| {
+        a.w.closes = closes;
+        let app = &mut a.app;
+        a.w.frame(Vec::new(), |ui| {
+            let ctx = ui.ctx().clone();
+            app.asks_before_closing(&ctx);
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        a.w.asked.clone()
+    };
+    let place = Place::new("built-last");
+    let mut a = App::with([1280, 1000], place.open());
+    a.open(&rom_path());
+    a.rest();
+    a.new_track("Hill");
+    a.put(11);
+    assert!(pass(&mut a, true).contains(&CancelClose));
+    let patience = crate::test_ui::Patience::new();
+    while !pass(&mut a, false).contains(&Close) {
+        patience.check("the window goes by itself");
+    }
+    assert!(!pass(&mut a, true).contains(&CancelClose), "and now it may");
+    assert_eq!(a.track_kept(1), TrackKept::Kept);
+    drop(a);
+    let mut a = App::with([1280, 1000], place.open());
+    a.until_the_game();
+    a.rest();
+    assert_eq!(a.built(), named(&[("Hill", 2)]));
+
+    // Without room it asks, and names what would go.
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.new_track("Dale");
+    memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);
+    let asked = pass(&mut a, true);
+    assert!(asked.contains(&CancelClose));
+    let patience = crate::test_ui::Patience::new();
+    while !a.w.text.contains("Close anyway") {
+        assert!(!pass(&mut a, false).contains(&Close));
+        patience.check("the question");
+    }
+    a.says("The track \"Dale\" is not kept on this device.");
 }

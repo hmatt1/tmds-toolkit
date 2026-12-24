@@ -18,18 +18,18 @@ mod words;
 use std::sync::Arc;
 
 use eframe::egui;
-use tmds_core::build::{Block, Cells, End, Fits, Offer};
+use tmds_core::build::{Block, Cells, Crowd, End, Fits, Offer, WORTH_A_WORD, fullest};
 use tmds_core::custom::Missing;
 use tmds_core::pieces::Environment;
 use tmds_core::strings::Language;
 use tmds_core::tracks::TrackSource;
-use tmds_session::build::{BlockAt, BlockKit, BuiltTrack};
+use tmds_session::build::{BlockAt, BlockKit, BuiltTrack, TrackKept};
 use tmds_session::{BuildNew, BuildOpen, BuildRemove, EnvironmentName};
 
-use self::hand::{Hand, Seen, next_end, next_hand};
+use self::hand::{Hand, Seen, around, next_end, next_hand};
 use self::list::Shows;
-use self::names::Named;
-use self::place::{Marks, Staged};
+use self::names::{Group, Named, has_direction, is_plain};
+use self::place::{Marks, SeenFor, Staged};
 use self::words::{Help, Learnt};
 use super::{DataState, TracksView};
 use crate::blocks::icons::Icons;
@@ -75,15 +75,35 @@ struct Work {
     cells: Option<Cells>,
     ends: Vec<End>,
     end: Option<End>,
+    /// The road that was just built leads out of the building area here.
+    dead_end: Option<End>,
     offers: Vec<Offer>,
     missing: Vec<Missing>,
+    /// The place where the most blocks are close together, if it is worth a word; and whose somebody has looked at already.
+    crowd: Option<Crowd>,
+    crowd_seen: Option<[u8; 3]>,
+    /// With the next change the road goes on from the end that is nearest to here, with something in the hand.
+    goes_on_at: Option<[f32; 3]>,
     hand: Option<Hand>,
+    /// It is empty because no road was open any more, and not because somebody wants it so.
+    was_emptied: bool,
+    /// What was in the hand for each block that was put down in this visit: undo gives it back.
+    hands: Vec<(Block, Hand)>,
+    /// The blocks that were put down last, each once, the latest first.
+    used: Vec<u8>,
     /// The height at which it stands freely.
     row: u8,
     /// The column under the pointer, or the one that was tapped.
     over: Option<[i32; 2]>,
-    /// What the last frame has shown of the hand.
+    /// What is shown of the hand, and for what that was worked out.
     seen: Option<Seen>,
+    seen_for: Option<SeenFor>,
+    /// Another number with every change of the track.
+    changes: u64,
+    /// Where the mouse is.
+    pointer: Option<egui::Pos2>,
+    /// The block was turned where the road goes on, and stands there although it doesn't: a full round leads back to the road.
+    goes_round: bool,
     /// A block that stands there and is chosen.
     chosen: Option<Block>,
     /// The block that was just put down, and whether it goes on from the end.
@@ -107,8 +127,11 @@ struct Work {
 /// What somebody wants, from a key or a button. It is done once the widgets of this frame are there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
+    /// Puts the block down.
     Put,
-    Turn { back: bool },
+    Turn {
+        back: bool,
+    },
     Height(i32),
     TakeAway,
     Nothing,
@@ -130,6 +153,7 @@ impl From<BuilderKey> for Act {
             BuilderKey::NextEnd => Self::NextEnd,
             BuilderKey::FromAbove => Self::FromAbove,
             BuilderKey::ShowAll => Self::ShowAll,
+            BuilderKey::Put => Self::Put,
         }
     }
 }
@@ -144,12 +168,23 @@ impl Work {
             cells: None,
             ends: Vec::new(),
             end: None,
+            dead_end: None,
             offers: Vec::new(),
             missing: Vec::new(),
+            crowd: None,
+            crowd_seen: None,
+            goes_on_at: None,
             hand: None,
+            was_emptied: false,
+            hands: Vec::new(),
+            used: Vec::new(),
             row: 0,
             over: None,
             seen: None,
+            seen_for: None,
+            changes: 0,
+            pointer: None,
+            goes_round: false,
             chosen: None,
             put: None,
             put_at: f64::NEG_INFINITY,
@@ -164,7 +199,7 @@ impl Work {
         };
         w.take_track(track);
         // The first block that fits is in the hand at once.
-        w.hand = next_hand(None, &w.offers, w.catalog());
+        w.hand = w.next_hand(None);
         w.orbit = w.first_view();
         w
     }
@@ -179,11 +214,15 @@ impl Work {
 
     /// The track is another one than it was: by a click, by undo, or by somebody else.
     fn take_track(&mut self, track: Arc<BuiltTrack>) {
+        self.changes += 1;
+        self.goes_round = false;
         self.track = track;
         let kit = Arc::clone(&self.kit);
         let l = &self.track.layout;
         self.cells = kit.rules().cells(l).ok();
         self.missing = kit.missing(&self.track);
+        let crowd = self.cells.as_ref().and_then(|c| fullest(l, c));
+        self.crowd = crowd.filter(|c| c.places.len() >= WORTH_A_WORD);
         self.is_known = kit.fits(l.environment()).is_some();
         self.ends = kit.ends(l).unwrap_or_default();
         self.chosen = self.chosen.filter(|c| l.blocks().any(|(_, b)| b == *c));
@@ -194,7 +233,9 @@ impl Work {
             let own = |e: &End| l.get(e.place) == Some(p);
             ends.iter().any(own)
         };
+        let goes_on_at = self.goes_on_at.take();
         let end = match (put, self.end) {
+            (None, _) if goes_on_at.is_some() => goes_on_at.and_then(|at| nearest(ends, at)),
             // A tree beside the road is no reason to go on elsewhere.
             (Some((p, false)), Some(old)) if !has_own(p) => find(ends, &old),
             (Some((p, _)), old) => next_end(ends, l, p, old.as_ref()),
@@ -204,20 +245,62 @@ impl Work {
                 last.and_then(|b| next_end(ends, l, b, None))
             }
         };
-        let hand = self.hand;
+        let mut dead = kit.dead_ends(l).into_iter();
+        self.dead_end = match (put, self.dead_end) {
+            (Some((p, _)), _) if !has_own(p) => dead.find(|e| l.get(e.place) == Some(p)),
+            (None, Some(old)) => dead.find(|e| *e == old),
+            _ => None,
+        };
+        // A track may have been built like that elsewhere, or been opened so.
+        if ends.is_empty() && !self.missing.is_empty() {
+            self.dead_end = self.dead_end.or_else(|| kit.dead_ends(l).pop());
+        }
+        // Undone: what was in the hand for that block is there again, unless somebody has taken another one since.
+        let is_there = |b: Block| l.blocks().any(|(_, x)| x == b);
+        let mut given_back = None;
+        while put.is_none() && self.hands.last().is_some_and(|(b, _)| !is_there(*b)) {
+            given_back = self.hands.pop().map(|(_, h)| h);
+        }
+        let mut hand = self.hand;
+        if given_back.is_some()
+            && !hand.is_some_and(|h| h.is_picked)
+            && (hand.is_some() || self.was_emptied)
+        {
+            hand = given_back;
+        }
         self.went_on = put.is_some() && end != self.end;
         self.choose_end(end);
-        if put.is_some() && self.hand.is_some_and(|h| !h.is_picked) {
+        // Wherever that was meant to be: the next one goes on from the road.
+        if put.is_some() {
             self.over = None;
         }
         // Whoever puts down several trees wants another one of the same kind.
         let again =
             put.is_some_and(|(p, snaps)| !snaps && !has_own_end(&self.ends, &self.track, p));
+        let next = self.next_hand(hand);
         self.hand = match hand {
             Some(h) if again && h.is_picked => Some(h),
-            Some(_) => self.hand,
+            // Only what is put down brings another block into the hand.
+            Some(h) if put.is_none() && (h.is_picked || next.is_none()) && end.is_some() => {
+                Some(Hand {
+                    way: 0,
+                    is_free: false,
+                    ..h
+                })
+            }
+            Some(_) => next,
+            None if goes_on_at.is_some() || self.was_emptied => next,
             None => None,
         };
+        self.was_emptied = self.hand.is_none() && (hand.is_some() || self.was_emptied);
+    }
+
+    /// The person's own block is where the road goes on, or goes on somewhere else.
+    fn has_put(&mut self, block: Block, hand: Hand) {
+        self.hands.push((block, hand));
+        self.used.retain(|id| *id != block.id);
+        self.used.insert(0, block.id);
+        self.used.truncate(4);
     }
 
     /// Goes on at this end, or at none.
@@ -226,7 +309,13 @@ impl Work {
         let offers = end.and_then(|e| self.kit.offers(&self.track.layout, &e));
         self.offers = offers.unwrap_or_default();
         self.row = end.map_or(0, |e| e.cell[1]);
-        self.hand = next_hand(self.hand, &self.offers, self.catalog());
+        self.changes += 1;
+        self.hand = self.next_hand(self.hand);
+    }
+
+    fn next_hand(&self, now: Option<Hand>) -> Option<Hand> {
+        let cat = self.catalog();
+        next_hand(now, &self.offers, cat, |id| is_plain(cat, id))
     }
 
     /// The end after the chosen one.
@@ -241,28 +330,87 @@ impl Work {
         }
     }
 
-    /// Another turn: first through those that go on from the end, then freely.
-    fn turn(&mut self, back: bool) {
-        let (Some(h), Some(seen)) = (&mut self.hand, &self.seen) else {
-            return;
+    /// The turns that a block has where the road goes on: first those that go on, by the number of their way, then the others. What looks the same is
+    /// there once.
+    fn round(&self, h: &Hand) -> Vec<(Option<usize>, Block)> {
+        let (env, cat) = (self.env(), self.catalog());
+        let is_alike = |a: Block, b: Block| {
+            a == b || !has_direction(cat, h.id) && self.kit.is_alike(env, a, b)
         };
         let ways = self.offers.iter().find(|o| o.id == h.id);
-        let ways = ways.map_or(0, |o| o.ways.len());
-        if seen.snaps && ways > 1 {
-            h.way = (h.way + if back { ways - 1 } else { 1 }) % ways;
-            h.is_picked = true;
+        let mut all: Vec<(Option<usize>, Block)> = Vec::new();
+        for (i, b) in ways.iter().flat_map(|o| &o.ways).enumerate() {
+            if !all.iter().any(|(_, a)| is_alike(*a, *b)) {
+                all.push((Some(i), *b));
+            }
+        }
+        let Some((_, first)) = all.first().copied() else {
+            return all;
+        };
+        let at = middle(&self.kit, env, first);
+        for turn in 1..4 {
+            let turned = Hand {
+                turn: (first.turn + turn) % 4,
+                ..*h
+            };
+            let there = around(&self.kit, &self.track.layout, &turned, at, first.cell[1]);
+            let is_new = |b: &Block| {
+                !all.iter()
+                    .any(|(_, a)| a.turn == b.turn || is_alike(*a, *b))
+            };
+            if let Some(b) = there.filter(is_new) {
+                all.push((None, b));
+            }
+        }
+        all
+    }
+
+    /// Another turn. At the end of a road a full round leads back to where it goes on.
+    fn turn(&mut self, back: bool) {
+        let (Some(h), Some(seen)) = (self.hand, &self.seen) else {
+            return;
+        };
+        let (now, snaps) = (seen.block, seen.snaps);
+        let mut new = Hand {
+            is_picked: true,
+            ..h
+        };
+        if snaps || self.goes_round {
+            let all = self.round(&h);
+            let at = all.iter().position(|(_, b)| *b == now).unwrap_or(0);
+            let step = if back { all.len().max(1) - 1 } else { 1 };
+            let Some((way, block)) = all.get((at + step) % all.len().max(1)).copied() else {
+                return;
+            };
+            self.goes_round = way.is_none();
+            self.rests_at = self.pointer;
+            match way {
+                Some(way) => {
+                    (new.way, new.is_free) = (way, false);
+                    self.over = None;
+                }
+                None => {
+                    (new.turn, new.is_free) = (block.turn, true);
+                    self.over = Some(middle(&self.kit, self.env(), block));
+                    self.row = block.cell[1];
+                }
+            }
+            self.hand = Some(new);
             return;
         }
-        if seen.snaps {
-            self.over = Some(middle(
-                &self.kit,
-                self.track.layout.environment(),
-                seen.block,
-            ));
-            (self.row, h.turn) = (seen.block.cell[1], seen.block.turn);
+        // Freely: the next one that looks different.
+        let (env, over) = (self.env(), middle(&self.kit, self.env(), now));
+        let turns = (1..4).map(|k| (now.turn + if back { 4 - k } else { k }) % 4);
+        let can_be_alike = !has_direction(self.catalog(), h.id);
+        let mut turns = turns.filter(|turn| {
+            let turned = Hand { turn: *turn, ..h };
+            let b = around(&self.kit, &self.track.layout, &turned, over, now.cell[1]);
+            b.is_none_or(|b| !(can_be_alike && self.kit.is_alike(env, now, b)))
+        });
+        if let Some(turn) = turns.next() {
+            (new.turn, new.is_turned) = (turn, true);
         }
-        h.turn = (h.turn + if back { 3 } else { 1 }) % 4;
-        (h.is_free, h.is_picked) = (true, true);
+        self.hand = Some(new);
     }
 
     fn raise(&mut self, by: i32) {
@@ -274,10 +422,11 @@ impl Work {
             return;
         };
         let now = i32::from(seen.block.cell[1]);
-        if seen.snaps {
-            self.over = Some(middle(&self.kit, env, seen.block));
-            h.turn = seen.block.turn;
-        }
+        // It rises where it is, and follows the mouse only when that moves.
+        self.over = Some(middle(&self.kit, env, seen.block));
+        self.rests_at = self.pointer;
+        self.goes_round = false;
+        h.turn = seen.block.turn;
         let row = (now + by).clamp(low.into(), high.into());
         if row == now {
             // The one moment in which that has to be said.
@@ -294,16 +443,20 @@ impl Work {
         (h.is_free, h.is_picked) = (true, true);
     }
 
-    /// Takes a block into the hand; the same one again puts it back.
+    /// Takes a block into the hand; the one that is there goes back.
     fn pick(&mut self, id: u8) {
         self.chosen = None;
+        (self.was_emptied, self.goes_round) = (false, false);
         self.hand = match self.hand {
-            Some(h) if h.id == id && h.is_picked => None,
+            Some(h) if h.id == id => None,
             _ => Some(Hand::new(id, true)),
         };
         // One that does not go on from the end needs a place to be seen at.
         let fits = self.offers.iter().any(|o| o.id == id);
-        if !fits && self.over.is_none() {
+        if fits {
+            // Nor where somebody has tapped for another one.
+            self.over = None;
+        } else if self.over.is_none() {
             let t = self.orbit.target;
             self.over = Some([0, 2].map(|i| (t[i] / 32.0).round().clamp(0.0, 19.0) as i32));
         }
@@ -380,17 +533,25 @@ impl TracksView {
                 self.new_track_button(ui, env.name(), env);
             }
         });
+        let are_stored = self.playback.state().building.are_stored();
         let all: Vec<(u32, String, String)> = {
             let s = self.playback.state();
             let line = |(n, t): (u32, &Arc<BuiltTrack>)| {
                 let env = t.layout.environment().name();
-                let small = format!("{env} · {}", words::blocks(t.layout.len()));
+                let mut small = format!("{env} · {}", words::blocks(t.layout.len()));
+                let kept = s.building.record(n).map(tmds_session::build::Record::kept);
+                if kept == Some(TrackKept::Open) {
+                    small.push_str(" · not stored");
+                }
                 (n, t.name.to_string(), small)
             };
             s.doc.all_built().map(line).collect()
         };
         if all.is_empty() {
-            ui.weak("None yet. A track that you build is kept here by itself.");
+            ui.weak(match are_stored {
+                true => "None yet. A track that you build is stored here by itself.",
+                false => "None yet. Nothing is stored just now: a track goes with this window.",
+            });
         }
         for (number, name, small) in all {
             let row = egui::Layout::top_down_justified(egui::Align::LEFT);
@@ -486,6 +647,13 @@ impl TracksView {
         self.builder.icons = None;
         self.own.listed = true;
         self.view_id = None;
+        // Where the list has the window to itself, it is what one goes back to.
+        if self.width < crate::viewers::Panels::ONE {
+            self.panels = Some(crate::viewers::Panels {
+                list: true,
+                info: false,
+            });
+        }
         if let Some(before) = self.builder.came_from.take() {
             self.open(before);
             self.reveal = true;
@@ -504,6 +672,7 @@ impl TracksView {
             let studio = &self.playback.studio;
             let keys = crate::keys::builder(ui.ctx(), studio, id);
             acts.extend(keys.into_iter().map(Act::from));
+            // The bar stays where it is, whatever is in the hand.
         }
         let is_narrow = crate::viewers::on_a_phone(ui);
         egui::Panel::top("builder_top").show(ui, |ui| self.builder_top(ui, is_narrow, &mut acts));
@@ -547,6 +716,7 @@ impl TracksView {
             Act::Nothing => {
                 learnt.nothing |= w.hand.is_some();
                 (w.hand, w.chosen, w.said) = (None, None, None);
+                w.was_emptied = false;
             }
             Act::NextEnd => w.next_end(),
             Act::FromAbove => w.look_down(),
@@ -580,6 +750,9 @@ impl TracksView {
                 if let Some(id) = fits.or(first) {
                     w.hand = None;
                     w.pick(id);
+                    if let Some(h) = &mut w.hand {
+                        h.is_wanted = fits.is_some();
+                    }
                 }
             }
             Help::There(group) => {
@@ -593,6 +766,23 @@ impl TracksView {
                 if let Some(b) = last {
                     let c = b.cell.map(f32::from);
                     w.glides_to = Some([c[0] * 32.0, c[1] * 8.0, c[2] * 32.0]);
+                }
+            }
+            Help::Crowd => {
+                if let Some(c) = &w.crowd {
+                    let [x, y, z] = c.cell.map(f32::from);
+                    w.glides_to = Some([x * 32.0, y * 8.0, z * 32.0]);
+                    w.crowd_seen = Some(c.cell);
+                }
+            }
+            Help::Longer => {
+                let mut all = w.track.layout.blocks().map(|(_, b)| b);
+                let finish = all.find(|b| group_of(b.id) == Some(Group::Finish));
+                if let Some(b) = finish {
+                    let [x, y, z] = b.cell.map(f32::from);
+                    w.goes_on_at = Some([x * 32.0, y * 8.0, z * 32.0]);
+                    let at = BlockAt::of(w.env(), b);
+                    self.playback.studio.send(BuildRemove::of(vec![at]));
                 }
             }
             Help::Drive => {}

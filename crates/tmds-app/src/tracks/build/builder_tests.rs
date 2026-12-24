@@ -57,6 +57,14 @@ impl Site {
             .expect("a track in the builder")
     }
 
+    fn work_mut(&mut self) -> &mut Work {
+        self.v
+            .builder
+            .work
+            .as_mut()
+            .expect("a track in the builder")
+    }
+
     /// Every block, in order: which, its cell and its turn.
     fn blocks(&self) -> Vec<(u8, [u8; 3], u8)> {
         let all = self.work().track.layout.blocks();
@@ -138,6 +146,16 @@ impl Site {
         self.tap(at.center());
     }
 
+    /// Has this block in the hand, by a tap if it is not there yet.
+    fn take(&mut self, name: &str) {
+        let id = self.v.builder.names.iter().find(|n| n.name == name);
+        let id = id.map(|n| n.id).expect("a block");
+        if self.work().hand.map(|h| h.id) != Some(id) {
+            self.tap_on(name);
+        }
+        assert_eq!(self.work().hand.map(|h| h.id), Some(id));
+    }
+
     fn says(&self, text: &str) -> bool {
         self.w.text.contains(text)
     }
@@ -178,7 +196,7 @@ fn start(s: &Site) -> (u8, [u8; 3], u8) {
 #[ignore = "needs TMDS_ROM"]
 fn the_first_minute() {
     let mut s = Site::new(DESKTOP);
-    assert_eq!(start(&s).1, [8, 0, 12]);
+    assert_eq!(start(&s).1, [8, 0, 17]);
     assert!(s.says("To be raced it still needs a finish."));
     // The first block that fits is in the hand and in its place, before the mouse is anywhere.
     assert!(s.work().seen.as_ref().is_some_and(|x| x.snaps));
@@ -196,16 +214,127 @@ fn the_first_minute() {
     s.click(at);
     s.wait();
     assert_eq!(s.blocks().len(), 7);
+    // It goes to the end of the road, wherever somebody clicks.
     s.press("Show finish blocks");
     s.wait();
-    let at = s.on_the_road();
+    let at = s.middle() + vec2(-30.0, 120.0);
+    s.frame(vec![Event::PointerMoved(at)]);
+    assert!(!s.says("Replaces"));
     s.click(at);
     s.frames(2);
     assert_eq!(s.blocks().len(), 8);
     assert!(s.says("All it needs is there. Drive it to the finish."));
     // Nothing is in the hand after a finish, and the list is as it was before.
     assert!(s.work().hand.is_none() && s.work().ends.is_empty());
-    assert!(s.says("No road is open any more"), "{}", s.w.text);
+    assert!(s.says("Your track is ready."), "{}", s.w.text);
+}
+
+/// What is in the hand first is plain road, whatever the game's tracks do most often.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_first_block_is_plain_road() {
+    let s = Site::new(DESKTOP);
+    let w = s.work();
+    let name = |id: u8| {
+        let mut all = s.v.builder.names.iter();
+        all.find(|n| n.id == id).map(|n| n.name.as_str())
+    };
+    assert_eq!(w.hand.and_then(|h| name(h.id)), Some("Straight"));
+    assert_eq!(
+        name(w.offers[0].id),
+        Some("Boost"),
+        "the list has its order"
+    );
+}
+
+/// A whole track: straights from the start to a finish.
+fn whole(size: [u32; 2]) -> Site {
+    let mut s = Site::new(size);
+    for _ in 0..3 {
+        s.v.builder.now += 1.0;
+        s.v.put_it_down();
+        s.frames(2);
+    }
+    s.press("Show finish blocks");
+    s.v.put_it_down();
+    s.frames(2);
+    assert!(s.work().missing.is_empty() && s.work().ends.is_empty());
+    s.wait();
+    s
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_whole_track_can_be_built_on() {
+    let mut s = whole(DESKTOP);
+    let before = s.blocks();
+    s.press("Put a checkpoint into the road");
+    // Over a straight it takes its place, turned as the road goes.
+    let c = before[2].1.map(f32::from);
+    let at = s.place([c[0] * 32.0, 1.0, c[2] * 32.0]);
+    s.frame(vec![Event::PointerMoved(at)]);
+    s.frames(1);
+    assert!(s.says("Replaces 1 block"), "{}", s.w.text);
+    s.click(at);
+    s.frames(2);
+    let now = s.blocks();
+    assert_eq!(now.len(), before.len());
+    assert!(now.iter().any(|b| b.1 == before[2].1 && b.0 != before[2].0));
+    assert!(s.work().ends.is_empty(), "the road goes through it");
+    assert!(s.says("Your track is ready."), "{}", s.w.text);
+    // Longer: the finish goes, and the road goes on where it was.
+    s.wait();
+    let finish = before[before.len() - 1];
+    s.press("Make it longer");
+    s.frames(2);
+    assert!(s.blocks().iter().all(|b| b.0 != finish.0));
+    let seen = s.work().seen.as_ref().map(|x| (x.block.cell, x.snaps));
+    assert_eq!(seen, Some((finish.1, true)));
+    // On a phone the same is below the picture.
+    let mut s = whole(PHONE);
+    assert!(s.w.find("Put a checkpoint into the road").is_some());
+    s.frames(1);
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_crowded_place_is_told_once() {
+    let mut s = whole(DESKTOP);
+    assert!(!s.says("close together"));
+    // Small blocks that stand above each other without pillars.
+    let id = {
+        let w = s.work();
+        let rules = w.kit.rules();
+        let small = |id: u8, y: u8| {
+            let b = tmds_core::build::Block {
+                id,
+                cell: [3, y, 3],
+                turn: 0,
+            };
+            rules.can_stand(w.env(), b).is_ok()
+                && rules.footprint(w.env(), b).is_ok_and(|c| c.len() == 1)
+        };
+        let has_pillars = |id: u8| w.catalog().pieces[&id].combo_parts.is_some();
+        let mut all = s.v.builder.names.iter().map(|n| n.id);
+        all.find(|id| small(*id, 0) && small(*id, 1) && !has_pillars(*id))
+    };
+    let id = id.expect("such a block");
+    let block = |i: i32| json!({ "block": format!("sta/0x{id:02x}"), "cell": [3 + i % 3, i / 9, 3 + i / 3 % 3] });
+    let some: Vec<_> = (0..10).map(block).collect();
+    s.call("build.place", json!({ "blocks": some }));
+    s.frames(2);
+    assert!(
+        !s.says("close together"),
+        "no more than in many of the game's"
+    );
+    s.call("build.place", json!({ "blocks": [block(10), block(11)] }));
+    s.frames(2);
+    if s.work().missing.is_empty() {
+        assert!(s.says("close together"), "{}", s.w.text);
+        s.press("Show it");
+        s.frames(2);
+        assert!(!s.says("close together"));
+    }
 }
 
 #[test]
@@ -237,9 +366,10 @@ fn each_button_of_the_mouse_does_one_thing() {
     s.frame(vec![press(false)]);
     s.frames(1);
     assert_eq!(s.blocks(), before.0);
-    // The left one does not look around.
+    // Dragged, the left one looks around as well, and builds nothing.
     s.drag(PointerButton::Primary, at, vec2(120.0, 0.0));
-    assert_eq!((s.blocks(), s.work().orbit), (before.0, moved));
+    assert_eq!(s.blocks(), before.0);
+    assert_ne!(s.work().orbit.yaw, moved.yaw);
 }
 
 #[test]
@@ -258,14 +388,26 @@ fn the_keys_turn_raise_and_take_away() {
     };
     let (row, turn, snaps) = block(&s).expect("in the hand");
     assert!(row == 0 && snaps);
+    // Turned half round a straight looks the same: that is left out, and a full round leads back to the road.
     s.key(Key::R, none);
-    let (_, other, still) = block(&s).expect("in the hand");
-    assert!(other != turn && still, "the other way round fits as well");
+    let (_, across, snaps) = block(&s).expect("it is still seen");
+    assert!((across + turn) % 2 == 1 && !snaps);
+    s.key(Key::R, none);
+    assert_eq!(block(&s).expect("in the hand"), (0, turn, true));
     s.key(Key::R, Modifiers::SHIFT);
-    assert_eq!(block(&s).expect("in the hand").1, turn);
+    s.key(Key::R, Modifiers::SHIFT);
+    assert_eq!(block(&s).expect("in the hand"), (0, turn, true));
+    let where_it_is = |s: &Site| {
+        s.work()
+            .seen
+            .as_ref()
+            .map(|x| [x.block.cell[0], x.block.cell[2]])
+    };
+    let place = where_it_is(&s);
     for n in 1..=2 {
         s.key(Key::PageUp, none);
         assert_eq!(block(&s).expect("in the hand").0, n);
+        assert_eq!(where_it_is(&s), place, "it rises where it is");
     }
     assert!(!block(&s).expect("in the hand").2, "it stands freely");
     s.key(Key::PageDown, none);
@@ -306,7 +448,6 @@ fn what_would_go_and_why_not_is_said_before() {
         s.wait();
     }
     let before = s.blocks();
-    s.press("Straight");
     // Over a block that stands there, freely.
     s.frame(vec![Event::PointerMoved(at)]);
     s.key(Key::PageUp, Modifiers::NONE);
@@ -315,18 +456,41 @@ fn what_would_go_and_why_not_is_said_before() {
     let there = s.place([c[0] * 32.0, 0.0, c[2] * 32.0]);
     s.frame(vec![Event::PointerMoved(there)]);
     s.frames(1);
-    assert!(s.says("1 block goes for it"), "{}", s.w.text);
+    assert!(s.says("Replaces 1 block"), "{}", s.w.text);
     assert_eq!(s.blocks(), before, "nothing has gone yet");
     s.click(there);
     s.frames(1);
     assert_eq!(s.blocks().len(), before.len());
-    // One that only stands on the ground says so, and stays there.
-    s.press("Show finish blocks");
+    // Up in the air one that only stands on the ground says so, and a click puts nothing there.
+    let id = {
+        let w = s.work();
+        let rows = |id: u8| w.kit.rules().rows(w.env(), id).expect("known");
+        let mut all = s.v.builder.names.iter();
+        all.find(|n| rows(n.id) == (0, 0)).map(|n| n.id)
+    };
+    s.wait();
     s.frame(vec![Event::PointerMoved(at)]);
-    for _ in 0..30 {
+    for _ in 0..3 {
         s.key(Key::PageUp, Modifiers::NONE);
     }
-    assert!(s.says("This block can't stand any higher."), "{}", s.w.text);
+    s.work_mut().hand = None;
+    s.work_mut()
+        .pick(id.expect("one that only stands on the ground"));
+    let there = s.place([13.0 * 32.0, 24.0, 12.0 * 32.0]);
+    s.frame(vec![Event::PointerMoved(there)]);
+    s.frames(1);
+    s.work_mut().row = 3;
+    s.frame(vec![Event::PointerMoved(there + vec2(1.0, 0.0))]);
+    s.frames(1);
+    assert!(
+        s.says("This block only stands on the ground."),
+        "{}",
+        s.w.text
+    );
+    let before = s.blocks();
+    s.wait();
+    s.click(there);
+    assert_eq!(s.blocks(), before);
 }
 
 #[test]
@@ -337,8 +501,7 @@ fn with_a_finger() {
     s.wait();
     assert_eq!(s.blocks().len(), 2);
     // A tap only says where.
-    s.tap_on("Straight");
-    let at = s.middle();
+    s.take("Straight");
     let far = s.place([11.0 * 32.0, 0.0, 6.0 * 32.0]);
     s.tap(far);
     assert_eq!(s.blocks().len(), 2);
@@ -355,6 +518,30 @@ fn with_a_finger() {
         (block.id, block.cell[0], block.cell[2])
     );
     assert_eq!((last.1[1], last.2), (1, (block.turn + 1) % 4));
+    // Four in a row after that: each goes on from the road, not where somebody has tapped once.
+    s.take("Straight");
+    for n in 4..=7 {
+        s.wait();
+        assert!(s.work().seen.as_ref().is_some_and(|x| x.snaps), "{n}");
+        s.tap_on("Put it here");
+        assert_eq!(s.blocks().len(), n, "nothing is replaced");
+    }
+    s.wait();
+    s.tap(far);
+    s.tap_on("Show finish blocks");
+    assert!(s.work().seen.as_ref().is_some_and(|x| x.snaps));
+    // Back out of the hand, and a block is removed.
+    s.wait();
+    s.tap_on("Put back");
+    assert!(s.work().hand.is_none());
+    assert!(s.says("Tap a block that stands there to remove it"));
+    let last = s.blocks()[6].1.map(f32::from);
+    let on_it = s.place([last[0] * 32.0, 1.0, last[2] * 32.0]);
+    s.tap(on_it);
+    s.tap_on("Remove");
+    s.frames(1);
+    assert_eq!(s.blocks().len(), 6);
+    let at = s.middle();
     // One finger turns the view.
     let before = s.work().orbit.yaw;
     let touch = |phase, pos| Event::Touch {
@@ -382,7 +569,7 @@ fn with_a_finger() {
     s.frame(vec![up, button(to, false), Event::PointerGone]);
     s.frames(1);
     assert_ne!(s.work().orbit.yaw, before);
-    assert_eq!(s.blocks().len(), 3);
+    assert_eq!(s.blocks().len(), 6);
 }
 
 /// Everything that can be pressed is inside the window and does something that a test can see.
@@ -522,4 +709,155 @@ fn every_block_has_a_name_and_a_picture() {
         names.dedup();
         assert_eq!(names.len(), offered, "two have the same name");
     }
+}
+
+/// Straight on until the building area ends: that is said, undo leads out of it, and the hand is not empty after that.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_road_ends_at_the_edge() {
+    let mut s = Site::new(DESKTOP);
+    s.press("Straight");
+    s.press("Straight");
+    s.wait();
+    s.frames(20);
+    let at = s.middle();
+    for _ in 0..17 {
+        assert!(!s.says("The building area ends here"));
+        s.click(at);
+        s.wait();
+    }
+    assert_eq!(s.blocks().len(), 18);
+    assert!(
+        s.says("The building area ends here. Undo, and turn earlier."),
+        "{}",
+        s.w.text
+    );
+    assert!(s.work().hand.is_none());
+    s.press("Undo it");
+    s.frames(2);
+    assert_eq!(s.blocks().len(), 17);
+    assert!(
+        s.work().seen.as_ref().is_some_and(|x| x.snaps),
+        "something is in the hand again"
+    );
+    assert!(!s.says("The building area ends here"));
+    // Whoever has emptied it takes the arrow.
+    s.key(Key::Escape, Modifiers::NONE);
+    s.key(Key::Z, Modifiers::COMMAND | Modifiers::CTRL);
+    assert!(s.work().hand.is_none(), "that was meant so");
+    s.key(Key::F, Modifiers::NONE);
+    s.wait();
+    let e = s.work().end.expect("an end");
+    let (p, on) = (e.at(), e.onwards());
+    let arrow = s.place([
+        p[0] + 8.0 * on[0] as f32,
+        p[1] + 0.8,
+        p[2] + 8.0 * on[1] as f32,
+    ]);
+    s.click(arrow);
+    assert!(s.work().hand.is_some());
+}
+
+/// Undo gives back what was in the hand, and leaves alone what somebody has taken since.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn undo_and_the_hand() {
+    let command = Modifiers::COMMAND | Modifiers::CTRL;
+    let mut s = Site::new(DESKTOP);
+    s.key(Key::Space, Modifiers::NONE);
+    assert_eq!(s.blocks().len(), 2, "without a mouse");
+    s.wait();
+    s.press("Show finish blocks");
+    let finish = s.work().hand.map(|h| h.id);
+    let at = s.on_the_road();
+    // A double click puts the finish down, and chooses nothing.
+    s.click(at);
+    s.click(at);
+    assert!(s.work().hand.is_none() && s.work().chosen.is_none());
+    s.wait();
+    s.key(Key::Z, command);
+    assert_eq!(s.blocks().len(), 2);
+    assert_eq!(s.work().hand.map(|h| h.id), finish);
+    s.press("Curve 3 x 3");
+    let curve = s.work().hand.map(|h| h.id);
+    s.key(Key::Z, command);
+    assert_eq!((s.blocks().len(), s.work().hand.map(|h| h.id)), (1, curve));
+}
+
+/// Beside an open menu a click closes that, and builds nothing.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_click_beside_a_menu_only_closes_it() {
+    let mut s = Site::new(DESKTOP);
+    for menu in ["More", "View"] {
+        s.press(menu);
+        s.frames(2);
+        let at = s.middle() + vec2(-200.0, 150.0);
+        s.click(at);
+        s.frames(2);
+        assert_eq!(s.blocks().len(), 1, "{menu}");
+        assert!(
+            !s.says("Make a copy") && !s.says("Show all of it"),
+            "{menu}"
+        );
+    }
+    let at = s.middle();
+    s.click(at);
+    assert_eq!(s.blocks().len(), 2);
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_was_used_stays_near() {
+    let mut s = Site::new(DESKTOP);
+    // Those that the game's tracks seldom have behind themselves.
+    let place = |s: &Site, id: u8| s.work().offers.iter().position(|o| o.id == id);
+    let all: Vec<u8> = s.work().offers.iter().map(|o| o.id).collect();
+    let mut shown = 0;
+    for id in all {
+        s.wait();
+        s.work_mut().hand = None;
+        s.work_mut().pick(id);
+        s.frames(1);
+        s.v.put_it_down();
+        s.frames(2);
+        if place(&s, id) >= Some(8) {
+            let name = s.v.builder.names.iter().find(|n| n.id == id);
+            let name = name.expect("a name").name.clone();
+            let behind = s.w.find("Also possible").expect("the rest").top();
+            let first = s.w.places.iter().find(|(t, _)| *t == name);
+            assert!(first.is_some_and(|(_, at)| at.top() < behind), "{name}");
+            shown += 1;
+        }
+        s.call("edit.undo", json!({}));
+        s.frames(2);
+    }
+    assert!(shown > 5, "{shown}");
+    // A road is found by that word.
+    s.v.builder.shows.look_for("road");
+    s.frames(2);
+    assert!(s.says("Straight") && s.says("Tight curve"), "{}", s.w.text);
+}
+
+/// Another hint goes only for what it says.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn only_turning_teaches_to_turn() {
+    let mut s = Site::new(DESKTOP);
+    let at = s.middle();
+    s.frame(vec![Event::PointerMoved(at)]);
+    s.frame(vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 60.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    }]);
+    s.wait();
+    assert!(s.says("Drag: look around"));
+    // The arrow keys do it as well, without a click before.
+    let yaw = s.work().orbit.yaw;
+    s.key(Key::ArrowLeft, Modifiers::NONE);
+    assert_ne!(s.work().orbit.yaw, yaw);
+    assert!(!s.says("Drag: look around"));
 }

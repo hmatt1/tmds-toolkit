@@ -201,7 +201,7 @@ Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All
 |---|---|---|---|
 | `build.new`, `build.copy` | R | `environment` / `track`?, `name`?, `open`? | the track's name. No step: undo never makes a track vanish |
 | `build.open`, `build.close` | V | `track` | |
-| `build.list`, `build.get` | Q | `track`? | names only with `names: true` |
+| `build.list`, `build.get` | Q | `track`?, `names`? | the name only with `names: true`: it can be personal |
 | `build.place` | E | `blocks`, `replace`? | all or none. `occupied` without `replace` |
 | `build.move` | E | `block`, `cell`?, `rotation`?, `replace`? | |
 | `build.remove` | E | `blocks` | a block is meant by what it is and its cell: `{ "block": "sta/0x07", "cell": [12, 0, 6] }` |

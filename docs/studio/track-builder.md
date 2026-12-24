@@ -2,7 +2,7 @@
 
 Build a track from the game's own blocks, drive it at once, and find it again. The plan it belongs to is [tracks-and-blocks.md](tracks-and-blocks.md) (M21, T1.1 to T1.6). `more-tracks.md` is the page about driving on every track, on the branch of that name.
 
-**State: decided and reviewed (8), step 1 is being built.** One can build with the hand in the window, find it again, and go back (1 to 5). Still missing in step 1: the test drive (2.4), which waits for driving on own tracks, the sentence about six blocks near the car (1.4), the recorded walk (6), and what a first model costs, in a browser too (5.5). `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried for this page with the game's files; what was decided is in 8.
+**State: decided and reviewed (8), step 1 is being built.** One can build with the hand in the window, find it again, and go back (1 to 5). Still missing in step 1: the test drive (2.4), which waits for driving on own tracks, the recorded walk (6), the browser's own tests, and what a first model costs, in a browser too (5.5). `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried for this page with the game's files; what was decided is in 8.
 
 **In short**
 
@@ -63,7 +63,7 @@ It never asks whether the road connects or a checkpoint can be reached. **Nor wi
 **Traps of the game itself** that a builder can fall into:
 
 - **A large block with nine of its own kind around it:** the game tells such neighbours apart by nine numbers, and can't load the tenth. It is refused, with the reason. Blocks of one cell never have so many.
-- **Six blocks near the car:** the game writes where it should not ([collision.md](../formats/collision.md) 3.4). At least 7 of its own 90 races have such places. So this is a hint and no refusal: *6 blocks are close together here. The game goes wrong at such a place, so a test drive stops there.*
+- **Six blocks near the car:** the game writes where it should not ([collision.md](../formats/collision.md) 3.4). **(measured)** 97 of its 123 tracks have a place where it could happen, and somebody who drives them meets it about once in 600 hours. A hint at each of them would only be in the way. So it comes from 11 blocks around one cell on: ten of the game's tracks have that, and `des/hard/0`, where it really happens, is one of them. It is told once, below the track: *Many blocks are close together at one place. If 6 of them are near the car at once, the game goes wrong, and a test drive stops there.*
 - **Rally's 45 and 57 in one column:** the game's editor can lose sight of the 57 ([custom-tracks.md](../formats/custom-tracks.md) 2.3), and it lets a 45 into a 57 or its pillars, so that both stand in each other. Here the grid is always that of the race, and the 57 is replaced like anything else.
 
 ## 2. For the person
@@ -106,16 +106,21 @@ Pictures of a first sketch were made with the real renderer and the real block p
 
 | Does | Mouse and keys | Touch |
 |---|---|---|
-| Put it there | click | tap where, then **Put it here**, or **Replace 2 and put it here** |
+| Put it there | click, or Space | tap where, then **Put it here**, or **Replace 2 and put it here** |
 | Turn, around its middle | R, back with Shift+R | **Turn** |
 | Higher, lower | Page up, Page down | **Higher**, **Lower** |
 | Choose a block that stands there | click, with nothing in the hand | tap |
 | Take the chosen one away | Del | **Remove** |
 | Undo, redo | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z | the buttons |
-| Nothing in the hand | Esc | tap the picture again |
+| Nothing in the hand | Esc, or click on its picture | **Put back**, or tap its picture |
 | Test drive, and back | Enter; Esc | the button |
 
-- **Each button of the mouse does one thing:** the left one builds, the right one looks around. Nothing is ever taken away by the right one.
+- **Only a click builds.** Whoever drags looks around, with either button; nothing is ever taken away by the right one. A click beside an open menu only closes it. *(First planned: the left button builds and nothing else. But everybody drags with it first, and nothing happened.)*
+- **R** leaves out what looks the same: a straight that is turned half round is the same straight. After a full round the block is back on the road. A boost has a direction, so it has all its turns.
+- **A block held over another one** takes its place the way the road goes: so a checkpoint comes into a finished road.
+- **What the road still needs** (*Show finish blocks*) goes to the end of the road, wherever somebody clicks.
+- **At the edge** the road can't go on: *The building area ends here. Undo, and turn earlier.* The edge has a line of its own, and a new track begins far back, with 17 cells before it.
+- **Undo gives back what was in the hand,** unless somebody has taken another block since.
 - **A double click puts one block:** after a click the hand takes no other for 0.35 seconds.
 - Near an open end the block snaps to it: as long as the pointer is within two columns of where it would stand. Elsewhere it follows the pointer over the grid at the chosen height. **R** first goes through the turns that fit, if there are several, and Shift lets go of the snapping for a moment.
 - **As long as the mouse rests after a click, the hand stays with the road,** which has gone on from under it. Without that the third click in the same place would put a block on the start.
@@ -227,6 +232,11 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above those fr
 - **Recycle bin:** *Move to the bin* and *Put back* as for ghosts, with no new rule. Only whole tracks go there. **An earlier state does not:** it is in the track (4.4).
 - **A stop after any single write** leaves the state before it or after it, as for everything there (library.md 15.3): first the new bytes, then the list, then the old bytes go.
 - With the box unticked a track is only open, and closing the window asks, as for a drive.
+- **Into the bin goes the track as it is now:** it is stored first. If that can't be, the app asks: *"Hill" is not stored. Delete it for good?* On the page of the bin each has its name, read out of its file.
+- **A game that is closed** takes no track with it: what is not stored yet is stored, or put aside, named before, and there again with the next game.
+- **What could not be stored** is tried again when somebody comes back to the window, deletes something, or builds on, and the message says why it didn't work.
+- **The window stays open** until the last change is stored, five seconds at most, and then asks. In a browser a tab that is hidden or closed puts it where the browser keeps it at once, and the next visit stores it (`host/goes_tracks.rs`).
+- **Nothing is stored that could not be opened again:** each file is read before it takes the place of the old one. What a newer version has written in it comes back, times and states included. If there is no room for all, earlier states go first.
 
 ### 4.3 Two at once
 
@@ -235,7 +245,8 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above those fr
 
 ### 4.4 The way back
 
-- **Before the first change of a visit the state of the track is saved,** with the date. The last five stay in its file, about 3.5 KB each; the oldest goes. A visit begins when the track is opened. A visit without a change saves nothing.
+- **Before the first change of a visit the state of the track is saved,** with the date. Five stay in its file, about 3.5 KB each. One that equals the newest is not saved again. **When one has to go, days count:** of several of one day one between the first and the newest goes, so that five short visits don't push out how it was yesterday; only if each has a day of its own, the oldest goes.
+- **Going back saves what is there now** as well, unless it is on the list already. A visit begins when the track is opened. A visit without a change saves nothing.
 - ***Go back to how it was before*** shows them: *Yesterday, 18:20, 14 blocks*. Choosing one is an edit like any other, with Ctrl+Z.
 - The undo steps themselves end with the window, as everywhere.
 
@@ -247,9 +258,9 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above those fr
 { "format": "tmds-track", "version": 1, "needs": 1, "id": "5f0c9a1be2d34477",
   "name": "My first track", "author": null, "changed": 1798120000,
   "environment": "stadium", "time_of_day": "day", "kind": "race", "laps": 1, "difficulty": "easy", "goals": null,
-  "blocks": [["sta/0x04", 8, 0, 12, 0], ["sta/0x02", 8, 0, 11, 1]],
+  "blocks": [["sta/0x04", 8, 0, 17, 0], ["sta/0x02", 8, 0, 16, 1]],
   "times": [{ "layout": "9c1e...", "kind": "race", "time_raw": 171622, "retries": 0 }],
-  "before": [{ "when": 1798033600, "laps": 1, "blocks": [["sta/0x04", 8, 0, 12, 0]] }],
+  "before": [{ "when": 1798033600, "laps": 1, "blocks": [["sta/0x04", 8, 0, 17, 0]] }],
   "begun_from": null, "source": null }
 ```
 
@@ -359,6 +370,11 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 | Models | those that are loaded stay (`Stage::reuse`); a new block loads one |
 
 So everything is simply made anew after each change: no second set of rules for a part of a track. What the first use of a new model costs, and all of it in a browser, is measured in step 1; if it can be felt, the models of the 8 blocks offered first are loaded ahead.
+
+### 5.6 For the merge with joining
+
+- **Tracks that a program makes don't go into the person's library by themselves.** They are in the project, and the person decides.
+- **A track that a program has made and the person has gone on with is the person's** from then on: it is stored like any of theirs, and the program needs to be let in again (4.3).
 
 ## 6. How it is checked
 

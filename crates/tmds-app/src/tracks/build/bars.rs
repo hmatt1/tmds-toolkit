@@ -23,9 +23,8 @@ const READY: egui::Color32 = egui::Color32::from_rgb(120, 230, 150);
 /// Why nobody can drive on it yet.
 const NO_DRIVE: &str = "Driving on a track of your own comes with the next step.";
 
-fn drive_button(w: &mut Widgets<'_>, is_narrow: bool) {
-    let text = egui::RichText::new("Test drive").strong();
-    let text = if is_narrow { text } else { text.size(16.0) };
+pub fn drive_button(w: &mut Widgets<'_>, size: f32) {
+    let text = egui::RichText::new("Test drive").strong().size(size);
     w.enabled = false;
     w.button_here(egui::Button::new(text).fill(DRIVE), NO_DRIVE);
     w.enabled = true;
@@ -45,7 +44,12 @@ impl TracksView {
         ui.add_space(3.0);
         ui.horizontal(|ui| {
             let back = if is_narrow { "<" } else { "< Tracks" };
-            let hover = "Back to the tracks. This one is kept by itself.";
+            let hover = match kept {
+                Some(TrackKept::Open) => {
+                    "Back to the tracks. This one is not stored: it goes with this window"
+                }
+                _ => "Back to the tracks. This one is stored by itself",
+            };
             Widgets::new(ui, &studio).button(egui::Button::new(back), hover, || BuildClose {});
             if !is_narrow {
                 ui.separator();
@@ -54,7 +58,7 @@ impl TracksView {
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
                 let mut w = Widgets::new(ui, &studio);
-                drive_button(&mut w, is_narrow);
+                drive_button(&mut w, if is_narrow { 13.0 } else { 16.0 });
                 w.enabled = can_redo;
                 w.button(egui::Button::new("Redo"), "Ctrl+Y", || EditRedo {});
                 w.enabled = can_undo;
@@ -77,9 +81,9 @@ impl TracksView {
                     }
                     self.rename(&mut Widgets::new(ui, &studio), &name);
                     let (text, color) = match kept {
-                        Some(TrackKept::Open) => ("Not kept yet", ui.visuals().warn_fg_color),
+                        Some(TrackKept::Open) => ("Not stored", ui.visuals().warn_fg_color),
                         Some(TrackKept::Waits) => ("", ui.visuals().weak_text_color()),
-                        _ => ("Kept on this device", ui.visuals().weak_text_color()),
+                        _ => ("Stored on this device", ui.visuals().weak_text_color()),
                     };
                     let text = match text {
                         "" => env.name().to_owned(),
@@ -144,6 +148,7 @@ impl TracksView {
             let text = "Its state is kept here before the first change of each visit.";
             w.ui.vertical(|ui| ui.weak(text));
         }
+        // Whoever goes back loses nothing of today: that is on this list then, too.
         for (when, n) in before {
             let ago = store::ago(when, now);
             let text = format!("{}, {ago}", words::blocks(n));
@@ -167,24 +172,44 @@ impl TracksView {
     pub(super) fn builder_line(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let studio: Studio = self.playback.studio.clone();
         let Some(w) = &self.builder.work else { return };
-        let best = {
+        let (best, kept, can_undo) = {
             let s = self.playback.state();
             let record = s.building.record(w.number);
-            record.and_then(|r| r.best(w.kit.fingerprint(&w.track)).map(|b| b.time_raw))
+            let best = record.and_then(|r| r.best(w.kit.fingerprint(&w.track)));
+            (
+                best.map(|b| b.time_raw),
+                record.map(|r| r.kept()),
+                s.building.can_undo(),
+            )
         };
         let (mut text, button, help) = words::needs(&w.missing);
         let mut color = if help == Help::Drive { READY } else { NEEDS };
         if let (Help::Drive, Some(raw)) = (help, best) {
             text = format!("Your time: {}.", super::super::ghost_ui::raw_time(raw));
         }
-        let said = w.said.clone();
+        let is_dead_end = w.dead_end.is_some();
+        let dead_end = is_dead_end.then(|| words::DEAD_END.to_owned());
+        let said = w.said.clone().or(dead_end);
         let has_said = said.is_some();
         if let Some(s) = said {
             (text, color) = (s, NEEDS);
         }
         let n = w.track.layout.len();
+        // Not before there is a track, and only until somebody has looked at it.
+        let crowd = w.crowd.as_ref().filter(|_| help == Help::Drive);
+        let is_crowded = crowd.is_some_and(|c| w.crowd_seen != Some(c.cell));
         ui.add_space(2.0);
-        let count = if crate::viewers::on_a_phone(ui) {
+        if is_crowded {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(words::CROWDED);
+                let mut w = Widgets::new(ui, &studio);
+                if w.button_here(egui::Button::new("Show it"), "") {
+                    acts.push(Act::Help(Help::Crowd));
+                }
+            });
+        }
+        let is_narrow = crate::viewers::on_a_phone(ui);
+        let count = if is_narrow {
             format!("{n} of {MAX_BLOCKS}")
         } else {
             format!("{n} of {MAX_BLOCKS} blocks")
@@ -193,11 +218,18 @@ impl TracksView {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.weak(count);
+                // Beside the name there is no room for it on a phone.
+                if is_narrow && kept == Some(TrackKept::Open) {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Not stored");
+                }
                 let left = egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true);
                 ui.with_layout(left, |ui| {
                     ui.colored_label(color, text);
                     let mut w = Widgets::new(ui, &studio);
                     // Test drive is above.
+                    if is_dead_end && can_undo {
+                        w.button(egui::Button::new("Undo it"), "Ctrl+Z", || EditUndo {});
+                    }
                     let has_button = !has_said && help != Help::Drive;
                     if has_button && w.button_here(egui::Button::new(button), "") {
                         acts.push(Act::Help(help));

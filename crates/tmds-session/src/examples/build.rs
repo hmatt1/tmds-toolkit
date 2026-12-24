@@ -5,8 +5,8 @@ use serde_json::json;
 use super::Area;
 
 pub fn area() -> Area {
-    let curve = json!({ "blocks": [{ "block": "sta/0x01", "cell": [8, 0, 11], "rotation": 1 }], "track": "t1" });
-    let there = json!({ "block": "sta/0x01", "cell": [8, 0, 11] });
+    let curve = json!({ "blocks": [{ "block": "sta/0x01", "cell": [8, 0, 16], "rotation": 1 }], "track": "t1" });
+    let there = json!({ "block": "sta/0x01", "cell": [8, 0, 16] });
     Area {
         before: vec![],
         examples: vec![
@@ -31,7 +31,7 @@ pub fn area() -> Area {
             }),
             (
                 "build.fits",
-                json!({ "end": { "cell": [8, 0, 11], "side": "-z" }, "limit": 3 }),
+                json!({ "end": { "cell": [8, 0, 16], "side": "-z" }, "limit": 3 }),
                 |r, _| r["fits"].as_array().is_some_and(|f| f.len() == 3) && r["total"] == 7,
             ),
             ("build.set", json!({ "laps": 5 }), |_, s| {
@@ -49,7 +49,7 @@ pub fn area() -> Area {
             ("build.copy", json!({ "track": "t1" }), |r, _| {
                 r["track"] == "t2"
             }),
-            ("build.list", json!({}), |r, _| {
+            ("build.list", json!({ "names": true }), |r, _| {
                 r["tracks"][1]["name"] == "Hills (copy)"
             }),
             ("build.close", json!({}), |_, s| s.building.open().is_none()),

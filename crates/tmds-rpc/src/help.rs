@@ -406,17 +406,17 @@ pub const HELP: &[Help] = &[
     row("build.open", r#"{ "track": "last" }"#, NOTHING),
     row(
         "build.place",
-        r#"{ "blocks": [{ "block": "sta/0x01", "cell": [8, 0, 11] }, { "block": "sta/0x07", "cell": [8, 0, 10] }] }"#,
+        r#"{ "blocks": [{ "block": "sta/0x01", "cell": [8, 0, 16] }, { "block": "sta/0x07", "cell": [8, 0, 15] }] }"#,
         "`track`, and what was `replaced`: a list of blocks with `block`, `cell` and `rotation`.",
     ),
     row(
         "build.move",
-        r#"{ "block": { "block": "sta/0x07", "cell": [8, 0, 10] }, "cell": [8, 0, 9] }"#,
+        r#"{ "block": { "block": "sta/0x07", "cell": [8, 0, 15] }, "cell": [8, 0, 14] }"#,
         "As `build.place`: `track`, `replaced`.",
     ),
     row(
         "build.remove",
-        r#"{ "blocks": [{ "block": "sta/0x07", "cell": [8, 0, 9] }] }"#,
+        r#"{ "blocks": [{ "block": "sta/0x07", "cell": [8, 0, 14] }] }"#,
         NOTHING,
     ),
     row("build.set", r#"{ "laps": 3 }"#, NOTHING),
@@ -448,7 +448,7 @@ pub const HELP: &[Help] = &[
     ),
     row(
         "build.fits",
-        r#"{ "end": { "cell": [8, 0, 11], "side": "-z" } }"#,
+        r#"{ "end": { "cell": [8, 0, 16], "side": "-z" } }"#,
         "`fits`: each `block`, the `ways` to put it there (`cell`, `rotation`), and how `often` the game's tracks go on like that; `total`: how many there are.",
     ),
     row("build.copy", r#"{ "track": "last" }"#, "`track`: the copy."),

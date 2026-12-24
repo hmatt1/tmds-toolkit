@@ -161,6 +161,8 @@ pub enum BuilderKey {
     NextEnd,
     FromAbove,
     ShowAll,
+    /// Space, for whoever builds without a mouse.
+    Put,
 }
 
 /// The builder's keys. Not while a text field, a button or a list has the keyboard.
@@ -211,6 +213,7 @@ pub fn builder(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<B
                 Key::N => BuilderKey::NextEnd,
                 Key::T => BuilderKey::FromAbove,
                 Key::F => BuilderKey::ShowAll,
+                Key::Space => BuilderKey::Put,
                 _ => return true,
             });
             false

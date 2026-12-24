@@ -43,6 +43,10 @@ pub trait Edit {
     /// # Errors
     /// Why it does not work. Nothing has changed then.
     fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Self::Out, Error>;
+    /// Whether it puts a track back to how it was: what it is now is kept with its earlier states then.
+    fn goes_back(&self) -> bool {
+        false
+    }
     /// What more there is to say once it has taken effect, for whoever reads the answer.
     fn after(out: Self::Out, _: &mut Session) -> Self::Out {
         out
@@ -873,13 +877,18 @@ queries! {
     } optional {}
 
     /// Lists the tracks that are built here.
-    Query BuildList = "build.list" {} optional {}
+    Query BuildList = "build.list" {} optional {
+        /// Whether their names are told, too. They can be personal.
+        names: bool,
+    }
 
     /// Tells about a track: its blocks, its laps, what it still needs to be raced to the end (`start`, `single_start`, `finish`, `no_other_finish`, `checkpoint`),
     /// and the states one can go back to. Whether the road leads from the start to the finish nobody has looked.
     Query BuildGet = "build.get" {} optional {
         /// Which one. The one in the builder, if it is left out.
         track: Option<TrackRef>,
+        /// Whether its name is told, too. It can be personal.
+        names: bool,
     }
 
     /// Lists the open ends of a track: places where a road ends and nothing goes on. Worked out from the shape of the road.
@@ -891,7 +900,7 @@ queries! {
     /// Tells which blocks go on from an open end, each with its cell and rotation, those first that follow most often in the game's own tracks. Worked out from
     /// the shape of the road, not by the game: whether a car can take it nobody has looked.
     Query BuildFits = "build.fits" {
-        /// One of `build.ends`, as `{ "cell": [8, 0, 12], "side": "-z" }`.
+        /// One of `build.ends`, as `{ "cell": [8, 0, 17], "side": "-z" }`.
         end: EndAt,
     } optional {
         /// How many blocks, from 1 to 200; 8 if it is left out.

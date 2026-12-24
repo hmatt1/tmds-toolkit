@@ -59,11 +59,12 @@ impl TmdsApp {
             let session = shell.session();
             (session.unsaved(), !session.drive_names().is_empty())
         };
-        // Those that are only open stay so when the game is closed.
+        // Those that are only open stay so when the game is closed. Tracks go with it.
         let unsaved = if for_good {
             self.host.unsaved()
         } else {
-            unsaved
+            let tracks = self.host.open_tracks.iter().cloned();
+            unsaved.into_iter().chain(tracks).collect()
         };
         if !unsaved.is_empty() && !std::mem::take(&mut self.host.drives_may_go) {
             let text = question(&unsaved, for_good);
@@ -72,11 +73,18 @@ impl TmdsApp {
         }
         self.host.drives_may_go = false;
         // Forgetting has its own way back.
+        let has_tracks = {
+            let session = self.host.shell().session();
+            session.state().doc.all_built().next().is_some()
+        };
         if closes
-            && any
+            && (any || has_tracks)
             && let Some(rom) = self.desk.game.clone()
         {
-            let text = "The game is closed. Your drives come back with it.";
+            let text = match any {
+                true => "The game is closed. Your drives come back with it.",
+                false => "The game is closed. Your tracks come back with it.",
+            };
             self.notice(text.into(), false, Some(Do::Reopen(rom)));
         }
         false
@@ -118,14 +126,28 @@ impl TmdsApp {
     /// asks (`host/leave.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn asks_before_closing(&mut self, ctx: &egui::Context) {
-        if self.host.window_may_close || !ctx.input(|i| i.viewport().close_requested()) {
+        let is_asked = ctx.input(|i| i.viewport().close_requested());
+        let was_asked = self.desk.built.closing.is_some();
+        if self.host.window_may_close || !is_asked && !was_asked {
+            return;
+        }
+        if self.stores_before_closing(ctx) {
+            if is_asked {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
             return;
         }
         let unsaved = self.host.unsaved();
         if unsaved.is_empty() {
+            if !is_asked {
+                self.host.window_may_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             return;
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if is_asked {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         // It can be closed from the taskbar as well, where nobody would see the question.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

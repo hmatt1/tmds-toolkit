@@ -466,13 +466,19 @@ impl Edit for BuildGoBack {
         "Go back to how the track was before".to_owned()
     }
 
+    fn goes_back(&self) -> bool {
+        true
+    }
+
     fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
-        change(cx, around, self.track, |_, record, t| {
+        change(cx, around, self.track, |kit, record, t| {
             let mut all = record.before.iter();
             let state = all.find(|b| b.when == u64::from(self.when));
             let state = state.ok_or_else(|| {
                 Error::new(Kind::NotFound, "there is no state of that moment any more")
             })?;
+            // A file is only looked at as far as its track goes.
+            kit.check(&state.layout)?;
             (t.layout, t.laps) = (state.layout.clone(), state.laps);
             Ok(())
         })?;
@@ -489,9 +495,6 @@ pub struct Made {
 impl Session {
     /// Puts a track into the project. That is no step: undo never makes one vanish.
     pub(crate) fn add_track(&mut self, track: BuiltTrack, record: Record) -> Result<u32, Error> {
-        if self.state().doc.all_built().count() >= MAX_TRACKS {
-            return Err(Error::too_large("tracks in a project", MAX_TRACKS));
-        }
         let number = self.next_ghost();
         let value = Value::Track(Arc::new(track));
         self.edit_at_start("A track", |cx| {
@@ -508,6 +511,10 @@ impl Session {
     }
 
     fn made_track(&mut self, track: BuiltTrack, by: By, open: bool) -> Result<Made, Error> {
+        // Only for new ones: what is stored, or what two windows have made of one, is never turned away.
+        if self.state().doc.all_built().count() >= MAX_TRACKS {
+            return Err(Error::too_large("tracks in a project", MAX_TRACKS));
+        }
         let building = &mut self.state_mut().building;
         let record = Record {
             id: Some(building.new_id()),
@@ -536,10 +543,10 @@ impl BuildNew {
             None => free_name(&s.state().doc, "My track"),
         };
         let mut layout = Layout::new(env);
-        // Where the game's own new track has it, with the road going into the grid.
+        // Farther back than in the game's own new track, with the whole length of the grid before it: whoever builds straight on has time to think of a curve.
         let start = kit.first_start(env).map(|id| Block {
             id,
-            cell: [8, 0, 12],
+            cell: [8, 0, 17],
             turn: 0,
         });
         if let Some(start) = start {
@@ -609,7 +616,9 @@ impl View for BuildClose {
 #[derive(Serialize)]
 pub struct TrackLine {
     pub track: String,
-    pub name: String,
+    /// It can be personal: only for who asks for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub environment: String,
     pub blocks: usize,
     /// It is in the builder.
@@ -623,11 +632,11 @@ pub struct TrackList {
     pub tracks: Vec<TrackLine>,
 }
 
-fn line(s: &Session, number: u32, t: &BuiltTrack) -> TrackLine {
+fn line(s: &Session, number: u32, t: &BuiltTrack, names: bool) -> TrackLine {
     let building = &s.state().building;
     TrackLine {
         track: track_key(number),
-        name: t.name.to_string(),
+        name: names.then(|| t.name.to_string()),
         environment: t.layout.environment().name().to_lowercase(),
         blocks: t.layout.len(),
         open: building.open == Some(number),
@@ -641,7 +650,7 @@ impl BuildList {
     pub(crate) fn get(self, s: &Session) -> Result<TrackList, Error> {
         let all = s.state().doc.all_built();
         Ok(TrackList {
-            tracks: all.map(|(n, t)| line(s, n, t)).collect(),
+            tracks: all.map(|(n, t)| line(s, n, t, self.names)).collect(),
         })
     }
 }
@@ -696,7 +705,7 @@ impl BuildGet {
         let env = t.layout.environment();
         let state = |b: &super::Before| json!({ "when": b.when, "blocks": b.layout.len() });
         Ok(TrackIs {
-            line: line(s, number, t),
+            line: line(s, number, t, self.names),
             list: t.layout.blocks().map(|(_, b)| told(env, b)).collect(),
             most_blocks: tmds_core::build::MAX_BLOCKS,
             laps: t.laps_driven(kit),

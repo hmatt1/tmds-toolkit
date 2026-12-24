@@ -7,21 +7,25 @@
 //! The list of the library never has a track's name, only which environment it is and how many blocks it has. The name is in the track's file.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use eframe::egui;
 use tmds_core::pieces::Environment;
 use tmds_session::build::{self, BuiltTrack, TrackKept};
 use tmds_session::{BuildOpen, Wish};
 use web_time::{Duration, Instant};
 
 use super::bin::Leaving;
-use super::{TmdsApp, say};
+use super::{Do, HERE, Page, TmdsApp, say};
 use crate::library::bytes_to_keep;
 use crate::library::index::{Edit, Item, Meant, NewItem, OTHER, TRACK, how};
+use crate::library::left_tracks::LeftTrack;
 use crate::library::store::{Answer, Trouble};
 
 /// So long after the last change a track is stored.
 const REST: Duration = Duration::from_secs(1);
+/// So long a window that is closed stays for what is still being stored.
+const LAST: Duration = Duration::from_secs(5);
 
 /// A track of the project, and what is known of it in the library.
 struct Link {
@@ -41,6 +45,12 @@ struct Link {
     is_old: bool,
     /// It is stored without a rest.
     at_once: bool,
+    /// Somebody wants it in the recycle bin: as soon as it is stored as it is now.
+    to_bin: bool,
+}
+
+fn hash_of(bytes: &[u8]) -> String {
+    sha1_smol::Sha1::from(bytes).digest().to_string()
 }
 
 impl Link {
@@ -55,7 +65,13 @@ impl Link {
             trouble: None,
             is_old: false,
             at_once: false,
+            to_bin: false,
         }
+    }
+
+    /// Whether it is stored as it is now, by an answer of the storage.
+    fn is_stored(&self) -> bool {
+        self.item.is_some() && self.stored == self.seen && self.writing.is_none()
     }
 }
 
@@ -73,6 +89,16 @@ pub struct Built {
     /// In the list with this number, and with so many things that cannot be read, there was no track to read: nobody goes through it again until something
     /// has changed.
     none_in: Cell<Option<(u64, usize)>>,
+    /// They come back with the next game.
+    pub left: Vec<LeftTrack>,
+    /// What tracks are called, by their files: the list only says which kind of track each is.
+    names: HashMap<String, String>,
+    /// In the bin of the list with this number every track has its name, as far as it can be read.
+    named_in: u64,
+    /// So many lists were asked for because a track could not be stored. They bring no news.
+    own_loads: usize,
+    /// The window is being closed since then, as soon as everything is stored.
+    pub closing: Option<Instant>,
 }
 
 impl Built {
@@ -82,19 +108,56 @@ impl Built {
         self.links.iter().find(is_it).map(|l| l.number)
     }
 
-    /// Whether something is still to be stored, or being stored.
+    /// Whether something is still to be stored, or being stored, and it can work out.
     pub fn waits(&self) -> bool {
-        let waits = |l: &Link| l.writing.is_some() || l.stored != l.seen;
+        let waits = |l: &Link| !l.is_stored() && l.trouble.is_none();
         self.links.iter().any(waits)
     }
 
     /// The game is closed: its tracks have gone out of the project.
-    pub fn clear(&mut self) {
-        let not_ours = std::mem::take(&mut self.not_ours);
+    fn clear(&mut self) {
         *self = Self {
-            not_ours,
+            not_ours: std::mem::take(&mut self.not_ours),
+            left: std::mem::take(&mut self.left),
+            names: std::mem::take(&mut self.names),
+            own_loads: self.own_loads,
+            closing: self.closing,
             ..Self::default()
         };
+    }
+
+    /// Everything is forgotten.
+    pub fn forget(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Something may be better now: what could not be stored is tried again.
+    pub fn try_again(&mut self) {
+        self.links.iter_mut().for_each(|l| l.trouble = None);
+    }
+
+    /// Another list has come, or none. Whether it was asked for because of something of ours.
+    pub fn was_own_load(&mut self) -> bool {
+        let is_own = self.own_loads > 0;
+        self.own_loads = self.own_loads.saturating_sub(1);
+        is_own
+    }
+
+    /// The window should be closed by now, and something is not stored yet.
+    fn is_late(&self) -> bool {
+        self.closing.is_some_and(|since| since.elapsed() > LAST)
+    }
+
+    /// What a track is called, by the hash of its file.
+    pub fn name_in(&self, file: &str) -> Option<&str> {
+        self.names.get(file).map(String::as_str)
+    }
+
+    /// `bytes`: its file. If nobody can read it, what the list says has to do: it is not read again and again.
+    pub fn learn_name(&mut self, item: &Item, bytes: Option<&[u8]>) {
+        let name = bytes.and_then(build::name_of);
+        let name = name.unwrap_or_else(|| item.name.clone());
+        self.names.insert(item.own_file().to_owned(), name);
     }
 
     pub fn refused(&self, id: &str) -> Option<&str> {
@@ -127,19 +190,46 @@ pub fn list_name(t: &BuiltTrack) -> String {
     format!("A {env} track, {n} block{s}")
 }
 
+/// What the second of two versions of one track is called.
+fn beside(name: &str) -> String {
+    const MARK: &str = " (other window)";
+    let short: String = name.chars().take(64 - MARK.len()).collect();
+    format!("{}{MARK}", short.trim_end())
+}
+
 impl TmdsApp {
     /// Compares the tracks of the project with those of the library. In every frame.
-    pub(super) fn follow_tracks(&mut self) {
+    pub(super) fn follow_tracks(&mut self, ctx: &egui::Context) {
+        #[cfg(target_arch = "wasm32")]
+        self.desk.built.left.extend(self.host.left_by_others());
         if self.desk.game.is_none() {
-            return self.desk.built.clear();
+            self.desk.built.clear();
+            return self.tell_left_tracks();
         }
         let lists = self.desk.library.lists;
         if self.desk.built.list.replace(lists) != Some(lists) {
             self.compare_tracks();
         }
         self.see_changes();
+        self.bring_left_tracks();
         self.store_tracks();
         self.tell_tracks();
+        // Nobody has to move the mouse for it.
+        if let Some(rest) = self.next_rest() {
+            ctx.request_repaint_after(rest);
+        }
+    }
+
+    /// How long until the next track is to be stored, if one waits for nothing else.
+    fn next_rest(&self) -> Option<Duration> {
+        if !self.desk.library.keeps_new() {
+            return None;
+        }
+        let waits = |l: &&Link| l.stored != l.seen && l.writing.is_none() && l.trouble.is_none();
+        let waiting = self.desk.built.links.iter().filter(waits);
+        waiting
+            .map(|l| REST.saturating_sub(l.since.elapsed()))
+            .min()
     }
 
     /// Another list has come.
@@ -148,11 +238,11 @@ impl TmdsApp {
         let index = desk.library.index();
         let mut gone = Vec::new();
         for l in &mut desk.built.links {
-            let Some((id, file)) = &mut l.item else {
+            let is_new = !l.is_stored();
+            let Some((id, file)) = &l.item else {
                 continue;
             };
             let there = index.and_then(|i| i.item(id));
-            let is_new = l.stored != l.seen || l.writing.is_some();
             match there.filter(|i| !i.is_in_bin()) {
                 Some(i) if i.file != *file => l.is_old = true,
                 Some(_) => {}
@@ -219,18 +309,29 @@ impl TmdsApp {
     }
 
     fn store_track(&mut self, number: u32) {
-        let (bytes, name) = {
+        let (bytes, name, own_name) = {
             let session = self.host.shell().session();
             let track = session.state().doc.built(number).cloned();
-            let (Some(track), Some(bytes)) = (track, session.track_file(number)) else {
-                return;
-            };
-            (bytes, list_name(&track))
+            let Some(track) = track else { return };
+            let own_name = track.name.to_string();
+            (session.track_to_store(number), list_name(&track), own_name)
+        };
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                // What is stored of it is better than a file that nobody could open.
+                let mut links = self.desk.built.links.iter_mut();
+                if let Some(l) = links.find(|l| l.number == number) {
+                    (l.trouble, l.at_once, l.to_bin) = (Some(Trouble::Damaged), false, false);
+                }
+                let text = format!("Your track is not stored as it is now: {}.", e.message);
+                return self.warn(text, None);
+            }
         };
         let new = NewItem {
             kind: TRACK,
             name,
-            file: sha1_smol::Sha1::from(&bytes[..]).digest().to_string(),
+            file: hash_of(&bytes),
             len: bytes.len() as u64,
             source: None,
             ghost: None,
@@ -242,7 +343,9 @@ impl TmdsApp {
             return;
         };
         (link.writing, link.at_once) = (Some((new.file.clone(), link.seen)), false);
-        let edit = match link.item.clone() {
+        let item = link.item.clone();
+        self.desk.built.names.insert(new.file.clone(), own_name);
+        let edit = match item {
             Some((id, file)) => Edit::Rewrite { id, file, new },
             None => Edit::Keep(new),
         };
@@ -267,6 +370,12 @@ impl TmdsApp {
                 let item = self.desk.library.with_file(&new.file);
                 link.item = item.map(Item::meant);
                 (link.stored, link.is_old) = (version, false);
+                // Something may have been built since: that goes first.
+                link.at_once = link.to_bin;
+                let number = link.number;
+                if link.to_bin && link.is_stored() {
+                    self.bin_track(number);
+                }
             }
             Err(Trouble::Changed) => {
                 let number = link.number;
@@ -274,8 +383,22 @@ impl TmdsApp {
             }
             Err(why) => {
                 link.trouble = Some(why);
+                let asked = std::mem::take(&mut link.to_bin);
+                let number = link.number;
                 say(&format!("a track cannot be stored: {why:?}"));
-                self.library_trouble(why);
+                // The list is read again after most of these ([`TmdsApp::has_changed`]).
+                let loads = !matches!(why, Trouble::Refused | Trouble::Newer);
+                self.desk.built.own_loads += usize::from(loads);
+                if asked {
+                    self.ask_about_track(number);
+                    return true;
+                }
+                match why {
+                    Trouble::Full => self.no_room(HERE.no_room_for_track().into()),
+                    Trouble::TooMany => self.list_is_full(),
+                    Trouble::Refused | Trouble::Newer => self.library_trouble(why),
+                    _ => self.warn(HERE.track_waits().into(), None),
+                }
             }
         }
         true
@@ -288,9 +411,7 @@ impl TmdsApp {
             let mut session = self.host.shell().session();
             let name = session.state().doc.built(number).map(|t| t.name.clone());
             let name = name.unwrap_or_else(|| "Track".into());
-            const MARK: &str = " (other window)";
-            let short: String = name.chars().take(64 - MARK.len()).collect();
-            let name = format!("{}{MARK}", short.trim_end());
+            let name = beside(&name);
             session.split_track(number, &name).map(|n| (n, name))
         };
         match new {
@@ -309,7 +430,7 @@ impl TmdsApp {
                 let text = format!(
                     "This track was changed in another window, too. Nothing is lost: what you have built here is \"{name}\" from now on."
                 );
-                self.warn(text, None);
+                self.name_it(text, true, Vec::new());
             }
             Err(e) => self.warn(e.message, None),
         }
@@ -342,10 +463,8 @@ impl TmdsApp {
         }
         let links = &self.desk.built.links;
         let is_it = |l: &&Link| l.item.as_ref().is_some_and(|(id, _)| *id == item.id);
-        let old = links
-            .iter()
-            .find(is_it)
-            .map(|l| (l.number, l.stored != l.seen));
+        let old = links.iter().find(is_it).map(|l| (l.number, !l.is_stored()));
+        self.desk.built.learn_name(item, Some(bytes));
         if let Some((number, true)) = old {
             // Something was built here while it was being read.
             return self.split_track(number);
@@ -433,27 +552,168 @@ impl TmdsApp {
             return false;
         };
         self.desk.built.none_in.set(None);
-        let links = &self.desk.built.links;
-        let item = links.iter().find(|l| l.number == number);
-        let item = item.and_then(|l| l.item.as_ref());
-        let index = self.desk.library.index();
-        let item = item.and_then(|(id, _)| index?.item(id)).cloned();
-        match item {
-            // The state that is stored last goes there; what was built in the last second goes with it.
-            Some(item) if self.desk.library.with_file(&item.file).is_some() => {
-                let links = &mut self.desk.built.links;
-                if let Some(l) = links.iter_mut().find(|l| l.number == number) {
-                    (l.stored, l.writing) = (l.seen, None);
-                }
-                self.move_to_bin(vec![(item, Leaving::Close)], how::MOVED);
-            }
-            // It was only open.
-            _ => {
-                self.host.shell().session().drop_track(number);
-                self.desk.built.links.retain(|l| l.number != number);
-            }
+        self.see_changes();
+        let can = self.desk.library.keeps_new();
+        let mut links = self.desk.built.links.iter_mut();
+        match links.find(|l| l.number == number) {
+            Some(l) if l.is_stored() => self.bin_track(number),
+            // First as it is now: what comes back out of the bin is what somebody has put there.
+            Some(l) if can => (l.to_bin, l.at_once, l.trouble) = (true, true, None),
+            Some(_) => self.ask_about_track(number),
+            None => {}
         }
         true
+    }
+
+    /// Moves a track to the bin that is stored as it is.
+    fn bin_track(&mut self, number: u32) {
+        let mut links = self.desk.built.links.iter_mut();
+        let Some(link) = links.find(|l| l.number == number) else {
+            return;
+        };
+        link.to_bin = false;
+        let index = self.desk.library.index();
+        let item = link.item.as_ref();
+        let item = item.and_then(|(id, _)| index?.item(id)).cloned();
+        if let Some(item) = item {
+            self.move_to_bin(vec![(item, Leaving::Close)], how::MOVED);
+        }
+    }
+
+    /// It can't be stored, so there is nothing that could go into the bin.
+    fn ask_about_track(&mut self, number: u32) {
+        let name = {
+            let session = self.host.shell().session();
+            session
+                .state()
+                .doc
+                .built(number)
+                .map(|t| t.name.to_string())
+        };
+        if let Some(name) = name {
+            let text = format!("\"{name}\" is not stored. Delete it for good?");
+            self.name_it(text, true, vec![Do::DeleteTrack(number)]);
+        }
+    }
+
+    pub(super) fn delete_track(&mut self, number: u32) {
+        self.host.shell().session().drop_track(number);
+        self.desk.built.links.retain(|l| l.number != number);
+        self.desk.built.none_in.set(None);
+    }
+
+    // --- without its game, and without its window --------------------------------------------------------------
+
+    /// The game is about to be closed. What is not stored waits for the next one, and is stored then.
+    pub(super) fn put_tracks_aside(&mut self) {
+        self.see_changes();
+        self.store_tracks_now();
+        let session = self.host.shell().session();
+        let built = &mut self.desk.built;
+        for l in built.links.iter().filter(|l| !l.is_stored()) {
+            if let Some(bytes) = session.track_file(l.number) {
+                let base = l.item.clone();
+                built.left.push(LeftTrack { base, bytes });
+            }
+        }
+    }
+
+    /// Those that were put aside, and what another tab has left, once everything of the library is there.
+    fn bring_left_tracks(&mut self) {
+        if self.desk.built.left.is_empty() || self.desk.library.is_busy() {
+            return;
+        }
+        let has_blocks = {
+            let session = self.host.shell().session();
+            session.state().building.kit().is_some()
+        };
+        if !has_blocks || self.next_track().is_some() {
+            return;
+        }
+        for one in std::mem::take(&mut self.desk.built.left) {
+            // It was stored after all.
+            if self.desk.library.with_file(&hash_of(&one.bytes)).is_some() {
+                continue;
+            }
+            if let Err(e) = self.bring_left_track(&one) {
+                say("a track that was not stored cannot be opened");
+                let text = format!(
+                    "A track that was not stored can't be opened: {}.",
+                    e.message
+                );
+                self.warn(text, None);
+                self.desk.built.left.push(one);
+                break;
+            }
+        }
+    }
+
+    fn bring_left_track(&mut self, one: &LeftTrack) -> Result<(), tmds_session::Error> {
+        let mut session = self.host.shell().session();
+        let links = &mut self.desk.built.links;
+        let same = session.track_of_file(&one.bytes);
+        let same = same.and_then(|n| links.iter_mut().find(|l| l.number == n));
+        match same {
+            // Nobody has changed it since: it goes on where it was.
+            Some(l) if l.is_stored() && l.item == one.base => {
+                session.renew_track(l.number, &one.bytes)?;
+                l.seen = session.track_version(l.number).unwrap_or_default();
+                l.at_once = true;
+            }
+            Some(_) => {
+                let number = session.bring_track(&one.bytes)?;
+                let name = session.state().doc.built(number).map(|t| t.name.clone());
+                let name = beside(&name.unwrap_or_else(|| "Track".into()));
+                session.split_track(number, &name)?;
+                session.drop_track(number);
+            }
+            None => drop(session.bring_track(&one.bytes)?),
+        }
+        Ok(())
+    }
+
+    /// Without a game: those that wait for one are only here, and go with the window.
+    fn tell_left_tracks(&mut self) {
+        let library = &self.desk.library;
+        let left = self.desk.built.left.iter();
+        let lost = left.filter(|t| library.with_file(&hash_of(&t.bytes)).is_none());
+        let names = lost.map(|t| build::name_of(&t.bytes).unwrap_or_default());
+        self.host.open_tracks = names.map(|n| format!("the track \"{n}\"")).collect();
+    }
+
+    /// What a tab that goes would leave behind, by the numbers of the tracks. In a browser no frame comes any more then.
+    fn tell_bases(&mut self) {
+        let links = self.desk.built.links.iter();
+        let bases = links.map(|l| (l.number, l.item.clone()));
+        let bases: BTreeMap<u32, Option<Meant>> = bases.collect();
+        self.host.tell_bases(bases);
+    }
+
+    // --- the names, for the bin --------------------------------------------------------------------------------
+
+    /// The next track in the bin whose name nobody knows: on its page they would all look alike.
+    pub(super) fn next_name(&self) -> Option<Item> {
+        let desk = &self.desk;
+        let lists = desk.library.lists;
+        if desk.page != Page::Bin || desk.built.named_in == lists || desk.library.is_busy() {
+            return None;
+        }
+        let index = desk.library.index()?;
+        let bin = desk.library.bin()?;
+        let all = bin.order.iter().filter_map(|at| index.items.get(*at));
+        let mut tracks = all.filter(|i| i.own_kind() == TRACK);
+        let is_new = |i: &&Item| {
+            let is_known = desk.built.names.contains_key(i.own_file());
+            !is_known && i.can_come_back()
+        };
+        tracks.find(is_new).cloned()
+    }
+
+    /// All names are known that can be.
+    pub(super) fn names_are_known(&mut self) {
+        if self.desk.page == Page::Bin && !self.desk.library.is_busy() {
+            self.desk.built.named_in = self.desk.library.lists;
+        }
     }
 
     /// The view says whether a track is kept, and closing the window asks for one that is not.
@@ -461,12 +721,13 @@ impl TmdsApp {
         let can = self.desk.library.keeps_new();
         let mut session = self.host.shell().session();
         let mut only_open = Vec::new();
+        // At the end of a visit that does not wait any longer, also those that wait are named.
+        let is_late = self.desk.built.is_late();
         for l in &self.desk.built.links {
-            let is_new = l.stored != l.seen || l.writing.is_some();
-            let kept = match (&l.item, is_new) {
-                (Some(_), false) => TrackKept::Kept,
-                (_, true) if can && l.trouble.is_none() => TrackKept::Waits,
-                _ => TrackKept::Open,
+            let kept = match l.is_stored() {
+                true => TrackKept::Kept,
+                false if can && l.trouble.is_none() && !is_late => TrackKept::Waits,
+                false => TrackKept::Open,
             };
             if kept == TrackKept::Open
                 && let Some(t) = session.state().doc.built(l.number)
@@ -475,21 +736,49 @@ impl TmdsApp {
             }
             session.set_track_kept(l.number, kept);
         }
+        session.set_tracks_are_stored(can);
         drop(session);
-        self.host.only_open.extend(only_open);
+        self.host.open_tracks = only_open;
         self.host.keeping |= can && self.desk.built.waits();
+        self.tell_bases();
+        #[cfg(target_arch = "wasm32")]
+        if self.desk.built.left.is_empty() && !self.desk.built.waits() {
+            self.host.nothing_is_left();
+        }
     }
 
-    /// The window is being closed: whatever is not stored yet is stored now.
+    /// The window is to be closed. Whether it has to stay for a moment, until everything is stored.
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn stores_before_closing(&mut self, ctx: &egui::Context) -> bool {
+        if self.desk.game.is_none() {
+            return false;
+        }
+        self.see_changes();
+        let built = &mut self.desk.built;
+        built.closing.get_or_insert_with(Instant::now);
+        built.links.iter_mut().for_each(|l| l.at_once = true);
+        // Its answers come here: a window that nobody sees has no frames.
+        self.poll_library(ctx);
+        let built = &self.desk.built;
+        if self.desk.library.keeps_new() && built.waits() && !built.is_late() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+            return true;
+        }
+        self.tell_tracks();
+        self.desk.built.closing = None;
+        false
+    }
+
+    /// Whatever is not stored yet is stored now, without waiting for the answer.
     pub(super) fn store_tracks_now(&mut self) {
         self.see_changes();
         if !self.desk.library.keeps_new() {
             return;
         }
         let links = self.desk.built.links.iter();
-        let waits = links.filter(|l| l.stored != l.seen && l.trouble.is_none());
-        // One that is being stored in an older state gets its thing in the library only with the answer, which nobody waits for any more.
+        let is_on_its_way = |l: &Link| l.writing.as_ref().is_some_and(|w| w.1 == l.seen);
+        let waits = links.filter(|l| l.stored != l.seen && !is_on_its_way(l));
+        // One that is being stored for the first time gets its thing in the library only with the answer.
         let waits = waits.filter(|l| l.writing.is_none() || l.item.is_some());
         let all: Vec<u32> = waits.map(|l| l.number).collect();
         for number in all {

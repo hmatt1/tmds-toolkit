@@ -6,7 +6,9 @@
 use eframe::egui;
 use tmds_session::Studio;
 
+use super::bars::drive_button;
 use super::names::{Group, Named};
+use super::words::Help;
 use super::{Act, Builder, TracksView, Work};
 use crate::blocks::icons::{Icons, SIDE};
 use crate::widgets::Widgets;
@@ -50,6 +52,11 @@ impl Shows {
         };
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn look_for(&mut self, text: &str) {
+        (self.page, self.group, self.typed) = (Page::All, None, text.to_owned());
+    }
+
     /// A block was put down.
     pub fn goes_on(&mut self) {
         if self.is_help {
@@ -77,10 +84,10 @@ pub fn two_lines(ui: &egui::Ui, name: &str, small: &str) -> egui::text::LayoutJo
 /// One block. Whether it was pressed.
 fn tile(w: &mut Widgets<'_>, icons: Option<&Icons>, block: &Named, in_hand: bool) -> bool {
     let name = &block.name;
-    let hover = if in_hand {
-        format!("{name}. It is in the hand: another click puts it back.")
-    } else {
-        name.clone()
+    let hint = block.hint;
+    let hover = match in_hand {
+        true => format!("{name}{hint}. It is in the hand: a click puts it back"),
+        false => format!("{name}{hint}"),
     };
     let color = w.ui.visuals().strong_text_color();
     w.picture_here(TILE, in_hand, name, &hover, |p, rect| {
@@ -143,10 +150,29 @@ impl Tiles<'_> {
     }
 }
 
+/// Nothing is missing, and no road is open.
+fn is_ready(w: &Work) -> bool {
+    w.is_known && w.ends.is_empty() && w.missing.is_empty()
+}
+
 /// The blocks that go on from the chosen end, the most likely first.
 fn that_fit<'a>(w: &Work, names: &'a [Named]) -> Vec<&'a Named> {
     let of = |id: u8| names.iter().find(|n| n.id == id);
     w.offers.iter().filter_map(|o| of(o.id)).collect()
+}
+
+/// What somebody has just used stays among the first: whoever builds a chicane wants the curve again. It takes the last of their places.
+fn with_used<'a>(mut blocks: Vec<&'a Named>, used: &[u8]) -> Vec<&'a Named> {
+    const MOST: usize = 2;
+    let is_behind = |id: &&u8| blocks.iter().position(|b| b.id == **id) >= Some(FIRST);
+    let again: Vec<u8> = used.iter().filter(is_behind).take(MOST).copied().collect();
+    for (i, id) in again.iter().rev().enumerate() {
+        if let Some(at) = blocks.iter().position(|b| b.id == *id) {
+            let block = blocks.remove(at);
+            blocks.insert(FIRST - again.len() + i, block);
+        }
+    }
+    blocks
 }
 
 /// All that are asked for.
@@ -167,6 +193,7 @@ impl TracksView {
         let mut shows = std::mem::take(&mut self.builder.shows);
         ui.add_space(4.0);
         self.pages(ui, &studio, &mut shows, in_a_row);
+        let mut goes_on = false;
         if let Some(w) = &self.builder.work {
             let mut tiles = Tiles {
                 studio: &studio,
@@ -178,7 +205,7 @@ impl TracksView {
             let is_fits = shows.page == Page::Fits && shows.typed.is_empty();
             if in_a_row {
                 let blocks = if is_fits {
-                    that_fit(w, names)
+                    with_used(that_fit(w, names), &w.used)
                 } else {
                     that_are_asked_for(w, names, &shows)
                 };
@@ -195,7 +222,9 @@ impl TracksView {
                         for b in &blocks {
                             tiles.one(ui, b);
                         }
-                        if blocks.is_empty() {
+                        if is_ready(w) && is_fits {
+                            goes_on = self.ready(ui, w, tiles.acts);
+                        } else if blocks.is_empty() {
                             ui.weak(self.nothing(w, is_fits));
                         }
                     });
@@ -205,6 +234,10 @@ impl TracksView {
                     .id_salt(("builder_list", is_fits, shows.group))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if is_ready(w) && is_fits {
+                            goes_on = self.ready(ui, w, tiles.acts);
+                            return;
+                        }
                         if is_fits {
                             self.fitting(ui, w, &mut tiles);
                             return;
@@ -217,7 +250,52 @@ impl TracksView {
                     });
             }
         }
+        if goes_on {
+            shows.page = Page::All;
+        }
         self.builder.shows = shows;
+    }
+
+    /// The track is whole: that is worth more than an empty list. Whether somebody wants to see all blocks.
+    fn ready(&self, ui: &mut egui::Ui, w: &Work, acts: &mut Vec<Act>) -> bool {
+        let studio = &self.playback.studio;
+        let has_finish = {
+            let is_finish = |id: u8| {
+                self.builder
+                    .names
+                    .iter()
+                    .any(|n| n.id == id && n.group == Group::Finish)
+            };
+            w.track.layout.blocks().any(|(_, b)| is_finish(b.id))
+        };
+        let is_beside = ui.layout().is_vertical();
+        if is_beside {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("Your track is ready.")
+                    .strong()
+                    .size(17.0),
+            );
+            ui.label("It has all it needs. Drive it to the finish:");
+            ui.add_space(4.0);
+        }
+        let mut w = Widgets::new(ui, studio);
+        w.ui.spacing_mut().button_padding = egui::vec2(16.0, 9.0);
+        drive_button(&mut w, 20.0);
+        w.ui.reset_style();
+        if is_beside {
+            w.ui.add_space(14.0);
+            w.ui.weak("Or go on building:");
+        }
+        let into = "Pick one, and click on a piece of road: it takes its place";
+        if w.button_here(egui::Button::new("Put a checkpoint into the road"), into) {
+            acts.push(Act::Help(Help::Blocks(Group::Checkpoint)));
+        }
+        let longer = "Takes the finish away, and goes on from there";
+        if has_finish && w.button_here(egui::Button::new("Make it longer"), longer) {
+            acts.push(Act::Help(Help::Longer));
+        }
+        w.button_here(egui::Button::new("See all blocks"), "")
     }
 
     /// What is shown, and the search.
@@ -288,6 +366,7 @@ impl TracksView {
             return;
         }
         ui.weak("The game's own tracks go on like this most often:");
+        let blocks = with_used(blocks, &w.used);
         let (first, more) = blocks.split_at(blocks.len().min(FIRST));
         tiles.many(ui, first);
         if !more.is_empty() {
@@ -304,6 +383,7 @@ impl TracksView {
         let broken = self.builder.broken[w.env().index()].as_ref();
         match (is_fits, broken) {
             (true, Some(e)) => format!("What fits can't be worked out: {e}. All blocks are there."),
+            (true, None) if w.dead_end.is_some() => super::words::DEAD_END.into(),
             (true, None) if w.ends.is_empty() => {
                 "No road is open any more. Pick any block under All blocks.".into()
             }

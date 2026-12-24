@@ -40,9 +40,9 @@ struct Written {
     laps: u8,
     blocks: Vec<Row>,
     #[serde(default)]
-    times: Vec<WrittenTime>,
+    times: Vec<Json>,
     #[serde(default)]
-    before: Vec<WrittenBefore>,
+    before: Vec<Json>,
     #[serde(flatten)]
     rest: Map<String, Json>,
 }
@@ -132,6 +132,12 @@ fn rows_of(layout: &Layout) -> Vec<Row> {
     layout.blocks().map(|(_, b)| row(b)).collect()
 }
 
+/// What a track is called, out of its file.
+pub fn name_of(bytes: &[u8]) -> Option<String> {
+    let (track, _) = read(bytes).ok()?;
+    Some(track.name.to_string())
+}
+
 /// Whether bytes say of themselves that they are a track of ours, whatever else is wrong with them. The library asks this of files that an
 /// older version has put among the others.
 pub fn is_ours(bytes: &[u8]) -> bool {
@@ -179,8 +185,9 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
         layout,
         laps: w.laps,
     };
-    // What is wrong with a time or a state from before is no reason to refuse the track: those are left out.
-    let time = |t: WrittenTime| {
+    // What is wrong with a time or a state from before is no reason to refuse the track. Nobody sees those, and they are written back.
+    let time = |t: &Json| {
+        let t: WrittenTime = serde_json::from_value(t.clone()).ok()?;
         let is_platform = [false, true]
             .into_iter()
             .find(|p| kind_word(*p) == t.kind)?;
@@ -192,9 +199,17 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
             more: t.more,
         })
     };
-    let mut times: Vec<BestTime> = w.times.into_iter().filter_map(time).collect();
+    let (mut times, mut other_times) = (Vec::new(), Vec::new());
+    for t in w.times {
+        match time(&t) {
+            Some(t) => times.push(t),
+            None => other_times.push(t),
+        }
+    }
     times.drain(..times.len().saturating_sub(MAX_TIMES));
-    let state = |b: WrittenBefore| {
+    other_times.drain(..other_times.len().saturating_sub(MAX_TIMES));
+    let state = |b: &Json| {
+        let b: WrittenBefore = serde_json::from_value(b.clone()).ok()?;
         Some(Before {
             when: b.when,
             laps: b.laps,
@@ -202,17 +217,53 @@ pub(crate) fn read(bytes: &[u8]) -> Result<(BuiltTrack, Record), Error> {
             more: b.more,
         })
     };
-    let mut before: Vec<Before> = w.before.into_iter().filter_map(state).collect();
+    let (mut before, mut other_before) = (Vec::new(), Vec::new());
+    for b in w.before {
+        match state(&b) {
+            Some(b) => before.push(b),
+            None => other_before.push(b),
+        }
+    }
     before.drain(..before.len().saturating_sub(MAX_BEFORE));
+    other_before.drain(..other_before.len().saturating_sub(MAX_BEFORE));
     let record = Record {
         id: w.id.as_deref().and_then(hex),
         changed: w.changed,
         before,
         times,
         rest: w.rest,
+        other_times,
+        other_before,
         ..Record::default()
     };
     Ok((track, record))
+}
+
+/// Strings, numbers and lists: there is nothing in it that could not be written.
+fn json_of(v: &impl Serialize) -> Json {
+    serde_json::to_value(v).unwrap_or_default()
+}
+
+/// The file as it is to be stored. If it would be too large for this version to read again, earlier states and times go, the oldest first: the track itself
+/// comes before them.
+///
+/// # Errors
+/// `too_large` if what a newer version has written there takes all the room.
+pub(crate) fn write_to_store(track: &BuiltTrack, record: &Record) -> Result<Vec<u8>, Error> {
+    let mut less = record.clone();
+    loop {
+        let bytes = write(track, &less);
+        if bytes.len() <= MAX_TRACK_FILE {
+            return Ok(bytes);
+        }
+        if !less.before.is_empty() {
+            less.before.remove(0);
+        } else if !less.times.is_empty() {
+            less.times.remove(0);
+        } else {
+            return Err(Error::too_large("bytes in a track", MAX_TRACK_FILE));
+        }
+    }
 }
 
 fn env_word(env: Environment) -> String {
@@ -246,23 +297,29 @@ pub(crate) fn write(track: &BuiltTrack, record: &Record) -> Vec<u8> {
         times: record
             .times
             .iter()
-            .map(|t| WrittenTime {
-                layout: to_hex(&t.layout),
-                kind: kind_word(t.is_platform).to_owned(),
-                time_raw: t.time_raw,
-                retries: t.retries,
-                more: t.more.clone(),
+            .map(|t| {
+                json_of(&WrittenTime {
+                    layout: to_hex(&t.layout),
+                    kind: kind_word(t.is_platform).to_owned(),
+                    time_raw: t.time_raw,
+                    retries: t.retries,
+                    more: t.more.clone(),
+                })
             })
+            .chain(record.other_times.iter().cloned())
             .collect(),
         before: record
             .before
             .iter()
-            .map(|b| WrittenBefore {
-                when: b.when,
-                laps: b.laps,
-                blocks: rows_of(&b.layout),
-                more: b.more.clone(),
+            .map(|b| {
+                json_of(&WrittenBefore {
+                    when: b.when,
+                    laps: b.laps,
+                    blocks: rows_of(&b.layout),
+                    more: b.more.clone(),
+                })
             })
+            .chain(record.other_before.iter().cloned())
             .collect(),
         rest,
     };

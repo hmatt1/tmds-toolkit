@@ -23,8 +23,12 @@ pub struct Hand {
     pub way: usize,
     /// Somebody has picked it. Else it is only the first that fits, and the next one takes its place.
     pub is_picked: bool,
-    /// Somebody has chosen the height: it stands freely then, wherever the end is.
+    /// Somebody has chosen the height, or turned it so that it does not go on: it stands freely then, wherever the end is.
     pub is_free: bool,
+    /// Somebody has turned it where no road goes on: over another block it is not turned for them.
+    pub is_turned: bool,
+    /// It was asked for as what the road still needs: it goes to the end of the road, wherever the pointer is.
+    pub is_wanted: bool,
 }
 
 impl Hand {
@@ -35,6 +39,8 @@ impl Hand {
             way: 0,
             is_picked,
             is_free: false,
+            is_turned: false,
+            is_wanted: false,
         }
     }
 }
@@ -49,7 +55,7 @@ pub struct Seen {
 }
 
 /// The cell of a block whose middle is to be over a column.
-fn around(
+pub fn around(
     kit: &BlockKit,
     layout: &Layout,
     hand: &Hand,
@@ -67,6 +73,38 @@ fn around(
         id: hand.id,
         cell: [u8::try_from(x).ok()?, row.max(low), u8::try_from(z).ok()?],
         turn: hand.turn,
+    })
+}
+
+/// The block in the hand in place of the one in this column, turned so that the road goes through it. `None` if it doesn't, or if somebody has turned or
+/// raised it by hand.
+fn instead(kit: &BlockKit, layout: &Layout, hand: &Hand, [x, z]: [i32; 2]) -> Option<Block> {
+    if hand.is_free || hand.is_turned {
+        return None;
+    }
+    let cells = kit.rules().cells(layout).ok()?;
+    let column = [u8::try_from(x).ok()?, u8::try_from(z).ok()?];
+    let mut rows = (0..GRID as u8).rev();
+    let place = rows.find_map(|y| cells.get([column[0], y, column[1]]))?;
+    let old = layout.get(place)?;
+    let mut without = layout.clone();
+    without.take(place);
+    let has = kit.rules().footprint(layout.environment(), old).ok()?;
+    let into_it = |e: &End| {
+        let on = e.onwards();
+        let to = [i32::from(e.cell[0]) + on[0], i32::from(e.cell[2]) + on[1]];
+        has.iter().any(|c| [i32::from(c[0]), i32::from(c[2])] == to)
+    };
+    let ends = kit.ends(&without)?;
+    ends.iter().filter(|e| into_it(e)).find_map(|e| {
+        let all = kit.offers(&without, e)?;
+        let ways = &all.iter().find(|o| o.id == hand.id)?.ways;
+        // Only what fills the same cells: whatever is beside it stays.
+        let same = |b: &&Block| {
+            let own = kit.rules().footprint(layout.environment(), **b);
+            own.is_ok_and(|own| own.len() == has.len() && own.iter().all(|c| has.contains(c)))
+        };
+        ways.iter().find(same).copied()
     })
 }
 
@@ -88,11 +126,14 @@ pub fn see(
     };
     let snapped = end.and(ways).filter(|w| {
         let way = w.get(hand.way % w.len().max(1)).copied();
-        !hand.is_free && way.is_some_and(|b| over.is_none_or(|o| near(b, o)))
+        !hand.is_free && way.is_some_and(|b| hand.is_wanted || over.is_none_or(|o| near(b, o)))
     });
     let (block, snaps) = match snapped {
         Some(ways) => (ways[hand.way % ways.len()], true),
-        None => (around(kit, layout, hand, over?, row)?, false),
+        None => {
+            let free = around(kit, layout, hand, over?, row)?;
+            (instead(kit, layout, hand, over?).unwrap_or(free), false)
+        }
     };
     Some(Seen {
         block,
@@ -124,18 +165,29 @@ pub fn next_end(ends: &[End], layout: &Layout, block: Block, from: Option<&End>)
 }
 
 /// What is in the hand at another end: what somebody has picked stays as long as it fits, unless a track needs it once; else the first that fits.
-pub fn next_hand(now: Option<Hand>, offers: &[Offer], cat: &EnvCatalog) -> Option<Hand> {
+///
+/// `is_plain`: whether a block is just road. The first in the hand is the most likely of those: a first click then shows what going on means, better than
+/// a boost does.
+pub fn next_hand(
+    now: Option<Hand>,
+    offers: &[Offer],
+    cat: &EnvCatalog,
+    is_plain: impl Fn(u8) -> bool,
+) -> Option<Hand> {
     let is_once = |id: u8| {
         let roles = cat.roles_of(id);
         roles.iter().any(|r| *r != Role::Checkpoint)
     };
     let fits = |h: &Hand| offers.iter().any(|o| o.id == h.id);
     let stays = now.filter(|h| h.is_picked && fits(h) && !is_once(h.id));
-    let first = offers.first().map(|o| Hand::new(o.id, false));
+    let plain = offers.iter().find(|o| is_plain(o.id));
+    let first = plain.or(offers.first()).map(|o| Hand::new(o.id, false));
     stays
         .map(|h| Hand {
             way: 0,
             is_free: false,
+            is_turned: false,
+            is_wanted: false,
             ..h
         })
         .or(first)
@@ -313,14 +365,18 @@ mod tests {
         let offers = kit.offers(&l, &on(&kit, &l, 2)).expect("known");
         let cat = kit.library().catalog.env(Environment::Stadium);
         let first = offers[0].id;
-        let next = |h: Option<Hand>| next_hand(h, &offers, cat).map(|h| (h.id, h.is_picked));
+        let next =
+            |h: Option<Hand>| next_hand(h, &offers, cat, |_| false).map(|h| (h.id, h.is_picked));
         assert_eq!(next(None), Some((first, false)));
         assert_eq!(next(Some(Hand::new(2, false))), Some((first, false)));
         assert_eq!(next(Some(Hand::new(2, true))), Some((2, true)));
         // Nobody wants a second finish, but another checkpoint perhaps.
         assert_eq!(next(Some(Hand::new(7, true))), Some((first, false)));
         assert_eq!(next(Some(Hand::new(0x18, true))), Some((0x18, true)));
-        assert_eq!(next_hand(None, &[], cat), None);
+        assert_eq!(next_hand(None, &[], cat, |_| true), None);
+        let second = offers[1].id;
+        let plain = next_hand(None, &offers, cat, |id| id == second);
+        assert_eq!(plain.map(|h| h.id), Some(second));
     }
 
     #[test]

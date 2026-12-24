@@ -808,7 +808,7 @@ impl TmdsApp {
     // --- messages -------------------------------------------------------------------------------------------
 
     /// A message with the name of a thing in it. What is logged says nothing of that.
-    fn name_it(&mut self, text: String, warn: bool, what: Vec<Do>) {
+    pub(super) fn name_it(&mut self, text: String, warn: bool, what: Vec<Do>) {
         self.desk.notices.retain(|n| n.text != text);
         self.desk.notices.push(Notice::new(text, warn, what));
     }
@@ -839,11 +839,17 @@ impl TmdsApp {
         self.name_it(text, false, what);
     }
 
+    /// What somebody knows a thing by. The list never has the name of a track.
+    fn shown_name<'a>(&'a self, i: &'a Item) -> &'a str {
+        let own = self.desk.built.name_in(i.own_file());
+        own.filter(|_| i.own_kind() == TRACK).unwrap_or(&i.name)
+    }
+
     fn moved_says(&self, items: &[Item], closed: Vec<Held>) -> (String, Vec<Do>) {
         let saves = items.iter().filter(|i| i.own_kind() == SAVE);
         let saves: Vec<Meant> = saves.map(Item::meant).collect();
         let mut text = match items {
-            [one] => format!("\"{}\" is in the recycle bin", one.name),
+            [one] => format!("\"{}\" is in the recycle bin", self.shown_name(one)),
             all => format!("{} are in the recycle bin", rules::list_of(&kinds(all))),
         };
         text.push_str(&match closed.len() {
@@ -975,6 +981,8 @@ impl TmdsApp {
             let on = i.on.as_deref();
             let what = match i.own_kind() {
                 GHOST => self.ghost_text(i.own_file(), i.ghost, on, i.len),
+                // What the list calls it is what it is.
+                TRACK => i.name.clone(),
                 SAVE => format!("Save · {} · holds player names", rules::size(i.len)),
                 MODEL => format!("Model · {}", rules::size(i.len)),
                 SCRIPT => format!("Script · {}", rules::size(i.len)),
@@ -987,7 +995,7 @@ impl TmdsApp {
             };
             pages::BinRow {
                 meant: i.meant(),
-                name: &i.name,
+                name: self.shown_name(i),
                 what: format!("{what} · {since}"),
             }
         });

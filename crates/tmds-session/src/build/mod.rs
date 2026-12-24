@@ -28,9 +28,8 @@ use crate::error::{Error, Kind};
 use crate::history::Caller;
 
 pub use commands::{BlockAt, EndAt, NewBlock, SideName, TrackRef};
-pub use file::MAX_TRACK_FILE;
-pub use file::is_ours;
-pub(crate) use file::{read, write};
+pub use file::{MAX_TRACK_FILE, is_ours, name_of};
+pub(crate) use file::{read, write, write_to_store};
 
 /// Tracks in a project.
 pub const MAX_TRACKS: usize = 500;
@@ -118,14 +117,18 @@ pub struct Record {
     pub times: Vec<BestTime>,
     /// Every other field of the file, as it was.
     rest: Map<String, Json>,
+    /// Times and states from before that this version can't read, as they were: a newer one may.
+    other_times: Vec<Json>,
+    other_before: Vec<Json>,
     /// The state at the beginning of this visit is among those from before, or there was none.
     pub(crate) is_state_kept: bool,
     /// Who has made it in this project. `None`: it came from the person's library or a file of theirs.
     pub(crate) made_by: Option<Caller>,
     /// Another one after every change of the track or of this, and in no other track: whoever stores tracks goes by it.
     pub(crate) version: u64,
-    /// See [`TrackKept`].
+    /// See [`TrackKept`], and the version of which it was said.
     pub(crate) kept: TrackKept,
+    pub(crate) kept_version: u64,
     /// Programs that the person has let into it.
     pub(crate) let_in: BTreeSet<Caller>,
 }
@@ -185,17 +188,41 @@ impl Record {
         }
     }
 
+    /// Whether somebody can go back to exactly this.
+    pub(crate) fn has_state(&self, t: &BuiltTrack) -> bool {
+        let same = |b: &Before| (&b.layout, b.laps) == (&t.layout, t.laps);
+        self.before.iter().any(same)
+    }
+
+    /// Keeps a state, unless it is the newest one that is there. If one has to go for it, days are what counts: see [`too_many`].
     pub(crate) fn keep_state(&mut self, of: &BuiltTrack, when: u64) {
         self.is_state_kept = true;
+        let same = |b: &Before| (&b.layout, b.laps) == (&of.layout, of.laps);
+        if self.before.last().is_some_and(same) {
+            return;
+        }
         self.before.push(Before {
             when,
             laps: of.laps,
             layout: of.layout.clone(),
             more: Map::new(),
         });
-        let too_many = self.before.len().saturating_sub(MAX_BEFORE);
-        self.before.drain(..too_many);
+        while self.before.len() > MAX_BEFORE {
+            self.before.remove(too_many(&self.before));
+        }
     }
+}
+
+/// Which of the states goes when there is one too many. Five short visits of one day must not push out how the track was yesterday: of the days that have
+/// several, one goes that is neither the first of its day nor the newest of all, and that is the closest to the one before it. If each has a day of its
+/// own, the oldest goes.
+fn too_many(all: &[Before]) -> usize {
+    const DAY: u64 = 86_400;
+    let gap = |i: usize| all[i].when.saturating_sub(all[i - 1].when);
+    let same_day = |i: &usize| all[*i].when / DAY == all[*i - 1].when / DAY;
+    let between = 1..all.len().saturating_sub(1);
+    let closest = between.filter(same_day).min_by_key(|i| gap(*i));
+    closest.unwrap_or(0)
 }
 
 /// The blocks of the open game, and what is known of how they go together.
@@ -275,6 +302,18 @@ impl BlockKit {
     /// The open ends of a track ([`Fits::ends`]). `None`: nobody has worked it out yet.
     pub fn ends(&self, layout: &Layout) -> Option<Vec<End>> {
         Some(self.fits(layout.environment())?.ends(layout, &self.rules()))
+    }
+
+    /// Where a road leads out of the building area ([`Fits::dead_ends`]).
+    pub fn dead_ends(&self, layout: &Layout) -> Vec<End> {
+        let fits = self.fits(layout.environment());
+        fits.map_or_else(Vec::new, |f| f.dead_ends(layout, &self.rules()))
+    }
+
+    /// Whether a block looks the same in both places. Without the game's own shapes nobody knows.
+    pub fn is_alike(&self, env: Environment, a: Block, b: Block) -> bool {
+        self.fits(env)
+            .is_some_and(|f| f.is_alike(a, b, &self.rules()))
     }
 
     /// Whether the start of a track is its finish, too: the first start or multilap block counts.
@@ -365,6 +404,8 @@ pub struct Building {
     pub(crate) can_redo: bool,
     /// See [`crate::Session::take_also_undone`].
     pub(crate) also_undone: Option<crate::Also>,
+    /// The host stores tracks by itself.
+    pub(crate) are_stored: bool,
 }
 
 impl Building {
@@ -376,6 +417,11 @@ impl Building {
     /// The number of the track in the builder.
     pub fn open(&self) -> Option<u32> {
         self.open
+    }
+
+    /// Whether the host stores tracks by itself, as somebody has chosen.
+    pub fn are_stored(&self) -> bool {
+        self.are_stored
     }
 
     /// Whether Ctrl+Z would take back something in the track in the builder.

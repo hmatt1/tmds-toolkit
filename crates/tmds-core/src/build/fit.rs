@@ -406,6 +406,42 @@ impl Fits {
     /// The ends of the roads where nothing goes on, in the order of their blocks. One whose next column is outside the grid is left out, and
     /// so is one that something else stands in front of.
     pub fn ends(&self, layout: &Layout, rules: &Rules<'_>) -> Vec<End> {
+        self.find_ends(layout, rules, false)
+    }
+
+    /// The ends of roads that lead out of the building area: nothing can ever go on there.
+    pub fn dead_ends(&self, layout: &Layout, rules: &Rules<'_>) -> Vec<End> {
+        self.find_ends(layout, rules, true)
+    }
+
+    /// Whether a block looks the same in two places, as far as the road goes: a straight does when it is turned half round. Which way it works, as a boost
+    /// does, this doesn't know.
+    pub fn is_alike(&self, a: Block, b: Block, rules: &Rules<'_>) -> bool {
+        if (a.id, a.cell[1]) != (b.id, b.cell[1]) {
+            return false;
+        }
+        let env = self.environment;
+        let cells = |b: Block| -> Option<BTreeSet<[u8; 3]>> {
+            Some(rules.footprint(env, b).ok()?.into_iter().collect())
+        };
+        let (Some(p), Some(q)) = (self.shape_of(a, rules), self.shape_of(b, rules)) else {
+            return false;
+        };
+        let place = |of: Block, b: &Border| {
+            let x = i32::from(of.cell[0]) + b.column[0];
+            (x, i32::from(of.cell[2]) + b.column[1], b.side)
+        };
+        let has = |one: &Border| {
+            let mut all = q.borders.iter();
+            all.any(|o| place(b, o) == place(a, one) && is_level(&one.profile, &o.profile))
+        };
+        cells(a).is_some()
+            && cells(a) == cells(b)
+            && p.borders.len() == q.borders.len()
+            && p.borders.iter().all(has)
+    }
+
+    fn find_ends(&self, layout: &Layout, rules: &Rules<'_>, dead: bool) -> Vec<End> {
         let Ok(cells) = rules.cells(layout) else {
             return Vec::new();
         };
@@ -420,20 +456,21 @@ impl Fits {
                 let z = i32::from(block.cell[2]) + b.column[1];
                 let [dx, dz] = DIRECTIONS[b.side];
                 let inside = |v: i32| (0..i32::from(GRID_SIZE)).contains(&v);
-                if !inside(x + dx) || !inside(z + dz) {
+                let is_dead = !inside(x + dx) || !inside(z + dz);
+                if is_dead != dead {
                     continue;
                 }
-                if self.goes_on(layout, &cells, rules, block, b).is_some() {
+                if !dead && self.goes_on(layout, &cells, rules, block, b).is_some() {
                     continue;
                 }
                 let (along, y) = middle(&b.profile);
                 let y = y + f32::from(block.cell[1]) * ROW;
                 let row = (y / ROW + 0.2).floor().max(0.0) as i32;
-                if row >= i32::from(GRID_SIZE)
-                    || cells
-                        .get([(x + dx) as u8, row as u8, (z + dz) as u8])
-                        .is_some()
-                {
+                let is_taken = || {
+                    let next = [(x + dx) as u8, row as u8, (z + dz) as u8];
+                    cells.get(next).is_some()
+                };
+                if !dead && (row >= i32::from(GRID_SIZE) || is_taken()) {
                     continue;
                 }
                 let edge =
@@ -549,6 +586,15 @@ impl Fits {
         });
         all.into_iter().map(|(_, o)| o).collect()
     }
+}
+
+/// Whether the ground is the same all along two borders.
+fn is_level(a: &Profile, b: &Profile) -> bool {
+    let same = |a: &Vec<Ground>, b: &Vec<Ground>| {
+        let near = |(a, b): (&Ground, &Ground)| (a.y - b.y).abs() < LEVEL;
+        a.len() == b.len() && a.iter().zip(b).all(near)
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
 }
 
 /// Corners in the world, and how much it faces upwards.

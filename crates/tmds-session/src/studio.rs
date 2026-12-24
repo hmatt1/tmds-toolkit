@@ -190,6 +190,15 @@ impl Studio {
         self.0.session.borrow_mut().mark_run_saved(number, run);
     }
 
+    /// The files of the tracks that the host has not stored as they are now. None, if somebody is at the session just now.
+    pub fn tracks_not_stored(&self) -> Vec<(u32, Vec<u8>)> {
+        let Ok(s) = self.0.session.try_borrow() else {
+            return Vec::new();
+        };
+        let all = s.tracks_not_stored().into_iter();
+        all.filter_map(|n| Some((n, s.track_file(n)?))).collect()
+    }
+
     /// See [`Session::track_of_last_step`].
     pub fn track_of_last_step(&self) -> Option<u32> {
         self.0.session.borrow().track_of_last_step()

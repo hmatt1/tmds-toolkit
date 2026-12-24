@@ -750,15 +750,21 @@ impl<'a> Widgets<'a> {
         clicked
     }
 
-    /// A picture in which somebody builds. The main button builds and another one looks around; with a finger, one tap builds, one finger turns, and two
-    /// move and zoom.
+    /// A picture in which somebody builds. Only a click builds: dragging turns the view, or moves it with the middle button or Shift. With a finger, one
+    /// turns, and two move and zoom. It has the keyboard as long as nothing else has.
     pub fn building_place(&mut self, (id, rect): (egui::Id, egui::Rect), name: &str) -> Over {
-        use egui::PointerButton::{Middle, Primary, Secondary};
+        use egui::PointerButton::{Primary, Secondary};
         let r = self.ui.interact(rect, id, egui::Sense::click_and_drag());
         note(&r);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, name));
-        if r.is_pointer_button_down_on() {
+        if r.is_pointer_button_down_on() || self.ui.memory(|m| m.focused()).is_none() {
             r.request_focus();
+        }
+        // Whoever clicks beside an open menu closes it, and wants nothing else.
+        let beside_menu = id.with("beside a menu");
+        if self.ui.input(|i| i.pointer.any_pressed()) {
+            let is_open = egui::Popup::is_any_open(self.ui.ctx());
+            self.ui.data_mut(|d| d.insert_temp(beside_menu, is_open));
         }
         let of_last_touch = id.with("by touch");
         let was = self.ui.data(|d| d.get_temp(of_last_touch)).unwrap_or(false);
@@ -781,12 +787,14 @@ impl<'a> Widgets<'a> {
         let (mut turn, mut pan) = (zero, zero);
         if let Some(f) = fingers {
             pan = f.translation_delta;
-        } else if r.dragged_by(Secondary) && !shift || by_touch && r.dragged_by(Primary) {
+        } else if (r.dragged_by(Secondary) || r.dragged_by(Primary)) && !shift {
             turn = r.drag_delta();
-        } else if r.dragged_by(Middle) || r.dragged_by(Secondary) {
+        } else if r.dragged() {
             pan = r.drag_delta();
         }
         let clicked = r.clicked().then(|| r.interact_pointer_pos()).flatten();
+        let is_free = !self.ui.data(|d| d.get_temp(beside_menu)).unwrap_or(false);
+        let clicked = clicked.filter(|_| is_free);
         Over {
             pointer: hover.filter(|_| !by_touch),
             clicked: clicked.filter(|p| rect.contains(*p)),

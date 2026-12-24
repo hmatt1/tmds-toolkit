@@ -569,9 +569,13 @@ impl Session {
         };
         let around = Around(sight, building, by.who);
         let words = e.words();
+        let goes_back = e.goes_back();
         let run = |cx: &mut EditCx| e.run(cx, &around);
         let (out, changed) = self.history.edit(doc, by, &words, run)?;
         if changed {
+            if goes_back {
+                self.keep_what_was(&was);
+            }
             self.tracks_changed(&was);
             self.settle();
         }
@@ -690,6 +694,20 @@ impl Session {
         Ok(Undone { undone, also })
     }
 
+    /// A track was put back to an earlier state: how it was until now is kept, unless it is there already.
+    fn keep_what_was(&mut self, was: &Document) {
+        let State { doc, building, .. } = &mut self.state;
+        let now = building.now;
+        for (n, record) in &mut building.records {
+            if let (Some(old), Some(new)) = (was.built(*n), doc.built(*n))
+                && !Arc::ptr_eq(old, new)
+                && !record.has_state(old)
+            {
+                record.keep_state(old, now);
+            }
+        }
+    }
+
     /// Tracks may have changed. The state before the first change of a visit is kept with the track, whoever makes that change.
     fn tracks_changed(&mut self, was: &Document) {
         let State { doc, building, .. } = &mut self.state;
@@ -774,6 +792,8 @@ impl Session {
         })?;
         let building = &mut self.state.building;
         record.version = building.next_version();
+        // It is the same visit still.
+        record.is_state_kept = building.record(number).is_some_and(|r| r.is_state_kept);
         building.records.insert(number, record);
         self.state.revision += 1;
         Ok(())
@@ -791,12 +811,31 @@ impl Session {
 
     /// Whether a track is stored, as the host knows it.
     pub fn set_track_kept(&mut self, number: u32, kept: crate::build::TrackKept) {
-        if let Some(r) = self.state.building.records.get_mut(&number)
-            && r.kept != kept
-        {
-            r.kept = kept;
+        if let Some(r) = self.state.building.records.get_mut(&number) {
+            r.kept_version = r.version;
+            if r.kept != kept {
+                r.kept = kept;
+                self.state.revision += 1;
+            }
+        }
+    }
+
+    /// Whether the host stores tracks by itself.
+    pub fn set_tracks_are_stored(&mut self, yes: bool) {
+        let building = &mut self.state.building;
+        if building.are_stored != yes {
+            building.are_stored = yes;
             self.state.revision += 1;
         }
+    }
+
+    /// The tracks that are not in the host's storage as they are now, by all that is known at this moment.
+    pub fn tracks_not_stored(&self) -> Vec<u32> {
+        let is_kept = |r: &crate::build::Record| {
+            r.kept == crate::build::TrackKept::Kept && r.kept_version == r.version
+        };
+        let all = self.state.building.records.iter();
+        all.filter(|(_, r)| !is_kept(r)).map(|(n, _)| *n).collect()
     }
 
     /// The file of a track as it is now.
@@ -806,6 +845,36 @@ impl Session {
             track,
             self.state.building.record(number)?,
         ))
+    }
+
+    /// The file of a track to be stored. It has been read again: nothing takes the place of a good file that could not be opened.
+    ///
+    /// # Errors
+    /// `not_found`; `too_large`; `refused_file` if this version would refuse it.
+    pub fn track_to_store(&self, number: u32) -> Result<Vec<u8>, Error> {
+        let not_there = || Error::new(Kind::NotFound, "there is no such track");
+        let track = self.state.doc.built(number).ok_or_else(not_there)?;
+        let record = self.state.building.record(number).ok_or_else(not_there)?;
+        let bytes = crate::build::write_to_store(track, record)?;
+        let (again, _) = crate::build::read(&bytes)?;
+        if let Some(kit) = &self.state.building.kit {
+            kit.check(&again.layout)?;
+        }
+        if again.laps != track.laps || !again.layout.has_same_blocks(&track.layout) {
+            return Err(Error::new(
+                Kind::Internal,
+                "the track is not whole in its file",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    /// The track of the project that this file is of, however it has changed since.
+    pub fn track_of_file(&self, file: &[u8]) -> Option<u32> {
+        let (_, record) = crate::build::read(file).ok()?;
+        let id = record.id?;
+        let mut all = self.state.building.records.iter();
+        all.find(|(_, r)| r.id == Some(id)).map(|(n, _)| *n)
     }
 
     /// Puts a copy of a track beside it that is no step of anybody, with its times and earlier states: for whoever finds that another window has

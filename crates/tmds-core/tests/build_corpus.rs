@@ -7,7 +7,7 @@ mod common;
 use std::sync::OnceLock;
 
 use common::Rng;
-use tmds_core::build::{Block, Cannot, Layout, MAX_BLOCKS, Rules};
+use tmds_core::build::{Block, Cannot, Layout, MAX_BLOCKS, Rules, WORTH_A_WORD, fullest};
 use tmds_core::pieces::{Environment, Piece, PieceList};
 use tmds_core::rom::Rom;
 use tmds_core::tracks::{
@@ -172,4 +172,28 @@ fn editor_ids(env: Environment) -> Vec<u8> {
     let pieces = game().library.catalog.env(env).pieces_in_walk_order();
     let editor = |p: &&Piece| p.list == PieceList::TopFolder;
     pieces.into_iter().filter(editor).map(|p| p.id).collect()
+}
+
+/// How many blocks are near the car at the fullest place of each of the game's tracks.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn how_full_the_games_own_tracks_are() {
+    let rules = Rules::new(&game().library.catalog);
+    let mut by_count = std::collections::BTreeMap::<usize, Vec<String>>::new();
+    for t in &game().tracks {
+        let l = Layout::from_blocks(t.placement.environment, &blocks(t)).unwrap();
+        let cells = rules.cells(&l).unwrap();
+        let n = fullest(&l, &cells).map_or(0, |c| c.places.len());
+        by_count.entry(n).or_default().push(t.source.name());
+    }
+    for (n, names) in &by_count {
+        println!("{n:2}: {:3}  {}", names.len(), names.join(" "));
+    }
+    // The hint is for what is fuller than nearly all of them. The one track where a drive often ends so has it.
+    let worth: Vec<&String> = by_count
+        .range(WORTH_A_WORD..)
+        .flat_map(|(_, n)| n)
+        .collect();
+    assert!(worth.len() <= 12, "{worth:?}");
+    assert!(worth.iter().any(|n| *n == "des/hard/0"), "{worth:?}");
 }

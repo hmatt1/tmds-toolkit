@@ -10,6 +10,8 @@ use web_time::{Duration, Instant};
 use crate::keys::Hands;
 
 #[cfg(target_arch = "wasm32")]
+mod goes_tracks;
+#[cfg(target_arch = "wasm32")]
 mod leave;
 mod pace;
 pub mod pads;
@@ -64,6 +66,11 @@ pub struct Host {
     pub keeping: bool,
     /// The names of drives that are only open, and on no track, so that the session does not know of them.
     pub only_open: Vec<String>,
+    /// The tracks that are built here and not stored, in words. They come back when the game is only closed.
+    pub open_tracks: Vec<String>,
+    /// What the storage has of each track, for a tab that goes.
+    #[cfg(target_arch = "wasm32")]
+    goes: goes_tracks::Goes,
     /// How ghosts look could not be stored yet, and would be lost with the window.
     pub looks_wait: bool,
     /// Asks before the page is left.
@@ -99,6 +106,8 @@ impl Host {
     fn with(runner: Runner, ctx: &egui::Context) -> Self {
         let shell = Shell::default();
         shell.session().set_chance(chance());
+        #[cfg(target_arch = "wasm32")]
+        let shell_studio = shell.studio();
         Self {
             shell,
             runner,
@@ -111,6 +120,9 @@ impl Host {
             window_may_close: false,
             keeping: false,
             only_open: Vec::new(),
+            open_tracks: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            goes: goes_tracks::Goes::new(shell_studio),
             looks_wait: false,
             #[cfg(target_arch = "wasm32")]
             leave: leave::Leave::default(),
@@ -138,8 +150,36 @@ impl Host {
     pub fn unsaved(&self) -> Vec<String> {
         let mut all = self.shell.session().unsaved();
         all.extend(self.only_open.iter().cloned());
+        all.extend(self.open_tracks.iter().cloned());
         all.extend(self.looks_wait.then(|| "how your ghosts look".to_owned()));
         all
+    }
+
+    /// See [`goes_tracks::Goes`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn left_by_others(&mut self) -> Vec<crate::library::left_tracks::LeftTrack> {
+        self.goes.left_by_others()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn nothing_is_left(&mut self) {
+        self.goes.nothing_is_left();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn forget_left_tracks(&mut self) {
+        self.goes.forget();
+    }
+
+    /// What the library has of each track ([`goes_tracks`]). On a desktop the window waits instead.
+    pub fn tell_bases(
+        &mut self,
+        bases: std::collections::BTreeMap<u32, Option<crate::library::index::Meant>>,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        self.goes.tell(bases);
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(bases);
     }
 
     /// Everything is forgotten.
@@ -174,6 +214,7 @@ impl Host {
                 self.keeping
                     || self.looks_wait
                     || !self.only_open.is_empty()
+                    || !self.open_tracks.is_empty()
                     || session.has_unsaved(),
             );
         }
