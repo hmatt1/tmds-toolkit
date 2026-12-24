@@ -1,7 +1,7 @@
 //! How much memory the original game has left for a track (`docs/formats/custom-tracks.md` §5.1).
 //!
 //! The game takes all memory from one block and does not look whether there is any left. A track that needs too much freezes it, while it is loaded or at the
-//! finish. The figures here were made from 113 made-up tracks whose memory was read in the running game, 90 of them also in a test drive of its editor. They
+//! finish. The figures here were made from 113 made-up tracks whose memory was read in the running game, 90 tracks also in a test drive of its editor. They
 //! are the test below.
 
 use super::place::Placement;
@@ -401,6 +401,91 @@ mod tests {
             assert!(left >= 0 || m.warning(true).is_some(), "{what}");
         }
         assert!(hopeful <= 33 && careful <= 30, "{hopeful} {careful}");
+    }
+
+    /// Measured in the editor when the figure was there already, chosen to lie around its limit.
+    #[rustfmt::skip]
+    const IN_THE_EDITOR_LATER: [(Environment, usize, usize, usize, Option<i32>); 57] = [
+        (S, 446539, 28, 0, Some(246)),
+        (S, 453299, 48, 0, Some(230)),
+        (S, 462132, 74, 0, Some(174)),
+        (S, 478098, 37, 0, Some(190)),
+        (S, 497603, 54, 0, Some(158)),
+        (S, 501398, 81, 0, Some(114)),
+        (S, 505198, 46, 0, Some(158)),
+        (S, 520337, 62, 0, Some(134)),
+        (S, 535760, 82, 0, Some(74)),
+        (S, 541432, 46, 0, Some(110)),
+        (S, 559287, 86, 0, Some(50)),
+        (S, 560879, 58, 0, Some(70)),
+        (S, 573806, 46, 0, Some(78)),
+        (S, 582499, 64, 0, Some(62)),
+        (S, 598402, 86, 0, Some(18)),
+        (S, 609613, 45, 0, Some(30)),
+        (S, 624730, 66, 0, None),
+        (S, 627274, 89, 0, None),
+        (S, 636952, 51, 0, None),
+        (D, 442340, 41, 0, Some(226)),
+        (D, 453211, 51, 0, Some(206)),
+        (D, 472657, 70, 0, Some(158)),
+        (D, 477977, 37, 0, Some(174)),
+        (D, 487715, 48, 0, Some(166)),
+        (D, 503681, 87, 0, Some(126)),
+        (D, 511118, 44, 0, Some(146)),
+        (D, 516737, 59, 0, Some(126)),
+        (D, 534207, 79, 0, Some(86)),
+        (D, 541878, 52, 0, Some(98)),
+        (D, 549640, 57, 0, Some(102)),
+        (D, 564346, 99, 0, Some(42)),
+        (D, 575248, 43, 0, Some(74)),
+        (D, 592228, 63, 0, Some(30)),
+        (D, 598106, 96, 0, Some(-2)),
+        (D, 602117, 52, 0, Some(34)),
+        (D, 619359, 60, 0, None),
+        (D, 627829, 102, 0, None),
+        (D, 641420, 52, 0, None),
+        (R, 444714, 60, 0, Some(206)),
+        (R, 456997, 90, 0, Some(178)),
+        (R, 474024, 42, 20, Some(170)),
+        (R, 475263, 94, 0, Some(142)),
+        (R, 489099, 64, 23, Some(122)),
+        (R, 506730, 94, 51, Some(82)),
+        (R, 508197, 40, 34, Some(126)),
+        (R, 517796, 70, 47, Some(86)),
+        (R, 534525, 82, 57, Some(42)),
+        (R, 544761, 90, 0, Some(78)),
+        (R, 556834, 107, 0, Some(50)),
+        (R, 570282, 78, 23, Some(34)),
+        (R, 571094, 111, 0, Some(34)),
+        (R, 580086, 84, 32, Some(6)),
+        (R, 598583, 84, 48, None),
+        (R, 605240, 60, 52, None),
+        (R, 617945, 81, 40, None),
+        (R, 634333, 100, 51, None),
+        (R, 636248, 102, 0, None),
+    ];
+
+    #[test]
+    fn tracks_the_editors_figure_had_not_seen() {
+        let (mut hopeful, mut careful, mut froze) = (0, 0, 0);
+        for (environment, bytes, blocks, pillars, left) in IN_THE_EDITOR_LATER {
+            let m = GameMemory::estimate(environment, bytes, blocks, pillars);
+            if let Some(left) = left {
+                hopeful = hopeful.max(m.left_in_editor_kb - left);
+                careful = careful.max(left - m.left_in_editor_kb);
+            } else {
+                froze += 1;
+                assert_eq!(
+                    m.warning(false),
+                    Some(EDITOR_WARNING),
+                    "{environment:?}, {bytes} bytes: {m:?}"
+                );
+            }
+            // All of them can be raced.
+            assert_eq!(m.warning(true), None);
+        }
+        assert!(hopeful <= 23 && careful <= 16, "{hopeful} {careful}");
+        assert_eq!(froze, 11);
     }
 
     #[test]

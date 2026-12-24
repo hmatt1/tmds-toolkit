@@ -3661,6 +3661,7 @@ dependencies = [
  "clap",
  "serde_json",
  "tmds-core",
+ "tmds-files",
  "tmds-rpc",
  "tmds-session",
  "tmds-sim",
@@ -3675,6 +3676,14 @@ dependencies = [
  "sha1_smol",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "tmds-files"
+version = "0.0.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "tmds-core",
 ]
 
 [[package]]

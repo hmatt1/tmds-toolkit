@@ -1,0 +1,15 @@
+[package]
+name = "tmds-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "New files on the disk, and copies of a person's save: nothing that is there is ever overwritten or deleted."
+
+[dependencies]
+tmds-core = { path = "../tmds-core" }
+# Typed error enums without boilerplate.
+thiserror = "2.0"
+
+[lints]
+workspace = true
