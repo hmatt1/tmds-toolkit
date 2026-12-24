@@ -58,7 +58,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
 
 /// Why a ghost cannot be watched.
-const NO_RACE: &str = "It fits none of the game's 90 races, so there is no track to show it on.";
+const NO_RACE: &str =
+    "It fits none of the game's races and platform tracks, so there is no track to show it on.";
 
 /// The view a game opens on, by title: what most people come for.
 pub const FIRST_VIEW: &str = "Tracks";

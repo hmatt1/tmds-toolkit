@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use tmds_core::graphics2d::{CellBank, Characters, Palette, compose_cell};
+use tmds_core::graphics2d::{
+    CellBank, Characters, FONTS_PATH, FontSet, Palette, TextBox, compose_cell, compose_text,
+};
 use tmds_core::hud::LapDigits;
 use tmds_core::nsbmd::Nsbmd;
 use tmds_core::nsbmd::tex::DecodedTexture;
@@ -15,6 +17,10 @@ use super::held_over::{PictureDraw, PictureId};
 
 const CELLS: &str = "graphics/2dsprites/common/hud/cell/";
 const PANEL: &str = "graphics/hud/backing.nsbmd";
+/// The font of the word over the retries (`RetriesPanel::create`), and where the game's sprites are.
+const WORD_FONT: &str = "font20";
+const SPRITES: &str = "graphics/2dsprites/common/";
+const RETRIES: &[u8] = b"Retries";
 /// After those of the start's signs.
 const SHEET: PictureId = PictureId(4);
 const SHEET_WIDTH: u32 = 512;
@@ -32,6 +38,9 @@ const LAPS_UP: i32 = -26;
 /// Where the clock's digits end, and how high its panel is.
 const DIGITS_END: i32 = 76;
 const CLOCK_HIGH: i32 = 39;
+/// Where the word before the retries begins, and how much room is behind it.
+const WORD_AT: i32 = 4;
+const WORD_GAP: i32 = 6;
 
 /// The colours of a time: its first digit's cell, and those of its colon.
 const CYAN: (usize, usize) = (0, 10);
@@ -114,6 +123,8 @@ enum Piece {
     Large(usize),
     /// `SplitTimeSprites`: the digits of times.
     Time(usize),
+    /// "Retries", for a platform track.
+    Retries,
     Panel(Panel),
 }
 
@@ -126,6 +137,27 @@ struct Part {
 
 /// Where a piece is on the sheet, and where it lies from its place on the screen.
 type Place = ([u32; 4], [i32; 2]);
+
+/// The word in the game's font, in the white of the other digits: the game has it in black on its other screen, on white, so how dark it is there is how
+/// much of it there is here.
+fn retries(read: &dyn Fn(&str) -> Option<Vec<u8>>, palette: &Palette) -> Option<Part> {
+    let fonts = FontSet::from_chunk(&read(FONTS_PATH)?).ok()?;
+    let font = fonts.get(WORD_FONT)?;
+    let file = |ending: &str| read(&format!("{SPRITES}{}.{ending}", font.resource()));
+    let bank = CellBank::parse(&file("ncer")?).ok()?;
+    let chars = Characters::parse(&file("ncgr")?).ok()?;
+    let layout = font.layout(RETRIES, &TextBox::default()).ok()?;
+    let c = compose_text(&layout, &bank, &chars, palette, 0).ok()?;
+    let mut part = Part {
+        size: [c.image.width(), c.image.height()],
+        at: [c.left, c.top],
+        rgba: c.image.into_rgba(),
+    };
+    for p in part.rgba.as_chunks_mut::<4>().0 {
+        *p = [255, 255, 255, p[3].min(255 - p[0])];
+    }
+    Some(part)
+}
 
 /// All pieces of the display in one picture.
 pub struct Sheet {
@@ -171,6 +203,8 @@ impl Sheet {
                 all.push((piece(cell), part));
             }
         }
+        // Without it there is the number alone.
+        all.extend(retries(read, &palette).map(|p| (Piece::Retries, p)));
         let model = Nsbmd::parse(&file(PANEL)?).map_err(|e| e.to_string())?;
         let textures = model.tex0.as_ref().ok_or("the panel has no texture")?;
         let texture = textures.decode(0, Some(0)).map_err(|e| e.to_string())?;
@@ -223,7 +257,11 @@ impl Sheet {
             out.laps(d.lap);
         }
         if d.is_clock_seen {
-            out.clock(d.clock, if has_laps { LAPS_UP } else { 0 });
+            let up = if has_laps { LAPS_UP } else { 0 };
+            match d.retries {
+                Some(n) => out.retries(n, up),
+                None => out.clock(d.clock, up),
+            }
         }
         if let Some(s) = &d.split {
             out.room = TOP;
@@ -320,6 +358,20 @@ impl Out<'_> {
         self.time(raw, WHITE, None, [-6, 162 + up]);
     }
 
+    /// In the clock's place on a platform track, as on the game's other screen (`RetriesPanel`).
+    fn retries(&mut self, n: u32, up: i32) {
+        self.put(Piece::Panel(Panel::Clock), [0, up]);
+        let word = self.sheet.places.get(&Piece::Retries);
+        let wide = word.map_or(0, |([_, _, w, _], at)| *w as i32 + at[0] + WORD_GAP);
+        // On the line of the digits.
+        self.put(Piece::Retries, [WORD_AT, LOW - 1 + up]);
+        // As many digits as the panel has room for.
+        for (i, digit) in n.min(999).to_string().bytes().enumerate() {
+            let at = [WORD_AT + wide + 11 * i as i32, LOW + up];
+            self.put(Piece::Large(usize::from(digit - b'0')), at);
+        }
+    }
+
     /// `raceHudShowSplitGhost`.
     fn split(&mut self, s: &ShownSplit) {
         let panel = if s.gap_raw.is_some() {
@@ -410,6 +462,7 @@ mod tests {
         let large = (0..15).map(Piece::Large);
         let all = large
             .chain((0..39).map(Piece::Time))
+            .chain([Piece::Retries])
             .chain(Panel::ALL.map(Piece::Panel));
         Sheet::pack(all.map(|p| (p, part([0, 0]))).collect(), LAPS).0
     }
@@ -428,6 +481,7 @@ mod tests {
     const START: RaceDisplay = RaceDisplay {
         clock: None,
         is_clock_seen: true,
+        retries: None,
         kmh: 0,
         lap: (1, 1),
         split: None,
@@ -481,6 +535,31 @@ mod tests {
             clock.expect("the clock").1[1]
         };
         assert_eq!((clock((1, 1)), clock((1, 3))), (0, -26));
+    }
+
+    #[test]
+    fn retries_are_in_the_clocks_place() {
+        let at = |retries, is_clock_seen| {
+            let all = says(&RaceDisplay {
+                retries,
+                is_clock_seen,
+                ..START
+            });
+            let is_there = |p| all.iter().any(|(q, _)| *q == p);
+            // Behind the speed.
+            let digits = all.iter().skip(2).filter_map(|(p, _)| match p {
+                Piece::Large(n) => Some(*n),
+                _ => None,
+            });
+            let time = all.iter().any(|(p, _)| matches!(p, Piece::Time(_)));
+            (is_there(Piece::Retries), digits.collect::<Vec<_>>(), time)
+        };
+        assert_eq!(at(None, true), (false, vec![], true));
+        assert_eq!(at(Some(0), true), (true, vec![0], false));
+        assert_eq!(at(Some(12), true), (true, vec![1, 2], false));
+        assert_eq!(at(Some(u32::MAX), true).1, [9, 9, 9]);
+        // They blink as the final time does.
+        assert_eq!(at(Some(3), false), (false, vec![], false));
     }
 
     #[test]

@@ -137,7 +137,9 @@ The panels of the speed and of the laps reach over the screen's side, so their o
 
 - **The clock is ours in its place and its digits.** The game's black ones are made for a white card, which would hide a large part of the picture. We take the white digits and the panel of the game's own
   split time and put them into the lower left corner, cut off at the side like the panel of the laps. On a track with laps it is above that.
-- **Target, best time, track and author are left out.** They are in the app's own panels. So are a platform track's retries: we show the time there as well.
+- **Target, best time, track and author are left out.** They are in the app's own panels.
+- **On a platform track the retries are where the clock would be,** as on the game's lower screen: its word *Retries* in its own font (`Font20`, there black on white, here white), and the number in the digits of the speed. They blink
+  at the finish as the time does, and there is no split. A ghost of which nobody knows the retries shows its time.
 - **In a frame of another shape the panels go to its edges**, and nothing is bent: speed to the lower right corner, clock and laps to the lower left one, the split to the middle of the upper edge. The game's
   panels reach over the side of the screen, and so they do here.
 - **The difference is to the ghost that the person has chosen to compare with**, which can be one of their own, and it is there on every track. In the game it is a medal, and on tracks of one's own there is none

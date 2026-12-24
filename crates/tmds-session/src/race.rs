@@ -7,7 +7,7 @@ use tmds_core::ghosts::{
     Ghost, Medal, Split, SplitPoint, StreamEnd, TICK, TrackRun, ghost_skins, split_difference,
 };
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackSource, fx};
+use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackKind, TrackSource, fx};
 use tmds_sim::World;
 
 use crate::cameras::Cameras;
@@ -368,20 +368,29 @@ pub struct Race {
     pub(crate) countdown_of: Option<GhostKey>,
 }
 
+/// Whether a track can be driven here, as far as its name says that: the game's races and platform tracks (`docs/studio/more-tracks.md`).
+pub fn can_drive(t: &TrackSource) -> bool {
+    matches!(t.kind, TrackKind::Race | TrackKind::Platform) && t.as_custom().is_none()
+}
+
 impl Race {
-    /// `None` for a track without ghosts. The skins are the ones the game's rule gives them.
+    /// `None` for a track that nobody can drive here. The game has ghosts for its races only; a platform track begins without any. Their skins are the
+    /// ones the game's rule gives them.
     pub fn new(
         source: TrackSource,
         env: Environment,
         chase: Chase1Params,
         track: Option<Arc<Track>>,
     ) -> Option<Self> {
-        let skins = ghost_skins(&source, None)?;
-        let entry = |m: Medal| Entry::new(m.into(), skins[m.index()]);
+        let skins = ghost_skins(&source, None);
+        if skins.is_none() && !can_drive(&source) {
+            return None;
+        }
+        let entry = |m: Medal| Some(Entry::new(m.into(), skins?[m.index()]));
         Some(Self {
             source,
             env,
-            ghosts: Medal::ALL.into_iter().rev().map(entry).collect(),
+            ghosts: Medal::ALL.into_iter().rev().filter_map(entry).collect(),
             chase,
             cameras: chase.into(),
             serial: 0,

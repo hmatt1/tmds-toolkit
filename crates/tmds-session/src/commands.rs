@@ -927,17 +927,17 @@ of_the_host! {
     Query TracksList = "tracks.list" {} optional {
         /// Only those of `stadium`, `desert` or `rally`.
         environment: Option<EnvironmentName>,
-        /// Only those with medal ghosts, which can be driven here: the 90 races.
+        /// Only those with medal ghosts: the 90 races.
         with_ghosts: bool,
     }
 
-    /// Tells about a track: laps, checkpoints, medal times, where it starts.
+    /// Tells about a track: laps, checkpoints, what its medals take, where it starts.
     Query TracksGet = "tracks.get" {} optional {
         /// Which one, like `sta/easy/0` or `Stadium B1`. The open one, if it is left out.
         track: Option<TrackName>,
     }
 
-    /// Opens a track, with its medal ghosts and the project's own. Whoever drives on the one before does not any more; the ghosts stay in the project.
+    /// Opens a race, with its medal ghosts and the project's own, or a platform track, which has only the project's. Whoever drives on the one before does not any more; the ghosts stay in the project.
     Job TracksOpen = "tracks.open" {
         /// Which one, like `sta/easy/0`, or by its name in the app, like `Stadium B1`.
         track: TrackName,

@@ -17,6 +17,9 @@ use crate::test_gpu::gpu;
 use crate::test_ui::{Patience, Window};
 use crate::viewers::SourceView as _;
 
+#[path = "platform_tests.rs"]
+mod platform;
+
 const SCRIPT: Caller = Caller::Connection(1);
 
 /// The race's part of the view, as `ui` has it, without the ROM that all of it needs.
@@ -2074,16 +2077,16 @@ fn a_drive_belongs_to_its_track() {
     assert_eq!(import("sta/practice/0")["state"], "done");
 }
 
-/// Only races can be driven in this round.
+/// Races and platform tracks can be driven.
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn drive_is_on_races_alone() {
+fn drive_is_on_races_and_platform_tracks() {
     let mut h = rom_hall(None);
     for (track, can) in [
         ("sta/extreme/0", true),
         ("des/easy/2", true),
         ("ral/hard/1", true),
-        ("pla/practice/0", false),
+        ("pla/practice/0", true),
         ("puz/practice/0", false),
     ] {
         if h.v.select(track).is_err() {

@@ -348,7 +348,8 @@ fn a_thing_is_what_its_bytes_are() {
     // Which race a ghost is on: the name of a race, and only for a ghost.
     for (on, comes) in [
         ("sta/easy/0", Some("sta/easy/0")),
-        ("pla/easy/0", None),
+        ("pla/easy/0", Some("pla/easy/0")),
+        ("puz/easy/0", None),
         ("../sta/easy/0", None),
         ("C:/Users/somebody", None),
         ("", None),

@@ -9,7 +9,7 @@ use tmds_core::tracks::TrackSource;
 use tmds_session::{
     Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
     EventsSubscribe, JobState, JobsWait, Kind, MAX_NAME, Needs, Options, Spec, TracksGet,
-    TracksList, TracksOpen, from_base64, read, spec, specs, to_base64, track_title,
+    TracksList, TracksOpen, can_drive, from_base64, read, spec, specs, to_base64, track_title,
 };
 
 use crate::folders::{self, Folder};
@@ -481,7 +481,7 @@ impl Desk {
             let there = p.environment.is_none_or(|w| env.is_some_and(|e| w.is(e)));
             let fits = there && (has_ghosts || !p.with_ghosts);
             let env = env.map(environment);
-            fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts }))
+            fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts, "can_drive": can_drive(&t) }))
         });
         Ok(json!({ "tracks": all.collect::<Vec<_>>() }))
     }

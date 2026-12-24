@@ -170,7 +170,8 @@ impl Facts {
 /// Finds out the fingerprint of a race. That takes some milliseconds: it is placed for that.
 pub type Prints = Box<dyn Fn(&TrackSource) -> Option<Print>>;
 
-/// Where the game's 90 races begin, with their laps and checkpoints: as its own ghosts have them.
+/// Where the game's 90 races begin, with their laps and checkpoints: as its own ghosts have them. Its platform tracks have none, so a drive there is
+/// known by its fingerprint alone.
 pub struct Races {
     all: Vec<(TrackSource, Facts)>,
     prints: Prints,
@@ -205,8 +206,8 @@ impl Races {
         }
     }
 
-    /// The races that a ghost can be of. Nearly always one; two of the 90 have the same start, laps and checkpoints, and only a fingerprint
-    /// tells them apart. None: it is of a platform track, a puzzle or a track that somebody has built, or it was made up.
+    /// The tracks that a ghost can be of. Nearly always one; two of the 90 races have the same start, laps and checkpoints, and only a fingerprint
+    /// tells them apart. None: it is of a platform track and does not say so, of a puzzle or a track that somebody has built, or it was made up.
     pub fn places(&self, ghost: &Facts) -> Vec<TrackSource> {
         let fits = |f: &Facts| {
             let near = |(a, b): (&i32, &i32)| a.abs_diff(*b) <= SAME_START;
@@ -221,13 +222,19 @@ impl Races {
             *known.entry(*t).or_insert_with(|| (self.prints)(t)) == Some(print)
         };
         let all = self.all.iter().filter(|(_, f)| fits(f));
-        all.map(|(t, _)| *t).filter(is_it).collect()
+        let races: Vec<TrackSource> = all.map(|(t, _)| *t).filter(is_it).collect();
+        if !races.is_empty() || ghost.track.is_none() {
+            return races;
+        }
+        let mut platform = TrackSource::with_track_table();
+        platform.retain(|t| t.kind == TrackKind::Platform);
+        platform.into_iter().filter(is_it).collect()
     }
 }
 
-/// The race with this name in the files.
+/// The track with this name in the files, if it can be driven here.
 pub fn race(name: &str) -> Option<TrackSource> {
-    TrackSource::parse(name).filter(|t| t.kind == TrackKind::Race && t.as_custom().is_none())
+    TrackSource::parse(name).filter(tmds_session::can_drive)
 }
 
 /// "Stadium E4 or Stadium E5"
@@ -238,9 +245,7 @@ pub fn names(places: &[TrackSource]) -> String {
 
 /// As the list of tracks calls it in English.
 pub fn race_name(t: &TrackSource) -> String {
-    let suffix = t.display_suffix().unwrap_or_default();
-    let place = t.folder_environment.map_or("", |e| e.name());
-    format!("{place} {suffix}")
+    tmds_session::track_title(t)
 }
 
 /// What is said of the drives that Ctrl+Z has taken away, with the track where that is not the open one, and what two buttons are called.

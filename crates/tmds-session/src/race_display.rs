@@ -5,7 +5,8 @@
 use tmds_core::ghosts::{Split, SplitPoint, split_difference};
 
 use crate::names::GhostKey;
-use crate::race::Driver;
+use crate::race::{Driver, Race};
+use crate::score::Score;
 use crate::session::State;
 use crate::sounds::Effect;
 
@@ -20,8 +21,10 @@ const BLINKS: i64 = 1000;
 pub struct RaceDisplay {
     /// The race time, fx32 raw seconds, stopped at the finish. `None` before the start.
     pub clock: Option<i32>,
-    /// `false` while the final time blinks away.
+    /// `false` while the final time blinks away, or on a platform track the final retries.
     pub is_clock_seen: bool,
+    /// On a platform track the game shows this instead of the clock. `None` on others, and of a ghost of which nobody knows them.
+    pub retries: Option<u32>,
     pub kmh: i32,
     /// The lap it is in, and how many there are. The game shows them if there is more than one.
     pub lap: (i32, i32),
@@ -57,6 +60,47 @@ fn is_seen(since: i64) -> bool {
 }
 
 impl State {
+    /// The retries of a ghost on a platform track, all of them: its file says it, if it has our part.
+    pub fn retries_of(&self, key: GhostKey) -> Option<u32> {
+        self.race.as_ref().filter(|r| r.is_platform())?;
+        let GhostKey::Number(n) = key else {
+            return None;
+        };
+        if let Some(d) = self.driven(n) {
+            return Some(d.drive().state().race.respawn_count);
+        }
+        Some(self.doc.file(n)?.block()?.respawns)
+    }
+
+    /// The finish of a ghost of the open track that has been read.
+    pub fn score_of(&self, key: GhostKey) -> Option<Score> {
+        let time = self.race.as_ref()?.driver(key)?.time_raw()?;
+        Some(Score {
+            time_raw: i32::try_from(time).unwrap_or(i32::MAX),
+            retries: self.retries_of(key),
+        })
+    }
+
+    /// The same up to where the clock is.
+    pub fn retries_now(&self, key: GhostKey) -> Option<u32> {
+        let d = self.race.as_ref()?.driver(key)?;
+        self.retries_so_far(key, d, self.own_ticks(key).floor())
+    }
+
+    /// The same up to a moment of its own: a recording jumps wherever the car was put back.
+    fn retries_so_far(&self, key: GhostKey, d: &Driver, own: f64) -> Option<u32> {
+        let all = self.retries_of(key)?;
+        let now = d.ghost.shown_record(own.max(0.0))?;
+        let jumps = |to: usize| (1..=to).filter(|r| d.ghost.is_jump(*r)).count();
+        let last = d.ghost.records().len().saturating_sub(1);
+        // One that went back to where it stood is no jump: then only the end is known, and nothing is made up before it.
+        let is_whole = u32::try_from(jumps(last)) == Ok(all);
+        match is_whole {
+            true => u32::try_from(jumps(now)).ok(),
+            false => (now >= last).then_some(all),
+        }
+    }
+
     /// The race display for the car that is driven, or else for the followed ghost; `None` if it is switched off, or without a car. `against`:
     /// the ghost that a watched one is compared with. A drive has its own ([`crate::Wheel::against`]). It hangs on the step alone; for whoever
     /// looks at a race that stands there is [`State::over`].
@@ -75,11 +119,15 @@ impl State {
             return Some(RaceDisplay {
                 clock: w.countdown().is_none().then(|| w.time_raw()),
                 is_clock_seen: is_over || finish.is_none_or(|(_, at)| is_seen(step - at)),
+                retries: w.retries().map(|_| w.respawns()),
                 kmh: w.kmh(),
                 lap: w.lap(),
-                split: last.and_then(|(split, at)| {
-                    ShownSplit::at(&split, step - at, w.against.and_then(driver))
-                }),
+                // The game has none there.
+                split: last
+                    .filter(|_| w.retries().is_none())
+                    .and_then(|(split, at)| {
+                        ShownSplit::at(&split, step - at, w.against.and_then(driver))
+                    }),
             });
         }
         let (key, d) = self.focus()?;
@@ -91,12 +139,14 @@ impl State {
         // Where the timeline ends the race stands, and the time is to be read.
         let is_over = self.stage.transport.ticks() >= self.end();
         let lap = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        let is_platform = self.race.as_ref().is_some_and(Race::is_platform);
         Some(RaceDisplay {
             clock: (own >= 0.0).then_some(live.raw),
             is_clock_seen: is_over || finish.is_none_or(|s| is_seen(since(s))),
+            retries: self.retries_so_far(key, d, own),
             kmh: live.kmh,
             lap: (lap(live.lap.0), lap(live.lap.1)),
-            split: last.filter(|_| own >= 0.0).and_then(|s| {
+            split: last.filter(|_| own >= 0.0 && !is_platform).and_then(|s| {
                 let other = against.filter(|k| *k != key).and_then(driver);
                 ShownSplit::at(s, since(s), other)
             }),

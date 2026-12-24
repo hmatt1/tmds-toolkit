@@ -79,12 +79,12 @@ pub const HELP: &[Help] = &[
     row(
         "tracks.list",
         r#"{ "with_ghosts": true }"#,
-        "`tracks`: for each its `track`, its `name` in the app like `Stadium A1`, `environment`, `kind`, `has_ghosts`.",
+        "`tracks`: for each its `track`, its `name` in the app like `Stadium A1`, `environment`, `kind`, `has_ghosts`, and `can_drive`: whether `tracks.open` opens it.",
     ),
     row(
         "tracks.get",
         r#"{ "track": "sta/practice/0" }"#,
-        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, `start_m`, `open`.",
+        "`track`, `name`, `environment`, `kind`, `laps`, `checkpoints` in each lap, `blocks`, `medals` with the times to beat, or on a platform track the `respawns` that are still enough, `start_m`, `open`.",
     ),
     row(
         "tracks.open",
@@ -281,7 +281,7 @@ pub const HELP: &[Help] = &[
     row(
         "drive.get",
         "{}",
-        "`state`, `who`, `against`, `step` that is shown, `waits_at_step` if the physics lab looks back from the drive's end, `position_m`, `race_time_s`, `kmh`, `lap`, `laps`, `respawns`, `last_split`, `finish_time_s`, `won`, `refused_piece`, `late_steps`, `events`, `kept`, `job`, and of the person's finished drives that nobody has decided about the `last` one and the `fastest`; times also as `_raw`.",
+        "`state`, `who`, `against`, `step` that is shown, `waits_at_step` if the physics lab looks back from the drive's end, `position_m`, `race_time_s`, `kmh`, `lap`, `laps`, `respawns`, `counts_respawns` (a platform track: they count, not the time), `last_split`, `finish_time_s`, `won`, `refused_piece`, `late_steps`, `events`, `kept`, `job`, and of the person's finished drives that nobody has decided about the `last` one and the `fastest`; times also as `_raw`.",
     ),
     row("drive.from_here", "{}", NOTHING),
     row("drive.back", r#"{ "steps": 120 }"#, NOTHING),

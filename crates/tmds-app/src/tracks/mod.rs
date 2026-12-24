@@ -601,9 +601,7 @@ impl TracksView {
             Mode::Overview => true,
             Mode::Fly => false,
             Mode::Start => has_start,
-            Mode::Follow | Mode::Above => {
-                source.kind == TrackKind::Race && source.as_custom().is_none()
-            }
+            Mode::Follow | Mode::Above => tmds_session::can_drive(&source),
         }
     }
 

@@ -7,7 +7,7 @@ use eframe::egui;
 use tmds_core::ghosts::{Split, TICK};
 use tmds_session::{
     Driver, GhostKey, GhostsFollow, GhostsSet, Live, Moment, PlaybackPause, PlaybackSeek,
-    PlaybackSet, PlaybackStep, SPEEDS, point_name,
+    PlaybackSet, PlaybackStep, SPEEDS, point_name, retries_text,
 };
 
 use super::ghost_ui::{gap_text, goal, raw_time};
@@ -247,7 +247,9 @@ impl TracksView {
             let race = s.race.as_ref();
             let waiting = race.is_some_and(|r| r.on(&s.doc).next().is_some());
             let failed = waiting && s.is_ready();
-            ui.weak(if failed {
+            ui.weak(if race.is_some_and(|r| r.ghosts.is_empty()) {
+                "Nobody has driven here yet."
+            } else if failed {
                 "This ghost cannot be read. Technical details say why."
             } else if waiting {
                 "Loading the ghosts…"
@@ -269,6 +271,10 @@ impl TracksView {
         ui.label(clock.strong()).on_hover_text(
             "The race time as the game shows it. It stops at the finish, while the car rolls on.",
         );
+        if let Some(n) = self.playback.state().retries_now(m) {
+            ui.label(retries_text(n))
+                .on_hover_text("How often the car was put back to a checkpoint so far. That is what counts on a platform track.");
+        }
         ui.monospace(format!("{:3} km/h", l.kmh))
             .on_hover_text("What the game's speedometer would show");
         if l.lap.1 > 1 {
