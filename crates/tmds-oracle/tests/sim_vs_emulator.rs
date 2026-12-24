@@ -21,6 +21,7 @@ use sim::*;
 use tmds_core::blocks::{OwnBlock, Part, Shape};
 use tmds_core::hzc::{Hzc, Parts, write};
 use tmds_core::pieces::Environment;
+use tmds_core::tracks::Track;
 use tmds_sim::math::div;
 use tmds_sim::trace::VelocityCause;
 use tmds_sim::{
@@ -616,14 +617,16 @@ struct Agreed {
 
 /// Follows a trace. The error names the first difference.
 fn compare(text: &str) -> Result<Agreed, String> {
-    compare_wearing(text, &[], true)
+    compare_wearing(text, &[], true, &|t| t)
 }
 
-/// The same of a game in which some blocks have other shapes: these. `with_replay`: also what the game shows after the race.
+/// The same of a game in which some blocks have other shapes: these. `with_replay`: also what the game shows after the race. `change`: what else is done to the track, to
+/// see that it matters.
 fn compare_wearing(
     text: &str,
     blocks: &[Arc<OwnBlock>],
     with_replay: bool,
+    change: &dyn Fn(Track) -> Track,
 ) -> Result<Agreed, String> {
     let dressed = |course: Course| -> Result<Course, String> {
         if blocks.is_empty() {
@@ -635,7 +638,7 @@ fn compare_wearing(
             return Err("none of the blocks is on this track".into());
         }
         Ok(Course::of(
-            track,
+            change(track),
             format!("{} with other blocks", course.name),
         ))
     };
@@ -1432,7 +1435,7 @@ fn emulator_traces_agree() {
     assert_eq!(wrong, 0, "traces that differ");
 }
 
-/// The blocks of a changed copy: its `.hzc` files, `<sta|des|ral>-<model>.hzc`, for the blocks that have these models on the ground. The crude writer of that experiment
+/// The blocks of a changed copy: its `.hzc` files, `<sta|des|ral>-<model>.hzc`, for the blocks that have these models. The crude writer of that experiment
 /// named its material otherwise. That is all that is changed here: corners, triangles, surfaces and its odd grids stay.
 fn blocks_of_a_copy(folder: &std::path::Path) -> Vec<Arc<OwnBlock>> {
     let files = std::fs::read_dir(folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
@@ -1451,30 +1454,44 @@ fn blocks_of_a_copy(folder: &std::path::Path) -> Vec<Arc<OwnBlock>> {
             materials: &[(b"own", b"")],
         });
         let shape = Shape::read(&bytes.unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // Its name says at which height the block has this shape.
+        let is_it =
+            |n: &Option<String>| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(model));
         let pieces = tracks().catalog.env(env).pieces.values();
-        let mut on_the_ground = pieces.filter(|p| {
-            p.name1
-                .as_deref()
-                .is_some_and(|n| n.eq_ignore_ascii_case(model))
-        });
-        let piece = on_the_ground
+        let mut all = pieces.filter(|p| is_it(&p.name1) || is_it(&p.name2));
+        let piece = all
             .next()
             .unwrap_or_else(|| panic!("{name}: no such block"));
-        assert!(
-            on_the_ground.next().is_none(),
-            "{name}: more than one block"
-        );
+        assert!(all.next().is_none(), "{name}: more than one block");
+        let part = Part {
+            shape: Some(shape),
+            ..Part::default()
+        };
+        let (ground, raised) = if is_it(&piece.name1) {
+            (part, Part::default())
+        } else {
+            (Part::default(), part)
+        };
         Arc::new(OwnBlock {
             environment: env,
             stands_for: piece.id,
-            ground: Part {
-                shape: Some(shape),
-                ..Part::default()
-            },
-            raised: Part::default(),
+            ground,
+            raised,
         })
     });
     blocks.collect()
+}
+
+/// Not as in the game: whoever wears an own block has pillars for himself, also where nothing is mixed.
+fn with_pillars_of_its_own(mut track: Track) -> Track {
+    for p in track.placement.pieces.iter_mut().filter(|p| p.kind != 0) {
+        for l in &mut p.pillars {
+            let name = l.collision_name.take().expect("a name");
+            let (folder, name) = name.rsplit_once('/').expect("a folder");
+            l.collision_name = Some(format!("{folder}/own-1-{name}"));
+        }
+    }
+    track
 }
 
 /// The real game drove over these shapes in changed copies. The simulation does the same with the unchanged game and the shapes as blocks of one's own, laid over it by
@@ -1488,6 +1505,7 @@ fn own_blocks_agree_with_the_real_game() {
     let list = include_str!("own_block_traces.txt").lines();
     let (mut drives, mut steps, mut numbers, mut otherwise) = (0, 0, 0, 0);
     let mut counts = Counts::default();
+    let mut on_pillars = 0;
     let mut wrong = Vec::new();
     for line in list.filter(|l| !l.starts_with('#')) {
         let [copy, drive, promised, until, sha1] = line.split(' ').collect::<Vec<_>>()[..] else {
@@ -1502,7 +1520,16 @@ fn own_blocks_agree_with_the_real_game() {
             "{name} was changed"
         );
         let blocks = blocks_of_a_copy(&folder.join("shapes").join(copy));
-        match compare_wearing(&text, &blocks, until == "replay") {
+        // Rally's blocks with common pillars: the same drive is another one if the replaced block has pillars for itself.
+        if copy.starts_with('p') {
+            let r = compare_wearing(&text, &blocks, false, &with_pillars_of_its_own);
+            assert!(
+                r.is_err(),
+                "{name}: whose pillars they are does not matter here"
+            );
+            on_pillars += 1;
+        }
+        match compare_wearing(&text, &blocks, until == "replay", &|t| t) {
             Ok(a) => {
                 eprintln!("{name}: {} steps agree", a.outcome.steps);
                 assert_eq!(a.outcome.steps, promised.parse().unwrap(), "{name}");
@@ -1520,7 +1547,7 @@ fn own_blocks_agree_with_the_real_game() {
     }
     counts.print(&format!("{drives} drives over other shapes: {steps} steps, {numbers} numbers; {otherwise} of them differ on the game's own blocks"));
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!((drives, otherwise), (34, 34));
+    assert_eq!((drives, otherwise, on_pillars), (40, 40, 6));
 }
 
 /// A trace as the tool would write it, made from the simulation itself: it checks this reader, not the simulation. What the tool

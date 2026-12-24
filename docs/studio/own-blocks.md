@@ -104,7 +104,7 @@ match track.placement.shape_source(name) {
 **Way 1 comes first.** It needs no other file and no other window, it is what the 34 drives have proven, and it is what somebody wants to do first: drive over it on a track they know. Way 2 is the same thing with a list instead of *every*.
 
 - **"Everywhere" is a wish of the window, not a state of the game:** *Use my hill for the plain straight* is remembered and applied to each track when it is opened.
-- **Replacing the block is the same as replacing its files:** no two blocks share a model or a shape, near or far: 1640 files, each of one block (measured). So way 1 and a copy of the game (M25) are the same drive. **One exception, in Rally:** the blocks 0x2d, 0x38, 0x3f and 0x4c stand on the same pillars, and so do 0x5e and 0x5f. In the game two raised ones near each other can take a pillar away from each other: 29 such pairs within two cells, on 10 of its tracks (measured). An own kind has its pillars for itself (3.1), so there both stand.
+- **Replacing the block is the same as replacing its files:** no two blocks share a model or a shape, near or far: 1640 files (measured). Pillars are shared by some of Rally's blocks, and those stay the game's (3.1). So way 1 and a copy of the game (M25) are the same drive: 40 drives in the real game, six of them into pillars that two such blocks share.
 - **The 24 blocks in no game's track are offered first for a copy of the game.** For way 1 they would be of no use on the game's tracks, since none has them.
 - **What follows for a game's track that wears an own shape:** it is not that track any more. No medals, no medal ghosts (they would drive through the hill), no *my best* of the real one. With only another **look** all of that stays.
 - **Not in the first version:** puzzles, pillars of their own (Rally's 88 parts), new footprints, new roles.
@@ -118,7 +118,9 @@ These rules decide drives, so they are **as permanent as the fingerprint**, and 
   - Every plain straight replaced by the hill: all are one kind, the game counts one number. The same.
   - The hill beside the game's straight: two kinds here, and two numbers in a game to which the hill was added. The same.
 - **An own kind's shape is called as the game calls the block's, with `own-n-` in front** (`Tracks/Sta/own-1-StraightAir`), at both heights: also where it has no shape and the game's is used. So names are shared among one kind just as they are in the game, and never between two. If it had the game's own name where it has no shape, a raised hill and a raised straight beside it would share one mesh, and one of the two would lose its ground.
-- **The pillars of an own kind have `own-n-` in front of their names as well,** with the variant of the block above them. Their shape is the game's. Otherwise a raised hill beside a raised block of its number would share a pillar's mesh with it, since both can have the variant 0, and the car would drive through one of the two.
+- **Pillars keep the game's names if every piece of this number on the track is of one kind.** Only where kinds of one number are mixed (the own one beside the game's, or two own ones) those of an own kind have `own-n-` in front as well. Always with the variant of the block above them, and with the game's shapes.
+  - So a block that is replaced everywhere behaves as in a real copy. In Rally the numbers 0x2d, 0x38, 0x3f and 0x4c have the same pillars, and so have 0x5e and 0x5f: two raised ones near each other can take a pillar away from each other, in the game and here.
+  - Mixed kinds need their own: each is counted by itself, so a raised hill beside a raised block of its number can have the variant 0 like that one. With one name they would share a pillar's mesh, and the car would drive through one of the two.
 - **Kinds are numbered by their first use** in the order of the race, from 1.
 - A red and a blue hill with one shape are one kind here. As two *added* blocks in a game they would have two numbers and two meshes. That is a matter for M25.
 
@@ -219,7 +221,7 @@ I looked through `blocks`, `track-builder`, `hunting` and `gpu-training` for thi
 
 ## 5. How it is going to be proven
 
-1. **Way 1 against the real game. Done** (`own_blocks_agree_with_the_real_game`): the nine changed copies and their 34 drives, through `wearing` instead of a changed game: 51 563 steps, no difference, and each drive differs on the game's own blocks. The traces stay outside the repository.
+1. **Way 1 against the real game. Done** (`own_blocks_agree_with_the_real_game`): eleven changed copies and their 40 drives, through `wearing` instead of a changed game: 59 078 steps, no difference, and each drive differs on the game's own blocks. The traces stay outside the repository.
 2. **Without the game:** shapes made anew from a seed, in the host build of the game's code and in ours.
 3. **The grid** against the game's own `buildGrid`. **Done** (`hzc_core_vs_game.rs`): all 771 files of the game, 328 678 entries, come out of the game's code and of ours exactly as they are stored, and 4000 made-up meshes with 1 556 237 entries are the same on both sides.
 4. **Kinds beside each other** (3.1) in the host build. **Done** (`own_kinds_vs_game.rs`), before the fingerprint was built: counting by kind is what the game does for one replaced number (3494 tracks) and for two numbers (4800 tracks), blocks with a role among them, and 2 249 491 updates of drives over them agree. So do starts and returns to checkpoints on own shapes.

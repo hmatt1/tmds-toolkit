@@ -199,10 +199,10 @@ impl Three {
         self.renamed(names.chain(pillars.into_iter().flatten()))
     }
 
-    /// The game with the first one replaced, its pillars too.
+    /// The game with the first one replaced, as in a copy with other files for it: its pillars are what they were.
     fn replaced(&self) -> Option<TrackFiles> {
         let own = |name: &String| (name.clone(), format!("own-1-{name}"));
-        self.renamed(self.models.iter().chain(&self.parts[0]).map(own))
+        self.renamed(self.models.iter().map(own))
     }
 
     fn renamed(&self, names: impl Iterator<Item = (String, String)>) -> Option<TrackFiles> {
@@ -296,7 +296,9 @@ fn blocks(env: Environment, id: u8, rng: &mut Rng) -> Vec<Arc<OwnBlock>> {
 // ---- tracks ----
 
 /// Many blocks close together: a start, then this many of `ids` and of any others.
-fn crowd(three: &Three, ids: &[u8], count: usize, rng: &mut Rng) -> Vec<[u8; 5]> {
+///
+/// `added`: in the game's catalog of [`Three::added`], where the pillars of the three have other names. Some of the game's other numbers have the same ones and are left out.
+fn crowd(three: &Three, ids: &[u8], count: usize, added: bool, rng: &mut Rng) -> Vec<[u8; 5]> {
     let env = three.env;
     let catalog = tracks().catalog.env(env);
     let start = *catalog
@@ -309,7 +311,6 @@ fn crowd(three: &Three, ids: &[u8], count: usize, rng: &mut Rng) -> Vec<[u8; 5]>
     // Not those that are something else in the game's catalog now.
     let mut others = plain_blocks(env);
     others.retain(|p| !three.ids.contains(&p.id));
-    // Some numbers of the game have the same pillars. Those are something else now as well.
     let is_renamed = |id: &u8| {
         let part = &catalog.pieces[id];
         let mut names = [&part.name1, &part.name2].into_iter().flatten();
@@ -321,7 +322,7 @@ fn crowd(three: &Three, ids: &[u8], count: usize, rng: &mut Rng) -> Vec<[u8; 5]>
                 .any(|p| p.eq_ignore_ascii_case(n))
         })
     };
-    others.retain(|p| !p.combo_parts.iter().flatten().any(is_renamed));
+    others.retain(|p| !(added && p.combo_parts.iter().flatten().any(is_renamed)));
     let wide = rng.range(2, 5) as u8;
     let mut out = vec![[start, 0, 3, 0, 3]];
     for _ in 0..count {
@@ -397,6 +398,8 @@ fn same_pieces(
 ) {
     let game = g.pieces().unwrap();
     assert_eq!(game.len(), p.pieces.len(), "{what}");
+    // Pillars may be called otherwise on the two sides. What counts is which of them have one mesh.
+    let mut meshes = [HashMap::new(), HashMap::new()];
     for (i, (a, b)) in game.iter().zip(&p.pieces).enumerate() {
         let at = format!("{what}: piece {i}, id {}, kind {}", b.id, b.kind);
         assert_eq!(a.id, i32::from(ids(b.id, b.kind)), "{at}");
@@ -414,7 +417,17 @@ fn same_pieces(
             let theirs = x.model.to_ascii_lowercase().replace(&own, "");
             assert_eq!(theirs, y.model.to_ascii_lowercase(), "{at}");
             let ours = y.collision_name.as_deref().map(name_id);
-            assert_eq!(x.collision_name, ours, "{at}: a pillar's shape");
+            let theirs = x.collision_name.clone();
+            let [to_ours, to_theirs] = &mut meshes;
+            let both = (
+                to_ours.entry(theirs.clone()).or_insert(ours.clone()),
+                to_theirs.entry(ours.clone()).or_insert(theirs.clone()),
+            );
+            assert_eq!(
+                both,
+                (&mut ours.clone(), &mut theirs.clone()),
+                "{at}: whose mesh a pillar has"
+            );
             n.pillar_parts += 1;
         }
         n.pieces += 1;
@@ -484,7 +497,7 @@ fn one_replaced_number_is_one_kind() {
             let most = if i < 3 { 150 } else { 40 };
             while made < most {
                 let count = rng.pick(&[3, 8, 20, 60, 110]);
-                let pieces = crowd(three, &three.ids[..1], count, &mut rng);
+                let pieces = crowd(three, &three.ids[..1], count, false, &mut rng);
                 let one = &blocks(env, three.ids[0], &mut rng)[..1];
                 let Some(track) = ours(env, &pieces, &Wears::default()) else {
                     continue;
@@ -505,6 +518,227 @@ fn one_replaced_number_is_one_kind() {
     }
     eprintln!("{blocks_tried} blocks replaced: {n:?}");
     assert!(blocks_tried >= 6 && n.tracks > 600 && n.dup_nonzero > 3000 && n.pillar_parts > 500);
+}
+
+/// The numbers of Rally that have their pillars in common, `0x2d` with its rule of its own among them, and the `0x39` that this rule is about.
+const SAME_PILLARS: [&[u8]; 2] = [&[0x2D, 0x38, 0x3F, 0x4C], &[0x5E, 0x5F]];
+const CROSSOVER: u8 = 0x39;
+
+/// Two pieces near each other, one of them of an own kind and the other of another number, whose pillars have a mesh in common.
+fn pairs_on_one_pillar(p: &Placement) -> Vec<(usize, usize)> {
+    let names = |i: usize| -> Vec<&str> {
+        let pillars = p.pieces[i].pillars.iter();
+        pillars
+            .filter_map(|l| l.collision_name.as_deref())
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (i, a) in p.pieces.iter().enumerate().filter(|a| a.1.kind != 0) {
+        for (j, b) in p.pieces.iter().enumerate().filter(|b| b.1.id != a.id) {
+            let is_near = [0, 2]
+                .iter()
+                .all(|k| a.grid_pos[*k].abs_diff(b.grid_pos[*k]) <= 2);
+            let same = |n: &&str| names(j).iter().any(|m| m.eq_ignore_ascii_case(n));
+            if is_near && names(i).iter().any(same) {
+                out.push((i, j));
+            }
+        }
+    }
+    out
+}
+
+/// **A replaced block takes pillars from others, and loses some to them, as in a real copy:** in Rally some numbers have the same pillars. Here they stand close together.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn replaced_blocks_share_pillars_as_in_a_copy() {
+    let env = Environment::Rally;
+    let mut rng = Rng(0x9111A2);
+    let mut n = Compared::default();
+    let catalog = tracks().catalog.env(env);
+    let (mut pairs, mut otherwise) = (0, 0);
+    for group in SAME_PILLARS {
+        for id in group.iter().chain([&CROSSOVER]) {
+            let three = &threes_of(env, &[&catalog.pieces[id]], 1)[0];
+            let files = three.replaced().unwrap_or_else(|| panic!("{id:#x}"));
+            let mut g = TrackGame::open(&files).unwrap();
+            let mut made = 0;
+            while made < 150 {
+                let start = *catalog.roles.get(Role::Start).iter().next().unwrap();
+                let mut pieces = vec![[start, 0, 2, 0, 2]];
+                for _ in 0..rng.pick(&[4, 8, 16]) {
+                    let ids = [group, &[*id, CROSSOVER][..]].concat();
+                    let cell = |rng: &mut Rng| 6 + rng.below(5) as u8;
+                    let y = rng.pick(&[0, 1, 2, 3, 4, 5, 6]);
+                    let (x, z) = (cell(&mut rng), cell(&mut rng));
+                    pieces.push([rng.pick(&ids), rng.range(0, 3) as u8, x, y, z]);
+                }
+                let one = &blocks(env, *id, &mut rng)[..1];
+                let Some(track) = ours(env, &pieces, &Wears::default()) else {
+                    continue;
+                };
+                made += 1;
+                let track = track.wearing(tracks(), vfs(), one).unwrap();
+                let p = &track.placement;
+                if !p.has_own_ground() || p.has_block_without_shape() {
+                    continue;
+                }
+                game_loads(&mut g, env, pieces);
+                same_pieces(&format!("{id:#x} {made}"), &g, p, |id, _| id, &mut n);
+                pairs += pairs_on_one_pillar(p).len();
+                otherwise += usize::from(
+                    p.pieces
+                        .iter()
+                        .any(|q| q.id == 0x2D && !q.cells_over_57.is_empty()),
+                );
+            }
+        }
+    }
+    eprintln!(
+        "blocks with the same pillars: {n:?}; {pairs} times an own kind and another number have one pillar's mesh; {otherwise} tracks with a 0x2d over a 0x39"
+    );
+    assert!(n.tracks > 600 && pairs > 1000 && otherwise > 50);
+}
+
+/// The same on the game's own tracks, wherever two such blocks are near each other: one of the two is replaced. The pieces as the game loads them, and drives with
+/// both of them near, onto the blocks and into their pillars.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn replaced_blocks_on_the_games_tracks_agree() {
+    let env = Environment::Rally;
+    let mut rng = Rng(0x29_4B1D);
+    let (mut n, mut compared) = (Counts::default(), Compared::default());
+    let catalog = tracks().catalog.env(env);
+    let (mut pairs, mut on) = (0, std::collections::BTreeSet::new());
+    let mut sources = TrackSource::with_track_table();
+    sources.retain(tmds_drivable);
+    for id in SAME_PILLARS.concat() {
+        let three = &threes_of(env, &[&catalog.pieces[&id]], 1)[0];
+        let files = three.replaced().unwrap();
+        for source in &sources {
+            let track = tracks()
+                .load(vfs(), source, PlaceOptions::default())
+                .unwrap();
+            if track.placement.environment != env {
+                continue;
+            }
+            let of = |p: &tmds_core::tracks::PlacedPiece| p.id == id && p.raised;
+            if !track.placement.pieces.iter().any(of) {
+                continue;
+            }
+            // One with a shape for each height that it has.
+            let piece = &catalog.pieces[&id];
+            let shape = tracks().catalog.shape(piece).unwrap();
+            let size = [shape.sx().into(), shape.sz().into()];
+            let [ground, raised] = [0, 0x1000].map(|lift| Some(field(size, lift, &mut rng)));
+            let raised = raised.filter(|_| !piece.has_one_shape());
+            let own = [block(env, id, ground, raised)];
+            let worn = track.wearing(tracks(), vfs(), &own).unwrap();
+            let p = &worn.placement;
+            let near = pairs_on_one_pillar(p);
+            let rows = worn.table.pieces.iter();
+            let pieces = rows
+                .map(|r| [r.id, r.rotation, r.cell[0], r.cell[1], r.cell[2]])
+                .collect();
+            let what = format!("{} with another {id:#x}", source.name());
+            {
+                // Only one of the two builds of the game's code can be open at a time.
+                let mut loaded = TrackGame::open(&files).unwrap();
+                game_loads(&mut loaded, env, pieces);
+                same_pieces(&what, &loaded, p, |id, _| id, &mut compared);
+            }
+            if near.is_empty() {
+                continue;
+            }
+            pairs += near.len();
+            on.insert(source.name());
+            // The same track where every kind has its pillars for itself: how often that would be another drive.
+            let mut apart = worn.clone();
+            for q in apart.placement.pieces.iter_mut().filter(|q| q.kind != 0) {
+                for l in &mut q.pillars {
+                    let (folder, name) = l
+                        .collision_name
+                        .as_deref()
+                        .unwrap()
+                        .rsplit_once('/')
+                        .unwrap();
+                    l.collision_name = Some(format!("{folder}/own-1-{name}"));
+                }
+            }
+            let apart = Course::of(apart, "apart".into());
+            let files = files_of(p);
+            let course = Course::of(worn, what);
+            let map = &course.world.track;
+            let mut g = open_with(files.into_iter().collect());
+            for (i, j) in near {
+                for moment in 0..60 {
+                    g.track(&course.game, 0).unwrap();
+                    let (a, b) = if moment % 2 == 0 { (i, j) } else { (j, i) };
+                    let both = [a as u8, b as u8];
+                    let mut s = course.world.start(Buttons::NONE);
+                    s.near = near_of(map, &both, both[1]);
+                    s.car = random_car(&course, rng.pick(&both), &mut rng);
+                    s.race.shown = s.car.body;
+                    let r = &mut s.race;
+                    (r.waiting_for_start, r.counting_down, r.started) = (false, false, true);
+                    set_game(&course.world, &s, &mut g);
+                    let mut t = s;
+                    t.near = near_of(&apart.world.track, &both, both[1]);
+                    let (mut driver, mut is_same) = (Driver::new(rng.next(), Vec::new()), true);
+                    for u in 0..120 {
+                        let raw = driver.next(&s);
+                        if is_same {
+                            let b = Buttons::from_pad(raw, t.buttons_before);
+                            is_same = tmds_sim::step(&apart.world, &mut t, b, &mut ()).is_ok();
+                        }
+                        let taken = s.near.shapes().iter().any(|m| {
+                            let [a, b] = [m.body, m.placed_as].map(|b| &map.bodies[usize::from(b)]);
+                            map.pieces[usize::from(a.piece)].id
+                                != map.pieces[usize::from(b.piece)].id
+                        });
+                        match step_both(&course, &mut s, raw, &mut g, &mut ()) {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(e) => panic!(
+                                "{}, pieces {i} and {j}, moment {moment}, update {u}: {e}",
+                                course.name
+                            ),
+                        }
+                        n.add("updates");
+                        if taken {
+                            n.add("updates with a pillar that is where another block's is");
+                        }
+                        is_same &= s.car == t.car;
+                    }
+                    n.add("moments");
+                    if !is_same {
+                        n.add("moments that come out otherwise with pillars of one's own");
+                    }
+                }
+            }
+        }
+    }
+    n.print(&format!(
+        "replaced blocks on the game's tracks: {compared:?}, {pairs} pairs on {on:?}"
+    ));
+    // 29 pairs, each with one of the two replaced and then the other.
+    assert_eq!((pairs, on.len()), (58, 10));
+    n.at_least(&[
+        ("updates", 300_000),
+        (
+            "updates with a pillar that is where another block's is",
+            100_000,
+        ),
+        (
+            "moments that come out otherwise with pillars of one's own",
+            20,
+        ),
+    ]);
+}
+
+/// What can wear own blocks so far.
+fn tmds_drivable(s: &TrackSource) -> bool {
+    use tmds_core::tracks::TrackKind;
+    matches!(s.kind, TrackKind::Race | TrackKind::Platform)
 }
 
 /// The bytes of its layout, read again and placed with the same blocks, give the same track. With the game's blocks alone it is the plain one, and without the
@@ -556,7 +790,7 @@ fn two_numbers_are_two_kinds() {
             let mut made = 0;
             while made < 200 {
                 let count = rng.pick(&[3, 8, 20, 60, 110]);
-                let mut pieces = crowd(three, &three.ids[..1], count, &mut rng);
+                let mut pieces = crowd(three, &three.ids[..1], count, true, &mut rng);
                 let all = blocks(env, three.ids[0], &mut rng);
                 let mut wear = |p: &[u8; 5]| {
                     let block = rng.below(all.len() as u64 + 1) as usize;
@@ -764,7 +998,7 @@ fn drives_over_own_kinds_agree() {
         let all = threes(env);
         let three = &all[rng.below(all.len().min(4) as u64) as usize];
         let count = rng.pick(&[8, 20, 40]);
-        let pieces = crowd(three, &three.ids[..1], count, &mut rng);
+        let pieces = crowd(three, &three.ids[..1], count, false, &mut rng);
         let of_mine = blocks(env, three.ids[0], &mut rng);
         let mut wear = |p: &[u8; 5]| {
             let block = rng.below(of_mine.len() as u64 + 1) as usize;

@@ -246,6 +246,16 @@ pub(super) fn shape_name(model: &str, kind: u8) -> String {
     }
 }
 
+/// Whose pillars a piece has: 0 for the game's, or its kind. `numbers`: number and kind of every piece on the track.
+///
+/// **As in a copy of the game with other files for this block, its pillars are the game's if every piece of its number is of one kind.** Some numbers of Rally have the same ones, and
+/// two such blocks near each other then take a pillar away from each other, there and here. Only where kinds of one number are mixed each has pillars for itself: the
+/// variant counts neighbours of one kind, so two kinds beside each other could have the same one.
+pub(super) fn pillar_kind(numbers: &[(u8, u8)], (id, kind): (u8, u8)) -> u8 {
+    let is_mixed = numbers.iter().any(|(i, k)| *i == id && *k != kind);
+    if is_mixed { kind } else { 0 }
+}
+
 /// Where a shape comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShapeSource<'a> {
@@ -367,4 +377,30 @@ fn balloon_variant(model: &str) -> Option<u8> {
     let rest = words.find_map(|w| name.strip_prefix(w))?;
     let i = ["", "f", "fb"].iter().position(|v| *v == rest)?;
     u8::try_from(i).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **Permanent.** Compared with the game's code and with the real game in `tmds-oracle`.
+    #[test]
+    fn pillars_are_the_games_unless_kinds_of_one_number_are_mixed() {
+        let of = |numbers: &[(u8, u8)]| -> Vec<u8> {
+            let all = numbers.iter();
+            all.map(|n| pillar_kind(numbers, *n)).collect()
+        };
+        // Replaced everywhere, and another number beside it: as in a copy with other files for 0x4C.
+        assert_eq!(of(&[(0x4C, 1), (0x38, 0), (0x4C, 1)]), [0, 0, 0]);
+        // Two numbers, each replaced everywhere.
+        assert_eq!(of(&[(0x4C, 1), (0x38, 2), (0x38, 2)]), [0, 0, 0]);
+        // The own one beside the game's, and two own ones.
+        assert_eq!(of(&[(0x4C, 1), (0x4C, 0), (0x38, 0)]), [1, 0, 0]);
+        assert_eq!(of(&[(0x4C, 2), (0x4C, 3), (0x38, 1)]), [2, 3, 0]);
+        assert_eq!(
+            shape_name("Tracks/ral/Pillar", 2),
+            "Tracks/ral/own-2-Pillar"
+        );
+        assert_eq!(shape_name("Tracks/ral/Pillar", 0), "Tracks/ral/Pillar");
+    }
 }

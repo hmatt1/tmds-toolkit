@@ -34,3 +34,9 @@ w8-rally rfull 580 replay 2f9c794d982477440586a312614a7c973af6388c
 w8-rally rtap1 1312 replay 7b2c73f9d373cabd86891aff51efdf306eec4d37
 w8-rally rtap2 1311 replay 21e4ad77d83c0de1db03f05f0691bc05f43d7b10
 w8-rally rtap3 1337 replay 73503c7f73667cb40754b3e4493abcebe87e9204
+p1-straight drive1 945 replay 34c9f1e550350a2d6238effdc30f04c569317fa2
+p1-straight drive2 846 replay dbaff84233a8e7544a8848dd1b59980361bffede
+p1-straight drive3 2219 replay 9ee8dbb4fd3056faa4e89d0b5f243f9cb7638fdf
+p2-turbo drive1 1030 replay c7f6b4b1114bc5be8dd38828012ac29b405c3fa0
+p2-turbo drive2 1080 replay 099a326f6ab8fc8ca54802ba83c472d75779b7f1
+p2-turbo drive3 1395 replay c3e80a200e76e6fa07b23ea2461bee0d6d437085
