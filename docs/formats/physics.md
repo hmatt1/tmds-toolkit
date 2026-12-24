@@ -761,7 +761,7 @@ One of these leaks could move the car: a second piece that the menu's updates sw
 there when the car settles. **(measured)** On all 131 built-in tables the car stands exactly as at the defined start.
 
 **Own tracks have no ghost menu:** `RaceModeRace::enter` leads them straight into the race (`src/overlay2/ov002_race_mode_race.cpp:73`, difficulty 6), as platform tracks and
-puzzles are. So they begin at the defined start, whatever lies beside it: 400 made-up layouts, 240 of them with blocks in each other, and 14 recordings of the real game. (Led through the menu all the same,
+puzzles are. So they begin at the defined start, whatever lies beside it: 550 made-up layouts, 390 of them with any blocks anywhere, and 19 recordings of the real game. (Led through the menu all the same,
 the car stood a few raw units elsewhere on 10 of the 240.)
 
 ### 9.5 Falling off

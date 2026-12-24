@@ -198,8 +198,8 @@ impl Facts {
 /// Finds out the fingerprint of a race. That takes some milliseconds: it is placed for that.
 pub type Prints = Box<dyn Fn(&TrackSource) -> Option<Print>>;
 
-/// Where the game's 90 races begin, with their laps and checkpoints: as its own ghosts have them. Its platform tracks have none, so a drive there is
-/// known by its fingerprint alone.
+/// Where the game's 90 races begin, with their laps and checkpoints: as its own ghosts have them. Its platform tracks and puzzles have none, so a drive
+/// there is known by its fingerprint alone.
 pub struct Races {
     all: Vec<(TrackSource, Facts)>,
     prints: Prints,
@@ -237,7 +237,7 @@ impl Races {
     }
 
     /// The tracks that a ghost can be of. Nearly always one; two of the 90 races have the same start, laps and checkpoints, and only a fingerprint
-    /// tells them apart. None: it is of a platform track and does not say so, of a puzzle or a track that somebody has built, or it was made up.
+    /// tells them apart. None: it is of a platform track or a puzzle and does not say so, of a track that somebody has built, or it was made up.
     pub fn places(&self, ghost: &Facts) -> Vec<TrackSource> {
         let fits = |f: &Facts| {
             let near = |(a, b): (&i32, &i32)| a.abs_diff(*b) <= SAME_START;
@@ -256,9 +256,10 @@ impl Races {
         if !races.is_empty() || ghost.track.is_none() {
             return races;
         }
-        let mut platform = TrackSource::with_track_table();
-        platform.retain(|t| t.kind == TrackKind::Platform);
-        platform.into_iter().filter(is_it).collect()
+        // Those without ghosts of the game.
+        let mut others = TrackSource::with_track_table();
+        others.retain(|t| matches!(t.kind, TrackKind::Platform | TrackKind::Puzzle));
+        others.into_iter().filter(is_it).collect()
     }
 }
 

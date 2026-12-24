@@ -49,13 +49,26 @@ struct Fits {
     games: Vec<TrackSource>,
     /// The layout it says it was driven on. That may be one that somebody has built.
     print: Option<Print>,
+    /// It says that it was driven on a platform track.
+    is_platform: bool,
 }
 
 impl Fits {
-    /// Whether it can be on this track. One that somebody has built is known by its layout alone.
+    /// Whether it was driven on this track, as far as it says so itself: one that somebody has built is known by its layout, and by whether it is a race or a
+    /// platform track.
     fn is_of(&self, track: TrackSource) -> bool {
-        let layout = track.layout.map(Print);
-        layout.map_or_else(|| self.games.contains(&track), |l| self.print == Some(l))
+        match track.layout {
+            Some(_) => self.has_layout_of(track) && self.is_as_rated(track),
+            None => self.games.contains(&track),
+        }
+    }
+
+    fn has_layout_of(&self, track: TrackSource) -> bool {
+        self.print.is_some() && track.layout.map(Print) == self.print
+    }
+
+    fn is_as_rated(&self, track: TrackSource) -> bool {
+        self.is_platform == (track.kind == TrackKind::Platform)
     }
 }
 
@@ -171,6 +184,12 @@ impl Links {
         self.undone.retain(|_, f| f != file);
         numbers
     }
+}
+
+/// The built track that such a ghost was kept on, if `on` says so and it was driven on that layout.
+fn built_one(fits: &Fits, on: Option<&str>) -> Option<TrackSource> {
+    let on = on.and_then(TrackSource::parse_own);
+    on.filter(|t| fits.has_layout_of(*t))
 }
 
 /// Whether that was a program.
@@ -437,10 +456,10 @@ impl TmdsApp {
         !desk.wanted.iter().any(|(id, _)| *id == item.id)
     }
 
-    /// The tracks that such a ghost can be of, as far as they can be opened. None without the game.
-    pub(super) fn places_for(&mut self, facts: &Facts) -> Vec<TrackSource> {
+    /// The tracks that such a ghost can be of, as far as they can be opened. None without the game. `on`: see [`TmdsApp::places`].
+    pub(super) fn places_for(&mut self, facts: &Facts, on: Option<&str>) -> Vec<TrackSource> {
         let fits = self.fits_of(facts);
-        self.places_of(&fits)
+        self.places_of(&fits, on)
     }
 
     /// Whether such a ghost belongs on this track.
@@ -459,6 +478,7 @@ impl TmdsApp {
         Fits {
             games: races.map_or_else(Vec::new, |r| r.places(facts)),
             print: facts.track.filter(|_| self.desk.game.is_some()),
+            is_platform: facts.retries.is_some(),
         }
     }
 
@@ -470,31 +490,37 @@ impl TmdsApp {
             None => Fits {
                 games: vec![on],
                 print: facts.track,
+                is_platform: facts.retries.is_some(),
             },
         }
     }
 
-    /// Somebody may have built a track that is laid out like one of the game's. Then it is of the game's.
-    fn places_of(&self, fits: &Fits) -> Vec<TrackSource> {
-        if !fits.games.is_empty() || fits.print.is_none() {
-            return fits.games.clone();
+    /// `on` comes first: the track that a drive was kept on, or what somebody has said about a ghost that fits several. A built one that cannot be opened
+    /// now has no other in its place, also if one of the game's is laid out like it. Without it a ghost is of the game's track, if one fits.
+    fn places_of(&self, fits: &Fits, on: Option<&str>) -> Vec<TrackSource> {
+        let own = || self.desk.links.own.iter().map(|o| o.0);
+        if let Some(t) = built_one(fits, on) {
+            let is_there = self.open_race() == Some(t) || own().any(|o| o == t);
+            return is_there.then_some(t).into_iter().collect();
         }
-        self.built_place(fits)
-    }
-
-    /// The built track that it is of, if that can be opened.
-    fn built_place(&self, fits: &Fits) -> Vec<TrackSource> {
-        // Two saves may have it, as a race and as a platform track: then the open one counts.
-        let own = self.desk.links.own.iter().map(|o| o.0);
-        let mut all = self.open_race().into_iter().chain(own);
-        let is_it = |t: &TrackSource| t.layout.is_some() && fits.is_of(*t);
-        all.find(is_it).into_iter().collect()
+        if !fits.games.is_empty() || fits.print.is_none() {
+            let said = on.and_then(ghost::race);
+            return match said.filter(|t| fits.games.contains(t)) {
+                Some(t) => vec![t],
+                None => fits.games.clone(),
+            };
+        }
+        // Two saves may have it, as a race and as a platform track: the one that is rated like the ghost, and of several the open one.
+        let all = || self.open_race().into_iter().chain(own());
+        let first = all().find(|t| fits.is_of(*t));
+        let first = first.or_else(|| all().find(|t| fits.has_layout_of(*t)));
+        first.into_iter().collect()
     }
 
     /// Whether a ghost of a track that nobody can open now says which one it is: one that somebody has built.
-    pub(super) fn is_of_a_built_one(&self, file: &str) -> bool {
+    pub(super) fn is_of_a_built_one(&self, file: &str, on: Option<&str>) -> bool {
         let fits = self.desk.links.places.get(file);
-        fits.is_some_and(|f| f.games.is_empty() && f.print.is_some())
+        fits.is_some_and(|f| built_one(f, on).is_some() || f.games.is_empty() && f.print.is_some())
     }
 
     /// As [`race_name`], and of a built track which save it is in: its own name is only shown where the track is.
@@ -508,22 +534,9 @@ impl TmdsApp {
     }
 
     /// The same for one that is there. `on`: what somebody has said about it; that only counts between those that fit.
-    pub(super) fn places(&self, file: &str, on: Option<&str>) -> Vec<TrackSource> {
-        let Some(fits) = self.desk.links.places.get(file) else {
-            return Vec::new();
-        };
-        // It was driven on a built one that is laid out like one of the game's: there it stays.
-        let built = on.and_then(TrackSource::parse_own);
-        if built.is_some_and(|t| fits.is_of(t))
-            && let there @ [_] = &self.built_place(fits)[..]
-        {
-            return there.to_vec();
-        }
-        let all = self.places_of(fits);
-        match on.and_then(ghost::race).filter(|t| all.contains(t)) {
-            Some(t) => vec![t],
-            None => all,
-        }
+    pub(in crate::app) fn places(&self, file: &str, on: Option<&str>) -> Vec<TrackSource> {
+        let fits = self.desk.links.places.get(file);
+        fits.map_or_else(Vec::new, |f| self.places_of(f, on))
     }
 
     /// The race whose ghosts can be seen now.
@@ -1010,22 +1023,10 @@ impl TmdsApp {
 
     // --- from the library onto the track -------------------------------------------------------------------
 
-    fn fits_here(&self, file: &str, track: TrackSource) -> bool {
-        let fits = self.desk.links.places.get(file);
-        fits.is_some_and(|f| f.is_of(track))
-    }
-
     /// The ghosts of a race that are in the library or only open, the oldest first.
     fn ghosts_of(&self, track: TrackSource) -> Vec<Known> {
         let desk = &self.desk;
-        let is_it = |t: &TrackSource| match track.layout {
-            Some(_) => t.layout == track.layout,
-            None => *t == track,
-        };
-        let is_here = |file: &str, on: Option<&str>| match &self.places(file, on)[..] {
-            [one] => is_it(one),
-            _ => false,
-        };
+        let is_here = |file: &str, on: Option<&str>| self.places(file, on)[..] == [track];
         let items = desk.library.index().into_iter().flat_map(|i| &i.items);
         let stored = items.filter(|i| i.kind == GHOST && !desk.unread.contains_key(&i.id));
         let stored = stored.filter(|i| is_here(&i.file, i.on.as_deref()));
@@ -1094,7 +1095,8 @@ impl TmdsApp {
     pub(super) fn put_on_track(&mut self, held: &Held) {
         let (file, name) = (&held.file, &held.name);
         let here = self.open_race();
-        let is_here = here.is_some_and(|t| self.fits_here(&file.sha1, t));
+        let places = self.places(&file.sha1, held.on.as_deref());
+        let is_here = here.is_some_and(|t| places.contains(&t));
         if !is_here || self.desk.links.of(&file.sha1).is_some() {
             // Another track is open by now.
             return;
@@ -1135,14 +1137,14 @@ impl TmdsApp {
     }
 
     /// Somebody wants to see a ghost on its track.
-    pub(super) fn watch(&mut self, file: &str) {
+    pub(in crate::app) fn watch(&mut self, file: &str) {
         self.know_places();
         let items = self.desk.library.index().and_then(|i| i.with_file(file));
         let open = self.desk.ghosts.iter().find(|g| g.held.file.sha1 == file);
         let on = items.and_then(|i| i.on.clone());
         let on = on.or_else(|| open.and_then(|g| g.held.on.clone()));
         match self.places(file, on.as_deref())[..] {
-            [] if self.is_of_a_built_one(file) => self.warn(NOT_OPEN.into(), None),
+            [] if self.is_of_a_built_one(file, on.as_deref()) => self.warn(NOT_OPEN.into(), None),
             [] => self.warn(NO_RACE.into(), None),
             [track] => self.watch_there(file, track),
             ref several => {
@@ -1177,8 +1179,13 @@ impl TmdsApp {
         self.desk.page = Page::Views;
         let is_driving = self.host.shell().session().state().drive.is_on();
         if self.open_race() != Some(on) || is_driving {
+            let mut is_shown = false;
             for v in &mut self.source_views {
-                v.open_track(on);
+                is_shown |= v.open_track(on);
+            }
+            if !is_shown {
+                // Its save has just been closed.
+                return self.warn(NOT_OPEN.into(), None);
             }
         }
         self.desk.links.comes_again(file);

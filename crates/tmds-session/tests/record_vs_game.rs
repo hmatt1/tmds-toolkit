@@ -154,7 +154,7 @@ fn every_equation_gives_the_games_number_again() {
     let list = include_str!("../../tmds-oracle/tests/emulator_traces.txt").lines();
     let names = list.filter_map(|l| l.split(' ').next().filter(|n| n.ends_with(".jsonl")));
     let files: Vec<PathBuf> = names.map(|n| folder.join(n)).collect();
-    assert!(files.len() >= 200, "only {} traces", files.len());
+    assert!(files.len() >= 205, "only {} traces", files.len());
 
     let next = AtomicUsize::new(0);
     let total = Mutex::new((0usize, 0usize, BTreeMap::<Rule, usize>::new(), Vec::new()));
@@ -228,5 +228,5 @@ fn every_equation_gives_the_games_number_again() {
         assert_eq!(proof.always_zero(), NOTHING);
         assert!(proof.blunt(0.03).iter().all(|at| at.0 == Rule::Drag));
     }
-    assert!(steps * every > 647_000);
+    assert!(steps * every > 675_000);
 }

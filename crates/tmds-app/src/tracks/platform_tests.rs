@@ -36,7 +36,7 @@ pub(crate) fn held(now: &[String]) -> Json {
 
 impl Hall {
     /// Somebody sits down at the wheel, and the car is there.
-    fn sit_down(&mut self) {
+    pub(super) fn sit_down(&mut self) {
         self.call_person("drive.start", json!({}));
         self.wait("the car", |h| h.v.playback.state().drive.wheel().is_some());
         self.frames(2);

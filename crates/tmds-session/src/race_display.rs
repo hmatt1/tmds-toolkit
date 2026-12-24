@@ -113,6 +113,8 @@ impl State {
         if !self.doc.effect(Effect::RaceDisplay).on {
             return None;
         }
+        let race = self.race.as_ref();
+        let has_splits = race.is_some_and(Race::has_times_at_checkpoints);
         let driver = |k: GhostKey| self.race.as_ref()?.driver(k).map(AsRef::as_ref);
         if self.drive.is_on() {
             let w = self.drive.wheel()?;
@@ -128,11 +130,9 @@ impl State {
                 kmh: w.kmh(),
                 lap: w.lap(),
                 // The game has none there.
-                split: last
-                    .filter(|_| w.retries().is_none())
-                    .and_then(|(split, at)| {
-                        ShownSplit::at(&split, step - at, w.against.and_then(driver))
-                    }),
+                split: last.filter(|_| has_splits).and_then(|(split, at)| {
+                    ShownSplit::at(&split, step - at, w.against.and_then(driver))
+                }),
             });
         }
         let (key, d) = self.focus()?;
@@ -144,14 +144,13 @@ impl State {
         // Where the timeline ends the race stands, and the time is to be read.
         let is_over = self.stage.transport.ticks() >= self.end();
         let lap = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
-        let is_platform = self.race.as_ref().is_some_and(Race::is_platform);
         Some(RaceDisplay {
             clock: (own >= 0.0).then_some(live.raw),
             is_clock_seen: is_over || finish.is_none_or(|s| is_seen(since(s))),
             retries: self.retries_so_far(key, d, own),
             kmh: live.kmh,
             lap: (lap(live.lap.0), lap(live.lap.1)),
-            split: last.filter(|_| own >= 0.0 && !is_platform).and_then(|s| {
+            split: last.filter(|_| own >= 0.0 && has_splits).and_then(|s| {
                 let other = against.filter(|k| *k != key).and_then(driver);
                 ShownSplit::at(s, since(s), other)
             }),

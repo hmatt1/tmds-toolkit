@@ -96,6 +96,7 @@ impl TracksView {
     }
 
     fn no_race(&self) -> Result<(), tmds_session::Error> {
+        self.driven.replace(None);
         self.playback.studio.bring_race(None, None);
         Ok(())
     }
@@ -130,10 +131,21 @@ impl TracksView {
         });
         self.playback.studio.bring_race(Some(race), reader);
         let balloon = self.options.balloon_variant;
-        self.playback
-            .studio
-            .bring_grounds(balloon, self.ground_of(track));
+        self.driven.replace(Some((track, balloon)));
+        self.playback.studio.bring_grounds(balloon, self.grounds());
         Ok(())
+    }
+
+    /// What somebody should know before they drive on the open track. It stays there, however many have driven.
+    fn before_the_drive(&self) -> Option<String> {
+        let o = self.opened.as_ref()?;
+        match &o.own {
+            Some(own) => own.before_the_drive(),
+            None if o.track.source.kind == tmds_core::tracks::TrackKind::Puzzle => {
+                Some(scene::PUZZLE_AS_GIVEN.into())
+            }
+            None => None,
+        }
     }
 
     /// The ghosts' part of a frame, before the picture: keys, loading, and the bar under the picture.
@@ -153,6 +165,9 @@ impl TracksView {
                 return;
             }
             egui::Panel::bottom("tracks_ghosts").show(ui, |ui| self.ghost_bar(ui));
+            if let Some(text) = self.before_the_drive() {
+                egui::Panel::bottom("tracks_before").show(ui, |ui| ui.weak(text));
+            }
             self.kept_line(ui);
         }
     }

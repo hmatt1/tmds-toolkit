@@ -1010,7 +1010,7 @@ impl TmdsApp {
             && let Some((file, number)) = self.desk.ghosts_waiting.pop_front()
         {
             let by_hand = number >= self.desk.by_hand_from;
-            let (hash, places) = (file.sha1.clone(), self.places_for(&file.facts));
+            let (hash, places) = (file.sha1.clone(), self.places_for(&file.facts, None));
             let here = self.open_race();
             let here = here.filter(|t| self.is_of(&file.facts, *t));
             self.has_file(&hash);
@@ -1072,7 +1072,7 @@ impl TmdsApp {
         let mut watch = None;
         if let Some(held) = alone {
             text.push_str(&self.where_it_fits(&held.file, held.on.as_deref()));
-            let places = self.places_for(&held.file.facts);
+            let places = self.places_for(&held.file.facts, held.on.as_deref());
             watch = (!places.is_empty()).then(|| Do::Watch(held.file.sha1.clone()));
         }
         let full = self.full_text();
@@ -1102,7 +1102,7 @@ impl TmdsApp {
         let mut text = HERE.ghosts_kept(ids.len());
         let mut watch = None;
         if let (1, Some(facts)) = (ids.len(), item.ghost.clone()) {
-            let places = self.places_for(&facts);
+            let places = self.places_for(&facts, item.on.as_deref());
             text.push_str(&self.fits(&facts, &places));
             watch = (!places.is_empty()).then(|| Do::Watch(item.file.clone()));
         }
@@ -1114,10 +1114,7 @@ impl TmdsApp {
     }
 
     fn where_it_fits(&mut self, file: &WholeGhost, on: Option<&str>) -> String {
-        let mut places = self.places_for(&file.facts);
-        if let Some(on) = on.and_then(crate::library::ghost::race) {
-            places.retain(|t| *t == on);
-        }
+        let places = self.places_for(&file.facts, on);
         self.fits(&file.facts, &places)
     }
 
@@ -1143,10 +1140,10 @@ impl TmdsApp {
         if self.desk.game.is_some() {
             let places = self.places(file, on);
             all.push(match (&places[..], facts.track) {
-                ([], Some(_)) => {
+                ([], Some(_)) if self.is_of_a_built_one(file, on) => {
                     "on a track that somebody has built, in none of the open saves".into()
                 }
-                ([], None) => "fits none of the game's races and platform tracks".into(),
+                ([], _) => "fits none of the game's races and platform tracks".into(),
                 ([one], Some(_)) => self.place_name(one),
                 (several, _) => format!("fits {}", names(several)),
             });

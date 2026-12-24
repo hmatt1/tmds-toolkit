@@ -318,13 +318,10 @@ pub struct Placement {
     pub index0_has_same_id_neighbour: bool,
 }
 
-/// So many bytes a track may load ([`Placement::bytes_to_load`]) and is still known to be loaded by the game, about: of 15 made-up tracks the emulator loaded all
-/// 13 up to 904 KB and stopped for good on the two with 1023 and 1096 KB (custom-tracks.md 5.1).
-pub const LOADS_SURELY: usize = 900 * 1024;
-
 impl Placement {
     /// How many bytes of the game's files its blocks need while it is loaded: each model once, however often it stands there, and each shape once per collision
-    /// variant. `size`: of a file, by its path. The game has no limit for this and does not look whether there is room left.
+    /// variant. `size`: of a file, by its path. What that means for the
+    /// original game: custom-tracks.md 5.1.
     pub fn bytes_to_load(&self, size: &dyn Fn(&str) -> usize) -> usize {
         let (mut models, mut shapes) = (BTreeSet::new(), BTreeSet::new());
         for p in &self.pieces {

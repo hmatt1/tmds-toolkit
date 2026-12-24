@@ -38,7 +38,12 @@ fn save(slots: &[(usize, &Packed)]) -> Vec<u8> {
 impl App {
     fn own_track(&mut self, track: TrackSource) {
         let views = self.app.source_views.iter_mut();
-        views.for_each(|v| v.open_track(track));
+        assert_eq!(
+            views
+                .filter_map(|v| v.open_track(track).then_some(()))
+                .count(),
+            1
+        );
         self.rest();
         assert_eq!(self.open_race(), track.name());
     }
@@ -182,4 +187,103 @@ fn a_copy_of_a_game_track_keeps_its_own_drives() {
     b.open(&dir.file("Anna.ghost", &file));
     b.rest();
     b.says("It was driven on Stadium A1.");
+}
+
+/// The save with the copy is gone: its drives are not those of the game's track that is laid out alike, and none of them is the best there.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn drives_of_a_copy_that_is_not_open_stay_away() {
+    let dir = Folder::new("own-copy-gone");
+    let copy = like("sta/practice/0", 0);
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.open(&dir.file("copy.sav", &save(&[(0, &copy)])));
+    a.rest();
+    a.track("sta/practice/0");
+    a.drive(120);
+    a.own_track(known_as(&copy));
+    a.drive(160);
+    // Through a library in a file it is the same.
+    a.go_to_library();
+    a.press("Export my library\u{2026}");
+    a.turns(2);
+    a.press("Save the file\u{2026}");
+    a.rest();
+    let (_, zip) = a.app.desk.saver.saved.pop().expect("a file");
+    drop(a);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let index = kept.index.as_mut().expect("a list");
+        index
+            .items
+            .retain(|i| i.kind != crate::library::index::SAVE);
+    }
+    let mut c = with_game(&Memory::default());
+    c.open(&dir.file("all.zip", &zip));
+    c.rest();
+    for mut a in [with_game(&memory), c] {
+        let has_the_save = !a.app.desk.saves.is_empty();
+        a.track("sta/practice/0");
+        assert_eq!(a.names_there(), ["Drive 1"]);
+        let items = a.items();
+        let second = items.iter().find(|i| i.name == "Drive 2").expect("kept");
+        let there = a.app.places(&second.file, second.on.as_deref());
+        assert_eq!(there.len(), usize::from(has_the_save));
+        assert!(there.iter().all(|t| t.layout.is_some()));
+        if has_the_save {
+            continue;
+        }
+        a.go_to_library();
+        a.says("on a track that somebody has built, in none of the open saves");
+        a.app.watch(&second.file);
+        a.turns(3);
+        a.says("Open the save which has that track to watch it.");
+        assert_eq!(a.open_race(), "sta/practice/0");
+    }
+}
+
+/// One layout as a race and as a platform track: two tracks. Each drive stays on the one it was driven on, also the next time, and one from elsewhere goes to
+/// the one that is rated like it.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_race_and_a_platform_track_with_one_layout() {
+    let dir = Folder::new("own-both");
+    let race = like("sta/easy/1", 1);
+    let platform = Packed {
+        platform: true,
+        ..race.clone()
+    };
+    let both = save(&[(2, &race), (7, &platform)]);
+    let (on_race, on_platform) = (known_as(&race), known_as(&platform));
+    assert_eq!(on_race.layout, on_platform.layout);
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.open(&dir.file("both.sav", &both));
+    a.rest();
+    a.own_track(on_race);
+    a.drive(120);
+    a.own_track(on_platform);
+    a.drive(160);
+    let files = [1, 2].map(|n| a.app.host.studio().read().file_of(n).expect("a file"));
+    drop(a);
+    let mut a = with_game(&memory);
+    // Whichever comes first.
+    for _ in 0..2 {
+        a.own_track(on_platform);
+        assert_eq!(a.names_there(), ["Drive 2"]);
+        a.own_track(on_race);
+        assert_eq!(a.names_there(), ["Drive 1"]);
+    }
+    let mut b = with_game(&Memory::default());
+    b.open(&dir.file("both.sav", &both));
+    b.rest();
+    b.track("des/easy/1");
+    for (n, file) in files.iter().enumerate() {
+        b.open(&dir.file(&format!("Anna {n}.ghost"), file));
+        b.rest();
+    }
+    b.own_track(on_race);
+    assert_eq!(b.names_there(), ["Anna 0"]);
+    b.own_track(on_platform);
+    assert_eq!(b.names_there(), ["Anna 1"]);
 }

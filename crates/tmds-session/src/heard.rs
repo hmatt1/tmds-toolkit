@@ -540,8 +540,11 @@ impl Motion {
             car: world.car.car,
             worth: Worth::Exact,
             start: start_of(world),
-            // Record 0 is written in the update after the "go", but before the car moves: it holds the car as the "go" has left it.
-            first: -go.map_or(COUNTDOWN as i64 - 1, |i| i as i64),
+            // Record 0 is written in the update after the "go", but before the car moves: it holds the car as the "go" has left it. In a puzzle that is the
+            // update of the "go" itself, so it holds the car of the one before (`Drive::first_record_update`).
+            first: -go.map_or(COUNTDOWN as i64 - 1, |i| {
+                i as i64 - i64::from(world.rules == tmds_sim::Rules::Puzzle)
+            }),
             looks: Looks::of(world.car.car, &moments),
             moments,
         }

@@ -373,10 +373,13 @@ pub struct Race {
     pub(crate) countdown_of: Option<GhostKey>,
 }
 
-/// Whether a track can be driven here, as far as its name says that: races and platform tracks, the game's and those that somebody has built
-/// (`docs/studio/more-tracks.md`).
+/// Whether a track can be driven here, as far as its name says that: races and platform tracks, the game's and those that somebody has built, and puzzles as
+/// they are given (`docs/studio/more-tracks.md`).
 pub fn can_drive(t: &TrackSource) -> bool {
-    matches!(t.kind, TrackKind::Race | TrackKind::Platform)
+    matches!(
+        t.kind,
+        TrackKind::Race | TrackKind::Platform | TrackKind::Puzzle
+    )
 }
 
 impl Race {
@@ -409,7 +412,7 @@ impl Race {
             .ok_or_else(|| Error::unavailable("no_race", "This track cannot be driven here."))
     }
 
-    /// `None` for a track that nobody can drive here. The game has ghosts for its races only; a platform track begins without any. Their skins are the
+    /// `None` for a track that nobody can drive here. The game has ghosts for its races only; a platform track or a puzzle begins without any. Their skins are the
     /// ones the game's rule gives them.
     pub fn new(
         source: TrackSource,

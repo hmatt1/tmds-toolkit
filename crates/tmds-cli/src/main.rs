@@ -808,15 +808,19 @@ fn tracks_show(rom_path: &Path, name: &str, json: bool, balloon: u8, lang: &str)
         balloon_variant: balloon,
     };
     let track = lib.load(&vfs, &source, options)?;
+    let is_puzzle = source.kind == tmds_core::tracks::TrackKind::Puzzle;
+    let stock = is_puzzle
+        .then(|| lib.puzzle_stock(&vfs, &source))
+        .transpose()?;
     let texts = strings_cmd::load(&vfs, language)?;
     let display = match source.display_key() {
         Some(k) => source.display_name(texts.get(k.as_bytes())),
         None => source.display_name(b""),
     };
     let text = if json {
-        tracks_cmd::show_json(&lib, &track, &display)?
+        tracks_cmd::show_json(&lib, &track, &display, stock.as_deref())?
     } else {
-        tracks_cmd::show_text(&lib, &track, &display)?
+        tracks_cmd::show_text(&lib, &track, &display, stock.as_deref())?
     };
     write_stdout(text.as_bytes())
 }

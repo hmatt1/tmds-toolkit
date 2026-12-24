@@ -150,7 +150,7 @@ impl Tracks for &'static Game {
             return Err(Error::unavailable("own_track", text));
         }
         if !can_drive(&source) {
-            let text = "only races and platform tracks can be opened here; in tracks.list they have can_drive";
+            let text = "only races, platform tracks and puzzles can be opened here; in tracks.list they have can_drive";
             return Err(Error::unavailable("no_race", text));
         }
         self.placed(self.load(source, balloon).map_err(failed)?, balloon)
@@ -191,6 +191,18 @@ impl Tracks for &'static Game {
             }
             _ => Json::Null,
         };
+        // What a puzzle gives to build with.
+        let stock = (source.kind == TrackKind::Puzzle)
+            .then(|| self.library.puzzle_stock(&self.vfs, &source))
+            .transpose()
+            .map_err(|e| failed(e.to_string()))?;
+        let environment_of = tmds_core::tracks::env_short(t.table.environment);
+        let stock = stock.map(|all| {
+            let one = |s: &tmds_core::tracks::Stock| {
+                json!({ "block": format!("{environment_of}/{:#04x}", s.id), "count": s.count })
+            };
+            all.iter().map(one).collect::<Vec<Json>>()
+        });
         // With laps the line itself is counted as one by the game.
         let line = u8::from(t.table.lap_count > 1);
         let checkpoints = t.placement.checkpoint_count.saturating_sub(line);
@@ -203,6 +215,7 @@ impl Tracks for &'static Game {
             "checkpoints": checkpoints,
             "blocks": t.table.pieces.len(),
             "medals": medals,
+            "to_build_with": stock,
             "start_m": t.start.as_ref().map(|s| s.matrix.m[3].map(fx::to_f64)),
         }))
     }

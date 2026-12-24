@@ -810,8 +810,15 @@ impl Wheel {
         let first = self.sim.drive().attempt().first;
         self.marks().flat_map(move |m| {
             let step = (m.update - first) as i64 + 1 - COUNTDOWN;
-            points(self.world(), &m.events).map(move |s| (s, step))
+            let late = self.finish_is_late();
+            points(self.world(), &m.events).map(move |s| (s, step - late(&s)))
         })
+    }
+
+    /// A puzzle notes its finish one update after the line was crossed (`PuzzleTestDrive::update`). The clock stands since the crossing.
+    fn finish_is_late(&self) -> impl Fn(&Split) -> i64 + use<> {
+        let is_puzzle = self.world().rules == tmds_sim::Rules::Puzzle;
+        move |s| i64::from(is_puzzle && s.point == SplitPoint::Finish)
     }
 
     /// What has happened in this attempt, up to the finish: the car rolls on, and what it crosses then counts for nothing.
@@ -1738,6 +1745,7 @@ impl Wheel {
         let mut out = Vec::new();
         for m in self.marks() {
             let step = (m.update - first) as i64 + 1 - COUNTDOWN;
+            let late = self.finish_is_late();
             let mut add = |what| out.push(Happened { step, what });
             if let Some(to) = m.events.put_back {
                 add(Happening::PutBack {
@@ -1751,11 +1759,13 @@ impl Wheel {
                 add(Happening::Started);
             }
             for s in points(self.world(), &m.events) {
-                add(Happening::Split {
+                let step = step - late(&s);
+                let what = Happening::Split {
                     place: s.point.into(),
                     time_raw: s.time_raw,
                     time_s: seconds(s.time_raw),
-                });
+                };
+                out.push(Happened { step, what });
             }
         }
         let too_many = out.len().saturating_sub(MOST_EVENTS);

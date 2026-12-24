@@ -185,20 +185,25 @@ fn missing_text(m: Missing) -> String {
 }
 
 impl OwnTrack {
-    /// What somebody should know before they drive there, in one line. `None`: nothing out of the ordinary.
-    pub fn before_the_drive(&self) -> Option<&'static str> {
-        let lacks = |m: &Missing| self.missing.contains(m);
-        if lacks(&Missing::Finish) {
-            return Some("This track has no finish: you can drive, but not arrive.");
-        }
-        if lacks(&Missing::Laps) {
-            return Some("This track is set to 0 laps: you can drive, but not arrive.");
-        }
-        let several = |m: &Missing| matches!(m, Missing::SingleStart(_));
-        let several = self.missing.iter().any(several);
-        several.then_some(
-            "This track has more than one start. You begin at the one that comes first in the save.",
-        )
+    /// What somebody should know before they drive there. `None`: nothing out of the ordinary.
+    pub fn before_the_drive(&self) -> Option<String> {
+        let lines = self.missing.iter().filter_map(|m| match m {
+            Missing::Finish => {
+                Some("This track has no finish: you can drive, but not arrive.")
+            }
+            Missing::Laps => {
+                Some("This track is set to 0 laps: you can drive, but not arrive.")
+            }
+            Missing::SingleStart(_) => Some(
+                "This track has more than one start. You begin at the one that comes first in the save.",
+            ),
+            Missing::SeparateFinish => {
+                Some("Here a lap ends at the start and at the finish, whichever you cross.")
+            }
+            _ => None,
+        });
+        let all: Vec<&str> = lines.collect();
+        (!all.is_empty()).then(|| all.join(" "))
     }
 }
 
@@ -319,17 +324,21 @@ pub fn selected_slot(name: &str) -> Option<Result<(Option<String>, u8), String>>
 
 impl TracksView {
     /// Opens a track that somebody has built, by its layout: the first one in the open saves that is it. A race and a platform track are two.
-    pub(super) fn open_layout(&mut self, track: TrackSource) {
+    /// Whether there is one.
+    pub(super) fn open_layout(&mut self, track: TrackSource) -> bool {
         self.make_rows();
         let is_it = |s: &&Slot| s.track().and_then(PackedTrack::identity) == Some(track);
         let found = self.own.saves.iter().find_map(|l| {
             let slot = l.open.save.used_slots().find(is_it)?;
             Some((l.open.id, source_of(slot)))
         });
-        let Some((id, source)) = found else { return };
+        let Some((id, source)) = found else {
+            return false;
+        };
         (self.own.arrived, self.own.listed, self.own.current) = (None, true, id);
         self.open(source);
         self.reveal = true;
+        true
     }
 
     /// Takes the saves that are open now.
@@ -623,7 +632,7 @@ impl TracksView {
         }
         ui.add_space(6.0);
         ui.strong("Ghosts");
-        ui.label("A save doesn't keep any drives, and the game has medal ghosts only for its own races. What you drive here and keep belongs to this track as it is now: with another block or another number of laps it is another track.");
+        ui.label("A save doesn't keep any drives, and the game has medal ghosts only for its own races. What you drive here and keep belongs to this track as it is now: with another block, another number of laps, or its blocks saved in another order it is another track.");
         if !self.stock_names.is_empty() {
             ui.add_space(6.0);
             let title = format!("Blocks from the shop ({})", self.stock_names.len());

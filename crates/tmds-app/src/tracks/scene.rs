@@ -15,9 +15,8 @@ use std::rc::Rc;
 
 use tmds_core::custom::{RetryGoals, TimeGoals, TrackHeader};
 use tmds_core::hzc::Hzc;
-use tmds_core::lua::{Evaluated, TableId, Value};
 use tmds_core::nsbmd::{Nsbmd, bind};
-use tmds_core::pieces::{CodeTables, Environment, Role, collision_file, model_file, parse_id};
+use tmds_core::pieces::{CodeTables, Environment, Role, collision_file, model_file};
 use tmds_core::tracks::{
     self as core, Difficulty, HudTime, Medals, Mtx43, TimeOfDay, Track, TrackKind, TrackSource,
     TrackTable, TriggerKind,
@@ -718,11 +717,15 @@ pub fn kind_hint(k: TrackKind) -> &'static str {
         TrackKind::Race => "Drive from the start to the finish as fast as you can.",
         TrackKind::Platform => "Reach the finish with as few retries as possible.",
         TrackKind::Puzzle | TrackKind::PuzzleLayout => {
-            "Only part of the track is here: you build the rest yourself, then race it."
+            "Only part of the track is here. The game lets you build the missing blocks first. That comes with the track builder."
         }
         TrackKind::Prebuild => "The small track the editor gives you when you start a new one.",
     }
 }
+
+/// What is said before somebody drives on a puzzle.
+pub const PUZZLE_AS_GIVEN: &str =
+    "The game lets you build the missing blocks first. That comes with the track builder.";
 
 /// A track's name as the game builds it (§1.3), from the text of its key, with a space before the letter and
 /// number. Without the text (a language file that cannot be read): the English word.
@@ -969,89 +972,6 @@ impl Header {
             TrackKind::Platform | TrackKind::Prebuild => blocks,
         }
     }
-}
-
-// --- a puzzle's blocks --------------------------------------------------------------------------------------
-
-/// A block a puzzle gives the player, and how many.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stock {
-    pub id: u8,
-    pub count: i32,
-}
-
-/// Folder entries visited at most in a puzzle layout (as tmds-core's catalog walk).
-const MAX_STOCK_ENTRIES: usize = tmds_core::pieces::MAX_ENTRY_VISITS;
-
-/// The blocks of a puzzle's `-Layout` chunk (§1.4): its `TopFolder` walked depth first, entries
-/// `{slot, block table or folder name, stock}` (track-pieces.md §1.2), `slot >> 12` and `stock >> 12`. Entries with
-/// a negative slot or no stock are placeholders the editor bar never shows and are left out. The same block in two
-/// places would be listed twice, as the editor keeps a stock per slot; none of the ROM's layouts has that (asserted in
-/// `rom_tests`).
-///
-/// # Errors
-/// No `TopFolder`, a malformed entry, or more folders or entries than the limits.
-pub fn puzzle_stock(ev: &Evaluated) -> Result<Vec<Stock>, String> {
-    let folder = |name: &[u8]| -> Option<TableId> {
-        match ev.global(name) {
-            Some(Value::Table(t)) => Some(t),
-            _ => None,
-        }
-    };
-    let top = folder(b"TopFolder").ok_or("no TopFolder table")?;
-    let mut out = Vec::new();
-    let mut stack = vec![(ev.entries(top), 0usize)];
-    let mut visits = 0usize;
-    while let Some((it, depth)) = stack.last_mut() {
-        let depth = *depth;
-        let Some((_, v)) = it.next() else {
-            stack.pop();
-            continue;
-        };
-        visits += 1;
-        if visits > MAX_STOCK_ENTRIES {
-            return Err(format!("more than {MAX_STOCK_ENTRIES} entries"));
-        }
-        let Value::Table(entry) = v else {
-            return Err(format!("a folder entry is a {}", v.type_name()));
-        };
-        let field = |i: i32| {
-            ev.entries(entry)
-                .find(|(k, _)| *k == Value::Number(i << 12))
-                .map_or(Value::Nil, |(_, v)| v)
-        };
-        match field(2) {
-            Value::String(name) => {
-                if depth >= tmds_core::pieces::MAX_FOLDER_DEPTH {
-                    return Err("folders nested too deeply".into());
-                }
-                if let Some(t) = folder(ev.str(name)) {
-                    stack.push((ev.entries(t), depth + 1));
-                }
-            }
-            Value::Table(piece) => {
-                let id = ev
-                    .entries(piece)
-                    .find(|(k, _)| *k == Value::Number(1 << 12));
-                let Some((_, Value::String(id))) = id else {
-                    return Err("a block entry has no id".into());
-                };
-                let id = parse_id(ev.str(id))?;
-                let id = u8::try_from(id).map_err(|_| format!("block id {id} is over 255"))?;
-                let (Value::Number(slot), Value::Number(stock)) = (field(1), field(3)) else {
-                    return Err(format!("block 0x{id:02x} has no slot or stock"));
-                };
-                if slot >> 12 >= 0 && stock >> 12 > 0 {
-                    out.push(Stock {
-                        id,
-                        count: stock >> 12,
-                    });
-                }
-            }
-            other => return Err(format!("a folder entry holds a {}", other.type_name())),
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

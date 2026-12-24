@@ -389,6 +389,9 @@ author retries ≠ 0xFF. Say "The author has not finished this track yet".
 
 The game does not test whether the checkpoints can be reached or the blocks connect. A viewer should not claim it.
 
+**Seen in the running game** (melonDS, 2026-12-24): in its editor a new block takes the place of what it covers, so blocks never lie in each other there; the flag refuses a track without a start, with two, without a finish, and one with a multilap block
+that has another start or finish or no checkpoint; the cost ends at 260, and the block that reaches it may go over; blocks go up to row 19; the goals are the test drive's time + 2, + 5 and + 10 s; a name has at most 10 characters.
+
 ### 5.1 Tracks that the game cannot load
 
 Nothing in the game looks whether a track is too much for it. Two things are:

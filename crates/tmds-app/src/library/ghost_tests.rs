@@ -310,9 +310,14 @@ fn a_race_is_known_by_its_start() {
     let print = |t: &TrackSource| Print([t.number + 1; 20]);
     let prints = move |t: &TrackSource| {
         counts.set(counts.get() + 1);
-        if t.kind == TrackKind::Platform {
+        if t.kind != TrackKind::Race {
             let n = t.progress_index().expect("one of 15");
-            return Some(Print([100 + n; 20]));
+            let first = if t.kind == TrackKind::Platform {
+                100
+            } else {
+                150
+            };
+            return Some(Print([first + n; 20]));
         }
         (t.number != 1).then(|| Print([t.number + 1; 20]))
     };
@@ -346,8 +351,10 @@ fn a_race_is_known_by_its_start() {
     // The game has no ghosts on its platform tracks: only the fingerprint tells.
     let fifth = TrackSource::parse("pla/easy/1").expect("a track");
     assert_eq!(races.places(&driven(2048, 1, Print([104; 20]))), [fifth]);
+    let puzzle = TrackSource::parse("puz/easy/1").expect("a puzzle");
+    assert_eq!(races.places(&driven(2048, 1, Print([154; 20]))), [puzzle]);
     assert!(races.places(&ghost(2048, 1)).is_empty());
-    assert_eq!(asked.get(), 3 + 15, "each once");
+    assert_eq!(asked.get(), 3 + 15 + 15, "each once");
 }
 
 #[test]
@@ -361,7 +368,14 @@ fn a_fingerprint_is_forty_digits() {
     }
     assert!(race("sta/extreme/4").is_some());
     assert!(race("pla/easy/1").is_some());
-    for no_race in ["puz/easy/1", "slot 3", "../sta/easy/0", ""] {
+    assert!(race("puz/easy/1").is_some());
+    for no_race in [
+        "puz/easy/1-Layout",
+        "tracks/prebuild0",
+        "slot 3",
+        "../sta/easy/0",
+        "",
+    ] {
         assert!(race(no_race).is_none(), "{no_race}");
     }
 }

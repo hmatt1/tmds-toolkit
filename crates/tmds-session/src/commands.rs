@@ -941,7 +941,7 @@ of_the_host! {
         track: Option<TrackName>,
     }
 
-    /// Opens a race, with its medal ghosts and the project's own, or a platform track, which has only the project's. Whoever drives on the one before does not any more; the ghosts stay in the project.
+    /// Opens a race, with its medal ghosts and the project's own, or a platform track or a puzzle as it is given, which have only the project's. Whoever drives on the one before does not any more; the ghosts stay in the project.
     Job TracksOpen = "tracks.open" {
         /// Which one, like `sta/easy/0`, or by its name in the app, like `Stadium B1`.
         track: TrackName,

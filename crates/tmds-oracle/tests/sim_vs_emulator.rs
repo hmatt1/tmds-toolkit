@@ -1339,7 +1339,7 @@ fn emulator_traces_agree() {
         );
         listed.insert(name);
     }
-    assert!(listed.len() >= 200, "the list is short: {}", listed.len());
+    assert!(listed.len() >= 205, "the list is short: {}", listed.len());
     // A trace that somebody has just made is not compared before it is in the list.
     files.retain(|(name, _)| {
         let is_listed = listed.contains(name.as_str());
