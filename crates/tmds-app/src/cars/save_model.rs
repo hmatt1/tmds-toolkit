@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use tmds_core::cars::Look;
-use tmds_models::things;
+use tmds_models::things::{self, CarLook};
 
 use super::{CarsView, DataState, is_race};
 use crate::model_view::save_card::Has;
@@ -14,6 +14,7 @@ impl CarsView {
             let has = Has {
                 collision: false,
                 distance: self.look == Look::RaceNear,
+                landscape: false,
                 not_in_it: if is_race(self.look) {
                     ", and the shadow is not in the file"
                 } else {
@@ -21,12 +22,15 @@ impl CarsView {
                 },
             };
             card.ui(ui, has, |c| {
-                let look = if c.distance { Look::RaceFar } else { self.look };
-                let light = self.preset(self.lit_as_race(look));
-                let what = (self.car, self.skin, look);
+                let light = self.preset(self.lit_as_race(self.look));
+                let what = (self.car, self.skin, self.look);
+                let with = CarLook {
+                    stand: self.stand,
+                    distance: c.distance,
+                };
                 let read = |p: &str| self.library.read(p);
-                let made = things::car(what, self.stand, light, &data.library, &read);
-                Ok((made?, self.orbit.camera()))
+                let made = things::car(what, with, light, &data.library, &read);
+                Ok((made?, self.orbit.camera()).into())
             });
         }
         self.save_card = card;

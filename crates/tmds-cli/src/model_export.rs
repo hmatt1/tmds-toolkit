@@ -8,7 +8,7 @@ use tmds_core::rom::Rom;
 use tmds_core::tracks::TrackLibrary;
 use tmds_core::vfs::Vfs;
 use tmds_models::Light;
-use tmds_models::wanted::{self, What, Wishes};
+use tmds_models::wanted::{self, Wishes};
 
 use crate::{Result, read_rom, saves_cmd};
 
@@ -29,12 +29,15 @@ pub struct ExportArgs {
     /// Whose light it has.
     #[arg(long, value_enum, default_value = "game")]
     light: Lit,
-    /// A block or a track with what cars really drive on, as a second scene that most programs don't show at first.
+    /// A block or a track: also what cars really drive on, in a scene of its own, which most programs don't show at first.
     #[arg(long)]
     collision: bool,
-    /// The simpler model that the game shows from far away.
+    /// Also the simpler models that the game shows from far away, in a scene of their own.
     #[arg(long)]
     distance: bool,
+    /// A track: also its ground, its sky and what stands around it. They are far larger than the track.
+    #[arg(long)]
+    landscape: bool,
     /// A block as it is above the ground.
     #[arg(long)]
     raised: bool,
@@ -55,13 +58,14 @@ pub fn export(a: &ExportArgs) -> Result<()> {
         let file = a.output.display();
         return Err(format!("{file} exists (use --force to write over it)").into());
     }
-    let what = What::parse(&a.what);
+    let what = tmds_rpc::what(&a.what);
     let what = what.ok_or_else(|| format!("{}: name {}", a.what, wanted::EXAMPLES))?;
     let time = a.time_of_day.as_deref().map(saves_cmd::time_of_day);
     let wishes = Wishes {
         raised: a.raised,
         distance: a.distance,
         collision: a.collision,
+        landscape: a.landscape,
         time_of_day: time.transpose()?,
     };
     let data = read_rom(&a.rom)?;

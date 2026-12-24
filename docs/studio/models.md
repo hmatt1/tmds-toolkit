@@ -8,7 +8,7 @@ What somebody saves belongs to the makers of the game. Every file says that in i
 
 ## 1. The format
 
-**glTF 2.0, as one `.glb` file.** Blender reads it without help, and by their makers' word so do Windows, Godot, Unreal and three.js; it is an open standard with a
+**glTF 2.0, as one `.glb` file.** Blender, Godot and three.js open it without help (tried, 6), and by their makers' word so do Windows and Unreal; it is an open standard with a
 [checker](https://github.com/KhronosGroup/glTF-Validator); and everything is in one file, pictures included. OBJ knows neither parts nor colours at the corners, FBX is closed, STL has no pictures.
 
 The writer is our own: some 900 lines with its pictures and colours, and 560 for the reader. JSON, packing and check values come from crates that are in the tree already.
@@ -20,7 +20,7 @@ The writer is our own: some 900 lines with its pictures and colours, and 560 for
 | **Size** | 1 unit = **1 metre**. A cell of a track is 32 x 8 x 32 m, a car 3.9 to 5 m long | exact: the game's speedometer counts a unit as a metre, too |
 | **Directions** | X to the left, Y up, Z forward | exact: glTF has the same. Blender turns Y up into its own Z up by itself |
 | **Shape** | triangles, each corner at the very same place | exact. Strips and quads become triangles, in the same order |
-| **Names** | of the model, its shapes, materials and pictures | exact. A shape's name is in our note, since other programs don't show it |
+| **Names** | of the model, its shapes, materials and pictures | exact. A shape's name is in our note, since other programs don't show it. What decides the names of objects: 5 |
 | **Pictures** | PNG inside the file, whole texels without smoothing | exact, but as colours: a palette is not kept as one |
 | **Repeating, mirroring** | the same three ways in glTF | exact |
 | **Holes in a picture** | *cut out* (`MASK`) | exact |
@@ -34,8 +34,31 @@ The writer is our own: some 900 lines with its pictures and colours, and 560 for
 
 The game has no animations of pictures, materials or joints, so there are none to save ([nsbmd.md](../formats/nsbmd.md) 15).
 
-**What we write for ourselves.** Beside each material and shape is a small note (`extras.tmds`) with the DS's own values: its colours, light, transparency, reflection. Other programs
-pass over it. With it we get back exactly what was saved.
+### Our notes
+
+Beside each object, material and shape is a small note, `extras.tmds`, for whoever reads the file again. Other programs pass over it. **Files that people keep can't be changed afterwards, so this form stays.** What is added later gets new names,
+and a reader passes over names that it does not know. If something has to mean another thing, `version` becomes 2, and a reader that only knows 1 says that the file is from a newer toolkit.
+
+| At | What it says |
+|---|---|
+| the file (`asset`) | `version`, and what was `lost`, in sentences |
+| a **scene** | its `role`: `seen`, `collision` or `distance` |
+| an **object** | `version` and `role`, see below |
+| a **material** | `version`; `dif_amb`, `spe_emi` and `polygon_attr`: the DS's own values for colours, light and transparency; `colour`: whose colour the corners have, `light` (the game's light), `own` or `material`; for a mirror `reflection`: its size |
+| a **shape** | its name, `colour` as above, and what is needed to get back exactly what was saved: `lifted`, `no_direction` |
+
+| `role` of an object | What else |
+|---|---|
+| `block`, and its `collision` and `distance` | `block`: its name in every command, like `sta/0x07`; `turn`: 0 to 3 quarters to the left, seen from above; `raised`: which of its models above the ground. On a track also `number`, its place in the track's file |
+| `pillar` | the `block` that stands on it, with that one's `turn` and `number`; `pillar`: its own number |
+| `line` | `line`: `start`, `checkpoint` or `finish`; `number` as in the app; `width_m` and `height_m`: how far it reaches, with its middle at the object |
+| `track` | `track`, like `sta/easy/0`, if it is one of the game's. Of a person's own nothing is said. `time_of_day` |
+| `ground`, `sky`, `surroundings` | |
+| `car` for all of it, `body`, `wheel`, `hub`, `distance` | `car`, like `rally/3` (skins from 1 on); `look`, as `--select` has it; `which`: `front left` and so on |
+| `model` | any other |
+
+**Blender keeps the notes at objects and materials** if *Custom Properties* is ticked when saving there, and never those at shapes (5.2 and 4.4, tried). So the note at a material has to be enough to know whether the game's light is in the colours; a material that is
+used both ways is in the file twice. An object that somebody has renamed, moved or copied is still known by its note.
 
 ## 3. Light
 
@@ -68,37 +91,43 @@ Always so, and only said here:
 | Thing | In the file |
 |---|---|
 | A **model** | one object |
-| A **block** | one object, turned as it is shown, on the ground or raised, its cell's middle at 0. If wanted, its collision shape |
+| A **block** | one object, turned as it is shown, on the ground or raised, its cell's middle at 0 |
 | A **car** | body, wheels and hubs in the chosen skin, standing on the ground, each wheel with its middle on its axle. Looks as in the app: in a race, as others see it, in the shop, when choosing a skin. Only the first has wheels of its own |
-| A **track** | see below. If wanted, the collision shapes of all its blocks |
+| A **track** | see below |
 
 **A track** is a tree of objects, with the track's name at the top:
 
-- `Blocks`: each block at its place, called by the name of its model and its number on the track. Blocks of the same kind share their shape.
-- `Pillars` and `Surroundings`, if it has some, and `Ground`.
-- `Sky`, an object of its own, so that one click hides it.
+- `Blocks`: each block at its place, called by the name of its model and its number on the track: `Road 007`.
+- `Pillars`, if it has some.
 - `Lines`: empty objects without a shape, called `Start`, `Checkpoint 1`, `Finish`, where the game has its lines, and turned as they are.
+- **Only if ticked** the landscape: `Ground`, `Surroundings`, and `Sky`, an object of its own. A track's blocks reach over some 500 m, the landscape over 2400. Many programs begin with all of a file in view, and then the track is a small ring under a dome (tried
+  with three.js).
 
-The largest of the 123 has 1.1 MB (`pla/medium/0`), 209 objects are the most (`pla/medium/2`). Putting one together and writing it takes a tenth of a second at most, and Blender opens it in about 0.2 s (the first file after its start in 2 s).
+**Names don't depend on chance.** A shape is called after its model, `Road`, however often and wherever it is used, and an object after what it is. A single thing is always one object, turned or not. The same thing gives the same names and the same tree each time.
 
-**The collision shape** is what cars really drive on, coloured by what the car feels there. It is called `... collision` and lies in **a second scene** of the file, so that it does not cover the model. Blender 5.2 shows the first scene and
-leaves the second one's collection unticked. Blender 4.4 shows both at once: there one hides it by hand. glTF's own way of hiding something (`KHR_node_visibility`) is known to neither of them (tried).
+**A block that is turned gets shapes of its own,** `Road, turned 90`, since the light falls on it otherwise. So on a track a kind of block is there up to four times, with the same pictures. *Lit by the other program* needs it only once, unless it has reflections or
+lamps.
 
-**A block that is turned gets colours of its own,** since the light falls on it otherwise. So on a track a kind of block is there up to four times, once for each way it is turned, with the same pictures. *Lit by the
-other program* needs it only once.
+**Two more things if ticked, each in a scene of its own,** so that they don't lie over what is seen: glTF programs show the first scene.
 
-**Simpler models for the distance.** The game has some: most blocks have a second model, and a car has three. **Each becomes a file of its own.** glTF has an extension for putting them into one file (`MSFT_lod`), but Blender 4.4 and 5.2 don't
-know it: both show the simple model inside of the full one (tried). Making new simple models is T2.3 and comes later.
+- **The collision shape,** what cars really drive on, coloured by what the car feels there: `... collision`. Its materials are called after the surface (`Tarmac`, `Stone`).
+- **The game's simple models for the distance:** `... (distance)`. Most blocks have one, and a car in a race has the one that is shown of all others. A block without one is not in that scene.
+
+Blender 5.2 shows the first scene and leaves the collections of the others unticked. **Blender 4.4 shows all at once:** there one hides them by hand. glTF's own way of hiding something (`KHR_node_visibility`) is known to neither, and nor is its extension for simple models
+(`MSFT_lod`): both show the simple model inside of the full one (tried). New simple models, made by the program, come with scenery ([model-import.md](model-import.md) 8).
+
+**Sizes:** of the 123 tracks the largest has 0.9 MB, with everything ticked 1.6 MB (both `sta/extreme/0`). Putting one together and writing it takes 0.2 s at most, with everything 0.4 s. Blender opens it in 0.3 s (the first file after its start in 2 s).
 
 **Skins.** One file has one skin. An extension for all 16 in one (`KHR_materials_variants`) can follow, if somebody misses it.
 
-**In the app:** *Save as 3D model…* where one looks at the thing, with a small card: the light, and where there is one, the collision shape and the simple model for the distance (`model_view/save_card.rs`; each view only says what it shows).
+**In the app:** *Save as 3D model…* where one looks at the thing, on a track under *More options*. The card is at the edge, so that one can turn the view, which decides the light and the reflections. After saving it says what the file has not
+(`model_view/save_card.rs`; each view only says what it shows). In the model viewer that includes parts of a file that could not be read.
 
-**By command:** `tmds models export <rom> <what> <file.glb>`, with `what` as the app's `--select` has it (`sta/0x07`, `desert/3/race`, `sta/easy/0`) or a model's path; `--light program`, `--collision`, `--distance`, `--raised`,
-`--time-of-day`, `--force`. For programs it is `models.export` ([commands.md](commands.md)), under the same rules for files as every other command. It is a query and no job: it takes less time than a picture. Both look at the thing
+**By command:** `tmds models export <rom> <what> <file.glb>`, with `what` as the app's `--select` has it (`sta/0x07`, `desert/3/race`, `sta/easy/0`), a track also by its name (`Stadium B1`), or a model's path; `--light program`, `--collision`, `--distance`, `--landscape`,
+`--raised`, `--time-of-day`, `--force`. For programs it is `models.export` ([commands.md](commands.md)), under the same rules for files as every other command. It is a query and no job: it takes less time than a picture. Both look at the thing
 from the place where the app looks first, so *light as in the game* can differ a little from what somebody has saved in the app.
 
-**On the web** it is the same code: a track saved in Chrome and in Edge with the other program's light is byte for byte the one of `tmds`. The site's download grows by 55 KB.
+**On the web** it is the same code: a track saved in Chrome and in Edge with the other program's light is byte for byte the one of `tmds`. The site's download grows by 71 KB.
 
 **Only an idea:** a ghost's drive as an animation of its car, or its line as a curve.
 
@@ -109,14 +138,16 @@ from the place where the app looks first, so *light as in the game* can differ a
 - **Drawn again:** a Stadium bend, the Desert's start and the Rally car, 640 x 480, without haze. Our renderer draws the original, the file with our notes, and the file as every other program understands it: **no pixel
   differs**. Of a whole track (`sta/easy/0`) 96 of 307,200 pixels do, 41 of them clearly, most likely since the game's quarter turns are a hair off and a file can only have real ones. (`files_look_like_the_original`) The third holds from where one looked when saving; from
   elsewhere the light and the reflections stay behind.
-- **All blocks, cars and tracks:** 402 blocks, 236 of them raised as well, each with its collision shape, which lies where the block is; 595 simple models; the three cars with one skin each in all four looks, their wheels round their axles to 2 cm and on the
-  ground; and the 123 tracks, with every object at its place, and start, checkpoints and finish where they are (`crates/tmds-models/tests/game.rs`).
-- **The Khronos validator** (2.0.0-dev.3.10) has no error or warning for any of the 1747 models, nor for all tracks. Of the empty objects it notes that they are empty. It is not part of the repository; `write_samples` writes files for it.
-- **Blender** 5.2 and 4.4, without a window: names, places and numbers of triangles are right. Drawn from the same place, the pixels of a block, a car and a whole track differ from ours by 4 to 6 of 255 on average, nearly all of them darker, as section 4 says.
+- **All blocks, cars and tracks:** 402 blocks, 236 of them raised as well, each with its collision shape and 595 with their simple model, which lie where the block is; the three cars with one skin each in all four looks, their wheels round their axles to 2 cm and on the
+  ground; and the 123 tracks, once plain and once with everything, with every object at its place, its note, and start, checkpoints and finish where they are (`crates/tmds-models/tests/game.rs`).
+- **The Khronos validator** (2.0.0-dev.3.10) has no error, warning or hint for any of the 1747 models, nor for all tracks, plain and with everything. It is not part of the repository; `write_samples` writes files for it.
+- **Blender** 5.2 and 4.4 and **three.js** 0.188 in Chrome, all without a window: names, places, scenes and numbers of triangles are right. Drawn from the same place, the pixels of a block, a car and a whole track differ from ours by 4 to 6 of 255 on average,
+  nearly all of them darker, as section 4 says.
+- **Godot** 4.8 with `--headless` reads the same files: objects, numbers of triangles, colours at the corners, no light. It draws nothing that way, so how it looks there nobody has seen.
 - **In the app**, through its real card: a made-up model in every test run, a block, a car and a track with the game (`model_view/save_card_tests.rs`), and a visitor in Chrome and Edge (`tests/browser/run.py`).
 - Made-up models go through the same in every test run, damaged files among them (`crates/tmds-models/tests/made_up.rs`).
 
-**Not tried:** Windows' own viewer, Godot, Unreal, three.js.
+**Not tried:** Windows' own viewer, Unreal. The app names only programs that were tried.
 
 ## 7. In again (later)
 

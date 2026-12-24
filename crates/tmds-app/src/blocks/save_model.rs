@@ -14,7 +14,8 @@ impl BlocksView {
             let p = v.placement;
             let has = Has {
                 collision: v.collision.is_ok(),
-                distance: v.has_low && !p.low,
+                distance: v.has_low,
+                landscape: false,
                 not_in_it: ", and the haze of a race is not in the file",
             };
             card.ui(ui, has, |c| {
@@ -23,13 +24,13 @@ impl BlocksView {
                         Variant::Ground => None,
                         Variant::Raised(i) => Some(i),
                     },
-                    distance: c.distance || p.low && v.has_low,
+                    distance: c.distance,
                     collision: c.collision,
                 };
                 let light = self.preset.preset(data.race[p.env.index()]);
                 let (what, read) = ((p.env, p.id), self.read());
                 let made = things::block(what, look, v.transform, light, &data.catalog, &read);
-                Ok((made?, self.orbit.camera()))
+                Ok((made?, self.orbit.camera()).into())
             });
         }
         self.save_card = card;

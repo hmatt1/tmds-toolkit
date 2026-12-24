@@ -12,6 +12,7 @@ use crate::rom_source::RomSource;
 use crate::test_gpu::Gpu;
 use crate::test_ui::{Patience, Window};
 use crate::viewers::{OpenContext, SourceContext, SourceView};
+use tmds_models::Layer;
 
 const BUTTON: &str = "Save as 3D model\u{2026}";
 const SAVE: &str = "Save\u{2026}";
@@ -43,14 +44,16 @@ fn a_made_up_model_is_saved_as_it_is_shown() {
     // Its first frame is only measured.
     w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
     for says in [
-        "Blender and most other 3D programs",
+        "for programs like Blender and Godot",
         "Light and reflections stay as you see them now.",
-        "The models belong to the makers of the game.",
+        "The models belong to the makers of the game they are from.",
     ] {
         assert!(w.text.contains(says), "{says}:\n{}", w.text);
     }
     // Only what there is to choose.
-    assert!(!w.text.contains("collision") && !w.text.contains("distance"));
+    for no in ["collision", "distance", "surroundings"] {
+        assert!(!w.text.contains(no), "{no}");
+    }
     w.click(SAVE, |ui| v.ui(ui, &bytes));
     assert!(w.text.contains("Saved as model.glb."), "{}", w.text);
     let (name, d) = saved();
@@ -81,6 +84,31 @@ fn a_made_up_model_is_saved_as_it_is_shown() {
         w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
         assert!(!w.text.contains("Blender"), "{}", w.text);
     }
+}
+
+/// What is not in the file is said once it is saved, and not before.
+#[test]
+fn the_card_says_what_is_missing() {
+    let mut w = Window::new(None, [1000, 700]);
+    // Pictures that nobody has, and a shape that breaks off.
+    let bytes = synth::Spec::new(2).build();
+    let cx = OpenContext {
+        path: "thing.nsbmd",
+        bytes: &bytes,
+        source: None,
+        render_state: None,
+    };
+    let mut v = super::open(&cx).remove(0);
+    for _ in 0..3 {
+        w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
+    }
+    w.click(BUTTON, |ui| v.ui(ui, &bytes));
+    w.frame(Vec::new(), |ui| v.ui(ui, &bytes));
+    let says = "pictures were not found, so their places are plain.";
+    assert!(!w.text.contains(says), "{}", w.text);
+    w.click(SAVE, |ui| v.ui(ui, &bytes));
+    assert!(w.text.contains(says), "{}", w.text);
+    saved();
 }
 
 fn game(w: &Window) -> SourceContext {
@@ -119,6 +147,29 @@ fn shoot(w: &mut Window, gpu: &Gpu, v: &mut dyn SourceView, name: &str) {
 #[cfg(not(feature = "review-renders"))]
 fn shoot(_: &mut Window, _: &Gpu, _: &mut dyn SourceView, _: &str) {}
 
+/// Turns the view with the mouse while the card is open, and saves again.
+fn turn_and_save(w: &mut Window, v: &mut dyn SourceView) -> Document {
+    use eframe::egui::{Event, Modifiers, PointerButton, pos2};
+    w.click(BUTTON, |ui| v.ui(ui));
+    w.frame(Vec::new(), |ui| v.ui(ui));
+    let from = pos2(500.0, 350.0);
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    w.frame(vec![Event::PointerMoved(from)], |ui| v.ui(ui));
+    w.frame(vec![press(from, true)], |ui| v.ui(ui));
+    let to = pos2(620.0, 350.0);
+    w.frame(vec![Event::PointerMoved(to)], |ui| v.ui(ui));
+    w.frame(vec![press(to, false)], |ui| v.ui(ui));
+    w.click(SAVE, |ui| v.ui(ui));
+    let (_, d) = saved();
+    w.click("Close", |ui| v.ui(ui));
+    d
+}
+
 /// Shows it, opens the card, ticks what is to be ticked, and saves.
 fn save(
     w: &mut Window,
@@ -129,8 +180,14 @@ fn save(
     v.select(what).unwrap_or_else(|e| panic!("{what}: {e}"));
     let patience = Patience::new();
     let mut calm = 0;
+    let mut is_folded = true;
     while calm < 5 {
         w.frame(Vec::new(), |ui| v.ui(ui));
+        // With a track it is not among the first things.
+        if is_folded && w.find(BUTTON).is_none() && w.find("More options").is_some() {
+            is_folded = false;
+            w.click("More options", |ui| v.ui(ui));
+        }
         let is_ready = w.find(BUTTON).is_some() && !w.text.contains("Building the track");
         calm = if is_ready { calm + 1 } else { 0 };
         patience.check(what);
@@ -144,12 +201,21 @@ fn save(
     shoot(w, gpu, v, &format!("card_{name}"));
     let out = saved();
     assert!(w.text.contains(&format!("Saved as {}.", out.0)), "{what}");
+    // It has windows, and the card says after saving what became of them.
+    let is_said = w.text.contains("Reflections stand still.");
+    assert_eq!(
+        is_said,
+        what == "rally/3" || what == "sta/easy/0",
+        "{what}: {}",
+        w.text
+    );
     w.click("Close", |ui| v.ui(ui));
     out
 }
 
 const SHAPE: &str = "With its collision shape";
-const SIMPLE: &str = "The simple model for the distance";
+const SIMPLE: &str = "With the simple models for the distance";
+const AROUND: &str = "With sky, ground and surroundings";
 
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -163,12 +229,17 @@ fn a_block_a_car_and_a_track_are_saved() {
     let mut v = crate::blocks::open(&cx);
     let (name, d) = save(&mut w, &gpu, v.as_mut(), ("sta/0x07", &[SHAPE]));
     assert_eq!(name, "FinishDonut.glb");
-    let aside: Vec<bool> = d.nodes.iter().map(|n| n.aside).collect();
-    assert_eq!(aside, [false, true]);
+    let layers = |d: &Document| d.nodes.iter().map(|n| n.layer).collect::<Vec<_>>();
+    assert_eq!(layers(&d), [Layer::Seen, Layer::Collision]);
+    // The card does not lie over the block, so it can be turned, and the light is another one then.
+    let turned = turn_and_save(&mut w, v.as_mut());
+    assert_eq!(turned.nodes, d.nodes);
+    assert!(turned.models != d.models, "it was not turned");
     // The choice stays: now both.
     let (name, d) = save(&mut w, &gpu, v.as_mut(), ("sta/0x07", &[SIMPLE]));
-    assert!(name.ends_with("_distance.glb"), "{name}");
-    assert_eq!(d.nodes.len(), 2);
+    assert_eq!(name, "FinishDonut.glb");
+    let all = [Layer::Seen, Layer::Collision, Layer::Distance];
+    assert_eq!(layers(&d), all);
     drop(v);
 
     let mut v = crate::cars::open(&cx);
@@ -178,9 +249,18 @@ fn a_block_a_car_and_a_track_are_saved() {
     assert!(!w.text.contains(SHAPE), "cars have none");
     drop(v);
 
+    // High enough for all of *More options*.
+    w.size = [1280, 1100];
     let mut v = crate::tracks::open(&cx);
     let (name, d) = save(&mut w, &gpu, v.as_mut(), ("sta/easy/0", &[]));
     assert_eq!(name, "Stadium_B1.glb");
-    let has = |n: &str| d.nodes.iter().any(|x| x.name == n);
-    assert!(has("Sky") && has("Start") && has("Finish") && has("Checkpoint 1"));
+    let has = |d: &Document, n: &str| d.nodes.iter().any(|x| x.name == n);
+    assert!(
+        ["Start", "Finish", "Checkpoint 1"]
+            .iter()
+            .all(|n| has(&d, n))
+    );
+    assert!(!has(&d, "Sky"));
+    let (_, d) = save(&mut w, &gpu, v.as_mut(), ("sta/easy/0", &[AROUND]));
+    assert!(has(&d, "Sky") && has(&d, "Ground"));
 }

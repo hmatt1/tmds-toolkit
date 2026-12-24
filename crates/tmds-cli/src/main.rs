@@ -479,7 +479,7 @@ enum ModelCommand {
     /// Save a model, a block, a car or a whole track as a .glb file (glTF 2.0) for Blender and other 3D programs.
     ///
     /// WHAT is a block like `sta/0x07`, a car like `desert/3` or `desert/3/shop` (skins 1 to 16; race, others, shop, choose), a track like
-    /// `sta/easy/0`, or a model like `graphics/tracks/sta/road.nsbmd`. One unit is a metre, up is Y.
+    /// `sta/easy/0` or "Stadium B1", or a model like `graphics/tracks/sta/road.nsbmd`. One unit is a metre, up is Y.
     ///
     /// The models belong to the makers of the game.
     Export(model_export::ExportArgs),

@@ -16,6 +16,7 @@ impl TracksView {
             let has = Has {
                 collision: true,
                 distance: true,
+                landscape: true,
                 not_in_it: ", and haze, ghosts and lines are not in the file",
             };
             card.ui(ui, has, |c| {
@@ -25,11 +26,13 @@ impl TracksView {
                 let look = TrackLook {
                     distance: c.distance,
                     collision: c.collision,
+                    landscape: c.landscape,
                 };
                 // The game's own words, and nobody's name.
                 let name = track_title(&o.track.source);
                 let read = |p: &str| self.library.read(p);
-                Ok((things::track(name, &o.track, &scene, look, &read), from))
+                let made = things::track(name, &o.track, &scene, look, &read);
+                Ok((made, from).into())
             });
         }
         self.save_card = card;

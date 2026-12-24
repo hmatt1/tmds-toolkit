@@ -17,8 +17,8 @@ use tmds_core::rom::Rom;
 use tmds_core::tracks::{TrackLibrary, TrackSource};
 use tmds_core::vfs::Vfs;
 use tmds_models::adapter::model_kind;
-use tmds_models::wanted::{What, Wishes, make};
-use tmds_models::{Document, Light, Reading, Thing, bounds, read, things};
+use tmds_models::wanted::{Refused, What, Wishes, make};
+use tmds_models::{Document, Layer, Light, Reading, Thing, bounds, read, things};
 use tmds_render::formula::polygon_iter;
 use tmds_render::math::transform_point;
 use tmds_render::presets::{ModelKind, Preset, RaceConfig};
@@ -56,7 +56,7 @@ fn game() -> &'static Game {
     })
 }
 
-fn wanted(name: &str, w: Wishes) -> Result<Thing, String> {
+fn wanted(name: &str, w: Wishes) -> Result<Thing, Refused> {
     let g = game();
     let what = What::parse(name).unwrap_or_else(|| panic!("{name}: no name"));
     make(&what, &w, &g.vfs, &g.library, &g.cars, TrackSource::name)
@@ -178,7 +178,7 @@ fn every_model_out_and_in_again() {
         read(&w.bytes, Reading::Others).unwrap_or_else(|e| panic!("{path}: {e}"));
         let d = read(&w.bytes, Reading::Ours).unwrap_or_else(|e| panic!("{path}: {e}"));
         assert_eq!(d.name, t.name);
-        let (m, c) = compare(&path, &t.models[0], &d.models[0]);
+        let (m, c) = compare(&path, &t.shapes[0].model, &d.models[0]);
         (models, meshes, corners) = (models + 1, meshes + m, corners + c);
     }
     println!("{models} models, {meshes} shapes, {corners} corners of triangles are the same");
@@ -218,17 +218,17 @@ fn look(t: &Thing, camera: Camera) -> Scene {
 }
 
 fn draw_thing(r: &mut Renderer, t: &Thing, camera: Camera, size: [u32; 2]) -> RgbaImage {
-    let models: Vec<&RenderModel> = t.models.iter().collect();
-    let parts = t.parts.iter().filter(|p| !p.aside);
+    let models: Vec<&RenderModel> = t.shapes.iter().map(|s| &s.model).collect();
+    let parts = t.parts.iter().filter(|p| p.layer == Layer::Seen);
     let parts: Vec<_> = parts
-        .filter_map(|p| Some((p.model?, p.transform)))
+        .filter_map(|p| Some((p.shape?, p.transform)))
         .collect();
     draw(r, &models, &parts, &look(t, camera), size)
 }
 
 fn draw_file(r: &mut Renderer, d: &Document, scene: &Scene, size: [u32; 2]) -> RgbaImage {
     let models: Vec<&RenderModel> = d.models.iter().collect();
-    let parts = d.nodes.iter().filter(|n| !n.aside);
+    let parts = d.nodes.iter().filter(|n| n.layer == Layer::Seen);
     let parts: Vec<_> = parts
         .filter_map(|n| Some((n.model?, n.transform)))
         .collect();
@@ -282,12 +282,7 @@ fn samples() -> Vec<Sample> {
         ("model", bend, plain, [(0, 0); 2]),
         ("block", start, with_shape, [(0, 0); 2]),
         ("car", "rally/3".to_owned(), plain, [(0, 0); 2]),
-        (
-            "track",
-            "sta/easy/0".to_owned(),
-            with_shape,
-            [(300, 150); 2],
-        ),
+        ("track", "sta/easy/0".to_owned(), ALL_OF_IT, [(300, 150); 2]),
     ]
 }
 
@@ -326,44 +321,52 @@ fn files_look_like_the_original() {
 
 #[test]
 #[ignore = "needs TMDS_ROM"]
-fn every_block_with_its_collision_shape() {
+fn every_block_with_its_other_shapes() {
     let (mut blocks, mut raised, mut simple) = (0, 0, 0);
     for env in Environment::ALL {
         for (id, piece) in &game().library.catalog.env(env).pieces {
             let name = format!("{}/0x{id:02x}", env.short_name());
             for is_raised in [false, true] {
-                let w = Wishes {
+                let mut w = Wishes {
                     raised: is_raised,
                     collision: true,
+                    distance: true,
                     ..Wishes::default()
                 };
                 if is_raised && piece.raised_models(env).is_empty() {
-                    assert!(wanted(&name, w).is_err(), "{name}");
+                    assert!(matches!(wanted(&name, w), Err(Refused::Wish(_))), "{name}");
                     continue;
+                }
+                if let Err(e) = wanted(&name, w) {
+                    assert!(matches!(e, Refused::Wish(_)), "{name}: {e}");
+                    w.distance = false;
                 }
                 let t = of_the_game(&name, w);
                 let d = read(&save(&t, Light::Game).bytes, Reading::Ours).expect("our own file");
-                let [shown, under] = &d.nodes[..] else {
+                let layers: Vec<Layer> = d.nodes.iter().map(|n| n.layer).collect();
+                let all = [Layer::Seen, Layer::Collision, Layer::Distance];
+                assert_eq!(layers, all[..2 + usize::from(w.distance)], "{name}");
+                let [seen, under, ..] = &d.nodes[..] else {
                     panic!("{name}: {} parts", d.nodes.len());
                 };
-                assert!(!shown.aside && under.aside, "{name}");
-                assert_eq!(under.name, format!("{} collision", shown.name));
-                assert_eq!(shown.name, t.name);
-                // Below each other: the shape is where the block is.
-                let of = |n: &tmds_models::Node| bounds(&d.models[n.model.expect("a model")]);
-                let (a, b) = (of(shown).expect("a size"), of(under).expect("a size"));
-                let meet = (0..3).all(|k| a.0[k] <= b.1[k] && b.0[k] <= a.1[k]);
-                assert!(meet, "{name}: {a:?} {b:?}");
-                raised += usize::from(is_raised);
-                let w = Wishes {
-                    distance: true,
-                    ..w
-                };
-                if let Ok(t) = wanted(&name, w) {
-                    assert!(t.name.ends_with(" (distance)"), "{}", t.name);
-                    save(&t, Light::Program);
-                    simple += 1;
+                assert_eq!(seen.name, t.name);
+                assert_eq!(under.name, format!("{} collision", t.name));
+                for (n, role) in d.nodes.iter().zip(["block", "collision", "distance"]) {
+                    let name = name.to_lowercase();
+                    let note = (&n.note["role"], &n.note["block"], &n.note["turn"]);
+                    assert!(note.0 == role && note.1 == name.as_str() && note.2 == 0);
+                    assert_eq!(n.note["raised"].is_u64(), is_raised, "{name}");
                 }
+                // The others are where the block is.
+                let of = |n: &tmds_models::Node| bounds(&d.models[n.model.expect("a model")]);
+                let a = of(seen).expect("a size");
+                for n in &d.nodes[1..] {
+                    let b = of(n).expect("a size");
+                    let meet = (0..3).all(|k| a.0[k] <= b.1[k] && b.0[k] <= a.1[k]);
+                    assert!(meet, "{name}: {a:?} {b:?}");
+                }
+                raised += usize::from(is_raised);
+                simple += usize::from(w.distance);
             }
             blocks += 1;
         }
@@ -371,6 +374,10 @@ fn every_block_with_its_collision_shape() {
     println!("{blocks} blocks, {raised} above the ground, {simple} models for the distance");
     // As counted before (`track-pieces.md` 4.3); of balloons only the first of three pictures.
     assert_eq!((blocks, simple), (402, 361 + 234));
+    let finish = of_the_game("sta/0x07", Wishes::default());
+    assert_eq!(finish.parts[0].note["block"], "sta/0x07");
+    let none = wanted("sta/0xff", Wishes::default());
+    assert!(matches!(none, Err(Refused::NotFound(_))), "{none:?}");
 }
 
 #[test]
@@ -379,12 +386,32 @@ fn cars_have_wheels_that_turn_around_their_middle() {
     for env in Environment::ALL {
         for (look, parts) in [("race", 9), ("others", 1), ("shop", 1), ("choose", 1)] {
             let name = format!("{}/16/{look}", env.name());
-            let t = of_the_game(&name, Wishes::default());
+            let is_race = look == "race";
+            let with_simple = Wishes {
+                distance: true,
+                ..Wishes::default()
+            };
+            let w = if is_race {
+                with_simple
+            } else {
+                assert!(matches!(wanted(&name, with_simple), Err(Refused::Wish(_))));
+                Wishes::default()
+            };
+            let t = of_the_game(&name, w);
             let d = read(&save(&t, Light::Game).bytes, Reading::Ours).expect("our own file");
-            // Only the Stadium car has hubs.
+            // Only the Stadium car has hubs. The simple car is one more.
             let hubs = if env == Environment::Stadium { 0 } else { 4 };
-            let want = if look == "race" { parts - hubs } else { parts };
+            let want = if is_race { parts - hubs + 1 } else { parts };
             assert_eq!(d.nodes.len(), want, "{name}");
+            let root = if is_race { &d.note } else { &d.nodes[0].note };
+            let car = format!("{}/16", env.name().to_ascii_lowercase());
+            assert_eq!(
+                (&root["role"], &root["look"]),
+                (&"car".into(), &look.into())
+            );
+            assert_eq!(root["car"], car);
+            let far = d.nodes.iter().filter(|n| n.layer == Layer::Distance);
+            assert_eq!(far.count(), usize::from(is_race));
             for n in d.nodes.iter().filter(|n| n.name.ends_with("wheel")) {
                 let (lo, hi) = bounds(&d.models[n.model.expect("a wheel")]).expect("a size");
                 // Round its axle, which goes from left to right.
@@ -402,60 +429,129 @@ fn cars_have_wheels_that_turn_around_their_middle() {
     }
 }
 
+/// A track with everything there is of it.
+const ALL_OF_IT: Wishes = Wishes {
+    raised: false,
+    distance: true,
+    collision: true,
+    landscape: true,
+    time_of_day: None,
+};
+
 #[test]
 #[ignore = "needs TMDS_ROM"]
 fn every_track_out_and_in_again() {
-    let mut most: [(usize, String); 3] = Default::default();
-    let (mut slowest, mut objects, mut count) = (Duration::ZERO, 0, 0);
-    for source in TrackSource::with_track_table() {
-        let name = source.name();
-        let begun = Instant::now();
-        let t = of_the_game(&name, Wishes::default());
-        let w = save(&t, Light::Game);
-        slowest = slowest.max(begun.elapsed());
-        let d = read(&w.bytes, Reading::Ours).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(d.nodes.len(), t.parts.len(), "{name}");
-        // Its groups come behind what has none.
-        for p in &t.parts {
-            let same = |n: &&tmds_models::Node| n.name == p.name && n.group == p.group;
-            let n = d.nodes.iter().find(same);
-            let n = n.unwrap_or_else(|| panic!("{name}: no {}", p.name));
-            assert_eq!(n.model.is_some(), p.model.is_some());
-            assert_eq!(n.transform.translation, p.transform.translation);
-            let turned = n.transform.rotation.iter().zip(&p.transform.rotation);
-            let off = turned.flat_map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).abs()));
-            assert!(off.fold(0.0, f32::max) < 1e-3, "{name}: {}", p.name);
-        }
-        let has = |n: &str| d.nodes.iter().any(|x| x.name == n);
-        assert!(has("Sky") && has("Ground"), "{name}");
-        let track = game()
-            .library
-            .load(&game().vfs, &source, Default::default())
-            .expect("a track");
-        assert_eq!(has("Start"), track.start.is_some(), "{name}");
-        assert_eq!(has("Finish"), !track.placement.finish.is_empty(), "{name}");
-        for k in 1..=track.placement.checkpoints.len() {
-            assert!(has(&format!("Checkpoint {k}")), "{name}: {k}");
-        }
-        let blocks = d.nodes.iter().filter(|n| n.group == "Blocks").count();
-        assert_eq!(blocks, track.placement.pieces.len(), "{name}");
-        for (slot, n) in most
-            .iter_mut()
-            .zip([w.bytes.len(), d.nodes.len(), w.triangles])
-        {
-            if n > slot.0 {
-                *slot = (n, name.clone());
+    for w in [Wishes::default(), ALL_OF_IT] {
+        let mut most: [(usize, String); 3] = Default::default();
+        let (mut slowest, mut objects, mut count) = (Duration::ZERO, 0, 0);
+        for source in TrackSource::with_track_table() {
+            let name = source.name();
+            let begun = Instant::now();
+            let t = of_the_game(&name, w);
+            let file = save(&t, Light::Game);
+            slowest = slowest.max(begun.elapsed());
+            let d = read(&file.bytes, Reading::Ours).unwrap_or_else(|e| panic!("{name}: {e}"));
+            check_track(&name, &t, &d, w.landscape);
+            let sizes = [file.bytes.len(), d.nodes.len(), file.triangles];
+            for (slot, n) in most.iter_mut().zip(sizes) {
+                if n > slot.0 {
+                    *slot = (n, name.clone());
+                }
             }
+            objects += d.nodes.len();
+            count += 1;
         }
-        objects += d.nodes.len();
-        count += 1;
+        println!("{count} tracks, {objects} objects; slowest {slowest:?}");
+        println!(
+            "most bytes {:?}, objects {:?}, triangles {:?}",
+            most[0], most[1], most[2]
+        );
+        assert_eq!(count, 123);
     }
-    println!("{count} tracks, {objects} objects; slowest {slowest:?}");
-    println!(
-        "most bytes {:?}, objects {:?}, triangles {:?}",
-        most[0], most[1], most[2]
+}
+
+fn check_track(name: &str, t: &Thing, d: &Document, has_landscape: bool) {
+    assert_eq!(d.nodes.len(), t.parts.len(), "{name}");
+    let track = game()
+        .library
+        .load(
+            &game().vfs,
+            &TrackSource::parse(name).expect(name),
+            Default::default(),
+        )
+        .expect("a track");
+    let time = track.table.time_of_day.name();
+    let note = (&d.note["role"], &d.note["track"], &d.note["time_of_day"]);
+    assert!(
+        note.0 == "track" && note.1 == name && note.2 == time,
+        "{note:?}"
     );
-    assert_eq!(count, 123);
+    // Its groups come behind what has none.
+    for p in &t.parts {
+        // One thing alone in a scene has that scene's name.
+        let in_it = t.parts.iter().filter(|q| q.layer == p.layer).count();
+        let same = |n: &&tmds_models::Node| {
+            n.layer == p.layer && n.group == p.group && (in_it == 1 || n.name == p.name)
+        };
+        let n = d.nodes.iter().find(same);
+        let n = n.unwrap_or_else(|| panic!("{name}: no {}", p.name));
+        assert_eq!(n.model.is_some(), p.shape.is_some());
+        assert_eq!(n.transform.translation, p.transform.translation);
+        assert_eq!(n.note["role"], p.note["role"]);
+        let turned = n.transform.rotation.iter().zip(&p.transform.rotation);
+        let off = turned.flat_map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).abs()));
+        assert!(off.fold(0.0, f32::max) < 1e-3, "{name}: {}", p.name);
+        // The game's own number for how a block is turned is what one sees of it.
+        if p.note["role"] == "block" {
+            let r = p.transform.rotation;
+            let quarters = r[2][0].atan2(r[0][0]) / std::f32::consts::FRAC_PI_2;
+            let quarters = (quarters.round() as i32).rem_euclid(4);
+            assert_eq!(p.note["turn"], quarters, "{name}: {}", p.name);
+        }
+    }
+    let has = |n: &str| d.nodes.iter().any(|x| x.name == n);
+    assert_eq!((has("Sky"), has("Ground")), (has_landscape, has_landscape));
+    let around = d.nodes.iter().filter(|n| n.group == "Surroundings");
+    assert_eq!(around.count(), if has_landscape { 4 } else { 0 }, "{name}");
+    assert_eq!(has("Start"), track.start.is_some(), "{name}");
+    assert_eq!(has("Finish"), !track.placement.finish.is_empty(), "{name}");
+    for k in 1..=track.placement.checkpoints.len() {
+        assert!(has(&format!("Checkpoint {k}")), "{name}: {k}");
+    }
+    for n in d.nodes.iter().filter(|n| n.group == "Lines") {
+        if n.note["line"] != "start" {
+            let size = ["width_m", "height_m"].map(|k| n.note[k].as_f64().expect("a size"));
+            assert!(
+                size.iter().all(|s| (1.0..200.0).contains(s)),
+                "{name}: {size:?}"
+            );
+        }
+    }
+    let blocks = d.nodes.iter().filter(|n| n.group == "Blocks").count();
+    assert_eq!(blocks, track.placement.pieces.len(), "{name}");
+}
+
+/// Two shapes with one name would make the names useless, and a name must not say where a shape is used first.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn shapes_are_called_after_what_they_are() {
+    for source in TrackSource::with_track_table() {
+        let t = of_the_game(&source.name(), ALL_OF_IT);
+        let mut names: Vec<&str> = t.shapes.iter().map(|s| s.name.as_str()).collect();
+        names.sort_unstable();
+        let all = names.len();
+        names.dedup();
+        assert_eq!(names.len(), all, "{}", source.name());
+        for p in t.parts.iter().filter(|p| p.group == "Blocks") {
+            let shape = &t.shapes[p.shape.expect("a shape")].name;
+            let number = p.name.strip_prefix(shape.as_str()).map(str::trim);
+            assert!(
+                number.is_some_and(|n| n.parse::<u32>().is_ok()),
+                "{} {shape}",
+                p.name
+            );
+        }
+    }
 }
 
 /// Files and pictures for other programs, into `TMDS_RENDER_DIR` (outside the repository). A tool, not a check:
@@ -521,9 +617,11 @@ fn write_samples() {
         put(format!("models/{name}.glb"), &save(&t, Light::Game).bytes);
     }
     for source in TrackSource::with_track_table() {
-        let t = of_the_game(&source.name(), Wishes::default());
         let name = source.name().replace('/', "_");
-        std::fs::create_dir_all(dir.join("tracks")).expect("a folder");
-        put(format!("tracks/{name}.glb"), &save(&t, Light::Game).bytes);
+        for (folder, w) in [("tracks", Wishes::default()), ("whole_tracks", ALL_OF_IT)] {
+            let t = of_the_game(&source.name(), w);
+            std::fs::create_dir_all(dir.join(folder)).expect("a folder");
+            put(format!("{folder}/{name}.glb"), &save(&t, Light::Game).bytes);
+        }
     }
 }

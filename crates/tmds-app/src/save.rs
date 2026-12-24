@@ -162,6 +162,11 @@ impl Saver {
         self.message.take()
     }
 
+    /// Whether there is good news of the last file: it is written, or the browser has begun with it.
+    pub fn went_well(&self) -> bool {
+        matches!(self.message, Some(Ok(_)))
+    }
+
     /// Whether the last file has arrived where it was to go, for certain: a browser only says that a download has begun.
     pub fn is_saved(&self) -> bool {
         !cfg!(target_arch = "wasm32") && matches!(self.message, Some(Ok(_)))

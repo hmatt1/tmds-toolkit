@@ -28,18 +28,64 @@ pub struct Export<'a> {
     /// Its lights and its camera. The game's lights move with the camera, and so do reflections; in the file both stay as
     /// they are seen from here.
     pub scene: &'a Scene,
+    /// What all of it is, for the object that has the name. See [`Part::note`].
+    pub note: Value,
 }
 
 /// A model at a place. Parts with the same model share it in the file, too.
 pub struct Part<'a> {
     pub name: String,
-    /// `None`: only a place with a name.
-    pub model: Option<&'a RenderModel>,
+    /// With a name of its own, since several parts can share it. `None`: only a place with a name.
+    pub model: Option<(&'a str, &'a RenderModel)>,
     pub transform: ModelTransform,
     /// What it is listed under. Empty: nothing.
     pub group: &'a str,
-    /// Not shown at first: it is in a second scene of the file, which other programs keep apart or leave out.
-    pub aside: bool,
+    pub layer: Layer,
+    /// What it is, for whoever reads the file again: an object with at least a `role`, or `null`. Blender keeps it with the object, whatever that is called there.
+    pub note: Value,
+}
+
+/// Which of the file's scenes something is in. Other programs show the first one, and keep the others apart or leave them out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layer {
+    #[default]
+    Seen,
+    /// What cars really drive on.
+    Collision,
+    /// The game's simpler models, for far away.
+    Distance,
+}
+
+impl Layer {
+    pub(crate) const ALL: [Self; 3] = [Self::Seen, Self::Collision, Self::Distance];
+
+    /// Behind the names of what is in it.
+    pub(crate) fn ending(self) -> &'static str {
+        match self {
+            Self::Seen => "",
+            Self::Collision => " collision",
+            Self::Distance => " (distance)",
+        }
+    }
+
+    /// In the notes.
+    pub(crate) fn role(self) -> &'static str {
+        match self {
+            Self::Seen => "seen",
+            Self::Collision => "collision",
+            Self::Distance => "distance",
+        }
+    }
+}
+
+/// The version of our notes. It is written with each of them, since a program can take a single object out of a file. A reader refuses a newer one.
+pub(crate) const VERSION: u64 = 1;
+
+/// A note as it is written.
+fn noted(note: &Value) -> Option<Value> {
+    let mut note = note.as_object()?.clone();
+    note.insert("version".into(), VERSION.into());
+    Some(json!({ "tmds": note }))
 }
 
 /// Who lights the model.
@@ -77,7 +123,8 @@ pub enum WriteError {
 }
 
 /// Whose models they are, in every file.
-const COPYRIGHT: &str = "The models and pictures belong to the makers of TrackMania DS.";
+// Also a model out of another DS game can be opened and saved.
+const COPYRIGHT: &str = "The models and pictures belong to the makers of the game they are from.";
 
 /// # Errors
 /// A model that the renderer would refuse, a mirrored part, or nothing to see.
@@ -85,15 +132,15 @@ pub fn write(e: &Export<'_>) -> Result<Written, WriteError> {
     let mut w = Writer::new(e);
     let mut triangles = 0;
     let mut known: Vec<Known<'_>> = Vec::new();
-    // What is seen first, and what is not.
-    let mut scenes: [Vec<(&str, Value)>; 2] = [Vec::new(), Vec::new()];
+    let mut scenes: [Vec<(&str, Value)>; 3] = Default::default();
     for p in &e.parts {
         let mut node = node(p).ok_or_else(|| WriteError::Transform(p.name.clone()))?;
-        if let Some(model) = p.model {
+        if let Some((name, model)) = p.model {
             let r = p.transform.rotation;
+            let turned = shows_its_turn(model, e.light).then_some(r);
             let same = known
                 .iter()
-                .find(|(m, turned, _)| std::ptr::eq(*m, model) && *turned == r);
+                .find(|(m, r, _)| std::ptr::eq(*m, model) && *r == turned);
             let mesh = if let Some((_, _, mesh)) = same {
                 *mesh
             } else {
@@ -101,25 +148,40 @@ pub fn write(e: &Export<'_>) -> Result<Written, WriteError> {
                     part: p.name.clone(),
                     source,
                 })?;
-                let mesh = w.model(&p.name, model, &p.transform);
-                known.push((model, r, mesh));
+                // Only out of what it is, not out of what came first.
+                let degrees = turned.and_then(|r| crate::place::turned(&r));
+                let name = match degrees.filter(|d| *d != 0) {
+                    Some(d) => format!("{name}, turned {d}"),
+                    None => name.to_owned(),
+                };
+                let mesh = w.model(&name, model, &p.transform);
+                known.push((model, turned, mesh));
                 mesh
             };
             let Some((mesh, n)) = mesh else { continue };
             node["mesh"] = mesh.into();
-            triangles += if p.aside { 0 } else { n };
+            triangles += if p.layer == Layer::Seen { n } else { 0 };
         }
-        scenes[usize::from(p.aside)].push((p.group, node));
+        scenes[p.layer as usize].push((p.group, node));
     }
     if triangles == 0 {
         return Err(WriteError::Empty);
     }
     let mut nodes: Vec<Value> = Vec::new();
-    let [seen, aside] = scenes;
-    let mut roots = vec![json!({"name": e.name, "nodes": [tree(&mut nodes, e.name, seen)]})];
-    if !aside.is_empty() {
-        let name = format!("{} collision", e.name);
-        roots.push(json!({"name": name, "nodes": [tree(&mut nodes, &name, aside)]}));
+    let mut roots = Vec::new();
+    for (layer, all) in Layer::ALL.into_iter().zip(scenes) {
+        if all.is_empty() {
+            continue;
+        }
+        let name = format!("{}{}", e.name, layer.ending());
+        let note = if layer == Layer::Seen {
+            &e.note
+        } else {
+            &Value::Null
+        };
+        let root = tree(&mut nodes, &name, all, note);
+        let role = noted(&json!({"role": layer.role()}));
+        roots.push(json!({"name": name, "nodes": [root], "extras": role}));
     }
     let lost: Vec<String> = w.lost.into_iter().collect();
     let mut d = json!({
@@ -127,7 +189,7 @@ pub fn write(e: &Export<'_>) -> Result<Written, WriteError> {
             "version": "2.0",
             "generator": "TrackMania DS toolkit",
             "copyright": COPYRIGHT,
-            "extras": {"tmds": {"version": 1, "lost": lost}},
+            "extras": {"tmds": {"version": VERSION, "lost": lost}},
         },
         "scene": 0,
         "scenes": roots,
@@ -155,23 +217,37 @@ pub fn write(e: &Export<'_>) -> Result<Written, WriteError> {
     })
 }
 
-/// A model that is in the file, for each way it is turned, since light and reflections depend on that: its place there and its
-/// triangles, or None if nothing of it can be seen.
-type Known<'a> = (&'a RenderModel, Mat3, Option<(usize, usize)>);
+/// A model that is in the file, and how it is turned if that can be seen ([`shows_its_turn`]): its place there and its triangles, or None if nothing of it
+/// can be seen.
+type Known<'a> = (&'a RenderModel, Option<Mat3>, Option<(usize, usize)>);
 
-/// Adds what is in a scene: everything under one object with its name, and what has a group under that. One thing alone at 0 is that object. Its number.
-fn tree(nodes: &mut Vec<Value>, name: &str, all: Vec<(&str, Value)>) -> usize {
+/// Whether a model looks another way when it is turned, because light or reflections in the file depend on that. Then each turn has shapes of its own.
+fn shows_its_turn(model: &RenderModel, light: Light) -> bool {
+    model.meshes.iter().any(|mesh| {
+        let Some(m) = model.materials.get(mesh.material) else {
+            return false;
+        };
+        let reflects = |t: &MaterialTexture| t.envmap || t.texgen == TexGen::Normal;
+        let is_lit = || {
+            let mut all = mesh.primitives.iter().flat_map(|p| &p.vertices);
+            all.any(|v| v.lit && v.normal.is_some())
+        };
+        // What shines by itself has the game's light in either file.
+        let is_ours = light == Light::Game || m.emission != Rgb5::BLACK;
+        m.texture.as_ref().is_some_and(reflects) || is_ours && is_lit()
+    })
+}
+
+/// Adds what is in a scene: everything under one object with its name, and what has a group under that. One thing alone is that object. Its number.
+fn tree(nodes: &mut Vec<Value>, name: &str, all: Vec<(&str, Value)>, note: &Value) -> usize {
     let root = nodes.len();
-    let is_still = |n: &Value| {
-        ["translation", "rotation", "scale"]
-            .iter()
-            .all(|k| n.get(k).is_none())
-    };
-    if let [("", only)] = &all[..]
-        && is_still(only)
-    {
+    let note = noted(note);
+    if let [("", only)] = &all[..] {
         let mut only = only.clone();
         only["name"] = name.into();
+        if let Some(note) = note {
+            only["extras"] = note;
+        }
         nodes.push(only);
         return root;
     }
@@ -193,6 +269,9 @@ fn tree(nodes: &mut Vec<Value>, name: &str, all: Vec<(&str, Value)>) -> usize {
         top.push(nodes.len() - 1);
     }
     nodes[root] = json!({"name": name, "children": top});
+    if let Some(note) = note {
+        nodes[root]["extras"] = note;
+    }
     root
 }
 
@@ -203,6 +282,9 @@ const UNLIT: &str = "KHR_materials_unlit";
 fn node(p: &Part<'_>) -> Option<Value> {
     let t = &p.transform;
     let mut n = json!({"name": p.name});
+    if let Some(note) = noted(&p.note) {
+        n["extras"] = note;
+    }
     if t.translation != [0.0; 3] {
         n["translation"] = t.translation.to_vec().into();
     }
@@ -485,7 +567,7 @@ impl<'a> Writer<'a> {
             return None;
         }
 
-        let material = self.material(material, texture, !lit_here);
+        let material = self.material(material, texture, colour, !lit_here);
         let mut attributes =
             json!({"POSITION": self.bin.floats(&each(&corners, |c| Some(c.place)), true)});
         if has_normals {
@@ -539,11 +621,15 @@ impl<'a> Writer<'a> {
         &mut self,
         m: &Material,
         texture: Option<(&MaterialTexture, &'a RgbaTexture)>,
+        colour: Colour,
         unlit: bool,
     ) -> usize {
         let decal = m.polygon_mode == PolygonMode::Decal;
         let mut notes = json!({
+            "version": VERSION,
             "dif_amb": m.dif_amb(), "spe_emi": m.spe_emi(), "polygon_attr": m.polygon_attr(),
+            // Blender keeps the notes at materials, but none at shapes.
+            "colour": colour.name(),
         });
         let mut base = json!({"metallicFactor": 0.0, "roughnessFactor": 1.0});
         if m.alpha < 31 {

@@ -1,7 +1,7 @@
 //! Made-up models out and in again: what our own reading gives back, what every other program gets, damaged files, and pictures of
 //! both beside the original.
 
-use tmds_models::{Export, Light, Part, Reading, WriteError, read, write};
+use serde_json::{Value, json};
 use tmds_render::formula::{light_vertex, polygon_iter};
 use tmds_render::math::{IDENTITY3, look_at, rot_y_fx, rot_y3, transform_dir, upper3};
 use tmds_render::presets::{Preset, RaceConfig};
@@ -9,6 +9,9 @@ use tmds_render::{
     Camera, Material, MaterialTexture, Mesh, ModelTransform, PolygonMode, Primitive, PrimitiveKind,
     RenderModel, Rgb5, RgbaTexture, Scene, TexGen, Vertex,
 };
+
+use crate::write::{Export, Part, write};
+use crate::{Layer, Light, Reading, WriteError, Written, read};
 
 #[path = "../../tmds-render/tests/common/mod.rs"]
 mod common;
@@ -165,20 +168,22 @@ fn scene() -> Scene {
     s
 }
 
-fn save(m: &RenderModel, light: Light, transform: ModelTransform) -> tmds_models::Written {
+fn save(m: &RenderModel, light: Light, transform: ModelTransform) -> Written {
     let scene = scene();
     let parts = vec![Part {
         name: "walls".into(),
-        model: Some(m),
+        model: Some(("walls", m)),
         transform,
         group: "",
-        aside: false,
+        layer: Layer::Seen,
+        note: Value::Null,
     }];
     let e = Export {
         name: "Walls",
         parts,
         light,
         scene: &scene,
+        note: Value::Null,
     };
     write(&e).expect("it can be saved")
 }
@@ -263,7 +268,7 @@ fn others_see_the_games_light_in_the_colours() {
     };
     let w = save(&m, Light::Game, turned);
     let d = read(&w.bytes, Reading::Others).expect("our own file");
-    assert_eq!(d.nodes[0].name, "walls");
+    assert_eq!(d.nodes[0].name, "Walls");
     assert_eq!(d.nodes[0].transform.translation, [1.0, 2.0, 3.0]);
     let s = scene();
     let view = upper3(&look_at(s.camera.eye, s.camera.target, s.camera.up));
@@ -322,9 +327,10 @@ fn parts_with_the_same_model_share_it() {
     let turns = [IDENTITY3, IDENTITY3, rot_y_fx(4096, 6)];
     let parts = turns.iter().enumerate().map(|(i, r)| Part {
         name: format!("part {i}"),
-        model: Some(&m),
+        model: Some(("walls", &m)),
         group: "",
-        aside: false,
+        layer: Layer::Seen,
+        note: Value::Null,
         transform: ModelTransform {
             rotation: *r,
             translation: [i as f32 * 32.0, 8.0, 0.0],
@@ -336,6 +342,7 @@ fn parts_with_the_same_model_share_it() {
         parts: parts.collect(),
         light: Light::Game,
         scene: &scene,
+        note: Value::Null,
     };
     let w = write(&e).expect("saved");
     let d = read(&w.bytes, Reading::Ours).expect("read");
@@ -357,51 +364,167 @@ fn parts_with_the_same_model_share_it() {
     assert!(matches!(write(&e), Err(WriteError::Empty)));
 }
 
-/// A place with only a name, groups, and what is not shown at first.
+/// A place with only a name, groups, notes, and what is not shown at first.
 #[test]
-fn a_file_has_groups_and_a_second_scene() {
+fn a_file_has_groups_notes_and_other_scenes() {
     let m = model();
     let scene = scene();
-    let part = |name: &str, group, model, aside| Part {
+    let part = |name: &str, group, model: Option<&'static str>, layer: Layer| Part {
         name: name.into(),
-        model,
+        model: model.map(|name| (name, &m)),
         transform: ModelTransform {
-            translation: [0.0, f32::from(u8::from(aside)), 4.0],
+            translation: [0.0, f32::from(layer as u8), 4.0],
             ..ModelTransform::default()
         },
         group,
-        aside,
+        layer,
+        note: json!({"role": name}),
     };
+    let road = Some("Road");
     let parts = vec![
-        part("Road 001", "Blocks", Some(&m), false),
-        part("Start", "Lines", None, false),
-        part("Road 001 collision", "", Some(&m), true),
-        part("Road 002", "Blocks", Some(&m), false),
-        part("Sky", "", Some(&m), false),
+        part("Road 001", "Blocks", road, Layer::Seen),
+        part("Start", "Lines", None, Layer::Seen),
+        part("Road 001 (distance)", "", road, Layer::Distance),
+        part("Road 001 collision", "", road, Layer::Collision),
+        part("Road 002", "Blocks", road, Layer::Seen),
+        part("Sky", "", road, Layer::Seen),
     ];
     let e = Export {
         name: "Track",
         parts,
         light: Light::Game,
         scene: &scene,
+        note: json!({"role": "track", "track": "sta/easy/0"}),
     };
     let w = write(&e).expect("saved");
     let d = read(&w.bytes, Reading::Others).expect("read");
-    let all: Vec<_> = d
-        .nodes
-        .iter()
-        .map(|n| (n.name.as_str(), n.group.as_str(), n.model, n.aside))
-        .collect();
+    let of = |n: &crate::Node| (n.name.clone(), n.group.clone(), n.model, n.layer);
+    let all: Vec<_> = d.nodes.iter().map(of).collect();
     let want = [
-        ("Sky", "", Some(0), false),
-        ("Road 001", "Blocks", Some(0), false),
-        ("Road 002", "Blocks", Some(0), false),
-        ("Start", "Lines", None, false),
-        ("Road 001 collision", "", Some(0), true),
+        ("Sky", "", Some(0), Layer::Seen),
+        ("Road 001", "Blocks", Some(0), Layer::Seen),
+        ("Road 002", "Blocks", Some(0), Layer::Seen),
+        ("Start", "Lines", None, Layer::Seen),
+        // One thing alone has the name of its scene.
+        ("Track collision", "", Some(0), Layer::Collision),
+        ("Track (distance)", "", Some(0), Layer::Distance),
     ];
+    let want = want.map(|(n, g, m, l)| (n.to_owned(), g.to_owned(), m, l));
     assert_eq!(all, want);
+    let note = json!({"role": "track", "track": "sta/easy/0", "version": 1});
+    assert_eq!(d.note, note);
+    assert_eq!(d.nodes[3].note, json!({"role": "Start", "version": 1}));
     // What is not shown does not count.
     assert_eq!(w.triangles, 3 * 2 * (m.meshes.len() - 1));
+}
+
+fn description(file: &[u8]) -> Value {
+    let long = u32::from_le_bytes(file[12..16].try_into().expect("four bytes")) as usize;
+    serde_json::from_slice(&file[20..20 + long]).expect("JSON")
+}
+
+/// The file with another description.
+fn with_description(file: &[u8], change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let long = u32::from_le_bytes(file[12..16].try_into().expect("four bytes")) as usize;
+    let mut d = description(file);
+    change(&mut d);
+    let mut text = d.to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let rest = &file[20 + long..];
+    let mut out = file[..8].to_vec();
+    out.extend(((20 + text.len() + rest.len()) as u32).to_le_bytes());
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(text);
+    out.extend(rest);
+    out
+}
+
+/// A block alone in a file, turned by so many quarters.
+fn alone(m: &RenderModel, light: Light, turn: f32) -> Value {
+    let scene = scene();
+    let transform = ModelTransform {
+        rotation: rot_y3(turn * std::f32::consts::FRAC_PI_2),
+        ..ModelTransform::default()
+    };
+    let e = Export {
+        name: "Road",
+        parts: vec![Part {
+            name: "Road".into(),
+            model: Some(("Road", m)),
+            transform,
+            group: "",
+            layer: Layer::Seen,
+            note: json!({"role": "block"}),
+        }],
+        light,
+        scene: &scene,
+        note: Value::Null,
+    };
+    description(&write(&e).expect("saved").bytes)
+}
+
+/// The same names and the same tree for the same thing, whatever is beside it or came before it.
+#[test]
+fn names_and_the_tree_say_what_it_is() {
+    let m = model();
+    for (turn, name) in [
+        (0.0, "Road"),
+        (1.0, "Road, turned 90"),
+        (3.0, "Road, turned 270"),
+    ] {
+        let d = alone(&m, Light::Game, turn);
+        assert_eq!(d["nodes"].as_array().map(Vec::len), Some(1), "{turn}");
+        assert_eq!(d["nodes"][0]["name"], "Road");
+        assert_eq!(d["nodes"][0]["extras"]["tmds"]["role"], "block");
+        assert_eq!(d["nodes"][0].get("rotation").is_some(), turn != 0.0);
+        assert_eq!(d["meshes"][0]["name"], name);
+    }
+    // Where nothing in the file depends on the turn, all turns share one shape.
+    let mut plain = m.clone();
+    plain.meshes.truncate(4);
+    let d = alone(&plain, Light::Program, 1.0);
+    assert_eq!(d["meshes"][0]["name"], "Road");
+}
+
+/// Blender keeps the notes at materials and none at shapes, so the material has to say whose colour the corners have. One that is used both ways is there
+/// twice.
+#[test]
+fn a_material_says_whose_colour_it_is() {
+    let mut m = model();
+    m.meshes.truncate(2);
+    m.meshes[1].material = 0;
+    let d = alone(&m, Light::Game, 0.0);
+    let all = d["materials"].as_array().expect("a list");
+    let notes: Vec<&Value> = all.iter().map(|m| &m["extras"]["tmds"]).collect();
+    let colours: Vec<&Value> = notes.iter().map(|n| &n["colour"]).collect();
+    assert_eq!(colours, ["light", "own"]);
+    assert!(all.iter().all(|m| m["name"] == "lit"));
+    assert!(notes.iter().all(|n| n["version"] == 1));
+}
+
+#[test]
+fn a_file_of_a_newer_version_is_refused_in_words() {
+    let w = save(&model(), Light::Game, ModelTransform::default());
+    let newer = with_description(&w.bytes, |d| {
+        d["asset"]["extras"]["tmds"]["version"] = 2.into();
+    });
+    for with in [Reading::Ours, Reading::Others] {
+        assert!(read(&w.bytes, with).is_ok());
+        let e = read(&newer, with).expect_err("a newer one").to_string();
+        assert!(e.contains("newer version"), "{e}");
+    }
+}
+
+/// An object that is its own child would never end.
+#[test]
+fn an_object_inside_of_itself_is_refused() {
+    let w = save(&model(), Light::Game, ModelTransform::default());
+    let bad = with_description(&w.bytes, |d| {
+        d["nodes"] = json!([{"name": "", "children": [0]}]);
+    });
+    let e = read(&bad, Reading::Ours).expect_err("no end").to_string();
+    assert!(e.contains("objects in objects"), "{e}");
 }
 
 #[test]

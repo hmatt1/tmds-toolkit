@@ -903,7 +903,7 @@ The music: wasm 9,554,178 B raw, 3,904,096 B gzip; without it, the same day, 9,5
 (headless, WebGPU, muted) a piece played in real time past its end, and its 501 parts lay end to end; the four saved files were byte for byte those of the
 native `tmds sounds export`.
 
-M22 (models as files): wasm 10,021,184 B raw, 4,108,466 B gzip; without it, the same day, 9,896,485 B and 4,053,722 B. So it adds 55 KB to the download.
+M22 (models as files): wasm 10,068,555 B raw, 4,125,170 B gzip; without it, the same day, 9,896,485 B and 4,053,722 B. So it adds 71 KB to the download.
 
 ## Known limits
 

@@ -2,6 +2,7 @@
 
 use tmds_core::tracks::Mtx43;
 use tmds_render::ModelTransform;
+use tmds_render::math::Mat3;
 
 /// World bounds (min, max).
 pub type Bounds = ([f32; 3], [f32; 3]);
@@ -50,4 +51,12 @@ pub fn extend_box(b: &mut Option<Bounds>, model: Bounds, t: &ModelTransform) {
     for c in corners(model) {
         extend(b, apply(t, c));
     }
+}
+
+/// By how many whole degrees something is turned to the left, as seen from above: 0 to 359. `None` if it is tilted as well.
+pub(crate) fn turned(r: &Mat3) -> Option<u32> {
+    let upright = [0.0, 1.0, 0.0];
+    let is_upright = (0..3).all(|k| (r[1][k] - upright[k]).abs() < 1e-3);
+    let degrees = r[2][0].atan2(r[0][0]).to_degrees().round() as i32;
+    is_upright.then(|| degrees.rem_euclid(360) as u32)
 }

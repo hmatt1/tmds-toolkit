@@ -528,6 +528,7 @@ const walks = {
     await click('Tracks');
     await click('Stadium A1');
     await until('Gold');
+    await unfold('More options');
     await click('Save as 3D model\u2026');
     for (const [light, says] of [['Light as in the game', 'Light and reflections stay'], ['Light of the other program', 'Reflections stay']]) {
       await click(light);

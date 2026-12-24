@@ -46,7 +46,7 @@ fn a_block_and_a_track_are_written_and_nothing_is_replaced_unasked() {
     let again = error(&export(&[&rom, "sta/easy/0", to]));
     assert!(again.contains("--force"), "{again}");
     assert_eq!(std::fs::read(&file).expect("there"), first);
-    let done = export(&[&rom, "sta/easy/0", to, "--force", "--time-of-day", "day"]);
+    let done = export(&[&rom, "Stadium B1", to, "--force", "--time-of-day", "day"]);
     assert!(done.status.success());
     assert!(String::from_utf8_lossy(&done.stdout).starts_with("wrote Stadium B1: "));
     assert_ne!(std::fs::read(&file).expect("there"), first);

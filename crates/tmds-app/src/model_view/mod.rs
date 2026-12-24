@@ -471,6 +471,25 @@ struct ModelViewer {
     save_card: save_card::SaveCard,
 }
 
+/// What of a file could not be shown, and is not in a saved one either. In **Details** it stands more exactly.
+fn missing(a: &Adapted) -> Vec<String> {
+    let parts = match a.errors.len() + a.errors_suppressed {
+        0 => None,
+        1 => Some("1 part of the model could not be read, and is not in the file.".to_owned()),
+        n => Some(format!(
+            "{n} parts of the model could not be read, and are not in the file."
+        )),
+    };
+    let pictures = match a.unresolved.len() {
+        0 => None,
+        1 => Some("1 picture was not found, so its place is plain.".to_owned()),
+        n => Some(format!(
+            "{n} pictures were not found, so their places are plain."
+        )),
+    };
+    parts.into_iter().chain(pictures).collect()
+}
+
 impl ModelViewer {
     fn new(cx: &OpenContext<'_>) -> Self {
         let library = Library::new(cx.source.clone());
@@ -713,7 +732,11 @@ impl ModelViewer {
                 let name = name.map_err(|e| e.to_string())?;
                 let light = preset_of(self.choice, self.race);
                 let thing = tmds_models::Thing::of_model(name, a.model.clone(), light);
-                Ok((thing, self.orbit.camera()))
+                Ok(save_card::Made {
+                    thing,
+                    from: self.orbit.camera(),
+                    missing: missing(a),
+                })
             });
         }
         self.save_card = card;

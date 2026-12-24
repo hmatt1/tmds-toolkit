@@ -1230,7 +1230,6 @@ impl TracksView {
             .show(ui, |ui| {
                 self.about(ui);
                 ui.add_space(8.0);
-                self.save_model(ui);
                 self.more_options(ui);
                 if let (Some(o), Some(stage)) = (&self.opened, self.screen.picture.stage()) {
                     egui::CollapsingHeader::new("Technical details")
@@ -1404,6 +1403,7 @@ impl TracksView {
                          picks one at random.",
                     );
                 }
+                self.save_model(ui);
             });
         if tod != self.time_of_day {
             let own = self.opened.as_ref().map(|o| o.track.table.time_of_day);

@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value as Json, json};
+use tmds_core::pieces::Environment;
 use tmds_core::tracks::TrackSource;
-use tmds_models::wanted::{What, Wishes};
+use tmds_models::wanted::{Refused, What, Wishes};
 use tmds_models::{Thing, synth, things};
 use tmds_render::presets::Preset;
 use tmds_session::{Error, Kind, Needs, Options, made_up, specs, to_base64};
@@ -49,13 +50,17 @@ impl Tracks for MadeUp {
         Ok(json!({ "track": track.name() }))
     }
 
-    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, String> {
+    fn model(&self, what: &What, wishes: &Wishes) -> Result<Thing, Refused> {
         if wishes.raised {
-            return Err("this block looks the same above the ground".into());
+            return Err(Refused::Wish("it looks the same above the ground".into()));
+        }
+        if *what == What::Block(Environment::Stadium, 0xff) {
+            return Err(Refused::NotFound("there is no such block".into()));
         }
         let bytes = synth::Spec::new(2).with_tex0().build();
         let read = |_: &str| Some(bytes.clone());
-        let mut out = things::model("graphics/a.nsbmd", Preset::Neutral, &read)?;
+        let made = things::model("graphics/a.nsbmd", Preset::Neutral, &read);
+        let mut out = made.map_err(Refused::Unreadable)?;
         out.name = format!("{what:?}");
         Ok(out)
     }
@@ -90,6 +95,15 @@ fn a_model_becomes_a_file() {
     assert_eq!(kind(again), Kind::Exists);
     let ghost = call(&mut d, "models.export", to("ghosts/a.ghost"));
     assert_eq!(kind(ghost), Kind::Invalid);
+    let none = json!({ "what": "sta/0xff", "to": "return" });
+    assert_eq!(kind(call(&mut d, "models.export", none)), Kind::NotFound);
+    // A track also as every other command knows it.
+    for track in ["sta/easy/0", "Stadium B1", "stadium b1"] {
+        let one = json!({ "what": track, "to": "return" });
+        let said = call(&mut d, "models.export", one).expect("a track");
+        let name = said["name"].as_str().expect("a name");
+        assert!(name.starts_with("Track("), "{name}");
+    }
     for bad in [
         json!({ "what": "nothing", "to": "return" }),
         json!({ "what": "sta/0x07", "to": "return", "raised": true }),
@@ -895,6 +909,9 @@ fn a_mistake_of_ours_ends_it() {
             unreachable!()
         }
         fn world(&self, _: TrackSource, _: u8) -> Result<World, Error> {
+            unreachable!()
+        }
+        fn model(&self, _: &What, _: &Wishes) -> Result<Thing, Refused> {
             unreachable!()
         }
     }

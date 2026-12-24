@@ -124,8 +124,9 @@ formulas and this step's numbers. The invisible shapes that the car really drive
 
 ## Take a model into Blender
 
-**Save as 3D model…** is beside every block, car and track, and beside the models under **Game files**. It saves a `.glb` file, which Blender and most other 3D programs open. It looks as in the game right away, or you choose
-**Light of the other program** and set up lamps of your own. A track comes with each block as an object of its own, and a car with wheels you can turn.
+**Save as 3D model…** is beside every block and car, with a track under **More options**, and beside the models under **Game files**. It saves a `.glb` file. We have tried it with Blender, Godot and three.js. It looks as in the game right away, or you choose
+**Light of the other program** and set up lamps of your own. A track comes with each block as an object of its own, and a car with wheels you can turn. If you tick them, you also get the shapes that
+cars really drive on, the game's simple models for the distance, and a track's sky, ground and surroundings.
 
 The models belong to the makers of the game. Bringing your own models in isn't possible yet.
 

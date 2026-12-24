@@ -1,5 +1,5 @@
 //! Reads a `.glb` that [`crate::write()`] has made, and checks the format's rules on the way. What we never write is an error.
-//! Reading models from elsewhere is still to come (`docs/studio/models.md` 7).
+//! Files from elsewhere: [`crate::open()`].
 
 use serde_json::Value;
 use tmds_render::math::{IDENTITY3, IDENTITY4, Mat3, length};
@@ -9,6 +9,7 @@ use tmds_render::{
 };
 
 use crate::colour::from_linear;
+use crate::write::{Layer, VERSION};
 use crate::{glb, png};
 
 /// Whose eyes to read with.
@@ -24,6 +25,8 @@ pub enum Reading {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
     pub name: String,
+    /// What the object with that name is, if it is not itself a part: see [`Node::note`].
+    pub note: Value,
     /// Its parts, each at its place in the world.
     pub nodes: Vec<Node>,
     pub models: Vec<RenderModel>,
@@ -37,13 +40,14 @@ pub struct Node {
     pub transform: ModelTransform,
     /// What it is listed under.
     pub group: String,
-    /// Not shown at first.
-    pub aside: bool,
+    pub layer: Layer,
+    /// What we have written about it: its `role`, and more for some. `null` for nothing.
+    pub note: Value,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct ReadError(String);
+pub struct ReadError(pub(crate) String);
 
 type Result<T> = std::result::Result<T, ReadError>;
 
@@ -61,6 +65,10 @@ pub fn read(bytes: &[u8], with: Reading) -> Result<Document> {
     if f.json["asset"]["version"] != "2.0" {
         return bad("not glTF 2.0");
     }
+    let version = &f.json["asset"]["extras"]["tmds"]["version"];
+    if version.as_u64().is_some_and(|v| v > VERSION) {
+        return bad("it is from a newer version of this toolkit, so it takes that one to read it");
+    }
     let Some([buffer]) = f.json["buffers"].as_array().map(Vec::as_slice) else {
         return bad("not one block of bytes");
     };
@@ -71,7 +79,7 @@ pub fn read(bytes: &[u8], with: Reading) -> Result<Document> {
     for m in f.list("meshes") {
         d.models.push(f.model(m, with)?);
     }
-    if number(&f.json, "scene")? != 0 || f.list("scenes").len() > 2 {
+    if number(&f.json, "scene")? != 0 || f.list("scenes").len() > Layer::ALL.len() {
         return bad("scenes that we do not write");
     }
     for (i, scene) in f.list("scenes").iter().enumerate() {
@@ -79,10 +87,19 @@ pub fn read(bytes: &[u8], with: Reading) -> Result<Document> {
             return bad("not one thing in the scene");
         };
         let root = f.item("nodes", root)?;
+        let role = scene["extras"]["tmds"]["role"].as_str();
+        let layer = Layer::ALL.into_iter().find(|l| Some(l.role()) == role);
+        let layer = layer.ok_or_else(|| ReadError("a scene that we do not write".into()))?;
+        if (i == 0) != (layer == Layer::Seen) {
+            return bad("the scenes in another order");
+        }
         if i == 0 {
             d.name = text_of(root, "name")?;
+            if root.get("children").is_some() {
+                d.note = root["extras"]["tmds"].clone();
+            }
         }
-        f.nodes(root, "", i == 1, &mut d)?;
+        f.nodes(root, None, layer, &mut d)?;
     }
     Ok(d)
 }
@@ -167,7 +184,8 @@ fn node(n: &Value, models: usize) -> Result<Node> {
         model,
         transform,
         group: String::new(),
-        aside: false,
+        layer: Layer::Seen,
+        note: n["extras"]["tmds"].clone(),
     })
 }
 
@@ -201,29 +219,26 @@ struct File<'a> {
 }
 
 impl File<'_> {
-    /// An object, or everything in it. Ours are never deeper than a group.
-    fn nodes(&self, n: &Value, group: &str, aside: bool, d: &mut Document) -> Result<()> {
+    /// An object, or everything in it: `within` which group. Ours are never deeper than that, so an object that is inside of itself is refused.
+    fn nodes(&self, n: &Value, within: Option<&str>, layer: Layer, d: &mut Document) -> Result<()> {
         let Some(children) = n.get("children") else {
             let node = node(n, d.models.len())?;
             d.nodes.push(Node {
-                group: group.to_owned(),
-                aside,
+                group: within.unwrap_or_default().to_owned(),
+                layer,
                 ..node
             });
             return Ok(());
         };
         for child in whole(children)? {
             let child = self.item("nodes", child)?;
-            if child.get("children").is_some() && !group.is_empty() {
+            if child.get("children").is_none() {
+                self.nodes(child, within, layer, d)?;
+            } else if within.is_none() {
+                self.nodes(child, Some(&text_of(child, "name")?), layer, d)?;
+            } else {
                 return bad("objects in objects that we do not write");
             }
-            let within = child.get("children").map(|_| text_of(child, "name"));
-            self.nodes(
-                child,
-                &within.transpose()?.unwrap_or(group.to_owned()),
-                aside,
-                d,
-            )?;
         }
         Ok(())
     }
@@ -489,7 +504,7 @@ impl File<'_> {
 }
 
 /// How a picture goes on beyond its edges.
-fn texture(slot: usize, sampler: &Value) -> Result<MaterialTexture> {
+pub(crate) fn texture(slot: usize, sampler: &Value) -> Result<MaterialTexture> {
     let wrap = |key| match number(sampler, key)? {
         33071 => Ok((false, false)),
         10497 => Ok((true, false)),
@@ -511,7 +526,7 @@ fn texture(slot: usize, sampler: &Value) -> Result<MaterialTexture> {
 }
 
 /// The DS's own material, from our notes.
-fn ours(m: &Value, texture: Option<MaterialTexture>) -> Result<Material> {
+pub(crate) fn ours(m: &Value, texture: Option<MaterialTexture>) -> Result<Material> {
     let notes = &m["extras"]["tmds"];
     let register = |key| -> Result<u32> {
         let n = number(notes, key)?;

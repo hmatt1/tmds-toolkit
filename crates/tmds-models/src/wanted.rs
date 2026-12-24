@@ -9,7 +9,8 @@ use tmds_render::presets::{ModelKind, Preset};
 
 use crate::adapter::model_kind;
 use crate::convert::race_colours;
-use crate::things::{self, BlockLook, Thing, TrackLook};
+use crate::place::fx3;
+use crate::things::{self, BlockLook, CarLook, LOOKS, Thing, TrackLook, low_path};
 
 /// One thing of the game.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,16 +23,8 @@ pub enum What {
     Track(TrackSource),
 }
 
-/// The names of a car's looks, as the app's `--select` has them.
-const LOOKS: [(&str, Look); 4] = [
-    ("race", Look::RaceNear),
-    ("others", Look::RaceFar),
-    ("shop", Look::Shop),
-    ("choose", Look::SkinSelect),
-];
-
 /// How names are written, for whoever has written one that is none.
-pub const EXAMPLES: &str = "a block like sta/0x07, a car like desert/3 or desert/3/shop, a track like sta/easy/0, or a model's path like graphics/tracks/sta/road.nsbmd";
+pub const EXAMPLES: &str = "a block like sta/0x07, a car like desert/3 or desert/3/shop, a track like sta/easy/0 or Stadium B1, or a model's path like graphics/tracks/sta/road.nsbmd";
 
 impl What {
     /// Reads a name: `sta/0x07`, `desert/3/race` (skins count from 1, as in the app), `sta/easy/0`, `graphics/....nsbmd`.
@@ -74,18 +67,34 @@ impl What {
 pub struct Wishes {
     /// A block as it is built above the ground.
     pub raised: bool,
-    /// The simpler models that the game shows from far away.
+    /// The simpler models that the game shows from far away, too.
     pub distance: bool,
     /// The shapes that cars drive on, too.
     pub collision: bool,
+    /// A track with its ground, its sky and what stands around it.
+    pub landscape: bool,
     /// Of a track. Its own, if nobody says so.
     pub time_of_day: Option<TimeOfDay>,
+}
+
+/// Why something cannot be had, in words.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    /// The game has no such thing.
+    #[error("{0}")]
+    NotFound(String),
+    /// It has not got what was wished for.
+    #[error("{0}")]
+    Wish(String),
+    /// A file of the game cannot be read.
+    #[error("{0}")]
+    Unreadable(String),
 }
 
 /// Puts it together. `title`: a track's name for people.
 ///
 /// # Errors
-/// In words: there is no such thing, it does not have what was wished for, or a file cannot be read.
+/// See [`Refused`].
 pub fn make(
     what: &What,
     w: &Wishes,
@@ -93,39 +102,39 @@ pub fn make(
     library: &TrackLibrary,
     cars: &CarLibrary,
     title: impl Fn(&TrackSource) -> String,
-) -> Result<Thing, String> {
+) -> Result<Thing, Refused> {
     let read = |p: &str| vfs.read_path(p).ok().map(|b| b.into_owned());
     let race = |env: Environment| {
-        let all = race_colours(&read)?;
-        Ok::<_, String>(Preset::Race(all[env.index()]))
+        let all = race_colours(&read).map_err(Refused::Unreadable)?;
+        Ok(Preset::Race(all[env.index()]))
     };
     let only = |wished: bool, what: &str| {
-        let text = || Err(format!("only {what}"));
+        let text = || Err(Refused::Wish(format!("only {what}")));
         if wished { text() } else { Ok(()) }
     };
     let is_block = matches!(what, What::Block(..));
     let is_track = matches!(what, What::Track(_));
+    let is_race = matches!(what, What::Car(_, _, Look::RaceNear));
     only(w.raised && !is_block, "blocks can be raised")?;
-    let two = is_block || is_track;
     only(
-        w.collision && !two,
+        w.collision && !(is_block || is_track),
         "blocks and tracks have a collision shape",
     )?;
+    only(
+        w.distance && !(is_block || is_track || is_race),
+        "blocks, tracks and cars in a race have simpler models",
+    )?;
+    only(w.landscape && !is_track, "tracks have a landscape")?;
     only(
         w.time_of_day.is_some() && !is_track,
         "tracks have a time of day",
     )?;
     match what {
         What::Model(name) => {
-            only(
-                w.distance,
-                "blocks, cars and tracks have models for the distance",
-            )?;
             let paths = [name.clone(), format!("graphics/{name}.nsbmd")];
             let mut found = paths.into_iter().filter(|p| read(p).is_some());
-            let path = found
-                .next()
-                .ok_or_else(|| format!("there is no {name}: name {EXAMPLES}"))?;
+            let none = || Refused::NotFound(format!("the game has no {name}: name {EXAMPLES}"));
+            let path = found.next().ok_or_else(none)?;
             let low = path.to_ascii_lowercase();
             let env = Environment::ALL
                 .into_iter()
@@ -135,39 +144,56 @@ pub fn make(
                 ModelKind::TrackOrMisc => race(env.unwrap_or(Environment::Stadium))?,
                 ModelKind::Other => Preset::Neutral,
             };
-            things::model(&path, preset, &read)
+            things::model(&path, preset, &read).map_err(Refused::Unreadable)
         }
         What::Block(env, id) => {
+            let none = || Refused::NotFound(format!("{} has no block 0x{id:02x}", env.name()));
+            let piece = library.catalog.env(*env).pieces.get(id).ok_or_else(none)?;
+            let raised = piece.raised_models(*env).into_iter().next();
+            if w.raised && raised.is_none() {
+                let text = "this block looks the same above the ground";
+                return Err(Refused::Wish(text.into()));
+            }
+            let raised = raised.filter(|_| w.raised);
+            let base = raised.or_else(|| piece.ground_model(*env));
+            if w.distance && base.is_none_or(|b| low_path(&b, &read).is_none()) {
+                return Err(Refused::Wish("this block has no simpler model".into()));
+            }
             let look = BlockLook {
                 raised: w.raised.then_some(0),
                 distance: w.distance,
                 collision: w.collision,
             };
-            let has_raised = library.catalog.env(*env).pieces.get(id);
-            let has_raised = has_raised.is_none_or(|p| !p.raised_models(*env).is_empty());
-            if w.raised && !has_raised {
-                return Err("this block looks the same above the ground".into());
-            }
-            let at = ModelTransform::default();
-            things::block((*env, *id), look, at, race(*env)?, &library.catalog, &read)
+            // Where the app has it, too.
+            let at = ModelTransform {
+                translation: fx3(library.catalog.model_offset(piece, 0)),
+                ..ModelTransform::default()
+            };
+            let made = things::block((*env, *id), look, at, race(*env)?, &library.catalog, &read);
+            made.map_err(Refused::Unreadable)
         }
         What::Car(car, skin, look) => {
-            let look = if w.distance { Look::RaceFar } else { *look };
             let preset = match look {
                 Look::RaceNear | Look::RaceFar => race(*car)?,
                 Look::Shop | Look::SkinSelect => Preset::CarViewer,
             };
-            things::car((*car, *skin, look), false, preset, cars, &read)
+            let with = CarLook {
+                stand: false,
+                distance: w.distance,
+            };
+            let made = things::car((*car, *skin, *look), with, preset, cars, &read);
+            made.map_err(Refused::Unreadable)
         }
         What::Track(source) => {
             let track = library.load(vfs, source, PlaceOptions::default());
-            let track = track.map_err(|e| e.to_string())?;
+            let track = track.map_err(|e| Refused::Unreadable(e.to_string()))?;
             let time = w.time_of_day.unwrap_or(track.table.time_of_day);
             let scene = library.scene(track.table.environment, time);
-            let scene = scene.map_err(|e| e.to_string())?;
+            let scene = scene.map_err(|e| Refused::Unreadable(e.to_string()))?;
             let look = TrackLook {
                 distance: w.distance,
                 collision: w.collision,
+                landscape: w.landscape,
             };
             Ok(things::track(title(source), &track, &scene, look, &read))
         }

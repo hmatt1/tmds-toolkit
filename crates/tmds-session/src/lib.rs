@@ -86,7 +86,9 @@ pub use lines::{
     Spreads, Stop, TRAIL_S, Through, Way, WidthIn,
 };
 pub use looks::{CarLamps, Looks, PUFFS, Puff, Seen};
-pub use names::{Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, Which, track_title};
+pub use names::{
+    Change, GhostKey, GhostRef, Ghosts, Moment, OwnMoment, TrackName, Which, track_title,
+};
 pub use over::{Audience, Over, StartLamp, StartSign};
 pub use own::{
     FileFrom, GhostFile, MAX_CALL, MAX_GHOSTS, MAX_NAME, MAX_OFFSET, MAX_SHOWN, SKINS, clean_text,

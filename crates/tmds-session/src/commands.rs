@@ -954,17 +954,19 @@ of_the_host! {
     /// unit is a metre, up is Y. Light and reflections stand still, as seen from in front of it. The models belong to the makers of the game.
     Query ModelsExport = "models.export" {
         /// What: a block like `sta/0x07`, a car like `desert/3` or `desert/3/shop` (its skin from 1 to 16; then `race`, `others`, `shop` or `choose`), a track
-        /// like `sta/easy/0`, or the path of a model like `graphics/tracks/sta/road.nsbmd`.
+        /// like `sta/easy/0` or `Stadium B1`, or the path of a model like `graphics/tracks/sta/road.nsbmd`.
         what: String,
-        /// Where it goes: a file ending in `.glb`. With `return` the answer has the `bytes`, in base64; a track has some megabytes.
+        /// Where it goes: a file ending in `.glb`. With `return` the answer has the `bytes`, in base64; a track can have a megabyte.
         to: Target,
     } optional {
         /// Whose light it has. `game`, if it is left out.
         light: ModelLight,
-        /// A block or a track with what cars really drive on, as a second scene that most programs don't show at first.
+        /// A block or a track: also what cars really drive on, in a scene of its own, which most programs don't show at first.
         collision: bool,
-        /// The simpler model that the game shows from far away. Not every block has one.
+        /// Also the simpler models that the game shows from far away, in a scene of their own. Not every block has one; of cars only the one of a race.
         distance: bool,
+        /// A track: also its ground, its sky and what stands around it. They are far larger than the track.
+        landscape: bool,
         /// A block as it is above the ground.
         raised: bool,
         /// Only for a track. Its own, if it is left out.

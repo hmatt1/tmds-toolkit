@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::{Value as Json, json};
 use tmds_core::tracks::TrackSource;
 use tmds_models::Light;
-use tmds_models::wanted::{self, What, Wishes};
+use tmds_models::wanted::{self, Refused, Wishes};
 use tmds_session::{
     Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
     EventsSubscribe, JobState, JobsWait, Kind, MAX_NAME, ModelLight, ModelsExport, Needs, Options,
@@ -531,7 +531,7 @@ impl Desk {
     ) -> Result<Json, Error> {
         let place = self.place("models.export", &mut params, needs)?;
         let p: ModelsExport = read(params)?;
-        let what = What::parse(&p.what);
+        let what = crate::what(&p.what);
         let what = what.ok_or_else(|| {
             Error::invalid(format!("what: name {}", wanted::EXAMPLES)).with("field", "what")
         })?;
@@ -539,11 +539,16 @@ impl Desk {
             raised: p.raised,
             distance: p.distance,
             collision: p.collision,
+            landscape: p.landscape,
             time_of_day: p.time_of_day.map(Into::into),
         };
-        let made = self.host.tracks()?.model(&what, &wishes);
-        let made = made.map_err(Error::invalid)?;
         let failed = |why: String| Error::new(Kind::Failed, why).with("why", "cannot_read");
+        let made = self.host.tracks()?.model(&what, &wishes);
+        let made = made.map_err(|e| match e {
+            Refused::NotFound(why) => Error::new(Kind::NotFound, why),
+            Refused::Wish(why) => Error::invalid(why),
+            Refused::Unreadable(why) => failed(why),
+        })?;
         // Never a file with something missing that nobody was told of.
         if let Some(problem) = made.problems.first() {
             return Err(failed(problem.clone()));
