@@ -124,6 +124,15 @@ const drive = async (ms) => {
   await until('Stopped before the finish');
 };
 
+// The pieces of sound that the page has handed to the browser: when each begins and ends, and whether anything is in it.
+const pieces = [];
+const begin = AudioBufferSourceNode.prototype.start;
+AudioBufferSourceNode.prototype.start = function (at = 0, ...a) {
+  const loud = this.buffer.getChannelData(0).some((s) => Math.abs(s) > 0.01);
+  pieces.push({ at, end: at + this.buffer.duration, sides: this.buffer.numberOfChannels, loud });
+  return begin.call(this, at, ...a);
+};
+
 const walks = {
   // Adds the game, drives, keeps the drive.
   async first() {
@@ -459,6 +468,60 @@ const walks = {
     never('Speed, km/h');
     never('Drive 1');
     step('and forgotten with the rest');
+  },
+  // Listens to a piece of music, holds it, saves it, and hears it in a race.
+  async music() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    await click('Sounds');
+    await click('Stadium race music');
+    await until("Played from the game's notes");
+    if (devices) throw new Error('a device for sound before anybody wants one');
+    await click('Play');
+    await until('0:03 of 2:03');
+    const whole = (all) => {
+      const gaps = all.slice(1).map((p, i) => Math.abs(p.at - all[i].end));
+      if (all.length < 10 || Math.max(...gaps) > 1e-6) throw new Error(`the pieces do not lie end to end: ${JSON.stringify(all)}`);
+      if (!all.every((p) => p.sides === 2) || !all.some((p) => p.loud)) throw new Error('it is silent, or has one side');
+    };
+    whole(pieces);
+    step('it plays without a gap');
+    await click('Pause');
+    await wait(300);
+    const held = [texts().match(/0:0\d of 2:03/)[0], pieces.length];
+    await wait(1500);
+    if ([texts().match(/0:0\d of 2:03/)[0], pieces.length].join() !== held.join()) throw new Error('it goes on in a pause');
+    await click('Play');
+    await until('0:06 of 2:03');
+    whole(pieces);
+    step('it is held, and goes on');
+    // The page does nothing else while it makes the file. What plays goes on.
+    const before = performance.now();
+    await click('Save as WAV…');
+    for (let i = 0; i < 200 && !blob; i++) await wait(50);
+    const busy = Math.round(performance.now() - before);
+    await wait(1500);
+    whole(pieces);
+    await fetch('/ghost', { method: 'POST', body: blob });
+    await click('Stop');
+    step(`saved as a file in ${busy} ms while it plays, without a gap`);
+    await click('Tracks');
+    await until('Gold');
+    pieces.length = 0;
+    await click('Sound');
+    await click('Play');
+    await until(() => pieces.length > 60);
+    if (!pieces.some((p) => p.loud)) throw new Error('a silent race');
+    // Only the music is left, and then nothing.
+    const silent = async (is) => { await wait(1500); pieces.length = 0; await until(() => pieces.length > 60); return pieces.every((p) => !p.loud) === is; };
+    await click('Sound', -1, 37);
+    await click('Signals only');
+    if (!await silent(true)) throw new Error('"Signals only" is loud');
+    await click('Music');
+    if (!await silent(false)) throw new Error('no music in a race');
+    step('and it is there in a race, without the engine');
   },
   // Looks at the cars last, and at another track.
   async place() {

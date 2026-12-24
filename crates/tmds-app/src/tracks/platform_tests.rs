@@ -362,6 +362,66 @@ fn a_watched_drive_counts_as_it_was_driven() {
     }
 }
 
+/// The game's music goes on through X, through the game's own way back to the start, and through our **Restart**.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_music_goes_on_through_every_retry() {
+    use crate::sounds::output::tests::{Fake, Told};
+    use tmds_session::heard::Sound;
+    use tmds_session::{EffectsSet, Preset};
+    // Without a picture there is no sound.
+    let Some(shared) = gpu("the_music_goes_on_through_every_retry") else {
+        return;
+    };
+    let mut h = rom_hall(Some(&shared));
+    h.select("pla/practice/0");
+    let told = std::rc::Rc::new(std::cell::RefCell::new(Told::default()));
+    h.v.sound = crate::sounds::race::RaceSound::on(Box::new(Fake(std::rc::Rc::clone(&told))));
+    h.v.playback.run(EffectsSet {
+        preset: Some(Preset::Quiet),
+        ..EffectsSet::of()
+    });
+    h.call_person("effects.set", json!({ "music": { "on": true } }));
+    h.sit_down();
+    // By a click: nothing sounds before one.
+    h.click("Sound");
+    let go = |h: &mut Hall, held: Json, n: usize| {
+        h.call_person("drive.hold", held);
+        for _ in 0..n {
+            h.frame(Vec::new());
+            told.borrow_mut().run(1.0);
+        }
+    };
+    h.tap(Key::ArrowUp);
+    // The countdown, and a second of driving.
+    go(&mut h, json!({ "accelerate": true }), 250);
+    let now = |h: &Hall| h.wheel(|w| (w.step_now(), w.kmh()));
+    assert!(now(&h).0 > 30, "{:?}", now(&h));
+    let silences = told.borrow().silences;
+    told.borrow_mut().steps.clear();
+    for button in ["respawn", "restart"] {
+        let before = now(&h).1;
+        go(&mut h, json!({ button: true }), 5);
+        let stands = now(&h).1;
+        assert!(stands < before / 2, "{button}: {stands} after {before}");
+        // From the start the countdown runs once more.
+        let patience = Patience::new();
+        while now(&h).1 < 20 {
+            go(&mut h, json!({ "accelerate": true }), 1);
+            patience.check("the car drives again");
+        }
+    }
+    h.call_person("drive.restart", json!({}));
+    go(&mut h, json!({}), 40);
+    assert!(now(&h).0 < 0, "from the countdown");
+    let told = told.borrow();
+    assert_eq!((told.silences, told.opened), (silences, 1));
+    assert!(told.steps.len() > 120, "{}", told.steps.len());
+    let is_music = |h: &tmds_session::heard::Heard| matches!(h.sound, Sound::Music(_));
+    assert!(told.steps.iter().all(|s| s.iter().any(is_music)));
+    h.no_problems();
+}
+
 /// Fewer retries are better than less time.
 #[test]
 #[ignore = "needs TMDS_ROM"]

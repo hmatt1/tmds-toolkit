@@ -37,7 +37,13 @@ pub fn button_with_card(w: &mut Widgets<'_>, studio: &Studio, is_open: bool, hei
     button(w, studio, height);
     w.ui.spacing_mut().item_spacing.x = space;
     let hover = "How loud it is, the horn, what you hear and see, and of which cars";
-    let size = egui::vec2(ARROW, height);
+    // For a thumb it is as wide as it is high: beside it is the switch.
+    let width = if height < crate::touch::SMALL {
+        ARROW
+    } else {
+        height
+    };
+    let size = egui::vec2(width, height);
     w.arrow_here(size, is_open, "What you hear and see", hover)
 }
 
@@ -169,6 +175,11 @@ fn words(e: Effect, how: How, now: Scene, of_others: bool) -> Option<(&'static s
         (How::WorkedOut, _) => (
             "estimated",
             "This ghost doesn't hold which buttons were pressed, so this is estimated from where the car was.",
+        ),
+        (_, Effect::Music) => (
+            "partly ours",
+            "The game plays this piece in this environment, too. There it goes on while you pause, after the finish and in the replay. Here it stands \
+             still with the race, and begins anew after a long pause.",
         ),
         (_, Effect::RaceDisplay) => ("partly ours", about_display(now)),
         (_, Effect::Fades) if now.driving => (
@@ -337,9 +348,9 @@ fn hear(
         for p in Preset::ALL {
             let hover = match p {
                 Preset::AsInTheGame => {
-                    "You hear the car you follow or drive, and of the others the nearest one's engine."
+                    "The music and the car you follow or drive, and of the others the nearest one's engine"
                 }
-                Preset::Everything => "Every sound of every ghost",
+                Preset::Everything => "The music, and every sound of every ghost",
                 Preset::Quiet => "Only the countdown and the checkpoints",
             };
             let choice = Choice {
@@ -354,9 +365,6 @@ fn hear(
             });
         }
     });
-    if preset == Some(Preset::AsInTheGame) {
-        ui.weak("The game's music is missing: this app can't play it yet.");
-    }
 }
 
 /// Above the switches of what is seen: its presets, and what the game has of it.

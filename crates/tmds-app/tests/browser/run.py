@@ -19,7 +19,7 @@ same library in turns: nothing of the recycle bin may be lost by it. To be done 
 With `--rom`, a visitor goes the whole way, with clicks and keys (`walk.js`, in the build for tests): adds the game, drives, keeps it, comes back, races
 against it, saves it as a file, and opens that in a browser that has never seen it. In another profile everything that takes a drive away is tried: undone, from
 another track, forgotten, and a download that nobody can vouch for. In a last one somebody hears the race, colours the lines by speed and edits a drive, and
-finds all of it again after the browser was started anew. At the end the app stops soon after it has opened what was looked at last, which must happen only once.
+finds all of it again after the browser was started anew. Somebody listens to the music, holds it, and saves it. At the end the app stops soon after it has opened what was looked at last, which must happen only once.
 
 Only Python's own library is needed. Nothing leaves this computer.
 """
@@ -169,11 +169,11 @@ def browsers():
                 yield name, found
 
 
-def command(name, program, profile, url, private):
+def command(name, program, profile, url, private, more=()):
     if name == "Firefox":
         return [program, "--headless", "--no-remote", "-profile", profile] + (["-private-window", url] if private else [url])
     window = {"Chrome": "--incognito", "Edge": "--inprivate"}[name]
-    return [program, "--headless=new", "--user-data-dir=" + profile, "--no-first-run", "--mute-audio", "--enable-unsafe-webgpu", "--window-size=1280,800"] + ([window] if private else []) + [url]
+    return [program, "--headless=new", "--user-data-dir=" + profile, "--no-first-run", "--mute-audio", "--enable-unsafe-webgpu", "--window-size=1280,800", *more] + ([window] if private else []) + [url]
 
 
 def stop(process, profile):
@@ -192,10 +192,10 @@ def stop(process, profile):
     time.sleep(2)
 
 
-def visit(name, program, profile, path, private=False, seconds=150):
+def visit(name, program, profile, path, private=False, seconds=150, more=()):
     before = len(results)
     url = f"http://127.0.0.1:{PORT}{path}"
-    process = subprocess.Popen(command(name, program, profile, url, private), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(command(name, program, profile, url, private, more), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + seconds
     while len(results) == before and time.time() < end:
         time.sleep(0.2)
@@ -208,13 +208,15 @@ def visit(name, program, profile, path, private=False, seconds=150):
 def walk(name, program):
     """The way of a visitor, in profiles of its own. How many steps have failed."""
     failed = 0
-    profiles = [tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(7)]
-    mine, other, third, fourth, fifth, sixth, seventh = profiles
+    profiles = [tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(8)]
+    mine, other, third, fourth, fifth, sixth, seventh, eighth = profiles
     try:
         # "runs" has a profile without "stops" before it: that one writes its note several times, the browser brings notes to the disk only now and
         # then, and it is killed at the end of a visit. An older note is then still there, and counts as left.
-        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("place", seventh), ("runs", seventh)):
-            got = visit(name, program, profile, f"/walk/?run={run}", seconds=120)
+        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("place", seventh), ("runs", seventh), ("music", eighth)):
+            # A script's click is nobody's, so a browser would hold the sound back.
+            more = ["--autoplay-policy=no-user-gesture-required"] if run == "music" else []
+            got = visit(name, program, profile, f"/walk/?run={run}", seconds=120, more=more)
             if got and "home" in got:
                 print(f"{name} cannot show the app here, so nobody has walked through it")
                 return 0

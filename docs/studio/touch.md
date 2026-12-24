@@ -43,7 +43,7 @@ The game's clock and speed are in the lower corners of the picture, where the th
 - **On its side** the fields are left and right of it. On 844 x 390 that leaves 499 x 374 points for the picture: the shape of the DS screen, so nothing is missing that the game shows.
 - **Upright** they are below it.
 - **While somebody drives by touch** the rest of the app is gone: the row of views, the line at the bottom, the bar with its buttons. 
-While the race stands, in a pause or after the finish, the fields and buttons **stay where they are**; what does nothing then is paler, and *Resume* is where *Pause* was. A bar under the picture has *Stop* and *Sound*. A card that comes up under somebody's fingers does nothing until all of them are lifted. *Keys* and *Physics* are not there: they are for a keyboard and a large screen. The app's own bars come back if there is a problem to tell of.
+While the race stands, in a pause or after the finish, the fields and buttons **stay where they are**; what does nothing then is paler, and *Resume* is where *Pause* was. A bar under the picture has *Stop* and *Sound*, with an arrow as wide as a thumb for the card in which each sound has a switch, the music first. A card that comes up under somebody's fingers does nothing until all of them are lifted. *Keys* and *Physics* are not there: they are for a keyboard and a large screen. The app's own bars come back if there is a problem to tell of.
 
 Small buttons, at least 44 points high as Apple and Google ask for: *Restart*, *Back 2 s*, *Checkpoint*, *Pause*, *Camera* and *Horn*. *Restart*, *Back 2 s* and *Checkpoint* cost time, or on a platform track a retry and with it a medal, so they are never next to a field: there are *Pause*, *Camera* and *Horn*.
 

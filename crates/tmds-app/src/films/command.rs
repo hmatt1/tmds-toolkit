@@ -4,7 +4,7 @@
 
 use eframe::egui;
 use serde_json::{Value as Json, json};
-use tmds_session::{Error, Kind, VideoGetPlan, VideoKind, VideoOver, VideoQuality, read};
+use tmds_session::{Effect, Error, Kind, VideoGetPlan, VideoKind, VideoOver, VideoQuality, read};
 use tmds_video::{Offer, Quality, Ratio};
 
 use super::{Ends, Films, Order, To};
@@ -24,6 +24,7 @@ impl Order {
             quality: Quality::Good,
             speed: Ratio::ONE,
             sound: true,
+            music: true,
             shown: Shown::default(),
             as_pictures: false,
         }
@@ -100,6 +101,7 @@ fn order(host: &Host, p: &VideoGetPlan) -> Result<Order, Error> {
         return Err(Error::invalid(text).with("field", "sound"));
     }
     o.sound = p.sound.unwrap_or(can_be_heard);
+    o.music = p.music.unwrap_or(s.doc.effect(Effect::Music).on);
     for w in &p.without {
         match w {
             VideoOver::RaceDisplay => o.shown.race_display = false,
@@ -128,6 +130,7 @@ fn plan(o: &Order, offer: &Offer) -> Json {
         "about_bytes": (!o.as_pictures).then(|| settings.about_bytes()),
         "possible": offer.video,
         "sound": offer.sound && o.sound,
+        "music": offer.sound && o.sound && o.music,
         "why": offer.why,
     })
 }

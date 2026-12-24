@@ -24,6 +24,7 @@ rounded, `(a·b + 0x800) >> 12`. A *step* is one update of the race, 512 / 30 63
 | Checkpoint, end of a lap | `CHECKPOINT` of the environment | the player | no | 3.4 |
 | Boost pad | `SPEEDBOOST` of the environment | the player | no | 3.4 |
 | Countdown | `COUNTDOWN_1`, `COUNTDOWN_2` | nobody | no | 3.4 |
+| Music | none: notes for the game's instruments | nobody | no | [sound.md](sound.md) 5 |
 
 So a ghost beside the player has an engine, and nothing else. A sound that is not placed plays at 127 (126 for the library, section 4),
 in the middle, as recorded.
@@ -199,7 +200,7 @@ The volume of a crash is exact in half of the cases and off by at most 6 of 127 
 
 ## 7. What the DS makes of it
 
-What is known, and what our mixer does. The samples themselves are not compared with the real sound.
+What is known, and what our mixer does. The samples of the effects are not compared with the real sound. Those of the music are, with an emulator's ([sound.md](sound.md) 5.8).
 
 **Volume and pan (measured).** Read from the sound channels' registers in ten drives, 65 779 pairs of a number given by the game and the register it led to. **Volume is linear:** the library turns
 *v* into `round(200 · log10(v / 127))` tenths of a decibel, and the driver turns that into a 7-bit factor and a divider of 1, 2, 4 or 16. The result is `v / 127` to within 0.13 dB. The driver's
@@ -226,5 +227,8 @@ call, rarely three. Measured with the setting "Stereo" only, and without the hor
 | Volume at 70 %, as it is at first | 0.58 to 0.84 | under 0.01 % | none | 0.0 dB |
 | 14 cars close together, *Everything*, at 100 % | 5.0 to 7.1 | 15 to 32 % | 6 to 18 % | 6 to 11 dB |
 | The same at 70 % | 2.5 to 3.5 | 2 to 7 % | 0.9 to 1.5 % | 2 to 6 dB |
+
+These are the effects alone. **With the music** (Stadium B1 twice, *As in the game* and *Everything*): at the usual volume hardly anything is bent, 0.01 % of the samples, and no tenth of a second loses even 0.1 dB. At 100 % it bends from 0.7 on, which is 1.7 to 2.0 % of
+the samples; 0.16 to 0.21 % would be above 1, up to 2.07. A tenth of a second loses 0.5 dB at most.
 
 So the game's own sounds are left as they are. The last two rows are something the game never does.

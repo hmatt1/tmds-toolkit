@@ -63,7 +63,10 @@ impl Phone {
     fn tap(&mut self, text: &str) {
         let at = self.w.find(text);
         let at = at.unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text));
-        let at = at.center();
+        self.tap_at(at.center());
+    }
+
+    fn tap_at(&mut self, at: Pos2) {
         let click = |pressed| Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -270,6 +273,25 @@ fn the_small_buttons() {
     p.tap_a_button(Does::Restart);
     assert!(p.wheel(Wheel::step_now) < -170);
     assert_eq!(p.status(), Status::Driving);
+}
+
+/// The card with the switch for the music opens for a thumb, also at the arrow's far edge, and does not switch the sound off by mistake.
+#[test]
+fn the_sound_card_is_within_reach() {
+    for size in [[390, 844], [844, 390]] {
+        let mut p = Phone::on_the_way(size);
+        p.tap_a_button(Does::Pause);
+        p.frame(vec![touch(1, TouchPhase::End, p.at(Part::Gas))]);
+        p.frames(2);
+        let sound = p.w.find("Sound").expect("the switch").center();
+        // Half of the switch, and nearly all of the arrow.
+        p.tap_at(sound + egui::vec2(28.0 + 1.0 + 40.0, 0.0));
+        for said in ["What you hear and see", "Music", "Signals only"] {
+            assert!(p.w.text.contains(said), "{said}: {}", p.w.text);
+        }
+        let is_on = p.v.playback.state().stage.sound.on;
+        assert!(!is_on, "it was the arrow");
+    }
 }
 
 /// *Stop* with a second finger, of which egui does not know: the first one is still on the gas. The card that comes then waits until both are lifted.

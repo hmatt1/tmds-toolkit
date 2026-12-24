@@ -23,6 +23,7 @@ fn order() -> FilmOrder {
         rate: Ratio { num: 60, den: 1 },
         countdown: false,
         shown: Shown::default(),
+        music: true,
     }
 }
 
@@ -492,6 +493,84 @@ fn the_sound_does_not_depend_on_who_asks_for_it() {
     assert!(loudest(&end[470..]) < 0.03 * loudest(&all[0]));
 }
 
+/// The sound of a film of these steps, left and right.
+fn sound_of(f: &RaceFilm, from: i64, to: i64) -> Vec<[f32; 2]> {
+    let clock = Clock::new(from, to, Ratio { num: 60, den: 1 }, Ratio::ONE);
+    let mut sound = f.sound(clock).expect("a sound");
+    let mut out = vec![[0.0; 2]; clock.samples() as usize];
+    let patience = Patience::new();
+    while sound.fill(0, &mut out).expect("a sound") == Filled::NotYet {
+        patience.check("the sound");
+    }
+    out
+}
+
+/// Only the music is heard on the screen, and in a film as its order says.
+fn only_music(v: &mut TracksView) {
+    use tmds_session::{Effect, EffectChange, EffectsSet};
+    for e in Effect::sounds() {
+        let to = EffectChange {
+            on: Some(e == Effect::Music),
+            ..EffectChange::default()
+        };
+        v.playback.run(EffectsSet::one(e, to));
+    }
+}
+
+/// A film from the middle has the music that a race has there which was watched from its start, and not the piece's beginning. `v`: only the music is on.
+fn assert_music_from_the_middle(w: &Window, v: &TracksView, from: i64, to: i64) {
+    use crate::sounds::mixer::Mixer;
+    let of = |music| film(w, v, &FilmOrder { music, ..order() });
+    let got = sound_of(&of(true), from, to);
+    let silent = sound_of(&of(false), from, to);
+    assert!(silent.iter().all(|s| *s == [0.0; 2]), "without music");
+    // Watched: the mixer of a device, step by step from the start.
+    let env = v.playback.race().expect("a race").env;
+    let (_, bank) = v.sound.kit(v.rom.as_ref(), env).expect("the sounds");
+    let mut mixer = Mixer::new(bank, 48_000.0, 0.5);
+    let music = tmds_session::heard::Heard {
+        play: u32::MAX,
+        sound: tmds_session::heard::Sound::Music(env),
+        volume: 126,
+        pan: 0,
+        pitch: 0,
+    };
+    let (mut before, mut watched) = (Vec::new(), Vec::new());
+    (0..from).for_each(|_| mixer.step(&[music], &mut before));
+    (from..to).for_each(|_| mixer.step(&[music], &mut watched));
+    // The film's last samples fade.
+    let n = got.len().min(watched.len() / 2) - 600;
+    let one = |s: &[f32], shift: isize| -> f64 {
+        let pairs = (40..n - 40).map(|i| (got[i][0], s[2 * i.saturating_add_signed(shift)]));
+        pairs.map(|(a, b)| f64::from(a * b)).sum()
+    };
+    let best = (-40..=40).max_by(|a, b| one(&watched, *a).total_cmp(&one(&watched, *b)));
+    let best = best.expect("one");
+    // The device and the film each round a step to whole samples.
+    assert!(best.abs() <= 1, "{best} samples apart");
+    let power = |s: &mut dyn Iterator<Item = f32>| s.map(|v| f64::from(v).powi(2)).sum::<f64>();
+    let ours = power(&mut (40..n - 40).map(|i| got[i][0]));
+    let theirs = power(&mut (40..n - 40).map(|i| watched[2 * i]));
+    let like = one(&watched, best) / (ours * theirs).sqrt();
+    println!("from step {from}: {like:.4} alike, {best} samples apart");
+    assert!(ours > 1.0 && like > 0.98, "{like} {ours}");
+}
+
+#[test]
+fn a_film_from_the_middle_has_the_music_of_there() {
+    let Some(gpu) = gpu("a_film_from_the_middle_has_the_music_of_there") else {
+        return;
+    };
+    let mut w = Window::new(Some(&gpu), [900, 700]);
+    let mut v = view(&w);
+    v.sound = crate::sounds::race::RaceSound::made_up(crate::sounds::output::output());
+    only_music(&mut v);
+    settle(&mut w, &mut v);
+    for from in [0, 50, 217] {
+        assert_music_from_the_middle(&w, &v, from, from + 60);
+    }
+}
+
 // --- against the ROM ----------------------------------------------------------------------------------------
 
 /// The whole window of a real race with names, lines, signs at the checkpoints, haze and clouds that move by themselves.
@@ -595,6 +674,24 @@ fn a_film_of_a_real_race_shows_what_the_screen_shows() {
                 let got = pixels(&gpu, &f, n, at(step as i64, 0));
                 assert_eq!(differ(&got, &want, 0), 0.0, "{name} {mode:?} at {step}");
             }
+        }
+    }
+}
+
+/// The same with the game's own music: from the start, from 0:07, where a film is that begins two seconds before it in silence, and from later.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_film_of_a_real_race_has_the_music_of_its_moment() {
+    let test = "a_film_of_a_real_race_has_the_music_of_its_moment";
+    let gpu = gpu(test).expect("a GPU");
+    for name in ["sta/practice/0", "ral/practice/1"] {
+        let mut w = Window::new(Some(&gpu), [900, 700]);
+        let mut v = rom_view(&w);
+        v.select(name).expect("a track");
+        only_music(&mut v);
+        settle_whole(&mut w, &mut v);
+        for from in [0, 419, 700] {
+            assert_music_from_the_middle(&w, &v, from, from + 180);
         }
     }
 }

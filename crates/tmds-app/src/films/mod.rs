@@ -47,6 +47,8 @@ pub struct Order {
     pub quality: Quality,
     pub speed: Ratio,
     pub sound: bool,
+    /// Whether the game's music is in that sound.
+    pub music: bool,
     pub shown: Shown,
     /// Numbered pictures and the sound as a file, and no .mp4.
     pub as_pictures: bool,
@@ -71,6 +73,7 @@ impl Order {
             rate: self.rate,
             countdown: self.countdown,
             shown: self.shown,
+            music: self.music,
         }
     }
 
