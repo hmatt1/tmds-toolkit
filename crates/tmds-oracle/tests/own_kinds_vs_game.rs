@@ -29,11 +29,12 @@ use tmds_core::tracks::{
     place_wearing, vfs_model_exists,
 };
 use tmds_oracle::tracks::{SIN_COS_TABLE_BYTES, Setup, TrackFiles, TrackGame};
-use tmds_sim::{Buttons, NO_PIECE, TrackMap};
+use tmds_sim::{Buttons, Frame, NO_PIECE, TrackMap};
 
 // ---- the game with other blocks ----
 
-/// The game's files with other names in the catalog of an environment, `(from, to)` each. `None` if a name is not there just once.
+/// The game's files with other names in the catalog of an environment, `(from, to)` each. `None` if a name is not there just once. The shapes are there under the new
+/// names, too: the game stops where one is missing under the start.
 fn files_with(env: Environment, names: &[(String, String)]) -> Option<TrackFiles> {
     let layout = env.layout_path().to_ascii_lowercase();
     let wanted = [".luac", ".dcsc", ".hzc", ".bin"];
@@ -51,6 +52,12 @@ fn files_with(env: Environment, names: &[(String, String)]) -> Option<TrackFiles
             }
         }
         files.push((path, bytes));
+    }
+    for (from, to) in names {
+        let file = |name: &str| format!("graphics/Tracks/{}/{name}.hzc", env.short_name());
+        if let Ok(bytes) = vfs().read_path(&file(from)) {
+            files.push((file(to), Some(bytes.into_owned())));
+        }
     }
     let arm9 = rom().arm9().expect("ARM9");
     let sine = &arm9[0xD_438C..0xD_438C + SIN_COS_TABLE_BYTES];
@@ -79,7 +86,7 @@ fn renamed(chunk: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
     Some([&chunk[..at], &constant(to), &chunk[at + old.len()..]].concat())
 }
 
-/// A block and two others with the same footprint, with or without pillars. None has a role.
+/// A block and two others with the same footprint and the same role, if any, with or without pillars.
 struct Three {
     env: Environment,
     ids: [u8; 3],
@@ -90,40 +97,73 @@ struct Three {
     parts: [Vec<String>; 3],
 }
 
-fn plain_blocks(env: Environment) -> Vec<&'static Piece> {
+fn all_blocks(env: Environment) -> Vec<&'static Piece> {
     let catalog = tracks().catalog.env(env);
     let is_plain = |p: &&Piece| {
+        // The balloons are known by the names of their models.
+        let names = [&p.name1, &p.name2].into_iter().flatten();
+        let mut names = names.map(|n| n.to_ascii_lowercase());
         p.list == PieceList::TopFolder
-            && catalog.roles_of(p.id).is_empty()
-            && !p.has_one_shape()
+            && !names.any(|n| n == "balloon" || n == "zeppelin")
             // Rally's two with rules of their own.
             && !(env == Environment::Rally && matches!(p.id, 0x39 | 0x2D))
     };
     catalog.pieces.values().filter(is_plain).collect()
 }
 
-/// Some such threes of an environment, those with pillars first.
+/// Those without a role, with a shape for each height.
+fn plain_blocks(env: Environment) -> Vec<&'static Piece> {
+    let catalog = tracks().catalog.env(env);
+    let is_plain = |p: &&Piece| catalog.roles_of(p.id).is_empty() && !p.has_one_shape();
+    all_blocks(env).into_iter().filter(is_plain).collect()
+}
+
+/// Such threes of plain blocks.
 fn threes(env: Environment) -> Vec<Three> {
+    threes_of(env, &plain_blocks(env), 3)
+}
+
+/// Those with a role, or with one shape for both heights.
+fn special_blocks(env: Environment) -> Vec<&'static Piece> {
+    let mut all = all_blocks(env);
+    let plain = plain_blocks(env);
+    all.retain(|p| !plain.iter().any(|q| q.id == p.id));
+    all
+}
+
+/// Each block with a role alone, and some with one shape: enough for one that is replaced.
+fn special_ones(env: Environment) -> Vec<Three> {
+    let catalog = tracks().catalog.env(env);
+    let (roles, others): (Vec<_>, Vec<_>) = special_blocks(env)
+        .into_iter()
+        .partition(|p| !catalog.roles_of(p.id).is_empty());
+    let all = roles.into_iter().chain(others.into_iter().step_by(9));
+    all.flat_map(|p| threes_of(env, &[p], 1)).collect()
+}
+
+/// Some threes out of these blocks, those with pillars first.
+fn threes_of(env: Environment, blocks: &[&'static Piece], least: usize) -> Vec<Three> {
+    let catalog = tracks().catalog.env(env);
     let mut groups: Vec<Vec<&Piece>> = Vec::new();
-    for p in plain_blocks(env) {
-        // Nothing else of a block without a role matters for where it stands.
-        let same = |q: &Piece| {
-            (p.shape_id, p.combo_parts.is_some()) == (q.shape_id, q.combo_parts.is_some())
+    for &p in blocks {
+        // Nothing else of a block matters for where it stands.
+        let of = |q: &Piece| {
+            let models = [q.name1.is_some(), q.name2.is_some(), q.has_one_shape()];
+            let roles = catalog.roles_of(q.id);
+            (q.shape_id, q.combo_parts.is_some(), models, roles)
         };
+        let same = |q: &Piece| of(p) == of(q);
         match groups.iter_mut().find(|g| same(g[0])) {
             Some(g) => g.push(p),
             None => groups.push(vec![p]),
         }
     }
-    groups.retain(|g| g.len() >= 3);
+    groups.retain(|g| g.len() >= least);
     groups.sort_by_key(|g| (g[0].combo_parts.is_none(), usize::MAX - g.len()));
-    let with_pillars = groups.iter().filter(|g| g[0].combo_parts.is_some()).count();
-    assert!(
-        !groups.is_empty() && (env != Environment::Rally || with_pillars > 0),
-        "{env:?}"
-    );
-    let names = |p: &Piece| [p.name1.clone().unwrap(), p.name2.clone().unwrap()];
-    let catalog = tracks().catalog.env(env);
+    let names = |p: &Piece| {
+        let (a, b) = (p.name1.as_ref(), p.name2.as_ref());
+        [a.or(b).unwrap().clone(), b.or(a).unwrap().clone()]
+    };
     let parts = |p: &Piece| -> Vec<String> {
         let ids = p.combo_parts.iter().flatten();
         let models = ids.map(|id| &catalog.pieces[id]);
@@ -133,20 +173,21 @@ fn threes(env: Environment) -> Vec<Three> {
     };
     let threes = groups.iter().map(|g| Three {
         env,
-        parts: [parts(g[0]), parts(g[1]), parts(g[2])],
-        ids: [g[0].id, g[1].id, g[2].id],
+        parts: [0, 1, 2].map(|i| parts(g[i % g.len()])),
+        ids: [0, 1, 2].map(|i| g[i % g.len()].id),
         models: names(g[0]),
-        names: [names(g[0]), names(g[1]), names(g[2])],
+        names: [0, 1, 2].map(|i| names(g[i % g.len()])),
     });
     threes.collect()
 }
 
 impl Three {
-    /// The game with the second and the third as own kinds 1 and 2 of the first, on the first one's pillars.
+    /// The game with the second and the third as own kinds 1 and 2 of the first. **Each has pillars of its own.**
     fn added(&self) -> Option<TrackFiles> {
         let pillars = [1, 2].map(|n: usize| {
             let theirs = self.parts[n].iter().cloned();
-            theirs.zip(self.parts[0].iter().cloned())
+            let own = self.parts[0].iter().map(move |p| format!("own-{n}-{p}"));
+            theirs.zip(own)
         });
         let names = [1, 2].map(|n: usize| {
             [0, 1].map(|h| {
@@ -154,17 +195,27 @@ impl Three {
                 (self.names[n][h].clone(), own)
             })
         });
-        let names = names
-            .into_iter()
-            .flatten()
-            .chain(pillars.into_iter().flatten());
-        files_with(self.env, &names.collect::<Vec<_>>())
+        let names = names.into_iter().flatten();
+        self.renamed(names.chain(pillars.into_iter().flatten()))
     }
 
-    /// The game with the first one replaced.
+    /// The game with the first one replaced, its pillars too.
     fn replaced(&self) -> Option<TrackFiles> {
-        let names = [0, 1].map(|h| (self.models[h].clone(), format!("own-1-{}", self.models[h])));
-        files_with(self.env, &names)
+        let own = |name: &String| (name.clone(), format!("own-1-{name}"));
+        self.renamed(self.models.iter().chain(&self.parts[0]).map(own))
+    }
+
+    fn renamed(&self, names: impl Iterator<Item = (String, String)>) -> Option<TrackFiles> {
+        let mut all: Vec<(String, String)> = Vec::new();
+        for (from, to) in names {
+            // One model for both heights is there once.
+            match all.iter().find(|n| n.0.eq_ignore_ascii_case(&from)) {
+                Some(n) if n.1.eq_ignore_ascii_case(&to) => {}
+                Some(_) => return None,
+                None => all.push((from, to)),
+            }
+        }
+        files_with(self.env, &all)
     }
 }
 
@@ -214,10 +265,18 @@ fn block(
 /// Blocks that stand for one of the game's: with shapes for both heights, for one, and two with the same.
 fn blocks(env: Environment, id: u8, rng: &mut Rng) -> Vec<Arc<OwnBlock>> {
     let catalog = &tracks().catalog;
-    let shape = catalog.shape(&catalog.env(env).pieces[&id]).unwrap();
+    let piece = &catalog.env(env).pieces[&id];
+    let shape = catalog.shape(piece).unwrap();
     let size = [shape.sx().into(), shape.sz().into()];
     let [a, b, c, d] = [0, 0x1000, 0x400, 0x1000].map(|lift| field(size, lift, rng));
     let of = |g: Option<&Shape>, r: Option<&Shape>| block(env, id, g.cloned(), r.cloned());
+    if piece.has_one_shape() {
+        let all = [
+            vec![of(Some(&a), None), of(Some(&b), None)],
+            vec![of(Some(&a), None), of(Some(&a), None), of(None, None)],
+        ];
+        return all[rng.below(2) as usize].clone();
+    }
     let all = [
         vec![of(Some(&a), Some(&b)), of(Some(&c), Some(&d))],
         vec![of(Some(&a), None), of(Some(&c), Some(&b))],
@@ -244,11 +303,25 @@ fn crowd(three: &Three, ids: &[u8], count: usize, rng: &mut Rng) -> Vec<[u8; 5]>
         .roles
         .get(Role::Start)
         .iter()
-        .find(|i| catalog.pieces.contains_key(i))
-        .unwrap();
+        // Not one that is something else in the game's catalog now.
+        .find(|i| catalog.pieces.contains_key(i) && !three.ids[1..].contains(i))
+        .unwrap_or(&three.ids[0]);
     // Not those that are something else in the game's catalog now.
     let mut others = plain_blocks(env);
     others.retain(|p| !three.ids.contains(&p.id));
+    // Some numbers of the game have the same pillars. Those are something else now as well.
+    let is_renamed = |id: &u8| {
+        let part = &catalog.pieces[id];
+        let mut names = [&part.name1, &part.name2].into_iter().flatten();
+        names.any(|n| {
+            three
+                .parts
+                .iter()
+                .flatten()
+                .any(|p| p.eq_ignore_ascii_case(n))
+        })
+    };
+    others.retain(|p| !p.combo_parts.iter().flatten().any(is_renamed));
     let wide = rng.range(2, 5) as u8;
     let mut out = vec![[start, 0, 3, 0, 3]];
     for _ in 0..count {
@@ -336,11 +409,10 @@ fn same_pieces(
         assert_eq!(a.pillars.len(), b.pillars.len(), "{at}: pillars");
         for (x, y) in a.pillars.iter().zip(&b.pillars) {
             assert_eq!((x.position, x.matrix), (y.position, y.matrix.m), "{at}");
-            assert_eq!(
-                x.model.to_ascii_lowercase(),
-                y.model.to_ascii_lowercase(),
-                "{at}"
-            );
+            // The model of an own kind's pillar is the game's. Only its shape has a name of its own.
+            let own = format!("own-{}-", b.kind);
+            let theirs = x.model.to_ascii_lowercase().replace(&own, "");
+            assert_eq!(theirs, y.model.to_ascii_lowercase(), "{at}");
             let ours = y.collision_name.as_deref().map(name_id);
             assert_eq!(x.collision_name, ours, "{at}: a pillar's shape");
             n.pillar_parts += 1;
@@ -375,6 +447,24 @@ fn would_share(p: &Placement) -> usize {
     n
 }
 
+/// A mesh is in one place at a time, so two pieces may share one only as those of one number do in the game: never two kinds, and that goes for pillars, too. (Some of the game's
+/// own numbers do share their pillars.)
+fn each_kind_has_its_meshes(what: &str, p: &Placement) {
+    let mut of: HashMap<String, (u8, u8)> = HashMap::new();
+    for piece in &p.pieces {
+        let names = piece.pillars.iter().map(|l| &l.collision_name);
+        for name in names.chain([&piece.collision_name]).flatten() {
+            let me = (piece.id, piece.kind);
+            let first = *of.entry(name.to_ascii_lowercase()).or_insert(me);
+            let are_the_games = (first.1, me.1) == (0, 0);
+            assert!(
+                first == me || are_the_games,
+                "{first:?} {me:?} {what}: (number, kind) of two pieces with the mesh {name}"
+            );
+        }
+    }
+}
+
 /// A block of the game replaced everywhere: every piece of its number is one kind, whatever height it stands at, and the game counts one number.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
@@ -383,14 +473,16 @@ fn one_replaced_number_is_one_kind() {
     let mut n = Compared::default();
     let mut blocks_tried = 0;
     for env in Environment::ALL {
-        for three in threes(env).iter().take(3) {
+        let special = special_ones(env);
+        for (i, three) in threes(env).iter().take(3).chain(&special).enumerate() {
             let Some(files) = three.replaced() else {
                 continue;
             };
             let mut g = TrackGame::open(&files).unwrap();
             blocks_tried += 1;
             let mut made = 0;
-            while made < 150 {
+            let most = if i < 3 { 150 } else { 40 };
+            while made < most {
                 let count = rng.pick(&[3, 8, 20, 60, 110]);
                 let pieces = crowd(three, &three.ids[..1], count, &mut rng);
                 let one = &blocks(env, three.ids[0], &mut rng)[..1];
@@ -454,7 +546,8 @@ fn two_numbers_are_two_kinds() {
     let mut n = Compared::default();
     let (mut blocks_tried, mut by_kinds, mut otherwise, mut share) = (0, [0; 3], 0, 0);
     for env in Environment::ALL {
-        for three in threes(env).iter().take(3) {
+        let special = threes_of(env, &special_blocks(env), 3);
+        for three in threes(env).iter().take(3).chain(&special) {
             let Some(files) = three.added() else {
                 continue;
             };
@@ -481,6 +574,7 @@ fn two_numbers_are_two_kinds() {
                     continue;
                 }
                 share += would_share(p);
+                each_kind_has_its_meshes(&format!("{env:?} {made}"), p);
                 known_by_its_layout(&track, &all);
                 // Nothing but the number of a kind goes over to the game.
                 for piece in &p.pieces {
@@ -522,6 +616,142 @@ fn two_numbers_are_two_kinds() {
     assert!(otherwise > 100 && share > 20 && n.pillar_parts > 500);
 }
 
+/// Own shapes under the start and under checkpoints: where the car is put at first, and where it is put back to. **Both are a drop onto the shape,** which the
+/// game's own code does here, and the drives go on from there.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn starts_and_checkpoints_on_own_shapes_agree() {
+    let mut rng = Rng(0x57_4B1D);
+    let mut n = Counts::default();
+    let mut blocks_tried = std::collections::BTreeSet::new();
+    for env in Environment::ALL {
+        let catalog = tracks().catalog.env(env);
+        let of = |roles: &[Role]| -> Vec<&'static Piece> {
+            let is_it = |p: &&Piece| roles.iter().any(|r| catalog.roles.get(*r).contains(&p.id));
+            all_blocks(env).into_iter().filter(is_it).collect()
+        };
+        let (starts, checkpoints) = (of(&[Role::Start, Role::Multilap]), of(&[Role::Checkpoint]));
+        let mut made = 0;
+        while made < 120 {
+            let start = starts[made % starts.len()];
+            // Each twice, so that some of them share a mesh, and one is beside the start.
+            let two = [0, 1].map(|_| checkpoints[rng.below(checkpoints.len() as u64) as usize]);
+            let height = |rng: &mut Rng| rng.pick(&[0, 0, 1, 2, 4]);
+            let mut pieces = vec![[start.id, rng.range(0, 3) as u8, 8, height(&mut rng), 8]];
+            for (i, p) in two.iter().chain(&two).enumerate() {
+                let [x, z] = [[8, 11], [11, 8], [12, 12], [5, 8]][i];
+                pieces.push([p.id, rng.range(0, 3) as u8, x, height(&mut rng), z]);
+            }
+            let mut all = Vec::new();
+            for p in [start, two[0], two[1]] {
+                all.extend(blocks(env, p.id, &mut rng));
+            }
+            let mut wear = |p: &[u8; 5]| {
+                let fit: Vec<usize> = (0..all.len())
+                    .filter(|i| all[*i].stands_for == p[0])
+                    .collect();
+                (!rng.chance(6)).then(|| rng.pick(&fit))
+            };
+            let of = pieces.iter().map(&mut wear).collect();
+            let Some(mut track) = ours(env, &pieces, &Wears::new(all.clone(), of)) else {
+                continue;
+            };
+            made += 1;
+            if track.placement.has_block_without_shape() {
+                continue;
+            }
+            let p = &track.placement;
+            let mesh = |name: &str| match p.shape_source(name) {
+                ShapeSource::Own(shape) => shape.mesh().clone(),
+                ShapeSource::Game(path) => tmds_core::hzc::Hzc::parse(&read(&path)).unwrap(),
+            };
+            let from = tracks()
+                .start(p, &|b| Ok(mesh(&b.collision_name)))
+                .unwrap()
+                .unwrap();
+            let is_on_own = |i: usize| {
+                let name = p.pieces[i].collision_name.as_deref().unwrap();
+                matches!(p.shape_source(name), ShapeSource::Own(_))
+            };
+            let hit = from.drop.hit.map(|h| h.surface);
+            let on_mesh = matches!(
+                hit,
+                Some(tmds_core::tracks::DropSurface::Mesh { body: 0, .. })
+            );
+            if is_on_own(p.start.unwrap()) {
+                n.add(if on_mesh {
+                    "starts on an own shape"
+                } else {
+                    "starts over an own shape that the drop misses"
+                });
+                blocks_tried.insert((env.index(), start.id));
+            }
+            let own: Vec<bool> = (0..p.pieces.len()).map(is_on_own).collect();
+            let files = files_of(p);
+            track.start = Some(from.clone());
+            let map = TrackMap::load(vfs(), tracks(), &track).unwrap_or_else(|e| panic!("{e}"));
+            let course = Course::made(track, format!("{} with own starts {made}", env.name()), map);
+            let map = &course.world.track;
+            let first = map.pieces[usize::from(map.start)].respawn.unwrap();
+            assert_eq!(first, Frame::from(from.matrix), "{}", course.name);
+            let mut g = open_with(files.into_iter().collect());
+
+            g.track(&course.game, 0).unwrap();
+            let start = course.world.start(Buttons::NONE);
+            let mut s = start;
+            same_state(&course.world, &s, &mut g)
+                .unwrap_or_else(|e| panic!("{}: {e}", course.name));
+            drive(&course, &mut s, 700, &mut g, &mut rng, &mut n);
+            for piece in 0..map.pieces.len() as u8 {
+                if map.pieces[usize::from(piece)].respawn.is_none() {
+                    continue;
+                }
+                g.track(&course.game, 0).unwrap();
+                let mut s = start;
+                let r = &mut s.race;
+                (r.waiting_for_start, r.counting_down, r.started) = (false, false, true);
+                if piece != map.start {
+                    (r.respawn_piece, r.last_checkpoint_piece) = (piece, piece);
+                    r.checkpoints_passed = 1;
+                }
+                s.near = near_of(map, &[piece], NO_PIECE);
+                set_game(&course.world, &s, &mut g);
+                let done = step_both(&course, &mut s, Buttons::RESPAWN, &mut g, &mut ());
+                assert_eq!(done, Ok(true), "{}: back to piece {piece}", course.name);
+                drive(&course, &mut s, 250, &mut g, &mut rng, &mut n);
+                if own[usize::from(piece)] {
+                    n.add("put back onto an own shape");
+                    blocks_tried.insert((env.index(), map.pieces[usize::from(piece)].id));
+                }
+            }
+        }
+    }
+    n.print("own shapes under starts and checkpoints:");
+    eprintln!("  blocks: {}", blocks_tried.len());
+    n.at_least(&[
+        ("starts on an own shape", 150),
+        ("put back onto an own shape", 500),
+        ("updates on an own kind", 100_000),
+    ]);
+    assert!(blocks_tried.len() >= 25);
+}
+
+/// The files of all shapes of a track, under the names that the game asks for.
+fn files_of(p: &Placement) -> HashMap<String, Vec<u8>> {
+    let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+    for piece in &p.pieces {
+        let names = piece.pillars.iter().map(|l| &l.collision_name);
+        for name in names.chain([&piece.collision_name]).flatten() {
+            let bytes = match p.shape_source(name) {
+                ShapeSource::Own(shape) => shape.bytes().to_vec(),
+                ShapeSource::Game(path) => read(&path),
+            };
+            files.insert(collision_file(name).to_ascii_lowercase(), bytes);
+        }
+    }
+    files
+}
+
 /// Drives over such tracks, the game's own race code against the simulation, in every number of every update.
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
@@ -548,18 +778,7 @@ fn drives_over_own_kinds_agree() {
         if p.has_block_without_shape() || !p.has_own_ground() {
             continue;
         }
-        // The files of all shapes, under the names that the game asks for.
-        let mut files: HashMap<String, Vec<u8>> = HashMap::new();
-        for piece in &p.pieces {
-            let names = piece.pillars.iter().map(|l| &l.collision_name);
-            for name in names.chain([&piece.collision_name]).flatten() {
-                let bytes = match p.shape_source(name) {
-                    ShapeSource::Own(shape) => shape.bytes().to_vec(),
-                    ShapeSource::Game(path) => read(&path),
-                };
-                files.insert(collision_file(name).to_ascii_lowercase(), bytes);
-            }
-        }
+        let files = files_of(p);
         let map = TrackMap::load(vfs(), tracks(), &track);
         let map = map.unwrap_or_else(|e| panic!("track {made}: {e}"));
         let own: Vec<u8> = (0..p.pieces.len())

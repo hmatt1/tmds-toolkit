@@ -1000,9 +1000,11 @@ pub fn place_wearing(
             .pillars
             .into_iter()
             .map(|mut p| {
+                // Two kinds of one number would take each other's pillars away: the variant only counts neighbours of one kind.
+                let name = wear::shape_name(&p.model, kinds[i]);
                 p.collision_name = collision_name
                     .as_ref()
-                    .map(|_| format!("{}{}_dup", p.model, dup.index));
+                    .map(|_| format!("{name}{}_dup", dup.index));
                 p
             })
             .collect();

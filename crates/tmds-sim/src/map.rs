@@ -536,7 +536,8 @@ impl TrackMap {
                         (Mtx43::from(holder), &files[*at])
                     })
                     .collect();
-                let dropped = drop_start(point.point, &shapes);
+                let dropped = drop_start(point.point, &shapes)
+                    .map_err(|e| SetupError::Track(format!("piece {i}: {e}")))?;
                 Some(Frame::from(
                     start_matrix(dropped.point, point.direction).ok_or_else(|| {
                         SetupError::Track(format!("piece {i}: no direction to start in"))

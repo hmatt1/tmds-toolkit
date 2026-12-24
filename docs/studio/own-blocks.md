@@ -46,7 +46,15 @@ A plain zip file, not squeezed, laid out as strictly as the exported library (`l
 - **If a new version has the same triangles and surfaces as the last one, the bytes of the last one stay,** even if a later writer would make others. A shape that is in a valid block is never written anew.
 - A test holds a file whose bytes must never change.
 
-**What a reader refuses in a shape,** besides what is damaged: no grid; other materials, or text in the material's values; a surface outside -1 to 11; a corner that no triangle uses; bytes behind the end; a grid whose size is negative, or 0 along an axis where the corners are not level. (**A flat road has the size 0** there, in the game's own files as well: `buildGrid` makes it so, and the game and the simulation can deal with it.) **For every `.hzc`, the game's too: each entry of the grid belongs to exactly one cell,** as in all 771 files. Otherwise 256 KB could unfold to 4 GB. It does **not** refuse a grid that a later writer would make in another way; `check` says so.
+**What a reader refuses in a shape,** besides what is damaged. Nothing can be added to this list once there are drives, or they would lose their ground:
+
+- no grid; other materials, or text in the material's values; a surface outside -1 to 11; bytes behind the end;
+- a corner that no triangle uses, or that is there twice; a triangle without any area; the same triangle twice, with the same surface or another (the other way round it is another one);
+- a shape that is thinner than 51 raw (1.2 cm) along an axis, but not level;
+- a grid that does not hold all corners, that reaches further than 512 m from the middle, or has cells smaller than 8 raw (2 mm) along any axis. The drop at a start is 10 m long, so it goes through 5120 at most. With cells below 0.63 raw the game itself loses its direction, stays in the first cell and misses the shape (measured, and the same here). What the toolkit writes has none below 8.8.
+- **The size 0 along an axis is allowed only where all corners are level:** where all of them have the very same whole number (1/4096 m) on that axis. A flat road has it, in the game's own files as well: `buildGrid` makes it so, and the game and the simulation can deal with it. A negative size is never allowed.
+
+**For every `.hzc`, the game's too: each entry of the grid belongs to exactly one cell,** as in all 771 files. Otherwise 256 KB could unfold to 4 GB. It does **not** refuse a grid that a later writer would make in another way; `check` says so.
 
 **Limits before anything is read:** 32 MB for the file, 8 MB for a model, 256 KB for a shape, 64 KB for `block.json`; 2048 triangles, as in the simulation. At most 32 different own blocks on a track.
 
@@ -96,7 +104,7 @@ match track.placement.shape_source(name) {
 **Way 1 comes first.** It needs no other file and no other window, it is what the 34 drives have proven, and it is what somebody wants to do first: drive over it on a track they know. Way 2 is the same thing with a list instead of *every*.
 
 - **"Everywhere" is a wish of the window, not a state of the game:** *Use my hill for the plain straight* is remembered and applied to each track when it is opened.
-- **Replacing the block is the same as replacing its files:** no two blocks share a model or a shape, near or far, Rally's pillars included: 1640 files, each of one block (measured). So way 1 and a copy of the game (M25) are the same drive.
+- **Replacing the block is the same as replacing its files:** no two blocks share a model or a shape, near or far: 1640 files, each of one block (measured). So way 1 and a copy of the game (M25) are the same drive. **One exception, in Rally:** the blocks 0x2d, 0x38, 0x3f and 0x4c stand on the same pillars, and so do 0x5e and 0x5f. In the game two raised ones near each other can take a pillar away from each other: 29 such pairs within two cells, on 10 of its tracks (measured). An own kind has its pillars for itself (3.1), so there both stand.
 - **The 24 blocks in no game's track are offered first for a copy of the game.** For way 1 they would be of no use on the game's tracks, since none has them.
 - **What follows for a game's track that wears an own shape:** it is not that track any more. No medals, no medal ghosts (they would drive through the hill), no *my best* of the real one. With only another **look** all of that stays.
 - **Not in the first version:** puzzles, pillars of their own (Rally's 88 parts), new footprints, new roles.
@@ -110,7 +118,7 @@ These rules decide drives, so they are **as permanent as the fingerprint**, and 
   - Every plain straight replaced by the hill: all are one kind, the game counts one number. The same.
   - The hill beside the game's straight: two kinds here, and two numbers in a game to which the hill was added. The same.
 - **An own kind's shape is called as the game calls the block's, with `own-n-` in front** (`Tracks/Sta/own-1-StraightAir`), at both heights: also where it has no shape and the game's is used. So names are shared among one kind just as they are in the game, and never between two. If it had the game's own name where it has no shape, a raised hill and a raised straight beside it would share one mesh, and one of the two would lose its ground.
-- **Pillars keep the game's names,** with the variant of the block above them.
+- **The pillars of an own kind have `own-n-` in front of their names as well,** with the variant of the block above them. Their shape is the game's. Otherwise a raised hill beside a raised block of its number would share a pillar's mesh with it, since both can have the variant 0, and the car would drive through one of the two.
 - **Kinds are numbered by their first use** in the order of the race, from 1.
 - A red and a blue hill with one shape are one kind here. As two *added* blocks in a game they would have two numbers and two meshes. That is a matter for M25.
 
@@ -152,7 +160,7 @@ A checksum is the SHA-1 of the whole `.hzc` file, or 20 zero bytes as in 3.1.
 ### 4.2 In a ghost's file
 
 - **The fingerprint's field stays, 20 bytes,** and the block's version stays 1.
-- **Older versions** find no track with that fingerprint and say so, as long as our block is whole. **If it is damaged they go by laps, checkpoints and the start,** and can then take the drive for one of the game's track. From now on: **if our mark is there but the block is broken, no track is named.** The library says that it fits none, and it is not put on an open track: whoever sent it should send it again.
+- **Older versions** find no track with that fingerprint and say so, as long as our block is whole. **If it is damaged they go by laps, checkpoints and the start,** and can then take the drive for one of the game's track. From now on: **if our mark is there but the block is broken, or of a newer version, no track is named.** The library says that it fits none, and it is not put on an open track: a broken one should be sent again, a newer one needs a newer toolkit.
 - **Without our block** a drive over the hill looks like one of the game's track to everybody. So the game's part alone is not given away for a track with an own kind.
 - **Part 1** (the layout, only if somebody agrees) holds the bytes of 4.1. Older versions cannot use it and keep it (read: `Block::parse`). It names the shapes, and never has them inside.
 - **Part 4, new, always written with an own kind,** without bit 15: the fingerprint of `plain()` (20 bytes), K (1 byte), and the K entries of 4.1. Only with it can anybody say *Driven on Stadium A2 with a block of your own in place of the plain straight*, find both, and open them. (Part 2 is taken by training, 3 by hunting.)
@@ -214,7 +222,7 @@ I looked through `blocks`, `track-builder`, `hunting` and `gpu-training` for thi
 1. **Way 1 against the real game. Done** (`own_blocks_agree_with_the_real_game`): the nine changed copies and their 34 drives, through `wearing` instead of a changed game: 51 563 steps, no difference, and each drive differs on the game's own blocks. The traces stay outside the repository.
 2. **Without the game:** shapes made anew from a seed, in the host build of the game's code and in ours.
 3. **The grid** against the game's own `buildGrid`. **Done** (`hzc_core_vs_game.rs`): all 771 files of the game, 328 678 entries, come out of the game's code and of ours exactly as they are stored, and 4000 made-up meshes with 1 556 237 entries are the same on both sides.
-4. **Kinds beside each other** (3.1) in the host build. **Done** (`own_kinds_vs_game.rs`), before the fingerprint was built: counting by kind is what the game does for one replaced number (1326 tracks) and for two numbers (1800 tracks), and 2 249 491 updates of drives over them agree.
+4. **Kinds beside each other** (3.1) in the host build. **Done** (`own_kinds_vs_game.rs`), before the fingerprint was built: counting by kind is what the game does for one replaced number (3494 tracks) and for two numbers (4800 tracks), blocks with a role among them, and 2 249 491 updates of drives over them agree. So do starts and returns to checkpoints on own shapes.
 5. **The fingerprint. Done:** all 123 tables of the game keep theirs, checked against a list made before the change by another program. A triangle, the grid or one surface changed: another one. Look, name, revision, or a shape that is not driven on: the same.
 6. **By script:** `tmds blocks check FILE`, and `tmds ghosts drive TRACK … --block FILE`. For programs that make shapes, `tmds blocks make` turns corners, triangles and surfaces in JSON into a file, since nobody should have to write a grid.
 

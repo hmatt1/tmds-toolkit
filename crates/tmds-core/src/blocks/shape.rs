@@ -12,6 +12,10 @@ pub const MAX_TRIANGLES: usize = 2048;
 pub const MAX_BYTES: usize = 256 << 10;
 /// No corner is further from the middle of the block, along any axis: 256 m. The game's own reach as far.
 pub const MAX_REACH: i32 = 256 << 12;
+/// The least size of a cell of the grid along any axis: 2 mm. [`Shape::build`] makes none below 8.8, and the drop at a start, 10 m long, then goes through 5120 at most.
+const LEAST_CELL: i64 = 8;
+/// Thinner ones that are not flat are refused: the game makes no margin around them, and would write behind the last cell of its grid.
+const LEAST_EXTENT: i32 = 51;
 /// The one material's name.
 const MATERIAL: &[u8] = b"own";
 const ONE: i32 = 4096;
@@ -47,6 +51,11 @@ pub enum ShapeError {
         "its triangles are so large and so many that the game could not find them any more: use fewer"
     )]
     TooDense,
+    #[error(
+        "it is too large, {} x {} x {} m: the game finds its triangles by cells, and there would be too many of them. Make it smaller, or two blocks of it",
+        .0[0], .0[1], .0[2]
+    )]
+    TooLarge([i32; 3]),
 }
 
 /// A shape that can be driven on: a `.hzc` file that was checked. Two are equal if their bytes are.
@@ -91,7 +100,7 @@ impl Shape {
     ///
     /// # Errors
     /// [`ShapeError`], if it is damaged, or anything in it is not as [`Shape::build`] writes it, but for its order and its grid: those a later
-    /// version may write in another way.
+    /// version may write in another way. **Nothing may be refused later that was read before:** drives would lose their ground.
     pub fn read(bytes: &[u8]) -> Result<Self, ShapeError> {
         if bytes.len() > MAX_BYTES {
             return Err(ShapeError::TooLong);
@@ -116,15 +125,18 @@ impl Shape {
         if used.contains(&false) {
             return no("a corner that no triangle has");
         }
+        let (sorted, left_out) = sorted(&mesh)?;
+        if left_out.without_area > 0 {
+            return no("a triangle without any area");
+        }
+        if left_out.twice > 0 || sorted.0.len() != mesh.vertices.len() {
+            return no("a triangle or a corner that is there twice");
+        }
         let Some(grid) = &mesh.grid else {
             return no("it has no grid");
         };
         let (low, high) = mesh.bounds();
-        // Flat along an axis, the game's own grid has the size 0 there.
-        let good = |k: usize| grid.size[k] > 0 || (grid.size[k] == 0 && low[k] == high[k]);
-        if !(0..3).all(good) {
-            return no("the size of its grid");
-        }
+        check_grid(grid, low, high)?;
         Ok(Self::of(bytes.to_vec(), mesh))
     }
 
@@ -156,7 +168,12 @@ impl Shape {
         let grid = Grid::build(&vertices, &triangles, cells(&vertices));
         let grid = grid.map_err(|e| match e {
             GridError::TooThin => ShapeError::TooThin,
-            _ => ShapeError::TooDense,
+            GridError::TooManyCells | GridError::TooLarge => {
+                ShapeError::TooLarge(extent(&vertices).map(|e| (e + ONE / 2) / ONE))
+            }
+            GridError::TooManyLinks | GridError::Empty | GridError::NoSuchCorner { .. } => {
+                ShapeError::TooDense
+            }
         })?;
         let bytes = write(&Parts {
             vertices: &vertices,
@@ -172,11 +189,7 @@ impl Shape {
     }
 
     fn sorted(&self) -> Result<Sorted, ShapeError> {
-        let m = &self.0.mesh;
-        let triangles = m.triangles.iter().zip(&m.surfaces);
-        let triangles: Vec<([u32; 3], i16)> =
-            triangles.map(|(t, s)| (t.map(u32::from), *s)).collect();
-        Ok(sort(&m.vertices, &triangles)?.0)
+        Ok(sorted(&self.0.mesh)?.0)
     }
 
     /// Whether another one has the same triangles and surfaces, in whatever order and with whatever grid.
@@ -205,23 +218,14 @@ impl Shape {
         made.ok().as_ref() == m.grid.as_ref()
     }
 
-    /// The triangles that its grid leaves out of a cell in which they lie. There the car falls through them.
-    pub fn missing_in_grid(&self) -> usize {
+    /// How many triangles its grid leaves out of a cell in which they lie. There the car falls through them. `None`: nobody can say, since the game's own way to make a grid
+    /// does not work with these cells.
+    pub fn missing_in_grid(&self) -> Option<usize> {
         let m = &self.0.mesh;
-        let Some(stored) = &m.grid else {
-            return m.triangles.len();
-        };
-        let Ok(made) = Grid::build(&m.vertices, &m.triangles, stored.dims) else {
-            return 0;
-        };
-        // Another place for the cells: nothing can be said cell by cell.
-        if (made.min, made.size) != (stored.min, stored.size) {
-            let mut there = vec![false; m.triangles.len()];
-            for l in &stored.links {
-                there[usize::from(l.triangle)] = true;
-            }
-            return there.iter().filter(|t| !**t).count();
-        }
+        let stored = m.grid.as_ref()?;
+        // In the place that this grid has, which need not be the one of today.
+        let (dims, min, size) = (stored.dims, stored.min, stored.size);
+        let made = Grid::build_in(&m.vertices, &m.triangles, dims, min, size).ok()?;
         let mut missing = vec![false; m.triangles.len()];
         for cell in 0..made.cells.len() {
             let has: Vec<u16> = stored.cell_triangles(cell).collect();
@@ -229,17 +233,23 @@ impl Shape {
                 missing[usize::from(t)] = true;
             }
         }
-        missing.iter().filter(|t| **t).count()
+        Some(missing.iter().filter(|t| **t).count())
     }
+}
+
+fn extent(vertices: &[[i32; 3]]) -> [i32; 3] {
+    std::array::from_fn(|k| {
+        let along = || vertices.iter().map(|v| v[k]);
+        along().max().unwrap_or(0) - along().min().unwrap_or(0)
+    })
 }
 
 /// As the game's own files have them: 6 for every 32 m along x and z, 2 for every 16 m of height, rounded.
 fn cells(vertices: &[[i32; 3]]) -> [u32; 3] {
+    let extent = extent(vertices);
     std::array::from_fn(|k| {
-        let along = || vertices.iter().map(|v| v[k]);
-        let extent = along().max().unwrap_or(0) - along().min().unwrap_or(0);
         let (size, each) = if k == 1 { (16 * ONE, 2) } else { (32 * ONE, 6) };
-        each * u32::try_from((extent + size / 2) / size)
+        each * u32::try_from((extent[k] + size / 2) / size)
             .unwrap_or(1)
             .max(1)
     })
@@ -253,6 +263,33 @@ fn check_surfaces(surfaces: &[i16]) -> Result<(), ShapeError> {
             surface: surfaces[triangle],
         })
     })
+}
+
+/// `low` and `high`: the corners' bounds, checked already.
+fn check_grid(grid: &Grid, low: [i32; 3], high: [i32; 3]) -> Result<(), ShapeError> {
+    let no = |why| Err(ShapeError::NotOurs(why));
+    let furthest = 2 * i64::from(MAX_REACH);
+    for k in 0..3 {
+        if (1..LEAST_EXTENT).contains(&(high[k] - low[k])) {
+            return Err(ShapeError::TooThin);
+        }
+        let (from, size) = (i64::from(grid.min[k]), i64::from(grid.size[k]));
+        // Level along an axis: all corners have the same number there, to the last bit. Then the game's own grid has the size 0.
+        let is_level = low[k] == high[k] && size == 0;
+        if size <= 0 && !is_level {
+            return no("the size of its grid");
+        }
+        if from > low[k].into() || from + size < high[k].into() {
+            return no("a corner outside of its grid");
+        }
+        if from < -furthest || from + size > furthest {
+            return no("its grid reaches too far");
+        }
+        if size < LEAST_CELL * i64::from(grid.dims[k]) && !is_level {
+            return no("the cells of its grid are too small");
+        }
+    }
+    Ok(())
 }
 
 fn check_reach(vertices: &[[i32; 3]]) -> Result<(), ShapeError> {
@@ -272,6 +309,12 @@ fn is_line([a, b, c]: [[i32; 3]; 3]) -> bool {
         let (i, j) = ((k + 1) % 3, (k + 2) % 3);
         u[i] * v[j] == u[j] * v[i]
     })
+}
+
+fn sorted(m: &Hzc) -> Result<(Sorted, LeftOut), ShapeError> {
+    let triangles = m.triangles.iter().zip(&m.surfaces);
+    let triangles: Vec<([u32; 3], i16)> = triangles.map(|(t, s)| (t.map(u32::from), *s)).collect();
+    sort(&m.vertices, &triangles)
 }
 
 fn sort(
@@ -394,9 +437,61 @@ mod tests {
             "28b9f05e8b03ab80bbf6f9e1c1e5349c13a38c78"
         );
         assert!(shape.has_todays_grid());
-        assert_eq!(shape.missing_in_grid(), 0);
-        let grid = shape.mesh().grid.as_ref().unwrap();
-        assert_eq!(grid.dims, [6, 2, 6]);
+        assert_eq!(shape.missing_in_grid(), Some(0));
+        let dims = |s: &Shape| s.mesh().grid.as_ref().unwrap().dims;
+        assert_eq!(dims(&shape), [6, 2, 6]);
+        // Quite level, as a plain road: the grid has the size 0 there.
+        let level = built(
+            &c[..2]
+                .iter()
+                .chain(&[[16 * ONE, 0, 16 * ONE]])
+                .copied()
+                .collect::<Vec<_>>(),
+            &[([0, 2, 1], 5)],
+        );
+        assert_eq!(level.mesh().grid.as_ref().unwrap().size[1], 0);
+        // 80 x 80 x 30 m, for how the number of cells is rounded: two and a half lots are three, and 30 m are two.
+        let at = |i: u32| i as i32 * 10 * ONE - 40 * ONE;
+        let height = |n: u32| (n * 7919 % 31) as i32 * ONE;
+        let wide: Vec<[i32; 3]> = (0..81).map(|n| [at(n / 9), height(n), at(n % 9)]).collect();
+        let all = (0..80).filter(|n| n % 9 != 8 && n / 9 != 8);
+        let two = |n: u32| {
+            [
+                ([n, n + 1, n + 10], (n % 12) as i16),
+                ([n, n + 10, n + 9], 0),
+            ]
+        };
+        let wide = built(&wide, &all.flat_map(two).collect::<Vec<_>>());
+        assert_eq!(extent(&wide.mesh().vertices), [80, 30, 80].map(|m| m * ONE));
+        assert_eq!(dims(&wide), [18, 4, 18]);
+        assert_eq!(
+            [hex(&level.sum()), hex(&wide.sum())],
+            [
+                "d1bc5511ee969374034b43be40b04d12e189b575",
+                "1f5542e3f97a630fc249916c17c067f0f1249d7f"
+            ]
+        );
+    }
+
+    /// Whatever [`Shape::build`] makes is read again: it is not only the shapes of the tests that keep the limits for strangers.
+    #[test]
+    fn what_is_built_is_read() {
+        for e in 1..3000 {
+            // Three corners, `e` apart along every axis, and along one.
+            for c in [
+                [[0, 0, 0], [e, 0, e], [0, e, e]],
+                [[0, 0, 0], [0, 0, 90_000], [70_000, e, 0]],
+            ] {
+                match Shape::build(&c, &[([0, 1, 2], 0)], None) {
+                    Ok((s, _)) => {
+                        assert!(e >= LEAST_EXTENT && s.missing_in_grid() == Some(0), "{e}")
+                    }
+                    Err(why) => {
+                        assert!(e < LEAST_EXTENT && why == ShapeError::TooThin, "{e}: {why}")
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -492,6 +587,102 @@ mod tests {
     }
 
     #[test]
+    fn what_is_too_large_is_said_so() {
+        let far = |m: i32, high: i32| {
+            let c = [[-m, 0, -m], [m, high, -m], [m, 0, m]].map(|v| v.map(|x| x * ONE));
+            Shape::build(&c, &[([0, 1, 2], 0)], None)
+        };
+        assert!(far(256, 30).is_ok());
+        let e = far(256, 250).unwrap_err();
+        assert_eq!(e, ShapeError::TooLarge([512, 250, 512]));
+        assert!(e.to_string().contains("512 x 250 x 512 m"), "{e}");
+    }
+
+    /// Files that [`Shape::build`] never makes, and that could not be refused any more once there is a drive on one.
+    #[test]
+    fn odd_grids_and_triangles_are_refused() {
+        let (c, t) = ramp();
+        let m = built(&c, &t).mesh().clone();
+        let read = |v: &[[i32; 3]], t: &[[u16; 3]], s: &[i16], g: &Grid| {
+            let parts = Parts {
+                vertices: v,
+                triangles: t,
+                grid: Some(g),
+                surfaces: s,
+                materials: &[(b"own", b"")],
+            };
+            Shape::read(&write(&parts).unwrap())
+        };
+        let grid = m.grid.clone().unwrap();
+        let with = |change: &dyn Fn(&mut Grid)| {
+            let mut g = grid.clone();
+            change(&mut g);
+            read(&m.vertices, &m.triangles, &m.surfaces, &g)
+        };
+        assert!(with(&|_| {}).is_ok());
+        // As it is, but in a larger room.
+        assert!(with(&|g| (g.min[0], g.size[0]) = (-20 * ONE, 40 * ONE)).is_ok());
+        let odd: [&dyn Fn(&mut Grid); 7] = [
+            &|g| g.size[1] = 1,
+            &|g| (g.min[1], g.size[1]) = (0, 2 * ONE),
+            &|g| g.min[0] += ONE,
+            &|g| g.min[2] = i32::MIN,
+            &|g| g.size[2] = i32::MAX,
+            &|g| (g.min[0], g.size[0]) = (-600 * ONE, 700 * ONE),
+            // It holds all corners, with cells of 7.
+            &|g| {
+                g.dims = [1, 3000, 1];
+                g.cells = vec![crate::hzc::NONE; 3000];
+                g.cells[0] = 0;
+                let one = |t: u16| crate::hzc::Link {
+                    triangle: t,
+                    next: if t == 3 { crate::hzc::NONE } else { t + 1 },
+                };
+                g.links = (0..4).map(one).collect();
+            },
+        ];
+        for (i, change) in odd.iter().enumerate() {
+            assert!(
+                matches!(with(*change), Err(ShapeError::NotOurs(_))),
+                "{i}: {:?}",
+                with(*change)
+            );
+        }
+        // Without an area; the same one twice, begun elsewhere, with its surface and with another; a corner twice.
+        let more = |t: [u16; 3], s: i16| {
+            let (mut all, mut surfaces) = (m.triangles.clone(), m.surfaces.clone());
+            all.push(t);
+            surfaces.push(s);
+            read(&m.vertices, &all, &surfaces, &grid)
+        };
+        let ([a, b, c], s) = (m.triangles[0], m.surfaces[0]);
+        assert!(matches!(more([a, b, b], 0), Err(ShapeError::NotOurs(_))));
+        assert!(matches!(more([b, c, a], s), Err(ShapeError::NotOurs(_))));
+        assert!(matches!(
+            more([b, c, a], s + 1),
+            Err(ShapeError::TwoSurfaces(..))
+        ));
+        assert!(
+            more([b, a, c], s).is_ok(),
+            "from the other side it is another one"
+        );
+        let (mut corners, mut all) = (m.vertices.clone(), m.triangles.clone());
+        corners.push(corners[usize::from(a)]);
+        all[0][0] = corners.len() as u16 - 1;
+        assert!(matches!(
+            read(&corners, &all, &m.surfaces, &grid),
+            Err(ShapeError::NotOurs(_))
+        ));
+        // Thin, but not flat, with a grid that is good otherwise.
+        let mut thin = m.vertices.clone();
+        thin.iter_mut().for_each(|v| v[1] = (v[1] / 300).min(50));
+        assert_eq!(
+            read(&thin, &m.triangles, &m.surfaces, &grid),
+            Err(ShapeError::TooThin)
+        );
+    }
+
+    #[test]
     fn a_file_from_a_stranger_has_to_be_like_ours() {
         let (c, t) = ramp();
         let shape = built(&c, &t);
@@ -559,7 +750,7 @@ mod tests {
             l.triangle = l.triangle.max(1);
         }
         let hides = read((&m.vertices, Some(&hides), &m.surfaces, own)).unwrap();
-        assert_eq!(hides.missing_in_grid(), 1);
+        assert_eq!(hides.missing_in_grid(), Some(1));
     }
 
     /// Whatever is changed in a file: it is refused, or is a shape that can be written and compared.
@@ -583,10 +774,10 @@ mod tests {
             if let Ok(shape) = Shape::read(&b) {
                 read += 1;
                 assert_eq!(shape.bytes(), b);
-                assert!(shape.missing_in_grid() <= 4);
+                assert!(shape.missing_in_grid().is_none_or(|n| n <= 4));
                 let _ = (shape.has_todays_grid(), shape.is_same_ground(&good));
             }
         }
-        assert!(read > 500, "{read}");
+        assert!(read > 300, "{read}");
     }
 }

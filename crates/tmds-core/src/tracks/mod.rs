@@ -66,8 +66,8 @@ pub use source::{
 };
 pub use start::{
     CAMERAS_PATH, CameraPose, Chase1Params, CollisionBody, DROP_DIRECTION, DROP_LENGTH, DROP_LIFT,
-    Drop, DropHit, DropSurface, MAX_WALK_CELLS, RESPAWN_ANGLES, StartPoint, chase1_at_rest,
-    drop_start, read_chase1_params, start_bodies, start_matrix, start_point,
+    Drop, DropHit, DropSurface, MAX_WALK_CELLS, RESPAWN_ANGLES, StartPoint, TooManyCells,
+    chase1_at_rest, drop_start, read_chase1_params, start_bodies, start_matrix, start_point,
 };
 pub use table::{
     AUTHOR_NAME_LEN, GRID_SIZE, MAX_PIECES, MAX_ROW_SLOTS, MAX_ROWS, PieceRow, RowType, TrackTable,
@@ -104,6 +104,8 @@ pub enum TrackError {
     },
     #[error(transparent)]
     Pieces(#[from] PiecesError),
+    #[error("the start: {0}")]
+    Drop(#[from] TooManyCells),
     #[error("{path}: {at}: {reason}")]
     Schema {
         path: String,
@@ -359,7 +361,7 @@ impl TrackLibrary {
             .zip(&loaded)
             .map(|(b, h)| (b.matrix, h))
             .collect();
-        let drop = drop_start(point.point, &pairs);
+        let drop = drop_start(point.point, &pairs)?;
         let matrix = start_matrix(drop.point, point.direction)
             .ok_or_else(|| TrackError::Math("start matrix: normalisation failed".into()))?;
         let camera = chase1_at_rest(self.chase1_params(placement.environment), &matrix);

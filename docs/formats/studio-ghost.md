@@ -15,8 +15,8 @@ one of the countdown.
 - The game's reader stops at `dataSize` and never sees the block. Most medal ghosts have leftover bytes at the same place.
 - Buttons, track and start give the whole drive again, to the last bit. So the file can be **checked**, and a drive can be taken over at
   any moment.
-- Without the block, or with one from a newer version, the ghost is still watched like any other. **With a damaged one nobody can tell any more on which track it
-  was driven,** so it is put on none.
+- Without the block the ghost is watched like any other. **With a damaged one, or one from a newer version, nobody can tell on which track it was driven,** so it is put
+  on none.
 
 ## 1. The game's part
 
@@ -88,9 +88,9 @@ A reader goes through these steps, and nothing else decides:
 None of the 270 medal ghosts has `TMDSg` anywhere **(ROM)**. A text transfer often damages the game's part too, so a program looks for it also when
 the ghost cannot be read at all.
 
-In the cases "no block" and "newer" the game's part is used as it is.
+In the case "no block" the game's part is used as it is.
 
-**In the case "damaged" no track is named,** whatever laps, checkpoints and start would fit: the drive was made in the toolkit, and perhaps on blocks of one's own (2.5) in place of the game's. Versions
+**In the cases "damaged" and "newer" no track is named,** whatever laps, checkpoints and start would fit: the drive was made in the toolkit, and perhaps on blocks of one's own (2.5) in place of the game's. Versions
 from before 2026-12-24 go by those three, and can take it for a drive on the game's track.
 
 - The mark cannot be taken for leftovers: 0xFF is the flag byte of no valid record (it would hold three positions at once), and none of
@@ -256,9 +256,11 @@ in a save.
 **How own kinds are placed** decides drives as well, and is as permanent:
 
 - **Neighbours are counted by kind.** Where the game gives pieces of one number that touch each other separate meshes ([collision.md](collision.md) 2.1), two pieces are alike here if they have the same number **and the same kind**.
-- **The shape of an own kind is called as the game calls the block's, with `own-n-` in front,** at both heights, also where it has no shape and is driven on the game's. So pieces share a mesh just as the game's would, and never with another kind. Pillars keep the game's names, with the
-  variant of the piece above them.
-- That is what the game itself does with a block that is replaced, and with one that is added: compared with its own code ([oracle.md](../oracle.md), "M23").
+- **The shape of an own kind is called as the game calls the block's, with `own-n-` in front,** at both heights, also where it has no shape and is driven on the game's. So pieces share a mesh just as the game's would, and never with another kind. **Its pillars have `own-n-` in front as well,** with the
+  variant of the piece above them and the game's shapes.
+- **This rule is ours.** For blocks that are replaced it gives what the game's own code gives, and for added ones with pillars of their own as well: compared for blocks with and without a role, with one shape and with two ([oracle.md](../oracle.md), "M23").
+  Two exceptions, both in Rally. The game itself goes by the *number* for 0x39, which it loads first, and 0x2d, whose pillars stop above a 0x39; here an own kind of them does the same, but an added block with another number would not. And some of
+  the game's blocks have the same pillars (0x2d, 0x38, 0x3f and 0x4c; 0x5e and 0x5f): two of them near each other can share one pillar's mesh in the game, an own kind and another block never do here.
 
 ### 2.6 Car and meshes
 

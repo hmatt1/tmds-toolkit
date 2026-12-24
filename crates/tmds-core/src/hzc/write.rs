@@ -13,6 +13,8 @@ pub enum GridError {
     NoSuchCorner { triangle: usize },
     #[error("the corners are more than {} apart", MAX_EXTENT / 4096)]
     TooLarge,
+    #[error("a grid has {MAX_CELLS} cells at most")]
+    TooManyCells,
     /// The margin around it is then rounded to nothing, and the game would write behind the last cell.
     #[error("it is less than 0.013 thick, but not flat")]
     TooThin,
@@ -22,6 +24,9 @@ pub enum GridError {
 
 /// Larger ones are not made: far beyond a track, and far from where the game's numbers overflow.
 const MAX_EXTENT: i64 = 4096 << 12;
+
+/// The most cells of a grid that is made here. The largest of the game has 10 080.
+pub const MAX_CELLS: u64 = 1 << 16;
 
 /// As `clipPolygonToPlane`'s: a triangle cut by six planes has nine corners at most.
 type Polygon = ([[i32; 3]; 16], usize);
@@ -76,6 +81,11 @@ fn overlaps(centre: [i32; 3], triangle: &[[i32; 3]; 3]) -> bool {
     true
 }
 
+/// A number times one with 32 more fraction bits, rounded.
+fn wide(v: i32, by: i64) -> i64 {
+    by.wrapping_mul(i64::from(v)).wrapping_add(1 << 31) >> 32
+}
+
 impl Grid {
     /// The grid that the game makes of a mesh, with so many cells along x, y and z.
     ///
@@ -86,8 +96,7 @@ impl Grid {
         triangles: &[[u16; 3]],
         dims: [u32; 3],
     ) -> Result<Self, GridError> {
-        let product = dims.iter().map(|&d| u64::from(d)).product::<u64>();
-        if vertices.is_empty() || triangles.is_empty() || !(1..=0x1_0000).contains(&product) {
+        if vertices.is_empty() || triangles.is_empty() {
             return Err(GridError::Empty);
         }
         let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
@@ -103,7 +112,6 @@ impl Grid {
             return Err(GridError::TooLarge);
         }
         // A hundredth of its size around it, on each side.
-        let wide = |v: i32, wide: i64| (wide.wrapping_mul(i64::from(v)) + (1 << 31)) >> 32;
         let hundredth = hw_div64(1 << 44, 0x64000);
         let extent: [i32; 3] = std::array::from_fn(|k| high[k] - low[k]);
         let margin = extent.map(|e| wide(e, hundredth) as i32);
@@ -112,6 +120,23 @@ impl Grid {
         }
         let min: [i32; 3] = std::array::from_fn(|k| low[k] - margin[k]);
         let size: [i32; 3] = std::array::from_fn(|k| extent[k] + 2 * margin[k]);
+        Self::build_in(vertices, triangles, dims, min, size)
+    }
+
+    /// The same with the grid in a place that is known already.
+    pub(crate) fn build_in(
+        vertices: &[[i32; 3]],
+        triangles: &[[u16; 3]],
+        dims: [u32; 3],
+        min: [i32; 3],
+        size: [i32; 3],
+    ) -> Result<Self, GridError> {
+        let product = dims.iter().try_fold(1u64, |n, &d| n.checked_mul(d.into()));
+        let product = match product {
+            Some(0) => return Err(GridError::Empty),
+            Some(n) if n <= MAX_CELLS => n,
+            _ => return Err(GridError::TooManyCells),
+        };
         let per_unit: [i64; 3] =
             std::array::from_fn(|k| hw_div64(i64::from(dims[k]) << 44, size[k]));
 
@@ -123,7 +148,7 @@ impl Grid {
                 let v = vertices
                     .get(usize::from(corner))
                     .ok_or(GridError::NoSuchCorner { triangle: t })?;
-                *to = std::array::from_fn(|k| wide(v[k] - min[k], per_unit[k]) as i32);
+                *to = std::array::from_fn(|k| wide(v[k].wrapping_sub(min[k]), per_unit[k]) as i32);
             }
             let cell = |k: usize, v: Option<i32>| {
                 let cell = u32::try_from(v.unwrap_or(-1) >> 12).ok();
@@ -303,7 +328,10 @@ mod tests {
         let (mut v, t) = mesh();
         assert_eq!(Grid::build(&[], &t, [1; 3]), Err(GridError::Empty));
         assert_eq!(Grid::build(&v, &t, [6, 0, 6]), Err(GridError::Empty));
-        assert_eq!(Grid::build(&v, &t, [256, 256, 2]), Err(GridError::Empty));
+        assert_eq!(
+            Grid::build(&v, &t, [256, 256, 2]),
+            Err(GridError::TooManyCells)
+        );
         let wrong = GridError::NoSuchCorner { triangle: 0 };
         assert_eq!(Grid::build(&v[..2], &t, [2; 3]), Err(wrong));
         // Quite flat is allowed: the divider gives -1 for a division by 0, and everything falls into the first row.

@@ -70,6 +70,20 @@ fn a_ghost_is_told_whatever_follows_it() {
             (told.time, told.track, told.more.len()),
             (facts.time, None, 1)
         );
+        // The same with a whole block of a newer version.
+        let mut newer = [
+            &good[..],
+            b"\xFFTMDSg\r\n\x02\0\0\0",
+            &200u32.to_le_bytes(),
+            &[1; 164],
+        ]
+        .concat();
+        newer.extend(sha1_smol::Sha1::from(&newer).digest().bytes());
+        let Look::Ghost(told) = look(&newer) else {
+            panic!("not told");
+        };
+        assert_eq!((told.track, told.retries), (None, None));
+        assert_eq!(told.more.keys().collect::<Vec<_>>(), ["newer"]);
         let kept = recognise("", &good);
         assert_eq!((kept.kind, kept.ghost), (GHOST, Some(facts.clone())));
         // One that has given up.
@@ -338,6 +352,9 @@ fn a_race_is_known_by_its_start() {
     let mut broken = ghost(22, 1);
     broken.more.insert("broken".into(), true.into());
     assert!(races.places(&broken).is_empty());
+    let mut newer = ghost(22, 1);
+    newer.more.insert("newer".into(), true.into());
+    assert!(races.places(&newer).is_empty());
     // With a fingerprint there is no doubt, and no other track is taken for it.
     let driven = |x, laps, by: Print| Facts {
         track: Some(by),

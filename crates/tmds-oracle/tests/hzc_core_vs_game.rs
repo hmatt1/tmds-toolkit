@@ -265,7 +265,7 @@ fn every_grid_of_the_rom_is_made_again() {
     for o in others.iter().take(40) {
         eprintln!("  {o}");
     }
-    eprintln!("  {} are not", others.len());
+    assert_eq!((same, others.len(), links), (771, 0, 328_678));
 }
 
 /// Meshes the game never had: any number of cells, corners anywhere, flat ones, thin ones, triangles without a surface.

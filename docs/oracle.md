@@ -1742,10 +1742,13 @@ What [own-blocks.md](studio/own-blocks.md) rests on (2026-12-24).
 **Own kinds beside the game's blocks** (`tests/own_kinds_vs_game.rs`). In a copy of the catalog's script, in memory, spare blocks of the same footprint get other models, and in Rally other pillars. So the game's own `raceTrackLoad` has blocks with numbers and shapes of
 their own, as if they had been added; or one with other shapes, as if it had been replaced.
 
-- One replaced number, 9 blocks in the three environments: 1326 tracks, 55 177 pieces, 15 410 pillar parts. Places, variants, names of the shapes and the grid are the same.
-- One and two added numbers beside the block they stand for: 1800 tracks, 76 305 pieces, 21 446 pillar parts, the same. **Counted by the number of the game's block alone, 1477 of these tracks would come out otherwise,** and 4727 times an own kind without a shape of its
-  own would share its mesh with the game's block beside it.
-- 300 such tracks driven in the game's race code and in `tmds-sim`, on shapes made from seeds: 2 249 491 updates, 509 036 of them on an own kind and 7248 on two kinds at once, no difference in any number.
+- One replaced number, 63 blocks in the three environments, among them every start, finish and checkpoint: 3494 tracks, 145 631 pieces, 23 125 pillar parts. Places, variants, names of the shapes and the grid are the same.
+- One and two added numbers beside the block they stand for, 24 blocks: 4800 tracks, 199 475 pieces, 24 495 pillar parts, the same. **Counted by the number of the game's block alone, 3912 of these tracks would come out otherwise,** and 4595 times an own kind without a shape of its
+  own would share its mesh with the game's block beside it. No mesh, of a block or a pillar, is ever shared by two kinds.
+- 300 such tracks driven in the game's race code and in `tmds-sim`, on shapes made from seeds: 2 249 491 updates, 509 184 of them on an own kind and 7401 on two kinds at once, no difference in any number.
+- **Own shapes under starts and checkpoints:** 360 tracks, 32 blocks with such a role. The first place of the car after the game's own drop, 174 times onto an own shape, and 1189 returns onto one, each followed by a drive: 702 000 updates, no difference.
+- **The drop through ever smaller cells** (`tracks_core_vs_game.rs`, `drops_through_tiny_cells_agree`): the same place in the game's code and here, from cells of 1 m down to a sixth of 1/4096 m. Above 65 536 cells on the way `VEC_Normalize` gives no direction, and the shape is missed on both sides.
+- **Not compared:** Rally's 0x39 and 0x2d, where the game goes by the number (the 0x39 first, and pillars of a 0x2d that stop above one), as added blocks; and the balloons.
 
 **The real game in an emulator** (`own_blocks_agree_with_the_real_game`): the 34 drives over nine changed copies of [real-ds.md](studio/real-ds.md) 2. Now the simulation has the unchanged game with the same shapes laid over the track. 51 563 steps, 13 973 573 numbers, no difference. **On the game's own blocks
 each of the 34 is another drive,** also those in Desert and Rally.
