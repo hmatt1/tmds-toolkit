@@ -393,25 +393,21 @@ The game does not test whether the checkpoints can be reached or the blocks conn
 
 Nothing in the game looks whether a track is too much for it. Two things are:
 
-**Too many different blocks: it hangs while loading.** (measured, 2026-12-24, in an emulator) Of 15 made-up tracks 13 were loaded, and two hang the game for good
-behind the turning circle. They are exactly the two with the most to load, counted as the files of all models and low models, each once, and of all collision shapes, once for
-each collision variant (`Placement::bytes_to_load`):
+**Too many different blocks: it freezes, while it loads or at the finish.** (measured, 2026-12-24, in an emulator, with 113 made-up tracks: 81 were loaded, 32 froze the game)
 
-| | Blocks | Different models | To load |
-|---|---|---|---|
-| the game's own 123 tracks | up to 126 | up to 54 | 32 to 554 KB |
-| the largest that was loaded | 109 | 65 | 904 KB |
-| **hangs** (Stadium) | 107 | 68 | 1023 KB |
-| **hangs** (Desert) | 108 | 70 | 1096 KB |
-
-- **It is not the number of blocks:** tracks with 109 and 110 are loaded. Nor how many of one kind there are: one more of a kind costs nearly nothing, one more *kind* about 15 KB.
-- **Why, by reading:** all memory comes from one block. When that is used up, the function that hands it out (`func_02077218`, `src/core/game_allocator.cpp`) goes on handing out what
-  lies behind it, without a check. That fits, but nobody has watched it happen: **the cause is likely, not proven.**
-- **Where the limit is** between 904 and 1023 KB is not known. Whatever else is loaded, such as the car, counts as well.
-- The editor's second meter (`envCost`, 310, 300 or 290) would have stopped them earlier, but it ends once everything is unlocked. It is no measure of this: the game loaded a track with
-  494, and hangs on one with 458.
-- **Whoever builds should be told** above 900 KB (`LOADS_SURELY`): *This track has so many different blocks that the game may not be able to load it.* This toolkit itself has no trouble with
-  such tracks, so they can be driven here.
+- **Why:** all memory comes from one block of 2 822 208 bytes, and the function that hands it out does not look whether any is left (`func_02077218`, `src/core/game_allocator.cpp`).
+  In every track that froze, `moreCoreUsed` had grown past `moreCoreBlockSize`. The allocator then writes behind the block, where the ARM9 may not write (data abort in `sys_alloc`), and
+  the console stands still.
+- **The results after the finish need 8 KB more** than loading does, however long the drive was. One track was loaded and froze there.
+- **What counts** are the files of all models and low models, each once, and of all collision shapes, once for each collision variant (`Placement::bytes_to_load`); then the number of
+  blocks, and of the pillars below raised ones. One more of a kind costs less than 1 KB, one more *kind* about 15 to 20.
+- **How much is left,** in KB: *room - 1.221 x KB of files - 0.64 x blocks - 1.15 x pillars*, with a room of 1117 in the Stadium, 1193 in the Desert, 1178 in Rally
+  (`Placement::game_memory`). Against the 81 it is wrong by 22 KB at most, and it says less than 0 for all 32.
+- **No single number of KB is right for all:** in the Stadium 871 KB of files froze the game, in the Desert 906 KB were still raced.
+- It is not the number of kinds: of two tracks with 56 kinds one was loaded and one was not, and one with 62 was. The editor's second meter (`envCost`) is no measure either.
+- **Below 40 KB left the person is told:** *This track may be too much for the original game: it can freeze, also at the finish.* It is never forbidden, and this toolkit has no trouble with
+  such tracks. The game's own 123 tracks need up to 554 KB of files and are far from it.
+- **Not measured:** races with others (hot seat, wireless). The game's editor needs less for opening a track and more for its test drive.
 
 **More than nine variants of one kind: it fails when the car comes near.** Each block gets a collision variant that no neighbour of its kind has, out of nine. If all are taken it gets
 none, and switching it on reads through a null pointer ([collision.md](collision.md) 10). That takes more than nine of one kind around one block. In 24 003 dense heaps of a single kind, in each

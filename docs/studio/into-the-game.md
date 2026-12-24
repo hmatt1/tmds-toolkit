@@ -3,7 +3,7 @@
 M21, step 6: a copy of the person's save with their track in it. What the game stores, how the copy is made, and what it would not take.
 `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried in the real game in an emulator, with made-up saves.
 
-**State (2026-12-24):** packing and the copy are built in `tmds-core` and proven against the game's own code (7). Not built yet: the command line, the warning about memory (3.2), the button.
+**State (2026-12-24):** packing and the copy are built in `tmds-core` and proven against the game's own code (7), and so is the figure for the memory (3.2). Not built yet: the command line, the button.
 
 **In short**
 
@@ -109,7 +109,7 @@ Only melonDS was tried. DeSmuME's part is from its source, the flash card's from
 
 ### 3.1 Memory: what happens (measured)
 
-Everything comes from one block of 2 822 208 bytes, and the function that hands it out does not look whether there is any left (`func_02077218`, `src/core/game_allocator.cpp`). `moreCoreUsed` was larger than `moreCoreBlockSize` in all 11 tracks where it was read when they hung while they were loaded. The allocator then writes behind the block, where the ARM9 may not write, and the console stands still.
+Everything comes from one block of 2 822 208 bytes, and the function that hands it out does not look whether there is any left (`func_02077218`, `src/core/game_allocator.cpp`). `moreCoreUsed` was larger than `moreCoreBlockSize` in all 32 tracks that froze while they were loaded. The allocator then writes behind the block, where the ARM9 may not write, and the console stands still.
 
 - **Loading is not all.** The results after the finish need 8 KB more. One track is loaded and hangs at the finish.
 - So `moreCoreUsed` may be **2 816 064** at most after loading.
@@ -117,19 +117,12 @@ Everything comes from one block of 2 822 208 bytes, and the function that hands 
 
 ### 3.2 A figure beforehand
 
-`Placement::bytes_to_load` counts the files of all models and shapes. Against 25 tracks whose memory was read in the running game:
+`Placement::game_memory` tells how many KB are likely left at the finish, from the environment, the files of the kinds of blocks, and the numbers of blocks and pillars. How it was made, from
+113 measured tracks: [custom-tracks.md](../formats/custom-tracks.md) §5.1.
 
-| | Raced | Hung |
-|---|---|---|
-| **Stadium** | up to 861 KB | **from 871 KB** |
-| **Desert** | up to 943 KB; that one hangs at the finish | from 959 KB |
-| **Rally** | up to 831 KB, nothing larger tried | |
-
-So **one number for all is wrong.** `LOADS_SURELY` with 900 KB warns too late in the Stadium. This comes closer: *KB left after loading* = `E - 1.23 x KB - 0.82 x blocks`, with `E` 1136 in the Stadium, 1228 in the Desert, 1166 in Rally. In the 14 tracks that were loaded it is wrong by 21 KB at most, and for all 11 that hung it says less than 0. It was made from the same 14 tracks, so it is a rough figure.
-
-- **Less than 40 KB left:** *This track has many different blocks. The game may stop while it loads it, or at the finish. Fewer kinds of blocks help; more of the same kind hardly matter.*
+- **Less than 40 KB left:** *This track may be too much for the original game: it can freeze, also at the finish.* What helps: fewer **kinds** of blocks. More of the same kind hardly matter.
 - **It never forbids.** The person has a copy, and a console that stands still is switched off and on.
-- The game's own 123 tracks need up to 554 KB.
+- The game's own 123 tracks are far from it.
 
 ## 4. Out again, instead, several
 
@@ -178,7 +171,7 @@ tmds saves remove-track <SAVE> <PLACE> --out <NEW>
 ## 8. Steps
 
 1. **Packing and the copy** (built).
-2. The figure of 3.2 in `tmds-core`, instead of `LOADS_SURELY`, with the measured tracks as its test.
+2. The figure of 3.2 in `tmds-core`, with the measured tracks as its test (built).
 3. The command line, and the circle in the emulator with a track of the builder.
 4. Review. Then the button, after the builder's branch is merged.
 

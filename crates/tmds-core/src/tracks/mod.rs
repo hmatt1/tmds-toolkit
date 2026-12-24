@@ -33,6 +33,7 @@
 
 pub mod fx;
 mod medals;
+mod memory;
 mod place;
 mod scene;
 mod source;
@@ -45,12 +46,12 @@ pub use medals::{
     PUZZLE_PROGRESSION_PATH, PlatformRow, Progression, PuzzleRow, custom_medal_times,
     ghost_finish_time,
 };
+pub use memory::{GameMemory, MEMORY_WARNING, WARN_BELOW_KB};
 pub use place::{
     BASE_Y, CELL_XZ, CELL_Y, CellOverlap, DUP_SLOTS, DupIndex, DupOutcome, GRID_CELLS, Grid,
-    LOADS_SURELY, PHANTOM_GRID_OFFSET, PILLAR_HEIGHTS_ADDR, PhantomRead, Pillar, PlaceOptions,
-    PlacedPiece, Placement, RAISED_ABOVE, RALLY_FIRST_ID, RALLY_PILLAR_STOP_ID,
-    ROTATION_ANGLES_ADDR, TILTED_CHECKPOINT_ID, TrackCode, TriggerBox, TriggerKind, Y_OFFSETS_ADDR,
-    place,
+    PHANTOM_GRID_OFFSET, PILLAR_HEIGHTS_ADDR, PhantomRead, Pillar, PlaceOptions, PlacedPiece,
+    Placement, RAISED_ABOVE, RALLY_FIRST_ID, RALLY_PILLAR_STOP_ID, ROTATION_ANGLES_ADDR,
+    TILTED_CHECKPOINT_ID, TrackCode, TriggerBox, TriggerKind, Y_OFFSETS_ADDR, place,
 };
 pub use scene::{
     COLOR_DIVISOR, FAR_CLIP, FOG_OFFSET, FOG_SLOPE, GROUND_ALPHA, GROUND_TEXCOORD, Ground,
