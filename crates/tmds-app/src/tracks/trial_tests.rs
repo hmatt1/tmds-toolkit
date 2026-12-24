@@ -284,6 +284,13 @@ fn a_held_timeline_is_silent() {
     let at = rail.expect("shown").rect.center();
     frame(&mut w, &mut v, vec![Event::PointerMoved(at)]);
     frame(&mut w, &mut v, vec![press(at, true)]);
+    // Playing may have begun another job, which tells of itself when it is done: only then it is silent.
+    let patience = crate::test_ui::Patience::new();
+    while w.host.shell().session().is_busy() {
+        frame(&mut w, &mut v, Vec::new());
+        patience.check("the jobs");
+    }
+    frame(&mut w, &mut v, Vec::new());
     let held = (v.playback.ticks(), v.playback.state().revision);
     for _ in 0..5 {
         frame(&mut w, &mut v, Vec::new());
