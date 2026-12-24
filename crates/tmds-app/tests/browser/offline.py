@@ -42,6 +42,8 @@ BASE = "/tmds-toolkit/"
 KINDS = {"js": "text/javascript", "wasm": "application/wasm", "html": "text/html; charset=utf-8", "png": "image/png", "webmanifest": "application/manifest+json"}
 PROGRAM = re.compile(r"tmds-app-([0-9a-f]+)(_bg\.wasm|\.js)")
 
+# So many seconds a slow file takes.
+SLOW = 35
 # Refuses everything but what offline.js asks for, and takes over at once.
 BROKEN = b"""self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
@@ -150,6 +152,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if fault == "cut":
             site.log.append((name, "cut"))
             return self.send(200, body, kind, cut=True, Cache_Control="max-age=600")
+        if fault == "slow":
+            time.sleep(SLOW)
         if name == "repair.html":
             body = agent(body)
         etag = '"' + hashlib.sha1(body).hexdigest() + '"'
@@ -467,6 +471,56 @@ def half(b, c, build, three):
     c.same("the next whole one is taken", site.do(STATE), [3, 3 if b.shows else None, True])
 
 
+def stuck(b):
+    """Until the page says that a new version never gets stored."""
+    if b.shows:
+        site.do("await until(\"A new version can't be stored here.\")")
+    else:
+        site.do("await until(() => is_there('home_anew') && document.getElementById('home_anew').textContent.includes('fetch it anew'))")
+
+
+def slowly(b, c, build, three):
+    """A slow line: as long as the new version is coming, nobody says that it cannot be stored."""
+    print(f"{b.name}: a new version that takes its time")
+    said = "return (texts() + document.getElementById('home_anew').textContent).includes('stored here')"
+    files = version(build, 34)
+    slow = {program(files, ".wasm"): "slow"}
+    site.publish(files, faults=slow)
+    site.do("long_known()")
+    site.goes()
+    ready(b)
+    start = time.time()
+    site.do("await until(async () => (await registration()).installing)")
+    # Longer than the 20 seconds after which it used to be said.
+    while time.time() < start + 28:
+        if site.do(said):
+            break
+        time.sleep(1)
+    c.is_so("nothing is said while it is being stored", not site.do(said) and site.do("return !!(await registration()).installing"))
+    offered(b)
+    c.is_so("then it is ready", not site.do(said))
+    site.goes()
+    ready(b)
+    site.do(KEPT)
+    # Three visits were too short for it.
+    files = version(build, 35)
+    site.publish(files, faults={program(files, ".wasm"): "slow"})
+    site.do("long_known(3)")
+    site.goes()
+    ready(b)
+    stuck(b)
+    c.is_so("whoever never stays until it is there hears of it", True)
+    site.publish(files)
+    site.goes("click('Fetch it anew')" if b.shows else "document.getElementById('home_anew').click()")
+    ready(b)
+    c.same("and gets it", site.do("return window.PAGE"), 35)
+    site.publish(three)
+    site.goes()
+    ready(b)
+    site.do("" if b.shows else REGISTER)
+    site.do(KEPT)
+
+
 def nobody_stays(b, c, build, three):
     """However a new version fails to come: with a network it is said, and there is a way."""
     print(f"{b.name}: nobody stays on an old version without a word")
@@ -489,12 +543,19 @@ def nobody_stays(b, c, build, three):
         site.do("long_known()")
         site.goes()
         ready(b)
-        if b.shows:
-            site.do("await until(\"A new version can't be stored here.\")")
-            site.goes("click('Fetch it anew')")
-        else:
-            site.do("await until(() => is_there('home_anew') && document.getElementById('home_anew').textContent.includes('fetch it anew'))")
-            site.goes("document.getElementById('home_anew').click()")
+        stuck(b)
+        # Without a network, and in a hotel's, nothing goes away.
+        for how in ("down", "hotel"):
+            before = site.do("return (await site_caches()).length")
+            site.is_up, site.faults = how != "down", {"index.html": "wrong"}
+            if b.shows:
+                site.do("await click('Fetch it anew'); await until('That did not work. Is there a network?')")
+            else:
+                site.do("document.getElementById('home_anew').click(); await until(() => document.getElementById('home_said').textContent.includes('Is there a network?'))")
+            c.same(f"{how}: that is said, and everything stays", site.do("return [(await site_caches()).length, !!(await registration())]"), [before, True])
+            site.publish(files)
+            site.do("document.getElementById('home_said').textContent = ''")
+        site.goes("click('Fetch it anew')" if b.shows else "document.getElementById('home_anew').click()")
         ready(b)
         got = site.do("return [window.PAGE, !!navigator.serviceWorker.controller, (await site_caches()).length, localStorage.getItem(`${SITE}old`)]")
         c.same("fetched anew it is there, from the network", got, [number, False, 0, None])
@@ -547,10 +608,17 @@ def mistakes(b, c, build, three):
     newer(b, version(build, 43, begins="while (true) {}"))
     offered(b)
     site.do("setTimeout(() => click('Reload'), 100)")
-    time.sleep(14)
-    b.close()
-    b.open()
-    site.do("await until(() => !document.getElementById('home').hidden)")
+    # This ends the whole browser, and not only the tab. It may not have written the note down by then, so somebody may have to come back more than once.
+    for n in range(1, 5):
+        time.sleep(14 if n == 1 else 60)
+        b.close()
+        b.open()
+        try:
+            site.do("await until(() => !document.getElementById('home').hidden)", seconds=20)
+            break
+        except TimeoutError:
+            pass
+    print("  it was opened again", n, "times")
     c.same("it hangs: the next time both buttons are there, and no program", site.do(buttons + ".concat(window.PROGRAM ?? null, window.PAGE)"), [True, True, True, None, 43])
     site.publish(three)
     site.do(UPDATE)
@@ -559,9 +627,14 @@ def mistakes(b, c, build, three):
     ready(b)
     site.do(KEPT)
     c.same("a good one after it is taken from there", site.do(STATE), [3, 3, True])
-    # Whoever closes a page while it is loading is not told that it hung.
     site.do("await wait(4000)")
     c.same("no note is left of a good start", site.do("return localStorage.getItem(`${SITE}starting`)"), None)
+    # Somebody comes back after a few seconds, again and again: the note stays as old as it is.
+    was = site.do("const at = String(Date.now() - 4000); localStorage.setItem(`${SITE}starting`, at); return at")
+    site.goes()
+    c.same("whoever is impatient gets to the buttons as well", site.do("await until(() => document.body.classList.contains('app-running')); return localStorage.getItem(`${SITE}starting`)"), was)
+    ready(b)
+    site.do("await wait(4000)")
 
 
 def links(b, c):
@@ -581,11 +654,15 @@ def damaged(b, c, three):
         b.forget_cache()
         site.asked()
         b.open()
-        time.sleep(5)
         came_anew = lambda: any(PROGRAM.fullmatch(n) for n, _ in site.log)
-        if not came_anew():
-            past_the_note()
-            time.sleep(5)
+        end = time.time() + 90
+        while not came_anew() and time.time() < end:
+            time.sleep(3)
+            try:
+                # As `past_the_note`, but this page may go away at any moment.
+                site.do("const el = (id) => document.getElementById(id); if (!el('home').hidden && el('home_title').textContent.includes('may not have finished')) setTimeout(() => el('home_reload').click(), 100)", seconds=5)
+            except TimeoutError:
+                pass
         c.is_so("the page notices it", came_anew(), site.log)
         ready(b)
         site.do(KEPT)
@@ -635,8 +712,10 @@ def cures(b, c, one, three, off):
     # Without a network it leaves everything as it is.
     site.goes("location.href = 'repair.html'")
     site.is_up = False
-    site.do("document.getElementById('repair').click(); await until(() => document.getElementById('said').textContent.includes('did not work'))")
-    c.same("repair.html without a network changes nothing", site.do("return [(await site_caches()).length > 0, !!(await registration())]"), [True, True])
+    refused = "document.getElementById('said').textContent = ''; document.getElementById('repair').click(); await until(() => document.getElementById('said').textContent.includes('did not work')); return [(await site_caches()).length > 0, !!(await registration())]"
+    c.same("repair.html without a network changes nothing", site.do(refused), [True, True])
+    site.publish(three, faults={"index.html": "wrong"})
+    c.same("nor in a hotel's", site.do(refused), [True, True])
 
     site.publish(off)
     site.goes("location.href = './'")
@@ -709,6 +788,7 @@ def try_all(name, path, build):
         new_version(b, c, two)
         half(b, c, build, three)
         links(b, c)
+        slowly(b, c, build, three)
         nobody_stays(b, c, build, three)
         mistakes(b, c, build, three)
         damaged(b, c, three)

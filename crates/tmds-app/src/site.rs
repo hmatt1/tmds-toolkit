@@ -27,6 +27,8 @@ pub enum News {
     Ready,
     /// There is a newer version, and this browser never gets it stored.
     Stuck,
+    /// The same, and fetching everything anew has not worked.
+    NoNetwork,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,6 +115,7 @@ mod web {
         let news = match news {
             "ready" => News::Ready,
             "stuck" => News::Stuck,
+            "no network" => News::NoNetwork,
             _ => News::No,
         };
         let install = match install {

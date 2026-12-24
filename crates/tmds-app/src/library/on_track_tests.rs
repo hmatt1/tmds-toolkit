@@ -2619,6 +2619,9 @@ fn a_new_version_waits_until_nothing_is_lost() {
     has(&a, News::Stuck);
     a.turns(2);
     assert!(a.sees("A new version can't be stored here.") && a.sees("Fetch it anew"));
+    has(&a, News::NoNetwork);
+    a.turns(2);
+    assert!(a.sees("That did not work. Is there a network?") && a.sees("Fetch it anew"));
     has(&a, News::Ready);
     a.turns(2);
     assert!(a.sees(READY) && a.sees("Reload"));

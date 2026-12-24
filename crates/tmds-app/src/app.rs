@@ -562,6 +562,7 @@ impl TmdsApp {
             ui.horizontal_wrapped(|ui| {
                 let (text, button) = match news {
                     News::Stuck => ("A new version can't be stored here.", "Fetch it anew"),
+                    News::NoNetwork => ("That did not work. Is there a network?", "Fetch it anew"),
                     _ => ("A new version is ready.", "Reload"),
                 };
                 ui.label(text);
@@ -572,7 +573,7 @@ impl TmdsApp {
                 }
                 match news {
                     _ if !is_clicked => {}
-                    News::Stuck => crate::site::fetch_anew(),
+                    News::Stuck | News::NoNetwork => crate::site::fetch_anew(),
                     _ => flow::reload(),
                 }
             });

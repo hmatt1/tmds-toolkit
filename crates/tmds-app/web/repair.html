@@ -23,9 +23,10 @@
     const said = document.getElementById('said');
     document.getElementById('repair').onclick = async () => {
       try {
-        // Not before it is known that there is something to fetch.
+        // Not before it is known that there is something to fetch: a hotel's page answers as well.
         const page = await fetch('./', { cache: 'reload' });
         if (!page.ok) throw new Error(`the site answers ${page.status}`);
+        if (!(await page.text()).includes('id="tmds_canvas"')) throw new Error('something else answers');
         const here = new URL('./', location).href;
         const ours = `tmds-toolkit.site.${new URL(here).pathname}.`;
         for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) if (r.scope === here) await r.unregister();

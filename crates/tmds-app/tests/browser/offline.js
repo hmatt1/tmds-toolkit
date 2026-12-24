@@ -67,7 +67,7 @@ navigator.serviceWorker?.addEventListener('controllerchange', () => changes++);
 const site_caches = async () => (window.caches ? (await caches.keys()).filter((k) => k.startsWith(SITE)) : []);
 const is_there = (id) => !document.getElementById('home').hidden && !document.getElementById(id).hidden;
 // As if the page had found out long ago that there is something newer.
-const long_known = () => localStorage.setItem(`${SITE}old`, `${meta()} ${Date.now() - 3600e3}`);
+const long_known = (looks = 0) => localStorage.setItem(`${SITE}old`, `${meta()} ${Date.now() - 3600e3} ${looks}`);
 // As if the page had been open for more than an hour, and is looked at again.
 const an_hour_later = () => {
   const real = Date.now.bind(Date);

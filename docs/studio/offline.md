@@ -65,8 +65,8 @@ The game's file, saves and ghosts are read from the disk or the library, and nev
 So as a rule the worst that can happen is that somebody sees the version before for one more visit.
 
 **If it does not come.** The disk is full; a program on the way changes the files; the line is so slow that no visit is long enough; the site has been put back and has no `sw.js`. The browser tells nobody, and the old version would stay for ever. So a page that came out of the store asks the server itself
-which version there is, at its start and every hour (9 KB). If that is another one, it writes down when it has seen that first. If it is still the old one at a later look, a quarter of an hour or more after that, it waits 20 seconds more and says: **A new version can't be stored here. Fetch it anew.** The button ends our worker, deletes our caches and loads the page,
-which then comes from the network, each time, until storing works again. What the server says counts only if it is a page of ours: a hotel's page is no version. (It does not matter in which way the worker has failed, so the page does not listen for that.)
+which version there is, at its start and every hour (9 KB). If that is another one, it writes down when it has seen that first. If it is still the old one at a later look, a quarter of an hour or more after that, it lets the browser fetch the new one at once, waits until that is there or has failed, however long it takes, and only if it has failed says: **A new version can't be stored here. Fetch it anew.** Whoever has left three times before the download was over hears it after 20 seconds, whether it is still coming or not: they would never hear it else. The button ends our worker, deletes our caches and loads the page,
+which then comes from the network, each time, until storing works again. What the server says counts only if it is a page of ours: a hotel's page is no version, and nothing is deleted because of it. Without a network the button says so, and nothing goes away. (It does not matter in which way the worker has failed, so the page does not listen for that.)
 
 **With the box unticked** the game is not kept, and the line says so before: whoever reloads has to add it again.
 
@@ -83,7 +83,7 @@ If a drive begins in the first seconds after the page was opened, Chrome looks f
 | What | Cure |
 |---|---|
 | A version stops, at its start or later | the page that says so has *Reload* and *Fetch the toolkit anew*, and offers the next version when it is there: the browser looks for a new worker by itself with every visit, whatever the page or the old worker do |
-| A version hangs while it starts | nobody can click on anything then. So there is a note (`...starting` in `localStorage`) until it has run for three seconds. If it is still there the next time, both buttons come before the program is loaded. A browser that is killed soon after a good start may have forgotten that the note is gone; that costs one click on *Reload* |
+| A version hangs while it starts | nobody can click on anything then. So there is a note (`...starting` in `localStorage`) until it has run for three seconds. If it is still there the next time, and older than ten seconds, both buttons come before the program is loaded; a start in between does not make it younger, so whoever is impatient gets there, too. A browser that is killed soon after a good start may have forgotten that the note is gone; that costs one click on *Reload* |
 | The files don't load, although there is a network | the page puts the worker and its files away and loads itself anew, once |
 | A new version cannot be stored | "If it does not come", above |
 | The worker answers wrongly, or not at all | a new `sw.js` cures it: the browser fetches that without asking the old one. Tested with a worker that refuses everything: Chrome and Edge show nothing until the new one is out and the page has been opened once more; Firefox goes past such a worker by itself |
@@ -112,6 +112,13 @@ A revert, or an older run of the workflow that is started again, would publish a
 4. **The words about installing:** `SPEAKS_OF_INSTALLING` in `index.html` becomes `true`, and README and ROADMAP say it. Until then the app does not speak of it. (A browser may offer it by itself.) README: *After the first visit it also works without a network, and most browsers can put it on your phone or computer like an app. Where that can be done, **Library** says how.*
 
 Never start an older run of *Pages* again from before step 1; revert instead. `pages.yml` fails if there is no `sw.js`, and after publishing `published.py` fetches everything and compares it. CI builds the site in the same way, with the worker and with the switch.
+
+**When the check after publishing fails,** the site is out already: `published.py` only looks at it. It names the file.
+
+- **The server is slow,** and the file is right when you open it a little later: *Re-run failed jobs*. **Only if nothing newer has been published since,** as that publishes this version again.
+- **The file is really wrong, or not there:** publish a fix, or the switch. Cancel the run that is still checking: publishing is one at a time, and it can hold the queue for 15 minutes.
+
+Nobody is harmed meanwhile: a version whose files are not right is never installed, and the one before goes on.
 
 ## If the address ever changes
 
@@ -149,7 +156,8 @@ Safari may clear the library that stays behind after a week without a visit. So 
 | A new version | offered in the open page, not while somebody drives, taken with *Reload*. The version before stays until the new one runs |
 | Two tabs | the old one goes on, and is new when it is reloaded |
 | Half a download, a wrong answer for each file, no storage | the old version stays whole, and works without a network. The next whole one is taken |
-| Nobody stays: no room, a site without `sw.js` and `repair.html`, an `sw.js` that is no script | nothing is said at the first look; at a later one the line, and its button brings the new version. A hotel's page is no version |
+| A slow line | nothing is said while the new version is being stored; after three visits that were too short it is |
+| Nobody stays: no room, a site without `sw.js` and `repair.html`, an `sw.js` that is no script | nothing is said at the first look; at a later one the line, and its button brings the new version; without a network, or in a hotel's, it says so and deletes nothing. A hotel's page is no version |
 | Two versions with a mistake, one that stops and one that hangs (`while (true)`) | both buttons, for the second one before any program; a good version after each is taken from there |
 | Stored files are gone, all or one | from the network, and stored again. A damaged one: fetched anew by itself |
 | A worker that refuses everything | the next version cures it |
