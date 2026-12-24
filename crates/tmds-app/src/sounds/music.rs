@@ -70,8 +70,8 @@ impl Stream {
     }
 
     /// Seconds since the beginning of the piece, however often it has gone back.
-    // A browser is handed the samples long before they are heard, so there its clock tells.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    // A browser is handed the samples long before they are heard, so there its clock tells. On Linux nothing is heard yet.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub fn played_s(&self) -> f64 {
         self.synth.played_s()
     }
