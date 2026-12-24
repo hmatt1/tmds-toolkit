@@ -723,7 +723,7 @@ fn installing_is_offered_where_it_can_be() {
                 for said in [
                     "Add to Home Screen",
                     "empty library there",
-                    "export it below",
+                    "take it along now",
                 ] {
                     assert!(w.text.contains(said), "{size:?}: {said}\n{}", w.text);
                 }

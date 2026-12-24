@@ -5,10 +5,10 @@
 const VERSION = '{VERSION}';
 const FILES = {FILES};
 
-// Other pages share this address and its storage. Whatever does not begin like this is theirs.
-const OURS = 'tmds-toolkit.site.';
-const CACHE = OURS + VERSION;
 const BASE = new URL('./', self.location).href;
+// Other pages share this address and its storage, a copy of this one in another folder perhaps. Whatever does not begin like this is theirs.
+const OURS = `tmds-toolkit.site.${new URL(BASE).pathname}.`;
+const CACHE = OURS + VERSION;
 // The page may be asked for with a `?`. What a server says about other headers does not matter: there is one answer for each file.
 const HOW = { ignoreSearch: true, ignoreVary: true };
 
@@ -25,26 +25,41 @@ async function load(name) {
   return get('force-cache').catch(() => get('reload'));
 }
 
+async function fill() {
+  const cache = await caches.open(CACHE);
+  for (const name of Object.keys(FILES)) {
+    if (!await cache.match(BASE + name, HOW)) await cache.put(BASE + name, await load(name));
+  }
+}
+
 // All of them, or this version is not there: then the one before goes on, and the browser tries again another time.
 async function install() {
   try {
-    const cache = await caches.open(CACHE);
-    for (const name of Object.keys(FILES)) {
-      if (!await cache.match(BASE + name, HOW)) await cache.put(BASE + name, await load(name));
-    }
+    await fill();
   } catch (e) {
     await caches.delete(CACHE);
     throw e;
   }
-  // Without waiting for old pages: they have loaded all they need.
-  await self.skipWaiting();
+  // Without waiting for old pages: they have loaded all they need. Nor does the installation wait for that.
+  self.skipWaiting();
+}
+
+// Those that were made before this one: a newer one may just be coming.
+async function older() {
+  const ours = (await caches.keys()).filter((k) => k.startsWith(OURS));
+  return ours.slice(0, Math.max(0, ours.indexOf(CACHE)));
 }
 
 // The version before stays, for pages that are just being loaded; older ones go.
 async function activate() {
-  const ours = (await caches.keys()).filter((k) => k.startsWith(OURS) && k !== CACHE);
-  await Promise.all(ours.slice(0, -1).map((k) => caches.delete(k)));
+  await Promise.all((await older()).slice(0, -1).map((k) => caches.delete(k)));
   await self.clients.claim();
+}
+
+// A page of this version runs. What the browser has cleared is stored again, and nobody needs the version before any more.
+async function started() {
+  await fill();
+  await Promise.all((await older()).map((k) => caches.delete(k)));
 }
 
 // Out of this version, or out of the one before; if the browser has cleared it, from the network.
@@ -65,14 +80,20 @@ async function answer(request, url) {
 
 self.addEventListener('install', (e) => e.waitUntil(install()));
 self.addEventListener('activate', (e) => e.waitUntil(activate()));
-self.addEventListener('message', (e) => { if (e.data === 'version') e.ports[0]?.postMessage(VERSION); });
+self.addEventListener('message', (e) => {
+  // This one has to stay as it is for good: older pages ask it (docs/studio/offline.md, "For good").
+  if (e.data === 'version') e.ports[0]?.postMessage(VERSION);
+  if (e.data === 'started') e.waitUntil(started().catch(() => { /* another time */ }));
+});
 self.addEventListener('fetch', (e) => {
   const url = e.request.url.replace(/[?#].*/, '');
   if (e.request.method !== 'GET' || !url.startsWith(BASE)) return;
   const name = url.slice(BASE.length);
-  if (name === '' || name === 'index.html') {
-    if (e.request.mode === 'navigate') e.respondWith(answer(e.request, BASE));
-  } else if (name in FILES || /^tmds-app-[0-9a-f]+(_bg)?\.(js|wasm)$/.test(name)) {
+  const isPage = name === '' || name === 'index.html';
+  if (e.request.mode === 'navigate') {
+    if (isPage) e.respondWith(answer(e.request, BASE));
+  } else if (!isPage && !name.includes('/') && name !== 'sw.js' && name !== 'repair.html') {
+    // Whatever one of our versions has stored. The page itself, asked for by a page, is a question about what the server has now.
     e.respondWith(answer(e.request, url));
   }
 });

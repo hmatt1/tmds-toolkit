@@ -383,7 +383,7 @@ the sound too, and no audio device is opened before the first click. In one more
 `browser-tests`, never in the published one. `touch.py` beside it drives with two thumbs in Chrome and Edge as a phone, upright and on its side. `films.py` lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
-`offline.py` tries the site without a network, new versions, and the ways to be rid of its worker ([offline.md](studio/offline.md)). Run it before a release that changes `web/`, `index.html` or `tools/site/`.
+`offline.py` tries the site without a network, new versions, and the ways to be rid of its worker ([offline.md](studio/offline.md)). Run it before a release that changes `web/`, `index.html` or `tools/site/`. **Read *The order of publishing* there before a revert.**
 
 ## Viewers
 

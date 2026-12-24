@@ -13,6 +13,7 @@ use crate::films::Films;
 use crate::host::Host;
 use crate::library::Library;
 use crate::loader::{LoadTimings, Loader};
+use crate::site::News;
 use crate::viewers::SourceView;
 use flow::Desk;
 #[cfg(not(target_arch = "wasm32"))]
@@ -547,17 +548,32 @@ impl TmdsApp {
         }
     }
 
+    fn tell_of_link(&mut self, ctx: &egui::Context) {
+        if crate::site::take_link(ctx) {
+            let text = "This link needs a newer version of the toolkit. As soon as it is there, a line at the bottom of the window says so.";
+            self.notice(text.into(), true, None);
+        }
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         self.films.line(ui);
-        if crate::site::now(ui.ctx()).is_new && self.host.is_at_ease() {
+        let news = crate::site::now(ui.ctx()).news;
+        if news != News::No && self.host.is_at_ease() {
             ui.horizontal_wrapped(|ui| {
-                ui.label("A new version is ready.");
-                let button = ui.button("Reload");
-                if button
-                    .on_hover_text("Loads this page anew. It opens where you are now.")
-                    .clicked()
-                {
-                    flow::reload();
+                let (text, button) = match news {
+                    News::Stuck => ("A new version can't be stored here.", "Fetch it anew"),
+                    _ => ("A new version is ready.", "Reload"),
+                };
+                ui.label(text);
+                let is_clicked = ui.button(button).clicked();
+                // Whoever has unticked the box begins from the start.
+                if self.files.is_some() && !self.desk.library.keeps() {
+                    ui.weak("Your game isn't kept, so you add it again then.");
+                }
+                match news {
+                    _ if !is_clicked => {}
+                    News::Stuck => crate::site::fetch_anew(),
+                    _ => flow::reload(),
                 }
             });
         }
@@ -668,6 +684,7 @@ impl eframe::App for TmdsApp {
         self.films.turn(ctx, &self.host);
         self.host.films = self.films.would_be_lost();
         self.tell_of_installing(ctx);
+        self.tell_of_link(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.film_at_start(ctx);
         #[cfg(not(target_arch = "wasm32"))]

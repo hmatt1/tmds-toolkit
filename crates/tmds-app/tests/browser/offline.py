@@ -200,8 +200,9 @@ def run_file(name):
         return f.read()
 
 
-def version(build, number, off=False):
-    """The files of one version of the site: the program under names of its own, with its number in it, and the page with what tests need."""
+def version(build, number, off=False, begins=""):
+    """The files of one version of the site: the program under names of its own, with its number in it, and the page with what tests need. `begins`: what
+    the program does first, for a version with a mistake."""
     with tempfile.TemporaryDirectory() as dist:
         names = {}
         for name in os.listdir(build):
@@ -219,7 +220,7 @@ def version(build, number, off=False):
                 for old, new in names.items():
                     data = data.replace(old.encode(), new.encode())
             elif name.endswith(".js"):
-                data = f"window.PROGRAM = {number};\n".encode() + data
+                data = f"window.PROGRAM = {number};\n{begins}\n".encode() + data
             with open(os.path.join(dist, names.get(name, name)), "wb") as f:
                 f.write(data)
         worker.give(dist, off)
@@ -290,6 +291,7 @@ class Checks:
         self.is_so(what, got == wanted, f"{got!r}, not {wanted!r}")
 
 
+COPY = "tmds-toolkit.site./tmds-toolkit/old/.1"
 # What a page is: which version, whether page and program fit, which worker answers.
 STATE = "return [window.PAGE, window.PROGRAM ?? null, meta() === await worker_version()]"
 KEPT = "await until(async () => navigator.serviceWorker.controller && (await registration())?.active?.state === 'activated'); await wait(300);"
@@ -298,9 +300,16 @@ REGISTER = "await navigator.serviceWorker.register('sw.js', { updateViaCache: 'n
 UPDATE = "await (await registration()).update().catch((e) => String(e));"
 
 
+def past_the_note(tab="a"):
+    """These browsers are killed, and may then not have written down that a start went well."""
+    if site.do("await until(() => document.getElementById('loading').hidden, 60); return document.getElementById('home_title').textContent.includes('may not have finished')", tab):
+        site.goes("document.getElementById('home_reload').click()", tab)
+
+
 def ready(b, tab="a"):
     """Until the page stands, whichever way it can in this browser."""
     if b.shows:
+        past_the_note(tab)
         site.do("await started()", tab)
     else:
         site.do("await until(() => !document.getElementById('home').hidden)", tab)
@@ -308,6 +317,8 @@ def ready(b, tab="a"):
 
 def newer(b, files):
     """The new version is there, and the open page asks for it as it does every hour."""
+    # The page begins to look three seconds after its start.
+    site.do("await wait(4500)")
     site.publish(files)
     site.do("an_hour_later()" if b.shows else UPDATE)
 
@@ -345,8 +356,8 @@ def first_visit(b, c, one):
     kept = site.do("const k = await site_caches(); return [k.length, (await (await caches.open(k[0])).keys()).length]")
     c.same("one version is stored, with all its files", kept, [1, len(one) - 2])
     print("  stored:", site.do("return (await navigator.storage.estimate()).usage"), "bytes")
-    # Of somebody else at the same address.
-    site.do("await (await caches.open('somebody.else')).put('/other/x', new Response('theirs'))")
+    # Of somebody else at the same address, and of a copy of this site in a folder of its own.
+    site.do(f"for (const name of ['somebody.else', '{COPY}']) await (await caches.open(name)).put('/other/x', new Response('theirs'))")
     if b.shows and site.rom:
         site.do("await add_game()")
 
@@ -384,7 +395,7 @@ def new_version(b, c, two):
         # Chrome puts off `register` while somebody drives, and does it right after that. Here it is to be done before.
         site.do("await wait(5000); await begin_drive()")
         newer(b, two)
-        site.do("await until(async () => await worker_version() !== meta()); await wait(1500)")
+        site.do("await until(() => changes > 0); await wait(1500)")
         c.is_so("no word of it while somebody drives", "new version" not in site.do("return texts()"))
         site.do("await end_drive(); await wait(800)")
         c.is_so("nor while the drive is kept nowhere", "new version" not in site.do("return texts()"))
@@ -408,6 +419,9 @@ def new_version(b, c, two):
         site.goes("document.getElementById('home_reload').click()")
     ready(b)
     c.same("Reload brings the new one", site.do(STATE), [2, 2 if b.shows else None, True])
+    if b.shows:
+        site.do("await until(async () => (await site_caches()).length === 1)")
+        c.is_so("and the version before goes once it runs", True)
     time.sleep(1)
     c.is_so("and nothing is offered any more", "new version" not in site.do("return texts() + document.getElementById('home_reload').textContent"))
     if b.shows and site.rom:
@@ -416,6 +430,7 @@ def new_version(b, c, two):
 
 
 def half(b, c, build, three):
+    n = 1 if b.shows else 2
     print(f"{b.name}: a version that does not come whole")
     b.close()
     b.open()
@@ -432,7 +447,7 @@ def half(b, c, build, three):
         site.do("await until(async () => { const r = await registration(); return !r.installing && !r.waiting; }); await wait(200)")
         tried = [n for n, how in site.asked() if how == fault]
         got = site.do("return [(await site_caches()).length, window.PAGE, meta() === await worker_version()]")
-        c.is_so(f"{what} is {fault}: the old version stays whole", got == [2, 2, True] and name in tried, f"{got}, {tried}")
+        c.is_so(f"{what} is {fault}: the old version stays whole", got == [n, 2, True] and name in tried, f"{got}, {tried}")
     site.goes()
     ready(b)
     c.same("a visit then has the old one, page and program", site.do(STATE), [2, 2 if b.shows else None, True])
@@ -441,7 +456,8 @@ def half(b, c, build, three):
     site.do(UPDATE)
     site.do("await until(async () => { const r = await registration(); return !r.installing && !r.waiting; }); await wait(200)")
     got = site.do("return [(await site_caches()).length, window.PAGE, meta() === await worker_version()]")
-    c.same("the disk is full: the same", got, [2, 2, True])
+    c.same("the disk is full: the same at first", got, [n, 2, True])
+    c.is_so("and nothing is said yet", "stored here" not in site.do("return texts() + document.getElementById('home_anew').textContent"))
     no_network(b, c, 2)
     site.publish(three)
     site.do(UPDATE)
@@ -449,10 +465,113 @@ def half(b, c, build, three):
     site.goes()
     ready(b)
     c.same("the next whole one is taken", site.do(STATE), [3, 3 if b.shows else None, True])
-    c.same("and the one before the last is gone", site.do("return (await site_caches()).length"), 2)
 
 
-def damaged(b, c):
+def nobody_stays(b, c, build, three):
+    """However a new version fails to come: with a network it is said, and there is a way."""
+    print(f"{b.name}: nobody stays on an old version without a word")
+    full, plain = version(build, 31), version(build, 32, off=True)
+    del plain["sw.js"], plain["repair.html"]
+    # As an older version of the page, from before there was a worker.
+    plain["index.html"] = plain["index.html"].replace(b'<meta name="tmds-version" content="">', b"")
+    broken = {**version(build, 33), "sw.js": b"no script at all {"}
+    for what, files, number, keeps in (
+        ("no room for it", {**full, "sw.js": FULL + full["sw.js"]}, 31, False),
+        ("a site that was put back and has no sw.js", plain, 32, False),
+        ("a worker that is no script", broken, 33, False),
+    ):
+        site.publish(files)
+        site.goes()
+        ready(b)
+        # The page asks what the server has, and writes it down.
+        site.do("await until(() => localStorage.getItem(`${SITE}old`))")
+        c.is_so(f"{what}: at the first look nothing is said", "stored here" not in site.do("return texts() + document.getElementById('home_anew').textContent"))
+        site.do("long_known()")
+        site.goes()
+        ready(b)
+        if b.shows:
+            site.do("await until(\"A new version can't be stored here.\")")
+            site.goes("click('Fetch it anew')")
+        else:
+            site.do("await until(() => is_there('home_anew') && document.getElementById('home_anew').textContent.includes('fetch it anew'))")
+            site.goes("document.getElementById('home_anew').click()")
+        ready(b)
+        got = site.do("return [window.PAGE, !!navigator.serviceWorker.controller, (await site_caches()).length, localStorage.getItem(`${SITE}old`)]")
+        c.same("fetched anew it is there, from the network", got, [number, False, 0, None])
+        site.publish(three)
+        site.goes()
+        ready(b)
+        site.do("" if b.shows else REGISTER)
+        site.do(KEPT)
+    # The page is asked for in the same way in a hotel's network: that says nothing about versions.
+    site.publish(three, faults={"index.html": "wrong"})
+    site.do("localStorage.removeItem(`${SITE}old`)")
+    site.goes()
+    ready(b)
+    time.sleep(2)
+    c.same("a hotel's page is no new version", site.do("return [window.PAGE, localStorage.getItem(`${SITE}old`)]"), [3, None])
+    site.publish(three)
+
+
+def mistakes(b, c, build, three):
+    """Versions whose program does not start: it stops, or it hangs."""
+    if not b.shows:
+        return
+    print(f"{b.name}: two versions with a mistake")
+    buttons = "return [is_there('home_reload'), is_there('home_anew'), is_there('home_cure')]"
+    newer(b, version(build, 41, begins="throw new Error('a mistake');"))
+    offered(b)
+    page = site.page("a")
+    site.do("setTimeout(() => click('Reload'), 100)")
+    page = site.page("a", after=page)
+    # Once it tries by itself to fetch everything anew.
+    site.page("a", after=page)
+    site.do("await until(() => !document.getElementById('home').hidden)")
+    c.same("it stops at its start: the page says so, with both buttons", site.do(buttons), [True, True, True])
+    site.publish(three)
+    site.goes("document.getElementById('home_reload').click()")
+    ready(b)
+    site.do(KEPT)
+    c.same("a good one after it is there", site.do(STATE), [3, 3, True])
+
+    # A panic or an error after the start, in a page that a worker has stored.
+    site.do("window.tmdsShowFailure('a mistake')")
+    c.same("it stops while it runs: both buttons", site.do(buttons), [True, True, True])
+    newer(b, version(build, 42))
+    site.do("await until(() => document.getElementById('home_reload').textContent.includes('new version'))")
+    site.goes("document.getElementById('home_reload').click()")
+    ready(b)
+    site.do(KEPT)
+    c.same("and the next version is offered there", site.do(STATE), [42, 42, True])
+
+    newer(b, version(build, 43, begins="while (true) {}"))
+    offered(b)
+    site.do("setTimeout(() => click('Reload'), 100)")
+    time.sleep(14)
+    b.close()
+    b.open()
+    site.do("await until(() => !document.getElementById('home').hidden)")
+    c.same("it hangs: the next time both buttons are there, and no program", site.do(buttons + ".concat(window.PROGRAM ?? null, window.PAGE)"), [True, True, True, None, 43])
+    site.publish(three)
+    site.do(UPDATE)
+    site.do("await until(() => document.getElementById('home_reload').textContent.includes('new version'))")
+    site.goes("document.getElementById('home_reload').click()")
+    ready(b)
+    site.do(KEPT)
+    c.same("a good one after it is taken from there", site.do(STATE), [3, 3, True])
+    # Whoever closes a page while it is loading is not told that it hung.
+    site.do("await wait(4000)")
+    c.same("no note is left of a good start", site.do("return localStorage.getItem(`${SITE}starting`)"), None)
+
+
+def links(b, c):
+    if b.shows:
+        site.do("location.hash = '#track=1'; await until('This link needs a newer version of the toolkit.')")
+        c.is_so("a link that this version does not know", True)
+        site.do("history.replaceState(null, '', location.pathname)")
+
+
+def damaged(b, c, three):
     print(f"{b.name}: what is stored is damaged")
     if b.shows:
         site.do("""const cache = await caches.open((await site_caches()).find((k) => k.endsWith(meta())));
@@ -463,7 +582,11 @@ def damaged(b, c):
         site.asked()
         b.open()
         time.sleep(5)
-        c.is_so("the page notices it", any(n == "repair.html" for n, _ in site.log), site.log)
+        came_anew = lambda: any(PROGRAM.fullmatch(n) for n, _ in site.log)
+        if not came_anew():
+            past_the_note()
+            time.sleep(5)
+        c.is_so("the page notices it", came_anew(), site.log)
         ready(b)
         site.do(KEPT)
         c.same("the page fetches itself anew", site.do(STATE), [3, 3, True])
@@ -471,6 +594,15 @@ def damaged(b, c):
     site.goes()
     ready(b)
     c.same("the browser has cleared the files: they come from the network", site.do("return window.PAGE"), 3)
+    if b.shows:
+        whole = "await until(async () => { const k = await site_caches(); return k.length === 1 && (await (await caches.open(k[0])).keys()).length === %d; })"
+        site.do(whole % (len(three) - 2))
+        c.is_so("and are stored again", True)
+        site.do("const cache = await caches.open((await site_caches())[0]); for (const r of await cache.keys()) if (r.url.endsWith('.wasm')) await cache.delete(r)")
+        site.goes()
+        ready(b)
+        site.do(whole % (len(three) - 2))
+        c.is_so("also if only one is gone", True)
 
 
 def cures(b, c, one, three, off):
@@ -518,7 +650,8 @@ def cures(b, c, one, three, off):
     time.sleep(5)
     got = site.do("return [window.PAGE, meta(), !!(await registration()), (await site_caches()).length]")
     c.same("the next page comes from the network, and registers none", got, [4, "", False, 0])
-    c.same("somebody else's cache is still there", site.do("return await (await (await caches.open('somebody.else')).match('/other/x')).text()"), "theirs")
+    theirs = "const all = []; for (const name of ['somebody.else', '%s']) all.push(await (await (await caches.open(name)).match('/other/x'))?.text()); return all"
+    c.same("somebody else's cache is still there, and that of a copy", site.do(theirs % COPY), ["theirs", "theirs"])
     if b.shows and site.rom:
         site.do("await until('Drive 2')")
         c.is_so("and so is the library", True)
@@ -541,9 +674,16 @@ def private(b, c, one, plain):
     ready(b)
     if not b.shows:
         site.do("await navigator.serviceWorker?.register('sw.js').catch(() => {})")
-    time.sleep(6)
-    c.same("a private window has the page", site.do("return [window.PAGE, meta() !== '']"), [1, True])
-    print("  and a worker:", site.do("return !!(await registration()?.catch(() => null))"))
+    site.do(KEPT)
+    c.same("a private window has the page, and a worker of its own", site.do(STATE), [1, 1 if b.shows else None, True])
+    site.is_up = False
+    site.goes()
+    ready(b)
+    c.same("it works without a network as long as it is open", site.do(STATE), [1, 1 if b.shows else None, True])
+    b.close()
+    site.publish(one)
+    b.open(private=True)
+    c.same("and nothing is left of it", site.do("return [(await site_caches()).length, !!(await registration()), localStorage.length]"), [0, False, 0])
     b.close()
     site.publish(plain)
     site.asked()
@@ -568,12 +708,21 @@ def try_all(name, path, build):
         no_network(b, c, 1, drives=True)
         new_version(b, c, two)
         half(b, c, build, three)
-        damaged(b, c)
+        links(b, c)
+        nobody_stays(b, c, build, three)
+        mistakes(b, c, build, three)
+        damaged(b, c, three)
         cures(b, c, one, three, off)
         other.shows = b.shows
         private(other, c, one, plain)
     except Exception:
-        c.is_so("it goes on", False, f"{traceback.format_exc()}\nasked for last: {site.log}")
+        c.is_so("it goes on", False, f"{traceback.format_exc()}\nasked for last: {site.log[-14:]}")
+        try:
+            print("  the worker:", site.do("""const r = await registration(), all = {}; for (const k of await site_caches()) all[k] = (await (await caches.open(k)).keys()).length;
+                return [r?.installing?.state, r?.waiting?.state, r?.active?.state, await worker_version(), meta(), all]""", seconds=10))
+            print("  the page:", site.do("return [document.getElementById('home').hidden, document.getElementById('home_title').textContent, {...localStorage}]", seconds=10))
+        except Exception as e:
+            print("  no page answers:", type(e).__name__)
     finally:
         b.end()
         other.end()

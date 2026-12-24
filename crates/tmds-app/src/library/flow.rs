@@ -3019,8 +3019,11 @@ impl TmdsApp {
         act
     }
 
-    /// Once ever, if the page can be installed.
+    /// Once ever, if the page can be installed. Not with the box unticked: nothing would remember that it has been said.
     pub(super) fn offer_to_install(&mut self, ctx: &egui::Context) {
+        if !self.desk.library.keeps() {
+            return;
+        }
         let (text, what) = match crate::site::now(ctx).install {
             Install::Offered => (
                 "More room for driving: the toolkit can have an icon of its own on this device, and opens without the browser's bars then.",
@@ -3028,7 +3031,8 @@ impl TmdsApp {
             ),
             // How it is done, and what has to be known before, is there.
             Install::ByHand => (
-                "More room for driving: the toolkit can be on your Home Screen, and opens without the browser's bars then. The page Library says how.",
+                "More room for driving: the toolkit can be on your Home Screen, and opens without the browser's bars then. Its library begins empty there. The page \
+                 Library says how to take yours along.",
                 Do::OpenLibrary,
             ),
             Install::No | Install::OwnLibrary => return,

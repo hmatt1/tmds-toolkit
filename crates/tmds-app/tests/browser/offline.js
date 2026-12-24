@@ -60,7 +60,14 @@ const worker_version = () => new Promise((ok) => {
   c.postMessage('version', [port2]);
   setTimeout(() => ok('silent'), 3000);
 });
-const site_caches = async () => (window.caches ? (await caches.keys()).filter((k) => k.startsWith('tmds-toolkit.site.')) : []);
+const SITE = 'tmds-toolkit.site./tmds-toolkit/.';
+// How often another worker has taken this page over. The old one is not to be asked again and again until it does: a browser waits until it has nothing to do.
+let changes = 0;
+navigator.serviceWorker?.addEventListener('controllerchange', () => changes++);
+const site_caches = async () => (window.caches ? (await caches.keys()).filter((k) => k.startsWith(SITE)) : []);
+const is_there = (id) => !document.getElementById('home').hidden && !document.getElementById(id).hidden;
+// As if the page had found out long ago that there is something newer.
+const long_known = () => localStorage.setItem(`${SITE}old`, `${meta()} ${Date.now() - 3600e3}`);
 // As if the page had been open for more than an hour, and is looked at again.
 const an_hour_later = () => {
   const real = Date.now.bind(Date);

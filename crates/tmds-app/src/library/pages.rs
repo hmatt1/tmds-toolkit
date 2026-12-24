@@ -309,7 +309,7 @@ impl Place {
                  in Safari after a week without a visit, and in a private window when you close it. So keep your original \
                  files, or export your library.",
                 NO_ORIGINAL,
-                "The other pages at hmatt1.github.io, by the same author, share this storage and could technically read it.",
+                "The other pages at hmatt1.github.io, by the same author, share this storage and could technically read or change it.",
             ],
             Self::Computer => &[
                 "In a folder of the toolkit's own, on this computer. Nothing is uploaded, and your original files are never \
@@ -1034,7 +1034,10 @@ fn install(ui: &mut egui::Ui, how: Install) -> Option<Act> {
                     ui.visuals().warn_fg_color,
                     "It begins with an empty library there: iPhones and iPads keep the two apart.",
                 );
-                ui.label("To take yours along, export it below first, with the game ticked, and add that file there. What you have here stays.");
+                ui.label(
+                    "Safari may clear the library here after a week without a visit, so take it along now: export it below, with the game ticked, and add that \
+                     file there.",
+                );
             });
         }
     }
@@ -1252,6 +1255,12 @@ fn storage(ui: &mut egui::Ui, s: &mut Shown<'_>) -> Option<Act> {
                     }
                     None => {}
                 }
+                ui.add_space(4.0);
+                ui.label(
+                    "Your browser also keeps the toolkit itself, about 10 MB, so that it works without a network. Forget everything leaves that. If something is \
+                     wrong with it:",
+                );
+                ui.hyperlink_to("Fetch the toolkit anew", "repair.html");
             }
         }
     });

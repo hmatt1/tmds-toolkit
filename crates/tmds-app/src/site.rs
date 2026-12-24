@@ -19,9 +19,19 @@ pub enum Install {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Site {
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+pub enum News {
+    #[default]
+    No,
     /// The next page that is loaded is a newer version.
-    pub is_new: bool,
+    Ready,
+    /// There is a newer version, and this browser never gets it stored.
+    Stuck,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Site {
+    pub news: News,
     pub install: Install,
 }
 
@@ -39,10 +49,32 @@ pub fn tell(ctx: &egui::Context, site: Site) {
     ctx.request_repaint();
 }
 
+fn link_id() -> egui::Id {
+    egui::Id::unique("unknown link")
+}
+
+/// There is something in the page's address that this version does not know.
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+pub fn tell_link(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(link_id(), true));
+    ctx.request_repaint();
+}
+
+/// Whether that has just been so: once.
+pub fn take_link(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp(link_id())).unwrap_or(false)
+}
+
 /// The browser's own question.
 pub fn install() {
     #[cfg(target_arch = "wasm32")]
     web::install();
+}
+
+/// All of the toolkit's own files come from the network again.
+pub fn fetch_anew() {
+    #[cfg(target_arch = "wasm32")]
+    web::fetch_anew();
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -55,13 +87,15 @@ mod web {
     use eframe::egui;
     use wasm_bindgen::prelude::wasm_bindgen;
 
-    use super::{Install, Site, tell};
+    use super::{Install, News, Site, tell, tell_link};
 
     #[wasm_bindgen]
     extern "C" {
         /// In `index.html`.
         #[wasm_bindgen(js_name = tmdsInstall)]
         pub fn install();
+        #[wasm_bindgen(js_name = tmdsFetchAnew)]
+        pub fn fetch_anew();
     }
 
     thread_local! {
@@ -75,7 +109,12 @@ mod web {
 
     /// For `index.html`, whenever something of it is new, and once when the app has started.
     #[wasm_bindgen]
-    pub fn site(is_new: bool, install: &str) {
+    pub fn site(news: &str, install: &str) {
+        let news = match news {
+            "ready" => News::Ready,
+            "stuck" => News::Stuck,
+            _ => News::No,
+        };
         let install = match install {
             "offered" => Install::Offered,
             "by hand" => Install::ByHand,
@@ -84,8 +123,14 @@ mod web {
         };
         CTX.with_borrow(|ctx| {
             if let Some(ctx) = ctx {
-                tell(ctx, Site { is_new, install });
+                tell(ctx, Site { news, install });
             }
         });
+    }
+
+    /// For `index.html`.
+    #[wasm_bindgen]
+    pub fn unknown_link() {
+        CTX.with_borrow(|ctx| ctx.iter().for_each(tell_link));
     }
 }

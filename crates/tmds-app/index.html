@@ -69,6 +69,8 @@
     .notice { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
     .notice h2 { margin: 0 0 .35rem; font-size: 1.2rem; }
     .notice p { margin: 0; }
+    .notice button + p { margin-top: .9rem; }
+    .notice a { color: inherit; }
     .notice button { margin-top: .9rem; min-height: 48px; padding: 0 1.2rem; font: inherit; font-weight: 600; }
     .card h3 { margin: 0 0 .5rem; font-size: 1rem; }
     .card ul { margin: 0; padding-left: 1.2rem; }
@@ -96,6 +98,10 @@
       <h2 id="home_title">Your browser doesn't support WebGPU</h2>
       <p id="home_reason">This app draws everything with WebGPU, and this browser doesn't offer it.</p>
       <button id="home_reload" hidden onclick="location.reload()">Reload the page</button>
+      <button id="home_anew" hidden>Fetch the toolkit anew</button>
+      <p id="home_cure" hidden>Fetching it anew replaces the toolkit's own files that your browser keeps. Your game, saves, ghosts and settings stay.
+        If that does not help either, there is <a href="repair.html">a page that does the same</a> without starting anything.</p>
+      <p id="home_said" role="status"></p>
       <details id="home_details" hidden>
         <summary>Technical details</summary>
         <pre id="home_detail_text"></pre>
@@ -127,26 +133,42 @@
 
     // --- Newer versions, and installing: docs/studio/offline.md. The app says it (src/site.rs); this only finds out.
 
-    const version = document.querySelector('meta[name="tmds-version"]').content;
+    const version = document.querySelector('meta[name="tmds-version"]')?.content ?? '';
     const workers = version ? navigator.serviceWorker : undefined;
     const HOUR = 3600e3;
-    let app = null, isNew = false, asks = null;
+    // The names of all that this page stores for itself; a copy in another folder has others. The library is not among them.
+    const HERE = new URL('./', location).href;
+    const SITE = `tmds-toolkit.site.${new URL(HERE).pathname}.`;
+    const note = (name) => { try { return localStorage.getItem(SITE + name); } catch { return null; } };
+    const setNote = (name, text) => {
+      try { if (text === null) localStorage.removeItem(SITE + name); else localStorage.setItem(SITE + name, text); } catch { /* no storage */ }
+    };
+    // Whether this page came out of a worker's store. If not, it is what the server has.
+    const isStored = !!workers?.controller;
+    // Whether the app and the page speak of installing: the last step in "The order of publishing".
+    const SPEAKS_OF_INSTALLING = false;
+    // 'ready': the next page is a newer version. 'stuck': there is one, and it never gets stored.
+    let app = null, news = 'no', asks = null;
     const alone = matchMedia('(display-mode: standalone), (display-mode: fullscreen)');
 
     function install() {
       // Only iPhones and iPads have this word, and Macs, which nobody touches.
       if (navigator.standalone === true) return 'own library';
-      if (alone.matches) return 'no';
+      if (alone.matches || !SPEAKS_OF_INSTALLING) return 'no';
       if (asks) return 'offered';
       return navigator.standalone === false && navigator.maxTouchPoints > 1 ? 'by hand' : 'no';
     }
 
     function tellSite() {
-      app?.site(isNew, install());
+      app?.site(news, install());
       // If the app has stopped, or never began, the page has to say it.
-      if (isNew && !el('home').hidden) {
+      if (el('home').hidden || news === 'no') return;
+      if (news === 'ready') {
         el('home_reload').hidden = false;
         el('home_reload').textContent = 'A new version is ready: reload the page';
+      } else {
+        el('home_anew').hidden = false;
+        el('home_anew').textContent = 'A new version can\'t be stored here: fetch it anew';
       }
     }
 
@@ -164,22 +186,53 @@
 
     // Another worker has taken over: the next page that is loaded comes from it.
     async function askVersion() {
-      const answer = await new Promise((ok) => {
+      const answer = await workersVersion();
+      if (!answer) return;
+      if (answer !== version) news = 'ready';
+      else if (news === 'ready') news = 'no';
+      tellSite();
+    }
+    function workersVersion() {
+      return new Promise((ok) => {
         const { port1, port2 } = new MessageChannel();
         port1.onmessage = (e) => ok(e.data);
         workers.controller?.postMessage('version', [port2]);
         setTimeout(ok, 5000);
       });
-      if (!answer) return;
-      isNew = answer !== version;
-      tellSite();
     }
     workers?.addEventListener('controllerchange', askVersion);
     // It may have done so while this page was being loaded.
     if (workers?.controller) askVersion();
 
+    // Nobody stays on an old version without a word, whatever the reason: no room, a line too slow, something on the way that changes files, a site without
+    // its sw.js. The worker has a quarter of an hour, as long as the server's answers may be old, and then until the next look.
+    async function compare() {
+      if (!isStored) return;
+      let there;
+      try {
+        const answer = await fetch('index.html', { cache: 'no-store' });
+        const page = answer.ok ? await answer.text() : '';
+        // A page of ours that has no version is one without a worker. What is no page of ours, a hotel's perhaps, says nothing.
+        there = /<meta name="tmds-version" content="([0-9a-f]*)">/.exec(page)?.[1] ?? (page.includes('id="tmds_canvas"') ? '' : null);
+      } catch { /* no network */ }
+      if (there == null) return;
+      if (there === version) return setNote('old', null);
+      const [of, since] = (note('old') ?? '').split(' ');
+      if (of !== version) return setNote('old', `${version} ${Date.now()}`);
+      if (Date.now() - since < HOUR / 4) return;
+      // It may be coming at this very moment.
+      setTimeout(() => {
+        if (news !== 'no') return;
+        news = 'stuck';
+        tellSite();
+      }, 20e3);
+    }
+    compare();
+
     // The worker fetches what the site is made of, so that it works without a network the next time.
     async function keepSite() {
+      // It looks whether all of its files are still there, and puts the version before away.
+      if (workers.controller && await workersVersion() === version) workers.controller.postMessage('started');
       try {
         const kept = await workers.register('sw.js', { updateViaCache: 'none' });
         // The browser looks for a newer one with every visit. A page that stays open looks itself.
@@ -188,6 +241,7 @@
           if (document.hidden || Date.now() - last < HOUR) return;
           last = Date.now();
           kept.update().catch(() => { /* no network */ });
+          compare();
         };
         setInterval(look, 60e3);
         document.addEventListener('visibilitychange', look);
@@ -196,30 +250,71 @@
       }
     }
 
-    // What is stored does not fit together, though there is a network: all of it is fetched anew, once. The library is not touched.
-    const ANEW = 'tmds-toolkit.anew';
+    // Our worker ends, its files go, and all of it comes from the network. The library is not touched. Not without a network: then nothing would be left.
     async function fetchAnew() {
       try {
-        if (!workers?.controller || sessionStorage.getItem(ANEW)) return false;
-        if (!(await fetch('./repair.html', { cache: 'no-store' })).ok) return false;
-        sessionStorage.setItem(ANEW, '1');
-        await (await workers.getRegistration())?.unregister();
-        for (const k of await caches.keys()) if (k.startsWith('tmds-toolkit.site.')) await caches.delete(k);
+        // The page itself: a site that has been put back may not have repair.html any more.
+        if (!(await fetch('index.html', { cache: 'no-store' })).ok) return false;
+        for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) if (r.scope === HERE) await r.unregister();
+        for (const k of await window.caches?.keys() ?? []) if (k.startsWith(SITE)) await caches.delete(k);
+        setNote('old', null);
         location.reload();
         return true;
       } catch {
         return false;
       }
     }
+    // What is stored does not fit together: once by itself.
+    const ANEW = `${SITE}anew`;
+    async function fetchAnewOnce() {
+      try {
+        if (!isStored || sessionStorage.getItem(ANEW)) return false;
+        sessionStorage.setItem(ANEW, '1');
+      } catch {
+        return false;
+      }
+      return fetchAnew();
+    }
+    window.tmdsFetchAnew = async () => {
+      if (await fetchAnew()) return;
+      // The line goes, and comes back with the next look.
+      news = 'no';
+      tellSite();
+    };
+    el('home_anew').onclick = async () => {
+      el('home_said').textContent = '';
+      if (!await fetchAnew()) el('home_said').textContent = 'That did not work. Is there a network?';
+    };
+
+    // A program that hangs while it starts cannot say so, and nobody could get at a button any more. So there is a note until it runs. Whoever closes the page
+    // while it is still loading takes the note away: a page that hangs cannot do that. (A browser that is killed soon after a good start may have forgotten that
+    // the note is gone. Hence "may".)
+    let isStarting = false;
+    const starts = (yes) => {
+      isStarting = yes;
+      if (version) setNote('starting', yes ? String(Date.now()) : null);
+    };
+    // Not another tab that is just starting.
+    const hasHung = () => { const at = note('starting'); return !!version && at !== null && Date.now() - at > 10e3; };
+    window.addEventListener('pagehide', () => { if (isStarting) setNote('starting', null); });
+    document.addEventListener('visibilitychange', () => {
+      if (isStarting) setNote('starting', document.hidden ? null : String(Date.now()));
+    });
+
+    // Links to something in the toolkit will be made with a `#`, which no server ever sees. This version knows none.
+    const tellLink = () => { if (location.hash.length > 1) app?.unknown_link(); };
+    window.addEventListener('hashchange', tellLink);
 
     // `crashed`: the app had started (so WebGPU works) and then failed. Only the crash message and its
     // details are shown then; the browser suggestions and the intro would be misleading.
-    function showHome(title, reason, detail, crashed = false) {
+    // `cures`: loading it again, or anew, may help.
+    function showHome(title, reason, detail, crashed = false, cures = crashed) {
       document.body.classList.remove('app-running');
       el('tmds_canvas').hidden = true;
       el('loading').hidden = true;
       el('home').hidden = false;
       for (const node of document.querySelectorAll('[data-not-crash]')) node.hidden = crashed;
+      for (const id of ['home_reload', 'home_anew', 'home_cure']) el(id).hidden = !cures;
       tellSite();
       if (title) el('home_title').textContent = title;
       if (reason) el('home_reason').textContent = reason;
@@ -260,7 +355,6 @@
                'Phones and computers sometimes take it away from a page, for example while it is in the background. Reload the page to go on. What you ' +
                'have kept on this device is still there; a drive that was not kept is lost.', message, true);
       el('home_details').open = false;
-      el('home_reload').hidden = false;
     };
 
     async function webGpuProblem() {
@@ -281,8 +375,13 @@
     if (problem) {
       showHome(null, null, problem);
     } else if (typeof window.tmdsStart !== 'function') {
-      showHome('The app could not start', 'The app files did not load.', 'window.tmdsStart is missing');
+      showHome('The app could not start', 'The app files did not load.', 'window.tmdsStart is missing', false, true);
+    } else if (hasHung()) {
+      setNote('starting', null);
+      showHome('The toolkit may not have finished starting the last time',
+               'Reload the page to try once more. If it stops again, fetch the toolkit anew.', null, true);
     } else {
+      starts(true);
       el('loading').textContent = 'Loading…';
       document.body.classList.add('app-running');
       el('tmds_canvas').hidden = false;
@@ -290,15 +389,20 @@
         app = await window.tmdsStart('tmds_canvas');
         el('loading').hidden = true;
         tellSite();
+        tellLink();
         // Not before: a first visit has enough to load.
-        if (workers) setTimeout(keepSite, 3000);
-        try { sessionStorage.removeItem(ANEW); } catch { /* no storage */ }
+        setTimeout(() => {
+          starts(false);
+          try { sessionStorage.removeItem(ANEW); } catch { /* no storage */ }
+          if (workers) keepSite();
+        }, 3000);
       } catch (e) {
-        if (e?.filesFailed && await fetchAnew()) {
+        starts(false);
+        if (e?.filesFailed && await fetchAnewOnce()) {
           // It is on its way.
         } else if (!panicked) showHome('The app could not start',
                  'WebGPU looked available, but starting the app failed.',
-                 String((e && (e.stack || e.message)) || e));
+                 String((e && (e.stack || e.message)) || e), false, true);
       }
     }
   </script>

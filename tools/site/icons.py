@@ -40,8 +40,16 @@ def draw(size, safe=1.0):
             d.ellipse((x - r, y - r, x + r, y + r), fill=colour)
     # The dashes in the middle.
     for i in range(7, 20, 2):
-        part = [at(road((i + k / 10) / 20)) for k in range(11)]
-        d.line(part, fill=LINE, width=round(n * 0.028 * safe), joint="curve")
+        # Its two sides, as one shape: pieces of a line would have gaps where they meet.
+        half = n * 0.014 * safe
+        left, right = [], []
+        for k in range(41):
+            t = (i + k / 40) / 20
+            (x, y), (x2, y2) = at(road(t)), at(road(t + 1e-4))
+            along = math.atan2(y2 - y, x2 - x)
+            left.append((x - half * math.sin(along), y + half * math.cos(along)))
+            right.append((x + half * math.sin(along), y - half * math.cos(along)))
+        d.polygon(left + right[::-1], fill=LINE)
     # The start line: three rows of squares across the road.
     t = 0.155
     (x, y), (x2, y2) = at(road(t)), at(road(t + 0.01))

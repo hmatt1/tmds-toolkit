@@ -11,7 +11,7 @@ use super::flow_tests::Place;
 use super::*;
 use crate::library::index::{Edit, GHOST, Item};
 use crate::library::store::Trouble;
-use crate::site::{Install, Site};
+use crate::site::{Install, News, Site};
 use crate::stays::Stays;
 use crate::test_ui::Patience;
 
@@ -2554,6 +2554,28 @@ fn installing_is_spoken_of_once() {
     }
 }
 
+/// Without the box nothing would remember that it has been said. And a link that this version does not know is spoken of.
+#[test]
+fn what_is_said_about_the_page() {
+    let mut a = App::with(SMALL, Box::new(Memory::default()));
+    a.rest();
+    a.app.desk.library.choose(false);
+    a.rest();
+    a.app.desk.notices.clear();
+    can_install(&a, Install::Offered);
+    a.app.offer_to_install(&a.w.ctx);
+    assert!(a.app.desk.notices.is_empty());
+    a.app.tell_of_link(&a.w.ctx);
+    assert!(a.app.desk.notices.is_empty());
+    crate::site::tell_link(&a.w.ctx);
+    for _ in 0..2 {
+        a.app.tell_of_link(&a.w.ctx);
+        assert_eq!(a.app.desk.notices.len(), 1, "once");
+    }
+    a.turns(2);
+    a.says("This link needs a newer version");
+}
+
 /// After the first drive with the thumbs, and not after one with keys.
 #[test]
 #[ignore = "needs TMDS_ROM"]
@@ -2587,13 +2609,21 @@ fn a_new_version_waits_until_nothing_is_lost() {
     let mut a = without_the_box(&Memory::default());
     a.rest();
     assert!(!a.sees(READY));
-    let site = Site {
-        is_new: true,
-        ..Site::default()
+    let has = |a: &App, news| {
+        let site = Site {
+            news,
+            ..Site::default()
+        };
+        crate::site::tell(&a.w.ctx, site);
     };
-    crate::site::tell(&a.w.ctx, site);
+    has(&a, News::Stuck);
+    a.turns(2);
+    assert!(a.sees("A new version can't be stored here.") && a.sees("Fetch it anew"));
+    has(&a, News::Ready);
     a.turns(2);
     assert!(a.sees(READY) && a.sees("Reload"));
+    // Nothing is kept here, and that is said before.
+    assert!(a.sees("Your game isn't kept, so you add it again then."));
     // Somebody drives.
     a.call("drive.start", json!({}));
     a.turn_until("the wheel", |a| {
@@ -2608,7 +2638,8 @@ fn a_new_version_waits_until_nothing_is_lost() {
     assert!(!a.unsaved().is_empty() && !a.sees(READY));
     a.undo_key();
     a.rest();
-    assert_eq!(a.sees(READY), a.unsaved().is_empty());
+    // Undone, it can still be brought back, but not from another page.
+    assert!(!a.unsaved().is_empty() && !a.sees(READY));
 }
 
 /// One window chooses, the other sets it back, the first chooses the same again.

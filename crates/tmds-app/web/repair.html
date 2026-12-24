@@ -27,8 +27,10 @@
         const page = await fetch('./', { cache: 'reload' });
         if (!page.ok) throw new Error(`the site answers ${page.status}`);
         const here = new URL('./', location).href;
+        const ours = `tmds-toolkit.site.${new URL(here).pathname}.`;
         for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) if (r.scope === here) await r.unregister();
-        for (const k of await window.caches?.keys() ?? []) if (k.startsWith('tmds-toolkit.site.')) await caches.delete(k);
+        for (const k of await window.caches?.keys() ?? []) if (k.startsWith(ours)) await caches.delete(k);
+        for (const k of Object.keys(window.localStorage ?? {})) if (k.startsWith(ours)) localStorage.removeItem(k);
         location.replace('./');
       } catch (e) {
         said.textContent = `That did not work: ${e.message ?? e}. Is there a network?`;

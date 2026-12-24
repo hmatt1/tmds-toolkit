@@ -20,6 +20,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      worker: ${{ steps.worker.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       # rust-toolchain.toml pins the toolchain and the wasm32 target.
@@ -35,9 +37,14 @@ jobs:
         # The site is served from https://<user>.github.io/<repo>/, so asset URLs need that prefix.
         run: trunk build --release --locked --public-url "/${{ github.event.repository.name }}/"
       # The site works without a network (docs/studio/offline.md). If workers must go: add --off, publish, and leave it like that for months.
-      # Never publish without sw.js: old workers would stay.
       - name: Give it its service worker
         run: python3 tools/site/worker.py crates/tmds-app/dist
+      # Never without: old workers would stay, and with them an old version.
+      - name: There is an sw.js
+        id: worker
+        run: |
+          test -s crates/tmds-app/dist/sw.js
+          echo "sha256=$(sha256sum crates/tmds-app/dist/sw.js | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -52,3 +59,6 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+      - name: What is published is what was built
+        run: python3 tools/site/published.py "${{ steps.deployment.outputs.page_url }}" "${{ needs.build.outputs.worker }}"
