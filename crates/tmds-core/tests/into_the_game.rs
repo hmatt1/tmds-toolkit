@@ -8,7 +8,8 @@ mod custom;
 
 use common::Rng;
 use custom::{
-    FINISH, IMAGE, Image, Packed, ROAD, START, TABLES, desmume_footer, flip, marked, name, slot_at,
+    CHECKPOINT, FINISH, IMAGE, Image, MULTILAP, Packed, ROAD, START, TABLES, desmume_footer, flip,
+    library, marked, name, slot_at,
 };
 use tmds_core::custom::{
     GameName, MAX_GAME_PIECES, NO_RETRIES, NameProblem, NewTrack, PackProblem, PackedPiece,
@@ -340,6 +341,138 @@ fn goals_as_the_game_makes_them() {
     assert_eq!(TimeGoals::of_author(0), TimeGoals::NONE);
 }
 
+#[test]
+fn dates_of_a_clock() {
+    let text = |s| SavedDate::at(s).and_then(|d| d.text());
+    for (seconds, want) in [
+        (946_684_799, None),
+        (946_684_800, Some("2000-01-01 00:00")),
+        (951_782_400, Some("2000-02-29 00:00")),
+        (951_868_800, Some("2000-03-01 00:00")),
+        (978_307_199, Some("2000-12-31 23:59")),
+        (978_307_200, Some("2001-01-01 00:00")),
+        (1_798_110_300, Some("2026-12-24 11:05")),
+        (4_102_444_799, Some("2099-12-31 23:59")),
+        (4_102_444_800, None),
+        (i64::MIN, None),
+        (i64::MAX, None),
+    ] {
+        assert_eq!(text(seconds).as_deref(), want, "{seconds}");
+    }
+    // Every day of the hundred years is the next one, and is read again.
+    let mut before = String::new();
+    for day in 0..36_525 {
+        let d = SavedDate::at(946_684_800 + day * 86_400 + 40_000).expect("a date");
+        let t = d.text().expect("a date");
+        assert!(t > before);
+        assert_eq!(SavedDate::parse(&t), Some(d));
+        before = t;
+    }
+    for no in [
+        "",
+        "2026-12-24",
+        "2026-12-24 11:5",
+        "2026-13-24 11:05",
+        "2026-02-29 11:05",
+        "1999-12-24 11:05",
+        "2100-01-01 00:00",
+        "2026-12-24T11:05",
+        "2026-12-24 24:00",
+        "+026-12-24 11:05",
+        "2026-12-24 11:0\u{E4}",
+    ] {
+        assert_eq!(SavedDate::parse(no), None, "{no}");
+    }
+}
+
+#[test]
+fn a_track_that_was_read_is_packed_again() {
+    let lib = library();
+    let date = race("X").date;
+    let of = |p: &Packed| {
+        let t = PackedTrack::decode(&p.pack()).unwrap();
+        NewTrack::of_packed(&t, &lib.catalog, game_name("NEW NAME"), None, date)
+    };
+    let whole = Packed::race();
+    let t = of(&whole).unwrap();
+    assert!(t.is_driven() && t.pack().is_ok());
+    assert_eq!((t.times.author, t.times.bronze), (20 << 12, 30 << 12));
+    assert_eq!((t.name.text(), &t.author), ("NEW NAME", &None));
+    assert_eq!((t.retries, t.date), (RetryGoals::NONE, date));
+    // The game takes a time for somebody who has reached the finish.
+    let without = |id: u8| Packed {
+        pieces: whole
+            .pieces
+            .iter()
+            .filter(|p| p[0] != id)
+            .copied()
+            .collect(),
+        ..whole.clone()
+    };
+    for id in [START, FINISH] {
+        let t = of(&without(id)).unwrap();
+        assert!(!t.is_driven() && t.times == TimeGoals::NONE, "without {id}");
+    }
+    assert!(of(&without(CHECKPOINT)).unwrap().is_driven());
+    let platform = Packed {
+        platform: true,
+        retries: [2, 3, 4, 5],
+        ..whole.clone()
+    };
+    let t = of(&platform).unwrap();
+    assert!(t.is_driven());
+    assert_eq!((t.retries.author, t.retries.bronze), (2, 5));
+    // The game keeps the times of a track that was a race before, and the other way round.
+    assert_eq!((t.times.author, t.times.bronze), (20 << 12, 30 << 12));
+    let both = Packed {
+        retries: [2, 3, 4, 5],
+        ..whole.clone()
+    };
+    let t = of(&both).unwrap();
+    assert_eq!((t.retries.author, t.times.author), (2, 20 << 12));
+    // If they are in no order the game could not have made them. Those that do not count are left out, the others are refused.
+    let odd = Packed {
+        retries: [5, 4, 3, 2],
+        ..whole.clone()
+    };
+    let t = of(&odd).unwrap();
+    assert!(t.retries == RetryGoals::NONE && t.is_driven() && t.pack().is_ok());
+    let odd = Packed {
+        platform: true,
+        ..odd
+    };
+    assert_eq!(of(&odd).unwrap().pack(), Err(vec![PackProblem::Retries]));
+    // Laps are a matter of the start.
+    let laps = |start, laps| {
+        let mut pieces = vec![[start, 0, 10, 0, 10], [CHECKPOINT, 0, 10, 0, 12]];
+        if start == START {
+            pieces.push([FINISH, 0, 10, 0, 14]);
+        }
+        let p = Packed {
+            laps,
+            pieces,
+            ..whole.clone()
+        };
+        of(&p).unwrap().laps
+    };
+    assert_eq!((laps(START, 9), laps(START, 0)), (1, 1));
+    assert_eq!((laps(MULTILAP, 9), laps(MULTILAP, 0)), (9, 0));
+    // No environment, no time of day.
+    for (environment, time_of_day) in [(3, 1), (0, 3)] {
+        let p = Packed {
+            environment,
+            time_of_day,
+            ..whole.clone()
+        };
+        assert_eq!(of(&p).err(), Some(PackProblem::NoEnvironment));
+    }
+    // A number that the catalog has not, behind one it has.
+    let mut p = whole.clone();
+    p.pieces.push([250, 0, 1, 0, 1]);
+    let last = p.pieces.len() - 1;
+    assert_eq!(of(&p).err(), Some(PackProblem::NotInEditor(last)));
+}
+
 // ---- The copy. ----
 
 /// How many bytes differ, and whether all of them are at the list or in these places.
@@ -419,6 +552,35 @@ fn taken_out_replaced_and_added_again() {
     let place = c.add(&race("GONE")).unwrap();
     c.remove(place).unwrap();
     assert!(c.finish().unwrap() == file);
+}
+
+/// What a person sees before a track is replaced: as the copy has it by now.
+#[test]
+fn what_is_at_a_place_can_be_shown() {
+    let mut i = Image::default();
+    let there = Packed {
+        track_name: name("THERE"),
+        ..Packed::roads(18)
+    };
+    i.save(4, &there.pack());
+    let mut copy = SaveCopy::open(&i.build()).unwrap();
+    let at = |c: &SaveCopy, place| {
+        let t = c.track_at(place)?;
+        Some((t.name, t.blocks, t.date.text().is_some()))
+    };
+    assert_eq!(at(&copy, 4), Some(("THERE".to_owned(), 18, true)));
+    assert_eq!(
+        (at(&copy, 0), at(&copy, 60), at(&copy, 255)),
+        (None, None, None)
+    );
+    let new = race("NEW");
+    copy.replace(4, &new).unwrap();
+    assert_eq!(
+        at(&copy, 4),
+        Some(("NEW".to_owned(), new.pieces.len(), true))
+    );
+    copy.remove(4).unwrap();
+    assert_eq!(at(&copy, 4), None);
 }
 
 #[test]

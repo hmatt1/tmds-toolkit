@@ -3,11 +3,12 @@
 M21, step 6: a copy of the person's save with their track in it. What the game stores, how the copy is made, and what it would not take.
 `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried in the real game in an emulator, with made-up saves.
 
-**State (2026-12-24):** packing and the copy are built in `tmds-core` and proven against the game's own code (7), and so is the figure for the memory (3.2). Not built yet: the command line, the button.
+**State (2026-12-24):** packing and the copy are built in `tmds-core` and proven against the game's own code (7), and so are the figures for the memory (3.2) and the command line (6). Two reviews of everything that writes a save (6.1) are worked in. Not built yet: the button (6.2).
 
 **In short**
 
 - **Yes, it works (measured).** Four tracks packed by us were in the game's lists with their names, goals and dates. One was raced: 3334 steps, no value different from the same track built in the game itself. Two were opened in the game's editor and saved there again; what we read back then was the same track, but for the author and the date, which the game sets itself.
+- **A track of the builder goes the whole way (measured):** built, stored as its file, into a copy of a save, opened in the game's editor, driven to the finish, saved there, raced from *Solo > Custom*; race and platform, in all three environments. In DeSmuME, too.
 - **The person's file is never written.** The result is a new file beside it.
 - **All other bytes stay.** The game's own code, given the same track, writes exactly the same save.
 
@@ -27,10 +28,11 @@ The form is [custom-tracks.md](../formats/custom-tracks.md) §1.2, written as `t
 | **Date** | the person's clock, the hour twice | the packer writes the hour where the second should be |
 | **Goals of a race** | the author's time, then gold, silver, bronze: + 2, + 5, + 10 s, or what the person has set, in this order | `setAuthorTime`; nobody works them out again |
 | **Goals of platform** | the same with retries: + 1, + 2, + 3, the author's 250 at most | `setAuthorRetries` |
+| | both kinds stand side by side, and both are kept | a track that was a race before it became platform has times, too |
 | **Not driven yet** | times 0, retries 255 | then the game lists it **only in its editor (measured)**. That is right: there one drives it to the finish, and it is raced from then on |
 | **Blocks** | 1 to 126: number, turn, cell, in their order; in Rally every 57 first | the 127th would be lost in the editor. The game's editor puts the 57 first when it opens a track, and the race does so every time; done beforehand, the track stays the same |
 
-**The author's time comes from a test drive here.** The physics is the game's, so the time could have been driven there. It only goes with a track that has everything ([custom-tracks.md](../formats/custom-tracks.md) §5): a time says to the game that somebody has reached the finish. If something is missing, the track goes as *not driven yet*, whatever the file says.
+**The author's time comes from a test drive here.** The physics is the game's, so the time could have been driven there. It only goes with a track that has everything ([custom-tracks.md](../formats/custom-tracks.md) §5): a time says to the game that somebody has reached the finish. If something is missing, the track goes as *not driven yet*, whatever the file says, and the person is told that its goals were left out.
 
 ### 1.1 What else in a save knows about tracks
 
@@ -55,12 +57,12 @@ The tracks belong to the cartridge, not to a profile: all three see them.
 | An end that looks like DeSmuME's and does not fit | refused |
 | no$gba, Action Replay, anything else | refused, with the sentence the reader has for it |
 
-There is only one version of the save's form, and nothing in it says so. A save from a European cartridge probably has the same ([save.md](../formats/save.md) §9.4). It counts as one if all ten check values are right, and those are at fixed places.
+There is only one version of the save's form, and nothing in it says so. A save from a European cartridge probably has the same ([save.md](../formats/save.md) §9.4). It counts as one if all ten check values are right, and those are at fixed places. **Nobody has tried a European save,** and the command's help says so.
 
 ### 1.3 Which save is not touched
 
-- **A damaged one,** if only one of ten check values is wrong. The game would reset it with everything in it, the new track included. The person is told to keep a copy.
-- **One with a damaged track,** if its first copy is bad. The game repairs that when it starts, and has a mistake there: with a free place in front it can write the repair over another track (save.md §3.3). *Ours could be that one.* A bad **second** copy does no harm; the game does not look at it.
+- **A damaged one,** if only one of ten check values is wrong. The game would reset it with everything in it, the new track included. The message says: *Make a copy of it before you start the game with it.*
+- **One with a damaged track,** if its first copy is bad. The game repairs that when it starts, and has a mistake there: with a free place in front it can write the repair over another track (save.md §3.3). *Ours could be that one.* A bad **second** copy does no harm; the game does not look at it. The message is the same: whoever starts the game with it can lose a track.
 - **A full one:** all 60 places taken. Then a track can be replaced.
 
 ## 2. The copy
@@ -72,27 +74,37 @@ There is only one version of the save's form, and nothing in it says so. A save 
 3. **Before anything is given out** the result is read by our own reader and compared:
    - the new place holds the track with every field, twice, with good check values;
    - every other place holds what it held;
-   - no byte is different but those of the list, of the changed places, and what the file grew by.
+   - no byte is different but those of the list and of the changed places; what a short file grew by is compared, too.
 
    If one of these fails there is no file, but an error.
-4. Whoever writes the file (the command line, the app) makes a **new** one: never over anything that is there, and says so after reading it back from the disk.
+4. Whoever writes the file (the command line, the app) makes a **new** one, never over anything that is there:
+   - The save is **read once more** before the new file is made, and again when it is written. If it has changed, somebody is playing: there is no copy, and the person is told to close the game first. If it was written less than ten minutes ago, there is a warning.
+   - The new file is read back **through the handle it was written with**. On Windows nobody else can write, rename or delete it meanwhile.
+   - If something is wrong it is **emptied through that handle and stays there.** Nothing is ever deleted: by its name one could hit a file that an emulator has put there meanwhile.
+   - `my.sav:x` is refused. On Windows that is a hidden part of `my.sav`.
 
 ### 2.1 What the person is told
 
-> **Your save stays as it is.** This makes a second file with your track in it. **Make a copy of your own save first** all the same: what you do in the game with the new file is only in the new file.
+Before: **close the game, then make the copy.** A running emulator can have a newer save than the file.
 
-Then, for what they have. The game has to be closed meanwhile: a program that is running would write its own save over the new one.
+After, in this order:
+
+1. **Rename the old save,** to `game old.sav` for example, and keep it.
+2. **Put the new file where it was,** with the name it had.
+3. **Start the game anew. Don't load a save state from before:** the old save is in it, and the emulator goes on with that one.
 
 | | |
 |---|---|
-| **melonDS** | Put the new file where the old one is and give it its name: that of the game with `.sav`. It is beside the game unless the settings name another folder |
-| **DeSmuME** | *File > Import Backup Memory*, and pick the new file. Or as above, with `.dsv` |
-| **Flash card** | Put it on the card in place of the old one, with its name |
+| **melonDS** | The save is beside the game unless the settings name another folder, and has its name with `.sav` **(measured)** |
+| **DeSmuME** | The same with `.dsv` **(measured)**. If there is one, a `.sav` beside it is not looked at. Or *File > Import Backup Memory* and pick the new file (the function behind it was tried with a `.sav`) |
+| **Flash card** | On the card, in place of the old one. **Eject the card properly** before it is taken out. Not tried |
 | **A real cartridge** | Needs a device or a program that writes the cartridge's save. Not tried by us |
 
-*In the game:* **Solo > Custom**. If you haven't driven the track to the finish here: **Editor > Load**, touch the flag, reach the finish, and save it.
+**Whoever passes the new file on passes on everything in it,** the names of all players, too. The command says so.
 
-Only melonDS was tried. DeSmuME's part is from its source, the flash card's from what others write.
+*In the game:* **Solo > Custom**. If you haven't driven the track to the finish here: **Editor > Load**, touch the flag, reach the finish **without cheats**, and save it. With a cheat on, the game's save button only makes a noise (`src/overlay2/ov002_editor_ui.cpp:409`).
+
+The flash card's part is from what others write.
 
 ## 3. What the game would not take
 
@@ -100,6 +112,7 @@ Only melonDS was tried. DeSmuME's part is from its source, the flash card's from
 |---|---|
 | No blocks, more than 126, a block outside the grid or turned too often, number 0 | refused, with the block |
 | A number that is not in the environment's catalog, a footprint outside the grid | refused, as when a track is opened (`CustomTrack::load`). **It needs the person's game,** and the game would crash |
+| A part of a pillar (88 kinds, only in Rally), which the game's editor does not offer | refused (`NewTrack::check_blocks`). Only a bare packed file can bring one |
 | Name too long, empty, with other letters, taken | refused; a fitting one is offered: `GameName::suggest`, `GameName::numbered` |
 | Two starts, no finish and so on | goes, as *not driven yet*: the game says it itself when one touches the flag |
 | **No start** | the same. It would even load in a race, only nobody could finish it |
@@ -109,28 +122,32 @@ Only melonDS was tried. DeSmuME's part is from its source, the flash card's from
 
 ### 3.1 Memory: what happens (measured)
 
-Everything comes from one block of 2 822 208 bytes, and the function that hands it out does not look whether there is any left (`func_02077218`, `src/core/game_allocator.cpp`). `moreCoreUsed` was larger than `moreCoreBlockSize` in all 32 tracks that froze while they were loaded. The allocator then writes behind the block, where the ARM9 may not write, and the console stands still.
+Everything comes from one block of 2 822 208 bytes, and the function that hands it out does not look whether there is any left (`func_02077218`, `src/core/game_allocator.cpp`). `moreCoreUsed` was larger than `moreCoreBlockSize` in all 34 tracks that froze while they were loaded. The allocator then writes behind the block, where the ARM9 may not write, and the console stands still.
 
 - **Loading is not all.** The results after the finish need 8 KB more. One track is loaded and hangs at the finish.
 - So `moreCoreUsed` may be **2 816 064** at most after loading.
-- The editor needs less to open a track and about 40 KB more for the test drive than for that.
+- Behind the block 2 KB of the heap are left over (`game_allocator.cpp:124`), so a track that needs a little too much can get away with it. Nobody should count on that; the figure below does not.
+- **The editor's test drive needs far more than a race: 310 to 430 KB** (measured, 90 tracks). The editor stays in memory with all it has loaded. A track with more than about 600 KB of files is raced without trouble and freezes there. Opening it in the editor takes less than a race: of the 90 only one froze then, and that one freezes in a race, too.
 
 ### 3.2 A figure beforehand
 
-`Placement::game_memory` tells how many KB are likely left at the finish, from the environment, the files of the kinds of blocks, and the numbers of blocks and pillars. How it was made, from
-113 measured tracks: [custom-tracks.md](../formats/custom-tracks.md) §5.1.
+`Placement::game_memory` tells how many KB are likely left, **at the finish of a race** and **in the editor's test drive,** from the environment, the files of the kinds of blocks, and the
+numbers of blocks and pillars. How it was made: [custom-tracks.md](../formats/custom-tracks.md) §5.1.
 
-- **Less than 40 KB left:** *This track may be too much for the original game: it can freeze, also at the finish.* What helps: fewer **kinds** of blocks. More of the same kind hardly matter.
+- **Less than 40 KB left at the finish:** *This track may be too much for the original game: it can freeze, also at the finish.*
+- **Nobody has driven it, and less than 40 KB left in the editor:** *This track may be too much for the original game's editor: it can freeze in the test drive.* The way out is to drive it here first: then its time goes along, and it is raced at once.
+- What helps in both cases: fewer **kinds** of blocks. More of the same kind hardly matter.
+- **Tried on 55 tracks it had not seen,** 31 of them in Rally: too hopeful by 33 KB at most (in the Stadium), so 40 is enough, but not by much.
 - **It never forbids.** The person has a copy, and a console that stands still is switched off and on.
-- The game's own 123 tracks are far from it.
+- The game's own 123 tracks are far from it in a race.
 
 ## 4. Out again, instead, several
 
 - **Taking out:** `remove` sets the size to 0, as the game does. The track's bytes stay in the file until another one takes the place. *Whoever gives their save to others should know that*; it is the same with a track deleted in the game.
 - **Replacing:** in the same place. The name may stay the same, or be one that no other track has.
-- **The builder knows its own.** After a change the person wants the *same* track renewed, not a second one. The copy cannot tell by itself; a name is not enough, since the track may have been changed in the game. So the app asks: *A track called MY TRACK is in this save already (place 4, 18 blocks, 24 December). Put yours in its place, or beside it as MY TRACK 2?* Nothing is chosen beforehand.
+- **The builder knows its own.** After a change the person wants the *same* track renewed, not a second one. The copy cannot tell by itself; a name is not enough, since the track may have been changed in the game. So the app asks: *A track called MY TRACK is in this save already (slot 4, 18 blocks, 24 December). Put yours in its place, or beside it as MY TRACK 2?* Nothing is chosen beforehand. `SaveCopy::track_at` has the name, the blocks and the date.
 - **Several at once:** `add` for each, one `finish`. All or none: if one is refused there is no file, and it is said which.
-- **From one save into another:** the same way, since a track that was read can be packed again. Then the other person's name goes with it as the author. The app asks whether it should.
+- **From one save into another:** the same way, since a track that was read can be packed again. The other person's name does not go with it (9, question 2).
 
 ## 5. Later, only ideas
 
@@ -139,18 +156,47 @@ Everything comes from one block of 2 822 208 bytes, and the function that hands 
 
 ## 6. How it is used
 
-**First the command line,** new files only:
+**The command line,** new files only:
 
 ```
-tmds saves add-track <ROM> <SAVE> <TRACK> --out <NEW> [--name NAME] [--author NAME] [--replace PLACE]
-tmds saves remove-track <SAVE> <PLACE> --out <NEW>
+tmds saves add-track <ROM> <SAVE> --out <NEW> (--packed <FILE> | --from-save <SAVE> --from-slot <SLOT>)
+                     [--name NAME] [--author NAME] [--replace SLOT] [--time-of-day rise|day|set] [--date "2026-12-24 11:05"]
+tmds saves remove-track <SAVE> <SLOT> --out <NEW>
+tmds saves list <SAVE>
 ```
 
-- `<TRACK>` is the builder's `.tmdstrack`, once that branch is merged; a packed track (`tmds saves packed`); or a place of another save, `other.sav:12`.
-- It says the place, what is missing, and the memory. A path is never in a message (save.md §6).
-- `<NEW>` is created and not opened: if it is there, that is an error, also for `<SAVE>` itself.
+- **Where the track is from** is always said. A packed track cannot be recognised, so nobody guesses that a file is one. The builder's file gets an option of its own when that branch is merged.
+- **The name** stays, if the game can have it. A name that was typed and does not fit is answered with one that does; one out of a file is in no message, neither of an error nor of success (save.md §6).
+- **The author** is empty unless one is typed, also when the track is from another save: it is somebody's name.
+- **The date** is the computer's in UTC, since nothing here knows the time zone. The app has to give its own.
+- **If something is missing for a race to the end,** the goals stay behind, and it says that, what is missing, and where the track is in the game.
+- **What is odd about the save** is said: that it was filled up, was cut off, has other data behind it or an ending that does not fit. So is a name of `--out` that does not end as such files do.
+- **When a track is replaced** it says how many blocks the old one had and when it was saved.
+- `list` is another name for `show`. Several tracks at once: one after the other for now.
 
-**Then the app,** after a review: *Make a copy of my save with this track* at the track. It asks for the save, or takes the one in the library, shows name and place, and stores the new file where the person says. What is in the library stays what it was.
+**Then the app:** 6.2.
+
+### 6.1 What there is to review
+
+| Writes | Where | What must hold |
+|---|---|---|
+| the bytes of a track | `custom/write.rs`, `NewTrack::pack` | nothing the game's editor could not have saved |
+| the bytes of a save | `save/copy.rs`, `SaveCopy::finish`; `save/record.rs`, `write_record` | nothing is given out that `check` has not compared with the original. That `check` can fail is a test of its own: a byte outside, in the list, in another track, in each copy, in what the file grew by |
+| a file | `saves_cmd.rs` of `tmds-cli`, `write_new`, **the only place** | `create_new`: what is there is never opened for writing. Read back through the same handle and compared; if that fails, it is emptied through it. **Nothing is deleted** |
+
+### 6.2 The button
+
+*Make a copy of my save with this track*, at the track.
+
+1. **It asks for the save each time.** The library's copy is from some day in the past: with it, everything since then would be lost. If the library has one, the app may say so, but it does not begin with it.
+2. **Everything is said before it is made:** name and slot, what is missing, the memory, what is odd about the save, that it was written minutes ago. If a track is replaced: the old one's name, blocks and date.
+3. **A rule of its own for new files.** The app's save dialog asks *Replace?* and then replaces. Here the answer to a name that is there is another name, never a question.
+4. **The file's name** has neither the track's nor the profile's name in it: `trackmania-ds with my track.sav`, as an example.
+5. **In a browser it is a download.** The page cannot read it back and must not say that it has. What it can say: the copy was checked before it was handed over.
+6. **Then the card asks where it goes** (melonDS, DeSmuME, a flash card, something else) and shows the steps of 2.1 for that.
+7. **The new file does not become the library's save by itself.** The person may add it like any other.
+8. **The date is the person's clock.** `SavedDate::at` takes seconds of any clock: UTC less the browser's `getTimezoneOffset()` times 60.
+9. **No program may press it.** It is no command of the session for others than the person ([commands.md](commands.md)).
 
 ## 7. How it is checked
 
@@ -158,29 +204,49 @@ tmds saves remove-track <SAVE> <PLACE> --out <NEW>
 |---|---|---|
 | The 123 tracks of the game, 6478 blocks, through the editor's grid | `trackLoaderPack`, byte for byte | the same |
 | 9000 made-up tracks: every number of blocks from 1 to 126, all 402 kinds, any value the editor can store | the same | the same |
+| 9000 more, from the 314 kinds the editor offers, **in no order** | the editor's own grid, which orders them, and the packer | the same; 1417 were put in another order |
+| Which characters a name can have, all 256 | the three keyboards in the ROM | the same |
 | 7560 tracks into 126 full saves: every size, every place | `storeTrack`, `writeTrack`, `SaveTables::save`; **whole chips** | the same |
 | 1200 changes in any order: 516 added, 344 replaced, 340 taken out | the same, after each one | the same |
 | After each of these the game starts with our file | `SaveTables::load`, `readTrack` | nothing reset or repaired, all 55 400 tracks read |
 | Refusals, both kinds of files, growing, damage, 1500 saves with random damage | tests without a ROM | refused, or as good as any |
-| The real game in an emulator: lists, race, editor, saved again | | as above, *In short* |
+| The commands: what they refuse leaves no file and changes none; no name or path in a message | the program itself, with a word hidden in every place of a save | nothing got out |
+| What happens when the disk gives back something else, is full, or the save changes meanwhile | a disk made up for this | emptied, never deleted, and said |
+| The real game in melonDS: lists, race, editor, saved again | | as above, *In short* |
+| **The whole way with six tracks of the builder,** race and platform in each environment: its file, `add-track`, *Editor > Load*, flag, driven to the finish with the buttons, saved by the game, read by us, raced from *Solo > Custom*; then with their goals into another save by `add-track` and raced from there | the real game in melonDS | all six at the finish each time; the game's own goals; 44 to 58 bytes changed by its saving |
+| **A `.dsv` that has grown:** a save that DeSmuME itself had made (8 192 bytes), two tracks into it | the real game in DeSmuME (its library, built from source, b549f71) | not changed by starting; one track raced, the other driven in the editor and saved. The ending DeSmuME writes then is ours, byte for byte |
+| A `.sav` of ours beside the game, and by import | the same | the same chip |
 
-`tmds-oracle/tests/into_the_game.rs`, `tmds-core/tests/into_the_game.rs`.
+`tmds-oracle/tests/into_the_game.rs`, `tmds-core/tests/into_the_game.rs`, `tmds-cli/tests/saves.rs`.
 
-**Not proven:** a real console and a real cartridge. DeSmuME and flash cards with our file, above all a `.dsv` that has grown. A track of the builder itself, which comes with its branch. Platform and Rally were in the lists and one Rally track in the editor, but none was driven to the finish from our file.
+**Not proven:**
+
+- A real console, a real cartridge, a flash card.
+- **A save somebody has played with for a long time.** All here were made up, by us or by a few minutes in an emulator.
+- A European save.
+- Tracks with turns, jumps and pillars driven to the finish *from our file*. The six above are straight roads of 8 blocks; the 18 blocks of the first track were raced, and 100 larger ones only loaded and set down at the finish.
+- That names have 10 characters at most and lose the spaces at both ends: read in the source, not run against it.
+- The two warnings on other tracks than ours. Ours were blocks at random.
 
 ## 8. Steps
 
 1. **Packing and the copy** (built).
-2. The figure of 3.2 in `tmds-core`, with the measured tracks as its test (built).
-3. The command line, and the circle in the emulator with a track of the builder.
-4. Review. Then the button, after the builder's branch is merged.
+2. **The figure of 3.2,** with the measured tracks as its test (built).
+3. **The command line** (built).
+4. **Two reviews of 6.1** (worked in).
+5. **The whole circle in the emulator** with tracks of the builder (done, from its branch). When that is merged, its file gets an option of its own: `--track FILE.tmdstrack`.
+6. The button (6.2).
 
-## 9. Questions
+## 9. Decided
 
-| | Question | Default |
+By the owner, 2026-12-24:
+
+| | Question | Answer |
 |---|---|---|
-| 1 | A track that nobody has driven: refuse it? | **No.** It goes, and the person is told where it is in the game |
-| 2 | Does the app fill in the author? | **Empty,** unless somebody types one. The profile's name is not read out of the save |
-| 3 | A bit that opens *Puzzle* when the first track goes in | **Leave it alone** |
-| 4 | A name that is taken | **Ask** (4), never replace by itself |
-| 5 | A save with one damaged track | **Refuse,** and say which place. The game repairs it by itself when it starts with that save; then it can be tried again |
+| 1 | A track that nobody has driven | **It goes.** The person is told that it is in the editor until somebody has driven it |
+| 2 | The author | **Empty** unless somebody types a name. The profile's name is not read |
+| 3 | The bit that opens *Puzzle* | **Left alone** |
+| 4 | A name that is taken | **Ask:** in its place, or beside it as *MY TRACK 2* |
+| 5 | Too much for the game's memory | **A warning** below 40 KB, never a refusal. The sentence for the editor (3.2) is newer than this answer |
+
+A save with a damaged track is refused, and which one is said. **The game must not be started with it to repair it:** that is just when it can write over another track (1.3). A copy of the save comes first.

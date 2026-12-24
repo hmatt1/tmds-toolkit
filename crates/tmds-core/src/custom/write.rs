@@ -7,7 +7,8 @@ use std::fmt;
 
 use super::header::{NAME_FIELD_LEN, NO_RETRIES, RetryGoals, SavedDate, TimeGoals};
 use super::packed::{PackedPiece, PackedTrack, packed_len};
-use crate::pieces::Environment;
+use super::track::{Missing, missing, starts_multilap};
+use crate::pieces::{Catalog, Environment, PieceList};
 use crate::tracks::{Difficulty, GRID_SIZE, RALLY_FIRST_ID, TimeOfDay, custom_medal_times};
 
 /// Characters the game's keyboard lets one type (`FileNameEntryScreen`): fewer than the field has room for.
@@ -186,6 +187,11 @@ pub enum PackProblem {
     Times,
     #[error("the retries have to go up from the author's to bronze, or all be missing")]
     Retries,
+    #[error("it has no environment or no time of day")]
+    NoEnvironment,
+    /// The parts of pillars, which the game puts below raised blocks by itself, and numbers that are no block.
+    #[error("piece {0} is no block of the game's editor")]
+    NotInEditor(usize),
 }
 
 /// A track for a save of the game: what its editor stores, and nothing it could not have stored.
@@ -212,6 +218,74 @@ pub struct NewTrack {
 }
 
 impl NewTrack {
+    /// A track that was read, to be put into another save under a name of the person's choice.
+    ///
+    /// - **The goals go with it only if it can be raced to the end** ([`missing`]): they tell the game that somebody has done that.
+    /// - Without a multilap start the laps are 1, as the game's editor has them.
+    ///   Those of the other kind, times of a platform track for one, stay beside them as in the game.
+    /// - Whose name was on it before is left out: it can be another person's.
+    ///
+    /// # Errors
+    /// [`PackProblem::NoEnvironment`], and [`NewTrack::check_blocks`]. The other problems are [`NewTrack::pack`]'s to tell.
+    pub fn of_packed(
+        track: &PackedTrack,
+        catalog: &Catalog,
+        name: GameName,
+        author: Option<GameName>,
+        date: SavedDate,
+    ) -> Result<Self, PackProblem> {
+        let h = &track.header;
+        let (Some(environment), Some(time_of_day)) = (h.environment, h.time_of_day) else {
+            return Err(PackProblem::NoEnvironment);
+        };
+        let is_whole = missing(track, catalog)
+            .iter()
+            .all(|m| *m == Missing::AuthorRun);
+        // What is wrong with the goals that count is told. The others are nobody's loss.
+        let times = is_whole && (!h.is_platform || h.times.in_order() && !h.times.any_negative());
+        let retries = is_whole && (h.is_platform || h.retries.in_order());
+        let new = Self {
+            name,
+            author,
+            environment,
+            time_of_day,
+            is_platform: h.is_platform,
+            laps: if starts_multilap(track, catalog) {
+                h.lap_count
+            } else {
+                1
+            },
+            difficulty: h.difficulty().unwrap_or(Difficulty::Practice),
+            date,
+            times: if times { h.times } else { TimeGoals::NONE },
+            retries: if retries { h.retries } else { RetryGoals::NONE },
+            pieces: track.pieces.clone(),
+        };
+        new.check_blocks(catalog)?;
+        Ok(new)
+    }
+
+    /// Whether the game's editor offers all of its blocks. [`NewTrack::pack`] does not know the game's catalog: whoever makes a track without
+    /// [`NewTrack::of_packed`] asks here.
+    ///
+    /// # Errors
+    /// [`PackProblem::NotInEditor`] with the first that it does not.
+    pub fn check_blocks(&self, catalog: &Catalog) -> Result<(), PackProblem> {
+        let all = &catalog.env(self.environment).pieces;
+        let is_there = |id| all.get(&id).is_some_and(|p| p.list == PieceList::TopFolder);
+        let odd = self.pieces.iter().position(|p| !is_there(p.id));
+        odd.map_or(Ok(()), |i| Err(PackProblem::NotInEditor(i)))
+    }
+
+    /// Whether the game lists it for racing (`TrackInfo::isValidated`), or only in its editor.
+    pub fn is_driven(&self) -> bool {
+        if self.is_platform {
+            self.retries != RetryGoals::NONE
+        } else {
+            self.times != TimeGoals::NONE
+        }
+    }
+
     /// What keeps it from being packed; empty for a good one.
     pub fn problems(&self) -> Vec<PackProblem> {
         let mut out = Vec::new();

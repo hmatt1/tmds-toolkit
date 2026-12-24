@@ -1,8 +1,10 @@
 # Save files: finding and checking the custom tracks
 
 Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::save`; the oracle
-has run: the game's own code wrote and read the same saves ([../oracle.md](../oracle.md), M8). **Read-only.** It specifies
-what a tool needs to find and check the 60 track slots, and maps the rest. It is not a base for writing, repairing or editing saves.
+has run: the game's own code wrote and read the same saves ([../oracle.md](../oracle.md), M8). It specifies what a tool needs to
+find and check the 60 track slots, and maps the rest. **Written are only the slots and their list, and only into a new copy**
+(`SaveCopy`, 2026-12-24): [../studio/into-the-game.md](../studio/into-the-game.md). It is no base for repairing saves or for changing
+anything else in them.
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22 and will drift. **(save)** marks a fact checked on one real save file, whose contents are not

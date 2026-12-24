@@ -49,7 +49,7 @@ fn count(t: &PackedTrack, catalog: &Catalog, roles: &[Role]) -> usize {
 }
 
 /// Whether the start is a multilap block: the first start or multilap piece is the start.
-fn starts_multilap(t: &PackedTrack, catalog: &Catalog) -> bool {
+pub(super) fn starts_multilap(t: &PackedTrack, catalog: &Catalog) -> bool {
     let Some(env) = t.header.environment else {
         return false;
     };

@@ -1,24 +1,32 @@
 //! How much memory the original game has left for a track (`docs/formats/custom-tracks.md` §5.1).
 //!
 //! The game takes all memory from one block and does not look whether there is any left. A track that needs too much freezes it, while it is loaded or at the
-//! finish. The figure here was made from 113 made-up tracks whose memory was read in the running game; they are the test below.
+//! finish. The figures here were made from 113 made-up tracks whose memory was read in the running game, 90 of them also in a test drive of its editor. They
+//! are the test below.
 
 use super::place::Placement;
 use crate::pieces::Environment;
 
-/// Below so many KB left ([`GameMemory::left_kb`]) a person should be warned. Of the measured tracks none that had this much left froze the game; the figure
-/// was wrong by 22 KB at most.
+/// Below so many KB left ([`GameMemory`]) a person should be warned. Of the 168 measured tracks none that had this much left froze the game; the
+/// figure was too hopeful by 33 KB at most.
 pub const WARN_BELOW_KB: i32 = 40;
 
 /// What to say then.
 pub const MEMORY_WARNING: &str =
     "This track may be too much for the original game: it can freeze, also at the finish.";
 
+/// The same for a track that has to be driven in the game's editor first. The race may well have room for it.
+pub const EDITOR_WARNING: &str =
+    "This track may be too much for the original game's editor: it can freeze in the test drive.";
+
 /// What a track needs of the game's memory, as far as it can be told beforehand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameMemory {
-    /// Likely left at the finish, where the game needs most. Below 0: it is likely to freeze.
+    /// Likely left at the finish of a race, where the game needs most. Below 0: it is likely to freeze.
     pub left_kb: i32,
+    /// The same for a test drive in the game's editor, which stays in memory itself with all it has loaded. A track that nobody has driven needs
+    /// one before it can be raced.
+    pub left_in_editor_kb: i32,
 }
 
 impl GameMemory {
@@ -33,19 +41,26 @@ impl GameMemory {
         // A file takes more room in memory than on the card.
         let used = bytes as i64 * 1221 / 1000 + blocks as i64 * 654 + pillars as i64 * 1181;
         let left = (room * 1024 - used).div_euclid(1024);
+        let editor = match environment {
+            Environment::Stadium => 330,
+            Environment::Desert => 414,
+            Environment::Rally => 388,
+        };
+        let kb = |v| i32::try_from(v).unwrap_or(i32::MIN);
         Self {
-            left_kb: i32::try_from(left).unwrap_or(i32::MIN),
+            left_kb: kb(left),
+            left_in_editor_kb: kb(left - editor),
         }
     }
 
-    /// Whether the person should be warned. It is a warning and never a reason to refuse a track: this toolkit has no trouble with it.
-    pub fn is_tight(self) -> bool {
-        self.left_kb < WARN_BELOW_KB
-    }
-
-    /// [`MEMORY_WARNING`] if there is reason to.
-    pub fn warning(self) -> Option<&'static str> {
-        self.is_tight().then_some(MEMORY_WARNING)
+    /// What to warn a person of, if there is reason to. `is_driven`: whether somebody has driven the track to the finish already, so that the game
+    /// races it at once; otherwise its editor comes first. It is a warning and never a reason to refuse a track: this toolkit has no trouble with it.
+    pub fn warning(self, is_driven: bool) -> Option<&'static str> {
+        if self.left_kb < WARN_BELOW_KB {
+            Some(MEMORY_WARNING)
+        } else {
+            (!is_driven && self.left_in_editor_kb < WARN_BELOW_KB).then_some(EDITOR_WARNING)
+        }
     }
 }
 
@@ -182,6 +197,212 @@ mod tests {
         (R, 950708, 126, 54, None),
     ];
 
+    /// The same tracks and smaller ones, driven in the editor: opened, the flag touched, and set down at the finish where that is reached. What was left
+    /// when the game needed most, `None` if it froze.
+    #[rustfmt::skip]
+    const IN_THE_EDITOR: [(Environment, usize, usize, usize, Option<i32>); 90] = [
+        (S, 166946, 18, 0, Some(566)),
+        (S, 167111, 12, 0, Some(590)),
+        (S, 201711, 29, 0, Some(514)),
+        (S, 228422, 55, 0, Some(498)),
+        (S, 252820, 20, 0, Some(466)),
+        (S, 280359, 34, 0, Some(438)),
+        (S, 302770, 61, 0, Some(394)),
+        (S, 330805, 24, 0, Some(390)),
+        (S, 368905, 40, 0, Some(322)),
+        (S, 386666, 67, 0, Some(282)),
+        (S, 417462, 31, 0, Some(262)),
+        (S, 436379, 49, 0, Some(242)),
+        (S, 474784, 67, 0, Some(162)),
+        (S, 499346, 34, 0, Some(166)),
+        (S, 524967, 54, 0, Some(126)),
+        (S, 547829, 81, 0, Some(78)),
+        (S, 575913, 41, 0, Some(82)),
+        (S, 603920, 63, 0, Some(18)),
+        (S, 636178, 95, 0, None),
+        (S, 659878, 53, 0, None),
+        (S, 730404, 54, 0, None),
+        (S, 776416, 98, 0, None),
+        (S, 867072, 78, 0, None),
+        (S, 976521, 126, 0, None),
+        (D, 166128, 11, 0, Some(570)),
+        (D, 195970, 26, 0, Some(542)),
+        (D, 219210, 62, 0, Some(470)),
+        (D, 252395, 22, 0, Some(478)),
+        (D, 276436, 34, 0, Some(430)),
+        (D, 310318, 60, 0, Some(378)),
+        (D, 332939, 32, 0, Some(366)),
+        (D, 361783, 48, 0, Some(322)),
+        (D, 395313, 72, 0, Some(266)),
+        (D, 410899, 28, 0, Some(278)),
+        (D, 440155, 50, 0, Some(238)),
+        (D, 467621, 76, 0, Some(182)),
+        (D, 497896, 36, 0, Some(166)),
+        (D, 522254, 56, 0, Some(130)),
+        (D, 554765, 80, 0, Some(62)),
+        (D, 579071, 47, 0, Some(42)),
+        (D, 605586, 72, 0, Some(6)),
+        (D, 639969, 105, 0, None),
+        (D, 656961, 54, 0, None),
+        (D, 661865, 57, 0, None),
+        (D, 683751, 71, 0, None),
+        (D, 710307, 100, 0, None),
+        (D, 752030, 75, 0, None),
+        (D, 820778, 126, 0, None),
+        (D, 825724, 91, 0, None),
+        (D, 827042, 126, 0, None),
+        (D, 850153, 77, 0, None),
+        (D, 852974, 123, 0, None),
+        (D, 866578, 97, 0, None),
+        (D, 870782, 77, 0, None),
+        (D, 888595, 126, 0, None),
+        (D, 940364, 90, 0, None),
+        (R, 169731, 16, 0, Some(582)),
+        (R, 195686, 35, 0, Some(522)),
+        (R, 216403, 63, 0, Some(490)),
+        (R, 246532, 23, 12, Some(466)),
+        (R, 273106, 40, 8, Some(426)),
+        (R, 312037, 68, 13, Some(358)),
+        (R, 333113, 27, 15, Some(350)),
+        (R, 357386, 51, 26, Some(298)),
+        (R, 387164, 70, 62, Some(238)),
+        (R, 414900, 52, 0, Some(242)),
+        (R, 436331, 62, 0, Some(218)),
+        (R, 474431, 110, 0, Some(150)),
+        (R, 494122, 56, 14, Some(134)),
+        (R, 525396, 62, 20, Some(94)),
+        (R, 544247, 126, 0, Some(50)),
+        (R, 544522, 126, 0, Some(58)),
+        (R, 552903, 99, 36, Some(22)),
+        (R, 575902, 74, 46, Some(10)),
+        (R, 577643, 126, 42, None),
+        (R, 605862, 69, 41, None),
+        (R, 610214, 126, 0, None),
+        (R, 625211, 126, 0, None),
+        (R, 632773, 80, 65, None),
+        (R, 648447, 126, 0, None),
+        (R, 653833, 126, 0, None),
+        (R, 660173, 120, 0, None),
+        (R, 716157, 126, 42, None),
+        (R, 726925, 87, 45, None),
+        (R, 748955, 106, 33, None),
+        (R, 772234, 126, 81, None),
+        (R, 800770, 97, 63, None),
+        (R, 823439, 101, 54, None),
+        (R, 827429, 126, 41, None),
+        (R, 896634, 126, 40, None),
+    ];
+
+    #[test]
+    fn as_the_games_editor_had_it() {
+        let (mut hopeful, mut careful, mut froze) = (0, 0, 0);
+        for (environment, bytes, blocks, pillars, left) in IN_THE_EDITOR {
+            let m = GameMemory::estimate(environment, bytes, blocks, pillars);
+            if let Some(left) = left {
+                hopeful = hopeful.max(m.left_in_editor_kb - left);
+                careful = careful.max(left - m.left_in_editor_kb);
+            } else {
+                froze += 1;
+                assert!(
+                    m.left_in_editor_kb < 0,
+                    "{environment:?}, {bytes} bytes: {m:?}"
+                );
+                assert!(m.warning(false).is_some());
+            }
+        }
+        // Again a warning at 40 KB comes in time.
+        assert!(hopeful <= 22 && careful <= 27, "{hopeful} {careful}");
+        assert_eq!(froze, 37);
+        // One that is raced without trouble, but not in the editor.
+        let m = GameMemory::estimate(D, 710_307, 100, 0);
+        assert_eq!(
+            (m.warning(true), m.warning(false)),
+            (None, Some(EDITOR_WARNING))
+        );
+        let m = GameMemory::estimate(D, 1_006_990, 100, 0);
+        assert_eq!(
+            (m.warning(true), m.warning(false)),
+            (Some(MEMORY_WARNING), Some(MEMORY_WARNING))
+        );
+    }
+
+    /// Measured when the figure was there already: none of these had a part in it.
+    #[rustfmt::skip]
+    const MEASURED_LATER: [(Environment, usize, usize, usize, Option<i32>); 55] = [
+        (S, 661210, 52, 0, Some(298)),
+        (S, 685627, 75, 0, Some(238)),
+        (S, 710220, 101, 0, Some(198)),
+        (S, 733294, 58, 0, Some(214)),
+        (S, 762171, 74, 0, Some(154)),
+        (S, 785621, 108, 0, Some(98)),
+        (S, 802501, 77, 0, Some(110)),
+        (S, 828669, 93, 0, Some(66)),
+        (S, 867702, 116, 0, Some(-10)),
+        (S, 875150, 66, 0, Some(-2)),
+        (S, 875195, 126, 0, None),
+        (S, 897403, 99, 0, None),
+        (D, 659391, 80, 0, Some(350)),
+        (D, 680000, 74, 0, Some(334)),
+        (D, 709576, 102, 0, Some(286)),
+        (D, 732989, 61, 0, Some(274)),
+        (D, 759535, 84, 0, Some(238)),
+        (D, 783843, 111, 0, Some(190)),
+        (D, 787523, 126, 0, Some(170)),
+        (D, 804878, 82, 0, Some(186)),
+        (D, 832027, 96, 0, Some(146)),
+        (D, 860259, 123, 0, Some(82)),
+        (D, 878635, 81, 0, Some(66)),
+        (D, 900334, 99, 0, Some(42)),
+        (R, 169731, 16, 0, Some(982)),
+        (R, 195686, 35, 0, Some(934)),
+        (R, 216403, 63, 0, Some(890)),
+        (R, 246532, 23, 12, Some(866)),
+        (R, 273106, 40, 8, Some(834)),
+        (R, 312037, 68, 13, Some(754)),
+        (R, 333113, 27, 15, Some(750)),
+        (R, 357386, 51, 26, Some(694)),
+        (R, 387164, 70, 62, Some(630)),
+        (R, 414900, 52, 0, Some(646)),
+        (R, 436331, 62, 0, Some(626)),
+        (R, 474431, 110, 0, Some(554)),
+        (R, 494122, 56, 14, Some(534)),
+        (R, 525396, 62, 20, Some(494)),
+        (R, 552903, 99, 36, Some(426)),
+        (R, 571672, 126, 0, Some(414)),
+        (R, 575902, 74, 46, Some(398)),
+        (R, 599562, 126, 0, Some(378)),
+        (R, 605862, 69, 41, Some(374)),
+        (R, 632773, 80, 65, Some(314)),
+        (R, 653895, 126, 0, Some(318)),
+        (R, 656763, 126, 0, Some(310)),
+        (R, 660173, 120, 0, Some(318)),
+        (R, 698755, 126, 0, Some(266)),
+        (R, 713711, 126, 0, Some(246)),
+        (R, 730317, 126, 48, Some(166)),
+        (R, 731829, 88, 36, Some(206)),
+        (R, 751947, 95, 37, Some(178)),
+        (R, 803707, 87, 67, Some(98)),
+        (R, 804602, 126, 72, Some(62)),
+        (R, 817902, 126, 64, Some(50)),
+    ];
+
+    #[test]
+    fn tracks_the_figure_had_not_seen() {
+        let (mut hopeful, mut careful) = (0, 0);
+        for (environment, bytes, blocks, pillars, left) in MEASURED_LATER {
+            let m = GameMemory::estimate(environment, bytes, blocks, pillars);
+            let what = format!("{environment:?}, {bytes} bytes, {blocks} blocks: {m:?}");
+            let Some(left) = left else {
+                assert!(m.left_kb < 0, "{what}");
+                continue;
+            };
+            hopeful = hopeful.max(m.left_kb - left);
+            careful = careful.max(left - m.left_kb);
+            assert!(left >= 0 || m.warning(true).is_some(), "{what}");
+        }
+        assert!(hopeful <= 33 && careful <= 30, "{hopeful} {careful}");
+    }
+
     #[test]
     fn as_the_running_game_had_it() {
         let (mut hopeful, mut careful, mut warned) = (0, 0, 0);
@@ -192,11 +413,11 @@ mod tests {
                 Some(left) => {
                     hopeful = hopeful.max(m.left_kb - left);
                     careful = careful.max(left - m.left_kb);
-                    warned += usize::from(m.is_tight());
+                    warned += usize::from(m.warning(true).is_some());
                     // One was loaded and froze the game at the finish.
-                    assert!(left >= 0 || m.is_tight(), "{what}");
+                    assert!(left >= 0 || m.warning(true).is_some(), "{what}");
                 }
-                None => assert!(m.left_kb < 0 && m.warning().is_some(), "{what}"),
+                None => assert!(m.left_kb < 0 && m.warning(true).is_some(), "{what}"),
             }
         }
         // So a warning at 40 KB comes in time, and 13 of the 81 that were loaded are warned of.
@@ -208,7 +429,7 @@ mod tests {
     fn any_number_gives_a_figure() {
         for environment in Environment::ALL {
             let nothing = GameMemory::estimate(environment, 0, 0, 0);
-            assert!(nothing.left_kb > 1000 && nothing.warning().is_none());
+            assert!(nothing.left_kb > 1000 && nothing.warning(false).is_none());
             let much = GameMemory::estimate(environment, u32::MAX as usize, 1 << 20, 1 << 20);
             assert!(much.left_kb < -1_000_000);
         }

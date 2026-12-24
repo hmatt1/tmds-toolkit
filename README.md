@@ -280,6 +280,7 @@ cargo run -p tmds-cli --release -- images export "path/to/rom.nds" out/images   
 cargo run -p tmds-cli --release -- sounds export "path/to/rom.nds" out/sounds   # the sound effects
 cargo run -p tmds-cli --release -- sounds export "path/to/rom.nds" out/music --music   # and the music
 cargo run -p tmds-cli --release -- saves show    "path/to/save.sav"       # the tracks you built (never changes the save)
+cargo run -p tmds-cli --release -- saves add-track --help                 # a track into a copy of your save, for the real game
 cargo run -p tmds-cli --release -- pieces list   "path/to/rom.nds"        # every block, by environment
 cargo run -p tmds-cli --release -- strings get   "path/to/rom.nds" us netracecomplete   # "Race Complete"
 cargo run -p tmds-cli --release -- vfs extract   "path/to/rom.nds" out/vfs  # copy every game file out

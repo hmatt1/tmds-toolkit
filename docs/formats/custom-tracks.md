@@ -393,16 +393,19 @@ The game does not test whether the checkpoints can be reached or the blocks conn
 
 Nothing in the game looks whether a track is too much for it. Two things are:
 
-**Too many different blocks: it freezes, while it loads or at the finish.** (measured, 2026-12-24, in an emulator, with 113 made-up tracks: 81 were loaded, 32 froze the game)
+**Too many different blocks: it freezes, while it loads or at the finish.** (measured, 2026-12-24, in an emulator, with 168 made-up tracks: 134 were loaded, 34 froze the game)
 
 - **Why:** all memory comes from one block of 2 822 208 bytes, and the function that hands it out does not look whether any is left (`func_02077218`, `src/core/game_allocator.cpp`).
   In every track that froze, `moreCoreUsed` had grown past `moreCoreBlockSize`. The allocator then writes behind the block, where the ARM9 may not write (data abort in `sys_alloc`), and
-  the console stands still.
+  the console stands still. Behind the block 2 KB of the heap are left over (`game_allocator.cpp:124`): so much too much can go well.
 - **The results after the finish need 8 KB more** than loading does, however long the drive was. One track was loaded and froze there.
 - **What counts** are the files of all models and low models, each once, and of all collision shapes, once for each collision variant (`Placement::bytes_to_load`); then the number of
   blocks, and of the pillars below raised ones. One more of a kind costs less than 1 KB, one more *kind* about 15 to 20.
 - **How much is left,** in KB: *room - 1.221 x KB of files - 0.64 x blocks - 1.15 x pillars*, with a room of 1117 in the Stadium, 1193 in the Desert, 1178 in Rally
-  (`Placement::game_memory`). Against the 81 it is wrong by 22 KB at most, and it says less than 0 for all 32.
+  (`Placement::game_memory`). It was made from 113 of the tracks: wrong by 22 KB at most, and less than 0 for all 32 that froze.
+  Against the 55 measured later it is too hopeful by 33 KB at most, and less than 0 for both that froze.
+- **A test drive in the game's editor needs more,** since the editor stays in memory: 330 KB in the Stadium, 414 in the Desert, 388 in Rally (measured with 90 tracks, 53 driven, 37 frozen; within
+  17 to 26 KB). So from about 600 KB of files on, a track freezes there that is raced without trouble. The game itself does not look at that either.
 - **No single number of KB is right for all:** in the Stadium 871 KB of files froze the game, in the Desert 906 KB were still raced.
 - It is not the number of kinds: of two tracks with 56 kinds one was loaded and one was not, and one with 62 was. The editor's second meter (`envCost`) is no measure either.
 - **Below 40 KB left the person is told:** *This track may be too much for the original game: it can freeze, also at the finish.* It is never forbidden, and this toolkit has no trouble with
