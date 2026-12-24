@@ -67,7 +67,7 @@ What is still open:
 ## M10 to M20: TMDS Studio
 **There today:**
 - Driving on the 90 races with the game's physics, by keyboard and gamepad, and drives that are kept as ghosts, with their buttons (M10, M15).
-- A library that remembers the game, saves, drives and settings, and can save your files as one (M12).
+- A library that remembers the game, saves, drives and settings, and can save your files as one (M12). What is removed goes to a recycle bin, and only you can empty that.
 - As many ghosts as you like, with looks, offsets, tags and a table; driven lines and trails, coloured by speed and other values (M13).
 - The race as in the game: its sound, countdown, display, smoke, lights and cameras, each with a switch (M14).
 - The input editor: change a button press and see at once how the rest of the drive changes (M16).
@@ -75,7 +75,7 @@ What is still open:
 - Save a race as a video, with its sound, on Windows and in the browser (M19).
 - Scripts, programs and AI assistants can drive, compare and edit ghosts with the command-line tool (the first part of M18).
 
-**Still plans:** a recycle bin and storing every finished drive by itself, driving on platform tracks, puzzles and your own tracks, buttons for the finger,
+**Still plans:** storing every finished drive by itself, driving on platform tracks, puzzles and your own tracks, buttons for the finger,
 scripts that join the app while it runs, and AI drivers. What each step contains and in which order: [docs/studio/requirements.md](docs/studio/requirements.md).
 
 ## M21 to M25: build your own tracks and blocks

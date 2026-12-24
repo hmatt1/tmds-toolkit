@@ -45,7 +45,7 @@ impl Drop for Place {
     }
 }
 
-fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
+pub fn thing(kind: &'static str, bytes: &[u8]) -> NewItem {
     NewItem {
         kind,
         name: "a thing".into(),
@@ -69,7 +69,8 @@ trait Calls: Store {
     }
     fn replace(&mut self, id: &str, file: &str, new: &NewItem, bytes: &[u8]) -> Answer<Index> {
         let (id, file, new) = (id.into(), file.into(), new.clone());
-        self.change(&Edit::Replace { id, file, new }, bytes)
+        let how = super::super::index::how::UPDATED;
+        self.change(&Edit::Replace { id, file, new, how }, bytes)
     }
 }
 impl<S: Store + ?Sized> Calls for S {}
@@ -78,7 +79,7 @@ fn names(index: &Index) -> Vec<&str> {
     index.items.iter().map(|i| i.file.as_str()).collect()
 }
 
-fn ok<T>(answer: Answer<T>) -> T {
+pub fn ok<T>(answer: Answer<T>) -> T {
     answer.unwrap_or_else(|e| panic!("{e:?}"))
 }
 
@@ -118,10 +119,12 @@ fn behaves(store: &mut dyn Store, again: &mut dyn FnMut() -> Box<dyn Store>) {
     );
     assert_eq!(ok(store.read(&a.file, a.len)), b"the game");
 
-    // A newer version takes the old one's place, whose bytes are gone.
+    // A newer version takes the old one's place, whose bytes are in the recycle bin.
     let c = thing(SAVE, b"a newer save");
     let index = ok(store.replace("s2", &b.file, &c, b"a newer save"));
-    assert_eq!(names(&index), [&c.file, &a.file]);
+    let binned = bin_name(&b.file);
+    assert_eq!(names(&index), [&c.file, &binned, &a.file]);
+    assert_eq!(ok(next.read(&binned, b.len)), b"a save");
     assert_eq!(index.items[0].id, "s2");
     assert_eq!(ok(next.read(&c.file, c.len)), b"a newer save");
     assert_eq!(next.read(&b.file, b.len), Err(Trouble::Damaged));
@@ -229,7 +232,7 @@ fn interrupted_anywhere_it_is_the_old_or_the_new_state() {
                     .map(drop)
             },
             2,
-            2,
+            3,
         ),
         ("clear", |f| f.clear(), 2, 0),
     ];
@@ -244,7 +247,7 @@ fn interrupted_anywhere_it_is_the_old_or_the_new_state() {
                 ok(f.keep(&thing(SAVE, b"beside it"), b"beside it"));
             }
             f.dies_after = Some(steps);
-            let done = call(&mut f).is_ok();
+            let done = call(&mut f).is_ok() && !f.is_dead;
             drop(f);
 
             let mut f = place.open();
@@ -314,7 +317,8 @@ fn a_damaged_file_is_removed_the_next_time() {
     assert_eq!(ok(f.load()).index.items.len(), 1, "it is still listed");
     // Steps: one when the lock is there, four to write the list, then the removal.
     f.dies_after = Some(5);
-    assert!(f.forget(&game.id, &game.file).is_err());
+    let _ = f.forget(&game.id, &game.file);
+    assert!(f.is_dead);
     fs::write(&path, b"the gone").expect("writes");
     let mut f = place.open();
     let index = ok(f.load()).index;
@@ -454,12 +458,14 @@ fn files_of_others_stay() {
         ".library.json.x1.part".into(),
         ".other.json.12-34.part".into(),
         format!("{FILES}/photo.jpg"),
-        // A hash, but not of what is in it.
-        format!("{FILES}/{}", "a".repeat(40)),
         format!("{FILES}/{}", hash_of(b"in capitals").to_uppercase()),
         format!("{FILES}/{}.bin", "b".repeat(40)),
         "more/library.json".into(),
     ];
+    // A hash, but not of what is in it: in our own folder that is most likely something of ours that is damaged. Nobody touches it but whoever forgets
+    // everything, as it can hold names.
+    let damaged = place.0.join(FILES).join("a".repeat(40));
+    fs::write(&damaged, b"in capitals").expect("writes");
     fs::create_dir(place.0.join("more")).expect("a folder");
     for o in &others {
         fs::write(place.0.join(o), b"in capitals").expect("writes");
@@ -474,6 +480,7 @@ fn files_of_others_stay() {
     let game = ok(f.load()).index.items[0].clone();
     ok(f.forget(&game.id, &game.file));
     still("forgetting one");
+    assert!(damaged.exists());
     ok(f.keep(&thing(GAME, b"the game"), b"the game"));
     ok(f.clear());
     still("forgetting everything");

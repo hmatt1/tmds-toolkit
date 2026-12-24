@@ -38,7 +38,8 @@ It never changes your game file or your save. Medals and best times in the game 
 3. **Tracks** opens first. Pick a race on the left, then press **Play** to watch its ghosts, or **Drive** to race them yourself.
 
 Browsers sometimes clear what they keep, so save the drives you care about as files. **Library** shows all that is kept: your game, saves and drives.
-**Forget** removes the toolkit's copy, and **Export my library…** puts everything into one file, for another computer.
+**Move to the bin** takes something out, and **Put back** in the recycle bin brings it back. Nothing leaves the bin for good before you delete it there.
+**Export my library…** puts all that is kept into one file, for another computer.
 
 ## How to drive
 
@@ -157,11 +158,11 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 <table>
 <tr>
 <td width="50%"><img src="docs/images/drive-finish.png" alt="The red finish of a Stadium track, and over it a card: Gold medal, the time 0:16.71, how much slower than the author it was, and the buttons Keep it, Drive again, Watch it and Leave"></td>
-<td width="50%"><img src="docs/images/library.png" alt="The Library page, with the game, a save and three drives, each with its time, its track and buttons such as Watch it, Rename and Forget"></td>
+<td width="50%"><img src="docs/images/library.png" alt="The Library page, with the game, a save and three drives, each with its time, its track and buttons such as Watch it, Rename and Move to the bin, and the way into the recycle bin at the top"></td>
 </tr>
 <tr>
 <td align="center">The <b>finish</b>. One click keeps the drive.</td>
-<td align="center">The <b>Library</b>: your drives and what else the toolkit keeps for you, and how to be rid of it. The save is made up.</td>
+<td align="center">The <b>Library</b>: your drives and what else the toolkit keeps for you, with a recycle bin. The save is made up.</td>
 </tr>
 <tr>
 <td><img src="docs/images/ghosts.png" alt="The blue car of the gold medal ghost on a Stadium track, seen from behind, with a play bar below. On the right are the three medal ghosts and gold's lead over silver at each checkpoint"></td>

@@ -75,7 +75,7 @@ pub use frame::{CarOptions, Placed, cars, rolled};
 pub use ghost_looks::{
     GapsBy, GhostFilter, GhostKind, GhostLook, MAX_TAG, MAX_TAGS, SOLID, SelectHow,
 };
-pub use history::{By, Caller, History};
+pub use history::{By, Caller, Hands, History};
 pub use jobs::{Ask, JobId, JobState, Slice};
 pub use kept::{LastDrive, Stored, drive_number};
 pub use keys::{Does, Keys, is_modifier};
