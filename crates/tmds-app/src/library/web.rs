@@ -338,7 +338,7 @@ impl Drop for Change {
 impl Change {
     fn begin(db: &IdbDatabase, mode: IdbTransactionMode) -> Answer<Self> {
         let stores = Array::of2(&LISTS.into(), &FILES.into());
-        // Not finished before it is on the disk.
+        // "Stored" is said only once it is on the disk: a power cut could otherwise take older things as well, which the bin and Undo write anew.
         let options = Object::new();
         let _ = Reflect::set(&options, &"durability".into(), &"strict".into());
         let begin = Reflect::get(db, &"transaction".into()).map_err(refused)?;
@@ -423,7 +423,7 @@ impl Change {
         put.map(drop).map_err(refused)
     }
 
-    /// Waits until all of it is on the disk.
+    /// Waits until the browser says that all of it is on the disk.
     async fn done(self) -> Answer<()> {
         let end = JsFuture::from(self.end.clone());
         let end = in_time(patience(self.bytes.get()), end).await?;

@@ -273,7 +273,7 @@ fn kit(h: &Hall<'_>) -> Kit {
         let race = s.race.as_ref().expect("a race");
         race.env
     };
-    Kit::read(&h.game.rom, env).expect("the recordings")
+    Kit::read(&h.game.rom, env, false).expect("the recordings")
 }
 
 /// Mixes it, tells how loud it is, and writes it to `TMDS_LISTEN`.
@@ -317,6 +317,56 @@ fn mix(h: &Hall<'_>, steps: &[Vec<Heard>], name: &str) {
         }
         std::fs::write(&path, wav(&out, RATE)).expect("written");
         println!("    {}", path.display());
+    }
+}
+
+/// The builder's sounds are there in every environment. The background goes round after 12 seconds, from its first sample.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_builders_sounds() {
+    let game = game();
+    for env in tmds_core::pieces::Environment::ALL {
+        let start = Instant::now();
+        let kit = Kit::read(&game.rom, env, true).expect("the recordings");
+        println!("{env:?}: read in {:?}", start.elapsed());
+        let seconds: std::collections::HashMap<Sound, f64> = kit.bank.seconds().collect();
+        for s in Sound::of_building(env) {
+            assert_eq!(s.is_loop(), s == Sound::Background(env));
+            let all = seconds[&s];
+            assert!(
+                if s.is_loop() {
+                    all > 11.9 && all < 12.1
+                } else {
+                    all < 0.6
+                },
+                "{s:?} {all}"
+            );
+        }
+        let hears = Heard {
+            play: 0,
+            sound: Sound::Background(env),
+            volume: 126,
+            pan: 0,
+            pitch: 0,
+        };
+        let mut m = Mixer::new(Arc::clone(&kit.bank), 48_000.0, 1.0);
+        let mut out = Vec::new();
+        (0..60 * 26).for_each(|_| m.step(&[hears], &mut out));
+        // The second round is the first one again.
+        let left = |s: f64| out[2 * (s * 48_000.0) as usize];
+        let round = seconds[&Sound::Background(env)];
+        let differ = |i: u32| {
+            (left(1.0 + f64::from(i) / 997.0) - left(1.0 + round + f64::from(i) / 997.0)).abs()
+        };
+        let top = out.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+        let off = (0..9000).map(differ).fold(0.0, f32::max);
+        println!("{env:?}: loudest {top:.3}, the rounds differ by {off:.4}");
+        assert!(top > 0.01 && off < 0.2 * top);
+        let plain = Kit::read(&game.rom, env, false).expect("the recordings");
+        assert!(
+            !plain.bank.has(Sound::Background(env)),
+            "a race does not need it"
+        );
     }
 }
 

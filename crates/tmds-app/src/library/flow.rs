@@ -2391,7 +2391,26 @@ impl TmdsApp {
         }
     }
 
+    /// The storage answers again: ghosts that it had no answer for can be read now.
+    fn answers_again(&mut self) {
+        let desk = &mut self.desk;
+        let index = desk.library.index();
+        let is_ghost = |id: &str| {
+            let item = index.and_then(|i| i.item(id));
+            item.is_some_and(|i| i.own_kind() == GHOST)
+        };
+        let before = desk.unread.len();
+        desk.unread
+            .retain(|id, why| *why != Trouble::Busy || !is_ghost(id));
+        if desk.unread.len() < before {
+            desk.links.look_again();
+        }
+    }
+
     fn has_changed(&mut self, edit: Edit, answer: Answer<()>) {
+        if answer.is_ok() {
+            self.answers_again();
+        }
         if let (Edit::Move { .. } | Edit::Delete(_) | Edit::Forget { .. }, Ok(())) = (&edit, answer)
         {
             // There may be room now.

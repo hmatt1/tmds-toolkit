@@ -210,7 +210,8 @@ To test it in Chrome, start it with `--disable-features=WebGPU`, or hide `naviga
 | `pictures/canvas.rs` | A picture large: zoom in whole steps, moving, the pattern behind transparency.          |
 | `pictures/thumbs.rs` | The list's small pictures: a few per frame, only so many kept.                          |
 | `sounds/mod.rs`  | The Sounds view (whole-ROM): list, waveform, when the game plays each sound.                |
-| `sounds/player.rs` | Playing a recording: Web Audio, `cpal`, or a sentence why not.                            |
+| `sounds/player.rs` | Playing a recording or a piece of music: Web Audio, `cpal`, or a sentence why not.         |
+| `sounds/music.rs` | A piece of music at the device's rate.                                                     |
 | `sounds/wav.rs`  | A recording as a WAV file.                                                                 |
 | `sounds/mixer.rs`, `feed.rs`, `output.rs`, `race.rs`, `panel.rs`, `tracks/sound.rs` | The sound of a race: [studio/sound.md](studio/sound.md). |
 | `texts/mod.rs`   | The Texts view (whole-ROM): the table of all languages, search, copying.                   |
@@ -310,7 +311,7 @@ file are open side by side. **The game, saves and ghosts are kept, a single file
   file: a save waits there for the game.
 - **Next visit.** The list and the game are read while the window is made, and Tracks opens; the saves follow. Until then the window is empty
   rather than showing the start page, which would look as if the game were gone. After 0.7 s it says what it waits for, after 4 s that this takes longer than usual.
-  The game is usable a moment before it is kept (about 0.1 s): who leaves the page in that moment has to add it again. The message comes when it is on the disk.
+  The game is usable a moment before it is kept (about 0.1 s): who leaves the page in that moment has to add it again. The message comes when it is stored: on the desktop it is on the disk then, in a browser the browser has taken it ([library.md](studio/library.md#72-limits-and-clearing)).
 - **When something is missing,** the log says what was found: `read the library: 3 things`, `there was none before` (another browser, another profile, `localhost` in place of
   `127.0.0.1`, or cleared by the browser), or `it is empty, although something was stored here`.
 - **A save** is stored at once, and a message says so, with **Don't keep it**. One that has the same file name as an open one, and at least as many
@@ -378,7 +379,7 @@ the script itself, and twice: the second time nothing may be added.
 With a ROM a visitor also goes the whole way (`walk.js`), with clicks and keys: adds the game, drives, keeps two drives, chooses a key, comes back after the browser was closed, watches one, races against it, saves it as a file, and opens
 that file in a browser that has never seen it, where its buttons have to give exactly the same drive. In a third profile drives are undone several times, from another track, and moved to the recycle bin one after the other: each has to come back,
 and the page has to ask before it is left whenever one is nowhere else, also while a download has only begun. In a fifth one somebody switches the sound on, colours the lines by speed, drives, edits the drive with the mouse and keeps the edit: when the browser is started again, all of it is there,
-the sound too, and no audio device is opened before the first click. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
+the sound too, and no audio device is opened before the first click. In one more somebody listens to a piece of music, holds it, saves it, and hears it in a race. The script finds what to click on by its text: `browser_eyes.rs` tells it what is painted where, and is only in a build with the feature
 `browser-tests`, never in the published one. `touch.py` beside it drives with two thumbs in Chrome and Edge as a phone, upright and on its side. `films.py` lets a visitor save a race as a video in Chrome and Edge, and compares each picture and the sound with the desktop's film. Firefox offers no graphics adapter without a window (on the computer this was tried on), so there only the
 store is tried.
 
@@ -590,7 +591,7 @@ trigger positions are in a collapsed **Technical details** section.
   rest. Or **Trails**: only the last seconds behind each car, also behind your own.
 - **Sound** (beside Drive, and in the bar while driving; [studio/sound.md](studio/sound.md)). Off until somebody clicks it; the choice is there the next time, but then, too, nothing is heard before the first click or key in the window. The followed ghost then sounds like the player's car in the
   game: engine, skids, crashes, boost pads, checkpoints; the nearest other car has its engine. There is sound only while the race plays at 1x. The arrow beside it opens a card over the picture with the
-  volume, the presets **As in the game** (without its music), **Everything** and **Signals only**, a switch for each sound, and the countdown before the start; its other side, **See**, has the presets **As in the game**, **Everything** and **Nothing extra** and a switch for everything that is seen. The card says which sounds of this
+  volume, the presets **As in the game**, **Everything** and **Signals only**, a switch for each sound, and the countdown before the start; its other side, **See**, has the presets **As in the game**, **Everything** and **Nothing extra** and a switch for everything that is seen. The card says which sounds of this
   ghost are exact and which are estimated from its recording. **Sound the horn**, in the card, does that with the followed ghost's. If the sound is on and nothing can be heard,
   the reason is over the picture, also when the computer's sound device does not answer for three seconds.
 - **Physics** (under **More options**, and in the bar while driving; not on a phone; [studio/physics-lab.md](studio/physics-lab.md)). What happened to the followed ghost's car, or to your own, in the step that led to the picture: arrows for each cause, wheel contacts, a bar for the
@@ -630,7 +631,7 @@ trigger positions are in a collapsed **Technical details** section.
     for two or three pictures, which only this option evens out.
   - **Camera:** F, or Select on a pad, goes to the next one: near, on board, far; with **Physics** open only near and far. In a loop and after the finish that does nothing, as in the game. What the camera does by itself is on the card with the keys
     ([formats/cameras.md](formats/cameras.md)).
-  - **Differences from the game:** no music.
+  - **Differences from the game:** the music stands still while the race does.
   - **With the thumbs** ([studio/touch.md](studio/touch.md)): after a touch there are fields for steering, gas and brake beside or below the picture, and buttons for the rest. They have the window to themselves
     while the race runs. A driving key or a pad takes them away again.
 - **Notes** say what is odd, worked out from the data rather than listed: the damaged recording, the 9 (that one
@@ -800,12 +801,11 @@ each match are in a collapsed **Technical details** section.
 - **Not shown.** Texts and buttons on the menus (their places exist only in the game's code), the moving loading ring, and the
   `.NANR` animations, which are all empty.
 
-### Sounds (sound effects)
+### Sounds (sound effects and music)
 
-The 47 effects (spec `docs/formats/sound.md`), from `tmds_core::sound`.
+The 47 effects and the 4 pieces of music (spec `docs/formats/sound.md`), from `tmds_core::sound`.
 
-- **List (left)** by group, each with a play button and its length; the four the game never plays are marked. Below it, one
-  sentence says that the four pieces of music are not included and why.
+- **List (left):** the music first, then the effects by group, each with a play button and the effects with their length; the four the game never plays are marked.
 - **Sound.** Play or stop, repeat (at first as the game does; it can be changed while the sound plays), the waveform with a line where it
   is, and **Save as WAV** (the same file as `tmds sounds export`: the recording's own rate, the loop in a `smpl` chunk).
 - **What it says (right).** When the game plays it, and for the 23 it changes while driving "This is the recording, not as heard in a
@@ -821,6 +821,11 @@ The 47 effects (spec `docs/formats/sound.md`), from `tmds_core::sound`.
   device's rate with straight lines between its samples. For Windows it adds two crates, `cpal` and `dasp_sample`; the `windows` crates are
   there for wgpu. **On Linux the desktop app does not play:** `cpal` needs the ALSA development files there for every build, and
   this app builds without dev packages. It then says so, as it does without a sound device; everything else works.
+- **Music.** Play, pause and stop, all notes of the piece as bars (`Song::notes`) with where it is, how long it is and a line where it goes back to, which it does for ever, as in the game. On the right, when the game plays it, and
+  that it is played from notes. It is made while it plays (`tmds_core::sound::Synth`, `sounds/music.rs`): on the desktop on the sound device's thread, in the browser in pieces of 0.25 s, at least one second
+  ahead, each of which begins on the very sample on which the one before ends. A pause fades in 10 ms on the desktop, and after 10 seconds it lets go of the device, as a race does; in the browser the audio context sleeps, and a hidden tab pauses instead of stopping.
+  **Save as WAV** writes two channels of 16 bits at 32 728 Hz, the rate at which the DS mixes: the whole piece, then it goes back once and fades out over 10 seconds, which the view says. That is the same file as
+  `tmds sounds export --music` writes, 16 to 18 MB. In the browser that takes 0.7 seconds, in which the page does nothing else; so 10 seconds are handed over before, and what plays has no gap. `--select "Stadium race music"` opens one.
 - **Cost.** The archive's names are read once. Only the chosen effect is decoded, and its waveform worked out again only for another
   width. While a sound plays, about 30 frames per second are asked for. When another view is shown, the sound stops and is freed.
 
@@ -897,6 +902,10 @@ the project's own ghosts: 6,633,212 B raw, 2,728,432 B gzip. After what their re
 asked for: 6,675,316 B raw, 2,748,957 B gzip.
 
 M12, step 4 and ghosts: wasm 6,730,942 B raw, 2,763,168 B gzip.
+
+The music: wasm 9,554,178 B raw, 3,904,096 B gzip; without it, the same day, 9,503,191 B and 3,880,382 B. So it adds 24 KB to the download. In Chrome and Edge
+(headless, WebGPU, muted) a piece played in real time past its end, and its 501 parts lay end to end; the four saved files were byte for byte those of the
+native `tmds sounds export`.
 
 ## Known limits
 

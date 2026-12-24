@@ -47,6 +47,8 @@ pub struct Order {
     pub quality: Quality,
     pub speed: Ratio,
     pub sound: bool,
+    /// Whether the game's music is in that sound.
+    pub music: bool,
     pub shown: Shown,
     /// Numbered pictures and the sound as a file, and no .mp4.
     pub as_pictures: bool,
@@ -71,6 +73,7 @@ impl Order {
             rate: self.rate,
             countdown: self.countdown,
             shown: self.shown,
+            music: self.music,
         }
     }
 
@@ -349,6 +352,12 @@ impl Films {
         if let Some(end) = end {
             s.has_ended(host, end);
         }
+    }
+
+    /// Whether there is one ([`Films::line`]).
+    pub fn has_a_line(&self) -> bool {
+        let s = self.0.borrow();
+        s.making.is_some() || s.waiting.is_some() || !s.told.is_empty()
     }
 
     /// The lines about films at the bottom of every page. Nothing without one. The buttons come first: the words are too long for a phone.

@@ -312,13 +312,18 @@ Sources: [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Stor
 - Clearing by the browser is rare according to Chrome's team (web.dev, same page), and costs the user two actions. That is why export is a
   button and not a reminder.
 
-**Chrome's and Edge's storage can stop for good.** Seen in the tests (`store.html`) in up to one of ten visits, in Firefox never, and always at the same place. Measured in December 2026:
+**What "stored" means in a browser: it is on the disk,** as far as a browser can say that. We ask it to wait for the disk before it says so (`durability: "strict"`), as **Move to the bin**, **Put back** and **Undo** write the bytes anew under another name and delete the old ones in the same change: otherwise a power
+cut within the next seconds could take an older drive or save with it, and not only the newest. What was half on the disk all the same is noticed by its SHA-1, and said to be damaged. On the desktop a file is on the disk before anything is said, too (7.3).
+
+**Chrome's and Edge's storage can stop for good.** Seen in the tests (`store.html`), in Chrome in up to one of four visits and in Edge in one of twenty, more or fewer with how busy the computer is; in Firefox never. Always at the same place. Measured in December 2026:
 
 - A page was closed in the middle of writing a file, some time later the database was deleted under the open page and made again, and then a file is stored. All requests of that transaction are answered, `complete` and `abort` never come, and `abort()` is refused (`InvalidStateError`): the browser is
   writing already, and does not come to an end.
 - **From then on nothing at this address gets an answer:** no new connection, no other database, no other tab, and not after a reload either. It works again as soon as the whole browser was closed and opened (each time that was tried).
-- What takes part, in Edge: it hung in 12 of 106 visits as we store now; **in none of 100 without `durability: "strict"`**; in none of 40 without the pages that are closed in the middle. Whether our own code makes and takes back a database to find out if there is one makes no difference (2 of 35). The same steps without any of our code have not brought it about in some thousand rounds, so there is no small page for a report to the browser's makers yet.
-- **Open:** without `strict` a change is told as done once the system has it, and not once it is on the disk, which is what browsers do unless they are asked. Then a power cut can take the last seconds of what was said to be stored. A browser that crashes or is killed takes nothing.
+- **The pages that are closed in the middle are what it takes:** without them it hung in none of 45 visits in Chrome and none of 40 in Edge.
+- **How we store makes no difference.** `strict` hung in 24 of 90 visits in Chrome and 8 of 90 in Edge, `relaxed` in 23 and 4; without any word about it it hangs as well. Nor does it help to pause before storing, not to empty the database before, or to ask for the databases' names instead of making one to see whether there is one.
+  A first count had none of 100 without `strict`. That was chance and timing: it needs many visits, side by side and on a quiet computer.
+- The same steps without any of our code have not brought it about in some thousand rounds, so there is no small page for a report to the browser's makers yet.
 
 So nobody waits for ever (`in_time` in `web.rs`). What gets no answer is taken back if that is still possible, counts as not stored, and is tried again on the usual occasions, each time with a new connection; one that opens too late is closed. If the first try was done after all, the next one finds it: the same bytes
 are never on the list twice. The line says what helps, and that a reload does not. A finished drive that only waits for the storage is in `localStorage` when the browser is closed ([hunting.md](hunting.md) 3.1), and the next visit stores it.
@@ -463,10 +468,10 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Playing, the moment that is shown, a drive, a stretch or tool of the editor, an open card or question | | no: that is what somebody is doing, not how they like it |
 | The keys for driving | `keys.*` | yes |
 | What is printed on them, where that is another letter than on an American keyboard | `keyboard.printed` | yes: no system tells before a key is pressed. *Usual settings* leaves it, as it is no choice |
-| Sound, how loud, which sounds, signs and lamps, what is seen (the race display, fades, sky, smoke, lights), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
+| Sound, how loud, which sounds, the music among them, signs and lamps, what is seen (the race display, fades, sky, smoke, lights), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click. Whoever had only signals or no sound before there was music has none ([sound.md](sound.md)) |
 | Which side of the card Sound is open: Hear or See | | no: it goes with an open card |
 | How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
-| Save as video: size, pictures a second, quality, sound, and what over the picture is in it | `tracks.video_*` | yes |
+| Save as video: size, pictures a second, quality, sound, the music in it, and what over the picture is in it | `tracks.video_*` | yes. The music only if it was chosen otherwise there than for listening |
 | Which part of the race the video has, its speed, the countdown in it, numbered pictures instead | | no: that is about one video |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
@@ -490,7 +495,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The languages of the table, and the two on a phone | `texts.languages`, `texts.first`, `texts.second` | yes |
 | The search | | no: it can be personal, and it would hide texts |
 | **Sounds** | | |
-| Repeat | | no: each sound begins as the game plays it |
+| The chosen sound or piece of music | | no: the list begins at its top |
+| Repeat | | no: each sound begins as the game plays it. Music always goes on |
 | **Game files and single files** | | |
 | The file, its tab, the model's light, picture, outlines, side panel, switched-off materials, the size of its textures | | no: a model opens as the game shows it, and what is chosen is about this one |
 | **Library** | | |

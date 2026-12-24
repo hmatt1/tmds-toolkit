@@ -62,6 +62,8 @@ We are no lawyers, and this is only how we understand it.
   [Chrome's terms](https://www.google.com/chrome/intl/en/eula_text.html). Whoever wants to earn money with films should read them.
 - What we write ourselves is the file around it, and that is only a list of where things are.
 - A film shows the game, which has owners too.
+- **So does the music.** It is the game's own, played from its notes, and belongs to those who made it. Whoever puts a video somewhere needs their leave, and sites that look for music may find it by themselves, and mute or block the video. **With music**, under *More*, leaves it
+  out, and the car and the signals stay. At first it is as the person hears the race.
 
 ## The clock
 
@@ -206,7 +208,7 @@ and so is the physics lab. What the view needed for that: `Screen`'s renderer is
 - **No fade at the beginning.** On the screen a race comes from white where it is played from its start. In a film the first picture would be white, and chats and folders show that one. So a film has none (`Audience::Film`).
 - **Between the steps** cars, camera and smoke glide. What the game has only in steps stays so: signs, display, sky.
 - **The sound** is that of the race, to the sample: a test compares every step with what is heard live, from the start and after a jump. It is mixed at half of what the mixer could do, as loud as the app usually is; the loudest sample of a race was 0.48. It is
-  worked out from two seconds before the film on, so what began just before still sounds in it, and its last hundredth of a second gets quieter, so that nothing clicks.
+  worked out from two seconds before the film on, so what began just before still sounds in it. The music is where it is if the race was watched from its start, wherever the film begins (`Mixer::skip_music`; a test compares the two). The film's last hundredth of a second gets quieter, so that nothing clicks.
 - **It runs on the page's own thread,** about 10 ms between two pictures of the window; 90 ms while the window is hidden. In 7 seconds of filming 6 turns took 20 ms or more, the longest 0.1 s, once. While the race of somebody who drives runs, the film waits; while it is paused, or the car stands behind the line, it goes on.
 - **Closing the window or the page asks first,** and leaves nothing behind. In a browser a sound that nobody has downloaded yet counts as well. Closing the game does not end a film, nor does *Forget everything*, which says so.
 - **What the encoder can do** is asked once for each size, rate, quality and speed. Which part of the race it is makes no difference to it, so *To here* can follow a race that goes on.

@@ -43,6 +43,8 @@ pub struct Window {
     pub painted: Vec<egui::Rect>,
     /// How many filled polygons were painted in the last frame (the triangles of play buttons).
     pub polygons: usize,
+    /// The rectangles of the last frame with a ground of their own, and its colour.
+    pub grounds: Vec<(egui::Rect, egui::Color32)>,
     /// What was copied last.
     pub copied: Option<String>,
     /// What screen readers were told in the last frame, once `ctx.enable_accesskit()` has been called.
@@ -103,6 +105,7 @@ impl Window {
             places: Vec::new(),
             painted: Vec::new(),
             polygons: 0,
+            grounds: Vec::new(),
             copied: None,
             spoken: String::new(),
             dropped: Vec::new(),
@@ -182,6 +185,11 @@ impl Window {
             |s: &&epaint::ClippedShape| matches!(&s.shape, epaint::Shape::Path(p) if p.closed);
         self.polygons = out.shapes.iter().filter(filled).count();
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
+        let ground = |s: &epaint::ClippedShape| match &s.shape {
+            epaint::Shape::Rect(r) => Some((r.rect, r.fill)),
+            _ => None,
+        };
+        self.grounds = out.shapes.iter().filter_map(ground).collect();
         for s in &out.shapes {
             let seen = s.clip_rect.intersect(window).expand(1.0);
             collect_text(&s.shape, &mut |text, at| {

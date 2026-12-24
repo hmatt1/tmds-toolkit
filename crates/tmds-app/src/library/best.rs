@@ -2,7 +2,11 @@
 //! (`docs/studio/hunting.md` 6 and 7). A part of `flow.rs`.
 //!
 //! **A best is never guessed.** It is one that the list says the person has driven, and that its own file says was driven in one go. What is in a file is
-//! looked up when a drive would be the best, and until that is known nobody is told of a best.
+//! looked up when a drive would be the best, and until that is known nobody is told of a best. A file that cannot be read just now is no reason to forget its
+//! time: that is on the list. Without the list itself nobody says that there is no best.
+//!
+//! **Before the version of the physics is ever raised (`tmds_sim::SIM_VERSION`) this needs a rule:** a best that was driven with the older one may be one that
+//! nobody can drive any more, and its buttons give another drive. Now all of them are compared, whatever version is in their files.
 
 use std::collections::BTreeMap;
 
@@ -40,14 +44,14 @@ pub struct Here {
     pub best: Option<(String, Score)>,
     /// A file has to be read first.
     pub waits_for: Option<String>,
-    /// The retries of one are not known yet: nobody can say which is the best.
+    /// The retries of one are not known yet, or how it was driven, and its file cannot be read just now: nobody can say which is the best.
     is_unclear: bool,
     /// Finished ghosts that are stored, and of which nobody has said whose they are.
     unknown: Vec<Meant>,
 }
 
 /// Track, lists, what is only open, what is known of files, and of places.
-type Looked = (TrackSource, u64, usize, u32, [usize; 4]);
+type Looked = (TrackSource, u64, usize, u32, [usize; 5]);
 
 /// One that can be a best, if its file agrees.
 struct Runner {
@@ -76,6 +80,7 @@ impl TmdsApp {
             return;
         };
         self.look_who_is_here(track);
+        let has_list = self.desk.library.index().is_some();
         let here = &self.desk.links.here;
         if let Some(file) = here.waits_for.clone() {
             self.look_into(&file);
@@ -84,7 +89,12 @@ impl TmdsApp {
                 score: *score,
                 ghost: self.desk.links.number_of(file),
             });
-            self.host.shell().session().set_best(track, best);
+            // Without the list there may be a better one: it is raced, but nobody is told that there is none.
+            if has_list || best.is_some() && self.desk.library.has_no_place() {
+                self.host.shell().session().set_best(track, best);
+            }
+        } else {
+            self.host.shell().session().best_is_unclear(track);
         }
         let mut all = BTreeMap::new();
         for (number, file) in self.desk.links.there() {
@@ -103,6 +113,7 @@ impl TmdsApp {
 
     fn look_who_is_here(&mut self, track: TrackSource) {
         let desk = &self.desk;
+        let is_damaged = |why: &Trouble| *why == Trouble::Damaged;
         let looked: Looked = (
             track,
             desk.library.lists,
@@ -113,6 +124,7 @@ impl TmdsApp {
                 desk.links.known.len(),
                 desk.links.places.len(),
                 desk.unread.len(),
+                desk.unread.values().filter(|w| is_damaged(w)).count(),
             ],
         );
         if desk.links.here.of == Some(looked) {
@@ -123,7 +135,9 @@ impl TmdsApp {
         let mut unknown = Vec::new();
         let mut is_unclear = false;
         let items = desk.library.index().into_iter().flat_map(|i| &i.items);
-        for i in items.filter(|i| i.kind == GHOST && !desk.unread.contains_key(&i.id)) {
+        // What is damaged is no drive any more. All others are, whether their files can be read just now or not.
+        let is_whole = |i: &&Item| !desk.unread.get(&i.id).is_some_and(is_damaged);
+        for i in items.filter(|i| i.kind == GHOST).filter(is_whole) {
             let score = i.ghost.as_ref().and_then(|g| g.score_on(&track));
             let Some(mut score) = score else {
                 continue;
@@ -181,7 +195,10 @@ impl TmdsApp {
                 }
                 Some(false) => {}
                 None => {
-                    here.waits_for = r.id;
+                    // It is asked for once, and not in every frame.
+                    let is_lost = |id: &String| self.desk.unread.contains_key(id);
+                    here.is_unclear |= r.id.as_ref().is_some_and(is_lost);
+                    here.waits_for = r.id.filter(|_| !here.is_unclear);
                     break;
                 }
             }

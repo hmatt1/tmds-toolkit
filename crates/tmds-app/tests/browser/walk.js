@@ -121,6 +121,16 @@ const drive = async (ms) => {
   await wait(4000 + ms);
   key('keyup', 'ArrowUp');
   await click('Stop');
+  // A busy computer may need longer for the countdown.
+  for (let n = 0; n < 10; n++) {
+    await until(() => ['Stopped before the finish', 'Not started yet'].some((s) => texts().includes(s)));
+    if (!texts().includes('Not started yet')) break;
+    await click('Drive on');
+    key('keydown', 'ArrowUp');
+    await wait(2000 + ms);
+    key('keyup', 'ArrowUp');
+    await click('Stop');
+  }
   await until('Stopped before the finish');
 };
 
@@ -153,6 +163,15 @@ const listed = async (...wanted) => {
   const names = await names_kept();
   const want = wanted.map((n) => `Drive ${n}`).join();
   if (names !== want) throw new Error(`listed: ${names}\nand not: ${want}`);
+};
+
+// The pieces of sound that the page has handed to the browser: when each begins and ends, and whether anything is in it.
+const pieces = [];
+const begin = AudioBufferSourceNode.prototype.start;
+AudioBufferSourceNode.prototype.start = function (at = 0, ...a) {
+  const loud = this.buffer.getChannelData(0).some((s) => Math.abs(s) > 0.01);
+  pieces.push({ at, end: at + this.buffer.duration, sides: this.buffer.numberOfChannels, loud });
+  return begin.call(this, at, ...a);
 };
 
 const walks = {
@@ -615,6 +634,87 @@ const walks = {
     never('Drive 1');
     step('and forgotten with the rest');
   },
+  // Listens to a piece of music, holds it, saves it, and hears it in a race.
+  async music() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is stored in this browser');
+    await click('OK');
+    await click('Sounds');
+    await click('Stadium race music');
+    await until("Played from the game's notes");
+    if (devices) throw new Error('a device for sound before anybody wants one');
+    await click('Play');
+    await until('0:03 of 2:03');
+    const whole = (all) => {
+      const gaps = all.slice(1).map((p, i) => Math.abs(p.at - all[i].end));
+      if (all.length < 10 || Math.max(...gaps) > 1e-6) throw new Error(`the pieces do not lie end to end: ${JSON.stringify(all)}`);
+      if (!all.every((p) => p.sides === 2) || !all.some((p) => p.loud)) throw new Error('it is silent, or has one side');
+    };
+    whole(pieces);
+    step('it plays without a gap');
+    await click('Pause');
+    await wait(300);
+    const held = [texts().match(/0:0\d of 2:03/)[0], pieces.length];
+    await wait(1500);
+    if ([texts().match(/0:0\d of 2:03/)[0], pieces.length].join() !== held.join()) throw new Error('it goes on in a pause');
+    await click('Play');
+    await until('0:06 of 2:03');
+    whole(pieces);
+    step('it is held, and goes on');
+    // The page does nothing else while it makes the file. What plays goes on.
+    const before = performance.now();
+    await click('Save as WAV…');
+    for (let i = 0; i < 200 && !blob; i++) await wait(50);
+    const busy = Math.round(performance.now() - before);
+    await wait(1500);
+    whole(pieces);
+    await fetch('/ghost', { method: 'POST', body: blob });
+    await click('Stop');
+    step(`saved as a file in ${busy} ms while it plays, without a gap`);
+    await click('Tracks');
+    await until('Gold');
+    pieces.length = 0;
+    await click('Sound');
+    await click('Play');
+    await until(() => pieces.length > 60);
+    if (!pieces.some((p) => p.loud)) throw new Error('a silent race');
+    // Only the music is left, and then nothing.
+    const silent = async (is) => { await wait(1500); pieces.length = 0; await until(() => pieces.length > 60); return pieces.every((p) => !p.loud) === is; };
+    await click('Sound', -1, 37);
+    await click('Signals only');
+    if (!await silent(true)) throw new Error('"Signals only" is loud');
+    await click('Music');
+    if (!await silent(false)) throw new Error('no music in a race');
+    step('and it is there in a race, without the engine');
+    // At the wheel, with the restart right behind the line, and once more. That there is no gap either is for `sound_tests.rs` to say: a busy computer has
+    // some while somebody drives, whatever they do.
+    const is_heard = async () => {
+      await wait(300);
+      pieces.length = 0;
+      await until(() => pieces.length > 60 && pieces.slice(-30).some((p) => p.loud));
+    };
+    await click('Close');
+    await take_the_wheel();
+    for (const n of [1, 2, 3]) {
+      tmdsFinish(n, true);
+      await until('0:16.70');
+      await wait(300);
+      press_r();
+      await until(() => !texts().includes('0:16.70'));
+      await wait(300);
+      press_r();
+      await is_heard();
+    }
+    step('it is there for whoever begins again and again');
+    tmdsFinish(4, true);
+    await until('Stored as Drive 4');
+    await wait(2000);
+    await click('Watch it');
+    await until('Pause');
+    await is_heard();
+    step('and is there while they watch it');
+  },
   // Looks at the cars last, and at another track.
   async place() {
     await until('Add your game');
@@ -745,7 +845,7 @@ const walks = {
       is_first = false;
       set.call(this, (e) => setTimeout(() => f.call(this, e), 12000));
     } });
-    await until("storage doesn't answer");
+    await until("storage doesn't answer", 60);
     step('nothing for ten seconds');
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);
     step('all three the next time');

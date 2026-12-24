@@ -2,7 +2,7 @@
 
 How somebody drives with two thumbs, and what else a phone needs for it. The keys and the pad are in [scripting.md](scripting.md) and in the app's card *Keys*; the drive itself is the same whoever presses.
 
-**State:** step 1 is built, and has been tried on no phone yet. The other steps are at the end.
+**State:** step 1 is built, and has been tried on no phone yet ([what to try](#to-try-on-a-phone)). The other steps are at the end.
 
 ## What the game asks of the fingers
 
@@ -34,7 +34,7 @@ The thumb's numbers are guesses. With others (4 or 7 steps) the order stays the 
 
 A thumb that lands up to 48 points beside a field means it: nobody looks where it lands. In the picture nothing is meant, and a small button has to be hit.
 
-A finger keeps what it has begun, also when it leaves its field or slides over the picture. What a call, a notification or the system takes away counts as lifted. Nobody tells of every end, so all fingers are forgotten when the page is hidden or loses the keyboard, and when the browser says of a new one that it is the only one. If the page goes into the background, the race pauses, as it does with keys.
+A finger keeps what it has begun, also when it leaves its field or slides over the picture. What a call, a notification or the system takes away counts as lifted. Nobody tells of every end. So all fingers are forgotten when the page is hidden or loses the keyboard, and when the phone is turned, or a thumb on the gas could be on the brake then; and in a browser each touch event says which fingers are really there, and any other is gone. If the page was in the background, the race is paused, as it is with keys.
 
 ## Where things are
 
@@ -43,17 +43,19 @@ The game's clock and speed are in the lower corners of the picture, where the th
 - **On its side** the fields are left and right of it. On 844 x 390 that leaves 499 x 374 points for the picture: the shape of the DS screen, so nothing is missing that the game shows.
 - **Upright** they are below it.
 - **While somebody drives by touch** the rest of the app is gone: the row of views, the line at the bottom, the bar with its buttons. 
-While the race stands, in a pause or after the finish, the fields and buttons **stay where they are**; what does nothing then is paler, and *Resume* is where *Pause* was. A bar under the picture has *Stop*, *Sound* and *Against*. A card that comes up under somebody's fingers does nothing until all of them are lifted. *Keys* and *Physics* are not there: they are for a keyboard and a large screen. The app's own bars come back if there is a problem to tell of.
+While the race stands, in a pause or after the finish, the fields and buttons **stay where they are**; what does nothing then is paler, and *Resume* is where *Pause* was. A bar under the picture has *Stop*, *Sound* with an arrow as wide as a thumb for the card in which each sound has a switch, the music first, and *Against*. A card that comes up under somebody's fingers does nothing until all of them are lifted. *Keys* and *Physics* are not there: they are for a keyboard and a large screen. The app's own bars come back if there is a problem to tell of.
 
 **After the finish** ([hunting.md](hunting.md) 3), when the drive is stored by itself:
 
-- Gas and brake do nothing any more, so their whole field is one large **Restart**: the thumb that was on the gas drives again. Only after half a second: until then a thumb there still means the gas.
+- Gas and brake do nothing any more, so their whole field is one large **Restart**: the thumb that was on the gas drives again. Only after a second, and only for a finger that comes down after that: whoever has just come over the line still means the gas, and taps it once more. It doesn't wait until the car stands, or quick tries would be slower.
 - **Watch it** is where *Pause* was, and *Stop* asks nothing.
 - What the app has to say (*1 finished drive is not stored*, *Ask my browser to keep them*) lies over the picture, above the clock, with buttons of 44 points. The app's bars don't come back for it, or the picture would move just when somebody has finished. On its side there is no room above the clock, so it lies over it there: the time is at the top, too.
 - The bar under the picture has *Against* as well, and in its list the switch *Store finished drives*, which is on the card *Keys* otherwise.
 
 
-Small buttons, at least 44 points high as Apple and Google ask for: *Restart*, *Back 2 s* and *Checkpoint* on the left, *Pause*, *Camera* and *Horn* on the right. What costs time if it is hit by mistake is never next to the brake: on its side the horn is there, and upright the row with *Pause*.
+Small buttons, at least 44 points high as Apple and Google ask for: *Restart*, *Back 2 s*, *Checkpoint*, *Pause*, *Camera* and *Horn*. *Restart*, *Back 2 s* and *Checkpoint* cost time, or on a platform track a retry and with it a medal, so they are never next to a field: there are *Pause*, *Camera* and *Horn*.
+
+Where whoever has keys is told which one helps, after a crash, on the roof, in a fall or off the track, *Checkpoint* **lights up**. Not any more behind the finish: there *Restart* is what helps, and it is large.
 
 ## When they appear
 
@@ -112,4 +114,11 @@ Nobody has measured it yet; that needs a phone.
 | `cargo test -p tmds-app touch` | places in many window sizes; fingers that slide, leave, are cancelled, tap within one picture; a whole race on a made-up track by touch, whose buttons give exactly that drive |
 | `tests/browser/touch.py` | real Chrome and Edge as a phone, upright and on its side: touches that the browser itself makes, both thumbs, double tap and pull, and the stored drive driven again. It stops after some seconds; the whole race is in the test above |
 
-Only a person with a phone can tell: whether the thumbs find the fields without looking, whether 26 points are right, whether the brake is better above or beside the gas, the swipe on an iPhone, heat, and how it feels.
+## To try on a phone
+
+1. Hold the gas and tap the steering twenty times: *Gas* stays lit.
+2. Turn the phone with the gas held: the car rolls on, and does not brake.
+3. With the gas held go to another app for ten seconds, and back: *Paused*, and no field is lit.
+4. Rename a drive (**Details**, **Ghosts**): the phone's keyboard comes, and what is typed is there.
+
+Only a person with a phone can tell, too: whether the thumbs find the fields without looking, whether 26 points are right, whether the brake is better above or beside the gas, the swipe on an iPhone, heat, and how it feels.

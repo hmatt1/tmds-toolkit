@@ -382,6 +382,16 @@ impl Library {
         self.index.is_none() && self.trouble().is_none() && !self.is_busy()
     }
 
+    /// There is no list, and there will be none: nothing can be stored here.
+    pub fn has_no_place(&self) -> bool {
+        self.index.is_none() && !self.silent && self.trouble == Some(Trouble::Refused)
+    }
+
+    /// Nobody knows yet what is stored, nor whether anything is to be: the list has not come, or could not be read just now.
+    pub fn is_unknown(&self) -> bool {
+        self.index.is_none() && (self.silent || self.trouble.is_none())
+    }
+
     /// The list as it was last seen. `None`: it has not been read, or cannot be.
     pub fn index(&self) -> Option<&Index> {
         self.index.as_ref().map(|l| &l.index)

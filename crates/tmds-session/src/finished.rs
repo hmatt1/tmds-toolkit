@@ -48,6 +48,8 @@ pub struct AtFinish {
 pub(crate) struct Finished {
     /// The host stores them.
     can: bool,
+    /// The host does not know yet whether anything may be stored.
+    no_notes: bool,
     /// The person wants to be asked about each.
     by_hand: bool,
     /// Those that are not written yet, the oldest first, and whether the host has been told of them.
@@ -115,6 +117,17 @@ impl Session {
     /// The host stores finished drives by itself, or cannot. To be told again whenever that changes.
     pub fn store_finished(&mut self, can: bool) {
         self.state_mut().finished.can = can;
+    }
+
+    /// Whether nothing may be left behind when the window goes ([`crate::Studio::before_it_goes`]): the host does not know yet whether the person wants
+    /// anything to be stored.
+    pub fn leaves_no_notes(&mut self, yes: bool) {
+        self.state_mut().finished.no_notes = yes;
+    }
+
+    pub(crate) fn may_leave_notes(&self) -> bool {
+        let f = &self.state().finished;
+        f.can && !f.no_notes
     }
 
     /// Whether the person wants finished drives to be stored by themselves.

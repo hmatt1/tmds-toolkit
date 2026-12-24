@@ -5,17 +5,46 @@
 <script type="module">
 const run = new URLSearchParams(location.search).get('run');
 const out = {}, times = {};
+// The last thing that has been checked. What hangs, hangs after it.
+let last = 'nothing';
 const same = (name, got, want) => {
+  last = name;
   const [g, w] = [got, want].map((v) => String(JSON.stringify(v)));
   out[name] = g === w ? true : `${g.slice(0, 200)}, not ${w.slice(0, 200)}`;
 };
-const report = () => fetch('/result', { method: 'POST', body: JSON.stringify({ run, out, times, agent: navigator.userAgent }) });
+let has_told = false;
+const report = (hangs) => {
+  if (has_told) return;
+  has_told = true;
+  return fetch('/result', { method: 'POST', body: JSON.stringify({ run, out, times, hangs, agent: navigator.userAgent }) });
+};
+// The browser's own database sometimes never answers. A check takes a second at most, so after so many nothing comes any more.
+const QUIET = 20;
+const watch = () => {
+  let [before, since] = [last, performance.now()];
+  const timer = setInterval(async () => {
+    if (last !== before) [before, since] = [last, performance.now()];
+    if (performance.now() - since < QUIET * 1000) return;
+    clearInterval(timer);
+    const open = [...pending.values()].join('; ') || 'nothing';
+    const where = `${waits || 'something'}, after the check "${last}". Not ended in the database: ${open}`;
+    // Is it whoever waits, or the browser? Another request, that nobody has made before.
+    const request = indexedDB.open(NAME);
+    const answer = await new Promise((ok) => {
+      for (const event of ['success', 'error', 'blocked', 'upgradeneeded']) request.addEventListener(event, () => ok(`gets the answer "${event}"`));
+      setTimeout(() => ok('gets no answer either, so it is the browser'), 5000);
+    });
+    report(`${where}. A new request to open the database ${answer}`);
+  }, 500);
+};
 
 // Two of them have nothing in common, like two tabs.
 const instance = async (n) => {
   const app = await import(`/store/{JS}?${n}`);
   await app.default({ module_or_path: '/store/{WASM}' });
-  return app;
+  // Each call of its store says what is waited for.
+  const named = (name) => (...a) => { const r = app[name](...a); return r instanceof Promise ? waiting(`the app's ${name}`, r) : r; };
+  return new Proxy(app, { get: (_, name) => typeof name === 'string' && name.startsWith('library_') ? named(name) : app[name] });
 };
 const made = (n, seed) => {
   const b = new Uint8Array(n);
@@ -30,20 +59,55 @@ const timed = async (name, f) => { const t = performance.now(); const r = await 
 
 // --- the database as anybody else would use it
 const NAME = 'tmds-toolkit.library';
-const open = (name, version, make) => new Promise((ok, no) => {
+// Everything that anybody on this page has asked of a database and that has not ended: for the moment in which it hangs.
+const pending = new Map();
+const until = (thing, what, ends) => {
+  pending.set(thing, what);
+  for (const e of ends) thing.addEventListener(e, () => pending.delete(thing));
+  return thing;
+};
+const { open: openIt, deleteDatabase } = IDBFactory.prototype;
+IDBFactory.prototype.open = function (...a) { return until(openIt.apply(this, a), 'an opening', ['success', 'error']); };
+IDBFactory.prototype.deleteDatabase = function (...a) { return until(deleteDatabase.apply(this, a), 'a removal', ['success', 'error']); };
+const { transaction } = IDBDatabase.prototype;
+IDBDatabase.prototype.transaction = function (...a) {
+  const t = until(transaction.apply(this, a), 'a transaction without any request', ['complete', 'abort']);
+  return t;
+};
+for (const name of ['get', 'getAllKeys', 'put', 'delete', 'clear']) {
+  const does = IDBObjectStore.prototype[name];
+  IDBObjectStore.prototype[name] = function (...a) {
+    const r = does.apply(this, a), t = this.transaction;
+    const say = (how) => { if (pending.has(t)) pending.set(t, `a transaction (${t.mode}) whose last request, ${name} in ${this.name}, ${how}`); };
+    say('has no answer');
+    r.addEventListener('success', () => say('was answered'));
+    r.addEventListener('error', () => say('failed'));
+    return r;
+  };
+}
+
+// What this page waits for in the database, in words.
+let waits = '';
+const waiting = (what, asks) => { waits = what; return asks.finally(() => { waits = ''; }); };
+const open = (name, version, make) => waiting(`opening ${name}`, new Promise((ok, no) => {
   const r = indexedDB.open(name, version);
   r.onupgradeneeded = () => make && make(r.result);
   r.onblocked = () => no(new Error('blocked'));
   r.onsuccess = () => ok(r.result);
   r.onerror = () => no(r.error);
-});
-const change = (db, store, f) => new Promise((ok, no) => {
+}));
+const change = (db, store, f) => waiting(`a change of ${store}`, new Promise((ok, no) => {
   const t = db.transaction(store, 'readwrite');
   const r = f(t.objectStore(store));
   t.oncomplete = () => ok(r && r.result);
   t.onabort = () => no(t.error);
-});
-const remove = (name) => new Promise((ok) => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = ok; });
+}));
+const remove = (name) => waiting(`removing ${name}`, new Promise((ok) => {
+  const r = indexedDB.deleteDatabase(name);
+  r.onsuccess = r.onerror = ok;
+  // Somebody still has it open, as a page that was closed in the middle of its work. It goes on once they let go.
+  r.onblocked = () => { waits = `removing ${name}, which another page still has open`; };
+}));
 const ours = async (store, f) => { const db = await open(NAME); try { return await change(db, store, f); } finally { db.close(); } };
 
 // --- what other pages at the same address have. Some are called almost like ours.
@@ -549,6 +613,8 @@ async function live() {
   same('forgotten there, by the name it knows', [await old.library_forget(id, hash), await theList(), await keys()], ['Changed', full, there]);
   same('renamed there', [await old.library_rename(id, hash, 'x'), await theList()], ['Changed', full]);
   same('it does not find it', await old.library_read(hash, 3000), 'Damaged');
+  if (typeof old.library_bin_name === 'function') return taking_turns(now, old, id, bytes, hash, bin);
+  // One that does not know the bin yet.
   const more = list(await old.library_keep(bytes));
   same('kept there again, it is another thing', more.map((i) => i.file), [bin, hash]);
   await old.library_forget(more[1].id, hash);
@@ -561,6 +627,26 @@ async function live() {
   await now.library_put_back(found.id, bin);
   same('and can be put back', await old.library_read(hash, 3000), hash);
   await now.library_move(found.id, hash);
+  same('everything forgotten there takes the bin along', [await old.library_clear(), await keys(), (await ours('lists', (s) => s.getAllKeys())).filter((k) => k !== 'settings')], ['cleared', [], []]);
+}
+
+// The live version knows the bin. Whatever one of them does with it, the other one finds it, and nothing is there twice.
+async function taking_turns(now, old, id, bytes, hash, bin) {
+  const is = async (t, file) => [files(await t.library_load()), await keys(), await t.library_read(file, 3000)];
+  same('kept there again, it comes out of the bin', files(await old.library_keep(bytes)), [hash]);
+  same('here, too', await is(now, hash), [[hash], [hash], hash]);
+  for (const [name, one, other] of [['there', old, now], ['here', now, old]]) {
+    await one.library_move(id, hash);
+    same(`moved ${name}`, await is(other, bin), [[bin], [bin], hash]);
+    await other.library_put_back(id, bin);
+    same(`moved ${name}, and put back by the other one`, await is(one, hash), [[hash], [hash], hash]);
+  }
+  await now.library_move(id, hash);
+  // A damaged list, made again by each of them: the bin is back.
+  for (const [name, t] of [['there', old], ['here', now]]) {
+    await ours('lists', (s) => s.put('{', 'library'));
+    same(`made again ${name}`, [await t.library_load_remade(), inBin(await now.library_load()).map((i) => i.file), await keys()], ['true', [bin], [bin]]);
+  }
   same('everything forgotten there takes the bin along', [await old.library_clear(), await keys(), (await ours('lists', (s) => s.getAllKeys())).filter((k) => k !== 'settings')], ['cleared', [], []]);
 }
 
@@ -605,6 +691,7 @@ try {
     const a = await instance('one');
     parent.postMessage([await a.library_load(), await a.library_keep(made(10, 1)), await a.library_clear()], '*');
   } else {
+    watch();
     await { first, second, private: inPrivate, live }[run]();
     await report();
   }

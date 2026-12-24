@@ -467,13 +467,21 @@ impl TmdsApp {
             return false;
         }
         desk.links.reads = None;
-        let facts = bytes.as_ref().ok().map(|b| ghost::look(b));
-        let known = match facts {
-            Some(Look::Ghost(f)) => f.known(),
-            _ => Learnt::default(),
+        let known = match bytes {
+            Ok(bytes) => match ghost::look(bytes) {
+                Look::Ghost(f) => Some(f.known()),
+                _ => Some(Learnt::default()),
+            },
+            Err(Trouble::Damaged) => Some(Learnt::default()),
+            // Nobody knows what it says. That is not the same as a file that does not say it.
+            Err(why) => {
+                desk.unread.insert(item.id.clone(), *why);
+                None
+            }
         };
-        let file = item.own_file().to_owned();
-        desk.links.known.insert(file, known);
+        if let Some(known) = known {
+            desk.links.known.insert(item.own_file().to_owned(), known);
+        }
         !desk.wanted.iter().any(|(id, _)| *id == item.id)
     }
 

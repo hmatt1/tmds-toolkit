@@ -7,10 +7,13 @@ use eframe::egui;
 use tmds_session::{Does, DrivePause, DriveStop, Status, Wheel};
 
 use super::drive::{TO_THE, against_list};
-use super::finish_line::needs_no_card;
+use super::finish_line::{needs_no_card, what_became_of_it};
 use super::{TracksView, drive_hint};
-use crate::touch::{Layout, Part, SMALL};
+use crate::touch::{Layout, Now, Part, SMALL};
 use crate::widgets::Widgets;
+
+/// So long behind the line a thumb on the pedals' field means the gas.
+const STILL_GAS: f64 = 1.0;
 
 impl TracksView {
     pub(super) fn drive_by_touch(&mut self, ui: &mut egui::Ui) {
@@ -32,13 +35,14 @@ impl TracksView {
             self.playback.studio.send(DrivePause {});
         }
         // Behind the line nothing has to be decided: the thumb that was on the gas drives again, and where *Pause* was is what there is to see. Not at once:
-        // whoever comes over the line still means the other ones.
+        // whoever comes over the line still means the other ones, and a thumb taps the gas once more than a mouse clicks. Only a finger that comes down after
+        // that restarts: a field takes what begins on it.
         let too_soon = self.has_just_finished(ui.ctx());
         let is_stored = needs_no_card(&self.playback.state());
         let mut watch = None;
         if is_stored {
             watch = layout.gives_up(Part::Button(Does::Pause));
-            if !too_soon {
+            if !self.has_finished_within(ui.ctx(), STILL_GAS) {
                 layout.is_all_restart();
             }
         }
@@ -52,15 +56,24 @@ impl TracksView {
             self.drive_picture(ui);
         });
         let paused = stands && status == Some(Status::Paused);
+        // Whoever has keys is told which one helps. Here it is the button itself.
+        let helps = self.driving.hint.is_there();
+        let if_it_can = |can| if can { Now::Usual } else { Now::Pale };
         // Each stays where it is. What does nothing now is only paler.
         crate::touch::show(ui, layout, held, (stands, stop), |d| match d {
-            Does::Pause if paused => ("Resume", !refused),
-            Does::Pause => ("Pause", !stands),
-            Does::Restart => ("Restart", true),
-            Does::Back => ("Back 2 s", true),
-            Does::Respawn => (TO_THE[usize::from(!to_start)], !stands && !finished),
-            Does::Camera => ("Camera", true),
-            _ => ("Horn", !stands),
+            Does::Pause if paused => ("Resume", if_it_can(!refused)),
+            Does::Pause => ("Pause", if_it_can(!stands)),
+            Does::Restart => ("Restart", Now::Usual),
+            Does::Back => ("Back 2 s", Now::Usual),
+            Does::Respawn => {
+                let now = match !stands && !finished {
+                    true if helps => Now::Lit,
+                    can => if_it_can(can),
+                };
+                (TO_THE[usize::from(!to_start)], now)
+            }
+            Does::Camera => ("Camera", Now::Usual),
+            _ => ("Horn", if_it_can(!stands)),
         });
         if let Some(rect) = watch {
             let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown);
@@ -81,12 +94,13 @@ impl TracksView {
         ui.horizontal(|ui| {
             let w = &mut Widgets::new(ui, &self.playback.studio);
             let hover = if is_stored {
-                "Stop driving. This drive is stored."
+                let became = what_became_of_it(&self.playback.state());
+                format!("Stop driving. {became}")
             } else {
-                "Stop driving, and choose what becomes of this drive"
+                "Stop driving, and choose what becomes of this drive".into()
             };
             let button = egui::Button::new("Stop").min_size(egui::vec2(96.0, SMALL));
-            (at, stop) = w.button_at(button, hover);
+            (at, stop) = w.button_at(button, &hover);
             let (studio, is_open) = (&self.playback.studio, self.sound_open.get());
             open_sound = crate::sounds::panel::button_with_card(w, studio, is_open, SMALL);
             against_list(&self.playback, w, SMALL);

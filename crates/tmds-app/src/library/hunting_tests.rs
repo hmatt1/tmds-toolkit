@@ -2167,3 +2167,199 @@ fn a_phone_says_all_of_it() {
         );
     }
 }
+
+impl App {
+    /// What the button *Stop* says of the drive.
+    fn what_became_of_it(&self) -> &'static str {
+        crate::tracks::what_became_of_it(&self.app.host.studio().read())
+    }
+
+    /// Nothing is said of a best that nobody can know.
+    fn claims_nothing(&self) {
+        for claim in ["first time", "New best", "First gold", "than your best"] {
+            assert!(!self.w.text.contains(claim), "{claim}: {}", self.w.text);
+        }
+        let studio = self.app.host.studio();
+        let s = studio.read();
+        assert!(!s.knows_my_best() && s.my_best().is_none());
+    }
+}
+
+/// The best cannot be read before a slower finish. Its time is on the list, so nobody is praised for less. On a platform track the list of an older version
+/// has no retries: then nobody knows, and says nothing, until the file can be read again.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_best_that_cannot_be_read_is_not_forgotten() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.drive_once(1, 0);
+    a.drive_once(2, 60);
+    let silence = |memory: &Memory, name: Option<&str>| {
+        let mut kept = memory.0.lock().expect("the memory");
+        let items = kept.index.iter().flat_map(|i| &i.items);
+        let file = items.filter(|i| Some(i.name.as_str()) == name);
+        kept.silent = file.map(|i| i.file.clone()).collect();
+    };
+    silence(&memory, Some("Drive 1"));
+    drop(a);
+    let mut a = with_game(&memory);
+    assert!(
+        a.app.desk.unread.len() == 1,
+        "it was to come onto its track"
+    );
+    a.finish(3, 30);
+    a.roll_out();
+    a.says("slower than your best");
+    a.says("Stored as Drive 3");
+    // As fast is no new best either, and a faster one is.
+    a.finish(4, 0);
+    a.roll_out();
+    a.says("As fast as your best");
+    a.call("drive.stop", json!({}));
+    a.rest();
+
+    // Nor does it help that somebody has dropped how it was driven: then nobody knows.
+    drop(a);
+    silence(&memory, Some("Drive 1"));
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        let first = items.iter_mut().find(|i| i.name == "Drive 1");
+        let facts = first.expect("there").ghost.as_mut();
+        facts.expect("a ghost").going = None;
+    }
+    let mut a = with_game(&memory);
+    a.finish(5, 30);
+    a.app.host.shell().session().hand_over();
+    a.turns(1);
+    a.claims_nothing();
+    a.roll_out();
+    for claim in ["first time", "New best", "than your best"] {
+        assert!(!a.w.text.contains(claim), "{claim}: {}", a.w.text);
+    }
+    // It answers again: with the next thing that is stored the file is read, too.
+    silence(&memory, None);
+    a.finish(6, 30);
+    a.roll_out();
+    a.rest();
+    a.finish(7, 30);
+    a.roll_out();
+    a.says("slower than your best");
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn retries_that_cannot_be_read_are_not_claimed() {
+    const TRACK: &str = "pla/practice/0";
+    let all = crate::tracks::drive_tests::platform::drive_of(TRACK);
+    let held = |horn: usize| {
+        let mut held = crate::test_drive::buttons(&all);
+        held[20 + horn] = held[20 + horn] | tmds_session::Buttons::HORN;
+        held
+    };
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.track(TRACK);
+    let drive = |a: &mut App, horn| {
+        if !a.is_driving() {
+            a.take_the_wheel();
+        }
+        let mut session = a.app.host.shell().session();
+        assert!(crate::test_drive::follow(&mut session, &held(horn), None));
+        drop(session);
+        a.roll_out();
+    };
+    drive(&mut a, 1);
+    a.says("Your first time here: 2 retries, ");
+    a.call("drive.stop", json!({}));
+    a.rest();
+    drop(a);
+    {
+        let mut kept = memory.0.lock().expect("the memory");
+        let kept = &mut *kept;
+        let items = &mut kept.index.as_mut().expect("a list").items;
+        let one = items.iter_mut().find(|i| i.name == "Drive 1");
+        let one = one.expect("there");
+        one.ghost.as_mut().expect("a ghost").retries = None;
+        kept.silent.insert(one.file.clone());
+    }
+    let mut a = with_game(&memory);
+    a.claims_nothing();
+    a.take_the_wheel();
+    a.turns(5);
+    let button = a.w.places.iter().find(|p| p.0.starts_with("Against: "));
+    let button = button.expect("in the bar").0.clone();
+    a.press(&button);
+    a.turns(3);
+    a.says("My best \u{b7} not known yet");
+    a.press(&button);
+    a.turns(3);
+    drive(&mut a, 2);
+    a.says("2 retries, ");
+    a.says("Stored as Drive 2");
+    for claim in ["first time", "New best", "First ", "your best"] {
+        assert!(!a.w.text.contains(claim), "{claim}: {}", a.w.text);
+    }
+    memory.0.lock().expect("the memory").silent.clear();
+    drive(&mut a, 3);
+    a.rest();
+    drive(&mut a, 4);
+    a.says("As good as your best");
+}
+
+/// The library's list does not come. All finished drives are held and named, and read again after each finish; nothing is claimed, and no note is written. Then
+/// it is there: all of them are stored if the box says so, and none if not.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn hunting_goes_on_without_a_list() {
+    for keeps in [true, false] {
+        let memory = Memory::default();
+        let mut a = with_game(&memory);
+        a.drive_once(9, 0);
+        if !keeps {
+            a.app.desk.library.choose(false);
+            a.rest();
+        }
+        drop(a);
+        memory.0.lock().expect("the memory").on_load = Some(Trouble::Busy);
+        let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+        a.rest();
+        a.open(&rom_path());
+        a.rest();
+        a.app.desk.notices.clear();
+        for n in 1..=3 {
+            a.finish(n, 0);
+            a.roll_out();
+            a.says("is not stored");
+            a.claims_nothing();
+            assert!(a.sees("Watch it") && !a.sees("Keep it"));
+        }
+        a.says("3 finished drives are not stored");
+        let became = a.what_became_of_it();
+        assert!(became.starts_with("This drive is not stored yet."));
+        let left = a.app.host.studio().before_it_goes().expect("free");
+        assert!(left.is_empty(), "the box may not be ticked");
+        assert_eq!(a.app.host.unsaved().len(), 3);
+        // The next finish asks again, and this time it answers.
+        memory.0.lock().expect("the memory").on_load = None;
+        a.finish(4, 0);
+        a.roll_out();
+        let is_there = |n: usize| {
+            let all = a.written(&memory);
+            all.iter().filter(|w| which(&w.1) == n).count()
+        };
+        assert_eq!(is_there(9), 1, "what was there is there");
+        assert_eq!(
+            (1..=4).map(is_there).sum::<usize>(),
+            if keeps { 4 } else { 0 }
+        );
+        if keeps {
+            assert!((1..=4).all(|n| is_there(n) == 1) && a.app.host.unsaved().is_empty());
+            a.says("Stored as");
+            assert_eq!(a.what_became_of_it(), "This drive is stored.");
+        } else {
+            a.says("4 finished drives are not stored: you have chosen to store no files.");
+            assert_eq!(a.app.host.unsaved().len(), 4);
+        }
+    }
+}

@@ -238,7 +238,7 @@ impl Studio {
         let mut s = self.0.session.try_borrow_mut().ok()?;
         s.hand_over();
         // With the box unticked nothing is written anywhere. The switch is only about drives that are still to come.
-        let may = s.state().can_store_finished();
+        let may = s.may_leave_notes();
         let all = s.finished_not_written().filter(|_| may);
         Some(all.cloned().collect())
     }

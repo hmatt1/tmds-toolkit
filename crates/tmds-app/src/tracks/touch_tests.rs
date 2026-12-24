@@ -63,7 +63,10 @@ impl Phone {
     fn tap(&mut self, text: &str) {
         let at = self.w.find(text);
         let at = at.unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text));
-        let at = at.center();
+        self.tap_at(at.center());
+    }
+
+    fn tap_at(&mut self, at: Pos2) {
         let click = |pressed| Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -272,6 +275,25 @@ fn the_small_buttons() {
     assert_eq!(p.status(), Status::Driving);
 }
 
+/// The card with the switch for the music opens for a thumb, also at the arrow's far edge, and does not switch the sound off by mistake.
+#[test]
+fn the_sound_card_is_within_reach() {
+    for size in [[390, 844], [844, 390]] {
+        let mut p = Phone::on_the_way(size);
+        p.tap_a_button(Does::Pause);
+        p.frame(vec![touch(1, TouchPhase::End, p.at(Part::Gas))]);
+        p.frames(2);
+        let sound = p.w.find("Sound").expect("the switch").center();
+        // Half of the switch, and nearly all of the arrow.
+        p.tap_at(sound + egui::vec2(28.0 + 1.0 + 40.0, 0.0));
+        for said in ["What you hear and see", "Music", "Signals only"] {
+            assert!(p.w.text.contains(said), "{said}: {}", p.w.text);
+        }
+        let is_on = p.v.playback.state().stage.sound.on;
+        assert!(!is_on, "it was the arrow");
+    }
+}
+
 /// *Stop* with a second finger, of which egui does not know: the first one is still on the gas. The card that comes then waits until both are lifted.
 #[test]
 fn stop_with_a_thumb_on_the_gas() {
@@ -322,6 +344,63 @@ fn a_mouse_presses_the_small_buttons() {
     p.frames(70);
     p.frame(vec![press(&p, Does::Pause)]);
     assert_eq!(p.status(), Status::Driving);
+}
+
+/// Another app is over the page for a while, or the phone is turned: a thumb that has not been lifted holds nothing any more, and nothing is braked.
+#[test]
+fn turned_with_a_thumb_on_the_gas() {
+    let mut p = Phone::on_the_way(LYING);
+    let gas = p.at(Part::Gas);
+    p.w.size = UPRIGHT;
+    for by in 0..6 {
+        let at = gas - vec2(0.0, 30.0 * by as f32);
+        p.frame(vec![touch(1, TouchPhase::Move, at)]);
+        assert_eq!(p.held(), Buttons::NONE, "{by}");
+    }
+    assert_eq!(p.status(), Status::Driving);
+    p.frame(vec![touch(1, TouchPhase::End, gas)]);
+    p.frame(vec![touch(2, TouchPhase::Start, p.at(Part::Gas))]);
+    assert_eq!(p.held(), Buttons::ACCELERATE);
+}
+
+/// Whoever leaves with a finger on the screen is not waited for the next time.
+#[test]
+fn a_finger_is_not_down_for_ever() {
+    let mut p = Phone::on_the_way(UPRIGHT);
+    p.tap_a_button(Does::Pause);
+    p.frames(2);
+    // By a command, with the thumb still there. Nobody hears of its end.
+    let stop = tmds_session::DriveStop::of();
+    p.v.playback.studio.send(stop);
+    p.frames(3);
+    assert!(!p.v.is_driving());
+    p.drive();
+    p.tap_a_button(Does::Pause);
+    p.frames(2);
+    p.frame(vec![touch(
+        8,
+        TouchPhase::Start,
+        p.w.find("Stop").expect("the bar").center(),
+    )]);
+    p.frame(vec![touch(8, TouchPhase::End, pos2(0.0, 0.0))]);
+    p.frames(2);
+    p.tap("Leave");
+    assert!(!p.v.is_driving(), "{}", p.w.text);
+}
+
+/// Somebody stands after having driven: where a key would be named, the button is lit, and it is the way out.
+#[test]
+fn the_button_that_helps() {
+    let mut p = Phone::on_the_way(UPRIGHT);
+    let helps = |p: &Phone| p.v.driving.hint.is_there();
+    assert!(!helps(&p));
+    p.frame(vec![touch(1, TouchPhase::Move, p.at(Part::Brake))]);
+    p.wait("standing", |p| p.wheel(|w| w.kmh()) == 0);
+    p.frame(vec![touch(1, TouchPhase::End, p.at(Part::Brake))]);
+    p.wait("the light", helps);
+    p.tap_a_button(Does::Respawn);
+    p.frames(2);
+    assert!(!helps(&p));
 }
 
 /// Nothing can be drawn any more: that is said in the picture, and the race waits.
@@ -403,6 +482,16 @@ fn the_thumb_drives_again() {
             p.frame(vec![touch(2, TouchPhase::End, gas)]);
         }
         assert!(p.wheel(Wheel::finish_raw).is_some(), "{size:?}");
+        // Nor has a thumb that taps it once more a little later, or that is there when the second is over.
+        p.frames(42);
+        p.frame(vec![touch(5, TouchPhase::Start, gas)]);
+        p.frame(vec![touch(5, TouchPhase::End, gas)]);
+        p.frame(vec![touch(6, TouchPhase::Start, gas)]);
+        p.frames(20);
+        p.frame(vec![touch(6, TouchPhase::Move, gas + vec2(3.0, 3.0))]);
+        assert!(p.w.find("Gas").is_none(), "it is the large one by now");
+        p.frame(vec![touch(6, TouchPhase::End, gas)]);
+        assert!(p.wheel(Wheel::finish_raw).is_some(), "{size:?}: not meant");
         let watch = p.w.find("Watch it").expect("there");
         let apart = (watch.center() - pause.center()).length();
         assert!(apart < 2.0, "{size:?}: {watch:?} {pause:?}");
@@ -420,6 +509,16 @@ fn the_thumb_drives_again() {
         p.frames(3);
         assert!(p.wheel(Wheel::finish_raw).is_none() && p.wheel(Wheel::step_now) < 0);
         assert!(p.w.find("Gas").is_some() && p.w.find("Pause").is_some());
+        // The next one need not wait until the car stands.
+        p.frame(vec![touch(7, TouchPhase::Start, gas)]);
+        p.wait("the finish", |p| p.wheel(Wheel::finish_raw).is_some());
+        p.frame(vec![touch(7, TouchPhase::End, gas)]);
+        p.frames(62);
+        assert_eq!(p.wheel(Wheel::status), Status::Driving, "it still rolls");
+        p.frame(vec![touch(8, TouchPhase::Start, gas)]);
+        p.frame(vec![touch(8, TouchPhase::End, gas)]);
+        p.frames(3);
+        assert!(p.wheel(Wheel::finish_raw).is_none(), "{size:?}: anew");
         // And once more, to leave: "Stop" asks nothing.
         p.frame(vec![touch(4, TouchPhase::Start, gas)]);
         p.wait("the race is over", |p| {
@@ -431,4 +530,42 @@ fn the_thumb_drives_again() {
         p.frames(3);
         assert!(!p.v.is_driving(), "{size:?}");
     }
+}
+
+/// The button that helps is lit until the finish. Behind it *Restart* is what helps: nothing else is lit beside the large one, whatever was wrong before.
+#[test]
+fn nothing_is_lit_behind_the_finish() {
+    let mut p = Phone::new(UPRIGHT);
+    p.w.host.shell().session().store_finished(true);
+    p.drive();
+    let gas = p.at(Part::Gas);
+    let checkpoint = p.at(Part::Button(Does::Respawn));
+    let light = p.w.ctx.global_style().visuals.selection.bg_fill;
+    let is_lit = |p: &Phone| {
+        let mut there = p.w.grounds.iter();
+        there.any(|(r, ground)| r.contains(checkpoint) && *ground == light)
+    };
+    p.frame(vec![touch(1, TouchPhase::Start, gas)]);
+    p.wait("driving", |p| p.wheel(|w| w.kmh()) > 40);
+    // As after a crash.
+    p.v.driving.hint.is_there_now();
+    p.frames(1);
+    assert!(is_lit(&p), "underway");
+    p.wait("the finish", |p| p.wheel(Wheel::finish_raw).is_some());
+    p.v.driving.hint.is_there_now();
+    p.frame(vec![touch(1, TouchPhase::End, gas)]);
+    assert!(!is_lit(&p), "at the finish");
+    p.wait("the race is over", |p| {
+        p.wheel(Wheel::status) == Status::Over
+    });
+    p.frames(40);
+    assert!(
+        !is_lit(&p) && p.w.find("Gas").is_none(),
+        "beside the large one"
+    );
+    // And not in the next try.
+    p.frame(vec![touch(2, TouchPhase::Start, gas)]);
+    p.frame(vec![touch(2, TouchPhase::End, gas)]);
+    p.frames(3);
+    assert!(!is_lit(&p) && p.w.find("Gas").is_some());
 }

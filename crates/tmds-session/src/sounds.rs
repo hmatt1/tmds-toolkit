@@ -33,6 +33,8 @@ use crate::session::{Session, State};
 /// A sound, or something to be seen, with a switch of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Effect {
+    /// The environment's music.
+    Music,
     Engine,
     NearestEngine,
     Checkpoint,
@@ -70,7 +72,8 @@ impl Effect {
         Self::ALL.into_iter().filter(|e| !e.is_sound())
     }
 
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
+        Self::Music,
         Self::Engine,
         Self::NearestEngine,
         Self::Checkpoint,
@@ -92,6 +95,7 @@ impl Effect {
     /// For people.
     pub fn title(self) -> &'static str {
         match self {
+            Self::Music => "Music",
             Self::Engine => "Engine",
             Self::NearestEngine => "Engine of the nearest other car",
             Self::Checkpoint => "Checkpoints",
@@ -128,7 +132,7 @@ impl Effect {
 
     /// Whether it can be chosen whose it is.
     pub fn has_whose(self) -> bool {
-        self.is_sound() && self != Self::CountdownBeeps
+        self.is_sound() && !matches!(self, Self::Music | Self::CountdownBeeps)
             || matches!(self, Self::TyreSmoke | Self::CarLights)
     }
 }
@@ -295,8 +299,9 @@ pub struct EffectChange {
 const NOBODYS: &str = "the countdown belongs to nobody, so it has no whose";
 
 impl EffectsSet {
-    fn fields(&self) -> [(Effect, Change<EffectChange>); 16] {
+    fn fields(&self) -> [(Effect, Change<EffectChange>); 17] {
         [
+            (Effect::Music, self.music),
             (Effect::Engine, self.engine),
             (Effect::NearestEngine, self.nearest_engine),
             (Effect::Checkpoint, self.checkpoint),
@@ -320,6 +325,7 @@ impl EffectsSet {
     pub fn one(e: Effect, to: EffectChange) -> Self {
         let mut c = Self::of();
         let field = match e {
+            Effect::Music => &mut c.music,
             Effect::Engine => &mut c.engine,
             Effect::NearestEngine => &mut c.nearest_engine,
             Effect::Checkpoint => &mut c.checkpoint,
@@ -375,6 +381,9 @@ impl Edit for EffectsSet {
                 Change::To(c) => {
                     if c.whose.is_some() && !e.has_whose() {
                         let (text, field) = match e {
+                            Effect::Music => {
+                                ("the music belongs to nobody, so it has no whose", "music")
+                            }
                             Effect::RaceDisplay => (
                                 "there is only one race display, so it has no whose",
                                 "race_display",
@@ -500,6 +509,8 @@ impl State {
             | Effect::CountdownBeeps
             | Effect::CountdownPictures
             | Effect::StartLamps => How::Exact,
+            // Which piece it is and how it sounds are the game's; it goes on there while the race stands.
+            Effect::Music => How::PartlyOurs,
             // The clock's place and digits; how long it comes from white, and what is there then; where the sky stands.
             Effect::RaceDisplay | Effect::Fades | Effect::TurningSky => How::PartlyOurs,
             // Whoever's it is: what it adds is a guess.
@@ -515,7 +526,7 @@ impl State {
     pub fn in_the_game(&self, e: Effect) -> bool {
         match e {
             Effect::GuessedBraking => false,
-            Effect::NearestEngine | Effect::TurningSky | Effect::Fades => true,
+            Effect::Music | Effect::NearestEngine | Effect::TurningSky | Effect::Fades => true,
             _ => self.drive.is_on() && !self.is_of_others(e),
         }
     }
@@ -524,7 +535,7 @@ impl State {
 #[derive(Serialize)]
 pub struct EffectIs {
     pub on: bool,
-    /// `null` for the countdown, which is nobody's, and for what is the whole picture's.
+    /// `null` for the countdown and the music, which are nobody's, and for what is the whole picture's.
     pub whose: Option<ForWhom>,
     /// How sure it is for the followed ghost: `exact`, what the game would show or play for this drive; `worked_out` from where the car was;
     /// `partly_ours`, where some of it is our own choice; `ours`. While somebody drives, for their car. With `whose: all`, for the least certain of
@@ -541,6 +552,7 @@ pub struct EffectsAre {
     pub preset: Option<Preset>,
     /// The same for what is seen.
     pub seen: Option<SeenPreset>,
+    pub music: EffectIs,
     pub engine: EffectIs,
     pub nearest_engine: EffectIs,
     pub checkpoint: EffectIs,
@@ -574,6 +586,7 @@ impl EffectsGet {
         Ok(EffectsAre {
             preset: s.doc.preset(),
             seen: s.doc.seen_preset(),
+            music: is(Effect::Music),
             engine: is(Effect::Engine),
             nearest_engine: is(Effect::NearestEngine),
             checkpoint: is(Effect::Checkpoint),
@@ -1222,13 +1235,29 @@ impl Listening {
                 rpm_from_speed: c.is_made_up,
             })
             .collect();
-        self.ears.step(&Scene {
+        let mut heard = self.ears.step(&Scene {
             camera: &camera,
             camera_speed,
             cars: &now,
             countdown: countdown.filter(|_| on(Effect::CountdownBeeps, true)),
             die: die(step),
-        })
+        });
+        if on(Effect::Music, true) {
+            // First, so that it is there however much else is heard.
+            heard.insert(0, music(race.env));
+        }
+        heard
+    }
+}
+
+/// The race's music, as loud as the game sets it. It has no beginning here: whoever plays it lets it go on.
+fn music(env: Environment) -> Heard {
+    Heard {
+        play: u32::MAX,
+        sound: Sound::Music(env),
+        volume: 126,
+        pan: 0,
+        pitch: 0,
     }
 }
 

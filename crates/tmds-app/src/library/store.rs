@@ -142,6 +142,8 @@ pub struct Kept {
     /// Loading the list does, or reading bytes, or a change that brings bytes, or one that brings none.
     pub on_load: Option<Trouble>,
     pub on_read: Option<Trouble>,
+    /// Nobody gets an answer about these files.
+    pub silent: std::collections::BTreeSet<String>,
     pub on_keep: Option<Trouble>,
     pub on_forget: Option<Trouble>,
     /// Or storing what somebody has chosen.
@@ -215,6 +217,9 @@ impl Store for Memory {
     fn read(&mut self, file: &str, len: u64) -> Answer<Vec<u8>> {
         let kept = self.kept()?;
         kept.on_read.map_or(Ok(()), Err)?;
+        if kept.silent.contains(file) {
+            return Err(Trouble::Busy);
+        }
         let bytes = kept.files.get(file).ok_or(Trouble::Damaged)?;
         let hash = sha1_smol::Sha1::from(bytes).digest().to_string();
         if bytes.len() as u64 != len || hash != file && bin_name(&hash) != file {

@@ -19,8 +19,8 @@ same library in turns: nothing of the recycle bin may be lost by it. To be done 
 With `--rom`, a visitor goes the whole way, with clicks and keys (`walk.js`, in the build for tests): adds the game, drives, keeps it, comes back, races
 against it, saves it as a file, and opens that in a browser that has never seen it. In another profile everything that takes a drive away is tried: undone, from
 another track, forgotten, and a download that nobody can vouch for. In a last one somebody hears the race, colours the lines by speed and edits a drive, and
-finds all of it again after the browser was started anew. Then the app stops soon after it has opened what was looked at last, which must happen only once. At the
-end somebody hunts: finish after finish, with a storage that is full for a while, and a page that goes right behind the line.
+finds all of it again after the browser was started anew. Somebody listens to the music, holds it, saves it, and hears it while they drive. Then the app stops soon after it has opened what was looked at last,
+which must happen only once. At the end somebody hunts: finish after finish, with a storage that is full for a while, and a page that goes right behind the line.
 
 Only Python's own library is needed. Nothing leaves this computer.
 """
@@ -170,11 +170,11 @@ def browsers():
                 yield name, found
 
 
-def command(name, program, profile, url, private):
+def command(name, program, profile, url, private, more=()):
     if name == "Firefox":
         return [program, "--headless", "--no-remote", "-profile", profile] + (["-private-window", url] if private else [url])
     window = {"Chrome": "--incognito", "Edge": "--inprivate"}[name]
-    return [program, "--headless=new", "--user-data-dir=" + profile, "--no-first-run", "--mute-audio", "--enable-unsafe-webgpu", "--window-size=1280,800"] + ([window] if private else []) + [url]
+    return [program, "--headless=new", "--user-data-dir=" + profile, "--no-first-run", "--mute-audio", "--enable-unsafe-webgpu", "--window-size=1280,800", *more] + ([window] if private else []) + [url]
 
 
 def stop(process, profile):
@@ -193,10 +193,10 @@ def stop(process, profile):
     time.sleep(2)
 
 
-def visit(name, program, profile, path, private=False, seconds=150):
+def visit(name, program, profile, path, private=False, seconds=150, more=()):
     before = len(results)
     url = f"http://127.0.0.1:{PORT}{path}"
-    process = subprocess.Popen(command(name, program, profile, url, private), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    process = subprocess.Popen(command(name, program, profile, url, private, more), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + seconds
     while len(results) == before and time.time() < end:
         time.sleep(0.2)
@@ -209,13 +209,15 @@ def visit(name, program, profile, path, private=False, seconds=150):
 def walk(name, program):
     """The way of a visitor, in profiles of its own. How many steps have failed."""
     failed = 0
-    profiles = [tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(8)]
-    mine, other, third, fourth, fifth, sixth, seventh, eighth = profiles
+    profiles = [tempfile.mkdtemp(prefix=f"tmds-{name}-") for _ in range(9)]
+    mine, other, third, fourth, fifth, sixth, seventh, eighth, ninth = profiles
     try:
         # "runs" has a profile without "stops" before it: that one writes its note several times, the browser brings notes to the disk only now and
         # then, and it is killed at the end of a visit. An older note is then still there, and counts as left.
-        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("place", seventh), ("runs", seventh), ("hunt", eighth), ("leaves", eighth)):
-            got = visit(name, program, profile, f"/walk/?run={run}", seconds=120)
+        for run, profile in (("first", mine), ("back", mine), ("other", other), ("gone", third), ("after", third), ("closed", fourth), ("evening", fifth), ("morning", fifth), ("place", sixth), ("stops", sixth), ("place", seventh), ("runs", seventh), ("music", eighth), ("hunt", ninth), ("leaves", ninth)):
+            # A script's click is nobody's, so a browser would hold the sound back.
+            more = ["--autoplay-policy=no-user-gesture-required"] if run == "music" else []
+            got = visit(name, program, profile, f"/walk/?run={run}", seconds=120, more=more)
             if got and "home" in got:
                 print(f"{name} cannot show the app here, so nobody has walked through it")
                 return 0
@@ -229,6 +231,15 @@ def walk(name, program):
         for profile in profiles:
             shutil.rmtree(profile, ignore_errors=True)
     return failed
+
+
+def again_in(name, profile):
+    """Another profile like this one, which goes."""
+    new = tempfile.mkdtemp(prefix=f"tmds-{name}-")
+    if name == "Firefox":
+        shutil.copy(os.path.join(profile, "user.js"), new)
+    shutil.rmtree(profile, ignore_errors=True)
+    return new
 
 
 def main():
@@ -254,11 +265,31 @@ def main():
                 for pref in ('"browser.sessionstore.resume_from_crash", false', '"toolkit.startup.max_resumed_crashes", -1', '"browser.aboutwelcome.enabled", false', '"datareporting.policy.dataSubmissionEnabled", false', '"app.update.enabled", false', '"media.volume_scale", "0.0"', '"dom.webgpu.enabled", true'):
                     f.write(f"user_pref({pref});\n")
         try:
-            for run in ("first", "second", "private") + (("live",) if a.live else ()):
+            runs = ["first", "second", "private"] + (["live"] if a.live else [])
+            has_hung = False
+            while runs:
+                run = runs.pop(0)
                 got = visit(name, program, profile, f"/store.html?run={run}", private=run == "private")
-                if not got:
-                    print(f"{name}, {run}: NO ANSWER")
-                    failed += 1
+                if not got or got.get("hangs"):
+                    where = got["hangs"] if got else "NO ANSWER"
+                    # Seen a few times in Chrome, with every version of the app: its database does not answer, right after pages were closed in the middle
+                    # of their work. Once may be the browser. What was checked before it hung counts all the same.
+                    again = run == "first" and not has_hung
+                    print(f"{name}, {run}: IT HANGS: {where}." + (" Once more, from the beginning." if again else ""), flush=True)
+                    if got:
+                        bad = {k: v for k, v in got["out"].items() if v is not True}
+                        failed += len(bad)
+                        for k, v in bad.items():
+                            print(f"  FAILED {k}: {v}")
+                    if not again:
+                        failed += 1
+                        if run == "first":
+                            runs.remove("second")
+                            print(f"{name}, second: not tried, as there is nothing from the first visit")
+                        continue
+                    has_hung = True
+                    profile = again_in(name, profile)
+                    runs.insert(0, run)
                     continue
                 bad = {k: v for k, v in got["out"].items() if v is not True}
                 failed += len(bad)

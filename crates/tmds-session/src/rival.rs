@@ -137,6 +137,11 @@ impl State {
         best.filter(|_| track == here)
     }
 
+    /// Whether the host has said which is the person's best drive here, or that there is none. Else nobody may claim either.
+    pub fn knows_my_best(&self) -> bool {
+        self.before() != Before::Unknown
+    }
+
     fn before(&self) -> Before {
         let here = self.race.as_ref().map(|r| r.source);
         match self.rivals.best {
@@ -274,6 +279,14 @@ impl Session {
         let s = self.state_mut();
         if s.rivals.best != Some((track, best)) {
             s.rivals.best = Some((track, best));
+            s.revision += 1;
+        }
+    }
+
+    /// The host cannot say any more which is the best on this track: nothing is claimed until it can.
+    pub fn best_is_unclear(&mut self, track: TrackSource) {
+        let s = self.state_mut();
+        if s.rivals.best.take_if(|b| b.0 == track).is_some() {
             s.revision += 1;
         }
     }

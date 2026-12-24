@@ -66,6 +66,18 @@ fn become_of(s: &State) -> String {
     }
 }
 
+/// The same as a sentence, for whoever leaves the finish.
+pub fn what_became_of_it(s: &State) -> &'static str {
+    match s.at_finish().map(|a| a.fate) {
+        Some(Fate::Stored) => "This drive is stored.",
+        Some(Fate::OnlyHere) => {
+            "This drive is not stored yet. It stays open in this window, and is tried again."
+        }
+        Some(Fate::Binned) => "This drive is in the recycle bin.",
+        Some(Fate::Waits) | None => "This drive is being stored.",
+    }
+}
+
 /// Whether the finish at the wheel is stored by itself, or already is. Only the person's own: a program's is never.
 fn is_by_itself(s: &State) -> bool {
     s.drive.wheel().is_some_and(|w| {

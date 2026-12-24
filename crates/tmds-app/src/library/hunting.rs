@@ -95,11 +95,18 @@ impl TmdsApp {
         self.has_saved_them(ctx);
         let library = &self.desk.library;
         let hunt = &mut self.desk.hunt;
-        let could = library.keeps() && (hunt.could || library.keeps_new());
+        // As long as nobody knows what is stored, all of them are held: they are written as soon as the list is there, if the box says so.
+        let is_unknown = library.is_unknown();
+        let could = library.keeps() && (hunt.could || library.keeps_new() || is_unknown);
         // The box is ticked again.
         hunt.tries |= could && !hunt.could;
         hunt.could = could;
-        self.host.shell().session().store_finished(could);
+        {
+            let mut session = self.host.shell().session();
+            session.store_finished(could);
+            // The box may not be ticked: until that is known, nothing is left behind anywhere either.
+            session.leaves_no_notes(is_unknown);
+        }
         #[cfg(target_arch = "wasm32")]
         self.look_for_left_ones();
         if self.can_add() {
@@ -107,8 +114,9 @@ impl TmdsApp {
             if !new.is_empty() {
                 self.desk.hunt.try_again();
                 let library = &mut self.desk.library;
-                // It may only have been refused for a moment.
-                if library.trouble() == Some(Trouble::Refused) && !library.is_busy() {
+                // It may only have been refused for a moment, or not have answered.
+                let is_refused = library.trouble() == Some(Trouble::Refused);
+                if (is_refused || library.is_unread()) && !library.is_busy() {
                     library.load();
                 }
             }

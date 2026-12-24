@@ -20,7 +20,7 @@ use tmds_sim::{CarModel, SetupError, TrackMap};
 
 use super::camera::Mode;
 use super::drive_hint::{self, Hint};
-use super::finish_line::{needs_no_card, stored_besides};
+use super::finish_line::{needs_no_card, stored_besides, what_became_of_it};
 use super::garage::Car;
 use super::ghost_ui::{gap_color, raw_time};
 use super::{Opened, Playback, TracksView};
@@ -462,6 +462,7 @@ fn rivals(p: &Playback, w: &mut Widgets<'_>) {
         let has_gold = s.race.as_ref().is_some_and(|r| r.entry(gold).is_some());
         let mine = match best {
             Some(t) => of("My best", Some(t)),
+            None if !s.knows_my_best() => "My best \u{b7} not known yet".to_owned(),
             None if has_gold => "My best \u{b7} none yet, so gold".to_owned(),
             None => "My best \u{b7} none yet".to_owned(),
         };
@@ -712,6 +713,10 @@ impl TracksView {
 
     /// Whether the finish is so new that whoever presses something has not seen it yet. To be asked in every pass.
     pub(super) fn has_just_finished(&mut self, ctx: &egui::Context) -> bool {
+        self.has_finished_within(ctx, TOO_SOON)
+    }
+
+    pub(super) fn has_finished_within(&mut self, ctx: &egui::Context, seconds: f64) -> bool {
         let finished = {
             let s = self.playback.state();
             s.drive.wheel().is_some_and(|w| w.finish_raw().is_some())
@@ -719,7 +724,7 @@ impl TracksView {
         let now = crate::widgets::time(ctx);
         let since = finished.then(|| *self.driving.finished_at.get_or_insert(now));
         self.driving.finished_at = since;
-        since.is_some_and(|at| now - at < TOO_SOON)
+        since.is_some_and(|at| now - at < seconds)
     }
 
     // --- the bar --------------------------------------------------------------------------------------------
@@ -823,11 +828,12 @@ impl TracksView {
             w.button_for_all(fit.button("Back 2 s", key(3)), &hover, back(looks_back));
             w.enabled = true;
             let hover = if is_stored {
-                "Stop driving. This drive is stored."
+                let became = what_became_of_it(&self.playback.state());
+                format!("Stop driving. {became}")
             } else {
-                "Stop driving, and choose what becomes of this drive"
+                "Stop driving, and choose what becomes of this drive".into()
             };
-            stop = w.button_here(button("Stop"), hover);
+            stop = w.button_here(button("Stop"), &hover);
             open_keys = w.button_here(button("Keys"), "Which keys do what, and choosing others");
             let is_open = self.sound_open.get();
             let studio = &self.playback.studio;

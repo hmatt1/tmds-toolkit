@@ -34,6 +34,8 @@ mod film_making_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod film_tests;
 mod finish_line;
+#[cfg(test)]
+pub use finish_line::what_became_of_it;
 mod fit;
 mod foreground;
 mod garage;
