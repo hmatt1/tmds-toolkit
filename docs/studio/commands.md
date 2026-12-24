@@ -193,6 +193,22 @@ Parameters here are the plan, not yet the promise. Each milestone's own design s
 | `project.get` | Q | | name, unsaved changes, what is missing |
 | `prefs.get`, `prefs.set`, `prefs.reset` | Q, V, V | the preferences | |
 
+### The track builder (M21)
+
+Designed in [track-builder.md](track-builder.md) 5.3, which has the rules. **All of it is built.** A track is named `t4`, or `last`; without `track` the one in the builder is meant.
+
+| Command | Kind | Parameters | Notes |
+|---|---|---|---|
+| `build.new`, `build.copy` | R | `environment` / `track`?, `name`?, `open`? | the track's name. No step: undo never makes a track vanish |
+| `build.open`, `build.close` | V | `track` | |
+| `build.list`, `build.get` | Q | `track`? | names only with `names: true` |
+| `build.place` | E | `blocks`, `replace`? | all or none. `occupied` without `replace` |
+| `build.move` | E | `block`, `cell`?, `rotation`?, `replace`? | |
+| `build.remove` | E | `blocks` | a block is meant by what it is and its cell: `{ "block": "sta/0x07", "cell": [12, 0, 6] }` |
+| `build.set` | E | `name`?, `laps`? | |
+| `build.go_back` | E | `when` | a state from before an earlier visit |
+| `build.ends`, `build.fits` | Q | `end`, `limit`? | open ends, and what goes on there |
+
 ### R1 Library (M12)
 
 Designed in M12's `library.md` §9. It and this page agree on names and kinds.
@@ -385,7 +401,8 @@ call or inside `jobs.get`:
 | `conflict` | 1008 | 7 | somebody has changed it since (`by`: `person`, `c3`), or what a job was for is gone |
 | `unsaved_changes` | 1009 | 7 | |
 | `exists` | 1010 | 7 | the target is there and `overwrite` was not given (built) |
-| `not_allowed` | 1011 | 8 | this caller, folder or address may not. `why`: `no_right` with `right`, `folder`, `link`, `game`, `tool` |
+| `occupied` | 1017 | 7 | another block is there and `replace` was not given; `by` lists what is there (built) |
+| `not_allowed` | 1011 | 8 | this caller, folder or address may not. `why`: `no_right` with `right`, `folder`, `link`, `game`, `tool`, `persons_track` |
 | `unavailable` | 1012 | 9 | this host, computer or browser cannot; `why`, such as `no_window` (with `instead`), `no_files`, `not_here`, `no_dry_run`, `other_version`, `only_in_the_cloud`, `storage_refused`, `newer_version`, `no_gpu`, `no_encoder` |
 | `cancelled` | 1013 | 10 | a job was called off (built for imports) |
 | `busy` | 1014 | 11 | try again later: too many waiting calls, somebody is driving, or another window holds the library (`why`: `library_in_use`) |

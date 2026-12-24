@@ -1,0 +1,795 @@
+//! The commands and queries about tracks that are built here. Their parameters and documentation are with all others in `commands.rs`.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use tmds_core::build::{Block, Cannot, End, Layout};
+use tmds_core::custom::Missing;
+use tmds_core::pieces::Environment;
+use tmds_core::tracks::{DupOutcome, GRID_SIZE, PlaceOptions, place};
+
+use super::{
+    BlockKit, Building, BuiltTrack, LAPS, MAX_TRACKS, Record, block_name, parse_block_name,
+    track_key,
+};
+use crate::commands::{
+    Around, BuildClose, BuildCopy, BuildEnds, BuildFits, BuildGet, BuildGoBack, BuildList,
+    BuildMove, BuildNew, BuildOpen, BuildPlace, BuildRemove, BuildSet, Done, Edit, View, ViewCx,
+    within,
+};
+use crate::document::{Document, EditCx, Part, Value};
+use crate::error::{Error, Kind};
+use crate::history::{By, Caller};
+use crate::names::seconds;
+use crate::own::clean_name;
+use crate::session::Session;
+use crate::shape::Shape;
+
+/// A track as a command names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackRef {
+    Number(u32),
+    /// The one that the caller has made last.
+    Last,
+}
+
+impl Shape for TrackRef {
+    fn schema() -> Json {
+        json!({ "type": "string",
+            "description": "A track that is built here, like `t4`, or `last`: the one that you have made last." })
+    }
+}
+
+fn object(fields: &Json, required: &[&str]) -> Json {
+    json!({ "type": "object", "properties": fields, "required": required, "additionalProperties": false })
+}
+
+fn block_schema() -> Json {
+    json!({ "type": "string", "description": "Which block, like `sta/0x07`." })
+}
+
+fn cell_schema() -> Json {
+    json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 19 }, "minItems": 3, "maxItems": 3,
+        "description": "x, y and z, each from 0 to 19. y is the height, with the ground at 0." })
+}
+
+/// A block that is to be put somewhere.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewBlock {
+    pub block: String,
+    pub cell: [i32; 3],
+    #[serde(default)]
+    pub rotation: i32,
+}
+
+impl NewBlock {
+    pub fn of(env: Environment, b: Block) -> Self {
+        Self {
+            block: block_name(env, b.id),
+            cell: b.cell.map(i32::from),
+            rotation: b.turn.into(),
+        }
+    }
+
+    fn read(&self, env: Environment) -> Result<Block, Error> {
+        Ok(Block {
+            id: known_name(env, &self.block)?,
+            cell: read_cell(self.cell)?,
+            turn: read_rotation(self.rotation)?,
+        })
+    }
+}
+
+impl Shape for NewBlock {
+    fn schema() -> Json {
+        let rotation = json!({ "type": "integer", "minimum": 0, "maximum": 3, "description": "Quarter turns; 0 if it is left out." });
+        object(
+            &json!({ "block": block_schema(), "cell": cell_schema(), "rotation": rotation }),
+            &["block", "cell"],
+        )
+    }
+}
+
+/// A block that is there, by what it is and its cell: if there is another one by now, it is not meant.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockAt {
+    pub block: String,
+    pub cell: [i32; 3],
+}
+
+impl BlockAt {
+    pub fn of(env: Environment, b: Block) -> Self {
+        Self {
+            block: block_name(env, b.id),
+            cell: b.cell.map(i32::from),
+        }
+    }
+
+    fn find(&self, layout: &Layout) -> Result<usize, Error> {
+        let id = known_name(layout.environment(), &self.block)?;
+        let cell = read_cell(self.cell)?;
+        let mut all = layout.blocks();
+        let found = all.find(|(_, b)| (b.id, b.cell) == (id, cell));
+        found.map(|(place, _)| place).ok_or_else(|| {
+            let text = format!("there is no {} at {:?} any more", self.block, self.cell);
+            Error::new(Kind::NotFound, text)
+        })
+    }
+}
+
+impl Shape for BlockAt {
+    fn schema() -> Json {
+        object(
+            &json!({ "block": block_schema(), "cell": cell_schema() }),
+            &["block", "cell"],
+        )
+    }
+}
+
+/// An open end, by the cell in which the road ends and the side it leaves it on.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndAt {
+    pub cell: [i32; 3],
+    pub side: SideName,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum SideName {
+    #[serde(rename = "+z")]
+    Z,
+    #[serde(rename = "+x")]
+    X,
+    #[serde(rename = "-z")]
+    BackZ,
+    #[serde(rename = "-x")]
+    BackX,
+}
+
+impl SideName {
+    const ALL: [Self; 4] = [Self::Z, Self::X, Self::BackZ, Self::BackX];
+}
+
+impl EndAt {
+    pub fn of(e: &End) -> Self {
+        Self {
+            cell: e.cell.map(i32::from),
+            side: SideName::ALL[usize::from(e.side) % 4],
+        }
+    }
+}
+
+impl Shape for EndAt {
+    fn schema() -> Json {
+        let side =
+            json!({ "enum": ["+z", "+x", "-z", "-x"], "description": "Where the road goes on." });
+        object(
+            &json!({ "cell": cell_schema(), "side": side }),
+            &["cell", "side"],
+        )
+    }
+}
+
+fn known_name(env: Environment, name: &str) -> Result<u8, Error> {
+    let bad = |text: &str| Error::invalid(text).with("field", "block");
+    let (e, id) = parse_block_name(name).ok_or_else(|| bad("a block is named like sta/0x07"))?;
+    if e == env {
+        Ok(id)
+    } else {
+        let e = bad("this track is of another environment than the block");
+        Err(e.with("why", "environment"))
+    }
+}
+
+fn read_cell(cell: [i32; 3]) -> Result<[u8; 3], Error> {
+    let most = i32::from(GRID_SIZE) - 1;
+    if cell.iter().all(|c| (0..=most).contains(c)) {
+        Ok(cell.map(|c| c as u8))
+    } else {
+        Err(Error::out_of_range("each number of a cell", 0.0, most.into()).with("field", "cell"))
+    }
+}
+
+fn read_rotation(r: i32) -> Result<u8, Error> {
+    let r = within("rotation", r.into(), (0.0, 3.0)).map_err(|e| e.with("field", "rotation"))?;
+    Ok(r as u8)
+}
+
+/// Why a block can't be there, for a script and for a person.
+pub(super) fn cannot(why: Cannot) -> Error {
+    let word = match why {
+        Cannot::Full => return Error::too_large("blocks in a track", tmds_core::build::MAX_BLOCKS),
+        Cannot::Unknown(_) => {
+            return Error::new(Kind::NotFound, why.to_string()).with("field", "block");
+        }
+        Cannot::Turn(_) => "rotation",
+        Cannot::Outside => "outside",
+        Cannot::TooHigh(_) => "too_high",
+        Cannot::OnlyGround => "only_ground",
+        Cannot::OnlyRaised => "only_raised",
+    };
+    Error::invalid(why.to_string()).with("why", word)
+}
+
+fn kit(b: &Building) -> Result<&Arc<BlockKit>, Error> {
+    let text = "the blocks are in the game: open that first";
+    b.kit().ok_or_else(|| Error::needs("game", text))
+}
+
+impl Building {
+    /// Which track is meant, and that it is there.
+    fn number(&self, doc: &Document, track: Option<TrackRef>, who: Caller) -> Result<u32, Error> {
+        let number = match track {
+            Some(TrackRef::Number(n)) => Some(n),
+            Some(TrackRef::Last) => {
+                let mine = self.records.iter().filter(|(_, r)| r.made_by == Some(who));
+                mine.map(|(n, _)| *n).max()
+            }
+            None => self.open,
+        };
+        let Some(number) = number else {
+            let text = "no track is in the builder: say which one with `track`";
+            return Err(Error::needs("track", text));
+        };
+        if doc.built(number).is_none() {
+            let text = format!("there is no track {}", track_key(number));
+            return Err(Error::new(Kind::NotFound, text));
+        }
+        Ok(number)
+    }
+}
+
+/// Changes one track. `change` makes the new one of the old one.
+fn change(
+    cx: &mut EditCx,
+    around: &Around<'_>,
+    track: Option<TrackRef>,
+    change: impl FnOnce(&BlockKit, &Record, &mut BuiltTrack) -> Result<(), Error>,
+) -> Result<u32, Error> {
+    let Around(_, building, who) = around;
+    let kit = kit(building)?;
+    let number = building.number(cx.doc(), track, *who)?;
+    let (Some(old), Some(record)) = (cx.doc().built(number).cloned(), building.record(number))
+    else {
+        return Err(Error::new(Kind::Internal, "a track without a record"));
+    };
+    if !record.may_change(*who) {
+        let text = "this track is the person's: work on a copy (`build.copy`), or ask them to let you build in it";
+        return Err(Error::new(Kind::NotAllowed, text).with("why", "persons_track"));
+    }
+    let mut new = (*old).clone();
+    change(kit, record, &mut new)?;
+    if new != *old {
+        cx.set(Part::Track(number), Some(Value::Track(Arc::new(new))));
+    }
+    Ok(number)
+}
+
+impl BlockKit {
+    /// Whether the game could load it: it tells blocks of a kind that touch each other apart by nine numbers (`docs/formats/tracks.md` 3.5), so one
+    /// with nine such neighbours gets none. Only a large block has room for so many.
+    fn has_too_many_alike(&self, layout: &Layout) -> bool {
+        let table = layout
+            .to_track(1, false)
+            .and_then(|t| t.table("built", None));
+        let library = self.library();
+        let placed = table.ok().and_then(|t| {
+            let options = PlaceOptions::default();
+            place(
+                "built",
+                &t,
+                &library.catalog,
+                &library.code,
+                options,
+                &|_| false,
+            )
+            .ok()
+        });
+        placed.is_some_and(|p| {
+            let mut all = p.pieces.iter();
+            all.any(|p| p.dup.outcome == DupOutcome::Exhausted)
+        })
+    }
+
+    /// Puts a block somewhere, new or moved from its place, and says what it takes the place of.
+    ///
+    /// # Errors
+    /// Why it can't be there; `occupied` if something is there and `replace` is not set.
+    pub fn put(
+        &self,
+        layout: &Layout,
+        block: Block,
+        moved: Option<usize>,
+        replace: bool,
+    ) -> Result<(Layout, Vec<Block>), Error> {
+        let placed = self.rules().place(layout, block, moved).map_err(cannot)?;
+        let (new, placed) = placed;
+        let gone: Vec<Block> = placed.replaced.into_iter().map(|(_, b)| b).collect();
+        if !replace && !gone.is_empty() {
+            let env = layout.environment();
+            let by: Vec<Json> = gone.iter().map(|b| told(env, *b)).collect();
+            let text = match gone.len() {
+                1 => "another block is there: `replace` takes it away".to_owned(),
+                n => format!("{n} other blocks are there: `replace` takes them away"),
+            };
+            return Err(Error::new(Kind::Occupied, text).with("by", by));
+        }
+        if self.has_too_many_alike(&new) && !self.has_too_many_alike(layout) {
+            let text = "the game can't load a block with so many of its own kind around it";
+            return Err(Error::invalid(text).with("why", "too_many_alike"));
+        }
+        Ok((new, gone))
+    }
+}
+
+/// A block in an answer.
+fn told(env: Environment, b: Block) -> Json {
+    json!({ "block": block_name(env, b.id), "cell": b.cell, "rotation": b.turn })
+}
+
+fn count(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
+}
+
+/// What was put somewhere, and what had to go for it.
+#[derive(Serialize)]
+pub struct Put {
+    pub track: String,
+    pub replaced: Vec<Json>,
+}
+
+impl Edit for BuildPlace {
+    type Out = Put;
+
+    fn words(&self) -> String {
+        format!("Put down {}", count(self.blocks.len(), "block"))
+    }
+
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Put, Error> {
+        let mut replaced = Vec::new();
+        if self.blocks.is_empty() {
+            return Err(Error::invalid("name at least one block").with("field", "blocks"));
+        }
+        let number = change(cx, around, self.track, |kit, _, t| {
+            let env = t.layout.environment();
+            for b in &self.blocks {
+                let (new, gone) = kit.put(&t.layout, b.read(env)?, None, self.replace)?;
+                t.layout = new;
+                replaced.extend(gone.into_iter().map(|b| told(env, b)));
+            }
+            Ok(())
+        })?;
+        Ok(Put {
+            track: track_key(number),
+            replaced,
+        })
+    }
+}
+
+impl Edit for BuildMove {
+    type Out = Put;
+
+    fn words(&self) -> String {
+        "Move a block".to_owned()
+    }
+
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Put, Error> {
+        if self.cell.is_none() && self.rotation.is_none() {
+            return Err(Error::invalid("say `cell`, `rotation` or both"));
+        }
+        let mut replaced = Vec::new();
+        let number = change(cx, around, self.track, |kit, _, t| {
+            let env = t.layout.environment();
+            let place = self.block.find(&t.layout)?;
+            let Some(mut b) = t.layout.get(place) else {
+                return Ok(());
+            };
+            let old = b;
+            if let Some(cell) = self.cell {
+                b.cell = read_cell(cell)?;
+            }
+            if let Some(r) = self.rotation {
+                b.turn = read_rotation(r)?;
+            }
+            if b == old {
+                return Ok(());
+            }
+            let (new, gone) = kit.put(&t.layout, b, Some(place), self.replace)?;
+            t.layout = new;
+            replaced.extend(gone.into_iter().map(|b| told(env, b)));
+            Ok(())
+        })?;
+        Ok(Put {
+            track: track_key(number),
+            replaced,
+        })
+    }
+}
+
+impl Edit for BuildRemove {
+    type Out = Done;
+
+    fn words(&self) -> String {
+        format!("Take away {}", count(self.blocks.len(), "block"))
+    }
+
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+        change(cx, around, self.track, |_, _, t| {
+            for b in &self.blocks {
+                let place = b.find(&t.layout)?;
+                t.layout.take(place);
+            }
+            Ok(())
+        })?;
+        Ok(Done {})
+    }
+}
+
+impl Edit for BuildSet {
+    type Out = Done;
+
+    fn words(&self) -> String {
+        match (&self.name, self.laps) {
+            (Some(_), None) => "Rename the track".to_owned(),
+            (None, Some(n)) => format!("Set {}", count(n.max(0) as usize, "lap")),
+            _ => "Change the track".to_owned(),
+        }
+    }
+
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+        change(cx, around, self.track, |_, _, t| {
+            if let Some(name) = &self.name {
+                t.name = clean_name(name).map_err(|e| e.with("field", "name"))?;
+            }
+            if let Some(laps) = self.laps {
+                let limits = (LAPS.0.into(), LAPS.1.into());
+                let laps = within("laps", laps.into(), limits);
+                t.laps = laps.map_err(|e| e.with("field", "laps"))? as u8;
+            }
+            Ok(())
+        })?;
+        Ok(Done {})
+    }
+}
+
+impl Edit for BuildGoBack {
+    type Out = Done;
+
+    fn words(&self) -> String {
+        "Go back to how the track was before".to_owned()
+    }
+
+    fn run(self, cx: &mut EditCx, around: &Around<'_>) -> Result<Done, Error> {
+        change(cx, around, self.track, |_, record, t| {
+            let mut all = record.before.iter();
+            let state = all.find(|b| b.when == u64::from(self.when));
+            let state = state.ok_or_else(|| {
+                Error::new(Kind::NotFound, "there is no state of that moment any more")
+            })?;
+            (t.layout, t.laps) = (state.layout.clone(), state.laps);
+            Ok(())
+        })?;
+        Ok(Done {})
+    }
+}
+
+/// The track that was made.
+#[derive(Serialize)]
+pub struct Made {
+    pub track: String,
+}
+
+impl Session {
+    /// Puts a track into the project. That is no step: undo never makes one vanish.
+    pub(crate) fn add_track(&mut self, track: BuiltTrack, record: Record) -> Result<u32, Error> {
+        if self.state().doc.all_built().count() >= MAX_TRACKS {
+            return Err(Error::too_large("tracks in a project", MAX_TRACKS));
+        }
+        let number = self.next_ghost();
+        let value = Value::Track(Arc::new(track));
+        self.edit_at_start("A track", |cx| {
+            cx.set(Part::Track(number), Some(value));
+            Ok(())
+        })?;
+        self.took_number(number);
+        let building = &mut self.state_mut().building;
+        let version = building.next_version();
+        building
+            .records
+            .insert(number, Record { version, ..record });
+        Ok(number)
+    }
+
+    fn made_track(&mut self, track: BuiltTrack, by: By, open: bool) -> Result<Made, Error> {
+        let building = &mut self.state_mut().building;
+        let record = Record {
+            id: Some(building.new_id()),
+            changed: building.now,
+            // There was nothing before it that somebody could want back.
+            is_state_kept: true,
+            made_by: Some(by.who),
+            ..Record::default()
+        };
+        let number = self.add_track(track, record)?;
+        if open {
+            self.state_mut().building.open = Some(number);
+        }
+        Ok(Made {
+            track: track_key(number),
+        })
+    }
+}
+
+impl BuildNew {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Made, Error> {
+        let env = self.environment.core();
+        let kit = kit(&s.state().building)?.clone();
+        let name = match &self.name {
+            Some(n) => clean_name(n).map_err(|e| e.with("field", "name"))?,
+            None => free_name(&s.state().doc, "My track"),
+        };
+        let mut layout = Layout::new(env);
+        // Where the game's own new track has it, with the road going into the grid.
+        let start = kit.first_start(env).map(|id| Block {
+            id,
+            cell: [8, 0, 12],
+            turn: 0,
+        });
+        if let Some(start) = start {
+            layout = kit.put(&layout, start, None, false)?.0;
+        }
+        let laps = LAPS.0 + 1;
+        s.made_track(BuiltTrack { name, layout, laps }, by, self.open)
+    }
+}
+
+/// The first of *My track*, *My track 2* and so on that no track has.
+fn free_name(doc: &Document, wanted: &str) -> Arc<str> {
+    let is_free = |n: &str| doc.all_built().all(|(_, t)| &*t.name != n);
+    if is_free(wanted) {
+        return wanted.into();
+    }
+    // Among one more than there are tracks one is free.
+    let numbered = (2..=MAX_TRACKS + 2).map(|i| format!("{wanted} {i}"));
+    let mut free = numbered.filter(|n| is_free(n));
+    free.next().map_or_else(|| wanted.into(), Into::into)
+}
+
+impl BuildCopy {
+    pub(crate) fn run(self, s: &mut Session, by: By) -> Result<Made, Error> {
+        let state = s.state();
+        let number = state.building.number(&state.doc, self.track, by.who)?;
+        let Some(old) = state.doc.built(number) else {
+            return Err(Error::new(Kind::Internal, "a track that was there is not"));
+        };
+        let name = match &self.name {
+            Some(n) => clean_name(n).map_err(|e| e.with("field", "name"))?,
+            None => {
+                let short: String = old.name.chars().take(crate::own::MAX_NAME - 12).collect();
+                free_name(&state.doc, &format!("{} (copy)", short.trim_end()))
+            }
+        };
+        let copy = BuiltTrack {
+            name,
+            ..(**old).clone()
+        };
+        s.made_track(copy, by, self.open)
+    }
+}
+
+impl View for BuildOpen {
+    type Out = Done;
+
+    fn run(self, cx: &mut ViewCx<'_>) -> Result<Done, Error> {
+        let number = cx.building.number(cx.sight.doc, Some(self.track), cx.by)?;
+        cx.building.open = Some(number);
+        Ok(Done {})
+    }
+}
+
+impl View for BuildClose {
+    type Out = Done;
+
+    fn run(self, cx: &mut ViewCx<'_>) -> Result<Done, Error> {
+        cx.building.open = None;
+        Ok(Done {})
+    }
+}
+
+// --- queries ------------------------------------------------------------------------------------------------
+
+/// A track in the list.
+#[derive(Serialize)]
+pub struct TrackLine {
+    pub track: String,
+    pub name: String,
+    pub environment: String,
+    pub blocks: usize,
+    /// It is in the builder.
+    pub open: bool,
+    /// Whether the caller may change it.
+    pub may_change: bool,
+}
+
+#[derive(Serialize)]
+pub struct TrackList {
+    pub tracks: Vec<TrackLine>,
+}
+
+fn line(s: &Session, number: u32, t: &BuiltTrack) -> TrackLine {
+    let building = &s.state().building;
+    TrackLine {
+        track: track_key(number),
+        name: t.name.to_string(),
+        environment: t.layout.environment().name().to_lowercase(),
+        blocks: t.layout.len(),
+        open: building.open == Some(number),
+        may_change: building
+            .record(number)
+            .is_some_and(|r| r.may_change(s.asker())),
+    }
+}
+
+impl BuildList {
+    pub(crate) fn get(self, s: &Session) -> Result<TrackList, Error> {
+        let all = s.state().doc.all_built();
+        Ok(TrackList {
+            tracks: all.map(|(n, t)| line(s, n, t)).collect(),
+        })
+    }
+}
+
+/// Everything about a track.
+#[derive(Serialize)]
+pub struct TrackIs {
+    #[serde(flatten)]
+    pub line: TrackLine,
+    /// In the game's order.
+    pub list: Vec<Json>,
+    pub most_blocks: usize,
+    /// How often one drives round it: 1 without a multilap start.
+    pub laps: u8,
+    /// What it still needs to be raced to the end. Whether the road leads there nobody has looked.
+    pub missing: Vec<&'static str>,
+    /// The best time on exactly this layout.
+    pub best_s: Option<f64>,
+    /// Seconds since 1970, for `build.go_back`.
+    pub before: Vec<Json>,
+}
+
+pub(crate) fn missing_word(m: Missing) -> &'static str {
+    match m {
+        Missing::Blocks | Missing::Start => "start",
+        Missing::SingleStart(_) => "single_start",
+        Missing::Finish => "finish",
+        Missing::SeparateFinish => "no_other_finish",
+        Missing::Checkpoint => "checkpoint",
+        Missing::Laps => "laps",
+        Missing::AuthorRun => "drive",
+    }
+}
+
+/// The track that a query is about.
+fn asked(s: &Session, track: Option<TrackRef>) -> Result<(u32, &Arc<BuiltTrack>), Error> {
+    let state = s.state();
+    let number = state.building.number(&state.doc, track, s.asker())?;
+    let track = state.doc.built(number);
+    Ok((
+        number,
+        track.ok_or_else(|| Error::new(Kind::Internal, "a track that was there is not"))?,
+    ))
+}
+
+impl BuildGet {
+    pub(crate) fn get(self, s: &Session) -> Result<TrackIs, Error> {
+        let kit = kit(&s.state().building)?;
+        let (number, t) = asked(s, self.track)?;
+        let record = s.state().building.record(number);
+        let best = record.and_then(|r| r.best(kit.fingerprint(t)));
+        let env = t.layout.environment();
+        let state = |b: &super::Before| json!({ "when": b.when, "blocks": b.layout.len() });
+        Ok(TrackIs {
+            line: line(s, number, t),
+            list: t.layout.blocks().map(|(_, b)| told(env, b)).collect(),
+            most_blocks: tmds_core::build::MAX_BLOCKS,
+            laps: t.laps_driven(kit),
+            missing: kit.missing(t).into_iter().map(missing_word).collect(),
+            best_s: best.map(|b| seconds(b.time_raw)),
+            before: record.map_or_else(Vec::new, |r| r.before.iter().map(state).collect()),
+        })
+    }
+}
+
+/// An open end in an answer.
+#[derive(Serialize)]
+pub struct EndIs {
+    pub cell: [u8; 3],
+    pub side: SideName,
+    /// The block whose road ends there.
+    pub block: String,
+}
+
+#[derive(Serialize)]
+pub struct Ends {
+    pub ends: Vec<EndIs>,
+}
+
+fn not_yet() -> Error {
+    let text = "what goes with what is still being worked out";
+    Error::new(Kind::NotReady, text)
+}
+
+impl BuildEnds {
+    pub(crate) fn get(self, s: &Session) -> Result<Ends, Error> {
+        let kit = kit(&s.state().building)?;
+        let (_, t) = asked(s, self.track)?;
+        let env = t.layout.environment();
+        let ends = kit.ends(&t.layout).ok_or_else(not_yet)?;
+        let end = |e: End| {
+            let at = EndAt::of(&e);
+            EndIs {
+                cell: e.cell,
+                side: at.side,
+                block: t
+                    .layout
+                    .get(e.place)
+                    .map_or_else(String::new, |b| block_name(env, b.id)),
+            }
+        };
+        Ok(Ends {
+            ends: ends.into_iter().map(end).collect(),
+        })
+    }
+}
+
+/// A block that goes on from an end.
+#[derive(Serialize)]
+pub struct Fit {
+    pub block: String,
+    /// The ways to put it there, the smoothest first.
+    pub ways: Vec<Json>,
+    /// In how many of the game's tracks it follows that kind of block.
+    pub often: u32,
+}
+
+#[derive(Serialize)]
+pub struct FitList {
+    pub fits: Vec<Fit>,
+    /// How many there are in all.
+    pub total: usize,
+}
+
+impl BuildFits {
+    pub(crate) fn get(self, s: &Session) -> Result<FitList, Error> {
+        let kit = kit(&s.state().building)?;
+        let (_, t) = asked(s, self.track)?;
+        let env = t.layout.environment();
+        let limit = within("limit", self.limit.unwrap_or(8).into(), (1.0, 200.0))
+            .map_err(|e| e.with("field", "limit"))? as usize;
+        let ends = kit.ends(&t.layout).ok_or_else(not_yet)?;
+        let end = ends.iter().find(|e| EndAt::of(e) == self.end);
+        let end = end.ok_or_else(|| {
+            let text = "no road ends there: `build.ends` has them";
+            Error::new(Kind::NotFound, text)
+        })?;
+        let all = kit.offers(&t.layout, end).ok_or_else(not_yet)?;
+        let total = all.len();
+        let way = |b: &Block| json!({ "cell": b.cell, "rotation": b.turn });
+        let fit = |o: tmds_core::build::Offer| Fit {
+            block: block_name(env, o.id),
+            ways: o.ways.iter().map(way).collect(),
+            often: o.often,
+        };
+        Ok(FitList {
+            fits: all.into_iter().take(limit).map(fit).collect(),
+            total,
+        })
+    }
+}

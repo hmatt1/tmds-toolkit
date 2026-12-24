@@ -878,3 +878,7 @@ mod tests;
 #[cfg(test)]
 #[path = "bin_folder_tests.rs"]
 mod bin_tests;
+
+#[cfg(test)]
+#[path = "track_folder_tests.rs"]
+mod track_folder_tests;

@@ -127,12 +127,29 @@ impl<'a> Rules<'a> {
         Ok(())
     }
 
+    /// Whether it stands there in its raised form.
+    ///
+    /// # Errors
+    /// [`Cannot::Unknown`].
+    pub fn is_raised(&self, env: Environment, block: Block) -> Result<bool, Cannot> {
+        Ok(block.cell[1] > 0 && self.piece(env, block.id)?.name2.is_some())
+    }
+
+    /// Whether a block takes no other's place. `cells` are those of the layout.
+    ///
+    /// # Errors
+    /// As [`Rules::footprint`].
+    pub fn is_free(&self, layout: &Layout, cells: &Cells, block: Block) -> Result<bool, Cannot> {
+        Ok(self.overlap(layout, cells, block, None)?.is_none())
+    }
+
     /// Whether pillars go down from it. The race gives them to every raised block that has parts for them, and looks only then what is
     /// below (`trackPieceCreatePillars`).
     fn has_pillars(&self, env: Environment, block: Block) -> Result<bool, Cannot> {
         let piece = self.piece(env, block.id)?;
-        let is_raised = block.cell[1] > 0 && piece.name2.is_some();
-        Ok(is_raised && piece.combo_parts.is_some() && block.cell[1] <= PILLARS_UP_TO)
+        Ok(self.is_raised(env, block)?
+            && piece.combo_parts.is_some()
+            && block.cell[1] <= PILLARS_UP_TO)
     }
 
     /// The cells of a block's own shape, without pillars, in the game's order.

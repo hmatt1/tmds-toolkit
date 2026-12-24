@@ -2,7 +2,7 @@
 
 Build a track from the game's own blocks, drive it at once, and find it again. The plan it belongs to is [tracks-and-blocks.md](tracks-and-blocks.md) (M21, T1.1 to T1.6). `more-tracks.md` is the page about driving on every track, on the branch of that name.
 
-**State: design, waiting for the owner (8).** Nothing of it can be used yet. Built so far are the rules of 1 without a window (`tmds-core/src/build/`), and their comparison with the game's own editor (6). `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried for this page with the game's files; **(proposed)** waits for the owner, all of them in 8.
+**State: decided and reviewed (8), step 1 is being built.** One can build with the hand in the window, find it again, and go back (1 to 5). Still missing in step 1: the test drive (2.4), which waits for driving on own tracks, the sentence about six blocks near the car (1.4), the recorded walk (6), and what a first model costs, in a browser too (5.5). `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried for this page with the game's files; what was decided is in 8.
 
 **In short**
 
@@ -33,8 +33,8 @@ Build a track from the game's own blocks, drive it at once, and find it again. T
 | Limit | When | Here |
 |---|---|---|
 | **126 blocks** | always (`editorGridIsFull`) | the same, always |
-| **Cost 260**, and a second one of 310, 300 or 290 (Stadium, Desert, Rally) | only until everything is unlocked, and not in puzzles | no limit; the details say how much of it a track takes **(proposed)** |
-| **Blocks from the shop** | until they are bought | all can be used; the details name those that the game sells **(proposed)** |
+| **Cost 260**, and a second one of 310, 300 or 290 (Stadium, Desert, Rally) | only until everything is unlocked, and not in puzzles | no limit; the details say how much of it a track takes |
+| **Blocks from the shop** | until they are bought | all can be used; the details name those that the game sells |
 | **Name:** 10 capital letters | typed on its keyboard | up to 64 characters of any kind. Only a copy for the game needs a short one, and is asked for it then |
 
 Neither money nor cost keeps a finished track from being raced in the game: only the editor looks at them ([custom-tracks.md](../formats/custom-tracks.md) 2.2).
@@ -56,14 +56,14 @@ It never asks whether the road connects or a checkpoint can be reached. **Nor wi
 | Overlaps | gone without a word | shown before the click: those that would go are marked, and it says how many |
 | Not possible | an error sound | why, in one sentence, while the block is still in the hand |
 | What is missing | one message at the end | all of it, at all times |
-| Undo | 35 | no limit on the number ([session.md](session.md) 5) |
+| Undo | 35 | no limit on the number ([session.md](session.md) 5), and the last five visits can be gone back to (4.4) |
 | The author's time | gone after each change, undo included | belongs to the layout it was driven on. Undo brings the layout back, and with it the time |
 | Height | up and down until it fits | an open end brings its height along |
 
 **Traps of the game itself** that a builder can fall into:
 
-- **More than nine blocks of one kind side by side:** the game can't load such a track. Such a block is refused, with the reason.
-- **Six blocks near the car:** the game writes where it should not ([collision.md](../formats/collision.md) 3.4). At least 7 of its own 90 races have such places. So this is a hint and no refusal, and it comes with step 2.
+- **A large block with nine of its own kind around it:** the game tells such neighbours apart by nine numbers, and can't load the tenth. It is refused, with the reason. Blocks of one cell never have so many.
+- **Six blocks near the car:** the game writes where it should not ([collision.md](../formats/collision.md) 3.4). At least 7 of its own 90 races have such places. So this is a hint and no refusal: *6 blocks are close together here. The game goes wrong at such a place, so a test drive stops there.*
 - **Rally's 45 and 57 in one column:** the game's editor can lose sight of the 57 ([custom-tracks.md](../formats/custom-tracks.md) 2.3), and it lets a 45 into a 57 or its pillars, so that both stand in each other. Here the grid is always that of the race, and the 57 is replaced like anything else.
 
 ## 2. For the person
@@ -73,45 +73,65 @@ Pictures of a first sketch were made with the real renderer and the real block p
 ### 2.1 The screen
 
 ```
-< Tracks   My first track   Rename                    Undo  Redo |  From here   TEST DRIVE
+< Tracks   My first track   Rename                               Undo  Redo  |  TEST DRIVE
 +--------------------+----------------------------------------------------------------+
-| Search             |                                          Follow   From above   |
-| Fits here | All |  |                                                                |
-| In use             |              the track, the grid on the ground,                |
-| [] [] [] []        |              the block in the hand with a green frame          |
+| Search             |                                                         View   |
+| Fits here | All    |                                                                |
+| [] [] [] []        |              the track, the grid on the ground,                |
+| [] [] [] []        |              an arrow at each open end,                        |
+| Also possible: 36  |              the block in the hand with a green frame          |
 | [] [] [] []        |                                                                |
-| Also possible: 36  |                                                                |
-| [] [] [] []        |     Click: put it here   R: turn   Page up, down: height       |
+|                    |     Click: put it here   R: turn   Page up, down: height       |
 +--------------------+----------------------------------------------------------------+
   To be raced it still needs a finish.  Show finish blocks              8 of 126 blocks
 ```
 
-At 390 points the pictures are one row below the track, and **Turn**, **Higher**, **Lower** and **Put it here** are buttons above it. The rest is the same.
+- At 390 points the pictures are one row below the track, and **Turn**, **Higher**, **Lower** and **Put it here** are buttons above it. The rest is the same.
+- **The hint at the bottom is there only until somebody has done each thing once:** what they have done goes, and with the last one the line. It comes back with the next visit only as long as something was never done.
+- **View** is one menu with *Follow the road*, *From above*, *Show all of it*, and *Only blocks in use* for the list.
+- A new track opens with its start block a little below the middle, looking along the road.
+
+**The first minute.** Somebody who has never built anything has a start, a curve and a finish, and drives them, without reading:
+
+1. *New track*, *Stadium*. The start stands there, an arrow at its end, and the first block that fits is in the hand and in its place already.
+2. Click, click: each click puts one down, and the next one is there. Another picture changes what is in the hand.
+3. *Show finish blocks* in the line below puts a finish into the hand, at the end of the road. Click.
+4. The line says *All it needs is there. Drive it to the finish.*, and **Test drive** is the one large button.
 
 ### 2.2 One block
 
 1. **Pick** a picture. It is in the hand from then on, until Esc.
-2. **See it:** the real block stands where it would go, half transparent, in a frame. Green: it goes there. Orange: *Replaces 2 blocks*, and those are marked. Red: it can't, and why.
+2. **See it:** the real block stands where it would go, half transparent, in a frame, with a sign beside the colour: a tick on green, it goes there; the number of blocks that would go on orange, and those are marked; a cross on red, and why it can't.
 3. **Click** puts it there. The next open end is chosen, and the hand is ready for the next one.
 
 | Does | Mouse and keys | Touch |
 |---|---|---|
-| Put it there | click | tap where, then **Put it here** |
+| Put it there | click | tap where, then **Put it here**, or **Replace 2 and put it here** |
 | Turn, around its middle | R, back with Shift+R | **Turn** |
 | Higher, lower | Page up, Page down | **Higher**, **Lower** |
-| Take away | click a block, then Del; or right click | tap a block, then **Remove** |
-| Pick up and move | drag a block | step 2 |
+| Choose a block that stands there | click, with nothing in the hand | tap |
+| Take the chosen one away | Del | **Remove** |
 | Undo, redo | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z | the buttons |
 | Nothing in the hand | Esc | tap the picture again |
 | Test drive, and back | Enter; Esc | the button |
 
-Near an open end the block snaps to it; elsewhere it follows the pointer over the grid at the chosen height. **R** first goes through the turns that fit, if there are any, and Shift lets go of the snapping for a moment.
+- **Each button of the mouse does one thing:** the left one builds, the right one looks around. Nothing is ever taken away by the right one.
+- **A double click puts one block:** after a click the hand takes no other for 0.35 seconds.
+- Near an open end the block snaps to it: as long as the pointer is within two columns of where it would stand. Elsewhere it follows the pointer over the grid at the chosen height. **R** first goes through the turns that fit, if there are several, and Shift lets go of the snapping for a moment.
+- **As long as the mouse rests after a click, the hand stays with the road,** which has gone on from under it. Without that the third click in the same place would put a block on the start.
+- A finger's tap only says where; **Put it here** puts it. Whoever takes a block by hand that does not go on from the end, like a tree, keeps it in the hand for the next one.
+
+**Which open end,** when there are several:
+
+- After a block has been put down it is the end of that block. If it has several, the one that goes on straightest; the others keep their arrows.
+- If it has none, as a finish, or if it closes a gap, it is the nearest one to it, else none, and the list shows all blocks.
+- **A click on an arrow** chooses that end. **N** or *Next end* goes from one to the next. (Not Tab, as first planned: that goes from button to button, and whoever works without a mouse needs it.) The chosen arrow is large and green, the others small.
 
 ### 2.3 The camera
 
 - **It never moves while somebody looks for a place.** Drag with the right button to turn, with the middle one or Shift to move, the wheel goes towards the pointer. On a phone: one finger turns, two move and zoom.
 - **Follow the road** (on at first): after a block has been put down, the camera glides on only if the next open end would be out of sight or hidden under the panel. It stops at the first touch.
-- **From above** and back is one key (T). **F** brings the whole track into view.
+- *From above* and back is also T, *Show all of it* also F.
 - After a test drive the camera stands exactly where it stood before.
 
 ### 2.4 Test drive
@@ -132,43 +152,56 @@ Always the first one that is true, below the track; a click on it helps.
 | No finish | To be raced it still needs a finish. | Show finish blocks |
 | Multilap, no checkpoint | With this start the track is driven in laps. It still needs a checkpoint. | Show checkpoints |
 | Multilap and a finish | With this start the finish is there already. Take the other one away. | Show it |
-| All there | It can be raced. Drive it to the finish to set its first time. | Test drive |
+| All there | All it needs is there. Drive it to the finish. | Test drive |
 | Driven | Your time: 0:41.90. | Test drive |
 | **In the hand** | | |
 | Outside | It would stick out of the building area. | |
-| Too high | This block can't stand higher than row 14. | |
+| Too high | This block can't stand any higher. | |
 | Only on the ground, only above it | This block only stands on the ground. *(Or: only above it.)* | |
 | 126 | The game takes no more than 126 blocks. | |
-| Ten side by side | The game can't load more than nine of these side by side. | |
+| Too many alike | The game can't load a block with so many of its own kind around it. | |
+
+### 2.6 What a block is called
+
+The game has texts only for the 106 blocks it sells, in all six languages: *Road w/Pillar*, *Straße mit Pfeiler*. The other 208 have just the names of its files (`StandardCornerBasic2x2`), which nobody can read. So:
+
+- **Sold blocks** have the game's own name, in the language chosen for names. *w/* and *Plat.* are written out: *with*, *Platform*.
+- **All others get one of ours, in English,** made from the parts of the file's name by a short list of words: *Straight*, *Curve 2 x 2*, *S-curve left 3 x 2*, *Crossing*, *Slope up*. What a list has in common (*Standard*, *Platform*) is its heading and not in each name.
+- The search finds a block by our name, the game's name in the chosen language and the file's name.
 
 ## 3. What fits here
 
 The game has no list of which block goes with which; only its road painter knows four kinds of road. So we compare what the car drives on.
 
-**How:** each block, in both forms and all turns, is cut at the borders of its cells. Every 2 units along a border the height of the ground is taken, and how steeply it meets the border. Two blocks fit where their heights are within 0.6 units over at least 8 units. A border that nobody continues is an **open end**.
+**How** (**built**, `tmds-core/src/build/fit.rs`): each block, in both forms and all turns, is cut at the borders of its cells. Every 2 units along a border the height of the ground is taken, and how steeply it meets the border. Two blocks fit where their heights are within 0.6 units over at least 8 units.
+
+**Which borders are ends** the shapes don't tell: two roads side by side meet as well. The game's own tracks do. Wherever such a border is in one of its 123 tracks, something goes on there or not; if it does in 40 % of all cases, it is an end. Nearly all borders are below 20 % or above 60 %. What comes out is what one would say: a straight has two ends, a junction three, a crossing four, a start and a finish one, a tree none.
+A block that is in no track counts as those that look like it.
 
 **How well (measured)**, against every place where the 270 medal ghosts of the 90 races cross from one block to the next:
 
 | | Stadium | Desert | Rally |
 |---|---|---|---|
-| The block that really comes next is offered | 1040 of 1043 | 916 of 924 | 722 of 722 |
-| Blocks offered at one end, the middle case | 44 of 124 | 67 of 104 | 37 of 86 |
-| Time for one end | 0.4 ms | 0.3 ms | 0.15 ms |
+| The block that really comes next is offered | 1298 of 1345 | 1233 of 1279 | 862 of 863 |
+| Blocks offered at one end, the middle case | 44 of 124 | 67 of 104 | 54 of 86 |
+| Worked out once, out of the game's files | 0.04 s | 0.03 s | 0.02 s |
+| Time for one end | 0.2 ms | 0.3 ms | 0.2 ms |
 
-All 1912 forms and turns together take about 0.1 s once. All times on this page are from this project's computer; a browser has not been measured.
+Those that are missing are the loop of the platforms and the sides of parking slopes, where no arrow is shown; **All blocks** has them. All times on this page are from this project's computer; a browser has not been measured.
 
 **44 are too many to look through,** so the order matters. How often is the block that really comes next among the first ones?
 
 | Order | First 5 | First 8 | First 12 |
 |---|---|---|---|
-| Smoothest first | 22, 39, 21 % | 32, 50, 32 % | 42, 58, 47 % |
-| Same folder first | 22, 36, 23 % | 30, 49, 34 % | 39, 57, 48 % |
-| **As often as in the game's other tracks** | **42, 60, 51 %** | **54, 69, 63 %** | **65, 77, 69 %** |
+| Smoothest first *(in the experiment)* | 22, 39, 21 % | 32, 50, 32 % | 42, 58, 47 % |
+| Same folder first *(in the experiment)* | 22, 36, 23 % | 30, 49, 34 % | 39, 57, 48 % |
+| As often as behind the same block in the game's other tracks | 46, 63, 51 % | 56, 70, 63 % | 67, 79, 74 % |
+| **The same, and a little for blocks behind ends that look alike** | **46, 66, 53 %** | **60, 74, 65 %** | **71, 83, 78 %** |
 
-(Stadium, Desert, Rally. The track in question was left out of the count.)
+(Stadium, Desert, Rally. The track in question was left out of the count.) The last line helps most where a block is rare.
 
-- So the list has two parts: *The game's own tracks go on like this most often*, 8 of them, and *Also possible*, by kind: curves, slopes, jumps, checkpoints, finish.
-- **The count is made on the person's device** from their own game, and is in no file of ours. The table above counted what medal ghosts drive over. Whether counting the blocks beside each other does as well, which needs no ghosts, is checked in step 1; until the count is there, the smoothest come first.
+- So the list has two parts: *The game's own tracks go on like this most often*, 8 of them, and *Also possible*, by kind: curves, slopes, jumps, checkpoints, finish. A second start comes last of all.
+- **The count is made on the person's device** from their own game, and is in no file of ours. It counts which blocks are beside each other, and needs no ghosts.
 - **It says what it is:** *Worked out from the shape of the road, not by the game.* It never forbids anything: jumps, walls and gaps are what makes tracks fun, and **All blocks** is beside it.
 - **Limits:** it knows nothing of speed. A block that fits may still throw the car off.
 
@@ -179,39 +212,80 @@ All 1912 forms and turns together take about 0.1 s once. All times on this page 
 | | |
 |---|---|
 | **New track** | pick Stadium, Desert or Rally. It has a start block and its open end, so the first thing one sees is what fits |
-| **The game's small example** | the 11 blocks the game itself begins with |
+| **Make a copy** | of a track that was built here: *My first track (copy)* |
+| **The game's small example** (step 2) | the 11 blocks the game itself begins with |
 | **A copy of a game track** (step 2) | *Build on this track* beside each race and platform track |
-| **A copy of one of your own from a save** (step 2) | the same. The save is never touched |
+| **A copy of one of your own from a save** (step 2) | the same. The save is never touched. It is called *Copy of a track from My save*: the name somebody has typed in the game is not taken over |
 
 In the list of tracks, *Built here* is a part of **Your tracks**, above those from saves.
 
 ### 4.2 In the library
 
-- **By itself:** a second after the last change, and at once before a test drive, when somebody leaves, or when the window is closed. *Kept on this device* says so; if it can't be kept, a warning says why, as for ghosts ([library.md](library.md) 3.3).
-- **A kind of its own,** `track`, with ids like `t4`. An older version of the app doesn't show it and leaves it alone (library.md 7.4).
-- **Recycle bin:** *Move to the bin* and *Put back* as for ghosts, with no new rule. Only whole tracks go there. **An earlier state of a track does not:** there would be one for every click.
-- **After closing the app the undo steps are gone.** In their place the file keeps the layout as it was when the track was last opened: *Go back to how it was before* (step 2).
+- **By itself:** a second after the last change, and at once before a test drive, when somebody leaves, or when the window is closed. *Kept on this device* says so; if it can't be kept, a warning says why, as for ghosts ([library.md](library.md) 3.3). In a browser the page asks before it is left while something is not stored.
+- **A kind of its own,** `track`, with ids like `tf4`. An older version of the app leaves it alone and doesn't show it (library.md 7.4). **If somebody opens the file with an older one, that files it under `other`:** this version looks into those, and treats it as a track.
+- **The list of the library never has the name of a track,** only *A track*, its environment and its number of blocks: a name can be personal, and the list goes into places where nobody expects one. The name is in the track's file, which is small and read at the start.
+- **Recycle bin:** *Move to the bin* and *Put back* as for ghosts, with no new rule. Only whole tracks go there. **An earlier state does not:** it is in the track (4.4).
+- **A stop after any single write** leaves the state before it or after it, as for everything there (library.md 15.3): first the new bytes, then the list, then the old bytes go.
 - With the box unticked a track is only open, and closing the window asks, as for a drive.
 
-### 4.3 The file
+### 4.3 Two at once
+
+- **Two windows with one track:** nobody's work is lost. The first one that stores has the track. The other one finds that it has changed since, and keeps its own as another track, *My first track (other window)*; it says so, and goes on there.
+- **Programs build on a copy** (`build.copy`), or on a track they have made. In a track of the person's their edits are refused (`not_allowed`, `why`: `persons_track`) until the person lets them into **this** track; then its state is saved first (4.4). The question belongs to joining the open app, and comes with it.
+
+### 4.4 The way back
+
+- **Before the first change of a visit the state of the track is saved,** with the date. The last five stay in its file, about 3.5 KB each; the oldest goes. A visit begins when the track is opened. A visit without a change saves nothing.
+- ***Go back to how it was before*** shows them: *Yesterday, 18:20, 14 blocks*. Choosing one is an edit like any other, with Ctrl+Z.
+- The undo steps themselves end with the window, as everywhere.
+
+### 4.5 The file
+
+`name.tmdstrack` is JSON, and is the same in the library:
 
 ```json
-{ "format": "tmds-track", "version": 1, "needs": 1, "name": "My first track",
-  "environment": "stadium", "time_of_day": "day", "kind": "race", "laps": 1,
-  "blocks": [[4, 8, 0, 12, 0], [2, 8, 0, 11, 1]],
-  "best": { "layout": "9c1e...", "time_raw": 171622 }, "begun_from": "sta/easy/0" }
+{ "format": "tmds-track", "version": 1, "needs": 1, "id": "5f0c9a1be2d34477",
+  "name": "My first track", "author": null, "changed": 1798120000,
+  "environment": "stadium", "time_of_day": "day", "kind": "race", "laps": 1, "difficulty": "easy", "goals": null,
+  "blocks": [["sta/0x04", 8, 0, 12, 0], ["sta/0x02", 8, 0, 11, 1]],
+  "times": [{ "layout": "9c1e...", "kind": "race", "time_raw": 171622, "retries": 0 }],
+  "before": [{ "when": 1798033600, "laps": 1, "blocks": [["sta/0x04", 8, 0, 12, 0]] }],
+  "begun_from": null, "source": null }
 ```
 
-- A block is its number, cell x, y, z, and turn, in the game's order. **No model, picture, name of a block or anything else of the game.**
-- `best` counts only while `layout` is the fingerprint of the blocks above.
-- Read like anything from a stranger: length first, then every value, and a block that the person's game doesn't have refuses the track and names it. 126 blocks take about 2.5 KB.
-- **`begun_from`** matters for sharing. The layout of a race is the game's, so a file to share (step 5) has the name of the race and only what was changed. Whoever opens it needs the game anyway. A copy that nobody has changed can't be shared.
+- **`blocks`:** name, cell x, y, z, `rotation`, in the game's order. The name is the one of [commands.md](commands.md) 2, `sta/0x07`, so that blocks of one's own (M23) can have names of another kind. **No model, picture or anything else of the game.**
+- **`id`** is random and made once. With it a track is the same one after any change, and two new tracks with the same content are two. A copy gets a new one, and a shared file has none.
+- **`times`:** the best of each layout and kind, by the fingerprint of the layout (5.4). So undo, or going back, finds the time again. 50 at most, the latest ones.
+- **`goals`**, **`difficulty`**, **`changed`**, **`author`:** what the game's own form has ([custom-tracks.md](../formats/custom-tracks.md) 1.2), from the start, so that no track has to be guessed at later. `goals` as null are the author's time + 2, + 5, + 10 s. The app only writes `author` when somebody types one.
+- **`author`** and **`source`** (where a converted track is from, M24) are reserved: kept if they are there, never made up.
+- **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 will be: a grid larger than 20 x 20 x 20, more than 126 blocks, or blocks of one's own.
+- **Blocks of one's own** will need another fingerprint, `tmds-layout-2`, that has a checksum of each such block: the same name with another shape is another track to drive on. Today's `tmds-layout-1` ([studio-ghost.md](../formats/studio-ghost.md) 2.5) stays for tracks of the game's blocks only.
+- **Read like anything from a stranger:** 256 KB at most, then every value within its limits, then the blocks against the person's own game; what is wrong refuses the file and names the block. Names go through the library's `rules::clean`.
 
-### 4.4 Later, and already possible with this model
+### 4.6 Sharing, designed now because copies begin with step 2
 
-- **A file to share** (step 5) is 4.3 without `best`, with `begun_from` as said. The name goes along only if ticked.
-- **A copy of a save with the track in it** (step 6): never the person's own file. A new file is written beside it, with one free place filled, everything else the same byte for byte, and read again before anybody is told that it worked.
-  The model has all that the packed form needs, in its order. What is missing is a writer, which is to be checked against the game's `trackLoaderPack`, and an emulator that loads the result.
+**The layout of a race is the game's.** A shared file must not carry it, whatever the track says of itself. So `begun_from` is only a hint for the person, and never decides anything.
+
+**What is the game's is found by comparing,** when a file is made: with each of its 123 tracks, the small examples among them. For each of the four rotations, blocks of the same kind vote for how far the track was moved; the most votes win. The blocks that then are the same, in kind, cell and rotation, are the game's, if they are **8 or more and at least a quarter of that track**. Fewer are chance: everybody has a start and some straights. A copy of a copy, a copy that was moved or turned, and a file that has lost its `begun_from` come out the same.
+
+**The form has only what was changed:**
+
+```json
+{ "format": "tmds-track", "version": 1, "needs": 1, "layout": "77e0...", "environment": "stadium",
+  "from": [{ "track": "sta/easy/0", "moved": [2, 0, 0], "rotation": 0 }],
+  "blocks": [[0, 0, 14], ["sta/0x07", 12, 0, 6, 0], [0, 15, 20], ["sta/0x02", 13, 0, 6, 1]] }
+```
+
+- In `blocks`, three numbers are a run of a game track: which one of `from`, the first block in the game's order (Rally: every 57 first), how many. Five values are a block of one's own. **One after the other they are the list,** so the order is in it, too, and with it the numbers of checkpoints and the fingerprint.
+- Whoever opens it puts it together from their own game and compares the result with `layout`. Another result is refused.
+- **What nobody has changed can't be shared:** if fewer than 5 blocks are one's own or taken away, the app says which race it is instead.
+- Left out: `id`, `before`, `times`, `begun_from`, and the names unless they are ticked.
+- Comparing takes a table of the game's tracks, which the count of 3 makes anyway.
+
+### 4.7 A copy of a save with the track in it
+
+Step 6: never the person's own file. A new file is written beside it, with one free place filled, everything else the same byte for byte, and read again before anybody is told that it worked. The model has all that the packed form needs, in its order.
+**That a built track fits is tested from step 1 on:** built tracks go through the game's own `trackLoaderPack` and are loaded by its race and its editor (6). What is missing is a writer of our own, compared with that one, and an emulator that loads the result.
 
 ## 5. How it fits in
 
@@ -219,23 +293,30 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above those fr
 
 | Where | What |
 |---|---|
-| `tmds-core/src/build/` | `Layout`: 126 places, each a block or empty. The rules of 1 as plain functions: what a block fills, whether it can stand there, what it would replace. Later the cost. `fit.rs`: 3. No window, no session |
-| `tmds-session/src/build.rs` | the tracks of the project, their commands, the open end that is chosen |
+| `tmds-core/src/build/` | `Layout`: 126 places, each a block or empty. The rules of 1 as plain functions: what a block fills, whether it can stand there, what it would replace. `fit.rs`: 3. No window, no session |
+| `tmds-session/src/build/` | the tracks of the project, their commands, the open end that is chosen; the file (4.5) |
 | `tmds-app/src/tracks/build/` | the panel, the hand, the camera, the words. A mode of the Tracks view, with the same picture |
 
 In `tracks/mod.rs`, `app.rs` and `session.rs` only the lines that call these.
 
 ### 5.2 Undo
 
-**A whole layout is one value of the document** (`Part::Layout(4)`), with name, laps, kind and time of day beside it.
+**A whole track is one value of the document** (`Part::Track(4)`): its blocks in their places, name, laps and the rest.
 
-| | One value for all blocks | One for each block |
+| | One value for the track | One for each block |
 |---|---|---|
-| Undo gives back | exactly the layout, the order and so the fingerprint: its ghosts and its time are there again | the same, if nobody else was at it |
-| Person and program at once | the older of the two is a `conflict`, and says who | works, but undoing one can put a block **into** another, which nothing would notice |
+| Undo gives back | exactly the state from before, the order and so the fingerprint: its ghosts and its time are there again | the same, if nobody else was at it |
+| Person and program at once | see below | works, but undoing one can put a block **into** another, which nothing would notice |
 | Memory of a step | about 1.5 KB: 20,000 steps in the 32 MiB of a browser | about 0.1 KB |
 
-So: one value. The clash it brings is rare and is said; the one it avoids is a broken track.
+**Undo goes back to a state of the track, whoever has changed it since.** The state before the person's last step was whole and sound, so it can always come back.
+
+- If a program has built there since, that goes as well, and the app says so: *This also takes back 1 block by tmds mcp.* **Redo** brings back all of it, theirs too. So Ctrl+Z is never stuck.
+- What it took back is not in the program's list any more: its `edit.undo` then takes back what it did before that.
+- **A program never takes back what the person did:** for it that stays a `conflict`.
+- This is a rule for tracks alone. Ghosts have many small values, and session.md 5 holds for them.
+- **Making and opening a track is no step.** Undo ends at the state with which it was made or opened, and never makes a track vanish; that is the library's, with its bin.
+- In the builder Ctrl+Z is about this track only. Elsewhere, if the last step was in a track, that track is opened instead, and the next Ctrl+Z takes the step back.
 
 ### 5.3 Commands
 
@@ -243,23 +324,31 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 
 | Command | Kind | Parameters | Result, notes |
 |---|---|---|---|
-| `build.new` | E | `environment`, `name`?, `example`?; later `from`? | the id, `t4` |
-| `build.open`, `build.close` | V | `track` | |
-| `build.get` | Q | `track`? | blocks, laps, what is missing, how much of each limit |
-| `build.place` | E | `block`, `cell`, `turn`, `replace`? | its place, and what it replaced. Without `replace` an overlap is the error `exists`. The app's click sends it |
-| `build.move` | E | `place`, `cell`?, `turn`?, `replace`? | the same |
-| `build.remove` | E | `places` | |
-| `build.set` | E | `name`?, `laps`?, `kind`?, `time_of_day`? | |
-| `build.ends`, `build.fits` | Q | `track`?; `end`, `limit`? | open ends; the blocks that fit, with cell and turn, best first |
+| `build.new` | R | `environment`, `name`?, `open`? | the id, `t4`. No step (5.2) |
+| `build.copy` | R | `track`?, `name`?, `open`? | the same, with the blocks of a track. Later also of a race or a save |
+| `build.open`, `build.close` | V | `track` | which one is in the builder |
+| `build.list` | Q | | the tracks of the project; names only with `names: true` |
+| `build.get` | Q | `track`? | blocks, laps, what is missing, how many of 126 |
+| `build.place` | E | `blocks`, `replace`?, `track`? | puts them one after the other, all or none. Without `replace` an overlap is the error `occupied`, which names what is there. The app's click sends it |
+| `build.move` | E | `block`, `cell`?, `rotation`?, `replace`?, `track`? | |
+| `build.remove` | E | `blocks`, `track`? | all or none |
+| `build.set` | E | `name`?, `laps`?, `track`? | later `kind`, `time_of_day`, `difficulty`, `goals` |
+| `build.go_back` | E | `when`, `track`? | one of the states of 4.4 |
+| `build.ends` | Q | `track`? | the open ends |
+| `build.fits` | Q | `end`, `limit`?, `track`? | the blocks that go on there, with cell and rotation, the most likely first |
 
-- Reasons are fixed words beside the sentence: `outside`, `too_high`, `only_ground`, `only_raised`, `full`, `too_many_alike`.
-- A row of blocks as one step is `edit.apply`. Test drive is `drive.start`, as on every track.
+- **A block to put** is `{ "block": "sta/0x07", "cell": [12, 0, 6], "rotation": 0 }`.
+- **A block that is there** is named by what it is and its cell, `{ "block": "sta/0x07", "cell": [12, 0, 6] }`, never by its place in the list, which changes. If another one is there by now, or none, it is `not_found`, and nothing happens.
+- Reasons are fixed words beside the sentence (`invalid`, `why`): `outside`, `too_high`, `only_ground`, `only_raised`, `too_many_alike`; and `too_large` for the 127th.
+- `occupied` is a new kind of error, code 1017, exit 7: `exists` is about files. Its `by` lists the blocks.
+- Test drive is `drive.start`, as on every track.
 - **No command deletes a track.** That is the library's, and the person's.
+- `track` can be left out for the one in the builder, or `last`.
 
 ### 5.4 Which track a ghost is of
 
 - The **fingerprint** of the layout, as `more-tracks.md` 2 has it. Each change makes another track: older ghosts stay with the older layout, and say *Driven on another version of this track*. Undo brings them back.
-- A track in the builder also needs a name that stays the same while it changes: `t4`. `CustomSource` gets a third kind for that beside a slot and a packed file.
+- **Three names, each for its place:** `t4` in the project, counted with its ghosts and never used again; `tf4` in the library; and the random `id` in the file, which tells that both are the same track. `CustomSource` gets a third kind beside a slot and a packed file.
 
 ### 5.5 Drawing it again
 
@@ -278,6 +367,8 @@ So everything is simply made anew after each change: no second set of rules for 
   - **Undo:** the game's gives back the same blocks (10,449 steps back and forth), but in whatever slots are free then. Ours gives back the slots, too.
   - **A full track** takes a block that replaces another here, and not in the game.
   - **45 and 57 in one column** (1.4) differed after 266 of about 6,000 steps in rounds of little else. Any other difference fails the test.
+- **Fits a real save:** built tracks go through the game's own `trackLoaderPack`, and are loaded again by its race and its editor: the same blocks in the same order and cells.
+- **What fits** (3): the two tables there are a test with the game's files, with lower bounds.
 - **What is missing** (1.3) is compared with `TrackCheckScreen` already (`custom_core_vs_game.rs`), and is used as it is.
 - **Without the game's files:** the rules on made-up shapes, undo down to nothing by a random test, damaged files, a stop after each write.
 - **As a person:** a recorded walk through the first step at desktop size and at 390 points: a track with a start, a curve and a finish; driven; closed; found again.
@@ -286,29 +377,31 @@ So everything is simply made anew after each change: no second set of rules for 
 
 | | Step | One can | New for the person |
 |---|---|---|---|
-| **1** | **Build, drive, find it again** | place, turn, raise, take away, replace; what fits; all blocks and search; undo and redo; what is missing; laps; drive from the start; kept, bin | a track of one's own |
-| **2** | **Begin with something** | copy a game track or one from a save; pick up and move; **From here**; back to how it was before; hint at six blocks near the car | change a track one knows |
+| **1** | **Build, drive, find it again** | place, turn, raise, take away, replace; what fits; all blocks and search; undo and redo; what is missing; six blocks near the car; laps; drive from the start; kept, bin; make a copy; go back to how it was before | a track of one's own |
+| **2** | **Begin with something** | copy a game track, the game's example or a track from a save; pick up and move; **From here** | change a track one knows |
 | **3** | **Faster** | draw a road by dragging; select several: move, copy, turn, mirror, paste | large tracks |
-| **4** | **Goals and tries** | the author's time and medals as in the game (+2, +5, +10 s); platform tracks; ghosts of older versions | hunting on a track of one's own |
-| **5** | **Share** | a file, checked when opened | others drive it |
+| **4** | **Goals and tries** | the author's time and medals as in the game (+2, +5, +10 s); platform as a kind; time of day; ghosts of older versions | hunting on a track of one's own |
+| **5** | **Share** | a file in the form of 4.6 | others drive it |
 | **6** | **Into the game** | a copy of a save with the track in it, tried in an emulator | the real console |
 
 Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 
 **Why 1 is the smallest one that is fun:** without *what fits*, a beginner turns blocks until they give up. Without driving it is a drawing program. Without keeping, nobody builds a second track. Everything else can wait.
 
-**Order inside step 1:** the rules with their comparison; *what fits*; session and commands; library; the picture, the panel and the hand; test drive; the walk.
+**Order inside step 1:** the rules with their comparison (**built**); *what fits*; the model and the file; session and commands; library; the picture, the panel and the hand; test drive; the walk.
 
-**It needs from others:** driving on own tracks (step 2 of `more-tracks.md`), for *Test drive*. Today a session drives only races and, soon, platform tracks (`tmds_session::can_drive`).
+**It needs from others:** driving on own tracks (step 2 of `more-tracks.md`), for *Test drive*. Today a session drives only races and, soon, platform tracks (`tmds_session::can_drive`). Driving by touch is being built as well.
 
-## 8. Questions for the owner
+## 8. Decided
 
-| | Question | I would |
+| | Question | Answer |
 |---|---|---|
-| 1 | Overlaps: replace as the game does, or refuse? | **Replace,** but show it before the click. Refusing means taking away by hand first, for every correction |
-| 2 | Blocks the game sells, and its two budgets: limits, or only told? | **Only told,** in the details. Both end in the game itself once everything is unlocked, and a finished track races without them |
-| 3 | A new track: only a start block, or the game's small example? | **A start block,** with the example beside it. The first click is then already building |
-| 4 | More than 126 blocks, for this app only? | **Not in M21.** Every track built here then fits the real game, without a switch that somebody has to understand |
-| 5 | The author's time: does one undo bring it back? | **Yes.** The game forgets it, but the layout is the very same one |
-| 6 | Sharing a copy of a game track: only the changes in the file? | **Yes.** The layout of a race belongs to the game |
-| 7 | Test drive needs own tracks from m9. Wait for it, or build the small part here? | **Take it from m9.** Until then the rest of step 1 goes ahead |
+| 1 | Overlaps: replace as the game does, or refuse? | **Replace,** and show it before the click |
+| 2 | Blocks the game sells, and its two budgets | **Only told,** in the details. Both end in the game itself once everything is unlocked, and a finished track races without them |
+| 3 | What a new track begins with | **A start block.** Asked of the owner once more: an empty field, or a game track? Until then this stands, and step 2 follows directly |
+| 4 | More than 126 blocks, for this app only? | **Not in M21.** Every track built here fits the real game, without a switch that somebody has to understand |
+| 5 | Does undo bring the author's time back? | **Yes:** the layout is the very same one |
+| 6 | Sharing a copy of a game track | **Only the changes** (4.6) |
+| 7 | Driving on own tracks | **From m9** |
+
+**After the review,** before anything was built on it: undo goes back to a state, whoever made it (5.2); a way back over visits already in step 1 (4.4); two windows, and programs on a copy (4.3); ids of three kinds (5.4); a block is named by what it is and its cell (5.3); names like `sta/0x07`, `rotation`, `occupied`, lists (5.3); times as a list, and all of the game's own fields in the file from the start (4.5); sharing compares with the game's tracks and never believes a file (4.6).

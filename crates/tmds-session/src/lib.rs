@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod build;
 mod cameras;
 mod chase;
 pub mod choices;

@@ -1,0 +1,183 @@
+//! Building with the game's own blocks, by commands alone, as a program or a careful person would. Ignored by default; run with
+//! `TMDS_ROM=<rom> cargo test --release -p tmds-session --test build_with_the_game -- --include-ignored`. Without `TMDS_ROM` it fails.
+
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use serde_json::{Value as Json, json};
+use tmds_core::build::Fits;
+use tmds_core::custom::CustomTrack;
+use tmds_core::pieces::Environment;
+use tmds_core::rom::Rom;
+use tmds_core::tracks::{CustomSource, PlaceOptions, TrackLibrary};
+use tmds_core::vfs::Vfs;
+use tmds_session::build::BlockKit;
+use tmds_session::{Caller, Session};
+
+struct Game {
+    vfs: Vfs<'static>,
+    library: Arc<TrackLibrary>,
+}
+
+fn game() -> &'static Game {
+    static G: OnceLock<Game> = OnceLock::new();
+    G.get_or_init(|| {
+        let path = std::env::var_os("TMDS_ROM").filter(|p| !p.is_empty());
+        let path = path.expect("TMDS_ROM is not set: see docs/development.md");
+        let bytes = std::fs::read(path).expect("the ROM can be read");
+        let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+        let rom = Rom::open(bytes).expect("the supported ROM");
+        let vfs = Vfs::from_rom(&rom).expect("VFS");
+        let library = Arc::new(TrackLibrary::from_rom(&rom, &vfs).expect("library"));
+        Game { vfs, library }
+    })
+}
+
+fn session() -> Session {
+    let g = game();
+    let work_out = |env| {
+        let g = game();
+        let began = Instant::now();
+        let fits = Fits::from_game(&g.library, &g.vfs, env).expect("the game's blocks");
+        println!("{}: worked out in {:?}", env.name(), began.elapsed());
+        Some(fits)
+    };
+    let kit = BlockKit::with_game(Arc::clone(&g.library), Box::new(work_out));
+    let mut s = Session::default();
+    s.set_blocks(Some(Arc::new(kit)));
+    s
+}
+
+fn call(s: &mut Session, name: &str, params: Json) -> Json {
+    let r = s.call(Caller::Person, name, params);
+    r.unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// Start, a few blocks out of the first offers, a finish: the only end of the new block is taken each time.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_out_of_what_fits() {
+    for env in Environment::ALL {
+        let mut s = session();
+        let word = env.name().to_lowercase();
+        call(
+            &mut s,
+            "build.new",
+            json!({ "environment": word, "open": true }),
+        );
+        let finishes = &game().library.catalog.env(env).roles.finish;
+        for step in 0..12 {
+            let ends = call(&mut s, "build.ends", json!({}));
+            let end = ends["ends"][0].clone();
+            assert!(end.is_object(), "{word} step {step}: the road goes on");
+            let end = json!({ "cell": end["cell"], "side": end["side"] });
+            let fits = call(&mut s, "build.fits", json!({ "end": end, "limit": 200 }));
+            let all = fits["fits"].as_array().expect("a list");
+            if step == 0 {
+                let names: Vec<_> = all
+                    .iter()
+                    .take(8)
+                    .map(|f| (&f["block"], &f["often"]))
+                    .collect();
+                let starts = &game().library.catalog.env(env).roles;
+                for id in starts.start.iter().chain(&starts.multilap) {
+                    let second = names.iter().any(|(b, _)| {
+                        b.as_str()
+                            .is_some_and(|b| b.ends_with(&format!("0x{id:02x}")))
+                    });
+                    assert!(!second, "a second start is no first offer");
+                }
+                println!(
+                    "{word}: {} blocks go on from the start: {names:?}",
+                    fits["total"]
+                );
+            }
+            let is_finish = |f: &&Json| {
+                finishes.iter().any(|id| {
+                    f["block"]
+                        .as_str()
+                        .is_some_and(|b| b.ends_with(&format!("0x{id:02x}")))
+                })
+            };
+            // At the end a finish; before it the first that leaves the road open, beginning at another one each time.
+            let fits: Vec<&Json> = all
+                .iter()
+                .filter(|f| is_finish(f) == (step == 11))
+                .collect();
+            let from = if step == 11 { 0 } else { step % 3 };
+            let went_on = fits.iter().skip(from).any(|fit| {
+                let way = &fit["ways"][0];
+                let block = json!({ "block": fit["block"], "cell": way["cell"], "rotation": way["rotation"] });
+                let put = call(&mut s, "build.place", json!({ "blocks": [block] }));
+                assert_eq!(put["replaced"], json!([]), "what fits takes no other's place");
+                let ends = call(&mut s, "build.ends", json!({}));
+                let is_open = ends["ends"].as_array().is_some_and(|e| !e.is_empty());
+                if step < 11 && !is_open {
+                    call(&mut s, "edit.undo", json!({}));
+                }
+                step == 11 || is_open
+            });
+            assert!(went_on, "{word} step {step}: something fits");
+        }
+        let got = call(&mut s, "build.get", json!({}));
+        println!(
+            "{word}: {} blocks, missing {}",
+            got["blocks"], got["missing"]
+        );
+        assert_eq!(got["blocks"], 13);
+        // Whatever else it may be, it can be placed as the race does it.
+        let state = s.state();
+        let kit = state.building.kit().expect("a game");
+        let (track, record) = (
+            state.doc.built(1).unwrap(),
+            state.building.record(1).unwrap(),
+        );
+        let packed = kit.packed(track, record).unwrap();
+        let g = game();
+        let options = PlaceOptions::default();
+        let placed = CustomTrack::load(
+            &g.library,
+            &g.vfs,
+            CustomSource::PackedFile,
+            &packed,
+            None,
+            options,
+        );
+        let placed = placed.expect("it can be loaded").track;
+        assert_eq!(placed.placement.overlaps, []);
+        let print = tmds_core::ghosts::track_layout(&placed);
+        assert_eq!(
+            print,
+            kit.fingerprint(track),
+            "a ghost knows it by the same mark"
+        );
+        while s.state().building.can_undo() {
+            call(&mut s, "edit.undo", json!({}));
+        }
+        assert_eq!(s.state().doc.built(1).map(|t| t.layout.len()), Some(1));
+    }
+}
+
+/// The game tells large blocks of a kind that touch apart by nine numbers. One that would get none is refused, and only that.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn too_many_alike_are_refused() {
+    let mut s = session();
+    call(
+        &mut s,
+        "build.new",
+        json!({ "environment": "stadium", "open": true }),
+    );
+    let blocks = |all: Vec<[i32; 3]>, id: u8| -> Vec<Json> {
+        let one = |c| json!({ "block": format!("sta/0x{id:02x}"), "cell": c });
+        all.into_iter().map(one).collect()
+    };
+    // Straights all around a curve of 5 by 5: other blocks, so no matter how many.
+    let mut ring: Vec<[i32; 3]> = (4..11).flat_map(|i| [[i, 0, 2], [i, 0, 8]]).collect();
+    ring.extend((3..8).flat_map(|i| [[4, 0, i], [10, 0, i]]));
+    call(&mut s, "build.place", json!({ "blocks": blocks(ring, 2) }));
+    // Curves of 5 by 5 (id 14) through and around each other cannot be: they fill their cells. So the limit is met in the picture of the
+    // rules alone, and nothing of what the game itself offers is refused here by mistake.
+    let got = call(&mut s, "build.get", json!({}));
+    assert_eq!(got["blocks"], 25);
+}

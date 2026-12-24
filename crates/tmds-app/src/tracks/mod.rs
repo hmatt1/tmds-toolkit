@@ -12,6 +12,7 @@
 //! frame is rendered only when something changed. The view model (no GPU) is in [`scene`], the cameras in [`camera`], what is drawn and
 //! how in [`picture`], and its place in the window in [`screen`].
 
+mod build;
 pub mod camera;
 mod camera_menu;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -84,6 +85,7 @@ use tmds_core::tracks::{
     self as core, DropSurface, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource,
 };
 use tmds_render::Camera;
+use tmds_session::build::BlockKit;
 use tmds_session::{Behind, CarCamera, GhostKey, Picture, Placed, Studio, When};
 use web_time::Duration;
 
@@ -233,6 +235,7 @@ struct TracksView {
     lines: GhostLines,
     list: ghost_list::GhostList,
     editor: editor::Editor,
+    builder: build::Builder,
     lab: physics::LabView,
     /// What the game draws over the picture.
     foreground: foreground::Foreground,
@@ -315,6 +318,7 @@ impl TracksView {
             lines: GhostLines::default(),
             list: ghost_list::GhostList::default(),
             editor: editor::Editor::default(),
+            builder: build::Builder::default(),
             lab: physics::LabView::default(),
             foreground,
             rigs: None,
@@ -358,12 +362,17 @@ impl TracksView {
             })
             .and_then(|r| r);
         self.state = match data {
-            Ok((library, no_cull, entries)) => DataState::Ready(Box::new(Data {
-                library: Arc::new(library),
-                no_cull,
-                texts: Texts::load(&|p: &str| self.library.read(p)),
-                entries,
-            })),
+            Ok((library, no_cull, entries)) => {
+                let library = Arc::new(library);
+                let kit = BlockKit::new(Arc::clone(&library));
+                self.playback.studio.bring_blocks(Some(Arc::new(kit)));
+                DataState::Ready(Box::new(Data {
+                    library,
+                    no_cull,
+                    texts: Texts::load(&|p: &str| self.library.read(p)),
+                    entries,
+                }))
+            }
             Err(e) => DataState::Failed(format!("The tracks cannot be read: {e}")),
         };
     }
@@ -656,6 +665,8 @@ impl TracksView {
         });
         if self.own.listed {
             ui.separator();
+            self.built_list(ui);
+            ui.separator();
             return self.own_list(ui);
         }
         ui.horizontal(|ui| {
@@ -668,6 +679,7 @@ impl TracksView {
                     }
                 });
         });
+        self.new_track_button(ui, "Build a track", self.env);
         self.refresh_names();
         if let Some(e) = &self.texts_error {
             ui.colored_label(
@@ -1654,6 +1666,7 @@ impl SourceView for TracksView {
         }
         self.list.choices(s);
         self.lab.choices(s);
+        self.builder.choices(s);
         let panels = [Some("tracks.list"), Some("tracks.details")];
         s.panels(panels, &mut self.panels, &mut self.width);
         if s.takes("tracks.time_of_day")
@@ -1710,6 +1723,9 @@ impl SourceView for TracksView {
         self.begin_lab(ui);
         // First: what else has come, like a save that was dropped here, waits until nobody drives.
         if self.drive_ui(ui) {
+            return;
+        }
+        if self.builder_ui(ui) {
             return;
         }
         self.prepare_own(ui.available_width());

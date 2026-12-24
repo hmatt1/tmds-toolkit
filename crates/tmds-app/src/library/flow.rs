@@ -22,7 +22,7 @@ use crate::library::bundle::{self, Bundle};
 use crate::library::ghost::{Facts, Races, names, race_name};
 use crate::library::index::{
     Edit, GAME, GHOST, Index, Item, MAX_SAVES, MODEL, Meant, NewItem, OTHER, SAVE, SCRIPT, Setting,
-    how,
+    TRACK, how,
 };
 use crate::library::pages::{self, Act, Export, HERE, Place, Promise, Saves, State, Thing};
 use crate::library::store::{Answer, Before, Trouble, now};
@@ -42,6 +42,10 @@ mod bin;
 
 #[path = "remembered.rs"]
 mod remembered;
+
+/// Tracks that are built here.
+#[path = "built.rs"]
+mod built;
 
 use bin::{Bin, Leaving, Others};
 use on_track::Links;
@@ -396,6 +400,8 @@ pub struct Desk {
     races: Option<Races>,
     /// Which of the ghosts are on their track.
     pub links: Links,
+    /// Which of the tracks are in the project.
+    pub built: built::Built,
     pub bin: Bin,
     pub remembered: Remembered,
     /// What is to be exported, while that is being chosen.
@@ -467,6 +473,7 @@ impl Desk {
             importing: None,
             races: None,
             links: Links::default(),
+            built: built::Built::default(),
             bin: Bin::default(),
             remembered: Remembered::default(),
             export: None,
@@ -1235,6 +1242,7 @@ impl TmdsApp {
                 self.hand_over_saves(None);
                 true
             }
+            TRACK => self.host.shell().session().bring_track(&bytes).is_ok(),
             GHOST => {
                 let Some(facts) = new.ghost else { return false };
                 let file = WholeGhost {
@@ -1377,7 +1385,7 @@ impl TmdsApp {
         let index = index.only(|i| match i.kind.as_str() {
             GAME => what.game,
             SAVE => what.saves,
-            GHOST | MODEL | SCRIPT | OTHER => true,
+            GHOST | MODEL | SCRIPT | OTHER | TRACK => true,
             _ => false,
         });
         self.desk.is_exporting = true;
@@ -2063,6 +2071,7 @@ impl TmdsApp {
         self.take_bundles();
         self.save_exported(ctx);
         self.follow_ghosts(ctx);
+        self.follow_tracks();
         if !ctx.input(|i| i.pointer.any_down()) {
             self.keep_looks();
         }
@@ -2105,7 +2114,8 @@ impl TmdsApp {
             desk.saves.iter().any(is_it)
         };
         let mut saves = index.items.iter().filter(|i| i.kind == SAVE);
-        saves.find(|i| is_good(i) && !is_open(i)).cloned()
+        let save = saves.find(|i| is_good(i) && !is_open(i)).cloned();
+        save.or_else(|| self.next_track())
     }
 
     /// Whether everything that is kept is open, as far as it can be.
@@ -2278,7 +2288,12 @@ impl TmdsApp {
         {
             return;
         }
+        if self.track_is_stored(&edit, answer) {
+            return;
+        }
         match (edit, answer) {
+            // Only tracks are.
+            (Edit::Rewrite { .. }, _) => {}
             (Edit::Keep(new), Ok(())) => self.has_kept(&new),
             (Edit::Keep(new), Err(why)) => self.has_not_kept(&new, why),
             (Edit::Replace { id: item, new, .. }, answer) => {
@@ -2343,6 +2358,7 @@ impl TmdsApp {
         match (item.kind.as_str(), want) {
             (GAME, _) => self.game_out_of_library(item, bytes, took),
             (SAVE, _) => self.save_out_of_library(item, bytes),
+            (TRACK, _) | (OTHER, None) => self.track_out_of_library(item, &bytes),
             (_, None) => {}
             (GHOST, Some(want)) => self.ghost_out_of_library(item, bytes, want),
             (_, Some(_)) => {
@@ -2551,17 +2567,19 @@ impl TmdsApp {
         }
     }
 
+    fn show_first_view(&mut self) {
+        let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
+        self.mode = view_named(&titles, FIRST_VIEW);
+        self.desk.page = Page::Views;
+    }
+
     pub(super) fn act(&mut self, act: &Act, ctx: &egui::Context) {
         if self.asks_about_drives(act) {
             return;
         }
         match act {
             Act::Add => self.pick_file(ctx),
-            Act::Show(Thing::Game) => {
-                let titles: Vec<&str> = self.source_views.iter().map(|v| v.title()).collect();
-                self.mode = view_named(&titles, FIRST_VIEW);
-                self.desk.page = Page::Views;
-            }
+            Act::Show(Thing::Game) => self.show_first_view(),
             Act::Show(Thing::Save(id)) => self.show_save(*id),
             Act::Show(Thing::Single) => {
                 self.desk.back = Page::Library;
@@ -2570,9 +2588,10 @@ impl TmdsApp {
             Act::Show(Thing::Stored(id)) => {
                 let index = self.desk.library.index();
                 let item = index.and_then(|i| i.item(id));
-                match item.filter(|i| i.kind == GHOST).map(|i| i.file.clone()) {
-                    Some(file) => self.watch(&file),
-                    None => self.want(id.clone(), Want::Show),
+                match item.map(|i| (i.kind.as_str(), i.file.clone())) {
+                    Some((GHOST, file)) => self.watch(&file),
+                    Some((TRACK, _)) => self.show_track(id),
+                    _ => self.want(id.clone(), Want::Show),
                 }
             }
             Act::Show(Thing::Ghost(id)) => {
@@ -2870,8 +2889,30 @@ impl TmdsApp {
         });
         let shown = desk.kept_single().map(|i| &i.id);
         let singles = items().filter(|i| Some(&i.id) != shown);
+        // The name that somebody has given a track is only known where it is open, and nowhere on the list.
+        let names: HashMap<&str, std::sync::Arc<str>> = {
+            let session = self.host.shell().session();
+            let doc = &session.state().doc;
+            let tracks = items().filter(|i| i.kind == TRACK);
+            let name = |i: &'_ Item| Some(doc.built(desk.built.number_of(&i.id)?)?.name.clone());
+            tracks
+                .filter_map(|i| Some((i.id.as_str(), name(i)?)))
+                .collect()
+        };
         let singles = singles.filter_map(|i| {
             let kind = match i.kind.as_str() {
+                TRACK => {
+                    let (thing, what, state) = stored(i, "Track that you have built");
+                    return Some(pages::Row {
+                        thing,
+                        name: names.get(i.id.as_str()).map_or(i.name.as_str(), |n| &**n),
+                        what,
+                        state,
+                        can_show: desk.game.is_some(),
+                        can_rename: false,
+                        is_ghost: false,
+                    });
+                }
                 MODEL => "Model",
                 SCRIPT => "Script",
                 OTHER => "File",
@@ -2917,7 +2958,7 @@ impl TmdsApp {
                 row(thing, i.name.as_str(), &i.file, what, state(Some(i)))
             })
             .chain(open);
-        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER];
+        let known = [GAME, SAVE, GHOST, MODEL, SCRIPT, OTHER, TRACK];
         let mut page = pages::Shown {
             place: HERE,
             game,

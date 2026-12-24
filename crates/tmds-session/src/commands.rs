@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, Split, SplitPoint, split_difference};
 
+use crate::build::{BlockAt, Building, EndAt, NewBlock, TrackRef};
 use crate::cameras::{CameraChoice, CarCamera, Habits};
 use crate::clock::{Sight, WhenHidden};
 use crate::document::{Document, EditCx, StepId, Whose};
@@ -27,8 +28,12 @@ use crate::session::{Behind, Session, Stage, State};
 use crate::shape::{EnvironmentName, EventName, Overwrite};
 use crate::sounds::{EffectChange, Preset, SeenPreset};
 
-/// What an edit is told besides the document.
-pub struct Around<'a>(pub(crate) Sight<'a>);
+/// What an edit is told besides the document: what is open, the tracks that are built here, and who makes the edit.
+pub struct Around<'a>(
+    pub(crate) Sight<'a>,
+    pub(crate) &'a Building,
+    pub(crate) Caller,
+);
 
 /// A command that changes the document, and nothing else.
 pub trait Edit {
@@ -49,6 +54,7 @@ pub struct ViewCx<'a> {
     pub(crate) sight: Sight<'a>,
     pub(crate) stage: &'a mut Stage,
     pub(crate) drive: &'a mut Driving,
+    pub(crate) building: &'a mut Building,
     pub(crate) by: Caller,
     /// See [`crate::State::is_in_the_lab`].
     pub(crate) in_the_lab: bool,
@@ -704,7 +710,95 @@ commands! {
         stages: i32,
     } optional {}
 
-    /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens.
+    /// Makes a new track with a start block on it, to be built with `build.place`. The answer has its name, like `t4`. Undo does not take it away.
+    Run BuildNew = "build.new" {
+        /// `stadium`, `desert` or `rally`.
+        environment: EnvironmentName,
+    } optional {
+        /// What it is called, in 1 to 64 letters. `My track`, if it is left out.
+        name: Option<String>,
+        /// Whether it goes into the builder; the app's own button asks for it.
+        open: bool,
+    }
+
+    /// Makes a copy of a track that is built here, without its earlier states and times. A track of the person's takes no edits from a program: this is
+    /// the way to go on from one.
+    Run BuildCopy = "build.copy" {} optional {
+        /// Which one. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+        /// What the copy is called, in 1 to 64 letters.
+        name: Option<String>,
+        /// Whether the copy goes into the builder.
+        open: bool,
+    }
+
+    /// Puts a track into the builder.
+    View BuildOpen = "build.open" {
+        /// Which one, like `t4`.
+        track: TrackRef,
+    } optional {}
+
+    /// Leaves the builder. The track stays as it is.
+    View BuildClose = "build.close" {} optional {}
+
+    /// Puts blocks down, one after the other: all of them, or none if one can't be there. `why` says it then: `outside`, `too_high`, `only_ground`,
+    /// `only_raised` or `too_many_alike`. A track has 126 blocks at most.
+    Edit BuildPlace = "build.place" {
+        /// `{ "block": "sta/0x07", "cell": [12, 0, 6], "rotation": 0 }`, from 1 to 126 of them. A cell is x, y and z from 0 to 19, with the ground at y 0.
+        /// A larger block reaches from its cell towards lower x and higher z.
+        blocks: Vec<NewBlock>,
+    } optional {
+        /// Whether what is in the way is taken away. Without it that is the error `occupied`, and `by` names the blocks.
+        replace: bool,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Moves a block, turns it, or both.
+    Edit BuildMove = "build.move" {
+        /// The block, by what it is and its cell. If another one is there by now, nothing happens.
+        block: BlockAt,
+    } optional {
+        /// Where it is to be.
+        cell: Option<[i32; 3]>,
+        /// How often it is to be turned by a quarter, from 0 to 3.
+        rotation: Option<i32>,
+        /// Whether what is in the way is taken away.
+        replace: bool,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Takes blocks away: all of them, or none if one is not there any more.
+    Edit BuildRemove = "build.remove" {
+        /// Which ones, each by what it is and its cell.
+        blocks: Vec<BlockAt>,
+    } optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Changes what a track is called, or how many laps it has.
+    Edit BuildSet = "build.set" {} optional {
+        /// In 1 to 64 letters.
+        name: Option<String>,
+        /// From 2 to 50. They only count if the track begins with a multilap block.
+        laps: Option<i32>,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Goes back to how a track was before an earlier visit. That is an edit like any other, so undo leads forward again.
+    Edit BuildGoBack = "build.go_back" {
+        /// The `when` of one of the states in `build.get`.
+        when: u32,
+    } optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Takes back the caller's own last edit. If somebody else has changed the same thing since, nothing happens. Only the person's undo in a track that
+    /// is built here goes back to how it was before, whoever has changed it since; `also` says what else that has taken back.
     Undo EditUndo = "edit.undo" {} optional {}
 
     /// Does again what the caller has undone last, step by step, until their next edit. If somebody else has changed the same thing since, nothing
@@ -777,6 +871,34 @@ queries! {
         /// The table, as in `ghosts.import_csv`.
         from: FileFrom,
     } optional {}
+
+    /// Lists the tracks that are built here.
+    Query BuildList = "build.list" {} optional {}
+
+    /// Tells about a track: its blocks, its laps, what it still needs to be raced to the end (`start`, `single_start`, `finish`, `no_other_finish`, `checkpoint`),
+    /// and the states one can go back to. Whether the road leads from the start to the finish nobody has looked.
+    Query BuildGet = "build.get" {} optional {
+        /// Which one. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Lists the open ends of a track: places where a road ends and nothing goes on. Worked out from the shape of the road.
+    Query BuildEnds = "build.ends" {} optional {
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
+
+    /// Tells which blocks go on from an open end, each with its cell and rotation, those first that follow most often in the game's own tracks. Worked out from
+    /// the shape of the road, not by the game: whether a car can take it nobody has looked.
+    Query BuildFits = "build.fits" {
+        /// One of `build.ends`, as `{ "cell": [8, 0, 12], "side": "-z" }`.
+        end: EndAt,
+    } optional {
+        /// How many blocks, from 1 to 200; 8 if it is left out.
+        limit: Option<i32>,
+        /// Which track. The one in the builder, if it is left out.
+        track: Option<TrackRef>,
+    }
 
     /// Tells which sounds of the race are on, whose they are, and how sure they are for the followed ghost: `exact`, `worked_out` from where
     /// its car was, or `ours`, which the game does not play for a ghost.
@@ -1448,6 +1570,16 @@ impl View for GhostsFollow {
 pub struct Undone {
     /// In words; `null` when there was nothing to undo.
     pub undone: Option<String>,
+    /// What others had done to the same track since, which is gone with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also: Option<Also>,
+}
+
+/// What undo has taken back besides.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Also {
+    pub blocks: usize,
+    pub by: Vec<String>,
 }
 
 /// What was done again.

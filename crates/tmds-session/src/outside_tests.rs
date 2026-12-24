@@ -489,6 +489,12 @@ fn removing_is_not_the_end() {
 fn limits_are_as_the_schemas_say() {
     use crate::shape::LIMITS;
     let mut s = with_a_run();
+    s.set_blocks(Some(std::sync::Arc::new(crate::build::made_up::kit())));
+    call(
+        &mut s,
+        "build.new",
+        json!({ "environment": "rally", "open": true }),
+    );
     for (method, field, min, max) in LIMITS.iter().filter(|l| l.0 != "tracks.open") {
         let base = match *method {
             "camera.set" => json!({ "of": "behind" }),
@@ -504,6 +510,8 @@ fn limits_are_as_the_schemas_say() {
             "runs.insert_steps" => json!({ "run": "g2", "at_step": 0, "steps": 1 }),
             "runs.delete_steps" => json!({ "run": "g2", "from_step": 0, "to_step": 10 }),
             "runs.try" => json!({ "run": "g2", "variants": [] }),
+            "build.move" => json!({ "block": { "block": "ral/0x04", "cell": [8, 0, 12] } }),
+            "build.fits" => json!({ "end": { "cell": [8, 0, 12], "side": "-z" } }),
             _ => json!({}),
         };
         if method.starts_with("drive.") && *method != "drive.start" && !s.state().drive.is_on() {

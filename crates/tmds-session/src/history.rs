@@ -83,6 +83,14 @@ pub struct Hands {
     pub named: Option<Caller>,
 }
 
+/// What came of an undo.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TakenBack {
+    pub words: String,
+    /// What others had done to the same track since, and what is gone with it: how many blocks, and whose they were.
+    pub also: Option<(usize, BTreeSet<Caller>)>,
+}
+
 /// Which way the changes go does not matter.
 fn note(hands: &mut BTreeMap<u32, Hands>, who: Caller, changes: &BTreeMap<Part, (Kept, Kept)>) {
     for (part, (a, b)) in changes {
@@ -360,6 +368,23 @@ impl History {
         self.take_out(&its);
     }
 
+    /// The same for one part.
+    pub(crate) fn forget_part(&mut self, part: Part) {
+        self.take_out(&BTreeSet::from([part]));
+    }
+
+    /// Whether the newest step of somebody is about this part.
+    pub(crate) fn is_last_about(&self, who: Caller, part: Part) -> bool {
+        let at = self.newest_of(who);
+        at.is_some_and(|at| self.steps[at].changes.contains_key(&part))
+    }
+
+    /// Whether the last step that somebody has undone was about this part.
+    pub(crate) fn is_redo_about(&self, who: Caller, part: Part) -> bool {
+        let last = self.undone.get(&who).and_then(|all| all.last());
+        last.is_some_and(|s| s.changes.contains_key(&part))
+    }
+
     pub(crate) fn hands(&self, thing: u32) -> Hands {
         self.hands.get(&thing).copied().unwrap_or_default()
     }
@@ -441,10 +466,17 @@ impl History {
     /// # Errors
     /// `conflict` if somebody has changed any of it since, or a thing that would go away with it; `too_large` if what comes back does not
     /// fit any more beside what others have added; `not_now` if a ghost of it has been locked since. Nothing has changed then.
-    pub fn undo(&mut self, doc: &mut Document, who: Caller) -> Result<Option<String>, Error> {
+    ///
+    /// **A track goes back to its state from before the person's step, whoever has changed it since:** that state was whole, and a program
+    /// can't keep the person from their own undo. What the others did goes with it, and comes back with redo. For a program it stays a
+    /// conflict.
+    pub fn undo(&mut self, doc: &mut Document, who: Caller) -> Result<Option<TakenBack>, Error> {
         let Some(at) = self.newest_of(who) else {
             return Ok(None);
         };
+        let also = (who == Caller::Person)
+            .then(|| self.take_over(doc, at))
+            .flatten();
         let step = &self.steps[at];
         let ours = |p: Part| doc.slot(p).is_some_and(|s| s.by == step.id);
         let changed = step.changes.keys().copied().find(|p| !ours(*p));
@@ -469,7 +501,50 @@ impl History {
             self.size += step.size();
             self.undone.entry(who).or_default().push(step);
         }
-        Ok(Some(words))
+        Ok(Some(TakenBack { words, also }))
+    }
+
+    /// Makes what others have done to a track since a step of the person a part of that step. How many blocks it was about, and whose.
+    fn take_over(&mut self, doc: &Document, at: usize) -> Option<(usize, BTreeSet<Caller>)> {
+        let step = &self.steps[at];
+        let mut parts = step.changes.keys().copied();
+        let (Some(part @ Part::Track(_)), None) = (parts.next(), parts.next()) else {
+            return None;
+        };
+        let now = doc.slot(part);
+        if now.as_ref().is_none_or(|s| s.by == step.id) {
+            return None;
+        }
+        let old = step.changes.get(&part).and_then(|(_, left)| value(left));
+        let blocks = match (old, value(&now)) {
+            (Some(Value::Track(a)), Some(Value::Track(b))) => crate::build::blocks_between(a, b),
+            _ => 0,
+        };
+        let mut whose = BTreeSet::new();
+        for i in (at + 1..self.steps.len()).rev() {
+            if !self.steps[i].changes.contains_key(&part) {
+                continue;
+            }
+            whose.insert(self.steps[i].who);
+            let size = self.steps[i].size();
+            self.steps[i].changes.remove(&part);
+            self.size = self.size - size + self.steps[i].size();
+            if self.steps[i].changes.is_empty() {
+                drop(self.take(i));
+            }
+        }
+        // It has left what is there now. Undoing it asks for its own number.
+        let id = now.as_ref().map(|s| s.by);
+        let step = &mut self.steps[at];
+        let size = step.size();
+        if let Some((_, left)) = step.changes.get_mut(&part) {
+            *left = now;
+        }
+        if let Some(id) = id {
+            step.id = id;
+        }
+        self.size = self.size - size + self.steps[at].size();
+        Some((blocks, whose))
     }
 
     /// The same for a step that is not to be done again: it leaves no trace.
@@ -592,7 +667,8 @@ mod tests {
         }
 
         fn undo(&mut self, who: Caller) -> Result<Option<String>, Error> {
-            self.h.undo(&mut self.doc, who)
+            let undone = self.h.undo(&mut self.doc, who)?;
+            Ok(undone.map(|t| t.words))
         }
 
         fn conflicts(&mut self, who: Caller) {

@@ -51,6 +51,8 @@ pub enum Wish {
     DontKeep(u32),
     /// Bring all ghosts of the open track that the host has in its storage.
     Older,
+    /// A track that is built here goes into the recycle bin, or is gone if it is stored nowhere.
+    BinTrack(u32),
 }
 
 #[derive(Default)]
@@ -188,6 +190,16 @@ impl Studio {
         self.0.session.borrow_mut().mark_run_saved(number, run);
     }
 
+    /// See [`Session::track_of_last_step`].
+    pub fn track_of_last_step(&self) -> Option<u32> {
+        self.0.session.borrow().track_of_last_step()
+    }
+
+    /// See [`Session::take_also_undone`].
+    pub fn take_also_undone(&self) -> Option<crate::Also> {
+        self.0.session.borrow_mut().take_also_undone()
+    }
+
     /// Somebody listens to these ghosts: see [`Session::want_sounds`].
     pub fn want_sounds(&self, keys: &[crate::names::GhostKey]) {
         self.0.session.borrow_mut().want_sounds(keys);
@@ -213,6 +225,11 @@ impl Studio {
         if let Some(race) = self.0.session.borrow_mut().race_to_change() {
             race.cameras = cameras;
         }
+    }
+
+    /// The blocks of the open game: from now on something can be built.
+    pub fn bring_blocks(&self, kit: Option<std::sync::Arc<crate::build::BlockKit>>) {
+        self.0.session.borrow_mut().set_blocks(kit);
     }
 
     /// Another track is open. Until tracks are opened by a command, the view that opens them says so here, and nobody else.

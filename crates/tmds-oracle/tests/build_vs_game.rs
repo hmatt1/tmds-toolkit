@@ -17,7 +17,9 @@ mod packed;
 
 use packed::{Rng, built, library, open_tracks, random_info, setup};
 use tmds_core::build::{Block, Layout, MAX_BLOCKS, Rules};
+use tmds_core::custom::PackedTrack;
 use tmds_core::pieces::{Environment, PieceList};
+use tmds_core::tracks::{PlaceOptions, place};
 use tmds_oracle::tracks::{EditorStep, GameEditor, TrackGame};
 
 /// The blocks the editor offers.
@@ -325,6 +327,94 @@ fn a_45_and_a_57_are_the_one_known_difference() {
     for _ in 0..6 {
         round(&mut g, &mut r, Environment::Rally, &ids, 7, true);
     }
+}
+
+/// **A built track fits a real save:** packed by the game's own `trackLoaderPack`, it is read by ours with the same blocks in the same order, and
+/// loaded by the game's race and by its editor, whose placing is ours.
+#[test]
+#[ignore = "needs TMDS_DECOMP_DIR and TMDS_ROM"]
+fn a_built_track_fits_a_real_save() {
+    built();
+    library();
+    let mut g = open_tracks();
+    let mut r = Rng(0xB01D_0004);
+    let (mut count, mut most, mut alike) = (0, 0, 0);
+    for round in 0..45 {
+        let env = Environment::ALL[round % 3];
+        let rules = Rules::new(&library().catalog);
+        let ids = offered(env);
+        let mut l = Layout::new(env);
+        let steps = [3, 20, 80, 700][round % 4];
+        for _ in 0..steps {
+            let id = ids[r.below(ids.len())];
+            let (low, top) = rules.rows(env, id).unwrap();
+            let y = usize::from(low) + r.below(usize::from(top - low) + 1) / 3;
+            let cell = [r.below(20) as u8, y as u8, r.below(20) as u8];
+            let turn = r.below(4) as u8;
+            if let Ok((new, _)) = rules.place(&l, Block { id, cell, turn }, None) {
+                l = new;
+            }
+            if l.len() > 3 && r.below(6) == 0 {
+                let there: Vec<usize> = l.blocks().map(|(p, _)| p).collect();
+                l.take(there[r.below(there.len())]);
+            }
+        }
+        let rows: Vec<[u8; 5]> = l.blocks().map(|(_, b)| row(b)).collect();
+        most = most.max(rows.len());
+        let mut info = random_info(&mut r, env);
+        (info.lap_count, info.is_platform) = (3, 0);
+        g.begin(setup(env.index() as i32, 1, 6)).unwrap();
+        // As the editor saves it: through its own grid, which puts every 57 of Rally first.
+        let (bytes, _) = g.pack_pieces(&rows, &info, true).unwrap();
+        let packed = PackedTrack::decode(&bytes).expect("a packed track");
+        assert_eq!(packed.problems(), []);
+        let in_order = Layout::from_blocks(env, &l.blocks().map(|(_, b)| b).collect::<Vec<_>>());
+        let ours = in_order.unwrap();
+        let read: Vec<[u8; 5]> = packed
+            .pieces
+            .iter()
+            .map(|p| [p.id, p.rotation, p.cell[0], p.cell[1], p.cell[2]])
+            .collect();
+        assert_eq!(read, ours.blocks().map(|(_, b)| row(b)).collect::<Vec<_>>());
+        let table = ours
+            .to_track(3, false)
+            .unwrap()
+            .table("built", None)
+            .unwrap();
+        let options = PlaceOptions::default();
+        let placed = place(
+            "built",
+            &table,
+            &library().catalog,
+            &library().code,
+            options,
+            &|_| false,
+        )
+        .unwrap();
+        for (mode, in_editor) in [(1, false), (6, true)] {
+            g.begin(setup(env.index() as i32, 1, mode)).unwrap();
+            if in_editor {
+                g.load_custom_editor(&bytes).unwrap();
+            } else {
+                g.load_custom(&bytes).unwrap();
+            }
+            let there = g.pieces().unwrap();
+            assert_eq!(there.len(), placed.pieces.len(), "round {round}");
+            for (a, b) in there.iter().zip(&placed.pieces) {
+                assert_eq!((a.id, a.position), (i32::from(b.id), b.position));
+                // Which copy of its shape it has: the one thing that the game could run out of.
+                if !in_editor {
+                    assert_eq!(a.dup_index, i32::from(b.dup.index));
+                }
+            }
+        }
+        alike = alike.max(placed.max_dup_index());
+        count += 1;
+    }
+    println!(
+        "{count} tracks of at most {most} blocks; copies of a shape side by side: up to {alike}"
+    );
+    assert_eq!(most, MAX_BLOCKS);
 }
 
 /// The highest row of every block.

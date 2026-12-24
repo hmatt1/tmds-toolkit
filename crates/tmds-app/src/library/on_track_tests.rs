@@ -20,6 +20,10 @@ const DRIVEN: &str = "is kept on this device.";
 #[path = "bin_tests.rs"]
 mod bin_tests;
 
+/// Tracks that are built here.
+#[path = "built_tests.rs"]
+mod built_tests;
+
 impl App {
     /// A frame with a turn of the session before it, as the real window has them.
     fn turns(&mut self, n: usize) {

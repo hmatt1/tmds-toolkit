@@ -1,0 +1,463 @@
+//! Tracks that are built here (`docs/studio/track-builder.md`): what is undone of them, what is kept beside that, their file, and what
+//! commands do with them.
+//!
+//! **What undo is about** is one value of the document for a whole track, [`BuiltTrack`]. **What it is not about** is a [`Record`]: the
+//! track's id, its times, its states from before, and whatever else its file has. Both together are the file.
+
+mod commands;
+mod file;
+#[cfg(any(test, feature = "made-up"))]
+pub mod made_up;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Value as Json};
+use tmds_core::build::{Block, End, Fits, Layout, Offer, Rules};
+use tmds_core::custom::{Missing, PackedTrack, missing};
+use tmds_core::ghosts::TrackLayout;
+use tmds_core::pieces::{Environment, Role};
+use tmds_core::tracks::{TimeOfDay, TrackLibrary, env_short};
+
+use crate::document::{Document, Part, Value};
+use crate::error::{Error, Kind};
+use crate::history::Caller;
+
+pub use commands::{BlockAt, EndAt, NewBlock, SideName, TrackRef};
+pub use file::MAX_TRACK_FILE;
+pub use file::is_ours;
+pub(crate) use file::{read, write};
+
+/// Tracks in a project.
+pub const MAX_TRACKS: usize = 500;
+/// States from before that stay with a track.
+pub const MAX_BEFORE: usize = 5;
+/// Times that stay with a track, each of another layout or kind.
+pub const MAX_TIMES: usize = 50;
+/// The laps the game's editor offers for a track with a multilap start.
+pub const LAPS: (u8, u8) = (2, 50);
+
+/// A track as undo knows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BuiltTrack {
+    pub name: Arc<str>,
+    pub layout: Layout,
+    /// They only count with a multilap start.
+    pub laps: u8,
+}
+
+/// Without the name, which can be personal.
+impl fmt::Debug for BuiltTrack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} blocks, {} laps", self.layout.len(), self.laps)
+    }
+}
+
+impl BuiltTrack {
+    pub(crate) fn size(&self) -> usize {
+        self.name.len() + size_of::<Self>() + tmds_core::build::MAX_BLOCKS * size_of::<Block>()
+    }
+
+    /// The laps a race on it has: one without a multilap start.
+    pub fn laps_driven(&self, game: &BlockKit) -> u8 {
+        if game.starts_multilap(&self.layout) {
+            self.laps.max(LAPS.0)
+        } else {
+            1
+        }
+    }
+}
+
+/// A state of the track that somebody can go back to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Before {
+    /// Seconds since 1970.
+    pub when: u64,
+    pub laps: u8,
+    pub layout: Layout,
+    /// What a newer version has written there.
+    more: Map<String, Json>,
+}
+
+/// The best time on a layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BestTime {
+    /// [`TrackLayout::fingerprint`].
+    pub layout: [u8; 20],
+    pub is_platform: bool,
+    pub time_raw: u32,
+    pub retries: u32,
+    more: Map<String, Json>,
+}
+
+/// Where a track is besides this window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrackKept {
+    /// Only here, and gone with the window.
+    #[default]
+    Open,
+    /// On its way into the storage.
+    Waits,
+    Kept,
+}
+
+/// What belongs to a track and is not undone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Record {
+    /// Random, made once. It tells that two files are the same track.
+    pub id: Option<[u8; 8]>,
+    /// Seconds since 1970; 0 if nobody knows.
+    pub changed: u64,
+    /// The oldest first.
+    pub before: Vec<Before>,
+    /// The latest last.
+    pub times: Vec<BestTime>,
+    /// Every other field of the file, as it was.
+    rest: Map<String, Json>,
+    /// The state at the beginning of this visit is among those from before, or there was none.
+    pub(crate) is_state_kept: bool,
+    /// Who has made it in this project. `None`: it came from the person's library or a file of theirs.
+    pub(crate) made_by: Option<Caller>,
+    /// Another one after every change of the track or of this, and in no other track: whoever stores tracks goes by it.
+    pub(crate) version: u64,
+    /// See [`TrackKept`].
+    pub(crate) kept: TrackKept,
+    /// Programs that the person has let into it.
+    pub(crate) let_in: BTreeSet<Caller>,
+}
+
+impl Record {
+    pub fn is_platform(&self) -> bool {
+        self.rest.get("kind").and_then(Json::as_str) == Some("platform")
+    }
+
+    pub fn time_of_day(&self) -> TimeOfDay {
+        let named = self.rest.get("time_of_day").and_then(Json::as_str);
+        let mut all = TimeOfDay::ALL.into_iter();
+        all.find(|t| Some(file::time_word(*t)) == named)
+            .unwrap_or(TimeOfDay::Day)
+    }
+
+    /// The best time on a layout.
+    pub fn best(&self, layout: [u8; 20]) -> Option<&BestTime> {
+        let kind = self.is_platform();
+        let mut all = self.times.iter();
+        all.find(|t| (t.layout, t.is_platform) == (layout, kind))
+    }
+
+    /// Keeps a time if it is better than the one that is there. Whether it was.
+    pub fn add_time(&mut self, layout: [u8; 20], time_raw: u32, retries: u32) -> bool {
+        let is_platform = self.is_platform();
+        let rank = |retries: u32, time: u32| (if is_platform { retries } else { 0 }, time);
+        let same = |t: &BestTime| (t.layout, t.is_platform) == (layout, is_platform);
+        if let Some(at) = self.times.iter().position(same) {
+            let old = &self.times[at];
+            if rank(old.retries, old.time_raw) <= rank(retries, time_raw) {
+                return false;
+            }
+            self.times.remove(at);
+        }
+        self.times.push(BestTime {
+            layout,
+            is_platform,
+            time_raw,
+            retries,
+            more: Map::new(),
+        });
+        let too_many = self.times.len().saturating_sub(MAX_TIMES);
+        self.times.drain(..too_many);
+        true
+    }
+
+    pub fn kept(&self) -> TrackKept {
+        self.kept
+    }
+
+    /// Whether somebody may change the track: the person always, a program its own and those it was let into.
+    pub(crate) fn may_change(&self, who: Caller) -> bool {
+        match who {
+            Caller::Person | Caller::Start => true,
+            Caller::Connection(_) => self.made_by == Some(who) || self.let_in.contains(&who),
+        }
+    }
+
+    pub(crate) fn keep_state(&mut self, of: &BuiltTrack, when: u64) {
+        self.is_state_kept = true;
+        self.before.push(Before {
+            when,
+            laps: of.laps,
+            layout: of.layout.clone(),
+            more: Map::new(),
+        });
+        let too_many = self.before.len().saturating_sub(MAX_BEFORE);
+        self.before.drain(..too_many);
+    }
+}
+
+/// The blocks of the open game, and what is known of how they go together.
+pub struct BlockKit {
+    library: Arc<TrackLibrary>,
+    fits: [OnceLock<Fits>; 3],
+    /// Works out what goes with what when that is asked for the first time.
+    work_out: Option<WorkOut>,
+}
+
+/// [`Fits::from_game`] of an environment, for whoever has the game's files.
+pub type WorkOut = Box<dyn Fn(Environment) -> Option<Fits> + Send + Sync>;
+
+impl BlockKit {
+    pub fn new(library: Arc<TrackLibrary>) -> Self {
+        Self {
+            library,
+            fits: Default::default(),
+            work_out: None,
+        }
+    }
+
+    /// One that works out by itself what goes with what. That takes some hundredths of a second for each environment.
+    pub fn with_game(library: Arc<TrackLibrary>, work_out: WorkOut) -> Self {
+        Self {
+            work_out: Some(work_out),
+            ..Self::new(library)
+        }
+    }
+
+    pub fn library(&self) -> &Arc<TrackLibrary> {
+        &self.library
+    }
+
+    pub fn rules(&self) -> Rules<'_> {
+        Rules::new(&self.library.catalog)
+    }
+
+    /// What goes on from where: `None` until the host has worked it out.
+    pub fn fits(&self, env: Environment) -> Option<&Fits> {
+        let known = &self.fits[env.index()];
+        if known.get().is_none()
+            && let Some(fits) = self.work_out.as_ref().and_then(|w| w(env))
+        {
+            self.set_fits(fits);
+        }
+        known.get()
+    }
+
+    pub fn set_fits(&self, fits: Fits) {
+        // Twice would be the same.
+        let _ = self.fits[fits.environment().index()].set(fits);
+    }
+
+    fn has(&self, env: Environment, role: Role, id: u8) -> bool {
+        self.library.catalog.env(env).roles.get(role).contains(&id)
+    }
+
+    /// The first start block of an environment in the editor's order that is no multilap: what a new track begins with.
+    pub fn first_start(&self, env: Environment) -> Option<u8> {
+        let cat = self.library.catalog.env(env);
+        let all = cat.pieces_in_walk_order();
+        let mut ids = all.iter().map(|p| p.id);
+        ids.find(|id| self.has(env, Role::Start, *id) && !self.has(env, Role::Multilap, *id))
+    }
+
+    /// What goes on from an end ([`Fits::offers`]). A second start, which no track may have, comes last. `None`: nobody has worked it out yet.
+    pub fn offers(&self, layout: &Layout, end: &End) -> Option<Vec<Offer>> {
+        let env = layout.environment();
+        let is_start = |id| self.has(env, Role::Start, id) || self.has(env, Role::Multilap, id);
+        let has_start = layout.blocks().any(|(_, b)| is_start(b.id));
+        let mut all = self.fits(env)?.offers(layout, end, &self.rules());
+        all.sort_by_key(|o| has_start && is_start(o.id));
+        Some(all)
+    }
+
+    /// The open ends of a track ([`Fits::ends`]). `None`: nobody has worked it out yet.
+    pub fn ends(&self, layout: &Layout) -> Option<Vec<End>> {
+        Some(self.fits(layout.environment())?.ends(layout, &self.rules()))
+    }
+
+    /// Whether the start of a track is its finish, too: the first start or multilap block counts.
+    pub fn starts_multilap(&self, layout: &Layout) -> bool {
+        let env = layout.environment();
+        let is = |role, id| self.has(env, role, id);
+        let mut all = layout.blocks().map(|(_, b)| b.id);
+        let start = all.find(|id| is(Role::Start, *id) || is(Role::Multilap, *id));
+        start.is_some_and(|id| is(Role::Multilap, id))
+    }
+
+    /// The track to place and to drive on.
+    ///
+    /// # Errors
+    /// None that a track could cause.
+    pub fn packed(&self, of: &BuiltTrack, record: &Record) -> Result<PackedTrack, Error> {
+        let packed = of
+            .layout
+            .to_track(of.laps_driven(self), record.is_platform());
+        let mut packed = packed.map_err(|e| Error::new(Kind::Internal, e.to_string()))?;
+        packed.header.time_of_day = Some(record.time_of_day());
+        Ok(packed)
+    }
+
+    /// What it still needs to be raced to the end, but for somebody who has done so.
+    pub fn missing(&self, of: &BuiltTrack) -> Vec<Missing> {
+        let Ok(packed) = of.layout.to_track(of.laps_driven(self), false) else {
+            return Vec::new();
+        };
+        let mut all = missing(&packed, &self.library.catalog);
+        all.retain(|m| *m != Missing::AuthorRun);
+        all
+    }
+
+    /// Which track it is for a ghost.
+    pub fn fingerprint(&self, of: &BuiltTrack) -> [u8; 20] {
+        let blocks = of.layout.blocks().map(|(_, b)| b);
+        TrackLayout::of_blocks(of.layout.environment(), of.laps_driven(self), blocks).fingerprint()
+    }
+
+    /// Whether this game has every block, each where it can be.
+    ///
+    /// # Errors
+    /// `refused_file` with the block's name.
+    pub fn check(&self, layout: &Layout) -> Result<(), Error> {
+        let Err((place, why)) = self.rules().cells(layout) else {
+            return Ok(());
+        };
+        let block = layout.get(place).map(|b| b.id).unwrap_or_default();
+        let name = block_name(layout.environment(), block);
+        let e = Error::new(
+            Kind::RefusedFile,
+            format!("this track has the block {name} where it can't be: {why}"),
+        );
+        Err(e.with("why", "block").with("block", name))
+    }
+}
+
+/// `sta/0x07`.
+pub fn block_name(env: Environment, id: u8) -> String {
+    format!("{}/0x{id:02x}", env_short(env))
+}
+
+/// The block of a name like `sta/0x07`. Nothing else is one: blocks of one's own will have other names.
+pub fn parse_block_name(name: &str) -> Option<(Environment, u8)> {
+    let (env, id) = name.split_once("/0x")?;
+    let env = Environment::ALL.into_iter().find(|e| env_short(*e) == env);
+    let plain = id.len() == 2 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let id = u8::from_str_radix(id, 16).ok().filter(|_| plain)?;
+    Some((env?, id))
+}
+
+/// The tracks of a project beside its document.
+#[derive(Default)]
+pub struct Building {
+    pub(crate) kit: Option<Arc<BlockKit>>,
+    pub(crate) records: BTreeMap<u32, Record>,
+    /// The one in the builder.
+    pub(crate) open: Option<u32>,
+    /// Seconds since 1970, as the host tells them.
+    pub(crate) now: u64,
+    /// The last [`Record::version`].
+    pub(crate) versions: u64,
+    /// For ids. The host brings it, since there is no chance in here.
+    pub(crate) chance: u64,
+    /// Whether the person's last step, or the last one they have undone, is about the track in the builder.
+    pub(crate) can_undo: bool,
+    pub(crate) can_redo: bool,
+    /// See [`crate::Session::take_also_undone`].
+    pub(crate) also_undone: Option<crate::Also>,
+}
+
+impl Building {
+    /// The blocks of the open game.
+    pub fn kit(&self) -> Option<&Arc<BlockKit>> {
+        self.kit.as_ref()
+    }
+
+    /// The number of the track in the builder.
+    pub fn open(&self) -> Option<u32> {
+        self.open
+    }
+
+    /// Whether Ctrl+Z would take back something in the track in the builder.
+    pub fn can_undo(&self) -> bool {
+        self.can_undo
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.can_redo
+    }
+
+    pub fn record(&self, track: u32) -> Option<&Record> {
+        self.records.get(&track)
+    }
+
+    /// The number of the next version of a track.
+    pub(crate) fn next_version(&mut self) -> u64 {
+        self.versions += 1;
+        self.versions
+    }
+
+    /// The game is closed: its blocks go, and the tracks with the document.
+    pub(crate) fn close(&mut self) {
+        (self.kit, self.open, self.also_undone) = (None, None, None);
+        self.records.clear();
+    }
+
+    /// An id that nobody has had.
+    pub(crate) fn new_id(&mut self) -> [u8; 8] {
+        self.chance = self.chance.wrapping_add(1);
+        let mut bytes = self.chance.to_le_bytes().to_vec();
+        bytes.extend(self.now.to_le_bytes());
+        let hash = tmds_core::rom::sha1(&bytes);
+        std::array::from_fn(|i| hash[i])
+    }
+}
+
+impl Document {
+    /// A track that is built here.
+    pub fn built(&self, number: u32) -> Option<&Arc<BuiltTrack>> {
+        match self.get(Part::Track(number))? {
+            Value::Track(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn all_built(&self) -> impl Iterator<Item = (u32, &Arc<BuiltTrack>)> {
+        let all = self.range(Part::Track(0)..=Part::Track(u32::MAX));
+        all.filter_map(|(p, v)| match (p, v) {
+            (Part::Track(n), Value::Track(t)) => Some((n, t)),
+            _ => None,
+        })
+    }
+}
+
+/// How many blocks differ between two states: those of either that the other does not have.
+pub(crate) fn blocks_between(a: &BuiltTrack, b: &BuiltTrack) -> usize {
+    let mut left: Vec<Block> = b.layout.blocks().map(|(_, b)| b).collect();
+    let mut only_here = 0;
+    for (_, block) in a.layout.blocks() {
+        match left.iter().position(|b| *b == block) {
+            Some(at) => drop(left.swap_remove(at)),
+            None => only_here += 1,
+        }
+    }
+    only_here.max(left.len())
+}
+
+/// A track's own name in commands: `t4`.
+pub(crate) fn track_key(number: u32) -> String {
+    format!("t{number}")
+}
+
+impl<'de> Deserialize<'de> for TrackRef {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        let digits = text.strip_prefix('t').unwrap_or_default();
+        let plain = digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0');
+        let number = digits.parse().ok().filter(|_| plain).map(Self::Number);
+        let last = (text == "last").then_some(Self::Last);
+        number
+            .or(last)
+            .ok_or_else(|| serde::de::Error::custom("a track built here is named like t4, or last"))
+    }
+}

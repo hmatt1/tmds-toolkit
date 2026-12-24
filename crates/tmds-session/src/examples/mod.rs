@@ -1,6 +1,7 @@
 //! An example for every command, by area. Each area begins with a session of its own, so that a new command changes nothing in another
 //! area's file: whoever adds a group of commands adds a file, and one line to [`areas`].
 
+mod build;
 mod camera;
 mod drive;
 mod edit;
@@ -43,6 +44,7 @@ fn areas() -> Vec<Area> {
         sound::area(),
         physics::area(),
         physics::look_area(),
+        build::area(),
     ]
 }
 
@@ -53,6 +55,7 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
         s.give_back(w);
     }
     let who = Caller::Connection(1);
+    s.set_blocks(Some(std::sync::Arc::new(crate::build::made_up::kit())));
     for (name, params) in area.before {
         s.call(who, name, params)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -80,6 +83,10 @@ fn run(area: Area, left: &mut Vec<&Spec>) {
         let r = s.call(who, name, params.clone());
         let r = r.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(holds(&r, s.state()), "{name}: {r}");
+        if name == "build.place" {
+            // Somebody begins another visit, for `build.go_back`.
+            s.keep_track_state(1, 60);
+        }
         let changed = s.state().doc != before.0;
         match spec.kind {
             CommandKind::Edit => {

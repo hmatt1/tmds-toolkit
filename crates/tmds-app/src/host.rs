@@ -19,6 +19,19 @@ const JOBS_BUDGET: Duration = Duration::from_millis(4);
 /// How often a gamepad is looked at while the race waits. While it runs, that is once a frame.
 const PAD: Duration = Duration::from_millis(100);
 
+/// Another number in every window.
+fn chance() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    let any = web_sys::js_sys::Math::random().to_bits();
+    #[cfg(not(target_arch = "wasm32"))]
+    let any = {
+        // The standard library has its own for its tables.
+        use std::hash::{BuildHasher as _, RandomState};
+        RandomState::new().hash_one(crate::library::store::now())
+    };
+    any
+}
+
 /// The day in UTC, as days since 1970-01-01, if the clock can be right.
 fn today() -> Option<u32> {
     let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH);
@@ -84,8 +97,10 @@ impl Host {
 
     #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
     fn with(runner: Runner, ctx: &egui::Context) -> Self {
+        let shell = Shell::default();
+        shell.session().set_chance(chance());
         Self {
-            shell: Shell::default(),
+            shell,
             runner,
             last: None,
             pace: pace::Pace::default(),
@@ -153,6 +168,7 @@ impl Host {
             }
             session.advance(seconds, seen);
             session.set_today(today());
+            session.set_now(crate::library::store::now());
             #[cfg(target_arch = "wasm32")]
             self.leave.asks(
                 self.keeping

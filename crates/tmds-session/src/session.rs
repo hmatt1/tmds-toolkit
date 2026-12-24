@@ -7,10 +7,12 @@ use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, MedalGhost};
 use tmds_core::tracks::fx;
 
+use crate::build::{BlockKit, Building, BuiltTrack};
 use crate::cameras::{CameraChoice, Following};
 use crate::clock::{Sight, Transport};
 use crate::commands::{
-    Around, Command, Edit, JobCx, Redone, Start, Undone, View, ViewCx, call_command, call_query,
+    Also, Around, Command, Edit, JobCx, Redone, Start, Undone, View, ViewCx, call_command,
+    call_query,
 };
 use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::drive::{Check, Driving, Ended, Preparing, UpTo, Wheel};
@@ -160,6 +162,8 @@ pub struct State {
     pub keys_last: bool,
     /// See [`Session::set_today`].
     pub(crate) today: Option<u32>,
+    /// The tracks that are built here, beside what undo knows of them.
+    pub building: Building,
     /// Grows with every change but the running clock.
     pub revision: u64,
     /// What could be seen in the last turn.
@@ -270,6 +274,8 @@ pub struct Session {
     made_last: BTreeMap<Caller, u32>,
     /// Nobody looks and no real time goes by ([`Session::without_window`]).
     has_no_window: bool,
+    /// Who is asking just now.
+    asker: Caller,
     pub(crate) drives: Drives,
 }
 
@@ -285,6 +291,7 @@ impl Default for Session {
             troubles: Vec::new(),
             made_last: BTreeMap::new(),
             has_no_window: false,
+            asker: Caller::Person,
             drives: Drives::default(),
         }
     }
@@ -365,6 +372,7 @@ impl Session {
             return Err(e.with("instead", instead));
         }
         if spec.kind == CommandKind::Query {
+            self.asker = by.who;
             let answer = call_query(self, name, params);
             return answer.unwrap_or_else(not_connected);
         }
@@ -391,6 +399,10 @@ impl Session {
 
     /// The ghost or run that a call has made, the last one of several.
     fn has_made(&self, name: &str, before: u32, answer: &Json) -> Option<u32> {
+        // A track has a number like a ghost, and a `last` of its own.
+        if name.starts_with("build.") {
+            return None;
+        }
         if self.ghosts > before {
             return Some(self.ghosts);
         }
@@ -544,20 +556,23 @@ impl Session {
             race,
             stage,
             coming,
+            building,
             ..
         } = &mut self.state;
         let was = doc.clone();
-        let around = Around(Sight {
+        let sight = Sight {
             race: race.as_ref(),
             doc: &was,
             followed: stage.followed,
             selected: &stage.selected,
             coming,
-        });
+        };
+        let around = Around(sight, building, by.who);
         let words = e.words();
         let run = |cx: &mut EditCx| e.run(cx, &around);
         let (out, changed) = self.history.edit(doc, by, &words, run)?;
         if changed {
+            self.tracks_changed(&was);
             self.settle();
         }
         if self.history.only_tried.is_some() {
@@ -574,6 +589,7 @@ impl Session {
             stage,
             coming,
             drive,
+            building,
             ..
         } = &mut self.state;
         let was = stage.clone();
@@ -587,6 +603,7 @@ impl Session {
             },
             stage,
             drive,
+            building,
             by: by.who,
             in_the_lab,
             then: None,
@@ -607,8 +624,10 @@ impl Session {
 
     /// Does again what the caller has undone last.
     pub(crate) fn run_redo(&mut self, by: By) -> Result<Redone, Error> {
+        let was = self.state.doc.clone();
         let redone = self.history.redo(&mut self.state.doc, by.who)?;
         if redone.is_some() {
+            self.tracks_changed(&was);
             self.are_back();
             self.settle();
         }
@@ -632,6 +651,14 @@ impl Session {
     /// What a view may know of the steps.
     fn tell_history(&mut self) {
         self.state.can_redo = self.history.can_redo(Caller::Person);
+        let about = |part| {
+            let me = Caller::Person;
+            let h = &self.history;
+            (h.is_last_about(me, part), h.is_redo_about(me, part))
+        };
+        let open = self.state.building.open.map(Part::Track);
+        let building = &mut self.state.building;
+        (building.can_undo, building.can_redo) = open.map_or((false, false), about);
     }
 
     pub(crate) fn run_undo(&mut self, by: By) -> Result<Undone, Error> {
@@ -643,15 +670,48 @@ impl Session {
             self.jobs.cancel(job, Error::new(Kind::Cancelled, why));
             self.state.coming = self.jobs.coming();
             let undone = Some(import_words(number));
-            return Ok(Undone { undone });
+            return Ok(Undone { undone, also: None });
         }
         let was = self.state.doc.clone();
         let undone = self.history.undo(&mut self.state.doc, by.who)?;
         if undone.is_some() {
             self.look_for_undone(&was);
+            self.tracks_changed(&was);
             self.settle();
         }
-        Ok(Undone { undone })
+        let (undone, also) = undone.map_or((None, None), |t| (Some(t.words), t.also));
+        let also = also.map(|(blocks, whose)| Also {
+            blocks,
+            by: whose.iter().map(Caller::to_string).collect(),
+        });
+        if by.who == Caller::Person && also.is_some() {
+            self.state.building.also_undone.clone_from(&also);
+        }
+        Ok(Undone { undone, also })
+    }
+
+    /// Tracks may have changed. The state before the first change of a visit is kept with the track, whoever makes that change.
+    fn tracks_changed(&mut self, was: &Document) {
+        let State { doc, building, .. } = &mut self.state;
+        let now = building.now;
+        for (n, record) in &mut building.records {
+            let (Some(old), Some(new)) = (was.built(*n), doc.built(*n)) else {
+                continue;
+            };
+            if Arc::ptr_eq(old, new) || old == new {
+                continue;
+            }
+            building.versions += 1;
+            (record.changed, record.version) = (now, building.versions);
+            if !record.is_state_kept && (&old.layout, old.laps) != (&new.layout, new.laps) {
+                record.keep_state(old, now);
+            }
+        }
+    }
+
+    /// Who asks the query that is being answered.
+    pub(crate) fn asker(&self) -> Caller {
+        self.asker
     }
 
     pub(crate) fn run_start<S: Start>(&mut self, c: S, by: By) -> Result<S::Out, Error> {
@@ -667,6 +727,175 @@ impl Session {
     }
 
     // --- the host's part ------------------------------------------------------------------------------------
+
+    /// The blocks of the open game, for building. Without a game nothing can be built.
+    pub fn set_blocks(&mut self, kit: Option<Arc<BlockKit>>) {
+        self.state.building.kit = kit;
+        self.state.revision += 1;
+    }
+
+    /// What time it is, in seconds since 1970: for the states of a track that one can go back to.
+    pub fn set_now(&mut self, seconds: u64) {
+        self.state.building.now = seconds;
+    }
+
+    /// Any number, another one in every window: the ids of new tracks are made with it.
+    pub fn set_chance(&mut self, chance: u64) {
+        self.state.building.chance = chance;
+    }
+
+    /// Puts a track into the project that the host has in its storage, or that somebody has brought as a file. That is no step. Its number.
+    ///
+    /// # Errors
+    /// `refused_file` if it is none, or not for this game; `too_large` if there are too many.
+    pub fn bring_track(&mut self, file: &[u8]) -> Result<u32, Error> {
+        let (track, record) = crate::build::read(file)?;
+        if let Some(kit) = &self.state.building.kit {
+            kit.check(&track.layout)?;
+        }
+        self.add_track(track, record)
+    }
+
+    /// Another window has stored this track as it is in this file. It takes the place of the one here, which has nothing new in it; no step is about it any
+    /// longer.
+    ///
+    /// # Errors
+    /// As [`Session::bring_track`]. The track stays as it is then.
+    pub fn renew_track(&mut self, number: u32, file: &[u8]) -> Result<(), Error> {
+        let (track, mut record) = crate::build::read(file)?;
+        if let Some(kit) = &self.state.building.kit {
+            kit.check(&track.layout)?;
+        }
+        self.history.forget_part(Part::Track(number));
+        let value = Value::Track(Arc::new(track));
+        self.edit_at_start("A track", |cx| {
+            cx.set(Part::Track(number), Some(value));
+            Ok(())
+        })?;
+        let building = &mut self.state.building;
+        record.version = building.next_version();
+        building.records.insert(number, record);
+        self.state.revision += 1;
+        Ok(())
+    }
+
+    /// The tracks that are built here, each with its version: another one after every change that belongs into its file.
+    pub fn track_versions(&self) -> BTreeMap<u32, u64> {
+        let all = self.state.building.records.iter();
+        all.map(|(n, r)| (*n, r.version)).collect()
+    }
+
+    pub fn track_version(&self, number: u32) -> Option<u64> {
+        self.state.building.record(number).map(|r| r.version)
+    }
+
+    /// Whether a track is stored, as the host knows it.
+    pub fn set_track_kept(&mut self, number: u32, kept: crate::build::TrackKept) {
+        if let Some(r) = self.state.building.records.get_mut(&number)
+            && r.kept != kept
+        {
+            r.kept = kept;
+            self.state.revision += 1;
+        }
+    }
+
+    /// The file of a track as it is now.
+    pub fn track_file(&self, number: u32) -> Option<Vec<u8>> {
+        let track = self.state.doc.built(number)?;
+        Some(crate::build::write(
+            track,
+            self.state.building.record(number)?,
+        ))
+    }
+
+    /// Puts a copy of a track beside it that is no step of anybody, with its times and earlier states: for whoever finds that another window has
+    /// stored the same track meanwhile. The copy is the track that this window goes on with.
+    ///
+    /// # Errors
+    /// `not_found`, or `too_large` if there are too many.
+    pub fn split_track(&mut self, number: u32, name: &str) -> Result<u32, Error> {
+        let not_there = || Error::new(Kind::NotFound, "there is no such track");
+        let old = self.state.doc.built(number).ok_or_else(not_there)?;
+        let copy = BuiltTrack {
+            name: crate::own::clean_name(name)?,
+            ..(**old).clone()
+        };
+        let record = self.state.building.record(number).ok_or_else(not_there)?;
+        let mut record = record.clone();
+        record.id = Some(self.state.building.new_id());
+        let new = self.add_track(copy, record)?;
+        if self.state.building.open == Some(number) {
+            self.state.building.open = Some(new);
+        }
+        Ok(new)
+    }
+
+    /// A track is not in the project any more: it was moved to the recycle bin, or another window has done so. No step is about it any longer.
+    pub fn drop_track(&mut self, number: u32) {
+        self.history.forget_part(Part::Track(number));
+        self.state.doc.put(Part::Track(number), None);
+        self.state.building.records.remove(&number);
+        if self.state.building.open == Some(number) {
+            self.state.building.open = None;
+        }
+        self.settle();
+    }
+
+    /// The person has let a program into a track of theirs. The state it has now can be gone back to.
+    pub fn let_into_track(&mut self, number: u32, who: Caller) {
+        let State { doc, building, .. } = &mut self.state;
+        let now = building.now;
+        if let (Some(track), Some(record)) = (doc.built(number), building.records.get_mut(&number))
+        {
+            building.versions += 1;
+            record.version = building.versions;
+            record.keep_state(track, now);
+            record.let_in.insert(who);
+        }
+    }
+
+    /// Keeps the state that a track has now, as at the beginning of another visit.
+    #[cfg(test)]
+    pub(crate) fn keep_track_state(&mut self, number: u32, when: u64) {
+        let State { doc, building, .. } = &mut self.state;
+        if let (Some(t), Some(r)) = (doc.built(number), building.records.get_mut(&number)) {
+            r.keep_state(t, when);
+        }
+    }
+
+    /// A drive on a track that is built here has reached the finish. Whether it is the best one on this layout.
+    pub fn add_track_time(&mut self, number: u32, time_raw: u32, retries: u32) -> bool {
+        let State { doc, building, .. } = &mut self.state;
+        let layout = match (&building.kit, doc.built(number)) {
+            (Some(kit), Some(track)) => kit.fingerprint(track),
+            _ => return false,
+        };
+        let record = building.records.get_mut(&number);
+        building.versions += 1;
+        let version = building.versions;
+        let is_best = record.is_some_and(|r| {
+            let is_best = r.add_time(layout, time_raw, retries);
+            if is_best {
+                r.version = version;
+            }
+            is_best
+        });
+        if is_best {
+            self.state.revision += 1;
+        }
+        is_best
+    }
+
+    /// The track that the person's last step was in, if it was in one.
+    pub fn track_of_last_step(&self) -> Option<u32> {
+        let mut all = self.state.building.records.keys().copied();
+        all.find(|n| self.history.is_last_about(Caller::Person, Part::Track(*n)))
+    }
+
+    /// What the person's last undo has taken back of others, for the app to say. Once.
+    pub fn take_also_undone(&mut self) -> Option<Also> {
+        self.state.building.also_undone.take()
+    }
 
     /// Another track is open, with these ghosts or without any. They wait at the start.
     pub fn open_race(&mut self, race: Option<Race>) {
@@ -722,6 +951,7 @@ impl Session {
         // How somebody likes to look at things is not the game's.
         self.state.stage.transport.smooth = old.smooth;
         self.state.runs.clear();
+        self.state.building.close();
         self.state.stage.transport.countdown = old.countdown;
         self.state.doc = self.state.doc.choices_only();
         self.history.clear();

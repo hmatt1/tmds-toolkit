@@ -73,6 +73,17 @@ pub trait Store: Send {
     fn clear(&mut self) -> Answer<()>;
 }
 
+/// How long ago, for people. The clock's own time would need the time zone, which nobody tells us on a desktop.
+pub fn ago(then: u64, now: u64) -> String {
+    let (n, what) = match now.saturating_sub(then) {
+        0..60 => return "just now".into(),
+        s @ 60..3600 => (s / 60, "minute"),
+        s @ 3600..86_400 => (s / 3600, "hour"),
+        s => (s / 86_400, "day"),
+    };
+    format!("{n} {what}{} ago", if n == 1 { "" } else { "s" })
+}
+
 /// The clock, in seconds since 1970.
 pub fn now() -> u64 {
     let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH);

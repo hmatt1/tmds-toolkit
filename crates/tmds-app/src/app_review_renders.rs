@@ -62,6 +62,42 @@ impl App<'_> {
         }
     }
 
+    fn click_at(&mut self, at: eframe::egui::Pos2) {
+        let app = &mut self.app;
+        self.w.click_at(at, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.settle();
+    }
+
+    /// Puts the block down that is in the hand.
+    fn put(&mut self, is_phone: bool) {
+        for _ in 0..25 {
+            self.frame();
+        }
+        if is_phone {
+            return self.click("Put it here");
+        }
+        // Not far from where the road goes on, which is about the middle.
+        let [w, h] = self.w.size.map(|v| v as f32);
+        self.click_at(eframe::egui::pos2(334.0 + (w - 334.0) / 2.0, h / 2.0));
+    }
+
+    /// Takes the n-th picture of the list.
+    fn pick(&mut self, n: usize) {
+        for _ in 0..25 {
+            self.frame();
+        }
+        let [_, h] = self.w.size.map(|v| v as f32);
+        let across = 45.0 + 78.0 * (n % 4) as f32;
+        let down = if self.w.size[0] < 500 {
+            h - 100.0
+        } else {
+            200.0
+        };
+        self.click_at(eframe::egui::pos2(across, down));
+    }
+
     /// Opens and closes the card beside **Sound**.
     fn sound_card(&mut self) {
         let at = self.w.sound_arrow().expect("an arrow");
@@ -214,5 +250,63 @@ fn write_app_review_renders() {
         a.call("playback.pause", json!({}));
         a.click_if_there("Library");
         a.save("10_library");
+    }
+}
+
+/// The builder: from nothing to a track with a start, a curve and a finish, and what is seen on the way.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_builder_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_builder_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, LAPTOP, PHONE] {
+        let w = Window::new(Some(&shared), size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
+        let mut a = App {
+            app: TmdsApp::new(&cc, Library::new(Box::new(Memory::default()))),
+            w,
+            gpu: &shared,
+            dir: dir.clone(),
+        };
+        let rom = std::env::var_os("TMDS_ROM").expect("TMDS_ROM");
+        a.app.loader.load_path(&a.w.ctx, rom.into());
+        let patience = Patience::new();
+        while a.app.source_views.is_empty() || a.app.loader.is_busy() {
+            a.frame();
+            patience.check("the game");
+        }
+        a.settle();
+        a.click_if_there("OK");
+        let is_phone = size == PHONE;
+        if is_phone {
+            a.click("List");
+        }
+        a.save("b0_list");
+        a.click("Build a track");
+        a.save("b1_new");
+        a.tell("b1_new");
+        a.put(is_phone);
+        a.put(is_phone);
+        a.save("b2_two");
+        a.pick(3);
+        a.save("b3_other");
+        a.put(is_phone);
+        a.put(is_phone);
+        a.save("b4_curve");
+        a.click("Show finish blocks");
+        a.save("b5_finish");
+        a.put(is_phone);
+        a.save("b6_done");
+        a.tell("b6_done");
+        a.click("View");
+        a.save("b7_view");
+        a.click("Show all of it");
+        a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+        a.save("b8_all");
+        a.click("More");
+        a.save("b9_more");
     }
 }

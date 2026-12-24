@@ -13,6 +13,7 @@ use tmds_core::ghosts::TICK;
 
 use super::*;
 use crate::library::index::{Index, MAX_KEPT, Meant, bin_name, by as whom, how};
+use crate::library::store::ago;
 
 /// What becomes of something in the window when it has gone into the bin.
 pub enum Leaving {
@@ -128,17 +129,6 @@ fn named(names: &[String]) -> String {
 /// One word or the other, for one or for several.
 fn of<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
     if n == 1 { one } else { many }
-}
-
-/// How long ago, for people. The clock's own time would need the time zone, which nobody tells us on a desktop.
-fn ago(then: u64, now: u64) -> String {
-    let (n, what) = match now.saturating_sub(then) {
-        0..60 => return "just now".into(),
-        s @ 60..3600 => (s / 60, "minute"),
-        s @ 3600..86_400 => (s / 3600, "hour"),
-        s => (s / 86_400, "day"),
-    };
-    format!("{n} {what}{} ago", if n == 1 { "" } else { "s" })
 }
 
 /// How it has got there.

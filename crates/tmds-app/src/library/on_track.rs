@@ -249,7 +249,9 @@ impl TmdsApp {
         }
         self.desk.links.waiting.clear();
         for w in self.host.shell().take_wishes() {
-            self.grant(w);
+            if !self.grant_track(w) {
+                self.grant(w);
+            }
         }
         self.name_drives();
         self.know_places();
@@ -460,6 +462,8 @@ impl TmdsApp {
         let (number, keep) = match w {
             Wish::Keep(n) => (n, true),
             Wish::DontKeep(n) => (n, false),
+            // Granted before.
+            Wish::BinTrack(_) => return,
             Wish::Older => {
                 self.desk.links.all_of = self.open_race();
                 return;

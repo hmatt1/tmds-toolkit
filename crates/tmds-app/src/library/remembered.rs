@@ -428,6 +428,7 @@ impl TmdsApp {
     /// The window is about to go: what has just been chosen is not lost.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn store_the_last(&mut self) {
+        self.store_tracks_now();
         let library = &mut self.desk.library;
         let r = &mut self.desk.remembered;
         if r.read == 0 || library.trouble().is_some() || !library.keeps() {

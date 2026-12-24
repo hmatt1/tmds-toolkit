@@ -1,0 +1,893 @@
+//! The picture in which somebody builds: the track with the block in the hand, the grid on the ground, the open ends, and the camera.
+//!
+//! After each change the whole track is placed anew, the block in the hand with it (`docs/studio/track-builder.md` 5.5). The picture keeps the models it has.
+
+#![forbid(clippy::disallowed_methods)]
+
+use eframe::egui;
+use tmds_core::build::{Block, End, Layout};
+use tmds_core::custom::PackedPiece;
+use tmds_core::pieces::Environment;
+use tmds_core::tracks::{CustomSource, Medals, PlaceOptions, TimeOfDay, Track, TrackSource, place};
+use tmds_render::{Camera, LineOverlay};
+use tmds_session::BuildPlace;
+use tmds_session::build::{BlockKit, NewBlock};
+
+use super::super::camera::{keep_above_ground, overview};
+use super::super::held_lines::{LineDraw, LineId};
+use super::super::over::project;
+use super::super::picture::Frame;
+use super::super::scene;
+use super::super::stage::Stage;
+use super::hand::{self, Eye, Hand, Seen};
+use super::{Act, DataState, PAUSE, TracksView, Work, words};
+use crate::model_view::camera::{Orbit, Pointer, focus_ring};
+use crate::widgets::{Over, Widgets, before_the_picture};
+
+/// The lines on the ground, and those of the hand and the ends. No ghost's line has such a number.
+const FLOOR: LineId = LineId(u64::MAX);
+const MARKS: LineId = LineId(u64::MAX - 1);
+
+const GREEN: [u8; 4] = [90, 255, 130, 255];
+const ORANGE: [u8; 4] = [255, 170, 40, 255];
+const RED: [u8; 4] = [255, 80, 70, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 235];
+const CELL: [f32; 3] = [32.0, 8.0, 32.0];
+/// Just above the ground, so that it is seen.
+const ON_GROUND: f32 = 0.45;
+/// An arrow is hit from so many points away; a finger is wider.
+const NEAR: f32 = 22.0;
+/// How high the buttons for a finger are.
+const BUTTON: f32 = 34.0;
+/// A mouse that has moved by no more than this rests.
+const RESTS: f32 = 12.0;
+/// How near and how far the camera goes.
+const DISTANCE: (f32, f32) = (40.0, 1500.0);
+/// So long the camera needs for most of its way.
+const GLIDE: f32 = 0.12;
+
+/// What the stage was made of.
+#[derive(PartialEq)]
+pub struct Staged {
+    layout: Layout,
+    hand: Option<Block>,
+    time: TimeOfDay,
+}
+
+/// What the lines over the track show.
+#[derive(Clone, Default, PartialEq)]
+pub struct Marks {
+    /// The cells of the block in the hand, and in which colour.
+    hand: Vec<[u8; 3]>,
+    hand_color: [u8; 4],
+    /// Those of the blocks that would go.
+    goes: Vec<[u8; 3]>,
+    chosen: Vec<[u8; 3]>,
+    /// The open ends: where, where to, and whether it is the chosen one.
+    ends: Vec<([f32; 3], [i32; 2], bool)>,
+}
+
+fn corner(c: [u8; 3]) -> [f32; 3] {
+    let v = c.map(f32::from);
+    [v[0] * CELL[0] - 16.0, v[1] * CELL[1], v[2] * CELL[2] - 16.0]
+}
+
+/// The edges of a block's cells that are not between two of them, thick enough to be seen from afar.
+fn outline(o: &mut LineOverlay, cells: &[[u8; 3]], color: [u8; 4]) {
+    let has = |c: [i32; 3]| cells.iter().any(|x| x.map(i32::from) == c);
+    for c in cells {
+        let at = c.map(i32::from);
+        let lo = corner(*c);
+        // The four edges along each axis: one is seen if not all around it is the block's own.
+        for axis in 0..3 {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            for (du, dv) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let side = |by: [i32; 2]| {
+                    let mut n = at;
+                    n[u] += by[0] * if du == 0 { -1 } else { 1 };
+                    n[v] += by[1] * if dv == 0 { -1 } else { 1 };
+                    has(n)
+                };
+                let (a, b, both) = (side([1, 0]), side([0, 1]), side([1, 1]));
+                // An edge in the middle of a side, or inside.
+                if (a != b) && !both || a && b && both {
+                    continue;
+                }
+                let mut from = lo;
+                from[u] += du as f32 * CELL[u];
+                from[v] += dv as f32 * CELL[v];
+                let mut to = from;
+                to[axis] += CELL[axis];
+                for grow in [0.0, 0.2, 0.4] {
+                    let by = |p: [f32; 3]| {
+                        let mut p = p;
+                        p[u] += if du == 0 { -grow } else { grow };
+                        p[v] += if dv == 0 { -grow } else { grow };
+                        p
+                    };
+                    o.push(by(from), by(to), color);
+                }
+            }
+        }
+    }
+}
+
+/// Lines down to the ground from what stands above it.
+fn legs(o: &mut LineOverlay, cells: &[[u8; 3]], [r, g, b, _]: [u8; 4]) {
+    let Some(low) = cells.iter().map(|c| c[1]).min().filter(|y| *y > 0) else {
+        return;
+    };
+    for c in cells.iter().filter(|c| c[1] == low) {
+        let [x, y, z] = corner(*c);
+        for (dx, dz) in [(0.0, 0.0), (32.0, 0.0), (0.0, 32.0), (32.0, 32.0)] {
+            let p = [x + dx, ON_GROUND, z + dz];
+            o.push(p, [p[0], y, p[2]], [r, g, b, 110]);
+        }
+        o.push(
+            [x, ON_GROUND, z],
+            [x + 32.0, ON_GROUND, z + 32.0],
+            [r, g, b, 110],
+        );
+        o.push(
+            [x + 32.0, ON_GROUND, z],
+            [x, ON_GROUND, z + 32.0],
+            [r, g, b, 110],
+        );
+    }
+}
+
+/// Where an arrow's tip is, from where the road ends.
+fn arrow_size(is_chosen: bool) -> f32 {
+    if is_chosen { 14.0 } else { 8.0 }
+}
+
+fn arrow(o: &mut LineOverlay, at: [f32; 3], to: [i32; 2], is_chosen: bool) {
+    let long = arrow_size(is_chosen);
+    let color = if is_chosen { GREEN } else { WHITE };
+    let (dx, dz) = (to[0] as f32, to[1] as f32);
+    let p = |ahead: f32, aside: f32| {
+        [
+            at[0] + dx * ahead - dz * aside,
+            at[1] + 0.8,
+            at[2] + dz * ahead + dx * aside,
+        ]
+    };
+    let (tip, a, b) = (p(2.0 + long, 0.0), p(2.0, long * 0.7), p(2.0, -long * 0.7));
+    let [r, g, blue, _] = color;
+    o.fill([tip, a, b], [r, g, blue, 200]);
+    // Seen from below a ramp as well.
+    o.fill([tip, b, a], [r, g, blue, 200]);
+    o.add_triangle(tip, a, b, [10, 30, 15, 255]);
+}
+
+impl Marks {
+    fn lines(&self) -> LineOverlay {
+        let mut o = LineOverlay::new();
+        for (at, to, is_chosen) in &self.ends {
+            arrow(&mut o, *at, *to, *is_chosen);
+        }
+        outline(&mut o, &self.goes, ORANGE);
+        outline(&mut o, &self.chosen, WHITE);
+        outline(&mut o, &self.hand, self.hand_color);
+        legs(&mut o, &self.hand, self.hand_color);
+        o
+    }
+}
+
+/// The grid on the ground.
+fn floor() -> LineOverlay {
+    let mut o = LineOverlay::new();
+    for i in 0..=20 {
+        let at = i as f32 * CELL[0] - 16.0;
+        let color = [255, 255, 255, if i % 5 == 0 { 120 } else { 45 }];
+        o.push([at, ON_GROUND, -16.0], [at, ON_GROUND, 624.0], color);
+        o.push([-16.0, ON_GROUND, at], [624.0, ON_GROUND, at], color);
+    }
+    o
+}
+
+/// The cells of a block, also of one that sticks out or can't stand there: those that are inside.
+fn cells_of(kit: &BlockKit, env: Environment, b: Block) -> Vec<[u8; 3]> {
+    if let Ok(all) = kit.rules().footprint(env, b) {
+        return all;
+    }
+    let cat = &kit.library().catalog;
+    let piece = cat.env(env).pieces.get(&b.id);
+    let turned = piece.and_then(|p| cat.shape(p)?.rotate(b.turn));
+    let all = turned.into_iter().flat_map(|t| t.occupied());
+    let cell = |(dx, dy, dz, _): (i32, i32, i32, _)| {
+        let [x, y, z] = b.cell.map(i32::from);
+        let one = |v: i32| u8::try_from(v).ok().filter(|v| *v < 20);
+        Some([one(x + dx)?, one(y + dy)?, one(z + dz)?])
+    };
+    all.filter_map(cell).collect()
+}
+
+/// The track with the block in the hand as its last one, placed for the picture. Which models are in the game doesn't matter for that.
+fn placed(w: &Work, hand: Option<Block>, time: TimeOfDay) -> Result<Track, String> {
+    let laps = w.track.laps_driven(&w.kit);
+    let packed = w.track.layout.to_track(laps, false);
+    let mut packed = packed.map_err(|e| e.to_string())?;
+    packed.pieces.extend(hand.map(|b| PackedPiece {
+        id: b.id,
+        rotation: b.turn,
+        cell: b.cell,
+    }));
+    packed.header.piece_count = packed.pieces.len() as u8;
+    let table = packed
+        .table("built", Some(time))
+        .map_err(|e| e.to_string())?;
+    let library = w.kit.library();
+    let options = PlaceOptions::default();
+    let placement = place(
+        "built",
+        &table,
+        &library.catalog,
+        &library.code,
+        options,
+        &|_| false,
+    );
+    Ok(Track {
+        source: TrackSource::custom(CustomSource::PackedFile, w.env(), false),
+        path: "built".into(),
+        placement: placement.map_err(|e| e.to_string())?,
+        table,
+        start: None,
+        medals: Medals::None,
+    })
+}
+
+impl Work {
+    /// The start a little below the middle, looking along the road.
+    pub fn first_view(&self) -> Orbit {
+        let mut o = Orbit {
+            pitch: 0.55,
+            distance: 210.0,
+            radius: 100.0,
+            ..Orbit::default()
+        };
+        if let Some(e) = self.end {
+            let (at, on) = (e.at(), e.onwards());
+            let ahead = |i: usize, by: i32| at[i] + by as f32 * 24.0;
+            o.target = [ahead(0, on[0]), at[1], ahead(2, on[1])];
+            o.yaw = (-on[0] as f32).atan2(-on[1] as f32);
+        } else {
+            self.frame(&mut o, 1.5);
+        }
+        o
+    }
+
+    /// All blocks in view.
+    fn frame(&self, o: &mut Orbit, aspect: f32) {
+        if let Ok(t) = placed(self, None, TimeOfDay::Day) {
+            // A view that is higher than wide shows as much of the width as a square one (`Orbit::camera_for`).
+            let all = overview(
+                scene::track_bounds(&t),
+                &scene::track_points(&t),
+                aspect.max(1.0),
+            );
+            *o = Orbit {
+                radius: 100.0,
+                distance: all.distance.clamp(DISTANCE.0 * 3.0, DISTANCE.1),
+                ..all
+            };
+        }
+    }
+
+    pub fn show_all(&mut self, aspect: f32) {
+        let mut o = self.orbit;
+        self.frame(&mut o, aspect);
+        (self.orbit, self.turned, self.glides_to) = (o, None, None);
+    }
+
+    /// Straight down, and back again.
+    pub fn look_down(&mut self) {
+        let o = &mut self.orbit;
+        match self.turned.take() {
+            Some((yaw, pitch)) => (o.yaw, o.pitch) = (yaw, pitch),
+            None => {
+                self.turned = Some((o.yaw, o.pitch));
+                let quarter = std::f32::consts::FRAC_PI_2;
+                (o.yaw, o.pitch) = ((o.yaw / quarter).round() * quarter, 1.55);
+            }
+        }
+    }
+
+    pub fn is_from_above(&self) -> bool {
+        self.turned.is_some()
+    }
+
+    /// Turns, moves and zooms. Whether anything did.
+    fn look(&mut self, ui: &egui::Ui, over: &Over, rect: egui::Rect) -> bool {
+        let size = rect.width().min(rect.height());
+        let keys = self.orbit.apply_keys(ui, &over.response);
+        let by = |v: egui::Vec2| v != egui::Vec2::ZERO;
+        let o = &mut self.orbit;
+        if by(over.turn) {
+            let p = Pointer {
+                drag: over.turn,
+                turning: true,
+                ..Pointer::default()
+            };
+            o.apply(&p, 0.5, size);
+            self.turned = None;
+        }
+        if by(over.pan) {
+            o.pan(over.pan.x, over.pan.y, size);
+        }
+        if over.zoom != 0.0 {
+            let aspect = rect.width() / rect.height();
+            let before = o.distance;
+            let at = over.zoom_at.map(|p| in_view(rect, p));
+            let ground = at.and_then(|p| {
+                let eye = Eye::new(&o.camera_for(aspect), aspect);
+                eye.ground(p, o.target[1])
+            });
+            o.zoom(over.zoom);
+            o.distance = o.distance.clamp(DISTANCE.0, DISTANCE.1);
+            // What is under the pointer stays there.
+            if let Some(p) = ground {
+                let share = 1.0 - o.distance / before;
+                for (i, v) in [(0, p[0]), (2, p[1])] {
+                    o.target[i] += (v - o.target[i]) * share;
+                }
+            }
+        }
+        let any = by(over.turn) || by(over.pan) || over.zoom != 0.0;
+        if any || keys.turned || keys.zoomed {
+            keep_inside(o);
+            self.glides_to = None;
+            return true;
+        }
+        false
+    }
+
+    /// Goes on with a glide. Whether there is one.
+    fn glide(&mut self, dt: f32) -> bool {
+        let Some(to) = self.glides_to else {
+            return false;
+        };
+        let share = 1.0 - (-dt / GLIDE).exp();
+        let mut left = 0.0f32;
+        for (v, to) in self.orbit.target.iter_mut().zip(to) {
+            *v += (to - *v) * share;
+            left = left.max((to - *v).abs());
+        }
+        if left < 0.5 {
+            self.orbit.target = to;
+            self.glides_to = None;
+        }
+        true
+    }
+
+    /// The end that somebody points at, if it is another one than the chosen one.
+    fn end_at(&self, rect: egui::Rect, c: &Camera, p: egui::Pos2) -> Option<End> {
+        let away = |e: &End| {
+            let (at, on) = (e.at(), e.onwards());
+            let mid = 2.0 + arrow_size(false) * 0.5;
+            let place = [
+                at[0] + on[0] as f32 * mid,
+                at[1] + 0.8,
+                at[2] + on[1] as f32 * mid,
+            ];
+            Some((project(rect, c, place)?.distance(p), *e))
+        };
+        let others = self.ends.iter().filter(|e| Some(**e) != self.end);
+        let near = others.filter_map(away).filter(|(d, _)| *d < NEAR);
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, e)| e)
+    }
+
+    fn marks(&self) -> Marks {
+        let env = self.env();
+        let cells = |b: Block| cells_of(&self.kit, env, b);
+        let mut m = Marks::default();
+        if let Some(s) = &self.seen {
+            m.hand = cells(s.block);
+            m.hand_color = match &s.result {
+                Ok((_, gone)) if gone.is_empty() => GREEN,
+                Ok((_, gone)) => {
+                    m.goes = gone.iter().flat_map(|b| cells(*b)).collect();
+                    ORANGE
+                }
+                Err(_) => RED,
+            };
+        }
+        m.chosen = self.chosen.map(cells).unwrap_or_default();
+        let snaps = self.seen.as_ref().is_some_and(|s| s.snaps);
+        let all = self.ends.iter().map(|e| (*e, Some(*e) == self.end));
+        // Where the block in the hand goes on, it is in the arrow's place.
+        let shown = all.filter(|(_, is_chosen)| !(*is_chosen && snaps));
+        m.ends = shown.map(|(e, c)| (e.at(), e.onwards(), c)).collect();
+        m
+    }
+}
+
+/// The camera stays above the ground and near the grid.
+fn keep_inside(o: &mut Orbit) {
+    for i in [0, 2] {
+        o.target[i] = o.target[i].clamp(-100.0, 720.0);
+    }
+    o.target[1] = o.target[1].min(200.0);
+    keep_above_ground(o);
+}
+
+/// -1 to 1 from left to right and from top to bottom.
+fn in_view(rect: egui::Rect, p: egui::Pos2) -> [f32; 2] {
+    let d = p - rect.center();
+    [2.0 * d.x / rect.width(), 2.0 * d.y / rect.height()]
+}
+
+impl TracksView {
+    /// The picture, and what somebody does in it.
+    pub(super) fn building_place(&mut self, ui: &mut egui::Ui, acts: Vec<Act>) {
+        let size = ui.available_size().max(egui::vec2(32.0, 32.0));
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let studio = self.playback.studio.clone();
+        let id = egui::Id::unique("builder_place");
+        let over = Widgets::new(ui, &studio).building_place((id, rect), "The track to build");
+        self.view_id = Some(id);
+        self.aspect = rect.width() / rect.height();
+        self.builder.now = over.now;
+        let is_narrow = crate::viewers::on_a_phone(ui);
+        let has_buttons = is_narrow || over.by_touch;
+
+        self.look_around(ui, &over, rect);
+        // Where the hand is, before what it does.
+        self.see_the_hand(&over, rect);
+        let puts = acts.contains(&Act::Put);
+        for act in acts {
+            self.act(act);
+        }
+        self.click(&over, rect, puts);
+        before_the_picture(ui, &studio);
+        self.after_a_change(rect);
+        self.see_the_hand(&over, rect);
+        self.stage_the_track();
+        self.screen.load(super::super::LOAD_BUDGET);
+        if self.screen.picture.loading.is_some() && !self.screen.device_lost() {
+            ui.ctx().request_repaint();
+        }
+        self.draw_the_place(ui, rect);
+        self.tell_picture();
+        self.say_over(ui, rect, has_buttons);
+        // What they do is seen in the next frame.
+        self.buttons_over(ui, rect, has_buttons);
+        focus_ring(ui, rect, &over.response);
+    }
+
+    fn look_around(&mut self, ui: &egui::Ui, over: &Over, rect: egui::Rect) {
+        let Some(w) = &mut self.builder.work else {
+            return;
+        };
+        let looks = w.look(ui, over, rect);
+        self.builder.learnt.look |= looks;
+        let glides = w.glide(over.dt);
+        if glides {
+            ui.ctx().request_repaint();
+        }
+        self.screen.render_needed |= looks || glides;
+    }
+
+    /// Where the block in the hand stands now.
+    fn see_the_hand(&mut self, over: &Over, rect: egui::Rect) {
+        let aspect = rect.width() / rect.height();
+        let Some(w) = &mut self.builder.work else {
+            return;
+        };
+        let camera = w.orbit.camera_for(aspect);
+        let eye = Eye::new(&camera, aspect);
+        let hand = w.hand.map(|h| Hand {
+            is_free: h.is_free || over.shift,
+            ..h
+        });
+        // Whoever points at another arrow chooses that.
+        let on_arrow = over.pointer.and_then(|p| w.end_at(rect, &camera, p));
+        let moved = |at: egui::Pos2| over.pointer.is_none_or(|p| p.distance(at) > RESTS);
+        if w.rests_at.is_some_and(moved) {
+            w.rests_at = None;
+        }
+        match (over.pointer, over.by_touch) {
+            (Some(_), _) if w.rests_at.is_some() => w.over = None,
+            (Some(p), _) => w.over = eye.column(in_view(rect, p), w.row).or(w.over),
+            (None, false) if hand.is_some_and(|h| !h.is_free && !is_lost(w, h.id)) => w.over = None,
+            _ => {}
+        }
+        w.seen = hand.filter(|_| on_arrow.is_none()).and_then(|h| {
+            hand::see(
+                &w.kit,
+                &w.track.layout,
+                &h,
+                w.end.as_ref(),
+                &w.offers,
+                w.over,
+                w.row,
+            )
+        });
+    }
+
+    fn click(&mut self, over: &Over, rect: egui::Rect, puts: bool) {
+        let aspect = rect.width() / rect.height();
+        let Some(w) = &mut self.builder.work else {
+            return;
+        };
+        if let Some(p) = over.clicked {
+            let camera = w.orbit.camera_for(aspect);
+            if let Some(e) = w.end_at(rect, &camera, p) {
+                w.choose_end(Some(e));
+                (w.over, w.chosen) = (None, None);
+                self.screen.render_needed = true;
+                return;
+            }
+            let eye = Eye::new(&camera, aspect);
+            if w.hand.is_none() {
+                let place = w
+                    .cells
+                    .as_ref()
+                    .and_then(|c| eye.block(in_view(rect, p), c));
+                let found = place.and_then(|i| w.track.layout.get(i));
+                w.chosen = found.filter(|b| w.chosen != Some(*b));
+                self.screen.render_needed = true;
+                return;
+            }
+            if over.by_touch {
+                // A finger only says where. The button puts it there.
+                w.over = eye.column(in_view(rect, p), w.row).or(w.over);
+                self.screen.render_needed = true;
+                return;
+            }
+        }
+        if (over.clicked.is_some() || puts) && over.now - w.put_at >= PAUSE {
+            let rests_at = over
+                .pointer
+                .filter(|_| w.seen.as_ref().is_some_and(|s| s.snaps));
+            w.rests_at = rests_at;
+            self.put_it_down();
+        }
+    }
+
+    pub(super) fn put_it_down(&mut self) {
+        let now = self.builder.now;
+        let Some(w) = &mut self.builder.work else {
+            return;
+        };
+        let Some(Seen {
+            block,
+            snaps,
+            result: Ok(_),
+        }) = w.seen
+        else {
+            return;
+        };
+        let new = NewBlock::of(w.env(), block);
+        self.playback.studio.send(BuildPlace {
+            replace: true,
+            ..BuildPlace::of(vec![new])
+        });
+        (w.put, w.put_at) = (Some((block, snaps)), now);
+        self.builder.learnt.put = true;
+        self.builder.shows.goes_on();
+    }
+
+    /// The track may be another one now: the hand goes on, and the camera with it.
+    fn after_a_change(&mut self, rect: egui::Rect) {
+        self.follow_the_builder();
+        let follows = !self.builder.stands_still;
+        let Some(w) = &mut self.builder.work else {
+            return;
+        };
+        let went_on = std::mem::take(&mut w.went_on);
+        let Some(e) = w.end.filter(|_| follows && went_on) else {
+            return;
+        };
+        let aspect = rect.width() / rect.height();
+        let eye = Eye::new(&w.orbit.camera_for(aspect), aspect);
+        let (at, on) = (e.at(), e.onwards());
+        let ahead = [
+            at[0] + on[0] as f32 * 48.0,
+            at[1],
+            at[2] + on[1] as f32 * 48.0,
+        ];
+        let is_seen = |p: [f32; 3]| {
+            let seen = eye.see(p);
+            seen.is_some_and(|[x, y]| x.abs() < 0.85 && (-0.85..0.7).contains(&y))
+        };
+        if !(is_seen(at) && is_seen(ahead)) {
+            w.glides_to = Some(ahead);
+        }
+    }
+
+    /// Makes the picture anew if the track or the hand is another one.
+    fn stage_the_track(&mut self) {
+        let (DataState::Ready(data), Some(w)) = (&self.state, &mut self.builder.work) else {
+            return;
+        };
+        let number = w.number;
+        let time = {
+            let s = self.playback.studio.read();
+            let record = s.building.record(number);
+            record.map_or(TimeOfDay::Day, |r| r.time_of_day())
+        };
+        let hand = w.seen.as_ref().filter(|s| s.result.is_ok());
+        let new = Staged {
+            layout: w.track.layout.clone(),
+            hand: hand.map(|s| s.block),
+            time,
+        };
+        if w.staged.as_ref() == Some(&new) {
+            return;
+        }
+        let beside = w.staged.is_some();
+        // Should the block in the hand spoil it, the track is shown without.
+        let with_hand = placed(w, new.hand, time).map(|t| (t, new.hand.is_some()));
+        let made = with_hand.or_else(|_| placed(w, None, time).map(|t| (t, false)));
+        let made = made.and_then(|(track, has_hand)| {
+            let scene = data.library.scene(w.env(), time);
+            let scene = scene.map_err(|e| e.to_string())?;
+            let code = &data.library.catalog.code;
+            let plan = scene::plan(&track, &scene, code, &data.no_cull);
+            let mut stage = Stage::new(plan, time);
+            let last = track.table.pieces.len().saturating_sub(1);
+            let mut all = track.placement.pieces.iter();
+            stage.held = all.position(|p| p.file_index == last).filter(|_| has_hand);
+            Ok::<_, String>(stage)
+        });
+        w.staged = Some(new);
+        match made {
+            Ok(stage) => {
+                self.open_error = None;
+                self.screen.start(stage, beside);
+            }
+            Err(e) => self.open_error = Some(e),
+        }
+    }
+
+    fn draw_the_place(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        let Some(w) = &mut self.builder.work else {
+            return;
+        };
+        let camera = w.orbit.camera_for(rect.width() / rect.height());
+        let marks = w.marks();
+        if w.marks.as_ref() != Some(&marks) {
+            if !self.screen.picture.lines.holds(FLOOR) {
+                self.screen.put_line(FLOOR, &floor());
+            }
+            self.screen.put_line(MARKS, &marks.lines());
+            w.marks = Some(marks);
+            self.screen.render_needed = true;
+        }
+        let lines = [
+            LineDraw {
+                id: FLOOR,
+                through: false,
+            },
+            LineDraw {
+                id: MARKS,
+                through: true,
+            },
+        ];
+        let frame = Frame {
+            camera,
+            origin: camera.eye,
+            lines: &lines,
+            ..Frame::default()
+        };
+        self.screen.show(ui, rect, &frame, |_| None);
+    }
+
+    /// The buttons over the picture: what the camera does, and on a phone what the keys do.
+    fn buttons_over(&mut self, ui: &mut egui::Ui, rect: egui::Rect, has_buttons: bool) {
+        let studio = self.playback.studio.clone();
+        let Some(w) = &self.builder.work else { return };
+        let mut acts = Vec::new();
+        let mut follows = !self.builder.stands_still;
+        let mut only_used = self.builder.shows.only_used;
+        let (is_from_above, has_ends) = (w.is_from_above(), w.ends.len() > 1);
+        let place = rect.shrink(8.0);
+        let right = egui::Layout::right_to_left(egui::Align::Min);
+        let above = egui::UiBuilder::new().max_rect(place).layout(right);
+        ui.scope_builder(above, |ui| {
+            let mut w = Widgets::new(ui, &studio);
+            w.menu("View", "What the camera does", |w| {
+                let text = if is_from_above {
+                    "Back from above"
+                } else {
+                    "From above"
+                };
+                if w.button_here(egui::Button::new(text), "T") {
+                    acts.push(Act::FromAbove);
+                }
+                if w.button_here(egui::Button::new("Show all of it"), "F") {
+                    acts.push(Act::ShowAll);
+                }
+                w.checkbox_here(
+                    &mut follows,
+                    "Follow the road",
+                    "The camera goes on when the next open end is out of sight",
+                );
+                w.checkbox_here(
+                    &mut only_used,
+                    "Only blocks in use",
+                    "All blocks shows only those that are on the track",
+                );
+            });
+            if has_ends && w.button_here(egui::Button::new("Next end"), "N: the next arrow") {
+                acts.push(Act::NextEnd);
+            }
+        });
+        self.builder.stands_still = !follows;
+        self.builder.shows.only_used = only_used;
+
+        let below = egui::Layout::bottom_up(egui::Align::Min);
+        let below = egui::UiBuilder::new().max_rect(place).layout(below);
+        ui.scope_builder(below, |ui| {
+            ui.spacing_mut().interact_size.y = BUTTON;
+            ui.horizontal(|ui| self.hand_buttons(ui, &studio, has_buttons, &mut acts));
+        });
+        let puts = acts.contains(&Act::Put);
+        for act in acts {
+            self.act(act);
+        }
+        if puts && self.can_put_now() {
+            self.put_it_down();
+        }
+    }
+
+    fn can_put_now(&self) -> bool {
+        let now = self.builder.now;
+        let w = self.builder.work.as_ref();
+        w.is_some_and(|w| now - w.put_at >= PAUSE)
+    }
+
+    fn hand_buttons(
+        &self,
+        ui: &mut egui::Ui,
+        studio: &tmds_session::Studio,
+        has_buttons: bool,
+        acts: &mut Vec<Act>,
+    ) {
+        let Some(work) = &self.builder.work else {
+            return;
+        };
+        let mut w = Widgets::new(ui, studio);
+        if work.hand.is_none() {
+            if work.chosen.is_some() && w.button_here(egui::Button::new("Remove"), "Del") {
+                acts.push(Act::TakeAway);
+            }
+            return;
+        }
+        if !has_buttons {
+            return;
+        }
+        let small = egui::vec2(0.0, BUTTON);
+        for (text, act) in [
+            ("Turn", Act::Turn { back: false }),
+            ("Higher", Act::Height(1)),
+            ("Lower", Act::Height(-1)),
+        ] {
+            if w.button_here(egui::Button::new(text).min_size(small), "") {
+                acts.push(act);
+            }
+        }
+        let gone = work.seen.as_ref().and_then(|s| s.result.as_ref().ok());
+        w.enabled = gone.is_some();
+        let text = words::put_it(gone.map_or(0, |(_, gone)| gone.len()));
+        let color = egui::Color32::from_rgb(28, 120, 66);
+        let put = egui::Button::new(egui::RichText::new(text).strong())
+            .min_size(small)
+            .fill(color);
+        if w.button_here(put, "") {
+            acts.push(Act::Put);
+        }
+    }
+
+    /// The sign beside the hand, why it can't be there, and the hints.
+    fn say_over(&mut self, ui: &egui::Ui, rect: egui::Rect, has_buttons: bool) {
+        let Some(w) = &self.builder.work else { return };
+        let p = ui.painter().with_clip_rect(rect);
+        let camera = w.orbit.camera_for(rect.width() / rect.height());
+        if let Some(s) = &w.seen {
+            sign(&p, rect, &camera, w, s);
+        }
+        let mut hints = self.builder.learnt.hints();
+        if w.hand.is_none() {
+            hints = vec![
+                "Click on a block that stands there to take it away, or pick one from the list",
+            ];
+        }
+        if !has_buttons && !hints.is_empty() {
+            let at = rect.center_bottom() - egui::vec2(0.0, 10.0);
+            pill(&p, at, &hints.join("     "), rect.width() - 24.0);
+        }
+        if let Some(l) = &self.screen.picture.loading
+            && self.screen.picture.shown.is_none()
+        {
+            let text = format!("Building the track… {} of {}", l.next, l.plan.specs.len());
+            p.text(
+                rect.left_top() + egui::vec2(10.0, 10.0),
+                egui::Align2::LEFT_TOP,
+                text,
+                egui::TextStyle::Body.resolve(ui.style()),
+                egui::Color32::WHITE,
+            );
+        }
+        if let Some(e) = &self.open_error {
+            let text = format!("This track cannot be shown: {e}");
+            pill(&p, rect.center(), &text, rect.width() - 24.0);
+        }
+    }
+}
+
+/// Whether a block that is in the hand goes on from no end: it stays where it was.
+fn is_lost(w: &Work, id: u8) -> bool {
+    w.offers.iter().all(|o| o.id != id)
+}
+
+/// A text on a dark ground, with its lower middle there.
+fn pill(p: &egui::Painter, at: egui::Pos2, text: &str, wide: f32) {
+    let font = egui::FontId::proportional(13.0);
+    let text = p.layout(text.to_owned(), font, egui::Color32::WHITE, wide - 20.0);
+    let size = text.size() + egui::vec2(20.0, 10.0);
+    let place = egui::Align2::CENTER_BOTTOM.anchor_size(at, size);
+    p.rect_filled(place, 7.0, egui::Color32::from_black_alpha(190));
+    p.galley(
+        place.min + egui::vec2(10.0, 5.0),
+        text,
+        egui::Color32::WHITE,
+    );
+}
+
+/// A sign as well as a colour: a tick, a number, or a cross with the reason.
+fn sign(p: &egui::Painter, rect: egui::Rect, c: &Camera, w: &Work, s: &Seen) {
+    let cells = cells_of(&w.kit, w.env(), s.block);
+    let Some(top) = cells.iter().map(|c| c[1]).max() else {
+        return;
+    };
+    let n = cells.len() as f32;
+    let mid = |i: usize| cells.iter().map(|c| f32::from(c[i]) * CELL[i]).sum::<f32>() / n;
+    let above = [mid(0), (f32::from(top) + 1.0) * CELL[1] + 6.0, mid(2)];
+    let at = project(rect, c, above);
+    // In a very small picture there is only its middle.
+    let room = rect.shrink(26.0_f32.min(rect.width().min(rect.height()) / 2.0));
+    let at = at.map_or(rect.center(), |at| room.clamp(at));
+    let ([r, g, b, _], is_there) = match &s.result {
+        Ok((_, gone)) if gone.is_empty() => (GREEN, true),
+        Ok(_) => (ORANGE, true),
+        Err(_) => (RED, false),
+    };
+    let color = egui::Color32::from_rgb(r, g, b);
+    let ink = egui::Stroke::new(3.0, egui::Color32::from_gray(15));
+    p.circle(
+        at,
+        13.0,
+        color,
+        egui::Stroke::new(1.5, egui::Color32::from_gray(15)),
+    );
+    let line = |points: &[(f32, f32)]| {
+        let points = points.iter().map(|(x, y)| at + egui::vec2(*x, *y));
+        p.add(egui::Shape::line(points.collect(), ink));
+    };
+    match &s.result {
+        Ok((_, gone)) if gone.is_empty() => line(&[(-6.0, 0.0), (-1.5, 5.0), (6.5, -5.0)]),
+        Ok((_, gone)) => {
+            let font = egui::FontId::proportional(16.0);
+            let middle = egui::Align2::CENTER_CENTER;
+            p.text(at, middle, gone.len().to_string(), font, ink.color);
+        }
+        Err(_) => {
+            line(&[(-5.0, -5.0), (5.0, 5.0)]);
+            line(&[(-5.0, 5.0), (5.0, -5.0)]);
+        }
+    }
+    let text = match &s.result {
+        Ok((_, gone)) if gone.is_empty() => return,
+        Ok((_, gone)) if gone.len() == 1 => "1 block goes for it".to_owned(),
+        Ok((_, gone)) => format!("{} blocks go for it", gone.len()),
+        Err(e) => words::cannot(e),
+    };
+    debug_assert!(is_there == s.result.is_ok());
+    let wide = rect.width().min(320.0);
+    let x =
+        at.x.clamp(rect.left() + wide / 2.0, rect.right() - wide / 2.0);
+    let below = (at.y - 18.0).max(rect.top() + 60.0);
+    pill(p, egui::pos2(x, below), &text, wide);
+}

@@ -513,6 +513,10 @@ fn the_fence_stands_where_it_should() {
         "tracks/editor/mod.rs",
         "tracks/editor/timeline.rs",
         "tracks/editor/clip.rs",
+        "tracks/build/mod.rs",
+        "tracks/build/bars.rs",
+        "tracks/build/list.rs",
+        "tracks/build/place.rs",
     ];
     for name in moved {
         let text = read(&src.join(name));
