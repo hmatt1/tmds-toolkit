@@ -1121,6 +1121,9 @@ fn a_layout_can_be_opened_without_a_window() {
             (layout.fingerprint(), &None)
         );
     }
+    // By its name nobody can open it here: there is no save.
+    let e = h.open(source, 1).expect_err("no save");
+    assert!(e.message.contains("only opened in the app"), "{e}");
     // No start: it says so, and what was open stays.
     let start = usize::from(h.world(0).expect("a world").track.start);
     packed.pieces.remove(start);

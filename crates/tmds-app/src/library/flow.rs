@@ -66,6 +66,12 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 const WAIT_FOR_LIBRARY: Duration = Duration::from_secs(2);
 
 /// Why a ghost cannot be watched.
+/// Of a ghost that says which layout it was driven on, and that is none of the game's, nor one in an open save.
+const NOT_OPEN: &str = "It was driven on a track that somebody has built. Open the save which has that track to watch it.";
+
+/// Why a ghost of a track that is built here cannot be watched: it is laid out in another way by now. Its name is not said: this is written into the log.
+const EARLIER: &str = "It was driven on a track of yours as that was before you changed it. It can be watched as soon as the track is like that again.";
+
 const NO_RACE: &str =
     "It fits none of the game's races and platform tracks, so there is no track to show it on.";
 
@@ -1019,9 +1025,10 @@ impl TmdsApp {
         {
             let by_hand = number >= self.desk.by_hand_from;
             let (hash, places) = (file.sha1.clone(), self.places_for(&file.facts));
+            let here = self.open_race();
+            let here = here.filter(|t| self.is_of(&file.facts, *t));
             self.has_file(&hash);
             // Where it can be seen at once.
-            let here = self.open_race().filter(|t| places.contains(t));
             let index = self.desk.library.index();
             if index.is_some_and(|i| i.with_file(&hash).is_some()) {
                 let what = if places.is_empty() {
@@ -1133,10 +1140,13 @@ impl TmdsApp {
         if self.desk.game.is_none() {
             return " Add your game to watch it.".into();
         }
-        if places.is_empty() {
-            return format!(" {NO_RACE}");
-        }
         let is_sure = facts.track.is_some();
+        if places.is_empty() {
+            if facts.track.is_some_and(|t| self.had_layout(t).is_some()) {
+                return format!(" {EARLIER}");
+            }
+            return format!(" {}", if is_sure { NOT_OPEN } else { NO_RACE });
+        }
         let how = if is_sure { "was driven on" } else { "fits" };
         format!(" It {how} {}.", names(places))
     }
@@ -1150,8 +1160,12 @@ impl TmdsApp {
         if self.desk.game.is_some() {
             let places = self.places(file, on);
             all.push(match (&places[..], facts.track) {
-                ([], _) => "fits none of the game's races and platform tracks".into(),
-                ([one], Some(_)) => race_name(one),
+                ([], Some(t)) => match self.had_layout(t) {
+                    Some(was) => format!("on an earlier state of your track \"{was}\""),
+                    None => "on a track that somebody has built, in none of the open saves".into(),
+                },
+                ([], None) => "fits none of the game's races and platform tracks".into(),
+                ([one], Some(_)) => self.place_name(one),
                 (several, _) => format!("fits {}", names(several)),
             });
         }

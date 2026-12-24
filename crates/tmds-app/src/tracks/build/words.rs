@@ -56,6 +56,9 @@ pub fn needs(missing: &[Missing]) -> (String, &'static str, Help) {
     (text.to_owned(), button, help)
 }
 
+/// From a track that is only looked at into the builder.
+pub const BUILD_ON: &str = "Build on it";
+
 /// Beside a place where many blocks are close together.
 pub const CROWDED: &str = "Many blocks are close together at one place. If 6 of them are near the car at once, the game goes wrong, and a test drive stops there.";
 

@@ -783,3 +783,80 @@ fn before_deleting_it_is_said_what_goes() {
     a.turns(2);
     a.says("Delete \"Hill\" for good?");
 }
+
+/// What is driven on a track that is built here is found again on it, also the next time; and if the track is another one by then, that is said.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_drive_leads_to_the_track_that_is_built_here() {
+    let show = |a: &mut App| {
+        let id = a.items()[0].id.clone();
+        a.app
+            .act(&pages::Act::Show(pages::Thing::Stored(id)), &a.w.ctx);
+        a.rest();
+    };
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.new_track("Hill");
+    (9..12).rev().for_each(|z| a.put(z));
+    a.rest_a_second();
+
+    let built = |a: &App| {
+        let session = a.app.host.shell().session();
+        let s = session.state();
+        let (kit, track) = (
+            s.building.kit().expect("a game"),
+            s.doc.built(1).expect("a track"),
+        );
+        let packed = kit.packed(track, s.building.record(1).expect("its record"));
+        packed.expect("a track").identity().expect("a layout")
+    };
+    let track = built(&a);
+    // Nobody builds any more: it is a race like any other, with its name and a way back.
+    for v in &mut a.app.source_views {
+        v.open_track(track);
+    }
+    a.rest();
+    assert_eq!(a.open_race(), track.name());
+    for text in ["Hill", "Built here", "Build on it", "Your tracks (1)"] {
+        a.says(text);
+    }
+    for text in ["Last saved", "Slot of the save", "in the editor"] {
+        assert!(!a.sees(text), "{text}:\n{}", a.w.text);
+    }
+    a.drive(120);
+    assert_eq!(a.items()[0].on.as_deref(), Some(track.name().as_str()));
+    a.go_to_library();
+    a.says("your track \"Hill\"");
+    a.track("des/easy/1");
+    a.app.store_the_last();
+    drop(a);
+
+    let mut a = with_game(&memory);
+    show(&mut a);
+    let there = (track.name(), Some("Drive 1".to_owned()));
+    assert_eq!((a.open_race(), a.watched()), there);
+    // Out of the builder, too, whatever is in it.
+    a.press("Build on it");
+    a.rest();
+    assert_eq!(
+        a.app.host.shell().session().state().building.open(),
+        Some(1)
+    );
+    show(&mut a);
+    assert_eq!((a.open_race(), a.watched()), there);
+    // One more block, and it was driven on what the track was before.
+    a.press("Build on it");
+    a.rest();
+    a.put(8);
+    a.rest_a_second();
+    a.go_to_library();
+    a.says("on an earlier state of your track \"Hill\"");
+    show(&mut a);
+    a.says("It was driven on a track of yours as that was before you changed it.");
+    let said = a.app.desk.notices.iter().any(|n| n.text.contains("Hill"));
+    assert!(!said, "a notice is written into the log");
+    a.call("edit.undo", json!({}));
+    a.rest();
+    show(&mut a);
+    assert_eq!((a.open_race(), a.watched()), there);
+}

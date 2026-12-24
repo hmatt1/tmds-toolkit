@@ -2,7 +2,7 @@
 
 Status: spec for M8, written 2026-12-22 from the decompilation; spec gate passed; read by `tmds_core::custom`; the
 oracle has run: the game's own code packed, read, placed and checked the same tracks ([../oracle.md](../oracle.md), M8). Read-only:
-this document describes how to read and show a track, not how to write one.
+this document describes how to read and show a track. How one is written: [into-the-game.md](../studio/into-the-game.md).
 
 Citations are `function` + `src/...:line` in the TrackMania DS (USA) decompilation (not public). Function names are the anchor;
 line numbers are as of 2026-12-22 and will drift. **(ROM)** marks a fact observed on the supported ROM (SHA-1
@@ -101,7 +101,7 @@ table, "refuse" means: do not draw the track, list it with its reason.
 | Rotation | 2 bits: always valid | |
 | Environment 3 | indexes past every 3-entry table (`pieceYOffsetByEnvironment`, folder names) | refuse |
 | Time of day 3 | the same: no such sky | refuse to draw as stored; offer the three real ones |
-| `lapCount` 0 | a multilap race never ends, since the laps left count down from 0 (`RaceState::onFinishLine`, `src/race/race_state.cpp:350-353`); no effect on other tracks | show, "0 laps: cannot be finished" |
+| `lapCount` 0 | a multilap race never ends, since the laps left count down from 0 (`RaceState::onFinishLine`, `src/race/race_state.cpp:350-353`); the times of its laps find no room in the recording's table and are left out (`car_recording.cpp:461-469`); no effect on other tracks | show, "0 laps: cannot be finished"; it can be driven |
 | `lapCount` ≠ 1 with an ordinary start | sets `multilap`, but the finish line follows the start piece (tracks.md §2.6) | show as one lap, note it |
 | Difficulty 5..15 | not used in a race | show "unknown" |
 | Names without an end | cut at 11 characters by `parseInfo` (`saved_tracks.cpp:234-235`) | §4 |
@@ -388,6 +388,30 @@ author retries ≠ 0xFF. Say "The author has not finished this track yet".
   reading, `race_state.cpp:316-332`). So a viewer tests both.
 
 The game does not test whether the checkpoints can be reached or the blocks connect. A viewer should not claim it.
+
+### 5.1 Tracks that the game cannot load
+
+Nothing in the game looks whether a track is too much for it. Two things are:
+
+**Too many different blocks: it freezes, while it loads or at the finish.** (measured, 2026-12-24, in an emulator, with 113 made-up tracks: 81 were loaded, 32 froze the game)
+
+- **Why:** all memory comes from one block of 2 822 208 bytes, and the function that hands it out does not look whether any is left (`func_02077218`, `src/core/game_allocator.cpp`).
+  In every track that froze, `moreCoreUsed` had grown past `moreCoreBlockSize`. The allocator then writes behind the block, where the ARM9 may not write (data abort in `sys_alloc`), and
+  the console stands still.
+- **The results after the finish need 8 KB more** than loading does, however long the drive was. One track was loaded and froze there.
+- **What counts** are the files of all models and low models, each once, and of all collision shapes, once for each collision variant (`Placement::bytes_to_load`); then the number of
+  blocks, and of the pillars below raised ones. One more of a kind costs less than 1 KB, one more *kind* about 15 to 20.
+- **How much is left,** in KB: *room - 1.221 x KB of files - 0.64 x blocks - 1.15 x pillars*, with a room of 1117 in the Stadium, 1193 in the Desert, 1178 in Rally
+  (`Placement::game_memory`). Against the 81 it is wrong by 22 KB at most, and it says less than 0 for all 32.
+- **No single number of KB is right for all:** in the Stadium 871 KB of files froze the game, in the Desert 906 KB were still raced.
+- It is not the number of kinds: of two tracks with 56 kinds one was loaded and one was not, and one with 62 was. The editor's second meter (`envCost`) is no measure either.
+- **Below 40 KB left the person is told:** *This track may be too much for the original game: it can freeze, also at the finish.* It is never forbidden, and this toolkit has no trouble with
+  such tracks. The game's own 123 tracks need up to 554 KB of files and are far from it.
+- **Not measured:** races with others (hot seat, wireless). The game's editor needs less for opening a track and more for its test drive.
+
+**More than nine variants of one kind: it fails when the car comes near.** Each block gets a collision variant that no neighbour of its kind has, out of nine. If all are taken it gets
+none, and switching it on reads through a null pointer ([collision.md](collision.md) 10). That takes more than nine of one kind around one block. In 24 003 dense heaps of a single kind, in each
+other, it did not happen once, and the ninth variant was needed once. It is refused here, and needs no warning of its own.
 
 ## 6. A shared track
 

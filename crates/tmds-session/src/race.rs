@@ -8,7 +8,7 @@ use tmds_core::ghosts::{
 };
 use tmds_core::pieces::Environment;
 use tmds_core::tracks::{Chase1Params, HudTime, Track, TrackKind, TrackSource, fx};
-use tmds_sim::World;
+use tmds_sim::{MAX_TRIGGERS, World};
 
 use crate::cameras::Cameras;
 use crate::document::{Document, Whose};
@@ -387,12 +387,22 @@ impl Race {
     /// The host brings it with [`crate::Studio::bring_race`], and what it is driven on with [`crate::Studio::bring_grounds`].
     ///
     /// # Errors
-    /// `unavailable`, with a text for the person: `no_start`, or `no_race` for a kind of track that is not driven here. What only the ground shows, such as too many
-    /// checkpoints, is said by whoever wants to drive.
+    /// `unavailable`, with a text for the person: `no_start`, `too_many_lines`, `too_many_alike`, or `no_race` for a kind of track that is not driven here.
     pub fn of(track: Arc<Track>, chase: Chase1Params) -> Result<Self, Error> {
         if track.start.is_none() {
             let text = "This track has no start, so there is nowhere to put the car.";
             return Err(Error::unavailable("no_start", text));
+        }
+        let lines = track.placement.triggers.len();
+        if lines > MAX_TRIGGERS {
+            let text = format!(
+                "This track has {lines} checkpoints and finish lines. With more than {MAX_TRIGGERS} it can't be driven here."
+            );
+            return Err(Error::unavailable("too_many_lines", text));
+        }
+        if track.placement.has_block_without_shape() {
+            let text = "More than nine blocks of one kind stand close together on this track. The game itself fails there, so it can't be driven here.";
+            return Err(Error::unavailable("too_many_alike", text));
         }
         let env = track.placement.environment;
         Self::new(track.identity(), env, chase, Some(track))

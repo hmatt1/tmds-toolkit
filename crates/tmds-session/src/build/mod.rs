@@ -168,6 +168,11 @@ impl Record {
             .unwrap_or(TimeOfDay::Day)
     }
 
+    /// Another one after every change of the track or of what belongs to it, and in no other track.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     /// The best time on a layout.
     pub fn best(&self, layout: [u8; 20]) -> Option<&BestTime> {
         let kind = self.is_platform();
@@ -396,6 +401,12 @@ impl BlockKit {
         });
         let before = before.map(|t| self.fingerprint(&t));
         before.chain([self.fingerprint(of)]).collect()
+    }
+
+    /// Every layout that the track is known to have had, the present one among them.
+    pub fn had(&self, of: &BuiltTrack, record: &Record) -> Vec<[u8; 20]> {
+        let driven = record.times.iter().map(|t| t.layout);
+        self.at_hand(of, record).into_iter().chain(driven).collect()
     }
 
     /// Whether this game has every block, each where it can be.

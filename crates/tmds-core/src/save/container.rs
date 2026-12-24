@@ -67,6 +67,18 @@ pub(super) fn unwrap(file: &[u8]) -> Result<Unwrapped<'_>, SaveError> {
     })
 }
 
+/// The footer of a file that has grown to the whole chip, as DeSmuME writes it when it has padded one (`BackupDevice::ensure`): the text, then the
+/// size twice, its number for a 512 kbit EEPROM, two bytes of address, the size once more, version 0. The text is taken from the old footer.
+pub(super) fn desmume_footer(old: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = old.iter().take(DESMUME_NUMBERS).copied().collect();
+    let len = super::IMAGE_LEN as u32;
+    for n in [len, len, 3, 2, len, 0] {
+        out.extend(n.to_le_bytes());
+    }
+    out.extend(DESMUME_COOKIE);
+    out
+}
+
 /// What is before the footer, if its version is 0 and its padded size is the size before it.
 fn desmume_data(file: &[u8]) -> Option<&[u8]> {
     let len = file

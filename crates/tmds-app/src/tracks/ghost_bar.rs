@@ -260,15 +260,20 @@ impl TracksView {
             let race = s.race.as_ref();
             let waiting = race.is_some_and(|r| r.on(&s.doc).next().is_some());
             let failed = waiting && s.is_ready();
-            ui.weak(if race.is_some_and(|r| r.ghosts.is_empty()) {
-                "Nobody has driven here yet. Drive this track yourself, or add a ghost."
-            } else if failed {
-                "This ghost cannot be read. Technical details say why."
-            } else if waiting {
-                "Loading the ghosts…"
-            } else {
-                "No ghost is shown."
-            });
+            let own = self.opened.as_ref().and_then(|o| o.own.as_ref());
+            ui.weak(
+                if let Some(before) = own.and_then(super::own::OwnTrack::before_the_drive) {
+                    before
+                } else if race.is_some_and(|r| r.ghosts.is_empty()) {
+                    "Nobody has driven here yet. Drive this track yourself, or add a ghost."
+                } else if failed {
+                    "This ghost cannot be read. Technical details say why."
+                } else if waiting {
+                    "Loading the ghosts…"
+                } else {
+                    "No ghost is shown."
+                },
+            );
             return;
         };
         let l = d.live(self.playback.ticks_of(m));

@@ -19,7 +19,7 @@ small cars on tracks built from blocks, and you can build your own tracks in an 
 Everything in the game is stored in one file, the **ROM** (see [Words you might meet](#words-you-might-meet)). This toolkit reads that file, the same
 way the game itself reads it. With it you can:
 
-- **drive** the game's 90 races and its 15 platform tracks, by keyboard or gamepad, with the game's own physics;
+- **drive** the game's 90 races, its 15 platform tracks and the tracks you built yourself, by keyboard or gamepad, with the game's own physics;
 - **race and compare ghosts**: the bronze, silver and gold ones of the game, your own, and those of friends, as many as you like;
 - **build your own tracks** out of the game's blocks, and drive them at once;
 - **change a drive afterwards**, one button press at a time;
@@ -144,7 +144,7 @@ They work on their own, without a window, and reach only the folders you allow. 
 
 | | |
 |---|---|
-| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 186 drives recorded with the original game in an emulator, all 90 races and all 15 platform tracks to the finish among them. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. All but 2 of the 10,651 notes of the music are played when, as high, as loud and on the side where the game plays them: we compared all four pieces with recordings of the original game in an emulator, from beginning to end. In the Stadium piece 625 notes are on another sound channel than there, so now and then another old note is cut short for a new one. The reason is 17 moments that can go either way. |
+| **Exact** | How your car drives. It is moved by the same calculations as in the game, written anew after the game's own code and compared with it number by number: with that code on all 123 built-in tracks, and with 200 drives recorded with the original game in an emulator, all 90 races and all 15 platform tracks to the finish among them, and 14 on tracks built by hand. We found no difference. So your own drives, and ghosts with their buttons, sound exactly as they were driven, and the physics lab knows everything about them. Medal ghosts are exactly where the game has recorded them. All but 2 of the 10,651 notes of the music are played when, as high, as loud and on the side where the game plays them: we compared all four pieces with recordings of the original game in an emulator, from beginning to end. In the Stadium piece 625 notes are on another sound channel than there, so now and then another old note is cut short for a new one. The reason is 17 moments that can go either way. |
 | **Estimated** | What the game doesn't store about its medal ghosts: which buttons were pressed. Their skidding, their smoke and what their wheels touch are worked out from how they move, and the toolkit says so. When they brake is only a guess, so that is off at first. |
 | **Ours** | What the game doesn't have: lines and trails, going back 2 seconds, slow motion, the editor, the lab's words and arrows, and smoke and lights on ghosts, which the game shows only on your own car. |
 | **Not compared** | A real Nintendo DS. Nobody has tried that yet. |
@@ -156,7 +156,7 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 | View | What it shows |
 |---|---|
 | **Tracks** | All 123 built-in tracks in 3D: 90 races, 15 platform tracks, 15 puzzles and the 3 starter tracks of the editor, with start, checkpoints, finish, laps and medal goals, at sunrise, by day or at sunset |
-| **Your tracks** | The tracks you built yourself, inside **Tracks**. Add your **save file** with **+ Add file**: emulators keep it beside the ROM or in a folder called Battery or Saves, as `.sav` or `.dsv`. It is only read, never changed. Saves hold player names, so click **Don't keep it** on a shared computer |
+| **Your tracks** | The tracks you built yourself, inside **Tracks**. Add your **save file** with **+ Add file**: emulators keep it beside the ROM or in a folder called Battery or Saves, as `.sav` or `.dsv`. It is only read, never changed. You can drive on them, and what you keep is there again the next time. Saves hold player names, so click **Don't keep it** on a shared computer |
 | **Blocks** | All 402 track blocks, with the space they take, their collision shape, checkpoint lines, shop price and name in each language |
 | **Cars** | The Stadium, Desert and Rally cars with all 16 skins each, with prices, top speed, acceleration, braking and grip |
 | **Pictures** | The game's menus, icons, editor art and fonts, and pictures you never see in the game. Write your own words in the game's fonts, and save any picture |
@@ -207,7 +207,7 @@ The details are in [docs/oracle.md](docs/oracle.md#m10-driving).
 </tr>
 </table>
 
-**Not here yet:** driving on puzzles and your own tracks. See the
+**Not here yet:** driving on puzzles. See the
 [roadmap](ROADMAP.md) for what is planned.
 
 ## Words you might meet

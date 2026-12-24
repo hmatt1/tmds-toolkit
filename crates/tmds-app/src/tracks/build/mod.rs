@@ -2,7 +2,8 @@
 //! in the hand, where the camera is and what the list shows are this window's.
 //!
 //! [`hand`] works out where a block would stand, [`names`] what it is called, [`words`] what is said. [`bars`] has the buttons above and the line below,
-//! [`list`] the blocks, and [`place`] the picture. [`trial`] is the test drive.
+//! [`list`] the blocks, and [`place`] the picture. [`trial`] is the test drive, and
+//! [`shown`] a track that is only looked at, with its ghosts.
 
 #![forbid(clippy::disallowed_methods)]
 
@@ -14,13 +15,16 @@ mod heard;
 mod list;
 mod names;
 mod place;
+mod shown;
 mod trial;
 mod words;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui;
-use tmds_core::build::{Block, Cells, Crowd, End, Fits, Offer, WORTH_A_WORD, fullest};
+use tmds_core::build::{Block, Cells, Crowd, End, Fits, Layout, Offer, WORTH_A_WORD, fullest};
 use tmds_core::custom::Missing;
 use tmds_core::pieces::Environment;
 use tmds_core::strings::Language;
@@ -97,6 +101,11 @@ struct Work {
     dead_end: Option<End>,
     offers: Vec<Offer>,
     missing: Vec<Missing>,
+    /// What is to be said if the original game may have too little memory for it, and of which state that is known.
+    memory: Option<&'static str>,
+    memory_of: Option<Layout>,
+    /// How large the game's files are for which that was asked.
+    sizes: RefCell<HashMap<String, usize>>,
     /// The place where the most blocks are close together, if it is worth a word; and whose somebody has looked at already.
     crowd: Option<Crowd>,
     crowd_seen: Option<[u8; 3]>,
@@ -199,6 +208,9 @@ impl Work {
             dead_end: None,
             offers: Vec::new(),
             missing: Vec::new(),
+            memory: None,
+            memory_of: None,
+            sizes: RefCell::default(),
             crowd: None,
             crowd_seen: None,
             goes_on_at: None,
@@ -613,14 +625,15 @@ impl TracksView {
                 false => "None yet. Nothing is stored just now: a track goes with this window.",
             });
         }
+        let shown = self.shown_built();
         for (number, name, small) in all {
             let row = egui::Layout::top_down_justified(egui::Align::LEFT);
             let size = egui::vec2(ui.available_width(), 0.0);
             ui.allocate_ui_with_layout(size, row, |ui| {
                 let mut w = Widgets::new(ui, &self.playback.studio);
                 let text = list::two_lines(w.ui, &name, &small);
-                let button = egui::Button::selectable(false, text);
-                w.button(button, "Build on", || open(number));
+                let button = egui::Button::selectable(shown == Some(number), text);
+                w.button(button, "Build on it, or drive on it", || open(number));
             });
         }
         ui.add_space(6.0);

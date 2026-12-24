@@ -19,6 +19,9 @@ const DRIVEN: &str = "is kept on this device.";
 /// The recycle bin.
 #[path = "bin_tests.rs"]
 mod bin_tests;
+/// Ghosts of tracks that somebody has built.
+#[path = "own_ghost_tests.rs"]
+mod own_ghost_tests;
 
 /// Tracks that are built here.
 #[path = "built_tests.rs"]

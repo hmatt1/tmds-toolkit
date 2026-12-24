@@ -1,5 +1,5 @@
-//! Save files, for their custom tracks. Spec: `docs/formats/save.md`. **Read-only**: nothing here writes, repairs or
-//! converts a save.
+//! Save files, for their custom tracks. Spec: `docs/formats/save.md`. **No save is changed or repaired
+//! here.** [`SaveCopy`] makes a new one with other tracks in it, all other bytes the same (`docs/studio/into-the-game.md`).
 //!
 //! - [`SaveFile::parse`]: recognises a save by its ten check values and reads all 60 slots at once (§5, §3).
 //! - [`SaveFile::slots`], [`Slot`]: what each slot holds and what is wrong with it, for a list.
@@ -14,10 +14,12 @@
 //! it can hold the visitor's name.
 
 mod container;
+mod copy;
 mod record;
 mod slots;
 
 pub use container::Container;
+pub use copy::{CopyError, SaveCopy};
 pub use record::Check;
 pub use slots::{Slot, SlotProblem, SlotState};
 

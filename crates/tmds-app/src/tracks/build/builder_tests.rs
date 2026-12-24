@@ -1555,3 +1555,100 @@ fn the_sound_knows_of_the_test_drive() {
     s.frames(3);
     assert!(!s.v.sound.is_test_drive() && s.v.playback.has_race());
 }
+
+/// The original game has only so much memory. A track of too many kinds of blocks gets a quiet line, which goes with the reason for it; nobody is kept from
+/// driving there.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_that_is_too_much_for_the_original_game() {
+    use tmds_core::build::{Block, Layout};
+    let mut s = Site::new(DESKTOP);
+    s.frames(2);
+    assert!(!s.says(tmds_core::tracks::MEMORY_WARNING));
+    // One of each kind, wherever there is room for it.
+    let (all, env) = {
+        let (w, env) = (s.work(), s.work().env());
+        let rules = w.kit.rules();
+        let mut layout: Layout = w.track.layout.clone();
+        let mut all = Vec::new();
+        for id in w.catalog().pieces.keys().copied() {
+            let cells = rules.cells(&layout).expect("they stand there");
+            let Ok((low, _)) = rules.rows(env, id) else {
+                continue;
+            };
+            let places = (0..400u16).map(|i| Block {
+                id,
+                cell: [(i % 20) as u8, low, (i / 20) as u8],
+                turn: 0,
+            });
+            let is_free = |b: &Block| rules.is_free(&layout, &cells, *b) == Ok(true);
+            let found = places.into_iter().find(is_free);
+            if let Some(b) = found.filter(|b| layout.put(*b).is_some()) {
+                all.push(b);
+            }
+        }
+        (all, env)
+    };
+    let name = |id| tmds_session::build::block_name(env, id);
+    let one = |b: &Block| json!({ "block": name(b.id), "cell": b.cell, "rotation": b.turn });
+    let blocks: Vec<_> = all.iter().map(one).collect();
+    s.call("build.place", json!({ "blocks": blocks }));
+    s.frames(3);
+    assert!(
+        s.says(tmds_core::tracks::MEMORY_WARNING),
+        "{} blocks:\n{}",
+        all.len(),
+        s.w.text
+    );
+    let begun = std::time::Instant::now();
+    let rom = std::rc::Rc::clone(s.v.rom.as_ref().expect("the game"));
+    assert!(super::place::memory(s.work(), &rom).is_some());
+    println!("{} blocks, worked out in {:?}", all.len(), begun.elapsed());
+    s.press("Test drive");
+    s.frames(2);
+    assert!(s.drives());
+    s.key(Key::Escape, Modifiers::NONE);
+    s.frames(2);
+    assert!(s.says(tmds_core::tracks::MEMORY_WARNING));
+    s.call("edit.undo", json!({}));
+    s.frames(3);
+    assert!(!s.says(tmds_core::tracks::MEMORY_WARNING), "{}", s.w.text);
+}
+
+/// However many somebody has built, what comes below them can be reached.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn many_tracks_leave_room_for_those_of_a_save() {
+    for size in [DESKTOP, PHONE] {
+        let mut s = Site::new(size);
+        for _ in 0..30 {
+            s.call("build.new", json!({ "environment": "stadium" }));
+        }
+        s.call("build.close", json!({}));
+        s.frames(3);
+        if s.w.find("Add a save\u{2026}").is_none() && s.w.find("My track 3").is_none() {
+            s.press("List");
+            s.frames(3);
+        }
+        let row = s.w.find("My track 3").expect("a row").center();
+        let button = |s: &Site| {
+            s.w.find("Add a save\u{2026}")
+                .is_some_and(|r| r.bottom() < size[1] as f32)
+        };
+        assert!(!button(&s), "too few for this test");
+        for _ in 0..40 {
+            s.frame(vec![
+                Event::PointerMoved(row),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -120.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        s.frames(20);
+        assert!(button(&s), "{size:?}:\n{}", s.w.text);
+    }
+}

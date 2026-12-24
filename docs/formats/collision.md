@@ -294,8 +294,8 @@ its checkpoint piece 25, and the checkpoint pieces 0 and 17 of `puz/hard/1`. The
 **Before the first race** (`raceTrackResetToStart`, `ov002_race_track.cpp:548-585`): the slots and `current` are emptied
 **without** disabling anything. The ghost menu runs race updates behind it ([physics.md](physics.md) §9.4), so a second piece
 enabled in the menu stays enabled without a slot. (measured) A waiting car enables only the start piece on every built-in track;
-on `des/hard/0` it can enable one more in the first update, if the settling car moves down. On your own tracks that can change how the
-car settles, and Y does not always end it. The simulation uses the defined start
+on `des/hard/0` it can enable one more in the first update, if the settling car moves down. Your own tracks have no such menu.
+The simulation uses the defined start
 of [physics.md](physics.md) §9.4 instead.
 
 ## 8. How the measured numbers were made

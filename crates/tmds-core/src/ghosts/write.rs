@@ -117,6 +117,23 @@ impl TrackLayout {
         Self(bytes)
     }
 
+    /// The same of a track out of a save or a file, which is not placed for it. `None` without a known environment.
+    pub fn of_packed(track: &PackedTrack) -> Option<Self> {
+        let environment = track.header.environment?;
+        let mut bytes = Self::HEAD.to_vec();
+        bytes.extend_from_slice(&[environment.index() as u8, track.header.lap_count]);
+        bytes.extend_from_slice(&(track.pieces.len() as u16).to_le_bytes());
+        // The order of the race.
+        let is_first =
+            |p: &&PackedPiece| environment == Environment::Rally && p.id == RALLY_FIRST_ID;
+        let first = track.pieces.iter().filter(is_first);
+        for p in first.chain(track.pieces.iter().filter(|p| !is_first(p))) {
+            let [x, y, z] = p.cell;
+            bytes.extend_from_slice(&[p.id, x, y, z, p.rotation]);
+        }
+        Some(Self(bytes))
+    }
+
     /// Bytes from a file. `None` when they are not just what [`TrackLayout::of`] writes for some track. Whether the pieces exist only the
     /// game's catalog can tell.
     pub fn parse(bytes: &[u8]) -> Option<Self> {

@@ -667,6 +667,38 @@ fn write_builder_review_renders() {
         }
         a.click("Your tracks (");
         a.save("c4_your_tracks");
+        // Beside two from a save, which is made up.
+        let mut image = crate::test_saves::Image::default();
+        for (slot, name) in [(0, "BIG JUMP"), (4, "NIGHT RUN")] {
+            let mut p = crate::test_saves::Packed::roads(6 + slot);
+            p.track_name = crate::test_saves::name(name);
+            image.save(slot.into(), &p.pack());
+        }
+        let file = a.dir.join("made up.sav");
+        std::fs::write(&file, image.build()).expect("writes");
+        a.app.loader.load_path(&a.w.ctx, file);
+        a.settle();
+        if a.w.find("Your tracks (").is_none() {
+            a.click("List");
+        }
+        a.save("c5_with_a_save");
+        let layout = {
+            let session = a.app.host.shell().session();
+            let s = session.state();
+            let kit = s.building.kit().expect("the game");
+            let (number, track) = s.doc.all_built().last().expect("a track");
+            let record = s.building.record(number).expect("its record");
+            kit.packed(track, record).expect("packs").identity()
+        };
+        for v in &mut a.app.source_views {
+            v.open_track(layout.expect("a layout"));
+        }
+        a.settle();
+        a.save("c6_shown");
+        if size == PHONE {
+            a.click("Details");
+            a.save("c7_shown_info");
+        }
         if size != DESKTOP {
             continue;
         }

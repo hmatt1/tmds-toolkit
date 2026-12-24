@@ -333,11 +333,14 @@ fn what_cannot_be_driven_is_refused() {
         &|p| p.triggers[0].piece = 77,
         &|p| p.triggers = vec![p.triggers[0]; 65],
         &|p| p.pieces = vec![road([0, 0, 0]); 255],
-        &|p| (p.multilap, p.laps) = (true, 0),
     ] {
         let e = refused(change);
         assert!(matches!(e, SetupError::Track(_)), "{e:?}");
     }
+    // 0 laps are none of these: such a race only never ends, as in the game.
+    let mut endless = parts();
+    (endless.multilap, endless.laps) = (true, 0);
+    assert_eq!(TrackMap::from_parts(endless).map(|m| m.laps), Ok(0));
     let corners = vec![[0; 3]; 3];
     for (triangles, surfaces) in [
         (vec![[0, 1, 3]], vec![0]),

@@ -234,6 +234,9 @@ impl TracksView {
                 }
             });
         }
+        if let Some(memory) = w.memory {
+            ui.weak(memory);
+        }
         let is_narrow = crate::viewers::on_a_phone(ui);
         let count = if is_narrow {
             format!("{n} of {MAX_BLOCKS}")

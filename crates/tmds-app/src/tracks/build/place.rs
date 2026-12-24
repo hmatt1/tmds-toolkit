@@ -8,7 +8,9 @@ use eframe::egui;
 use tmds_core::build::{Block, End, Layout};
 use tmds_core::custom::PackedPiece;
 use tmds_core::pieces::Environment;
-use tmds_core::tracks::{CustomSource, Medals, PlaceOptions, TimeOfDay, Track, TrackSource, place};
+use tmds_core::tracks::{
+    CustomSource, Medals, PlaceOptions, TimeOfDay, Track, TrackSource, place, vfs_model_exists,
+};
 use tmds_render::{Camera, LineOverlay};
 use tmds_session::BuildPlace;
 use tmds_session::build::{BlockKit, NewBlock};
@@ -23,6 +25,7 @@ use super::hand::{self, Eye, Hand, Seen};
 use super::heard::Cue;
 use super::{Act, DataState, PAUSE, TracksView, Work, words};
 use crate::model_view::camera::{Keys, Orbit, Pointer, focus_ring};
+use crate::rom_source::RomSource;
 use crate::widgets::{Over, Widgets, before_the_picture};
 
 /// The lines on the ground, and those of the hand and the ends. No ghost's line has such a number.
@@ -254,6 +257,32 @@ fn placed(w: &Work, hand: Option<Block>, time: TimeOfDay) -> Result<Track, Strin
         start: None,
         medals: Medals::None,
     })
+}
+
+/// What is to be said if the original game may have too little memory for the track. Unlike [`placed`] this counts the simpler models that it loads as well.
+pub(super) fn memory(w: &Work, rom: &RomSource) -> Option<&'static str> {
+    let packed = w.track.layout.to_track(w.track.laps_driven(&w.kit), false);
+    let table = packed.ok()?.table("built", Some(TimeOfDay::Day)).ok()?;
+    let library = w.kit.library();
+    let left = rom.with_views(|_, vfs| {
+        let size = |path: &str| {
+            let mut known = w.sizes.borrow_mut();
+            let read = || vfs.read_path(path).map_or(0, |b| b.len());
+            *known.entry(path.to_owned()).or_insert_with(read)
+        };
+        let options = PlaceOptions::default();
+        let exists = vfs_model_exists(vfs);
+        let placement = place(
+            "built",
+            &table,
+            &library.catalog,
+            &library.code,
+            options,
+            &exists,
+        );
+        placement.ok().map(|p| p.game_memory(&size))
+    });
+    left.ok()??.warning()
 }
 
 impl Work {
@@ -660,6 +689,14 @@ impl TracksView {
         let (DataState::Ready(data), Some(w)) = (&self.state, &mut self.builder.work) else {
             return;
         };
+        if let Some(rom) = self
+            .rom
+            .as_ref()
+            .filter(|_| w.memory_of.as_ref() != Some(&w.track.layout))
+        {
+            w.memory = memory(w, rom);
+            w.memory_of = Some(w.track.layout.clone());
+        }
         let number = w.number;
         let time = {
             let s = self.playback.studio.read();

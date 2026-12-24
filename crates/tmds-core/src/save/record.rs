@@ -99,6 +99,59 @@ impl<'a> Record<'a> {
     }
 }
 
+/// `SaveWriter`: writes a record at an offset of the image, with its markers and check value. Gives the offset of the next whole byte. The image
+/// has to reach that far.
+pub(super) fn write_record(
+    image: &mut [u8],
+    start: usize,
+    payload: impl Iterator<Item = bool>,
+) -> usize {
+    let mut w = Writer {
+        image,
+        at: start,
+        bit: 0,
+        register: 1,
+    };
+    for bit in payload {
+        w.put(bit);
+    }
+    let check = w.register;
+    for i in 0..32 {
+        w.put(check >> i & 1 != 0);
+    }
+    w.at + usize::from(w.bit != 0)
+}
+
+struct Writer<'a> {
+    image: &'a mut [u8],
+    at: usize,
+    bit: u32,
+    register: u32,
+}
+
+impl Writer<'_> {
+    fn put(&mut self, bit: bool) {
+        if self.bit == 0 {
+            if self.at.is_multiple_of(MARKER_SPACING) {
+                self.image[self.at..self.at + 2].copy_from_slice(&MARKER);
+                self.at += 2;
+            }
+            // Bits behind the last one of a record are 0.
+            self.image[self.at] = 0;
+        }
+        self.image[self.at] |= u8::from(bit) << self.bit;
+        self.bit += 1;
+        if self.bit == 8 {
+            self.bit = 0;
+            self.at += 1;
+        }
+        self.register = self.register << 1 | u32::from(bit);
+        if self.register >> 31 != 0 {
+            self.register ^= POLYNOMIAL;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

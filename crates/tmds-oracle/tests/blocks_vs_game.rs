@@ -464,3 +464,97 @@ fn odd_tracks_agree() {
     ]);
     assert!(refused.is_empty());
 }
+
+/// The 24 blocks that no track of the game has in any form, on three tracks of ours, one for each environment: from a start high up onto one of them after the
+/// other, with Y in between. `drives/own-*.txt` have the blocks and the buttons. The two sides are the same all the way, and the car touches every one of them.
+/// The same tracks lie in a made-up save for the emulator (`docs/studio/more-tracks.md` 4).
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_DECOMP_DIR"]
+fn blocks_in_no_track_are_driven_over_in_one_go() {
+    let mut g = open_game();
+    let met = met();
+    let mut updates = 0;
+    let mut touched_ids = 0;
+    for env in Environment::ALL {
+        let name = env.name().to_ascii_lowercase();
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/drives");
+        let text = std::fs::read_to_string(folder.join(format!("own-{name}.txt"))).unwrap();
+        let (head, buttons) = text.split_once("# begins at update 0\n").unwrap();
+        let number = |w: &str| match w.strip_prefix("0x") {
+            Some(hex) => u8::from_str_radix(hex, 16).unwrap(),
+            None => w.parse().unwrap(),
+        };
+        let blocks = head.lines().skip(1).map(|l| {
+            let all: Vec<u8> = l.split(' ').skip(1).map(number).collect();
+            <[u8; 5]>::try_from(all).unwrap()
+        });
+        let course = Course::of(own(env, blocks.collect(), 1, false).unwrap(), name);
+        let map = &course.world.track;
+        // Each block of which no form at all is in the game stands here in every form it has.
+        let mut wanted: BTreeSet<Form> = all_forms().into_iter().map(|f| f.0).collect();
+        let is_met = |id: u8| met.keys().any(|f| (f.0, f.1) == (env, id));
+        wanted.retain(|f| f.0 == env && !is_met(f.1));
+        let pieces = &course.track.placement.pieces;
+        let here: BTreeSet<Form> = pieces.iter().map(|p| form(env, p)).collect();
+        assert!(wanted.is_subset(&here), "{}", course.name);
+
+        let mut all: Vec<Touched<'_>> = (0..map.pieces.len() as u8)
+            .map(|piece| Touched {
+                map,
+                piece,
+                wheels: 0,
+                corners: 0,
+            })
+            .collect();
+        g.track(&course.game, 0).unwrap();
+        let mut s = course.world.start(Buttons::NONE);
+        same_state(&course.world, &s, &mut g).unwrap();
+        for part in buttons.split_whitespace() {
+            let (names, count) = part.split_once(':').unwrap();
+            let held = names.split('+').map(|n| match n {
+                "a" => Buttons::ACCELERATE,
+                "b" => Buttons::BRAKE,
+                "left" => Buttons::LEFT,
+                "right" => Buttons::RIGHT,
+                "y" => Buttons::RESTART,
+                "-" => Buttons::NONE,
+                _ => panic!("{part}"),
+            });
+            let held = held.fold(Buttons::NONE, |a, b| a | b);
+            for _ in 0..count.parse().unwrap() {
+                let mut seen = All(&mut all);
+                let went_on = step_both(&course, &mut s, held, &mut g, &mut seen);
+                assert_eq!(went_on, Ok(true), "{}, update {updates}", course.name);
+                updates += 1;
+                // Through a ring one drives without touching it.
+                let mut now = s;
+                for (line, is) in map.triggers.iter().zip(now.race.triggers_mut(map)) {
+                    let piece = usize::from(line.piece);
+                    all[piece].corners += usize::from(map.pieces[piece].is_ring && !is.armed);
+                }
+            }
+        }
+        for (t, p) in all.iter().zip(pieces) {
+            let is_wanted = wanted.contains(&form(env, p));
+            assert!(
+                !is_wanted || t.wheels + t.corners > 0,
+                "{}: {:#04x} is not touched",
+                course.name,
+                p.id
+            );
+        }
+        touched_ids += wanted.iter().map(|f| f.1).collect::<BTreeSet<u8>>().len();
+    }
+    eprintln!("{touched_ids} blocks, {updates} updates");
+    assert_eq!(touched_ids, 24);
+}
+
+/// Several pieces at once.
+struct All<'a, 'b>(&'b mut Vec<Touched<'a>>);
+
+impl Trace for All<'_, '_> {
+    const DETAILS: bool = true;
+    fn detail(&mut self, d: &Detail<'_>) {
+        self.0.iter_mut().for_each(|t| t.detail(d));
+    }
+}

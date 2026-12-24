@@ -523,6 +523,7 @@ fn the_fence_stands_where_it_should() {
         "tracks/build/place.rs",
         "tracks/build/trial.rs",
         "tracks/build/heard.rs",
+        "tracks/build/shown.rs",
     ];
     for name in moved {
         let text = read(&src.join(name));

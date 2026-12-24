@@ -10,6 +10,7 @@
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use tmds_core::ghosts::TrackLayout;
 use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
@@ -17,6 +18,8 @@ use tmds_session::{
     Caller, Check, Command, GhostKey, GhostLook, GhostsFollow, GhostsRemove, GhostsSet, MAX_SHOWN,
     Moment, PlaybackSeek, Stored, Wish, drive_number,
 };
+
+use tmds_session::build::BuiltTrack;
 
 use super::*;
 use crate::library::ghost::{self, Facts, Look, Print, Prints};
@@ -42,6 +45,23 @@ pub struct Link {
     look: Option<GhostLook>,
 }
 
+/// Where a ghost can be from.
+#[derive(Clone, Default)]
+struct Fits {
+    /// The tracks of the game that it fits.
+    games: Vec<TrackSource>,
+    /// The layout it says it was driven on. That may be one that somebody has built.
+    print: Option<Print>,
+}
+
+impl Fits {
+    /// Whether it can be on this track. One that somebody has built is known by its layout alone.
+    fn is_of(&self, track: TrackSource) -> bool {
+        let layout = track.layout.map(Print);
+        layout.map_or_else(|| self.games.contains(&track), |l| self.print == Some(l))
+    }
+}
+
 /// After how long looks that could not be stored are tried again.
 const LOOKS_AGAIN: Duration = Duration::from_secs(5);
 
@@ -53,6 +73,17 @@ pub struct Watch {
     play: bool,
 }
 
+/// A track that is built here, as far as ghosts are concerned.
+struct BuiltHere {
+    number: u32,
+    /// The state that the rest is of, and the version of its record.
+    of: Arc<BuiltTrack>,
+    version: u64,
+    is: TrackSource,
+    /// The layouts it has had. A ghost that was driven on one of them is not on another one's track, but on an earlier state of this one.
+    had: Vec<[u8; 20]>,
+}
+
 /// What only the comparison needs.
 #[derive(Default)]
 pub struct Links {
@@ -60,8 +91,14 @@ pub struct Links {
     /// While the game is closed: the numbers and files of those that were on their tracks.
     waiting: Vec<(u32, String)>,
     watch: Option<Watch>,
-    /// Which races a ghost can be of, by the hash of its file.
-    places: HashMap<String, Vec<TrackSource>>,
+    /// Where a ghost can be from, by the hash of its file.
+    places: HashMap<String, Fits>,
+    /// The tracks that somebody has built and that can be opened: those in the open saves, as [`tmds_core::tracks::Track::identity`] has them, with the save and the
+    /// slot. And of which saves they are, by their ids and hashes.
+    own: Vec<(TrackSource, u32, u8)>,
+    own_of: Vec<(u32, String)>,
+    /// The same for those that are built here.
+    built: Vec<BuiltHere>,
     /// Files that do not belong on their track after all.
     misfits: HashSet<String>,
     /// Ghosts of which the person has the file: nothing is lost with ours.
@@ -326,6 +363,8 @@ impl TmdsApp {
 
     /// Finds out where the ghosts belong that have come since.
     fn know_places(&mut self) {
+        self.know_own_tracks();
+        self.know_built_tracks();
         let lists = self.desk.library.lists;
         let is_new = self.desk.links.places_in.replace(lists) != Some(lists);
         let index = self.desk.library.index().filter(|_| is_new);
@@ -340,9 +379,70 @@ impl TmdsApp {
             .map(|(f, facts)| (f.to_owned(), facts.clone()))
             .collect();
         for (file, facts) in new {
-            let places = self.places_for(&facts);
-            self.desk.links.places.insert(file, places);
+            let fits = self.fits_of(&facts);
+            self.desk.links.places.insert(file, fits);
         }
+    }
+
+    /// The tracks in the saves that are open now.
+    fn know_own_tracks(&mut self) {
+        let desk = &mut self.desk;
+        let (saves, links) = (&desk.saves, &mut desk.links);
+        let is = |s: &OpenSave, of: &(u32, String)| (s.id, &s.sha1) == (of.0, &of.1);
+        let same = saves.len() == links.own_of.len();
+        if same && saves.iter().zip(&links.own_of).all(|(s, of)| is(s, of)) {
+            return;
+        }
+        links.own_of = saves.iter().map(|s| (s.id, s.sha1.clone())).collect();
+        let slots = saves
+            .iter()
+            .flat_map(|s| s.save.used_slots().map(|t| (s.id, t)));
+        let known = slots.filter_map(|(id, t)| Some((t.track()?.identity()?, id, t.number)));
+        links.own = known.collect();
+    }
+
+    /// The tracks that are built here, as they are now.
+    fn know_built_tracks(&mut self) {
+        let session = self.host.shell().session();
+        let s = session.state();
+        let mut old = std::mem::take(&mut self.desk.links.built);
+        let Some(kit) = s.building.kit() else { return };
+        for (number, track) in s.doc.all_built() {
+            let Some(record) = s.building.record(number) else {
+                continue;
+            };
+            let version = record.version();
+            let is_same = |b: &BuiltHere| {
+                (b.number, b.version) == (number, version) && Arc::ptr_eq(&b.of, track)
+            };
+            if let Some(i) = old.iter().position(is_same) {
+                self.desk.links.built.push(old.swap_remove(i));
+                continue;
+            }
+            let packed = kit.packed(track, record).ok();
+            let Some(is) = packed.and_then(|p| p.identity()) else {
+                continue;
+            };
+            self.desk.links.built.push(BuiltHere {
+                number,
+                of: Arc::clone(track),
+                version,
+                is,
+                had: kit.had(track, record),
+            });
+        }
+    }
+
+    /// The name of the track that is built here and was laid out as this ghost says, but is not any more.
+    fn was_built_as(&self, file: &str) -> Option<String> {
+        let print = self.desk.links.places.get(file)?.print?;
+        self.had_layout(print)
+    }
+
+    pub(super) fn had_layout(&self, print: Print) -> Option<String> {
+        let mut all = self.desk.links.built.iter();
+        let found = all.find(|b| b.had.contains(&print.0))?;
+        Some(found.of.name.to_string())
     }
 
     /// Which platform drives are on the list without their retries: a version that does not know these has written it, today or some time. One of them, and
@@ -357,7 +457,7 @@ impl TmdsApp {
         let lacks = |i: &&Item| {
             let facts = i.ghost.as_ref();
             let is_ours = facts.is_some_and(|g| g.track.is_some() && g.retries.is_none());
-            let places = is_ours.then(|| links.places.get(i.own_file())).flatten();
+            let places = is_ours.then(|| self.places(i.own_file(), None));
             let is_platform =
                 places.is_some_and(|p| p.iter().any(|t| t.kind == TrackKind::Platform));
             is_platform && !desk.unread.contains_key(&i.id)
@@ -400,8 +500,18 @@ impl TmdsApp {
         !desk.wanted.iter().any(|(id, _)| *id == item.id)
     }
 
-    /// The races that such a ghost can be of. None without the game.
+    /// The tracks that such a ghost can be of, as far as they can be opened. None without the game.
     pub(super) fn places_for(&mut self, facts: &Facts) -> Vec<TrackSource> {
+        let fits = self.fits_of(facts);
+        self.places_of(&fits)
+    }
+
+    /// Whether such a ghost belongs on this track.
+    pub(super) fn is_of(&mut self, facts: &Facts, track: TrackSource) -> bool {
+        self.fits_of(facts).is_of(track)
+    }
+
+    fn fits_of(&mut self, facts: &Facts) -> Fits {
         if let Some(rom) = &self.desk.game
             && self.desk.races.is_none()
         {
@@ -409,13 +519,75 @@ impl TmdsApp {
             self.desk.races = races.ok();
         }
         let races = self.desk.races.as_ref();
-        races.map_or_else(Vec::new, |r| r.places(facts))
+        Fits {
+            games: races.map_or_else(Vec::new, |r| r.places(facts)),
+            print: facts.track.filter(|_| self.desk.game.is_some()),
+        }
+    }
+
+    /// The same where it is known on which track it is.
+    fn driven_on(&mut self, on: TrackSource, facts: &Facts) -> Fits {
+        match on.layout {
+            // It may be laid out like one of the game's.
+            Some(_) => self.fits_of(facts),
+            None => Fits {
+                games: vec![on],
+                print: facts.track,
+            },
+        }
+    }
+
+    /// Somebody may have built a track that is laid out like one of the game's. Then it is of the game's.
+    fn places_of(&self, fits: &Fits) -> Vec<TrackSource> {
+        if !fits.games.is_empty() || fits.print.is_none() {
+            return fits.games.clone();
+        }
+        self.built_place(fits)
+    }
+
+    /// The built track that it is of, if that can be opened.
+    fn built_place(&self, fits: &Fits) -> Vec<TrackSource> {
+        // Two saves may have it, as a race and as a platform track: then the open one counts.
+        let own = self.desk.links.own.iter().map(|o| o.0);
+        let built = self.desk.links.built.iter().map(|b| b.is);
+        let mut all = self.open_race().into_iter().chain(own).chain(built);
+        let is_it = |t: &TrackSource| t.layout.is_some() && fits.is_of(*t);
+        all.find(is_it).into_iter().collect()
+    }
+
+    /// Whether a ghost of a track that nobody can open now says which one it is: one that somebody has built.
+    pub(super) fn is_of_a_built_one(&self, file: &str) -> bool {
+        let fits = self.desk.links.places.get(file);
+        fits.is_some_and(|f| f.games.is_empty() && f.print.is_some())
+    }
+
+    /// As [`race_name`], and of a built track which save it is in: its own name is only shown where the track is.
+    pub(super) fn place_name(&self, t: &TrackSource) -> String {
+        let own = self.desk.links.own.iter().find(|o| o.0 == *t);
+        let save = own.and_then(|o| self.desk.saves.iter().find(|s| s.id == o.1));
+        match save {
+            Some(s) => format!("{} in \"{}\"", race_name(t), s.name),
+            None => {
+                let mut built = self.desk.links.built.iter();
+                let built = built.find(|b| b.is == *t);
+                built.map_or_else(|| race_name(t), |b| format!("your track \"{}\"", b.of.name))
+            }
+        }
     }
 
     /// The same for one that is there. `on`: what somebody has said about it; that only counts between those that fit.
     pub(super) fn places(&self, file: &str, on: Option<&str>) -> Vec<TrackSource> {
-        let all = self.desk.links.places.get(file);
-        let all = all.cloned().unwrap_or_default();
+        let Some(fits) = self.desk.links.places.get(file) else {
+            return Vec::new();
+        };
+        // It was driven on a built one that is laid out like one of the game's: there it stays.
+        let built = on.and_then(TrackSource::parse_own);
+        if built.is_some_and(|t| fits.is_of(t))
+            && let there @ [_] = &self.built_place(fits)[..]
+        {
+            return there.to_vec();
+        }
+        let all = self.places_of(fits);
         match on.and_then(ghost::race).filter(|t| all.contains(t)) {
             Some(t) => vec![t],
             None => all,
@@ -489,8 +661,10 @@ impl TmdsApp {
             by_program: false,
             look: None,
         });
-        let places = &mut self.desk.links.places;
-        places.entry(hash.clone()).or_insert_with(|| vec![on]);
+        if !self.desk.links.places.contains_key(&hash) {
+            let fits = self.driven_on(on, &file.facts);
+            self.desk.links.places.insert(hash.clone(), fits);
+        }
         if self.desk.library.with_file(&hash).is_some() {
             return;
         }
@@ -686,7 +860,8 @@ impl TmdsApp {
         let link = &mut self.desk.links.all[at];
         link.file.clone_from(&file.sha1);
         let name = link.names[1].clone();
-        self.desk.links.places.insert(file.sha1.clone(), vec![on]);
+        let fits = self.driven_on(on, &file.facts);
+        self.desk.links.places.insert(file.sha1.clone(), fits);
         self.push_ghost(Held {
             file: Rc::new(file),
             name,
@@ -905,10 +1080,22 @@ impl TmdsApp {
 
     // --- from the library onto the track -------------------------------------------------------------------
 
+    fn fits_here(&self, file: &str, track: TrackSource) -> bool {
+        let fits = self.desk.links.places.get(file);
+        fits.is_some_and(|f| f.is_of(track))
+    }
+
     /// The ghosts of a race that are in the library or only open, the oldest first.
     fn ghosts_of(&self, track: TrackSource) -> Vec<Known> {
         let desk = &self.desk;
-        let is_here = |file: &str, on: Option<&str>| self.places(file, on)[..] == [track];
+        let is_it = |t: &TrackSource| match track.layout {
+            Some(_) => t.layout == track.layout,
+            None => *t == track,
+        };
+        let is_here = |file: &str, on: Option<&str>| match &self.places(file, on)[..] {
+            [one] => is_it(one),
+            _ => false,
+        };
         let items = desk.library.index().into_iter().flat_map(|i| &i.items);
         let stored = items.filter(|i| i.kind == GHOST && !desk.unread.contains_key(&i.id));
         let stored = stored.filter(|i| is_here(&i.file, i.on.as_deref()));
@@ -977,7 +1164,7 @@ impl TmdsApp {
     pub(super) fn put_on_track(&mut self, held: &Held) {
         let (file, name) = (&held.file, &held.name);
         let here = self.open_race();
-        let is_here = here.is_some_and(|t| self.places(&file.sha1, None).contains(&t));
+        let is_here = here.is_some_and(|t| self.fits_here(&file.sha1, t));
         if !is_here || self.desk.links.of(&file.sha1).is_some() {
             // Another track is open by now.
             return;
@@ -1025,6 +1212,10 @@ impl TmdsApp {
         let on = items.and_then(|i| i.on.clone());
         let on = on.or_else(|| open.and_then(|g| g.held.on.clone()));
         match self.places(file, on.as_deref())[..] {
+            [] if self.is_of_a_built_one(file) => {
+                let is_earlier = self.was_built_as(file).is_some();
+                self.warn(if is_earlier { EARLIER } else { NOT_OPEN }.into(), None);
+            }
             [] => self.warn(NO_RACE.into(), None),
             [track] => self.watch_there(file, track),
             ref several => {

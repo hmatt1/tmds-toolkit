@@ -55,13 +55,24 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 | The track | What a person gets |
 |---|---|
 | Whole, with an author's result | everything, with its own goals |
-| Whole, without a result | everything. *The author has not finished this track yet, so there are no medals.* |
-| No finish, or more than one start, or 0 laps on a multilap track | *Drive*, and before it: *This track has no finish: you can drive, but not arrive.* The first start counts, as in the game. Such a drive can be kept |
+| Whole, without a result | everything. *It hasn't been driven to the finish since it was last changed*, and that no goals are set |
+| No finish | *Drive*, and before it: *This track has no finish: you can drive, but not arrive.* Such a drive can be kept |
+| 0 laps on a multilap track | the same: *This track is set to 0 laps: you can drive, but not arrive.* |
+| More than one start | *This track has more than one start. You begin at the one that comes first in the save.* As in the game |
 | No start | *This track has no start, so there is nowhere to put the car.* No *Drive* |
-| More than 64 finish lines and checkpoints, or a damaged slot | says so. 64 is our own limit |
+| More than 64 finish lines and checkpoints | *This track has 66 checkpoints and finish lines. With more than 64 it can't be driven here.* 64 is our own limit |
+| A block without a shape | *More than nine blocks of one kind stand close together on this track. The game itself fails there, so it can't be driven here.* ([custom-tracks.md](../formats/custom-tracks.md) 5.1). No track is known that has one |
+| A damaged slot | says so |
 
-- 0 laps on a multilap track is refused by the simulation today. In the game it can be driven and never ends. It will be driven without an end, so that the table above is true.
-- **Which track is it?** A slot is no name: slot 3 of another save is another track, and the same track can lie in two slots. So a ghost on an own track belongs to the **layout**: `TrackLayout::fingerprint()`, which our part of a ghost's file has already. When a track is opened, the ghosts with its fingerprint are its own. Another number of laps, or one block turned, is another track, and the old ghosts say so: *Driven on another version of this track.*
+- **0 laps on a multilap track** are counted down from 0, so the race never ends. So it is here, too: on 26 tracks with laps, set to 0, both sides count 108 laps in 818 913 updates and never finish (`a_track_with_0_laps_never_ends`).
+- **The start is exact.** An own track has no ghost menu before the race (`RaceModeRace::enter`, `src/overlay2/ov002_race_mode_race.cpp:73`), so nothing beside the start can be switched on by it (4).
+- **Which track is it?** A slot is no name: slot 3 of another save is another track, and the same track can lie in two slots. So a ghost on an own track belongs to the **layout**: `TrackLayout::fingerprint()`, which our part of a ghost's file has already. Another number of laps, or one block turned, is another track.
+  - In the session the race is known as `own/race/stadium/<fingerprint>` (`Track::identity`, `CustomSource::Layout`). Race and platform are two, since they are rated otherwise.
+  - **After a restart** the library knows by the fingerprint where a stored drive belongs: it goes through the tracks of all open saves (`know_own_tracks`, `library/on_track.rs`). It is there again when the track is opened, from whichever save and slot, and *Watch it* opens the track.
+  - Is no open save the one that has it, the library says: *It was driven on a track that somebody has built. Open the save which has that track to watch it.* It does not say *another version of this track*: from a save nobody can tell what a slot had before. The track builder can (its document, 5.4).
+  - **A track that is laid out exactly like one of the game's** has the same fingerprint. A drive stays on the one it was driven on (`on` in the library's list); a file from elsewhere is taken to be of the game's.
+  - The list of the library and a ghost's file have the fingerprint, and never what the track or its author is called.
+- **Any layout can be driven, wherever it comes from:** `Race::of` for the session, `TracksView::drive_on` in the app, `Headless::open_own` without a window. They take a placed track, or one as a save has it, and never ask where it is from.
 - **A ghost does not take the track with it** unless somebody ticks that: the track is the author's, and may have his name. Without it the file can only be tried where the track is.
 - A ghost that has no part of ours cannot be matched to an own track by anybody. The person says which one it is, as for the 90 races.
 
@@ -97,7 +108,9 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 - **All 71 shapes are now driven on both sides**, turned each way, with a car thrown at them from everywhere: 17 040 moments, 2 213 358 updates, no difference.
 - **Odd tracks, too:** 240 layouts of any blocks anywhere, in each other, without a finish (72), without a checkpoint (62), with several starts and laps: 1 347 988 updates, no difference from the defined start on.
 - **Every block of the editor:** `every_block_agrees` drives all 469 shapes turned each way, 1876, and fails if one of them was not touched by a wheel and by a corner of the body: 2 928 939 updates, no difference. So **every block's collision is proven** against the game's code, not only those of the races.
-- **One known difference, and only on own tracks: the first attempt.** While the game's ghost menu is open before a race, a block right beside the start can be switched on and stay on; the car then settles a few raw units elsewhere ([physics.md](../formats/physics.md) 9.4). It was so on 15 of the 240 odd tracks, on 10 of them the car stood differently, all with blocks in each other, none a platform track (no such menu there). After **Y** the game stood like ours on 14 of the 15. No built-in track has it. We drive the start without that block, as after Y, and say so for a track whose blocks are in each other.
+- **No difference at the start either.** Until 2026-12-24 this page had one: on 10 of the 240 odd tracks the car stood a few raw units elsewhere. That was our own test, which had led own tracks through the game's ghost menu. The game leads them past it, straight into the race. Without the menu all 240 begin alike, and the 13 recordings of such tracks say the same.
+- **The 24 blocks in one go:** `blocks_in_no_track_are_driven_over_in_one_go` drives over every one of them, on three tracks of ours and with one file of buttons each (`drives/own-*.txt`): 19 201 updates, no difference. The same files are for the emulator.
+- **Two of 15 odd tracks make the real game hang** while it loads them: [custom-tracks.md](../formats/custom-tracks.md) 5.1.
 
 **Platform to the end.** There are no medal ghosts to follow there, so `tmds-sim/examples/find_drive.rs` looks for a way by trying. The drives it found are only buttons, ours, and lie in `tmds-oracle/tests/drives`. `platform_tracks_agree_to_the_finish` drives them on both sides, with X where they have it, and compares every number of every update, the retries among them.
 
@@ -111,18 +124,21 @@ The car, the collisions, checkpoints, X and Y are the same code on all of them (
 
 **Puzzles as given:** the same search, four minutes for each, found a way for seven: A1 (24.9 s), A2, B1, B3, C2, C3 and D3. `puzzles_as_given_agree_to_the_finish` drives them with the puzzle's own rules in the game's code: 39 528 updates, no difference; and the real game in an emulator drives all seven the same, 39 294 recorded steps. Those are 234 fewer: six of the recordings stop 60 steps after the finish, so the last 39 of the run-out's 99, in which the car only rolls on, are proven by the host build only. That of A1 goes to the end. For the other eight it found none; that does not prove that there is none. None of the seven is fast enough for a medal: B1 takes 47.2 s, and bronze is under 17 s.
 
-**Still only the host build, no real game in an emulator:** own tracks, and puzzles with blocks placed. The recordings that were asked for:
+**Own tracks in the emulator** (2026-12-24): 14 recordings, one of a track that was built in the game's editor and driven to the finish, 13 of odd ones; 17 379 steps, no difference.
+
+**Still only the host build, no real game in an emulator:** the 24 blocks below, a track without a finish, one with 0 laps, and puzzles with blocks placed. The recordings that were asked for:
 
 | | What | Why |
 |---|---|---|
 | 1, **done** | Each platform track to the finish, with the 15 files `tmds-oracle/tests/drives/pla-*.txt`: same form as `tools/emulator-trace/cases`, from update 0 of the countdown on, buttons for each update. If time is short: `pla-practice-0` (2 retries), `pla-practice-1` (none) and `pla-extreme-1` (6) | the acceptance of this milestone; 14 of them have retries |
 | 2, **done** | One of them with X at the first ring of a Stadium track, one with Y after two retries | the count goes back to 0 |
 | 3, **done** | The lower screen at the finish of a platform track, in pictures, 60 steps before to 200 after | how the number blinks |
-| 4 | A save with three tracks of ours, one per environment, on which the 24 blocks stand that no track has; driven over each | blocks nobody has seen in the real game's physics |
-| 5 | One own track without a finish, from the editor's list or a prepared save | whether the race loads as the code says |
+| 4, **save made** | `new-blocks.sav`: three tracks of ours, one per environment, on which the 24 blocks stand that no track has; driven over each with `drives/own-stadium.txt`, `own-desert.txt`, `own-rally.txt` | blocks nobody has seen in the real game's physics |
+| 5, **save made** | `no-end.sav`: one own track without a finish, and one with 0 laps, four times around | whether the race loads as the code says, and never ends |
+| 7, **save made** | `loads.sav`: the two tracks that hang the game, with ever fewer blocks: which of them load? | where the limit is (custom-tracks.md 5.1) |
 | 6, **done**, with the other six | `puz/practice/0` (`puz-practice-0.txt`) over the grass to the finish, nothing placed | the puzzle's rules: one more update, and that nothing has to be placed |
 
-For 4 and 5 this milestone makes the save files.
+The saves are made up and lie beside the recordings, outside the repository, with a text that says what to do.
 
 ## 5. What a person sees
 
@@ -143,7 +159,8 @@ For 4 and 5 this milestone makes the save files.
 ## 6. In steps
 
 1. **Platform** (*built*): goals and grades by retries, `Race` without medals, display, card, what is held; the search and its drives; tests.
-2. **Own tracks:** ghosts by layout; the sentences of 2; 0 laps; the save files for the emulator.
+2. **Own tracks** (*built*): ghosts by layout; the sentences of 2; 0 laps; the save files for the emulator.
+   - **From the track builder** (*built*): the library knows the layouts of the tracks that are built here beside those of the saves (`know_built_tracks`), and `TracksView::open_layout` opens such a track if no save has the layout (`tracks/build/shown.rs`). It is shown like any other race, with *Build on it*. If the track is another one by now, the library says that the drive is from an earlier state of it: it knows those layouts from the track's file (`before`, `times`). The name stands on the page only, never in a message, which goes into the log.
 3. **Puzzles as given:** goals by time, the sentence, one lap.
 
 **Where:** goals and what is better in `tmds-session/src/score.rs`, a file of its own; the others only ask it.

@@ -56,6 +56,8 @@ mod over;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod over_rom_tests;
 mod own;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub use own::tests::saved;
 mod physics;
 mod picture;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -202,6 +204,8 @@ struct TracksView {
     reveal: bool,
     opened: Option<Opened>,
     open_error: Option<String>,
+    /// Why nobody can drive on the open track.
+    no_drive: Option<String>,
     options: PlaceOptions,
     time_of_day: TimeOfDay,
     /// Another one than the track's own, for every track, until somebody chooses the own one of a track again.
@@ -319,6 +323,7 @@ impl TracksView {
             reveal: false,
             opened: None,
             open_error: None,
+            no_drive: None,
             options: PlaceOptions::default(),
             time_of_day: TimeOfDay::Day,
             time_chosen: None,
@@ -491,7 +496,12 @@ impl TracksView {
         };
         let loaded = match source.as_custom() {
             Some(from) => {
-                let placed = self.own.place(&data.library, rom, from, keep, options);
+                let placed = match from {
+                    core::CustomSource::Layout(_) => {
+                        self.place_built(&data.library, rom, source, keep)
+                    }
+                    _ => self.own.place(&data.library, rom, from, keep, options),
+                };
                 placed.map(|(track, own)| (track, None, Some(own)))
             }
             None => built_in(),
@@ -701,9 +711,18 @@ impl TracksView {
         });
         if self.own.listed {
             ui.separator();
-            self.built_list(ui);
-            ui.separator();
-            return self.own_list(ui);
+            // All in one list: whoever has built many still gets to those of the saves.
+            let area = egui::ScrollArea::vertical()
+                .id_salt("tracks_own_list")
+                .auto_shrink([false, false]);
+            let clicked = area.show(ui, |ui| {
+                self.built_list(ui);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.strong("Built in the game");
+                self.own_list(ui)
+            });
+            return clicked.inner;
         }
         ui.horizontal(|ui| {
             ui.label("Names in");
@@ -1509,7 +1528,8 @@ fn technical(ui: &mut egui::Ui, o: &Opened, stage: &Stage) {
                 ui.end_row();
             };
             if let Some(own) = &o.own {
-                own::technical_rows(own, t.source.number, &mut row);
+                let slot = own.built.is_none().then_some(t.source.number);
+                own::technical_rows(own, slot, &mut row);
             } else {
                 row("Name in the files", t.source.name());
                 row("File", t.path.clone());
@@ -1734,6 +1754,9 @@ impl SourceView for TracksView {
         }
         self.leave_the_builder_for_another();
         self.open_no_last_built();
+        if track.layout.is_some() {
+            return self.open_layout(track);
+        }
         self.own.leave();
         self.open(track);
         self.reveal = true;
