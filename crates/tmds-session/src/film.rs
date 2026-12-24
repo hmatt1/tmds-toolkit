@@ -110,6 +110,8 @@ impl Session {
             unsaved: _,
             saved: _,
             stored: _,
+            binned: _,
+            still_kept: _,
             brought: _,
             copies: _,
             named: _,
