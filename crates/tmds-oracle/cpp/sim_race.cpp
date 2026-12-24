@@ -984,8 +984,9 @@ int tmds_sim_file(const char* path, const unsigned char* data, int len) {
 }
 
 // A new, empty track: the race's objects as InGameMode::enter makes them, the ground plane as trackSceneLoad makes it.
+// ownTrack: one that somebody has built. The game has it as difficulty 6, and that decides more than its name (StartRaceState::enter).
 // Precondition (Rust): the car reference has loaded all three cars (tmds_cars_begin).
-int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, int rules) {
+int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, int rules, int ownTrack) {
     TMDS_ENTRY_BEGIN
     endRun();
     raceSetup = new RaceSetup();
@@ -995,7 +996,7 @@ int tmds_sim_begin(int environment, int laps, int checkpoints, int modelHeight, 
     }
     g_rules = rules;
     raceSetup->mode = modes[rules];
-    raceSetup->difficulty = 0;
+    raceSetup->difficulty = ownTrack ? 6 : 0;
     raceSetup->trackNumber = 0;
     raceSetup->environment = environment;
     g_padTouch = new PadTouchInput();
@@ -1134,7 +1135,8 @@ int tmds_sim_race(const unsigned char* grid8000, int menuUpdates) {
         return 0;
     }
     g_state->enter(35);
-    if (g_rules == RULES_PLATFORM) {
+    // RaceModeRace::enter leads an own track straight into the race: there is no ghost to choose, and nothing runs before it.
+    if (g_rules == RULES_PLATFORM || (g_rules == RULES_RACE && raceSetup->difficulty == 6)) {
         return 0;
     }
     for (int i = 0; i < menuUpdates; i++) {

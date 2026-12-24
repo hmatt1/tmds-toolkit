@@ -1147,6 +1147,7 @@ pub fn rom_view(w: &Window) -> TracksView {
         source,
         render_state: w.render_state.clone(),
         studio: w.host.studio(),
+        films: Default::default(),
     });
     v.read_data();
     if let DataState::Failed(e) = &v.state {
@@ -1275,10 +1276,13 @@ fn every_ghost_is_ready_to_drive() {
         }
     }
     assert_eq!(short, ["ral/medium/2 bronze", "des/extreme/4 bronze"]);
-    // Other tracks have no ghosts, and say so.
-    v.open(TrackSource::parse("pla/easy/0").expect("a track"));
-    assert!(!v.playback.has_race());
-    assert!(v.ghosts(Some("gold"), None).is_err());
+    // Other tracks have no ghosts, and say so; a platform track can be driven all the same.
+    for (track, can_drive) in [("pla/easy/0", true), ("puz/easy/0", false)] {
+        v.open(TrackSource::parse(track).expect("a track"));
+        assert_eq!(v.playback.has_race(), can_drive, "{track}");
+        assert!(v.playback.list().is_empty(), "{track}");
+        assert!(v.ghosts(Some("gold"), None).is_err(), "{track}");
+    }
 }
 
 /// A real file, brought in beside the medal it is: it drives in the same place, also with an offset, and only on its own track.

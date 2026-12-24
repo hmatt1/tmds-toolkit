@@ -23,6 +23,8 @@ pub struct Hand {
     pub way: usize,
     /// Somebody has picked it. Else it is only the first that fits, and the next one takes its place.
     pub is_picked: bool,
+    /// It is there because somebody has clicked on its picture: another click there puts it back.
+    pub is_theirs: bool,
     /// Somebody has chosen the height, or turned it so that it does not go on: it stands freely then, wherever the end is.
     pub is_free: bool,
     /// Somebody has turned it where no road goes on: over another block it is not turned for them.
@@ -38,6 +40,7 @@ impl Hand {
             turn: 0,
             way: 0,
             is_picked,
+            is_theirs: false,
             is_free: false,
             is_turned: false,
             is_wanted: false,

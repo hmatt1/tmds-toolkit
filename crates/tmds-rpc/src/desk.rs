@@ -9,7 +9,7 @@ use tmds_core::tracks::TrackSource;
 use tmds_session::{
     Answer, AppHello, Caller, CommandKind, CommandsGet, CommandsList, Error, EventName,
     EventsSubscribe, JobState, JobsWait, Kind, MAX_NAME, Needs, Options, Spec, TracksGet,
-    TracksList, TracksOpen, from_base64, read, spec, specs, to_base64, track_title,
+    TracksList, TracksOpen, can_drive, from_base64, read, spec, specs, to_base64, track_title,
 };
 
 use crate::folders::{self, Folder};
@@ -167,7 +167,11 @@ impl Desk {
             return self.of_the_host(spec, params, options, cancelled);
         }
         if let Some(path) = &needs.reads_file {
-            params["from"] = bytes_of(&folders::read(&self.rights.read, path, ending(method))?);
+            params["from"] = bytes_of(&folders::read(
+                &self.rights.read,
+                path,
+                ending(method, &params),
+            )?);
         }
         if let Some(id) = &needs.reads_stored {
             let place = self
@@ -195,7 +199,7 @@ impl Desk {
                     path.clone(),
                     folders::place(
                         &self.rights.write,
-                        (path, ending(method)),
+                        (path, ending(method, &params)),
                         needs.overwrites,
                         game,
                     )?,
@@ -327,7 +331,7 @@ impl Desk {
         let race = race.ok_or_else(|| Error::needs("track", "no track is open"))?;
         let world = match race.world() {
             Some(w) => w.clone(),
-            None => self.host.tracks()?.world(race.source, race.balloon)?,
+            None => self.host.world(race.balloon)?,
         };
         crate::picture::draw(session.state(), &world, look)
     }
@@ -417,6 +421,10 @@ impl Desk {
             "tracks.get" => self.tracks_get(&read(params)?),
             "tracks.open" => self.tracks_open(&read(params)?, options, cancelled),
             "library.list" => self.library_list(options),
+            "video.get_plan" | "video.export" => {
+                let text = "a video is drawn by the app, and this studio has no window: use Save as video there";
+                Err(Error::unavailable("needs_app", text))
+            }
             _ => Err(Error::new(Kind::Internal, "the command is not connected")),
         }
     }
@@ -464,12 +472,13 @@ impl Desk {
         };
         let session = self.host.session();
         let made = session.made(id).map(|g| g.to_string());
+        let file = session.made_file(id).and_then(tmds_session::last_part);
         match session.job(id) {
             None => Err(Error::new(Kind::NotFound, "there is no such job")),
             Some(JobState::Failed(e)) => Err(e.clone().with("job", id.to_string())),
-            Some(state) => {
-                Ok(json!({ "job": id.to_string(), "state": word(state), "ghost": made }))
-            }
+            Some(state) => Ok(
+                json!({ "job": id.to_string(), "state": word(state), "ghost": made, "file": file }),
+            ),
         }
     }
 
@@ -481,7 +490,7 @@ impl Desk {
             let there = p.environment.is_none_or(|w| env.is_some_and(|e| w.is(e)));
             let fits = there && (has_ghosts || !p.with_ghosts);
             let env = env.map(environment);
-            fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts }))
+            fits.then(|| json!({ "track": t.name(), "name": track_title(&t), "environment": env, "kind": kind(t.kind), "has_ghosts": has_ghosts, "can_drive": can_drive(&t) }))
         });
         Ok(json!({ "tracks": all.collect::<Vec<_>>() }))
     }
@@ -548,10 +557,12 @@ fn word(s: &JobState) -> &'static str {
     }
 }
 
-/// What the files of a command end in.
-fn ending(method: &str) -> &'static str {
+/// What the files of a command end in. Nothing: it makes a new folder.
+fn ending(method: &str, params: &Json) -> &'static str {
     match method {
         "ghosts.import" | "ghosts.export" => "ghost",
+        "video.export" if params["kind"] == "pictures" => "",
+        "video.export" => "mp4",
         _ => "csv",
     }
 }

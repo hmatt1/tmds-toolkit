@@ -29,6 +29,7 @@ const LETS_GO: Duration = Duration::from_secs(10);
 const TRIAL: usize = 24;
 
 /// What the game's files give for the sounds of one kind of car.
+#[derive(Clone)]
 pub(super) struct Kit {
     env: Environment,
     rules: Rules,
@@ -113,6 +114,29 @@ impl RaceSound {
             error: None,
             has_wake: false,
         }
+    }
+
+    /// Another one, silent, with what this one has read.
+    pub fn like(&self) -> Self {
+        let mut like = Self::default();
+        like.kit.clone_from(&self.kit);
+        like
+    }
+
+    /// What the sounds of a race are made of, for whoever mixes them without a device.
+    ///
+    /// # Errors
+    /// The game's files cannot be read.
+    pub fn kit(
+        &self,
+        rom: Option<&Rc<RomSource>>,
+        env: Environment,
+    ) -> Result<(Rules, Arc<Bank>), String> {
+        let kit = match self.kit.as_ref().filter(|k| k.env == env) {
+            Some(k) => k.clone(),
+            None => Kit::read(rom.ok_or("no game is open")?, env)?,
+        };
+        Ok((kit.rules, kit.bank))
     }
 
     /// Why nothing is heard although the sound is on, and whether that is a fault.

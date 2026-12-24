@@ -163,6 +163,13 @@ pub enum BuilderKey {
     ShowAll,
     /// Space, for whoever builds without a mouse.
     Put,
+    /// Enter.
+    TestDrive,
+}
+
+/// Whether any key is down, whatever it was pressed for.
+pub fn is_any_down(ctx: &egui::Context) -> bool {
+    ctx.input(|i| !i.keys_down.is_empty())
 }
 
 /// The builder's keys. Not while a text field, a button or a list has the keyboard.
@@ -192,6 +199,7 @@ pub fn builder(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<B
             let egui::Event::Key {
                 key,
                 pressed: true,
+                repeat,
                 modifiers: m,
                 ..
             } = e
@@ -205,7 +213,7 @@ pub fn builder(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<B
             if !m.is_none() {
                 return true;
             }
-            keys.push(match key {
+            let does = match key {
                 Key::PageUp => BuilderKey::Higher,
                 Key::PageDown => BuilderKey::Lower,
                 Key::Delete | Key::Backspace => BuilderKey::TakeAway,
@@ -214,8 +222,13 @@ pub fn builder(ctx: &egui::Context, studio: &Studio, picture: egui::Id) -> Vec<B
                 Key::T => BuilderKey::FromAbove,
                 Key::F => BuilderKey::ShowAll,
                 Key::Space => BuilderKey::Put,
+                Key::Enter => BuilderKey::TestDrive,
                 _ => return true,
-            });
+            };
+            // Held down, only the height goes on. Others may be down still from the way into a test drive, or out of it.
+            if !repeat || matches!(does, BuilderKey::Higher | BuilderKey::Lower) {
+                keys.push(does);
+            }
             false
         });
     });

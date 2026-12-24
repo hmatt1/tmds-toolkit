@@ -8,6 +8,7 @@ mod commands;
 mod file;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
+mod tested;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +31,8 @@ use crate::history::Caller;
 pub use commands::{BlockAt, EndAt, NewBlock, SideName, TrackRef};
 pub use file::{MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
+pub use tested::TestDrive;
+pub(crate) use tested::Tested;
 
 /// Tracks in a project.
 pub const MAX_TRACKS: usize = 500;
@@ -93,6 +96,16 @@ pub struct BestTime {
     more: Map<String, Json>,
 }
 
+/// Where a time's drive is in the file.
+const DRIVE: &str = "drive";
+
+impl BestTime {
+    /// How it was driven, if that is known.
+    pub fn drive(&self) -> Option<TestDrive> {
+        TestDrive::read(self.more.get(DRIVE)?)
+    }
+}
+
 /// Where a track is besides this window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TrackKept {
@@ -153,7 +166,12 @@ impl Record {
     }
 
     /// Keeps a time if it is better than the one that is there. Whether it was.
-    pub fn add_time(&mut self, layout: [u8; 20], time_raw: u32, retries: u32) -> bool {
+    pub fn add_time(
+        &mut self,
+        layout: [u8; 20],
+        (time_raw, retries): (u32, u32),
+        drive: Option<&TestDrive>,
+    ) -> bool {
         let is_platform = self.is_platform();
         let rank = |retries: u32, time: u32| (if is_platform { retries } else { 0 }, time);
         let same = |t: &BestTime| (t.layout, t.is_platform) == (layout, is_platform);
@@ -169,7 +187,10 @@ impl Record {
             is_platform,
             time_raw,
             retries,
-            more: Map::new(),
+            more: drive
+                .map(|d| (DRIVE.to_owned(), d.json()))
+                .into_iter()
+                .collect(),
         });
         let too_many = self.times.len().saturating_sub(MAX_TIMES);
         self.times.drain(..too_many);

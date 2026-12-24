@@ -9,7 +9,8 @@ use tmds_core::pieces::Environment;
 use tmds_core::tracks::{GRID_SIZE, TimeOfDay};
 
 use super::{
-    Before, BestTime, BuiltTrack, MAX_BEFORE, MAX_TIMES, Record, block_name, parse_block_name,
+    Before, BestTime, BuiltTrack, DRIVE, MAX_BEFORE, MAX_TIMES, Record, block_name,
+    parse_block_name,
 };
 use crate::error::{Error, Kind};
 use crate::own::{MAX_NAME, clean_text};
@@ -244,7 +245,7 @@ fn json_of(v: &impl Serialize) -> Json {
     serde_json::to_value(v).unwrap_or_default()
 }
 
-/// The file as it is to be stored. If it would be too large for this version to read again, earlier states and times go, the oldest first: the track itself
+/// The file as it is to be stored. If it would be too large for this version to read again, the drives of its times go, then earlier states and times, the oldest first: the track itself
 /// comes before them.
 ///
 /// # Errors
@@ -256,7 +257,11 @@ pub(crate) fn write_to_store(track: &BuiltTrack, record: &Record) -> Result<Vec<
         if bytes.len() <= MAX_TRACK_FILE {
             return Ok(bytes);
         }
-        if !less.before.is_empty() {
+        let mut times = less.times.iter_mut();
+        if let Some(t) = times.find(|t| t.more.contains_key(DRIVE)) {
+            // Its time stays.
+            t.more.remove(DRIVE);
+        } else if !less.before.is_empty() {
             less.before.remove(0);
         } else if !less.times.is_empty() {
             less.times.remove(0);

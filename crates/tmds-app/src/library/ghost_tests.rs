@@ -51,6 +51,11 @@ fn a_ghost_is_told_whatever_follows_it() {
         assert_eq!(facts.time, 300 * TICK as u32);
         // 300 ticks, as the game shows them.
         assert_eq!(facts.time_text(), "0:04.98");
+        let platform = |retries| Facts {
+            retries: Some(retries),
+            ..facts.clone()
+        };
+        assert_eq!(platform(1).time_text(), "1 retry, 0:04.98");
         // Our own block, which is not settled yet, or anything else.
         for behind in [
             &b"\xFFTMDSg\r\n and more"[..],
@@ -59,10 +64,10 @@ fn a_ghost_is_told_whatever_follows_it() {
             &Dice(1).bytes(5000),
         ] {
             let long = [&good, behind].concat();
-            assert_eq!(look(&long), Look::Ghost(facts));
+            assert_eq!(look(&long), Look::Ghost(facts.clone()));
         }
         let kept = recognise("", &good);
-        assert_eq!((kept.kind, kept.ghost), (GHOST, Some(facts)));
+        assert_eq!((kept.kind, kept.ghost), (GHOST, Some(facts.clone())));
         // One that has given up.
         let Look::Ghost(facts) = look(&with_word(&good, 1, 0)) else {
             panic!("not told");
@@ -287,6 +292,8 @@ fn a_race_is_known_by_its_start() {
             checkpoints: 2,
             start: [x, 0, 0],
             track: None,
+            retries: None,
+            more: serde_json::Map::new(),
         };
         (TrackSource::parse(name).expect("a race"), facts)
     };
@@ -303,6 +310,10 @@ fn a_race_is_known_by_its_start() {
     let print = |t: &TrackSource| Print([t.number + 1; 20]);
     let prints = move |t: &TrackSource| {
         counts.set(counts.get() + 1);
+        if t.kind == TrackKind::Platform {
+            let n = t.progress_index().expect("one of 15");
+            return Some(Print([100 + n; 20]));
+        }
         (t.number != 1).then(|| Print([t.number + 1; 20]))
     };
     let races = Races::new(all.to_vec(), Box::new(prints));
@@ -332,7 +343,11 @@ fn a_race_is_known_by_its_start() {
         // One that cannot be placed is nobody's.
         assert!(races.places(&driven(4096, 1, print(&on(1)))).is_empty());
     }
-    assert_eq!(asked.get(), 3, "each once");
+    // The game has no ghosts on its platform tracks: only the fingerprint tells.
+    let fifth = TrackSource::parse("pla/easy/1").expect("a track");
+    assert_eq!(races.places(&driven(2048, 1, Print([104; 20]))), [fifth]);
+    assert!(races.places(&ghost(2048, 1)).is_empty());
+    assert_eq!(asked.get(), 3 + 15, "each once");
 }
 
 #[test]
@@ -345,7 +360,8 @@ fn a_fingerprint_is_forty_digits() {
         assert!(serde_json::from_str::<Print>(bad).is_err(), "{bad}");
     }
     assert!(race("sta/extreme/4").is_some());
-    for no_race in ["pla/easy/1", "slot 3", "../sta/easy/0", ""] {
+    assert!(race("pla/easy/1").is_some());
+    for no_race in ["puz/easy/1", "slot 3", "../sta/easy/0", ""] {
         assert!(race(no_race).is_none(), "{no_race}");
     }
 }
@@ -395,4 +411,13 @@ fn the_games_ghosts_and_nothing_else_of_it() {
     let found = found.count();
     assert!(found <= 270, "{found}");
     assert!(matches!(Ghost::decode(&bytes), Err(GhostError::Version(_))));
+}
+
+/// What a newer version has written of a ghost stays, whatever this one does with the list.
+#[test]
+fn facts_of_a_newer_version_stay() {
+    let text = r#"{"time":4096,"laps":1,"checkpoints":2,"start":[1,2,3],"retries":4,"stars":[5,{"a":null}]}"#;
+    let facts: Facts = serde_json::from_str(text).expect("reads");
+    assert_eq!((facts.retries, facts.more.len()), (Some(4), 1));
+    assert_eq!(serde_json::to_string(&facts).expect("writes"), text);
 }

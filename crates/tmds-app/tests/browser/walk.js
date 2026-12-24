@@ -1,6 +1,8 @@
 // A visitor from the first visit to a ghost in somebody else's browser, with clicks and keys, in the real app. Put into its page by run.py before
 // anything else. `window.tmdsSeen` (src/browser_eyes.rs, only in the build for tests) tells what is painted and where.
 const run = new URLSearchParams(location.search).get('run');
+// As a browser that has no AAC, like Firefox.
+if (new URLSearchParams(location.search).has('silent')) delete window.AudioEncoder;
 const said = [], steps = {}, start = performance.now();
 for (const kind of ['info', 'log', 'warn', 'error', 'debug']) {
   const before = console[kind].bind(console);
@@ -100,7 +102,8 @@ const drop = (file) => {
 // What the browser would download goes to run.py.
 const make = URL.createObjectURL.bind(URL);
 let blob = null;
-URL.createObjectURL = (b) => { blob = b; return make(b); };
+const blobs = [];
+URL.createObjectURL = (b) => { blob = b; blobs.push(b); return make(b); };
 const click_link = HTMLAnchorElement.prototype.click;
 HTMLAnchorElement.prototype.click = function () { if (!this.download) return click_link.call(this); };
 
@@ -120,6 +123,15 @@ const drive = async (ms) => {
   await click('Stop');
   await until('Stopped before the finish');
 };
+
+// The longest that anything has worked in a frame since this was set to 0.
+let work = 0;
+const next_frame = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (then) => next_frame((now) => {
+  const from = performance.now();
+  then(now);
+  work = Math.max(work, performance.now() - from);
+});
 
 const walks = {
   // Adds the game, drives, keeps the drive.
@@ -527,6 +539,141 @@ const walks = {
     await until(() => localStorage.getItem(OPENING) === null, 14);
     never('This page stopped the last time');
     step('all is well after ten seconds');
+  },
+  // Saves the race as a video, calls one off, and looks at the card in between. The film goes to films.py.
+  async film() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    await click('Play');
+    await until('Pause');
+    // Longer than the tyres need to come out of the loading.
+    await wait(1500);
+    const open = async () => {
+      if (!texts().includes('Save video')) await click('Save as video\u2026');
+      await until(' long, ');
+    };
+    await open();
+    await click('1920 x 1080');
+    await click('1280 x 720');
+    await until(' long, ');
+    const silent = texts().includes('cannot put sound into');
+    if (silent !== texts().includes('With the sound beside it')) throw new Error(`the sound: ${texts()}`);
+    step('the card');
+    await click('Save video');
+    await until('Saving a video');
+    await safe(false, 'a video is being made');
+    await until(() => / [1-9]\d* of \d+ pictures/.test(texts()));
+    await click('Cancel');
+    await until('The video was cancelled.');
+    await safe(true, 'it was called off');
+    if (blobs.length) throw new Error('a cancelled film was handed over');
+    step('cancelled');
+    await click('OK');
+    await open();
+    const from = performance.now();
+    await click('Save video');
+    await until('Saving a video');
+    // The app goes on: the race plays, on another track.
+    await click('Stadium A2');
+    await click('Play');
+    await until('Your browser is downloading', 100);
+    step(`the film after ${Math.round(performance.now() - from)} ms`);
+    if (blobs[0].type !== 'video/mp4') throw new Error(`it is ${blobs[0].type}`);
+    await fetch('/ghost', { method: 'POST', body: blobs[0] });
+    if (silent) {
+      await until('The sound is ready.');
+      await click('Download the sound');
+      await fetch('/ghost', { method: 'POST', body: blobs[1] });
+      step('its sound');
+    } else if (blobs.length !== 1) throw new Error(`${blobs.length} files`);
+  },
+  // Builds a first track and drives it to the finish. Then the page goes, right after a change: the next one has to find it (tracks.py).
+  async builds() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    await click('Build a track');
+    await until('To be raced it still needs a finish.');
+    step('a new track');
+    // About where the road goes on. A second click right after one is none of its own.
+    const put = async () => {
+      const [x, y] = [334 + (innerWidth - 334) / 2, innerHeight / 2];
+      await wait(500);
+      point('mousemove', x, y, 0); await wait(60);
+      point('pointerdown', x, y, 1); await wait(30);
+      point('pointerup', x, y, 0); await wait(60);
+      point('mousemove', 5, 795, 0); await wait(120);
+    };
+    // The app's own work in its longest frame, in ms: the time between two frames would have that of all other programs in it.
+    const longest = async (what) => {
+      work = 0;
+      await what();
+      await wait(600);
+      return Math.round(work * 10) / 10;
+    };
+    steps['the longest frame, with a block that is there'] = await longest(() => click('Straight'));
+    await put();
+    await put();
+    await until('3 of 126 blocks');
+    for (const name of ['Checkpoint', 'Boost', 'Curve 2 x 2', 'Tight curve']) steps[`the longest frame with ${name}`] = await longest(() => click(name));
+    await put();
+    await put();
+    await click('Show finish blocks');
+    await put();
+    await until('Your track is ready.');
+    await until('6 of 126 blocks');
+    step('it is ready');
+    await safe(true, 'the track is stored by itself');
+    const from = performance.now();
+    await click('Test drive');
+    await until('Back to building');
+    steps['until the drive is there'] = Math.round(performance.now() - from);
+    never('How to drive');
+    key('keydown', 'ArrowUp');
+    await until('Drive again', 60);
+    key('keyup', 'ArrowUp');
+    const time = texts().match(/^\d+:\d\d\.\d\d$/m)?.[0];
+    if (!time) throw new Error(`no time: ${texts()}`);
+    never('Keep');
+    await click('Back to building');
+    await until(`Your time: ${time}.`);
+    step(`driven in ${time}`);
+    // Again, and away with Escape.
+    await click('Test drive');
+    await until('Restart');
+    await wait(700);
+    key('keydown', 'Escape'); key('keyup', 'Escape');
+    await until('Your track is ready.');
+    await safe(true, 'the time is stored as well');
+    never('not kept');
+    // The page goes before that can be stored.
+    await click('Undo');
+    await until('5 of 126 blocks');
+    if (!asks()) throw new Error('it was stored already: this tries nothing');
+    sessionStorage.setItem('steps', JSON.stringify(steps));
+    location.href = '/walk/?run=found';
+    await new Promise(() => {});
+  },
+  async found() {
+    Object.assign(steps, JSON.parse(sessionStorage.getItem('steps') ?? '{}'));
+    sessionStorage.removeItem('steps');
+    await click('Your tracks');
+    await click('My track');
+    await until('5 of 126 blocks');
+    await until('To be raced it still needs a finish.');
+    await until('Stored on this device');
+    never('Not stored');
+    await safe(true, 'the track is stored');
+    const left = () => Object.keys(localStorage).filter((k) => k.startsWith('tmds-toolkit.tracks.'));
+    await until(() => left().length === 0, 10).catch(() => { throw new Error(`still put aside: ${left()}`); });
+    await click('Test drive');
+    await until('Back to building');
+    key('keydown', 'Escape'); key('keyup', 'Escape');
+    await until('To be raced it still needs a finish.');
+    step('found again');
   },
   async after() {
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);

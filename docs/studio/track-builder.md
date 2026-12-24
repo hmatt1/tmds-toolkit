@@ -2,7 +2,7 @@
 
 Build a track from the game's own blocks, drive it at once, and find it again. The plan it belongs to is [tracks-and-blocks.md](tracks-and-blocks.md) (M21, T1.1 to T1.6). `more-tracks.md` is the page about driving on every track, on the branch of that name.
 
-**State: decided and reviewed (8), step 1 is being built.** One can build with the hand in the window, find it again, and go back (1 to 5). Still missing in step 1: the test drive (2.4), which waits for driving on own tracks, the recorded walk (6), the browser's own tests, and what a first model costs, in a browser too (5.5). `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried for this page with the game's files; what was decided is in 8.
+**State: decided and reviewed (8), step 1 is being built.** One can build with the hand in the window, drive on it, find it again, and go back (1 to 5). *From here* (2.4) begins step 2. `file:line` is the decompilation, except where a file of this repository is named. **(measured)** was tried for this page with the game's files; what was decided is in 8.
 
 **In short**
 
@@ -121,6 +121,7 @@ Pictures of a first sketch were made with the real renderer and the real block p
 - **What the road still needs** (*Show finish blocks*) goes to the end of the road, wherever somebody clicks.
 - **At the edge** the road can't go on: *The building area ends here. Undo, and turn earlier.* The edge has a line of its own, and a new track begins far back, with 17 cells before it.
 - **Undo gives back what was in the hand,** unless somebody has taken another block since.
+- **A click on the picture of the block in the hand** puts it back, if somebody has picked it there. If it came by itself, or by *Show finish blocks*, the first click picks it, and it stays.
 - **A double click puts one block:** after a click the hand takes no other for 0.35 seconds.
 - Near an open end the block snaps to it: as long as the pointer is within two columns of where it would stand. Elsewhere it follows the pointer over the grid at the chosen height. **R** first goes through the turns that fit, if there are several, and Shift lets go of the snapping for a moment.
 - **As long as the mouse rests after a click, the hand stays with the road,** which has gone on from under it. Without that the third click in the same place would put a block on the start.
@@ -141,9 +142,13 @@ Pictures of a first sketch were made with the real renderer and the real block p
 
 ### 2.4 Test drive
 
-- **Test drive** starts at the start block, with countdown, checkpoints and finish. It works as soon as there is a start, finished or not.
-- **From here** (step 2) drops the car on the block in the middle of the view, facing along its road, as the game does. Nothing counts there.
-- Esc, or the finish, leads back into building: same place, same block in the hand, same undo steps. *You left the road here* marks where the car last touched a block, if it fell.
+- **Test drive** starts at the start block, at once, with countdown, checkpoints and finish, and with the camera that somebody has chosen for driving. It works as soon as there is a start, finished or not.
+- **Esc** leads back into building at any moment: same place, same block in the hand, same undo steps. (A pause is P there.) The builder is not put away meanwhile, so nothing has to be put back (`tracks/build/trial.rs`). The mouse is where the button was, so the hand stays with the road until the mouse moves, and a key that is still down does nothing before it is up.
+- **After the finish:** the time, *Back to building* and *Drive again* (R), no more.
+- *You left the road here* marks where the car last touched a block, if it fell, until the next change.
+- **Whoever has never driven here** sees the keys in one line at the lower edge until the first one is pressed. A card would hold up the drive.
+- **Nothing is asked, and nothing is left behind but the best time.** Somebody may drive twenty times in ten minutes. So a drive of the person on the track that is open in the builder is no drive like others (`tmds_session::build::TestDrive`): it is not held, not offered, not named before closing, and whoever stores finished drives does not get it, since all of that asks `Session::finished`. At the finish the best time on this layout stays in the track (4.5), with the buttons it was driven with. A program's drive there is one like any other.
+- **From here** (step 2) drops the car on the block in the middle of the view, facing along its road, as the game does. Nothing counts there. It needs a rule of its own in `tmds-sim`, a start without countdown, checkpoints and finish, compared with the game's `EditorTestDrive` like the others.
 - It is the same car and the same physics as everywhere (`more-tracks.md` 4 has what is proven).
 
 ### 2.5 Words
@@ -259,14 +264,15 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above those fr
   "name": "My first track", "author": null, "changed": 1798120000,
   "environment": "stadium", "time_of_day": "day", "kind": "race", "laps": 1, "difficulty": "easy", "goals": null,
   "blocks": [["sta/0x04", 8, 0, 17, 0], ["sta/0x02", 8, 0, 16, 1]],
-  "times": [{ "layout": "9c1e...", "kind": "race", "time_raw": 171622, "retries": 0 }],
+  "times": [{ "layout": "9c1e...", "kind": "race", "time_raw": 171622, "retries": 0,
+              "drive": { "sim": 1, "skin": 0, "balloon": 0, "before": 0, "ahead": 255, "buttons": [[0, 170], [1, 2600]] } }],
   "before": [{ "when": 1798033600, "laps": 1, "blocks": [["sta/0x04", 8, 0, 17, 0]] }],
   "begun_from": null, "source": null }
 ```
 
 - **`blocks`:** name, cell x, y, z, `rotation`, in the game's order. The name is the one of [commands.md](commands.md) 2, `sta/0x07`, so that blocks of one's own (M23) can have names of another kind. **No model, picture or anything else of the game.**
 - **`id`** is random and made once. With it a track is the same one after any change, and two new tracks with the same content are two. A copy gets a new one, and a shared file has none.
-- **`times`:** the best of each layout and kind, by the fingerprint of the layout (5.4). So undo, or going back, finds the time again. 50 at most, the latest ones.
+- **`times`:** the best of each layout and kind, by the fingerprint of the layout (5.4). So undo, or going back, finds the time again. 50 at most, the latest ones. **`drive`** is how it was driven: which buttons were held, and for how many updates. With the physics of version `sim` they give the whole drive again, to the last bit; a ghost's file is many times as large. Step 4 makes the author's ghost of it. If a file gets too large, these go first, the oldest before the others.
 - **`goals`**, **`difficulty`**, **`changed`**, **`author`:** what the game's own form has ([custom-tracks.md](../formats/custom-tracks.md) 1.2), from the start, so that no track has to be guessed at later. `goals` as null are the author's time + 2, + 5, + 10 s. The app only writes `author` when somebody types one.
 - **`author`** and **`source`** (where a converted track is from, M24) are reserved: kept if they are there, never made up.
 - **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 will be: a grid larger than 20 x 20 x 20, more than 126 blocks, or blocks of one's own.
@@ -369,7 +375,14 @@ Everything a hand can do, as [commands.md](commands.md) 1 wants it. `build` is w
 | The ground to drive on, only for a test drive | 0.75 to 1.6 ms |
 | Models | those that are loaded stay (`Stage::reuse`); a new block loads one |
 
-So everything is simply made anew after each change: no second set of rules for a part of a track. What the first use of a new model costs, and all of it in a browser, is measured in step 1; if it can be felt, the models of the 8 blocks offered first are loaded ahead.
+So everything is simply made anew after each change: no second set of rules for a part of a track. **What the first use of a block costs (measured):** it is there in the very next picture.
+
+| The longest frame when a block is picked for the first time | Desktop | Chrome, Edge |
+|---|---|---|
+| Of the 8 offered first, in all three environments | 3.1 to 3.6 ms | 1.1 to 2.5 ms (four of them, Stadium) |
+| Of all that fit (44, 66, 55) | 3.9, 27, 14 ms | not measured |
+
+So nothing is loaded ahead. (`how_long_a_new_block_takes` in `builder_tests.rs`, and `tests/browser/tracks.py`, on a computer with an RTX 5070 Ti.)
 
 ### 5.6 For the merge with joining
 
@@ -387,7 +400,8 @@ So everything is simply made anew after each change: no second set of rules for 
 - **What fits** (3): the two tables there are a test with the game's files, with lower bounds.
 - **What is missing** (1.3) is compared with `TrackCheckScreen` already (`custom_core_vs_game.rs`), and is used as it is.
 - **Without the game's files:** the rules on made-up shapes, undo down to nothing by a random test, damaged files, a stop after each write.
-- **As a person:** a recorded walk through the first step at desktop size and at 390 points: a track with a start, a curve and a finish; driven; closed; found again.
+- **As a person:** a recorded walk through the first step at desktop size and at 390 points (`library/built_walk.rs`, its texts beside it): a track with a start, a curve and a finish; driven; closed; found again.
+- **In real browsers** (`tests/browser/tracks.py`): the same with clicks and keys, and the page goes right after a change, before that is stored. The next page has it, and so has the browser when it is started again.
 
 ## 7. Steps
 
@@ -406,7 +420,7 @@ Puzzles with their stock of blocks (`more-tracks.md` 3) can follow after step 2.
 
 **Order inside step 1:** the rules with their comparison (**built**); *what fits*; the model and the file; session and commands; library; the picture, the panel and the hand; test drive; the walk.
 
-**It needs from others:** driving on own tracks (step 2 of `more-tracks.md`), for *Test drive*. Today a session drives only races and, soon, platform tracks (`tmds_session::can_drive`). Driving by touch is being built as well.
+**It needs from others:** driving by touch, which is being built: until then a test drive on a phone needs a keyboard or a gamepad, and says so.
 
 ## 8. Decided
 

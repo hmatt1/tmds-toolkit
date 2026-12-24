@@ -20,8 +20,9 @@ use super::super::picture::Frame;
 use super::super::scene;
 use super::super::stage::Stage;
 use super::hand::{self, Eye, Hand, Seen};
+use super::heard::Cue;
 use super::{Act, DataState, PAUSE, TracksView, Work, words};
-use crate::model_view::camera::{Orbit, Pointer, focus_ring};
+use crate::model_view::camera::{Keys, Orbit, Pointer, focus_ring};
 use crate::widgets::{Over, Widgets, before_the_picture};
 
 /// The lines on the ground, and those of the hand and the ends. No ghost's line has such a number.
@@ -318,7 +319,12 @@ impl Work {
     /// Turns, moves and zooms. Whether anything did, and whether it was turned.
     fn look(&mut self, ui: &egui::Ui, over: &Over, rect: egui::Rect) -> (bool, bool) {
         let size = rect.width().min(rect.height());
-        let keys = self.orbit.apply_keys(ui, &over.response);
+        let before = self.orbit;
+        let mut keys = self.orbit.apply_keys(ui, &over.response);
+        self.drove &= crate::keys::is_any_down(ui.ctx());
+        if self.drove {
+            (self.orbit, keys) = (before, Keys::default());
+        }
         let by = |v: egui::Vec2| v != egui::Vec2::ZERO;
         let o = &mut self.orbit;
         if by(over.turn) {
@@ -600,6 +606,9 @@ impl TracksView {
             result: Ok(_),
         }) = w.seen
         else {
+            if w.seen.is_some() {
+                self.cue(Cue::NotPossible);
+            }
             return;
         };
         let new = NewBlock::of(w.env(), block);
@@ -608,6 +617,7 @@ impl TracksView {
             ..BuildPlace::of(vec![new])
         });
         (w.put, w.put_at) = (Some((block, snaps)), now);
+        w.does = Some(Cue::Place);
         if let Some(h) = w.hand {
             w.has_put(block, h);
         }
@@ -855,6 +865,9 @@ impl TracksView {
         let Some(w) = &self.builder.work else { return };
         let p = ui.painter().with_clip_rect(rect);
         let camera = w.orbit.camera_for(rect.width() / rect.height());
+        if let Some(at) = w.left_at.and_then(|at| project(rect, &camera, at)) {
+            left_here(&p, rect, at);
+        }
         if let Some(s) = &w.seen {
             sign(&p, rect, &camera, w, s);
         }
@@ -892,6 +905,25 @@ impl TracksView {
 /// Whether a block that is in the hand goes on from no end: it stays where it was.
 fn is_lost(w: &Work, id: u8) -> bool {
     w.offers.iter().all(|o| o.id != id)
+}
+
+/// Where the car left the road in the last test drive.
+fn left_here(p: &egui::Painter, rect: egui::Rect, at: egui::Pos2) {
+    if !rect.contains(at) {
+        return;
+    }
+    let color = egui::Color32::from_rgb(255, 196, 80);
+    let dark = egui::Stroke::new(2.0, egui::Color32::from_gray(15));
+    // Below it: above is the sign of the block in the hand, which often goes on right there.
+    let below = at + egui::vec2(0.0, 22.0);
+    p.line_segment([at, below], egui::Stroke::new(3.0, color));
+    p.circle(at, 5.0, color, dark);
+    pill(
+        p,
+        below + egui::vec2(0.0, 24.0),
+        words::LEFT_HERE,
+        rect.width(),
+    );
 }
 
 /// A text on a dark ground, with its lower middle there.

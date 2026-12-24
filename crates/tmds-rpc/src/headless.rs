@@ -8,12 +8,15 @@ use std::sync::Arc;
 use serde_json::{Value as Json, json};
 use tmds_core::build::Fits;
 use tmds_core::cars::CarLibrary;
+use tmds_core::custom::{CustomTrack, PackedTrack};
 use tmds_core::pieces::Environment;
 use tmds_core::rom::Rom;
-use tmds_core::tracks::{Medals, PlaceOptions, Track, TrackKind, TrackLibrary, TrackSource, fx};
+use tmds_core::tracks::{
+    CustomSource, Medals, PlaceOptions, TimeOfDay, Track, TrackKind, TrackLibrary, TrackSource, fx,
+};
 use tmds_core::vfs::Vfs;
 use tmds_session::build::BlockKit;
-use tmds_session::{Error, Grounds, JobId, Kind, Race, Reader, Session, Shell};
+use tmds_session::{Error, Grounds, JobId, Kind, Race, Reader, Session, Shell, can_drive};
 
 /// A track that has been read, for a session.
 pub struct Opened {
@@ -28,11 +31,13 @@ pub trait Tracks: Send + Sync {
     /// # Errors
     /// It cannot be read, or nobody can drive on it here.
     fn open(&self, track: TrackSource, balloon: u8) -> Result<Opened, Error>;
-    /// What cars drive on.
+    /// Reads a track that somebody has built, wherever it comes from ([`Race::of`]).
     ///
     /// # Errors
-    /// It cannot be read.
-    fn world(&self, track: TrackSource, balloon: u8) -> Result<tmds_sim::World, Error>;
+    /// It cannot be placed or driven, or there is no game to place it with.
+    fn open_own(&self, _track: &PackedTrack, _balloon: u8) -> Result<Opened, Error> {
+        Err(Error::unavailable("no_game", "no game is open"))
+    }
     /// What `tracks.get` tells.
     ///
     /// # Errors
@@ -80,6 +85,38 @@ impl Game {
         let track = self.library.load(&self.vfs, &track, options);
         track.map_err(|e| e.to_string())
     }
+
+    /// Any track that has been placed with these balloons.
+    fn placed(&'static self, track: Track, balloon: u8) -> Result<Opened, Error> {
+        let game: &'static Game = self;
+        let track = Arc::new(track);
+        let chase = *game.library.chase1_params(track.placement.environment);
+        let race = Race::of(Arc::clone(&track), chase)?;
+        let reader: Reader = Box::new(move |g| {
+            let path = g.path().ok_or("this track has no ghosts")?;
+            let bytes = game.vfs.read_path(&path);
+            bytes
+                .map(|b| b.to_vec())
+                .map_err(|e| format!("{path}: {e}"))
+        });
+        let grounds: Grounds = Box::new(move |with| {
+            let placed;
+            let on = if with == balloon {
+                &*track
+            } else {
+                placed = track.with_balloons(&game.library, &game.vfs, with);
+                placed.as_ref().map_err(ToString::to_string)?
+            };
+            let world = tmds_sim::World::load(&game.vfs, &game.library, &game.cars, on);
+            let world = world.map_err(|e| e.to_string())?;
+            Ok(Box::new(move || Ok(world)))
+        });
+        Ok(Opened {
+            race,
+            reader: Some(reader),
+            grounds: Some(grounds),
+        })
+    }
 }
 
 fn failed(why: String) -> Error {
@@ -115,46 +152,22 @@ impl Tracks for &'static Game {
     }
 
     fn open(&self, source: TrackSource, balloon: u8) -> Result<Opened, Error> {
-        let game: &'static Game = self;
-        let track = Arc::new(game.load(source, balloon).map_err(failed)?);
-        let env = track.table.environment;
-        let chase = *game.library.chase1_params(env);
-        let race = Race::new(source, env, chase, Some(Arc::clone(&track)));
-        let race = race.ok_or_else(|| {
-            let text =
-                "only the 90 races can be opened here; tracks.list has them with with_ghosts";
-            Error::unavailable("no_race", text)
-        })?;
-        let reader: Reader = Box::new(move |g| {
-            let path = g.path().ok_or("this track has no ghosts")?;
-            let bytes = game.vfs.read_path(&path);
-            bytes
-                .map(|b| b.to_vec())
-                .map_err(|e| format!("{path}: {e}"))
-        });
-        let grounds: Grounds = Box::new(move |with| {
-            let placed;
-            let on = if with == balloon {
-                &*track
-            } else {
-                placed = game.load(source, with)?;
-                &placed
-            };
-            let world = tmds_sim::World::load(&game.vfs, &game.library, &game.cars, on);
-            let world = world.map_err(|e| e.to_string())?;
-            Ok(Box::new(move || Ok(world)))
-        });
-        Ok(Opened {
-            race,
-            reader: Some(reader),
-            grounds: Some(grounds),
-        })
+        if !can_drive(&source) {
+            let text = "only races and platform tracks can be opened here; in tracks.list they have can_drive";
+            return Err(Error::unavailable("no_race", text));
+        }
+        self.placed(self.load(source, balloon).map_err(failed)?, balloon)
     }
 
-    fn world(&self, source: TrackSource, balloon: u8) -> Result<tmds_sim::World, Error> {
-        let track = self.load(source, balloon).map_err(failed)?;
-        let world = tmds_sim::World::load(&self.vfs, &self.library, &self.cars, &track);
-        world.map_err(|e| failed(e.to_string()))
+    fn open_own(&self, track: &PackedTrack, balloon: u8) -> Result<Opened, Error> {
+        let options = PlaceOptions {
+            balloon_variant: balloon,
+        };
+        let from = CustomSource::PackedFile;
+        // It may have no time of day yet. Nobody looks at it here.
+        let time = Some(TimeOfDay::Day);
+        let own = CustomTrack::load(&self.library, &self.vfs, from, track, time, options);
+        self.placed(own.map_err(|e| failed(e.to_string()))?.track, balloon)
     }
 
     fn about(&self, source: TrackSource) -> Result<Json, Error> {
@@ -170,6 +183,15 @@ impl Tracks for &'static Game {
                 "author": time(u32::try_from(author).ok().filter(|t| *t > 0)),
                 "gold": time(gold), "silver": time(silver), "bronze": time(bronze),
             }),
+            // As few retries as that are enough; a time has to be less.
+            Medals::Platform {
+                gold_retries,
+                silver_retries,
+                bronze_retries,
+            } => {
+                let of = |n: Option<i32>| json!({ "respawns": n });
+                json!({ "gold": of(gold_retries), "silver": of(silver_retries), "bronze": of(bronze_retries) })
+            }
             _ => Json::Null,
         };
         // With laps the line itself is counted as one by the game.
@@ -272,13 +294,34 @@ impl Headless {
     /// No game, or the track's.
     pub fn open(&mut self, track: TrackSource, balloon: u8) -> Result<JobId, Error> {
         let opened = self.tracks()?.open(track, balloon)?;
+        Ok(self.bring(opened, balloon))
+    }
+
+    /// Opens a track that somebody has built. It does not matter where it comes from: a save, a file, or an editor in which it has just been changed.
+    ///
+    /// # Errors
+    /// No game, or the track's.
+    pub fn open_own(&mut self, track: &PackedTrack, balloon: u8) -> Result<JobId, Error> {
+        let opened = self.tracks()?.open_own(track, balloon)?;
+        Ok(self.bring(opened, balloon))
+    }
+
+    fn bring(&mut self, opened: Opened, balloon: u8) -> JobId {
         let studio = self.shell.studio();
         studio.bring_race(Some(opened.race), opened.reader);
         studio.bring_grounds(balloon, opened.grounds);
         let mut s = self.session();
         let job = s.begin_job();
         self.opening.set(Some(job));
-        Ok(job)
+        job
+    }
+
+    /// What is driven on where the open track lies, with these balloons.
+    ///
+    /// # Errors
+    /// No track is open, or it cannot be driven on.
+    pub fn world(&self, balloon: u8) -> Result<tmds_sim::World, Error> {
+        self.shell.world(balloon).map_err(failed)
     }
 
     /// # Errors

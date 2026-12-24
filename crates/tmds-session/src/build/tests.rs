@@ -6,10 +6,13 @@ use std::sync::Arc;
 use serde_json::{Value as Json, json};
 use tmds_core::build::{Block, Layout};
 use tmds_core::pieces::Environment;
+use tmds_core::tracks::{CustomSource, TrackSource};
+use tmds_sim::Buttons;
 
 use super::{Before, BuiltTrack, MAX_BEFORE, MAX_TIMES, Record, is_ours, read, write};
 use crate::error::{Error, Kind};
 use crate::history::Caller;
+use crate::made_up;
 use crate::session::Session;
 use crate::{Command, EditRedo, EditUndo};
 
@@ -538,7 +541,7 @@ fn the_longest_track_fits_its_limit() {
     for i in 0..2 * MAX_TIMES as u32 {
         let mut print = [0; 20];
         print[..4].copy_from_slice(&i.to_le_bytes());
-        assert!(record.add_time(print, u32::MAX, 0));
+        assert!(record.add_time(print, (u32::MAX, 0), None));
     }
     assert_eq!(record.times.len(), MAX_TIMES);
     for when in 0..2 * MAX_BEFORE as u64 {
@@ -774,4 +777,165 @@ fn a_full_project_loses_nothing() {
     assert!(s.split_track(1, "Mine (other window)").is_ok());
     let file = s.track_file(1).unwrap();
     assert!(s.bring_track(&file).is_ok());
+}
+
+/// The made-up road, as if it were what the track in the builder looks like.
+fn open_the_road(s: &mut Session) -> [u8; 20] {
+    let track = s.state().doc.built(1).expect("a track").clone();
+    let print = s
+        .state()
+        .building
+        .kit()
+        .expect("blocks")
+        .fingerprint(&track);
+    let source = TrackSource::custom(CustomSource::Layout(print), Environment::Stadium, false);
+    let mut race = made_up::race();
+    race.source = source;
+    s.open_race(Some(race));
+    print
+}
+
+/// Gets to the wheel and drives to the finish with the gas held. The time.
+fn to_the_finish(s: &mut Session, waits: usize) -> u32 {
+    if !s.state().drive.is_on() {
+        ok(s, PERSON, "drive.start", json!({}));
+    }
+    let frame = |s: &mut Session| {
+        s.advance(1.0 / 60.0, made_up::SEEN);
+        s.start_jobs();
+    };
+    let wheel = |s: &Session| s.state().drive.wheel().map(|w| (w.step_now(), w.status()));
+    s.let_go(false);
+    while wheel(s).is_none_or(|(step, _)| step < waits as i64) {
+        frame(s);
+    }
+    s.press(crate::Buttons::ACCELERATE);
+    for _ in 0..20_000 {
+        if wheel(s).is_some_and(|w| w.1 == crate::Status::Over) {
+            let w = s.state().drive.wheel().expect("at the wheel");
+            return w.finish_raw().expect("a time").unsigned_abs();
+        }
+        frame(s);
+    }
+    panic!("never over");
+}
+
+#[test]
+fn of_test_drives_only_the_best_time_stays() {
+    let mut s = with_a_track();
+    put(&mut s, PERSON, 7, 8, 5);
+    let steps = s.history().len();
+    let print = open_the_road(&mut s);
+    let best = |s: &Session| {
+        let r = s.state().building.record(1).expect("a track");
+        r.best(print).cloned()
+    };
+    let is_nowhere = |s: &Session| {
+        assert_eq!(s.state().held(), (None, None));
+        assert!(!s.has_unsaved(), "{:?}", s.unsaved());
+        assert_eq!(s.state().doc.own_ghosts().count(), 0);
+        assert_eq!(s.history().len(), steps, "nothing to undo");
+    };
+    // Late off the start, then better, then worse again: at the finish the time is there, and nobody is asked about anything.
+    let slow = to_the_finish(&mut s, 60);
+    assert!(s.state().drive.wheel().is_some_and(crate::Wheel::is_test));
+    assert_eq!(best(&s).map(|b| b.time_raw), Some(slow));
+    is_nowhere(&s);
+    ok(&mut s, PERSON, "drive.restart", json!({}));
+    ok(&mut s, PERSON, "drive.resume", json!({}));
+    let fast = to_the_finish(&mut s, 0);
+    assert!(fast < slow, "{fast} {slow}");
+    assert_eq!(best(&s).map(|b| b.time_raw), Some(fast));
+    // Back over the finish and once more is no other time.
+    ok(&mut s, PERSON, "drive.back", json!({ "steps": 200 }));
+    is_nowhere(&s);
+    ok(&mut s, PERSON, "drive.restart", json!({}));
+    ok(&mut s, PERSON, "drive.resume", json!({}));
+    to_the_finish(&mut s, 90);
+    assert_eq!(best(&s).map(|b| b.time_raw), Some(fast));
+    ok(&mut s, PERSON, "drive.stop", json!({}));
+    is_nowhere(&s);
+    s.open_race(None);
+    is_nowhere(&s);
+
+    // Its buttons give the same drive again, also out of the file.
+    let file = s.track_file(1).expect("a file");
+    let (_, record) = read(&file).expect("ours");
+    assert_eq!(record.times.len(), 1);
+    let drive = record.times[0].drive().expect("its buttons");
+    let mut again = drive.again(made_up::ground()).expect("fits");
+    again.advance(usize::MAX);
+    assert_eq!(again.finish_time().map(i32::unsigned_abs), Some(fast));
+    println!("{} bytes", drive.json().to_string().len());
+
+    // It belongs to this layout, and is there again with it.
+    put(&mut s, PERSON, 1, 2, 2);
+    let now = |s: &mut Session| ok(s, PERSON, "build.get", json!({}))["best_s"].clone();
+    assert_eq!(now(&mut s), Json::Null);
+    undo(&mut s, PERSON).unwrap();
+    assert_eq!(now(&mut s), json!(f64::from(fast) / 4096.0));
+}
+
+/// A program that drives there, and a drive on any other track, are drives like all.
+#[test]
+fn only_the_person_tests_the_track_in_the_builder() {
+    let mut s = with_a_track();
+    open_the_road(&mut s);
+    ok(&mut s, PROGRAM, "drive.start", json!({}));
+    crate::made_up::finish_jobs(&mut s);
+    assert!(!s.state().drive.wheel().expect("at the wheel").is_test());
+    ok(&mut s, PROGRAM, "drive.stop", json!({}));
+    // Another layout than the one in the builder by now.
+    put(&mut s, PERSON, 7, 8, 5);
+    to_the_finish(&mut s, 0);
+    assert!(!s.state().drive.wheel().expect("at the wheel").is_test());
+    ok(&mut s, PERSON, "drive.stop", json!({}));
+    assert!(s.state().held().0.is_some(), "it is held as always");
+    assert!(
+        s.state()
+            .building
+            .record(1)
+            .expect("a track")
+            .times
+            .is_empty()
+    );
+}
+
+/// A track that would be too large keeps its times and its earlier states, and gives up how the times were driven.
+#[test]
+fn drives_go_before_earlier_states() {
+    let s = with_a_track();
+    let track = s.state().doc.built(1).expect("a track").clone();
+    let mut record = Record::default();
+    record.keep_state(&track, 5);
+    let nervous: Vec<Buttons> = (0..9000).map(|i| Buttons(1 + i % 2)).collect();
+    let drive = super::TestDrive {
+        sim: 1,
+        skin: 0,
+        balloon: 0,
+        start: Default::default(),
+        buttons: nervous,
+    };
+    for i in 0..8 {
+        assert!(record.add_time([i; 20], (1000, 0), Some(&drive)));
+    }
+    assert!(write(&track, &record).len() > super::MAX_TRACK_FILE);
+    let file = super::write_to_store(&track, &record).expect("without some");
+    let (_, less) = read(&file).expect("ours");
+    assert_eq!((less.times.len(), less.before.len()), (8, 1));
+    let has: Vec<bool> = less.times.iter().map(|t| t.drive().is_some()).collect();
+    assert!(!has[0] && has[7], "the oldest went first: {has:?}");
+    // What nobody can read is no drive, and stays in the file as it was.
+    let mut odd: Json = serde_json::from_slice(&file).unwrap();
+    for bad in [
+        json!(7),
+        json!({ "buttons": [[48, 5]], "sim": 1, "skin": 0, "balloon": 0, "before": 0, "ahead": 255 }),
+        json!({ "buttons": [[1, 4_000_000_000_u32]], "sim": 1, "skin": 0, "balloon": 0, "before": 0, "ahead": 255 }),
+    ] {
+        odd["times"][7]["drive"] = bad.clone();
+        let (track, record) = read(&serde_json::to_vec(&odd).unwrap()).expect("ours");
+        assert_eq!(record.times[7].drive(), None, "{bad}");
+        let again: Json = serde_json::from_slice(&write(&track, &record)).unwrap();
+        assert_eq!(again["times"][7]["drive"], bad);
+    }
 }

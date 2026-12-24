@@ -5,6 +5,7 @@
 //! - Kept drives that Ctrl+Z has taken away can come back ([`State::undone`]), until the person lets them go.
 //! - Kept drives that are nowhere but here have to be named before they go ([`State::unsaved`]). When a game is closed they are set aside, and they are
 //!   back as soon as a game is open again.
+//! - A test drive on the track in the builder is none of all these ([`crate::build::TestDrive`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -16,9 +17,10 @@ use crate::document::{Document, EditCx, Part, Value, Whose};
 use crate::drive::{Driving, Grade, Wheel, file_of};
 use crate::error::{Error, Kind};
 use crate::history::{By, Caller};
-use crate::names::GhostKey;
+use crate::names::{GhostKey, track_title};
 use crate::race::{Driver, Origin, Race};
 use crate::runs::Run;
+use crate::score::{Retries, Score};
 use crate::session::{Session, State};
 
 /// Kept drives of one track that stay shown. Of more, the oldest are switched off: they would fill the track, and the list still has them.
@@ -50,6 +52,8 @@ pub fn drive_number(name: &str) -> Option<u32> {
 pub struct LastDrive {
     pub track: TrackSource,
     pub time_raw: Option<i32>,
+    /// On a platform track, where they count.
+    pub retries: Option<u32>,
     pub won: Option<Grade>,
     /// It has been a ghost, with this number and name.
     pub was: Option<(u32, Arc<str>)>,
@@ -69,6 +73,7 @@ impl LastDrive {
         Some(Self {
             track: file.track,
             time_raw: None,
+            retries: None,
             won: None,
             was: None,
             skin: 0,
@@ -84,19 +89,12 @@ impl LastDrive {
     }
 }
 
-/// What people call it: `Stadium A1`.
-fn called(track: TrackSource) -> String {
-    match (track.folder_environment, track.difficulty) {
-        (Some(e), Some(d)) => format!("{} {}{}", e.name(), d.letter(), track.number + 1),
-        _ => track.name(),
-    }
-}
-
-/// Where and how fast, and whether nobody has decided about it.
+/// Where and how good, and whether nobody has decided about it.
 #[derive(Clone, Copy)]
 struct Finish {
     track: TrackSource,
-    time: i32,
+    /// [`Score::rank`]: less is better.
+    rank: (u64, i32),
     open: bool,
 }
 
@@ -104,7 +102,11 @@ impl LastDrive {
     fn finish(&self) -> Finish {
         Finish {
             track: self.track,
-            time: self.time_raw.unwrap_or(i32::MAX),
+            rank: Score {
+                time_raw: self.time_raw.unwrap_or(i32::MAX),
+                retries: Retries::on(&self.track, self.retries),
+            }
+            .rank(),
             open: !self.declined,
         }
     }
@@ -152,10 +154,11 @@ impl State {
             if last == Some(i) {
                 all.push(match newest_open == Some(i) {
                     true => "your last drive".into(),
-                    false => format!("your last drive on {}", called(track)),
+                    false => format!("your last drive on {}", track_title(&track)),
                 });
             } else if fastest == Some(i) {
-                all.push(format!("your fastest drive on {}", called(track)));
+                let best = crate::score::best_is_called(&track);
+                all.push(format!("your {best} drive on {}", track_title(&track)));
             }
         }
         all
@@ -214,9 +217,9 @@ impl State {
     fn finishes(&self) -> Vec<Finish> {
         let held = self.earlier.iter().chain(&self.last);
         let race = self.race.as_ref();
-        let now = race.zip(self.persons_finish()).map(|(r, time)| Finish {
+        let now = race.zip(self.persons_finish()).map(|(r, score)| Finish {
             track: r.source,
-            time,
+            rank: score.rank(),
             open: true,
         });
         held.map(LastDrive::finish).chain(now).collect()
@@ -248,7 +251,7 @@ impl State {
     }
 
     /// The person is at the wheel, has finished, and has not kept it.
-    fn persons_finish(&self) -> Option<i32> {
+    fn persons_finish(&self) -> Option<Score> {
         persons_finish(self.drive.wheel()?)
     }
 }
@@ -257,8 +260,8 @@ impl State {
 /// that is another.
 fn offered(all: &[Finish], track: TrackSource) -> (Option<usize>, Option<usize>) {
     let there = || (0..all.len()).filter(|i| all[*i].track == track);
-    // Of the same time twice, the later one.
-    let fastest = there().rev().min_by_key(|i| all[*i].time);
+    // Of two that are as good, the earlier one: whoever is only as fast as the best has not beaten it.
+    let fastest = there().min_by_key(|i| all[*i].rank);
     let last = there().next_back();
     (last, fastest.filter(|i| Some(*i) != last))
 }
@@ -278,20 +281,22 @@ fn hold(last: &mut Option<LastDrive>, earlier: &mut Vec<LastDrive>, new: LastDri
     *last = earlier.pop();
 }
 
-fn persons_finish(w: &Wheel) -> Option<i32> {
-    let open = w.who == Caller::Person && !w.is_kept;
-    open.then(|| w.finish_raw()).flatten()
+fn persons_finish(w: &Wheel) -> Option<Score> {
+    // Whoever tries their own track twenty times is not asked twenty times what is to become of it.
+    let open = w.who == Caller::Person && !w.is_kept && !w.is_test();
+    open.then(|| w.score()).flatten()
 }
 
 /// The person's finished drive, if it is not kept.
 fn finished(race: &Race, w: &Wheel, today: Option<u32>, declined: bool) -> Option<LastDrive> {
-    let time = persons_finish(w)?;
+    let score = persons_finish(w)?;
     // A finished drive can always be written.
     let file = file_of(w, today).ok()?;
     Some(LastDrive {
         track: race.source,
-        time_raw: Some(time),
-        won: race.grade(time),
+        time_raw: Some(score.time_raw),
+        retries: score.retries.known(),
+        won: race.grade_of(score),
         was: None,
         skin: w.skin,
         declined,
@@ -343,6 +348,7 @@ impl Session {
         let drive = LastDrive {
             track: race.source,
             time_raw: None,
+            retries: None,
             won: None,
             was: None,
             skin: w.skin,
@@ -496,6 +502,7 @@ impl Session {
             Some(LastDrive {
                 track: file.track,
                 time_raw: file.time_raw().and_then(|t| i32::try_from(t).ok()),
+                retries: None,
                 won: None,
                 was: Some((n, name.into())),
                 skin: was.skin(Whose::Own(n)).unwrap_or(0),

@@ -9,10 +9,11 @@ use std::time::Duration;
 use serde::Serialize;
 use tmds_core::cars::{CarParts, CarPose, CarRig, PoseSource};
 use tmds_core::ghosts::{Medal, REFRESH_RATE, Split, SplitPoint, roll_wheels, speed_between};
-use tmds_core::tracks::{HudTime, Medals, TriggerKind, fx};
+use tmds_core::tracks::{HudTime, TriggerKind, fx};
 use tmds_sim::ghost::{About, Block, Difference, Extra, Misfit, What, WriteError};
 use tmds_sim::{Buttons, Driver as Sim, Events, PutBack, Status, Stop, World};
 
+use crate::build::Tested;
 use crate::cameras::{CarCamera, Following, Met, Rig, Rigs, Seen};
 use crate::commands::{
     DRIVEN, Done, DriveBack, DriveBringBack, DriveFromHere, DriveGet, DriveHold, DriveKeepLast,
@@ -70,6 +71,8 @@ pub struct Preparing {
     pub(crate) begun: bool,
     /// Turns since it was asked for.
     pub(crate) turns: u8,
+    /// It is a test drive on the track in the builder.
+    pub(crate) tests: Option<Tested>,
 }
 
 impl Driving {
@@ -176,6 +179,10 @@ pub struct Wheel {
     waits: bool,
     /// What it has come to so far is a ghost already.
     pub is_kept: bool,
+    /// It is a test drive on the track in the builder.
+    pub(crate) tests: Option<Tested>,
+    /// Its finish has been noted there.
+    pub(crate) is_noted: bool,
     /// The run it was taken over from: kept, it becomes that one.
     pub run: Option<u32>,
     /// How many updates of the ghost that was taken over are still in it.
@@ -271,6 +278,8 @@ impl Wheel {
             began: p.who != Caller::Person,
             waits: false,
             is_kept: false,
+            tests: p.tests,
+            is_noted: false,
             run: None,
             of_the_ghost: 0,
             smooth: false,
@@ -487,6 +496,7 @@ impl Wheel {
         self.looks = Looks::new(self.world().car.car);
         self.late = [0; 2];
         self.is_kept = false;
+        self.is_noted = false;
         self.of_the_ghost = 0;
         self.jumped();
         if !ran {
@@ -572,6 +582,7 @@ impl Wheel {
             .truncate(left, self.sim.state().car.body.position);
         self.past.truncate(driven + 1);
         self.is_kept = false;
+        self.is_noted = false;
         self.of_the_ghost = self.of_the_ghost.min(driven);
         self.jumped();
         i32::try_from(before - driven).unwrap_or(i32::MAX)
@@ -590,6 +601,11 @@ impl Wheel {
     pub fn driven_from(&self) -> Option<i64> {
         let began_anew = self.of_the_ghost == 0 || self.sim.drive().attempt().first > 0;
         (!began_anew).then(|| self.of_the_ghost as i64 - COUNTDOWN)
+    }
+
+    /// Whether it is a test drive on the track that is in the builder: its best time stays with the track, and nothing else of it anywhere.
+    pub fn is_test(&self) -> bool {
+        self.tests.is_some()
     }
 
     /// Whether the clock runs.
@@ -706,6 +722,10 @@ impl Wheel {
 
     pub fn respawns(&self) -> u32 {
         self.state().race.respawn_count
+    }
+
+    pub(crate) fn respawns_at_the_end(&self) -> u32 {
+        self.sim.state().race.respawn_count
     }
 
     /// Updates of the last second there was no time for: then the race is slower than it should be.
@@ -1099,17 +1119,12 @@ impl Grade {
 }
 
 impl Race {
-    /// The times to beat, from bronze up, as far as they are known.
+    /// What to beat, from bronze up, as far as it is known: times, or on a platform track retries.
     pub fn goals(&self) -> Vec<(Grade, u32)> {
         let track = self.track.as_ref().map(|t| t.medals);
         let all = match track {
-            Some(Medals::Race {
-                author,
-                gold,
-                silver,
-                bronze,
-            }) => [bronze, silver, gold, u32::try_from(author).ok()],
-            _ => {
+            Some(m) => crate::score::goals(m),
+            None => {
                 let of = |m: Medal| self.driver(m.into())?.time_raw();
                 [of(Medal::Bronze), of(Medal::Silver), of(Medal::Gold), None]
             }
@@ -1119,7 +1134,7 @@ impl Race {
         known.filter_map(|(g, t)| Some((g, t?))).collect()
     }
 
-    /// What this time would have won.
+    /// What this time would have won. For a platform track see [`Race::grade_of`].
     pub fn grade(&self, time_raw: i32) -> Option<Grade> {
         let time = u32::try_from(time_raw).ok()?;
         let won = self.goals().into_iter().filter(|(_, goal)| time < *goal);
@@ -1421,6 +1436,7 @@ impl DriveStep {
         if let Some(new) = finished.filter(|_| !still) {
             s.hold(new);
         }
+        s.note_test_drive();
         s.turned();
         Ok(out)
     }
@@ -1507,7 +1523,7 @@ impl DriveStop {
             let race = state.race.as_ref();
             Ended {
                 time_raw,
-                won: time_raw.and_then(|t| race?.grade(t)),
+                won: w.score().and_then(|s| race?.grade_of(s)),
                 ghost,
             }
         });
@@ -1609,11 +1625,14 @@ pub struct DriveIs {
     pub kmh: Option<i32>,
     pub lap: Option<i32>,
     pub laps: Option<i32>,
+    /// How often `respawn` put the car back to a checkpoint. On a platform track that is what counts, and not the time.
     pub respawns: Option<u32>,
+    /// The track is rated by them: fewer is better.
+    pub counts_respawns: Option<bool>,
     pub last_split: Option<LastSplitIs>,
     pub finish_time_raw: Option<i32>,
     pub finish_time_s: Option<f64>,
-    /// What the finish time would have won: `bronze`, `silver`, `gold`, `author`.
+    /// What the finish would have won, by its time, or on a platform track by its respawns: `bronze`, `silver`, `gold`, `author`.
     pub won: Option<&'static str>,
     /// The sixth near piece, where the simulation cannot go on: `drive.back`, or press `respawn` or `restart`.
     pub refused_piece: Option<u8>,
@@ -1635,6 +1654,7 @@ impl LastIs {
             track: d.track.name(),
             finish_time_raw: d.time_raw,
             finish_time_s: d.time_raw.map(seconds),
+            respawns: d.retries,
             won: d.won.map(Grade::name),
         }
     }
@@ -1645,6 +1665,8 @@ pub struct LastIs {
     pub track: String,
     pub finish_time_raw: Option<i32>,
     pub finish_time_s: Option<f64>,
+    /// On a platform track, where they count.
+    pub respawns: Option<u32>,
     pub won: Option<&'static str>,
 }
 
@@ -1664,7 +1686,7 @@ impl DriveGet {
         let race = s.race.as_ref();
         let ended = s.ended.as_ref();
         let finish = w.and_then(Wheel::finish_raw);
-        let won = finish.and_then(|t| race?.grade(t));
+        let won = w.and_then(Wheel::score).and_then(|s| race?.grade_of(s));
         let last_split = w.and_then(|w| {
             let (split, _) = w.last_split()?;
             Some(LastSplitIs {
@@ -1687,6 +1709,7 @@ impl DriveGet {
             lap: w.map(|w| w.lap().0),
             laps: w.map(|w| w.lap().1),
             respawns: w.map(Wheel::respawns),
+            counts_respawns: w.map(|w| w.retries().is_some()),
             last_split,
             finish_time_raw: finish_time,
             finish_time_s: finish_time.map(seconds),

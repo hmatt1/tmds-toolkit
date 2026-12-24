@@ -12,7 +12,7 @@ use tmds_session::{GhostKey, Placed, Race, Recording, point_name};
 
 use super::garage::Car;
 use super::picture::TrackPicture;
-use super::{Opened, TracksView, scene};
+use super::{TracksView, scene};
 
 /// The colours of gaps.
 const AHEAD: egui::Color32 = egui::Color32::from_rgb(80, 205, 225);
@@ -88,13 +88,35 @@ pub fn car_problem(
 impl TracksView {
     /// The ghosts of a track that has just been opened, waiting at the start. The session reads them.
     pub(super) fn open_ghosts(&mut self) {
-        let race = match (&self.state, &self.opened) {
-            (super::DataState::Ready(data), Some(Opened { track, .. })) => {
-                let env = track.table.environment;
-                let chase = *data.library.chase1_params(env);
-                Race::new(track.source, env, chase, Some(Arc::clone(track)))
+        let track = self.opened.as_ref().map(|o| Arc::clone(&o.track));
+        // Why there is no race is said where the track is described.
+        let _ = track.map_or_else(|| self.no_race(), |t| self.drive_on(t));
+        self.screen.picture.lines.clear();
+        self.screen.picture.garage.retry();
+    }
+
+    fn no_race(&self) -> Result<(), tmds_session::Error> {
+        self.playback.studio.bring_race(None, None);
+        Ok(())
+    }
+
+    /// From now on this track is the one that is driven on, whoever has built it and wherever it lies: one of the game, of a save, of a file, or one that is
+    /// being built just now. It has to be placed with the balloons that are shown (`self.options`). The session knows a built one by its layout, so its ghosts and the
+    /// drives held for it are there again whenever the same layout is.
+    ///
+    /// # Errors
+    /// [`Race::of`] says why, for the person. Then no race is open.
+    pub(super) fn drive_on(&self, track: Arc<Track>) -> Result<(), tmds_session::Error> {
+        let super::DataState::Ready(data) = &self.state else {
+            return self.no_race();
+        };
+        let chase = *data.library.chase1_params(track.placement.environment);
+        let race = match Race::of(Arc::clone(&track), chase) {
+            Ok(race) => race,
+            Err(e) => {
+                self.no_race()?;
+                return Err(e);
             }
-            _ => None,
         };
         let reader = self.rom.clone().map(|rom| -> tmds_session::Reader {
             Box::new(move |g: &MedalGhost| {
@@ -106,13 +128,12 @@ impl TracksView {
                 read.and_then(|r| r)
             })
         });
-        let is_race = race.is_some();
-        self.playback.studio.bring_race(race, reader);
-        if is_race {
-            self.bring_grounds();
-        }
-        self.screen.picture.lines.clear();
-        self.screen.picture.garage.retry();
+        self.playback.studio.bring_race(Some(race), reader);
+        let balloon = self.options.balloon_variant;
+        self.playback
+            .studio
+            .bring_grounds(balloon, self.ground_of(track));
+        Ok(())
     }
 
     /// The ghosts' part of a frame, before the picture: keys, loading, and the bar under the picture.
@@ -386,7 +407,12 @@ impl TracksView {
         seconds: Option<f64>,
     ) -> Result<(), String> {
         use tmds_session::{GhostsFollow, GhostsSet, Moment, PlaybackPause, PlaybackSeek};
-        if !self.playback.has_race() {
+        let has_medals = {
+            let s = self.playback.state();
+            let mut all = s.race.iter().flat_map(|r| &r.ghosts);
+            all.any(|e| e.key.medal().is_some())
+        };
+        if !has_medals {
             return Err("this track has no ghosts, only the 90 races have".into());
         }
         let studio = self.playback.studio.clone();

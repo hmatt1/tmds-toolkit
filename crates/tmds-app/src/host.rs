@@ -73,11 +73,33 @@ pub struct Host {
     goes: goes_tracks::Goes,
     /// How ghosts look could not be stored yet, and would be lost with the window.
     pub looks_wait: bool,
+    /// A film is being made, or waits to be downloaded, and would be lost with the window.
+    pub films: bool,
     /// Asks before the page is left.
     #[cfg(target_arch = "wasm32")]
     leave: leave::Leave,
     #[cfg(not(target_arch = "wasm32"))]
     door: door::Door,
+}
+
+/// A session's jobs on this thread, for as long as `more` says so.
+fn go_on(shell: &Shell, more: impl Fn() -> bool + Copy) {
+    loop {
+        let slice = shell.session().next_slice();
+        let Some(mut slice) = slice else { break };
+        slice.go(more);
+        shell.session().give_back(slice);
+        if !more() {
+            break;
+        }
+    }
+}
+
+/// A turn of the jobs of a session that has no window, as a film's: all on this thread.
+pub fn work_here(shell: &Shell, more: impl Fn() -> bool + Copy) {
+    shell.session().start_jobs();
+    shell.answer_asks(more);
+    go_on(shell, more);
 }
 
 impl Host {
@@ -124,6 +146,7 @@ impl Host {
             #[cfg(target_arch = "wasm32")]
             goes: goes_tracks::Goes::new(shell_studio),
             looks_wait: false,
+            films: false,
             #[cfg(target_arch = "wasm32")]
             leave: leave::Leave::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -213,6 +236,7 @@ impl Host {
             self.leave.asks(
                 self.keeping
                     || self.looks_wait
+                    || self.films
                     || !self.only_open.is_empty()
                     || !self.open_tracks.is_empty()
                     || session.has_unsaved(),
@@ -240,15 +264,7 @@ impl Host {
         self.shell.session().start_jobs();
         self.shell.answer_asks(more);
         match &mut self.runner {
-            Runner::Here => loop {
-                let slice = self.shell.session().next_slice();
-                let Some(mut slice) = slice else { break };
-                slice.go(more);
-                self.shell.session().give_back(slice);
-                if !more() {
-                    break;
-                }
-            },
+            Runner::Here => go_on(&self.shell, more),
             #[cfg(not(target_arch = "wasm32"))]
             Runner::Thread(w) => {
                 let mut session = self.shell.session();

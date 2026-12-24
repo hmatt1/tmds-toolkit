@@ -1,0 +1,145 @@
+//! Tracks that somebody has built, driven on in the real window. The session knows them by their layout alone, so it makes no difference whether one comes
+//! out of a save, out of another slot of another save, or is being built just now (`docs/studio/more-tracks.md` 2).
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use tmds_core::custom::{CustomTrack, PackedTrack};
+use tmds_core::save::SaveFile;
+use tmds_core::tracks::{CustomSource, Track};
+
+use super::platform::{drive_of, held};
+use super::*;
+use crate::test_saves::{Image, Packed};
+use crate::tracks::own::tests::saved;
+
+/// A made-up save with this track in one slot.
+fn save(slot: usize, p: &Packed) -> Rc<SaveFile> {
+    let mut i = Image::default();
+    i.save(slot, &p.pack());
+    Rc::new(SaveFile::parse(&i.build()).expect("a save"))
+}
+
+/// The buttons of the emulator's drive to the finish of a race.
+fn rally_finish() -> (String, Vec<(usize, Vec<String>)>) {
+    let (name, count, unread, .., steps) = CASES[5];
+    let (race, keys) = case_keys(name, unread, steps);
+    let mut all = vec![(count - 17, Vec::new())];
+    for now in keys {
+        match all.last_mut() {
+            Some((n, before)) if *before == now => *n += 1,
+            _ => all.push((1, now)),
+        }
+    }
+    (tracks_by_code(&race), all)
+}
+
+impl Hall {
+    /// Drives with these buttons, and then lets go of the wheel. The time and the retries.
+    fn drive_with(&mut self, all: &[(usize, Vec<String>)], keep: bool) -> (i64, i64) {
+        self.call_person("drive.start", json!({ "skin": 0 }));
+        self.wait("the car", |h| h.v.playback.state().drive.wheel().is_some());
+        for (n, now) in all {
+            self.call_person("drive.hold", held(now));
+            self.call_person("drive.step", json!({ "steps": n }));
+        }
+        let is = self.call("drive.get", json!({}));
+        self.call_person("drive.stop", json!({ "keep": keep }));
+        self.frames(2);
+        let of = |field: &str| is[field].as_i64().unwrap_or(-1);
+        (of("finish_time_raw"), of("respawns"))
+    }
+
+    /// The ghosts of the open track, and its name for programs.
+    fn there(&mut self) -> (Vec<String>, String) {
+        let state = self.v.playback.state();
+        let race = state.race.as_ref().expect("a race");
+        let all = race.ghosts.iter().map(|g| g.key.to_string()).collect();
+        (all, race.source.name())
+    }
+
+    fn placed(&self, p: &Packed) -> Track {
+        let packed = PackedTrack::decode(&p.pack()).expect("a track");
+        let super::super::DataState::Ready(data) = &self.v.state else {
+            panic!("the tracks are not read");
+        };
+        let placed = crate::tracks::rom_tests::rom_source().with_views(|_, vfs| {
+            let from = CustomSource::PackedFile;
+            CustomTrack::load(&data.library, vfs, from, &packed, None, self.v.options)
+        });
+        placed.expect("the ROM").expect("placed").track
+    }
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_layout_is_driven_wherever_it_comes_from() {
+    let mut h = rom_hall(None);
+    let platform = "pla/practice/0".to_owned();
+    let drives = [(platform.clone(), drive_of(&platform)), rally_finish()];
+    let mut names = std::collections::BTreeSet::new();
+    for (n, (track, buttons)) in drives.iter().enumerate() {
+        // As the game's own track, which is compared with the game's code and with the emulator elsewhere.
+        h.select(track);
+        let want = h.drive_with(buttons, false);
+        assert!(want.0 > 0, "{track}: {want:?}");
+        let built_in = Arc::clone(&h.v.opened.as_ref().expect("open").track);
+        let p = saved(&built_in, "INVENTED");
+
+        // Out of a save. It has no ghosts, and those of the game are not its own.
+        h.v.set_save(Some(&save(3, &p)));
+        h.select("save/3");
+        let (ghosts, name) = h.there();
+        assert_eq!(ghosts, Vec::<String>::new(), "{track}");
+        assert!(name.starts_with("own/") && names.insert(name.clone()));
+        assert_eq!(h.drive_with(buttons, true), want, "{track}");
+        let g = format!("g{}", n + 1);
+        assert_eq!(h.there(), (vec![g.clone()], name.clone()));
+
+        // The file says how it was driven, and nothing of what the track or its author is called.
+        let file = h.file(n as u32 + 1);
+        for text in ["INVENTED", "NOBODY"] {
+            let found = file.windows(text.len()).any(|w| w == text.as_bytes());
+            assert!(!found, "a name is in the file");
+        }
+
+        // Another track, and its ghost is not there. Then the same one in another slot of another save, renamed and with other goals.
+        h.select("sta/practice/0");
+        assert!(!h.there().0.contains(&g));
+        let other = Packed {
+            times: [40 << 12; 4],
+            ..saved(&built_in, "RENAMED")
+        };
+        h.v.set_save(Some(&save(40, &other)));
+        h.select("save/40");
+        assert_eq!(h.there(), (vec![g.clone()], name.clone()), "{track}");
+
+        // Being built: in no save and in no list.
+        h.select("sta/practice/0");
+        let own = Arc::new(h.placed(&p));
+        h.v.drive_on(Arc::clone(&own)).expect("can be driven");
+        assert_eq!(h.there(), (vec![g.clone()], name.clone()), "{track}");
+        assert_eq!(h.drive_with(buttons, false), want, "{track}");
+
+        // One block fewer is another track, and with the block again it is the same.
+        let mut less = p.clone();
+        less.pieces.pop();
+        h.v.drive_on(Arc::new(h.placed(&less)))
+            .expect("can be driven");
+        let (ghosts, changed) = h.there();
+        assert_eq!(ghosts, Vec::<String>::new());
+        assert_ne!(changed, name);
+        h.v.drive_on(own).expect("can be driven");
+        assert_eq!(h.there(), (vec![g], name));
+
+        // Without a start nobody can sit down, and it is said why.
+        let start = built_in.placement.start.expect("a start");
+        let mut none = p;
+        none.pieces.remove(start);
+        let e = h.v.drive_on(Arc::new(h.placed(&none)));
+        let e = e.expect_err("no start").to_string();
+        assert!(e.contains("no start"), "{e}");
+        assert!(!h.v.playback.has_race());
+    }
+    h.no_problems();
+}

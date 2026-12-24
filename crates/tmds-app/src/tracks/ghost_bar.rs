@@ -7,7 +7,7 @@ use eframe::egui;
 use tmds_core::ghosts::{Split, TICK};
 use tmds_session::{
     Driver, GhostKey, GhostsFollow, GhostsSet, Live, Moment, PlaybackPause, PlaybackSeek,
-    PlaybackSet, PlaybackStep, SPEEDS, point_name,
+    PlaybackSet, PlaybackStep, Race, SPEEDS, point_name, retries_text,
 };
 
 use super::ghost_ui::{gap_text, goal, raw_time};
@@ -26,7 +26,7 @@ pub fn box_id(ghost: GhostKey) -> egui::Id {
 }
 
 /// The bar's width from which everything but the timeline fits one row, and from which the live line needs one row only.
-const ONE_ROW: f32 = 1040.0;
+const ONE_ROW: f32 = 1155.0;
 const TWO_ROWS: f32 = 640.0;
 /// The room for the speed, whichever it is: on a phone and elsewhere. And for the box that shows a ghost.
 const SPEED: [f32; 2] = [40.0, 46.0];
@@ -120,7 +120,17 @@ impl TracksView {
         } else {
             let has_room = ui.available_width() >= TWO_ROWS;
             ui.horizontal_wrapped(|ui| self.transport(ui, has_room));
-            ui.horizontal_wrapped(whom);
+            ui.horizontal_wrapped(|ui| {
+                whom(ui);
+                if !has_room {
+                    // On a phone there is room beside the last medal.
+                    self.film_button(
+                        &mut Widgets::new(ui, &self.playback.studio),
+                        "Video\u{2026}",
+                        0.0,
+                    );
+                }
+            });
         }
         self.timeline(ui);
         // What changes while a ghost drives never wraps. Where it is too long for one line it has two.
@@ -179,6 +189,9 @@ impl TracksView {
         self.drive_button(w, has_room);
         self.sound_buttons(w, 30.0);
         w.enabled = anyone;
+        if has_room {
+            self.film_button(w, "Save as video\u{2026}", 30.0);
+        }
         let restart = egui::Button::new("Restart").min_size(egui::vec2(0.0, 30.0));
         w.button(restart, "Back to the start", || {
             PlaybackSeek::of(Moment::Step(start))
@@ -247,7 +260,9 @@ impl TracksView {
             let race = s.race.as_ref();
             let waiting = race.is_some_and(|r| r.on(&s.doc).next().is_some());
             let failed = waiting && s.is_ready();
-            ui.weak(if failed {
+            ui.weak(if race.is_some_and(|r| r.ghosts.is_empty()) {
+                "Nobody has driven here yet. Drive this track yourself, or add a ghost."
+            } else if failed {
                 "This ghost cannot be read. Technical details say why."
             } else if waiting {
                 "Loading the ghosts…"
@@ -266,9 +281,20 @@ impl TracksView {
         let clock = egui::RichText::new(l.clock.to_string())
             .monospace()
             .size(18.0);
-        ui.label(clock.strong()).on_hover_text(
-            "The race time as the game shows it. It stops at the finish, while the car rolls on.",
-        );
+        let retries = self.playback.state().retries_now(m);
+        let is_platform = {
+            let s = self.playback.state();
+            s.race.as_ref().is_some_and(Race::is_platform)
+        };
+        ui.label(clock.strong()).on_hover_text(if is_platform {
+            "The time of the drive. It stops at the finish, while the car rolls on. The game does not show it on a platform track: there the retries count."
+        } else {
+            "The race time as the game shows it. It stops at the finish, while the car rolls on."
+        });
+        if let Some(n) = retries {
+            ui.label(retries_text(n))
+                .on_hover_text("How often the car was put back to a checkpoint so far. That is what counts on a platform track.");
+        }
         ui.monospace(format!("{:3} km/h", l.kmh))
             .on_hover_text("What the game's speedometer would show");
         if l.lap.1 > 1 {

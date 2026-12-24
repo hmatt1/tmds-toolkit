@@ -626,7 +626,23 @@ impl Motions {
 
     /// Whether it is there, or somebody has at least begun with it.
     pub(crate) fn has(&self, key: GhostKey, d: &Arc<Driver>) -> bool {
-        self.all.get(&key).is_some_and(|m| Arc::ptr_eq(&m.of, d))
+        let made = self.all.get(&key).filter(|m| Arc::ptr_eq(&m.of, d));
+        made.is_some_and(|m| m.job.is_some() || m.motion.is_some())
+    }
+
+    /// Those that are there, for another session: the jobs are this one's.
+    pub(crate) fn finished(&self) -> Self {
+        let there = self.all.iter().filter(|(_, m)| m.motion.is_some());
+        let copy = |m: &Made| Made {
+            of: Arc::clone(&m.of),
+            used: m.used,
+            job: m.job,
+            motion: m.motion.clone(),
+        };
+        Self {
+            all: there.map(|(k, m)| (*k, copy(m))).collect(),
+            asked: self.asked,
+        }
     }
 
     /// Notes that somebody wants it. Whether it still has to be made.
@@ -998,6 +1014,25 @@ impl Listening {
         Turn::Anew(all.collect())
     }
 
+    /// For a film, which goes from step to step without a clock: from here on, with what still sounds from before and nothing that begins there.
+    /// [`Session::prepare_sounds`] has to have said yes, here and before every [`Listening::film_step`].
+    pub fn begin_film(&mut self, s: &State, step: i64, eyes: Option<&Eyes>) {
+        self.ears.silence();
+        if let (Some(race), Some((followed, _))) = (&s.race, s.focus()) {
+            self.run_up(s, race, Lead::Ghost(followed), step, eyes);
+        }
+        self.ears.forget_what_ends();
+    }
+
+    /// What is heard in the next step of a film.
+    pub fn film_step(&mut self, s: &State, step: i64, eyes: Option<&Eyes>) -> Vec<Heard> {
+        self.wanted.clear();
+        let (Some(race), Some((followed, _))) = (&s.race, s.focus()) else {
+            return Vec::new();
+        };
+        self.step(s, race, Lead::Ghost(followed), step, eyes, false)
+    }
+
     /// Goes through the steps before `to` in silence, with nobody but the cars that can be heard then: a hundred others would take longer than
     /// a picture. The engine of the nearest one can come from another car if more than [`MOST_CARS`] were there.
     fn run_up(&mut self, s: &State, race: &Race, lead: Lead<'_>, to: i64, eyes: Option<&Eyes>) {
@@ -1083,22 +1118,8 @@ impl Listening {
         among: Option<&[GhostKey]>,
     ) -> Vec<Heard> {
         let doc = &s.doc;
-        let on = |e: Effect, is_followed: bool| {
-            let s = doc.effect(e);
-            s.on && (is_followed || s.whose == ForWhom::All)
-        };
-        let wanted = |is_followed: bool| {
-            let engine = on(Effect::Engine, is_followed);
-            Wanted {
-                engine,
-                near_engine: !engine && on(Effect::NearestEngine, is_followed),
-                skid: on(Effect::Skid, is_followed),
-                crash: on(Effect::Crash, is_followed),
-                horn: on(Effect::Horn, is_followed),
-                checkpoint: on(Effect::Checkpoint, is_followed),
-                boost: on(Effect::BoostSound, is_followed),
-            }
-        };
+        let on = |e: Effect, is_followed: bool| is_heard(doc, e, is_followed);
+        let wanted = |is_followed: bool| wanted_of(doc, is_followed);
         let all = everybody(s, race, lead, step, eyes, among);
         // As it is seen: from the chosen camera of the game.
         let choice = &s.cameras();
@@ -1145,13 +1166,8 @@ impl Listening {
                 is_made_up: true,
                 moment: plain,
             };
-            // Of one that is only an engine from afar, its place and speed are enough.
-            let only_near = Wanted {
-                near_engine: car.wanted.near_engine,
-                ..Wanted::default()
-            };
-            if i >= MOST_CARS || car.wanted == only_near {
-                car.wanted = only_near;
+            if !needs_motion(i, car.wanted) {
+                car.wanted = only_near(car.wanted);
                 cars.push(car);
                 continue;
             }
@@ -1214,6 +1230,54 @@ impl Listening {
             die: die(step),
         })
     }
+}
+
+fn is_heard(doc: &Document, e: Effect, is_followed: bool) -> bool {
+    let s = doc.effect(e);
+    s.on && (is_followed || s.whose == ForWhom::All)
+}
+
+/// What is heard of the followed car, or of another one.
+fn wanted_of(doc: &Document, is_followed: bool) -> Wanted {
+    let on = |e: Effect| is_heard(doc, e, is_followed);
+    let engine = on(Effect::Engine);
+    Wanted {
+        engine,
+        near_engine: !engine && on(Effect::NearestEngine),
+        skid: on(Effect::Skid),
+        crash: on(Effect::Crash),
+        horn: on(Effect::Horn),
+        checkpoint: on(Effect::Checkpoint),
+        boost: on(Effect::BoostSound),
+    }
+}
+
+fn only_near(w: Wanted) -> Wanted {
+    Wanted {
+        near_engine: w.near_engine,
+        ..Wanted::default()
+    }
+}
+
+/// Whether it has to be known what the car at this place of the list does. Of one that is only an engine from afar, its place and speed are enough.
+fn needs_motion(place: usize, w: Wanted) -> bool {
+    place < MOST_CARS && w != only_near(w)
+}
+
+/// The ghosts of which it has to be known what they do, for what is heard in a step and for the steps before it in silence.
+pub(crate) fn heard_at(s: &State, step: i64, eyes: Option<&Eyes>) -> Vec<GhostKey> {
+    let (Some(race), Some((followed, _))) = (&s.race, s.focus()) else {
+        return Vec::new();
+    };
+    let all = everybody(s, race, Lead::Ghost(followed), step, eyes, None);
+    let mut keys: Vec<GhostKey> = Vec::new();
+    for (i, a) in all.iter().enumerate() {
+        // The camera goes by the first one, whatever is heard of it.
+        if i == 0 || needs_motion(i, wanted_of(&s.doc, false)) {
+            keys.push(a.key);
+        }
+    }
+    keys
 }
 
 /// A ghost of a step, as it is shown.

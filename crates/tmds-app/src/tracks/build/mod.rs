@@ -2,7 +2,7 @@
 //! in the hand, where the camera is and what the list shows are this window's.
 //!
 //! [`hand`] works out where a block would stand, [`names`] what it is called, [`words`] what is said. [`bars`] has the buttons above and the line below,
-//! [`list`] the blocks, and [`place`] the picture.
+//! [`list`] the blocks, and [`place`] the picture. [`trial`] is the test drive.
 
 #![forbid(clippy::disallowed_methods)]
 
@@ -10,9 +10,11 @@ mod bars;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod builder_tests;
 mod hand;
+mod heard;
 mod list;
 mod names;
 mod place;
+mod trial;
 mod words;
 
 use std::sync::Arc;
@@ -24,12 +26,15 @@ use tmds_core::pieces::Environment;
 use tmds_core::strings::Language;
 use tmds_core::tracks::TrackSource;
 use tmds_session::build::{BlockAt, BlockKit, BuiltTrack, TrackKept};
-use tmds_session::{BuildNew, BuildOpen, BuildRemove, EnvironmentName};
+use tmds_session::{BuildClose, BuildNew, BuildOpen, BuildRemove, EnvironmentName};
 
 use self::hand::{Hand, Seen, around, next_end, next_hand};
+use self::heard::Cue;
 use self::list::Shows;
 use self::names::{Group, Named, has_direction, is_plain};
 use self::place::{Marks, SeenFor, Staged};
+pub(super) use self::trial::BACK;
+use self::trial::Trial;
 use self::words::{Help, Learnt};
 use super::{DataState, TracksView};
 use crate::blocks::icons::Icons;
@@ -48,6 +53,8 @@ pub struct Builder {
     work: Option<Work>,
     /// What was open before, to go back to.
     came_from: Option<TrackSource>,
+    /// The track that somebody has left for another one, until the session knows.
+    left: Option<u32>,
     icons: Option<Icons>,
     /// The blocks' names, and for which environment and language they are.
     names: Vec<Named>,
@@ -63,6 +70,13 @@ pub struct Builder {
     /// The time of the last frame, and when a picture was clicked on.
     now: f64,
     picked_at: f64,
+    /// Somebody wants to drive on it, as soon as this frame is over.
+    wants_trial: bool,
+    trial: Option<Trial>,
+    /// What is to be heard in this frame.
+    cues: Vec<Cue>,
+    #[cfg(test)]
+    heard: Vec<Cue>,
 }
 
 /// The track in the builder, and what somebody is doing with it.
@@ -122,6 +136,14 @@ struct Work {
     marks: Option<Marks>,
     /// Something to say until the next change.
     said: Option<String>,
+    /// What the person has just asked for, to be heard once the track is another one.
+    does: Option<Cue>,
+    /// Whether there was something to redo.
+    could_redo: bool,
+    /// Keys that are still down from the test drive do nothing here before they are up.
+    drove: bool,
+    /// Where the car left the road in the last test drive, until the next change.
+    left_at: Option<[f32; 3]>,
 }
 
 /// What somebody wants, from a key or a button. It is done once the widgets of this frame are there.
@@ -140,6 +162,7 @@ enum Act {
     ShowAll,
     Pick(u8),
     Help(Help),
+    TestDrive,
 }
 
 impl From<BuilderKey> for Act {
@@ -154,6 +177,7 @@ impl From<BuilderKey> for Act {
             BuilderKey::FromAbove => Self::FromAbove,
             BuilderKey::ShowAll => Self::ShowAll,
             BuilderKey::Put => Self::Put,
+            BuilderKey::TestDrive => Self::TestDrive,
         }
     }
 }
@@ -196,6 +220,10 @@ impl Work {
             staged: None,
             marks: None,
             said: None,
+            does: None,
+            could_redo: false,
+            drove: false,
+            left_at: None,
         };
         w.take_track(track);
         // The first block that fits is in the hand at once.
@@ -216,6 +244,7 @@ impl Work {
     fn take_track(&mut self, track: Arc<BuiltTrack>) {
         self.changes += 1;
         self.goes_round = false;
+        self.left_at = None;
         self.track = track;
         let kit = Arc::clone(&self.kit);
         let l = &self.track.layout;
@@ -443,14 +472,25 @@ impl Work {
         (h.is_free, h.is_picked) = (true, true);
     }
 
-    /// Takes a block into the hand; the one that is there goes back.
+    /// Somebody has clicked on a picture: takes the block into the hand. The one that they have there goes back; one that has come there by itself is theirs
+    /// from now on.
     fn pick(&mut self, id: u8) {
         self.chosen = None;
-        (self.was_emptied, self.goes_round) = (false, false);
-        self.hand = match self.hand {
-            Some(h) if h.id == id => None,
-            _ => Some(Hand::new(id, true)),
-        };
+        self.was_emptied = false;
+        match &mut self.hand {
+            Some(h) if h.id == id && !h.is_theirs => {
+                (h.is_picked, h.is_theirs) = (true, true);
+                return;
+            }
+            Some(h) if h.id == id => self.hand = None,
+            _ => {
+                self.hand = Some(Hand {
+                    is_theirs: true,
+                    ..Hand::new(id, true)
+                });
+            }
+        }
+        self.goes_round = false;
         // One that does not go on from the end needs a place to be seen at.
         let fits = self.offers.iter().any(|o| o.id == id);
         if fits {
@@ -606,6 +646,11 @@ impl TracksView {
             });
             kit.zip(track)
         };
+        let still = found.as_ref().map(|(_, (n, _))| *n);
+        if self.builder.left.is_some() && still == self.builder.left {
+            return false;
+        }
+        self.builder.left = None;
         let Some((kit, (number, track))) = found else {
             if self.builder.work.take().is_some() {
                 self.leave_the_builder();
@@ -630,10 +675,17 @@ impl TracksView {
             return true;
         }
         let also = self.playback.studio.take_also_undone();
+        let can_redo = self.playback.state().building.can_redo();
         let Some(w) = &mut self.builder.work else {
             return false;
         };
+        let could_redo = std::mem::replace(&mut w.could_redo, can_redo);
         if !Arc::ptr_eq(&w.track, &track) {
+            let does = w.does.take();
+            // Undone, or done again. What a program builds is silent.
+            let does = does.or((could_redo || can_redo).then_some(Cue::Place));
+            let does = does.filter(|_| w.track.layout != track.layout);
+            self.builder.cues.extend(does);
             w.said = also.as_ref().map(words::also_undone);
             w.take_track(track);
             self.screen.render_needed = true;
@@ -641,8 +693,21 @@ impl TracksView {
         true
     }
 
+    /// Another track is opened from elsewhere, as by *Watch* in the library: nobody builds any more, nor drives there. What was built is stored as always.
+    pub(super) fn leave_the_builder_for_another(&mut self) {
+        let Some(w) = self.builder.work.take() else {
+            return;
+        };
+        self.builder.left = Some(w.number);
+        (self.builder.trial, self.builder.came_from) = (None, None);
+        self.builder.icons = None;
+        self.nobody_builds_heard();
+        self.playback.studio.send(BuildClose {});
+    }
+
     /// Back to what was there before.
     fn leave_the_builder(&mut self) {
+        self.nobody_builds_heard();
         self.screen.picture.close();
         self.builder.icons = None;
         self.own.listed = true;
@@ -663,6 +728,7 @@ impl TracksView {
 
     /// The whole view while a track is in the builder. Whether one is.
     pub(super) fn builder_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        self.end_test_drive(ui.ctx());
         if !self.follow_the_builder() {
             return false;
         }
@@ -688,6 +754,10 @@ impl TracksView {
                 .show(ui, |ui| self.block_list(ui, false, &mut acts));
         }
         self.building_place(ui, acts);
+        self.builder_heard(ui.ctx());
+        if std::mem::take(&mut self.builder.wants_trial) {
+            self.begin_test_drive(ui.ctx());
+        }
         true
     }
 
@@ -701,15 +771,26 @@ impl TracksView {
             Act::Put => {}
             Act::Turn { back } => {
                 learnt.turn |= w.hand.is_some();
+                let (hand, over) = (w.hand, w.over);
                 w.turn(back);
+                if (w.hand.map(|h| (h.turn, h.way)), w.over)
+                    != (hand.map(|h| (h.turn, h.way)), over)
+                {
+                    self.cue(Cue::Rotate);
+                }
             }
             Act::Height(by) => {
                 learnt.height |= w.hand.is_some();
                 w.raise(by);
+                // It says why.
+                if w.hand.is_some() && w.said.is_some() {
+                    self.cue(Cue::NotPossible);
+                }
             }
             Act::TakeAway => {
                 if let Some(b) = w.chosen.take() {
                     let at = BlockAt::of(w.env(), b);
+                    w.does = Some(Cue::Delete);
                     self.playback.studio.send(BuildRemove::of(vec![at]));
                 }
             }
@@ -731,6 +812,7 @@ impl TracksView {
                 }
             }
             Act::Help(help) => self.help(help),
+            Act::TestDrive => self.builder.wants_trial = true,
         }
         self.screen.render_needed = true;
     }
@@ -751,7 +833,7 @@ impl TracksView {
                     w.hand = None;
                     w.pick(id);
                     if let Some(h) = &mut w.hand {
-                        h.is_wanted = fits.is_some();
+                        (h.is_wanted, h.is_theirs) = (fits.is_some(), false);
                     }
                 }
             }
@@ -781,11 +863,12 @@ impl TracksView {
                 if let Some(b) = finish {
                     let [x, y, z] = b.cell.map(f32::from);
                     w.goes_on_at = Some([x * 32.0, y * 8.0, z * 32.0]);
+                    w.does = Some(Cue::Delete);
                     let at = BlockAt::of(w.env(), b);
                     self.playback.studio.send(BuildRemove::of(vec![at]));
                 }
             }
-            Help::Drive => {}
+            Help::Drive => self.builder.wants_trial = true,
         }
     }
 

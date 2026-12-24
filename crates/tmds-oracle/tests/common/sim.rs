@@ -138,6 +138,7 @@ impl Course {
                 TrackKind::Puzzle => GameRules::Puzzle,
                 _ => GameRules::Race,
             },
+            is_own: track.source.as_custom().is_some(),
             environment: environment.index(),
             laps: track.table.lap_count,
             checkpoint_count: p.checkpoint_count,

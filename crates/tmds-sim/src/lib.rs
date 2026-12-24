@@ -2,10 +2,10 @@
 //! no floating point.
 //!
 //! **Bit for bit, as far as tested.** `tmds-sim` was compared with the game without any tolerance, in two ways, and no difference was found:
-//! with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks and 160 made-up layouts;
-//! with the original game in an emulator: 162 recorded runs, all 90 races to the finish, 367,834 steps, about 320,000 of them different, with
-//! loops, half loops, a speed trap, several laps, crashes and respawns. The emulator runs did not include platform tracks, puzzles or your own
-//! tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
+//! with the game's own code, rebuilt for the PC from a decompilation, on all 90 races, the 33 other built-in tracks, every block of the editor
+//! and 400 made-up layouts; with the original game in an emulator: 186 recorded runs, all 90 races, all 15 platform tracks and 7 puzzles as they
+//! are given to the finish, 635,516 steps, with loops, half loops, a speed trap, several laps, crashes and respawns. The emulator runs did not
+//! include your own tracks. No real Nintendo DS was compared. Where the game would write outside its own memory (a sixth nearby piece), the simulation stops.
 //!
 //! - [`World`]: what does not change in a race, the track ([`TrackMap`]) and the car ([`CarModel`]). Any number of cars on any
 //!   number of threads can share it.

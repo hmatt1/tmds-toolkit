@@ -75,6 +75,9 @@ pub fn cannot(e: &Error) -> String {
     text.to_owned()
 }
 
+/// Where the car last touched a block before it fell.
+pub const LEFT_HERE: &str = "You left the road here";
+
 /// The road leads out of the building area.
 pub const DEAD_END: &str = "The building area ends here. Undo, and turn earlier.";
 

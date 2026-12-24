@@ -21,7 +21,10 @@ struct Site {
 impl Site {
     /// With a new Stadium track.
     fn new(size: [u32; 2]) -> Self {
-        let w = Window::new(None, size);
+        Self::with(Window::new(None, size))
+    }
+
+    fn with(w: Window) -> Self {
         let mut s = Self { v: rom_view(&w), w };
         s.call(
             "build.new",
@@ -860,4 +863,442 @@ fn only_turning_teaches_to_turn() {
     s.key(Key::ArrowLeft, Modifiers::NONE);
     assert_ne!(s.work().orbit.yaw, yaw);
     assert!(!s.says("Drag: look around"));
+}
+
+impl Site {
+    fn down(&mut self, key: Key, pressed: bool, repeat: bool) {
+        self.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn drives(&self) -> bool {
+        self.v.playback.state().drive.is_on()
+    }
+
+    /// Frames until the race is at this step.
+    fn until_step(&mut self, step: i64) {
+        for _ in 0..5000 {
+            let now = {
+                let s = self.v.playback.state();
+                s.drive.wheel().map(|w| (w.has_begun(), w.step_now()))
+            };
+            if now.is_some_and(|(begun, at)| begun && at >= step) {
+                return;
+            }
+            self.frames(1);
+        }
+        panic!("never gets to {step}:\n{}", self.w.text);
+    }
+
+    /// Everything that has to be there again after a test drive.
+    fn everything(&self) -> impl PartialEq + std::fmt::Debug + use<> {
+        let w = self.work();
+        let o = &w.orbit;
+        let seen = w.seen.as_ref().map(|s| (s.block, s.snaps));
+        let steps = {
+            let s = self.v.playback.state();
+            (s.building.can_undo(), s.building.can_redo())
+        };
+        (
+            (self.blocks(), w.hand, w.over, w.end, w.row, seen),
+            (o.yaw, o.pitch, o.distance, o.target),
+            (steps, w.changes, w.used.clone(), w.hands.len()),
+            self.v.mode as usize,
+        )
+    }
+}
+
+/// The heart of it: Enter, the countdown, the finish; and Escape leads back to the same place with the same block in the hand.
+#[test]
+#[ignore = "needs TMDS_ROM and a graphics card"]
+fn a_test_drive_and_back() {
+    let gpu = crate::test_gpu::gpu("a_test_drive_and_back");
+    let mut s = Site::with(Window::new(gpu.as_ref(), DESKTOP));
+    for _ in 0..3 {
+        s.v.builder.now += 1.0;
+        s.v.put_it_down();
+        s.frames(2);
+    }
+    s.press("Show finish blocks");
+    s.v.put_it_down();
+    s.wait();
+    // Somebody looks at it from elsewhere, and has a block in the hand that stands freely.
+    let at = s.middle();
+    s.drag(PointerButton::Secondary, at, vec2(140.0, 60.0));
+    s.press("Put a checkpoint into the road");
+    s.frame(vec![Event::PointerMoved(at + vec2(220.0, 40.0))]);
+    s.key(Key::PageUp, Modifiers::NONE);
+    s.wait();
+    let before = s.everything();
+    assert!(s.work().hand.is_some());
+
+    s.down(Key::Enter, true, false);
+    s.down(Key::Enter, true, true);
+    s.down(Key::Enter, false, false);
+    assert!(s.drives(), "{}", s.w.text);
+    s.until_step(-120);
+    // At once: no card about keys, but a line; and nothing of the builder.
+    assert!(
+        !s.says("How to drive") && !s.says("Fits here"),
+        "{}",
+        s.w.text
+    );
+    assert!(s.says("Esc: back to building"), "{}", s.w.text);
+    assert!(s.says("Back to building") && !s.says("Stop"));
+    // Beside the buttons as well: P is for a pause, and Esc leads back.
+    let after = |text: &str| {
+        let mut all = s.w.text.lines().skip_while(|l| l.trim() != text);
+        all.nth(1).map(str::to_owned)
+    };
+    assert_eq!(after("Pause").as_deref(), Some("P"), "{}", s.w.text);
+    assert_eq!(after("Back to building").as_deref(), Some("Esc"));
+    s.down(Key::ArrowUp, true, false);
+    s.until_step(5);
+    assert!(
+        !s.says("Esc: back to building"),
+        "whoever drives knows them"
+    );
+    for _ in 0..5000 {
+        if s.says("Drive again") {
+            break;
+        }
+        s.frames(1);
+    }
+    // The time, and where to go. Nobody is asked what is to become of it.
+    let time = {
+        let state = s.v.playback.state();
+        let w = state.drive.wheel().expect("at the wheel");
+        w.finish_raw().expect("a time")
+    };
+    let said = tmds_core::tracks::HudTime::from_raw(time).to_string();
+    assert!(s.says(&said), "{}", s.w.text);
+    for no in ["Keep", "medal", "Leave", "Watch it"] {
+        assert!(!s.says(no), "{no}:\n{}", s.w.text);
+    }
+    // Once more with R, and away in the middle of it, with the gas still held.
+    s.down(Key::R, true, false);
+    s.down(Key::R, false, false);
+    assert!(!s.says("Drive again"), "{}", s.w.text);
+    s.until_step(20);
+    s.down(Key::Escape, true, false);
+    s.frames(1);
+    assert!(!s.drives());
+    for _ in 0..20 {
+        s.down(Key::Escape, true, true);
+        s.down(Key::ArrowUp, true, true);
+    }
+    s.down(Key::Escape, false, false);
+    s.down(Key::ArrowUp, false, false);
+    s.frames(3);
+    assert_eq!(s.everything(), before);
+    assert!(s.says(&format!("Your time: {said}.")), "{}", s.w.text);
+    assert!(!s.says("not kept") && !s.says("You left the road here"));
+    assert!(!s.v.playback.has_race());
+    assert!(!s.w.host.shell().session().has_unsaved());
+    // The builder goes on: undo takes back the last block, not the drive. An arrow turns the camera again.
+    s.down(Key::ArrowLeft, true, false);
+    s.down(Key::ArrowLeft, false, false);
+    assert_ne!(s.everything(), before);
+    let n = s.blocks().len();
+    s.key(Key::Z, Modifiers::COMMAND);
+    s.frames(2);
+    assert_eq!(s.blocks().len(), n - 1);
+    assert_eq!(s.w.problems, Vec::<String>::new());
+}
+
+/// Twenty times in a row there is never a word about it, and only one time in the track.
+#[test]
+#[ignore = "needs TMDS_ROM and a graphics card"]
+fn twenty_test_drives() {
+    let gpu = crate::test_gpu::gpu("twenty_test_drives");
+    let mut s = Site::with(Window::new(gpu.as_ref(), DESKTOP));
+    let steps = s.w.host.shell().session().history().len();
+    for n in 0..20 {
+        s.press("Test drive");
+        assert!(s.drives(), "{n}:\n{}", s.w.text);
+        s.until_step(-170);
+        s.press("Back to building");
+        s.frames(2);
+        assert!(!s.drives() && s.says("Fits here"), "{n}:\n{}", s.w.text);
+        assert!(!s.says("not kept"), "{}", s.w.text);
+    }
+    // The hand is with the road, and not where the button was, until the mouse moves.
+    assert!(s.work().seen.as_ref().is_some_and(|x| x.snaps));
+    assert_eq!(s.w.host.shell().session().history().len(), steps);
+    assert_eq!(
+        s.w.host.shell().session().state().doc.own_ghosts().count(),
+        0
+    );
+}
+
+/// Whoever falls off sees where, until they change something.
+#[test]
+#[ignore = "needs TMDS_ROM and a graphics card"]
+fn where_the_road_was_left() {
+    let gpu = crate::test_gpu::gpu("where_the_road_was_left");
+    let mut s = Site::with(Window::new(gpu.as_ref(), DESKTOP));
+    s.v.put_it_down();
+    s.wait();
+    // Straight on, over the end.
+    s.press("Test drive");
+    s.down(Key::ArrowUp, true, false);
+    for _ in 0..3000 {
+        if s.v.builder.trial.as_ref().is_some_and(|t| t.is_off) {
+            break;
+        }
+        s.frames(1);
+    }
+    s.frames(20);
+    s.down(Key::Escape, true, false);
+    s.down(Key::ArrowUp, false, false);
+    s.frames(3);
+    assert!(s.says("You left the road here"), "{}", s.w.text);
+    let at = s.work().left_at.expect("a place");
+    let last = s.blocks().last().expect("a block").1.map(f32::from);
+    let away = (at[0] - last[0] * 32.0)
+        .abs()
+        .max((at[2] - last[2] * 32.0).abs());
+    assert!(away < 40.0, "{at:?} {last:?}");
+    s.v.put_it_down();
+    s.frames(3);
+    assert!(!s.says("You left the road here"), "{}", s.w.text);
+}
+
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn without_a_start_nobody_drives() {
+    let mut s = Site::new(DESKTOP);
+    let (id, cell, _) = start(&s);
+    let block = json!({ "block": format!("sta/0x{id:02x}"), "cell": cell });
+    s.call("build.remove", json!({ "blocks": [block] }));
+    s.frames(2);
+    s.press("Test drive");
+    s.key(Key::Enter, Modifiers::NONE);
+    s.frames(2);
+    assert!(
+        !s.drives() && s.says("A track needs a start."),
+        "{}",
+        s.w.text
+    );
+}
+
+/// A block that came into the hand by itself stays with the first click on its picture. Only what somebody has picked goes back.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_first_click_on_the_block_in_the_hand_picks_it() {
+    let mut s = Site::new(DESKTOP);
+    let id = |s: &Site| s.work().hand.map(|h| (h.id, h.is_picked));
+    let (first, picked) = id(&s).expect("a block");
+    assert!(!picked);
+    s.wait();
+    s.press("Straight");
+    assert_eq!(id(&s), Some((first, true)));
+    s.wait();
+    s.press("Straight");
+    assert_eq!(id(&s), None);
+    s.wait();
+    s.press("Straight");
+    assert_eq!(id(&s), Some((first, true)));
+    // The one that a button has brought is not picked by hand either.
+    s.press("Show finish blocks");
+    let finish = id(&s).expect("a finish").0;
+    s.wait();
+    let name = s.v.builder.names.iter().find(|n| n.id == finish);
+    let name = name.expect("a name").name.clone();
+    s.press(&name);
+    assert_eq!(id(&s).map(|h| h.0), Some(finish));
+}
+
+/// Standing at the start, or driving over a slope, nobody has left the road.
+#[test]
+#[ignore = "needs TMDS_ROM and a graphics card"]
+fn on_the_road_nothing_is_marked() {
+    let gpu = crate::test_gpu::gpu("on_the_road_nothing_is_marked");
+    let mut s = Site::with(Window::new(gpu.as_ref(), DESKTOP));
+    let names: Vec<_> =
+        s.v.builder
+            .names
+            .iter()
+            .map(|n| (n.id, n.name.clone()))
+            .collect();
+    let mut slopes = names.iter().filter(|(_, n)| n == "Slope begins");
+    let slope = slopes.find(|(id, _)| s.work().offers.iter().any(|o| o.id == *id));
+    let slope = slope.unwrap_or_else(|| panic!("no slope: {names:?}")).0;
+    s.work_mut().hand = None;
+    s.work_mut().pick(slope);
+    s.frames(1);
+    s.v.put_it_down();
+    s.wait();
+    for _ in 0..3 {
+        s.v.builder.now += 1.0;
+        s.v.put_it_down();
+        s.frames(2);
+    }
+    let high = s.blocks().iter().map(|b| b.1[1]).max();
+    assert!(high > Some(0), "{:?}", s.blocks());
+    s.press("Test drive");
+    s.until_step(-100);
+    assert!(!s.v.builder.trial.as_ref().expect("a drive").is_off);
+    s.down(Key::ArrowUp, true, false);
+    let top = f32::from(high.unwrap_or(0)) * 8.0;
+    for _ in 0..3000 {
+        s.frames(1);
+        let at =
+            s.v.playback
+                .state()
+                .drive
+                .wheel()
+                .expect("drives")
+                .position();
+        assert!(
+            !s.v.builder.trial.as_ref().expect("a drive").is_off,
+            "{at:?}"
+        );
+        if at[1] > top {
+            return;
+        }
+    }
+    panic!("never on top");
+}
+
+/// How long it takes until a block that is picked for the first time is in the picture, and the longest frame meanwhile.
+#[test]
+#[ignore = "needs TMDS_ROM and a graphics card, prints times, checks nothing"]
+fn how_long_a_new_block_takes() {
+    let gpu = crate::test_gpu::gpu("how_long_a_new_block_takes");
+    for env in ["stadium", "desert", "rally"] {
+        let mut s = Site::with(Window::new(gpu.as_ref(), DESKTOP));
+        s.call("build.new", json!({ "environment": env, "open": true }));
+        while s.v.screen.picture.loading.is_some() || s.v.screen.picture.shown.is_none() {
+            s.frames(1);
+        }
+        s.wait();
+        let mut usual = Vec::new();
+        for _ in 0..20 {
+            let t = std::time::Instant::now();
+            s.v.screen.render_needed = true;
+            s.frames(1);
+            usual.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        usual.sort_by(f64::total_cmp);
+        let all: Vec<u8> = s.work().offers.iter().map(|o| o.id).collect();
+        let mut out = Vec::new();
+        for id in all {
+            s.work_mut().hand = None;
+            s.work_mut().pick(id);
+            let (start, mut frames, mut longest) = (std::time::Instant::now(), 0, 0.0_f64);
+            loop {
+                let t = std::time::Instant::now();
+                s.frames(1);
+                longest = longest.max(t.elapsed().as_secs_f64() * 1e3);
+                frames += 1;
+                if s.v.screen.picture.loading.is_none() {
+                    break;
+                }
+            }
+            out.push((longest, frames, start.elapsed().as_secs_f64() * 1e3));
+        }
+        let first = &out[..out.len().min(8)];
+        let most = |all: &[(f64, i32, f64)]| all.iter().map(|o| o.0).fold(0.0, f64::max);
+        println!(
+            "{env}: a usual frame {:.1} ms; of the first {} blocks the longest frame {:.1} ms, of all {} {:.1} ms; frames until it is there: at most {}",
+            usual[10],
+            first.len(),
+            most(first),
+            out.len(),
+            most(&out),
+            out.iter().map(|o| o.1).max().unwrap_or(0)
+        );
+    }
+}
+
+/// What the game's editor makes a sound for, each once.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_somebody_does_is_heard() {
+    use super::heard::Cue::{Delete, NotPossible, Place, Rotate};
+    let mut s = Site::new(DESKTOP);
+    let at = s.middle();
+    let heard = |s: &mut Site| {
+        s.frames(3);
+        std::mem::take(&mut s.v.builder.heard)
+    };
+    assert_eq!(heard(&mut s), []);
+    s.wait();
+    s.click(at);
+    assert_eq!(heard(&mut s), [Place]);
+    s.key(Key::R, Modifiers::NONE);
+    assert_eq!(heard(&mut s), [Rotate]);
+    s.key(Key::PageDown, Modifiers::NONE);
+    assert_eq!(
+        heard(&mut s),
+        [NotPossible],
+        "it stands on the ground already"
+    );
+    // Undo and redo are heard like placing, another name and what a program builds are not.
+    s.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(heard(&mut s), [Place]);
+    s.key(Key::Y, Modifiers::COMMAND);
+    assert_eq!(heard(&mut s), [Place]);
+    s.call("build.set", json!({ "name": "Hill" }));
+    assert_eq!(heard(&mut s), []);
+    // Taken away.
+    s.key(Key::Escape, Modifiers::NONE);
+    let last = s.blocks().last().expect("a block").1.map(f32::from);
+    let there = s.place([last[0] * 32.0, 0.5, last[2] * 32.0]);
+    s.wait();
+    s.click(there);
+    s.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(heard(&mut s), [Delete]);
+    // Where it can't be.
+    s.wait();
+    let id = {
+        let w = s.work();
+        let rows = |id: u8| w.kit.rules().rows(w.env(), id).expect("known");
+        let mut all = s.v.builder.names.iter();
+        all.find(|n| rows(n.id) == (0, 0)).map(|n| n.id)
+    };
+    s.work_mut()
+        .pick(id.expect("one that only stands on the ground"));
+    let there = s.place([13.0 * 32.0, 24.0, 12.0 * 32.0]);
+    s.frame(vec![Event::PointerMoved(there)]);
+    s.work_mut().row = 3;
+    s.frame(vec![Event::PointerMoved(there + vec2(1.0, 0.0))]);
+    s.frames(1);
+    heard(&mut s);
+    s.wait();
+    s.click(there);
+    assert_eq!(heard(&mut s), [NotPossible]);
+}
+
+/// *Watch* in the library, while a track is being built, and in the middle of a test drive: the race is shown, and not the builder.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn another_track_from_elsewhere() {
+    let other = tmds_core::tracks::TrackSource::parse("sta/practice/1").expect("a race");
+    for drives in [false, true] {
+        let mut s = Site::new(DESKTOP);
+        s.v.put_it_down();
+        s.frames(2);
+        if drives {
+            s.press("Test drive");
+            assert!(s.drives());
+        }
+        s.v.open_track(other);
+        s.frames(5);
+        assert!(!s.drives() && s.v.builder.work.is_none() && !s.v.is_testing());
+        assert!(!s.says("Fits here"), "{}", s.w.text);
+        let now = s.v.playback.state().race.as_ref().map(|r| r.source);
+        assert_eq!((now, s.v.selected), (Some(other), Some(other)));
+        // What was built is there, and can be opened again.
+        s.call("build.open", json!({ "track": "t1" }));
+        s.frames(3);
+        assert_eq!(s.blocks().len(), 2);
+        assert!(s.says("Fits here"));
+    }
 }

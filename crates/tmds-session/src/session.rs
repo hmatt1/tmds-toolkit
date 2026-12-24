@@ -1,13 +1,14 @@
 //! The state, and the one place where it changes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, MedalGhost};
 use tmds_core::tracks::fx;
 
-use crate::build::{BlockKit, Building, BuiltTrack};
+use crate::build::{BlockKit, Building, BuiltTrack, TestDrive};
 use crate::cameras::{CameraChoice, Following};
 use crate::clock::{Sight, Transport};
 use crate::commands::{
@@ -499,11 +500,20 @@ impl Session {
         self.jobs.drive()
     }
 
+    pub(crate) fn film_job(&mut self) -> JobId {
+        self.jobs.film()
+    }
+
     pub fn end_job(&mut self, job: JobId, result: Result<(), Error>) {
         self.jobs.end(
             job,
             result.map_or_else(JobState::Failed, |()| JobState::Done),
         );
+    }
+
+    /// The film of this job is there. `file`: where it really is, which can be another name than the one that was asked for.
+    pub fn end_film(&mut self, job: JobId, file: PathBuf) {
+        self.jobs.film_is_in(job, file);
     }
 
     /// Something has changed: the list of ghosts follows the document, and the clock stays within what is left of the race.
@@ -934,16 +944,28 @@ impl Session {
 
     /// A drive on a track that is built here has reached the finish. Whether it is the best one on this layout.
     pub fn add_track_time(&mut self, number: u32, time_raw: u32, retries: u32) -> bool {
-        let State { doc, building, .. } = &mut self.state;
+        let State { doc, building, .. } = &self.state;
         let layout = match (&building.kit, doc.built(number)) {
             (Some(kit), Some(track)) => kit.fingerprint(track),
             _ => return false,
         };
+        self.add_time_on(number, layout, (time_raw, retries), None)
+    }
+
+    /// The same for a layout that the track may not have any more.
+    pub(crate) fn add_time_on(
+        &mut self,
+        number: u32,
+        layout: [u8; 20],
+        (time_raw, retries): (u32, u32),
+        drive: Option<&TestDrive>,
+    ) -> bool {
+        let building = &mut self.state.building;
         let record = building.records.get_mut(&number);
         building.versions += 1;
         let version = building.versions;
         let is_best = record.is_some_and(|r| {
-            let is_best = r.add_time(layout, time_raw, retries);
+            let is_best = r.add_time(layout, (time_raw, retries), drive);
             if is_best {
                 r.version = version;
             }
@@ -1037,8 +1059,10 @@ impl Session {
             let moved = w.advance(seconds, seen);
             w.smooth = self.state.stage.transport.smooth;
             let (step, to_go) = (w.step_shown(), w.to_go());
+            let moves = moved || w.smooth && w.is_running();
             self.state.stage.transport.follow(step, to_go);
-            return moved || w.smooth && w.is_running();
+            self.note_test_drive();
+            return moves;
         }
         let State {
             doc,
@@ -1320,6 +1344,7 @@ impl Session {
         against: Option<GhostKey>,
     ) -> JobId {
         self.leave_the_wheel(false);
+        let tests = self.state.tested_by(by.who).filter(|_| over.is_none());
         let job = self.jobs.drive();
         self.state.drive = Driving::Preparing(Preparing {
             job,
@@ -1329,6 +1354,7 @@ impl Session {
             over,
             begun: false,
             turns: 0,
+            tests,
         });
         self.settle();
         self.get_to_the_wheel();
@@ -1488,6 +1514,12 @@ impl Session {
     /// The ghost a finished job has made.
     pub fn made(&self, id: JobId) -> Option<GhostKey> {
         self.jobs.made(id)
+    }
+
+    /// The file or folder that a job has made, for the host. The folders in it can have the person's name: other programs are told only the last part, as they know the
+    /// folder themselves.
+    pub fn made_file(&self, id: JobId) -> Option<&Path> {
+        self.jobs.file(id)
     }
 
     /// Whether anything is still being worked on, or waits for that.

@@ -121,6 +121,10 @@ fn a_hidden_window_serves_calls_and_plays() {
                 .expect("the app is there");
             answer.unwrap_or_else(|e| panic!("{name}: {e}"))
         };
+        // On a slow computer the race is still being worked out, and the clock waits for that.
+        while call("playback.get", json!({}))["waiting"] == "loading" {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         call("playback.play", json!({}));
         let start = Instant::now();
         for i in 0..100 {
@@ -517,6 +521,8 @@ fn the_fence_stands_where_it_should() {
         "tracks/build/bars.rs",
         "tracks/build/list.rs",
         "tracks/build/place.rs",
+        "tracks/build/trial.rs",
+        "tracks/build/heard.rs",
     ];
     for name in moved {
         let text = read(&src.join(name));

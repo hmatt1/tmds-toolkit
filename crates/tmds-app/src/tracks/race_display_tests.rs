@@ -426,6 +426,7 @@ fn laps_from_ten_on_are_the_games() {
             let display = RaceDisplay {
                 clock: None,
                 is_clock_seen: false,
+                retries: None,
                 kmh: 0,
                 lap: (lap, LAPS),
                 split: None,
@@ -451,6 +452,28 @@ fn sheet(library: &Library) -> (Sheet, RgbaTexture) {
     let laps = rom_source().with_views(|rom, _| LapDigits::from_rom(rom));
     let laps = laps.expect("the ROM").expect("the digits of the laps");
     Sheet::read(&|p| library.read(p), &laps).expect("the display")
+}
+
+/// On a platform track the number has its word in front of it: the two of the speed, then the panel, the word, and the digits.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_retries_have_their_word() {
+    let (sheet, _) = sheet(&Library::new(Some(rom_source())));
+    let draws = sheet.draws(&RaceDisplay {
+        clock: None,
+        is_clock_seen: true,
+        retries: Some(12),
+        kmh: 0,
+        lap: (1, 1),
+        split: None,
+    });
+    let [_, _, _, word, one, two] = &draws[..] else {
+        panic!("{draws:?}");
+    };
+    let end = |d: &PictureDraw| d.at[0] + d.part.expect("a part")[2] as i32;
+    assert!(word.at[0] >= 0 && end(word) <= one.at[0], "{draws:?}");
+    assert!(end(one) <= two.at[0] + 1 && end(two) < 100, "{draws:?}");
+    println!("{draws:?}");
 }
 
 /// The display over a watched ghost, in windows of other shapes: written to `TMDS_PICTURES_OUT` to be looked at. The part of the game's screen next

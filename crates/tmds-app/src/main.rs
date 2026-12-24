@@ -1,5 +1,5 @@
-//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [rom [save]] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS] [--open PATH]
-//! [--tab N]`.
+//! TrackMania DS toolkit viewer. Native: `cargo run -p tmds-app [rom [save]] [--view V] [--select NAME] [--ghosts MEDALS] [--time SECONDS]
+//! [--film FILE [--film-with JSON]] [--open PATH] [--tab N]`.
 //! Web: `trunk serve` in this crate's directory. See `docs/app.md`.
 
 // The views that have not moved to the session yet may use egui's own widgets and input (clippy.toml). A test keeps this list.
@@ -14,6 +14,7 @@ mod cars;
 mod data_source;
 #[allow(clippy::disallowed_methods)]
 mod files;
+mod films;
 #[allow(clippy::disallowed_methods)]
 mod hex_view;
 mod host;
@@ -77,7 +78,7 @@ fn main() -> eframe::Result {
     // Taken by the app when it begins. A start that does not get so far leaves them for the next try.
     let waiting = Rc::new(RefCell::new(Some((library, initial, startup, graphics))));
     let has_begun = || waiting.borrow().is_none();
-    app::start_with(app::graphics_are_chosen(), has_begun, |with| {
+    let ended = app::start_with(app::graphics_are_chosen(), has_begun, |with| {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title("TrackMania DS toolkit")
@@ -101,7 +102,14 @@ fn main() -> eframe::Result {
                 Ok(Box::new(app))
             }),
         )
-    })
+    });
+    // What was cancelled with the window is gone when the program is, unless a drive does not answer.
+    tmds_video::beside::wait_for_all(std::time::Duration::from_secs(60));
+    match app::film_exit_code() {
+        0 => {}
+        code => std::process::exit(code),
+    }
+    ended
 }
 
 /// Web: nothing happens on module load. `index.html` first checks that the browser has WebGPU,

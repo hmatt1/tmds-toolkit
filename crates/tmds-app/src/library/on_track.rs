@@ -12,7 +12,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use tmds_core::ghosts::TrackLayout;
-use tmds_core::tracks::{PlaceOptions, TrackLibrary, TrackSource};
+use tmds_core::tracks::{PlaceOptions, TrackKind, TrackLibrary, TrackSource};
 use tmds_session::{
     Caller, Check, Command, GhostKey, GhostLook, GhostsFollow, GhostsRemove, GhostsSet, MAX_SHOWN,
     Moment, PlaybackSeek, Stored, Wish, drive_number,
@@ -78,6 +78,11 @@ pub struct Links {
     undone: BTreeMap<u32, String>,
     /// The list in which it is known where all ghosts belong ([`crate::library::Library::lists`]).
     places_in: Option<u64>,
+    /// The retries of drives on platform tracks whose files were read for them, by the files' hashes; `None`: the file does not say it.
+    retries: HashMap<String, Option<u32>>,
+    /// The name of the stored file that is being read for that, and the list in which all are known or were asked for.
+    reads: Option<String>,
+    retries_in: Option<u64>,
     /// Looks that were not stored yet when the game was closed, by the ghosts' files.
     late_looks: BTreeMap<String, Option<serde_json::Value>>,
     /// The hashes of the files of copies, by their numbers.
@@ -112,6 +117,7 @@ impl Links {
         self.waiting.extend(there.map(|l| (l.number, l.file)));
         self.places.clear();
         self.places_in = None;
+        self.retries_in = None;
         self.watch = None;
     }
 
@@ -255,6 +261,7 @@ impl TmdsApp {
         }
         self.name_drives();
         self.know_places();
+        self.know_retries();
         self.take_kept_drives();
         let mut follows = Follows::default();
         for i in 0..self.desk.links.all.len() {
@@ -324,16 +331,73 @@ impl TmdsApp {
         let index = self.desk.library.index().filter(|_| is_new);
         let items = index.into_iter().flat_map(|i| &i.items);
         let stored = items.filter(|i| i.own_kind() == GHOST);
-        let stored = stored.filter_map(|i| Some((i.own_file(), i.ghost?)));
+        let stored = stored.filter_map(|i| Some((i.own_file(), i.ghost.as_ref()?)));
         let open = self.desk.ghosts.iter();
-        let open = open.map(|g| (g.held.file.sha1.as_str(), g.held.file.facts));
+        let open = open.map(|g| (g.held.file.sha1.as_str(), &g.held.file.facts));
         let known = &self.desk.links.places;
         let new = stored.chain(open).filter(|(f, _)| !known.contains_key(*f));
-        let new: Vec<(String, Facts)> = new.map(|(f, facts)| (f.to_owned(), facts)).collect();
+        let new: Vec<(String, Facts)> = new
+            .map(|(f, facts)| (f.to_owned(), facts.clone()))
+            .collect();
         for (file, facts) in new {
             let places = self.places_for(&facts);
             self.desk.links.places.insert(file, places);
         }
+    }
+
+    /// Which platform drives are on the list without their retries: a version that does not know these has written it, today or some time. One of them, and
+    /// nobody could say what the best drive of its track is. So each file is read once, one after the other, and then the list gets them all in one change.
+    fn know_retries(&mut self) {
+        let desk = &self.desk;
+        let (library, links) = (&desk.library, &desk.links);
+        let lists = library.lists;
+        if links.retries_in == Some(lists) || links.reads.is_some() || library.is_changing() {
+            return;
+        }
+        let lacks = |i: &&Item| {
+            let facts = i.ghost.as_ref();
+            let is_ours = facts.is_some_and(|g| g.track.is_some() && g.retries.is_none());
+            let places = is_ours.then(|| links.places.get(i.own_file())).flatten();
+            let is_platform =
+                places.is_some_and(|p| p.iter().any(|t| t.kind == TrackKind::Platform));
+            is_platform && !desk.unread.contains_key(&i.id)
+        };
+        let items = library.index().into_iter().flat_map(|i| &i.items);
+        let (mut known, mut next) = (Vec::new(), None);
+        for i in items.filter(lacks) {
+            match links.retries.get(i.own_file()) {
+                Some(Some(n)) => known.push((i.own_file().to_owned(), *n)),
+                Some(None) => {}
+                None => next = next.or(Some(i.clone())),
+            }
+        }
+        let desk = &mut self.desk;
+        if let Some(i) = next {
+            desk.links.reads = Some(i.file.clone());
+            desk.library.read(&i);
+            return;
+        }
+        desk.links.retries_in = Some(lists);
+        if !known.is_empty() {
+            desk.library.change(Edit::Retries(known), None);
+        }
+    }
+
+    /// A file out of the library is there. Whether it was read for its retries alone: then nobody else waits for it, and nothing is said if it could not be.
+    pub(super) fn learns_retries(&mut self, item: &Item, bytes: &Answer<Vec<u8>>) -> bool {
+        let desk = &mut self.desk;
+        if desk.links.reads.as_ref() != Some(&item.file) {
+            return false;
+        }
+        desk.links.reads = None;
+        let facts = bytes.as_ref().ok().map(|b| ghost::look(b));
+        let retries = match facts {
+            Some(Look::Ghost(f)) => f.retries,
+            _ => None,
+        };
+        let file = item.own_file().to_owned();
+        desk.links.retries.insert(file, retries);
+        !desk.wanted.iter().any(|(id, _)| *id == item.id)
     }
 
     /// The races that such a ghost can be of. None without the game.

@@ -429,6 +429,7 @@ impl Ending {
 }
 
 /// What the buttons of a run come to.
+#[derive(Clone)]
 pub struct Driven {
     run: Arc<Run>,
     drive: Drive,
@@ -544,6 +545,11 @@ impl Driven {
         self.to_the_finish = OnceLock::new();
         let plain = write_plain(&self.drive).ok();
         let result = plain.and_then(|file| read(&file, self.track.as_deref()).ok());
+        let retries = Some(self.drive.state().race.respawn_count);
+        let result = result.map(|mut d| {
+            d.retries = retries;
+            d
+        });
         self.result = result.map(Arc::new);
         let records =
             |d: &Arc<Driver>| first_difference(d.ghost.records(), self.original.ghost.records());

@@ -6,7 +6,7 @@
 use eframe::egui;
 use tmds_session::Studio;
 
-use super::bars::drive_button;
+use super::hand::Hand;
 use super::names::{Group, Named};
 use super::words::Help;
 use super::{Act, Builder, TracksView, Work};
@@ -82,12 +82,19 @@ pub fn two_lines(ui: &egui::Ui, name: &str, small: &str) -> egui::text::LayoutJo
 }
 
 /// One block. Whether it was pressed.
-fn tile(w: &mut Widgets<'_>, icons: Option<&Icons>, block: &Named, in_hand: bool) -> bool {
+/// `in_hand`: whether it is there, and whether somebody has put it there by hand.
+fn tile(
+    w: &mut Widgets<'_>,
+    icons: Option<&Icons>,
+    block: &Named,
+    (in_hand, is_theirs): (bool, bool),
+) -> bool {
     let name = &block.name;
     let hint = block.hint;
-    let hover = match in_hand {
-        true => format!("{name}{hint}. It is in the hand: a click puts it back"),
-        false => format!("{name}{hint}"),
+    let hover = match (in_hand, is_theirs) {
+        (true, true) => format!("{name}{hint}. It is in the hand: a click puts it back"),
+        (true, false) => format!("{name}{hint}. It is in the hand"),
+        (false, _) => format!("{name}{hint}"),
     };
     let color = w.ui.visuals().strong_text_color();
     w.picture_here(TILE, in_hand, name, &hover, |p, rect| {
@@ -114,14 +121,15 @@ fn tile(w: &mut Widgets<'_>, icons: Option<&Icons>, block: &Named, in_hand: bool
 struct Tiles<'a> {
     studio: &'a Studio,
     builder: &'a Builder,
-    in_hand: Option<u8>,
+    in_hand: Option<Hand>,
     acts: &'a mut Vec<Act>,
 }
 
 impl Tiles<'_> {
     fn one(&mut self, ui: &mut egui::Ui, block: &Named) {
         let icons = self.builder.icons.as_ref();
-        let in_hand = self.in_hand == Some(block.id);
+        let hand = self.in_hand.filter(|h| h.id == block.id);
+        let in_hand = (hand.is_some(), hand.is_some_and(|h| h.is_theirs));
         if tile(&mut Widgets::new(ui, self.studio), icons, block, in_hand) {
             self.acts.push(Act::Pick(block.id));
         }
@@ -198,7 +206,7 @@ impl TracksView {
             let mut tiles = Tiles {
                 studio: &studio,
                 builder: &self.builder,
-                in_hand: w.hand.map(|h| h.id),
+                in_hand: w.hand,
                 acts,
             };
             let names = &self.builder.names;
@@ -281,7 +289,7 @@ impl TracksView {
         }
         let mut w = Widgets::new(ui, studio);
         w.ui.spacing_mut().button_padding = egui::vec2(16.0, 9.0);
-        drive_button(&mut w, 20.0);
+        self.test_drive_button(&mut w, 20.0, acts);
         w.ui.reset_style();
         if is_beside {
             w.ui.add_space(14.0);

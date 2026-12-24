@@ -65,6 +65,17 @@ impl Stage {
         }
     }
 
+    /// The same track once more, with the models that are there: they are on the GPU once.
+    pub fn shared(&self) -> Self {
+        Self {
+            models: self.models.clone(),
+            next: self.next,
+            world: self.world,
+            sky_radius: self.sky_radius,
+            ..Self::new(self.plan.clone(), self.time_of_day)
+        }
+    }
+
     /// Takes over the models another stage has already loaded with the same colours, where this one has none yet. Failed
     /// ones are left out, so they are tried again.
     pub fn reuse(&mut self, old: &Stage) {

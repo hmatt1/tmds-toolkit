@@ -117,6 +117,10 @@ Only the person, for now: a program can look at the stored ghosts (`library.list
 
 `tracks.list`, `tracks.get`, `tracks.open` and `library.list` work in `tmds`, and are `unavailable` in the app until its views follow the session ([scripting.md](../scripting.md) 8).
 
+## Only in the app
+
+`video.get_plan` and `video.export` need whatever draws the picture. `tmds` says `unavailable` (`needs_app`); until other programs can join the app, `tmds-app --film` does it ([app.md](../../app.md)).
+
 ## Never commands
 
 **Window layout** (R6.2): **List** and **Details**, the width of panels, scrolling, opening *More options*, *Technical details* and other headers, menus, focus, tooltips, and typing before Enter. The same for *Find and sort* and *More* in the list of

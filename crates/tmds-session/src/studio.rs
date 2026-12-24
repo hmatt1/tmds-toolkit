@@ -103,6 +103,15 @@ impl Studio {
         Ref::map(self.0.session.borrow(), Session::state)
     }
 
+    /// The race as it is now, for a film ([`Session::for_film`]).
+    ///
+    /// # Errors
+    /// There is nothing to film.
+    pub fn for_film(&self, countdown: bool) -> Result<Shell, Error> {
+        let film = self.0.session.borrow().for_film(countdown)?;
+        Ok(Shell::around(film))
+    }
+
     /// Runs a command for the person at the app, before the picture is drawn or at the end of this pass of the UI.
     pub fn send(&self, command: impl Into<Command>) {
         self.0.send(Caller::Person, command.into());
@@ -261,6 +270,14 @@ impl Default for Shell {
 }
 
 impl Shell {
+    /// Around a session that is there already, such as a film's ([`Session::for_film`]).
+    pub fn around(session: Session) -> Self {
+        Self(Rc::new(Inner {
+            session: RefCell::new(session),
+            ..Inner::default()
+        }))
+    }
+
     /// The end for the views.
     pub fn studio(&self) -> Studio {
         Studio(Rc::clone(&self.0))
@@ -305,6 +322,17 @@ impl Shell {
         let mut all = std::mem::take(&mut *self.0.problems.borrow_mut());
         all.append(&mut self.session().take_troubles());
         all
+    }
+
+    /// What is driven on where the open track lies, at once and for whoever only looks: the session gets it by [`Shell::answer_asks`].
+    ///
+    /// # Errors
+    /// No track that can be driven on is open, or its files cannot be read.
+    pub fn world(&self, balloon: u8) -> Result<tmds_sim::World, String> {
+        match &*self.0.grounds.borrow() {
+            Some(make) => make(balloon)?(),
+            None => Err("this track cannot be driven here".into()),
+        }
     }
 
     /// Reads the files the jobs have asked for, for as long as `more` says yes, at least one.

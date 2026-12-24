@@ -10,6 +10,7 @@ use tmds_session::{
     BuildClose, BuildCopy, BuildGoBack, BuildSet, EditRedo, EditUndo, Studio, Wish,
 };
 
+use super::trial::NO_START;
 use super::words::{self, Help};
 use super::{Act, TracksView, Work};
 use crate::library::store;
@@ -20,18 +21,21 @@ const DRIVE: egui::Color32 = egui::Color32::from_rgb(0, 96, 150);
 const NEEDS: egui::Color32 = egui::Color32::from_rgb(255, 196, 80);
 const READY: egui::Color32 = egui::Color32::from_rgb(120, 230, 150);
 
-/// Why nobody can drive on it yet.
-const NO_DRIVE: &str = "Driving on a track of your own comes with the next step.";
-
-pub fn drive_button(w: &mut Widgets<'_>, size: f32) {
-    let text = egui::RichText::new("Test drive").strong().size(size);
-    w.enabled = false;
-    w.button_here(egui::Button::new(text).fill(DRIVE), NO_DRIVE);
-    w.enabled = true;
-}
-
 impl TracksView {
-    pub(super) fn builder_top(&mut self, ui: &mut egui::Ui, is_narrow: bool, _: &mut Vec<Act>) {
+    pub(super) fn test_drive_button(&self, w: &mut Widgets<'_>, size: f32, acts: &mut Vec<Act>) {
+        let text = egui::RichText::new("Test drive").strong().size(size);
+        w.enabled = self.builder.work.as_ref().is_some_and(Work::has_start);
+        let hover = match w.enabled {
+            true => "Enter. From the start; Esc leads back to where you are now",
+            false => NO_START,
+        };
+        if w.button_here(egui::Button::new(text).fill(DRIVE), hover) {
+            acts.push(Act::TestDrive);
+        }
+        w.enabled = true;
+    }
+
+    pub(super) fn builder_top(&mut self, ui: &mut egui::Ui, is_narrow: bool, acts: &mut Vec<Act>) {
         let studio = self.playback.studio.clone();
         let Some(w) = &self.builder.work else { return };
         let (can_undo, can_redo, kept) = {
@@ -58,12 +62,13 @@ impl TracksView {
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
                 let mut w = Widgets::new(ui, &studio);
-                drive_button(&mut w, if is_narrow { 13.0 } else { 16.0 });
+                self.test_drive_button(&mut w, if is_narrow { 13.0 } else { 16.0 }, acts);
                 w.enabled = can_redo;
                 w.button(egui::Button::new("Redo"), "Ctrl+Y", || EditRedo {});
                 w.enabled = can_undo;
                 w.button(egui::Button::new("Undo"), "Ctrl+Z", || EditUndo {});
                 w.enabled = true;
+                // With `music`: here is the *Sound* button (`sounds::panel::button`), and its card has a sentence for whoever builds.
                 w.menu("More", "Copy it, go back to an earlier state, laps", |w| {
                     self.more_of_the_track(w, is_narrow);
                 });

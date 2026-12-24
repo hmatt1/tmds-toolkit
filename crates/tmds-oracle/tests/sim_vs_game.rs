@@ -974,52 +974,14 @@ fn count_of(n: &Counts, what: &str) -> u64 {
     n.0.get(what).copied().unwrap_or(0)
 }
 
-/// The start on an own track. The ghost menu's updates can have switched on a second piece, which the reset at the menu's end leaves on
-/// (collision.md 7). On no built-in track that moves the car. On an own track the car may settle on both pieces, and stand a little
-/// differently than at the defined start. Whether a press of Y ends that is counted. The drive then begins from the defined start.
-fn begin_own(course: &Course, g: &mut tmds_oracle::sim::SimGame<'_>, n: &mut Counts) {
+/// The start on an own track: the defined one, whatever lies beside it. The game leads such a race past its ghost menu, whose updates could switch on a
+/// second piece (`RaceModeRace::enter`; physics.md 9.4).
+fn begin_own(course: &Course, g: &mut tmds_oracle::sim::SimGame<'_>) {
+    assert!(course.game.is_own, "{}", course.name);
     let start = course.world.start(Buttons::NONE);
-    for menu_updates in [1, 200] {
-        g.track(&course.game, menu_updates).unwrap();
-        let near = g.near().unwrap();
-        let second = near.shapes.len() != start.near.shapes().len();
-        let moved = same_car(&start.car, &g.car().unwrap().words).is_err();
-        assert!(
-            second || !moved,
-            "{}: another start without a second piece",
-            course.name
-        );
-        let mut again = course.world.start_run(&RunStart {
-            before: Buttons::NONE,
-            piece_ahead: u8::try_from(near.slots[5]).unwrap_or(NO_PIECE),
-        });
-        tmds_sim::step(&course.world, &mut again, Buttons::RESTART, &mut ()).unwrap();
-        g.update(Buttons::RESTART.0, 1).unwrap();
-        let after = same_state(&course.world, &again, g);
-        if second {
-            let what = if after.is_ok() {
-                "gone after Y"
-            } else {
-                "still on after Y"
-            };
-            n.add(format!(
-                "starts with a second piece on, {menu_updates} menu updates"
-            ));
-            n.add(format!("  {what}, {menu_updates} menu updates"));
-        } else {
-            after.unwrap_or_else(|e| panic!("{}: after Y: {e}", course.name));
-        }
-        if moved {
-            n.add(format!(
-                "starts where it moves the car, {menu_updates} menu updates"
-            ));
-        }
-    }
     g.track(&course.game, 0).unwrap();
-    if same_state(&course.world, &start, g).is_err() {
-        set_game(&course.world, &start, g);
-        same_state(&course.world, &start, g).unwrap();
-    }
+    same_state(&course.world, &start, g)
+        .unwrap_or_else(|e| panic!("{}: the start: {e}", course.name));
 }
 
 /// Your own tracks: layouts that are not in the game, as a save holds them. They are made of the game's tables: moved to another place of
@@ -1096,7 +1058,6 @@ fn own_tracks_agree() {
         123,
         "two built-in tracks have the same layout"
     );
-    let mut unused = Counts::default();
     let mut made = 0;
     while made < 160 {
         let from = &all[rng.below(all.len() as u64) as usize];
@@ -1219,12 +1180,7 @@ fn own_tracks_agree() {
             driver.wild_one_in = 30;
             driver.respawn_one_in = 900;
             driver.restart_one_in = 2500;
-            // The counts of the start once per track.
-            begin_own(
-                &course,
-                &mut g,
-                if seed == 1 { &mut n } else { &mut unused },
-            );
+            begin_own(&course, &mut g);
             race_begun(&course, &mut driver, 3000, &mut g, &mut n);
         }
         moments(vec![course], 12, made, &mut g, &mut n);

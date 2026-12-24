@@ -23,9 +23,42 @@ struct App<'g> {
     dir: std::path::PathBuf,
 }
 
-impl App<'_> {
+impl<'g> App<'g> {
+    /// An app that has just begun.
+    fn new(gpu: &'g Gpu, size: [u32; 2], dir: &std::path::Path) -> Self {
+        let w = Window::new(Some(gpu), size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
+        let mut a = App {
+            app: TmdsApp::new(&cc, Library::new(Box::new(Memory::default()))),
+            w,
+            gpu,
+            dir: dir.into(),
+        };
+        a.settle();
+        a
+    }
+
+    fn add_the_game(&mut self) {
+        let rom = std::env::var_os("TMDS_ROM").expect("TMDS_ROM");
+        self.app.loader.load_path(&self.w.ctx, rom.into());
+        let patience = Patience::new();
+        while self.app.source_views.is_empty() || self.app.loader.is_busy() {
+            self.frame();
+            patience.check("the game");
+        }
+        self.settle();
+    }
+
+    fn with_the_game(gpu: &'g Gpu, size: [u32; 2], dir: &std::path::Path) -> Self {
+        let mut a = Self::new(gpu, size, dir);
+        a.add_the_game();
+        a
+    }
+
     fn frame(&mut self) -> Duration {
         self.app.host.turn_by(&self.w.ctx, 1.0 / 60.0);
+        self.app.films.turn(&self.w.ctx, &self.app.host);
         let app = &mut self.app;
         self.w.frame(Vec::new(), |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
@@ -50,6 +83,57 @@ impl App<'_> {
     fn click(&mut self, text: &str) {
         let app = &mut self.app;
         self.w.click(text, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        self.settle();
+    }
+
+    /// Clicks, and does not wait until nothing moves.
+    fn press(&mut self, text: &str) {
+        let app = &mut self.app;
+        self.w.click(text, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    fn hold(&mut self, key: eframe::egui::Key, pressed: bool) {
+        let event = eframe::egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: eframe::egui::Modifiers::NONE,
+        };
+        let app = &mut self.app;
+        self.w.frame(vec![event], |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    /// The step of whoever drives, once the race has begun.
+    fn step(&self) -> Option<i64> {
+        let session = self.app.host.shell().session();
+        let w = session.state().drive.wheel()?;
+        w.has_begun().then(|| w.step_now())
+    }
+
+    fn until(&mut self, is_so: impl Fn(&Self) -> bool) {
+        let patience = Patience::new();
+        while !is_so(self) {
+            self.frame();
+            patience.check("what is waited for");
+        }
+    }
+
+    /// Unfolds the card's **More**, and not the options beside the picture.
+    fn more(&mut self) {
+        let all = self.w.places.iter().rev();
+        let at = all
+            .filter(|(t, _)| t == "More")
+            .map(|(_, r)| r.center())
+            .next();
+        let app = &mut self.app;
+        self.w.click_at(at.expect("more"), |ui| {
             eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
         });
         self.settle();
@@ -172,6 +256,63 @@ impl App<'_> {
     }
 }
 
+/// The card for a video, and the line at the bottom until it is saved.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_film_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_film_review_renders") else {
+        return;
+    };
+    for size in [DESKTOP, PHONE] {
+        let mut a = App::with_the_game(&shared, size, &dir);
+        a.click_if_there("OK");
+        a.call("lines.set", json!({ "shown": true }));
+        a.call("playback.play", json!({ "go_behind": true }));
+        for _ in 0..400 {
+            a.frame();
+        }
+        a.call("playback.pause", json!({}));
+        a.settle();
+        a.save("film_1_button");
+        let button = if size == PHONE {
+            "Video"
+        } else {
+            "Save as video"
+        };
+        a.click(button);
+        a.save("film_2_card");
+        a.more();
+        a.save("film_3_more");
+        a.tell("film_3_more");
+        a.more();
+        a.click("1920 x 1080");
+        a.click("(4K)");
+        a.save("film_3_size");
+        let film = dir.join("app_film.mp4");
+        a.app.films.choose_next(Some(film.clone()));
+        let app = &mut a.app;
+        // Without waiting for it: it would be done.
+        a.w.click("Save video", |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        let patience = Patience::new();
+        while !a.w.text.contains("seconds left") {
+            a.frame();
+            patience.check("some pictures");
+        }
+        a.save("film_4_saving");
+        while a.app.films.is_busy() {
+            a.frame();
+            patience.check("the film");
+        }
+        a.settle();
+        a.save("film_5_saved");
+        a.tell("film_5_saved");
+        std::fs::remove_file(&film).expect("the film");
+    }
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
 fn write_app_review_renders() {
@@ -180,25 +321,9 @@ fn write_app_review_renders() {
         return;
     };
     for size in [DESKTOP, LAPTOP, PHONE] {
-        let w = Window::new(Some(&shared), size);
-        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
-        cc.wgpu_render_state.clone_from(&w.render_state);
-        let mut a = App {
-            app: TmdsApp::new(&cc, Library::new(Box::new(Memory::default()))),
-            w,
-            gpu: &shared,
-            dir: dir.clone(),
-        };
-        a.settle();
+        let mut a = App::new(&shared, size, &dir);
         a.save("1_start");
-        let rom = std::env::var_os("TMDS_ROM").expect("TMDS_ROM");
-        a.app.loader.load_path(&a.w.ctx, rom.into());
-        let patience = Patience::new();
-        while a.app.source_views.is_empty() || a.app.loader.is_busy() {
-            a.frame();
-            patience.check("the game");
-        }
-        a.settle();
+        a.add_the_game();
         a.save("2_game");
         a.tell("2_game");
         a.click_if_there("OK");
@@ -314,6 +439,19 @@ fn write_builder_review_renders() {
         a.put(is_phone);
         a.save("b6_done");
         a.tell("b6_done");
+        a.press("Test drive");
+        a.until(|a| a.step() >= Some(-100));
+        a.save("d0_countdown");
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        a.until(|a| a.step() >= Some(60));
+        a.save("d1_driving");
+        // It may need somebody who steers: then there is only the way back.
+        a.until(|a| a.w.text.contains("Drive again") || a.step() >= Some(1500));
+        a.save("d2_finish");
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.click("Back to building");
+        a.settle();
+        a.save("d3_back");
         a.click("View");
         a.save("b7_view");
         a.click("Show all of it");
@@ -348,6 +486,23 @@ fn write_builder_review_renders() {
         a.click("Show all of it");
         a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
         a.save("c3_tall");
+        // Over the end of the road.
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        a.grow(4, |_, fits| {
+            let is_straight = |f: &serde_json::Value| f["block"] == "sta/0x02";
+            fits.iter().position(is_straight).unwrap_or(0)
+        });
+        a.settle();
+        a.press("Test drive");
+        a.hold(eframe::egui::Key::ArrowUp, true);
+        a.until(|a| a.step() >= Some(330));
+        a.hold(eframe::egui::Key::ArrowUp, false);
+        a.click("Back to building");
+        a.settle();
+        a.save("d4_left_the_road");
         a.call("build.close", json!({}));
         a.settle();
         a.click_if_there("List");
