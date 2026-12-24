@@ -49,6 +49,9 @@ PLAYER_CAR = 0xB4
 CAR_WHEELS, CAR_GEARBOX, CAR_ROOF_REST = 0x244, 0x308, 0x3F9
 SCENE_BALLOON = 0xFC           # 0 to 2, drawn at random when a race is loaded: which balloon (or zeppelin) carries its raised pieces
 TRACK_PIECE_COUNT, TRACK_PIECES, TRACK_CURRENT, TRACK_NEAR = 0x5C, 0x60, 0x21A0, 0x23A0
+TRACK_STATE, TRACK_REPLAY_MODE, TRACK_RETRIES = 0x58, 0x24A4, 0x24B0
+STATE_LAPS_LEFT, STATE_CHECKPOINTS, STATE_SIZE = 0x1C, 0x40, 0x44
+SETUP_MODE, SETUP_ENVIRONMENT, SETUP_GROUP, SETUP_NUMBER = 0x10, 0x20, 0x28, 0x2C
 
 # name: (offset, struct format). fx32 values stay raw: 0x1000 is 1.0
 CAR_FIELDS = {
@@ -103,6 +106,20 @@ def format_inputs(inputs):
     return " ".join("%s:%d" % ("+".join(b) or "-", n) for b, n in inputs)
 
 
+def begins_at(text):
+    """The update of the countdown with which a list of buttons begins, if its file says so ('# begins at update 0')."""
+    if os.path.isfile(text):
+        with open(text, encoding="utf-8") as f:
+            m = re.search(r"^# begins at update (\d+)\s*$", f.read(), re.M)
+            return int(m[1]) if m else None
+    return None
+
+
+def update_of(step):
+    """Which update of the race a trace's first step is: the car's counter begins with the 16 in which it settles."""
+    return step["frame_count"] - 17
+
+
 def boot(bench):
     """Boots the ROM and makes sure that it is the game we know, run by the interpreter."""
     bench.call("game.boot", path=bench.rom)
@@ -146,11 +163,28 @@ class Tracer:
         calls += [read(w["input"] + 4, 4), read(w["pad_input"] + 4, 3), read(w["race_track"] + TRACK_CURRENT, 4),
                   read(w["race_track"] + TRACK_NEAR, 20), read(w["race_hud"] + 0x150, 0x12)]
         data = [bytes.fromhex(r["hex"]) for r in self.connection.calls(calls)]
-        same = (player == w["player"] and u32(data[0]) == ADDRESSES["local_player_vtable"] and u32(data[0], PLAYER_CAR) == w["car"]
+        return data if player == w["player"] and self._same(data) else None
+
+    def _same(self, data):
+        """Whether what was read belongs together: the pointers in it lead to where it was read."""
+        w = self.where
+        return (u32(data[0]) == ADDRESSES["local_player_vtable"] and u32(data[0], PLAYER_CAR) == w["car"]
                 and u32(data[1], CAR_GEARBOX) == w["gearbox"] and struct.unpack_from("<2I", data[1], CAR_WHEELS) == (w["wheel_list"], WHEELS)
                 and struct.unpack("<4I", data[3]) == w["wheels"]
                 and [u32(d) for d in data[8:12]] == [w[n] for n in ("input", "pad_input", "race_track", "race_hud")])
-        return data if same else None
+
+    @staticmethod
+    def _ranges():
+        """The same reads as expressions for the emulator's run.trace, and the counts of the race behind them."""
+        car, track, hud = "[r0+0x%x]" % PLAYER_CAR, "[0x%x]" % ADDRESSES["race_track"], "[0x%x]" % ADDRESSES["race_hud"]
+        wheels = "[%s+0x%x]" % (car, CAR_WHEELS)
+        out = [("r0", PLAYER_SIZE), (car, CAR_SIZE), ("[%s+0x%x]" % (car, CAR_GEARBOX), GEARBOX_SIZE), (wheels, 16)]
+        out += [("[%s+%d]" % (wheels, 4 * i), WHEEL_SIZE) for i in range(WHEELS)]
+        out += [("0x%x" % ADDRESSES[n], 4) for n in ("input", "pad_input", "race_track", "race_hud")]
+        out += [("[0x%x]+4" % ADDRESSES["input"], 4), ("[0x%x]+4" % ADDRESSES["pad_input"], 3), ("%s+0x%x" % (track, TRACK_CURRENT), 4),
+                ("%s+0x%x" % (track, TRACK_NEAR), 20), (hud + "+0x150", 0x12)]
+        out += [("%s+0x%x" % (track, TRACK_RETRIES), 4), ("[%s+0x%x]" % (track, TRACK_STATE), STATE_SIZE), ("%s+0x%x" % (track, TRACK_REPLAY_MODE), 4)]
+        return [{"addr": address, "size": size} for address, size in out]
 
     def _read_pieces(self):
         b, track = self.bench, self.where["race_track"]
@@ -177,12 +211,16 @@ class Tracer:
                 raise WorkbenchError("the game's pointers do not agree with each other")
         if self.pieces is None:
             self._read_pieces()
+        self._note(data, frames, status["frame"] - self.base_frame)
+
+    def _note(self, data, frames, frame):
+        """Adds a step, made of what _read_step or run.trace has read."""
         player_data, car, gearbox = data[:3]
         wheels = data[4:8]
-        keys, pad, current, near, hud = data[12:]
+        keys, pad, current, near, hud = data[12:17]
         near = struct.unpack("<5I", near)
         piece = lambda a: self.piece_index[a] if a else None  # noqa: E731
-        step = {"step": len(self.steps), "frame": status["frame"] - self.base_frame, "frames": frames}
+        step = {"step": len(self.steps), "frame": frame, "frames": frames}
         step["keys"], step["keys_previous"] = struct.unpack("<2H", keys)
         step["pad"] = list(struct.unpack("<BBb", pad))
         step["started"] = player_data[0xE6]
@@ -194,6 +232,9 @@ class Tracer:
         step.update(decode(gearbox, GEARBOX_FIELDS))
         step["wheel_surfaces"] = [struct.unpack_from("<i", w, WHEEL_SURFACE)[0] for w in wheels]
         step["car"], step["gearbox"], step["wheels"] = car.hex(), gearbox.hex(), [w.hex() for w in wheels]
+        if data[17:]:
+            step["retries"], step["laps_left"] = u32(data[17]), struct.unpack_from("<i", data[18], STATE_LAPS_LEFT)[0]
+            step["checkpoints"], step["replay_mode"] = u32(data[18], STATE_CHECKPOINTS), u32(data[19])
         self.steps.append(step)
 
     def run(self, state, inputs, pictures=None, picture_frames=()):
@@ -225,6 +266,34 @@ class Tracer:
         finally:
             if b.process.running():
                 b.call("breakpoint.clear", id=-1)
+        self.check()
+
+    def run_by_update(self, state, inputs):
+        """Like run, but the counts are updates of the race, not frames: the buttons change as an update begins, for the next one.
+
+        So a drive stays the same drive where the game drops a frame. X and Y reach the game once per frame: where it makes two
+        updates in one, the second can't be the first to see them.
+        """
+        b = self.bench
+        b.wait_paused()
+        b.call("breakpoint.clear", id=-1)
+        played = [{"buttons": buttons, "count": count} for buttons, count in inputs]
+        updates = sum(i["count"] for i in played)
+        # one call plays everything, which can take a quarter of an hour
+        self.connection.sock.settimeout(3600)
+        reply = b.call("run.trace", state=os.path.abspath(state), inputs=played, advance="hit", addr=ADDRESSES["step"],
+                       ranges=self._ranges(), max_frames=2 * updates + 3600)
+        b.wait_paused()
+        if reply["overridden"] or reply["end"] != "inputs":
+            raise WorkbenchError("the drive was not played to its end (%s)" % ("somebody pressed a button" if reply["overridden"] else reply["end"]))
+        for hit in reply["hits"]:
+            data = [bytes.fromhex(d) for d in hit["data"]]
+            if self.where is None:
+                self._find(hit["r"][0])
+                self._read_pieces()
+            if hit["r"][0] != self.where["player"] or not self._same(data):
+                raise WorkbenchError("the game's pointers do not agree with each other in step %d" % len(self.steps))
+            self._note(data, hit["r"][1], hit["frame"])
         self.check()
 
     def check(self):
@@ -343,6 +412,7 @@ def summary(steps):
         "bounds": ranges(driving, lambda s: s["at_bounds"]), "landing": landings,
         "speed trap": ranges(driving, lambda s: s["on_speed_trap"]),
         "resting on the roof": ranges(driving, lambda s: s["car"][2 * CAR_ROOF_REST:][:2] != "00"),
+        "retries at the end": steps[-1].get("retries"),
         "respawn": [str(s["step"]) for s in placed if s["started"]], "restart": [str(s["step"]) for s in placed if not s["started"]],
         "finish": next(("step %d, %.3f s" % (s["step"], s["finish_time"] / 4096) for s in steps if s["finish_time"]), None),
         "replay from": replay,
@@ -356,11 +426,19 @@ ENVIRONMENTS = ("Stadium", "Desert", "Rally")
 GROUPS = "ABCDEF"
 
 
+RACE, PUZZLE, PLATFORM = 1, 7, 8        # the game's race modes
+MODES = {"Platform": PLATFORM, "Puzzle": PUZZLE}
+FLAG_BUTTON = 244, 12                   # the editor's button that tests a track, on the touch screen
+
+
 def parse_track(name):
-    m = re.fullmatch(r"(Stadium|Desert|Rally)([A-F])([1-5])", name)
+    """(mode, environment or None, group, number)"""
+    m = re.fullmatch(r"(Stadium|Desert|Rally)([A-F])([1-5])|(Platform|Puzzle)([A-E])([1-3])", name)
     if not m:
-        raise ValueError("'%s' is not a race such as StadiumA1, DesertB3 or RallyF5" % name)
-    return ENVIRONMENTS.index(m[1]), GROUPS.index(m[2]), int(m[3]) - 1
+        raise ValueError("'%s' is not a track such as StadiumA1, RallyF5, PlatformB2 or PuzzleE3" % name)
+    if m[4]:
+        return MODES[m[4]], None, GROUPS.index(m[5]), int(m[6]) - 1
+    return RACE, ENVIRONMENTS.index(m[1]), GROUPS.index(m[2]), int(m[3]) - 1
 
 
 def shots(bench, folder, name):
@@ -372,9 +450,34 @@ def shots(bench, folder, name):
                 f.write(base64.b64decode(r[side + "_png"]))
 
 
+def frames_to_race(bench, limit=1500):
+    """How many frames can go by from here before the one with the race's first update."""
+    c = bench.connection
+    c.call("events.subscribe", events=["breakpoint_hit"])
+    c.events.clear()
+    bench.call("breakpoint.set", kind="exec", addr=ADDRESSES["step"])
+    try:
+        for frame in range(limit):
+            call = c.send([("input.send", {"buttons": [], "frames": 1, "capture": False})])[0]
+            hit = False
+            while c.wait(call, "breakpoint_hit") is not None:
+                hit = True
+                c.notify("execution.control", action="resume")
+            c.result(call)
+            bench.wait_paused()
+            if hit:
+                return frame
+    finally:
+        bench.call("breakpoint.clear", id=-1)
+    raise WorkbenchError("no race began within %d frames" % limit)
+
+
 def make_state(bench, track, out, pictures=None, wait=0, alone=False, time_of_day="sunrise"):
-    """From a fresh save through the menus to the countdown of a race, against all three medal ghosts or none."""
-    environment, group, number = parse_track(track)
+    """From a fresh save through the menus to the countdown of a race, against all three medal ghosts or none.
+
+    Platform and puzzle tracks have no menu of ghosts. Their state is taken just before update 0 of the countdown.
+    """
+    mode, environment, group, number = parse_track(track)
     b = bench
 
     def press(button, wait=60, times=1):
@@ -383,14 +486,22 @@ def make_state(bench, track, out, pictures=None, wait=0, alone=False, time_of_da
             b.hold([], wait)
 
     b.hold([], 750)                         # logos
-    if group or number == 4:
+    if group or number == 4 or mode != RACE:
         # the game's own cheat for locked tracks (it also turns saving off), before the menu that shows the locks
         cheats = b.word(ADDRESSES["progression"]) + 4
         b.call("memory.write", addr=cheats, hex=struct.pack("<I", b.word(cheats) | 2).hex())
+    if mode != RACE:
+        # platform and puzzle have a lock of their own, which the cheat leaves alone: the game's switch that unlocks everything
+        b.call("memory.write", addr=b.word(ADDRESSES["progression"]), hex="01")
     press("a"), press("a", 90)              # select a profile, enter a name
-    press("start", 90), press("a", 90, 3)   # name, save, solo, race: the difficulties
-    press("down", 20, group), press("a")
-    press("down", 20, environment), press("a")
+    if mode == RACE:
+        press("start", 90), press("a", 90, 3)   # name, save, solo, race: the difficulties
+        press("down", 20, group), press("a")
+        press("down", 20, environment), press("a")
+    else:
+        press("start", 90), press("a", 90, 2)   # name, save, solo: race, platform, puzzle
+        press("down", 20, 1 if mode == PLATFORM else 2), press("a", 90)
+        press("down", 20, group), press("a", 90)
     press("down", 20, number)
     shots(b, pictures, track + "_menu")
     # the game goes by the profile, not by the track's file: sunrise, day, sunset, and so on with every race that is started
@@ -401,15 +512,31 @@ def make_state(bench, track, out, pictures=None, wait=0, alone=False, time_of_da
         # the balloon is drawn at random, seeded with the time since boot as the race begins to load. Without waiting, that is the
         # same time in every run
         b.hold([], wait)
-    press("a", 500)                         # loads the race and shows the opponents
-    if alone:
-        press("down", 20, 4)                # all, gold, silver, bronze, none
-    shots(b, pictures, track + "_opponents")
-    press("a", 20)                          # the countdown begins
-    shots(b, pictures, track + "_countdown")
+    if mode == RACE:
+        press("a", 500)                     # loads the race and shows the opponents
+        if alone:
+            press("down", 20, 4)            # all, gold, silver, bronze, none
+        shots(b, pictures, track + "_opponents")
+        press("a", 20)                      # the countdown begins
+        shots(b, pictures, track + "_countdown")
+    else:
+        b.hold(["a"], 5)                    # loads the track; platform goes on into the countdown by itself
+        if mode == PUZZLE:
+            b.hold([], 420)
+            shots(b, pictures, track + "_editor")
+            for _ in range(6):              # nothing placed: the game tests the track as it is given
+                b.call("input.send", buttons=[], frames=1, touch=dict(zip("xy", FLAG_BUTTON)), capture=False)
+                b.wait_paused()
+        before = os.path.join(b.folder, "before.state")
+        b.call("state.save", path=before)
+        frames = frames_to_race(b)
+        b.call("state.load", path=before)
+        b.wait_paused()
+        if frames > 1:
+            b.hold([], frames - 1)
     setup = b.word(ADDRESSES["race_setup"])
-    found = b.word(setup + 0x10), b.word(setup + 0x20), b.word(setup + 0x28), b.word(setup + 0x2C)
-    if found != (1, environment, group, number):
+    found = tuple(b.word(setup + o) for o in (SETUP_MODE, SETUP_ENVIRONMENT, SETUP_GROUP, SETUP_NUMBER))
+    if found != (mode, found[1] if environment is None else environment, group, number):
         raise WorkbenchError("the menus led to mode %d, environment %d, group %d, track %d, not to %s" % (*found, track))
     if b.word(setup + SETUP_TIME_OF_DAY) != TIMES_OF_DAY.index(time_of_day):
         raise WorkbenchError("the race is not at " + time_of_day)
@@ -422,6 +549,8 @@ def make_state(bench, track, out, pictures=None, wait=0, alone=False, time_of_da
     first = next((s["step"] for s in tracer.steps if s["started"]), None)
     if first is None or first < 100:
         raise WorkbenchError("the state is not in the countdown (the race starts at step %s)" % first)
+    if mode != RACE and update_of(tracer.steps[0]) != 0:
+        raise WorkbenchError("the state is at update %d of the countdown, not before it" % update_of(tracer.steps[0]))
     with open(unproven, "rb") as source, create(out, "wb") as target:
         shutil.copyfileobj(source, target)
     return first, tracer.balloon
@@ -458,7 +587,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     state = commands.add_parser("state", help="go through the menus to a race and save a state in its countdown")
-    state.add_argument("--track", required=True, help="a race, such as StadiumA1 or RallyC4")
+    state.add_argument("--track", required=True, help="a track, such as StadiumA1, RallyC4, PlatformB2 or PuzzleA1")
     state.add_argument("--pictures", help="save pictures of the menus to this folder")
     state.add_argument("--alone", action="store_true", help="without the medal ghosts, for pictures; their engines are still heard")
     state.add_argument("--time-of-day", choices=TIMES_OF_DAY, default="sunrise", help="a new profile's first race is at sunrise")
@@ -466,6 +595,8 @@ def main():
     run = commands.add_parser("run", help="play buttons from a state and write what the car did in every step")
     run.add_argument("--state", required=True)
     run.add_argument("--inputs", required=True, help="BUTTONS:FRAMES ..., such as 'a:300 a+left:40 -:10', or a file with that")
+    run.add_argument("--by-update", action="store_true", help="the counts are updates of the race, not frames: for drives that must stay the same where the game drops a frame")
+    run.add_argument("--roll-on", type=int, default=0, metavar="N", help="hold nothing for N more after --inputs, such as 140 to see what follows the finish")
     run.add_argument("--pictures", help="save pictures to this folder: of the end, or of --picture-frames")
     run.add_argument("--picture-frames", default="", help="take them after these frames, such as '60,120,200-260/10' (every 10th of a stretch)")
     for p in (state, run):
@@ -489,8 +620,12 @@ def main():
     else:
         inputs = load_inputs(a.inputs)
         picture_frames = parse_frames(a.picture_frames)
+        if a.roll_on > 0:
+            inputs.append(([], a.roll_on))
         if picture_frames and not a.pictures:
             parser.error("--picture-frames needs --pictures")
+        if picture_frames and a.by_update:
+            parser.error("--picture-frames are frames: they don't go with --by-update")
     folder = tempfile.mkdtemp(prefix="tmds-trace-")
     try:
         with Workbench(a.melonds, a.rom, os.path.join(folder, "emulator"), a.port, a.command == "state") as bench:
@@ -501,11 +636,17 @@ def main():
             else:
                 tracer = Tracer(bench)
                 begin = time.perf_counter()
-                tracer.run(a.state, inputs, a.pictures, picture_frames)
+                if a.by_update:
+                    tracer.run_by_update(a.state, inputs)
+                else:
+                    tracer.run(a.state, inputs, a.pictures, picture_frames)
                 seconds = time.perf_counter() - begin
                 if not picture_frames:
                     shots(bench, a.pictures, os.path.splitext(os.path.basename(a.out))[0])
                 write_trace(a.out, tracer, a.state, inputs)
+                begin, wanted = update_of(tracer.steps[0]), begins_at(a.inputs)
+                if wanted is not None and wanted != begin:
+                    print("  WARNING: the buttons are made for a state at update %d of the countdown, this one is at %d" % (wanted, begin))
                 print("%s: %d steps in %.1f s (%.0f a second)" % (a.out, len(tracer.steps), seconds, len(tracer.steps) / seconds))
                 print("  sha1 of the steps: " + steps_sha1(tracer.steps))
                 for name, value in summary(tracer.steps).items():
