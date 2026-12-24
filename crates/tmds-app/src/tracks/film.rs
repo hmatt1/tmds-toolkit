@@ -67,6 +67,8 @@ pub struct FilmOrder {
     pub rate: Ratio,
     pub countdown: bool,
     pub shown: Shown,
+    /// Whether its sound has the game's music, whatever is chosen for the screen.
+    pub music: bool,
 }
 
 /// The race of a film. The pictures and the sound have it together: each puts the clock where it needs it.
@@ -295,14 +297,18 @@ impl TracksView {
             Error::new(Kind::NotReady, text).with("why", "loading")
         })?;
         let shell = playback.studio.for_film(order.countdown)?;
-        if !order.shown.race_display {
-            let off = EffectChange {
-                on: Some(false),
+        let set = |e: Effect, on: bool| {
+            let to = EffectChange {
+                on: Some(on),
                 ..EffectChange::default()
             };
-            let off = Command::from(EffectsSet::one(Effect::RaceDisplay, off));
-            shell.session().run(Caller::Start, off)?;
+            let to = Command::from(EffectsSet::one(e, to));
+            shell.session().run(Caller::Start, to)
+        };
+        if !order.shown.race_display {
+            set(Effect::RaceDisplay, false)?;
         }
+        set(Effect::Music, order.music)?;
         let mut v = Self::with_library(rom.clone(), library.clone(), None, shell.studio());
         v.playback
             .studio
@@ -530,13 +536,17 @@ impl RaceFilm {
         let open = s.race.as_ref().ok_or("no race is open")?;
         let (rules, bank) = race.view.sound.kit(race.view.rom.as_ref(), open.env)?;
         let first = clock.picture(0).step;
-        let earliest = (s.start().floor() as i64).min(first);
+        let start = s.start().floor() as i64;
+        let step = start.min(first).max(first - LEAD);
+        let mut mixer = Mixer::new(bank, f64::from(SAMPLE_RATE), VOLUME);
+        // The music began with the race.
+        mixer.skip_music((step - start) as f64);
         Ok(Sound {
             listening: Listening::new(s, open, rules),
-            mixer: Mixer::new(bank, f64::from(SAMPLE_RATE), VOLUME),
+            mixer,
             race: Rc::clone(&self.0),
             first,
-            step: earliest.max(first - LEAD),
+            step,
             clock,
             has_begun: false,
             made: Vec::new(),

@@ -179,6 +179,8 @@ pub struct Wheel {
     waits: bool,
     /// What it has come to so far is a ghost already.
     pub is_kept: bool,
+    /// Why this attempt is not driven in one go: [`tmds_sim::ghost::WENT_BACK`] and the like.
+    pub(crate) not_in_one_go: u32,
     /// It is a test drive on the track in the builder.
     pub(crate) tests: Option<Tested>,
     /// Its finish has been noted there.
@@ -278,6 +280,7 @@ impl Wheel {
             began: p.who != Caller::Person,
             waits: false,
             is_kept: false,
+            not_in_one_go: 0,
             tests: p.tests,
             is_noted: false,
             run: None,
@@ -377,6 +380,10 @@ impl Wheel {
         let now = seen(drive.world(), before, self.sim.state(), e, held);
         self.looks.push(&now);
         self.was = e.put_back.is_none().then_some(was);
+        if e.put_back == Some(PutBack::Start) {
+            // Another attempt, and only that one is in its file.
+            self.not_in_one_go = 0;
+        }
         let next = next(self.sim.drive(), &self.following, self.here(), e);
         self.past.push(next);
         self.updates += 1;
@@ -497,6 +504,7 @@ impl Wheel {
         self.late = [0; 2];
         self.is_kept = false;
         self.is_noted = false;
+        self.not_in_one_go = 0;
         self.of_the_ghost = 0;
         self.jumped();
         if !ran {
@@ -515,6 +523,7 @@ impl Wheel {
         if steps < 0 {
             return -self.back(steps.unsigned_abs() as usize);
         }
+        let was_over = self.finish_raw().is_some();
         let mut driven = 0;
         while driven < steps {
             let was = self.pose();
@@ -522,6 +531,9 @@ impl Wheel {
             let Ok(e) = self.sim.update() else { break };
             self.remember(was, &before, &e);
             driven += 1;
+        }
+        if driven > 0 && self.step_now() > 0 && !was_over {
+            self.not_in_one_go |= tmds_sim::ghost::STEPPED;
         }
         self.noise.doing = doing(&self.sim);
         self.jumped();
@@ -583,6 +595,12 @@ impl Wheel {
         self.past.truncate(driven + 1);
         self.is_kept = false;
         self.is_noted = false;
+        if self.step_now() > 0 {
+            self.not_in_one_go |= tmds_sim::ghost::WENT_BACK;
+        } else {
+            // In the countdown nothing has been driven yet.
+            self.not_in_one_go &= tmds_sim::ghost::FROM_ANOTHER;
+        }
         self.of_the_ghost = self.of_the_ghost.min(driven);
         self.jumped();
         i32::try_from(before - driven).unwrap_or(i32::MAX)
@@ -1084,6 +1102,7 @@ impl Rest {
         w.began = true;
         w.sim.pause();
         w.of_the_ghost = w.sim.drive().progress().driven;
+        w.not_in_one_go = tmds_sim::ghost::FROM_ANOTHER;
         w
     }
 }

@@ -13,6 +13,7 @@
 //! how in [`picture`], and its place in the window in [`screen`].
 
 mod build;
+pub mod by_touch;
 pub mod camera;
 mod camera_menu;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -71,6 +72,8 @@ mod sound;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod sound_tests;
 mod stage;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod touch_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod trial_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -685,9 +688,16 @@ impl TracksView {
                     (self.env, self.own.listed) = (e, false);
                 }
             }
-            let name = egui::RichText::new("Your tracks").strong();
+            // How many are built here: whoever comes back the next day looks for one.
+            let name = match self.playback.state().doc.all_built().count() {
+                0 => "Your tracks".to_owned(),
+                n => format!("Your tracks ({n})"),
+            };
+            let name = egui::RichText::new(name).strong();
             ui.selectable_value(&mut self.own.listed, true, name)
-                .on_hover_text("The tracks you built in the game, from your save file");
+                .on_hover_text(
+                    "The tracks you have built here, and those in your save file from the game",
+                );
         });
         if self.own.listed {
             ui.separator();
@@ -770,6 +780,7 @@ impl TracksView {
                 }
             });
         if let Some(s) = clicked {
+            self.open_no_last_built();
             self.open(s);
         }
         clicked.is_some()
@@ -1600,6 +1611,8 @@ impl SourceView for TracksView {
         }
         if let Some(slot) = own::selected_slot(name) {
             let (save, slot) = slot?;
+            self.leave_the_builder_for_another();
+            self.open_no_last_built();
             return self.select_slot(save.as_deref(), slot);
         }
         let source = TrackSource::parse(name).ok_or_else(|| {
@@ -1613,6 +1626,8 @@ impl SourceView for TracksView {
             },
             ..source
         };
+        self.leave_the_builder_for_another();
+        self.open_no_last_built();
         self.own.leave();
         self.open(source);
         self.reveal = true;
@@ -1718,6 +1733,7 @@ impl SourceView for TracksView {
             self.read_data();
         }
         self.leave_the_builder_for_another();
+        self.open_no_last_built();
         self.own.leave();
         self.open(track);
         self.reveal = true;
@@ -1762,6 +1778,7 @@ impl SourceView for TracksView {
         if self.drive_ui(ui) {
             return;
         }
+        self.open_the_last_built();
         if self.builder_ui(ui) {
             return;
         }

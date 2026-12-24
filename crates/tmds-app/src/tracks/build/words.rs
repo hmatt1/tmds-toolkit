@@ -78,6 +78,24 @@ pub fn cannot(e: &Error) -> String {
 /// Where the car last touched a block before it fell.
 pub const LEFT_HERE: &str = "You left the road here";
 
+/// Where a test drive could not go on.
+pub const REFUSED_HERE: &str = "Too many blocks are close together here";
+
+/// For whoever wants a checkpoint, or anything else, in a road that is whole.
+pub const INTO_THE_ROAD: &str =
+    "Click on a straight piece of road: the checkpoint takes its place.";
+
+/// The track was whole, and is not any more.
+pub const OPEN_AGAIN: &str = "The road is open here now. Go on from the green arrow, or undo.";
+
+/// The best time on these blocks. `is_one_go`: nobody has gone back in time in it.
+pub fn best_time(time: &str, is_one_go: bool) -> String {
+    match is_one_go {
+        true => format!("Your best time: {time}."),
+        false => format!("Your best time: {time}, with going back."),
+    }
+}
+
 /// The road leads out of the building area.
 pub const DEAD_END: &str = "The building area ends here. Undo, and turn earlier.";
 
@@ -121,17 +139,23 @@ pub struct Learnt {
 }
 
 impl Learnt {
-    /// The hints that are left, for the mouse and the keys.
+    /// The hints that are left, for the mouse and the keys. What one needs first comes first, and the others once that was done.
     pub fn hints(&self) -> Vec<&'static str> {
-        let all = [
+        let first = [
             (self.put, "Click: put it here"),
             (self.turn, "R: turn"),
-            (self.height, "Page up, Page down: height"),
             (self.look, "Drag: look around"),
+        ];
+        let later = [
+            (self.height, "Page up, Page down: height"),
             (self.nothing, "Esc: nothing in the hand"),
         ];
-        let left = all.into_iter().filter(|(done, _)| !done);
-        left.map(|(_, text)| text).collect()
+        let left = |all: &[(bool, &'static str)]| {
+            let left = all.iter().filter(|(done, _)| !done);
+            left.map(|(_, text)| *text).collect::<Vec<_>>()
+        };
+        let now = left(&first);
+        if now.is_empty() { left(&later) } else { now }
     }
 }
 
@@ -172,15 +196,14 @@ mod tests {
     #[test]
     fn a_hint_goes_once_it_was_done() {
         let mut l = Learnt::default();
-        assert_eq!(l.hints().len(), 5);
+        let first = ["Click: put it here", "R: turn", "Drag: look around"];
+        assert_eq!(l.hints(), first);
         (l.put, l.look) = (true, true);
-        assert_eq!(
-            l.hints(),
-            [
-                "R: turn",
-                "Page up, Page down: height",
-                "Esc: nothing in the hand"
-            ]
-        );
+        assert_eq!(l.hints(), ["R: turn"]);
+        l.turn = true;
+        let later = ["Page up, Page down: height", "Esc: nothing in the hand"];
+        assert_eq!(l.hints(), later);
+        (l.height, l.nothing) = (true, true);
+        assert!(l.hints().is_empty());
     }
 }

@@ -458,7 +458,8 @@ impl TracksView {
         self.aspect = rect.width() / rect.height();
         self.builder.now = over.now;
         let is_narrow = crate::viewers::on_a_phone(ui);
-        let has_buttons = is_narrow || over.by_touch;
+        // On its side a phone is as wide as a small window: what tells is how somebody has got here.
+        let has_buttons = is_narrow || over.by_touch || crate::touch::is_used(ui.ctx());
 
         self.look_around(ui, &over, rect);
         // Where the hand is, before what it does.
@@ -507,6 +508,7 @@ impl TracksView {
         let eye = Eye::new(&camera, aspect);
         let hand = w.hand.map(|h| Hand {
             is_free: h.is_free || over.shift,
+            is_loose: over.shift,
             ..h
         });
         // Whoever points at another arrow chooses that.
@@ -865,8 +867,10 @@ impl TracksView {
         let Some(w) = &self.builder.work else { return };
         let p = ui.painter().with_clip_rect(rect);
         let camera = w.orbit.camera_for(rect.width() / rect.height());
-        if let Some(at) = w.left_at.and_then(|at| project(rect, &camera, at)) {
-            left_here(&p, rect, at);
+        if let Some((at, text)) = w.left_at
+            && let Some(at) = project(rect, &camera, at)
+        {
+            left_here(&p, rect, at, text);
         }
         if let Some(s) = &w.seen {
             sign(&p, rect, &camera, w, s);
@@ -907,8 +911,8 @@ fn is_lost(w: &Work, id: u8) -> bool {
     w.offers.iter().all(|o| o.id != id)
 }
 
-/// Where the car left the road in the last test drive.
-fn left_here(p: &egui::Painter, rect: egui::Rect, at: egui::Pos2) {
+/// Where the car left the road in the last test drive, or could not go on.
+fn left_here(p: &egui::Painter, rect: egui::Rect, at: egui::Pos2, text: &str) {
     if !rect.contains(at) {
         return;
     }
@@ -918,12 +922,7 @@ fn left_here(p: &egui::Painter, rect: egui::Rect, at: egui::Pos2) {
     let below = at + egui::vec2(0.0, 22.0);
     p.line_segment([at, below], egui::Stroke::new(3.0, color));
     p.circle(at, 5.0, color, dark);
-    pill(
-        p,
-        below + egui::vec2(0.0, 24.0),
-        words::LEFT_HERE,
-        rect.width(),
-    );
+    pill(p, below + egui::vec2(0.0, 24.0), text, rect.width());
 }
 
 /// A text on a dark ground, with its lower middle there.
@@ -949,10 +948,15 @@ fn sign(p: &egui::Painter, rect: egui::Rect, c: &Camera, w: &Work, s: &Seen) {
     let n = cells.len() as f32;
     let mid = |i: usize| cells.iter().map(|c| f32::from(c[i]) * CELL[i]).sum::<f32>() / n;
     let above = [mid(0), (f32::from(top) + 1.0) * CELL[1] + 6.0, mid(2)];
-    let at = project(rect, c, above);
+    // Of a large one perhaps only a corner can be seen, under the pointer. Where nothing of it is seen, there is nothing to say.
+    let itself = [mid(0), f32::from(top) * CELL[1], mid(2)];
+    let seen_at = project(rect, c, above).or_else(|| project(rect, c, itself));
+    let Some(at) = seen_at.or(w.pointer) else {
+        return;
+    };
     // In a very small picture there is only its middle.
     let room = rect.shrink(26.0_f32.min(rect.width().min(rect.height()) / 2.0));
-    let at = at.map_or(rect.center(), |at| room.clamp(at));
+    let at = room.clamp(at);
     let ([r, g, b, _], is_there) = match &s.result {
         Ok((_, gone)) if gone.is_empty() => (GREEN, true),
         Ok(_) => (ORANGE, true),

@@ -14,6 +14,7 @@
 +Redo
 +Undo
 +More
++Sound
 +My track
 +Rename
 +Stadium
@@ -22,13 +23,13 @@
 +Show finish blocks
 +Fits here
 +All blocks
-+Click: put it here     R: turn     Page up, Page down: height     Drag: look around     Esc: nothing in the hand
++Click: put it here     R: turn     Drag: look around
 +View
 # two clicks
 -1 of 126 blocks
--Click: put it here     R: turn     Page up, Page down: height     Drag: look around     Esc: nothing in the hand
+-Click: put it here     R: turn     Drag: look around
 +3 of 126 blocks
-+R: turn     Page up, Page down: height     Drag: look around     Esc: nothing in the hand
++R: turn     Drag: look around
 # a curve, and another
 -3 of 126 blocks
 +5 of 126 blocks
@@ -40,7 +41,7 @@
 -To be raced it still needs a finish.
 -Show finish blocks
 -Finish
--R: turn     Page up, Page down: height     Drag: look around     Esc: nothing in the hand
+-R: turn     Drag: look around
 +Stadium · Stored on this device
 +6 of 126 blocks
 +All it needs is there. Drive it to the finish.
@@ -87,7 +88,6 @@
 +Back to building
 +Esc
 +Keys
-+Sound
 +Physics
 +Up arrow: accelerate     Left arrow, Right arrow: steer     Down arrow: brake     Esc: back to building
 # the gas held until the finish
@@ -97,6 +97,7 @@
 +Esc
 +Drive again
 +R
++Only your best time stays, with the track.
 # Back to building
 -Pause
 -P
@@ -109,13 +110,13 @@
 -Back to building
 -Esc
 -Keys
--Sound
 -Physics
 -0:14.82
 -Back to building
 -Esc
 -Drive again
 -R
+-Only your best time stays, with the track.
 +< Tracks
 +Test drive
 +Redo
@@ -125,7 +126,7 @@
 +Rename
 +Stadium · Stored on this device
 +6 of 126 blocks
-+Your time: 0:14.82.
++Your best time: 0:14.82.
 +Fits here
 +All blocks
 +Search: curve, jump, checkpoint
@@ -138,10 +139,7 @@
 +See all blocks
 +Click on a block, then Del: take it away
 +View
-# the next time, in Your tracks
-+My track
-+Stadium · 6 blocks
-# a click on it
+# the next time
 +Library
 ++ Add file
 +Tracks
@@ -156,11 +154,12 @@
 +Redo
 +Undo
 +More
++Sound
 +My track
 +Rename
 +Stadium · Stored on this device
 +6 of 126 blocks
-+Your time: 0:14.82.
++Your best time: 0:14.82.
 +Fits here
 +All blocks
 +Search: curve, jump, checkpoint
@@ -173,6 +172,10 @@
 +See all blocks
 +Click on a block, then Del: take it away
 +View
+# out of it, in Your tracks
++My track
++Stadium · 6 blocks
+# a click on it
 ## phone
 # Build a track
 +Library
@@ -248,14 +251,21 @@
 +Esc
 +Keys
 +Sound
-+Driving needs a keyboard or a gamepad for now.
++Up arrow: accelerate
++Left arrow, Right arrow: steer
++Down arrow: brake
++Esc: back to building
 # the gas held until the finish
--Driving needs a keyboard or a gamepad for now.
+-Up arrow: accelerate
+-Left arrow, Right arrow: steer
+-Down arrow: brake
+-Esc: back to building
 +0:14.82
 +Back to building
 +Esc
 +Drive again
 +R
++Only your best time stays, with the track.
 # Back to building
 -Pause
 -P
@@ -273,6 +283,7 @@
 -Esc
 -Drive again
 -R
+-Only your best time stays, with the track.
 +<
 +Test drive
 +Redo
@@ -280,16 +291,13 @@
 +More
 +My track
 +6 of 126
-+Your time: 0:14.82.
++Your best time: 0:14.82.
 +Fits here
 +All blocks
 +Search
 +Tap a block that stands there to remove it
 +View
-# the next time, in Your tracks
-+My track
-+Stadium · 6 blocks
-# a click on it
+# the next time
 +Library
 ++
 +Tracks
@@ -306,9 +314,13 @@
 +More
 +My track
 +6 of 126
-+Your time: 0:14.82.
++Your best time: 0:14.82.
 +Fits here
 +All blocks
 +Search
 +Tap a block that stands there to remove it
 +View
+# out of it, in Your tracks
++My track
++Stadium · 6 blocks
+# a click on it

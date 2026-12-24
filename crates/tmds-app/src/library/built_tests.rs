@@ -401,7 +401,7 @@ fn the_bin_has_the_track_as_it_is() {
     memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);
     a.app.host.studio().wish(tmds_session::Wish::BinTrack(1));
     a.rest();
-    a.says("is not stored. Delete it for good?");
+    a.says("since it was stored last is only here. Delete that for good?");
     assert_eq!((a.built().len(), a.stored_tracks().len()), (2, 2));
 }
 
@@ -564,4 +564,222 @@ fn the_window_waits_for_the_last_track() {
         patience.check("the question");
     }
     a.says("The track \"Dale\" is not kept on this device.");
+}
+
+/// The next day: whoever has closed the app while building goes on there. Whoever has left the track before sees that there is one.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_next_day_the_track_is_at_hand() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.new_track("Hill");
+    a.put(11);
+    a.rest_a_second();
+    a.app.store_the_last();
+    drop(a);
+    let mut a = with_game(&memory);
+    a.turns(3);
+    let open = |a: &App| a.app.host.shell().session().state().building.open();
+    assert_eq!(open(&a), Some(1), "{}", a.w.text);
+    a.says("Hill");
+    a.says("Fits here");
+    a.press("< Tracks");
+    a.rest();
+    assert_eq!(open(&a), None);
+    a.says("Your tracks (1)");
+    a.rest_a_second();
+    a.app.store_the_last();
+    drop(a);
+    let mut a = with_game(&memory);
+    a.turns(3);
+    assert_eq!(open(&a), None);
+    a.says("Your tracks (1)");
+    // Closed in it once more, and then something else is asked for first: that is what somebody wants to see.
+    a.build("open", json!({ "track": "t1" }));
+    a.turns(3);
+    a.rest_a_second();
+    a.app.store_the_last();
+    drop(a);
+    let mut a = App::with([1280, 1000], Box::new(memory.clone()));
+    a.until_the_game();
+    for v in &mut a.app.source_views {
+        let _ = v.select("sta/practice/2");
+    }
+    a.rest();
+    a.turns(3);
+    assert_eq!(a.open_race(), "sta/practice/2");
+    assert_eq!(open(&a), None);
+}
+
+/// Two windows have left the same track, or one that this version cannot open: nothing comes twice, and nothing behind it is lost.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn left_tracks_come_once_and_all_of_them() {
+    use crate::library::left_tracks::LeftTrack;
+    let file = |name: &str, id: u8| {
+        let mut a = with_game(&Memory::default());
+        a.new_track(name);
+        a.put(11);
+        let session = a.app.host.shell().session();
+        let mut json: Json =
+            serde_json::from_slice(&session.track_file(1).expect("a file")).expect("JSON");
+        json["id"] = format!("{id:016x}").into();
+        json
+    };
+    let left = |j: &Json| LeftTrack {
+        base: None,
+        bytes: serde_json::to_vec(j).expect("JSON"),
+    };
+    let (hill, dale, mut bad) = (file("Hill", 1), file("Dale", 2), file("Bad", 3));
+    bad["blocks"][1][0] = "sta/0xfe".into();
+    let mut changed = hill.clone();
+    changed["name"] = "Hill as well".into();
+    for keeps in [true, false] {
+        let memory = Memory::default();
+        let mut a = with_game(&memory);
+        if !keeps {
+            a.app.desk.library.choose(false);
+            a.rest();
+        }
+        // In one frame.
+        let all = [&hill, &bad, &hill, &changed, &dale];
+        a.app.desk.built.left.extend(all.map(left));
+        a.rest();
+        a.turns(3);
+        a.says("can't be opened");
+        let names = |a: &App| {
+            let mut all: Vec<String> = a.built().into_iter().map(|b| b.0).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(
+            names(&a),
+            ["Dale", "Hill", "Hill as well (other window)"],
+            "{keeps}"
+        );
+        // Said once, and it can be closed.
+        a.app.desk.notices.clear();
+        a.turns(20);
+        a.rest_a_second();
+        assert!(!a.w.text.contains("can't be opened"), "{}", a.w.text);
+        // It is still here, and is named before the window goes. So no place is emptied.
+        assert!(!a.app.desk.built.is_all_stored());
+        let unsaved = a.app.host.unsaved();
+        let has = |what: &str| unsaved.iter().any(|u| u.contains(what));
+        assert!(
+            has("a track that can't be opened") || has("Bad"),
+            "{unsaved:?}"
+        );
+        assert_eq!(has("Dale"), !keeps, "{unsaved:?}");
+        // With the next game it is tried again.
+        a.app.host.drives_may_go = true;
+        a.app.act(&pages::Act::Close(pages::Thing::Game), &a.w.ctx);
+        a.rest();
+        a.open(&rom_path());
+        a.rest();
+        a.turns(3);
+        a.says("can't be opened");
+        assert_eq!(names(&a).len(), 3, "{:?}", names(&a));
+    }
+}
+
+/// Whoever forgets everything has nothing stored by that, also not what could not be stored until then.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn forgetting_everything_stores_nothing() {
+    for full in [true, false] {
+        let memory = Memory::default();
+        let mut a = with_game(&memory);
+        if full {
+            memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);
+        }
+        a.new_track("Hill");
+        a.put(11);
+        if full {
+            a.rest_a_second();
+            a.rest();
+        }
+        // There is room again just now, as things are deleted.
+        memory.0.lock().expect("the memory").on_keep = None;
+        a.app.host.drives_may_go = true;
+        a.app.act(&pages::Act::ForgetEverything, &a.w.ctx);
+        a.rest();
+        a.rest_a_second();
+        {
+            let kept = memory.0.lock().expect("the memory");
+            let items = kept.index.iter().flat_map(|i| &i.items);
+            assert_eq!(items.filter(|i| i.kind == TRACK).count(), 0, "full: {full}");
+            assert!(kept.files.is_empty(), "{:?}", kept.files.keys());
+        }
+        assert_eq!(a.app.host.unsaved(), Vec::<String>::new());
+        a.open(&rom_path());
+        a.rest();
+        assert_eq!(a.built(), []);
+    }
+}
+
+/// Another window was at the storage: nobody is told, and it is tried again by itself.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_busy_storage_is_tried_again() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.new_track("Hill");
+    memory.0.lock().expect("the memory").on_keep = Some(Trouble::Busy);
+    a.rest_a_second();
+    a.rest();
+    assert!(!a.w.text.contains("Hill\" is"), "{}", a.w.text);
+    assert_eq!(a.app.desk.notices.len(), 0);
+    assert!(!a.app.desk.built.is_all_stored());
+    memory.0.lock().expect("the memory").on_keep = None;
+    by_itself(&mut a, std::time::Duration::from_millis(3000));
+    assert_eq!(a.track_kept(1), TrackKept::Kept);
+    assert!(a.app.desk.built.is_all_stored());
+}
+
+/// The questions before something is deleted say which track it is, and what stays.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn before_deleting_it_is_said_what_goes() {
+    let memory = Memory::default();
+    let mut a = with_game(&memory);
+    a.new_track("Hill");
+    a.rest_a_second();
+    let item = a.stored_tracks()[0].clone();
+    let question = a.app.desk.built.called(&item).to_owned();
+    assert_eq!(question, "Hill");
+    // It is stored, and what was built since is not.
+    memory.0.lock().expect("the memory").on_keep = Some(Trouble::Full);
+    a.put(11);
+    a.app.host.studio().wish(tmds_session::Wish::BinTrack(1));
+    a.rest();
+    a.says("What you have built on \"Hill\" since it was stored last is only here.");
+    a.says("The track stays as it was stored.");
+    memory.0.lock().expect("the memory").on_keep = None;
+    a.turns(40);
+    a.press("Delete it for good");
+    a.rest();
+    a.rest();
+    assert_eq!(a.built(), named(&[("Hill", 1)]), "as it was stored");
+    // Out of the bin for good.
+    let number = {
+        let list = a.build("list", json!({}));
+        let t = list["tracks"][0]["track"]
+            .as_str()
+            .expect("a key")
+            .to_owned();
+        t[1..].parse().expect("a number")
+    };
+    a.app
+        .host
+        .studio()
+        .wish(tmds_session::Wish::BinTrack(number));
+    a.rest();
+    a.app.act(&pages::Act::OpenBin, &a.w.ctx);
+    a.rest();
+    a.app.desk.notices.clear();
+    let items: Vec<_> = a.app.desk.library.bin().expect("a bin").all.clone();
+    a.app.act(&pages::Act::AskDelete(items), &a.w.ctx);
+    a.turns(2);
+    a.says("Delete \"Hill\" for good?");
 }

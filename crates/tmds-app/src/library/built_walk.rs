@@ -204,11 +204,11 @@ fn walk(size: [u32; 2], shared: &crate::test_gpu::Gpu, is_phone: bool) -> String
         is_phone,
     };
     w.settle();
-    if is_phone {
-        w.click("List");
-        w.settle();
-    }
-    w.click("Your tracks");
+    w.note("the next time");
+    // Out of it, and in again.
+    w.click(if is_phone { "<" } else { "< Tracks" });
+    w.settle();
+    w.click("Your tracks (1)");
     w.settle();
     let own =
         w.a.w
@@ -218,7 +218,7 @@ fn walk(size: [u32; 2], shared: &crate::test_gpu::Gpu, is_phone: bool) -> String
     let own = own.unwrap_or_else(|| panic!("it is not there:\n{}", w.a.w.text));
     writeln!(
         w.texts,
-        "# the next time, in Your tracks\n+{}",
+        "# out of it, in Your tracks\n+{}",
         own.0.replace('\n', "\n+")
     )
     .expect("writes");

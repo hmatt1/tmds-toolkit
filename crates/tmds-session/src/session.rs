@@ -8,7 +8,7 @@ use serde_json::Value as Json;
 use tmds_core::ghosts::{Medal, MedalGhost};
 use tmds_core::tracks::fx;
 
-use crate::build::{BlockKit, Building, BuiltTrack, TestDrive};
+use crate::build::{BlockKit, Building, BuiltTrack, Finished};
 use crate::cameras::{CameraChoice, Following};
 use crate::clock::{Sight, Transport};
 use crate::commands::{
@@ -848,6 +848,13 @@ impl Session {
         all.filter(|(_, r)| !is_kept(r)).map(|(n, _)| *n).collect()
     }
 
+    /// The file of a track to be put aside until it can be stored: as it is to be stored, so that it can be read again. Only if that can't be, it is whole:
+    /// better one that somebody has to look at than none.
+    pub fn track_to_put_aside(&self, number: u32) -> Option<Vec<u8>> {
+        let bytes = self.track_to_store(number).ok();
+        bytes.or_else(|| self.track_file(number))
+    }
+
     /// The file of a track as it is now.
     pub fn track_file(&self, number: u32) -> Option<Vec<u8>> {
         let track = self.state.doc.built(number)?;
@@ -865,7 +872,9 @@ impl Session {
         let not_there = || Error::new(Kind::NotFound, "there is no such track");
         let track = self.state.doc.built(number).ok_or_else(not_there)?;
         let record = self.state.building.record(number).ok_or_else(not_there)?;
-        let bytes = crate::build::write_to_store(track, record)?;
+        let kit = self.state.building.kit.as_ref();
+        let spared = kit.map_or_else(Vec::new, |k| k.at_hand(track, record));
+        let bytes = crate::build::write_to_store(track, record, &spared)?;
         let (again, _) = crate::build::read(&bytes)?;
         if let Some(kit) = &self.state.building.kit {
             kit.check(&again.layout)?;
@@ -877,6 +886,12 @@ impl Session {
             ));
         }
         Ok(bytes)
+    }
+
+    /// Whether this file has the track exactly as it is here, however the file is written.
+    pub fn is_as_in(&self, number: u32, file: &[u8]) -> bool {
+        let again = crate::build::read(file).map(|(t, r)| crate::build::write(&t, &r));
+        again.is_ok_and(|bytes| self.track_file(number) == Some(bytes))
     }
 
     /// The track of the project that this file is of, however it has changed since.
@@ -949,7 +964,13 @@ impl Session {
             (Some(kit), Some(track)) => kit.fingerprint(track),
             _ => return false,
         };
-        self.add_time_on(number, layout, (time_raw, retries), None)
+        let new = Finished {
+            time_raw,
+            retries,
+            not_in_one_go: 0,
+            drive: None,
+        };
+        self.add_time_on(number, layout, &new)
     }
 
     /// The same for a layout that the track may not have any more.
@@ -957,15 +978,17 @@ impl Session {
         &mut self,
         number: u32,
         layout: [u8; 20],
-        (time_raw, retries): (u32, u32),
-        drive: Option<&TestDrive>,
+        new: &Finished<'_>,
     ) -> bool {
-        let building = &mut self.state.building;
+        let State { doc, building, .. } = &mut self.state;
+        let track = doc.built(number).zip(building.records.get(&number));
+        let kit = building.kit.as_ref().zip(track);
+        let spared = kit.map_or_else(Vec::new, |(k, (t, r))| k.at_hand(t, r));
         let record = building.records.get_mut(&number);
         building.versions += 1;
         let version = building.versions;
         let is_best = record.is_some_and(|r| {
-            let is_best = r.add_time(layout, (time_raw, retries), drive);
+            let is_best = r.add_time(layout, new, &spared);
             if is_best {
                 r.version = version;
             }

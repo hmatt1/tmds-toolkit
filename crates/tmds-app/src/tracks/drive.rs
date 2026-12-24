@@ -47,7 +47,7 @@ pub struct DriveView {
     /// Waits for a key to be pressed for this.
     changing: Option<Does>,
     /// Stop was pressed: what is to become of the drive?
-    stopping: bool,
+    pub(super) stopping: bool,
     /// The camera from before.
     before: Option<Mode>,
     was_on: bool,
@@ -75,7 +75,7 @@ pub struct DriveView {
 const NAME: usize = crate::library::rules::MAX_NAME;
 
 /// The word on the button for the last checkpoint, before there is one and after.
-const TO_THE: [&str; 2] = ["To the start", "Checkpoint"];
+pub(super) const TO_THE: [&str; 2] = ["To the start", "Checkpoint"];
 
 /// How the buttons under the picture are drawn: as roomy as they fit into as few rows as there have to be.
 #[derive(Clone, Copy)]
@@ -338,6 +338,9 @@ pub(super) fn card(ui: &egui::Ui, rect: egui::Rect, name: &str, add: impl FnOnce
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(width);
                 add(ui);
+                if crate::touch::waits_for_fingers(ui.ctx(), name) {
+                    crate::widgets::cover(ui);
+                }
             });
         });
 }
@@ -365,6 +368,11 @@ fn line(
 }
 
 impl TracksView {
+    #[cfg(test)]
+    pub(super) fn knows_keys(&self) -> bool {
+        self.driving.knows_keys
+    }
+
     pub(super) fn is_driving(&self) -> bool {
         self.playback.state().drive.is_on()
     }
@@ -417,7 +425,8 @@ impl TracksView {
             self.driving.kept = None;
             self.driving.before = Some(self.mode);
             // A test drive begins at once, and has a line for that ([`Self::trial_keys`]).
-            self.driving.keys_open = is_persons && !self.driving.knows_keys && !self.is_testing();
+            let has_no_card = crate::touch::is_used(ctx) || self.is_testing();
+            self.driving.keys_open = is_persons && !self.driving.knows_keys && !has_no_card;
             self.set_mode(Mode::Follow);
             return;
         }
@@ -442,13 +451,15 @@ impl TracksView {
         self.screen.load(super::LOAD_BUDGET);
         let loads_track = self.screen.picture.loading.is_some();
         let loads_cars = self.step_ghosts(ui.ctx());
-        egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
-        if self.has_lab() {
-            self.lab_side(ui);
+        if crate::touch::is_used(ui.ctx()) {
+            self.drive_by_touch(ui);
+        } else {
+            egui::Panel::bottom("tracks_drive").show(ui, |ui| self.drive_bar(ui));
+            if self.has_lab() {
+                self.lab_side(ui);
+            }
+            self.drive_picture(ui);
         }
-        let rect = ui.available_rect_before_wrap();
-        self.viewport(ui);
-        self.drive_over(ui, rect);
         // Escape is for the way back to the builder then, and not a pause.
         if self.has_card() || self.is_testing() {
             crate::keys::card_is_open(ui.ctx());
@@ -467,6 +478,12 @@ impl TracksView {
             ui.ctx().request_repaint();
         }
         true
+    }
+
+    pub(super) fn drive_picture(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        self.viewport(ui);
+        self.drive_over(ui, rect);
     }
 
     /// A card that somebody has opened lies over the picture. That of the finish is none of those.
@@ -690,7 +707,8 @@ impl TracksView {
         let runs = {
             let s = self.playback.state();
             let w = s.drive.wheel();
-            self.driving.knows_keys |= w.is_some_and(|w| w.touched);
+            // A test drive shows them in a line of its own, and who has seen that has not seen the card.
+            self.driving.knows_keys |= w.is_some_and(|w| w.touched && !w.is_test());
             w.is_some_and(Wheel::is_running)
         };
         if (touched || runs) && self.driving.changing.is_none() {
@@ -702,7 +720,9 @@ impl TracksView {
         self.driving.stopping &= !runs;
         self.race_display(ui, rect);
         self.show_hint(ui, rect);
-        if self.is_testing() && !self.driving.knows_keys && !self.has_card() {
+        // Fields for the thumbs say themselves what they are.
+        let has_keys = !crate::touch::is_used(ui.ctx());
+        if has_keys && !self.driving.knows_keys && !self.has_card() && self.trial_has_line() {
             self.show_the_keys(ui, rect);
         }
         if self.driving.keys_open {
@@ -1050,7 +1070,7 @@ impl TracksView {
             ui.label(egui::RichText::new("How to drive").size(20.0).strong());
             if on_a_phone(ui) {
                 ui.label(
-                    "Driving needs a keyboard or a gamepad. Buttons for the finger come later.",
+                    "Touch the screen to drive with your thumbs. That is new, and has been tried on few phones so far. These are the keys of a keyboard.",
                 );
             }
             egui::ScrollArea::vertical()

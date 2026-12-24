@@ -203,7 +203,18 @@ impl Screen {
             return;
         }
         if self.device_lost() {
-            // The status bar says what happened.
+            let text = if cfg!(target_arch = "wasm32") {
+                "The graphics card has stopped, so nothing can be drawn. Reload the page."
+            } else {
+                "The graphics card has stopped, so nothing can be drawn. Start the program again."
+            };
+            // At the top: a card or *Paused* may be in the middle.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let color = ui.visuals().error_fg_color;
+            let text = text.to_owned();
+            let text = ui.painter().layout(text, font, color, rect.width() - 24.0);
+            let at = rect.min + egui::vec2(12.0, 12.0);
+            ui.painter().galley(at, text, color);
             return;
         }
         let Some(gpu) = &mut self.gpu else { return };

@@ -44,6 +44,10 @@ Neither money nor cost keeps a finished track from being raced in the game: only
 `TrackCheckScreen::enter` (`src/menus/track_check_screen.cpp`) asks for exactly one start or multilap block; with a start block at least one finish; with a multilap block no finish of its own, at least one checkpoint, and at least 2 laps.
 It never asks whether the road connects or a checkpoint can be reached. **Nor will we claim it:** the car alone can tell.
 
+**Seen in the game itself** (2026-12-24, its editor in melonDS): a new block replaces what it covers; road ends that don't fit are allowed without a word; no start, two starts and no finish are refused at the flag, and so is a multilap start together with a
+start or a finish, or without a checkpoint; that a checkpoint is out of reach nobody says; 126 blocks, or the cost of 260, which the last block may go over; a road can be as high as level 19; it asks for saving before a test drive as well; a name has 1 to 10 characters,
+and no second track may have it. A track that was made there (18 blocks, a gap and loose blocks among them) is built again block by block in `build_with_the_game.rs`, and is the same one.
+
 ### 1.4 What stays, and what we do better
 
 **Has to stay,** or the track is another one in the real game: the grid, the height rules, 126 blocks, pillars and what they fill, one block in a cell, and **the order of the blocks**. The order decides the numbers of checkpoints, which start counts, and which collision variant a block has. So a new block takes the first free place in the list, as in the game.
@@ -64,6 +68,7 @@ It never asks whether the road connects or a checkpoint can be reached. **Nor wi
 
 - **A large block with nine of its own kind around it:** the game tells such neighbours apart by nine numbers, and can't load the tenth. It is refused, with the reason. Blocks of one cell never have so many.
 - **Six blocks near the car:** the game writes where it should not ([collision.md](../formats/collision.md) 3.4). **(measured)** 97 of its 123 tracks have a place where it could happen, and somebody who drives them meets it about once in 600 hours. A hint at each of them would only be in the way. So it comes from 11 blocks around one cell on: ten of the game's tracks have that, and `des/hard/0`, where it really happens, is one of them. It is told once, below the track: *Many blocks are close together at one place. If 6 of them are near the car at once, the game goes wrong, and a test drive stops there.*
+- **Too many different blocks:** the game loads a model for each kind, and when its memory is full it freezes, while loading or as late as at the finish (proven in the emulator). Here such a track can be built and driven. **Not in yet:** a hint, no refusal, as soon as the branch `into-the-game` has a function that says from where on, for each environment. One number for all is not enough: in Stadium tracks from 871 KB on froze the original. Its words: *This may be too much for the original game: it can freeze, also at the finish.*
 - **Rally's 45 and 57 in one column:** the game's editor can lose sight of the 57 ([custom-tracks.md](../formats/custom-tracks.md) 2.3), and it lets a 45 into a 57 or its pillars, so that both stand in each other. Here the grid is always that of the race, and the 57 is replaced like anything else.
 
 ## 2. For the person
@@ -87,7 +92,7 @@ Pictures of a first sketch were made with the real renderer and the real block p
 ```
 
 - At 390 points the pictures are one row below the track, and **Turn**, **Higher**, **Lower** and **Put it here** are buttons above it. The rest is the same.
-- **The hint at the bottom is there only until somebody has done each thing once:** what they have done goes, and with the last one the line. It comes back with the next visit only as long as something was never done.
+- **The hint at the bottom is there only until somebody has done each thing once** (first *Click*, *R* and *Drag*, then the others)**:** what they have done goes, and with the last one the line. It comes back with the next visit only as long as something was never done.
 - **View** is one menu with *Follow the road*, *From above*, *Show all of it*, and *Only blocks in use* for the list.
 - A new track opens with its start block a little below the middle, looking along the road.
 
@@ -120,10 +125,10 @@ Pictures of a first sketch were made with the real renderer and the real block p
 - **A block held over another one** takes its place the way the road goes: so a checkpoint comes into a finished road.
 - **What the road still needs** (*Show finish blocks*) goes to the end of the road, wherever somebody clicks.
 - **At the edge** the road can't go on: *The building area ends here. Undo, and turn earlier.* The edge has a line of its own, and a new track begins far back, with 17 cells before it.
-- **Undo gives back what was in the hand,** unless somebody has taken another block since.
+- **Undo gives back what was in the hand,** unless somebody has taken another block since. What somebody has picked stays also where no road is open, and another name or other laps are nothing to the hand.
 - **A click on the picture of the block in the hand** puts it back, if somebody has picked it there. If it came by itself, or by *Show finish blocks*, the first click picks it, and it stays.
 - **A double click puts one block:** after a click the hand takes no other for 0.35 seconds.
-- Near an open end the block snaps to it: as long as the pointer is within two columns of where it would stand. Elsewhere it follows the pointer over the grid at the chosen height. **R** first goes through the turns that fit, if there are several, and Shift lets go of the snapping for a moment.
+- Near an open end the block snaps to it: as long as the pointer is within two columns of where it would stand. One that somebody has turned or raised is loose; it snaps again as soon as its turn and its height are as the road goes there. Elsewhere it follows the pointer over the grid at the chosen height. **R** first goes through the turns that fit, if there are several, and Shift lets go of the snapping for a moment.
 - **As long as the mouse rests after a click, the hand stays with the road,** which has gone on from under it. Without that the third click in the same place would put a block on the start.
 - A finger's tap only says where; **Put it here** puts it. Whoever takes a block by hand that does not go on from the end, like a tree, keeps it in the hand for the next one.
 
@@ -144,10 +149,12 @@ Pictures of a first sketch were made with the real renderer and the real block p
 
 - **Test drive** starts at the start block, at once, with countdown, checkpoints and finish, and with the camera that somebody has chosen for driving. It works as soon as there is a start, finished or not.
 - **Esc** leads back into building at any moment: same place, same block in the hand, same undo steps. (A pause is P there.) The builder is not put away meanwhile, so nothing has to be put back (`tracks/build/trial.rs`). The mouse is where the button was, so the hand stays with the road until the mouse moves, and a key that is still down does nothing before it is up.
-- **After the finish:** the time, *Back to building* and *Drive again* (R), no more.
-- *You left the road here* marks where the car last touched a block, if it fell, until the next change.
-- **Whoever has never driven here** sees the keys in one line at the lower edge until the first one is pressed. A card would hold up the drive.
+- **After the finish:** the time, *Back to building* and *Drive again* (R), and one sentence: *Only your best time stays, with the track.*
+- **On a phone** it has the fields for the thumbs, as every drive ([touch.md](touch.md)). *Back to building* is one more small button there, always, not only in a pause. It is in the upper row, where a thumb that slips from a field doesn't get.
+- *You left the road here* marks where the car last touched a block, if it fell, until the next change; *Too many blocks are close together here* where it could not go on.
+- **Whoever has never driven here** sees the keys in one line at the lower edge until they have steered once, or for five seconds after the start. A card would hold up the drive; it comes with the first race, whatever was tested before.
 - **Nothing is asked, and nothing is left behind but the best time.** Somebody may drive twenty times in ten minutes. So a drive of the person on the track that is open in the builder is no drive like others (`tmds_session::build::TestDrive`): it is not held, not offered, not named before closing, and whoever stores finished drives does not get it, since all of that asks `Session::finished`. At the finish the best time on this layout stays in the track (4.5), with the buttons it was driven with. A program's drive there is one like any other.
+- **Only a drive in one go is a best time,** as in hunting (`hunting.md` 6, on its branch): who goes back two seconds has not driven it like that. As long as there is no other, such a time is shown, *with going back*; the first one in one go takes its place, however slow it is, and only that can become the author's time.
 - **From here** (step 2) drops the car on the block in the middle of the view, facing along its road, as the game does. Nothing counts there. It needs a rule of its own in `tmds-sim`, a start without countdown, checkpoints and finish, compared with the game's `EditorTestDrive` like the others.
 - It is the same car and the same physics as everywhere (`more-tracks.md` 4 has what is proven).
 
@@ -163,7 +170,9 @@ Always the first one that is true, below the track; a click on it helps.
 | Multilap, no checkpoint | With this start the track is driven in laps. It still needs a checkpoint. | Show checkpoints |
 | Multilap and a finish | With this start the finish is there already. Take the other one away. | Show it |
 | All there | All it needs is there. Drive it to the finish. | Test drive |
-| Driven | Your time: 0:41.90. | Test drive |
+| Driven | Your best time: 0:41.90. *(Or: 0:41.90, with going back.)* | Test drive |
+| *Put a checkpoint into the road* | Click on a straight piece of road: the checkpoint takes its place. | |
+| The road was whole, and is open again | The road is open here now. Go on from the green arrow, or undo. | |
 | **In the hand** | | |
 | Outside | It would stick out of the building area. | |
 | Too high | This block can't stand any higher. | |
@@ -239,8 +248,9 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above those fr
 - With the box unticked a track is only open, and closing the window asks, as for a drive.
 - **Into the bin goes the track as it is now:** it is stored first. If that can't be, the app asks: *"Hill" is not stored. Delete it for good?* On the page of the bin each has its name, read out of its file.
 - **A game that is closed** takes no track with it: what is not stored yet is stored, or put aside, named before, and there again with the next game.
-- **What could not be stored** is tried again when somebody comes back to the window, deletes something, or builds on, and the message says why it didn't work.
-- **The window stays open** until the last change is stored, five seconds at most, and then asks. In a browser a tab that is hidden or closed puts it where the browser keeps it at once, and the next visit stores it (`host/goes_tracks.rs`).
+- **What could not be stored** is tried again when somebody comes back to the window, deletes something, or builds on, and the message says why it didn't work. If only another window was at the storage it is tried again by itself, without a word; and on closing everything is tried once more before anybody is asked.
+- **The next day:** whoever closes the app while building goes on there the next time (`tracks.built`, library.md 7.6). Whoever has left the track before sees *Your tracks (1)*.
+- **The window stays open** until the last change is stored, five seconds at most, and then asks. In a browser a tab that is hidden or closed puts it where the browser keeps it at once, and the next visit stores it (`library/left_tracks.rs`, `host/goes_tracks.rs`). With the box unticked nothing is put there, and the page asks before it is left. The place is emptied only when everything is stored, and one track that can't be opened keeps none of the others back: it is named once, and tried again with the next game.
 - **Nothing is stored that could not be opened again:** each file is read before it takes the place of the old one. What a newer version has written in it comes back, times and states included. If there is no room for all, earlier states go first.
 
 ### 4.3 Two at once
@@ -272,7 +282,7 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above those fr
 
 - **`blocks`:** name, cell x, y, z, `rotation`, in the game's order. The name is the one of [commands.md](commands.md) 2, `sta/0x07`, so that blocks of one's own (M23) can have names of another kind. **No model, picture or anything else of the game.**
 - **`id`** is random and made once. With it a track is the same one after any change, and two new tracks with the same content are two. A copy gets a new one, and a shared file has none.
-- **`times`:** the best of each layout and kind, by the fingerprint of the layout (5.4). So undo, or going back, finds the time again. 50 at most, the latest ones. **`drive`** is how it was driven: which buttons were held, and for how many updates. With the physics of version `sim` they give the whole drive again, to the last bit; a ghost's file is many times as large. Step 4 makes the author's ghost of it. If a file gets too large, these go first, the oldest before the others.
+- **`times`:** the best of each layout and kind, by the fingerprint of the layout (5.4). So undo, or going back, finds the time again. 50 at most, the latest ones; those of the present layout and of the states in `before` are spared. **`not_in_one_go`** is there if it was not driven in one go: the bits of hunting's part 3 (1 went back, 16 step by step); one that nobody knows counts as such. **`drive`** is how it was driven: which buttons were held, and for how many updates. With the physics of version `sim` they give the whole drive again, to the last bit; a ghost's file is many times as large. Step 4 makes the author's ghost of it. If a file gets too large, these go first, the oldest before the others, then times, then earlier states. What was driven with another version of the physics is driven again when there is a new time on that layout, and stays only if it still gives its time.
 - **`goals`**, **`difficulty`**, **`changed`**, **`author`:** what the game's own form has ([custom-tracks.md](../formats/custom-tracks.md) 1.2), from the start, so that no track has to be guessed at later. `goals` as null are the author's time + 2, + 5, + 10 s. The app only writes `author` when somebody types one.
 - **`author`** and **`source`** (where a converted track is from, M24) are reserved: kept if they are there, never made up.
 - **Newer and older versions** as for projects ([session.md](session.md) 10): `needs` above ours is refused and said so; **fields that this version doesn't know are written back.** `needs` 2 will be: a grid larger than 20 x 20 x 20, more than 126 blocks, or blocks of one's own.
@@ -301,7 +311,7 @@ In the list of tracks, *Built here* is a part of **Your tracks**, above those fr
 
 ### 4.7 A copy of a save with the track in it
 
-Step 6: never the person's own file. A new file is written beside it, with one free place filled, everything else the same byte for byte, and read again before anybody is told that it worked. The model has all that the packed form needs, in its order.
+Step 6, which is being built on the branch `into-the-game` (`tmds-core`, `tmds`); the button for it comes here later. Never the person's own file. A new file is written beside it, with one free place filled, everything else the same byte for byte, and read again before anybody is told that it worked. The model has all that the packed form needs, in its order.
 **That a built track fits is tested from step 1 on:** built tracks go through the game's own `trackLoaderPack` and are loaded by its race and its editor (6). What is missing is a writer of our own, compared with that one, and an emulator that loads the result.
 
 ## 5. How it fits in
@@ -384,7 +394,17 @@ So everything is simply made anew after each change: no second set of rules for 
 
 So nothing is loaded ahead. (`how_long_a_new_block_takes` in `builder_tests.rs`, and `tests/browser/tracks.py`, on a computer with an RTX 5070 Ti.)
 
-### 5.6 For the merge with joining
+### 5.6 For the merges to come
+
+**With hunting:**
+
+- **One place decides about closing:** drives and tracks are in one question, and the window waits for both in one way.
+- **A test drive never gets to the hunt:** it is not stored there, and the line under the finish does not come up. Everything asks `Session::finished`, and `Wheel::is_test` says which it is.
+- **A library full of drives does not keep out a new track.**
+- **Large drives do not take a small track's room** where a tab that goes puts things aside (`localStorage`): tracks go first.
+- `not_in_one_go` on the wheel and the bits in `tmds_sim::ghost` are the same there, word for word.
+
+**With joining:** a program's track is not stored, does not count as waiting to be, and does not become the person's because the game is closed.
 
 - **Tracks that a program makes don't go into the person's library by themselves.** They are in the project, and the person decides.
 - **A track that a program has made and the person has gone on with is the person's** from then on: it is stored like any of theirs, and the program needs to be let in again (4.3).

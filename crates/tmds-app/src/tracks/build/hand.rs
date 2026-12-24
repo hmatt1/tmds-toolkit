@@ -8,6 +8,8 @@ use tmds_render::math::{cross, normalize, sub};
 use tmds_session::Error;
 use tmds_session::build::BlockKit;
 
+use super::names::has_direction;
+
 /// Cells in one direction.
 const GRID: i32 = 20;
 /// So many columns from where a block goes on from the end it still snaps to it.
@@ -27,6 +29,8 @@ pub struct Hand {
     pub is_theirs: bool,
     /// Somebody has chosen the height, or turned it so that it does not go on: it stands freely then, wherever the end is.
     pub is_free: bool,
+    /// Shift is held: it does not snap for now, whatever fits.
+    pub is_loose: bool,
     /// Somebody has turned it where no road goes on: over another block it is not turned for them.
     pub is_turned: bool,
     /// It was asked for as what the road still needs: it goes to the end of the road, wherever the pointer is.
@@ -42,6 +46,7 @@ impl Hand {
             is_picked,
             is_theirs: false,
             is_free: false,
+            is_loose: false,
             is_turned: false,
             is_wanted: false,
         }
@@ -127,12 +132,29 @@ pub fn see(
         let away = |c: &[u8; 3]| (x - i32::from(c[0])).abs().max((z - i32::from(c[2])).abs());
         cells.is_ok_and(|all| all.iter().any(|c| away(c) <= SNAPS))
     };
-    let snapped = end.and(ways).filter(|w| {
-        let way = w.get(hand.way % w.len().max(1)).copied();
-        !hand.is_free && way.is_some_and(|b| hand.is_wanted || over.is_none_or(|o| near(b, o)))
-    });
-    let (block, snaps) = match snapped {
-        Some(ways) => (ways[hand.way % ways.len()], true),
+    let env = layout.environment();
+    let is_one_way = has_direction(kit.library().catalog.env(env), hand.id);
+    // Whoever has turned or raised it has it back on the road as soon as it is there as the road goes.
+    let is_as_it_goes = |b: &Block| {
+        let turned = Block {
+            turn: hand.turn,
+            ..*b
+        };
+        let is_turned_so = b.turn == hand.turn || !is_one_way && kit.is_alike(env, *b, turned);
+        b.cell[1] == row && is_turned_so
+    };
+    let near_or_wanted = |b: &Block| hand.is_wanted || over.is_none_or(|o| near(*b, o));
+    let way = end
+        .and(ways)
+        .filter(|_| !hand.is_loose)
+        .and_then(|ways| match hand.is_free {
+            true => ways.iter().find(|b| is_as_it_goes(b) && near_or_wanted(b)),
+            false => ways
+                .get(hand.way % ways.len().max(1))
+                .filter(|b| near_or_wanted(b)),
+        });
+    let (block, snaps) = match way {
+        Some(way) => (*way, true),
         None => {
             let free = around(kit, layout, hand, over?, row)?;
             (instead(kit, layout, hand, over?).unwrap_or(free), false)

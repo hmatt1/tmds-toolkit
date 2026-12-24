@@ -1,8 +1,7 @@
-//! A tab that is hidden or closed: tracks that are built here and are not in the library as they are now are put where a browser keeps them at once
-//! (`library/left_tracks.rs`). No frame comes any more then, and the database answers too late. Finished drives have the same for themselves.
+//! A tab that is hidden or closed: tracks that are built here and are not in the library as they are now are put where a browser keeps them at once.
+//! No frame comes any more then, and the database answers too late. Finished drives have the same for themselves.
 //!
-//! Each window has its own place. If this one comes back, it goes on storing, and empties its place when everything is written. If not, the next visit
-//! finds it.
+//! What is put where, and when it goes, is in `library/left_tracks.rs`. Here is only the browser.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -13,9 +12,7 @@ use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
 
 use crate::library::index::Meant;
-use crate::library::left_tracks::{self, LeftTrack};
-
-const PLACE: &str = "tmds-toolkit.tracks.";
+use crate::library::left_tracks::{LeftTrack, Places, Shelf};
 
 type Bases = BTreeMap<u32, Option<Meant>>;
 
@@ -23,33 +20,41 @@ fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-fn places(storage: &web_sys::Storage) -> Vec<String> {
-    let all = (0..storage.length().unwrap_or(0)).filter_map(|i| storage.key(i).ok().flatten());
-    all.filter(|k| k.starts_with(PLACE)).collect()
+impl Shelf for web_sys::Storage {
+    fn names(&self) -> Vec<String> {
+        let all = (0..self.length().unwrap_or(0)).filter_map(|i| self.key(i).ok().flatten());
+        all.collect()
+    }
+
+    fn get(&self, name: &str) -> Option<String> {
+        self.get_item(name).ok().flatten()
+    }
+
+    fn set(&mut self, name: &str, text: &str) -> bool {
+        self.set_item(name, text).is_ok()
+    }
+
+    fn remove(&mut self, name: &str) {
+        let _ = self.remove_item(name);
+    }
 }
 
 pub struct Goes {
-    own: Rc<str>,
-    /// Something is in it.
-    is_used: Rc<Cell<bool>>,
+    places: Rc<RefCell<Places>>,
     /// What the library has of each track.
     bases: Rc<RefCell<Bases>>,
-    /// Those of others that were read, with what was in them: they are emptied when their tracks are written.
-    others: Vec<(String, String)>,
-    was_read: bool,
+    /// The person wants this browser to keep their files.
+    may_keep: Rc<Cell<bool>>,
     listener: Option<Closure<dyn FnMut(web_sys::Event)>>,
 }
 
 impl Goes {
     pub fn new(studio: Studio) -> Self {
         let number = (web_sys::js_sys::Math::random() * 1e15) as u64;
-        let own: Rc<str> = format!("{PLACE}{number}").into();
         let mut goes = Self {
-            own: Rc::clone(&own),
-            is_used: Rc::default(),
+            places: Rc::new(RefCell::new(Places::new(number))),
             bases: Rc::default(),
-            others: Vec::new(),
-            was_read: false,
+            may_keep: Rc::default(),
             listener: None,
         };
         let Some(window) = web_sys::window() else {
@@ -59,13 +64,18 @@ impl Goes {
             return goes;
         };
         let page = document.clone();
-        let (is_used, bases) = (Rc::clone(&goes.is_used), Rc::clone(&goes.bases));
+        let (places, bases) = (Rc::clone(&goes.places), Rc::clone(&goes.bases));
+        let may_keep = Rc::clone(&goes.may_keep);
         let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
             // The same for a tab that is shown again: then there is nothing to do. One that goes need not have been hidden before.
             if e.type_() == "visibilitychange" && !page.hidden() {
                 return;
             }
-            let Ok(bases) = bases.try_borrow() else {
+            // With the box unticked nothing of theirs is kept, this neither. The page has asked whether it may be left.
+            if !may_keep.get() {
+                return;
+            }
+            let (Ok(bases), Ok(mut places)) = (bases.try_borrow(), places.try_borrow_mut()) else {
                 return;
             };
             let files = studio.tracks_not_stored();
@@ -74,11 +84,10 @@ impl Goes {
                 bytes,
             };
             let all: Vec<LeftTrack> = files.into_iter().map(one).collect();
-            let Some(storage) = storage().filter(|_| !all.is_empty()) else {
+            let Some(mut storage) = storage() else {
                 return;
             };
-            is_used.set(true);
-            if storage.set_item(&own, &left_tracks::to_text(&all)).is_err() {
+            if !places.leave(&mut storage, &all) {
                 log::warn!("the browser does not keep what is not stored yet");
             }
         });
@@ -94,54 +103,25 @@ impl Goes {
         goes
     }
 
-    pub fn tell(&mut self, bases: Bases) {
+    pub fn tell(&mut self, bases: Bases, may_keep: bool) {
         self.bases.replace(bases);
+        self.may_keep.set(may_keep);
     }
 
-    /// Everything is written: the places are emptied, but for one in which another tab has left more since.
     pub fn nothing_is_left(&mut self) {
-        // Asked in every frame.
-        if !self.is_used.replace(false) && self.others.is_empty() {
-            return;
+        if let Some(mut storage) = storage() {
+            self.places.borrow_mut().nothing_is_left(&mut storage);
         }
-        let Some(storage) = storage() else { return };
-        for (place, was) in self.others.drain(..) {
-            if storage.get_item(&place).ok().flatten().as_ref() == Some(&was) {
-                let _ = storage.remove_item(&place);
-            }
-        }
-        let _ = storage.remove_item(&self.own);
     }
 
-    /// What other windows have not written, once. One of them may still be open: the same bytes are only stored once.
     pub fn left_by_others(&mut self) -> Vec<LeftTrack> {
-        if std::mem::replace(&mut self.was_read, true) {
-            return Vec::new();
-        }
-        let Some(storage) = storage() else {
-            return Vec::new();
-        };
-        let mut all = Vec::new();
-        for place in places(&storage) {
-            let text = storage.get_item(&place).ok().flatten();
-            // What a newer version has left stays where it is.
-            if let Some(text) = text
-                && let Some(tracks) = left_tracks::from_text(&text)
-            {
-                all.extend(tracks);
-                self.others.push((place, text));
-            }
-        }
-        all
+        let storage = storage();
+        storage.map_or_else(Vec::new, |s| self.places.borrow_mut().left_by_others(&s))
     }
 
-    /// Everything is forgotten, whoever has put it there.
     pub fn forget(&mut self) {
-        self.others.clear();
-        if let Some(storage) = storage() {
-            for place in places(&storage) {
-                let _ = storage.remove_item(&place);
-            }
+        if let Some(mut storage) = storage() {
+            self.places.borrow_mut().forget(&mut storage);
         }
     }
 }

@@ -24,6 +24,8 @@ use crate::library::store::{Answer, Trouble};
 
 /// So long after the last change a track is stored.
 const REST: Duration = Duration::from_secs(1);
+/// So long after somebody else was at the storage it is tried again.
+const AGAIN: Duration = Duration::from_secs(2);
 /// So long a window that is closed stays for what is still being stored.
 const LAST: Duration = Duration::from_secs(5);
 
@@ -41,6 +43,8 @@ struct Link {
     writing: Option<(String, u64)>,
     /// Why it could not be stored. It is tried again with the next change.
     trouble: Option<Trouble>,
+    /// Another window was at the storage: it is tried again by itself then.
+    again: Option<Instant>,
     /// The library has newer bytes, which are to come in here.
     is_old: bool,
     /// It is stored without a rest.
@@ -63,6 +67,7 @@ impl Link {
             since: Instant::now(),
             writing: None,
             trouble: None,
+            again: None,
             is_old: false,
             at_once: false,
             to_bin: false,
@@ -91,6 +96,8 @@ pub struct Built {
     none_in: Cell<Option<(u64, usize)>>,
     /// They come back with the next game.
     pub left: Vec<LeftTrack>,
+    /// Of those the ones that this game or this version cannot open. They are only here, and are tried again with the next game.
+    pub unopened: Vec<LeftTrack>,
     /// What tracks are called, by their files: the list only says which kind of track each is.
     names: HashMap<String, String>,
     /// In the bin of the list with this number every track has its name, as far as it can be read.
@@ -108,6 +115,12 @@ impl Built {
         self.links.iter().find(is_it).map(|l| l.number)
     }
 
+    /// Whether nothing of a track is only in this window: neither one that could not be stored, nor one that waits to be opened.
+    #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+    pub fn is_all_stored(&self) -> bool {
+        self.left.is_empty() && self.unopened.is_empty() && self.links.iter().all(Link::is_stored)
+    }
+
     /// Whether something is still to be stored, or being stored, and it can work out.
     pub fn waits(&self) -> bool {
         let waits = |l: &Link| !l.is_stored() && l.trouble.is_none();
@@ -116,9 +129,11 @@ impl Built {
 
     /// The game is closed: its tracks have gone out of the project.
     fn clear(&mut self) {
+        let mut left = std::mem::take(&mut self.left);
+        left.append(&mut self.unopened);
         *self = Self {
             not_ours: std::mem::take(&mut self.not_ours),
-            left: std::mem::take(&mut self.left),
+            left,
             names: std::mem::take(&mut self.names),
             own_loads: self.own_loads,
             closing: self.closing,
@@ -133,7 +148,9 @@ impl Built {
 
     /// Something may be better now: what could not be stored is tried again.
     pub fn try_again(&mut self) {
-        self.links.iter_mut().for_each(|l| l.trouble = None);
+        self.links
+            .iter_mut()
+            .for_each(|l| (l.trouble, l.again) = (None, None));
     }
 
     /// Another list has come, or none. Whether it was asked for because of something of ours.
@@ -146,6 +163,12 @@ impl Built {
     /// The window should be closed by now, and something is not stored yet.
     fn is_late(&self) -> bool {
         self.closing.is_some_and(|since| since.elapsed() > LAST)
+    }
+
+    /// What a thing of the library is called for the person. The list says of a track only which kind it is, but its file has the name.
+    pub fn called<'a>(&'a self, item: &'a Item) -> &'a str {
+        let own = (item.own_kind() == TRACK).then(|| self.name_in(item.own_file()));
+        own.flatten().unwrap_or(&item.name)
     }
 
     /// What a track is called, by the hash of its file.
@@ -226,10 +249,12 @@ impl TmdsApp {
             return None;
         }
         let waits = |l: &&Link| l.stored != l.seen && l.writing.is_none() && l.trouble.is_none();
-        let waiting = self.desk.built.links.iter().filter(waits);
-        waiting
-            .map(|l| REST.saturating_sub(l.since.elapsed()))
-            .min()
+        let links = &self.desk.built.links;
+        let rests = links.iter().filter(waits);
+        let rests = rests.map(|l| REST.saturating_sub(l.since.elapsed()));
+        let again = links.iter().filter_map(|l| l.again);
+        let again = again.map(|at| at.saturating_duration_since(Instant::now()));
+        rests.chain(again).min()
     }
 
     /// Another list has come.
@@ -289,6 +314,12 @@ impl TmdsApp {
         if desk.library.is_busy() || !desk.library.keeps_new() {
             return;
         }
+        for l in &mut self.desk.built.links {
+            if l.again.take_if(|at| *at <= Instant::now()).is_some() {
+                l.trouble = None;
+            }
+        }
+        let desk = &self.desk;
         let open = {
             let session = self.host.shell().session();
             let s = session.state();
@@ -380,6 +411,12 @@ impl TmdsApp {
             Err(Trouble::Changed) => {
                 let number = link.number;
                 self.split_track(number);
+            }
+            Err(Trouble::Busy) if !link.to_bin => {
+                // Nobody has to be told of that: a moment later there is room.
+                (link.trouble, link.again) = (Some(Trouble::Busy), Some(Instant::now() + AGAIN));
+                say("another window is at the storage: the track is tried again");
+                self.desk.built.own_loads += 1;
             }
             Err(why) => {
                 link.trouble = Some(why);
@@ -590,8 +627,15 @@ impl TmdsApp {
                 .built(number)
                 .map(|t| t.name.to_string())
         };
+        let mut links = self.desk.built.links.iter();
+        let has_older = links.any(|l| l.number == number && l.item.is_some());
         if let Some(name) = name {
-            let text = format!("\"{name}\" is not stored. Delete it for good?");
+            let text = match has_older {
+                true => format!(
+                    "What you have built on \"{name}\" since it was stored last is only here. Delete that for good? The track stays as it was stored."
+                ),
+                false => format!("\"{name}\" is not stored. Delete it for good?"),
+            };
             self.name_it(text, true, vec![Do::DeleteTrack(number)]);
         }
     }
@@ -600,6 +644,15 @@ impl TmdsApp {
         self.host.shell().session().drop_track(number);
         self.desk.built.links.retain(|l| l.number != number);
         self.desk.built.none_in.set(None);
+    }
+
+    /// Everything is to be forgotten: no track is stored any more, nor put aside when the game is closed.
+    pub(super) fn forget_tracks(&mut self) {
+        let mut session = self.host.shell().session();
+        let all: Vec<u32> = session.track_versions().into_iter().map(|t| t.0).collect();
+        all.into_iter().for_each(|n| session.drop_track(n));
+        drop(session);
+        self.desk.built.forget();
     }
 
     // --- without its game, and without its window --------------------------------------------------------------
@@ -611,7 +664,7 @@ impl TmdsApp {
         let session = self.host.shell().session();
         let built = &mut self.desk.built;
         for l in built.links.iter().filter(|l| !l.is_stored()) {
-            if let Some(bytes) = session.track_file(l.number) {
+            if let Some(bytes) = session.track_to_put_aside(l.number) {
                 let base = l.item.clone();
                 built.left.push(LeftTrack { base, bytes });
             }
@@ -630,28 +683,41 @@ impl TmdsApp {
         if !has_blocks || self.next_track().is_some() {
             return;
         }
+        let mut why = Vec::new();
         for one in std::mem::take(&mut self.desk.built.left) {
             // It was stored after all.
             if self.desk.library.with_file(&hash_of(&one.bytes)).is_some() {
                 continue;
             }
             if let Err(e) = self.bring_left_track(&one) {
+                // The others come all the same. This one is set aside, and is not tried again before there is another game.
                 say("a track that was not stored cannot be opened");
-                let text = format!(
-                    "A track that was not stored can't be opened: {}.",
-                    e.message
-                );
-                self.warn(text, None);
-                self.desk.built.left.push(one);
-                break;
+                why.push(e.message);
+                self.desk.built.unopened.push(one);
             }
+            // The next one may be the same track.
+            self.see_changes();
         }
+        let text = match &why[..] {
+            [] => return,
+            [why] => format!("A track that was not stored can't be opened: {why}."),
+            [why, ..] => format!(
+                "{} tracks that were not stored can't be opened. The first one: {why}.",
+                self.desk.built.unopened.len()
+            ),
+        };
+        self.warn(text, None);
     }
 
     fn bring_left_track(&mut self, one: &LeftTrack) -> Result<(), tmds_session::Error> {
         let mut session = self.host.shell().session();
         let links = &mut self.desk.built.links;
         let same = session.track_of_file(&one.bytes);
+        // Two windows have left the same.
+        let is_same = |n: u32| session.is_as_in(n, &one.bytes);
+        if same.is_some_and(is_same) {
+            return Ok(());
+        }
         let same = same.and_then(|n| links.iter_mut().find(|l| l.number == n));
         match same {
             // Nobody has changed it since: it goes on where it was.
@@ -675,18 +741,18 @@ impl TmdsApp {
     /// Without a game: those that wait for one are only here, and go with the window.
     fn tell_left_tracks(&mut self) {
         let library = &self.desk.library;
-        let left = self.desk.built.left.iter();
+        let left = self.desk.built.left.iter().chain(&self.desk.built.unopened);
         let lost = left.filter(|t| library.with_file(&hash_of(&t.bytes)).is_none());
         let names = lost.map(|t| build::name_of(&t.bytes).unwrap_or_default());
         self.host.open_tracks = names.map(|n| format!("the track \"{n}\"")).collect();
     }
 
     /// What a tab that goes would leave behind, by the numbers of the tracks. In a browser no frame comes any more then.
-    fn tell_bases(&mut self) {
+    fn tell_bases(&mut self, may_keep: bool) {
         let links = self.desk.built.links.iter();
         let bases = links.map(|l| (l.number, l.item.clone()));
         let bases: BTreeMap<u32, Option<Meant>> = bases.collect();
-        self.host.tell_bases(bases);
+        self.host.tell_bases(bases, may_keep);
     }
 
     // --- the names, for the bin --------------------------------------------------------------------------------
@@ -738,11 +804,17 @@ impl TmdsApp {
         }
         session.set_tracks_are_stored(can);
         drop(session);
+        // Those that cannot be opened are named as well: they go with the window like all.
+        let unopened = self.desk.built.unopened.iter();
+        only_open.extend(unopened.map(|t| match build::name_of(&t.bytes) {
+            Some(name) => format!("the track \"{name}\""),
+            None => "a track that can't be opened".to_owned(),
+        }));
         self.host.open_tracks = only_open;
         self.host.keeping |= can && self.desk.built.waits();
-        self.tell_bases();
+        self.tell_bases(can);
         #[cfg(target_arch = "wasm32")]
-        if self.desk.built.left.is_empty() && !self.desk.built.waits() {
+        if self.desk.built.is_all_stored() {
             self.host.nothing_is_left();
         }
     }
@@ -755,6 +827,10 @@ impl TmdsApp {
         }
         self.see_changes();
         let built = &mut self.desk.built;
+        if built.closing.is_none() {
+            // Once more, whatever was in the way: before anybody is asked.
+            built.try_again();
+        }
         built.closing.get_or_insert_with(Instant::now);
         built.links.iter_mut().for_each(|l| l.at_once = true);
         // Its answers come here: a window that nobody sees has no frames.

@@ -1,10 +1,14 @@
-//! `tmds sounds list|export`: the sound effects (`docs/formats/sound.md`).
+//! `tmds sounds list|export`: the sound effects and the music (`docs/formats/sound.md`).
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::Arc;
 
 use tmds_core::rom::Rom;
-use tmds_core::sound::{Pcm, Playback, SOUND_DATA_PATH, SoundEffect, SoundLibrary};
+use tmds_core::sound::{
+    MIXER_HZ, Music, Pcm, Playback, SOUND_DATA_PATH, Song, SoundEffect, SoundLibrary,
+    listening_copy,
+};
 
 use crate::images_cmd::{FileNames, array, object, or_null, quoted};
 
@@ -19,12 +23,19 @@ pub fn load<'a>(rom: &Rom<'a>) -> Result<(&'a [u8], SoundLibrary)> {
     Ok((archive, library))
 }
 
+/// The library's pieces of music, in its order.
+pub fn songs(archive: &[u8], l: &SoundLibrary) -> Result<Vec<Song>> {
+    let open = |m: &Music| m.open(archive).map_err(|e| e.to_string().into());
+    l.music.iter().map(open).collect()
+}
+
 /// Where a loop goes back to, in seconds.
 fn loop_start_s(e: &SoundEffect) -> Option<f64> {
     e.wave.loop_start().map(|s| s as f64 / e.wave.rate_hz())
 }
 
-pub fn list_text(l: &SoundLibrary) -> String {
+/// `songs`: those of the library.
+pub fn list_text(l: &SoundLibrary, songs: &[Song]) -> String {
     let mut o = String::new();
     let _ = writeln!(
         o,
@@ -50,18 +61,27 @@ pub fn list_text(l: &SoundLibrary) -> String {
     }
     let _ = writeln!(
         o,
-        "\nMusic (stored as notes, which this tool does not play):"
+        "\nMusic, played from the game's notes on its own instruments:\n{:<28} {:<26} {:>7} {:>13}  use",
+        "id", "title", "seconds", "goes back to"
     );
-    for m in &l.music {
-        let _ = writeln!(o, "{:<28} {}", m.name, m.title);
+    for (m, s) in l.music.iter().zip(songs) {
+        let _ = writeln!(
+            o,
+            "{:<28} {:<26} {:>7.2} {:>13.2}  {}",
+            m.id,
+            m.title,
+            s.duration_s(),
+            s.loop_start_s(),
+            m.played()
+        );
     }
     o
 }
 
 /// `tmds sounds list --json`: `effects` and `music`. The unit is in the key: `_s` seconds, `_hz` samples per second (not
-/// a whole number), `_samples` samples of the exported file. `used_by_the_game` and `changes_while_driving` are null for
+/// a whole number), `_samples` samples of the exported file, `_bpm` beats per minute. `used_by_the_game` and `changes_while_driving` are null for
 /// an effect this tool does not know.
-pub fn list_json(l: &SoundLibrary) -> String {
+pub fn list_json(l: &SoundLibrary, songs: &[Song]) -> String {
     let effects = l.effects.iter().map(|e| {
         let start = e.wave.loop_start();
         let known = |b: bool| or_null((e.playback != Playback::Unknown).then(|| b.to_string()));
@@ -88,10 +108,21 @@ pub fn list_json(l: &SoundLibrary) -> String {
         ])
     });
     let effects: Vec<String> = effects.collect();
-    let music = l
-        .music
-        .iter()
-        .map(|m| object(&[("name", quoted(&m.name)), ("title", quoted(&m.title))]));
+    let music = l.music.iter().zip(songs).map(|(m, s)| {
+        let [tracks, notes, instruments] = s.counts();
+        object(&[
+            ("id", quoted(&m.id)),
+            ("name", quoted(&m.name)),
+            ("title", quoted(&m.title)),
+            ("played", quoted(m.played())),
+            ("length_s", format!("{:.4}", s.duration_s())),
+            ("loop_start_s", format!("{:.4}", s.loop_start_s())),
+            ("tempo_bpm", s.tempo().to_string()),
+            ("tracks", tracks.to_string()),
+            ("notes", notes.to_string()),
+            ("instruments", instruments.to_string()),
+        ])
+    });
     format!(
         "{{\"effects\": [{}],\n\"music\": {}}}\n",
         effects.join(",\n "),
@@ -99,17 +130,46 @@ pub fn list_json(l: &SoundLibrary) -> String {
     )
 }
 
-/// The effects with these ids (letters in any case), each once, or all.
-pub fn select<'l>(l: &'l SoundLibrary, ids: &[String]) -> Result<Vec<&'l SoundEffect>> {
-    if ids.is_empty() {
-        return Ok(l.effects.iter().collect());
+/// Something that can be exported.
+#[derive(Clone, Copy)]
+pub enum Sound<'l> {
+    Effect(&'l SoundEffect),
+    Music(&'l Music),
+}
+
+impl<'l> Sound<'l> {
+    fn id(self) -> &'l str {
+        match self {
+            Self::Effect(e) => &e.id,
+            Self::Music(m) => &m.id,
+        }
     }
-    let mut found: Vec<&SoundEffect> = Vec::new();
+
+    fn file(self, archive: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Self::Effect(e) => wav(&e.decode(archive)?),
+            Self::Music(m) => music_wav(m.open(archive)?),
+        }
+    }
+}
+
+/// The effects and pieces of music with these ids (letters in any case), each once; with `music` all pieces as well. Without either: all effects.
+pub fn select<'l>(l: &'l SoundLibrary, ids: &[String], music: bool) -> Result<Vec<Sound<'l>>> {
+    if ids.is_empty() && !music {
+        return Ok(l.effects.iter().map(Sound::Effect).collect());
+    }
+    let mut found: Vec<Sound<'l>> = Vec::new();
     for id in ids {
-        let e = l.effect(id);
+        let e = l.effect(id).map(Sound::Effect);
+        let e = e.or_else(|| l.piece(id).map(Sound::Music));
         let e = e.ok_or_else(|| format!("no sound {id:?} (`tmds sounds list` shows the ids)"))?;
-        if !found.iter().any(|f| f.id == e.id) {
+        if !found.iter().any(|f| f.id() == e.id()) {
             found.push(e);
+        }
+    }
+    for m in l.music.iter().filter(|_| music) {
+        if !found.iter().any(|f| f.id() == m.id) {
+            found.push(Sound::Music(m));
         }
     }
     Ok(found)
@@ -118,8 +178,23 @@ pub fn select<'l>(l: &'l SoundLibrary, ids: &[String]) -> Result<Vec<&'l SoundEf
 /// A WAV file: 16-bit, one channel, at the recording's rate rounded to whole Hz, and with the loop in a `smpl` chunk,
 /// which samplers read and players ignore.
 pub fn wav(pcm: &Pcm) -> Result<Vec<u8>> {
-    let rate = pcm.rate_hz().round() as u32;
-    let data_bytes = 2 * pcm.samples().len();
+    riff(pcm.samples(), 1, pcm.rate_hz(), pcm.loop_start())
+}
+
+/// A piece of music as a WAV file: 16-bit, two channels, at the rate at which the DS mixes. All of it, then it goes back once and fades out.
+pub fn music_wav(song: Song) -> Result<Vec<u8>> {
+    riff(&listening_copy(&Arc::new(song)), 2, MIXER_HZ, None)
+}
+
+fn riff(
+    samples: &[i16],
+    channels: u16,
+    rate_hz: f64,
+    loop_start: Option<usize>,
+) -> Result<Vec<u8>> {
+    let rate = rate_hz.round() as u32;
+    let data_bytes = 2 * samples.len();
+    let frame = 2 * u32::from(channels);
     let mut chunks = Vec::with_capacity(data_bytes + 128);
     let mut chunk = |name: &[u8; 4], words: &[u32]| -> Result<()> {
         chunks.extend(name);
@@ -127,14 +202,17 @@ pub fn wav(pcm: &Pcm) -> Result<Vec<u8>> {
         chunks.extend(words.iter().flat_map(|w| w.to_le_bytes()));
         Ok(())
     };
-    // PCM and one channel; bytes per second; 2 bytes per sample of 16 bits.
-    let bytes_per_second = rate.checked_mul(2).ok_or("the rate is too high")?;
-    chunk(
-        b"fmt ",
-        &[1 | 1 << 16, rate, bytes_per_second, 2 | 16 << 16],
-    )?;
-    if let (Some(start), Some(last)) = (pcm.loop_start(), pcm.samples().len().checked_sub(1)) {
-        let period_ns = (1e9 / pcm.rate_hz()).round() as u32;
+    // PCM; bytes per second; bytes for all channels, and 16 bits for each.
+    let bytes_per_second = rate.checked_mul(frame).ok_or("the rate is too high")?;
+    let format = [
+        1 | u32::from(channels) << 16,
+        rate,
+        bytes_per_second,
+        frame | 16 << 16,
+    ];
+    chunk(b"fmt ", &format)?;
+    if let (Some(start), Some(last)) = (loop_start, samples.len().checked_sub(1)) {
+        let period_ns = (1e9 / rate_hz).round() as u32;
         let (start, last) = (u32::try_from(start)?, u32::try_from(last)?);
         // Maker, product, period, note 60, fine tuning, two of time code, one loop, no extra data; then the loop:
         // number, forward, first and last sample, fraction, for ever.
@@ -145,7 +223,7 @@ pub fn wav(pcm: &Pcm) -> Result<Vec<u8>> {
     }
     chunks.extend(b"data");
     chunks.extend(u32::try_from(data_bytes)?.to_le_bytes());
-    chunks.extend(pcm.samples().iter().flat_map(|s| s.to_le_bytes()));
+    chunks.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
 
     let mut out = b"RIFF".to_vec();
     out.extend(u32::try_from(chunks.len() + 4)?.to_le_bytes());
@@ -154,15 +232,15 @@ pub fn wav(pcm: &Pcm) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Writes the effects as WAV, one after the other. Returns how many.
-pub fn export(archive: &[u8], effects: &[&SoundEffect], outdir: &Path) -> Result<usize> {
+/// Writes them as WAV, one after the other. Returns how many.
+pub fn export(archive: &[u8], sounds: &[Sound<'_>], outdir: &Path) -> Result<usize> {
     let mut names = FileNames::default();
-    for e in effects {
-        let path = outdir.join(names.next(&e.id, "wav"));
-        std::fs::write(&path, wav(&e.decode(archive)?)?)
+    for s in sounds {
+        let path = outdir.join(names.next(s.id(), "wav"));
+        std::fs::write(&path, s.file(archive)?)
             .map_err(|e| format!("writing {}: {e}", path.display()))?;
     }
-    Ok(effects.len())
+    Ok(sounds.len())
 }
 
 #[cfg(test)]
@@ -170,7 +248,7 @@ mod tests {
     use super::*;
     use crate::images_cmd::json::{J, parse};
     use std::collections::BTreeSet;
-    use tmds_core::sound::{Music, SoundGroup, Wave};
+    use tmds_core::sound::{SoundGroup, Wave};
 
     /// A 16-bit wave of four samples, with its loop from the third.
     fn wave(looped: bool) -> (Vec<u8>, Wave) {
@@ -181,6 +259,14 @@ mod tests {
         w.extend([1i16, -2, 300, -400].iter().flat_map(|s| s.to_le_bytes()));
         let wave = Wave::parse(&w, 0).unwrap();
         (w, wave)
+    }
+
+    fn piece(id: &str) -> Music {
+        Music {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            title: id.to_owned(),
+        }
     }
 
     fn library() -> SoundLibrary {
@@ -198,26 +284,23 @@ mod tests {
                 effect("x/skid", "Skid", Playback::Skid, true),
                 effect("x/lap", "Lap", Playback::Never, false),
             ],
-            music: vec![Music {
-                name: "SEQARC_Z".to_owned(),
-                title: "Some music".to_owned(),
-            }],
+            music: Vec::new(),
         }
     }
 
     #[test]
     fn lists() {
-        let t = list_text(&library());
+        let t = list_text(&library(), &[]);
         let lines: Vec<&str> = t.lines().collect();
-        assert_eq!(lines.len(), 6);
+        assert_eq!(lines.len(), 6, "{t}");
         assert!(
             lines[1].contains("yes") && lines[1].contains("fades in"),
             "{t}"
         );
         assert!(lines[2].ends_with("not used by the game"), "{t}");
-        assert!(lines[5].starts_with("SEQARC_Z") && lines[5].ends_with("Some music"));
+        assert!(lines[4].starts_with("Music") && lines[5].ends_with("use"));
 
-        let j = parse(&list_json(&library()));
+        let j = parse(&list_json(&library(), &[]));
         let [skid, lap] = j.get("effects").arr() else {
             panic!("two effects")
         };
@@ -229,30 +312,43 @@ mod tests {
         assert_eq!(skid.get("length_s").num(), 0.0004);
         assert_eq!(lap.get("used_by_the_game"), &J::Bool(false));
         assert_eq!(lap.get("loop_start_s"), &J::Null);
-        assert_eq!(j.get("music").arr()[0].get("title").str(), "Some music");
+        assert!(j.get("music").arr().is_empty());
     }
 
     #[test]
     fn ids_are_checked() {
-        let l = library();
-        assert_eq!(select(&l, &[]).unwrap().len(), 2);
-        let one = select(&l, &["X/Lap".to_owned()]).unwrap();
-        assert_eq!(one[0].title, "Lap");
-        assert!(select(&l, &["lap".to_owned()]).is_err());
-        let twice = ["x/lap", "X/LAP"].map(str::to_owned);
-        assert_eq!(select(&l, &twice).unwrap().len(), 1);
+        let mut l = library();
+        l.music = ["one", "two"].map(piece).into();
+        let ids = |ids: &[&str], music| {
+            let ids: Vec<String> = ids.iter().map(|i| (*i).to_owned()).collect();
+            let found = select(&l, &ids, music).ok()?;
+            Some(found.iter().map(|s| s.id()).collect::<Vec<_>>().join(" "))
+        };
+        let is = |found: Option<String>, want: &str| assert_eq!(found.as_deref(), Some(want));
+        is(ids(&[], false), "x/skid x/lap");
+        is(ids(&[], true), "one two");
+        is(ids(&["X/Lap"], false), "x/lap");
+        is(ids(&["x/lap", "X/LAP", "Two"], false), "x/lap two");
+        is(ids(&["two", "x/lap"], true), "two x/lap one");
+        assert_eq!(ids(&["lap"], true), None);
     }
 
     #[test]
     fn an_unknown_use_is_not_called_unused() {
         let mut l = library();
         l.effects[0].playback = Playback::Unknown;
-        let j = parse(&list_json(&l));
+        let j = parse(&list_json(&l, &[]));
         let e = &j.get("effects").arr()[0];
         assert_eq!(e.get("used_by_the_game"), &J::Null);
         assert_eq!(e.get("changes_while_driving"), &J::Null);
         assert_eq!(e.get("playback").str(), "unknown");
-        assert!(list_text(&l).lines().nth(1).unwrap().ends_with(" unknown"));
+        assert!(
+            list_text(&l, &[])
+                .lines()
+                .nth(1)
+                .unwrap()
+                .ends_with(" unknown")
+        );
     }
 
     /// Two ids that make the same file name are two files.
@@ -264,10 +360,20 @@ mod tests {
         l.effects[0].wave = plain;
         let dir = std::env::temp_dir().join(format!("tmds-sounds-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let count = export(&bytes, &select(&l, &[]).unwrap(), &dir);
+        let count = export(&bytes, &select(&l, &[], false).unwrap(), &dir);
         let files = ["x_lap.wav", "x_lap_2.wav"].map(|f| dir.join(f).is_file());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((count.unwrap(), files), (2, [true, true]));
+    }
+
+    #[test]
+    fn two_channels() {
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let file = riff(&[1, 2, 3, 4], 2, MIXER_HZ, None).unwrap();
+        assert_eq!(file[20..24], [1, 0, 2, 0]);
+        assert_eq!((word(&file, 24), word(&file, 28)), (32_728, 4 * 32_728));
+        assert_eq!(file[32..36], [4, 0, 16, 0]);
+        assert_eq!((word(&file, 40), file.len()), (8, 52));
     }
 
     #[test]
@@ -303,31 +409,45 @@ mod tests {
         let data = std::fs::read(path).expect("reading TMDS_ROM");
         let rom = Rom::open(&data).expect("the supported ROM");
         let (archive, l) = load(&rom).expect("sounds");
-        let j = parse(&list_json(&l));
+        let songs = songs(archive, &l).expect("the music");
+        let j = parse(&list_json(&l, &songs));
         assert_eq!(j.get("effects").arr().len(), 47);
         assert_eq!(j.get("music").arr().len(), 4);
+        for (m, text) in l.music.iter().zip(list_text(&l, &songs).lines().skip(51)) {
+            assert!(
+                text.starts_with(&m.id) && text.ends_with(m.played()),
+                "{text}"
+            );
+        }
         let looping = |e: &&J| e.get("loop_start_s") != &J::Null;
         assert_eq!(j.get("effects").arr().iter().filter(looping).count(), 14);
         let mut given = FileNames::default();
         let ids = l.effects.iter().map(|e| given.next(&e.id, "wav"));
+        let ids = ids.chain(l.music.iter().map(|m| format!("{}.wav", m.id)));
         let names: BTreeSet<String> = ids.collect();
-        assert_eq!(names.len(), 47);
+        assert_eq!(names.len(), 51);
         assert!(names.iter().all(|n| crate::safe_component(n)));
 
         let dir = std::env::temp_dir().join(format!("tmds-sounds-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let count = export(archive, &select(&l, &[]).unwrap(), &dir);
+        let mut all = select(&l, &[], false).unwrap();
+        assert_eq!(all.len(), 47, "without a word only the effects");
+        all.extend(select(&l, &[], true).unwrap());
+        let count = export(archive, &all, &dir);
         let sizes: Vec<u64> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|f| f.unwrap().metadata().unwrap().len())
             .collect();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!((count.unwrap(), sizes.len()), (47, 47));
-        // Header and samples; 68 bytes more for a loop.
+        assert_eq!((count.unwrap(), sizes.len()), (51, 51));
+        // Header and samples; 68 bytes more for a loop. Music has two channels, and fades for so long after its end.
         let samples: usize = l.effects.iter().map(|e| e.wave.sample_count()).sum();
+        let fade = (tmds_core::sound::FADE_S * MIXER_HZ) as usize;
+        let whole = |s: &Song| (s.duration_s() * MIXER_HZ) as usize;
+        let music: usize = songs.iter().map(|s| whole(s) + fade).sum();
         assert_eq!(
             sizes.iter().sum::<u64>(),
-            (47 * 44 + 14 * 68 + 2 * samples) as u64
+            (51 * 44 + 14 * 68 + 2 * samples + 4 * music) as u64
         );
     }
 }

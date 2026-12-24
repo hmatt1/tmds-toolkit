@@ -205,7 +205,8 @@ impl Studio {
             return Vec::new();
         };
         let all = s.tracks_not_stored().into_iter();
-        all.filter_map(|n| Some((n, s.track_file(n)?))).collect()
+        all.filter_map(|n| Some((n, s.track_to_put_aside(n)?)))
+            .collect()
     }
 
     /// See [`Session::track_of_last_step`].

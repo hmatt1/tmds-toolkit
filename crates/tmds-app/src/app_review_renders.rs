@@ -15,6 +15,8 @@ use crate::tracks::ghost_lines::renders::{folder, shoot};
 const DESKTOP: [u32; 2] = [1280, 800];
 const LAPTOP: [u32; 2] = [1000, 700];
 const PHONE: [u32; 2] = [390, 844];
+/// The same one on its side.
+const LYING: [u32; 2] = [844, 390];
 
 struct App<'g> {
     app: TmdsApp,
@@ -65,6 +67,15 @@ impl<'g> App<'g> {
         })
     }
 
+    /// A frame in which this happens.
+    fn with(&mut self, events: Vec<egui::Event>) {
+        let app = &mut self.app;
+        self.w.frame(events, |ui| {
+            app.host.turn_by(ui.ctx(), 1.0 / 60.0);
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
     /// Until nothing moves, or for so long that it does not matter: these pictures are for looking at.
     fn settle(&mut self) {
         let (start, mut calm) = (Instant::now(), 0);
@@ -103,6 +114,27 @@ impl<'g> App<'g> {
             pressed,
             repeat: false,
             modifiers: eframe::egui::Modifiers::NONE,
+        };
+        let app = &mut self.app;
+        self.w.frame(vec![event], |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+    }
+
+    /// A finger comes down in the middle of this text, or is lifted there.
+    fn finger(&mut self, text: &str, down: bool) {
+        use eframe::egui::{Event, TouchDeviceId, TouchId, TouchPhase};
+        let at = self.w.find(text).map(|r| r.center());
+        let event = Event::Touch {
+            device_id: TouchDeviceId(1),
+            id: TouchId(1),
+            phase: if down {
+                TouchPhase::Start
+            } else {
+                TouchPhase::End
+            },
+            pos: at.unwrap_or_else(|| panic!("no {text}:\n{}", self.w.text)),
+            force: None,
         };
         let app = &mut self.app;
         self.w.frame(vec![event], |ui| {
@@ -313,6 +345,67 @@ fn write_film_review_renders() {
     }
 }
 
+/// The way to a race on a phone, upright and on its side.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_phone_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_phone_review_renders") else {
+        return;
+    };
+    for size in [PHONE, LYING] {
+        let mut a = App::new(&shared, size, &dir);
+        a.save("phone_1_start");
+        a.add_the_game();
+        a.save("phone_2_game");
+        a.click_if_there("OK");
+        a.save("phone_3_race");
+        a.tell("phone_3_race");
+        a.click_if_there("List");
+        a.save("phone_4_list");
+        a.click_if_there("Stadium A2");
+        a.save("phone_5_chosen");
+        // As if the button had been touched.
+        crate::touch::set_used(&a.w.ctx, true);
+        a.at_the_wheel();
+        for _ in 0..30 {
+            a.frame();
+        }
+        a.save("phone_6_countdown");
+        let [w, h] = size.map(|v| v as f32);
+        let whole = egui::Rect::from_min_max(egui::pos2(8.0, 8.0), egui::pos2(w - 8.0, h - 8.0));
+        let layout = crate::touch::Layout::of(whole);
+        let at = |part| {
+            let place = layout.parts.iter().find(|(p, _)| *p == part);
+            place.expect("there").1.center()
+        };
+        let touch = |id, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase: egui::TouchPhase::Start,
+            pos,
+            force: None,
+        };
+        use crate::touch::Part;
+        a.with(vec![touch(1, at(Part::Gas))]);
+        for _ in 0..420 {
+            a.frame();
+        }
+        let left = at(Part::Steer) - egui::vec2(40.0, 0.0);
+        a.with(vec![touch(2, left)]);
+        for _ in 0..12 {
+            a.frame();
+        }
+        a.save("phone_7_driving");
+        a.tell("phone_7_driving");
+        a.with(vec![touch(3, at(Part::Button(tmds_session::Does::Pause)))]);
+        a.settle();
+        a.save("phone_8_paused");
+        a.click_if_there("Stop");
+        a.save("phone_9_stopped");
+    }
+}
+
 #[test]
 #[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
 fn write_app_review_renders() {
@@ -388,6 +481,70 @@ fn write_app_review_renders() {
         a.call("playback.pause", json!({}));
         a.click_if_there("Library");
         a.save("10_library");
+        a.click_if_there("Sounds");
+        a.click_if_there("Stadium race music");
+        a.save("11_music");
+    }
+}
+
+/// Building and driving with fingers, upright and on its side.
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_builder_touch_review_renders() {
+    let dir = folder();
+    let Some(shared) = gpu("write_builder_touch_review_renders") else {
+        return;
+    };
+    for (size, name) in [(PHONE, "upright"), ([844, 390], "lying")] {
+        let w = Window::new(Some(&shared), size);
+        let mut cc = eframe::CreationContext::_new_kittest(w.ctx.clone());
+        cc.wgpu_render_state.clone_from(&w.render_state);
+        let mut a = App {
+            app: TmdsApp::new(&cc, Library::new(Box::new(Memory::default()))),
+            w,
+            gpu: &shared,
+            dir: dir.clone(),
+        };
+        let rom = std::env::var_os("TMDS_ROM").expect("TMDS_ROM");
+        a.app.loader.load_path(&a.w.ctx, rom.into());
+        let patience = Patience::new();
+        while a.app.source_views.is_empty() || a.app.loader.is_busy() {
+            a.frame();
+            patience.check("the game");
+        }
+        a.settle();
+        a.click_if_there("OK");
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true }),
+        );
+        a.settle();
+        a.finger("Fits here", true);
+        a.finger("Fits here", false);
+        a.settle();
+        a.save(&format!("f0_{name}_building"));
+        a.grow(3, |_, fits| {
+            let is_straight = |f: &serde_json::Value| f["block"] == "sta/0x02";
+            fits.iter().position(is_straight).unwrap_or(0)
+        });
+        a.grow(1, |_, fits| {
+            let is_finish = |f: &serde_json::Value| f["block"] == "sta/0x07";
+            fits.iter().position(is_finish).unwrap_or(0)
+        });
+        a.settle();
+        a.finger("Test drive", true);
+        a.finger("Test drive", false);
+        a.press("Test drive");
+        a.until(|a| a.step() >= Some(-100));
+        a.finger("Gas", true);
+        a.until(|a| a.step() >= Some(60));
+        a.save(&format!("f1_{name}_driving"));
+        a.until(|a| a.w.text.contains("Drive again"));
+        a.finger("Gas", false);
+        for _ in 0..40 {
+            a.frame();
+        }
+        a.save(&format!("f2_{name}_finish"));
     }
 }
 
@@ -505,7 +662,47 @@ fn write_builder_review_renders() {
         a.save("d4_left_the_road");
         a.call("build.close", json!({}));
         a.settle();
-        a.click_if_there("List");
+        if a.w.find("Your tracks (").is_none() {
+            a.click("List");
+        }
+        a.click("Your tracks (");
         a.save("c4_your_tracks");
+        if size != DESKTOP {
+            continue;
+        }
+        // For the README.
+        a.call(
+            "build.new",
+            json!({ "environment": "stadium", "open": true, "name": "My first track" }),
+        );
+        let way = [0x02, 0x0c, 0x02, 0x18, 0x0f, 0x02, 0x0c, 0x08, 0x02];
+        a.grow(way.len(), |i, fits| {
+            let is_it = |f: &serde_json::Value| f["block"] == format!("sta/0x{:02x}", way[i]);
+            fits.iter().position(is_it).unwrap_or(0)
+        });
+        a.settle();
+        a.click("View");
+        a.click("Show all of it");
+        a.click_at(eframe::egui::pos2(size[0] as f32 - 60.0, 330.0));
+        let middle = eframe::egui::pos2(1150.0, 380.0);
+        for _ in 0..3 {
+            let wheel = eframe::egui::Event::MouseWheel {
+                unit: eframe::egui::MouseWheelUnit::Point,
+                delta: eframe::egui::vec2(0.0, 60.0),
+                phase: eframe::egui::TouchPhase::Move,
+                source: eframe::egui::MouseWheelSource::Wheel,
+                modifiers: eframe::egui::Modifiers::NONE,
+            };
+            let events = vec![eframe::egui::Event::PointerMoved(middle), wheel];
+            let app = &mut a.app;
+            a.w.frame(events, |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+        }
+        a.settle();
+        a.save("e0_readme");
+        let arrow = a.w.sound_arrow().expect("the arrow");
+        a.click_at(arrow);
+        a.save("e1_sound");
     }
 }

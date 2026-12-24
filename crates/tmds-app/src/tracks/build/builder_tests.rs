@@ -319,7 +319,9 @@ fn a_crowded_place_is_told_once() {
         };
         let has_pillars = |id: u8| w.catalog().pieces[&id].combo_parts.is_some();
         let mut all = s.v.builder.names.iter().map(|n| n.id);
-        all.find(|id| small(*id, 0) && small(*id, 1) && !has_pillars(*id))
+        // Another start would be one too many.
+        let is_plain = |id: u8| w.catalog().roles_of(id).is_empty();
+        all.find(|id| small(*id, 0) && small(*id, 1) && !has_pillars(*id) && is_plain(*id))
     };
     let id = id.expect("such a block");
     let block = |i: i32| json!({ "block": format!("sta/0x{id:02x}"), "cell": [3 + i % 3, i / 9, 3 + i / 3 % 3] });
@@ -332,12 +334,11 @@ fn a_crowded_place_is_told_once() {
     );
     s.call("build.place", json!({ "blocks": [block(10), block(11)] }));
     s.frames(2);
-    if s.work().missing.is_empty() {
-        assert!(s.says("close together"), "{}", s.w.text);
-        s.press("Show it");
-        s.frames(2);
-        assert!(!s.says("close together"));
-    }
+    assert_eq!(s.work().missing, []);
+    assert!(s.says("close together"), "{}", s.w.text);
+    s.press("Show it");
+    s.frames(2);
+    assert!(!s.says("close together"));
 }
 
 #[test]
@@ -959,9 +960,15 @@ fn a_test_drive_and_back() {
     assert_eq!(after("Back to building").as_deref(), Some("Esc"));
     s.down(Key::ArrowUp, true, false);
     s.until_step(5);
+    // The gas alone is no sign that somebody knows the others.
+    assert!(s.says("Esc: back to building"), "{}", s.w.text);
+    s.down(Key::ArrowLeft, true, false);
+    s.down(Key::ArrowLeft, false, false);
+    s.frames(1);
+    assert!(!s.says("Esc: back to building"));
     assert!(
-        !s.says("Esc: back to building"),
-        "whoever drives knows them"
+        !s.v.knows_keys(),
+        "the card about the keys comes with the first race"
     );
     for _ in 0..5000 {
         if s.says("Drive again") {
@@ -996,7 +1003,7 @@ fn a_test_drive_and_back() {
     s.down(Key::ArrowUp, false, false);
     s.frames(3);
     assert_eq!(s.everything(), before);
-    assert!(s.says(&format!("Your time: {said}.")), "{}", s.w.text);
+    assert!(s.says(&format!("Your best time: {said}.")), "{}", s.w.text);
     assert!(!s.says("not kept") && !s.says("You left the road here"));
     assert!(!s.v.playback.has_race());
     assert!(!s.w.host.shell().session().has_unsaved());
@@ -1058,7 +1065,7 @@ fn where_the_road_was_left() {
     s.down(Key::ArrowUp, false, false);
     s.frames(3);
     assert!(s.says("You left the road here"), "{}", s.w.text);
-    let at = s.work().left_at.expect("a place");
+    let (at, _) = s.work().left_at.expect("a place");
     let last = s.blocks().last().expect("a block").1.map(f32::from);
     let away = (at[0] - last[0] * 32.0)
         .abs()
@@ -1301,4 +1308,250 @@ fn another_track_from_elsewhere() {
         assert_eq!(s.blocks().len(), 2);
         assert!(s.says("Fits here"));
     }
+}
+
+/// Turned away from the road or raised, a block is loose. It is on the road again as soon as it is turned and as high as that goes on.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_loose_block_finds_the_road_again() {
+    let mut s = Site::new(DESKTOP);
+    s.press("Tight curve");
+    let on = s.on_the_road();
+    s.frame(vec![Event::PointerMoved(on)]);
+    s.frames(1);
+    let snaps = |s: &Site| s.work().seen.as_ref().map(|x| x.snaps);
+    let goes = s.work().seen.as_ref().expect("a place").block;
+    assert_eq!(snaps(&s), Some(true));
+    // Until it does not go on, and then the mouse moves: it follows that, and is still loose.
+    for _ in 0..4 {
+        s.key(Key::R, Modifiers::NONE);
+        if snaps(&s) == Some(false) {
+            break;
+        }
+    }
+    assert_eq!(snaps(&s), Some(false));
+    let away = on + vec2(0.0, 26.0);
+    s.frame(vec![Event::PointerMoved(away)]);
+    s.frames(1);
+    assert_eq!(snaps(&s), Some(false));
+    // Turned on, it is back on the road, without the mouse being anywhere else.
+    let mut turns = 0;
+    while snaps(&s) == Some(false) {
+        s.key(Key::R, Modifiers::NONE);
+        s.frame(vec![Event::PointerMoved(away + vec2(0.0, 1.0))]);
+        turns += 1;
+        assert!(turns < 5, "never again");
+    }
+    // Up and down again, with the mouse moving between.
+    s.frame(vec![Event::PointerMoved(on)]);
+    s.key(Key::PageUp, Modifiers::NONE);
+    assert_eq!(snaps(&s), Some(false));
+    s.frame(vec![Event::PointerMoved(away)]);
+    s.frames(1);
+    assert_eq!(snaps(&s), Some(false), "up there no road goes on");
+    s.key(Key::PageDown, Modifiers::NONE);
+    s.frame(vec![Event::PointerMoved(on)]);
+    s.frames(1);
+    assert_eq!(snaps(&s), Some(true));
+    assert_eq!(
+        s.work().seen.as_ref().expect("a place").block.cell[1],
+        goes.cell[1]
+    );
+}
+
+/// On a track without an open road the block that somebody has picked stays, whatever they undo, and whatever they call the track.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn what_was_picked_stays_in_the_hand() {
+    let mut s = whole(DESKTOP);
+    s.press("Put a checkpoint into the road");
+    assert!(s.says("Click on a straight piece of road"), "{}", s.w.text);
+    let c = s.blocks()[2].1.map(f32::from);
+    let at = s.place([c[0] * 32.0, 1.0, c[2] * 32.0]);
+    s.frame(vec![Event::PointerMoved(at)]);
+    s.frames(1);
+    let hand = s.work().hand;
+    assert!(hand.is_some());
+    s.call("build.set", json!({ "name": "Hill" }));
+    s.frames(2);
+    assert_eq!(s.work().hand, hand);
+    let before = s.blocks();
+    s.wait();
+    s.click(at);
+    s.frames(2);
+    assert_ne!(s.blocks(), before);
+    assert!(!s.says("The road is open here now."), "it goes through");
+    s.key(Key::Z, Modifiers::COMMAND);
+    s.frames(2);
+    assert_eq!(s.blocks(), before);
+    assert_eq!(
+        s.work().hand.map(|h| h.id),
+        hand.map(|h| h.id),
+        "to be put elsewhere"
+    );
+    // Something that the road does not go through: that is said at once, where it was all right before.
+    s.work_mut().hand = None;
+    let curve = s.v.builder.names.iter().find(|n| n.name == "Tight curve");
+    let curve = curve.expect("a curve").id;
+    s.work_mut().pick(curve);
+    s.frame(vec![Event::PointerMoved(at + vec2(1.0, 0.0))]);
+    s.frames(1);
+    s.wait();
+    s.click(at + vec2(1.0, 0.0));
+    s.frames(2);
+    assert!(!s.work().ends.is_empty(), "{:?}", s.blocks());
+    assert!(s.says("The road is open here now."), "{}", s.w.text);
+}
+
+impl Site {
+    fn finger(&mut self, id: u64, phase: egui::TouchPhase, pos: egui::Pos2) {
+        self.frame(vec![Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        }]);
+    }
+}
+
+/// On a phone the test drive has the fields for the thumbs, and the way back is always there, not only in a pause.
+#[test]
+#[ignore = "needs TMDS_ROM and a graphics card"]
+fn a_test_drive_with_two_thumbs() {
+    use egui::TouchPhase::{End, Start};
+    let gpu = crate::test_gpu::gpu("a_test_drive_with_two_thumbs");
+    for size in [[390, 844], [844, 390]] {
+        let mut s = Site::with(Window::new(gpu.as_ref(), size));
+        for _ in 0..3 {
+            s.v.builder.now += 1.0;
+            s.v.put_it_down();
+            s.frames(2);
+        }
+        s.tap_on("Test drive");
+        s.until_step(-120);
+        for said in ["Gas", "Brake", "Pause", "Restart", "Back to"] {
+            assert!(s.w.find(said).is_some(), "{size:?}: {said}: {}", s.w.text);
+        }
+        for no in ["keyboard", "accelerate", "Esc", "Stop"] {
+            assert!(!s.says(no), "{size:?}: {no}: {}", s.w.text);
+        }
+        let gas = s.w.find("Gas").expect("there").center();
+        s.finger(1, Start, gas);
+        s.until_step(60);
+        // With the thumb still on the gas.
+        let back = s.w.find("Back to").expect("there").center();
+        s.finger(2, Start, back);
+        s.finger(2, End, back);
+        s.frames(3);
+        assert!(!s.drives(), "{size:?}: {}", s.w.text);
+        s.finger(1, End, gas);
+        s.frames(3);
+        assert_eq!(s.blocks().len(), 4, "and nothing was built by it");
+        // In a pause it is there as well, and there is no other *Stop*.
+        s.tap_on("Test drive");
+        s.until_step(10);
+        s.tap_on("Pause");
+        s.frames(3);
+        assert!(s.says("Resume") && !s.says("Stop"), "{}", s.w.text);
+        s.tap_on("Back to");
+        assert!(!s.drives() && s.says("Fits here"), "{size:?}: {}", s.w.text);
+        assert_eq!(s.w.problems, Vec::<String>::new());
+    }
+}
+
+/// While somebody builds, *Sound* is at hand, and its card says what there is to be heard. Escape closes it, and does nothing to the hand.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_sound_is_at_hand() {
+    let mut s = Site::new(DESKTOP);
+    s.press("Sound");
+    s.frames(2);
+    assert!(s.v.playback.state().stage.sound.on);
+    let arrow = s.w.sound_arrow().expect("the arrow");
+    s.click(arrow);
+    s.frames(2);
+    assert!(s.says("While you build you hear"), "{}", s.w.text);
+    let hand = s.work().hand;
+    s.key(Key::Escape, Modifiers::NONE);
+    s.frames(2);
+    assert!(!s.says("What you hear and see"), "{}", s.w.text);
+    assert_eq!(s.work().hand, hand);
+    // On a phone it is in the menu.
+    let mut s = Site::new(PHONE);
+    s.press("More");
+    s.frames(2);
+    assert!(s.w.find("Sound").is_some(), "{}", s.w.text);
+}
+
+/// Where too many blocks are near the car, a test drive stops. That place is marked in the builder. To get there takes six different blocks one after the
+/// other, so here it is only said that it was so; that the simulation stops there is tested with it.
+#[test]
+#[ignore = "needs TMDS_ROM and a graphics card"]
+fn where_a_test_drive_cannot_go_on() {
+    let gpu = crate::test_gpu::gpu("where_a_test_drive_cannot_go_on");
+    let mut s = Site::with(Window::new(gpu.as_ref(), DESKTOP));
+    s.v.put_it_down();
+    s.wait();
+    s.press("Test drive");
+    s.until_step(-100);
+    s.v.builder.trial.as_mut().expect("a drive").refused_at = Some([256.0, 1.0, 512.0]);
+    s.key(Key::Escape, Modifiers::NONE);
+    s.frames(3);
+    assert!(!s.drives());
+    assert!(
+        s.says("Too many blocks are close together here"),
+        "{}",
+        s.w.text
+    );
+    s.v.put_it_down();
+    s.frames(3);
+    assert!(!s.says("Too many blocks"), "until the next change");
+}
+
+/// The sign is at the block, and nowhere if that is out of sight.
+#[test]
+#[ignore = "needs TMDS_ROM and a graphics card"]
+fn no_sign_where_no_block_is_seen() {
+    let gpu = crate::test_gpu::gpu("no_sign_where_no_block_is_seen");
+    let mut s = Site::with(Window::new(gpu.as_ref(), DESKTOP));
+    s.wait();
+    let green = |s: &Site| {
+        let all = super::super::film_tests::read(
+            gpu.as_ref().expect("a card"),
+            s.w.shot.as_ref().expect("a picture"),
+        );
+        all.chunks(4)
+            .filter(|p| p[0] == 90 && p[1] == 255 && p[2] == 130)
+            .count()
+    };
+    assert!(green(&s) > 200, "{}", green(&s));
+    s.work_mut().orbit.target = [620.0, 0.0, 40.0];
+    s.work_mut().orbit.distance = 60.0;
+    s.v.screen.render_needed = true;
+    s.frames(3);
+    assert_eq!(green(&s), 0);
+}
+
+/// The sound knows of a test drive, so that the editor's background goes on in it instead of the music; and it knows when that is over.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_sound_knows_of_the_test_drive() {
+    let mut s = Site::new(DESKTOP);
+    s.press("Sound");
+    s.frames(2);
+    assert!(!s.v.sound.is_test_drive());
+    s.press("Test drive");
+    s.frames(2);
+    assert!(s.drives() && s.v.sound.is_test_drive());
+    s.key(Key::Escape, Modifiers::NONE);
+    s.frames(2);
+    assert!(!s.drives() && !s.v.sound.is_test_drive());
+    // Out of a test drive to a race: that has its music.
+    s.press("Test drive");
+    s.frames(2);
+    let other = tmds_core::tracks::TrackSource::parse("sta/practice/1").expect("a race");
+    s.v.open_track(other);
+    s.frames(3);
+    assert!(!s.v.sound.is_test_drive() && s.v.playback.has_race());
 }

@@ -3,6 +3,7 @@
 #![forbid(clippy::disallowed_methods)]
 
 use eframe::egui;
+use tmds_core::pieces::Environment;
 use tmds_render::Camera;
 use tmds_session::listener::seen_from;
 use tmds_session::{Behind, Eyes, View};
@@ -55,6 +56,19 @@ impl TracksView {
         self.sound.wake_by(ctx);
         let again = self.sound.turn(&studio, self.rom.as_ref(), eyes.as_ref());
         if let Some(later) = again {
+            ctx.request_repaint_after(later);
+        }
+    }
+
+    /// The same while somebody builds a track in this environment, and no race is shown. What they do is heard by `self.sound.play`; a test drive of the
+    /// track is announced with `self.sound.test_drive`, and the end of it all is `self.sound.over` (`docs/studio/sound.md`, *While somebody builds*).
+    pub(super) fn builder_sound_turn(&mut self, ctx: &egui::Context, env: Environment) {
+        let studio = self.playback.studio.clone();
+        if !crate::sounds::has_clicked(ctx) {
+            return self.sound.wait_for_a_click(&studio);
+        }
+        self.sound.wake_by(ctx);
+        if let Some(later) = self.sound.builds(&studio, self.rom.as_ref(), env) {
             ctx.request_repaint_after(later);
         }
     }

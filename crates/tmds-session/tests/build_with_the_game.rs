@@ -181,3 +181,79 @@ fn too_many_alike_are_refused() {
     let got = call(&mut s, "build.get", json!({}));
     assert_eq!(got["blocks"], 25);
 }
+
+/// A track that was built in the game's own editor (melonDS, a new profile, made up for this): every block in the order in which it was put there.
+const MADE_IN_DS: [(u8, [i32; 3], u8); 18] = [
+    (4, [8, 0, 16], 0),
+    (2, [8, 0, 15], 3),
+    (2, [8, 0, 14], 3),
+    (11, [9, 0, 12], 0),
+    (24, [10, 0, 12], 3),
+    (8, [11, 0, 12], 3),
+    (2, [12, 0, 12], 0),
+    (1, [13, 0, 12], 2),
+    (2, [13, 0, 11], 3),
+    (2, [13, 0, 10], 1),
+    (7, [13, 0, 9], 0),
+    (2, [13, 0, 8], 3),
+    (2, [4, 5, 6], 1),
+    (14, [7, 2, 3], 2),
+    (89, [16, 0, 15], 1),
+    (68, [3, 0, 12], 0),
+    (3, [16, 19, 5], 0),
+    (25, [16, 0, 9], 2),
+];
+
+/// What the game's editor has let somebody build can be built here, block by block, and is the same track. With `TMDS_EMULATOR_TRACES` it is compared with the
+/// save that the game itself has written.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn a_track_made_in_the_game_is_built_again() {
+    let mut s = session();
+    call(
+        &mut s,
+        "build.new",
+        json!({ "environment": "stadium", "open": true }),
+    );
+    let first = call(&mut s, "build.get", json!({}))["list"][0].clone();
+    let first = json!({ "block": first["block"], "cell": first["cell"] });
+    call(&mut s, "build.remove", json!({ "blocks": [first] }));
+    for (id, cell, turn) in MADE_IN_DS {
+        let block = json!({ "block": format!("sta/0x{id:02x}"), "cell": cell, "rotation": turn });
+        // Nothing of it covers anything else.
+        call(
+            &mut s,
+            "build.place",
+            json!({ "blocks": [block], "replace": false }),
+        );
+    }
+    let is = call(&mut s, "build.get", json!({}));
+    assert_eq!(is["missing"], json!([]), "the game took it, too");
+    let list = is["list"].as_array().expect("a list");
+    let ours: Vec<(u8, [i32; 3], u8)> = list
+        .iter()
+        .map(|b| {
+            let name = b["block"].as_str().expect("a name");
+            let id = u8::from_str_radix(name.trim_start_matches("sta/0x"), 16).expect("an id");
+            let cell = [0, 1, 2].map(|i| b["cell"][i].as_i64().expect("a cell") as i32);
+            (id, cell, b["rotation"].as_u64().expect("a turn") as u8)
+        })
+        .collect();
+    assert_eq!(ours, MADE_IN_DS, "in the same order");
+    let Some(dir) = std::env::var_os("TMDS_EMULATOR_TRACES").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let file = std::path::Path::new(&dir).join("saves/made-in-ds.sav");
+    let Ok(bytes) = std::fs::read(&file) else {
+        println!("there is no {}", file.display());
+        return;
+    };
+    let save = tmds_core::save::SaveFile::parse(&bytes).expect("a save");
+    let theirs = save.track(0).expect("a track");
+    let theirs: Vec<(u8, [i32; 3], u8)> = theirs
+        .pieces
+        .iter()
+        .map(|p| (p.id, p.cell.map(i32::from), p.rotation))
+        .collect();
+    assert_eq!(theirs, MADE_IN_DS);
+}

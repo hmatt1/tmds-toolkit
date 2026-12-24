@@ -18,6 +18,16 @@ pub(crate) struct Tested {
     pub layout: [u8; 20],
 }
 
+/// A drive that has got to the finish.
+#[derive(Clone, Copy, Debug)]
+pub struct Finished<'a> {
+    pub time_raw: u32,
+    pub retries: u32,
+    /// [`tmds_sim::ghost::WENT_BACK`] and the like; 0 if it was driven in one go.
+    pub not_in_one_go: u32,
+    pub drive: Option<&'a TestDrive>,
+}
+
 /// The buttons of a drive, and what else it takes to drive it again, to the last bit. It is a fraction of what the recording of the car would be.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestDrive {
@@ -94,6 +104,15 @@ impl TestDrive {
         d.extend(&self.buttons)?;
         Ok(d)
     }
+
+    /// Whether it still takes this time with the physics of this version, on the same track as then.
+    fn still_takes(&self, time_raw: u32, world: &World) -> bool {
+        self.sim == SIM_VERSION
+            || self.again(world.clone()).is_ok_and(|mut d| {
+                d.advance(usize::MAX);
+                d.finish_time().map(i32::unsigned_abs) == Some(time_raw)
+            })
+    }
 }
 
 impl State {
@@ -121,7 +140,21 @@ impl Session {
         let Ok(time) = u32::try_from(time) else {
             return;
         };
-        let (retries, drive) = (w.respawns_at_the_end(), TestDrive::of(w, balloon));
-        self.add_time_on(t.number, t.layout, (time, retries), Some(&drive));
+        let drive = TestDrive::of(w, balloon);
+        let new = Finished {
+            time_raw: time,
+            retries: w.respawns_at_the_end(),
+            not_in_one_go: w.not_in_one_go,
+            drive: Some(&drive),
+        };
+        let world = w.world().clone();
+        if let Some(r) = s.building.records.get_mut(&t.number) {
+            // What another version of the physics has let somebody drive counts only if it still can be driven.
+            r.times.retain(|old| {
+                let still = |d: TestDrive| d.still_takes(old.time_raw, &world);
+                old.layout != t.layout || old.drive().is_none_or(still)
+            });
+        }
+        self.add_time_on(t.number, t.layout, &new);
     }
 }

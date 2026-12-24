@@ -14,6 +14,7 @@ use super::trial::NO_START;
 use super::words::{self, Help};
 use super::{Act, TracksView, Work};
 use crate::library::store;
+use crate::sounds::panel::{WITH_CARD, button_with_card};
 use crate::widgets::{Scale, Widgets};
 
 /// The one large button.
@@ -68,10 +69,13 @@ impl TracksView {
                 w.enabled = can_undo;
                 w.button(egui::Button::new("Undo"), "Ctrl+Z", || EditUndo {});
                 w.enabled = true;
-                // With `music`: here is the *Sound* button (`sounds::panel::button`), and its card has a sentence for whoever builds.
                 w.menu("More", "Copy it, go back to an earlier state, laps", |w| {
                     self.more_of_the_track(w, is_narrow);
                 });
+                // On a phone it is in that menu.
+                if !is_narrow {
+                    self.sound_button(&mut w);
+                }
                 let left = egui::Layout::left_to_right(egui::Align::Center);
                 ui.with_layout(left, |ui| {
                     if !is_narrow && self.builder.typed.is_some() {
@@ -102,6 +106,20 @@ impl TracksView {
         ui.add_space(3.0);
     }
 
+    fn sound_button(&self, w: &mut Widgets<'_>) {
+        let (is_open, high) = (self.sound_open.get(), w.ui.spacing().interact_size.y);
+        let studio = &self.playback.studio;
+        // From the right to the left the arrow would come first.
+        let row = egui::Layout::left_to_right(egui::Align::Center);
+        let size = egui::vec2(WITH_CARD, high);
+        let pressed = w.ui.allocate_ui_with_layout(size, row, |ui| {
+            button_with_card(&mut Widgets::new(ui, studio), studio, is_open, high)
+        });
+        if pressed.inner {
+            self.sound_open.set(!is_open);
+        }
+    }
+
     fn rename(&mut self, w: &mut Widgets<'_>, now: &str) {
         w.rename(&mut self.builder.typed, now, 64, |name| BuildSet {
             name: Some(name),
@@ -112,6 +130,7 @@ impl TracksView {
     /// What is seldom wanted.
     fn more_of_the_track(&mut self, w: &mut Widgets<'_>, is_narrow: bool) {
         w.ui.set_max_width(300.0);
+        let studio = self.playback.studio.clone();
         let Some(work) = &self.builder.work else {
             return;
         };
@@ -128,6 +147,7 @@ impl TracksView {
         let name = work.track.name.to_string();
         if is_narrow {
             self.rename(w, &name);
+            w.ui.horizontal(|ui| self.sound_button(&mut Widgets::new(ui, &studio)));
             w.ui.separator();
         }
         let copy = egui::Button::new("Make a copy");
@@ -182,15 +202,16 @@ impl TracksView {
             let record = s.building.record(w.number);
             let best = record.and_then(|r| r.best(w.kit.fingerprint(&w.track)));
             (
-                best.map(|b| b.time_raw),
+                best.map(|b| (b.time_raw, b.is_one_go())),
                 record.map(|r| r.kept()),
                 s.building.can_undo(),
             )
         };
         let (mut text, button, help) = words::needs(&w.missing);
         let mut color = if help == Help::Drive { READY } else { NEEDS };
-        if let (Help::Drive, Some(raw)) = (help, best) {
-            text = format!("Your time: {}.", super::super::ghost_ui::raw_time(raw));
+        if let (Help::Drive, Some((raw, is_one_go))) = (help, best) {
+            let time = super::super::ghost_ui::raw_time(raw).to_string();
+            text = words::best_time(&time, is_one_go);
         }
         let is_dead_end = w.dead_end.is_some();
         let dead_end = is_dead_end.then(|| words::DEAD_END.to_owned());

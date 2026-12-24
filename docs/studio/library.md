@@ -417,7 +417,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | List and Details | `tracks.list`, `tracks.details`, `blocks.list`, `blocks.details`, `cars.list`, `cars.details`, `pictures.list`, `pictures.details`, `sounds.list`, `sounds.details`, `texts.details` | yes, as they are where both fit beside the picture. On a phone one is opened for a moment |
 | How wide a panel is, which sections are unfolded ("More options"), how far a list is scrolled | | no: it goes with what is shown just now |
 | **Tracks and ghosts** | | |
-| The open track | `tracks.track` | yes, a built-in one. One of your own depends on a save that may be gone |
+| The open track | `tracks.track` | yes, a built-in one. One of your own out of a save depends on that, and it may be gone |
+| The track in the track builder, if the app is closed while somebody builds | `tracks.built` | yes, by its random id: the next time they go on there. Whoever has left the builder before finds the open track |
 | The language of the names | `tracks.language` | yes |
 | The time of day | `tracks.time_of_day` | yes, for every track, once it is another than the track's own. Choosing the track's own time again lets every track have its own |
 | The camera | `tracks.camera` | yes, one that somebody has picked. Without that, a track opens in the overview, and Play goes behind the car |
@@ -449,10 +450,10 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | Playing, the moment that is shown, a drive, a stretch or tool of the editor, an open card or question | | no: that is what somebody is doing, not how they like it |
 | The keys for driving | `keys.*` | yes |
 | What is printed on them, where that is another letter than on an American keyboard | `keyboard.printed` | yes: no system tells before a key is pressed. *Usual settings* leaves it, as it is no choice |
-| Sound, how loud, which sounds, signs and lamps, what is seen (the race display, fades, sky, smoke, lights), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click |
+| Sound, how loud, which sounds, the music among them, signs and lamps, what is seen (the race display, fades, sky, smoke, lights), and whose | `sound.*`, `effects.*` | yes. Nothing is heard before the first click. Whoever had only signals or no sound before there was music has none ([sound.md](sound.md)) |
 | Which side of the card Sound is open: Hear or See | | no: it goes with an open card |
 | How the lines and trails of all ghosts look | `lines.*` | yes. A line and a trail each have their own thickness and strength (`lines.width`, `lines.trail_width` and so on), and `next_s` and `trail_s` their own length, whichever is shown: `lines.get` tells only those in use |
-| Save as video: size, pictures a second, quality, sound, and what over the picture is in it | `tracks.video_*` | yes |
+| Save as video: size, pictures a second, quality, sound, the music in it, and what over the picture is in it | `tracks.video_*` | yes. The music only if it was chosen otherwise there than for listening |
 | Which part of the race the video has, its speed, the countdown in it, numbered pictures instead | | no: that is about one video |
 | The physics lab: whether it is open, and what it draws into the picture | `physics.*` | yes. On a phone there is no room for it, and it stays as it was chosen elsewhere |
 | Whether its parts and formulas are unfolded | `tracks.physics_*` | yes: whoever wants them wants them for every step |
@@ -476,7 +477,8 @@ is down, and on the desktop also when the window is closed. `stays_tests.rs` cou
 | The languages of the table, and the two on a phone | `texts.languages`, `texts.first`, `texts.second` | yes |
 | The search | | no: it can be personal, and it would hide texts |
 | **Sounds** | | |
-| Repeat | | no: each sound begins as the game plays it |
+| The chosen sound or piece of music | | no: the list begins at its top |
+| Repeat | | no: each sound begins as the game plays it. Music always goes on |
 | **Game files and single files** | | |
 | The file, its tab, the model's light, picture, outlines, side panel, switched-off materials, the size of its textures | | no: a model opens as the game shows it, and what is chosen is about this one |
 | **Library** | | |

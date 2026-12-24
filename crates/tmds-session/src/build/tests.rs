@@ -541,7 +541,7 @@ fn the_longest_track_fits_its_limit() {
     for i in 0..2 * MAX_TIMES as u32 {
         let mut print = [0; 20];
         print[..4].copy_from_slice(&i.to_le_bytes());
-        assert!(record.add_time(print, (u32::MAX, 0), None));
+        assert!(record.add_time(print, &finished(u32::MAX, 0, None), &[]));
     }
     assert_eq!(record.times.len(), MAX_TIMES);
     for when in 0..2 * MAX_BEFORE as u64 {
@@ -846,9 +846,14 @@ fn of_test_drives_only_the_best_time_stays() {
     let fast = to_the_finish(&mut s, 0);
     assert!(fast < slow, "{fast} {slow}");
     assert_eq!(best(&s).map(|b| b.time_raw), Some(fast));
-    // Back over the finish and once more is no other time.
+    // Somebody goes back, and does better from there: that is no better time than one in one go.
     ok(&mut s, PERSON, "drive.back", json!({ "steps": 200 }));
     is_nowhere(&s);
+    to_the_finish(&mut s, 0);
+    assert_eq!(
+        best(&s).map(|b| (b.time_raw, b.is_one_go())),
+        Some((fast, true))
+    );
     ok(&mut s, PERSON, "drive.restart", json!({}));
     ok(&mut s, PERSON, "drive.resume", json!({}));
     to_the_finish(&mut s, 90);
@@ -917,10 +922,10 @@ fn drives_go_before_earlier_states() {
         buttons: nervous,
     };
     for i in 0..8 {
-        assert!(record.add_time([i; 20], (1000, 0), Some(&drive)));
+        assert!(record.add_time([i; 20], &finished(1000, 0, Some(&drive)), &[]));
     }
     assert!(write(&track, &record).len() > super::MAX_TRACK_FILE);
-    let file = super::write_to_store(&track, &record).expect("without some");
+    let file = super::write_to_store(&track, &record, &[]).expect("without some");
     let (_, less) = read(&file).expect("ours");
     assert_eq!((less.times.len(), less.before.len()), (8, 1));
     let has: Vec<bool> = less.times.iter().map(|t| t.drive().is_some()).collect();
@@ -938,4 +943,141 @@ fn drives_go_before_earlier_states() {
         let again: Json = serde_json::from_slice(&write(&track, &record)).unwrap();
         assert_eq!(again["times"][7]["drive"], bad);
     }
+}
+
+fn finished(
+    time_raw: u32,
+    not_in_one_go: u32,
+    drive: Option<&super::TestDrive>,
+) -> super::Finished<'_> {
+    super::Finished {
+        time_raw,
+        retries: 0,
+        not_in_one_go,
+        drive,
+    }
+}
+
+/// Without a time in one go one with going back is shown, and says so, also out of the file. The first one in one go takes its place, however slow.
+#[test]
+fn a_time_in_one_go_comes_first() {
+    let mut s = with_a_track();
+    put(&mut s, PERSON, 7, 8, 5);
+    let print = open_the_road(&mut s);
+    let get = |s: &mut Session| {
+        let is = ok(s, PERSON, "build.get", json!({ "track": "t1" }));
+        (
+            is["best_s"].as_f64().map(|t| t > 0.0),
+            is["best_in_one_go"].clone(),
+        )
+    };
+    assert_eq!(get(&mut s), (None, Json::Null));
+    to_the_finish(&mut s, 0);
+    let first = s
+        .state()
+        .building
+        .record(1)
+        .expect("a track")
+        .best(print)
+        .expect("a time")
+        .time_raw;
+    // As if that had been the first one.
+    s.state_mut()
+        .building
+        .records
+        .get_mut(&1)
+        .expect("a track")
+        .times
+        .clear();
+    ok(&mut s, PERSON, "drive.back", json!({ "steps": 200 }));
+    to_the_finish(&mut s, 0);
+    assert_eq!(get(&mut s), (Some(true), json!(false)));
+    let file = s.track_file(1).expect("a file");
+    let (_, record) = read(&file).expect("ours");
+    assert!(!record.times[0].is_one_go());
+    // Back into the countdown is another beginning.
+    ok(&mut s, PERSON, "drive.back", json!({ "steps": 100_000 }));
+    to_the_finish(&mut s, 80);
+    assert_eq!(get(&mut s), (Some(true), json!(true)));
+    let now = s
+        .state()
+        .building
+        .record(1)
+        .expect("a track")
+        .best(print)
+        .expect("a time")
+        .time_raw;
+    assert!(now > first, "{now} {first}");
+    // A bit that nobody knows here is not in one go, nor is anything that is no number.
+    for (how, is_one_go) in [
+        (json!(0), true),
+        (json!(8), true),
+        (json!(9), false),
+        (json!(64), false),
+        (json!("no"), false),
+    ] {
+        let mut odd: Json = serde_json::from_slice(&file).unwrap();
+        odd["times"][0]["not_in_one_go"] = how.clone();
+        let (_, record) = read(&serde_json::to_vec(&odd).unwrap()).unwrap();
+        assert_eq!(record.times[0].is_one_go(), is_one_go, "{how}");
+    }
+}
+
+/// The physics have changed since: the old time stays only if its buttons still give it.
+#[test]
+fn a_time_of_other_physics_has_to_be_driven_again() {
+    for still in [true, false] {
+        let mut s = with_a_track();
+        put(&mut s, PERSON, 7, 8, 5);
+        let print = open_the_road(&mut s);
+        let fast = to_the_finish(&mut s, 0);
+        ok(&mut s, PERSON, "drive.stop", json!({}));
+        {
+            let r = s.state_mut().building.records.get_mut(&1).expect("a track");
+            let t = &mut r.times[0];
+            t.more["drive"]["sim"] = 0.into();
+            if !still {
+                // Then one was as fast as nobody is now.
+                t.time_raw -= 4096;
+            }
+        }
+        let slow = to_the_finish(&mut s, 60);
+        let now = s
+            .state()
+            .building
+            .record(1)
+            .expect("a track")
+            .best(print)
+            .expect("a time")
+            .time_raw;
+        assert_eq!(now, if still { fast } else { slow });
+    }
+}
+
+/// Of many layouts the oldest times go, but never that of the present one, nor of a state to which somebody can go back.
+#[test]
+fn the_times_of_good_states_stay() {
+    let mut s = with_a_track();
+    put(&mut s, PERSON, 7, 8, 5);
+    assert!(s.add_track_time(1, 4096 * 40, 0));
+    s.keep_track_state(1, 100_000);
+    let good = s
+        .state()
+        .building
+        .kit()
+        .expect("blocks")
+        .fingerprint(s.state().doc.built(1).expect("a track"));
+    for i in 0..MAX_TIMES as i32 + 10 {
+        ok(
+            &mut s,
+            PERSON,
+            "build.place",
+            json!({ "blocks": [block(1, i % 7, 0, i / 7)], "track": "t1" }),
+        );
+        assert!(s.add_track_time(1, 4096 * 50, 0));
+    }
+    let record = s.state().building.record(1).expect("a track");
+    assert!(record.before.iter().any(|b| b.layout.len() == 2));
+    assert_eq!(record.times.len(), MAX_TIMES);
+    assert!(record.best(good).is_some(), "the good state has its time");
 }

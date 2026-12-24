@@ -427,6 +427,8 @@ commands! {
         /// without `guessed_braking`, and `nothing` leaves the pictures and lamps of the start. Without the game's race display whoever drives has
         /// the app's own.
         seen: Option<SeenPreset>,
+        /// The game's music for this environment. It goes on while the race does, and stands when that stands. It has no `whose`.
+        music: Change<EffectChange>,
         /// The full engine, by revolutions and gear: `{ "on": true, "whose": "all" }`. `whose` is `followed` or `all`; either can be left out.
         engine: Change<EffectChange>,
         /// The simple engine the game gives to the nearest other car. A car with the full one does not have this one, too.
@@ -1098,6 +1100,9 @@ of_the_host! {
         speed: Option<f64>,
         /// Whether it has the sound of the race. If it is left out, it has.
         sound: Option<bool>,
+        /// Whether the game's music is in that sound. If it is left out, as `effects.get` says for the screen. It belongs to those who made the game: leave it out if a
+        /// video is for a place that objects to such music.
+        music: Option<bool>,
         /// What of the things over the picture is left out, even if it is on the screen.
         without: Vec<VideoOver>,
         /// `pictures`: numbered PNG files and a WAV file in a new folder, where no .mp4 can be made. `mp4`, if it is left out.
@@ -1127,6 +1132,9 @@ of_the_host! {
         speed: Option<f64>,
         /// Whether it has the sound of the race. If it is left out, it has.
         sound: Option<bool>,
+        /// Whether the game's music is in that sound. If it is left out, as `effects.get` says for the screen. It belongs to those who made the game: leave it out if a
+        /// video is for a place that objects to such music.
+        music: Option<bool>,
         /// What of the things over the picture is left out, even if it is on the screen.
         without: Vec<VideoOver>,
         /// `pictures`: numbered PNG files and a WAV file in a new folder, where no .mp4 can be made. `mp4`, if it is left out.

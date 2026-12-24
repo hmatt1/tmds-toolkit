@@ -1,7 +1,6 @@
 //! Tracks that were not stored when their game was closed, or when a browser's tab went, and how they are written down for the next visit.
 
 use serde::{Deserialize, Serialize};
-use tmds_session::build::MAX_TRACK_FILE;
 
 use super::index::Meant;
 
@@ -49,14 +48,170 @@ pub fn from_text(text: &str) -> Option<Vec<LeftTrack>> {
         base: o.base,
         bytes: o.file.into_bytes(),
     };
-    let is_short = |t: &LeftTrack| t.bytes.len() <= MAX_TRACK_FILE;
-    let all = text.tracks.into_iter().map(one).filter(is_short);
+    let all = text.tracks.into_iter().map(one);
     (text.form == FORM).then(|| all.collect())
+}
+
+/// Before the names of these places.
+const PLACE: &str = "tmds-toolkit.tracks.";
+
+/// What a browser has for a page at once (`localStorage`), and a test in a map.
+pub trait Shelf {
+    fn names(&self) -> Vec<String>;
+    fn get(&self, name: &str) -> Option<String>;
+    /// Whether there was room.
+    fn set(&mut self, name: &str, text: &str) -> bool;
+    fn remove(&mut self, name: &str);
+}
+
+/// Where the windows put their tracks aside: each has a place of its own. If a window comes back, it goes on storing, and empties its place when
+/// everything is written. If not, the next visit finds it.
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+#[derive(Debug, Default)]
+pub struct Places {
+    own: String,
+    /// Something is in it.
+    is_used: bool,
+    /// Those of others that were read, with what was in them: they are emptied when their tracks are written.
+    others: Vec<(String, String)>,
+    was_read: bool,
+}
+
+#[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+impl Places {
+    /// `number`: any one that no other window has.
+    pub fn new(number: u64) -> Self {
+        Self {
+            own: format!("{PLACE}{number}"),
+            ..Self::default()
+        }
+    }
+
+    /// The window goes. Whether there was room for what it leaves, if it leaves anything.
+    pub fn leave(&mut self, shelf: &mut impl Shelf, all: &[LeftTrack]) -> bool {
+        if all.is_empty() {
+            return true;
+        }
+        let has_room = shelf.set(&self.own, &to_text(all));
+        // What was there from before stays, if there was no room.
+        self.is_used |= has_room;
+        has_room
+    }
+
+    /// Everything is written: the places are emptied, but for one in which another window has left more since.
+    pub fn nothing_is_left(&mut self, shelf: &mut impl Shelf) {
+        // Asked in every frame.
+        if !std::mem::take(&mut self.is_used) && self.others.is_empty() {
+            return;
+        }
+        for (place, was) in self.others.drain(..) {
+            if shelf.get(&place).as_ref() == Some(&was) {
+                shelf.remove(&place);
+            }
+        }
+        shelf.remove(&self.own);
+    }
+
+    /// What other windows have not written, once. One of them may still be open: the same bytes are only stored once.
+    pub fn left_by_others(&mut self, shelf: &impl Shelf) -> Vec<LeftTrack> {
+        if std::mem::replace(&mut self.was_read, true) {
+            return Vec::new();
+        }
+        let mut all = Vec::new();
+        for place in places(shelf) {
+            // What a newer version has left stays where it is.
+            if let Some(text) = shelf.get(&place)
+                && let Some(tracks) = from_text(&text)
+            {
+                all.extend(tracks);
+                self.others.push((place, text));
+            }
+        }
+        all
+    }
+
+    /// Everything is forgotten, whoever has put it there.
+    pub fn forget(&mut self, shelf: &mut impl Shelf) {
+        (self.is_used, self.others) = (false, Vec::new());
+        for place in places(shelf) {
+            shelf.remove(&place);
+        }
+    }
+}
+
+fn places(shelf: &impl Shelf) -> Vec<String> {
+    let mut all = shelf.names();
+    all.retain(|k| k.starts_with(PLACE));
+    all
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+
+    #[derive(Default)]
+    struct Map(BTreeMap<String, String>, bool);
+
+    impl Shelf for Map {
+        fn names(&self) -> Vec<String> {
+            self.0.keys().cloned().collect()
+        }
+        fn get(&self, name: &str) -> Option<String> {
+            self.0.get(name).cloned()
+        }
+        fn set(&mut self, name: &str, text: &str) -> bool {
+            if !self.1 {
+                self.0.insert(name.into(), text.into());
+            }
+            !self.1
+        }
+        fn remove(&mut self, name: &str) {
+            self.0.remove(name);
+        }
+    }
+
+    fn track(n: u8) -> LeftTrack {
+        LeftTrack {
+            base: None,
+            bytes: format!("{{\"n\":{n}}}").into_bytes(),
+        }
+    }
+
+    #[test]
+    fn a_window_that_goes_leaves_its_tracks_for_the_next() {
+        let mut shelf = Map::default();
+        shelf.set("somebody else's", "{}");
+        let (mut a, mut b) = (Places::new(1), Places::new(2));
+        assert!(a.leave(&mut shelf, &[]) && b.leave(&mut shelf, &[]));
+        assert_eq!(shelf.0.len(), 1, "nothing to leave, nothing written");
+        a.leave(&mut shelf, &[track(1), track(2)]);
+        b.leave(&mut shelf, &[track(3)]);
+        // It was only hidden, and has written everything since.
+        b.nothing_is_left(&mut shelf);
+        let mut c = Places::new(3);
+        assert_eq!(c.left_by_others(&shelf), [track(1), track(2)]);
+        assert_eq!(c.left_by_others(&shelf), [], "once");
+        assert_eq!(shelf.0.len(), 2, "it stays until all of it is written");
+        // The one that has left it comes back, and leaves more: that is not lost.
+        a.leave(&mut shelf, &[track(4)]);
+        c.nothing_is_left(&mut shelf);
+        assert_eq!(Places::new(4).left_by_others(&shelf), [track(4)]);
+        // Without room what was there stays there.
+        shelf.1 = true;
+        assert!(!a.leave(&mut shelf, &[track(5)]));
+        assert_eq!(Places::new(5).left_by_others(&shelf), [track(4)]);
+        shelf.1 = false;
+        // Of a newer version, and what is not ours.
+        shelf.set("tmds-toolkit.tracks.9", "{\"form\":2,\"tracks\":[]}");
+        let mut d = Places::new(6);
+        d.left_by_others(&shelf);
+        d.nothing_is_left(&mut shelf);
+        assert_eq!(shelf.names(), ["somebody else's", "tmds-toolkit.tracks.9"]);
+        d.forget(&mut shelf);
+        assert_eq!(shelf.names(), ["somebody else's"]);
+    }
 
     #[test]
     fn what_is_left_is_read_again() {

@@ -25,12 +25,14 @@ const STEADY: Duration = Duration::from_millis(250);
 const RUNS: Duration = Duration::from_secs(10);
 const VIEW: &str = "app.view";
 const TRACK: &str = "tracks.track";
+/// The track in the builder.
+const BUILT: &str = "tracks.built";
 /// What is printed on the driving keys, where that is another letter than on an American keyboard: `{ "Q": "A" }`. Nobody tells before one is pressed.
 const PRINTED: &str = "keyboard.printed";
 
 /// Where somebody was and what they have, not how they like it: "Usual settings" leaves it, and another window does not take it over.
 fn is_place(name: &str) -> bool {
-    [VIEW, TRACK, PRINTED].contains(&name) || name.starts_with("window.")
+    [VIEW, TRACK, BUILT, PRINTED].contains(&name) || name.starts_with("window.")
 }
 
 /// Whether the session knows it.
@@ -253,7 +255,7 @@ impl TmdsApp {
         let library = &mut self.desk.library;
         let r = &mut self.desk.remembered;
         let is_left = r.opening.is_none() && library.note.was_left();
-        let places = [VIEW, TRACK];
+        let places = [VIEW, TRACK, BUILT];
         if is_left
             && places
                 .map(|p| r.views.remove(p))
@@ -355,6 +357,7 @@ impl TmdsApp {
             let is_left = |name: &String| left.contains_key(name.split('.').next().unwrap_or(name));
             there.retain(|name, _| !is_left(name));
         }
+        let is_new = choices::without_music(&mut there);
         // Once each time they are read.
         let cleans = r.read != read && !left.is_empty() && library.trouble().is_none();
         if r.read != read {
@@ -386,6 +389,10 @@ impl TmdsApp {
                     None => r.stored.remove(&name),
                 };
             }
+        }
+        if is_new {
+            // It is not there yet. Without it the music would come back with the first engine that is switched on.
+            r.stored.remove("effects.music.on");
         }
         // Unticking the box and forgetting everything take them out as well.
         r.stored.retain(|name, _| there.contains_key(name));

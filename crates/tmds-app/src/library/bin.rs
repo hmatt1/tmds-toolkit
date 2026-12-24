@@ -377,7 +377,7 @@ impl TmdsApp {
         }
         let mut text = match &back[..] {
             [] => String::new(),
-            [one] => format!("\"{}\" is back.", one.name),
+            [one] => format!("\"{}\" is back.", self.desk.built.called(one)),
             all => format!("{} are back.", rules::list_of(&kinds(all))),
         };
         match (twice, back.len()) {
@@ -508,7 +508,7 @@ impl TmdsApp {
             };
             return format!(
                 "Delete \"{}\" for good?{about}{fastest} Nobody can bring it back after that.",
-                one.name
+                self.desk.built.called(one)
             );
         }
         let mut tracks: Vec<TrackSource> = items.iter().filter_map(on).collect();
@@ -574,13 +574,15 @@ impl TmdsApp {
     /// The person has said yes.
     pub(super) fn delete(&mut self, items: Vec<Meant>) {
         let there = self.still_there(&items, false).into_iter();
-        let deleting = there.map(|i| Deleting {
-            kind: i.own_kind().to_owned(),
-            file: i.own_file().to_owned(),
-            was_in_bin: i.is_in_bin(),
-            id: i.id,
-            name: i.name,
-        });
+        let deleting: Vec<_> = there
+            .map(|i| Deleting {
+                kind: i.own_kind().to_owned(),
+                file: i.own_file().to_owned(),
+                was_in_bin: i.is_in_bin(),
+                name: self.desk.built.called(&i).to_owned(),
+                id: i.id,
+            })
+            .collect();
         self.desk.bin.deleting.extend(deleting);
         self.desk.library.change(Edit::Delete(items), None);
     }

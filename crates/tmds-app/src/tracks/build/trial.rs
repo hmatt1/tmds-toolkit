@@ -12,11 +12,12 @@ use eframe::egui;
 use tmds_core::build::Cells;
 use tmds_core::custom::{CustomTrack, Missing};
 use tmds_core::tracks::{CustomSource, HudTime, Track};
-use tmds_session::{Does, DriveStart, DriveStop, Wheel};
+use tmds_session::{Buttons, Does, DriveStart, DriveStop, Wheel};
 
 use super::super::drive::card;
 use super::super::{DataState, Opened, TracksView, scene};
-use super::Work;
+use super::{Work, words};
+use crate::touch::SMALL;
 use crate::widgets::Widgets;
 
 /// Why nobody can drive on it yet.
@@ -30,14 +31,26 @@ pub struct Trial {
     on_the_road: Option<[f32; 3]>,
     /// It is beside the road, and has not finished.
     pub(super) is_off: bool,
+    /// Where it could not go on, because too many blocks were near.
+    pub(super) refused_at: Option<[f32; 3]>,
+    /// The line with the keys has done its work, or has been there for long enough.
+    has_steered: bool,
+    is_late: bool,
 }
 
+/// So many steps after the start the line with the keys goes, also if nobody has steered: about five seconds.
+const LINE: i64 = 300;
 /// Whoever is so much lower than the road (u) without touching anything has fallen off it.
 const FALLS: f32 = 4.0;
 
 impl Trial {
     fn follow(&mut self, w: &Wheel, cells: &Cells) {
         let (at, touches) = (w.position(), w.drive().state().car.on_ground);
+        self.has_steered |= w.held().has(Buttons::LEFT | Buttons::RIGHT);
+        self.is_late = w.step_now() > LINE;
+        if w.refused().is_some() {
+            self.refused_at = Some(at);
+        }
         if touches && is_on_a_block(cells, at) {
             (self.on_the_road, self.is_off) = (Some(at), false);
         } else if let Some(last) = self.on_the_road {
@@ -86,6 +99,14 @@ impl Work {
 }
 
 impl TracksView {
+    /// Whether the keys are shown in a line: until somebody has steered once, or for some seconds. The gas alone is no sign that they know them.
+    pub(in crate::tracks) fn trial_has_line(&self) -> bool {
+        let b = &self.builder;
+        b.trial
+            .as_ref()
+            .is_some_and(|t| !(b.has_steered || t.has_steered || t.is_late))
+    }
+
     /// Whether somebody drives on the track in the builder, or is about to.
     pub(in crate::tracks) fn is_testing(&self) -> bool {
         self.builder.trial.is_some()
@@ -137,14 +158,16 @@ impl TracksView {
         let Some(trial) = self.builder.trial.take() else {
             return;
         };
+        self.builder.has_steered |= trial.has_steered;
         self.opened = None;
         self.screen.picture.set_track(None);
         self.open_ghosts();
-        self.trial_ends_heard();
         if let Some(w) = &mut self.builder.work {
             (w.staged, w.marks) = (None, None);
             w.drove = true;
-            w.left_at = trial.on_the_road.filter(|_| trial.is_off);
+            let left = trial.on_the_road.filter(|_| trial.is_off);
+            let refused = trial.refused_at.map(|at| (at, words::REFUSED_HERE));
+            w.left_at = refused.or(left.map(|at| (at, words::LEFT_HERE)));
             // The mouse is wherever the button was: the hand does not go there before it moves.
             w.rests_at = ctx.pointer_latest_pos();
         }
@@ -170,9 +193,11 @@ impl TracksView {
 
     /// Which keys drive, in one line, for whoever has not driven yet: a card would be in the way.
     pub(in crate::tracks) fn trial_keys(&self, ui: &egui::Ui) -> String {
-        if crate::viewers::on_a_phone(ui) {
-            return "Driving needs a keyboard or a gamepad for now.".into();
-        }
+        // In a narrow window they are below each other.
+        let between = match crate::viewers::on_a_phone(ui) {
+            true => "\n",
+            false => "     ",
+        };
         let s = self.playback.state();
         let of = |all: &[Does]| {
             let keys = all
@@ -190,7 +215,7 @@ impl TracksView {
             part(&[Does::Brake], "brake"),
             Some("Esc: back to building".into()),
         ];
-        all.into_iter().flatten().collect::<Vec<_>>().join("     ")
+        all.into_iter().flatten().collect::<Vec<_>>().join(between)
     }
 
     /// After the finish: the time, and where to go. Nothing is asked.
@@ -201,6 +226,7 @@ impl TracksView {
             let time = w.finish_raw().map(|t| HudTime::from_raw(t).to_string());
             (time, crate::keys::shown(ui.ctx(), &s.keys, Does::Restart))
         };
+        let by_touch = crate::touch::is_used(ui.ctx());
         card(ui, rect, "tracks_trial_end", |ui| {
             let big = |t: &str| egui::RichText::new(t.to_owned()).size(16.0);
             ui.vertical_centered(|ui| {
@@ -209,17 +235,22 @@ impl TracksView {
             });
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                let size = egui::vec2(96.0, 32.0);
+                let size = egui::vec2(96.0, if by_touch { SMALL } else { 32.0 });
                 let small = |key: &str| super::super::drive::small(key);
                 let w = &mut Widgets::new(ui, &self.playback.studio);
-                let back = egui::Button::new(big(BACK).strong()).min_size(size);
-                w.button(back.shortcut_text(small("Esc")), "", DriveStop::of);
+                let mut back = egui::Button::new(big(BACK).strong()).min_size(size);
+                if !by_touch {
+                    back = back.shortcut_text(small("Esc"));
+                }
+                w.button(back, "", DriveStop::of);
                 let mut again = egui::Button::new(big("Drive again")).min_size(size);
                 if let Some(key) = &again_key {
                     again = again.shortcut_text(small(key));
                 }
                 w.button_for_all(again, "", crate::keys::again());
             });
+            ui.add_space(4.0);
+            ui.weak("Only your best time stays, with the track.");
         });
     }
 }

@@ -669,6 +669,8 @@ pub struct TrackIs {
     pub missing: Vec<&'static str>,
     /// The best time on exactly this layout.
     pub best_s: Option<f64>,
+    /// Whether it was driven in one go, without going back in time. Such a time comes before every other.
+    pub best_in_one_go: Option<bool>,
     /// Seconds since 1970, for `build.go_back`.
     pub before: Vec<Json>,
 }
@@ -711,6 +713,7 @@ impl BuildGet {
             laps: t.laps_driven(kit),
             missing: kit.missing(t).into_iter().map(missing_word).collect(),
             best_s: best.map(|b| seconds(b.time_raw)),
+            best_in_one_go: best.map(crate::build::BestTime::is_one_go),
             before: record.map_or_else(Vec::new, |r| r.before.iter().map(state).collect()),
         })
     }

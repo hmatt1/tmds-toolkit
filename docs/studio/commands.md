@@ -241,7 +241,7 @@ Designed in M12's `library.md` §9. It and this page agree on names and kinds.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `effects.get` | Q | | each effect: on, whose, how sure it is for the followed ghost (`exact`, `worked_out`, `partly_ours`, `ours`), and whether the game itself has it there (`in_the_game`); the presets `preset` and `seen` |
-| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset` for what is heard, `seen` for what is seen; `effects_on` | so far the sounds: `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`; and what is seen: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` |
+| `effects.set` | E | one field per effect of R2, each `{ on, whose }`; `preset` for what is heard, `seen` for what is seen; `effects_on` | so far the sounds: `music`, `engine`, `nearest_engine`, `checkpoint`, `skid`, `crash`, `horn`, `boost_sound`, `countdown_beeps`; and what is seen: `countdown_pictures`, `start_lamps`, `race_display`, `fades`, `turning_sky`, `tyre_smoke`, `car_lights`, `guessed_braking` |
 | `sound.set` | V ⌂ | `on`?, `volume`? | a preference; a project never switches sound on |
 | `sound.horn` | V ⌂ | | the followed ghost's horn, now and once |
 | `playback.set` | V | `countdown`? | the timeline begins with it, at step -181. A preference |
@@ -322,7 +322,7 @@ built.** Steps are the run's own, with the countdown from -181 on.
 | Command | Kind | Parameters | Notes |
 |---|---|---|---|
 | `video.get_plan` | Q  | as `video.export`, without `to` | **Built** in the app ([video.md](video.md)). Length, pictures, size in bytes at most, whether it is possible here and has sound. `not_ready` while the encoder is tried |
-| `video.export` | J  | `to`, `from_step`?, `to_step`?, `countdown`?, `size_px`?, `rate`?, `quality`?, `speed`?, `sound`?, `without`? (`race_display`, `names`, `lines`, `markers`), `kind`? (`mp4`, `pictures`), `overwrite`? | **Built** in the app. A copy of the race on the screen, so whatever changes meanwhile is not in it. `to` ends in `.mp4`; for `pictures` it is a new folder. The job then has the `file`'s real name. Without a window `unavailable` (`needs_app`) |
+| `video.export` | J  | `to`, `from_step`?, `to_step`?, `countdown`?, `size_px`?, `rate`?, `quality`?, `speed`?, `sound`?, `music`?, `without`? (`race_display`, `names`, `lines`, `markers`), `kind`? (`mp4`, `pictures`), `overwrite`? | **Built** in the app. A copy of the race on the screen, so whatever changes meanwhile is not in it. `to` ends in `.mp4`; for `pictures` it is a new folder. The job then has the `file`'s real name. Without a window `unavailable` (`needs_app`) |
 
 ### R8 Lines (M13)
 

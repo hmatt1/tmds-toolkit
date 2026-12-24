@@ -194,15 +194,16 @@ impl Host {
         self.goes.forget();
     }
 
-    /// What the library has of each track ([`goes_tracks`]). On a desktop the window waits instead.
+    /// What the library has of each track ([`goes_tracks`]), and whether anything may be kept. On a desktop the window waits instead.
     pub fn tell_bases(
         &mut self,
         bases: std::collections::BTreeMap<u32, Option<crate::library::index::Meant>>,
+        may_keep: bool,
     ) {
         #[cfg(target_arch = "wasm32")]
-        self.goes.tell(bases);
+        self.goes.tell(bases, may_keep);
         #[cfg(not(target_arch = "wasm32"))]
-        drop(bases);
+        drop((bases, may_keep));
     }
 
     /// Everything is forgotten.

@@ -2514,6 +2514,8 @@ impl TmdsApp {
 
     /// Everything has been forgotten: as for a new visitor.
     fn start_anew(&mut self) {
+        // Before the game is closed: that stores what is not stored yet.
+        self.forget_tracks();
         self.close_game();
         self.host.forget_drives();
         #[cfg(target_arch = "wasm32")]

@@ -61,6 +61,10 @@ pub struct Builder {
     names_for: Option<(Environment, Language)>,
     /// Why nobody knows what goes with what.
     broken: [Option<String>; 3],
+    /// The id of the track that is in it, or was in it when the app was closed. Empty: none.
+    last: String,
+    /// That one is from another time and still to be opened, as soon as the library has brought it.
+    opens_last: bool,
     /// The camera stays where it is, instead of following the road.
     stands_still: bool,
     learnt: Learnt,
@@ -73,8 +77,8 @@ pub struct Builder {
     /// Somebody wants to drive on it, as soon as this frame is over.
     wants_trial: bool,
     trial: Option<Trial>,
-    /// What is to be heard in this frame.
-    cues: Vec<Cue>,
+    /// Somebody has steered in one: the line with the keys is not needed any more.
+    has_steered: bool,
     #[cfg(test)]
     heard: Vec<Cue>,
 }
@@ -142,8 +146,8 @@ struct Work {
     could_redo: bool,
     /// Keys that are still down from the test drive do nothing here before they are up.
     drove: bool,
-    /// Where the car left the road in the last test drive, until the next change.
-    left_at: Option<[f32; 3]>,
+    /// Where the car left the road in the last test drive, or where that could not go on, and in words what was there. Until the next change.
+    left_at: Option<([f32; 3], &'static str)>,
 }
 
 /// What somebody wants, from a key or a button. It is done once the widgets of this frame are there.
@@ -243,6 +247,14 @@ impl Work {
     /// The track is another one than it was: by a click, by undo, or by somebody else.
     fn take_track(&mut self, track: Arc<BuiltTrack>) {
         self.changes += 1;
+        if self.cells.is_some() && track.layout == self.track.layout {
+            // Another name, or other laps: that is nothing to the hand.
+            self.track = track;
+            self.missing = self.kit.missing(&self.track);
+            self.put = None;
+            return;
+        }
+        let was_whole = self.cells.is_some() && self.ends.is_empty() && self.missing.is_empty();
         self.goes_round = false;
         self.left_at = None;
         self.track = track;
@@ -310,7 +322,8 @@ impl Work {
         self.hand = match hand {
             Some(h) if again && h.is_picked => Some(h),
             // Only what is put down brings another block into the hand.
-            Some(h) if put.is_none() && (h.is_picked || next.is_none()) && end.is_some() => {
+            // What somebody has picked stays, also where no road is open.
+            Some(h) if put.is_none() && (h.is_picked || next.is_none() && end.is_some()) => {
                 Some(Hand {
                     way: 0,
                     is_free: false,
@@ -322,6 +335,9 @@ impl Work {
             None => None,
         };
         self.was_emptied = self.hand.is_none() && (hand.is_some() || self.was_emptied);
+        if put.is_some() && was_whole && !self.ends.is_empty() {
+            self.said = Some(words::OPEN_AGAIN.to_owned());
+        }
     }
 
     /// The person's own block is where the road goes on, or goes on somewhere else.
@@ -539,6 +555,10 @@ impl Builder {
         let mut follows = !self.stands_still;
         s.flag("tracks.build_follow", &mut follows, true);
         self.stands_still = !follows;
+        let is_id =
+            |w: &str| w.is_empty() || w.len() == 16 && w.bytes().all(|b| b.is_ascii_hexdigit());
+        s.word("tracks.built", &mut self.last, "", is_id);
+        self.opens_last |= s.takes("tracks.built") && !self.last.is_empty();
         let l = &mut self.learnt;
         s.flag("tracks.build_knows_put", &mut l.put, false);
         s.flag("tracks.build_knows_turn", &mut l.turn, false);
@@ -668,6 +688,9 @@ impl TracksView {
                 self.open_ghosts();
                 self.sound.hide();
             }
+            let id = self.playback.state().building.id_of(number);
+            self.builder.last = id.unwrap_or_default();
+            self.builder.opens_last = false;
             self.builder.typed = None;
             self.builder.shows = Shows::default();
             self.builder.work = Some(Work::new(number, kit, track));
@@ -680,17 +703,47 @@ impl TracksView {
             return false;
         };
         let could_redo = std::mem::replace(&mut w.could_redo, can_redo);
+        let mut heard = None;
         if !Arc::ptr_eq(&w.track, &track) {
             let does = w.does.take();
             // Undone, or done again. What a program builds is silent.
             let does = does.or((could_redo || can_redo).then_some(Cue::Place));
             let does = does.filter(|_| w.track.layout != track.layout);
-            self.builder.cues.extend(does);
+            heard = does;
             w.said = also.as_ref().map(words::also_undone);
             w.take_track(track);
             self.screen.render_needed = true;
         }
+        if let Some(cue) = heard {
+            self.cue(cue);
+        }
         true
+    }
+
+    /// Whoever has closed the app while building goes on there. The library brings the tracks a moment after the game.
+    pub(super) fn open_the_last_built(&mut self) {
+        if !self.builder.opens_last {
+            return;
+        }
+        let (number, plays) = {
+            let s = self.playback.state();
+            let plays = s.stage.transport.playing || s.drive.is_on();
+            (s.building.with_id(&self.builder.last), plays)
+        };
+        if plays {
+            return self.open_no_last_built();
+        }
+        if let Some(number) = number {
+            self.builder.opens_last = false;
+            self.playback.studio.send(open(number));
+        }
+    }
+
+    /// Somebody has begun something else meanwhile.
+    pub(super) fn open_no_last_built(&mut self) {
+        if std::mem::take(&mut self.builder.opens_last) {
+            self.builder.last.clear();
+        }
     }
 
     /// Another track is opened from elsewhere, as by *Watch* in the library: nobody builds any more, nor drives there. What was built is stored as always.
@@ -699,6 +752,7 @@ impl TracksView {
             return;
         };
         self.builder.left = Some(w.number);
+        self.builder.last.clear();
         (self.builder.trial, self.builder.came_from) = (None, None);
         self.builder.icons = None;
         self.nobody_builds_heard();
@@ -708,6 +762,7 @@ impl TracksView {
     /// Back to what was there before.
     fn leave_the_builder(&mut self) {
         self.nobody_builds_heard();
+        self.builder.last.clear();
         self.screen.picture.close();
         self.builder.icons = None;
         self.own.listed = true;
@@ -733,6 +788,9 @@ impl TracksView {
             return false;
         }
         self.name_the_blocks(ui.ctx());
+        if self.sound_open.get() && crate::keys::leaves_card(ui.ctx()) {
+            self.sound_open.set(false);
+        }
         let mut acts = Vec::new();
         if let Some(id) = self.view_id {
             let studio = &self.playback.studio;
@@ -753,7 +811,9 @@ impl TracksView {
                 .size_range(180.0..=700.0)
                 .show(ui, |ui| self.block_list(ui, false, &mut acts));
         }
+        let rect = ui.available_rect_before_wrap();
         self.building_place(ui, acts);
+        self.builder_sound_card(ui, rect);
         self.builder_heard(ui.ctx());
         if std::mem::take(&mut self.builder.wants_trial) {
             self.begin_test_drive(ui.ctx());
@@ -834,6 +894,9 @@ impl TracksView {
                     w.pick(id);
                     if let Some(h) = &mut w.hand {
                         (h.is_wanted, h.is_theirs) = (fits.is_some(), false);
+                    }
+                    if group == Group::Checkpoint && fits.is_none() {
+                        w.said = Some(words::INTO_THE_ROAD.to_owned());
                     }
                 }
             }

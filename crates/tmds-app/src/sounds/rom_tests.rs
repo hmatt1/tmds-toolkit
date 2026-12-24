@@ -10,7 +10,7 @@ use std::rc::Rc;
 use tmds_core::sound::Playback;
 
 use super::player::tests::{Fake, Heard};
-use super::{SoundsView, loops, used_for};
+use super::{SoundsView, loops, played_when, used_for};
 use crate::data_source::{DataSource, LoadedFile};
 use crate::rom_source::RomSource;
 use crate::test_ui::Window;
@@ -28,6 +28,70 @@ fn view(heard: &Rc<RefCell<Heard>>) -> SoundsView {
         .expect("the supported ROM opens");
     let source: Rc<dyn DataSource> = Rc::new(rom);
     SoundsView::new(source, Box::new(Fake(Rc::clone(heard))))
+}
+
+/// The page with a piece that plays, on a desktop and on a phone, for looking at: into `TMDS_RENDER_DIR`, outside the repository. Nobody hears it.
+#[cfg(feature = "review-renders")]
+#[test]
+#[ignore = "needs TMDS_ROM and TMDS_RENDER_DIR"]
+fn write_music_review_renders() {
+    use crate::tracks::ghost_lines::renders::{folder, shoot};
+    let dir = folder();
+    let Some(shared) = crate::test_gpu::gpu("write_music_review_renders") else {
+        return;
+    };
+    for size in [[1280, 800], [390, 844]] {
+        for (piece, name) in [("stadiummusic", "stadium"), ("frontendmusic", "menu")] {
+            let heard = Rc::new(RefCell::new(Heard::default()));
+            let mut w = Window::new(Some(&shared), size);
+            let mut v = view(&heard);
+            v.select(piece).expect("a piece");
+            v.play();
+            heard.borrow_mut().at = 42.0;
+            for _ in 0..20 {
+                w.frame(Vec::new(), |ui| v.ui(ui));
+            }
+            let file = dir.join(format!("music_{name}_{}.png", size[0]));
+            shoot(&w, &shared, &file, |ui| v.ui(ui));
+            println!("{}", file.display());
+        }
+    }
+}
+
+/// The four pieces: chosen, played, followed to where they go back, and saved.
+#[test]
+#[ignore = "needs TMDS_ROM"]
+fn the_ui_over_the_music() {
+    let heard = Rc::new(RefCell::new(Heard::default()));
+    let mut w = Window::new(None, [1280, 1800]);
+    let mut v = view(&heard);
+    w.frame(Vec::new(), |ui| v.ui(ui));
+    let all: Vec<_> = v.music().to_vec();
+    assert_eq!(all.len(), 4);
+    for m in &all {
+        let start = std::time::Instant::now();
+        v.select(&m.title).unwrap_or_else(|e| panic!("{e}"));
+        println!("{}: read in {:?}", m.title, start.elapsed());
+        v.play();
+        let song = heard.borrow().music.clone().expect("it plays");
+        heard.borrow_mut().at = song.duration_s() + 3.0;
+        w.frame(Vec::new(), |ui| v.ui(ui));
+        assert!(w.text.contains(&played_when(m)), "{}", w.text);
+        assert!(!w.text.contains("It is not known"));
+        for word in ["SEQARC", "SSEQ", "sdat", "/"] {
+            assert!(!w.text.contains(word), "{word} in:\n{}", w.text);
+        }
+        let back = super::minutes(song.loop_start_s() + 3.0);
+        assert!(w.text.contains(&format!("{back} of ")), "{}", w.text);
+        let start = std::time::Instant::now();
+        v.save(&eframe::egui::Context::default());
+        println!("saved in {:?}", start.elapsed());
+    }
+    let names: Vec<&str> = v.saver.saved.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(names.len(), 4);
+    assert!(names.iter().all(|n| n.ends_with("music.wav")), "{names:?}");
+    // The same file as the one of `tmds sounds export`: as long as the piece and its fade.
+    assert!(v.saver.saved.iter().all(|s| s.1.len() > 15_000_000));
 }
 
 #[test]

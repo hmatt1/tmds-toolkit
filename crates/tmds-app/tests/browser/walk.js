@@ -132,6 +132,14 @@ window.requestAnimationFrame = (then) => next_frame((now) => {
   then(now);
   work = Math.max(work, performance.now() - from);
 });
+// The pieces of sound that the page has handed to the browser: when each begins and ends, and whether anything is in it.
+const pieces = [];
+const begin = AudioBufferSourceNode.prototype.start;
+AudioBufferSourceNode.prototype.start = function (at = 0, ...a) {
+  const loud = this.buffer.getChannelData(0).some((s) => Math.abs(s) > 0.01);
+  pieces.push({ at, end: at + this.buffer.duration, sides: this.buffer.numberOfChannels, loud });
+  return begin.call(this, at, ...a);
+};
 
 const walks = {
   // Adds the game, drives, keeps the drive.
@@ -428,13 +436,14 @@ const walks = {
     step('the view that was open');
     await wait(1500);
     if (devices) throw new Error('a device for sound before the first click');
+    // Before anything is chosen: soon after *Tracks* that is stored instead.
+    await chosen('in the morning');
     await click('Tracks');
     await until('Drive 1, edited');
     never('Names in');
     await until('Speed, km/h');
     step('drives and lines are there');
     never('holds the sound back');
-    await chosen('in the morning');
     // The button, not the name in the picture.
     await click('Drive 1, edited', 0);
     await until('Checked: its buttons give exactly this drive.');
@@ -467,6 +476,60 @@ const walks = {
     never('Speed, km/h');
     never('Drive 1');
     step('and forgotten with the rest');
+  },
+  // Listens to a piece of music, holds it, saves it, and hears it in a race.
+  async music() {
+    await until('Add your game');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('It is kept in this browser');
+    await click('OK');
+    await click('Sounds');
+    await click('Stadium race music');
+    await until("Played from the game's notes");
+    if (devices) throw new Error('a device for sound before anybody wants one');
+    await click('Play');
+    await until('0:03 of 2:03');
+    const whole = (all) => {
+      const gaps = all.slice(1).map((p, i) => Math.abs(p.at - all[i].end));
+      if (all.length < 10 || Math.max(...gaps) > 1e-6) throw new Error(`the pieces do not lie end to end: ${JSON.stringify(all)}`);
+      if (!all.every((p) => p.sides === 2) || !all.some((p) => p.loud)) throw new Error('it is silent, or has one side');
+    };
+    whole(pieces);
+    step('it plays without a gap');
+    await click('Pause');
+    await wait(300);
+    const held = [texts().match(/0:0\d of 2:03/)[0], pieces.length];
+    await wait(1500);
+    if ([texts().match(/0:0\d of 2:03/)[0], pieces.length].join() !== held.join()) throw new Error('it goes on in a pause');
+    await click('Play');
+    await until('0:06 of 2:03');
+    whole(pieces);
+    step('it is held, and goes on');
+    // The page does nothing else while it makes the file. What plays goes on.
+    const before = performance.now();
+    await click('Save as WAV…');
+    for (let i = 0; i < 200 && !blob; i++) await wait(50);
+    const busy = Math.round(performance.now() - before);
+    await wait(1500);
+    whole(pieces);
+    await fetch('/ghost', { method: 'POST', body: blob });
+    await click('Stop');
+    step(`saved as a file in ${busy} ms while it plays, without a gap`);
+    await click('Tracks');
+    await until('Gold');
+    pieces.length = 0;
+    await click('Sound');
+    await click('Play');
+    await until(() => pieces.length > 60);
+    if (!pieces.some((p) => p.loud)) throw new Error('a silent race');
+    // Only the music is left, and then nothing.
+    const silent = async (is) => { await wait(1500); pieces.length = 0; await until(() => pieces.length > 60); return pieces.every((p) => !p.loud) === is; };
+    await click('Sound', -1, 37);
+    await click('Signals only');
+    if (!await silent(true)) throw new Error('"Signals only" is loud');
+    await click('Music');
+    if (!await silent(false)) throw new Error('no music in a race');
+    step('and it is there in a race, without the engine');
   },
   // Looks at the cars last, and at another track.
   async place() {
@@ -639,7 +702,7 @@ const walks = {
     if (!time) throw new Error(`no time: ${texts()}`);
     never('Keep');
     await click('Back to building');
-    await until(`Your time: ${time}.`);
+    await until(`Your best time: ${time}.`);
     step(`driven in ${time}`);
     // Again, and away with Escape.
     await click('Test drive');
@@ -660,7 +723,11 @@ const walks = {
   async found() {
     Object.assign(steps, JSON.parse(sessionStorage.getItem('steps') ?? '{}'));
     sessionStorage.removeItem('steps');
-    await click('Your tracks');
+    // The page went while somebody was building: they go on there. Out of it, there is one track, however often somebody has been here.
+    await until('5 of 126 blocks');
+    await click('< Tracks');
+    await click('Your tracks (1)');
+    if (seen().filter(([t]) => t.startsWith('My track')).length !== 1) throw new Error(`not one track: ${texts()}`);
     await click('My track');
     await until('5 of 126 blocks');
     await until('To be raced it still needs a finish.');
@@ -674,6 +741,31 @@ const walks = {
     key('keydown', 'Escape'); key('keyup', 'Escape');
     await until('To be raced it still needs a finish.');
     step('found again');
+  },
+  // With the box unticked nothing is kept, a track neither: the page asks before it is left, and three visits leave nothing behind (tracks.py).
+  async unticked() {
+    const visit = Number(sessionStorage.getItem('visit') ?? 1);
+    await until('Add your game');
+    await wait(300);
+    const kept = () => Object.keys(localStorage).filter((k) => k.startsWith('tmds-toolkit.tracks.'));
+    if (kept().length) throw new Error(`visit ${visit} finds ${kept()}`);
+    if (visit === 1) await click('Keep my game, saves, drives and settings for next time');
+    drop(new File([await (await fetch('/rom')).blob()], 'PERSONAL NAME.nds'));
+    await until('Build a track');
+    never('Your tracks (');
+    await wait(1500);
+    never('Your tracks (');
+    await click('Build a track');
+    await until('1 of 126 blocks');
+    await until('Not stored');
+    await safe(false, 'a track that is kept nowhere');
+    step(`visit ${visit}`);
+    if (visit === 3) return;
+    Object.assign(steps, JSON.parse(sessionStorage.getItem('steps') ?? '{}'));
+    sessionStorage.setItem('steps', JSON.stringify(steps));
+    sessionStorage.setItem('visit', visit + 1);
+    location.href = `/walk/?run=unticked&visit=${visit + 1}`;
+    await new Promise(() => {});
   },
   async after() {
     for (const n of [1, 2, 3]) await until(`Drive ${n}`);

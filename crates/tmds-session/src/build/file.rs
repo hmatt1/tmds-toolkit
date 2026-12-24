@@ -245,22 +245,32 @@ fn json_of(v: &impl Serialize) -> Json {
     serde_json::to_value(v).unwrap_or_default()
 }
 
-/// The file as it is to be stored. If it would be too large for this version to read again, the drives of its times go, then earlier states and times, the oldest first: the track itself
-/// comes before them.
+/// The file as it is to be stored. If it would be too large for this version to read again, something goes, the oldest first: the drives of its times, then
+/// times, then earlier states. The track itself comes before them. `spared`: the layouts to which somebody can go back. What belongs to them goes last.
 ///
 /// # Errors
 /// `too_large` if what a newer version has written there takes all the room.
-pub(crate) fn write_to_store(track: &BuiltTrack, record: &Record) -> Result<Vec<u8>, Error> {
+pub(crate) fn write_to_store(
+    track: &BuiltTrack,
+    record: &Record,
+    spared: &[[u8; 20]],
+) -> Result<Vec<u8>, Error> {
     let mut less = record.clone();
     loop {
         let bytes = write(track, &less);
         if bytes.len() <= MAX_TRACK_FILE {
             return Ok(bytes);
         }
-        let mut times = less.times.iter_mut();
-        if let Some(t) = times.find(|t| t.more.contains_key(DRIVE)) {
+        let has_drive = |t: &BestTime| t.more.contains_key(DRIVE);
+        let is_spared = |t: &BestTime| spared.contains(&t.layout);
+        let all = || less.times.iter();
+        let drive = all().position(|t| has_drive(t) && !is_spared(t));
+        let time = all().position(|t| !is_spared(t));
+        if let Some(i) = drive.or_else(|| all().position(has_drive)) {
             // Its time stays.
-            t.more.remove(DRIVE);
+            less.times[i].more.remove(DRIVE);
+        } else if let Some(i) = time {
+            less.times.remove(i);
         } else if !less.before.is_empty() {
             less.before.remove(0);
         } else if !less.times.is_empty() {

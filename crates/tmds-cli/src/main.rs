@@ -218,21 +218,25 @@ enum ImagesCommand {
 
 #[derive(Subcommand)]
 enum SoundsCommand {
-    /// List the 47 effects: id, title, length, rate, loop, and what the game does with each. The music is listed by
-    /// name.
+    /// List the 47 effects: id, title, length, rate, loop, and what the game does with each. Then the four pieces of music:
+    /// how long each is, where it goes back to, and when the game plays it.
     List {
         rom: PathBuf,
-        /// Print JSON instead of a table. Units are in the keys: `_s` seconds, `_hz` samples per second, `_samples`.
+        /// Print JSON instead of a table. Units are in the keys: `_s` seconds, `_hz` samples per second, `_samples`, `_bpm`.
         #[arg(long)]
         json: bool,
     },
-    /// Write effects to OUTDIR as WAV: the recording as stored, 16-bit, at its own rate (rounded to whole Hz). A loop is
-    /// noted in the file, where samplers find it.
+    /// Write effects to OUTDIR as WAV, 16-bit, and music by its ids or with `--music`. An effect is the recording as stored,
+    /// at its own rate (rounded to whole Hz); a loop is noted in the file, where samplers find it. Music is played from the
+    /// game's notes: the whole piece, then it goes back once, as in the game, and fades out over 10 seconds (about 17 MB each).
     Export {
         rom: PathBuf,
         outdir: PathBuf,
-        /// Ids from `sounds list`, in any case (`horn_00/horn`). Default: all.
+        /// Ids from `sounds list`, in any case (`horn_00/horn`, `stadiummusic`). Default: all 47 effects, without the music.
         ids: Vec<String>,
+        /// The four pieces of music. Without ids only those.
+        #[arg(long)]
+        music: bool,
         /// Write into OUTDIR even if it is not empty (existing files are overwritten).
         #[arg(long)]
         force: bool,
@@ -718,9 +722,10 @@ fn main() -> ExitCode {
                     rom,
                     outdir,
                     ids,
+                    music,
                     force,
                 },
-        } => sounds_export(&rom, &outdir, &ids, force),
+        } => sounds_export(&rom, &outdir, (&ids, music), force),
         Command::Saves {
             command: SavesCommand::Show { save, json, names },
         } => saves_show(&save, json, names),
@@ -1030,23 +1035,29 @@ fn images_export(
 fn sounds_list(rom_path: &Path, json: bool) -> Result<()> {
     let data = read_rom(rom_path)?;
     let rom = Rom::open(&data)?;
-    let (_, library) = sounds_cmd::load(&rom)?;
+    let (archive, library) = sounds_cmd::load(&rom)?;
+    let songs = sounds_cmd::songs(archive, &library)?;
     let text = if json {
-        sounds_cmd::list_json(&library)
+        sounds_cmd::list_json(&library, &songs)
     } else {
-        sounds_cmd::list_text(&library)
+        sounds_cmd::list_text(&library, &songs)
     };
     write_stdout(text.as_bytes())
 }
 
-fn sounds_export(rom_path: &Path, outdir: &Path, ids: &[String], force: bool) -> Result<()> {
+fn sounds_export(
+    rom_path: &Path,
+    outdir: &Path,
+    (ids, music): (&[String], bool),
+    force: bool,
+) -> Result<()> {
     check_outdir(outdir, force)?;
     let data = read_rom(rom_path)?;
     let rom = Rom::open(&data)?;
     let (archive, library) = sounds_cmd::load(&rom)?;
-    let effects = sounds_cmd::select(&library, ids)?;
+    let sounds = sounds_cmd::select(&library, ids, music)?;
     std::fs::create_dir_all(outdir)?;
-    let count = sounds_cmd::export(archive, &effects, outdir)?;
+    let count = sounds_cmd::export(archive, &sounds, outdir)?;
     println!("wrote {count} sounds to {}", outdir.display());
     Ok(())
 }
@@ -1481,7 +1492,7 @@ mod tests {
             e.unwrap_err().to_string()
         };
         let sounds = |out: &Path, force| {
-            let e = sounds_export(&no_rom, out, &[], force);
+            let e = sounds_export(&no_rom, out, (&[], false), force);
             e.unwrap_err().to_string()
         };
         let refused = [images(&dir, false), sounds(&dir, false)];
@@ -1521,7 +1532,7 @@ mod tests {
         let image = ["download".to_owned()];
         let sound = ["horn_00/horn".to_owned()];
         let done = images_export(rom, &dir, &image, None, false, true)
-            .and_then(|()| sounds_export(rom, &dir, &sound, true))
+            .and_then(|()| sounds_export(rom, &dir, (&sound, false), true))
             .map_err(|e| e.to_string());
         let read = |f: &str| std::fs::read(dir.join(f)).unwrap();
         let (png, wav) = (read("download.png"), read("horn_00_horn.wav"));

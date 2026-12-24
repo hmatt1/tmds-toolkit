@@ -31,8 +31,8 @@ use crate::history::Caller;
 pub use commands::{BlockAt, EndAt, NewBlock, SideName, TrackRef};
 pub use file::{MAX_TRACK_FILE, is_ours, name_of};
 pub(crate) use file::{read, write, write_to_store};
-pub use tested::TestDrive;
 pub(crate) use tested::Tested;
+pub use tested::{Finished, TestDrive};
 
 /// Tracks in a project.
 pub const MAX_TRACKS: usize = 500;
@@ -98,11 +98,21 @@ pub struct BestTime {
 
 /// Where a time's drive is in the file.
 const DRIVE: &str = "drive";
+/// And why it was not driven in one go, if it was not: [`tmds_sim::ghost::WENT_BACK`] and the like.
+const NOT_IN_ONE_GO: &str = "not_in_one_go";
 
 impl BestTime {
     /// How it was driven, if that is known.
     pub fn drive(&self) -> Option<TestDrive> {
         TestDrive::read(self.more.get(DRIVE)?)
+    }
+
+    /// Whether somebody has driven it from the start to the finish without going back in time. Only such a time can become the author's.
+    pub fn is_one_go(&self) -> bool {
+        self.more.get(NOT_IN_ONE_GO).is_none_or(|bits| {
+            let bits = bits.as_u64().and_then(|b| u32::try_from(b).ok());
+            bits.is_some_and(tmds_sim::ghost::is_one_go)
+        })
     }
 }
 
@@ -165,35 +175,37 @@ impl Record {
         all.find(|t| (t.layout, t.is_platform) == (layout, kind))
     }
 
-    /// Keeps a time if it is better than the one that is there. Whether it was.
-    pub fn add_time(
-        &mut self,
-        layout: [u8; 20],
-        (time_raw, retries): (u32, u32),
-        drive: Option<&TestDrive>,
-    ) -> bool {
+    /// Keeps a time if it is better than the one that is there. Whether it was. One that was driven in one go is always better than one that was not.
+    /// `spared`: the layouts whose times stay when there are too many.
+    pub fn add_time(&mut self, layout: [u8; 20], new: &Finished<'_>, spared: &[[u8; 20]]) -> bool {
         let is_platform = self.is_platform();
-        let rank = |retries: u32, time: u32| (if is_platform { retries } else { 0 }, time);
+        let rank = |is_one_go: bool, retries: u32, time: u32| {
+            (!is_one_go, if is_platform { retries } else { 0 }, time)
+        };
+        let is_one_go = tmds_sim::ghost::is_one_go(new.not_in_one_go);
         let same = |t: &BestTime| (t.layout, t.is_platform) == (layout, is_platform);
         if let Some(at) = self.times.iter().position(same) {
             let old = &self.times[at];
-            if rank(old.retries, old.time_raw) <= rank(retries, time_raw) {
+            let best = rank(old.is_one_go(), old.retries, old.time_raw);
+            if best <= rank(is_one_go, new.retries, new.time_raw) {
                 return false;
             }
             self.times.remove(at);
         }
+        let drive = new.drive.map(|d| (DRIVE.to_owned(), d.json()));
+        let how = (!is_one_go).then(|| (NOT_IN_ONE_GO.to_owned(), new.not_in_one_go.into()));
         self.times.push(BestTime {
             layout,
             is_platform,
-            time_raw,
-            retries,
-            more: drive
-                .map(|d| (DRIVE.to_owned(), d.json()))
-                .into_iter()
-                .collect(),
+            time_raw: new.time_raw,
+            retries: new.retries,
+            more: drive.into_iter().chain(how).collect(),
         });
-        let too_many = self.times.len().saturating_sub(MAX_TIMES);
-        self.times.drain(..too_many);
+        while self.times.len() > MAX_TIMES {
+            let mut all = self.times.iter();
+            let at = all.position(|t| !spared.contains(&t.layout));
+            self.times.remove(at.unwrap_or(0));
+        }
         true
     }
 
@@ -375,6 +387,17 @@ impl BlockKit {
         TrackLayout::of_blocks(of.layout.environment(), of.laps_driven(self), blocks).fingerprint()
     }
 
+    /// The layouts to which somebody can go back at any time: the present one, and those of the states from before.
+    pub(crate) fn at_hand(&self, of: &BuiltTrack, record: &Record) -> Vec<[u8; 20]> {
+        let before = record.before.iter().map(|b| BuiltTrack {
+            name: Arc::clone(&of.name),
+            layout: b.layout.clone(),
+            laps: b.laps,
+        });
+        let before = before.map(|t| self.fingerprint(&t));
+        before.chain([self.fingerprint(of)]).collect()
+    }
+
     /// Whether this game has every block, each where it can be.
     ///
     /// # Errors
@@ -433,6 +456,18 @@ impl Building {
     /// The blocks of the open game.
     pub fn kit(&self) -> Option<&Arc<BlockKit>> {
         self.kit.as_ref()
+    }
+
+    /// The random id of a track, which stays the same whatever becomes of it, as text.
+    pub fn id_of(&self, number: u32) -> Option<String> {
+        let id = self.record(number)?.id?;
+        Some(id.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// The track with this id, if it is here.
+    pub fn with_id(&self, id: &str) -> Option<u32> {
+        let mut all = self.records.keys().copied();
+        all.find(|n| self.id_of(*n).as_deref() == Some(id))
     }
 
     /// The number of the track in the builder.

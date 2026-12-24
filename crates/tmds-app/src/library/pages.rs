@@ -390,7 +390,7 @@ pub fn start(ui: &mut egui::Ui, s: &mut Start<'_>) -> Option<Act> {
             let below = if s.save_waits {
                 "Your save is here. Your tracks are built from the blocks in the game."
             } else {
-                "Drive on the tracks in your own copy of the game, edit your drives, and look at everything that is in it."
+                "Drive on the tracks in your own copy of the game, build your own, edit your drives, and look at everything that is in it."
             };
             ui.label(egui::RichText::new(below).size(15.0));
             ui.add_space(24.0);
